@@ -165,13 +165,7 @@ for (const enabled of [false, true]) {
   for (const cursor of [{ x: 250, y: 170 }, { x: 850, y: 450 }, { x: 640, y: 350 }]) {
     test(`zoom crosses scroll boundaries smoothly (${enabled}, ${cursor.x}, ${cursor.y})`, async ({ page }) => {
       await open(page, enabled); await scale(page, 3);
-      const anchor = enabled ? cursor : await page.evaluate(() => {
-        const style = getComputedStyle(document.body);
-        return {
-          x: (document.documentElement.clientWidth + parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) / 2,
-          y: (document.documentElement.clientHeight + parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / 2,
-        };
-      });
+      const anchor = cursor;
       await page.mouse.move(cursor.x, cursor.y);
       if (!enabled) { await page.keyboard.down('Control'); }
       const steps = enabled ? 24 : 8;
@@ -183,7 +177,24 @@ for (const enabled of [false, true]) {
         // Browser scroll clamping may settle after the wheel handler returns.
         await settle(page);
         const after = await rect(page);
-        expect(Math.hypot(after.x + u * after.width - anchor.x, after.y + v * after.height - anchor.y)).toBeLessThan(1.5);
+        const dx = after.x + u * after.width - anchor.x;
+        const dy = after.y + v * after.height - anchor.y;
+        if (enabled) {
+          expect(Math.hypot(dx, dy)).toBeLessThan(1.5);
+        } else {
+          // With panning disabled, any remaining anchor drift must be due to
+          // the browser reaching the corresponding end of its scroll range.
+          const scroll = await page.evaluate(() => {
+            const root = document.scrollingElement!;
+            return { x: window.scrollX, y: window.scrollY,
+              maxX: root.scrollWidth - document.documentElement.clientWidth,
+              maxY: root.scrollHeight - document.documentElement.clientHeight };
+          });
+          if (dx > 1.5) expect(scroll.maxX - scroll.x).toBeLessThan(1.5);
+          else if (dx < -1.5) expect(scroll.x).toBeLessThan(1.5);
+          if (dy > 1.5) expect(scroll.maxY - scroll.y).toBeLessThan(1.5);
+          else if (dy < -1.5) expect(scroll.y).toBeLessThan(1.5);
+        }
       }
       if (!enabled) { await page.keyboard.up('Control'); }
     });

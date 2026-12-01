@@ -112,7 +112,7 @@ test('keeps the active remote source in the address bar across tabs', async ({ p
   await expect(page.getByRole('tab', { name: 'two.tif' })).toBeVisible();
 });
 
-test('fits the viewport and preserves the image center through wheel and Safari gestures', async ({ page }) => {
+test('fits the viewport and preserves the wheel cursor and Safari gesture center', async ({ page }) => {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await page.locator('#web-file-input').setInputFiles(path.resolve('test-samples/house.tif'));
   const canvas = page.locator('body > canvas:not(.measure-overlay)');
@@ -129,18 +129,22 @@ test('fits the viewport and preserves the image center through wheel and Safari 
   expect(fit.ratio).toBeCloseTo(fit.naturalRatio, 2);
   await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 4 }, '*'));
   await expect(canvas).not.toHaveClass(/scale-to-fit/);
-  const center = () => canvas.evaluate((element: HTMLCanvasElement) => {
+  const imagePosition = (point: { x: number; y: number } | null) => canvas.evaluate((element: HTMLCanvasElement, point) => {
     const rect = element.getBoundingClientRect();
     const style = getComputedStyle(document.body);
     const top = parseFloat(style.paddingTop), bottom = parseFloat(style.paddingBottom);
-    return { x: (document.documentElement.clientWidth / 2 - rect.left) * element.width / rect.width,
-      y: ((document.documentElement.clientHeight + top - bottom) / 2 - rect.top) * element.height / rect.height };
-  });
-  const before = await center();
-  await canvas.dispatchEvent('wheel', { deltaY: -30, ctrlKey: true });
-  const after = await center();
+    const x = point?.x ?? document.documentElement.clientWidth / 2;
+    const y = point?.y ?? (document.documentElement.clientHeight + top - bottom) / 2;
+    return { x: (x - rect.left) * element.width / rect.width,
+      y: (y - rect.top) * element.height / rect.height };
+  }, point);
+  const cursor = { x: 400, y: 300 };
+  const before = await imagePosition(cursor);
+  await canvas.dispatchEvent('wheel', { deltaY: -30, ctrlKey: true, clientX: cursor.x, clientY: cursor.y });
+  const after = await imagePosition(cursor);
   expect(Math.abs(after.x - before.x)).toBeLessThan(1);
   expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+  const beforeGesture = await imagePosition(null);
   await canvas.evaluate(element => {
     for (const [type, scale] of [['gesturestart', 1], ['gesturechange', 1.2], ['gestureend', 1.2]] as const) {
       const event = new Event(type, { bubbles: true, cancelable: true });
@@ -148,9 +152,9 @@ test('fits the viewport and preserves the image center through wheel and Safari 
       element.dispatchEvent(event);
     }
   });
-  const gesture = await center();
-  expect(Math.abs(gesture.x - after.x)).toBeLessThan(1);
-  expect(Math.abs(gesture.y - after.y)).toBeLessThan(1);
+  const gesture = await imagePosition(null);
+  expect(Math.abs(gesture.x - beforeGesture.x)).toBeLessThan(1);
+  expect(Math.abs(gesture.y - beforeGesture.y)).toBeLessThan(1);
   const beforeOut = await canvas.evaluate(element => element.getBoundingClientRect().width);
   await canvas.dispatchEvent('wheel', { deltaY: 100, ctrlKey: true });
   const afterOut = await canvas.evaluate(element => element.getBoundingClientRect().width);
