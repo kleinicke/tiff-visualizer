@@ -9,6 +9,7 @@
 | TIFF / OME-TIFF | Yes | Yes | Yes | Yes | Rust/WASM decoding; multi-page and multi-file OME C/Z/T navigation |
 | EXR | No | No | Yes | Yes | HDR floating-point |
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
+| NIfTI-1 | Yes | Yes | No | Yes | Scalar `.nii` and `.nii.gz`; Z and time navigation |
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic NetCDF variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed frames, T/P/Z/C plane selection |
@@ -24,7 +25,7 @@
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf exr pfm npy npz ppm pgm pbm hdr tga rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf exr pfm npy npz nii nii.gz ppm pgm pbm hdr tga rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc fits fit fts dcm dicom nc cdf czi nd2 lif sdt ora
 kra psd psb xcf afphoto af` open automatically, as do
 `png jpeg jpg bmp ico webp avif`. If another extension or an earlier choice
@@ -172,6 +173,24 @@ top-left-origin image coordinates.
 Because EXR is scene-referred, the default is gamma mode with a 0–1 range rather
 than auto-normalization. Values above 1 are real, not errors — use the histogram
 and the normalization range to explore them.
+
+### NIfTI-1
+
+Open single-file scalar `.nii` and gzip-compressed `.nii.gz` images with 2D,
+3D, or 4D data. The Z and T controls select slices and time points. Integer
+and floating-point voxel types are supported in either byte order; intensity
+slope and intercept are applied to the displayed and inspected samples.
+The worker retains the volume and decodes only the selected plane. Compressed
+volumes are inflated once, with a 1 GiB decompressed-size limit.
+
+Voxel spacing, spatial units, and the sform or qform transform are retained as
+metadata. Slices are shown in stored voxel order: the viewer does not reorient
+or resample them. Measurements use the spatial units and voxel spacing when the
+displayed axes are orthogonal; unknown units or sheared axes remain uncalibrated.
+Wide integers and float64 samples use a float32 display carrier and
+can lose precision; scaled values also use float32. NIfTI-2, paired `.hdr` /
+`.img` files, complex or RGB voxels, and non-singleton dimensions beyond time
+are not supported.
 
 ### NPY / NPZ
 

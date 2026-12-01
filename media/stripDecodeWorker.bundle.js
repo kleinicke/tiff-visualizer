@@ -99,21 +99,9 @@ function getDataViewMemory0() {
   }
   return cachedDataViewMemory0;
 }
-function passArrayF32ToWasm0(arg, malloc) {
-  const ptr = malloc(arg.length * 4, 4) >>> 0;
-  getFloat32ArrayMemory0().set(arg, ptr / 4);
-  WASM_VECTOR_LEN = arg.length;
-  return ptr;
-}
 function passArray8ToWasm0(arg, malloc) {
   const ptr = malloc(arg.length * 1, 1) >>> 0;
   getUint8ArrayMemory0().set(arg, ptr / 1);
-  WASM_VECTOR_LEN = arg.length;
-  return ptr;
-}
-function passArray16ToWasm0(arg, malloc) {
-  const ptr = malloc(arg.length * 2, 2) >>> 0;
-  getUint16ArrayMemory0().set(arg, ptr / 2);
   WASM_VECTOR_LEN = arg.length;
   return ptr;
 }
@@ -122,6 +110,12 @@ function takeFromExternrefTable0(idx) {
   wasm.__externref_table_dealloc(idx);
   return value;
 }
+function passArrayF32ToWasm0(arg, malloc) {
+  const ptr = malloc(arg.length * 4, 4) >>> 0;
+  getFloat32ArrayMemory0().set(arg, ptr / 4);
+  WASM_VECTOR_LEN = arg.length;
+  return ptr;
+}
 var cachedFloat64ArrayMemory0 = null;
 function getFloat64ArrayMemory0() {
   if (cachedFloat64ArrayMemory0 === null || cachedFloat64ArrayMemory0.byteLength === 0) {
@@ -129,9 +123,17 @@ function getFloat64ArrayMemory0() {
   }
   return cachedFloat64ArrayMemory0;
 }
-function getArrayF64FromWasm0(ptr, len) {
-  ptr = ptr >>> 0;
-  return getFloat64ArrayMemory0().subarray(ptr / 8, ptr / 8 + len);
+function passArrayF64ToWasm0(arg, malloc) {
+  const ptr = malloc(arg.length * 8, 8) >>> 0;
+  getFloat64ArrayMemory0().set(arg, ptr / 8);
+  WASM_VECTOR_LEN = arg.length;
+  return ptr;
+}
+function passArray16ToWasm0(arg, malloc) {
+  const ptr = malloc(arg.length * 2, 2) >>> 0;
+  getUint16ArrayMemory0().set(arg, ptr / 2);
+  WASM_VECTOR_LEN = arg.length;
+  return ptr;
 }
 var cachedUint32ArrayMemory0 = null;
 function getUint32ArrayMemory0() {
@@ -146,6 +148,35 @@ function passArray32ToWasm0(arg, malloc) {
   WASM_VECTOR_LEN = arg.length;
   return ptr;
 }
+var cachedInt32ArrayMemory0 = null;
+function getInt32ArrayMemory0() {
+  if (cachedInt32ArrayMemory0 === null || cachedInt32ArrayMemory0.byteLength === 0) {
+    cachedInt32ArrayMemory0 = new Int32Array(wasm.memory.buffer);
+  }
+  return cachedInt32ArrayMemory0;
+}
+function getArrayI32FromWasm0(ptr, len) {
+  ptr = ptr >>> 0;
+  return getInt32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
+function getArrayU32FromWasm0(ptr, len) {
+  ptr = ptr >>> 0;
+  return getUint32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
+function getArrayJsValueFromWasm0(ptr, len) {
+  ptr = ptr >>> 0;
+  const mem = getDataViewMemory0();
+  const result = [];
+  for (let i = ptr; i < ptr + 4 * len; i += 4) {
+    result.push(wasm.__wbindgen_externrefs.get(mem.getUint32(i, true)));
+  }
+  wasm.__externref_drop_slice(ptr, len);
+  return result;
+}
+function getArrayF64FromWasm0(ptr, len) {
+  ptr = ptr >>> 0;
+  return getFloat64ArrayMemory0().subarray(ptr / 8, ptr / 8 + len);
+}
 function decode_tiff_preview_range(blob, counts, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation, reduction) {
   const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
   const len0 = WASM_VECTOR_LEN;
@@ -156,6 +187,19 @@ function decode_tiff_preview_range(blob, counts, first_strip, width, height, cha
     throw takeFromExternrefTable0(ret[1]);
   }
   return TiffPreviewRangeResult.__wrap(ret[0]);
+}
+function decode_exr_zip_f32_blocks_stats(blob, counts, rows, width) {
+  const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+  const len0 = WASM_VECTOR_LEN;
+  const ptr1 = passArray32ToWasm0(counts, wasm.__wbindgen_malloc);
+  const len1 = WASM_VECTOR_LEN;
+  const ptr2 = passArray32ToWasm0(rows, wasm.__wbindgen_malloc);
+  const len2 = WASM_VECTOR_LEN;
+  const ret = wasm.decode_exr_zip_f32_blocks_stats(ptr0, len0, ptr1, len1, ptr2, len2, width);
+  if (ret[2]) {
+    throw takeFromExternrefTable0(ret[1]);
+  }
+  return RawRangeResult.__wrap(ret[0]);
 }
 function decode_psd_composite_rows(blob, counts, width, rows, targets, compression, global_alpha, grayscale) {
   const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
@@ -172,16 +216,16 @@ function decode_psd_composite_rows(blob, counts, width, rows, targets, compressi
   wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
   return v4;
 }
-function decode_hdr_rows(blob, width, rows) {
+function decode_tiff_strip_range_raw_stats(blob, counts, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation, output_channels) {
   const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
   const len0 = WASM_VECTOR_LEN;
-  const ret = wasm.decode_hdr_rows(ptr0, len0, width, rows);
-  if (ret[3]) {
-    throw takeFromExternrefTable0(ret[2]);
+  const ptr1 = passArray32ToWasm0(counts, wasm.__wbindgen_malloc);
+  const len1 = WASM_VECTOR_LEN;
+  const ret = wasm.decode_tiff_strip_range_raw_stats(ptr0, len0, ptr1, len1, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation, output_channels);
+  if (ret[2]) {
+    throw takeFromExternrefTable0(ret[1]);
   }
-  var v2 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-  wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-  return v2;
+  return RawRangeResult.__wrap(ret[0]);
 }
 function decode_exr_zip_f32_blocks_selected(blob, counts, rows, width, kinds, selection) {
   const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
@@ -200,19 +244,6 @@ function decode_exr_zip_f32_blocks_selected(blob, counts, rows, width, kinds, se
   }
   return ExrSelectedBlocks.__wrap(ret[0]);
 }
-function decode_exr_zip_f32_blocks_stats(blob, counts, rows, width) {
-  const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
-  const len0 = WASM_VECTOR_LEN;
-  const ptr1 = passArray32ToWasm0(counts, wasm.__wbindgen_malloc);
-  const len1 = WASM_VECTOR_LEN;
-  const ptr2 = passArray32ToWasm0(rows, wasm.__wbindgen_malloc);
-  const len2 = WASM_VECTOR_LEN;
-  const ret = wasm.decode_exr_zip_f32_blocks_stats(ptr0, len0, ptr1, len1, ptr2, len2, width);
-  if (ret[2]) {
-    throw takeFromExternrefTable0(ret[1]);
-  }
-  return RawRangeResult.__wrap(ret[0]);
-}
 function decode_czi_region(directory, options_json, blob, offsets) {
   const ptr0 = passArray8ToWasm0(directory, wasm.__wbindgen_malloc);
   const len0 = WASM_VECTOR_LEN;
@@ -228,12 +259,6 @@ function decode_czi_region(directory, options_json, blob, offsets) {
   }
   return DecodedArray.__wrap(ret[0]);
 }
-function passArrayF64ToWasm0(arg, malloc) {
-  const ptr = malloc(arg.length * 8, 8) >>> 0;
-  getFloat64ArrayMemory0().set(arg, ptr / 8);
-  WASM_VECTOR_LEN = arg.length;
-  return ptr;
-}
 function decode_tiff_float_strip_range(blob, counts, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation) {
   const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
   const len0 = WASM_VECTOR_LEN;
@@ -247,41 +272,16 @@ function decode_tiff_float_strip_range(blob, counts, first_strip, width, height,
   wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
   return v3;
 }
-function decode_tiff_strip_range_raw_stats(blob, counts, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation, output_channels) {
+function decode_hdr_rows(blob, width, rows) {
   const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
   const len0 = WASM_VECTOR_LEN;
-  const ptr1 = passArray32ToWasm0(counts, wasm.__wbindgen_malloc);
-  const len1 = WASM_VECTOR_LEN;
-  const ret = wasm.decode_tiff_strip_range_raw_stats(ptr0, len0, ptr1, len1, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation, output_channels);
-  if (ret[2]) {
-    throw takeFromExternrefTable0(ret[1]);
+  const ret = wasm.decode_hdr_rows(ptr0, len0, width, rows);
+  if (ret[3]) {
+    throw takeFromExternrefTable0(ret[2]);
   }
-  return RawRangeResult.__wrap(ret[0]);
-}
-function getArrayU32FromWasm0(ptr, len) {
-  ptr = ptr >>> 0;
-  return getUint32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
-}
-var cachedInt32ArrayMemory0 = null;
-function getInt32ArrayMemory0() {
-  if (cachedInt32ArrayMemory0 === null || cachedInt32ArrayMemory0.byteLength === 0) {
-    cachedInt32ArrayMemory0 = new Int32Array(wasm.memory.buffer);
-  }
-  return cachedInt32ArrayMemory0;
-}
-function getArrayI32FromWasm0(ptr, len) {
-  ptr = ptr >>> 0;
-  return getInt32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
-}
-function getArrayJsValueFromWasm0(ptr, len) {
-  ptr = ptr >>> 0;
-  const mem = getDataViewMemory0();
-  const result = [];
-  for (let i = ptr; i < ptr + 4 * len; i += 4) {
-    result.push(wasm.__wbindgen_externrefs.get(mem.getUint32(i, true)));
-  }
-  wasm.__externref_drop_slice(ptr, len);
-  return result;
+  var v2 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+  wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+  return v2;
 }
 var DecodedArrayFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
 }, unregister: () => {
@@ -1317,6 +1317,49 @@ var LabelResult = class _LabelResult {
   }
 };
 if (Symbol.dispose) LabelResult.prototype[Symbol.dispose] = LabelResult.prototype.free;
+var NiftiDatasetFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
+}, unregister: () => {
+} } : new FinalizationRegistry((ptr) => wasm.__wbg_niftidataset_free(ptr >>> 0, 1));
+var NiftiDataset = class {
+  __destroy_into_raw() {
+    const ptr = this.__wbg_ptr;
+    this.__wbg_ptr = 0;
+    NiftiDatasetFinalization.unregister(this);
+    return ptr;
+  }
+  free() {
+    const ptr = this.__destroy_into_raw();
+    wasm.__wbg_niftidataset_free(ptr, 0);
+  }
+  /**
+   * @param {Uint8Array} data
+   */
+  constructor(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.niftidataset_new(ptr0, len0);
+    if (ret[2]) {
+      throw takeFromExternrefTable0(ret[1]);
+    }
+    this.__wbg_ptr = ret[0] >>> 0;
+    NiftiDatasetFinalization.register(this, this.__wbg_ptr, this);
+    return this;
+  }
+  /**
+   * @param {string} options_json
+   * @returns {DecodedArray}
+   */
+  decode(options_json) {
+    const ptr0 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.niftidataset_decode(this.__wbg_ptr, ptr0, len0);
+    if (ret[2]) {
+      throw takeFromExternrefTable0(ret[1]);
+    }
+    return DecodedArray.__wrap(ret[0]);
+  }
+};
+if (Symbol.dispose) NiftiDataset.prototype[Symbol.dispose] = NiftiDataset.prototype.free;
 var NumpyDatasetFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
 }, unregister: () => {
 } } : new FinalizationRegistry((ptr) => wasm.__wbg_numpydataset_free(ptr >>> 0, 1));

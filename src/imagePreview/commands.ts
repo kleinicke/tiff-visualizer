@@ -19,7 +19,7 @@ import {
 	ImageHeaderHttpError,
 } from '../util/imageFormatSniffer';
 
-const IMAGE_EXTENSIONS = ['tif', 'tiff', 'exr', 'pfm', 'npy', 'npz', 'ppm', 'pgm', 'pbm', 'png', 'jpg', 'jpeg', 'hdr', 'tga', 'webp', 'avif', 'bmp', 'ico', 'jxl', 'jxr', 'wdp', 'hdp', 'jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc', 'fits', 'fit', 'fts', 'dcm', 'dicom', 'nc', 'cdf', 'czi', 'nd2', 'lif', 'sdt', 'ora', 'kra', 'psd', 'psb', 'xcf', 'afphoto', 'af'];
+const IMAGE_EXTENSIONS = ['tif', 'tiff', 'exr', 'pfm', 'npy', 'npz', 'nii', 'ppm', 'pgm', 'pbm', 'png', 'jpg', 'jpeg', 'hdr', 'tga', 'webp', 'avif', 'bmp', 'ico', 'jxl', 'jxr', 'wdp', 'hdp', 'jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc', 'fits', 'fit', 'fts', 'dcm', 'dicom', 'nc', 'cdf', 'czi', 'nd2', 'lif', 'sdt', 'ora', 'kra', 'psd', 'psb', 'xcf', 'afphoto', 'af'];
 const URL_HISTORY_STORAGE_KEY = 'tiffVisualizer.urlHistory';
 const URL_INPUT_CONTEXT = 'tiffVisualizer.urlInputActive';
 const URL_HISTORY_PREVIOUS_COMMAND = 'tiffVisualizer.urlHistoryPrevious';
@@ -114,7 +114,9 @@ function uriBasename(uri: vscode.Uri): string {
 
 /** True if the URI's extension is one of the supported image formats. */
 function isImageUri(uri: vscode.Uri): boolean {
-	const ext = uriBasename(uri).split('.').pop()?.toLowerCase() ?? '';
+	const name = uriBasename(uri).toLowerCase();
+	if (name.endsWith('.nii.gz')) { return true; }
+	const ext = name.split('.').pop() ?? '';
 	return IMAGE_EXTENSIONS.includes(ext);
 }
 
@@ -834,7 +836,7 @@ export function registerImagePreviewCommands(
 				canSelectFolders: false,
 				canSelectMany: true,
 				openLabel: 'Add as layer(s)',
-				filters: { 'Images': IMAGE_EXTENSIONS },
+				filters: { 'Images': [...IMAGE_EXTENSIONS, 'nii.gz'] },
 			});
 			if (!picked || picked.length === 0) {
 				logCommand('addLayer', 'error', 'User cancelled');

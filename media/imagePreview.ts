@@ -52,7 +52,7 @@ import {
 } from './modules/channel-composite.js';
 import { RoiManager } from './modules/measure/roi-manager.js';
 import { RoiOverlay } from './modules/measure/roi-overlay.js';
-import { calibrationFromOme, calibrationFromCzi, calibrationFromDicom, calibrationFromTagList } from './modules/measure/calibration.js';
+import { calibrationFromOme, calibrationFromCzi, calibrationFromDicom, calibrationFromNifti, calibrationFromTagList } from './modules/measure/calibration.js';
 import { deserializeRoi, parseSidecar, serializeRoi } from './modules/measure/roi-io.js';
 import { toScalarPlane, UNCALIBRATED, type Calibration, type MeasurementSource } from './modules/measure/types.js';
 import type { TagEntry } from './modules/tiff-tag-utils.js';
@@ -971,9 +971,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// earlier in the collection would go on calibrating a later TIFF in mm.
 		const dicom = dicomProcessor._lastRaw ? calibrationFromDicom(dicomProcessor.metadata) : null;
 		const czi = cziProcessor._lastRaw ? calibrationFromCzi(cziProcessor.metadata) : null;
+		const nifti = npyProcessor._lastRaw && currentLoadFormat === 'NIfTI' ? calibrationFromNifti(npyProcessor.metadata) : null;
 		const ome = tiffProcessor.rawTiffData?.ome || null;
 		const fromTags = calibrationFromTagList(tiffProcessor._lastAllTags as TagEntry[] | null);
-		measureCalibration = dicom || czi
+		measureCalibration = dicom || czi || nifti
 			|| (ome ? calibrationFromOme(ome) : null) || fromTags || { ...UNCALIBRATED };
 		roiOverlay.scheduleRedraw();
 	}
@@ -2521,11 +2522,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	async function handleScientificArray(processor: any, src: string, gen: number = navigation.generation, decodeOptions: Record<string, any> = {}) {
-		currentLoadFormat = processor.config.formatLabel;
+		currentLoadFormat = decodeOptions.niftiDataset ? 'NIfTI' : processor.config.formatLabel;
 		currentLoadDecodeInfo = null;
 		try {
 			const result = await processor.load(src, decodeOptions);
 			if (gen !== navigation.generation) { return; }
+			if (decodeOptions.niftiDataset) {
+				const scale = calibrationFromNifti(processor.metadata);
+				mouseHandler.setPhysicalPixelSize(scale ? { x: scale.pixelWidth, y: scale.pixelHeight, xUnit: scale.unit, yUnit: scale.unit } : null);
+			}
 			if (!canvasCanHold(result.canvas.width, result.canvas.height)) {
 				onImageError(tooLargeMessage(result.canvas.width, result.canvas.height));
 				return;
@@ -4542,7 +4547,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (npyProcessor._lastRaw) {
 			const r = npyProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 1;
-			formatLabel = 'NPY/NPZ';
+			formatLabel = currentLoadFormat === 'NIfTI' ? 'NIfTI' : 'NPY/NPZ';
 			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Dtype': r.dtype || 'n/a' };
 			data = r.data;
 		} else if (pfmProcessor._lastRaw) {
@@ -4612,7 +4617,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					currentLoadFormat === 'PFM' ? pfmProcessor :
 						currentLoadFormat === 'PPM/PGM' ? ppmProcessor :
 							currentLoadFormat === 'PNG/JPEG' ? pngProcessor :
-								currentLoadFormat === 'NPY/NPZ' ? npyProcessor :
+								currentLoadFormat === 'NPY/NPZ' || currentLoadFormat === 'NIfTI' ? npyProcessor :
 									currentLoadFormat === 'HDR' ? hdrProcessor :
 										currentLoadFormat === 'TGA' ? tgaProcessor :
 											currentLoadFormat === 'JPEG XL' ? jxlProcessor :
@@ -7268,6 +7273,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			mouseHandler.setGeoReference(tiffProcessor.geoReference);
 			updateTiffPageOverlay();
 		}
+		if (cache.label === 'NIfTI') {
+			const scale = calibrationFromNifti(npyProcessor.metadata);
+			mouseHandler.setPhysicalPixelSize(scale ? { x: scale.pixelWidth, y: scale.pixelHeight, xUnit: scale.unit, yUnit: scale.unit } : null);
+		}
 		if (resolveFormat(resourceUri, formatHint)?.kind === 'tiff') { registerTiffDataset(); }
 		if (resolveFormat(resourceUri, formatHint)?.kind === 'dicom') { registerDicomDataset(); }
 		installCachedPlaceholder(cache.snapshot.width, cache.snapshot.height);
@@ -7419,7 +7428,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'png') {
 			handleImageLoad(pngProcessor, 'PNG/JPEG', uri, gen);
 		} else if (format?.kind === 'npy') {
-			handleScientificArray(npyProcessor, uri, gen, planeOptions || planeSelection);
+			handleScientificArray(npyProcessor, uri, gen, { ...(planeOptions || planeSelection), niftiDataset: /\.nii(?:\.gz)?(?:[?#]|$)/i.test(resourceUri) });
 		} else if (format?.kind === 'hdr') {
 			handleImageLoad(hdrProcessor, 'HDR', uri, gen);
 		} else if (format?.kind === 'tga') {

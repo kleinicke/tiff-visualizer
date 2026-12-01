@@ -2275,3 +2275,5 @@ mod raw_range_tests {
 /// Indexed NumPy arrays with cached member inflation and selected-plane decoding.
 #[cfg(feature = "npy")]
 pub use formats::numpy_dataset::NumpyDataset;
+#[cfg(feature = "npy")]
+pub use formats::nifti::NiftiDataset;

@@ -66,7 +66,7 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'pfm', label: 'PFM', extensions: ['pfm'] },
 	{ kind: 'netpbm', label: 'NetPBM', extensions: ['ppm', 'pgm', 'pbm'] },
 	{ kind: 'png', label: 'PNG/JPEG', extensions: ['png', 'jpg', 'jpeg'] },
-	{ kind: 'npy', label: 'NumPy', extensions: ['npy', 'npz'] },
+	{ kind: 'npy', label: 'NumPy / NIfTI', extensions: ['npy', 'npz', 'nii'] },
 	{ kind: 'hdr', label: 'Radiance HDR', extensions: ['hdr'] },
 	{ kind: 'sgi', label: 'SGI RGB', extensions: ['rgb', 'rgba', 'sgi', 'bw'] },
 	{ kind: 'tga', label: 'TGA', extensions: ['tga'] },
@@ -147,6 +147,8 @@ export function resolveFormat(path: string, formatHint?: string): FormatEntry | 
 			|| FORMATS.find(entry => entry.kind === normalizedHint);
 		if (hinted) { return hinted; }
 	}
+	const pathname = path.split(/[?#]/, 1)[0].toLowerCase();
+	if (pathname.endsWith('.nii.gz')) { return BY_EXTENSION.get('nii') || null; }
 	const extension = extensionOf(path);
 	if (!extension) {
 		return FORMATS.find(entry => entry.kind === 'dicom') || null;

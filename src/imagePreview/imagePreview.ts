@@ -1277,7 +1277,7 @@ export class ImagePreview extends MediaPreview {
 		const isPpm = lower.endsWith('.ppm') || lower.endsWith('.pgm') || lower.endsWith('.pbm');
 		const isPng = lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg');
 		const isPfm = lower.endsWith('.pfm');
-		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz');
+		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower);
 		const isExr = lower.endsWith('.exr');
 		const isHdr = lower.endsWith('.hdr');
 		const isTga = lower.endsWith('.tga');
@@ -1387,7 +1387,7 @@ export class ImagePreview extends MediaPreview {
 			nonce,
 		};
 		const warmFastRawDecoder = lower.endsWith('.ppm') || isPfm || lower.endsWith('.npy');
-		const warmGeneralDecoder = isTiff || lower.endsWith('.npz') || isExr || isHdr || isScientificArray;
+		const warmGeneralDecoder = isTiff || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower) || isExr || isHdr || isScientificArray;
 		const warmDecoderUri = isLayeredDocument ? layeredDecodeWorkerUri : warmFastRawDecoder ? fastRawWorkerUri : warmGeneralDecoder ? decodeWorkerUri : null;
 		const warmDecoderBundleName = !warmDecoderUri ? null : isLayeredDocument ? 'layeredDecodeWorker.bundle.js'
 			: warmFastRawDecoder ? 'fastRawWorker.bundle.js' : 'decodeWorker.bundle.js';
@@ -1854,7 +1854,7 @@ export class ImagePreview extends MediaPreview {
 		}
 		// CZI, ND2 and LIF are absent: the page reads only the parts of them a
 		// plane needs (czi-source.ts, ranged-source.ts), never the whole file.
-		return /\.(?:ppm|pgm|pbm|pfm|npy|npz|exr|hdr|tga)$/.test(lower)
+		return /\.(?:ppm|pgm|pbm|pfm|npy|npz|nii(?:\.gz)?|exr|hdr|tga)$/.test(lower)
 			|| /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|dcm|dicom|nc|cdf|sdt)$/.test(lower)
 			|| /\.(?:jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc)$/.test(lower)
 			|| /\.(?:ora|kra|psd|psb|xcf|afphoto|af)$/.test(lower);

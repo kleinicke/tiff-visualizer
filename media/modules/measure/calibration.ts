@@ -287,6 +287,28 @@ export function calibrationFromKnownDistance(
 	};
 }
 
+/** Use NIfTI spatial units and voxel geometry only when the two displayed axes
+ * are orthogonal; the measurement model cannot represent shear. */
+export function calibrationFromNifti(metadata: any): Calibration | null {
+	if (!metadata || !['m', 'mm', 'µm'].includes(metadata.spatialUnit)) { return null; }
+	const spacing = metadata.spacing;
+	if (!Array.isArray(spacing) || spacing.length < 2) { return null; }
+	let x = Number(spacing[0]), y = Number(spacing[1]);
+	let z = Number(spacing[2]);
+	const a = metadata.voxelToWorld;
+	if (Array.isArray(a) && a.length === 12) {
+		const vx = [Number(a[0]), Number(a[4]), Number(a[8])];
+		const vy = [Number(a[1]), Number(a[5]), Number(a[9])];
+		x = Math.hypot(...vx); y = Math.hypot(...vy);
+		z = Math.hypot(Number(a[2]), Number(a[6]), Number(a[10]));
+		const dot = vx[0] * vy[0] + vx[1] * vy[1] + vx[2] * vy[2];
+		if (!Number.isFinite(dot) || Math.abs(dot) > 1e-5 * x * y) { return null; }
+	}
+	if (!(x > 0) || !(y > 0) || !Number.isFinite(x) || !Number.isFinite(y)) { return null; }
+	return { pixelWidth: x, pixelHeight: y, pixelDepth: z > 0 && Number.isFinite(z) ? z : undefined,
+		unit: metadata.spatialUnit, origin: 'nifti' };
+}
+
 /** Human-readable one-line description, for the panel and for exports. */
 export function describeCalibration(calibration: Calibration): string {
 	if (calibration.origin === 'none') { return 'Uncalibrated — measurements are in pixels.'; }
@@ -299,6 +321,7 @@ export function describeCalibration(calibration: Calibration): string {
 			: calibration.origin === 'dicom' ? 'from DICOM Pixel Spacing'
 				: calibration.origin === 'dicom-detector' ? 'from DICOM Imager Pixel Spacing (detector plane)'
 					: calibration.origin === 'czi' ? 'from CZI scaling metadata'
+						: calibration.origin === 'nifti' ? 'from NIfTI voxel geometry'
 						: calibration.origin === 'imported' ? 'from the ROI file'
 						: 'set manually';
 	return `${size} (${sourceLabel})`;

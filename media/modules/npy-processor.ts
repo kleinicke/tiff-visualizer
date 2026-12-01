@@ -134,7 +134,7 @@ export class NpyProcessor {
             throw error;
         }
         if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
-        this._workerCachedSource = parsed.metadata?.arrays ? src : '';
+        this._workerCachedSource = parsed.metadata?.arrays || decodeOptions.niftiDataset ? src : '';
         this.metadata = parsed.metadata || {};
         const { data, width, height, metadata, numericDomain, channels, stats } = parsed;
         // The numpy dtype string (e.g. "<f4") is user-visible display info,
@@ -154,7 +154,7 @@ export class NpyProcessor {
         canvas.height = height;
 
         // Send format info BEFORE rendering (for deferred rendering)
-        this._postFormatInfo(width, height, 'NPY/NPZ');
+        this._postFormatInfo(width, height, decodeOptions.niftiDataset ? 'NIfTI' : 'NPY/NPZ');
         if (this._isInitialLoad) {
             this._pendingRenderData = { data, width, height };
             // Return placeholder

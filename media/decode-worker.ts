@@ -18,7 +18,7 @@
 
 import './modules/worker-shims.js';
 import parseHdr from 'parse-hdr';
-import initTiffWasm, { decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_fast, exr_zip_f32_plan, decode_fits_fast, decode_hdr_fast, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, tiff_float_strip_plan, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_fast, exr_zip_f32_plan, decode_fits_fast, decode_hdr_fast, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
 // few KB of bundle; the ~2.2 MB payload is fetched by `initJxlWasm` below only
 // for standalone JXL worker jobs. Embedded JXL takes the main-thread module
@@ -808,7 +808,7 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 			if (options?.numpyDataset) {
 				if (!numpyDataset || numpyDataset.key !== options.sourceCacheKey) {
 					numpyDataset?.decoder.free();
-					numpyDataset = { key: options.sourceCacheKey, decoder: new NumpyDataset(new Uint8Array(buffer)) };
+					numpyDataset = { key: options.sourceCacheKey, decoder: options.niftiDataset ? new NiftiDataset(new Uint8Array(buffer)) : new NumpyDataset(new Uint8Array(buffer)) };
 				}
 				return decodeNumpySelectedWithWasm(json => numpyDataset!.decoder.decode(json), options, 'worker');
 			}
@@ -898,7 +898,7 @@ function collectTransferables(value: any, buffers: Set<ArrayBuffer> = new Set(),
  * the user steps Z, and refetching plus re-transferring it dominates the decode
  * itself. Only one entry is kept, so a different file simply evicts it.
  */
-let numpyDataset: { key: string, decoder: NumpyDataset } | null = null;
+let numpyDataset: { key: string, decoder: NumpyDataset | NiftiDataset } | null = null;
 let sourceCache: { key: string, buffer: ArrayBuffer } | null = null;
 let tiffRegionDecoder: { key: string, decoder: TiffRegionDecoder } | null = null;
 

@@ -1790,6 +1790,22 @@ pub fn decode_sgi_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 
 /// Persistent NumPy source: index once, inflate the active member once.
 #[wasm_bindgen]
+pub struct NiftiDataset {
+    inner: core::NiftiDataset,
+}
+#[wasm_bindgen]
+impl NiftiDataset {
+    #[wasm_bindgen(constructor)]
+    pub fn new(data: &[u8]) -> Result<NiftiDataset, JsValue> {
+        prepare();
+        Ok(Self { inner: core::NiftiDataset::new(data.to_vec()).map_err(js_error)? })
+    }
+    pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, JsValue> {
+        self.inner.decode(options_json).map(Into::into).map_err(js_error)
+    }
+}
+
+#[wasm_bindgen]
 pub struct NumpyDataset {
     inner: core::NumpyDataset,
 }
