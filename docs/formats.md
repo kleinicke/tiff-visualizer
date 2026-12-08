@@ -62,7 +62,7 @@ Compression: none, LZW, Deflate, PackBits, Zstd, LZMA, LERC (including GDAL's
 LERC_DEFLATE and LERC_ZSTD), PNG-in-TIFF, JPEG, JPEG 2000 (including the
 Aperio 33003/33004/33005 codes slide scanners write), JPEG XR (34934, and the
 22610 code Hamamatsu NDPI files use), JPEG XL (50002), WebP, and CCITT Group 3/4 and Modified
-Huffman fax. Every one of these is decoded in pure Rust, so they
+Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so they
 work the same in VS Code Web as on the desktop. LERC is lossy when it was
 written that way; the decoder reproduces the reconstruction its own encoder
 defines, and pixels a LERC blob marks invalid read as zero. JPEG 2000 decodes

@@ -18,7 +18,7 @@ use cmyk::convert_cmyk_to_rgb;
 pub(crate) use cmyk::convert_cmyk_u8_to_rgb;
 use codecs::{
     decode_ccitt, decode_jpeg_ycbcr, decode_palette, decode_sgilog, decode_ycbcr_subsampled,
-    unpack_bilevel,
+    unpack_bilevel, CcittLayout,
 };
 use orientation::{apply_orientation, TiffOrientation};
 use strips::{
@@ -323,21 +323,44 @@ pub(crate) fn decode_tiff_impl(
     // 4 (Group 4 / T.6). The tiff crate only decodes Group 4, so route all of
     // them through hayro-ccitt, which understands the TIFF encoding options.
     if compression == 2 || compression == 3 || compression == 4 {
+        // Every strip or tile is an independent CCITT stream. A tiled page
+        // (TIFF 6.0 section 15) carries TileOffsets/TileByteCounts instead of
+        // the strip tags; libtiff and Pillow both write and read that layout.
+        let tiled = tile_width > 0 && tile_length > 0;
+        let (offsets_tag, counts_tag, offsets_name, counts_name) = if tiled {
+            (
+                tiff::tags::Tag::TileOffsets,
+                tiff::tags::Tag::TileByteCounts,
+                "TileOffsets",
+                "TileByteCounts",
+            )
+        } else {
+            (
+                tiff::tags::Tag::StripOffsets,
+                tiff::tags::Tag::StripByteCounts,
+                "StripOffsets",
+                "StripByteCounts",
+            )
+        };
         let offsets = decoder
-            .get_tag_u64_vec(tiff::tags::Tag::StripOffsets)
-            .map_err(|e| DecodeError::new(format!("CCITT: missing StripOffsets: {}", e)))?;
+            .get_tag_u64_vec(offsets_tag)
+            .map_err(|e| DecodeError::new(format!("CCITT: missing {}: {}", offsets_name, e)))?;
         let counts = decoder
-            .get_tag_u64_vec(tiff::tags::Tag::StripByteCounts)
-            .map_err(|e| DecodeError::new(format!("CCITT: missing StripByteCounts: {}", e)))?;
+            .get_tag_u64_vec(counts_tag)
+            .map_err(|e| DecodeError::new(format!("CCITT: missing {}: {}", counts_name, e)))?;
         // FillOrder defaults to 1 (MSB first); T4Options (tag 292) defaults to 0.
         let fill_order = decoder.get_tag_u32(tiff::tags::Tag::FillOrder).unwrap_or(1);
         let t4_options = decoder
             .get_tag_u32(tiff::tags::Tag::Unknown(292))
             .unwrap_or(0);
-        // Each strip is an independent CCITT stream; default to a single strip.
-        let rows_per_strip = decoder
-            .get_tag_u32(tiff::tags::Tag::RowsPerStrip)
-            .unwrap_or(height);
+        let layout = if tiled {
+            CcittLayout::Tiles {
+                tile_width,
+                tile_length,
+            }
+        } else {
+            CcittLayout::Strips
+        };
         let mut result = decode_ccitt(
             data,
             width,
@@ -351,6 +374,7 @@ pub(crate) fn decode_tiff_impl(
             fill_order,
             t4_options,
             rows_per_strip,
+            layout,
             orientation,
         )?;
         result.all_tags_json = extract_page_tags_json(data, page_index);
@@ -1268,5 +1292,45 @@ mod tests {
         assert_eq!(decoded.data, pixels);
         assert!(decoded.all_tags_json.contains("\"name\":\"FillOrder\""));
         assert!(decoded.all_tags_json.contains("\"value\":\"2\""));
+    }
+
+    /// Tiled CCITT pages (written by libtiff's `tiffcp -t -w 256 -l 256`,
+    /// see `scripts/make-ccitt-tiled-testdata.py`) decode each tile as its own
+    /// fax stream. The 600x340 image leaves partial edge tiles on the right and
+    /// bottom, which must be cropped to match the uncompressed reference.
+    #[test]
+    fn tiled_ccitt_matches_uncompressed_reference() {
+        let read = |name: &str| std::fs::read(format!("../../test-samples/{name}")).unwrap();
+        let reference = decode_tiff_impl(&read("ccitt_tiled_ref.tif"), true, 0).unwrap();
+        assert_eq!((reference.width, reference.height), (600, 340));
+        assert!(reference.data.contains(&0) && reference.data.contains(&255));
+
+        for (name, compression) in [
+            ("ccitt_tiled_g4.tif", 4),
+            ("ccitt_tiled_g3_2d.tif", 3),
+            ("ccitt_tiled_g4_lsb.tif", 4),
+            ("ccitt_tiled_g3_1d_miniswhite.tif", 3),
+        ] {
+            let decoded =
+                decode_tiff_impl(&read(name), true, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(decoded.compression, compression, "{name}");
+            assert_eq!(
+                (decoded.width, decoded.height, decoded.channels),
+                (600, 340, 1),
+                "{name}"
+            );
+            assert_eq!(
+                (decoded.tile_width, decoded.tile_length, decoded.tile_count),
+                (256, 256, 6),
+                "{name}"
+            );
+            // Same geometry report as the main path for a tiled page.
+            assert_eq!(
+                (decoded.rows_per_strip, decoded.strip_count),
+                (340, 0),
+                "{name}"
+            );
+            assert!(decoded.data == reference.data, "{name}: pixels differ");
+        }
     }
 }
