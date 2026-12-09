@@ -6,8 +6,7 @@ pub fn convert_u16_to_bytes_simd(data: &[u16]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(data.len() * 2);
 
     // Process 8 u16s at a time (128-bit SIMD)
-    let chunks = data.chunks_exact(8);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = data.as_chunks::<8>();
 
     for chunk in chunks {
         let simd = u16x8::new([
@@ -299,8 +298,8 @@ pub(crate) fn finite_range_mono_f32(data: &[f32]) -> (f32, f32, usize) {
     let mut mins = [f32::INFINITY; LANES];
     let mut maxs = [f32::NEG_INFINITY; LANES];
     let mut finite = [0u32; LANES];
-    let mut blocks = data.chunks_exact(LANES);
-    for block in &mut blocks {
+    let (blocks, tail) = data.as_chunks::<LANES>();
+    for block in blocks {
         for lane in 0..LANES {
             let value = block[lane];
             let is_finite = value.to_bits() & EXPONENT != EXPONENT;
@@ -322,7 +321,7 @@ pub(crate) fn finite_range_mono_f32(data: &[f32]) -> (f32, f32, usize) {
             max = maxs[lane];
         }
     }
-    for &value in blocks.remainder() {
+    for &value in tail {
         if value.is_finite() {
             count += 1;
             if value < min {

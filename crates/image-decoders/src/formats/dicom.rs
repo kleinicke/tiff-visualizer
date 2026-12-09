@@ -833,7 +833,7 @@ fn encapsulated_fragments(
         if first {
             // Basic Offset Table: 32-bit offsets of each frame's first
             // fragment, measured from the end of this item.
-            for chunk in data[start..end].chunks_exact(4) {
+            for chunk in data[start..end].as_chunks::<4>().0 {
                 offset_table.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
             }
             first = false;

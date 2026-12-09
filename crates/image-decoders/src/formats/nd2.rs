@@ -127,7 +127,7 @@ impl Lv {
 fn utf16_at(data: &[u8], offset: usize, units: usize) -> Result<String, DecodeError> {
     let bytes = get_slice(data, offset, mul(units, 2)?, "ND2 metadata name")?;
     let mut code_units = Vec::with_capacity(units);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let unit = u16::from_le_bytes([pair[0], pair[1]]);
         if unit == 0 {
             break;

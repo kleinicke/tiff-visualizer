@@ -1798,10 +1798,15 @@ impl NiftiDataset {
     #[wasm_bindgen(constructor)]
     pub fn new(data: &[u8]) -> Result<NiftiDataset, JsValue> {
         prepare();
-        Ok(Self { inner: core::NiftiDataset::new(data.to_vec()).map_err(js_error)? })
+        Ok(Self {
+            inner: core::NiftiDataset::new(data.to_vec()).map_err(js_error)?,
+        })
     }
     pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, JsValue> {
-        self.inner.decode(options_json).map(Into::into).map_err(js_error)
+        self.inner
+            .decode(options_json)
+            .map(Into::into)
+            .map_err(js_error)
     }
 }
 

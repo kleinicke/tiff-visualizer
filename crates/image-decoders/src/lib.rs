@@ -938,7 +938,9 @@ impl TiffResult {
             3 => {
                 // Already float32
                 self.data
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
                     .collect()
             }
@@ -2105,7 +2107,7 @@ fn raw_range_u8(raster: &[u8]) -> (f64, f64) {
 fn raw_range_u16_le(raster: &[u8]) -> (f64, f64) {
     let mut min = u16::MAX;
     let mut max = u16::MIN;
-    for pair in raster.chunks_exact(2) {
+    for pair in raster.as_chunks::<2>().0 {
         let value = u16::from_le_bytes([pair[0], pair[1]]);
         min = min.min(value);
         max = max.max(value);
@@ -2124,8 +2126,8 @@ fn raw_range_f32_le(raster: &[u8]) -> (f64, f64) {
     const LANES: usize = 8;
     let mut mins = [f32::INFINITY; LANES];
     let mut maxs = [f32::NEG_INFINITY; LANES];
-    let mut blocks = raster.chunks_exact(4 * LANES);
-    for block in &mut blocks {
+    let (blocks, tail) = raster.as_chunks::<{ 4 * LANES }>();
+    for block in blocks {
         for lane in 0..LANES {
             let at = lane * 4;
             let value =
@@ -2148,7 +2150,7 @@ fn raw_range_f32_le(raster: &[u8]) -> (f64, f64) {
             max = maxs[lane];
         }
     }
-    for sample in blocks.remainder().chunks_exact(4) {
+    for sample in tail.as_chunks::<4>().0 {
         let value = f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
         if value < min {
             min = value;
@@ -2160,7 +2162,7 @@ fn raw_range_f32_le(raster: &[u8]) -> (f64, f64) {
     if min.is_infinite() || max.is_infinite() {
         min = f32::INFINITY;
         max = f32::NEG_INFINITY;
-        for sample in raster.chunks_exact(4) {
+        for sample in raster.as_chunks::<4>().0 {
             let value = f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
             if value.is_finite() {
                 if value < min {
@@ -2272,8 +2274,8 @@ mod raw_range_tests {
     }
 }
 
+#[cfg(feature = "npy")]
+pub use formats::nifti::NiftiDataset;
 /// Indexed NumPy arrays with cached member inflation and selected-plane decoding.
 #[cfg(feature = "npy")]
 pub use formats::numpy_dataset::NumpyDataset;
-#[cfg(feature = "npy")]
-pub use formats::nifti::NiftiDataset;

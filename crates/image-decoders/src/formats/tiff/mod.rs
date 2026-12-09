@@ -87,11 +87,7 @@ pub(crate) fn finalize_decode_bytes(
         return (data, width, height, channels);
     }
     let pixel_count = (width as usize) * (height as usize);
-    let bytes_per_pixel = if pixel_count > 0 {
-        data.len() / pixel_count
-    } else {
-        0
-    };
+    let bytes_per_pixel = data.len().checked_div(pixel_count).unwrap_or(0);
     if bytes_per_pixel == 0 {
         return (data, width, height, channels);
     }
@@ -771,11 +767,7 @@ pub(crate) fn decode_tiff_impl(
         (width, height)
     } else if !data_bytes.is_empty() {
         let pixel_count = (width as usize) * (height as usize);
-        let bytes_per_pixel = if pixel_count > 0 {
-            data_bytes.len() / pixel_count
-        } else {
-            0
-        };
+        let bytes_per_pixel = data_bytes.len().checked_div(pixel_count).unwrap_or(0);
         if bytes_per_pixel > 0 {
             let (oriented, w, h) = apply_orientation(
                 &data_bytes,

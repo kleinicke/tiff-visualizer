@@ -96,7 +96,9 @@ pub(crate) fn try_decode_uncompressed_strips(
         (1, 8) => DecodingResult::U8(raster),
         (1, 16) => {
             let values = raster
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|b| {
                     if little_endian {
                         u16::from_le_bytes([b[0], b[1]])
@@ -109,7 +111,9 @@ pub(crate) fn try_decode_uncompressed_strips(
         }
         (1, 32) => {
             let values = raster
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|b| {
                     if little_endian {
                         u32::from_le_bytes([b[0], b[1], b[2], b[3]])
@@ -123,7 +127,9 @@ pub(crate) fn try_decode_uncompressed_strips(
         (2, 8) => DecodingResult::I8(raster.into_iter().map(|v| v as i8).collect()),
         (2, 16) => {
             let values = raster
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|b| {
                     if little_endian {
                         i16::from_le_bytes([b[0], b[1]])
@@ -136,7 +142,9 @@ pub(crate) fn try_decode_uncompressed_strips(
         }
         (2, 32) => {
             let values = raster
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|b| {
                     if little_endian {
                         i32::from_le_bytes([b[0], b[1], b[2], b[3]])
@@ -149,7 +157,9 @@ pub(crate) fn try_decode_uncompressed_strips(
         }
         (3, 32) => {
             let values = raster
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|b| {
                     if little_endian {
                         f32::from_le_bytes([b[0], b[1], b[2], b[3]])
@@ -162,7 +172,9 @@ pub(crate) fn try_decode_uncompressed_strips(
         }
         (3, 64) => {
             let values = raster
-                .chunks_exact(8)
+                .as_chunks::<8>()
+                .0
+                .iter()
                 .map(|b| {
                     if little_endian {
                         f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
@@ -491,7 +503,7 @@ fn decode_png_block(
         .map_err(|e| DecodeError::new(format!("{}: PNG decode failed: {}", context, e)))?;
     buffer.truncate(frame.buffer_size());
     if info.bits_per_sample == 16 && info.little_endian {
-        for pair in buffer.chunks_exact_mut(2) {
+        for pair in buffer.as_chunks_mut::<2>().0 {
             pair.swap(0, 1);
         }
     }
@@ -635,7 +647,7 @@ fn decode_jpeg2000_block(
     // The crate returns native little-endian samples; a big-endian TIFF wants
     // them the other way round.
     if raw.bytes_per_sample == 2 && !info.little_endian {
-        for pair in data.chunks_exact_mut(2) {
+        for pair in data.as_chunks_mut::<2>().0 {
             pair.swap(0, 1);
         }
     }
@@ -2379,14 +2391,18 @@ pub(crate) fn try_decode_float_predictor_strips(
     Ok(Some(if bits_per_sample == 32 {
         DecodingResult::F32(
             raster
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                 .collect(),
         )
     } else {
         DecodingResult::F64(
             raster
-                .chunks_exact(8)
+                .as_chunks::<8>()
+                .0
+                .iter()
                 .map(|b| f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
                 .collect(),
         )

@@ -1,0 +1,6 @@
+# One compiler for local builds, contributors and CI: the WASM modules in
+# media/wasm are committed, and Clippy runs with warnings as errors.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown"]

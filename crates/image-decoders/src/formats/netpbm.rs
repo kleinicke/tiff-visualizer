@@ -236,7 +236,7 @@ pub(crate) fn decode_ppm_impl(
         if use16bit {
             let mut out = vec![0u16; total_values];
             let raster = &data[offset..offset + expected_bytes];
-            for (slot, bytes) in out.iter_mut().zip(raster.chunks_exact(2)) {
+            for (slot, bytes) in out.iter_mut().zip(raster.as_chunks::<2>().0) {
                 *slot = u16::from_be_bytes([bytes[0], bytes[1]]);
             }
             pixel_data = PixelData::U16(out);

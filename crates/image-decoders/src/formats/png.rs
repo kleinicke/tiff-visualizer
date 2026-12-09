@@ -142,18 +142,28 @@ pub(crate) fn decode_png_rgba8_impl(data: &[u8]) -> Result<PngRgba8, DecodeError
     match frame.color_type {
         png::ColorType::Rgba => out.copy_from_slice(take(4)?),
         png::ColorType::Rgb => {
-            for (pixel, rgb) in out.chunks_exact_mut(4).zip(take(3)?.chunks_exact(3)) {
+            for (pixel, rgb) in out
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(take(3)?.as_chunks::<3>().0)
+            {
                 pixel[..3].copy_from_slice(rgb);
                 pixel[3] = 255;
             }
         }
         png::ColorType::GrayscaleAlpha => {
-            for (pixel, ga) in out.chunks_exact_mut(4).zip(take(2)?.chunks_exact(2)) {
+            for (pixel, ga) in out
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(take(2)?.as_chunks::<2>().0)
+            {
                 pixel.copy_from_slice(&[ga[0], ga[0], ga[0], ga[1]]);
             }
         }
         png::ColorType::Grayscale => {
-            for (pixel, &gray) in out.chunks_exact_mut(4).zip(take(1)?) {
+            for (pixel, &gray) in out.as_chunks_mut::<4>().0.iter_mut().zip(take(1)?) {
                 pixel.copy_from_slice(&[gray, gray, gray, 255]);
             }
         }

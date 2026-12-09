@@ -116,7 +116,7 @@ impl RgbaLayerCompositor {
             .isolated
             .as_mut()
             .ok_or_else(|| JsValue::from_str("No active isolated layer surface"))?;
-        for (pixel_index, pixel) in surface.chunks_exact_mut(4).enumerate() {
+        for (pixel_index, pixel) in surface.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let x = pixel_index as u32 % canvas_width;
             let y = pixel_index as u32 / canvas_width;
             let factor = Self::mask_factor(
@@ -156,8 +156,10 @@ impl RgbaLayerCompositor {
             .as_mut()
             .ok_or_else(|| JsValue::from_str("No active isolated layer surface"))?;
         for (pixel_index, (output, before)) in adjusted
-            .chunks_exact_mut(4)
-            .zip(original.chunks_exact(4))
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(original.as_chunks::<4>().0)
             .enumerate()
         {
             let x = pixel_index as u32 % canvas_width;
@@ -540,8 +542,15 @@ impl RgbaLayerCompositor {
     ) -> Result<(), JsValue> {
         let mut surface = RgbaLayerCompositor::new(self.width, self.height, self.type_max)?;
         surface.add_u8(source, width, height, offset_x, offset_y, 1.0, 0)?;
-        self.isolated_clip_alpha =
-            Some(surface.data.chunks_exact(4).map(|pixel| pixel[3]).collect());
+        self.isolated_clip_alpha = Some(
+            surface
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|pixel| pixel[3])
+                .collect(),
+        );
         self.isolated = Some(surface.data);
         Ok(())
     }
@@ -566,8 +575,15 @@ impl RgbaLayerCompositor {
             1.0,
             0,
         )?;
-        self.isolated_clip_alpha =
-            Some(surface.data.chunks_exact(4).map(|pixel| pixel[3]).collect());
+        self.isolated_clip_alpha = Some(
+            surface
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|pixel| pixel[3])
+                .collect(),
+        );
         self.isolated = Some(surface.data);
         Ok(())
     }
@@ -592,8 +608,15 @@ impl RgbaLayerCompositor {
             1.0,
             0,
         )?;
-        self.isolated_clip_alpha =
-            Some(surface.data.chunks_exact(4).map(|pixel| pixel[3]).collect());
+        self.isolated_clip_alpha = Some(
+            surface
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|pixel| pixel[3])
+                .collect(),
+        );
         self.isolated = Some(surface.data);
         Ok(())
     }
@@ -768,7 +791,7 @@ impl RgbaLayerCompositor {
         if amount <= 0.0 {
             return Ok(());
         }
-        for pixel in surface.chunks_exact_mut(4) {
+        for pixel in surface.as_chunks_mut::<4>().0 {
             if pixel[3] <= 0.0 {
                 continue;
             }
@@ -807,7 +830,7 @@ impl RgbaLayerCompositor {
         if amount <= 0.0 {
             return Ok(());
         }
-        for pixel in surface.chunks_exact_mut(4) {
+        for pixel in surface.as_chunks_mut::<4>().0 {
             if pixel[3] <= 0.0 || pixel[..3].iter().any(|value| !value.is_finite()) {
                 continue;
             }
@@ -863,7 +886,7 @@ impl RgbaLayerCompositor {
             return Ok(());
         }
         let centers = [0.0, 60.0, 120.0, 180.0, 240.0, 300.0];
-        for pixel in surface.chunks_exact_mut(4) {
+        for pixel in surface.as_chunks_mut::<4>().0 {
             if pixel[3] <= 0.0 || pixel[..3].iter().any(|value| !value.is_finite()) {
                 continue;
             }
@@ -923,7 +946,7 @@ impl RgbaLayerCompositor {
         if amount <= 0.0 {
             return Ok(());
         }
-        for pixel in surface.chunks_exact_mut(4) {
+        for pixel in surface.as_chunks_mut::<4>().0 {
             if pixel[3] <= 0.0 || pixel[..3].iter().any(|value| !value.is_finite()) {
                 continue;
             }
@@ -964,7 +987,7 @@ impl RgbaLayerCompositor {
             .ok_or_else(|| JsValue::from_str("No active isolated layer surface"))?;
         let opacity = opacity.clamp(0.0, 1.0);
         let value_scale = self.type_max / source_type_max;
-        for (pixel_index, output) in surface.chunks_exact_mut(4).enumerate() {
+        for (pixel_index, output) in surface.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let source_index = pixel_index * 4;
             let alpha_value = source[source_index + 3];
             let clip = clip_alpha[pixel_index] / self.type_max;
@@ -1195,7 +1218,7 @@ impl RgbaLayerCompositor {
                 .saturating_mul(self.height as usize)
                 .saturating_mul(channels as usize),
         );
-        for pixel in self.data.chunks_exact(4) {
+        for pixel in self.data.as_chunks::<4>().0 {
             if pixel[3] <= 0.0 {
                 for _ in 0..channels {
                     output.push(f32::NAN);
@@ -1423,7 +1446,7 @@ impl RgbaLayerCompositor {
     fn stats(&self) -> (f32, f32) {
         let mut minimum = f32::INFINITY;
         let mut maximum = f32::NEG_INFINITY;
-        for pixel in self.data.chunks_exact(4) {
+        for pixel in self.data.as_chunks::<4>().0 {
             if pixel[3] <= 0.0 {
                 continue;
             }

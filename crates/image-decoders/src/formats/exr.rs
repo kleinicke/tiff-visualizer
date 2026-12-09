@@ -373,18 +373,18 @@ pub(crate) fn decode_zip_f32_blocks_selected(
                 .skip(out_channel)
                 .step_by(out_channels);
             if kind == EXR_F16 {
-                for (target, sample) in targets.zip(plane.chunks_exact(2)) {
+                for (target, sample) in targets.zip(plane.as_chunks::<2>().0) {
                     *target =
                         exr::prelude::f16::from_bits(u16::from_le_bytes([sample[0], sample[1]]))
                             .to_f32();
                 }
             } else if kind == EXR_F32 {
-                for (target, sample) in targets.zip(plane.chunks_exact(4)) {
+                for (target, sample) in targets.zip(plane.as_chunks::<4>().0) {
                     *target = f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
                 }
             } else {
                 #[allow(clippy::cast_precision_loss)] // as decode_exr_impl converts integers
-                for (target, sample) in targets.zip(plane.chunks_exact(4)) {
+                for (target, sample) in targets.zip(plane.as_chunks::<4>().0) {
                     *target =
                         u32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]) as f32;
                 }

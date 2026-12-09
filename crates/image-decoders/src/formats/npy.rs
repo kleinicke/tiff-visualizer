@@ -260,7 +260,7 @@ pub(super) fn read_npy_samples(
                 );
             }
         } else {
-            for (slot, b) in out.iter_mut().zip(source.chunks_exact(4)) {
+            for (slot, b) in out.iter_mut().zip(source.as_chunks::<4>().0) {
                 *slot = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
             }
         }

@@ -207,7 +207,7 @@ fn decode_old_scanline(
             let (r, rest) = scanline.split_at_mut(width);
             let (g, rest) = rest.split_at_mut(width);
             let (b, e) = rest.split_at_mut(width);
-            for (x, pixel) in pixels.chunks_exact(4).enumerate() {
+            for (x, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
                 r[x] = pixel[0];
                 g[x] = pixel[1];
                 b[x] = pixel[2];
@@ -257,7 +257,9 @@ fn decode_old_scanline(
 /// Whether any pixel of a flat scanline is an old-style run marker.
 fn has_old_run(pixels: &[u8]) -> bool {
     pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|p| p[0] == 1 && p[1] == 1 && p[2] == 1)
 }
 

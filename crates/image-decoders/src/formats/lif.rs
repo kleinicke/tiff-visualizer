@@ -76,7 +76,9 @@ fn utf16_at(data: &SparseFile<'_>, offset: usize, units: usize) -> Result<String
     // first memory block's header, for a block name nothing is wasted.
     let bytes = data.slice_want(offset, len, len.saturating_add(HEADER_WANT), "LIF name")?;
     let code_units: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
         .collect();
     Ok(String::from_utf16_lossy(&code_units))

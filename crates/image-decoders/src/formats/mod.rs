@@ -59,9 +59,9 @@ pub(crate) mod netcdf;
 #[cfg(feature = "netpbm")]
 pub(crate) mod netpbm;
 #[cfg(feature = "npy")]
-pub(crate) mod npy;
-#[cfg(feature = "npy")]
 pub(crate) mod nifti;
+#[cfg(feature = "npy")]
+pub(crate) mod npy;
 #[cfg(feature = "npy")]
 pub(crate) mod numpy_dataset;
 #[cfg(feature = "pfm")]

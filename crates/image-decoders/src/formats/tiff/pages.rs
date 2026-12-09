@@ -96,10 +96,7 @@ pub fn page_directory(data: &[u8]) -> Vec<TiffPageInfo> {
 
     let mut pages: Vec<TiffPageInfo> = Vec::new();
     let mut index = 0u32;
-    loop {
-        let Ok((width, height)) = decoder.dimensions() else {
-            break;
-        };
+    while let Ok((width, height)) = decoder.dimensions() {
         let subfile_type = decoder.get_tag_u64(Tag::NewSubfileType).unwrap_or(0);
         let samples_per_pixel = decoder.get_tag_u64(Tag::SamplesPerPixel).unwrap_or(1) as u32;
         let sub_ifd_count = decoder

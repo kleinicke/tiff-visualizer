@@ -394,7 +394,7 @@ pub(crate) fn decode_fits_impl(data: &[u8]) -> Result<ScientificParsed, DecodeEr
                         // is exactly `zero + scale * v` here for every non-NaN
                         // (including -0 becoming +0), and NaN keeps the
                         // original arithmetic so its bits cannot change.
-                        for (dst, bytes) in out_row.iter_mut().zip(row.chunks_exact(4)) {
+                        for (dst, bytes) in out_row.iter_mut().zip(row.as_chunks::<4>().0) {
                             let v = f32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
                             // The general path's own f64 -> f32 conversion, so a
                             // NaN comes out with exactly the bits it did before.
@@ -404,7 +404,7 @@ pub(crate) fn decode_fits_impl(data: &[u8]) -> Result<ScientificParsed, DecodeEr
                         }
                         continue;
                     }
-                    for (dst, bytes) in out_row.iter_mut().zip(row.chunks_exact(4)) {
+                    for (dst, bytes) in out_row.iter_mut().zip(row.as_chunks::<4>().0) {
                         let stored =
                             f32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f64;
                         *dst = match blank {

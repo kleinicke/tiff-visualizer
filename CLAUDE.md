@@ -79,7 +79,8 @@ force whole-panel remounts merely to refresh a value. See `docs/SVELTE.md`.
 
 ## Routine checks
 
-Node 24 is pinned in `.nvmrc`; install dependencies at the repository root.
+Node 24 is pinned in `.nvmrc` and Rust in `rust-toolchain.toml` (CI uses both);
+install dependencies at the repository root.
 
 ```bash
 npm run compile:quick       # TS/Svelte bundles; uses existing WASM artifacts

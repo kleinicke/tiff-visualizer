@@ -496,7 +496,9 @@ impl NumpyDataset {
         } else if native_u16 {
             result.sample_kind = 2;
             result.data_u16 = bytes(samples, offset, count * 2)?
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|b| {
                     if header.dtype.starts_with('>') {
                         u16::from_be_bytes([b[0], b[1]])

@@ -1,0 +1,35 @@
+name: Rust
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  check:
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version-file: .nvmrc
+
+    # Installs the compiler, components and targets pinned in rust-toolchain.toml.
+    - name: Install Rust toolchain
+      run: rustup toolchain install
+
+    - name: Check formatting
+      run: npm run format:rust:check
+
+    - name: Clippy (native)
+      run: npm run lint:rust
+
+    - name: Clippy (wasm32)
+      run: npm run lint:rust:wasm
+
+    - name: Rust tests
+      run: cargo test --workspace --exclude jpegxr-wasm --all-features --locked
