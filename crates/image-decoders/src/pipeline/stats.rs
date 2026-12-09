@@ -1,31 +1,51 @@
-/// Convert u16 slice to little-endian bytes using SIMD
-#[inline]
-pub fn convert_u16_to_bytes_simd(data: &[u16]) -> Vec<u8> {
-    use wide::*;
-
-    let mut bytes = Vec::with_capacity(data.len() * 2);
-
-    // Process 8 u16s at a time (128-bit SIMD)
-    let (chunks, remainder) = data.as_chunks::<8>();
-
-    for chunk in chunks {
-        let simd = u16x8::new([
-            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-        ]);
-
-        let arr = simd.to_array();
-        for val in arr {
-            bytes.extend_from_slice(&val.to_le_bytes());
+macro_rules! le_bytes_fn {
+    ($(#[$doc:meta])* $name:ident, $t:ty) => {
+        $(#[$doc])*
+        #[must_use]
+        pub fn $name(data: &[$t]) -> Vec<u8> {
+            const WIDTH: usize = std::mem::size_of::<$t>();
+            let mut bytes = vec![0u8; data.len() * WIDTH];
+            let (chunks, _) = bytes.as_chunks_mut::<WIDTH>();
+            for (chunk, &value) in chunks.iter_mut().zip(data) {
+                *chunk = value.to_le_bytes();
+            }
+            bytes
         }
-    }
-
-    // Handle remainder
-    for &val in remainder {
-        bytes.extend_from_slice(&val.to_le_bytes());
-    }
-
-    bytes
+    };
 }
+
+// Fixed-width chunk stores compile to wide copies; a per-byte `extend` or a
+// `flat_map` over `to_le_bytes` is several times slower on large rasters.
+le_bytes_fn!(
+    /// Little-endian bytes of a `u16` raster.
+    u16_to_le_bytes,
+    u16
+);
+le_bytes_fn!(
+    /// Little-endian bytes of a `u32` raster.
+    u32_to_le_bytes,
+    u32
+);
+le_bytes_fn!(
+    /// Little-endian bytes of a `u64` raster.
+    u64_to_le_bytes,
+    u64
+);
+le_bytes_fn!(
+    /// Little-endian bytes of an `i16` raster.
+    i16_to_le_bytes,
+    i16
+);
+le_bytes_fn!(
+    /// Little-endian bytes of an `i32` raster.
+    i32_to_le_bytes,
+    i32
+);
+le_bytes_fn!(
+    /// Little-endian bytes of an `i64` raster.
+    i64_to_le_bytes,
+    i64
+);
 
 pub fn compute_stats_u8(data: &[u8]) -> (u8, u8) {
     let mut min = u8::MAX;

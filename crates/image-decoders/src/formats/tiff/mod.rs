@@ -12,7 +12,8 @@ pub(crate) mod tags;
 use crate::pipeline::stats::{
     compute_stats_f32, compute_stats_f64, compute_stats_i16, compute_stats_i32, compute_stats_i64,
     compute_stats_i8, compute_stats_u16, compute_stats_u32, compute_stats_u64, compute_stats_u8,
-    convert_u16_to_bytes_simd,
+    i16_to_le_bytes, i32_to_le_bytes, i64_to_le_bytes, u16_to_le_bytes, u32_to_le_bytes,
+    u64_to_le_bytes,
 };
 use crate::{demosaic, TiffResult};
 use cmyk::convert_cmyk_to_rgb;
@@ -611,7 +612,7 @@ pub(crate) fn decode_tiff_impl(
             };
             // SIMD-optimized byte conversion
             let pack_start = crate::time::now_ms();
-            let bytes = convert_u16_to_bytes_simd(&data);
+            let bytes = u16_to_le_bytes(&data);
             pack_time += crate::time::now_ms() - pack_start;
             (bytes, Vec::new(), 1u32, min, max)
         }
@@ -625,7 +626,7 @@ pub(crate) fn decode_tiff_impl(
                 (f64::NAN, f64::NAN)
             };
             let pack_start = crate::time::now_ms();
-            let bytes: Vec<u8> = data.iter().flat_map(|&v| v.to_le_bytes()).collect();
+            let bytes = u32_to_le_bytes(&data);
             pack_time += crate::time::now_ms() - pack_start;
             (bytes, Vec::new(), 1u32, min, max)
         }
@@ -639,7 +640,7 @@ pub(crate) fn decode_tiff_impl(
                 (f64::NAN, f64::NAN)
             };
             let pack_start = crate::time::now_ms();
-            let bytes: Vec<u8> = data.iter().flat_map(|&v| v.to_le_bytes()).collect();
+            let bytes = u64_to_le_bytes(&data);
             pack_time += crate::time::now_ms() - pack_start;
             (bytes, Vec::new(), 1u32, min, max)
         }
@@ -667,7 +668,7 @@ pub(crate) fn decode_tiff_impl(
                 (f64::NAN, f64::NAN)
             };
             let pack_start = crate::time::now_ms();
-            let bytes: Vec<u8> = data.iter().flat_map(|&v| v.to_le_bytes()).collect();
+            let bytes = i16_to_le_bytes(&data);
             pack_time += crate::time::now_ms() - pack_start;
             (bytes, Vec::new(), 2u32, min, max)
         }
@@ -681,7 +682,7 @@ pub(crate) fn decode_tiff_impl(
                 (f64::NAN, f64::NAN)
             };
             let pack_start = crate::time::now_ms();
-            let bytes: Vec<u8> = data.iter().flat_map(|&v| v.to_le_bytes()).collect();
+            let bytes = i32_to_le_bytes(&data);
             pack_time += crate::time::now_ms() - pack_start;
             (bytes, Vec::new(), 2u32, min, max)
         }
@@ -695,7 +696,7 @@ pub(crate) fn decode_tiff_impl(
                 (f64::NAN, f64::NAN)
             };
             let pack_start = crate::time::now_ms();
-            let bytes: Vec<u8> = data.iter().flat_map(|&v| v.to_le_bytes()).collect();
+            let bytes = i64_to_le_bytes(&data);
             pack_time += crate::time::now_ms() - pack_start;
             (bytes, Vec::new(), 2u32, min, max)
         }
@@ -720,10 +721,7 @@ pub(crate) fn decode_tiff_impl(
                 (f64::NAN, f64::NAN)
             };
             let pack_start = crate::time::now_ms();
-            let mut values = Vec::with_capacity(data.len());
-            for &val in &data {
-                values.push(val as f32);
-            }
+            let values: Vec<f32> = data.iter().map(|&val| val as f32).collect();
             pack_time += crate::time::now_ms() - pack_start;
             (Vec::new(), values, 3u32, min, max)
         }
