@@ -2696,7 +2696,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!hasPendingDeferred) {
 			scheduleVisiblePaintMeasurement();
 			clearCollectionLoadingState();
-			twoToneDownscale.watch(canvas);
+			twoToneDownscale.watch(canvas, canvas.classList.contains('pyramid-base')
+				&& tiffProcessor.pageDirectory.some((entry: TiffPageEntry) => entry.lineArt));
 		}
 
 		mouseHandler.addMouseListeners(imageElement);

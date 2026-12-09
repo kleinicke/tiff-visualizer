@@ -102,6 +102,12 @@ requires independently decodable blocks of at most 8 million pixels. Histograms,
 layer operations and exports based on the loaded raster use the preview;
 full-resolution streaming export is not provided by this loading mode.
 
+Fax scans too large for a browser canvas (more than 268 million pixels, or a
+side above 32,767) open the same way. This covers single-page CCITT TIFFs stored
+upright as tiles or strips of at most 8 million pixels each. The preview averages
+the source pixels, so thin lines turn grey instead of disappearing, and zooming
+in shows the original black and white pixels.
+
 ### JPEG XR
 
 Standalone `.jxr`, `.wdp` and `.hdp` files, decoded by the same Rust codec that

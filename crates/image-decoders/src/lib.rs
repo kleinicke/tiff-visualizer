@@ -1080,25 +1080,58 @@ pub fn decode_tiff_region(
     width: u32,
     height: u32,
 ) -> Result<formats::tiff::region::TiffRegionResult, DecodeError> {
+    let region = formats::tiff::region::TiffRegion {
+        x,
+        y,
+        width,
+        height,
+    };
+    if let Some(plan) = formats::tiff::bilevel::bilevel_plan(data, page_index) {
+        return plan.region(data, region);
+    }
     let plan = formats::tiff::float_strip_plan_for_page(data, page_index).ok_or_else(|| {
         DecodeError::new("Region decode: this file's layout is decoded as a whole image")
     })?;
-    formats::tiff::region::decode_region(
-        data,
-        &plan,
-        formats::tiff::region::TiffRegion {
-            x,
-            y,
-            width,
-            height,
-        },
-    )
+    formats::tiff::region::decode_region(data, &plan, region)
 }
 
-/// A bounded preview is available for large single-page scalar float TIFFs.
+/// Fax scans above either limit cannot be drawn on one browser canvas.
+#[cfg(feature = "tiff")]
+const MAX_CANVAS_PIXELS: u64 = 16_384 * 16_384;
+#[cfg(feature = "tiff")]
+const MAX_CANVAS_SIDE: u32 = 32_767;
+
+#[cfg(feature = "tiff")]
+fn halvings_to_fit(width: u32, height: u32, limit: u32) -> u32 {
+    let mut reduction = 2;
+    while width.div_ceil(reduction) > limit || height.div_ceil(reduction) > limit {
+        reduction *= 2;
+    }
+    reduction
+}
+
+/// The fax page to show as an overview with regions, and its reduction.
+#[cfg(feature = "tiff")]
+fn bilevel_preview(data: &[u8]) -> Option<(formats::tiff::bilevel::BilevelPlan, u32)> {
+    let plan = formats::tiff::bilevel::bilevel_plan(data, 0)?;
+    let too_large = u64::from(plan.width) * u64::from(plan.height) > MAX_CANVAS_PIXELS
+        || plan.width.max(plan.height) > MAX_CANVAS_SIDE;
+    if !too_large || tiff_page_count(data).ok() != Some(1) {
+        return None;
+    }
+    // Finer than for float images: text has to stay readable while zooming.
+    let reduction = halvings_to_fit(plan.width, plan.height, 8192);
+    Some((plan, reduction))
+}
+
+/// A bounded preview is available for large single-page scalar float TIFFs and
+/// for fax scans too large for a canvas.
 /// Keep this conservative: region decoding must preserve the native samples.
 #[cfg(feature = "tiff")]
 pub fn tiff_preview_reduction(data: &[u8]) -> u32 {
+    if let Some((_, reduction)) = bilevel_preview(data) {
+        return reduction;
+    }
     let Some(plan) = formats::tiff::float_strip_plan_for(data) else {
         return 0;
     };
@@ -1125,48 +1158,57 @@ pub fn tiff_preview_reduction(data: &[u8]) -> u32 {
     if block_width as u64 * block_height as u64 > 8_000_000 {
         return 0;
     }
-    let mut reduction = 2;
-    while plan.width.div_ceil(reduction) > 4096 || plan.height.div_ceil(reduction) > 4096 {
-        reduction *= 2;
-    }
-    reduction
+    halvings_to_fit(plan.width, plan.height, 4096)
 }
 
-/// Everything a bounded preview reports except its pixels and range, with the
-/// plan and reduction that produce them.
+/// What a preview takes from the file's layout.
 #[cfg(feature = "tiff")]
-fn tiff_preview_shell(
-    data: &[u8],
-) -> Result<(TiffResult, formats::tiff::strips::FloatStripPlan, u32), DecodeError> {
-    let reduction = tiff_preview_reduction(data);
-    if reduction == 0 {
-        return Err(DecodeError::new("TIFF has no bounded preview route"));
-    }
-    let plan = formats::tiff::float_strip_plan_for(data)
-        .ok_or_else(|| DecodeError::new("TIFF has no bounded preview route"))?;
-    let width = plan.width.div_ceil(reduction);
-    let height = plan.height.div_ceil(reduction);
+struct PreviewSource {
+    width: u32,
+    height: u32,
+    reduction: u32,
+    bits_per_sample: u32,
+    sample_format: u32,
+    compression: u32,
+    predictor: u32,
+    rows_per_strip: u32,
+    block_count: usize,
+    byte_count_total: u64,
+    byte_count_max: u64,
+    tile_width: u32,
+    tile_length: u32,
+    /// Black-and-white content, which the viewer keeps filtering when shrunk.
+    line_art: bool,
+}
+
+/// Everything a bounded preview reports except its pixels and range.
+#[cfg(feature = "tiff")]
+fn tiff_preview_shell(data: &[u8], source: &PreviewSource) -> Result<TiffResult, DecodeError> {
+    let reduction = source.reduction;
+    let width = source.width.div_ceil(reduction);
+    let height = source.height.div_ceil(reduction);
     let meta = formats::tiff::strip_metadata_for(data)?;
     let directory = format!(
-        "{},{{\"index\":1,\"width\":{},\"height\":{},\"samplesPerPixel\":1,\"kind\":\"overview\",\"parent\":0,\"reduction\":{},\"blockWidth\":{},\"blockHeight\":{},\"generated\":true}}]",
-        meta.page_directory_json.trim_end().trim_end_matches(']'), width, height, reduction, width, height
+        "{},{{\"index\":1,\"width\":{},\"height\":{},\"samplesPerPixel\":1,\"kind\":\"overview\",\"parent\":0,\"reduction\":{},\"blockWidth\":{},\"blockHeight\":{},\"generated\":true{}}}]",
+        meta.page_directory_json.trim_end().trim_end_matches(']'), width, height, reduction, width, height,
+        if source.line_art { ",\"lineArt\":true" } else { "" }
     );
-    let result = TiffResult {
+    Ok(TiffResult {
         width,
         height,
         channels: 1,
-        bits_per_sample: 32,
-        sample_format: 3,
-        compression: plan.compression,
-        predictor: plan.predictor,
+        bits_per_sample: source.bits_per_sample,
+        sample_format: source.sample_format,
+        compression: source.compression,
+        predictor: source.predictor,
         photometric_interpretation: 1,
         planar_configuration: 1,
-        rows_per_strip: plan.rows_per_strip,
-        strip_count: u32::try_from(plan.offsets.len()).unwrap_or(u32::MAX),
-        strip_byte_count_total: plan.counts.iter().sum(),
-        strip_byte_count_max: *plan.counts.iter().max().unwrap_or(&0),
-        tile_width: plan.tile_width,
-        tile_length: plan.tile_length,
+        rows_per_strip: source.rows_per_strip,
+        strip_count: u32::try_from(source.block_count).unwrap_or(u32::MAX),
+        strip_byte_count_total: source.byte_count_total,
+        strip_byte_count_max: source.byte_count_max,
+        tile_width: source.tile_width,
+        tile_length: source.tile_length,
         tile_count: 0,
         direct_decode: false,
         data: Vec::new(),
@@ -1182,8 +1224,67 @@ fn tiff_preview_shell(
         ome_xml: meta.ome_xml,
         geo_json: meta.geo_json,
         page_directory_json: directory,
+    })
+}
+
+/// The shell of a float preview with the plan that produces its pixels.
+#[cfg(feature = "tiff")]
+fn float_preview_shell(
+    data: &[u8],
+) -> Result<(TiffResult, formats::tiff::strips::FloatStripPlan, u32), DecodeError> {
+    let no_route = || DecodeError::new("TIFF has no bounded preview route");
+    let reduction = tiff_preview_reduction(data);
+    if reduction == 0 {
+        return Err(no_route());
+    }
+    let plan = formats::tiff::float_strip_plan_for(data).ok_or_else(no_route)?;
+    let source = PreviewSource {
+        width: plan.width,
+        height: plan.height,
+        reduction,
+        bits_per_sample: 32,
+        sample_format: 3,
+        compression: plan.compression,
+        predictor: plan.predictor,
+        rows_per_strip: plan.rows_per_strip,
+        block_count: plan.offsets.len(),
+        byte_count_total: plan.counts.iter().sum(),
+        byte_count_max: *plan.counts.iter().max().unwrap_or(&0),
+        tile_width: plan.tile_width,
+        tile_length: plan.tile_length,
+        line_art: false,
     };
-    Ok((result, plan, reduction))
+    Ok((tiff_preview_shell(data, &source)?, plan, reduction))
+}
+
+#[cfg(feature = "tiff")]
+fn bilevel_preview_shell(
+    data: &[u8],
+    plan: &formats::tiff::bilevel::BilevelPlan,
+    reduction: u32,
+) -> Result<TiffResult, DecodeError> {
+    let (rows_per_strip, tile_width, tile_length) = if plan.tiled {
+        (0, plan.block_width, plan.block_height)
+    } else {
+        (plan.block_height, 0, 0)
+    };
+    let source = PreviewSource {
+        width: plan.width,
+        height: plan.height,
+        reduction,
+        bits_per_sample: 8,
+        sample_format: 1,
+        compression: plan.compression,
+        predictor: 1,
+        rows_per_strip,
+        block_count: plan.offsets.len(),
+        byte_count_total: plan.counts.iter().sum(),
+        byte_count_max: *plan.counts.iter().max().unwrap_or(&0),
+        tile_width,
+        tile_length,
+        line_art: true,
+    };
+    tiff_preview_shell(data, &source)
 }
 
 /// `decode_tiff_preview` without its pixels and range: what a caller that
@@ -1194,11 +1295,15 @@ fn tiff_preview_shell(
 /// A TIFF with no bounded preview route.
 #[cfg(feature = "tiff")]
 pub fn tiff_preview_header(data: &[u8]) -> Result<TiffResult, DecodeError> {
-    tiff_preview_shell(data).map(|(result, _, _)| result)
+    if let Some((plan, reduction)) = bilevel_preview(data) {
+        return bilevel_preview_shell(data, &plan, reduction);
+    }
+    float_preview_shell(data).map(|(result, _, _)| result)
 }
 
-/// Generate a nearest-sample overview without allocating the full raster.
-/// Full-image finite min/max are accumulated while each stored block is read
+/// Generate an overview without allocating the full raster: area-averaged for
+/// fax scans, nearest-sample for float images, where
+/// full-image finite min/max are accumulated while each stored block is read
 /// once. The original file remains authoritative for region/picker requests.
 ///
 /// # Errors
@@ -1207,7 +1312,15 @@ pub fn tiff_preview_header(data: &[u8]) -> Result<TiffResult, DecodeError> {
 #[cfg(feature = "tiff")]
 pub fn decode_tiff_preview(data: &[u8]) -> Result<TiffResult, DecodeError> {
     use formats::tiff::region::{decode_region, TiffRegion};
-    let (mut result, plan, reduction) = tiff_preview_shell(data)?;
+    if let Some((plan, reduction)) = bilevel_preview(data) {
+        let mut result = bilevel_preview_shell(data, &plan, reduction)?;
+        let (pixels, min, max) = plan.overview(data, reduction)?;
+        result.data = pixels;
+        result.min_value = f64::from(min);
+        result.max_value = f64::from(max);
+        return Ok(result);
+    }
+    let (mut result, plan, reduction) = float_preview_shell(data)?;
     let width = result.width;
     let mut pixels = vec![0.0f32; width as usize * result.height as usize];
     let mut min = f32::INFINITY;
@@ -1354,6 +1467,9 @@ pub fn decode_tiff_preview_range(
 /// before committing to either.
 #[cfg(feature = "tiff")]
 pub fn tiff_region_decode_available(data: &[u8], page_index: u32) -> bool {
+    if formats::tiff::bilevel::bilevel_plan(data, page_index).is_some() {
+        return true;
+    }
     formats::tiff::float_strip_plan_for_page(data, page_index)
         .map(|plan| formats::tiff::region::region_decode_supported(&plan))
         .unwrap_or(false)

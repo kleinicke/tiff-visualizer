@@ -21,6 +21,8 @@ export type TiffPageKind = 'image' | 'overview' | 'mask';
 export interface TiffPageEntry {
 	/** In-memory overview; never pass this entry to a TIFF page decoder. */
 	generated?: boolean;
+	/** A generated overview of a black-and-white scan. */
+	lineArt?: boolean;
 	/** Display-only detail, synthesized from this real source page. */
 	sourceIndex?: number;
 	/** Index in the IFD chain — what `decode_tiff_page` takes. */
@@ -55,6 +57,7 @@ export function parsePageDirectory(json: string | undefined | null): TiffPageEnt
 		.map(entry => ({
 			index: Number(entry.index) || 0,
 			...(entry.generated === true ? { generated: true } : {}),
+			...(entry.lineArt === true ? { lineArt: true } : {}),
 			width: Number(entry.width) || 0,
 			height: Number(entry.height) || 0,
 			samplesPerPixel: Number(entry.samplesPerPixel) || 1,

@@ -570,9 +570,15 @@ impl hayro_ccitt::Decoder for CcittCollector {
         }
     }
     fn push_pixel_chunk(&mut self, white: bool, chunk_count: u32) {
-        for _ in 0..(chunk_count * 8) {
-            self.push_pixel(white);
-        }
+        let count = chunk_count.saturating_mul(8).min(self.width - self.cur_x);
+        let value = if white {
+            self.white_value
+        } else {
+            self.black_value
+        };
+        self.pixels
+            .resize(self.pixels.len() + count as usize, value);
+        self.cur_x += count;
     }
     fn next_line(&mut self) {
         // Pad a short final run with the background (white) color so every
@@ -585,31 +591,99 @@ impl hayro_ccitt::Decoder for CcittCollector {
     }
 }
 
-/// Decode one CCITT stream (a strip or a tile) of `columns` x `rows` pixels,
-/// appending its rows to `collector`.
-fn decode_ccitt_stream(
-    stream: &[u8],
+/// The coding options every strip or tile of one CCITT page shares.
+#[derive(Clone, Copy)]
+pub(crate) struct CcittCoding {
+    template: hayro_ccitt::DecodeSettings,
     fill_order: u32,
-    columns: u32,
-    rows: u32,
-    template: &hayro_ccitt::DecodeSettings,
-    collector: &mut CcittCollector,
-) -> Result<(), hayro_ccitt::DecodeError> {
-    // FillOrder 2 stores the least-significant bit first; hayro expects MSB.
-    let mut stream = stream.to_vec();
-    if fill_order == 2 {
-        for b in stream.iter_mut() {
-            *b = b.reverse_bits();
+    white_value: u8,
+}
+
+impl CcittCoding {
+    pub(crate) fn new(
+        compression: u32,
+        t4_options: u32,
+        photometric_interpretation: u32,
+        fill_order: u32,
+    ) -> Self {
+        use hayro_ccitt::{DecodeSettings, EncodingMode};
+
+        // Map the TIFF compression + T4Options to a hayro encoding mode.
+        let two_dimensional = (t4_options & 0b1) != 0; // bit 0: 2D coding
+        let encoding = match compression {
+            4 => EncodingMode::Group4,
+            3 if two_dimensional => EncodingMode::Group3_2D { k: u32::MAX },
+            // Compression 2 (Modified Huffman) and 3 (Group 3, 1D).
+            _ => EncodingMode::Group3_1D,
+        };
+        let template = DecodeSettings {
+            columns: 0,
+            rows: 0,
+            end_of_block: true,
+            end_of_line: matches!(encoding, EncodingMode::Group3_2D { .. }),
+            // Only Modified Huffman starts every row on a byte boundary.
+            // T4Options bit 2 ("fill bits") is different: zeros are inserted
+            // BEFORE each EOL so that the EOL ends on a byte boundary. hayro
+            // skips those zeros while looking for the EOL; aligning after the
+            // row instead would jump into the middle of it.
+            rows_are_byte_aligned: compression == 2,
+            encoding,
+            invert_black: false,
+        };
+        // hayro-ccitt emits a "white" pel for TIFF sample value 0 (the CCITT
+        // convention). Map that to a display value through
+        // PhotometricInterpretation, so a CCITT image renders identically to
+        // the same image stored uncompressed. (0 = WhiteIsZero.)
+        let white_value = if photometric_interpretation == 0 {
+            255
+        } else {
+            0
+        };
+        Self {
+            template,
+            fill_order,
+            white_value,
         }
     }
-    let settings = hayro_ccitt::DecodeSettings {
-        columns,
-        rows,
-        ..*template
-    };
-    let mut ctx = hayro_ccitt::DecoderContext::new(settings);
-    collector.cur_x = 0;
-    hayro_ccitt::decode(&stream, collector, &mut ctx).map(|_| ())
+
+    /// The display value of a zero sample, which unwritten pixels read as.
+    pub(crate) fn zero_sample(&self) -> u8 {
+        self.white_value
+    }
+
+    /// Decode one stream (a strip or a tile) of `columns` x `rows` pixels,
+    /// appending its rows to `pixels` as 0 or 255.
+    pub(crate) fn decode(
+        &self,
+        stream: &[u8],
+        columns: u32,
+        rows: u32,
+        pixels: &mut Vec<u8>,
+    ) -> Result<(), hayro_ccitt::DecodeError> {
+        // FillOrder 2 stores the least-significant bit first; hayro expects MSB.
+        let mut stream = stream.to_vec();
+        if self.fill_order == 2 {
+            for b in &mut stream {
+                *b = b.reverse_bits();
+            }
+        }
+        let settings = hayro_ccitt::DecodeSettings {
+            columns,
+            rows,
+            ..self.template
+        };
+        let mut collector = CcittCollector {
+            pixels: std::mem::take(pixels),
+            width: columns,
+            cur_x: 0,
+            white_value: self.white_value,
+            black_value: 255 - self.white_value,
+        };
+        let mut context = hayro_ccitt::DecoderContext::new(settings);
+        let result = hayro_ccitt::decode(&stream, &mut collector, &mut context).map(|_| ());
+        *pixels = collector.pixels;
+        result
+    }
 }
 
 /// Decode a CCITT-fax-compressed TIFF (compression 2, 3 or 4) using hayro-ccitt.
@@ -634,43 +708,13 @@ pub(crate) fn decode_ccitt(
     layout: CcittLayout,
     orientation: TiffOrientation,
 ) -> Result<TiffResult, DecodeError> {
-    use hayro_ccitt::{DecodeSettings, EncodingMode};
-
-    // Map the TIFF compression + T4Options to a hayro encoding mode.
-    let two_dimensional = (t4_options & 0b1) != 0; // bit 0: 2D coding
-                                                   // Only Modified Huffman starts every row on a byte boundary. T4Options bit 2
-                                                   // ("fill bits") is different: zeros are inserted BEFORE each EOL so that the
-                                                   // EOL ends on a byte boundary. hayro skips those zeros while looking for the
-                                                   // EOL; aligning after the row instead would jump into the middle of it.
-    let byte_aligned = compression == 2;
-    let encoding = match compression {
-        4 => EncodingMode::Group4,
-        3 if two_dimensional => EncodingMode::Group3_2D { k: u32::MAX },
-        // Compression 2 (Modified Huffman) and 3 (Group 3, 1D).
-        _ => EncodingMode::Group3_1D,
-    };
-    let end_of_line = matches!(encoding, EncodingMode::Group3_2D { .. });
-    // Every stream shares these; only `columns`/`rows` change per strip/tile.
-    let template = DecodeSettings {
-        columns: width,
-        rows: height,
-        end_of_block: true,
-        end_of_line,
-        rows_are_byte_aligned: byte_aligned,
-        encoding,
-        invert_black: false,
-    };
-
-    // hayro-ccitt emits a "white" pel for TIFF sample value 0 (the CCITT
-    // convention). Map that to a display value through PhotometricInterpretation,
-    // so a CCITT image renders identically to the same image stored
-    // uncompressed. (0 = WhiteIsZero, 1 = BlackIsZero.)
-    let white_pel_value: u8 = if photometric_interpretation == 0 {
-        255
-    } else {
-        0
-    };
-    let black_pel_value: u8 = 255 - white_pel_value;
+    let coding = CcittCoding::new(
+        compression,
+        t4_options,
+        photometric_interpretation,
+        fill_order,
+    );
+    let white_pel_value = coding.zero_sample();
 
     let expected = (width as usize).saturating_mul(height as usize);
     let stream_range = |kind: &str, off: u64, cnt: u64| {
@@ -687,13 +731,7 @@ pub(crate) fn decode_ccitt(
 
     let pixels = match layout {
         CcittLayout::Strips => {
-            let mut collector = CcittCollector {
-                pixels: Vec::with_capacity(expected),
-                width,
-                cur_x: 0,
-                white_value: white_pel_value,
-                black_value: black_pel_value,
-            };
+            let mut pixels = Vec::with_capacity(expected);
             // Each strip is an independent CCITT stream covering up to
             // rows_per_strip rows. Decode them one at a time (resetting the
             // decoder per strip) and accumulate the pixel rows, rather than
@@ -709,19 +747,12 @@ pub(crate) fn decode_ccitt(
                 if rows_in_strip == 0 {
                     break;
                 }
-                decode_ccitt_stream(
-                    strip,
-                    fill_order,
-                    width,
-                    rows_in_strip,
-                    &template,
-                    &mut collector,
-                )
-                .map_err(|e| {
-                    DecodeError::new(format!("CCITT strip {} decode failed: {:?}", i, e))
-                })?;
+                coding
+                    .decode(strip, width, rows_in_strip, &mut pixels)
+                    .map_err(|e| {
+                        DecodeError::new(format!("CCITT strip {} decode failed: {:?}", i, e))
+                    })?;
             }
-            let mut pixels = collector.pixels;
             pixels.resize(expected, white_pel_value);
             pixels
         }
@@ -758,13 +789,7 @@ pub(crate) fn decode_ccitt(
             }
             let mut pixels = vec![white_pel_value; expected];
             let tile_pixels = tile_width as usize * tile_length as usize;
-            let mut collector = CcittCollector {
-                pixels: Vec::with_capacity(tile_pixels),
-                width: tile_width,
-                cur_x: 0,
-                white_value: white_pel_value,
-                black_value: black_pel_value,
-            };
+            let mut decoded = Vec::with_capacity(tile_pixels);
             for i in 0..tile_total {
                 // A byte count of zero marks a tile that was never written
                 // (GDAL's SPARSE_OK). It reads as zero samples, like libtiff.
@@ -772,19 +797,13 @@ pub(crate) fn decode_ccitt(
                     continue;
                 }
                 let tile = stream_range("tile", offsets[i], counts[i])?;
-                collector.pixels.clear();
-                decode_ccitt_stream(
-                    tile,
-                    fill_order,
-                    tile_width,
-                    tile_length,
-                    &template,
-                    &mut collector,
-                )
-                .map_err(|e| {
-                    DecodeError::new(format!("CCITT tile {} decode failed: {:?}", i, e))
-                })?;
-                collector.pixels.resize(tile_pixels, white_pel_value);
+                decoded.clear();
+                coding
+                    .decode(tile, tile_width, tile_length, &mut decoded)
+                    .map_err(|e| {
+                        DecodeError::new(format!("CCITT tile {} decode failed: {:?}", i, e))
+                    })?;
+                decoded.resize(tile_pixels, white_pel_value);
 
                 // Crop the tile's padding past the right and bottom edges.
                 let x0 = (i as u32 % tiles_across) * tile_width;
@@ -794,7 +813,7 @@ pub(crate) fn decode_ccitt(
                 for row in 0..rows {
                     let src = row as usize * tile_width as usize;
                     let dst = (y0 + row) as usize * width as usize + x0 as usize;
-                    pixels[dst..dst + cols].copy_from_slice(&collector.pixels[src..src + cols]);
+                    pixels[dst..dst + cols].copy_from_slice(&decoded[src..src + cols]);
                 }
             }
             pixels

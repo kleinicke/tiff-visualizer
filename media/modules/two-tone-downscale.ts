@@ -18,6 +18,8 @@ const SAMPLED_ROWS = 64;
 interface Watched {
 	/** Increases with every paint; anything derived from an older one is discarded. */
 	version: number;
+	/** The caller knows this is black-and-white, even if the pixels are grey averages. */
+	lineArt: boolean;
 	twoTone: { version: number, value: boolean } | null;
 	shownVersion: number;
 	url: string | null;
@@ -30,19 +32,24 @@ export class TwoToneDownscale {
 	/**
 	 * Call once the canvas has been painted, never before: asking an unpainted
 	 * canvas for a context would fix its type. Safe to call again.
+	 *
+	 * `lineArt` smooths a canvas whatever its colours are, for the averaged
+	 * overview of a black-and-white scan.
 	 */
-	watch(canvas: HTMLCanvasElement): void {
+	watch(canvas: HTMLCanvasElement, lineArt = false): void {
 		const existing = this.watched.get(canvas);
 		if (existing) {
+			existing.lineArt = lineArt;
 			existing.version++;
 			this.schedule(canvas, existing);
 			return;
 		}
-		if (canvas.classList.contains('pyramid-base')) { return; }
+		// Other pyramid bases are colour slides and scalar rasters.
+		if (!lineArt && canvas.classList.contains('pyramid-base')) { return; }
 		const context = canvas.getContext('2d') ?? canvas.getContext('webgl2');
 		if (!context) { return; }
 
-		const state: Watched = { version: 0, twoTone: null, shownVersion: -1, url: null, timer: undefined };
+		const state: Watched = { version: 0, lineArt, twoTone: null, shownVersion: -1, url: null, timer: undefined };
 		this.watched.set(canvas, state);
 		const paintMethods = context instanceof CanvasRenderingContext2D
 			? ['putImageData', 'drawImage', 'clearRect', 'fillRect']
@@ -83,10 +90,10 @@ export class TwoToneDownscale {
 			this.clear(canvas, state);
 			return;
 		}
-		if (state.twoTone?.version !== state.version) {
+		if (!state.lineArt && state.twoTone?.version !== state.version) {
 			state.twoTone = { version: state.version, value: looksTwoTone(canvas) };
 		}
-		if (!state.twoTone.value) {
+		if (!state.lineArt && !state.twoTone?.value) {
 			this.clear(canvas, state);
 			return;
 		}

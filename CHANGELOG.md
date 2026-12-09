@@ -18,6 +18,7 @@
 - Fix Group 3 fax TIFFs with fill bits, which failed to open or showed wrong pixels.
 - Fix 1-bit `WhiteIsZero` TIFFs without fax compression showing inverted.
 - Keep thin lines and small text visible when a black-and-white scan or mask is zoomed far out.
+- Open very large fax scans, such as A0 drawings at 600 dpi, as a preview that loads full detail when you zoom in.
 - Improve NumPy dataset loading and navigation.
 
 ## 1.11.0 (2026-09-06)

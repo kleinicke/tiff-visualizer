@@ -1,3 +1,4 @@
+pub(crate) mod bilevel;
 mod cmyk;
 mod codecs;
 pub(crate) mod geokeys;
