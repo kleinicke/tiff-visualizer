@@ -537,6 +537,9 @@ pub(crate) fn decode_palette(
     })
 }
 
+/// Tiles up to this many pixels are accepted whatever the image size.
+const CCITT_SMALL_TILE_PIXELS: u64 = 4096 * 4096;
+
 /// How a CCITT page splits its pixels into independent fax streams.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CcittLayout {
@@ -638,9 +641,11 @@ pub(crate) fn decode_ccitt(
 
     // Map the TIFF compression + T4Options to a hayro encoding mode.
     let two_dimensional = (t4_options & 0b1) != 0; // bit 0: 2D coding
-                                                   // Compression 2 (Modified Huffman) byte-aligns every row; for Group 3 this
-                                                   // is controlled by T4Options bit 2 (EncodedByteAlign).
-    let byte_aligned = compression == 2 || (t4_options & 0b100) != 0;
+                                                   // Only Modified Huffman starts every row on a byte boundary. T4Options bit 2
+                                                   // ("fill bits") is different: zeros are inserted BEFORE each EOL so that the
+                                                   // EOL ends on a byte boundary. hayro skips those zeros while looking for the
+                                                   // EOL; aligning after the row instead would jump into the middle of it.
+    let byte_aligned = compression == 2;
     let encoding = match compression {
         4 => EncodingMode::Group4,
         3 if two_dimensional => EncodingMode::Group3_2D { k: u32::MAX },
@@ -731,6 +736,17 @@ pub(crate) fn decode_ccitt(
                 return Err(DecodeError::new(
                     "CCITT: TileWidth/TileLength must be non-zero",
                 ));
+            }
+            // Tiles may be larger than a small image, but the decoder allocates a
+            // whole one, so a corrupt tag must not decide how much memory that is.
+            let tile_pixels_declared = u64::from(tile_width) * u64::from(tile_length);
+            let tile_pixels_limit = (expected as u64)
+                .saturating_mul(4)
+                .max(CCITT_SMALL_TILE_PIXELS);
+            if tile_pixels_declared > tile_pixels_limit {
+                return Err(DecodeError::new(format!(
+                    "CCITT: {tile_width}x{tile_length} tiles are implausibly large for a {width}x{height} image"
+                )));
             }
             let tiles_across = width.div_ceil(tile_width);
             let tiles_down = height.div_ceil(tile_length);

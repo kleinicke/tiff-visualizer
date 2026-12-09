@@ -141,6 +141,10 @@ async function main() {
 			['ccitt_tiled_g3_2d.tif', 3],
 			['ccitt_tiled_g4_lsb.tif', 4],
 			['ccitt_tiled_g3_1d_miniswhite.tif', 3],
+			['ccitt_tiled_g3_1d_fill.tif', 3],
+			['ccitt_tiled_g3_2d_fill.tif', 3],
+			['ccitt_strips_g3_1d_fill.tif', 3],
+			['ccitt_strips_g3_2d_fill.tif', 3],
 		]) {
 			const img = decode(mod, file);
 			assert.strictEqual(img.compression, comp, `${file} compression tag`);
@@ -148,7 +152,7 @@ async function main() {
 			assert.strictEqual(img.height, 340);
 			assert.strictEqual(img.channels, 1);
 			assert.deepStrictEqual(img.data, ref.data, `${file} must match the uncompressed reference exactly`);
-			console.log(`✅ Tiled CCITT ${file} matches the uncompressed reference exactly`);
+			console.log(`✅ CCITT ${file} matches the uncompressed reference exactly`);
 		}
 	}
 

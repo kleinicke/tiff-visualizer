@@ -15,6 +15,7 @@
 - Improve Fit for small images and window resizing.
 - Add SGI RGB image support.
 - Open CCITT fax TIFFs (Group 3, Group 4 and Modified Huffman) stored as tiles, not only as strips.
+- Fix Group 3 fax TIFFs with fill bits, which failed to open or showed wrong pixels.
 - Improve NumPy dataset loading and navigation.
 
 ## 1.11.0 (2026-09-06)

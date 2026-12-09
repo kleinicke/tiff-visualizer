@@ -25,6 +25,8 @@ shows up as a pixel mismatch against the reference.
     ccitt_tiled_g3_1d_miniswhite.tif
                               Group 3 1D (compression 3, T4Options = 0),
                               WhiteIsZero
+    ccitt_tiled_g3_{1d,2d}_fill.tif, ccitt_strips_g3_{1d,2d}_fill.tif
+                              Group 3 with fill bits (T4Options bit 2)
 
 Usage (needs `tiffcp` on PATH):
     pixi exec -s libtiff -s pillow -s python -- python scripts/make-ccitt-tiled-testdata.py [OUTPUT_DIR]
@@ -83,6 +85,9 @@ def main() -> None:
         "ccitt_tiled_g4.tif": ["-c", "g4"],
         "ccitt_tiled_g3_2d.tif": ["-c", "g3:2d"],
         "ccitt_tiled_g4_lsb.tif": ["-c", "g4", "-f", "lsb2msb"],
+        # T4Options bit 2: zero fill before each EOL, as fax software writes.
+        "ccitt_tiled_g3_1d_fill.tif": ["-c", "g3:1d:fill"],
+        "ccitt_tiled_g3_2d_fill.tif": ["-c", "g3:2d:fill"],
     }
     tiling = ["-t", "-w", str(TILE), "-l", str(TILE)]
     for name, args in variants.items():
@@ -101,7 +106,14 @@ def main() -> None:
             ["tiffcp", "-c", "g3:1d", *tiling, str(inverted), str(out_dir / MINISWHITE)],
             check=True,
         )
-    for name in [reference.name, *variants, MINISWHITE]:
+    strip_variants = {
+        "ccitt_strips_g3_1d_fill.tif": ["-c", "g3:1d:fill"],
+        "ccitt_strips_g3_2d_fill.tif": ["-c", "g3:2d:fill"],
+    }
+    for name, args in strip_variants.items():
+        subprocess.run(["tiffcp", *args, "-r", "64", str(reference), str(out_dir / name)], check=True)
+
+    for name in [reference.name, *variants, *strip_variants, MINISWHITE]:
         print(out_dir / name)
 
 

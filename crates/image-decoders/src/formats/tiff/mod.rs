@@ -1302,6 +1302,8 @@ mod tests {
             ("ccitt_tiled_g3_2d.tif", 3),
             ("ccitt_tiled_g4_lsb.tif", 4),
             ("ccitt_tiled_g3_1d_miniswhite.tif", 3),
+            ("ccitt_tiled_g3_1d_fill.tif", 3),
+            ("ccitt_tiled_g3_2d_fill.tif", 3),
         ] {
             let decoded =
                 decode_tiff_impl(&read(name), true, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -1324,5 +1326,42 @@ mod tests {
             );
             assert!(decoded.data == reference.data, "{name}: pixels differ");
         }
+    }
+
+    /// Group 3 fill bits pad each EOL, not each row.
+    #[test]
+    fn stripped_ccitt_with_fill_bits_matches_reference() {
+        let read = |name: &str| std::fs::read(format!("../../test-samples/{name}")).unwrap();
+        let reference = decode_tiff_impl(&read("ccitt_tiled_ref.tif"), true, 0).unwrap();
+        for name in ["ccitt_strips_g3_1d_fill.tif", "ccitt_strips_g3_2d_fill.tif"] {
+            let decoded =
+                decode_tiff_impl(&read(name), true, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(decoded.data == reference.data, "{name}: pixels differ");
+        }
+    }
+
+    /// A corrupt tile size must be an error, not an allocation of that size.
+    #[test]
+    fn ccitt_rejects_implausible_tile_size() {
+        let mut data = std::fs::read("../../test-samples/ccitt_tiled_g4.tif").unwrap();
+        let word = |d: &[u8], at: usize| u32::from_le_bytes(d[at..at + 4].try_into().unwrap());
+        let ifd = word(&data, 4) as usize;
+        let entries = u16::from_le_bytes([data[ifd], data[ifd + 1]]) as usize;
+        // One 65536x65536 tile: its pixel count overflows wasm32's usize.
+        for i in 0..entries {
+            let entry = ifd + 2 + i * 12;
+            let tag = u16::from_le_bytes([data[entry], data[entry + 1]]);
+            let value = match tag {
+                322 | 323 => 65_536,
+                // Point at the first tile only.
+                324 | 325 => word(&data, word(&data, entry + 8) as usize),
+                _ => continue,
+            };
+            data[entry + 2..entry + 4].copy_from_slice(&4u16.to_le_bytes());
+            data[entry + 4..entry + 8].copy_from_slice(&1u32.to_le_bytes());
+            data[entry + 8..entry + 12].copy_from_slice(&value.to_le_bytes());
+        }
+        let error = decode_tiff_impl(&data, true, 0).err().expect("must fail");
+        assert!(error.to_string().contains("implausibly large"), "{error}");
     }
 }
