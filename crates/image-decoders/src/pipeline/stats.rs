@@ -107,17 +107,11 @@ pub fn compute_stats_i64(data: &[i64]) -> (i64, i64) {
     (min, max)
 }
 
+/// Finite min/max over every sample; `(inf, -inf)` when there is none.
+#[must_use]
 pub fn compute_stats_f32(data: &[f32]) -> (f64, f64) {
-    let mut min = f64::INFINITY;
-    let mut max = f64::NEG_INFINITY;
-    for &v in data {
-        if !v.is_nan() && v.is_finite() {
-            let v64 = v as f64;
-            min = min.min(v64);
-            max = max.max(v64);
-        }
-    }
-    (min, max)
+    let (min, max, _) = finite_range_mono_f32(data);
+    (f64::from(min), f64::from(max))
 }
 
 pub fn compute_stats_f64(data: &[f64]) -> (f64, f64) {

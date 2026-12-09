@@ -2,6 +2,7 @@
 
 ## 1.12.0
 
+- Decode small or few-strip floating-point TIFFs faster.
 - Fix panning that kept following the cursor after the mouse button was released outside the window, and keep a drag-pan going when the cursor leaves the window in the image viewer, as in the Xenium viewer.
 - Add a Xenium viewer with image channels, cell outlines and gene transcripts.
 - Add a scale bar to the Xenium viewer and make Toggle Scale Bar work there.
