@@ -114,13 +114,36 @@ pub fn compute_stats_f32(data: &[f32]) -> (f64, f64) {
     (f64::from(min), f64::from(max))
 }
 
+/// Finite min/max over every sample; `(inf, -inf)` when there is none.
+#[must_use]
 pub fn compute_stats_f64(data: &[f64]) -> (f64, f64) {
+    // Four lanes with selects instead of a branch per sample, as in
+    // `finite_range_mono_f32`, so the loop vectorizes.
+    const LANES: usize = 4;
+    const EXPONENT: u64 = 0x7ff0_0000_0000_0000;
+    let mut mins = [f64::INFINITY; LANES];
+    let mut maxs = [f64::NEG_INFINITY; LANES];
+    let (blocks, tail) = data.as_chunks::<LANES>();
+    for block in blocks {
+        for lane in 0..LANES {
+            let value = block[lane];
+            let is_finite = value.to_bits() & EXPONENT != EXPONENT;
+            let low = if is_finite { value } else { f64::INFINITY };
+            let high = if is_finite { value } else { f64::NEG_INFINITY };
+            mins[lane] = if low < mins[lane] { low } else { mins[lane] };
+            maxs[lane] = if high > maxs[lane] { high } else { maxs[lane] };
+        }
+    }
     let mut min = f64::INFINITY;
     let mut max = f64::NEG_INFINITY;
-    for &v in data {
-        if !v.is_nan() && v.is_finite() {
-            min = min.min(v);
-            max = max.max(v);
+    for lane in 0..LANES {
+        min = min.min(mins[lane]);
+        max = max.max(maxs[lane]);
+    }
+    for &value in tail {
+        if value.is_finite() {
+            min = min.min(value);
+            max = max.max(value);
         }
     }
     (min, max)
@@ -573,5 +596,52 @@ where
         valid_count,
         non_finite_count: 0.0,
         total_count: valid_count,
+    }
+}
+
+#[cfg(test)]
+mod finite_range_tests {
+    use super::{compute_stats_f32, compute_stats_f64};
+
+    #[test]
+    fn float_ranges_skip_non_finite_samples_in_blocks_and_tails() {
+        // Lengths around the lane widths, with the extremes at every position.
+        for len in 0..40usize {
+            for extreme in 0..len {
+                let mut f64s: Vec<f64> = (0..len).map(|i| i as f64).collect();
+                f64s[extreme] = -1e300;
+                let mut f32s: Vec<f32> = f64s.iter().map(|&v| v.max(-1e30) as f32).collect();
+                for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                    let other = (extreme + 1) % len;
+                    let mut with_bad = f64s.clone();
+                    with_bad[other] = bad;
+                    let expected_min = with_bad
+                        .iter()
+                        .copied()
+                        .filter(|v| v.is_finite())
+                        .fold(f64::INFINITY, f64::min);
+                    let expected_max = with_bad
+                        .iter()
+                        .copied()
+                        .filter(|v| v.is_finite())
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    assert_eq!(
+                        compute_stats_f64(&with_bad),
+                        (expected_min, expected_max),
+                        "f64 {len} {extreme}"
+                    );
+                    let mut bad32 = f32s.clone();
+                    bad32[other] = bad as f32;
+                    let finite = bad32.iter().copied().filter(|v| v.is_finite());
+                    let want = (
+                        f64::from(finite.clone().fold(f32::INFINITY, f32::min)),
+                        f64::from(finite.fold(f32::NEG_INFINITY, f32::max)),
+                    );
+                    assert_eq!(compute_stats_f32(&bad32), want, "f32 {len} {extreme}");
+                }
+                f32s[extreme] = 0.0;
+            }
+        }
+        assert_eq!(compute_stats_f64(&[]), (f64::INFINITY, f64::NEG_INFINITY));
     }
 }
