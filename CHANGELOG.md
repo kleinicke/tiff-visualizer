@@ -17,6 +17,7 @@
 - Open CCITT fax TIFFs (Group 3, Group 4 and Modified Huffman) stored as tiles, not only as strips.
 - Fix Group 3 fax TIFFs with fill bits, which failed to open or showed wrong pixels.
 - Fix 1-bit `WhiteIsZero` TIFFs without fax compression showing inverted.
+- Keep thin lines and small text visible when a black-and-white scan or mask is zoomed far out.
 - Improve NumPy dataset loading and navigation.
 
 ## 1.11.0 (2026-09-06)

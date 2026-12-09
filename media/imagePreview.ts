@@ -84,6 +84,7 @@ import { offerPrefetch, offerPushedSource, setPushedSourceChannel, startPrefetch
 import type { LayeredDocumentFormat } from './modules/layered-document.js';
 import { isTiffPath, layeredFormatOf, resolveFormat } from './modules/format-registry.js';
 import { PyramidScene } from './modules/pyramid-scene.js';
+import { TwoToneDownscale } from './modules/two-tone-downscale.js';
 import { micronsPerPixel, parseCellsAutoOpen, shouldAutoOpenCells } from './modules/cells/cells-relevance.js';
 import type { ImageCells } from './modules/cells/image-cells.js';
 import type { CellsPanelModel } from './modules/cells/cells-model.js';
@@ -210,6 +211,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let tiffProcessor: any = dormantProcessor();
 	let exrProcessor: any = dormantProcessor();
 	const zoomController = new ZoomController(settingsManager, vscode);
+	const twoToneDownscale = new TwoToneDownscale();
 	const mouseHandler = new MouseHandler(settingsManager, vscode, () => getActiveImage());
 	let npyProcessor: any = dormantProcessor();
 	let pfmProcessor: any = dormantProcessor();
@@ -2216,6 +2218,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		let ctx = canvas.getContext('2d', { willReadFrequently: true });
 		if (ctx) { return ctx; }
 
+		// Before its styles are copied to the replacement.
+		twoToneDownscale.release(canvas);
 		const replacement = document.createElement('canvas');
 		replacement.width = canvas.width;
 		replacement.height = canvas.height;
@@ -2234,6 +2238,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		mouseHandler.setImageElement(imageElement);
 		mouseHandler.addMouseListeners(imageElement);
 		ctx = canvas.getContext('2d', { willReadFrequently: true });
+		twoToneDownscale.watch(canvas);
 		return ctx;
 	}
 
@@ -2691,6 +2696,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!hasPendingDeferred) {
 			scheduleVisiblePaintMeasurement();
 			clearCollectionLoadingState();
+			twoToneDownscale.watch(canvas);
 		}
 
 		mouseHandler.addMouseListeners(imageElement);
