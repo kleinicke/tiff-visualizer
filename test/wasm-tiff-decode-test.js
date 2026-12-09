@@ -4,7 +4,7 @@
  * Exercises the compression types the geotiff.js fallback cannot handle and
  * which the WASM decoder is responsible for:
  *   - CCITT Group 3 / T.4   (compression 3)
- *   - CCITT Group 4 / T.6   (compression 4)
+ *   - CCITT Group 4 / T.6   (compression 4), stripped and tiled
  *   - JPEG-in-TIFF          (compression 7, decoded to RGB)
  *   - Uncompressed bilevel  (1-bit, expanded to 8-bit grayscale)
  *   - Palette / RGBPalette  (indices expanded to RGB via the ColorMap)
@@ -128,6 +128,28 @@ async function main() {
 		assert.deepStrictEqual(img.data, ref.data,
 			`multi-strip CCITT MH mask ${n} must match the reference exactly`);
 		console.log(`✅ Multi-strip CCITT Modified Huffman mask ${n} matches the reference exactly`);
+	}
+
+	// 2c. Tiled CCITT: every 256x256 tile is its own fax stream, and the 600x340
+	//     image leaves partial edge tiles that must be cropped. Written by
+	//     scripts/make-ccitt-tiled-testdata.py (libtiff tiffcp); regression for
+	//     "CCITT: missing StripOffsets" on tiled scans.
+	{
+		const ref = decode(mod, 'ccitt_tiled_ref.tif');
+		for (const [file, comp] of [
+			['ccitt_tiled_g4.tif', 4],
+			['ccitt_tiled_g3_2d.tif', 3],
+			['ccitt_tiled_g4_lsb.tif', 4],
+			['ccitt_tiled_g3_1d_miniswhite.tif', 3],
+		]) {
+			const img = decode(mod, file);
+			assert.strictEqual(img.compression, comp, `${file} compression tag`);
+			assert.strictEqual(img.width, 600);
+			assert.strictEqual(img.height, 340);
+			assert.strictEqual(img.channels, 1);
+			assert.deepStrictEqual(img.data, ref.data, `${file} must match the uncompressed reference exactly`);
+			console.log(`✅ Tiled CCITT ${file} matches the uncompressed reference exactly`);
+		}
 	}
 
 	// 3. JPEG-in-TIFF decodes to a 3-channel (RGB) 8-bit image.
