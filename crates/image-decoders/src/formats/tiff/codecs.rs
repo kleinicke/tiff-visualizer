@@ -316,22 +316,19 @@ fn decode_jpeg_ycbcr_tiled(
 
 /// Expand MSB-first packed bilevel (1-bit) data to one byte per pixel.
 ///
-/// Each row is padded to a byte boundary. Pixel polarity follows the TIFF
-/// PhotometricInterpretation tag: 0 = WhiteIsZero, 1 = BlackIsZero.
-pub(crate) fn unpack_bilevel(data: &[u8], width: u32, height: u32, photometric: u32) -> Vec<u8> {
+/// Each row is padded to a byte boundary, and a set bit is white: the `tiff`
+/// crate, which supplies these rows, has already applied `WhiteIsZero`.
+pub(crate) fn unpack_bilevel(data: &[u8], width: u32, height: u32) -> Vec<u8> {
     let width = width as usize;
     let height = height as usize;
-    #[allow(clippy::manual_div_ceil)] // width is u32; adding 7 can overflow on wasm32.
-    let row_bytes = (width + 7) / 8;
-    let white_is_zero = photometric == 0;
+    let row_bytes = width.div_ceil(8);
     let mut out = Vec::with_capacity(width.saturating_mul(height));
     for y in 0..height {
         let row_start = y * row_bytes;
         for x in 0..width {
             let byte = data.get(row_start + x / 8).copied().unwrap_or(0);
             let bit = (byte >> (7 - (x % 8))) & 1;
-            let white = if white_is_zero { bit == 0 } else { bit == 1 };
-            out.push(if white { 255 } else { 0 });
+            out.push(if bit == 1 { 255 } else { 0 });
         }
     }
     out
@@ -665,9 +662,9 @@ pub(crate) fn decode_ccitt(
     };
 
     // hayro-ccitt emits a "white" pel for TIFF sample value 0 (the CCITT
-    // convention). Map that to a display value through PhotometricInterpretation
-    // exactly like unpack_bilevel does, so a CCITT image renders identically to
-    // the same image stored uncompressed. (0 = WhiteIsZero, 1 = BlackIsZero.)
+    // convention). Map that to a display value through PhotometricInterpretation,
+    // so a CCITT image renders identically to the same image stored
+    // uncompressed. (0 = WhiteIsZero, 1 = BlackIsZero.)
     let white_pel_value: u8 = if photometric_interpretation == 0 {
         255
     } else {

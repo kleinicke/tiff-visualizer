@@ -566,7 +566,7 @@ pub(crate) fn decode_tiff_impl(
                 // byte boundary. Expand to one byte per pixel so they render
                 // like any other 8-bit grayscale image.
                 let pack_start = crate::time::now_ms();
-                let expanded = unpack_bilevel(&data, width, height, photometric_interpretation);
+                let expanded = unpack_bilevel(&data, width, height);
                 bits_per_sample = 8;
                 pack_time += crate::time::now_ms() - pack_start;
                 let (min, max) = if compute_stats {
@@ -1363,5 +1363,35 @@ mod tests {
         }
         let error = decode_tiff_impl(&data, true, 0).err().expect("must fail");
         assert!(error.to_string().contains("implausibly large"), "{error}");
+    }
+
+    /// Set bits are black in a `WhiteIsZero` file and white in a `BlackIsZero` one.
+    #[test]
+    fn uncompressed_bilevel_follows_photometric_interpretation() {
+        for (photometric, expected) in [(0u32, [0, 255]), (1, [255, 0])] {
+            // width, height, bits, compression, photometric, offset, rows, bytes
+            let tags = [
+                (256u16, 8u32),
+                (257, 1),
+                (258, 1),
+                (259, 1),
+                (262, photometric),
+                (273, 8 + 2 + 8 * 12 + 4),
+                (278, 1),
+                (279, 1),
+            ];
+            let mut data = b"II*\0\x08\0\0\0".to_vec();
+            data.extend_from_slice(&8u16.to_le_bytes());
+            for (tag, value) in tags {
+                data.extend_from_slice(&tag.to_le_bytes());
+                data.extend_from_slice(&4u16.to_le_bytes());
+                data.extend_from_slice(&1u32.to_le_bytes());
+                data.extend_from_slice(&value.to_le_bytes());
+            }
+            data.extend_from_slice(&0u32.to_le_bytes());
+            data.push(0b1000_0000);
+            let result = decode_tiff_impl(&data, true, 0).expect("decodes");
+            assert_eq!(&result.data[..2], &expected, "photometric {photometric}");
+        }
     }
 }
