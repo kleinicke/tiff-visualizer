@@ -44,6 +44,12 @@ export function parseAllTagsJson(json: string | undefined | null): TagEntry[] {
 	}
 }
 
+/** The file's BitsPerSample (tag 258) for the first sample, or 0 if not listed. */
+export function parseBitsPerSample(tags: TagEntry[]): number {
+	const entry = tags?.find(tag => tag?.tag === 258 || tag?.name === 'BitsPerSample');
+	return Number(/\d+/.exec(String(entry?.value ?? ''))?.[0] ?? 0);
+}
+
 /**
  * Extract the GDAL_NODATA sentinel (TIFF tag 42113) from a parsed tag list,
  * if present. The Rust/WASM path carries the numeric tag id (42113, printed

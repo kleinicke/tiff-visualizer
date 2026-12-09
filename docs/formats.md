@@ -108,6 +108,11 @@ upright as tiles or strips of at most 8 million pixels each. The preview average
 the source pixels, so thin lines turn grey instead of disappearing, and zooming
 in shows the original black and white pixels.
 
+`WhiteIsZero` grayscale files are painted inverted, while the pixel picker, histogram and
+measurements show the values stored in the file. With a colormap selected, the colormap
+applies to the stored values. 1-bit pages are the exception and read as 0 (black) and 255
+(white).
+
 ### JPEG XR
 
 Standalone `.jxr`, `.wdp` and `.hdp` files, decoded by the same Rust codec that

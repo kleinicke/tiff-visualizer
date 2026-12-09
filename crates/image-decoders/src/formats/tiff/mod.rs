@@ -124,6 +124,15 @@ pub(crate) fn decode_tiff_impl(
         }
     }
 
+    if let Some(patched) = white_is_zero_as_stored(data, page_index) {
+        let mut result = decode_tiff_impl(&patched, compute_stats, page_index)?;
+        // The viewer inverts the display from this, and Metadata shows it.
+        result.photometric_interpretation = 0;
+        result.all_tags_json = extract_page_tags_json(data, page_index);
+        result.page_directory_json = pages::page_directory_json(data);
+        return Ok(result);
+    }
+
     // CFA (Bayer) files declare PhotometricInterpretation 32803, which the tiff
     // crate refuses in Decoder::new. Their pixels are an ordinary single-channel
     // plane, so decode against a copy that says BlackIsZero and put the real
@@ -892,34 +901,10 @@ pub(crate) fn raw_tag_u32(data: &[u8], page_index: u32, want: u16) -> Option<u32
     None
 }
 
-/// Normalize a non-CCITT FillOrder=2 page into the MSB-first representation
-/// expected by the Rust TIFF paths. Both classic TIFF and BigTIFF keep a
-/// single SHORT value inline in the IFD entry, so the tag can be patched
-/// without rebuilding the directory.
-fn normalize_lsb_fill_order(data: &[u8], page_index: u32) -> Option<Vec<u8>> {
-    use tiff::tags::Tag;
-
-    let mut decoder = Decoder::new(Cursor::new(data))
-        .ok()?
-        .with_limits(tiff::decoder::Limits::unlimited());
-    for _ in 0..page_index {
-        decoder.next_image().ok()?;
-    }
-    let (offsets, counts) = if let (Ok(offsets), Ok(counts)) = (
-        decoder.get_tag_u64_vec(Tag::TileOffsets),
-        decoder.get_tag_u64_vec(Tag::TileByteCounts),
-    ) {
-        (offsets, counts)
-    } else {
-        (
-            decoder.get_tag_u64_vec(Tag::StripOffsets).ok()?,
-            decoder.get_tag_u64_vec(Tag::StripByteCounts).ok()?,
-        )
-    };
-    if offsets.len() != counts.len() {
-        return None;
-    }
-
+/// Locate a SHORT tag whose value sits inline in the IFD entry, in classic TIFF
+/// or `BigTIFF`. Returns its byte offset, its value, and the file-endian bytes
+/// of `1`, which is what both callers patch it to.
+fn inline_short_tag(data: &[u8], page_index: u32, tag: u16) -> Option<(usize, u16, [u8; 2])> {
     let le = match data.get(0..2)? {
         b"II" => true,
         b"MM" => false,
@@ -957,7 +942,7 @@ fn normalize_lsb_fill_order(data: &[u8], page_index: u32) -> Option<Vec<u8>> {
             4usize,
         ),
         43 if rd16(data.get(4..6)?) == 8 => (
-            rd64(data.get(8..16)?) as usize,
+            usize::try_from(rd64(data.get(8..16)?)).ok()?,
             8usize,
             20usize,
             12usize,
@@ -988,16 +973,81 @@ fn normalize_lsb_fill_order(data: &[u8], page_index: u32) -> Option<Vec<u8>> {
     } else {
         usize::try_from(rd64(data.get(ifd..ifd + 8)?)).ok()?
     };
-    let mut fill_value_at = None;
     for index in 0..count {
         let entry = ifd
             .checked_add(count_bytes)?
             .checked_add(index.checked_mul(entry_bytes)?)?;
-        if rd16(data.get(entry..entry + 2)?) == 266 && rd16(data.get(entry + 2..entry + 4)?) == 3 {
-            fill_value_at = Some(entry + value_offset);
-            break;
+        if rd16(data.get(entry..entry + 2)?) == tag && rd16(data.get(entry + 2..entry + 4)?) == 3 {
+            let value_at = entry + value_offset;
+            let value = rd16(data.get(value_at..value_at + 2)?);
+            let one = if le {
+                1u16.to_le_bytes()
+            } else {
+                1u16.to_be_bytes()
+            };
+            return Some((value_at, value, one));
         }
     }
+    None
+}
+
+/// `WhiteIsZero` says how to *display* samples, so they are reported as stored.
+/// The `tiff` crate inverts them while reading, but only the paths that use it
+/// do, so such a page is decoded from a copy that says `BlackIsZero`. 1-bit
+/// pages are left alone: they decode to display bytes (0 and 255).
+fn white_is_zero_as_stored(data: &[u8], page_index: u32) -> Option<Vec<u8>> {
+    let (value_at, photometric, one) = inline_short_tag(data, page_index, 262)?;
+    if photometric != 0 {
+        return None;
+    }
+    let mut decoder = Decoder::new(Cursor::new(data))
+        .ok()?
+        .with_limits(tiff::decoder::Limits::unlimited());
+    for _ in 0..page_index {
+        decoder.next_image().ok()?;
+    }
+    let bits = decoder
+        .get_tag_u32_vec(tiff::tags::Tag::BitsPerSample)
+        .ok()?;
+    if bits.first().copied()? <= 1 {
+        return None;
+    }
+    let mut patched = data.to_vec();
+    patched
+        .get_mut(value_at..value_at + 2)?
+        .copy_from_slice(&one);
+    Some(patched)
+}
+
+/// Normalize a non-CCITT FillOrder=2 page into the MSB-first representation
+/// expected by the Rust TIFF paths. Both classic TIFF and BigTIFF keep a
+/// single SHORT value inline in the IFD entry, so the tag can be patched
+/// without rebuilding the directory.
+fn normalize_lsb_fill_order(data: &[u8], page_index: u32) -> Option<Vec<u8>> {
+    use tiff::tags::Tag;
+
+    let mut decoder = Decoder::new(Cursor::new(data))
+        .ok()?
+        .with_limits(tiff::decoder::Limits::unlimited());
+    for _ in 0..page_index {
+        decoder.next_image().ok()?;
+    }
+    let (offsets, counts) = if let (Ok(offsets), Ok(counts)) = (
+        decoder.get_tag_u64_vec(Tag::TileOffsets),
+        decoder.get_tag_u64_vec(Tag::TileByteCounts),
+    ) {
+        (offsets, counts)
+    } else {
+        (
+            decoder.get_tag_u64_vec(Tag::StripOffsets).ok()?,
+            decoder.get_tag_u64_vec(Tag::StripByteCounts).ok()?,
+        )
+    };
+    if offsets.len() != counts.len() {
+        return None;
+    }
+
+    let (value_at, _, one) = inline_short_tag(data, page_index, 266)?;
 
     let mut patched = data.to_vec();
     for (&offset, &count) in offsets.iter().zip(&counts) {
@@ -1008,12 +1058,6 @@ fn normalize_lsb_fill_order(data: &[u8], page_index: u32) -> Option<Vec<u8>> {
             *byte = byte.reverse_bits();
         }
     }
-    let value_at = fill_value_at?;
-    let one = if le {
-        1u16.to_le_bytes()
-    } else {
-        1u16.to_be_bytes()
-    };
     patched
         .get_mut(value_at..value_at + 2)?
         .copy_from_slice(&one);
@@ -1367,6 +1411,43 @@ mod tests {
     }
 
     /// Set bits are black in a `WhiteIsZero` file and white in a `BlackIsZero` one.
+    #[test]
+    fn white_is_zero_samples_are_reported_as_stored() {
+        // (bits, stored little-endian bytes of a 2x1 image)
+        for (bits, stored) in [(8u32, vec![10u8, 200]), (16, vec![0x34, 0x12, 0x00, 0xf0])] {
+            // 32773 (PackBits) goes through the `tiff` crate, which inverts.
+            for compression in [1u32, 32773] {
+                let mut strip = stored.clone();
+                if compression == 32773 {
+                    strip.insert(0, u8::try_from(stored.len() - 1).unwrap());
+                }
+                let tags = [
+                    (256u16, 2u32),
+                    (257, 1),
+                    (258, bits),
+                    (259, compression),
+                    (262, 0),
+                    (273, 8 + 2 + 8 * 12 + 4),
+                    (278, 1),
+                    (279, u32::try_from(strip.len()).unwrap()),
+                ];
+                let mut data = b"II*\0\x08\0\0\0".to_vec();
+                data.extend(8u16.to_le_bytes());
+                for (tag, value) in tags {
+                    data.extend(tag.to_le_bytes());
+                    data.extend(if tag == 273 || tag == 279 { 4u16 } else { 3 }.to_le_bytes());
+                    data.extend(1u32.to_le_bytes());
+                    data.extend(value.to_le_bytes());
+                }
+                data.extend(0u32.to_le_bytes());
+                data.extend(&strip);
+                let result = decode_tiff_impl(&data, true, 0).expect("decodes");
+                assert_eq!(result.data, stored, "{bits}-bit, compression {compression}");
+                assert_eq!(result.photometric_interpretation, 0);
+            }
+        }
+    }
+
     #[test]
     fn uncompressed_bilevel_follows_photometric_interpretation() {
         for (photometric, expected) in [(0u32, [0, 255]), (1, [255, 0])] {

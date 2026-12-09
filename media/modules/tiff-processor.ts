@@ -1,5 +1,6 @@
 import { imageRaster, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 import type { LayerInput } from './layer-manager';
+import { mirrorWhiteIsZero } from './white-is-zero.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
@@ -10,7 +11,7 @@ import { tryStripParallelDecode, tryParallelTiffDetail, tryParallelTiffPreview, 
 import { openRemoteTiff } from './remote-tiff-source.js';
 import { PerfTrace } from './perf-trace.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
-import { parseAllTagsJson, buildTagsFromGeotiffImage, parseGdalNodata, parseExtraSamplesAreAlpha, TagEntry } from './tiff-tag-utils.js';
+import { parseAllTagsJson, buildTagsFromGeotiffImage, parseGdalNodata, parseBitsPerSample, parseExtraSamplesAreAlpha, TagEntry } from './tiff-tag-utils.js';
 import { chooseOpenLevel, chooseRemoteOpenLevel, levelsForPage, pageOwningIfd, parsePageDirectory, TiffPageEntry } from './tiff-pages.js';
 import type { TiffLevelHint } from './tiff-pages.js';
 import { applyBandScaling, bandDescription, hasBandScaling, parseGdalMetadata, GdalMetadata } from './gdal-metadata.js';
@@ -1758,6 +1759,25 @@ export class TiffProcessor {
 			PerfTrace.mark('interleave');
 		}
 
+		// WhiteIsZero is a display convention: paint a mirrored copy. A colormap
+		// is a value-to-colour key of its own, so it reads the stored values.
+		// 1-bit pages already decode to display bytes; they report 8 bits, so
+		// ask the file's own BitsPerSample tag.
+		let display = { data: interleavedData, settings, stats, nodata: this._gdalNodata };
+		const inverted = this.rawTiffData?.ifd?.t262 === 0
+			&& parseBitsPerSample(this._lastAllTags) > 1
+			&& (!settings.displayColormap || settings.displayColormap === 'none')
+			&& !settings.rgbAs24BitGrayscale;
+		if (inverted) {
+			display = mirrorWhiteIsZero({
+				...display, channels, isFloat,
+				pivot: tiffTypeMax(renderSampleFormat, bitsPerSample),
+			});
+			PerfTrace.mark('white-is-zero');
+		}
+		// A render-time histogram would count the mirrored values.
+		const collectHistogram = renderOptions.collectHistogram === true && !inverted;
+
 		// Create options object. typeMax must be passed explicitly: the carrier
 		// array alone would make ImageRenderer assume 65535 for any Uint16Array,
 		// but a 12-bit image's full range is 4095 (and signed data rides in a
@@ -1767,23 +1787,23 @@ export class TiffProcessor {
 			nanColor: nanColor,
 			rgbAs24BitGrayscale: settings.rgbAs24BitGrayscale,
 			typeMax: typeMax,
-			collectHistogram: renderOptions.collectHistogram === true,
+			collectHistogram,
 			extraSamplesAreAlpha: bandCount > 1 ? false : this._extraSamplesAreAlpha,
-			nodataValue: this._gdalNodata
+			nodataValue: display.nodata
 		};
 
 		const targetCanvas = renderOptions.targetCanvas;
 		if (targetCanvas && this._webglRenderer.canRender({
-			data: interleavedData,
+			data: display.data,
 			width,
 			height,
 			channels,
 			isFloat,
-			settings,
-			collectHistogram: renderOptions.collectHistogram === true
+			settings: display.settings,
+			collectHistogram
 		})) {
 			const rendered = this._webglRenderer.render(targetCanvas, {
-				data: interleavedData as Float32Array,
+				data: display.data as Float32Array,
 				width,
 				height,
 				// Must be forwarded: _getTextureFormat treats a MISSING isFloat as
@@ -1791,15 +1811,15 @@ export class TiffProcessor {
 				// r32f texture, failed the upload and silently fell back to the CPU
 				// renderer -- ~190ms on a 5120x5120 uint16 image.
 				isFloat,
-				min: (stats && Number.isFinite(stats.min)) ? stats.min : 0,
-				max: (stats && Number.isFinite(stats.max)) ? stats.max : typeMax,
+				min: (display.stats && Number.isFinite(display.stats.min)) ? display.stats.min : 0,
+				max: (display.stats && Number.isFinite(display.stats.max)) ? display.stats.max : typeMax,
 				typeMax,
-				settings,
+				settings: display.settings,
 				nanColor,
 				// Same rule as the CPU path: a nodata sentinel is absence, not a
 				// dark measurement. Without this the GPU and CPU renderers would
 				// disagree on the same file.
-				nodataValue: this._gdalNodata,
+				nodataValue: display.nodata,
 				channels
 			});
 			if (rendered) {
@@ -1810,13 +1830,13 @@ export class TiffProcessor {
 		}
 
 		const imageData = ImageRenderer.render(
-			interleavedData,
+			display.data,
 			width,
 			height,
 			channels,
 			isFloat,
-			stats || { min: 0, max: 1 },
-			settings,
+			display.stats || { min: 0, max: 1 },
+			display.settings,
 			options
 		);
 		this._lastRenderHistogram = options.renderHistogramResult || null;
