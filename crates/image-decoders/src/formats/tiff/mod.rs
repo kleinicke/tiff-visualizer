@@ -25,7 +25,7 @@ use codecs::{
 use orientation::{apply_orientation, TiffOrientation};
 use strips::{
     decode_zstd, try_decode_float_predictor_strips, try_decode_general_strips_tiles,
-    try_decode_subbit_strips, try_decode_uncompressed_strips,
+    try_decode_planned_blocks, try_decode_subbit_strips, try_decode_uncompressed_strips,
 };
 use tags::{extract_geo_json, extract_ome_xml, extract_page_tags_json};
 
@@ -448,6 +448,20 @@ pub(crate) fn decode_tiff_impl(
     let mut direct_decode = false;
     let mut decode_result = if zstd_strips {
         decode_zstd(data, &mut decoder)?
+    } else if let Some(result) = try_decode_planned_blocks(
+        data,
+        &mut decoder,
+        width,
+        height,
+        channels,
+        bits_per_sample,
+        compression,
+        predictor,
+        planar_configuration,
+        photometric_interpretation,
+    )? {
+        direct_decode = true;
+        result
     } else if let Some(result) = try_decode_general_strips_tiles(
         data,
         &mut decoder,

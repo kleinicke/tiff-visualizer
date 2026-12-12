@@ -1900,16 +1900,13 @@ pub(crate) fn decode_block_rows(
 
             // Horizontal differencing, applied per SAMPLE (not per byte), so it
             // must be undone in the sample's own width and byte order.
-            2 => {
-                undo_horizontal_predictor_row(
-                    row_slice,
-                    samples_per_row,
-                    plan.channels as usize,
-                    bytes_per_sample,
-                    plan.little_endian,
-                );
-                dst.copy_from_slice(row_slice);
-            }
+            2 => undo_horizontal_predictor_into(
+                row_slice,
+                dst,
+                plan.channels as usize,
+                bytes_per_sample,
+                plan.little_endian,
+            ),
 
             // Floating-point predictor: differencing runs over the row's raw
             // bytes, and the row is stored as byte planes (all MSBs, then all
@@ -2229,6 +2226,76 @@ pub(crate) fn decode_unit_range(
 /// Undo TIFF predictor 2 for one row, in place, for byte-aligned sample widths.
 /// Each sample is added to the sample `channels` positions earlier, wrapping at
 /// the sample width, and samples are stored in the file's byte order.
+/// Undo horizontal differencing while moving `src` into `dst` (equal length),
+/// so the row is touched once. Differencing is per sample, in the sample's own
+/// width and byte order; the first pixel is stored as-is. Running sums are held
+/// in registers per channel instead of re-read from `dst`, which removes the
+/// load-after-store dependency of the in-place form.
+fn undo_horizontal_predictor_into(
+    src: &[u8],
+    dst: &mut [u8],
+    channels: usize,
+    bytes_per_sample: usize,
+    little_endian: bool,
+) {
+    fn run<const N: usize, const C: usize, T: Copy + Default>(
+        src: &[u8],
+        dst: &mut [u8],
+        read: impl Fn([u8; N]) -> T,
+        add: impl Fn(T, T) -> T,
+        write: impl Fn(T) -> [u8; N],
+    ) {
+        let mut acc = [T::default(); C];
+        let src = src.as_chunks::<N>().0;
+        let dst = dst.as_chunks_mut::<N>().0;
+        for (s_px, d_px) in src
+            .as_chunks::<C>()
+            .0
+            .iter()
+            .zip(dst.as_chunks_mut::<C>().0.iter_mut())
+        {
+            for k in 0..C {
+                acc[k] = add(acc[k], read(s_px[k]));
+                d_px[k] = write(acc[k]);
+            }
+        }
+    }
+    macro_rules! typed {
+        ($ty:ty, $n:expr, $read:path, $write:path) => {
+            match channels {
+                1 => run::<$n, 1, $ty>(src, dst, $read, <$ty>::wrapping_add, $write),
+                2 => run::<$n, 2, $ty>(src, dst, $read, <$ty>::wrapping_add, $write),
+                3 => run::<$n, 3, $ty>(src, dst, $read, <$ty>::wrapping_add, $write),
+                4 => run::<$n, 4, $ty>(src, dst, $read, <$ty>::wrapping_add, $write),
+                _ => generic(src, dst, channels, bytes_per_sample, little_endian),
+            }
+        };
+    }
+    match (bytes_per_sample, little_endian) {
+        (1, _) => typed!(u8, 1, u8::from_ne_bytes, u8::to_ne_bytes),
+        (2, true) => typed!(u16, 2, u16::from_le_bytes, u16::to_le_bytes),
+        (2, false) => typed!(u16, 2, u16::from_be_bytes, u16::to_be_bytes),
+        (4, true) => typed!(u32, 4, u32::from_le_bytes, u32::to_le_bytes),
+        (4, false) => typed!(u32, 4, u32::from_be_bytes, u32::to_be_bytes),
+        (8, true) => typed!(u64, 8, u64::from_le_bytes, u64::to_le_bytes),
+        (8, false) => typed!(u64, 8, u64::from_be_bytes, u64::to_be_bytes),
+        _ => generic(src, dst, channels, bytes_per_sample, little_endian),
+    }
+
+    /// Any other channel count: copy, then the in-place loop.
+    fn generic(
+        src: &[u8],
+        dst: &mut [u8],
+        channels: usize,
+        bytes_per_sample: usize,
+        little_endian: bool,
+    ) {
+        dst.copy_from_slice(src);
+        let samples = dst.len() / bytes_per_sample.max(1);
+        undo_horizontal_predictor_row(dst, samples, channels, bytes_per_sample, little_endian);
+    }
+}
+
 fn undo_horizontal_predictor_row(
     row: &mut [u8],
     samples_per_row: usize,
@@ -2409,6 +2476,216 @@ pub(crate) fn try_decode_float_predictor_strips(
     }))
 }
 
+/// Reinterpret `raster` (sample bytes in `big_endian` or little-endian order)
+/// as the carrier type the `tiff` crate itself would return for the sample
+/// format and width, or `None` for a combination it has no carrier for.
+///
+/// Half floats widen to `f32` (there is no `f16` carrier downstream, and the
+/// other direct paths do the same).
+fn raster_to_decoding_result(
+    raster: Vec<u8>,
+    bits_per_sample: u32,
+    sample_format: u32,
+    big_endian: bool,
+) -> Option<DecodingResult> {
+    fn collect<const N: usize, T>(
+        raster: &[u8],
+        little: impl Fn([u8; N]) -> T,
+        big: impl Fn([u8; N]) -> T,
+        big_endian: bool,
+    ) -> Vec<T> {
+        let chunks = raster.as_chunks::<N>().0;
+        if big_endian {
+            chunks.iter().map(|b| big(*b)).collect()
+        } else {
+            chunks.iter().map(|b| little(*b)).collect()
+        }
+    }
+    Some(match (sample_format, bits_per_sample) {
+        (1, 8) => DecodingResult::U8(raster),
+        (2, 8) => DecodingResult::I8(raster.into_iter().map(|v| v as i8).collect()),
+        (1, 16) => DecodingResult::U16(collect(
+            &raster,
+            u16::from_le_bytes,
+            u16::from_be_bytes,
+            big_endian,
+        )),
+        (2, 16) => DecodingResult::I16(collect(
+            &raster,
+            i16::from_le_bytes,
+            i16::from_be_bytes,
+            big_endian,
+        )),
+        (3, 16) => DecodingResult::F32(collect(
+            &raster,
+            |b| crate::formats::half::f16_to_f32(u16::from_le_bytes(b)),
+            |b| crate::formats::half::f16_to_f32(u16::from_be_bytes(b)),
+            big_endian,
+        )),
+        (1, 32) => DecodingResult::U32(collect(
+            &raster,
+            u32::from_le_bytes,
+            u32::from_be_bytes,
+            big_endian,
+        )),
+        (2, 32) => DecodingResult::I32(collect(
+            &raster,
+            i32::from_le_bytes,
+            i32::from_be_bytes,
+            big_endian,
+        )),
+        (3, 32) => DecodingResult::F32(collect(
+            &raster,
+            f32::from_le_bytes,
+            f32::from_be_bytes,
+            big_endian,
+        )),
+        (1, 64) => DecodingResult::U64(collect(
+            &raster,
+            u64::from_le_bytes,
+            u64::from_be_bytes,
+            big_endian,
+        )),
+        (2, 64) => DecodingResult::I64(collect(
+            &raster,
+            i64::from_le_bytes,
+            i64::from_be_bytes,
+            big_endian,
+        )),
+        (3, 64) => DecodingResult::F64(collect(
+            &raster,
+            f64::from_le_bytes,
+            f64::from_be_bytes,
+            big_endian,
+        )),
+        _ => return None,
+    })
+}
+
+/// Decode a plain gray/RGB(A) strip or tile layout with the per-unit kernels
+/// the strip pool uses (`decode_unit_into`), on one thread.
+///
+/// This is the single-threaded twin of the pool path, and it exists because
+/// the alternatives are slower for the same files: the `tiff` crate streams
+/// every block through its own reader, and `try_decode_general_strips_tiles`
+/// widens each sample to `u64`. Files that reach here: LZW, Deflate (and tiled
+/// ZSTD) blocks at 8/16/32/64 bits, any predictor the sample type allows,
+/// chunky or planar.
+///
+/// It declines (`Ok(None)`) rather than guess whenever the layout is outside
+/// what the `tiff` crate would return with the same channel count: other
+/// photometric interpretations, unspecified extra samples, or a block it
+/// cannot decode, so every unusual or damaged file keeps its established
+/// behaviour.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_decode_planned_blocks(
+    data: &[u8],
+    decoder: &mut Decoder<Cursor<&[u8]>>,
+    width: u32,
+    height: u32,
+    channels: u32,
+    bits_per_sample: u32,
+    compression: u32,
+    predictor: u32,
+    planar_configuration: u32,
+    photometric_interpretation: u32,
+) -> Result<Option<DecodingResult>, DecodeError> {
+    use tiff::tags::Tag;
+
+    if !matches!(photometric_interpretation, 1 | 2) {
+        return Ok(None);
+    }
+    let tiled = decoder.get_tag_u32(Tag::TileWidth).unwrap_or(0) > 0
+        && decoder.get_tag_u32(Tag::TileLength).unwrap_or(0) > 0;
+    if !(matches!(compression, 5 | 8 | 32946) || (tiled && compression == 50000)) {
+        return Ok(None);
+    }
+    // Alpha is the only extra sample the `tiff` crate keeps; anything else is
+    // reported with a different channel count there.
+    let expected_channels = if photometric_interpretation == 2 {
+        3
+    } else {
+        1
+    };
+    if channels != expected_channels {
+        let alpha = channels == expected_channels + 1
+            && decoder
+                .get_tag_u32_vec(Tag::ExtraSamples)
+                .ok()
+                .and_then(|values| values.first().copied())
+                .is_some_and(|value| matches!(value, 1 | 2));
+        if !alpha {
+            return Ok(None);
+        }
+    }
+    let Some(plan) = float_predictor_plan(
+        data,
+        decoder,
+        width,
+        height,
+        channels,
+        bits_per_sample,
+        compression,
+        predictor,
+        planar_configuration,
+        1,
+        photometric_interpretation,
+    ) else {
+        return Ok(None);
+    };
+    // Predictor 2 differences integers only; the float cases are not defined.
+    if !matches!(plan.sample_format, 1..=3)
+        || (plan.sample_format == 3 && (plan.bits_per_sample == 8 || plan.predictor == 2))
+    {
+        return Ok(None);
+    }
+    let Some(total_bytes) = plan.row_bytes().checked_mul(height as usize) else {
+        return Ok(None);
+    };
+    let mut raster = vec![0u8; total_bytes];
+    let row_bytes = plan.row_bytes();
+    let blocks_per_unit = plan.blocks_per_unit();
+    let mut blocks: Vec<&[u8]> = Vec::with_capacity(blocks_per_unit);
+    for unit in 0..plan.strip_count() {
+        let rows = plan.rows_in(unit);
+        if rows == 0 {
+            break;
+        }
+        blocks.clear();
+        for block in unit * blocks_per_unit..(unit + 1) * blocks_per_unit {
+            let start = plan.offsets[block] as usize;
+            let Some(end) = start
+                .checked_add(plan.counts[block] as usize)
+                .filter(|end| *end <= data.len())
+            else {
+                return Ok(None);
+            };
+            blocks.push(&data[start..end]);
+        }
+        let first = plan.first_row(unit) * row_bytes;
+        if decode_unit_into(
+            &blocks,
+            &plan,
+            unit,
+            rows,
+            &mut raster[first..first + rows * row_bytes],
+        )
+        .is_err()
+        {
+            return Ok(None);
+        }
+    }
+    // Predictor 3 reassembles to little-endian samples; the others keep the
+    // file's byte order.
+    let big_endian = plan.predictor != 3 && !plan.little_endian;
+    Ok(raster_to_decoding_result(
+        raster,
+        plan.bits_per_sample,
+        plan.sample_format,
+        big_endian,
+    ))
+}
+
 #[cfg(all(test, feature = "codec-lzma"))]
 mod tests {
     use super::decompress_block;
@@ -2426,5 +2703,43 @@ mod tests {
         ];
         let decoded = decompress_block(&encoded, 34925, 6, "test", None).unwrap();
         assert_eq!(decoded, [75, 58, 42, 77, 60, 44]);
+    }
+}
+
+#[cfg(test)]
+mod predictor_tests {
+    use super::{undo_horizontal_predictor_into, undo_horizontal_predictor_row};
+
+    #[test]
+    fn fused_predictor_matches_in_place_for_every_layout() {
+        let mut seed = 0x1234_5678_u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        for bytes in [1usize, 2, 4, 8] {
+            for channels in 1usize..=6 {
+                for little in [true, false] {
+                    for pixels in [1usize, 2, 3, 17, 64] {
+                        let samples = pixels * channels;
+                        let src: Vec<u8> = (0..samples * bytes).map(|_| next()).collect();
+                        let mut expected = src.clone();
+                        undo_horizontal_predictor_row(
+                            &mut expected,
+                            samples,
+                            channels,
+                            bytes,
+                            little,
+                        );
+                        let mut actual = vec![0u8; src.len()];
+                        undo_horizontal_predictor_into(&src, &mut actual, channels, bytes, little);
+                        assert_eq!(
+                            actual, expected,
+                            "{bytes}B x{channels} le={little} n={pixels}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
