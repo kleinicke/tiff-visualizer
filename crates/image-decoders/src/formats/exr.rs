@@ -618,7 +618,46 @@ fn exr_base_channel_name(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
 }
 
+/// Scatter one source channel into its interleaved slot. Walking the output
+/// in whole pixels (`chunks_exact_mut`) with the source zipped alongside keeps
+/// the per-sample index math and bounds checks out of the loop.
 fn copy_exr_channel_to_interleaved(
+    samples: &FlatSamples,
+    out: &mut [f32],
+    out_channel: usize,
+    output_channels: usize,
+    pixel_count: usize,
+) {
+    let pixels = out[..pixel_count * output_channels].chunks_exact_mut(output_channels);
+    match samples {
+        FlatSamples::F16(values) => {
+            for (pixel, value) in pixels.zip(&values[..pixel_count]) {
+                pixel[out_channel] = value.to_f32();
+            }
+        }
+        FlatSamples::F32(values) => {
+            for (pixel, &value) in pixels.zip(&values[..pixel_count]) {
+                pixel[out_channel] = value;
+            }
+        }
+        FlatSamples::U32(values) => {
+            for (pixel, &value) in pixels.zip(&values[..pixel_count]) {
+                #[allow(
+                    clippy::cast_precision_loss,
+                    reason = "EXR u32 samples are defined to round to f32"
+                )]
+                {
+                    pixel[out_channel] = value as f32;
+                }
+            }
+        }
+    }
+}
+
+/// The per-index original of `copy_exr_channel_to_interleaved`, kept as the
+/// test oracle.
+#[cfg(test)]
+fn copy_exr_channel_to_interleaved_reference(
     samples: &FlatSamples,
     out: &mut [f32],
     out_channel: usize,
@@ -646,24 +685,16 @@ fn copy_exr_channel_to_interleaved(
 
 fn exr_samples_into_f32_vec(samples: FlatSamples, pixel_count: usize) -> Vec<f32> {
     match samples {
-        FlatSamples::F16(values) => {
-            let mut out = Vec::with_capacity(pixel_count);
-            for value in values.into_iter().take(pixel_count) {
-                out.push(value.to_f32());
-            }
-            out
-        }
+        FlatSamples::F16(values) => values
+            .iter()
+            .take(pixel_count)
+            .map(|v| v.to_f32())
+            .collect(),
         FlatSamples::F32(mut values) => {
             values.truncate(pixel_count);
             values
         }
-        FlatSamples::U32(values) => {
-            let mut out = Vec::with_capacity(pixel_count);
-            for value in values.into_iter().take(pixel_count) {
-                out.push(value as f32);
-            }
-            out
-        }
+        FlatSamples::U32(values) => values.iter().take(pixel_count).map(|&v| v as f32).collect(),
     }
 }
 
@@ -674,7 +705,101 @@ fn fill_exr_interleaved_channel(
     pixel_count: usize,
     value: f32,
 ) {
-    for i in 0..pixel_count {
-        out[i * output_channels + out_channel] = value;
+    for pixel in out[..pixel_count * output_channels].chunks_exact_mut(output_channels) {
+        pixel[out_channel] = value;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exr::prelude::f16;
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "deterministic test data"
+    )]
+    fn sources(n: usize) -> Vec<FlatSamples> {
+        let f32s = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -0.0,
+            0.0,
+            1.5e-40,
+            3.4e38,
+        ];
+        vec![
+            FlatSamples::F32(
+                (0..n)
+                    .map(|i| f32s[i % f32s.len()] * (i % 3) as f32)
+                    .collect(),
+            ),
+            FlatSamples::F16((0..n).map(|i| f16::from_bits((i * 2731) as u16)).collect()),
+            FlatSamples::U32((0..n).map(|i| u32::MAX - (i as u32) * 70001).collect()),
+        ]
+    }
+
+    fn bits(v: &[f32]) -> Vec<u32> {
+        v.iter().map(|x| x.to_bits()).collect()
+    }
+
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss,
+        clippy::float_cmp,
+        reason = "deterministic test data; zero extremes compare by value on purpose"
+    )]
+    fn channel_interleave_matches_reference() {
+        for n in [0usize, 1, 5, 64, 1001] {
+            for samples in sources(n + 3) {
+                for channels in 2..=4usize {
+                    for slot in 0..channels {
+                        let mut fast = vec![7.0f32; n * channels];
+                        let mut slow = fast.clone();
+                        copy_exr_channel_to_interleaved(&samples, &mut fast, slot, channels, n);
+                        copy_exr_channel_to_interleaved_reference(
+                            &samples, &mut slow, slot, channels, n,
+                        );
+                        assert_eq!(bits(&fast), bits(&slow), "n {n} ch {channels} slot {slot}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn constant_channel_fill_writes_only_its_slot() {
+        let mut out = vec![0.0f32; 4 * 3];
+        fill_exr_interleaved_channel(&mut out, 2, 3, 4, 1.0);
+        assert_eq!(
+            out,
+            [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
+        );
+    }
+
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss,
+        clippy::float_cmp,
+        reason = "deterministic test data; zero extremes compare by value on purpose"
+    )]
+    fn single_channel_conversion_matches_per_sample_conversion() {
+        for samples in sources(20) {
+            let expected: Vec<f32> = match &samples {
+                FlatSamples::F16(v) => v.iter().take(17).map(|x| x.to_f32()).collect(),
+                FlatSamples::F32(v) => v[..17].to_vec(),
+                FlatSamples::U32(v) => v.iter().take(17).map(|&x| x as f32).collect(),
+            };
+            assert_eq!(
+                bits(&exr_samples_into_f32_vec(samples, 17)),
+                bits(&expected)
+            );
+        }
     }
 }

@@ -5,6 +5,7 @@
 - Show the stored values in 8- and 16-bit `WhiteIsZero` TIFFs and invert only what is painted. Compressed and tiled files used to report inverted values, and uncompressed ones were not painted inverted.
 - Decode small or few-strip floating-point TIFFs faster.
 - Decode 16-bit and float64 TIFFs, FITS, NumPy, NetCDF, SGI and uncompressed CZI files faster.
+- Decode DICOM, Becker & Hickl SDT, ND2, LIF, EXR, MPAS NetCDF meshes and 16-bit PGM/PPM files faster.
 - Fix panning that kept following the cursor after the mouse button was released outside the window, and keep a drag-pan going when the cursor leaves the window in the image viewer, as in the Xenium viewer.
 - Add a Xenium viewer with image channels, cell outlines and gene transcripts.
 - Add a scale bar to the Xenium viewer and make Toggle Scale Bar work there.

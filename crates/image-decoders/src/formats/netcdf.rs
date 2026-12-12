@@ -340,23 +340,44 @@ fn stored_value(
 /// sample, exactly as `stored_value` does (the arithmetic is kept even for the
 /// identity scale/offset so `-0.0` still becomes `+0.0`).
 #[inline]
-#[allow(clippy::cast_possible_truncation)] // deliberate f64 -> f32 output carrier
-fn finish_sample(stored: f64, fills: &[f64], scale: f64, offset: f64) -> f32 {
+fn finish_sample<T: Sample>(stored: f64, fills: &[f64], scale: f64, offset: f64) -> T {
     if !fills.is_empty() && fills.contains(&stored) {
-        return f32::NAN;
+        return T::NAN;
     }
-    (stored * scale + offset) as f32
+    T::from_f64(stored * scale + offset)
+}
+
+/// The numeric type a plane is read into: `f32` for images, `f64` where the
+/// values feed geometry and must keep `stored_value`'s precision.
+trait Sample: Copy + Default {
+    const NAN: Self;
+    fn from_f64(value: f64) -> Self;
+}
+
+impl Sample for f32 {
+    const NAN: Self = f32::NAN;
+    #[allow(clippy::cast_possible_truncation)] // deliberate f64 -> f32 output carrier
+    fn from_f64(value: f64) -> Self {
+        value as f32
+    }
+}
+
+impl Sample for f64 {
+    const NAN: Self = f64::NAN;
+    fn from_f64(value: f64) -> Self {
+        value
+    }
 }
 
 /// Converts one run of `dst.len()` samples starting at `off` (stride
 /// `col_stride` bytes) into `dst`. Contiguous runs go through `as_chunks`.
 #[allow(clippy::too_many_arguments)] // hot inner loop; bundling would obscure it
 #[inline]
-fn fill_run<const N: usize>(
+fn fill_run<const N: usize, T: Sample>(
     data: &[u8],
     off: usize,
     col_stride: usize,
-    dst: &mut [f32],
+    dst: &mut [T],
     conv: impl Fn([u8; N]) -> f64,
     fills: &[f64],
     scale: f64,
@@ -365,14 +386,14 @@ fn fill_run<const N: usize>(
     if col_stride == N {
         let (chunks, _) = data[off..off + dst.len() * N].as_chunks::<N>();
         for (d, c) in dst.iter_mut().zip(chunks) {
-            *d = finish_sample(conv(*c), fills, scale, offset);
+            *d = finish_sample::<T>(conv(*c), fills, scale, offset);
         }
     } else {
         for (c, d) in dst.iter_mut().enumerate() {
             let start = off + c * col_stride;
             let mut raw = [0u8; N];
             raw.copy_from_slice(&data[start..start + N]);
-            *d = finish_sample(conv(raw), fills, scale, offset);
+            *d = finish_sample::<T>(conv(raw), fills, scale, offset);
         }
     }
 }
@@ -402,10 +423,45 @@ fn read_plane(
     rows: usize,
     cols: usize,
 ) -> Result<Vec<f32>, DecodeError> {
+    read_plane_rows(
+        data,
+        variable,
+        dims,
+        record_size,
+        fixed,
+        row_axis,
+        col_axis,
+        0,
+        rows,
+        cols,
+    )
+}
+
+/// [`read_plane`] for rows `row_start..row_start + rows`, into `f32` or `f64`.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::too_many_lines,
+    clippy::too_many_arguments
+)]
+fn read_plane_rows<T: Sample>(
+    data: &[u8],
+    variable: &Variable,
+    dims: &[&Dimension],
+    record_size: f64,
+    fixed: &[usize],
+    row_axis: Option<usize>,
+    col_axis: usize,
+    row_start: usize,
+    rows: usize,
+    cols: usize,
+) -> Result<Vec<T>, DecodeError> {
     let count = rows
         .checked_mul(cols)
         .ok_or_else(|| DecodeError::new("NetCDF raster dimensions overflow"))?;
-    let mut out = vec![0f32; count];
+    let mut out = vec![T::default(); count];
     if count == 0 {
         return Ok(out);
     }
@@ -453,7 +509,7 @@ fn read_plane(
     let col_stride_bytes = col_stride as usize;
 
     for (r, row) in out.chunks_exact_mut(cols).enumerate() {
-        let first = base + r as f64 * row_stride;
+        let first = base + (row_start + r) as f64 * row_stride;
         let last_end = first + (cols - 1) as f64 * col_stride + type_sz as f64;
         // Offsets only grow along a row, so checking both ends covers it.
         if first.is_nan() || first < 0.0 || last_end.is_nan() || last_end > len {
@@ -462,7 +518,7 @@ fn read_plane(
         let off = first as usize;
         let (s, o) = (scale, offset);
         match variable.var_type {
-            1 => fill_run::<1>(
+            1 => fill_run::<1, T>(
                 data,
                 off,
                 col_stride_bytes,
@@ -472,7 +528,7 @@ fn read_plane(
                 s,
                 o,
             ),
-            3 => fill_run::<2>(
+            3 => fill_run::<2, T>(
                 data,
                 off,
                 col_stride_bytes,
@@ -482,7 +538,7 @@ fn read_plane(
                 s,
                 o,
             ),
-            4 => fill_run::<4>(
+            4 => fill_run::<4, T>(
                 data,
                 off,
                 col_stride_bytes,
@@ -492,7 +548,7 @@ fn read_plane(
                 s,
                 o,
             ),
-            5 => fill_run::<4>(
+            5 => fill_run::<4, T>(
                 data,
                 off,
                 col_stride_bytes,
@@ -502,7 +558,7 @@ fn read_plane(
                 s,
                 o,
             ),
-            _ => fill_run::<8>(
+            _ => fill_run::<8, T>(
                 data,
                 off,
                 col_stride_bytes,
@@ -515,6 +571,73 @@ fn read_plane(
         }
     }
     Ok(out)
+}
+
+/// The first `count` entries along the first axis of `variable` (every other
+/// index 0) as f64, equal to `stored_value` called with `[i]` for each. None
+/// when that is not certain: no dimension, a first dimension shorter than
+/// `count` (the per-sample reader clamps the index), an unsupported type or
+/// truncated data (the per-sample reader reports which sample fails).
+fn read_column_f64(
+    data: &[u8],
+    variable: &Variable,
+    dimensions: &[Dimension],
+    record_size: f64,
+    count: usize,
+) -> Option<Vec<f64>> {
+    let dims = variable_dimensions(variable, dimensions).ok()?;
+    if dims.first()?.size < count {
+        return None;
+    }
+    let fixed = vec![0usize; dims.len()];
+    read_plane_rows::<f64>(
+        data,
+        variable,
+        &dims,
+        record_size,
+        &fixed,
+        None,
+        0,
+        0,
+        1,
+        count,
+    )
+    .ok()
+}
+
+/// `cells` rows of `max_edges` entries of the two-dimensional `variable`
+/// (`[cell, edge]`) starting at `first_cell`, as f64, equal to `stored_value`
+/// called with `[cell, edge]`. None when that is not certain; see
+/// [`read_column_f64`].
+#[allow(clippy::too_many_arguments)]
+fn read_vertex_block(
+    data: &[u8],
+    variable: &Variable,
+    dimensions: &[Dimension],
+    record_size: f64,
+    first_cell: usize,
+    cells: usize,
+    max_edges: usize,
+    cell_count: usize,
+) -> Option<Vec<f64>> {
+    let dims = variable_dimensions(variable, dimensions).ok()?;
+    // Both indices stay below their dimensions, so nothing is clamped.
+    if dims.len() != 2 || dims[0].size < cell_count || dims[1].size < max_edges {
+        return None;
+    }
+    read_plane_rows::<f64>(
+        data,
+        variable,
+        &dims,
+        record_size,
+        &[0, 0],
+        Some(0),
+        1,
+        first_cell,
+        cells,
+        max_edges,
+    )
+    .ok()
 }
 
 fn is_numeric(variable: &Variable) -> bool {
@@ -661,8 +784,15 @@ fn parse_options(options_json: &str) -> DecodeOptions {
     out
 }
 
+/// Cells per `verticesOnCell` block read.
+const CELL_BLOCK: usize = 4096;
+
 /// Decode classic NetCDF CDF-1/CDF-2 as either a regular raster or an MPAS
 /// cell mesh.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "mesh indices are far below 2^53"
+)]
 pub(crate) fn decode_netcdf_impl(
     data: &[u8],
     options_json: &str,
@@ -974,24 +1104,47 @@ pub(crate) fn decode_netcdf_impl(
         let voc_dims = variable_dimensions(&variables[vertices_on_cell_idx], &dimensions)?;
         let max_edges = voc_dims.get(1).map(|d| d.size).unwrap_or(0);
 
-        let mut latitudes = vec![0f64; vertex_count];
-        let mut longitudes = vec![0f64; vertex_count];
-        for vertex in 0..vertex_count {
-            latitudes[vertex] = stored_value(
-                data,
-                &variables[lat_vertex_idx],
-                &dimensions,
-                record_size,
-                &[vertex as f64],
-            )?;
-            longitudes[vertex] = stored_value(
-                data,
-                &variables[lon_vertex_idx],
-                &dimensions,
-                record_size,
-                &[vertex as f64],
-            )?;
-        }
+        // Whole columns at once when that is certain to give what the
+        // per-vertex reads would; otherwise (a short dimension that would
+        // clamp the index, truncated data) read vertex by vertex so the same
+        // sample reports the same error.
+        let columns = read_column_f64(
+            data,
+            &variables[lat_vertex_idx],
+            &dimensions,
+            record_size,
+            vertex_count,
+        )
+        .zip(read_column_f64(
+            data,
+            &variables[lon_vertex_idx],
+            &dimensions,
+            record_size,
+            vertex_count,
+        ));
+        let (latitudes, longitudes) = if let Some(columns) = columns {
+            columns
+        } else {
+            let mut latitudes = vec![0f64; vertex_count];
+            let mut longitudes = vec![0f64; vertex_count];
+            for vertex in 0..vertex_count {
+                latitudes[vertex] = stored_value(
+                    data,
+                    &variables[lat_vertex_idx],
+                    &dimensions,
+                    record_size,
+                    &[vertex as f64],
+                )?;
+                longitudes[vertex] = stored_value(
+                    data,
+                    &variables[lon_vertex_idx],
+                    &dimensions,
+                    record_size,
+                    &[vertex as f64],
+                )?;
+            }
+            (latitudes, longitudes)
+        };
         let max_abs_lat =
             latitudes.iter().fold(
                 0.0f64,
@@ -1007,14 +1160,40 @@ pub(crate) fn decode_netcdf_impl(
         let height: usize = 360;
         let mut out = vec![f32::NAN; width * height];
 
+        let edge_counts = read_column_f64(
+            data,
+            &variables[n_edges_on_cell_idx],
+            &dimensions,
+            record_size,
+            cell_values.len(),
+        );
+        // `verticesOnCell` is read in blocks of whole cells; a block that
+        // cannot be read that way is read sample by sample.
+        let mut vertex_block: Option<(usize, Vec<f64>)> = None;
         for (cell, &cell_value) in cell_values.iter().enumerate() {
-            let raw_edge_count = stored_value(
-                data,
-                &variables[n_edges_on_cell_idx],
-                &dimensions,
-                record_size,
-                &[cell as f64],
-            )?;
+            if cell % CELL_BLOCK == 0 {
+                vertex_block = read_vertex_block(
+                    data,
+                    &variables[vertices_on_cell_idx],
+                    &dimensions,
+                    record_size,
+                    cell,
+                    CELL_BLOCK.min(cell_values.len() - cell),
+                    max_edges,
+                    cell_values.len(),
+                )
+                .map(|block| (cell, block));
+            }
+            let raw_edge_count = match &edge_counts {
+                Some(counts) => counts[cell],
+                None => stored_value(
+                    data,
+                    &variables[n_edges_on_cell_idx],
+                    &dimensions,
+                    record_size,
+                    &[cell as f64],
+                )?,
+            };
             let edge_count = if raw_edge_count.is_finite() {
                 raw_edge_count.trunc().max(0.0).min(max_edges as f64) as usize
             } else {
@@ -1022,13 +1201,16 @@ pub(crate) fn decode_netcdf_impl(
             };
             let mut points: Vec<Point> = Vec::with_capacity(edge_count);
             for edge in 0..edge_count {
-                let raw_vertex = stored_value(
-                    data,
-                    &variables[vertices_on_cell_idx],
-                    &dimensions,
-                    record_size,
-                    &[cell as f64, edge as f64],
-                )?;
+                let raw_vertex = match &vertex_block {
+                    Some((first_cell, block)) => block[(cell - first_cell) * max_edges + edge],
+                    None => stored_value(
+                        data,
+                        &variables[vertices_on_cell_idx],
+                        &dimensions,
+                        record_size,
+                        &[cell as f64, edge as f64],
+                    )?,
+                };
                 if !raw_vertex.is_finite() {
                     continue;
                 }
@@ -1506,5 +1688,183 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Columns and blocks equal the per-sample reads, for every type, with
+    /// fill/scale attributes, record and plain first axes, dimensions that
+    /// would clamp the index, and truncated data.
+    #[test]
+    fn mesh_column_and_block_readers_match_stored_value() {
+        let attrs: Vec<Vec<(String, AttrValue)>> = vec![
+            vec![],
+            vec![
+                ("_FillValue".into(), AttrValue::Num(0.0)),
+                ("scale_factor".into(), AttrValue::Num(0.25)),
+                ("add_offset".into(), AttrValue::Num(-3.0)),
+            ],
+        ];
+        let mut rng = Rng(7);
+        for var_type in [1u32, 3, 4, 5, 6] {
+            let sz = type_size(var_type).unwrap();
+            for attrs in &attrs {
+                for unlimited in [false, true] {
+                    // (rows, edges) with the first dimension equal to, longer
+                    // than and shorter than the cells asked for.
+                    for (dim0, count) in [(11usize, 11usize), (13, 11), (9, 11), (1, 1)] {
+                        let dims = vec![dim("n", dim0, unlimited), dim("e", 5, false)];
+                        let record_size = if unlimited { (5 * sz) as f64 } else { 0.0 };
+                        let total = dim0 * 5 * sz;
+                        let data: Vec<u8> = (0..16 + total + 3)
+                            .map(|i| if i % 6 == 0 { 0 } else { rng.next() })
+                            .collect();
+                        let variable = Variable {
+                            name: "v".into(),
+                            dim_ids: vec![0, 1],
+                            attrs: attrs.clone(),
+                            var_type,
+                            vsize: (5 * sz) as u32,
+                            begin: 16.0,
+                        };
+                        let full = data.len();
+                        for len in [full, full - total / 2 - 3] {
+                            let data = &data[..len];
+                            // One-dimensional use of the first axis.
+                            let one = Variable {
+                                name: "v".into(),
+                                dim_ids: vec![0],
+                                attrs: attrs.clone(),
+                                var_type,
+                                vsize: (5 * sz) as u32,
+                                begin: 16.0,
+                            };
+                            let one_dims = &dims[..1];
+                            if let Some(column) =
+                                read_column_f64(data, &one, one_dims, record_size, count)
+                            {
+                                assert_eq!(column.len(), count);
+                                for (i, got) in column.iter().enumerate() {
+                                    let want = stored_value(
+                                        data,
+                                        &one,
+                                        one_dims,
+                                        record_size,
+                                        &[i as f64],
+                                    )
+                                    .unwrap();
+                                    assert!(
+                                        got.to_bits() == want.to_bits()
+                                            || (got.is_nan() && want.is_nan())
+                                    );
+                                }
+                            } else {
+                                // Declined only for a clamping dimension or cut data.
+                                assert!(dim0 < count || len < full);
+                            }
+                            for (first, cells) in
+                                [(0usize, count), (0, 4.min(count)), (3.min(count - 1), 1)]
+                            {
+                                let got = read_vertex_block(
+                                    data,
+                                    &variable,
+                                    &dims,
+                                    record_size,
+                                    first,
+                                    cells,
+                                    5,
+                                    count,
+                                );
+                                if let Some(block) = got {
+                                    assert_eq!(block.len(), cells * 5);
+                                    for c in 0..cells {
+                                        for e in 0..5 {
+                                            let want = stored_value(
+                                                data,
+                                                &variable,
+                                                &dims,
+                                                record_size,
+                                                &[(first + c) as f64, e as f64],
+                                            )
+                                            .unwrap();
+                                            let got = block[c * 5 + e];
+                                            assert!(
+                                                got.to_bits() == want.to_bits()
+                                                    || (got.is_nan() && want.is_nan())
+                                            );
+                                        }
+                                    }
+                                } else {
+                                    assert!(dim0 < count || len < full);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn classic_var(out: &mut Vec<u8>, name_: &str, ty: u32, dims: &[u32], size: usize) -> usize {
+        name(out, name_);
+        out.extend((dims.len() as u32).to_be_bytes());
+        for d in dims {
+            out.extend(d.to_be_bytes());
+        }
+        out.extend([0u8; 8]); // no attributes
+        out.extend(ty.to_be_bytes());
+        out.extend((size as u32).to_be_bytes());
+        out.extend(0u32.to_be_bytes());
+        out.len() - 4
+    }
+
+    /// A two-cell MPAS-style mesh: `theta(nCells)` on triangles over four vertices.
+    fn build_mpas() -> Vec<u8> {
+        let mut h = b"CDF\x01".to_vec();
+        h.extend(0u32.to_be_bytes());
+        h.extend(10u32.to_be_bytes());
+        h.extend(3u32.to_be_bytes());
+        for (n, s) in [("nCells", 2u32), ("nVertices", 4), ("maxEdges", 3)] {
+            name(&mut h, n);
+            h.extend(s.to_be_bytes());
+        }
+        h.extend([0u8; 8]);
+        h.extend(11u32.to_be_bytes());
+        h.extend(5u32.to_be_bytes());
+        let f64s = |v: &[f64]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+        let i32s = |v: &[i32]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+        let vars: Vec<(&str, u32, Vec<u32>, Vec<u8>)> = vec![
+            (
+                "theta",
+                5,
+                vec![0],
+                [1.5f32, 2.5].iter().flat_map(|x| x.to_be_bytes()).collect(),
+            ),
+            ("latVertex", 6, vec![1], f64s(&[-0.3, 0.4, -0.2, 0.5])),
+            ("lonVertex", 6, vec![1], f64s(&[-0.5, -0.4, 0.3, 0.2])),
+            ("verticesOnCell", 4, vec![0, 2], i32s(&[1, 2, 3, 2, 3, 4])),
+            ("nEdgesOnCell", 4, vec![0], i32s(&[3, 3])),
+        ];
+        let mut begins = Vec::new();
+        for (n, ty, dims, bytes) in &vars {
+            begins.push(classic_var(&mut h, n, *ty, dims, bytes.len()));
+        }
+        for ((_, _, _, bytes), at) in vars.iter().zip(begins) {
+            let begin = h.len() as u32;
+            h[at..at + 4].copy_from_slice(&begin.to_be_bytes());
+            h.extend(bytes);
+            pad4(&mut h);
+        }
+        h
+    }
+
+    #[test]
+    fn decode_mpas_mesh_paints_cells() {
+        let file = build_mpas();
+        let parsed = decode_netcdf_impl(&file, "{}").unwrap();
+        assert_eq!((parsed.width, parsed.height), (720, 360));
+        assert!(parsed.data.contains(&1.5));
+        assert!(parsed.data.contains(&2.5));
+        assert!(parsed.data.iter().any(|v| v.is_nan()));
+        // Truncating the data fails instead of painting from missing samples.
+        assert!(decode_netcdf_impl(&file[..file.len() - 12], "{}").is_err());
     }
 }

@@ -280,6 +280,29 @@ pub(crate) fn decode_ppm_impl(
     .maybe_finalize_stats(compute_stats))
 }
 
+/// Move `raster_bytes` of big-endian u16 samples starting at `offset` to the
+/// front of `data` in native byte order. A memmove followed by a chunked swap
+/// replaces the per-sample indexed read/write; both vectorize. The caller has
+/// checked `offset + raster_bytes <= data.len()`.
+fn be_u16_raster_to_native_in_place(data: &mut [u8], offset: usize, raster_bytes: usize) {
+    data.copy_within(offset..offset + raster_bytes, 0);
+    for chunk in data[..raster_bytes].as_chunks_mut::<2>().0 {
+        *chunk = u16::from_be_bytes(*chunk).to_ne_bytes();
+    }
+}
+
+/// The per-sample original of `be_u16_raster_to_native_in_place`, kept as the
+/// test oracle.
+#[cfg(test)]
+fn be_u16_raster_to_native_reference(data: &mut [u8], offset: usize, total_values: usize) {
+    for i in 0..total_values {
+        let source = offset + i * 2;
+        let native = u16::from_be_bytes([data[source], data[source + 1]]).to_ne_bytes();
+        data[i * 2] = native[0];
+        data[i * 2 + 1] = native[1];
+    }
+}
+
 /// Fast path for the dominant large NetPBM case. The Vec is the allocation
 /// wasm-bindgen made while copying the transferred JavaScript source into
 /// WASM. Move each big-endian u16 sample to the beginning of that same Vec in
@@ -319,12 +342,7 @@ pub(crate) fn decode_ppm_display_owned_impl(
     {
         return Err(DecodeError::new("Insufficient data for binary PPM/PGM"));
     }
-    for i in 0..total_values {
-        let source = offset + i * 2;
-        let native = u16::from_be_bytes([data[source], data[source + 1]]).to_ne_bytes();
-        data[i * 2] = native[0];
-        data[i * 2 + 1] = native[1];
-    }
+    be_u16_raster_to_native_in_place(&mut data, offset, raster_bytes);
     data.truncate(raster_bytes);
 
     Ok(DecodedArray {
@@ -355,4 +373,75 @@ pub(crate) fn decode_ppm_display_owned_impl(
         non_finite_count: 0.0,
         valid_count: 0.0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p5(width: usize, height: usize, maxval: u32, samples: &[u16]) -> Vec<u8> {
+        let mut out = format!("P5\n# c\n{width} {height}\n{maxval}\n").into_bytes();
+        for s in samples {
+            out.extend_from_slice(&s.to_be_bytes());
+        }
+        out
+    }
+
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss,
+        clippy::float_cmp,
+        reason = "deterministic test data; zero extremes compare by value on purpose"
+    )]
+    fn in_place_swap_matches_reference() {
+        for (offset, values) in [(1usize, 0usize), (3, 1), (11, 5), (17, 4097), (40, 9)] {
+            let raw: Vec<u8> = (0..offset + values * 2 + 3)
+                .map(|i| (i * 37 % 256) as u8)
+                .collect();
+            let mut fast = raw.clone();
+            let mut slow = raw.clone();
+            be_u16_raster_to_native_in_place(&mut fast, offset, values * 2);
+            be_u16_raster_to_native_reference(&mut slow, offset, values);
+            assert_eq!(
+                fast[..values * 2],
+                slow[..values * 2],
+                "offset {offset} n {values}"
+            );
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss,
+        clippy::float_cmp,
+        reason = "deterministic test data; zero extremes compare by value on purpose"
+    )]
+    fn owned_16bit_matches_borrowed_decode() {
+        let samples: Vec<u16> = (0..7 * 5 * 3).map(|i| (i * 2711 % 65536) as u16).collect();
+        let mut file = p5(7, 5, 65535, &samples);
+        file[1] = b'6';
+        let owned = decode_ppm_display_owned_impl(file.clone()).unwrap();
+        let borrowed = decode_ppm_impl(&file, false).unwrap();
+        let bytes: Vec<u8> = borrowed
+            .data_u16
+            .iter()
+            .flat_map(|v| v.to_ne_bytes())
+            .collect();
+        assert_eq!(owned.data_u8, bytes);
+        assert_eq!(owned.sample_kind, 3);
+        assert_eq!(owned.type_max, 65535.0);
+    }
+
+    #[test]
+    fn owned_truncated_raster_errors_like_borrowed() {
+        let samples = [1u16, 2, 3, 4];
+        let mut file = p5(2, 2, 1000, &samples);
+        file.truncate(file.len() - 1);
+        assert!(decode_ppm_display_owned_impl(file.clone()).is_err());
+        assert!(decode_ppm_impl(&file, false).is_err());
+    }
 }
