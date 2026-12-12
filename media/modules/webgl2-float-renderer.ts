@@ -143,16 +143,24 @@ export class WebGL2FloatRenderer {
 		const debayer = params.settings?.debayer;
 		if (debayer?.enabled && params.channels === 1 && debayer.view !== 'mosaic') { return false; }
 		const wantsColor = !wantsRgb24 && (params.channels === 3 || params.channels === 4);
-		if (params.isFloat) {
+		// Integer-domain data (NPY/FITS/DICOM i16/i32/u32) rides in a Float32Array
+		// with isFloat=false; it uploads as a float texture like any f32 carrier.
+		if (params.isFloat || params.data instanceof Float32Array) {
+			// The CPU gamma path for integer-domain samples builds an 8-bit LUT
+			// indexed by raw value, which a wide Float32 carrier overruns; keep
+			// that output as is rather than change it from the GPU side.
+			if (!params.isFloat && params.settings?.normalization?.gammaMode
+				&& !NormalizationHelper.isIdentityTransformation(params.settings)) { return false; }
 			if (params.data.BYTES_PER_ELEMENT !== 4) { return false; }
 			if (wantsRgb24 && this.rgb32fFailed) { return false; }
 			if (!wantsScalar && !wantsRgb24 && !wantsColor) { return false; }
 		} else {
 			// Both widths upload as native integer textures; the shader samples a
 			// usampler2D and normalizes with typeMax, so it does not care which.
-			const isUintCarrier = params.data instanceof Uint16Array
-				|| params.data instanceof Uint8Array
-				|| params.data instanceof Uint8ClampedArray;
+			const carrier: ArrayBufferView = params.data;
+			const isUintCarrier = carrier instanceof Uint16Array
+				|| carrier instanceof Uint8Array
+				|| carrier instanceof Uint8ClampedArray;
 			if (this.uintTextureFailed || !isUintCarrier) { return false; }
 			if (!wantsScalar && !wantsRgb24 && !wantsColor) { return false; }
 			if (params.settings?.displayColormap && params.settings.displayColormap !== 'none' && !wantsScalar) { return false; }
@@ -466,7 +474,7 @@ export class WebGL2FloatRenderer {
 	_getTextureFormat(params: { channels?: number; isFloat?: boolean; settings?: any; data?: TypedPixelData }): TextureFormat {
 		const channels = params.channels || 1;
 		const wantsRgb24 = params.settings?.rgbAs24BitGrayscale && channels === 3;
-		if (params.isFloat !== false) {
+		if (params.isFloat !== false || params.data instanceof Float32Array) {
 			if (wantsRgb24 || channels === 3) { return 'rgb32f'; }
 			if (channels === 4) { return 'rgba32f'; }
 			return 'r32f';
@@ -507,7 +515,7 @@ export class WebGL2FloatRenderer {
 		PerfTrace.detail('webgl-colormap-upload', performance.now() - start);
 	}
 
-	_draw(params: { min: number; max: number; typeMin?: number; typeMax: number; settings: any; nanColor: { r: number; g: number; b: number }; channels?: number; flipY?: boolean; nodataValue?: number }): void {
+	_draw(params: { min: number; max: number; typeMin?: number; typeMax: number; settings: any; nanColor: { r: number; g: number; b: number }; channels?: number; isFloat?: boolean; flipY?: boolean; nodataValue?: number }): void {
 		const gl = this.gl as WebGL2RenderingContext;
 		const program = this.program as WebGLProgram;
 		const settings = params.settings || {};
@@ -525,7 +533,7 @@ export class WebGL2FloatRenderer {
 			displayMin = params.typeMin ?? 0;
 			displayMax = params.typeMax;
 		} else {
-			const range = NormalizationHelper.getNormalizationRange(settings, stats, params.typeMax, true, params.typeMin ?? 0);
+			const range = NormalizationHelper.getNormalizationRange(settings, stats, params.typeMax, params.isFloat !== false, params.typeMin ?? 0);
 			displayMin = range.min;
 			displayMax = range.max;
 		}

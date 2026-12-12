@@ -27,6 +27,8 @@ export interface HistogramOptions {
 	stats?: { min: number, max: number } | null;
 	lut?: Uint8Array | null;
 	sampleStep?: number;
+	/** Always scan the samples (reference path; skips the integer count table). */
+	forceScan?: boolean;
 }
 
 export interface OriginalStats {

@@ -4,6 +4,7 @@ import { mountView } from '../../ui/mount.js';
 "use strict";
 
 import { PerfTrace } from './perf-trace.js';
+import { getIntegerCounts, hasIntegerCounts, isCountable, type CountableArray } from './histogram-counts.js';
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
 
 interface VsCodeApi {
@@ -330,6 +331,50 @@ export class HistogramOverlay {
 	}
 
 	/**
+	 * Describe how an 8/16-bit integer source maps onto the R/G/B histogram
+	 * slots, mirroring the layout rules of the scan in `computeHistogram`.
+	 * Returns null for anything the count table cannot reproduce exactly
+	 * (float or wider carriers, ragged planes, partial trailing pixels).
+	 */
+	private integerCountLayout(options: HistogramOptions): {
+		sources: CountableArray[]; channels: number; interleaved: boolean;
+		slotSource: [number, number, number]; slotCounted: [boolean, boolean, boolean]; gray: boolean;
+	} | null {
+		const { rawData, planarData } = options;
+		if (planarData) {
+			const n = planarData.length;
+			if (n === 0) { return null; }
+			const len = planarData[0].length;
+			const used = planarData.slice(0, Math.min(n, 3));
+			if (!used.every(plane => isCountable(plane) && plane.length === len)) { return null; }
+			const sources = used as CountableArray[];
+			if (n === 1) {
+				return { sources, channels: 1, interleaved: false, slotSource: [0, 0, 0], slotCounted: [true, false, false], gray: true };
+			}
+			return { sources, channels: n, interleaved: false, slotSource: [0, 1, n > 2 ? 2 : 0], slotCounted: [true, true, true], gray: false };
+		}
+		if (!rawData || !isCountable(rawData)) { return null; }
+		const channels = options.channels || 3;
+		if (!Number.isInteger(channels) || channels < 1 || rawData.length % channels !== 0) { return null; }
+		if (channels === 1) {
+			return { sources: [rawData], channels, interleaved: true, slotSource: [0, 0, 0], slotCounted: [true, false, false], gray: true };
+		}
+		return {
+			sources: [rawData], channels, interleaved: true,
+			slotSource: [0, 1, channels > 2 ? 2 : 0], slotCounted: [true, true, channels > 2], gray: false,
+		};
+	}
+
+	/**
+	 * True when an exact count table for this data already exists, so a
+	 * histogram can be computed exactly without any scan of the samples.
+	 */
+	hasExactCounts(options: HistogramOptions): boolean {
+		const layout = this.integerCountLayout(options);
+		return !!layout && hasIntegerCounts(layout.sources, layout.channels, layout.interleaved);
+	}
+
+	/**
 	 * Compute histogram from raw image data.
 	 * OPTIMIZED: Uses LUT for integers, TypedArrays, and inlined processing.
 	 * Processes ALL pixels (no sampling) for exact results.
@@ -413,8 +458,51 @@ export class HistogramOverlay {
 		// For float LUT, precompute the quantization scale
 		const floatToLutScale = useFloatLUT ? (65535 / range) : 0;
 
-		// Process raw data if available
-		if (options.rawData || options.planarData) {
+		// 8/16-bit integer data: derive everything from exact per-value counts
+		// (built once per image). The counts are exact, so a sampled request
+		// is only served from them when they already exist; a cold sampled
+		// request keeps the cheap strided scan.
+		const countLayout = options.forceScan ? null : this.integerCountLayout(options);
+		const useCounts = !!countLayout
+			&& (sampleStep === 1 || hasIntegerCounts(countLayout.sources, countLayout.channels, countLayout.interleaved));
+
+		if (useCounts && countLayout) {
+			const { counts } = getIntegerCounts(countLayout.sources, countLayout.channels, countLayout.interleaved);
+			const binned: Uint32Array[] = [];
+			const stat: { min: number, max: number, sum: number, count: number }[] = [];
+			for (const table of counts) {
+				const hist = new Uint32Array(256);
+				let min = Infinity, max = -Infinity, sum = 0, count = 0;
+				for (let v = 0; v < table.length; v++) {
+					const c = table[v];
+					if (c === 0) { continue; }
+					let bin: number;
+					if (useIntegerLUT) {
+						bin = safeLut[Math.max(0, Math.min(intTypeMax, v | 0))];
+					} else if (useFloatLUT) {
+						bin = safeLut[Math.max(0, Math.min(65535, ((v - normMin) * floatToLutScale) | 0))];
+					} else {
+						bin = Math.max(0, Math.min(255, ((v - normMin) * invRange * 255) | 0));
+					}
+					hist[bin] += c;
+					if (v < min) min = v;
+					if (v > max) max = v;
+					sum += v * c;
+					count += c;
+				}
+				binned.push(hist);
+				stat.push({ min, max, sum, count });
+			}
+			const { slotSource, slotCounted, gray } = countLayout;
+			histR.set(binned[slotSource[0]]);
+			histG.set(binned[slotSource[1]]);
+			histB.set(binned[slotSource[2]]);
+			const none = { min: Infinity, max: -Infinity, sum: 0, count: 0 };
+			const pick = (slot: number) => (slotCounted[slot] || gray ? stat[slotSource[slot]] : none);
+			({ min: origMinR, max: origMaxR, sum: origSumR, count: origCountR } = pick(0));
+			({ min: origMinG, max: origMaxG, sum: origSumG, count: origCountG } = pick(1));
+			({ min: origMinB, max: origMaxB, sum: origSumB, count: origCountB } = pick(2));
+		} else if (options.rawData || options.planarData) {
 			const { rawData, planarData } = options;
 			const channels = options.channels || 3;
 			const isGrayscale = channels === 1 || (planarData && planarData.length === 1);

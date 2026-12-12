@@ -47,6 +47,7 @@ interface CachedRegionSamples {
 	height: number;
 	channels: number;
 	sampleFormat: number;
+	bitsPerSample?: number;
 	/** Interleaved float carrier used by the local WASM decoder. */
 	data?: Float32Array;
 	/** Native planar arrays returned by geotiff.js for remote COG regions. */
@@ -114,6 +115,7 @@ export class TiffProcessor {
       Object.assign(this, retained);
       this._regionSourceGeneration++;
       this._regionWorkerPrimed = false;
+      this._regionRenderKeys.clear();
       this._regionSampleCache.clear();
       this._regionSampleCacheBytes = 0;
       this._lastRenderHistogram = null;
@@ -208,6 +210,8 @@ export class TiffProcessor {
 	_regionDecodeQueue: Promise<void> = Promise.resolve();
 	/** Raw values for recently rendered regions, used by the exact color picker. */
 	private _regionSampleCache = new Map<string, CachedRegionSamples>();
+	/** Requested rectangle -> `_regionSampleCache` key, so a settings-only re-render skips the decode. */
+	private _regionRenderKeys = new Map<string, string>();
 	private _regionSampleCacheBytes = 0;
 	private _regionSampleCacheMaxBytes = REGION_SAMPLE_CACHE_MAX_BYTES;
 	/** Why the Rust decoder refused the current file, if it did. */
@@ -313,6 +317,7 @@ export class TiffProcessor {
 	}
 
 	private _clearRegionSampleCache(): void {
+		this._regionRenderKeys.clear();
 		this._regionSampleCache.clear();
 		this._regionSampleCacheBytes = 0;
 	}
@@ -338,6 +343,7 @@ export class TiffProcessor {
 		this._regionSampleCache.set(key, {
 			pageIndex, x, y, width, height, channels,
 			sampleFormat: Number(region.sampleFormat),
+			bitsPerSample: Number(region.bitsPerSample),
 			data: planes ? undefined : data,
 			planes,
 			bytes,
@@ -355,6 +361,21 @@ export class TiffProcessor {
 			this._regionSampleCache.delete(oldest[0]);
 			this._regionSampleCacheBytes -= oldest[1].bytes;
 		}
+	}
+
+	/**
+	 * The decoded samples of a rectangle already rendered once. Display settings
+	 * never change the decode, so a gamma/range change re-renders from these
+	 * instead of decoding the file again; null once the cache has evicted them.
+	 */
+	private _retainedRenderRegion(pageIndex: number, rect: { x: number, y: number, width: number, height: number }): any | null {
+		const cacheKey = this._regionRenderKeys.get(`${pageIndex}:${rect.x}:${rect.y}:${rect.width}:${rect.height}`);
+		const cached = cacheKey === undefined ? undefined : this._regionSampleCache.get(cacheKey);
+		if (!cached?.data || cached.pageIndex !== pageIndex) { return null; }
+		this._regionSampleCache.delete(cacheKey!);
+		this._regionSampleCache.set(cacheKey!, cached);
+		return { width: cached.width, height: cached.height, channels: cached.channels,
+			sampleFormat: cached.sampleFormat, bitsPerSample: cached.bitsPerSample, data: cached.data };
 	}
 
 	private _readCachedPagePixel(pageIndex: number, x: number, y: number): string | null {
@@ -2109,7 +2130,8 @@ export class TiffProcessor {
 		if (!this._sourceBuffer && !this._remoteTiff) { return null; }
 		try {
 			const generation = this._regionSourceGeneration;
-			const region = await this._decodeRegionRaw(pageIndex, rect, signal);
+			const region = this._retainedRenderRegion(pageIndex, rect)
+				|| await this._decodeRegionRaw(pageIndex, rect, signal);
 			if (!region || signal?.aborted || generation !== this._regionSourceGeneration) { return null; }
 			const width = Number(region.width);
 			const height = Number(region.height);
@@ -2117,6 +2139,13 @@ export class TiffProcessor {
 			const data = region.data as Float32Array;
 			if (!data.length) { return null; }
 			this._cacheRegionSamples(pageIndex, Math.floor(rect.x), Math.floor(rect.y), region);
+			if (!this._regionSampleCache.has(`${pageIndex}:${Math.floor(rect.x)}:${Math.floor(rect.y)}:${width}:${height}`)) {
+				this._regionRenderKeys.delete(`${pageIndex}:${rect.x}:${rect.y}:${rect.width}:${rect.height}`);
+			} else {
+				if (this._regionRenderKeys.size >= 256) { this._regionRenderKeys.clear(); }
+				this._regionRenderKeys.set(`${pageIndex}:${rect.x}:${rect.y}:${rect.width}:${rect.height}`,
+					`${pageIndex}:${Math.floor(rect.x)}:${Math.floor(rect.y)}:${width}:${height}`);
+			}
 
 			const settings = this.settingsManager.settings;
 			const bitsPerSample = this.rawTiffData?.ifd?.t258 ?? region.bitsPerSample;

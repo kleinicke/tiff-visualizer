@@ -53,7 +53,7 @@ async function main() {
   Object.assign(tiff, { rawTiffData: { data, image: { getWidth: () => 2, getHeight: () => 2 }, rasters: [data], ifd: { width: 2, height: 2, t258: 16, t339: 2, t277: 1 } },
     _lastAllTags: [{ tag: 42113, value: '-2' }], _gdalNodata: -2, _extraSamplesAreAlpha: false,
     _sourceBuffer: new ArrayBuffer(12), _sourceBufferSrc: 'first.tif', _regionSourceGeneration: 0,
-    _regionSampleCache: new Map(), _regionSampleCacheBytes: 0,
+    _regionSampleCache: new Map(), _regionSampleCacheBytes: 0, _regionRenderKeys: new Map(),
   });
   const renderOptions = { collectHistogram: true, targetCanvas: {}, placeholderImageData: {} };
   const rendered = {};
@@ -78,6 +78,18 @@ async function main() {
   assert.equal(exr.renderWithSettings(renderOptions), rendered);
   assert.equal(exr._pendingRenderData, null);
   assert.equal(exr.renderWithSettings(renderOptions), rendered);
+
+  // A settings-only re-render of a tile reuses its cached samples; an evicted
+  // or foreign-page entry falls back to decoding (null here).
+  const tile = { x: 4, y: 8, width: 2, height: 2 };
+  const cachedTile = { pageIndex: 0, x: 4, y: 8, width: 2, height: 2, channels: 1, sampleFormat: 1, bitsPerSample: 16, data: new Float32Array(4) };
+  tiff._regionSampleCache.set('0:4:8:2:2', cachedTile);
+  tiff._regionRenderKeys.set('0:4:8:2:2', '0:4:8:2:2');
+  assert.equal(tiff._retainedRenderRegion(0, tile).data, cachedTile.data, 'cached tile samples are reused');
+  assert.equal(tiff._retainedRenderRegion(0, tile).bitsPerSample, 16);
+  assert.equal(tiff._retainedRenderRegion(1, tile), null, 'another page never reuses the tile');
+  tiff._regionSampleCache.delete('0:4:8:2:2');
+  assert.equal(tiff._retainedRenderRegion(0, tile), null, 'an evicted tile decodes again');
 
   const tiffSnapshot = tiff.captureDecoded();
   tiff._gdalNodata = 99; tiff._lastAllTags = []; tiff._sourceBufferSrc = 'second.tif';

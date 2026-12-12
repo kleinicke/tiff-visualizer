@@ -580,10 +580,21 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					}
 					context.clearRect(0, 0, width, height);
 					context.drawImage(gpuCanvas, 0, 0);
-					// Pixel inspection and the histogram read `primaryImageData`,
-					// so it has to reflect what is on screen. Reading it back
-					// costs one copy and only happens after a settled render.
-					primaryImageData = context.getImageData(0, 0, width, height);
+					// `primaryImageData` has to reflect what is on screen for its
+					// consumers, but reading it back is a synchronous full GPU
+					// readback. Do it per tick only while the histogram overlay
+					// is open (or nothing has been read yet); otherwise mark it
+					// stale and read once after the slider settles. Consumers
+					// that run earlier call `ensureCompositeReadback()`.
+					compositeReadbackContext = context;
+					if (histogramOverlay.getVisibility() || !primaryImageData) {
+						compositeReadbackDirty = true;
+						ensureCompositeReadback();
+					} else {
+						compositeReadbackDirty = true;
+						if (compositeReadbackTimer) { clearTimeout(compositeReadbackTimer); }
+						compositeReadbackTimer = window.setTimeout(ensureCompositeReadback, 150);
+					}
 					channelBackend = 'webgpu';
 					return;
 				}
@@ -595,7 +606,26 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!context) { return; }
 		void renderImageDataToCanvas(imageData, context);
 		primaryImageData = imageData;
+		compositeReadbackDirty = false;
 		channelBackend = 'cpu';
+	}
+
+	// Lazy GPU readback of the channel composite into `primaryImageData`.
+	let compositeReadbackDirty = false;
+	let compositeReadbackTimer = 0;
+	let compositeReadbackContext: CanvasRenderingContext2D | null = null;
+
+	/** Bring `primaryImageData` up to date with the composite on screen. */
+	function ensureCompositeReadback(): void {
+		if (compositeReadbackTimer) {
+			clearTimeout(compositeReadbackTimer);
+			compositeReadbackTimer = 0;
+		}
+		if (!compositeReadbackDirty) { return; }
+		compositeReadbackDirty = false;
+		const context = compositeReadbackContext;
+		if (!context || !compositeEnabled || channelPlanes.length < 2) { return; }
+		primaryImageData = context.getImageData(0, 0, context.canvas.width, context.canvas.height);
 	}
 
 	function scheduleCompositeRender(): void {
@@ -4718,6 +4748,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!histogramOverlay.getVisibility()) {
 			return;
 		}
+		ensureCompositeReadback();
 		if (layerManager.active && layerManager.hasCompositeStack()) {
 			scheduleLayerHistogramRefresh();
 			return;
@@ -4774,7 +4805,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				? (histogramOptions.planarData[0]?.length || 0)
 				: (histogramOptions.rawData ? Math.floor(histogramOptions.rawData.length / (histogramOptions.channels || 1)) : 0);
 			const largeRawHistogram = rawPixelCount > 4_000_000 && (histogramOptions.rawData || histogramOptions.planarData);
-			if (largeRawHistogram) {
+			// With a warm exact count table (8/16-bit integer data) the exact
+			// histogram costs a fraction of a scan: skip the sampled + delayed pass.
+			if (largeRawHistogram && !histogramOverlay.hasExactCounts(histogramOptions)) {
 				const sampleStep = Math.max(2, Math.ceil(rawPixelCount / 1_000_000));
 				histogramOverlay.update(imageData, { ...histogramOptions, sampleStep });
 				const generation = navigation.generation;
@@ -5357,6 +5390,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				peerRawExrData = tempRawExrData;
 				peerExrStats = tempExrStats;
 
+				ensureCompositeReadback();
 				const imageData = isShowingPeer ? peerImageData : primaryImageData;
 				const ctx = canvas && canvas.getContext('2d');
 				if (ctx && imageData) {

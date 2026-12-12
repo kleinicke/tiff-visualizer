@@ -93,3 +93,46 @@ test('packed and linear RGB textures render identically to RGB textures', async 
 		expect(result.differences, `${result.label}: differing bytes`).toBe(0);
 	}
 });
+
+// Which decoded layouts take the GPU path. Integer-domain samples held in a
+// Float32Array (NPY/FITS/DICOM i16/i32/u32) must not fall back to the CPU
+// renderer; layouts the shader cannot draw must keep doing so.
+test('canRender accepts integer-domain Float32 carriers and declines unsupported layouts', async ({ page }) => {
+	const bundle = buildSync({
+		entryPoints: [path.join(__dirname, '..', '..', 'media', 'modules', 'webgl2-float-renderer.ts')],
+		bundle: true,
+		write: false,
+		format: 'iife',
+		globalName: 'FloatRendererTest',
+		platform: 'browser',
+		target: 'chrome100',
+	}).outputFiles[0].text;
+	await page.addScriptTag({ content: bundle });
+	const results = await page.evaluate(() => {
+		const renderer = new (window as any).FloatRendererTest.WebGL2FloatRenderer();
+		const base = { normalization: { min: 0, max: 1, autoNormalize: true, gammaMode: false }, gamma: { in: 1, out: 1 }, displayColormap: 'none' };
+		const gamma = { ...base, normalization: { ...base.normalization, gammaMode: true }, gamma: { in: 1.8, out: 2.2 } };
+		const ask = (Carrier: any, channels: number, isFloat: boolean, settings: any = base) =>
+			renderer.canRender({ data: new Carrier(4 * channels), width: 2, height: 2, channels, isFloat, settings });
+		return {
+			f32Float: ask(Float32Array, 1, true),
+			f32IntDomain1: ask(Float32Array, 1, false),
+			f32IntDomain3: ask(Float32Array, 3, false),
+			f32IntDomain4: ask(Float32Array, 4, false),
+			f32IntDomain2: ask(Float32Array, 2, false),
+			f32IntDomain5: ask(Float32Array, 5, false),
+			f32IntDomainGamma: ask(Float32Array, 1, false, gamma),
+			f32FloatGamma: ask(Float32Array, 1, true, gamma),
+			u8: ask(Uint8Array, 1, false),
+			u16: ask(Uint16Array, 3, false),
+			i16Carrier: ask(Int16Array, 1, false),
+			f64Carrier: ask(Float64Array, 1, true),
+			gpuOff: ask(Float32Array, 1, false, { ...base, gpuAcceleration: false }),
+		};
+	});
+	expect(results).toEqual({
+		f32Float: true, f32IntDomain1: true, f32IntDomain3: true, f32IntDomain4: true,
+		f32IntDomain2: false, f32IntDomain5: false, f32IntDomainGamma: false, f32FloatGamma: true,
+		u8: true, u16: true, i16Carrier: false, f64Carrier: false, gpuOff: false,
+	});
+});
