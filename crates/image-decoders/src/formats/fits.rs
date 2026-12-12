@@ -182,33 +182,81 @@ fn ceil_2880_f64(n: f64) -> f64 {
     (n / 2880.0).ceil() * 2880.0
 }
 
-fn read_stored(data: &[u8], offset: usize, bitpix: i64) -> Result<f64, DecodeError> {
-    match bitpix {
-        8 => Ok(*get_slice(data, offset, 1, "FITS")?.first().unwrap() as f64),
-        16 => {
-            let b = get_slice(data, offset, 2, "FITS")?;
-            Ok(i16::from_be_bytes([b[0], b[1]]) as f64)
+/// Geometry and value mapping shared by the row decoders.
+struct RowParams<'a> {
+    data: &'a [u8],
+    data_offset: usize,
+    width: usize,
+    height: usize,
+    scale: f64,
+    zero: f64,
+    blank: Option<f64>,
+}
+
+/// Source row `y` (FITS stores rows bottom-up, the output is top-down) as
+/// `width` records of `N` bytes.
+fn source_row<'a, const N: usize>(
+    p: &RowParams<'a>,
+    y: usize,
+) -> Result<&'a [[u8; N]], DecodeError> {
+    let row_bytes = p
+        .width
+        .checked_mul(N)
+        .ok_or_else(|| DecodeError::new("FITS: row size overflow"))?;
+    let row_start = (p.height - 1 - y)
+        .checked_mul(row_bytes)
+        .and_then(|v| v.checked_add(p.data_offset))
+        .ok_or_else(|| DecodeError::new("FITS: offset overflow"))?;
+    Ok(get_slice(p.data, row_start, row_bytes, "FITS")?
+        .as_chunks::<N>()
+        .0)
+}
+
+/// Unscaled rows: `conv` maps one stored record straight to the output f32.
+fn fill_rows<const N: usize>(
+    p: &RowParams,
+    out: &mut [f32],
+    conv: impl Fn([u8; N]) -> f32,
+) -> Result<(), DecodeError> {
+    for y in 0..p.height {
+        let row = source_row::<N>(p, y)?;
+        for (dst, b) in out[y * p.width..(y + 1) * p.width].iter_mut().zip(row) {
+            *dst = conv(*b);
         }
-        32 => {
-            let b = get_slice(data, offset, 4, "FITS")?;
-            Ok(i32::from_be_bytes([b[0], b[1], b[2], b[3]]) as f64)
-        }
-        64 => {
-            let b = get_slice(data, offset, 8, "FITS")?;
-            Ok(i64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) as f64)
-        }
-        -32 => {
-            let b = get_slice(data, offset, 4, "FITS")?;
-            Ok(f32::from_be_bytes([b[0], b[1], b[2], b[3]]) as f64)
-        }
-        -64 => {
-            let b = get_slice(data, offset, 8, "FITS")?;
-            Ok(f64::from_be_bytes([
-                b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-            ]))
-        }
-        _ => Ok(f64::NAN),
     }
+    Ok(())
+}
+
+/// Scaled rows: `conv` yields the stored value as f64; BLANK and
+/// `zero + scale * stored` apply in f64 as the header defines.
+fn fill_rows_scaled<const N: usize>(
+    p: &RowParams,
+    out: &mut [f32],
+    conv: impl Fn([u8; N]) -> f64,
+) -> Result<(), DecodeError> {
+    let (scale, zero, blank) = (p.scale, p.zero, p.blank);
+    for y in 0..p.height {
+        let row = source_row::<N>(p, y)?;
+        let dst_row = &mut out[y * p.width..(y + 1) * p.width];
+        match blank {
+            Some(bl) => {
+                for (dst, b) in dst_row.iter_mut().zip(row) {
+                    let stored = conv(*b);
+                    *dst = if stored == bl {
+                        f32::NAN
+                    } else {
+                        (zero + scale * stored) as f32
+                    };
+                }
+            }
+            None => {
+                for (dst, b) in dst_row.iter_mut().zip(row) {
+                    *dst = (zero + scale * conv(*b)) as f32;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Decode the first primary/IMAGE FITS HDU with at least two axes.
@@ -366,7 +414,6 @@ pub(crate) fn decode_fits_impl(data: &[u8]) -> Result<ScientificParsed, DecodeEr
                 .checked_mul(height)
                 .ok_or_else(|| DecodeError::new("FITS image dimensions overflow"))?;
             let mut out = vec![0f32; plane_pixels];
-            let bpv = bytes_per_value_f as usize;
             let bitpix_i = bitpix as i64;
             // The overwhelmingly common scientific-image case is big-endian
             // Float32 (BITPIX=-32). Validate each row once and decode contiguous
@@ -414,26 +461,45 @@ pub(crate) fn decode_fits_impl(data: &[u8]) -> Result<ScientificParsed, DecodeEr
                     }
                 }
             } else {
-                for y in 0..height {
-                    let src_y = height - 1 - y;
-                    for x in 0..width {
-                        let idx = src_y
-                            .checked_mul(width)
-                            .and_then(|v| v.checked_add(x))
-                            .ok_or_else(|| DecodeError::new("FITS: index overflow"))?;
-                        let byte_off = data_offset
-                            .checked_add(
-                                idx.checked_mul(bpv)
-                                    .ok_or_else(|| DecodeError::new("FITS: offset overflow"))?,
-                            )
-                            .ok_or_else(|| DecodeError::new("FITS: offset overflow"))?;
-                        let stored = read_stored(data, byte_off, bitpix_i)?;
-                        let value = match blank {
-                            Some(b) if stored == b => f32::NAN,
-                            _ => (zero + scale * stored) as f32,
-                        };
-                        out[y * width + x] = value;
+                let params = RowParams {
+                    data,
+                    data_offset,
+                    width,
+                    height,
+                    scale,
+                    zero,
+                    blank,
+                };
+                // Identity (BSCALE 1, BZERO 0, no BLANK): `0.0 + 1.0 * s` is
+                // exactly `s` for every integer, so the f64 round trip
+                // collapses to one integer -> f32 conversion (i8/i16/i32 are
+                // single-rounded either way; i64 keeps its f64 hop).
+                #[allow(clippy::float_cmp)] // exact header values, not computed ones
+                let identity = scale == 1.0 && zero == 0.0 && blank.is_none();
+                match (bitpix_i, identity) {
+                    (8, true) => fill_rows::<1>(&params, &mut out, |b| f32::from(b[0]))?,
+                    (16, true) => {
+                        fill_rows::<2>(&params, &mut out, |b| f32::from(i16::from_be_bytes(b)))?;
                     }
+                    (32, true) => {
+                        fill_rows::<4>(&params, &mut out, |b| i32::from_be_bytes(b) as f32)?;
+                    }
+                    (64, true) => {
+                        fill_rows::<8>(&params, &mut out, |b| i64::from_be_bytes(b) as f64 as f32)?;
+                    }
+                    (8, false) => {
+                        fill_rows_scaled::<1>(&params, &mut out, |b| f64::from(b[0]))?;
+                    }
+                    (16, false) => fill_rows_scaled::<2>(&params, &mut out, |b| {
+                        f64::from(i16::from_be_bytes(b))
+                    })?,
+                    (32, false) => fill_rows_scaled::<4>(&params, &mut out, |b| {
+                        f64::from(i32::from_be_bytes(b))
+                    })?,
+                    (64, false) => {
+                        fill_rows_scaled::<8>(&params, &mut out, |b| i64::from_be_bytes(b) as f64)?;
+                    }
+                    _ => fill_rows_scaled::<8>(&params, &mut out, f64::from_be_bytes)?,
                 }
             }
 
@@ -510,4 +576,158 @@ pub(crate) fn decode_fits_impl(data: &[u8]) -> Result<ScientificParsed, DecodeEr
         hdu_kinds.join(", "),
         explanation
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Slow oracle: the previous per-pixel implementation of the generic path.
+    fn read_stored(data: &[u8], offset: usize, bitpix: i64) -> Result<f64, DecodeError> {
+        match bitpix {
+            8 => Ok(*get_slice(data, offset, 1, "FITS")?.first().unwrap() as f64),
+            16 => {
+                let b = get_slice(data, offset, 2, "FITS")?;
+                Ok(i16::from_be_bytes([b[0], b[1]]) as f64)
+            }
+            32 => {
+                let b = get_slice(data, offset, 4, "FITS")?;
+                Ok(i32::from_be_bytes([b[0], b[1], b[2], b[3]]) as f64)
+            }
+            64 => {
+                let b = get_slice(data, offset, 8, "FITS")?;
+                Ok(i64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) as f64)
+            }
+            -32 => {
+                let b = get_slice(data, offset, 4, "FITS")?;
+                Ok(f32::from_be_bytes([b[0], b[1], b[2], b[3]]) as f64)
+            }
+            -64 => {
+                let b = get_slice(data, offset, 8, "FITS")?;
+                Ok(f64::from_be_bytes([
+                    b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+                ]))
+            }
+            _ => Ok(f64::NAN),
+        }
+    }
+
+    fn card(text: &str) -> Vec<u8> {
+        let mut c = text.as_bytes().to_vec();
+        c.resize(80, b' ');
+        c
+    }
+
+    fn build(bitpix: i32, w: usize, h: usize, extra: &[&str], payload: &[u8]) -> Vec<u8> {
+        let mut f = Vec::new();
+        for c in [
+            "SIMPLE  =                    T".to_string(),
+            format!("BITPIX  = {bitpix:>20}"),
+            "NAXIS   =                    2".to_string(),
+            format!("NAXIS1  = {w:>20}"),
+            format!("NAXIS2  = {h:>20}"),
+        ] {
+            f.extend(card(&c));
+        }
+        for e in extra {
+            f.extend(card(e));
+        }
+        f.extend(card("END"));
+        f.resize(f.len().div_ceil(2880) * 2880, b' ');
+        f.extend_from_slice(payload);
+        f.resize(f.len().div_ceil(2880) * 2880, 0);
+        f
+    }
+
+    fn noise(n: usize) -> Vec<u8> {
+        let mut s = 0x1234_5678_9abc_def0u64;
+        (0..n)
+            .map(|_| {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (s >> 33) as u8
+            })
+            .collect()
+    }
+
+    fn oracle(
+        file: &[u8],
+        bitpix: i64,
+        w: usize,
+        h: usize,
+        scale: f64,
+        zero: f64,
+        blank: Option<f64>,
+    ) -> Vec<f32> {
+        let bpv = (bitpix.unsigned_abs() / 8) as usize;
+        let off = 2880;
+        let mut out = vec![0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let idx = (h - 1 - y) * w + x;
+                let stored = read_stored(file, off + idx * bpv, bitpix).unwrap();
+                out[y * w + x] = match blank {
+                    Some(b) if stored == b => f32::NAN,
+                    _ => (zero + scale * stored) as f32,
+                };
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn generic_paths_match_oracle() {
+        let (w, h) = (13usize, 7usize);
+        let scalings: [(&[&str], f64, f64, Option<f64>); 5] = [
+            (&[], 1.0, 0.0, None),
+            (
+                &[
+                    "BSCALE  =                  2.5",
+                    "BZERO   =                 -3.0",
+                ],
+                2.5,
+                -3.0,
+                None,
+            ),
+            (&["BZERO   =                32768"], 1.0, 32768.0, None),
+            (&["BLANK   =                  -1"], 1.0, 0.0, Some(-1.0)),
+            (
+                &[
+                    "BSCALE  =                0.01",
+                    "BZERO   =                  5",
+                    "BLANK   =                   0",
+                ],
+                0.01,
+                5.0,
+                Some(0.0),
+            ),
+        ];
+        for bitpix in [8i32, 16, 32, 64, -32, -64] {
+            let bpv = (bitpix.unsigned_abs() / 8) as usize;
+            let mut payload = noise(w * h * bpv);
+            // Plant values that exercise BLANK (0 / -1), extremes and NaN.
+            let marks: &[&[u8]] = &[
+                &[0u8; 8],
+                &[0xff; 8],
+                &[0x7f, 0xf8, 0, 0, 0, 0, 0, 0],
+                &[0x80; 8],
+            ];
+            for (i, m) in marks.iter().enumerate() {
+                payload[i * bpv..(i + 1) * bpv].copy_from_slice(&m[..bpv]);
+            }
+            for (extra, scale, zero, blank) in scalings {
+                let file = build(bitpix, w, h, extra, &payload);
+                let got = decode_fits_impl(&file).unwrap();
+                let want = oracle(&file, i64::from(bitpix), w, h, scale, zero, blank);
+                assert_eq!(got.data.len(), want.len());
+                for (i, (a, b)) in got.data.iter().zip(&want).enumerate() {
+                    assert!(
+                        a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+                        "bitpix {bitpix} extra {extra:?} idx {i}: {a:?} vs {b:?}"
+                    );
+                }
+            }
+        }
+    }
 }
