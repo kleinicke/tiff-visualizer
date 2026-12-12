@@ -1,3 +1,4 @@
+use super::fax;
 use super::orientation::TiffOrientation;
 use super::pages;
 use super::tags::{
@@ -651,9 +652,83 @@ impl CcittCoding {
         self.white_value
     }
 
+    fn scheme(&self) -> fax::Scheme {
+        match self.template.encoding {
+            hayro_ccitt::EncodingMode::Group4 => fax::Scheme::Group4,
+            hayro_ccitt::EncodingMode::Group3_1D => fax::Scheme::Group3OneD,
+            hayro_ccitt::EncodingMode::Group3_2D { .. } => fax::Scheme::Group3TwoD,
+        }
+    }
+
+    /// The rows of one stream as transition lists, with the number of rows
+    /// that were present (later rows are blank).
+    ///
+    /// The strict table-driven decoder handles well-formed streams; anything
+    /// it declines is decoded by hayro-ccitt, which decides what is accepted.
+    pub(crate) fn decode_changes(
+        &self,
+        stream: &[u8],
+        columns: u32,
+        rows: u32,
+    ) -> Result<fax::Rows, hayro_ccitt::DecodeError> {
+        if let Some(decoded) = self.decode_strict(stream, columns, rows) {
+            return Ok(decoded);
+        }
+        let mut pixels = Vec::new();
+        self.decode_tolerant(stream, columns, rows, &mut pixels)?;
+        let black = 255 - self.white_value;
+        let mut decoded = fax::Rows::default();
+        for row in pixels.chunks_exact(columns as usize) {
+            decoded.push_pixels(row, |value| value == black);
+        }
+        Ok(decoded)
+    }
+
+    pub(crate) fn decode_strict(
+        &self,
+        stream: &[u8],
+        columns: u32,
+        rows: u32,
+    ) -> Option<fax::Rows> {
+        fax::decode(
+            stream,
+            self.fill_order == 2,
+            columns,
+            rows,
+            self.scheme(),
+            self.template.rows_are_byte_aligned,
+        )
+    }
+
     /// Decode one stream (a strip or a tile) of `columns` x `rows` pixels,
     /// appending its rows to `pixels` as 0 or 255.
     pub(crate) fn decode(
+        &self,
+        stream: &[u8],
+        columns: u32,
+        rows: u32,
+        pixels: &mut Vec<u8>,
+    ) -> Result<(), hayro_ccitt::DecodeError> {
+        let Some(decoded) = self.decode_strict(stream, columns, rows) else {
+            return self.decode_tolerant(stream, columns, rows, pixels);
+        };
+        let width = columns as usize;
+        let black = 255 - self.white_value;
+        pixels.reserve(width * decoded.len());
+        for index in 0..decoded.len() {
+            let start = pixels.len();
+            pixels.resize(start + width, self.white_value);
+            let row = &mut pixels[start..];
+            for run in decoded.row(index).chunks(2) {
+                let end = run.get(1).map_or(width, |&end| end as usize);
+                row[run[0] as usize..end].fill(black);
+            }
+        }
+        Ok(())
+    }
+
+    /// `decode` through hayro-ccitt alone: the reference behaviour.
+    pub(crate) fn decode_tolerant(
         &self,
         stream: &[u8],
         columns: u32,

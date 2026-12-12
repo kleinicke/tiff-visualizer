@@ -91,24 +91,37 @@ pub(crate) fn bilevel_plan(data: &[u8], page_index: u32) -> Option<BilevelPlan> 
 }
 
 impl BilevelPlan {
-    /// Decode one block into `pixels` (0 or 255, `block_width` per row).
-    fn block(&self, data: &[u8], index: usize, pixels: &mut Vec<u8>) -> Result<(), DecodeError> {
-        // A tile is padded to its full height; the last strip is not.
-        let rows = if self.tiled {
+    /// The rows a block holds: a tile is padded to its full height, the last
+    /// strip is not.
+    fn block_rows_in(&self, index: usize) -> u32 {
+        if self.tiled {
             self.block_height
         } else {
             let first_row = u32::try_from(index)
                 .map_or(u32::MAX, |strip| strip.saturating_mul(self.block_height));
             self.block_height.min(self.height.saturating_sub(first_row))
-        };
+        }
+    }
+
+    /// The compressed stream of a block, or `None` for one never written.
+    fn stream<'a>(&self, data: &'a [u8], index: usize) -> Result<Option<&'a [u8]>, DecodeError> {
+        if self.counts[index] == 0 {
+            return Ok(None);
+        }
+        usize::try_from(self.offsets[index])
+            .ok()
+            .zip(usize::try_from(self.counts[index]).ok())
+            .and_then(|(start, count)| data.get(start..start.checked_add(count)?))
+            .map(Some)
+            .ok_or_else(|| DecodeError::new("CCITT: block byte range out of bounds"))
+    }
+
+    /// Decode one block into `pixels` (0 or 255, `block_width` per row).
+    fn block(&self, data: &[u8], index: usize, pixels: &mut Vec<u8>) -> Result<(), DecodeError> {
+        let rows = self.block_rows_in(index);
         pixels.clear();
         // A byte count of zero marks a block that was never written.
-        if self.counts[index] > 0 {
-            let stream = usize::try_from(self.offsets[index])
-                .ok()
-                .zip(usize::try_from(self.counts[index]).ok())
-                .and_then(|(start, count)| data.get(start..start.checked_add(count)?))
-                .ok_or_else(|| DecodeError::new("CCITT: block byte range out of bounds"))?;
+        if let Some(stream) = self.stream(data, index)? {
             self.coding
                 .decode(stream, self.block_width, rows, pixels)
                 .map_err(|e| DecodeError::new(format!("CCITT block {index} failed: {e:?}")))?;
@@ -173,46 +186,213 @@ impl BilevelPlan {
 
     /// The page shrunk by `reduction`, each pixel the average of the source
     /// pixels it covers, with the smallest and largest source value.
+    ///
+    /// Black runs go straight into the cells they cover: a long run adds to
+    /// its first and last cell and to a difference array between them, so the
+    /// cost follows the number of runs, not the number of pixels.
     pub fn overview(&self, data: &[u8], reduction: u32) -> Result<(Vec<u8>, u8, u8), DecodeError> {
-        let width = self.width.div_ceil(reduction) as usize;
-        let height = self.height.div_ceil(reduction) as usize;
-        let mut sums = vec![0u32; width * height];
-        let (mut min, mut max) = (u8::MAX, u8::MIN);
-        let whole = TiffRegion {
-            x: 0,
-            y: 0,
-            width: self.width,
-            height: self.height,
-        };
-        self.for_each_row(data, whole, |x, y, mut row| {
-            let line = (y / reduction) as usize * width;
-            let mut cell = (x / reduction) as usize;
-            let mut take = (reduction - x % reduction) as usize;
-            while !row.is_empty() {
-                let (head, tail) = row.split_at(take.min(row.len()));
-                for &value in head {
-                    sums[line + cell] += u32::from(value);
-                    min = min.min(value);
-                    max = max.max(value);
+        let mut overview = Overview::new(self, reduction);
+        let across = self.width.div_ceil(self.block_width);
+        for block_row in 0..self.height.div_ceil(self.block_height) {
+            let top = block_row * self.block_height;
+            let bottom = top.saturating_add(self.block_height).min(self.height);
+            for block_col in 0..across {
+                let index = block_row as usize * across as usize + block_col as usize;
+                let rows = match self.stream(data, index)? {
+                    Some(stream) => Some(
+                        self.coding
+                            .decode_changes(stream, self.block_width, self.block_rows_in(index))
+                            .map_err(|e| {
+                                DecodeError::new(format!("CCITT block {index} failed: {e:?}"))
+                            })?,
+                    ),
+                    None => None,
+                };
+                let left = block_col * self.block_width;
+                let columns = self.block_width.min(self.width - left);
+                for y in top..bottom {
+                    let changes = rows
+                        .as_ref()
+                        .filter(|rows| ((y - top) as usize) < rows.len())
+                        .map_or(&[][..], |rows| rows.row((y - top) as usize));
+                    overview.add_row(y, left, columns, changes);
                 }
-                row = tail;
-                cell += 1;
-                take = reduction as usize;
             }
-        })?;
-        // How many source pixels each output column and row covers.
-        let spans = |size: u32| {
-            (0..size.div_ceil(reduction)).map(move |i| reduction.min(size - i * reduction))
-        };
-        let areas =
-            spans(self.height).flat_map(|tall| spans(self.width).map(move |wide| wide * tall));
-        let pixels = sums
-            .iter()
-            .zip(areas)
-            // An average of values up to 255 fits a byte.
-            .map(|(&sum, area)| u8::try_from((sum + area / 2) / area).unwrap_or(u8::MAX))
+            overview.flush(bottom);
+        }
+        Ok(overview.finish())
+    }
+}
+
+/// The running state of `BilevelPlan::overview`.
+struct Overview {
+    width: u32,
+    height: u32,
+    reduction: u32,
+    cells_wide: usize,
+    cells_high: u32,
+    white: u8,
+    black: u8,
+    /// Black pixels counted directly per cell, for a window of output lines.
+    direct: Vec<u32>,
+    /// Range additions: `+n` where a run covers cells from here on, `-n` where
+    /// it stops.
+    spans: Vec<i32>,
+    touched: Vec<bool>,
+    /// The first output line of the window.
+    first_line: u32,
+    /// `lut[b]` is the output pixel of a whole cell with `b` black pixels.
+    lut: Vec<u8>,
+    out: Vec<u8>,
+    has_black: bool,
+    has_white: bool,
+}
+
+impl Overview {
+    fn new(plan: &BilevelPlan, reduction: u32) -> Self {
+        let cells_wide = plan.width.div_ceil(reduction) as usize;
+        let cells_high = plan.height.div_ceil(reduction);
+        let window = plan.block_height.div_ceil(reduction) as usize + 2;
+        let white = plan.coding.zero_sample();
+        let black = 255 - white;
+        let area = reduction * reduction;
+        let lut = (0..=area)
+            .map(|b| Self::average(white, black, b, area))
             .collect();
-        Ok((pixels, min, max))
+        Self {
+            width: plan.width,
+            height: plan.height,
+            reduction,
+            cells_wide,
+            cells_high,
+            white,
+            black,
+            direct: vec![0; cells_wide * window],
+            spans: vec![0; cells_wide * window],
+            touched: vec![false; window],
+            first_line: 0,
+            lut,
+            out: vec![0; cells_wide * cells_high as usize],
+            has_black: false,
+            has_white: false,
+        }
+    }
+
+    /// The rounded mean of `black_count` black and the rest white pixels.
+    fn average(white: u8, black: u8, black_count: u32, area: u32) -> u8 {
+        let sum = u32::from(black) * black_count + u32::from(white) * (area - black_count);
+        // An average of values up to 255 fits a byte.
+        u8::try_from((sum + area / 2) / area).unwrap_or(u8::MAX)
+    }
+
+    /// Add the black runs of source row `y`, which lies on `columns` columns
+    /// starting at column `left`.
+    fn add_row(&mut self, y: u32, left: u32, columns: u32, changes: &[u32]) {
+        let reduction = self.reduction;
+        let slot = (y / reduction - self.first_line) as usize;
+        let base = slot * self.cells_wide;
+        let mut black_total = 0;
+        for run in changes.chunks(2) {
+            let start = run[0];
+            if start >= columns {
+                break;
+            }
+            let end = run.get(1).map_or(columns, |&end| end.min(columns));
+            black_total += end - start;
+            let (start, end) = (left + start, left + end);
+            let (first, last) = (start / reduction, (end - 1) / reduction);
+            let (cell, last_cell) = (base + first as usize, base + last as usize);
+            if first == last {
+                self.direct[cell] += end - start;
+            } else {
+                self.direct[cell] += (first + 1) * reduction - start;
+                self.direct[last_cell] += end - last * reduction;
+                if last > first + 1 {
+                    self.spans[cell + 1] += reduction.cast_signed();
+                    self.spans[last_cell] -= reduction.cast_signed();
+                }
+            }
+        }
+        if black_total > 0 {
+            self.touched[slot] = true;
+            self.has_black = true;
+        }
+        self.has_white |= black_total < columns;
+    }
+
+    /// Write out the output line in window slot `slot`.
+    fn emit(&mut self, slot: usize) {
+        let line = self.first_line + u32::try_from(slot).unwrap_or(u32::MAX);
+        let (wide, base) = (self.cells_wide, slot * self.cells_wide);
+        let row = line as usize * wide;
+        let out = &mut self.out[row..row + wide];
+        if !self.touched[slot] {
+            out.fill(self.white);
+            return;
+        }
+        let reduction = self.reduction;
+        let tall = reduction.min(self.height - line * reduction);
+        // Cells narrower or shorter than a whole one divide by their own area.
+        let whole = if tall == reduction && self.width.is_multiple_of(reduction) {
+            wide
+        } else if tall == reduction {
+            wide - 1
+        } else {
+            0
+        };
+        let direct = &mut self.direct[base..base + wide];
+        let spans = &mut self.spans[base..base + wide];
+        let mut covered = 0i32;
+        let cells = (0..wide).map(|cell| u32::try_from(cell).unwrap_or(u32::MAX));
+        for (cell, ((out, direct), span)) in cells.zip(out.iter_mut().zip(direct).zip(spans)) {
+            covered += *span;
+            let count = (direct.cast_signed() + covered).cast_unsigned();
+            *out = if (cell as usize) < whole {
+                self.lut[count as usize]
+            } else {
+                let columns = reduction.min(self.width - cell * reduction);
+                Self::average(self.white, self.black, count, columns * tall)
+            };
+            *direct = 0;
+            *span = 0;
+        }
+        self.touched[slot] = false;
+    }
+
+    /// The block row ending at source row `bottom` is done: write out the
+    /// output lines that no later row contributes to and slide the rest down.
+    fn flush(&mut self, bottom: u32) {
+        let complete = if bottom == self.height {
+            self.cells_high
+        } else {
+            bottom / self.reduction
+        };
+        let emitted = (complete - self.first_line) as usize;
+        for slot in 0..emitted {
+            self.emit(slot);
+        }
+        if emitted > 0 {
+            let wide = self.cells_wide;
+            let slots = self.touched.len();
+            self.direct.copy_within(emitted * wide.., 0);
+            self.spans.copy_within(emitted * wide.., 0);
+            self.touched.copy_within(emitted.., 0);
+            self.direct[(slots - emitted) * wide..].fill(0);
+            self.spans[(slots - emitted) * wide..].fill(0);
+            self.touched[slots - emitted..].fill(false);
+            self.first_line = complete;
+        }
+    }
+
+    fn finish(self) -> (Vec<u8>, u8, u8) {
+        let values = [(self.has_white, self.white), (self.has_black, self.black)];
+        let present = values
+            .iter()
+            .filter(|(has, _)| *has)
+            .map(|&(_, value)| value);
+        let min = present.clone().min().unwrap_or(u8::MAX);
+        let max = present.max().unwrap_or(u8::MIN);
+        (self.out, min, max)
     }
 }
 
@@ -237,8 +417,8 @@ mod tests {
 
     #[test]
     fn region_and_overview_match_the_whole_page() {
-        for name in SAMPLES {
-            let data = sample(name);
+        for (name, data) in corpus() {
+            let name = name.as_str();
             let full = crate::formats::tiff::decode_tiff_impl(&data, true, 0).expect(name);
             let plan = bilevel_plan(&data, 0).expect(name);
             let (width, height) = (full.width as usize, full.height as usize);
@@ -264,7 +444,7 @@ mod tests {
                 }
             }
 
-            for reduction in [2u32, 8] {
+            for reduction in [2u32, 3, 8] {
                 let (pixels, min, max) = plan.overview(&data, reduction).expect(name);
                 let step = reduction as usize;
                 let columns = width.div_ceil(step);
@@ -283,6 +463,121 @@ mod tests {
                 assert_eq!(Some(&max), full.data.iter().max());
             }
         }
+    }
+
+    /// The fixtures plus other small fax pages that region requests can cut.
+    fn corpus() -> Vec<(String, Vec<u8>)> {
+        let mut pages: Vec<_> = SAMPLES
+            .iter()
+            .map(|name| ((*name).to_owned(), sample(name)))
+            .collect();
+        for path in extra_files() {
+            let Ok(data) = std::fs::read(&path) else {
+                continue;
+            };
+            if let Some(plan) = bilevel_plan(&data, 0) {
+                let pixels = u64::from(plan.width) * u64::from(plan.height);
+                if plan.width >= 400 && plan.height >= 300 && pixels <= 2_000_000 {
+                    pages.push((path.display().to_string(), data));
+                }
+            }
+        }
+        pages
+    }
+
+    /// The strict decoder's transition lists, when it accepts the stream.
+    fn strict_matches_tolerant(plan: &BilevelPlan, stream: &[u8], rows: u32) -> bool {
+        let Some(strict) = plan.coding.decode_strict(stream, plan.block_width, rows) else {
+            return false;
+        };
+        let mut pixels = Vec::new();
+        plan.coding
+            .decode_tolerant(stream, plan.block_width, rows, &mut pixels)
+            .expect("strict accepted a stream hayro-ccitt rejects");
+        let black = 255 - plan.coding.zero_sample();
+        let mut reference = crate::formats::tiff::fax::Rows::default();
+        for row in pixels.chunks_exact(plan.block_width as usize) {
+            reference.push_pixels(row, |value| value == black);
+        }
+        assert_eq!(strict.len(), reference.len(), "decoded row count");
+        for row in 0..strict.len() {
+            assert_eq!(strict.row(row), reference.row(row), "row {row}");
+        }
+        true
+    }
+
+    /// Further fixtures: every TIFF in `test-samples`, the optional large scans and
+    /// whatever `CCITT_EXTRA_DIR` points at.
+    fn extra_files() -> Vec<std::path::PathBuf> {
+        let mut dirs = vec![
+            std::path::PathBuf::from("../../test-samples"),
+            std::path::PathBuf::from("../../test-samples/large"),
+        ];
+        dirs.extend(std::env::var_os("CCITT_EXTRA_DIR").map(std::path::PathBuf::from));
+        let mut files: Vec<_> = dirs
+            .iter()
+            .filter_map(|dir| std::fs::read_dir(dir).ok())
+            .flatten()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "tif"))
+            .collect();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn strict_decoder_matches_hayro_on_fixtures_and_corruptions() {
+        let mut files: Vec<_> = SAMPLES
+            .iter()
+            .map(|name| std::path::PathBuf::from(format!("../../test-samples/{name}")))
+            .collect();
+        files.extend(extra_files());
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let (mut accepted, mut mutated_accepted, mut mutated) = (0, 0, 0);
+        for path in files {
+            let Ok(data) = std::fs::read(&path) else {
+                continue;
+            };
+            let Some(plan) = bilevel_plan(&data, 0) else {
+                continue;
+            };
+            // The A0 scan has thousands of strips; a sample of them is enough.
+            let step = (plan.offsets.len() / 64).max(1);
+            for index in (0..plan.offsets.len()).step_by(step) {
+                let rows = plan.block_rows_in(index);
+                let Some(stream) = plan.stream(&data, index).expect("range") else {
+                    continue;
+                };
+                assert!(
+                    strict_matches_tolerant(&plan, stream, rows),
+                    "{} block {index} is declined by the strict decoder",
+                    path.display()
+                );
+                accepted += 1;
+                for _ in 0..40 {
+                    let mut copy = stream.to_vec();
+                    for _ in 0..=next() % 3 {
+                        let at = usize::try_from(next()).unwrap() % copy.len();
+                        copy[at] ^= 1 << (next() % 8);
+                    }
+                    if next() % 4 == 0 {
+                        copy.truncate(usize::try_from(next()).unwrap() % copy.len());
+                    }
+                    mutated += 1;
+                    if !copy.is_empty() && strict_matches_tolerant(&plan, &copy, rows) {
+                        mutated_accepted += 1;
+                    }
+                }
+            }
+        }
+        assert!(accepted > 0);
+        eprintln!("strict accepted {accepted} blocks, {mutated_accepted}/{mutated} corruptions");
     }
 
     #[test]

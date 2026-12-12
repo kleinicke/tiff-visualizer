@@ -1,6 +1,7 @@
 pub(crate) mod bilevel;
 mod cmyk;
 mod codecs;
+pub(crate) mod fax;
 pub(crate) mod geokeys;
 mod orientation;
 pub(crate) mod pages;
