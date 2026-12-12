@@ -7,6 +7,7 @@
 - Decode 16-bit and float64 TIFFs, FITS, NumPy, NetCDF, SGI and uncompressed CZI files faster.
 - Decode DICOM, Becker & Hickl SDT, ND2, LIF, EXR, MPAS NetCDF meshes and 16-bit PGM/PPM files faster.
 - Decode LZW-compressed TIFFs about twice as fast, and Deflate TIFFs with a horizontal predictor and tiled Deflate/LZW TIFFs faster.
+- Open uncompressed TIFFs and switch between TIFF pages faster.
 - Update the histogram of 8- and 16-bit images almost instantly when display settings change, and show the exact histogram of large images right away.
 - Keep channel sliders smooth on large multichannel images, and render 16- and 32-bit integer NumPy, FITS and DICOM images on the GPU.
 - Re-render zoomed regions of large tiled TIFFs from already decoded samples when display settings change.

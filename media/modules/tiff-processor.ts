@@ -22,6 +22,7 @@ import { DecodeWorkerClient } from './decode-worker-client.js';
 import { findOmeXmlInTags, OmeBinaryOnly, OmeMetadata, parseOmeBinaryOnly, parseOmeXml, parseImageJLabels, parseImageJMetadata } from './ome-tiff.js';
 import { loadGeoTiff } from './lazy-vendor-loader.js';
 import { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax } from './tiff-format-utils.js';
+import { finiteRange, mergeRanges } from './finite-range.js';
 export { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax } from './tiff-format-utils.js';
 
 interface VsCodeApi {
@@ -1675,16 +1676,11 @@ export class TiffProcessor {
 					// is gray+alpha: scan only the gray raster (index 0), not
 					// alpha, so it doesn't skew the normalization range.
 					const scanChannels = rastersCopy.length === 2 ? 1 : Math.min(rastersCopy.length, 3);
+					const planeRanges = [];
 					for (let i = 0; i < scanChannels; i++) {
-						const raster = rastersCopy[i];
-						for (let j = 0; j < raster.length; j++) {
-							const value = raster[j];
-							if (value === value && value !== Infinity && value !== -Infinity && value !== nodata) {
-								if (value < min) min = value;
-								if (value > max) max = value;
-							}
-						}
+						planeRanges.push(finiteRange(rastersCopy[i], nodata));
 					}
+					({ min, max } = mergeRanges(planeRanges));
 				}
 				stats = { min, max };
 			} else {
@@ -1709,16 +1705,11 @@ export class TiffProcessor {
 				} else {
 					// channels === 2 is gray+alpha: scan only the gray raster.
 					const scanChannels = rastersCopy.length === 2 ? 1 : Math.min(rastersCopy.length, 3);
+					const planeRanges = [];
 					for (let i = 0; i < scanChannels; i++) {
-						const raster = rastersCopy[i];
-						for (let j = 0; j < raster.length; j++) {
-							const value = raster[j];
-							if (value === value && value !== Infinity && value !== -Infinity && value !== nodata) {
-								if (value < min) min = value;
-								if (value > max) max = value;
-							}
-						}
+						planeRanges.push(finiteRange(rastersCopy[i], nodata));
 					}
+					({ min, max } = mergeRanges(planeRanges));
 				}
 				stats = { min, max };
 			}

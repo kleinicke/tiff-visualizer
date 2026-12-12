@@ -7112,6 +7112,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// re-captured from the live view just before it is restored.
 		_pendingLevelScaleMultiplier = options.scaleMultiplier ?? null;
 
+		// Page and level switches are loads too: without a trace of their own the
+		// [Perf] line below reports the PREVIOUS load's read/decode totals.
+		PerfTrace.begin(`page ${target} ${(settingsManager.settings.resourceUri || 'image').split('/').pop() || 'image'}`);
 		beginSeamlessImageTransition(false);
 
 		// A patch belongs to the IMAGE, not to the level currently under it, so a
