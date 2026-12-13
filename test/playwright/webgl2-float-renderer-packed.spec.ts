@@ -258,3 +258,93 @@ test('gamma changes preserve RGBA coverage and leave non-alpha fourth samples op
 	});
 	for (let i = 0; i < frames.length; i++) expect(frames[i]).toEqual(i % 2 ? [255, 255, 255] : [0, 128, 255]);
 });
+
+test('upload checks poll without blocking, release fences and recover from GPU errors', async ({ page }) => {
+	const bundle = buildSync({
+		entryPoints: [path.join(__dirname, '..', '..', 'media', 'modules', 'webgl2-float-renderer.ts')],
+		bundle: true, write: false, format: 'iife', globalName: 'UploadTest', platform: 'browser',
+	}).outputFiles[0].text;
+	await page.addScriptTag({ content: bundle });
+	const results = await page.evaluate(async () => {
+		const api = (window as any).UploadTest;
+		const output = [];
+		for (const mode of ['busy', 'disposed', 'unavailable', 'failed', 'success']) {
+			const renderer = new api.WebGL2FloatRenderer();
+			const canvas = document.createElement('canvas');
+			const gl = canvas.getContext('webgl2')!;
+			const events: string[] = [];
+			const release = gl.deleteSync.bind(gl);
+			let polls = 0;
+			gl.clientWaitSync = (_fence, flags, timeout) => {
+				events.push(`poll ${flags} ${timeout}`);
+				if (mode === 'failed') { return gl.WAIT_FAILED; }
+				return ++polls < 3 ? gl.TIMEOUT_EXPIRED : gl.CONDITION_SATISFIED;
+			};
+			gl.deleteSync = fence => { events.push('release'); release(fence); };
+			if (mode === 'unavailable') { gl.fenceSync = () => null; }
+			api.setWebGLLateFailureHandler(() => events.push('fallback'));
+			const params = {
+				data: Float32Array.of(0, 1), width: 2, height: 1, channels: 1, isFloat: true,
+				min: 0, max: 1, typeMax: 1, nanColor: { r: 255, g: 0, b: 0 },
+				settings: { normalization: { min: 0, max: 1 }, gamma: { in: 1, out: 1 }, brightness: { offset: 0 } },
+			};
+			if (!renderer.render(canvas, params)) { throw new Error('render failed'); }
+			gl.getError = () => { events.push('check'); return mode === 'success' ? gl.NO_ERROR : gl.OUT_OF_MEMORY; };
+			if (mode === 'disposed') { renderer.dispose(); }
+			for (let i = 0; i < 100 && !events.includes(mode === 'disposed' ? 'release' : 'check'); i++) {
+				await new Promise(resolve => setTimeout(resolve, 10));
+			}
+			output.push({ mode, events, disabled: renderer.failed });
+			renderer.dispose();
+		}
+		return output;
+	});
+	const polled = ['poll 0 0', 'poll 0 0', 'poll 0 0', 'release', 'check'];
+	expect(results).toEqual([
+		{ mode: 'busy', events: [...polled, 'fallback'], disabled: true },
+		{ mode: 'disposed', events: ['release'], disabled: false },
+		{ mode: 'unavailable', events: ['check', 'fallback'], disabled: true },
+		{ mode: 'failed', events: ['poll 0 0', 'release', 'check', 'fallback'], disabled: true },
+		{ mode: 'success', events: polled, disabled: false },
+	]);
+});
+
+test('two-tone detection waits for the current GPU paint and drops stale reads', async ({ page }) => {
+	const bundle = buildSync({
+		entryPoints: [path.join(__dirname, '..', '..', 'media', 'modules', 'two-tone-downscale.ts')],
+		bundle: true, write: false, format: 'iife', globalName: 'ToneTest', platform: 'browser',
+	}).outputFiles[0].text;
+	await page.addScriptTag({ content: bundle });
+	await page.evaluate(() => {
+		const watcher = new (window as any).ToneTest.TwoToneDownscale();
+		const canvas = document.createElement('canvas');
+		canvas.width = canvas.height = 256;
+		canvas.style.cssText = 'width:16px;height:16px';
+		document.body.appendChild(canvas);
+		const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true })!;
+		gl.clearColor(1, 1, 1, 1);
+		gl.clear(gl.COLOR_BUFFER_BIT);
+		const state = (window as any).tone = { polls: 0, reads: 0, released: 0, ready: false };
+		const read = gl.readPixels.bind(gl);
+		const release = gl.deleteSync.bind(gl);
+		gl.clientWaitSync = () => {
+			state.polls++;
+			return state.ready ? gl.CONDITION_SATISFIED : gl.TIMEOUT_EXPIRED;
+		};
+		gl.deleteSync = sync => { state.released++; release(sync); };
+		gl.readPixels = ((...args: any[]) => {
+			state.reads++;
+			(read as any)(...args);
+		}) as typeof gl.readPixels;
+		state.cancel = () => watcher.release(canvas);
+		state.resume = () => watcher.watch(canvas);
+		watcher.watch(canvas);
+	});
+	await page.waitForFunction(() => (window as any).tone.polls >= 2);
+	await page.evaluate(() => (window as any).tone.cancel());
+	await page.waitForFunction(() => (window as any).tone.released > 0);
+	expect(await page.evaluate(() => (window as any).tone.reads)).toBe(0);
+	await page.evaluate(() => { (window as any).tone.ready = true; (window as any).tone.resume(); });
+	await expect(page.locator('canvas')).toHaveAttribute('data-smoothed', 'true');
+	expect(await page.evaluate(() => (window as any).tone.reads)).toBe(64);
+});

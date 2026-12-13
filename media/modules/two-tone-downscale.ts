@@ -1,3 +1,5 @@
+import { afterGpuWork } from './webgl-sync.js';
+
 /**
  * Keeps thin lines visible when a black-and-white scan or mask is shown much
  * smaller than it is.
@@ -82,7 +84,7 @@ export class TwoToneDownscale {
 		state.timer = window.setTimeout(() => this.update(canvas, state), REPAINT_DELAY_MS);
 	}
 
-	private update(canvas: HTMLCanvasElement, state: Watched): void {
+	private update(canvas: HTMLCanvasElement, state: Watched, gpuReady = false): void {
 		const scale = Math.min(canvas.clientWidth / canvas.width, canvas.clientHeight / canvas.height)
 			* window.devicePixelRatio;
 		// A detached canvas measures zero and gives its copy back here.
@@ -91,6 +93,14 @@ export class TwoToneDownscale {
 			return;
 		}
 		if (!state.lineArt && state.twoTone?.version !== state.version) {
+			// The first row read can otherwise block the UI for the rest of a
+			// large upload. A repaint or release invalidates the pending sample.
+			const gl = !gpuReady && canvas.getContext('webgl2');
+			if (gl) {
+				const version = state.version;
+				afterGpuWork(gl, () => state.version === version, () => this.update(canvas, state, true));
+				return;
+			}
 			state.twoTone = { version: state.version, value: looksTwoTone(canvas) };
 		}
 		if (!state.lineArt && !state.twoTone?.value) {
