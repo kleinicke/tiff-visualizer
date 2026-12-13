@@ -25,9 +25,11 @@ try {
       const failures = [];
       const sourceResponses = [];
       const sourceTags = [];
+      const ranges = [];
       page.on('response', response => {
         const endpoint = new URL(response.url()).pathname.split('/').pop();
         if (endpoint === 'source' || endpoint === 'rows') {
+          ranges.push(response.headers()['content-range']);
           sourceTags.push([response.headers().etag, response.request().headers()['if-match']]);
           sourceResponses.push({ status: response.status(), size: Number(response.headers()['content-length']),
             ...(endpoint === 'rows' ? { rows: true } : {}) });
@@ -76,6 +78,14 @@ try {
           const [tag] = sourceTags[0];
           assert.ok(tag);
           assert.deepEqual(sourceTags[1], [tag, tag]);
+        } else if (sample === process.env.TIFF_PARALLEL_SAMPLE || sourceResponses.length === 3) {
+          assert.ok(!/\.tiff?$/i.test(sample) && size >= 64 * 1024 * 1024 && size <= 256 * 1024 * 1024);
+          const mid = Math.floor(size / 2);
+          assert.deepEqual(sourceResponses[0], { status: 206, size: 4096 });
+          assert.deepEqual(ranges.slice(1).sort(), [`bytes 0-${mid - 1}/${size}`, `bytes ${mid}-${size - 1}/${size}`]);
+          const [tag] = sourceTags[0];
+          assert.ok(tag);
+          assert.deepEqual(sourceTags.slice(1), [[tag, tag], [tag, tag]]);
         } else {
           assert.deepEqual(sourceResponses, [{ status: 206, size: Math.min(4096, size) }, { status: 200, size }],
             'one header probe and one viewer request should supply the image');

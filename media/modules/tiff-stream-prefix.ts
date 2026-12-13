@@ -1,5 +1,7 @@
 "use strict";
 
+import type { RangeSource } from './selected-file.js';
+
 /**
  * A TIFF source that is still being read: `bytes` is the whole file's buffer,
  * valid up to `received`. Provided by the webview bootstrap for large TIFFs so
@@ -137,6 +139,19 @@ export async function tiffMetadataBytes(bytes: Uint8Array): Promise<Uint8Array> 
  * or errors.
  */
 export function readResponseAsStream(body: ReadableStream<Uint8Array>, total: number): { stream: TiffImageStream; done: Promise<ArrayBuffer> } {
+	return readParts(total, 1, () => body);
+}
+
+/** Fill disjoint spans of one buffer. A TIFF consumer may see only the
+ * contiguous prefix, even when later ranges arrive first. */
+export function readSourceStream(source: RangeSource, count: number, signal?: AbortSignal) {
+	if (!Number.isInteger(count) || count < 1 || count > source.size) { throw new RangeError('Invalid range count'); }
+	return readParts(source.size, count, (start, length, abort) => source.stream(start, length, abort), signal);
+}
+
+function readParts(total: number, count: number,
+	open: (start: number, length: number, signal: AbortSignal) => ReadableStream<Uint8Array> | Promise<ReadableStream<Uint8Array>>,
+	signal?: AbortSignal): { stream: TiffImageStream; done: Promise<ArrayBuffer> } {
 	const waiters: { end: number; resolve: () => void; reject: (error: Error) => void }[] = [];
 	const stream: TiffImageStream = {
 		total,
@@ -160,23 +175,48 @@ export function readResponseAsStream(body: ReadableStream<Uint8Array>, total: nu
 	};
 	const done = (async () => {
 		const bytes = stream.bytes!;
+		const controller = new AbortController();
+		const abort = () => controller.abort();
+		const ranges = Array.from({ length: count }, (_, i) => ({
+			start: Math.floor(i * total / count), end: Math.floor((i + 1) * total / count), filled: 0,
+		}));
+		let current = 0;
+		const read = async (range: typeof ranges[number]) => {
+			const length = range.end - range.start;
+			const reader = (await open(range.start, length, controller.signal)).getReader();
+			const cancel = () => { void reader.cancel().catch(() => {}); };
+			controller.signal.addEventListener('abort', cancel, { once: true });
+			try {
+				controller.signal.throwIfAborted();
+				for (;;) {
+					const { done: finished, value } = await reader.read();
+					controller.signal.throwIfAborted();
+					if (finished) { break; }
+					if (range.filled + value.byteLength > length) { throw new Error('image grew while it was read'); }
+					bytes.set(value, range.start + range.filled);
+					range.filled += value.byteLength;
+					if (ranges[current] !== range) { continue; }
+					while (current < count && ranges[current].start + ranges[current].filled === ranges[current].end) { current++; }
+					stream.received = current === count ? total : ranges[current].start + ranges[current].filled;
+					settle();
+				}
+				if (range.filled !== length) { throw new Error('image shrank while it was read'); }
+			} catch (error) {
+				cancel();
+				throw error;
+			} finally { controller.signal.removeEventListener('abort', cancel); }
+		};
 		try {
-			const reader = body.getReader();
-			for (;;) {
-				const { done: finished, value } = await reader.read();
-				if (finished) { break; }
-				if (stream.received + value.byteLength > total) { throw new Error('image grew while it was read'); }
-				bytes.set(value, stream.received);
-				stream.received += value.byteLength;
-				settle();
-			}
-			if (stream.received !== total) { throw new Error('image shrank while it was read'); }
+			signal?.throwIfAborted();
+			signal?.addEventListener('abort', abort, { once: true });
+			await Promise.all(ranges.map(read));
 			return bytes.buffer as ArrayBuffer;
 		} catch (error) {
+			abort();
 			stream.error = error instanceof Error ? error : new Error(String(error));
 			settle();
 			throw stream.error;
-		}
+		} finally { signal?.removeEventListener('abort', abort); }
 	})();
 	return { stream, done };
 }

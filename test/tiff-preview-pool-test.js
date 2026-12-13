@@ -92,7 +92,7 @@ async function rawPreview(wasm, memory) {
  const { tryFilePreview, readFileRegion } = await import('../out/media/modules/file-tiff-preview.js');
  const ranges = [];
  const file = {
-  previewStreams: 4,
+  parallelReads: 4,
   size: bytes.length,
   async read(start, length, signal) {
    signal?.throwIfAborted();

@@ -1,6 +1,6 @@
 "use strict";
 
-import { selectedFile } from './selected-file.js';
+import { readParallel, selectedFile } from './selected-file.js';
 import { sharedTiffModule } from './shared-tiff-module.js';
 
 /**
@@ -493,9 +493,11 @@ export class DecodeWorkerClient {
 				// The push failed or was replaced; read the resource instead.
 			}
 		}
-		const file = selectedFile(src)?.file;
-		if (file) {
-			const bytes = await this.readLocalFile(file, signal);
+		const selected = selectedFile(src);
+		const read = readParallel(selected?.source, signal)?.done
+			?? (selected?.file && this.readLocalFile(selected.file, signal));
+		if (read) {
+			const bytes = await read;
 			PerfTrace.mark(`fetch(${format})`);
 			return bytes;
 		}

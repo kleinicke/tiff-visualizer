@@ -139,7 +139,7 @@ async function main() {
 	global.__tiffVisualizerDecoderWarmup = { wasmModulePromise: Promise.resolve(module) };
 	const wasm = await import('../media/wasm/tiff-wasm.js');
 	await wasm.default({ module_or_path: module });
-	const { tiffFirstIfdPrefix, tiffMetadataBytes, readResponseAsStream, decodeTiffStream } = await import('../out/media/modules/tiff-stream-prefix.js');
+	const { tiffFirstIfdPrefix, tiffMetadataBytes, readResponseAsStream, readSourceStream, decodeTiffStream } = await import('../out/media/modules/tiff-stream-prefix.js');
 	const { decodeCompleteTiffStrips, tryStripParallelDecode, tryParallelTiffPreview, tryParallelTiffDetail, tryStreamingStripParallelDecode } = await import('../out/media/modules/strip-parallel-decode.js');
 
 	// 1. Prefix equivalence on every TIFF fixture.
@@ -396,6 +396,57 @@ async function main() {
 		await assert.rejects(short.done, /shrank/, 'a truncated body must fail the read');
 		const long = readResponseAsStream(body(bytes, 3001), bytes.length - 1);
 		await assert.rejects(long.done, /grew/, 'a longer body must fail the read');
+	}
+	// A later range may finish before the header. Never expose a gap to
+	// strip decoders, even when a single chunk completes multiple ranges.
+	{
+		const parts = [];
+		const source = {
+			size: 11,
+			stream(start, length) {
+				return new ReadableStream({ start(c) { parts.push({ start, length, c }); } });
+			},
+		};
+		const read = readSourceStream(source, 3);
+		assert.deepEqual(parts.map(({ start, length }) => [start, length]), [[0, 3], [3, 4], [7, 4]]);
+		const input = Uint8Array.from({ length: 11 }, (_, i) => i + 1);
+		for (const { start, length, c } of parts.slice(1).reverse()) {
+			c.enqueue(input.slice(start, start + length));
+			c.close();
+		}
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(read.stream.received, 0);
+		const first = parts[0].c;
+		first.enqueue(input.slice(0, 2));
+		await read.stream.whenAvailable(2);
+		assert.equal(read.stream.received, 2);
+		first.enqueue(input.slice(2, 3));
+		first.close();
+		await read.stream.whenAvailable(11);
+		assert.deepEqual(new Uint8Array(await read.done), input);
+	}
+	for (const failure of ['shrank', 'grew', 'abort']) {
+		const cancelled = [];
+		const controller = new AbortController();
+		const read = readSourceStream({
+			size: 8,
+			stream(start, length) {
+				return new ReadableStream({
+					start(c) {
+						if (start === 0 || failure === 'abort') { return; }
+						c.enqueue(new Uint8Array(length + (failure === 'grew' ? 1 : -1)));
+						c.close();
+					},
+					cancel() { cancelled.push(start); },
+				});
+			},
+		}, 2, controller.signal);
+		const expected = new RegExp(failure, 'i');
+		const checks = [read.done, read.stream.whenAvailable(1)].map(pending => assert.rejects(pending, expected));
+		if (failure === 'abort') { controller.abort(); }
+		await Promise.all(checks);
+		assert.ok(cancelled.includes(0), 'failed range must cancel its blocked sibling');
+		if (failure === 'abort') { assert.ok(cancelled.includes(4)); }
 	}
 	// JetBrains can start a version-checked transfer before the viewer is
 	// ready. Only the matching selection may consume it, exactly once.

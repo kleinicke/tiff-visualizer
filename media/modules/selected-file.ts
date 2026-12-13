@@ -1,4 +1,4 @@
-import { readResponseAsStream } from './tiff-stream-prefix.js';
+import { readResponseAsStream, readSourceStream } from './tiff-stream-prefix.js';
 
 export const STREAMED_TIFF_MIN_BYTES = 8 * 1024 * 1024;
 const FILE_PREVIEW_THRESHOLD = 256 * 1024 * 1024;
@@ -16,6 +16,8 @@ export function startSelectedTiff(uri: string, size: number, tag?: string): void
 	if (!tag || !Number.isSafeInteger(size) || size <= 0 || size > FILE_PREVIEW_THRESHOLD || page.__tiffSelectedRead) { return; }
 	const controller = new AbortController();
 	const result = (async () => {
+		// Keep one loopback thread available for scripts and WASM while
+		// this early transfer runs. Splitting it delayed the first frame.
 		const response = await fetch(uri, {
 			headers: { 'If-Match': tag }, signal: controller.signal, mode: 'same-origin', redirect: 'error',
 		});
@@ -45,17 +47,26 @@ export function takeSelectedTiff(uri: string, signal?: AbortSignal) {
 }
 
 export interface RangeSource {
-	/** Independent sequential reads for a large preview. */
-	readonly previewStreams?: number;
+	/** Concurrent reads available for large local files. */
+	readonly parallelReads?: number;
 	readonly size: number;
 	readRows?(start: number, stride: number, width: number, count: number, signal?: AbortSignal): Promise<ArrayBuffer>;
 	stream(start: number, length: number, signal?: AbortSignal): ReadableStream<Uint8Array> | Promise<ReadableStream<Uint8Array>>;
 	read(start: number, length: number, signal?: AbortSignal): Promise<Uint8Array>;
 }
 
+/** Split large whole-file reads only after startup. For smaller inputs
+ * stream setup can cost as much as the transfer it replaces. */
+export function readParallel(source?: RangeSource, signal?: AbortSignal) {
+	if (!source || source.size < 64 * 1024 * 1024 || source.size > FILE_PREVIEW_THRESHOLD) { return; }
+	if (source.parallelReads && source.parallelReads > 1) {
+		return readSourceStream(source, source.parallelReads, signal);
+	}
+}
+
 function browserFileSource(file: File): RangeSource {
 	return {
-		size: file.size, previewStreams: 4,
+		size: file.size, parallelReads: 4,
 		stream: (start, length) => file.slice(start, start + length).stream(),
 		async read(start, length, signal) {
 			signal?.throwIfAborted();
@@ -86,7 +97,7 @@ function editorFileSource(uri: string, size: number, tag: string): RangeSource {
 	}
 	return {
 		// The IDE loopback server has two file-serving threads.
-		size, previewStreams: 2,
+		size, parallelReads: 2,
 		async readRows(start, stride, width, count, signal) {
 			const rows = new URL('rows', uri);
 			rows.search = new URLSearchParams({

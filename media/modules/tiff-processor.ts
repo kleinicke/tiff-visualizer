@@ -7,7 +7,7 @@ import { resolveNanColor } from './nan-color.js';
 import { takeTiffRegion } from './wasm-decoders.js';
 import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
-import { largeTiffSource, selectedFile, smallTiffSource, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
+import { largeTiffSource, readParallel, selectedFile, smallTiffSource, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
 import { tryFilePreview, readFileRegion, type ScalarFileLayout } from './file-tiff-preview.js';
 import { readResponseAsStream, decodeTiffStream, tiffMetadataBytes } from './tiff-stream-prefix.js';
 import { prewarmStripPool, decodeCompleteTiffStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
@@ -721,7 +721,7 @@ export class TiffProcessor {
 							prewarmStripPool();
 							void this.decodeWorker?.start();
 						}
-						let read = await takeSelectedTiff(src, loadSignal);
+						let read = await takeSelectedTiff(src, loadSignal) ?? readParallel(selectedFile(src)?.source, loadSignal);
 						if (!read) {
 							const response = await fetch(src, { signal: loadSignal });
 							if (!response.ok) { throw new Error(`Could not read TIFF (HTTP ${response.status})`); }

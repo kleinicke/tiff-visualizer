@@ -21,7 +21,7 @@ async function streamPreview(source: RangeSource, plan: any, layout: PreviewLayo
 	const compressed = 'strips' in layout;
 	const rows = compressed ? layout.strips.rows : previewRows(width);
 	const units = Math.ceil(height / rows);
-	const count = Math.min(units, source.previewStreams ?? 1, compressed ? 2 : 4);
+	const count = Math.min(units, source.parallelReads ?? 1, compressed ? 2 : 4);
 	const boundary = (i: number) => i === units ? byteLength :
 		compressed ? layout.strips.starts[i] - first : i * rows * (width * bits / 8);
 	const Carrier = previewCarrier(bits);
