@@ -289,7 +289,7 @@ export function levelLabel(level: TiffPageEntry): string {
 }
 
 /** Intermediate display tiles for generated previews; never decode these as TIFF IFDs. */
-export function scenePageDirectory(directory: TiffPageEntry[]): TiffPageEntry[] {
+export function scenePageDirectory(directory: TiffPageEntry[], fileBacked = false): TiffPageEntry[] {
 	const base = directory.find(level => level.generated);
 	const full = base && directory.find(level => level.index === base.parent);
 	if (!base || !full) { return directory; }
@@ -315,11 +315,13 @@ export function scenePageDirectory(directory: TiffPageEntry[]): TiffPageEntry[] 
 			width: Math.ceil(full.width / reduction), height: Math.ceil(full.height / reduction),
 			blockWidth: Math.ceil(full.blockWidth / reduction), blockHeight: rows / reduction });
 	}
-	// Decode entire strips, but retain only the horizontal tiles on screen.
+	// Smaller display columns limit offscreen samples read and rendered for
+	// file-backed previews. Keep wider tiles for in-memory compressed strips
+	// where decoding a missing column can require another full strip decode.
 	// A 20480-wide strip otherwise exhausts 32 MP at just 1563 visible rows.
 	return [...directory, ...extra].map(level =>
 		stripped && (level === full || level.sourceIndex !== undefined)
-			? { ...level, blockWidth: Math.min(2048, level.width),
+			? { ...level, blockWidth: Math.min(fileBacked ? 1024 : 2048, level.width),
 				blockHeight: level === full ? detailRows(1) : level.blockHeight } : level);
 }
 

@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.*;
 import java.net.*;
+import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -62,8 +63,8 @@ public final class ViewerServer implements AutoCloseable {
                 "style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; " +
                 "connect-src 'self' blob: data:; worker-src 'self' blob:; " +
                 "object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'");
-            if (relative.equals("source")) {
-                serveSource(exchange);
+            if (relative.equals("source") || relative.equals("rows")) {
+                serveSource(exchange, relative.equals("rows"));
                 return;
             }
             if (relative.equals("filename")) {
@@ -104,10 +105,10 @@ public final class ViewerServer implements AutoCloseable {
     }
 
     /** One selected file. Read only the requested bytes, including for the viewer's header probe. */
-    private void serveSource(HttpExchange exchange) throws IOException {
+    private void serveSource(HttpExchange exchange, boolean rows) throws IOException {
         var headers = exchange.getResponseHeaders();
         headers.set("Content-Type", "application/octet-stream");
-        headers.set("Accept-Ranges", "bytes");
+        if (!rows) headers.set("Accept-Ranges", "bytes");
         String tag = currentTag();
         String expected = exchange.getRequestHeaders().getFirst("If-Match");
         if (expected != null && !expected.equals(tag)) {
@@ -116,6 +117,11 @@ public final class ViewerServer implements AutoCloseable {
         try (FileChannel fileChannel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
             if (!tag.equals(currentTag())) { exchange.sendResponseHeaders(412, -1); return; }
             headers.set("ETag", tag);
+            if (rows) {
+                if (expected == null) { exchange.sendResponseHeaders(412, -1); return; }
+                serveRows(exchange, fileChannel, tag);
+                return;
+            }
             long size = fileChannel.size();
             long start = 0, end = size - 1;
             var ranges = exchange.getRequestHeaders().get("Range");
@@ -152,6 +158,51 @@ public final class ViewerServer implements AutoCloseable {
                 output.write(buffer, 0, read);
                 length -= read;
             }
+        }
+    }
+
+    // A raw crop is a sequence of equally spaced byte ranges. Pack the
+    // requested spans before the loopback transfer. The renderer owns all
+    // image layout decisions, including sample type and byte order.
+    private static final Pattern ROWS = Pattern.compile("start=([0-9]+)&stride=([0-9]+)&width=([0-9]+)&count=([0-9]+)");
+
+    private void serveRows(HttpExchange exchange, FileChannel channel, String tag) throws IOException {
+        var match = ROWS.matcher(Objects.toString(exchange.getRequestURI().getRawQuery(), ""));
+        long start;
+        int stride, width, count;
+        try {
+            if (!match.matches() || exchange.getRequestHeaders().containsKey("Range")) throw new NumberFormatException();
+            start = Long.parseLong(match.group(1));
+            stride = Integer.parseInt(match.group(2));
+            width = Integer.parseInt(match.group(3));
+            count = Integer.parseInt(match.group(4));
+            long span = (count - 1L) * stride + width;
+            if (width <= 0 || width > stride || width > 128 * 1024 || count <= 0 || count > 8192
+                    || span > 32L * 1024 * 1024 || start > channel.size() - span) {
+                throw new NumberFormatException();
+            }
+        } catch (NumberFormatException invalid) {
+            exchange.sendResponseHeaders(400, -1);
+            return;
+        }
+
+        exchange.sendResponseHeaders(200, (long) width * count);
+        int batch = Math.min(count, 128 * 1024 / width);
+        ByteBuffer buffer = ByteBuffer.allocate(batch * width);
+        for (int first = 0; first < count; first += batch) {
+            buffer.clear();
+            int rows = Math.min(batch, count - first);
+            for (int i = 0; i < rows; i++) {
+                buffer.limit((i + 1) * width);
+                long pos = start + (long) (first + i) * stride;
+                while (buffer.hasRemaining()) {
+                    int read = channel.read(buffer, pos);
+                    if (read <= 0) throw new EOFException("Incomplete selected file row");
+                    pos += read;
+                }
+            }
+            if (first + rows == count && !tag.equals(currentTag())) throw new IOException("Selected file changed");
+            exchange.getResponseBody().write(buffer.array(), 0, buffer.position());
         }
     }
 

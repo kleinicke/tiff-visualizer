@@ -47,6 +47,11 @@ async function main() {
 			reduction: 8, width: 2560, height: 2560 };
 		const native = [full, base];
 		const detail = pages.scenePageDirectory(native);
+		const backed = pages.scenePageDirectory(native, true);
+		assert.equal(detail[0].blockWidth, 2048);
+		assert.equal(backed[0].blockWidth, 1024);
+		assert.ok(backed.filter(level => level.sourceIndex !== undefined).every(level => level.blockWidth === 1024));
+		assert.equal(full.blockWidth, full.width);
 		assert.equal(native.length, 2, 'never add synthetic IFDs to the decoder directory');
 		for (const [zoom, reduction] of [[0.1, 8], [0.2, 4], [0.4, 2], [1, 1]]) {
 			const level = levelForDisplayWidth(detail, 0, full.width * zoom);

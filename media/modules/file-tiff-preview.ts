@@ -93,11 +93,19 @@ export async function readFileRegion(layout: ScalarFileLayout,
 	const size = Carrier.BYTES_PER_ELEMENT;
 	const stride = layout.width * size;
 	const row = width * size;
-	const data = new Carrier(width * height);
-	const dst = new Uint8Array(data.buffer);
 	const start = first + y * stride + x * size;
 	const length = (height - 1) * stride + row;
 	signal?.throwIfAborted();
+	// A browser File is local. For the IDE, skip hidden columns on the
+	// server when they account for most of the response.
+	if (source.readRows && row <= 128 * 1024 && height <= 8192 && length >= 2 * row * height) {
+		const packed = await source.readRows(start, stride, row, height, signal);
+		signal?.throwIfAborted();
+		if (packed.byteLength !== row * height) { throw new Error('Short TIFF rows'); }
+		return { width, height, data: new Carrier(packed), channels: 1, bitsPerSample: bits, sampleFormat: bits === 32 ? 3 : 1 };
+	}
+	const data = new Carrier(width * height);
+	const dst = new Uint8Array(data.buffer);
 	if (length <= 4 * 1024 * 1024) {
 		const band = await source.read(start, length, signal);
 		if (band.length !== length) { throw new Error('Short TIFF region'); }

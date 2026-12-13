@@ -26,9 +26,11 @@ try {
       const sourceResponses = [];
       const sourceTags = [];
       page.on('response', response => {
-        if (new URL(response.url()).pathname.endsWith('/source')) {
+        const endpoint = new URL(response.url()).pathname.split('/').pop();
+        if (endpoint === 'source' || endpoint === 'rows') {
           sourceTags.push([response.headers().etag, response.request().headers()['if-match']]);
-          sourceResponses.push({ status: response.status(), size: Number(response.headers()['content-length']) });
+          sourceResponses.push({ status: response.status(), size: Number(response.headers()['content-length']),
+            ...(endpoint === 'rows' ? { rows: true } : {}) });
         }
       });
       page.on('pageerror', error => failures.push(error.message));
@@ -42,14 +44,15 @@ try {
         await page.locator('[data-resolution="preview"]').waitFor();
         const opened = sourceResponses.length;
         await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 1 }, '*'));
-        await page.waitForFunction(() => document.querySelector('[data-resolution="detail"]')?.textContent === '1:1');
+        await page.waitForFunction(() => document.querySelector('[data-resolution="detail"]')?.textContent === '1:1'
+          && !document.querySelector('.nav-overlay')?.classList.contains('dataset-overlay--loading'));
         assert.ok(opened >= 3 && sourceResponses.length > opened);
         const size = (await stat(sample)).size;
-        assert.ok(sourceResponses.every(r => r.status === 206 && r.size > 0 && r.size < size));
+        assert.ok(sourceResponses.every(r => r.status === (r.rows ? 200 : 206) && r.size > 0 && r.size < size));
         const [tag] = sourceTags[0];
         assert.ok(tag && sourceTags.slice(1).every(([actual, expected]) => actual === tag && expected === tag));
         assert.deepEqual(failures, []);
-        console.log(`${path.basename(sample)}: preview and 1:1 detail used ${sourceResponses.length} versioned ranges`);
+        console.log(`${path.basename(sample)}: preview and 1:1 detail used ${sourceResponses.length} versioned reads`);
         await page.close();
         continue;
       }

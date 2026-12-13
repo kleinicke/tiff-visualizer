@@ -6471,7 +6471,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	function tiffResolutionStatus(): { preview: string, detail: string, description: string } | undefined {
 		const description = pyramidStatusNote();
 		if (!description) { return undefined; }
-		const directory: TiffPageEntry[] = scenePageDirectory(tiffProcessor.pageDirectory);
+		const directory: TiffPageEntry[] = scenePageDirectory(tiffProcessor.pageDirectory, tiffProcessor.hasLocalFilePreview);
 		const current = directory.find(entry => entry.index === tiffProcessor.pageIndex);
 		if (!current || current.reduction <= 1) { return undefined; }
 		const patch = _pyramidScene ? _pyramidPatchRegion : _detailPatchRegion;
@@ -6489,7 +6489,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** One-line whole-scene and visible-detail information for a pyramid. */
 	function pyramidStatusNote(): string {
-		const directory = scenePageDirectory(tiffProcessor.pageDirectory);
+		const directory = scenePageDirectory(tiffProcessor.pageDirectory, tiffProcessor.hasLocalFilePreview);
 		const pyramid = isPyramidal(directory);
 		if (!pyramid && !_pyramidScene && !tiffProcessor.isProgressiveRemoteBase) { return ''; }
 		const page = pageOwningIfd(directory, tiffProcessor.pageIndex);
@@ -6821,7 +6821,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!scene || !hasLoadedImage || _imageTransitionActive) { return; }
 		if (_pyramidTileLoadPending) { _pyramidTileLoadQueued = true; return; }
 		const provider = sceneSource();
-		const directory = scenePageDirectory(provider.pageDirectory);
+		const directory = scenePageDirectory(provider.pageDirectory, provider.hasLocalFilePreview);
 		const page = pageOwningIfd(directory, provider.pageIndex);
 		const levels = levelsForPage(directory, page);
 		const base = directory.find((entry: TiffPageEntry) => entry.index === provider.pageIndex);

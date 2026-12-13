@@ -1,5 +1,6 @@
 export interface RangeSource {
 	readonly size: number;
+	readRows?(start: number, stride: number, width: number, count: number, signal?: AbortSignal): Promise<ArrayBuffer>;
 	stream(start: number, length: number, signal?: AbortSignal): ReadableStream<Uint8Array> | Promise<ReadableStream<Uint8Array>>;
 	read(start: number, length: number, signal?: AbortSignal): Promise<Uint8Array>;
 }
@@ -37,6 +38,21 @@ function editorFileSource(uri: string, size: number, tag: string): RangeSource {
 	}
 	return {
 		size,
+		async readRows(start, stride, width, count, signal) {
+			const rows = new URL('rows', uri);
+			rows.search = new URLSearchParams({
+				start: String(start), stride: String(stride), width: String(width), count: String(count),
+			}).toString();
+			const response = await fetch(rows, {
+				headers: { 'If-Match': tag }, mode: 'same-origin', redirect: 'error', signal,
+			});
+			if (response.status !== 200 || response.headers.get('ETag') !== tag
+				|| Number(response.headers.get('Content-Length')) !== width * count) {
+				await response.body?.cancel();
+				throw new Error('Selected file changed or returned invalid rows');
+			}
+			return response.arrayBuffer();
+		},
 		async stream(start, length, signal) { return (await range(start, length, signal)).body!; },
 		async read(start, length, signal) {
 			return new Uint8Array(await (await range(start, length, signal)).arrayBuffer());

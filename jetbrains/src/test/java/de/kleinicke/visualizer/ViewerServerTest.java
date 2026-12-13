@@ -34,6 +34,42 @@ public class ViewerServerTest {
         } finally { Files.deleteIfExists(source); Files.deleteIfExists(replacement); }
     }
 
+    @Test public void packsOnlyRequestedBytesAcrossBatchesAndValidatesBounds() throws Exception {
+        Path source = Files.createTempFile("rows-", ".tiff");
+        int width = 1031, stride = 4099, count = 333, start = 17;
+        byte[] raw = new byte[start + (count - 1) * stride + width];
+        new java.util.Random(0).nextBytes(raw);
+        Files.write(source, raw);
+        try (ViewerServer server = new ViewerServer(source, "image")) {
+            HttpClient client = HttpClient.newHttpClient();
+            URI root = URI.create(server.url()).resolve("../");
+            var bytes = HttpResponse.BodyHandlers.ofByteArray();
+            var header = client.send(HttpRequest.newBuilder(root.resolve("source"))
+                .header("Range", "bytes=0-15").build(), bytes);
+            String tag = header.headers().firstValue("ETag").orElseThrow();
+            var query = root.resolve("rows?start=" + start + "&stride=" + stride + "&width=" + width + "&count=" + count);
+            var request = HttpRequest.newBuilder(query);
+            assertEquals(412, client.send(request.build(), bytes).statusCode());
+            request.header("If-Match", tag);
+            var response = client.send(request.build(), bytes);
+            assertEquals(200, response.statusCode());
+            assertEquals(tag, response.headers().firstValue("ETag").orElseThrow());
+            byte[] expected = new byte[width * count];
+            for (int i = 0; i < count; i++) System.arraycopy(raw, start + i * stride, expected, i * width, width);
+            assertArrayEquals(expected, response.body());
+            assertEquals(400, client.send(request.copy().header("Range", "bytes=0-1").build(), bytes).statusCode());
+            for (String invalid : new String[]{"", "start=-1&stride=1&width=1&count=1",
+                    "start=0&stride=1&width=2&count=4", "start=0&stride=1&width=0&count=1",
+                    "start=0&stride=1&width=1&count=8193", "start=0&stride=1&width=1&count=0",
+                    "start=18&stride=4099&width=1031&count=333", "start=9223372036854775807&stride=2&width=1&count=2"}) {
+                var bad = request.copy().uri(root.resolve("rows?" + invalid));
+                assertEquals(400, client.send(bad.build(), bytes).statusCode());
+            }
+            Files.write(source, new byte[]{0});
+            assertEquals(412, client.send(request.build(), bytes).statusCode());
+        } finally { Files.deleteIfExists(source); }
+    }
+
     @Test public void streamsOnlyTheSelectedFileAndRejectsCrossSiteRequests() throws Exception {
         Path source = Files.createTempFile("viewer-µ-", ".tiff");
         Files.write(source, new byte[]{0, 1, 2, (byte)255});

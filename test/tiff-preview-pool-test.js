@@ -123,6 +123,24 @@ async function rawPreview(wasm) {
    assert.deepEqual(result.subarray(i * w * 4, (i + 1) * w * 4), bytes.subarray(at, at + w * 4));
   }
  }
+ // The IDE can return only the selected spans. Exercise the original
+ // byte offsets across rows, including a non-finite value and a short read.
+ const crop = { x: 3, y: 63, width: 11, height: 3 };
+ const packed = await readFileRegion({ ...layout, source: { ...file,
+  async readRows(start, stride, row, count) {
+   assert.equal(start, offset + (crop.y * width + crop.x) * 4);
+   assert.equal(stride, width * 4);
+   assert.equal(row, crop.width * 4);
+   assert.equal(count, crop.height);
+   const result = new Uint8Array(row * count);
+   for (let i = 0; i < count; i++) result.set(bytes.subarray(start + i * stride, start + i * stride + row), i * row);
+   return result.buffer;
+  },
+ } }, crop);
+ assert.deepEqual(packed.data, (await readFileRegion(layout, crop)).data);
+ assert.equal(packed.data[15], Infinity);
+ const invalid = { ...layout, source: { ...file, readRows: async () => new ArrayBuffer(1) } };
+ await assert.rejects(readFileRegion(invalid, crop), /Short TIFF rows/);
  const rect = { x: 0, y: 0, width: 1, height: 1 };
  assert.equal(await readFileRegion(layout, { ...rect, x: width }), null);
  await assert.rejects(readFileRegion(layout, rect, AbortSignal.abort()), { name: 'AbortError' });

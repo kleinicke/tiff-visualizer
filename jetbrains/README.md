@@ -42,7 +42,9 @@ and retains a reduced image. Zoom and inspection read the original rows or
 strips on demand. More heavily compressed files retain parallel decoding.
 The website reads from the selected File. The IDE sends conditional byte
 ranges to the editor server, which checks file identity, size and timestamps
-to avoid combining a preview with detail from a changed file.
+to avoid combining a preview with detail from a changed file. For narrow
+uncompressed crops the server packs just the requested row spans into one
+response. Only the shared viewer interprets those bytes as image samples.
 
 VS Code's Node-based preview workers and sibling-file access require
 separate host capabilities. The single-file plugin does not register Xenium
