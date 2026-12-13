@@ -17,6 +17,8 @@
  */
 
 import './modules/worker-shims.js';
+import { scalarRange } from './modules/scalar-range.js';
+import { tiffFormatTypeFor } from './modules/tiff-format-utils.js';
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import parseHdr from 'parse-hdr';
@@ -395,7 +397,7 @@ function hdrWorthParallel(buffer: ArrayBuffer): boolean {
 	return height >= MIN_PARALLEL_TIFF_STRIPS && width * height >= MIN_PARALLEL_TIFF_PIXELS;
 }
 
-async function decodeTiffSpeculatively(buffer: ArrayBuffer, pageIndex = 0) {
+async function decodeTiffSpeculatively(buffer: ArrayBuffer, pageIndex = 0, rangeFormats?: string[]) {
 	const metadata = await tiffMetadataBytes(new Uint8Array(buffer));
 	if (pageIndex === 0) {
 		if (tiffWasmInitPromise) {
@@ -413,7 +415,18 @@ async function decodeTiffSpeculatively(buffer: ArrayBuffer, pageIndex = 0) {
 				const preview = (!parallel || plan?.compression === 1) && tiff_preview_reduction(metadata) > 0;
 				if (!preview) {
 					const native = nativeTiffRaster(buffer, metadata, plan, tiff_strip_metadata, started);
-					if (native) { return { ...native, decodedWith: 'native TIFF view (worker)' }; }
+					if (native) {
+						// Only mono and ordinary RGB are eligible. The viewer already
+						// invalidates decoder extrema that coincide with GDAL_NODATA.
+						if (rangeFormats?.includes(tiffFormatTypeFor(native.sampleFormat, native.bitsPerSample))) {
+							const start = performance.now();
+							const { min, max } = scalarRange(native.data);
+							native.min = min;
+							native.max = max;
+							native.decodeTimings.push({ name: 'decode-tiff-wasm-range', durationMs: performance.now() - start });
+						}
+						return { ...native, decodedWith: 'native TIFF view (worker)' };
+					}
 				}
 				if (preview || parallel) {
 					return {
@@ -814,7 +827,7 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 	switch (format) {
 		case 'tiff':
 			return options.preferParallelTiff
-				? decodeTiffSpeculatively(buffer, Number(options.pageIndex || 0))
+				? decodeTiffSpeculatively(buffer, Number(options.pageIndex || 0), options.rangeFormats)
 				: decodeTiff(buffer, Number(options.pageIndex || 0), options.levelHint);
 		case 'tiff-region':
 			return decodeTiffRegion(buffer, options);

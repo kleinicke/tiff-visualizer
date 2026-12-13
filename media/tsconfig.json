@@ -19,6 +19,7 @@
     "include": [
         "./imagePreview.ts",
         "./decode-worker.ts",
+        "./fast-raw-worker.ts",
         "./layer-compositor-worker.ts",
         "./comparisonPanel.ts",
         "./xenium-viewer.ts",

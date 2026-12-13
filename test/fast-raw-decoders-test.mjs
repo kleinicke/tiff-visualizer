@@ -180,4 +180,50 @@ for (let trial = 0; trial < 2000; trial++) {
     assert.equal(decodeNativeNpyFast(bufferToArrayBuffer(malformed), true, true), null);
 }
 
+
+// Exercise the bundled worker with and without a compiled range scanner.
+// Force a signed-zero tie across SIMD lanes and a partial final chunk.
+{
+	const { Worker } = require('node:worker_threads');
+	const { once } = require('node:events');
+	const fs = require('node:fs');
+	const { npy } = require('./lib/numpy-dataset-fixtures.cjs');
+	const module = await WebAssembly.compile(fs.readFileSync('media/wasm/tiff-wasm.wasm'));
+	const source = fs.readFileSync('media/fastRawWorker.bundle.js', 'utf8');
+	const worker = new Worker(`
+		const { parentPort } = require('node:worker_threads');
+		globalThis.self = { postMessage: (data, transfer) => parentPort.postMessage(data, transfer) };
+		${source}
+		parentPort.on('message', data => self.onmessage({ data }));
+	`, { eval: true });
+	async function send(message) {
+		const reply = once(worker, 'message');
+		worker.postMessage(message, message.buffer ? [message.buffer] : []);
+		return (await reply)[0];
+	}
+	try {
+		const cases = [
+			npy([1, 131075], { value: i => i === 1 ? -0 : i === 16 ? 0 : i === 131074 ? 17 : NaN }),
+			npy([1, 131073], { value: i => i === 2 ? 0 : i === 16 ? -0 : i === 131072 ? -17 : Infinity }),
+			npy([1, 33], { value: i => [NaN, Infinity, -Infinity][i % 3] }),
+			npy([1, 262145], { dtype: '<u2', value: i => i === 262144 ? 60000 : 123 }),
+			npy([1, 524289], { dtype: '|u1', value: i => i === 524288 ? 1 : 190 }),
+		];
+		for (const tiffWasmModule of [undefined, module]) {
+			assert.equal((await send({ type: 'init', tiffWasmModule })).type, 'ready');
+			for (const bytes of cases) {
+				const expected = decodeNativeNpyFast(bufferToArrayBuffer(bytes), true, true);
+				const reply = await send({ id: 1, format: 'npy', buffer: bufferToArrayBuffer(bytes),
+					options: { numpyDataset: true, computeStats: true } });
+				assert.ok(reply.ok, reply.error);
+				assert.equal(reply.result.decodeTimings[0].name, tiffWasmModule ? 'decode-npy-wasm-range' : 'decode-npy-js-zero-copy');
+				for (const key of ['stats', 'validCount', 'nonFiniteCount', 'metadata', 'numericDomain']) {
+					assert.deepEqual(reply.result[key], expected[key], key);
+				}
+				assert.deepEqual(Buffer.from(reply.result.data.buffer), bytes);
+			}
+		}
+	} finally { await worker.terminate(); }
+}
+
 console.log(`✅ Fast raw decoders: ${supported} optimized fixtures, ${fallback} Rust fallbacks, 2000 randomized NPY ranges`);

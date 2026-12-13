@@ -38,7 +38,7 @@ await Promise.all([
 	build({ ...browserBuild, entryPoints: ['media/layer-document-writer-entry.ts'], outfile: `${mediaDirectory}/layerDocumentWriter.bundle.js`, format: 'esm' }),
 	build({ ...browserBuild, entryPoints: ['media/imagej-roi-entry.ts'], outfile: `${mediaDirectory}/imagejRoi.bundle.js`, format: 'esm' }),
   build({ ...browserBuild, entryPoints: ['media/strip-decode-worker.ts'], outfile: `${mediaDirectory}/stripDecodeWorker.bundle.js`, format: 'esm' }),
-  build({ ...browserBuild, entryPoints: ['media/fast-raw-worker.ts'], outfile: `${mediaDirectory}/fastRawWorker.bundle.js`, format: 'iife' }),
+  build({ ...browserBuild, entryPoints: ['media/fast-raw-worker.ts'], define: { 'import.meta.url': 'self.location.href' }, outfile: `${mediaDirectory}/fastRawWorker.bundle.js`, format: 'iife' }),
   build({
     ...browserBuild,
     entryPoints: ['media/layer-compositor-worker.ts'],

@@ -1,14 +1,23 @@
 "use strict";
 
 import { decodeBinaryNetpbmFast, decodeNativeNpyFast, decodeNativePfmFast } from './modules/fast-raw-decoders.js';
-
 import { decodeTga } from './modules/tga-fast.js';
+import { scalarRange } from './modules/scalar-range.js';
+import { initSync } from './wasm/tiff-wasm.js';
 
 declare const self: any;
+
+let rangeReady = false;
 
 self.onmessage = (event: MessageEvent<any>) => {
 	const message = event.data;
 	if (message.type === 'init') {
+		if (message.tiffWasmModule || message.tiffWasmBuffer) {
+			try {
+				initSync({ module: message.tiffWasmModule || message.tiffWasmBuffer });
+				rangeReady = true;
+			} catch { /* The same range scan is available without WASM. */ }
+		}
 		self.postMessage({ type: 'ready' });
 		return;
 	}
@@ -20,7 +29,7 @@ self.onmessage = (event: MessageEvent<any>) => {
 			return;
 		}
 		const result = format === 'ppm' ? decodeBinaryNetpbmFast(buffer)
-			: format === 'npy' ? decodeNativeNpyFast(buffer, options?.computeStats ?? true, options?.numpyDataset === true)
+			: format === 'npy' ? decodeNativeNpyFast(buffer, options?.computeStats ?? true, options?.numpyDataset === true, rangeReady ? scalarRange : undefined)
 				: format === 'pfm' ? decodeNativePfmFast(buffer)
 				: null;
 		if (!result) {

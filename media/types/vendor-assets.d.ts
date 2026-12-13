@@ -12,6 +12,10 @@ declare module '*.min.js' {
 declare module '*/wasm/tiff-wasm.js' {
     const initTiffWasm: any;
     export default initTiffWasm;
+    export function initSync(input: { module: WebAssembly.Module | ArrayBuffer }): unknown;
+    export function scalar_range_f32(data: Float32Array): Float64Array;
+    export function scalar_range_u16(data: Uint16Array): Float64Array;
+    export function scalar_range_u8(data: Uint8Array): Float64Array;
     export const decode_czi_fast: any;
     export const czi_layout: any;
     export const decode_nd2_ranged: any;

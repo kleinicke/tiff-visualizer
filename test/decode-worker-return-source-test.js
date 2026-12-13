@@ -113,10 +113,10 @@ async function main() {
 			['codec_ref_f16.tif', false], ['ome_3ch_z.ome.tif', false],
 		]) {
 			const original = /^(gray|rgb)8/.test(file) ? rawStrips(direct ? 0 : 2, file.startsWith('rgb')) : fs.readFileSync('test-samples/' + file);
-			const decode = async preferParallelTiff => {
+			const decode = async (preferParallelTiff, rangeFormats) => {
 				const buffer = Uint8Array.from(original).buffer;
 				const response = await request(worker, {
-					id: id++, format: 'tiff', buffer, options: { preferParallelTiff, returnSource: true },
+					id: id++, format: 'tiff', buffer, options: { preferParallelTiff, rangeFormats, returnSource: true },
 				}, [buffer]);
 				assert.ok(response.ok, file + ': ' + response.error);
 				assert.ok(Buffer.from(response.sourceBuffer).equals(original), file + ': source changed');
@@ -124,7 +124,18 @@ async function main() {
 				assert.equal(result.data.buffer === response.sourceBuffer, direct && preferParallelTiff, file + ': storage');
 				return result;
 			};
-			assert.deepEqual(await decode(true), await decode(false), file);
+			const native = await decode(true);
+			assert.deepEqual(native, await decode(false), file);
+			if (direct) {
+				const ranged = await decode(true, ['tiff-int', 'tiff-uint16', 'tiff-float']);
+				let min = Infinity, max = -Infinity;
+				for (const v of native.data) {
+					if (!Number.isFinite(v)) continue;
+					if (v < min) min = v;
+					if (v > max) max = v;
+				}
+				assert.deepEqual(ranged, { ...native, min, max }, file + ': normalized range');
+			}
 		}
 		console.log(`Decode worker returns intact sources for ${cases.length} TIFF and HDR fixtures. Eleven TIFF view and fallback checks match Rust.`);
 	} finally {

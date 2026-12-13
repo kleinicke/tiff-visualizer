@@ -94,6 +94,45 @@ pub fn compute_image_stats_f32(
     pipeline::stats::compute_image_stats_f32_impl(data, width, height, channels, extended).into()
 }
 
+/// Range-only scans for bounded chunks of a native scalar raster. Each chunk
+/// uses a bounded copy in linear memory and needs no dataset object.
+/// Counts are exact for the entire wasm32 address space.
+#[wasm_bindgen]
+pub fn scalar_range_f32(data: &[f32]) -> Vec<f64> {
+    let range = pipeline::stats::compute_image_range_f32(
+        data,
+        u32::try_from(data.len()).unwrap_or(u32::MAX),
+        1,
+        1,
+    );
+    let mut min = range.min;
+    let mut max = range.max;
+    // Lane reductions can reorder ties. Preserve the sign of the first
+    // encountered zero, exactly like a sequential strict comparison.
+    if min == 0.0 || max == 0.0 {
+        let zero = data.iter().copied().find(|&x| x == 0.0).unwrap_or(0.0);
+        if min == 0.0 {
+            min = f64::from(zero);
+        }
+        if max == 0.0 {
+            max = f64::from(zero);
+        }
+    }
+    vec![min, max, range.non_finite_count]
+}
+
+#[wasm_bindgen]
+pub fn scalar_range_u16(data: &[u16]) -> Vec<f64> {
+    let (min, max) = pipeline::stats::compute_stats_u16(data);
+    vec![f64::from(min), f64::from(max), 0.0]
+}
+
+#[wasm_bindgen]
+pub fn scalar_range_u8(data: &[u8]) -> Vec<f64> {
+    let (min, max) = pipeline::stats::compute_stats_u8(data);
+    vec![f64::from(min), f64::from(max), 0.0]
+}
+
 /// Min/max/mean/std over a uint8 raster, ported from
 /// `ImageStatsCalculator.calculateIntegerStats`. `rgb_as_24bit` packs the
 /// first three channels into one 24-bit value (see

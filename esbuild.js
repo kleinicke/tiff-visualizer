@@ -182,6 +182,8 @@ const stripDecodeWorkerBuildOptions = {
 
 const fastRawWorkerBuildOptions = {
   entryPoints: ['media/fast-raw-worker.ts'],
+  // Classic worker. initSync receives a compiled module, never a relative URL.
+  define: { 'import.meta.url': 'self.location.href' },
   bundle: true,
   outfile: 'media/fastRawWorker.bundle.js',
   platform: 'browser',

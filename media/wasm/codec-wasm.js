@@ -155,30 +155,33 @@ export function compute_image_stats_f32(data, width, height, channels, extended)
     return ImageStats.__wrap(ret);
 }
 
-function passArray8ToWasm0(arg, malloc) {
-    const ptr = malloc(arg.length * 1, 1) >>> 0;
-    getUint8ArrayMemory0().set(arg, ptr / 1);
-    WASM_VECTOR_LEN = arg.length;
-    return ptr;
+let cachedFloat64ArrayMemory0 = null;
+
+function getFloat64ArrayMemory0() {
+    if (cachedFloat64ArrayMemory0 === null || cachedFloat64ArrayMemory0.byteLength === 0) {
+        cachedFloat64ArrayMemory0 = new Float64Array(wasm.memory.buffer);
+    }
+    return cachedFloat64ArrayMemory0;
+}
+
+function getArrayF64FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getFloat64ArrayMemory0().subarray(ptr / 8, ptr / 8 + len);
 }
 /**
- * Min/max/mean/std over a uint8 raster, ported from
- * `ImageStatsCalculator.calculateIntegerStats`. `rgb_as_24bit` packs the
- * first three channels into one 24-bit value (see
- * `pipeline::stats::compute_image_stats_uint_impl`); it only takes effect
- * when `channels >= 3`, matching the TS guard.
- * @param {Uint8Array} data
- * @param {number} width
- * @param {number} height
- * @param {number} channels
- * @param {boolean} rgb_as_24bit
- * @returns {ImageStats}
+ * Range-only scans for bounded chunks of a native scalar raster. Each chunk
+ * uses a bounded copy in linear memory and needs no dataset object.
+ * Counts are exact for the entire wasm32 address space.
+ * @param {Float32Array} data
+ * @returns {Float64Array}
  */
-export function compute_image_stats_u8(data, width, height, channels, rgb_as_24bit) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+export function scalar_range_f32(data) {
+    const ptr0 = passArrayF32ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.compute_image_stats_u8(ptr0, len0, width, height, channels, rgb_as_24bit);
-    return ImageStats.__wrap(ret);
+    const ret = wasm.scalar_range_f32(ptr0, len0);
+    var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+    return v2;
 }
 
 function passArray16ToWasm0(arg, malloc) {
@@ -188,19 +191,32 @@ function passArray16ToWasm0(arg, malloc) {
     return ptr;
 }
 /**
- * Min/max/mean/std over a uint16 raster. See `compute_image_stats_u8`.
  * @param {Uint16Array} data
- * @param {number} width
- * @param {number} height
- * @param {number} channels
- * @param {boolean} rgb_as_24bit
- * @returns {ImageStats}
+ * @returns {Float64Array}
  */
-export function compute_image_stats_u16(data, width, height, channels, rgb_as_24bit) {
+export function scalar_range_u16(data) {
     const ptr0 = passArray16ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.compute_image_stats_u16(ptr0, len0, width, height, channels, rgb_as_24bit);
-    return ImageStats.__wrap(ret);
+    const ret = wasm.scalar_range_u16(ptr0, len0);
+    var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+    return v2;
+}
+
+/**
+ * Binary mask from a global value window.
+ * @param {Float32Array} plane
+ * @param {number} low
+ * @param {number} high
+ * @returns {Uint8Array}
+ */
+export function global_threshold_mask_fast(plane, low, high) {
+    const ptr0 = passArrayF32ToWasm0(plane, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.global_threshold_mask_fast(ptr0, len0, low, high);
+    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v2;
 }
 
 function takeFromExternrefTable0(idx) {
@@ -208,6 +224,62 @@ function takeFromExternrefTable0(idx) {
     wasm.__externref_table_dealloc(idx);
     return value;
 }
+/**
+ * Per-pixel local threshold surface (Sauvola/Niblack/Phansalkar/mean/median).
+ * `r` and `offset` use NaN to mean "use the method's default", matching the
+ * TypeScript's optional `r?`/`offset?` fields.
+ * @param {Float32Array} plane
+ * @param {number} width
+ * @param {number} height
+ * @param {string} method
+ * @param {number} radius
+ * @param {number} k
+ * @param {number} r
+ * @param {number} offset
+ * @param {boolean} dark_background
+ * @returns {Uint8Array}
+ */
+export function local_threshold_mask_fast(plane, width, height, method, radius, k, r, offset, dark_background) {
+    const ptr0 = passArrayF32ToWasm0(plane, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(method, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.local_threshold_mask_fast(ptr0, len0, width, height, ptr1, len1, radius, k, r, offset, dark_background);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v3;
+}
+
+/**
+ * Any global auto-threshold method applied per neighbourhood, bilinearly
+ * interpolated between tiles. `min_contrast` uses NaN to mean "use the
+ * method's default (0.25)".
+ * @param {Float32Array} plane
+ * @param {number} width
+ * @param {number} height
+ * @param {string} method
+ * @param {number} radius
+ * @param {boolean} dark_background
+ * @param {number} min_contrast
+ * @returns {Uint8Array}
+ */
+export function local_auto_threshold_mask_fast(plane, width, height, method, radius, dark_background, min_contrast) {
+    const ptr0 = passArrayF32ToWasm0(plane, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(method, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.local_auto_threshold_mask_fast(ptr0, len0, width, height, ptr1, len1, radius, dark_background, min_contrast);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v3;
+}
+
 /**
  * @param {Float32Array} plane
  * @param {number} width
@@ -229,6 +301,12 @@ export function compute_stability_curve_fast(plane, width, height, histogram_min
     return StabilityCurveResult.__wrap(ret[0]);
 }
 
+function passArray8ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 1, 1) >>> 0;
+    getUint8ArrayMemory0().set(arg, ptr / 1);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
+}
 /**
  * Fills enclosed holes in a binary mask. Returns a mask of the same size.
  * @param {Uint8Array} mask
@@ -248,19 +326,6 @@ export function fill_mask_holes_fast(mask, width, height) {
     return v2;
 }
 
-let cachedFloat64ArrayMemory0 = null;
-
-function getFloat64ArrayMemory0() {
-    if (cachedFloat64ArrayMemory0 === null || cachedFloat64ArrayMemory0.byteLength === 0) {
-        cachedFloat64ArrayMemory0 = new Float64Array(wasm.memory.buffer);
-    }
-    return cachedFloat64ArrayMemory0;
-}
-
-function getArrayF64FromWasm0(ptr, len) {
-    ptr = ptr >>> 0;
-    return getFloat64ArrayMemory0().subarray(ptr / 8, ptr / 8 + len);
-}
 /**
  * SQUARED Euclidean distance from each set pixel to the nearest background
  * pixel — the same convention the TypeScript used, so callers that compare
@@ -322,6 +387,55 @@ export function subtract_background_fast(plane, width, height, radius, light_bac
     var v2 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
     return v2;
+}
+
+/**
+ * @param {Uint8Array} data
+ * @returns {Float64Array}
+ */
+export function scalar_range_u8(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.scalar_range_u8(ptr0, len0);
+    var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+    return v2;
+}
+
+/**
+ * Min/max/mean/std over a uint8 raster, ported from
+ * `ImageStatsCalculator.calculateIntegerStats`. `rgb_as_24bit` packs the
+ * first three channels into one 24-bit value (see
+ * `pipeline::stats::compute_image_stats_uint_impl`); it only takes effect
+ * when `channels >= 3`, matching the TS guard.
+ * @param {Uint8Array} data
+ * @param {number} width
+ * @param {number} height
+ * @param {number} channels
+ * @param {boolean} rgb_as_24bit
+ * @returns {ImageStats}
+ */
+export function compute_image_stats_u8(data, width, height, channels, rgb_as_24bit) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.compute_image_stats_u8(ptr0, len0, width, height, channels, rgb_as_24bit);
+    return ImageStats.__wrap(ret);
+}
+
+/**
+ * Min/max/mean/std over a uint16 raster. See `compute_image_stats_u8`.
+ * @param {Uint16Array} data
+ * @param {number} width
+ * @param {number} height
+ * @param {number} channels
+ * @param {boolean} rgb_as_24bit
+ * @returns {ImageStats}
+ */
+export function compute_image_stats_u16(data, width, height, channels, rgb_as_24bit) {
+    const ptr0 = passArray16ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.compute_image_stats_u16(ptr0, len0, width, height, channels, rgb_as_24bit);
+    return ImageStats.__wrap(ret);
 }
 
 /**
@@ -388,78 +502,6 @@ export function auto_threshold_bin_fast(counts, method) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return ret[0];
-}
-
-/**
- * Binary mask from a global value window.
- * @param {Float32Array} plane
- * @param {number} low
- * @param {number} high
- * @returns {Uint8Array}
- */
-export function global_threshold_mask_fast(plane, low, high) {
-    const ptr0 = passArrayF32ToWasm0(plane, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.global_threshold_mask_fast(ptr0, len0, low, high);
-    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v2;
-}
-
-/**
- * Per-pixel local threshold surface (Sauvola/Niblack/Phansalkar/mean/median).
- * `r` and `offset` use NaN to mean "use the method's default", matching the
- * TypeScript's optional `r?`/`offset?` fields.
- * @param {Float32Array} plane
- * @param {number} width
- * @param {number} height
- * @param {string} method
- * @param {number} radius
- * @param {number} k
- * @param {number} r
- * @param {number} offset
- * @param {boolean} dark_background
- * @returns {Uint8Array}
- */
-export function local_threshold_mask_fast(plane, width, height, method, radius, k, r, offset, dark_background) {
-    const ptr0 = passArrayF32ToWasm0(plane, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(method, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ret = wasm.local_threshold_mask_fast(ptr0, len0, width, height, ptr1, len1, radius, k, r, offset, dark_background);
-    if (ret[3]) {
-        throw takeFromExternrefTable0(ret[2]);
-    }
-    var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v3;
-}
-
-/**
- * Any global auto-threshold method applied per neighbourhood, bilinearly
- * interpolated between tiles. `min_contrast` uses NaN to mean "use the
- * method's default (0.25)".
- * @param {Float32Array} plane
- * @param {number} width
- * @param {number} height
- * @param {string} method
- * @param {number} radius
- * @param {boolean} dark_background
- * @param {number} min_contrast
- * @returns {Uint8Array}
- */
-export function local_auto_threshold_mask_fast(plane, width, height, method, radius, dark_background, min_contrast) {
-    const ptr0 = passArrayF32ToWasm0(plane, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(method, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ret = wasm.local_auto_threshold_mask_fast(ptr0, len0, width, height, ptr1, len1, radius, dark_background, min_contrast);
-    if (ret[3]) {
-        throw takeFromExternrefTable0(ret[2]);
-    }
-    var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v3;
 }
 
 /**

@@ -147,7 +147,9 @@ function finiteRange(data: Float32Array, stride: number, scanned: number) {
 	return { min, max, validCount: scannedSamples - nonFinite, nonFiniteCount: nonFinite };
 }
 
-export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { float: boolean, uint: boolean } = true, datasetMode = false) {
+type ScalarScan = (data: Float32Array | Uint16Array | Uint8Array) => ReturnType<typeof finiteRange>;
+
+export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { float: boolean, uint: boolean } = true, datasetMode = false, scan?: ScalarScan) {
 	if (!IS_LITTLE_ENDIAN) return null;
 	const started = performance.now();
 	if (buffer.byteLength < 6 || new Uint8Array(buffer, 0, 6)[0] !== 0x93) return null;
@@ -171,15 +173,14 @@ export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { 
 		: data instanceof Float32Array ? statsMode.float : statsMode.uint;
 	let stats: { min: number, max: number } | undefined;
 	let validCount: number | undefined, nonFiniteCount: number | undefined;
-	if (computeStats && data instanceof Float32Array) {
-		const range = finiteRange(data, shapeChannels, shapeChannels >= 3 ? 3 : 1);
+	const scalarScan = computeStats && shapeChannels === 1 ? scan : undefined;
+	if (computeStats) {
+		const range = scalarScan ? scalarScan(data)
+			: data instanceof Float32Array ? finiteRange(data, shapeChannels, shapeChannels >= 3 ? 3 : 1)
+			: { ...integerRange(data), validCount: samples, nonFiniteCount: 0 };
 		stats = { min: range.min, max: range.max };
 		validCount = range.validCount;
 		nonFiniteCount = range.nonFiniteCount;
-	} else if (computeStats) {
-		stats = integerRange(data);
-		validCount = samples;
-		nonFiniteCount = 0;
 	}
 	return {
 		width, height, channels: shapeChannels, data,
@@ -201,7 +202,7 @@ export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { 
 		validCount,
 		nonFiniteCount,
 		decodedWith: 'javascript-zero-copy (worker)',
-		decodeTimings: [{ name: 'decode-npy-js-zero-copy', durationMs: performance.now() - started }],
+		decodeTimings: [{ name: scalarScan ? 'decode-npy-wasm-range' : 'decode-npy-js-zero-copy', durationMs: performance.now() - started }],
 	};
 }
 
