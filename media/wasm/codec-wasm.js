@@ -4836,7 +4836,7 @@ export class TiffStripMetadataJs {
      * @returns {number}
      */
     get page_count() {
-        const ret = wasm.exrresult_height(this.__wbg_ptr);
+        const ret = wasm.stabilitycurveresult_plateau_width(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -4853,6 +4853,13 @@ export class TiffStripMetadataJs {
         } finally {
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
+    }
+    /**
+     * @returns {number}
+     */
+    get rows_per_strip() {
+        const ret = wasm.exrresult_height(this.__wbg_ptr);
+        return ret >>> 0;
     }
     /**
      * @returns {string}
@@ -4873,7 +4880,7 @@ export class TiffStripMetadataJs {
      * @returns {number}
      */
     get photometric_interpretation() {
-        const ret = wasm.stabilitycurveresult_plateau_width(this.__wbg_ptr);
+        const ret = wasm.decodedarray_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**

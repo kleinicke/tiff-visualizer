@@ -2247,6 +2247,7 @@ fn inner_plan(plan: &TiffFloatStripPlan) -> formats::tiff::strips::FloatStripPla
 
 /// Metadata accompanying a strip-parallel decode.
 pub struct TiffStripMetadata {
+    pub rows_per_strip: u32,
     pub page_count: u32,
     pub photometric_interpretation: u32,
     pub all_tags_json: String,
@@ -2258,6 +2259,7 @@ pub struct TiffStripMetadata {
 #[cfg(feature = "tiff")]
 pub fn tiff_strip_metadata(data: &[u8]) -> Result<TiffStripMetadata, DecodeError> {
     formats::tiff::strip_metadata_for(data).map(|m| TiffStripMetadata {
+        rows_per_strip: m.rows_per_strip,
         page_count: m.page_count,
         photometric_interpretation: m.photometric_interpretation,
         all_tags_json: m.all_tags_json,

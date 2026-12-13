@@ -1628,6 +1628,10 @@ pub struct TiffStripMetadataJs {
 #[wasm_bindgen]
 impl TiffStripMetadataJs {
     #[wasm_bindgen(getter)]
+    pub fn rows_per_strip(&self) -> u32 {
+        self.inner.rows_per_strip
+    }
+    #[wasm_bindgen(getter)]
     pub fn page_count(&self) -> u32 {
         self.inner.page_count
     }

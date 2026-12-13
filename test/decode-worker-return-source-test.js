@@ -59,6 +59,36 @@ function rawStrips(gap, rgb = false) {
 	return bytes;
 }
 
+// Four padded tiles stored out of order, with gaps and an odd first offset.
+function rawTiles(bits, little, rgb) {
+	const channels = rgb ? 3 : 1;
+	const size = 16 * 16 * channels * bits / 8;
+	const tags = [
+		[256, 4, 29], [257, 4, 19], [258, 3, rgb ? 176 : bits, channels], [259, 3, 1],
+		[262, 3, rgb ? 2 : 1], [277, 3, channels], [284, 3, 1], [322, 4, 16], [323, 4, 16],
+		[324, 4, 184, 4], [325, 4, 200, 4], [339, 3, bits === 32 ? 3 : 1],
+	];
+	const bytes = Buffer.alloc(217 + 4 * (size + 2));
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+	const u16 = (at, v) => view.setUint16(at, v, little);
+	const u32 = (at, v) => view.setUint32(at, v, little);
+	bytes.write(little ? 'II' : 'MM');
+	u16(2, 42); u32(4, 8); u16(8, tags.length);
+	tags.forEach(([tag, type, value, count = 1], i) => {
+		const at = 10 + i * 12;
+		u16(at, tag); u16(at + 2, type); u32(at + 4, count);
+		(type === 3 && count === 1 ? u16 : u32)(at + 8, value);
+	});
+	for (let c = 0; c < channels; c++) u16(176 + c * 2, bits);
+	[3, 1, 0, 2].forEach((physical, i) => {
+		const offset = 217 + physical * (size + 2);
+		u32(184 + i * 4, offset); u32(200 + i * 4, size);
+		for (let j = 0; j < size; j++) bytes[offset + j] = (j * 17 + 3 * i) % 251;
+		if (bits === 32) { u32(offset, 0x7fc01234); u32(offset + 4, 0x80000000); }
+	});
+	return bytes;
+}
+
 async function main() {
 	const worker = startWorker();
 	try {
@@ -162,13 +192,16 @@ async function main() {
 
 		// Compare worker responses including all metadata and typed samples.
 		// Disabling speculative routing forces the ordinary Rust decoder.
-		for (const [file, direct] of [
+		for (const [file, direct, tiled] of [
+			['gray16-BE', false, rawTiles(16, false, false)], ['float32-LE', false, rawTiles(32, true, false)],
+			['rgb-LE', false, rawTiles(8, true, true)], ['rgb-BE', false, rawTiles(16, false, true)],
 			['rgb8', true], ['rgb8-gaps', false], ['gray8', true], ['gray8-gaps', false], ['bigtiff_u16.tif', true],
 			['geotiff_utm31n.tif', true], ['pred_ref_f32.tif', true],
 			['pred_ref_f16_as_f32.tif', false], ['gray_u32.tif', false],
 			['codec_ref_f16.tif', false], ['ome_3ch_z.ome.tif', false],
 		]) {
-			const original = /^(gray|rgb)8/.test(file) ? rawStrips(direct ? 0 : 2, file.startsWith('rgb')) : fs.readFileSync('test-samples/' + file);
+			const original = tiled ?? (/^(gray|rgb)8/.test(file)
+				? rawStrips(direct ? 0 : 2, file.startsWith('rgb')) : fs.readFileSync('test-samples/' + file));
 			const decode = async (preferParallelTiff, rangeFormats) => {
 				const buffer = Uint8Array.from(original).buffer;
 				const response = await request(worker, {
@@ -177,12 +210,15 @@ async function main() {
 				assert.ok(response.ok, file + ': ' + response.error);
 				assert.ok(Buffer.from(response.sourceBuffer).equals(original), file + ': source changed');
 				const { decodedWith, decodeTimings, ...result } = response.result;
+				if (tiled && preferParallelTiff) assert.match(decodedWith, /native TIFF tiles/);
 				assert.equal(result.data.buffer === response.sourceBuffer, direct && preferParallelTiff, file + ': storage');
 				return result;
 			};
 			const native = await decode(true);
-			assert.deepEqual(native, await decode(false), file);
-			if (direct) {
+			const reference = await decode(false);
+			assert.deepEqual(native, reference, file);
+			if (tiled) assert.deepEqual(Buffer.from(native.data.buffer), Buffer.from(reference.data.buffer), file);
+			if (direct || tiled) {
 				const ranged = await decode(true, ['tiff-int', 'tiff-uint16', 'tiff-float']);
 				let min = Infinity, max = -Infinity;
 				for (const v of native.data) {
@@ -193,7 +229,7 @@ async function main() {
 				assert.deepEqual(ranged, { ...native, min, max }, file + ': normalized range');
 			}
 		}
-		console.log(`Decode worker returns intact sources for ${cases.length} TIFF and HDR fixtures. Eleven TIFF view and fallback checks match Rust.`);
+		console.log(`Decode worker returns intact sources for ${cases.length} TIFF and HDR fixtures. TIFF view, tile and fallback checks match Rust.`);
 	} finally {
 		await worker.terminate();
 	}

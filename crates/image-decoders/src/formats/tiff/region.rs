@@ -283,12 +283,10 @@ pub fn decode_region(
         (raster, plan.channels)
     };
 
-    // The conversion is the plan's own, applied to a plan of the region's
-    // shape — the same bytes-to-samples rules as a whole-image decode.
-    let mut region_plan = plan.clone();
-    region_plan.width = region.width;
-    region_plan.height = region.height;
-    let data_f32 = strip_bytes_to_f32(&raster, &region_plan);
+    // Conversion reads sample layout and byte order only. The slice
+    // determines the sample count, so even a one-pixel crop can borrow
+    // the page plan without duplicating its entire tile index.
+    let data_f32 = strip_bytes_to_f32(&raster, plan);
 
     Ok(TiffRegionResult {
         region,

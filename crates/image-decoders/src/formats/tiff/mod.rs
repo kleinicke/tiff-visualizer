@@ -1249,6 +1249,7 @@ pub(crate) fn float_strip_plan_for_page(
 /// pixels — the strip workers produce those.
 pub(crate) struct StripMetadata {
     pub page_count: u32,
+    pub rows_per_strip: u32,
     pub photometric_interpretation: u32,
     pub all_tags_json: String,
     pub ome_xml: String,
@@ -1262,6 +1263,14 @@ pub(crate) fn strip_metadata_for(data: &[u8]) -> Result<StripMetadata, DecodeErr
     let mut decoder = Decoder::new(Cursor::new(raw))
         .map_err(|e| DecodeError::new(format!("Failed to create decoder: {}", e)))?
         .with_limits(tiff::decoder::Limits::unlimited());
+    // Read the first page's tags before advancing the decoder. Reopening
+    // the same IFD to get these values also reparses large tile directories.
+    let rows_per_strip = decoder
+        .get_tag_u32(tiff::tags::Tag::RowsPerStrip)
+        .unwrap_or_else(|_| decoder.dimensions().map_or(0, |(_, height)| height));
+    let photometric_interpretation = decoder
+        .get_tag_u64(tiff::tags::Tag::PhotometricInterpretation)
+        .unwrap_or(1) as u32;
     let mut page_count = 1u32;
     while decoder.more_images() {
         if decoder.next_image().is_err() {
@@ -1269,14 +1278,9 @@ pub(crate) fn strip_metadata_for(data: &[u8]) -> Result<StripMetadata, DecodeErr
         }
         page_count += 1;
     }
-    let mut decoder = Decoder::new(Cursor::new(raw))
-        .map_err(|e| DecodeError::new(format!("Failed to create decoder: {}", e)))?
-        .with_limits(tiff::decoder::Limits::unlimited());
-    let photometric_interpretation = decoder
-        .get_tag_u64(tiff::tags::Tag::PhotometricInterpretation)
-        .unwrap_or(1) as u32;
     Ok(StripMetadata {
         page_count,
+        rows_per_strip,
         photometric_interpretation,
         all_tags_json: extract_page_tags_json(data, 0),
         ome_xml: extract_ome_xml(data),
