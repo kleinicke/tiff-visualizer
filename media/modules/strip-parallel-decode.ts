@@ -294,6 +294,7 @@ export async function tryParallelTiffDetail(
 	buffer: ArrayBuffer, wasm: any,
 	rect: { x: number, y: number, width: number, height: number },
 	signal?: AbortSignal,
+	file?: { size: number; read: () => Promise<Uint8Array | null> | null },
 ): Promise<any | null> {
 	if (signal?.aborted) { return null; }
 	if (!detailPlans.has(buffer)) {
@@ -325,7 +326,7 @@ export async function tryParallelTiffDetail(
 	for (let i = index; i < index + blocks; i++) {
 		const offset = offsets[i], count = counts[i];
 		if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(count) || offset < 0 || count < 0
-			|| (!count && !job.tileWidth) || count > 0xffffffff || offset + count > buffer.byteLength) { return null; }
+			|| (!count && !job.tileWidth) || count > 0xffffffff || offset + count > (file?.size ?? buffer.byteLength)) { return null; }
 		packedLength += count;
 		if (blocks > 1 && packedLength > 64 * 1024 * 1024) { return null; }
 	}
@@ -335,7 +336,7 @@ export async function tryParallelTiffDetail(
 	// A raw pixel has a known byte address. Copy only the requested rows
 	// into a standalone result so neither the cache nor a transfer can
 	// mutate or detach the original file. Byte copies preserve NaN payloads.
-	if (blocks === 1 && job.compression === 1 && job.predictor === 1 && job.littleEndian &&
+	if (!file && blocks === 1 && job.compression === 1 && job.predictor === 1 && job.littleEndian &&
 		job.photometricInterpretation === 1 && new Uint8Array(Uint16Array.of(1).buffer)[0] === 1 &&
 		count === width * (job.tileWidth ? height : Math.min(height, job.height - row * height)) * size) {
 		const bytes = new Uint8Array(buffer);
@@ -353,7 +354,16 @@ export async function tryParallelTiffDetail(
 	try {
 		const activePool = await tiffPool(job.compression, 4, detailPool);
 		if (!activePool || signal?.aborted) { return null; }
-		const { blob, rangeCounts } = packTiffRange(new Uint8Array(buffer), offsets, counts, index, index + blocks, plan.tables);
+		let blob: Uint8Array<ArrayBuffer>, rangeCounts: Uint32Array<ArrayBuffer>;
+		if (file) {
+			const bytes = await file.read();
+			if (!bytes || signal?.aborted || bytes.byteLength !== packedLength || job.tileWidth || plan.tables) { return null; }
+			blob = bytes.byteOffset === 0 && bytes.buffer instanceof ArrayBuffer && bytes.buffer.byteLength === packedLength
+				? new Uint8Array(bytes.buffer) : bytes.slice();
+			rangeCounts = Uint32Array.from(counts.subarray(index, index + blocks));
+		} else {
+			({ blob, rangeCounts } = packTiffRange(new Uint8Array(buffer), offsets, counts, index, index + blocks, plan.tables));
+		}
 		// A tile includes its padded edge pixels. Decode it as a one-tile
 		// image so the normal Rust path also handles sparse tiles.
 		const layout = job.tileWidth ? { ...job, width, height, rowsPerStrip: height, blocksAcross: 1 } : job;
@@ -1078,6 +1088,7 @@ export async function tryStreamingStripParallelDecode(
 			const header = wasm.tiff_preview_header(head);
 			try {
 				if (!header) { return null; }
+				if (header.compression !== 1) { void detailPool.ensure(undefined, 4); }
 				const Carrier = previewCarrier(header.bits_per_sample);
 				const size = Carrier.BYTES_PER_ELEMENT;
 				if (pixels.byteLength !== header.width * header.height * size) { return null; }

@@ -166,15 +166,17 @@ function receive(
 
 let regionId = 0;
 
-/** Match the region decoder’s float carrier, including exact u8/u16 values. */
-export function readPushedRegion(token: string, rect: { x: number; y: number; width: number; height: number }, signal?: AbortSignal, bits = 32) {
+type Region = { x: number; y: number; width: number; height: number };
+
+/** A compressed file returns the full encoded strips enclosing the crop. */
+export function readPushedBytes(token: string, rect: Region, signal?: AbortSignal) {
 	const host = channel;
 	if (!host || signal?.aborted) { return null; }
 	const id = ++regionId;
-	return new Promise<Float32Array | null>(resolve => {
+	return new Promise<Uint8Array | null>(resolve => {
 		const stop = () => finish(null);
 		const timer = setTimeout(stop, 10000);
-		function finish(data: Float32Array | null) {
+		function finish(data: Uint8Array | null) {
 			clearTimeout(timer);
 			window.removeEventListener('message', receive);
 			signal?.removeEventListener('abort', stop);
@@ -184,17 +186,23 @@ export function readPushedRegion(token: string, rect: { x: number; y: number; wi
 			const message = event.data;
 			if (message?.type !== 'rawRegion' || message.token !== token || message.id !== id) { return; }
 			const bytes = message.bytes;
-			const count = rect.width * rect.height;
-			if (!(bytes instanceof Uint8Array) || bytes.byteLength !== count * bits / 8) { stop(); return; }
-			if (bits === 8) { finish(new Float32Array(bytes)); return; }
-			if (bits !== 16 && bits !== 32) { stop(); return; }
-			const aligned = bytes.byteOffset % (bits / 8) ? bytes.slice() : bytes;
-			finish(bits === 16
-				? new Float32Array(new Uint16Array(aligned.buffer, aligned.byteOffset, count))
-				: new Float32Array(aligned.buffer, aligned.byteOffset, count));
+			finish(bytes instanceof Uint8Array ? bytes : null);
 		}
 		window.addEventListener('message', receive);
 		signal?.addEventListener('abort', stop, { once: true });
 		host.postMessage({ ...rect, type: 'rawRegionRequest', token, id });
 	});
+}
+
+/** Match the region decoder’s float carrier, including exact u8/u16 values. */
+export async function readPushedRegion(token: string, rect: Region, signal?: AbortSignal, bits = 32) {
+	const bytes = await readPushedBytes(token, rect, signal);
+	const count = rect.width * rect.height;
+	if (!bytes || bytes.byteLength !== count * bits / 8) { return null; }
+	if (bits === 8) { return new Float32Array(bytes); }
+	if (bits !== 16 && bits !== 32) { return null; }
+	const aligned = bytes.byteOffset % (bits / 8) ? bytes.slice() : bytes;
+	return bits === 16
+		? new Float32Array(new Uint16Array(aligned.buffer, aligned.byteOffset, count))
+		: new Float32Array(aligned.buffer, aligned.byteOffset, count);
 }

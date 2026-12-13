@@ -81,6 +81,7 @@ export async function pushSource(
 
 export interface RawLayout {
 	first: number; width: number; height: number; size: number; bits: number;
+	strips?: { starts: Float64Array; rows: number };
 	mtimeMs: number; ctimeMs: number; ino: number; dev: number;
 }
 interface RawPreview {
@@ -121,6 +122,23 @@ export async function readRawRegion(resource: vscode.Uri, layout: RawLayout,
 				&& stat.ctimeMs === layout.ctimeMs && stat.mtimeMs === layout.mtimeMs;
 		};
 		if (!await unchanged()) { return; }
+		if (layout.strips) {
+			// Return complete encoded strips. Only the validated host-side index
+			// determines file offsets. The webview detail pool crops after decode.
+			const { starts, rows } = layout.strips;
+			const first = Math.floor(y / rows);
+			const last = Math.ceil((y + height) / rows);
+			const length = starts[last] - starts[first];
+			if (!Number.isSafeInteger(length) || length <= 0 || length > 64 * 1024 * 1024
+				|| (last - first) * rows * layout.width > 8_000_000) { return; }
+			const bytes = new Uint8Array(length);
+			for (let at = 0; at < length;) {
+				const { bytesRead } = await file.read(bytes, at, length - at, starts[first] + at);
+				if (!bytesRead) { return; }
+				at += bytesRead;
+			}
+			return await unchanged() ? bytes : undefined;
+		}
 		const sampleBytes = layout.bits / 8;
 		const stride = layout.width * sampleBytes;
 		const row = width * sampleBytes;

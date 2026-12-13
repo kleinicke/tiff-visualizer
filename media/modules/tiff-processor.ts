@@ -8,7 +8,7 @@ import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
 import { readResponseAsStream, tiffMetadataBytes } from './tiff-stream-prefix.js';
 import { decodeCompleteTiffStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
-import { readPushedRegion } from './pushed-source.js';
+import { readPushedBytes, readPushedRegion } from './pushed-source.js';
 import { openRemoteTiff } from './remote-tiff-source.js';
 import { PerfTrace } from './perf-trace.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
@@ -131,7 +131,7 @@ export class TiffProcessor {
       pageDirectory: this.pageDirectory, geoReference: this.geoReference, gdalMetadata: this.gdalMetadata,
       _lastAllTags: this._lastAllTags, _gdalNodata: this._gdalNodata, _extraSamplesAreAlpha: this._extraSamplesAreAlpha,
       omeMetadata: this.omeMetadata, omeBinaryOnly: this.omeBinaryOnly, omeXml: this.omeXml,
-      _rawFileToken: this._rawFileToken, _sourceBuffer: this._sourceBuffer, _sourceBufferSrc: this._sourceBufferSrc,
+      _rawFileToken: this._rawFileToken, _fileStrips: this._fileStrips, _sourceBuffer: this._sourceBuffer, _sourceBufferSrc: this._sourceBufferSrc,
       _remoteTiff: this._remoteTiff, _remoteTiffUrl: this._remoteTiffUrl, _remoteDecodePool: this._remoteDecodePool,
     };
     return { width: raw.image.getWidth(), height: raw.image.getHeight(), restore: () => {
@@ -224,6 +224,7 @@ export class TiffProcessor {
 	pageIndex: number;
 	pageCount: number;
 	_rawFileToken: string | null = null;
+	private _fileStrips: { head: ArrayBuffer; size: number } | null = null;
 	_sourceBuffer: ArrayBuffer | null;
 	_sourceBufferSrc: string | null;
 	_remoteTiff: any = null;
@@ -296,7 +297,7 @@ export class TiffProcessor {
 		return !!this.rawTiffData?.progressiveRemote;
 	}
 
-	get hasLocalRawPreview(): boolean {
+	get hasLocalFilePreview(): boolean {
 		return !!this._rawFileToken;
 	}
 
@@ -658,6 +659,7 @@ export class TiffProcessor {
 			let streamedMs = 0;
 			let rawFileToken: string | null = null;
 			let rawFileSize = 0;
+			let fileStrips = null;
 			/** The whole file, when the standalone viewer read it as a stream. */
 			let streamedSource: ArrayBuffer | null = null;
 			let streamedReadMs = 0;
@@ -677,6 +679,9 @@ export class TiffProcessor {
 					if (streamedPreview && stream.rawPreview) {
 						rawFileToken = stream.rawPreview.token;
 						rawFileSize = stream.total;
+						if (streamedPreview.compression !== 1) {
+							fileStrips = { head: stream.rawPreview.head.slice().buffer, size: rawFileSize };
+						}
 					}
 					warmup.releaseImageStream?.(decoded ? 'decoded' : undefined);
 					streamedMs = performance.now() - streamStart;
@@ -730,6 +735,7 @@ export class TiffProcessor {
 				? speculative.sourceBuffer
 				: speculative?.buffer instanceof ArrayBuffer ? speculative.buffer : null;
 			this._rawFileToken = rawFileToken;
+			this._fileStrips = fileStrips;
 			if (rawFileToken) {
 				this._sourceBuffer = null;
 				this._sourceBufferSrc = src;
@@ -1385,6 +1391,7 @@ export class TiffProcessor {
 				? new GeoTIFF.Pool(Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2)))
 				: null;
 			this._rawFileToken = null;
+			this._fileStrips = null;
 			this._sourceBuffer = null;
 			this._sourceBufferSrc = null;
 			this._regionSourceGeneration++;
@@ -1970,6 +1977,14 @@ export class TiffProcessor {
 		}
 		if (this._rawFileToken && pageIndex === 0) {
 			const token = this._rawFileToken;
+			if (this._fileStrips) {
+				const { head, size } = this._fileStrips;
+				const wasm = getWasmModuleSync() || await getWasmModule();
+				const part = await tryParallelTiffDetail(head, wasm, rect, signal, {
+					size, read: () => readPushedBytes(token, rect, signal),
+				});
+				return token === this._rawFileToken && !signal?.aborted ? part : null;
+			}
 			const bitsPerSample = this.rawTiffData?.ifd?.t258 ?? 32;
 			const data = await readPushedRegion(token, rect, signal, bitsPerSample);
 			if (!data || signal?.aborted || token !== this._rawFileToken) { return null; }

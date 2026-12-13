@@ -15,20 +15,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const ts = require('typescript');
-
-function loadSourcePush() {
-	const file = path.join(__dirname, '..', 'src/imagePreview/source-push.ts');
-	const output = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
-		compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-	}).outputText;
-	const loaded = { exports: {} };
-	const requireShim = request => (request === 'vscode' ? {} : require(request));
-	new Function('exports', 'require', 'module', '__filename', '__dirname', output)(
-		loaded.exports, requireShim, loaded, file, path.resolve(__dirname, "../out"),
-	);
-	return loaded.exports;
-}
+const { loadSourcePush } = require('./lib/source-push.js');
 
 function recordingWebview() {
 	const messages = [];

@@ -477,10 +477,66 @@ function testContainerStateBelongsToTheCollectionEntry() {
 	} finally { Module._load = originalLoad; }
 }
 
-function main() {
+async function testRawPreviewHandoff() {
+	const { ImagePreview } = require('../out/src/imagePreview/imagePreview.js');
+	const source = require('../out/src/imagePreview/source-push.js');
+	const originalStart = source.startRawPreview;
+	const jobs = [];
+	const messages = [];
+	const preview = Object.create(ImagePreview.prototype);
+	preview._webviewEditor = { webview: {} };
+	preview._pushableSources = new Map();
+	preview._sourcePushGeneration = 0;
+	preview.previewState = 1;
+	preview.updateStatusBar = () => {};
+	preview.extensionResource = () => ({ fsPath: 'decoder.wasm' });
+	preview.postViewerMessage = async message => { messages.push(message); return true; };
+	preview.getWebviewContents = async token => {
+		preview.registerPushableSource(token, { fsPath: 'large.tif' }, 520000001, true);
+		return token;
+	};
+	source.startRawPreview = () => {
+		const job = { cancelled: false, cancel() { this.cancelled = true; } };
+		job.result = new Promise(resolve => { job.finish = () => resolve({
+			layout: {}, head: new Uint8Array(16), data: Uint8Array.of(7, 42), min: 7, max: 42,
+		}); });
+		jobs.push(job);
+		return job;
+	};
+	const request = () => preview.onSourceRequest({
+		token: preview._webviewEditor.webview.html, offset: 0, allowPreview: true,
+	});
+	try {
+		await preview.render();
+		jobs[0].finish();
+		await Promise.resolve();
+		assert.strictEqual(messages.length, 0, 'wait for the page to listen');
+		await request();
+		assert.strictEqual(jobs.length, 1, 'reuse the worker started with the webview');
+		assert.deepStrictEqual(messages[0].rawPreview.pixels, Uint8Array.of(7, 42));
+		await preview.render();
+		await preview.render();
+		assert.ok(jobs[1].cancelled, 'stop unclaimed work on replacement');
+		const pending = request();
+		await preview.render();
+		assert.ok(jobs[2].cancelled, 'stop claimed work on replacement');
+		jobs[2].finish();
+		await pending;
+		assert.strictEqual(messages.length, 1, 'a stale result cannot reach a new page');
+		assert.strictEqual(preview.takeRawPreview('different-token'), null);
+		assert.ok(jobs[3].cancelled);
+		console.log('✅ desktop TIFF previews are claimed once and discarded on replacement');
+	} finally {
+		preview.takeRawPreview();
+		source.startRawPreview = originalStart;
+	}
+}
+
+async function main() {
 	console.log('🧪 Running collection-switch render regression tests...\n');
 	testMessageFlowReplaysOnSameFormatTypeSwitch();
 	testContainerStateBelongsToTheCollectionEntry();
+	await testRawPreviewHandoff();
 	testDeferredRenderUsesSafeCanvasContextHelper();
 	testSwitchKeepsOutgoingFrameUntilReplacementIsReady();
 	testNetCdfControlsUseSeamlessReloads();

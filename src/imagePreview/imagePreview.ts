@@ -119,9 +119,10 @@ export class ImagePreview extends MediaPreview {
 
 	private _openTimestamp: number = 0;
 	/** The sources the page may still request (its first image, recent switches), by token. */
-	private readonly _pushableSources = new Map<string, { resource: vscode.Uri; size: number }>();
+	private readonly _pushableSources = new Map<string, { resource: vscode.Uri; size: number; warmPreview: boolean }>();
 	private _sourcePushGeneration = 0;
 	private _rawPreview: ReturnType<typeof startRawPreview> = null;
+	private _previewWarmup?: { token: string; expiry: ReturnType<typeof setTimeout> };
 	private _rawFile?: { token: string; resource: vscode.Uri; layout: RawLayout };
 	private _switchGeneration = 0;
 	/** +1 or -1: the next image in this direction is prefetched. */
@@ -323,8 +324,7 @@ export class ImagePreview extends MediaPreview {
 	}
 
 	public override dispose(): void {
-		this._rawPreview?.cancel();
-		this._rawPreview = null;
+		this.takeRawPreview();
 		this._rawFile = undefined;
 		if (this.previewState === PreviewState.Active) {
 			this._sizeStatusBarEntry.hide(this);
@@ -1280,7 +1280,7 @@ export class ImagePreview extends MediaPreview {
 		this._histogramStatusBarEntry.show();
 	}
 
-	protected override async getWebviewContents(): Promise<string> {
+	protected override async getWebviewContents(nonce = getNonce()): Promise<string> {
 		const version = Date.now().toString();
 
 		// Detect format from file extension for HTML generation
@@ -1340,7 +1340,6 @@ export class ImagePreview extends MediaPreview {
 			cellIdCols: getCellIdColumns()
 		};
 
-		const nonce = getNonce();
 		const cspSource = this._webviewEditor.webview.cspSource;
 
 		const uri = this._webviewEditor.webview.asWebviewUri(this.resource);
@@ -1440,7 +1439,7 @@ export class ImagePreview extends MediaPreview {
 			} catch { /* stream nothing; the ordinary read still works */ }
 		}
 		if (pushedSourceBytes > 0) {
-			this.registerPushableSource(nonce, this.resource, pushedSourceBytes);
+			this.registerPushableSource(nonce, this.resource, pushedSourceBytes, streamSourceBytes > RAW_PREVIEW_MIN_BYTES);
 		}
 		// The previous editor's display mode says nothing about a new NPY.
 		// Let the worker select the correct mode once it reads the dtype.
@@ -1493,6 +1492,7 @@ export class ImagePreview extends MediaPreview {
 				}
 			});
 			const imageStream = streamBytes > 0 ? createStream(streamBytes) : null;
+			if (imageStream) imageStream.mayHaveFilePreview = pushedBytes > ${RAW_PREVIEW_MIN_BYTES};
 			const readPushed = stream => new Promise((resolve, reject) => {
 				let bytes = null;
 				let idle = 0;
@@ -1511,7 +1511,7 @@ export class ImagePreview extends MediaPreview {
 						else request();
 					}, 5000);
 					vscodeApi.postMessage({ type: 'sourceRequest', token: pushToken, offset: stream.received,
-						allowPreview: stream === imageStream && !retries && stream.total > ${RAW_PREVIEW_MIN_BYTES} });
+						allowPreview: stream === imageStream && !retries && stream.mayHaveFilePreview });
 				};
 				function onChunk(event) {
 					const chunk = event.data;
@@ -1864,18 +1864,43 @@ export class ImagePreview extends MediaPreview {
 
 	protected override async render(): Promise<void> {
 		try {
-			const content = await this.getWebviewContents();
+			const token = getNonce();
+			const content = await this.getWebviewContents(token);
+			if (this.previewState === PreviewState.Disposed) { return; }
 			this._webviewEditor.webview.html = content;
 			// The replaced page's push, if any, stops; the new page holds no prefetch.
 			this._sourcePushGeneration++;
-			this._rawPreview?.cancel();
-			this._rawPreview = null;
+			this.takeRawPreview();
 			this._rawFile = undefined;
 			this._lastPrefetchKey = '';
 			this.updateStatusBar();
+			// Start the optional file worker in parallel with webview startup.
+			// Only the matching bootstrap can claim it. Never post before it listens.
+			const source = this._pushableSources.get(token);
+			if (source?.warmPreview) {
+				try {
+					this._rawPreview = startRawPreview(source.resource, source.size,
+						this.extensionResource('media', 'wasm', 'tiff-wasm.wasm').fsPath);
+					if (this._rawPreview) {
+						this._previewWarmup = { token, expiry: setTimeout(() => this.takeRawPreview(), 5000) };
+					}
+				} catch { /* The regular source request can still load the image. */ }
+			}
 		} catch (error) {
 			console.error('TIFF Visualizer render error:', error);
 		}
+	}
+
+	/** Hand off a speculative worker once, or stop any superseded job. */
+	private takeRawPreview(token?: string) {
+		const warm = this._previewWarmup;
+		if (warm) { clearTimeout(warm.expiry); }
+		this._previewWarmup = undefined;
+		const job = this._rawPreview;
+		this._rawPreview = null;
+		if (warm && token === warm.token) { return job; }
+		job?.cancel();
+		return null;
 	}
 
 	/**
@@ -1890,11 +1915,11 @@ export class ImagePreview extends MediaPreview {
 		if (!source || !Number.isSafeInteger(offset) || offset < 0 || offset > source.size) { return; }
 		const generation = ++this._sourcePushGeneration;
 		const current = () => generation === this._sourcePushGeneration && this.previewState !== PreviewState.Disposed;
-		this._rawPreview?.cancel();
-		this._rawPreview = null;
-		if (message.allowPreview === true && !offset && source.size > RAW_PREVIEW_MIN_BYTES) {
+		const allowPreview = message.allowPreview === true && !offset && source.warmPreview;
+		const warm = this.takeRawPreview(allowPreview ? token : undefined);
+		if (allowPreview) {
 			try {
-				const job = startRawPreview(source.resource, source.size, this.extensionResource('media', 'wasm', 'tiff-wasm.wasm').fsPath);
+				const job = warm ?? startRawPreview(source.resource, source.size, this.extensionResource('media', 'wasm', 'tiff-wasm.wasm').fsPath);
 				this._rawPreview = job;
 				const result = await job?.result;
 				if (!current()) { return; }
@@ -1911,8 +1936,8 @@ export class ImagePreview extends MediaPreview {
 		if (current()) { void pushSource(this._webviewEditor.webview, source.resource, token, source.size, offset, current); }
 	}
 
-	private registerPushableSource(token: string, resource: vscode.Uri, size: number): void {
-		this._pushableSources.set(token, { resource, size });
+	private registerPushableSource(token: string, resource: vscode.Uri, size: number, warmPreview = false): void {
+		this._pushableSources.set(token, { resource, size, warmPreview });
 		// The page's first image, the latest switch and prefetch are all it can still ask for.
 		for (const oldest of this._pushableSources.keys()) {
 			if (this._pushableSources.size <= 4) { break; }

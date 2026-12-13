@@ -33,6 +33,59 @@ class BrowserWorker {
  removeEventListener(_type, callback) { this.listeners.delete(callback); }
  terminate() { this.worker.terminate(); }
 }
+// Exercise the entire file-backed compressed path without a 256 MiB fixture.
+async function fileDetail(wasm) {
+ const path = require('node:path');
+ const { wideTiff } = require('./lib/wide-tiff.js');
+ const { startRawPreview, readRawRegion } = require('./lib/source-push.js').loadSourcePush();
+ const { tryParallelTiffDetail, tryStreamingStripParallelDecode } =
+  await import('../out/media/modules/strip-parallel-decode.js');
+ const directory = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'file-detail-'));
+ const resource = { scheme: 'file', fsPath: path.join(directory, 'wide.tif') };
+ const worker = size => startRawPreview(resource, size, path.resolve('media/wasm/tiff-wasm.wasm')).result;
+ const deflate = bytes => require('node:zlib').deflateSync(bytes, { level: 0 });
+ const literals = bytes => {
+  const packed = new Uint8Array(bytes.length + Math.ceil(bytes.length / 128));
+  for (let i = 0, pos = 0; i < bytes.length; i += 128, pos += 129) {
+   packed[pos] = Math.min(128, bytes.length - i) - 1;
+   packed.set(bytes.subarray(i, i + 128), pos + 1);
+  }
+  return packed;
+ };
+ try {
+  for (const [bits, le, compression, encode] of [[8, true, 8, deflate], [16, false, 32946, deflate], [16, true, 32773, literals]]) {
+   const { bytes, sample, max } = wideTiff(bits, true, le, 32769, 97, { compression, encode });
+   fs.writeFileSync(resource.fsPath, bytes);
+   const { layout, data, min, max: high, head } = await worker(bytes.length);
+   const rawPreview = { head, pixels: new Uint8Array(data.buffer), min, max: high, token: 'test' };
+   const { preview } = await tryStreamingStripParallelDecode({ rawPreview, whenAvailable: async () => {} }, wasm);
+   assert.equal(preview.compression, compression);
+   assert.equal(preview.min, 0);
+   assert.equal(preview.max, max);
+   const reference = wasm.tiff_preview_header(bytes);
+   assert.equal(preview.allTagsJson, reference.all_tags_json);
+   assert.equal(preview.pageDirectoryJson, reference.page_directory_json);
+   reference.free();
+   const step = wasm.tiff_preview_reduction(bytes);
+   for (let i = 0; i < data.length; i++) {
+    assert.equal(data[i], sample((i % preview.width) * step, Math.floor(i / preview.width) * step));
+   }
+   for (const rect of [{ x: 7, y: 1, width: 1, height: 1 }, { x: 32760, y: 29, width: 9, height: 68 }]) {
+    const file = { size: bytes.length, read: () => readRawRegion(resource, layout, rect) };
+    const part = await tryParallelTiffDetail(head.buffer, wasm, rect, undefined, file);
+    assert.deepEqual(part.data, Float32Array.from({ length: rect.width * rect.height },
+     (_, i) => sample(rect.x + i % rect.width, rect.y + Math.floor(i / rect.width))));
+    const short = { ...file, read: async () => new Uint8Array(8) };
+    assert.equal(await tryParallelTiffDetail(head.buffer, wasm, rect, undefined, short), null);
+   }
+   fs.appendFileSync(resource.fsPath, 'x');
+   assert.equal(await readRawRegion(resource, layout, { x: 1, y: 0, width: 1, height: 1 }), undefined);
+  }
+  const compact = wideTiff(8, true);
+  fs.writeFileSync(resource.fsPath, compact.bytes);
+  assert.equal(await worker(compact.bytes.length), null, 'high-ratio Deflate stays parallel');
+ } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+}
 async function main() {
  global.Worker = BrowserWorker;
  global.fetch = async url => String(url).endsWith('stripDecodeWorker.bundle.js')
@@ -110,6 +163,7 @@ async function main() {
   assert.equal(cancelled, null, 'cancellation after dispatch drops the result');
   decoder.free(); plan.free();
  }
+ await fileDetail(wasm);
  assert.ok(checked > 0);
  assert.ok(workers.length <= 4, 'detail pool remains bounded');
  console.log(`Detail workers: ${checked} regions identical, concurrency 1/2/4/8, cancellation and fallback passed`);

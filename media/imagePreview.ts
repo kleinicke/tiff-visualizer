@@ -281,7 +281,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup;
 				if (!warmup?.speculativeDecodePromise || warmup.imageStream) {
 					void wasm.getWasmModule();
-					strips.prewarmStripPool();
+					// A file-backed preview needs no full-raster pool. Start it
+					// on the first ordinary source chunk if the host declines.
+					const stream = warmup?.imageStream;
+					if (stream?.mayHaveFilePreview) {
+						void stream.whenAvailable(16).then(() => {
+							if (!stream.rawPreview) { strips.prewarmStripPool(); }
+						}, () => {});
+					} else { strips.prewarmStripPool(); }
 				}
 			} else if (family === 'exr') {
 				const [{ ExrProcessor }, strips] = await Promise.all([
@@ -6888,7 +6895,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// Multiple visible columns share one strip decode. Preserve centre-first
 		// row order, including when a pan uncovers just one more column.
 		const requests = strips && streamBlocks
-			? groupStripColumns(missing, provider.hasLocalRawPreview ? full.width : 0, wanted.reduction)
+			? groupStripColumns(missing, provider.hasLocalFilePreview ? full.width : 0, wanted.reduction)
 			: streamBlocks ? missing : [{
 			x: Math.min(...missing.map(rect => rect.x)),
 			y: Math.min(...missing.map(rect => rect.y)),
