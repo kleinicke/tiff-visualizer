@@ -34,6 +34,17 @@ const root = path.join(__dirname, '..');
 		assert.equal(policy.shouldUseParallelTiffPlan({ ...gray, compression }, 100000), true,
 			'encoded length must not prevent parallel LZMA or Zstd');
 	}
+	const large = { ...gray, bits_per_sample: 32, sample_format: 3 };
+	for (const [compression, bytes, minimum] of [
+		[50000, 100000, 2], [8, 30000000, 2], [32946, 30000000, 2],
+		[8, 7000000, 4], [7, 1300000, 4], [8, 150000, 16], [5, 7500000, 16],
+	]) {
+		for (const strip_count of [1, 2, 3, 4, 8, 15, 16]) {
+			const plan = { ...large, compression, strip_count };
+			assert.equal(policy.shouldUseParallelTiffPlan(plan, bytes), strip_count >= minimum,
+				`compression ${compression}, ${bytes} bytes, ${strip_count} strips`);
+		}
+	}
 	const lzma = strips => ({ ...eligible(strips), width: 4032, height: 3024, channels: 1,
 		bits_per_sample: 8, compression: 34925 });
 	assert.strictEqual(policy.shouldUseParallelTiffPlan(lzma(1)), false,

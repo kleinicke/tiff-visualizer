@@ -247,6 +247,7 @@ fn decode_jpeg_ycbcr_tiled(
     page_index: u32,
 ) -> Result<TiffResult, DecodeError> {
     use super::strips::decode_unit_into;
+    let mut scratch = super::strips::BlockScratch::default();
     let plan = super::float_strip_plan_for_page(data, page_index)
         .ok_or_else(|| DecodeError::new("JPEG: unsupported tiled JPEG layout"))?;
     let row_bytes = plan.row_bytes();
@@ -275,6 +276,7 @@ fn decode_jpeg_ycbcr_tiled(
             unit,
             rows,
             &mut rgb[first..first + rows * row_bytes],
+            &mut scratch,
         )?;
     }
     let (rgb, out_width, out_height, channels) =

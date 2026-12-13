@@ -88,11 +88,25 @@ export function shouldUseParallelTiffPlan(plan: any, encodedBytes = Infinity): b
 		&& plan?.channels === 1 && plan.bits_per_sample === 8 && plan.sample_format === 1
 		&& !plan.tile_width && plan.orientation === 1
 		&& [5, 7, 8, 32946].includes(plan.compression)) { return false; }
-	const minUnits = Number(plan?.compression) === TIFF_COMPRESSION_LZMA
-		? 2
-		: Number(plan?.tile_length || 0) > 0
-		? MIN_PARALLEL_TIFF_TILE_ROWS
-		: MIN_PARALLEL_TIFF_STRIPS;
+	const codec = Number(plan?.compression);
+	let minUnits = MIN_PARALLEL_TIFF_STRIPS;
+	if (Number(plan?.tile_length || 0) > 0) {
+		minUnits = MIN_PARALLEL_TIFF_TILE_ROWS;
+	} else if (codec === TIFF_COMPRESSION_LZMA) {
+		minUnits = 2;
+	} else if (decodedByteEstimate(plan) >= 32 * 1024 * 1024) {
+		// In VS Code, two large Zstd strips already repay dispatch.
+		// JPEG and ordinary Deflate need four. A 100 MiB float32 image
+		// with 29 MiB of Deflate data also benefits at two. Compact LZW
+		// and Deflate runs were faster whole, so retain their usual floor.
+		if (codec === 50000) {
+			minUnits = 2;
+		} else if (codec === 7 && encodedBytes >= 1024 * 1024) {
+			minUnits = 4;
+		} else if ((codec === 8 || codec === 32946) && encodedBytes >= 512 * 1024) {
+			minUnits = encodedBytes >= 16 * 1024 * 1024 ? 2 : 4;
+		}
+	}
 	return units >= minUnits &&
 		width > 0 && height > 0 && width * height >= MIN_PARALLEL_TIFF_PIXELS &&
 		parallelTiffWorkerCount(plan) >= 2;

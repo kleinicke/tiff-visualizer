@@ -125,6 +125,7 @@ pub fn decode_region(
     let block_row_bytes = block_width * pixel_bytes;
     // Raw blocks can be addressed directly, including when a single strip
     // spans the whole image. Allocate scratch only for decompression.
+    let mut scratch = super::strips::BlockScratch::default();
     let mut block_buffer = Vec::new();
     let mut blocks_decoded = 0u32;
 
@@ -176,6 +177,7 @@ pub fn decode_region(
                     block_width,
                     rows_in_block,
                     &mut block_buffer,
+                    &mut scratch,
                 )?;
                 &block_buffer
             };

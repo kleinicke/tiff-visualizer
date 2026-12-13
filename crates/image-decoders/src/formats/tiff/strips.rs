@@ -1919,28 +1919,61 @@ pub(crate) fn float_predictor_plan(
     })
 }
 
-/// Decompress and un-predict one strip into `out`, which must be exactly
-/// `rows * row_bytes` long. This is the whole per-strip unit of work: it reads
-/// only `block` and writes only `out`, so strips can be processed in any order,
-/// on any thread, with no shared state.
-pub(crate) fn decode_float_predictor_strip(
-    block: &[u8],
-    plan: &FloatStripPlan,
-    rows: usize,
-    out: &mut [u8],
-) -> Result<(), DecodeError> {
-    decode_block_rows(block, plan, plan.width as usize, rows, out)
+/// Scoped to a range, region or full decode. A frame resets the decoder's
+/// history, but independent strips and tiles reuse its allocated window.
+#[derive(Default)]
+pub(crate) struct BlockScratch {
+    zstd: ruzstd::decoding::FrameDecoder,
+    predicted: Vec<u8>,
 }
 
-/// The same work for a block that is only `block_width` columns wide — a TILE.
-/// Predictors run along a block's own rows, not the image's, so the width has
-/// to be the block's for the differencing and the byte planes to line up.
+/// Valid blocks normally contain one exact frame. The streaming fallback
+/// also accepts encoders that pad a complete frame out to a word boundary.
+fn zstd_into(
+    decoder: &mut ruzstd::decoding::FrameDecoder,
+    block: &[u8],
+    target: &mut [u8],
+) -> Result<(), DecodeError> {
+    let expected = target.len();
+    if matches!(decoder.decode_all(block, target), Ok(n) if n == expected) {
+        return Ok(());
+    }
+    let bytes = decompress_block(block, 50000, expected, "Strip decode", None)?;
+    target.copy_from_slice(
+        bytes
+            .get(..expected)
+            .ok_or_else(|| DecodeError::new("Strip decode: short ZSTD block"))?,
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn zstd_concatenation_padding_and_reset() {
+    // printf ABCD | zstd -q --no-check -c and the same for EFGH.
+    let a = [40, 181, 47, 253, 0, 88, 33, 0, 0, 65, 66, 67, 68];
+    let b = [40, 181, 47, 253, 0, 88, 33, 0, 0, 69, 70, 71, 72];
+    let mut decoder = ruzstd::decoding::FrameDecoder::new();
+    let mut out = [0; 8];
+    zstd_into(&mut decoder, &[a, b].concat(), &mut out).unwrap();
+    assert_eq!(&out, b"ABCDEFGH");
+    zstd_into(&mut decoder, &[&b[..], &[0, 0, 0]].concat(), &mut out[..4]).unwrap();
+    assert_eq!(&out[..4], b"EFGH");
+    assert!(zstd_into(&mut decoder, &a, &mut out).is_err());
+    assert!(zstd_into(&mut decoder, &a[..10], &mut out[..4]).is_err());
+    zstd_into(&mut decoder, &a, &mut out[..4]).unwrap();
+    assert_eq!(&out[..4], b"ABCD");
+}
+
+/// A predictor runs within the stored rows of one block. Edge tiles have
+/// padded rows, so use the tile width even when only part of it is visible.
 pub(crate) fn decode_block_rows(
     block: &[u8],
     plan: &FloatStripPlan,
     block_width: usize,
     rows: usize,
     out: &mut [u8],
+    scratch: &mut BlockScratch,
 ) -> Result<(), DecodeError> {
     let bytes_per_sample = plan.bits_per_sample as usize / 8;
     let samples_per_row = block_width * (plan.channels as usize);
@@ -1959,19 +1992,36 @@ pub(crate) fn decode_block_rows(
         return Ok(());
     }
 
-    let mut decompressed = decompress_block(
-        block,
-        plan.compression,
-        expected,
-        "Strip decode",
-        Some(&plan.codec_info()),
-    )?;
-    if decompressed.len() < expected {
-        return Err(DecodeError::new(
-            "Strip decode: strip shorter than its declared geometry",
-        ));
-    }
-    decompressed.truncate(expected);
+    let mut owned;
+    let decompressed = if plan.compression == 50000 {
+        if block.is_empty() {
+            // GDAL sparse strips, like sparse tiles, represent zeroes.
+            out[..expected].fill(0);
+            return Ok(());
+        }
+        let target = if plan.predictor == 1 {
+            &mut out[..expected]
+        } else {
+            scratch.predicted.resize(expected, 0);
+            &mut scratch.predicted[..]
+        };
+        zstd_into(&mut scratch.zstd, block, target)?;
+        if plan.predictor == 1 {
+            return Ok(());
+        }
+        &mut scratch.predicted[..]
+    } else {
+        owned = decompress_block(
+            block,
+            plan.compression,
+            expected,
+            "Strip decode",
+            Some(&plan.codec_info()),
+        )?;
+        owned.get_mut(..expected).ok_or_else(|| {
+            DecodeError::new("Strip decode: strip shorter than its declared geometry")
+        })?
+    };
 
     for row in 0..rows {
         let row_start = row * row_bytes;
@@ -2199,6 +2249,7 @@ pub(crate) fn decode_unit_into(
     unit: usize,
     rows: usize,
     band: &mut [u8],
+    scratch: &mut BlockScratch,
 ) -> Result<(), DecodeError> {
     if plan.planar_configuration == 2 {
         let bytes_per_sample = plan.bits_per_sample as usize / 8;
@@ -2208,7 +2259,14 @@ pub(crate) fn decode_unit_into(
         plane_plan.planar_configuration = 1;
         let mut plane = vec![0u8; rows * plane_row_bytes];
         for (channel, block) in blocks.iter().enumerate() {
-            decode_float_predictor_strip(block, &plane_plan, rows, &mut plane)?;
+            decode_block_rows(
+                block,
+                &plane_plan,
+                plan.width as usize,
+                rows,
+                &mut plane,
+                scratch,
+            )?;
             for pixel in 0..rows * plan.width as usize {
                 let source = pixel * bytes_per_sample;
                 let destination = (pixel * plan.channels as usize + channel) * bytes_per_sample;
@@ -2222,7 +2280,7 @@ pub(crate) fn decode_unit_into(
         let block = blocks
             .first()
             .ok_or_else(|| DecodeError::new("Strip range: missing strip bytes"))?;
-        return decode_float_predictor_strip(block, plan, rows, band);
+        return decode_block_rows(block, plan, plan.width as usize, rows, band, scratch);
     }
 
     let row_bytes = plan.row_bytes();
@@ -2244,7 +2302,7 @@ pub(crate) fn decode_unit_into(
             // A tile a sparse GeoTIFF never wrote reads as zeros, as in libtiff.
             tile.iter_mut().for_each(|byte| *byte = 0);
         } else {
-            decode_block_rows(block, plan, tile_width, tile_length, &mut tile)?;
+            decode_block_rows(block, plan, tile_width, tile_length, &mut tile, scratch)?;
         }
 
         let valid_cols = tile_width.min(plan.width as usize - image_col);
@@ -2282,6 +2340,8 @@ pub(crate) fn decode_unit_range(
     }
     let mut raster = vec![0u8; rows_total * row_bytes];
 
+    let mut scratch = BlockScratch::default();
+    let mut blocks: Vec<&[u8]> = Vec::with_capacity(blocks_per_unit);
     let mut in_pos = 0usize;
     let mut out_pos = 0usize;
     for index in 0..units {
@@ -2289,7 +2349,7 @@ pub(crate) fn decode_unit_range(
         if rows == 0 {
             break;
         }
-        let mut blocks: Vec<&[u8]> = Vec::with_capacity(blocks_per_unit);
+        blocks.clear();
         for block in 0..blocks_per_unit {
             let count = counts[index * blocks_per_unit + block] as usize;
             let end = in_pos
@@ -2307,6 +2367,7 @@ pub(crate) fn decode_unit_range(
             first + index,
             rows,
             &mut raster[out_pos..out_pos + rows * row_bytes],
+            &mut scratch,
         )?;
         out_pos += rows * row_bytes;
     }
@@ -2538,11 +2599,13 @@ pub(crate) fn try_decode_float_predictor_strips(
             _ => return Ok(None),
         };
         let out_start = plan.first_row(strip) * row_bytes;
-        decode_float_predictor_strip(
+        decode_block_rows(
             &data[start..end],
             &plan,
+            width as usize,
             rows,
             &mut raster[out_start..out_start + rows * row_bytes],
+            &mut BlockScratch::default(),
         )?;
     }
 
@@ -2659,8 +2722,8 @@ fn raster_to_decoding_result(
 /// This is the single-threaded twin of the pool path, and it exists because
 /// the alternatives are slower for the same files: the `tiff` crate streams
 /// every block through its own reader, and `try_decode_general_strips_tiles`
-/// widens each sample to `u64`. Files that reach here: LZW, Deflate (and tiled
-/// ZSTD) blocks at 8/16/32/64 bits, any predictor the sample type allows,
+/// widens each sample to `u64`. Files that reach here: LZW, Deflate, PackBits and
+/// ZSTD blocks at 8/16/32/64 bits, any predictor the sample type allows,
 /// chunky or planar.
 ///
 /// It declines (`Ok(None)`) rather than guess whenever the layout is outside
@@ -2686,9 +2749,7 @@ pub(crate) fn try_decode_planned_blocks(
     if !matches!(photometric_interpretation, 1 | 2) {
         return Ok(None);
     }
-    let tiled = decoder.get_tag_u32(Tag::TileWidth).unwrap_or(0) > 0
-        && decoder.get_tag_u32(Tag::TileLength).unwrap_or(0) > 0;
-    if !(matches!(compression, 5 | 8 | 32946 | 32773) || (tiled && compression == 50000)) {
+    if !matches!(compression, 5 | 8 | 32946 | 32773 | 50000) {
         return Ok(None);
     }
     // Alpha is the only extra sample the `tiff` crate keeps; anything else is
@@ -2736,6 +2797,7 @@ pub(crate) fn try_decode_planned_blocks(
     let mut raster = vec![0u8; total_bytes];
     let row_bytes = plan.row_bytes();
     let blocks_per_unit = plan.blocks_per_unit();
+    let mut scratch = BlockScratch::default();
     let mut blocks: Vec<&[u8]> = Vec::with_capacity(blocks_per_unit);
     for unit in 0..plan.strip_count() {
         let rows = plan.rows_in(unit);
@@ -2760,6 +2822,7 @@ pub(crate) fn try_decode_planned_blocks(
             unit,
             rows,
             &mut raster[first..first + rows * row_bytes],
+            &mut scratch,
         )
         .is_err()
         {

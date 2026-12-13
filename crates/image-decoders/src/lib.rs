@@ -1415,6 +1415,7 @@ pub fn decode_tiff_preview_range(
     reduction: u32,
 ) -> Result<TiffPreviewRange, DecodeError> {
     use formats::tiff::strips::decode_unit_into;
+    let mut scratch = formats::tiff::strips::BlockScratch::default();
     if reduction == 0 || plan.channels != 1 || plan.bits_per_sample != 32 || plan.sample_format != 3
     {
         return Err(DecodeError::new(
@@ -1485,7 +1486,7 @@ pub fn decode_tiff_preview_range(
                     std::mem::size_of_val(samples.as_slice()),
                 )
             };
-            decode_unit_into(&blocks, &inner, unit, rows, band)?;
+            decode_unit_into(&blocks, &inner, unit, rows, band, &mut scratch)?;
             if swap {
                 for sample in &mut samples {
                     *sample = f32::from_bits(sample.to_bits().swap_bytes());
