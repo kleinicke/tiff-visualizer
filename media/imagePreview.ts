@@ -36,6 +36,7 @@ import { DEFAULT_DEBAYER, invalidateDebayerCache, shouldDebayer, CFA_DETECTED_EV
 import { MetadataPanel } from './modules/metadata-panel.js';
 import type { MetadataInfo } from './modules/metadata-panel.js';
 import { MeasurePanel } from './modules/measure-panel.js';
+import { BarcodeController, isBarcodeResultsEvent } from './modules/barcode/controller.js';
 import { ChannelsPanel } from './modules/channels-panel.js';
 import { WebGPUChannelCompositor } from './modules/webgpu-channel-compositor.js';
 import {
@@ -135,6 +136,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	});
 	const navigation = new ImageNavigation<FormatInfo>({
 		cancelWorkers: () => {
+			barcodes.clear();
 			for (const worker of [decodeWorkerClient, pngDecodeWorkerClient, layeredDecodeWorkerClient, fastRawWorkerClient]) worker.cancelActiveDecodes();
 			resetTiffCanvasReady();
 		},
@@ -160,6 +162,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		);
 		originalVscode.setState(withWebviewStateVersions({}, stateExtensionVersion, stateVsCodeVersion));
 	}
+
+	const barcodes = new BarcodeController({
+		getCanvas: () => canvas,
+		getImageElement: () => imageElement,
+		getAssets: () => (window as any).__tiffVisualizerVendorAssets?.barcode ?? {},
+		notify: (message, type) => showNotification(message, type),
+	});
 
 	// Format info tracking for context menu
 	let currentFormatInfo: FormatInfo | null = null;
@@ -2039,6 +2048,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		resetVisibleTiming();
 		initialLoadStartTime = performance.now();
 		extensionLoadStartTime = Date.now();
+		barcodes.clear();
 		// Reset the state
 		hasLoadedImage = false;
 		canvas = null;
@@ -2692,6 +2702,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		container.classList.remove('loading');
 		container.classList.remove('error');
 		container.classList.add('ready');
+		barcodes.setEnabled(!!settingsManager.settings.scanBarcodes);
+		barcodes.imageShown();
 
 		// Apply zoom: restore saved state from before the switch, or use the
 		// controller's initial state if this was the first load. An explicit fit
@@ -3948,6 +3960,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const updateApplyStart = performance.now();
 				const fitUpscaleBefore = zoomController.fitUpscale;
 				const changes = settingsManager.updateSettings(message.settings);
+				barcodes.setEnabled(!!settingsManager.settings.scanBarcodes);
 				zoomController.applyInteractionSettings();
 				if (zoomController.fitUpscale !== fitUpscaleBefore && zoomController.scale === 'fit') { zoomController.updateScale('fit'); }
 				if (message.settings && 'channelDefaults' in message.settings) {
@@ -5193,13 +5206,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 		// Copy handling
 		document.addEventListener('copy', (e) => {
-			if (isEditableEventTarget(e.target)) { return; }
+			if (isEditableEventTarget(e.target) || isBarcodeResultsEvent(e)) { return; }
 			copyImage();
 		});
 
 		// Custom context menu with various commands
 		document.addEventListener('contextmenu', (e) => {
-			if (isEditableEventTarget(e.target)) { return; }
+			if (isEditableEventTarget(e.target) || isBarcodeResultsEvent(e)) { return; }
 			e.preventDefault();
 
 			const fileItems: MenuItem[] = [], displayItems: MenuItem[] = [], inspectItems: MenuItem[] = [], measureItems: MenuItem[] = [];
@@ -5320,6 +5333,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const nextColorMode = isShowingModified ? 'Original Values' : 'Modified Values';
 				inspectItems.push(createMenuItem(`Color Picker: Show ${nextColorMode}`, () => {
 					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleColorPickerMode' });
+				}));
+			}
+
+			if ((window as any).__tiffVisualizerVendorAssets?.barcode) {
+				const scanning = settingsManager.settings.scanBarcodes;
+				inspectItems.push(createMenuItem(scanning ? '✓ Scan Barcodes' : 'Scan Barcodes', () => {
+					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleBarcodeScanning' });
 				}));
 			}
 

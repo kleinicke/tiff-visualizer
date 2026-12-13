@@ -26,6 +26,7 @@ import { canPushSource, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource 
 interface WebviewImageSettings extends ImageSettings {
 	nanColor: NanColorName;
 	colorPickerShowModified: boolean;
+	scanBarcodes: boolean;
 	gpuAcceleration: boolean;
 	scrollToZoom: boolean;
 	fitUpscale: boolean;
@@ -229,6 +230,7 @@ export class ImagePreview extends MediaPreview {
 				colorPickerShowModified: this._manager.settingsManager.getColorPickerShowModified(),
 				nanColor: this._manager.settingsManager.getNanColor(),
 				showScaleBar: this._manager.settingsManager.getShowScaleBar(),
+				scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 				navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 				gpuAcceleration: this.getGpuAccelerationEnabled(),
 				scrollToZoom: this.getScrollToZoom(),
@@ -419,6 +421,7 @@ export class ImagePreview extends MediaPreview {
 			nanColor: this._manager.settingsManager.getNanColor(),
 			colorPickerShowModified: this._manager.settingsManager.getColorPickerShowModified(),
 			showScaleBar: this._manager.settingsManager.getShowScaleBar(),
+			scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 			navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 			gpuAcceleration: this.getGpuAccelerationEnabled(),
 			scrollToZoom: this.getScrollToZoom(),
@@ -1308,6 +1311,7 @@ export class ImagePreview extends MediaPreview {
 			nanColor: this._manager.settingsManager.getNanColor(),
 			colorPickerShowModified: this._manager.settingsManager.getColorPickerShowModified(),
 			showScaleBar: this._manager.settingsManager.getShowScaleBar(),
+			scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 			plyVisualizerInstalled: !!vscode.extensions.getExtension('kleinicke.ply-visualizer'),
 			navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 			gpuAcceleration: this.getGpuAccelerationEnabled(),
@@ -1366,6 +1370,10 @@ export class ImagePreview extends MediaPreview {
 		const transcriptsWasmUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'wasm', 'transcripts-wasm.wasm'));
 		const vendorAssets = {
 			wasm: wasmUri.toString(),
+			barcode: {
+				worker: this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'barcodeWorker.bundle.js')).toString(),
+				wasm: this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'wasm', 'tapirscan-medium.wasm')).toString(),
+			},
 			workers: {
 				'decodeWorker.bundle.js': decodeWorkerUri.toString(),
 				'fastRawWorker.bundle.js': fastRawWorkerUri.toString(),

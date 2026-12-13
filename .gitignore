@@ -44,6 +44,9 @@ media/xeniumTileWorker.bundle.js
 media/xeniumCellsWorker.bundle.js
 media/xeniumCellsWorker.bundle.js.map
 media/xeniumTileWorker.bundle.js.map
+media/barcodeWorker.bundle.js
+media/barcodeWorker.bundle.js.map
+media/wasm/tapirscan-medium.wasm
 media/decodeWorker.bundle.js
 media/decodeWorker.bundle.js.map
 media/pngDecodeWorker.bundle.js

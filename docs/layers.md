@@ -16,8 +16,8 @@ From an open image, run **Open Layers View**. If you are viewing a
 image or stack the complete collection.
 
 Add more layers with the **+** button in the Layers panel, with **Add Image as
-Layer**, or by right-clicking a file in the Explorer and choosing **Add Image as
-Layer** while a layers window is active.
+Layer**, or by right-clicking a file in the Explorer and choosing **Visualizer → Add
+Image as Layer** while a layers window is active.
 
 ## Blend modes
 

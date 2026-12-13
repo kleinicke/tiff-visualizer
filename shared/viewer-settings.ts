@@ -38,6 +38,8 @@ export interface ImageSettings extends Partial<DisplaySettings> {
   displayColormap?: string;
   debayer?: DebayerSettings;
   colorPickerShowModified?: boolean;
+  /** Session-wide barcode scanning of each shown image, owned by the host. */
+  scanBarcodes?: boolean;
   /** Session-wide idle scale bar visibility, owned by the extension host. */
   showScaleBar?: boolean;
   /** `tiffVisualizer.scaleBar.anchorToImage`: the scale bar starts at the bottom of the image and a moved bar stays at its place in the image. */

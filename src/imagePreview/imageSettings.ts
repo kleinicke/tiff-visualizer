@@ -15,6 +15,7 @@ export class ImageSettingsManager {
 	private _imageStats: ImageStats | undefined;
 	private _comparisonBaseUri: vscode.Uri | undefined;
 	private _nanColor: NanColorName = 'black';
+	private _scanBarcodes = false;
 	private _colorPickerShowModified: boolean = false;
 	/**
 	 * Whether the idle scale bar is drawn, for the whole session.
@@ -48,6 +49,16 @@ export class ImageSettingsManager {
 
 	public getNanColor(): NanColorName {
 		return this._nanColor;
+	}
+
+	public toggleScanBarcodes(): boolean {
+		this._scanBarcodes = !this._scanBarcodes;
+		this._fireSettingsChanged();
+		return this._scanBarcodes;
+	}
+
+	public getScanBarcodes(): boolean {
+		return this._scanBarcodes;
 	}
 
 	public toggleColorPickerShowModified(): void {

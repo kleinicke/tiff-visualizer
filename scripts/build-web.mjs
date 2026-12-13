@@ -30,6 +30,7 @@ await Promise.all([
     format: 'esm',
     splitting: true,
   }),
+  build({ ...browserBuild, entryPoints: ['media/barcode-worker.ts'], outfile: `${mediaDirectory}/barcodeWorker.bundle.js`, format: 'esm' }),
   build({ ...browserBuild, entryPoints: ['media/decode-worker.ts'], outfile: `${mediaDirectory}/decodeWorker.bundle.js`, format: 'esm' }),
 	build({ ...browserBuild, entryPoints: ['media/png-decode-worker.ts'], outfile: `${mediaDirectory}/pngDecodeWorker.bundle.js`, format: 'esm' }),
 	build({ ...browserBuild, entryPoints: ['media/layered-decode-worker.ts'], outfile: `${mediaDirectory}/layeredDecodeWorker.bundle.js`, format: 'esm' }),
@@ -68,6 +69,7 @@ await Promise.all([
   cp('media/loading-dark.svg', `${mediaDirectory}/loading-dark.svg`),
   cp('media/loading-hc.svg', `${mediaDirectory}/loading-hc.svg`),
   cp('media/wasm', `${mediaDirectory}/wasm`, { recursive: true }),
+  cp('node_modules/tapirscan/wasm/medium.wasm', `${mediaDirectory}/wasm/tapirscan-medium.wasm`),
 ]);
 
 console.log(`Standalone website built in ${outputDirectory}/`);

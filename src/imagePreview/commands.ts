@@ -865,6 +865,13 @@ export function registerImagePreviewCommands(
 		}
 	}));
 
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleBarcodeScanning', () => {
+		logCommand('toggleBarcodeScanning', 'start');
+		const enabled = previewManager.settingsManager.toggleScanBarcodes();
+		previewManager.updateAllPreviews();
+		logCommand('toggleBarcodeScanning', 'success', enabled ? 'on' : 'off');
+	}));
+
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleRgb24Mode', () => {
 		logCommand('toggleRgb24Mode', 'start');
 		const newState = !previewManager.appStateManager.imageSettings.rgbAs24BitGrayscale;

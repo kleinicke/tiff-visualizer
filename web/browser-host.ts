@@ -858,6 +858,9 @@ function executeCommand(command: string): void {
     const index = cycle.indexOf(String(currentSettings.nanColor));
     currentSettings.nanColor = cycle[(index + 1) % cycle.length];
     sendCurrentSettings('browser-nan-color');
+  } else if (command === 'tiffVisualizer.toggleBarcodeScanning') {
+    currentSettings.scanBarcodes = !currentSettings.scanBarcodes;
+    sendCurrentSettings('browser-barcodes');
   } else if (command === 'tiffVisualizer.toggleColorPickerMode') {
     currentSettings.colorPickerShowModified = !currentSettings.colorPickerShowModified;
     sendCurrentSettings('browser-color-picker');

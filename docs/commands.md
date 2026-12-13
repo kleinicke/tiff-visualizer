@@ -92,6 +92,7 @@ See [index](./index.md).
 | Command | ID | Keybinding |
 | --- | --- | --- |
 | Open Image from URL... | `tiffVisualizer.openImageFromUrl` |  |
+| Toggle Barcode Scanning | `tiffVisualizer.toggleBarcodeScanning` |  |
 | Toggle Scroll to Zoom | `tiffVisualizer.toggleScrollToZoom` |  |
 | Channels | `tiffVisualizer.toggleChannels` |  |
 | Toggle Cells | `tiffVisualizer.toggleCells` |  |

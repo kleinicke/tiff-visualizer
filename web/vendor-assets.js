@@ -10,6 +10,7 @@ window.__tiffVisualizerVendorAssets = {
 		'fastRawWorker.bundle.js': './media/fastRawWorker.bundle.js',
 		'layeredDecodeWorker.bundle.js': './media/layeredDecodeWorker.bundle.js',
 	},
+	barcode: { worker: './media/barcodeWorker.bundle.js', wasm: './media/wasm/tapirscan-medium.wasm' },
 	jxlWasm: './media/wasm/jxl-wasm.wasm',
 	codecWasm: './media/wasm/codec-wasm.wasm',
 	geotiff: './media/geotiff.min.js',

@@ -53,6 +53,7 @@ Extensionless DICOM studies can be opened with **Scientific Image Visualizer: Op
   ![collection](https://github.com/kleinicke/tiff-visualizer/releases/download/v1.0.0/Collection.gif)
 - **Layers View**: Open one or more images in a dedicated Layers window for compositing and visual comparison. Imported layered documents retain collapsible nested groups, group visibility and Shift-solo controls, source-compatibility badges, inline renaming, editable/removable filters, persistent group expansion state, and keyboard undo/redo for layer/filter changes.
   Easily get the difference between two images or apply a mask onto one. This layer view allows dedicated compositions between multiple images. Basic compatibility with tools like photoshop.
+- **Barcode and QR Scanning**: Turn on **Scan Barcodes** in the right-click menu to scan each image you view with [Tapirscan](https://tapirscan.dev). Each code is boxed on the image with its type and text below; select the text or press Copy. Scanning runs locally and reads the image as displayed.
 - **NaN Color**: Choose how NaN values are displayed.
 - **Session-Wide Settings**: A single VS Code window keeps visualization settings across opened images.
 - **VS Code Native Controls**: Most options are available from the right-click menu inside the webview, command palette, or clickable status bar entries.

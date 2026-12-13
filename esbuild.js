@@ -93,6 +93,18 @@ const xeniumTileWorkerBuildOptions = {
   format: 'esm',
 };
 
+// Barcode scanner worker, fetched only once scanning is switched on.
+const barcodeWorkerBuildOptions = {
+  entryPoints: ['media/barcode-worker.ts'],
+  bundle: true,
+  outfile: 'media/barcodeWorker.bundle.js',
+  platform: 'browser',
+  target: 'es2020',
+  sourcemap: true,
+  format: 'esm',
+  minify: !isWatch,
+};
+
 // Build the decode worker (runs format decoders off the webview UI thread).
 // ESM preserves import.meta.url used by bundled WASM/worker dependencies.
 const decodeWorkerBuildOptions = {
@@ -356,6 +368,10 @@ async function buildAll() {
 
     await build(xeniumCellsWorkerBuildOptions);
     console.log('Xenium cells worker built successfully');
+
+    await build(barcodeWorkerBuildOptions);
+    fs.copyFileSync(require.resolve('tapirscan/wasm/medium.wasm'), path.join(__dirname, 'media/wasm/tapirscan-medium.wasm'));
+    console.log('Barcode worker built successfully');
 
     // Build decode worker
     await build(decodeWorkerBuildOptions);

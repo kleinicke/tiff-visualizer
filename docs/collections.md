@@ -17,7 +17,7 @@ A collection is an ordered list of images sharing one editor tab. Instead of
 twenty tabs for twenty frames, you get one tab and the arrow keys.
 
 **Adding images** — run **Add Images to Collection** from the Command Palette
-and give a path or a glob, or right-click in the Explorer:
+and give a path or a glob, or right-click in the Explorer and open **Visualizer**:
 
 - On a file → **Add Image to Visualizer Collection**
 - On a folder → **Add Folder Images to Visualizer Collection**

@@ -201,6 +201,11 @@
         "category": "Scientific Image Visualizer"
       },
       {
+        "command": "tiffVisualizer.toggleBarcodeScanning",
+        "title": "Toggle Barcode Scanning",
+        "category": "Scientific Image Visualizer"
+      },
+      {
         "command": "tiffVisualizer.toggleNanColor",
         "title": "Cycle No-Value Color (Black/Fuchsia/Transparent)",
         "category": "Scientific Image Visualizer"
@@ -337,25 +342,37 @@
         "when": "activeCustomEditorId == 'tiffVisualizer.previewEditor'"
       }
     ],
+    "submenus": [
+      {
+        "id": "visualizer.submenu",
+        "label": "Visualizer"
+      }
+    ],
     "menus": {
-      "explorer/context": [
+      "visualizer.submenu": [
         {
           "command": "tiffVisualizer.browseAndAddToCollection",
           "title": "Add Image to Visualizer Collection",
           "when": "resourceExtname =~ /^\\.(png|jpe?g|tiff?|exr|pfm|npy|npz|pp[mgb]|hdr|tga|rgb|rgba|sgi|bw|webp|avif|bmp|ico|jxl|fits?|fts|dcm|dicom|nc|cdf|czi|nd2|lif|ora|kra|psd|psb|xcf|afphoto|af)$/i && tiffVisualizer.activeMode != 'layers'",
-          "group": "navigation@1"
+          "group": "1_image@1"
         },
         {
           "command": "tiffVisualizer.browseAndAddToCollection",
           "title": "Add Folder Images to Visualizer Collection",
           "when": "explorerResourceIsFolder && tiffVisualizer.activeMode != 'layers'",
-          "group": "navigation@1"
+          "group": "1_image@2"
         },
         {
           "command": "tiffVisualizer.addLayer",
           "title": "Add Image as Layer",
           "when": "resourceExtname =~ /^\\.(png|jpe?g|tiff?|exr|pfm|npy|npz|pp[mgb]|hdr|tga|rgb|rgba|sgi|bw|webp|avif|bmp|ico|jxl|fits?|fts|dcm|dicom|nc|cdf|czi|nd2|lif|ora|kra|psd|psb|xcf|afphoto|af)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
-          "group": "navigation@1"
+          "group": "1_image@3"
+        }
+      ],
+      "explorer/context": [
+        {
+          "submenu": "visualizer.submenu",
+          "group": "navigation"
         }
       ],
       "editor/context": [
@@ -758,6 +775,7 @@
     "parse-exr": "^1.0.2",
     "parse-hdr": "^1.0.0",
     "path-browserify": "^1.0.1",
+    "tapirscan": "^1.8.0",
     "tga-js": "^1.1.1",
     "tslib": "^2.8.1",
     "upng-js": "^2.1.0",
