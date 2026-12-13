@@ -34,9 +34,12 @@ callbacks and startup. Worker code, WASM and rendering are shared with VS Code.
 
 Each editor serves its selected file on a private loopback URL. The host reads
 up to 4 KiB to identify it and passes the URL to the normal local decoder.
-The website and IDE share a streaming reader for large, contiguous,
-little-endian scalar TIFFs. It scans every sample for the display range and
-retains a reduced image. Zoom and inspection read the original rows on demand.
+All three hosts share preview planning and sampling for large scalar TIFFs.
+Eligible files have a contiguous little-endian raw raster or contiguous
+Deflate, PackBits or Zstd strips without prediction that occupy at least 98%
+of the uncompressed size. The sampler scans every value for the display range
+and retains a reduced image. Zoom and inspection read the original rows or
+strips on demand. More heavily compressed files retain parallel decoding.
 The website reads from the selected File. The IDE sends conditional byte
 ranges to the editor server, which checks file identity, size and timestamps
 to avoid combining a preview with detail from a changed file.

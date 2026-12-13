@@ -1,14 +1,15 @@
-import { nativeTiffLayout, previewCarrier, sampleRawPreview } from './native-tiff.js';
+import { scalarPreviewLayout, previewCarrier, sampleFilePreview } from './native-tiff.js';
 import { tiffFirstIfdPrefix } from './tiff-stream-prefix.js';
-import { previewResult } from './strip-parallel-decode.js';
+import { previewResult, tryParallelTiffDetail, warmDetailPool } from './strip-parallel-decode.js';
 import type { RangeSource } from './selected-file.js';
 
-export interface RawFileLayout {
+export interface ScalarFileLayout {
 	source: RangeSource;
 	first: number;
 	width: number;
 	height: number;
 	bits: number;
+	compressed?: { head: ArrayBuffer; wasm: any };
 }
 
 /** A file-backed preview must use exactly the same range as a full decode.
@@ -27,19 +28,23 @@ export async function tryFilePreview(source: RangeSource, wasm: any, signal?: Ab
 	if (!step) { return null; }
 	const plan = wasm.tiff_float_strip_plan(head);
 	try {
-		const raw = nativeTiffLayout(plan, total);
-		if (!raw || raw.channels !== 1 || raw.first < (prefix.tailOffset ? prefix.headerBytes : prefix.needed)
-			|| raw.first + raw.byteLength > (prefix.tailOffset || total)) { return null; }
-		const { first, width, height, bits, byteLength } = raw;
+		const layout = scalarPreviewLayout(plan, total, prefix);
+		if (!layout) { return null; }
+		const { first, width, height, bits, byteLength } = layout;
+		const compressed = 'strips' in layout;
 		const header = wasm.tiff_preview_header(head);
 		if (!header) { return null; }
 		try {
+			if (compressed) { warmDetailPool(); }
 			const reader = (await source.stream(first, byteLength, signal)).getReader();
 			const started = performance.now();
 			let chunk: Uint8Array = new Uint8Array(0);
 			let band: Uint8Array = new Uint8Array(0);
 			let waitMs = 0;
-			const sampled = await sampleRawPreview(wasm, width, height, step, async (_, length) => {
+			let position = 0;
+			const read = async (offset: number, length: number) => {
+				if (offset !== position) { throw new Error('Noncontiguous TIFF band'); }
+				position += length;
 				signal?.throwIfAborted();
 				if (band.length < length) { band = new Uint8Array(length); }
 				for (let at = 0; at < length;) {
@@ -56,12 +61,14 @@ export async function tryFilePreview(source: RangeSource, wasm: any, signal?: Ab
 					at += take;
 				}
 				return band.subarray(0, length);
-			}, bits).finally(() => { void reader.cancel().catch(() => {}); });
+			};
+			const sampled = await sampleFilePreview(wasm, layout, step, read).finally(() => { void reader.cancel().catch(() => {}); });
 			const duration = performance.now() - started;
 			return {
-				layout: { source, first, width, height, bits },
-				preview: previewResult(header, sampled.data, sampled.min, sampled.max, 'wasm (file-backed raw preview)', [
-					{ name: 'preview-raw', durationMs: duration },
+				layout: { source, first, width, height, bits,
+					compressed: compressed ? { head: head.slice().buffer, wasm } : undefined },
+				preview: previewResult(header, sampled.data, sampled.min, sampled.max, compressed ? 'wasm (file-backed strip preview)' : 'wasm (file-backed raw preview)', [
+					{ name: compressed ? 'preview-strips' : 'preview-raw', durationMs: duration },
 				]),
 				decodeMs: duration - waitMs,
 			};
@@ -69,13 +76,19 @@ export async function tryFilePreview(source: RangeSource, wasm: any, signal?: Ab
 	} finally { plan?.free(); }
 }
 
-/** Copy bytes, including NaN payloads, from the validated little-endian raster. */
-export async function readFileRegion(layout: RawFileLayout,
+/** Read whole compressed strips or copy original bytes from the little-endian raster. */
+export async function readFileRegion(layout: ScalarFileLayout,
 	rect: { x: number; y: number; width: number; height: number }, signal?: AbortSignal) {
 	const { source, first, bits } = layout;
 	const { x, y, width, height } = rect;
 	if (![x, y, width, height].every(Number.isSafeInteger) || x < 0 || y < 0 || width < 1 || height < 1
 		|| x + width > layout.width || y + height > layout.height || (height - 1) * layout.width + width > 8_000_000) { return null; }
+	if (layout.compressed) {
+		const { head, wasm } = layout.compressed;
+		return tryParallelTiffDetail(head, wasm, rect, signal, {
+			size: source.size, read: (offset, length) => source.read(offset, length, signal),
+		});
+	}
 	const Carrier = previewCarrier(bits);
 	const size = Carrier.BYTES_PER_ELEMENT;
 	const stride = layout.width * size;

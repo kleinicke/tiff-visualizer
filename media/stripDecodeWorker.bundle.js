@@ -3392,6 +3392,23 @@ async function __wbg_init(module_or_path) {
 }
 var tiff_wasm_default = __wbg_init;
 
+// media/modules/native-tiff.ts
+function cropDetailSamples(samples, stride, crop) {
+  const { x, y, width, height } = crop;
+  if (x + width > stride || (y + height) * stride > samples.length) {
+    throw new Error("TIFF detail crop exceeds decoded block");
+  }
+  let result = samples;
+  if (!(samples instanceof Float32Array) || width !== stride || width * height !== samples.length) {
+    result = new Float32Array(width * height);
+    for (let row = 0; row < height; row++) {
+      const start = (y + row) * stride + x;
+      result.set(samples.subarray(start, start + width), row * width);
+    }
+  }
+  return result;
+}
+
 // media/modules/tiff-orientation-range.ts
 function orientTiffRange(source, width, height, channels, firstRow, orientation) {
   if (orientation === 1) {
@@ -3490,18 +3507,7 @@ function packedFloatStripView(job) {
   return length === job.blob.byteLength ? new Float32Array(job.blob) : null;
 }
 function sendDetail(job, samples, started) {
-  const { x, y, width, height } = job.crop;
-  if (x + width > job.width || (y + height) * job.width > samples.length) {
-    throw new Error("TIFF detail crop exceeds decoded block");
-  }
-  let result = samples;
-  if (!(samples instanceof Float32Array) || width !== job.width || width * height !== samples.length) {
-    result = new Float32Array(width * height);
-    for (let row = 0; row < height; row++) {
-      const start = (y + row) * job.width + x;
-      result.set(samples.subarray(start, start + width), row * width);
-    }
-  }
+  const result = cropDetailSamples(samples, job.width, job.crop);
   self.postMessage({ id: job.id, samples: result, ms: performance.now() - started }, [result.buffer]);
 }
 self.onmessage = async (event) => {

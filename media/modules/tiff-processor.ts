@@ -7,10 +7,10 @@ import { resolveNanColor } from './nan-color.js';
 import { takeTiffRegion } from './wasm-decoders.js';
 import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
-import { selectedFile } from './selected-file.js';
-import { tryFilePreview, readFileRegion, type RawFileLayout } from './file-tiff-preview.js';
+import { largeTiffSource } from './selected-file.js';
+import { tryFilePreview, readFileRegion, type ScalarFileLayout } from './file-tiff-preview.js';
 import { readAndDecodeTiff, tiffMetadataBytes } from './tiff-stream-prefix.js';
-import { decodeCompleteTiffStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
+import { prewarmStripPool, decodeCompleteTiffStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
 import { readPushedBytes, readPushedRegion } from './pushed-source.js';
 import { openRemoteTiff } from './remote-tiff-source.js';
 import { PerfTrace } from './perf-trace.js';
@@ -116,7 +116,7 @@ export class TiffProcessor {
       pageDirectory: this.pageDirectory, geoReference: this.geoReference, gdalMetadata: this.gdalMetadata,
       _lastAllTags: this._lastAllTags, _gdalNodata: this._gdalNodata, _extraSamplesAreAlpha: this._extraSamplesAreAlpha,
       omeMetadata: this.omeMetadata, omeBinaryOnly: this.omeBinaryOnly, omeXml: this.omeXml,
-      _rawLayout: this._rawLayout, _rawFileToken: this._rawFileToken, _fileStrips: this._fileStrips, _sourceBuffer: this._sourceBuffer, _sourceBufferSrc: this._sourceBufferSrc,
+      _scalarLayout: this._scalarLayout, _rawFileToken: this._rawFileToken, _fileStrips: this._fileStrips, _sourceBuffer: this._sourceBuffer, _sourceBufferSrc: this._sourceBufferSrc,
       _remoteTiff: this._remoteTiff, _remoteTiffUrl: this._remoteTiffUrl, _remoteDecodePool: this._remoteDecodePool,
     };
     return { width: raw.image.getWidth(), height: raw.image.getHeight(), restore: () => {
@@ -210,7 +210,7 @@ export class TiffProcessor {
 	_wasmInitPromise: Promise<boolean> | null;
 	pageIndex: number;
 	pageCount: number;
-	private _rawLayout: RawFileLayout | null = null;
+	private _scalarLayout: ScalarFileLayout | null = null;
 	_rawFileToken: string | null = null;
 	private _fileStrips: { head: ArrayBuffer; size: number } | null = null;
 	_sourceBuffer: ArrayBuffer | null;
@@ -286,7 +286,7 @@ export class TiffProcessor {
 	}
 
 	get hasLocalFilePreview(): boolean {
-		return !!this._rawFileToken || !!this._rawLayout;
+		return !!this._rawFileToken || !!this._scalarLayout;
 	}
 
 	get hasGeneratedPreview(): boolean {
@@ -662,7 +662,7 @@ export class TiffProcessor {
 			let streamed: StripParallelResult | null = null;
 			let streamedPreview: Record<string, any> | null = null;
 			let streamedMs = 0;
-			let rawLayout: RawFileLayout | null = null;
+			let scalarLayout: ScalarFileLayout | null = null;
 			let rawFileToken: string | null = null;
 			let rawFileSize = 0;
 			let fileStrips = null;
@@ -697,13 +697,13 @@ export class TiffProcessor {
 					// Browser files and same-origin IDE responses can use the same
 					// streaming strip decoder as a pushed desktop source.
 					const readStart = performance.now();
-					const file = selectedFile(src)?.source;
-					if (file && file.size > 256 * 1024 * 1024) {
+					const file = largeTiffSource(src);
+					if (file) {
 						const wasm = getWasmModuleSync() || await getWasmModule();
 						try {
 							const result = wasm && await tryFilePreview(file, wasm, loadSignal);
 							if (result) {
-								rawLayout = result.layout;
+								scalarLayout = result.layout;
 								rawFileSize = file.size;
 								streamedPreview = result.preview;
 								streamedMs = result.decodeMs;
@@ -713,7 +713,13 @@ export class TiffProcessor {
 							console.warn('[TIFF] File preview unavailable, using the normal decoder', error);
 						}
 					}
-					if (!rawLayout) {
+					if (!scalarLayout) {
+						// The range probe declined. Start ordinary workers while
+						// reading the source, as for a smaller browser file.
+						if (file) {
+							prewarmStripPool();
+							void this.decodeWorker?.start();
+						}
 						const response = await fetch(src, { signal: loadSignal });
 						if (!response.ok) { throw new Error(`Could not read TIFF (HTTP ${response.status})`); }
 						const total = Number(response.headers.get('Content-Length') || 0);
@@ -761,10 +767,10 @@ export class TiffProcessor {
 			const speculativeSource = speculative?.sourceBuffer instanceof ArrayBuffer
 				? speculative.sourceBuffer
 				: speculative?.buffer instanceof ArrayBuffer ? speculative.buffer : null;
-			this._rawLayout = rawLayout;
+			this._scalarLayout = scalarLayout;
 			this._rawFileToken = rawFileToken;
 			this._fileStrips = fileStrips;
-			if (rawFileToken || rawLayout) {
+			if (rawFileToken || scalarLayout) {
 				this._sourceBuffer = null;
 				this._sourceBufferSrc = src;
 				buffer = new ArrayBuffer(0);
@@ -802,7 +808,7 @@ export class TiffProcessor {
 			const fetchTime = performance.now() - startTime;
 			console.log(`[TiffProcessor] Fetch time: ${fetchTime.toFixed(2)}ms`);
 			if (!speculative) {
-				if ((streamedSource || rawLayout) && (streamed || streamedPreview)) {
+				if ((streamedSource || scalarLayout) && (streamed || streamedPreview)) {
 					PerfTrace.markWithTail('fetch', 'decode-wasm-strip-pool', streamedMs);
 				} else { PerfTrace.mark('fetch'); }
 			}
@@ -837,7 +843,7 @@ export class TiffProcessor {
 			// WASM decoder locally would just fail again.
 			// Wait for worker startup so an early load does not take a
 			// synchronous main-thread decoder merely because boot is in flight.
-			if (!bootstrapWasmResult && this.decodeWorker && !this.decodeWorker.canDecode('tiff')) {
+			if (!bootstrapWasmResult && !streamed && !streamedPreview && this.decodeWorker && !this.decodeWorker.canDecode('tiff')) {
 				await Promise.race([
 					this.decodeWorker.start(),
 					new Promise(resolve => setTimeout(resolve, 500)),
@@ -1422,7 +1428,7 @@ export class TiffProcessor {
 			this._remoteDecodePool = typeof GeoTIFF.Pool === 'function'
 				? new GeoTIFF.Pool(Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2)))
 				: null;
-			this._rawLayout = null;
+			this._scalarLayout = null;
 			this._rawFileToken = null;
 			this._fileStrips = null;
 			this._sourceBuffer = null;
@@ -2008,10 +2014,10 @@ export class TiffProcessor {
 			const result = await this._decodeRemoteRegionRaw(pageIndex, rect, signal);
 			return source === this._remoteTiff && !signal?.aborted ? result : null;
 		}
-		if (this._rawLayout && pageIndex === 0) {
-			const layout = this._rawLayout;
+		if (this._scalarLayout && pageIndex === 0) {
+			const layout = this._scalarLayout;
 			const result = await readFileRegion(layout, rect, signal);
-			return layout === this._rawLayout && !signal?.aborted ? result : null;
+			return layout === this._scalarLayout && !signal?.aborted ? result : null;
 		}
 		if (this._rawFileToken && pageIndex === 0) {
 			const token = this._rawFileToken;

@@ -25,7 +25,7 @@ import { sharedTiffModule } from './shared-tiff-module.js';
  * ordinary single-worker path.
  */
 import { planHdr, type HdrPlan } from './hdr-plan.js';
-import { isPackedTiffRgb, nativeTiffLayout, nativeTiffRaster, previewCarrier, sampleRawPreview } from './native-tiff.js';
+import { cropDetailSamples, isPackedTiffRgb, nativeTiffLayout, nativeTiffRaster, previewCarrier, sampleRawPreview } from './native-tiff.js';
 import { tiffFirstIfdPrefix, tiffMetadataBytes, type TiffImageStream } from './tiff-stream-prefix.js';
 import { cziTileJobs, mergeCziTile } from './czi-tile-merge.js';
 import {
@@ -289,7 +289,7 @@ export async function tryParallelTiffDetail(
 	buffer: ArrayBuffer, wasm: any,
 	rect: { x: number, y: number, width: number, height: number },
 	signal?: AbortSignal,
-	file?: { size: number; read: () => Promise<Uint8Array | null> | null },
+	file?: { size: number; read: (offset: number, length: number) => Promise<Uint8Array | null> | null },
 ): Promise<any | null> {
 	if (signal?.aborted) { return null; }
 	if (!detailPlans.has(buffer)) {
@@ -322,8 +322,9 @@ export async function tryParallelTiffDetail(
 		const offset = offsets[i], count = counts[i];
 		if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(count) || offset < 0 || count < 0
 			|| (!count && file) || count > 0xffffffff || offset + count > (file?.size ?? buffer.byteLength)) { return null; }
+		if (file && offset !== offsets[index] + packedLength) { return null; }
 		packedLength += count;
-		if (blocks > 1 && packedLength > 64 * 1024 * 1024) { return null; }
+		if ((file || blocks > 1) && packedLength > 64 * 1024 * 1024) { return null; }
 	}
 	const offset = offsets[index], count = counts[index];
 	const Carrier = previewCarrier(job.bitsPerSample);
@@ -347,11 +348,11 @@ export async function tryParallelTiffDetail(
 			data: data instanceof Float32Array ? data : new Float32Array(data) };
 	}
 	try {
-		const activePool = await tiffPool(job.compression, 4, detailPool);
-		if (!activePool || signal?.aborted) { return null; }
+		const activePool = typeof Worker === 'undefined' ? null : await tiffPool(job.compression, 4, detailPool);
+		if ((!activePool && !file) || signal?.aborted) { return null; }
 		let blob: Uint8Array<ArrayBuffer>, rangeCounts: Uint32Array<ArrayBuffer>;
 		if (file) {
-			const bytes = await file.read();
+			const bytes = await file.read(offset, packedLength);
 			if (!bytes || signal?.aborted || bytes.byteLength !== packedLength || job.tileWidth || plan.tables) { return null; }
 			blob = bytes.byteOffset === 0 && bytes.buffer instanceof ArrayBuffer && bytes.buffer.byteLength === packedLength
 				? new Uint8Array(bytes.buffer) : bytes.slice();
@@ -362,6 +363,18 @@ export async function tryParallelTiffDetail(
 		// A tile includes its padded edge pixels. Decode it as a one-tile
 		// image so the normal Rust path also handles sparse tiles.
 		const layout = job.tileWidth ? { ...job, width, height, rowsPerStrip: height, blocksAcross: 1 } : job;
+		if (!activePool) {
+			// A file-backed preview has no full source for the ordinary region
+			// fallback. Reuse its bounded scalar kernel at unit resolution.
+			const decoded = wasm.decode_tiff_preview_range(blob, rangeCounts, row, job.width, job.height,
+				1, job.bitsPerSample, job.compression, job.rowsPerStrip, job.predictor, job.sampleFormat,
+				job.littleEndian, 1, 1, 0, 0, 1, 0, job.photometricInterpretation, 1);
+			try {
+				const data = cropDetailSamples(decoded.take_data(), job.width, crop);
+				return { width: rect.width, height: rect.height, channels: 1, bitsPerSample: job.bitsPerSample,
+					sampleFormat: job.sampleFormat, blocksDecoded: blocks, data };
+			} finally { decoded.free(); }
+		}
 		const part = await activePool.run({ ...layout, crop, raw: true,
 			firstStrip: job.tileWidth ? 0 : row, blob: blob.buffer, counts: rangeCounts.buffer },
 			[blob.buffer, rangeCounts.buffer], nextDetailWorker++);
@@ -862,6 +875,10 @@ async function decodePreviewPlan(
 	return previewResult(header, data, min, max, `wasm (bounded preview, ${ranges.length} workers)`, timings);
 }
 
+export function warmDetailPool() {
+	if (typeof Worker !== 'undefined') { void detailPool.ensure(undefined, 4); }
+}
+
 export function previewResult(header: any, data: Float32Array | Uint8Array | Uint16Array, min: number, max: number,
 	decodedWith: string, timings: { name: string; durationMs: number }[]) {
 	const result = {
@@ -1083,7 +1100,7 @@ export async function tryStreamingStripParallelDecode(
 			const header = wasm.tiff_preview_header(head);
 			try {
 				if (!header) { return null; }
-				if (header.compression !== 1) { void detailPool.ensure(undefined, 4); }
+				if (header.compression !== 1) { warmDetailPool(); }
 				const Carrier = previewCarrier(header.bits_per_sample);
 				const size = Carrier.BYTES_PER_ELEMENT;
 				if (pixels.byteLength !== header.width * header.height * size) { return null; }

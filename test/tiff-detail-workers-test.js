@@ -36,6 +36,8 @@ class BrowserWorker {
 // Exercise the entire file-backed compressed path without a 256 MiB fixture.
 async function fileDetail(wasm) {
  const path = require('node:path');
+ const { tryFilePreview, readFileRegion } = await import('../out/media/modules/file-tiff-preview.js');
+ const { selectFile, selectedFile } = await import('../out/media/modules/selected-file.js');
  const { wideTiff } = require('./lib/wide-tiff.js');
  const { startRawPreview, readRawRegion } = require('./lib/source-push.js').loadSourcePush();
  const { tryParallelTiffDetail, tryStreamingStripParallelDecode } =
@@ -57,6 +59,13 @@ async function fileDetail(wasm) {
    const { bytes, sample, max } = wideTiff(bits, true, le, 32769, 97, { compression, encode });
    fs.writeFileSync(resource.fsPath, bytes);
    const { layout, data, min, max: high, head } = await worker(bytes.length);
+   selectFile('blob:test', new Blob([bytes]));
+   const local = await tryFilePreview(selectedFile('blob:test').source, wasm);
+   selectFile();
+   assert.ok(local?.layout.compressed);
+   assert.deepEqual(local.preview.data, data);
+   assert.equal(local.preview.min, min);
+   assert.equal(local.preview.max, high);
    const rawPreview = { head, pixels: new Uint8Array(data.buffer), min, max: high, token: 'test' };
    const { preview } = await tryStreamingStripParallelDecode({ rawPreview, whenAvailable: async () => {} }, wasm);
    assert.equal(preview.compression, compression);
@@ -65,6 +74,8 @@ async function fileDetail(wasm) {
    const reference = wasm.tiff_preview_header(bytes);
    assert.equal(preview.allTagsJson, reference.all_tags_json);
    assert.equal(preview.pageDirectoryJson, reference.page_directory_json);
+   assert.equal(local.preview.allTagsJson, preview.allTagsJson);
+   assert.equal(local.preview.pageDirectoryJson, preview.pageDirectoryJson);
    reference.free();
    const step = wasm.tiff_preview_reduction(bytes);
    for (let i = 0; i < data.length; i++) {
@@ -75,6 +86,14 @@ async function fileDetail(wasm) {
     const part = await tryParallelTiffDetail(head.buffer, wasm, rect, undefined, file);
     assert.deepEqual(part.data, Float32Array.from({ length: rect.width * rect.height },
      (_, i) => sample(rect.x + i % rect.width, rect.y + Math.floor(i / rect.width))));
+    const localDetail = await readFileRegion(local.layout, rect);
+    assert.deepEqual(localDetail.data, part.data);
+    const workerClass = global.Worker;
+    try {
+     global.Worker = undefined;
+     const serial = await readFileRegion(local.layout, rect);
+     assert.deepEqual(serial.data, part.data, 'workerless zoom must still use the original samples');
+    } finally { global.Worker = workerClass; }
     const short = { ...file, read: async () => new Uint8Array(8) };
     assert.equal(await tryParallelTiffDetail(head.buffer, wasm, rect, undefined, short), null);
    }

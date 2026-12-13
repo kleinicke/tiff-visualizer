@@ -60,3 +60,9 @@ export function selectFile(uri?: string, file?: File, size?: number, tag?: strin
 export function selectedFile(uri: string) {
 	return selected?.uri === uri ? selected : undefined;
 }
+
+/** The file-backed TIFF planner probes only large local sources. */
+export function largeTiffSource(uri: string) {
+	const source = selectedFile(uri)?.source;
+	return source && source.size > 256 * 1024 * 1024 ? source : undefined;
+}

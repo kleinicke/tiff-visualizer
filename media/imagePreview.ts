@@ -59,7 +59,7 @@ import { toScalarPlane, UNCALIBRATED, type Calibration, type MeasurementSource }
 import type { TagEntry } from './modules/tiff-tag-utils.js';
 import { ColormapConverter } from './modules/colormap-converter.js';
 import { ImageRenderer, ImageStatsCalculator } from './modules/normalization-helper.js';
-import { selectFile } from './modules/selected-file.js';
+import { largeTiffSource, selectFile } from './modules/selected-file.js';
 import { DecodeWorkerClient } from './modules/decode-worker-client.js';
 import { FastRawWorkerClient } from './modules/fast-raw-worker-client.js';
 import {
@@ -262,7 +262,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		allProcessors.push(processor);
 		return processor;
 	};
-	function ensureProcessorFamily(kind: string): Promise<void> {
+	function ensureProcessorFamily(kind: string, uri: string): Promise<void> {
 		const family = ['sgi', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'jxr', 'jp2', 'jxl'].includes(kind) ? 'scientific' : kind;
 		const existing = processorFamilyLoads.get(family);
 		if (existing) { return existing; }
@@ -289,7 +289,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						void stream.whenAvailable(16).then(() => {
 							if (!stream.rawPreview) { strips.prewarmStripPool(); }
 						}, () => {});
-					} else { strips.prewarmStripPool(); }
+					} else if (!largeTiffSource(uri)) { strips.prewarmStripPool(); }
 				}
 			} else if (family === 'exr') {
 				const [{ ExrProcessor }, strips] = await Promise.all([
@@ -2879,7 +2879,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const noop = { postMessage() {}, setState() {}, getState: (): undefined => undefined };
 		try {
 			if (!format) return decodeViaImage(src, name, resourceUri);
-			await ensureProcessorFamily(format.kind);
+			await ensureProcessorFamily(format.kind, src);
 			const source = activeProcessor(format.kind);
 			if (!source?.activeImage) return decodeViaImage(src, name, resourceUri);
 			// A fresh instance isolates layer decoding from the currently displayed image.
@@ -7508,7 +7508,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const layeredFormat = (format?.kind === 'layered' ? format.layeredFormat : null)
 			|| layeredFormatForPath(lower);
 		if (format && ['tiff', 'exr', 'npy', 'pfm', 'netpbm', 'hdr', 'jxr', 'jp2', 'jxl', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'sgi'].includes(format.kind)) {
-			await ensureProcessorFamily(format.kind);
+			await ensureProcessorFamily(format.kind, uri);
 			if (gen !== navigation.generation) { return; }
 		}
 
@@ -7544,7 +7544,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// all editable layers, which froze the view for seconds after the
 			// preview appeared and delayed the next editor until it finished.
 			void layeredDecodeWorkerClient.start();
-		} else if (format && !localBinaryPgm && !['png', 'tga', 'web-image'].includes(format.kind)) {
+		} else if (format && !localBinaryPgm && !['png', 'tga', 'web-image'].includes(format.kind)
+			&& !(format.kind === 'tiff' && largeTiffSource(uri))) {
 			// Boot alongside the format's file fetch. PNG starts this itself only
 			// after its IHDR confirms that the 16-bit worker path is necessary.
 			void decodeWorkerClient.start();

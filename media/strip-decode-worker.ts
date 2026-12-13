@@ -13,6 +13,7 @@
  * cannot fetch webview-resource URLs itself.
  */
 import initTiffWasm, { decode_czi_region, decode_exr_zip_f32_blocks_selected, decode_exr_zip_f32_blocks_stats, decode_hdr_rows, decode_hdr_rgbe_rows, decode_psd_composite_rows, decode_tiff_float_strip_range, decode_tiff_preview_range, decode_tiff_strip_range_raw_stats } from './wasm/tiff-wasm.js';
+import { cropDetailSamples } from './modules/native-tiff.js';
 import { orientTiffRange } from './modules/tiff-orientation-range.js';
 
 let ready: Promise<unknown> | null = null;
@@ -68,18 +69,7 @@ function packedFloatStripView(job: any): Float32Array | null {
 
 /** Render regions use a float carrier, exact for unsigned 8/16-bit samples. */
 function sendDetail(job: any, samples: Float32Array | Uint8Array | Uint16Array, started: number) {
-	const { x, y, width, height } = job.crop;
-	if (x + width > job.width || (y + height) * job.width > samples.length) {
-		throw new Error('TIFF detail crop exceeds decoded block');
-	}
-	let result = samples;
-	if (!(samples instanceof Float32Array) || width !== job.width || width * height !== samples.length) {
-		result = new Float32Array(width * height);
-		for (let row = 0; row < height; row++) {
-			const start = (y + row) * job.width + x;
-			result.set(samples.subarray(start, start + width), row * width);
-		}
-	}
+	const result = cropDetailSamples(samples, job.width, job.crop);
 	(self as any).postMessage({ id: job.id, samples: result, ms: performance.now() - started }, [result.buffer]);
 }
 

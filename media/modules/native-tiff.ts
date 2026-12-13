@@ -149,3 +149,93 @@ export async function sampleRawPreview(wasm: any, width: number, height: number,
 	}
 	return { data, min, max };
 }
+
+/** Barely compressed strips can be sampled while reading sequentially.
+ * More expensive compressed rasters still use the parallel webview pool. */
+function compressedPreviewLayout(plan: any, start: number, end: number) {
+	if (!plan || ![8, 32946, 32773, 50000].includes(plan.compression) || plan.predictor !== 1
+		|| plan.tile_width || plan.channels !== 1 || plan.orientation !== 1
+		|| plan.planar_configuration !== 1 || plan.photometric_interpretation !== 1) { return null; }
+	const { width, height, rows_per_strip: rows, bits_per_sample: bits, offsets, counts } = plan;
+	if (!((plan.sample_format === 3 && bits === 32) || (plan.sample_format === 1 && (bits === 8 || bits === 16)))
+		|| !width || !height || !rows || rows * width > 8_000_000 || offsets.length !== Math.ceil(height / rows)
+		|| offsets.length !== counts.length || offsets[0] < start) { return null; }
+	const first = offsets[0];
+	let cursor = first;
+	for (let i = 0; i < counts.length; i++) {
+		if (!Number.isSafeInteger(cursor) || offsets[i] !== cursor || !Number.isSafeInteger(counts[i]) || counts[i] <= 0 || counts[i] > 32 * 1024 * 1024) { return null; }
+		cursor += counts[i];
+		if (!Number.isSafeInteger(cursor) || cursor > end) { return null; }
+	}
+	const Carrier = previewCarrier(bits);
+	if (cursor - first < width * height * Carrier.BYTES_PER_ELEMENT * 0.98) { return null; }
+	const starts = new Float64Array(offsets.length + 1);
+	starts.set(offsets);
+	starts[offsets.length] = cursor;
+	return { width, height, first, bits, byteLength: cursor - first, compression: plan.compression,
+		sampleFormat: plan.sample_format, littleEndian: plan.little_endian, counts, strips: { starts, rows } };
+}
+
+async function sampleCompressedPreview(wasm: any, plan: NonNullable<ReturnType<typeof compressedPreviewLayout>>, step: number,
+	read: (offset: number, length: number) => Uint8Array | Promise<Uint8Array>) {
+	const { width, height, first, bits, counts, strips: { starts, rows } } = plan;
+	const Carrier = previewCarrier(bits);
+	const stride = Math.ceil(width / step);
+	const data = new Carrier(stride * Math.ceil(height / step));
+	let min = Infinity, max = -Infinity;
+	for (let i = 0; i < counts.length;) {
+		let last = i + 1;
+		while (last < counts.length && starts[last + 1] - starts[i] <= 4 * 1024 * 1024) { last++; }
+		const length = starts[last] - starts[i];
+		const band = await read(starts[i] - first, length);
+		if (band.length !== length) { throw new Error('Short compressed TIFF band'); }
+		const part = wasm.decode_tiff_preview_range(band, Uint32Array.from(counts.subarray(i, last)),
+			i, width, height, 1, bits, plan.compression, rows, 1, plan.sampleFormat, plan.littleEndian,
+			1, 1, 0, 0, 1, 0, 1, step);
+		try {
+			data.set(part.take_data(), Math.ceil(i * rows / step) * stride);
+			if (part.min < min) { min = part.min; }
+			if (part.max > max) { max = part.max; }
+		} finally { part.free(); }
+		i = last;
+	}
+	return { data, min, max };
+}
+
+/** One eligibility check for the desktop worker and both browser hosts.
+ * Only accept a single contiguous raster disjoint from the metadata. */
+export function scalarPreviewLayout(plan: any, size: number, prefix: {
+	tailOffset: number; headerBytes: number; needed: number;
+}) {
+	const start = prefix.tailOffset ? prefix.headerBytes : prefix.needed;
+	const end = prefix.tailOffset || size;
+	const raw = nativeTiffLayout(plan, size);
+	if (!raw) { return compressedPreviewLayout(plan, start, end); }
+	if (raw.channels !== 1 || raw.first < start || raw.first + raw.byteLength > end) { return null; }
+	const { first, width, height, bits, byteLength } = raw;
+	return { first, width, height, bits, byteLength };
+}
+
+export async function sampleFilePreview(wasm: any, layout: NonNullable<ReturnType<typeof scalarPreviewLayout>>, step: number,
+	read: (offset: number, length: number) => Uint8Array | Promise<Uint8Array>) {
+	if ('strips' in layout) { return sampleCompressedPreview(wasm, layout, step, read); }
+	return sampleRawPreview(wasm, layout.width, layout.height, step, read, layout.bits);
+}
+
+/** Match the exact picker carrier both with and without a worker. */
+export function cropDetailSamples(samples: Float32Array | Uint8Array | Uint16Array, stride: number,
+	crop: { x: number; y: number; width: number; height: number }) {
+	const { x, y, width, height } = crop;
+	if (x + width > stride || (y + height) * stride > samples.length) {
+		throw new Error('TIFF detail crop exceeds decoded block');
+	}
+	let result = samples;
+	if (!(samples instanceof Float32Array) || width !== stride || width * height !== samples.length) {
+		result = new Float32Array(width * height);
+		for (let row = 0; row < height; row++) {
+			const start = (y + row) * stride + x;
+			result.set(samples.subarray(start, start + width), row * width);
+		}
+	}
+	return result;
+}
