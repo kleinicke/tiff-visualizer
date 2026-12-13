@@ -68,21 +68,28 @@ export function nativeTiffRaster(
 	} finally { tags.free(); }
 }
 
+/** Rust's scalar preview routes preserve the source's unsigned domain. */
+export function previewCarrier(bits: number) {
+	return bits === 8 ? Uint8Array : bits === 16 ? Uint16Array : Float32Array;
+}
+
 /** One sampler for desktop file reads and in-memory webview streams. Rust
  * computes the finite range over every source sample, including those off
  * the preview grid. A callback may reuse its storage after each band. */
 export async function sampleRawPreview(wasm: any, width: number, height: number, step: number,
-	read: (offset: number, length: number) => Uint8Array | Promise<Uint8Array>) {
+	read: (offset: number, length: number) => Uint8Array | Promise<Uint8Array>, bits = 32) {
 	const stride = Math.ceil(width / step);
-	const data = new Float32Array(stride * Math.ceil(height / step));
+	const Carrier = previewCarrier(bits);
+	const data = new Carrier(stride * Math.ceil(height / step));
+	const rowBytes = width * Carrier.BYTES_PER_ELEMENT;
 	const rows = Math.max(1, Math.floor(1_048_576 / width));
 	let min = Infinity, max = -Infinity;
 	for (let y = 0; y < height; y += rows) {
-		const length = Math.min(rows, height - y) * width * 4;
-		const band = await read(y * width * 4, length);
+		const length = Math.min(rows, height - y) * rowBytes;
+		const band = await read(y * rowBytes, length);
 		if (band.length !== length) { throw new Error('Short raw TIFF band'); }
 		const part = wasm.decode_tiff_preview_range(band, Uint32Array.of(length),
-			y / rows, width, height, 1, 32, 1, rows, 1, 3, true, 1, 1, 0, 0, 1, 0, 1, step);
+			y / rows, width, height, 1, bits, 1, rows, 1, bits === 32 ? 3 : 1, true, 1, 1, 0, 0, 1, 0, 1, step);
 		try {
 			data.set(part.take_data(), Math.ceil(y / step) * stride);
 			if (part.min < min) { min = part.min; }

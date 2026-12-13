@@ -80,11 +80,11 @@ export async function pushSource(
 }
 
 export interface RawLayout {
-	first: number; width: number; height: number; size: number;
+	first: number; width: number; height: number; size: number; bits: number;
 	mtimeMs: number; ctimeMs: number; ino: number; dev: number;
 }
 interface RawPreview {
-	layout: RawLayout; head: Uint8Array; data: Float32Array; min: number; max: number;
+	layout: RawLayout; head: Uint8Array; data: Float32Array | Uint8Array | Uint16Array; min: number; max: number;
 }
 
 /** One short-lived Node worker. A missing worker or unsupported layout
@@ -121,9 +121,10 @@ export async function readRawRegion(resource: vscode.Uri, layout: RawLayout,
 				&& stat.ctimeMs === layout.ctimeMs && stat.mtimeMs === layout.mtimeMs;
 		};
 		if (!await unchanged()) { return; }
-		const stride = layout.width * 4;
-		const row = width * 4;
-		const start = layout.first + y * stride + x * 4;
+		const sampleBytes = layout.bits / 8;
+		const stride = layout.width * sampleBytes;
+		const row = width * sampleBytes;
+		const start = layout.first + y * stride + x * sampleBytes;
 		const result = new Uint8Array(row * height);
 		// Read adjacent rows in bounded batches to avoid a syscall per row.
 		const rows = Math.max(1, Math.floor(4 * 1024 * 1024 / stride));

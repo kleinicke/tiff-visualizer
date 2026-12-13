@@ -37,21 +37,21 @@ async function preview(fd: number, size: number) {
 	let raw;
 	try { raw = nativeTiffLayout(plan, size, 'bands'); }
 	finally { plan?.free(); }
-	if (raw?.Carrier !== Float32Array || raw.channels !== 1) { return null; }
+	if (raw?.channels !== 1) { return null; }
 	if (prefix.tailOffset) {
 		if (raw.first < prefix.headerBytes || raw.first + raw.byteLength > prefix.tailOffset) { return null; }
 	} else if (raw.first < prefix.needed) { return null; }
-	const { width, height, first } = raw;
+	const { width, height, first, bits } = raw;
 	let band = new Uint8Array(0);
 	const { data, min, max } = await sampleRawPreview(wasm, width, height, step, (offset, length) => {
 		if (band.length < length) { band = new Uint8Array(length); }
 		const part = band.subarray(0, length);
 		read(part, first + offset);
 		return part;
-	});
+	}, bits);
 	const { mtimeMs, ctimeMs, ino, dev, size: length } = fstatSync(fd);
 	if (mtimeMs !== before.mtimeMs || ctimeMs !== before.ctimeMs || size !== length) { return null; }
-	return { layout: { mtimeMs, ctimeMs, ino, dev, size, first, width, height }, head, data, min, max };
+	return { layout: { mtimeMs, ctimeMs, ino, dev, size, first, width, height, bits }, head, data, min, max };
 }
 
 async function run() {

@@ -111,9 +111,10 @@ bounded set of detail tiles so the original image need not fit on one canvas.
 
 Cursor positions always use original image coordinates. An overview readout is
 labelled with its reduction; full-resolution values are reported when available.
-Single-page float32 TIFFs without stored overviews generate a preview only above
-130 megapixels; a 100 MP image keeps the normal full-resolution loading path.
-The preview mode reads exact pixels on demand; see [format notes](./formats.md).
+Supported single-page grayscale TIFFs without stored overviews generate a
+preview when they exceed the canvas limits. Float32 images also do so above
+130 megapixels. A 100 MP image that fits the canvas keeps the full-resolution
+loading path. See the [format notes](./formats.md) for exact pixel reads.
 
 ## CZI
 

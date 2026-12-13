@@ -1,22 +1,19 @@
 # TIFF viewport refinement
 
-Generated previews of large stripped float32 grayscale TIFFs now refine with up
-to four workers. Each job transfers one compressed strip and invokes the existing
-Rust strip decoder. The scene paints missing strips center-first as they arrive;
-it no longer waits for an enclosing rectangle or re-decodes cached strips inside
-that rectangle. The detail pool is separate from the full-image pool, whose
-large WASM heaps are retired after a full-raster decode.
+Generated previews of large grayscale TIFFs refine with up to four workers.
+Each job decodes a tile or a bounded group of strips and returns the visible
+crop. Native uncompressed samples can be read directly. The scene paints
+missing regions from the center outward and retains visible columns of wide
+strips. If the requested level exceeds the cache budget, the viewer can keep
+a coarser detail level while zooming.
 
-Scene refinement waits 80 ms after the last zoom/pan event (previously 250 ms).
-Whole-page level switches retain 250 ms. Superseded jobs stop scheduling work and
-discard their results; an already executing synchronous Rust decode finishes.
-Queued fallback region jobs also check cancellation before decoding.
+Generated preview refinement waits 32 ms after the last zoom or pan event.
+Other pyramid scenes wait 80 ms and whole-page switches wait 250 ms.
+Superseded jobs stop scheduling work and discard late results. Queued
+fallback region jobs check cancellation before decoding.
 
-Parallel detail currently applies to complete strips from page zero of generated
-previews, with at most 8 million samples per strip. Tiled TIFFs, stored local COG
-overviews and unsupported layouts/codecs retain the region decoder. Remote COGs
-already stream up to four requests. All pyramid scenes get the shorter delay.
-Normal full-resolution TIFF loading and the 130 MP preview threshold are unchanged.
+The [format notes](./formats.md) describe eligible layouts and thresholds.
+The measurements below describe the earlier float32 strip implementation.
 
 ## Measurement (2026-09-05)
 

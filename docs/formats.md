@@ -92,15 +92,22 @@ TIFF resolution tags and OME-XML physical pixel sizes are read automatically and
 used to pre-fill the measurement scale, so an ROI area can come out in µm²
 without you typing anything.
 
-Large single-page float32 grayscale TIFFs can open without stored overviews.
-For supported strip/tile layouts above 130 MP, the viewer generates a small
-nearest-sample preview while scanning finite min/max values, then loads original
-detail as you zoom in. The picker upgrades preview readouts to original pixel
-values; an overview label remains until that exact value arrives. The source
-file is unchanged. This path still holds the compressed file in memory, and
-requires independently decodable blocks of at most 8 million pixels. Histograms,
-layer operations and exports based on the loaded raster use the preview;
-full-resolution streaming export is not provided by this loading mode.
+Large single-page grayscale TIFFs can open without stored overviews. The
+viewer generates a preview for supported unsigned 8-bit, unsigned 16-bit and
+float32 images when either side exceeds 32,767 pixels or the image exceeds
+268,435,456 pixels. Float32 images also use this path above 130 megapixels.
+This requires upright, black-is-zero data with independently decodable strips
+or tiles of at most 8 million pixels. Contiguous uncompressed strips can be
+split into smaller bands, even when the file contains only one strip.
+
+The preview samples a regular grid and scans the full image for finite minimum
+and maximum values. As you zoom, the detail label replaces the preview label.
+The picker reads the original pixel on demand and labels approximate values
+until the exact value arrives. The file stays unchanged. Compressed files stay
+in memory. On desktop, eligible large local uncompressed TIFFs can serve detail
+directly from disk. Histograms, layer operations and exports that use the loaded
+raster operate on the preview. Streaming full-resolution export is unavailable
+in this mode.
 
 Fax scans too large for a browser canvas (more than 268 million pixels, or a
 side above 32,767) open the same way. This covers single-page CCITT TIFFs stored

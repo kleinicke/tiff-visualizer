@@ -60,6 +60,8 @@ function canUseNativeFirstPaint(settings: ImageSettings, surfaceMode: 'editor' |
 
 /** TIFFs at least this large are streamed so decoding can start before the read ends. */
 const STREAMED_TIFF_MIN_BYTES = 8 * 1024 * 1024;
+// An unsigned byte per pixel already exceeds the canvas at this size.
+const RAW_PREVIEW_MIN_BYTES = 16_384 * 16_384;
 
 export class ImagePreview extends MediaPreview {
 	private readonly depthRequests = new Map<string, { resolve: (bytes: Uint8Array) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
@@ -1509,7 +1511,7 @@ export class ImagePreview extends MediaPreview {
 						else request();
 					}, 5000);
 					vscodeApi.postMessage({ type: 'sourceRequest', token: pushToken, offset: stream.received,
-						allowPreview: stream === imageStream && !retries && stream.total > 520000000 });
+						allowPreview: stream === imageStream && !retries && stream.total > ${RAW_PREVIEW_MIN_BYTES} });
 				};
 				function onChunk(event) {
 					const chunk = event.data;
@@ -1661,7 +1663,7 @@ export class ImagePreview extends MediaPreview {
 				});
 			}) : null;
 			const speculativeFormat = ${JSON.stringify(speculativeDecodeFormat)};
-			const speculativeDecodeMetrics = {};
+			const speculativeDecodeMetrics = { fileBytes: pushedBytes };
 			const speculativeDecodePromise = speculativeFormat && readyWorkerPromise
 				? Promise.all([readyWorkerPromise, imageBufferPromise, imageStreamReleased]).then(([adopted, buffer, streamed]) => new Promise(resolve => {
 					// The stream has already decoded this IFD. Keep the original buffer
@@ -1890,7 +1892,7 @@ export class ImagePreview extends MediaPreview {
 		const current = () => generation === this._sourcePushGeneration && this.previewState !== PreviewState.Disposed;
 		this._rawPreview?.cancel();
 		this._rawPreview = null;
-		if (message.allowPreview === true && !offset && source.size > 520_000_000) {
+		if (message.allowPreview === true && !offset && source.size > RAW_PREVIEW_MIN_BYTES) {
 			try {
 				const job = startRawPreview(source.resource, source.size, this.extensionResource('media', 'wasm', 'tiff-wasm.wasm').fsPath);
 				this._rawPreview = job;

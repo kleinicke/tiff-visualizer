@@ -91,6 +91,66 @@ async function rawPreview(wasm) {
  }
 }
 
+async function integerPreviews(wasm) {
+ const { wideTiff } = require('./lib/wide-tiff.js');
+ const { tryParallelTiffDetail, tryParallelTiffPreview, packTiffRange } = await import('../out/media/modules/strip-parallel-decode.js');
+ const sparse = packTiffRange(Uint8Array.of(255, 216, 12, 13), Float64Array.of(0, 0), Float64Array.of(0, 4),
+  0, 2, Uint8Array.of(255, 216, 23, 255, 217));
+ assert.deepEqual(sparse.rangeCounts, Uint32Array.of(0, 5));
+ assert.deepEqual(sparse.blob, Uint8Array.of(255, 216, 23, 12, 13));
+ // libtiff tiffcp -L -r 8 -c jpeg:95, flat rows 37, 128 and 250.
+ // These strips exceed the JPEG library's default 16384-pixel width.
+ const jpeg = Uint8Array.from(fs.readFileSync('test-samples/large/wide-jpeg.tif'));
+ const full = wasm.decode_tiff(jpeg);
+ const pixels = full.take_data_as_u8();
+ full.free();
+ assert.equal(pixels.length, 32769 * 17);
+ assert.ok(pixels.every((v, i) => v === (i < 32769 * 8 ? 37 : i < 32769 * 16 ? 128 : 250)));
+ const wide = await tryParallelTiffPreview(jpeg.buffer, wasm);
+ assert.equal(wide.min, 37);
+ assert.equal(wide.max, 250);
+ assert.equal(wide.data[0], 37);
+ assert.equal(wide.data[wide.width], 250);
+ const detail = await tryParallelTiffDetail(jpeg.buffer, wasm, { x: 32768, y: 7, width: 1, height: 10 });
+ assert.deepEqual(detail.data, Float32Array.of(37, 128, 128, 128, 128, 128, 128, 128, 128, 250));
+ const serial = wasm.decode_tiff_preview(jpeg);
+ assert.deepEqual(serial.take_data_as_u8(), wide.data);
+ serial.free();
+ for (const bits of [8, 16]) {
+  const Carrier = bits === 8 ? Uint8Array : Uint16Array;
+  assert.equal(wasm.tiff_preview_reduction(wideTiff(bits, false, true, 32767, 1).bytes), 0);
+  for (const [compressed, le] of [[false, true], [true, true], [true, false]]) {
+   const { bytes, width, height, max, sample } = wideTiff(bits, compressed, le);
+   const source = Uint8Array.from(bytes).buffer;
+   const reduction = wasm.tiff_preview_reduction(bytes);
+   assert.equal(reduction, 16);
+   const preview = await tryParallelTiffPreview(source, wasm);
+   assert.ok(preview?.data instanceof Carrier, 'native unsigned preview');
+   assert.equal(preview.bitsPerSample, bits);
+   assert.equal(preview.sampleFormat, 1);
+   assert.equal(preview.min, 0);
+   assert.equal(preview.max, max);
+   const whole = wasm.decode_tiff_preview(bytes);
+   assert.equal(whole.sample_kind, preview.sampleKind);
+   assert.equal(whole.page_directory_json, preview.pageDirectoryJson);
+   assert.equal(whole.all_tags_json, preview.allTagsJson);
+   assert.deepEqual(whole.take_data_as_u8(), new Uint8Array(preview.data.buffer));
+   whole.free();
+   let index = 0;
+   for (let y = 0; y < height; y += reduction) for (let x = 0; x < width; x += reduction) {
+    assert.equal(preview.data[index++], sample(x, y));
+   }
+   assert.equal(index, preview.data.length);
+   for (const [x, y] of [[7, 1], [9, 2], [width - 3, height - 2], [513, 30]]) {
+    const region = await tryParallelTiffDetail(source, wasm, { x, y, width: 3, height: 2 });
+    assert.ok(region?.data instanceof Float32Array);
+    assert.equal(region.bitsPerSample, bits);
+    assert.deepEqual(region.data, Float32Array.from({ length: 6 }, (_, i) => sample(x + i % 3, y + Math.floor(i / 3))));
+   }
+  }
+ }
+}
+
 async function main() {
  global.Worker = BrowserWorker;
  global.fetch = async url => String(url).endsWith('stripDecodeWorker.bundle.js')
@@ -101,6 +161,7 @@ async function main() {
  await wasm.default({ module_or_path: module });
  const { tryParallelTiffPreview } = await import('../out/media/modules/strip-parallel-decode.js');
 
+ await integerPreviews(wasm);
  await rawPreview(wasm);
  const file = 'test-samples/large/preview_pool_f32.tif';
  const bytes = new Uint8Array(fs.readFileSync(file));

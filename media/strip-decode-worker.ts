@@ -66,14 +66,14 @@ function packedFloatStripView(job: any): Float32Array | null {
 	return length === job.blob.byteLength ? new Float32Array(job.blob) : null;
 }
 
-/** Single-channel float detail only. No display transforms or range scan. */
-function sendDetail(job: any, samples: Float32Array, started: number) {
+/** Render regions use a float carrier, exact for unsigned 8/16-bit samples. */
+function sendDetail(job: any, samples: Float32Array | Uint8Array | Uint16Array, started: number) {
 	const { x, y, width, height } = job.crop;
 	if (x + width > job.width || (y + height) * job.width > samples.length) {
 		throw new Error('TIFF detail crop exceeds decoded block');
 	}
 	let result = samples;
-	if (width !== job.width || width * height !== samples.length) {
+	if (!(samples instanceof Float32Array) || width !== job.width || width * height !== samples.length) {
 		result = new Float32Array(width * height);
 		for (let row = 0; row < height; row++) {
 			const start = (y + row) * job.width + x;
@@ -226,7 +226,7 @@ self.onmessage = async (event: MessageEvent) => {
 					? new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4)
 					: new Uint16Array(raw.buffer, raw.byteOffset, raw.byteLength / 2);
 			const view = asCarrier(bytes);
-			if (job.crop && view instanceof Float32Array) { return sendDetail(job, view, started); }
+			if (job.crop) { return sendDetail(job, view, started); }
 			if (!hasRange) {
 				rmin = Infinity;
 				rmax = -Infinity;

@@ -3485,7 +3485,7 @@ function sendDetail(job, samples, started) {
     throw new Error("TIFF detail crop exceeds decoded block");
   }
   let result = samples;
-  if (width !== job.width || width * height !== samples.length) {
+  if (!(samples instanceof Float32Array) || width !== job.width || width * height !== samples.length) {
     result = new Float32Array(width * height);
     for (let row = 0; row < height; row++) {
       const start = (y + row) * job.width + x;
@@ -3657,7 +3657,7 @@ self.onmessage = async (event) => {
       decoded.free();
       const asCarrier = (raw) => job.bitsPerSample === 8 ? raw : job.sampleFormat === 3 ? new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4) : new Uint16Array(raw.buffer, raw.byteOffset, raw.byteLength / 2);
       const view = asCarrier(bytes);
-      if (job.crop && view instanceof Float32Array) {
+      if (job.crop) {
         return sendDetail(job, view, started);
       }
       if (!hasRange) {

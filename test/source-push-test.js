@@ -163,6 +163,23 @@ async function rawFilePreview(directory) {
 	assert.deepEqual(relocated.data, bands.data);
 	const last = await readRawRegion(resource, relocated.layout, { x: 19, y: 64, width: 1, height: 1 });
 	assert.equal(new Float32Array(last.buffer)[0], patch.readFloatLE(76));
+	for (const bits of [8, 16]) {
+		const { wideTiff } = require('./lib/wide-tiff.js');
+		const { bytes, sample, max } = wideTiff(bits);
+		fs.writeFileSync(resource.fsPath, bytes);
+		const result = await startRawPreview(resource, bytes.length, wasm).result;
+		assert.equal(result.layout.bits, bits);
+		const rawPreview = { head: result.head, pixels: new Uint8Array(result.data.buffer), min: result.min, max: result.max, token: 'raw' };
+		const { preview } = await tryStreamingStripParallelDecode({ rawPreview, whenAvailable: async () => {} }, decoder);
+		assert.equal(preview.bitsPerSample, bits);
+		assert.equal(preview.max, max);
+		assert.equal(preview.min, 0);
+		assert.equal(preview.data[preview.width + 2], sample(32, 16));
+		const rect = { x: 7, y: 1, width: 3, height: 2 };
+		const crop = await readRawRegion(resource, result.layout, rect);
+		const Carrier = bits === 8 ? Uint8Array : Uint16Array;
+		assert.deepEqual(new Carrier(crop.buffer), Carrier.from({ length: 6 }, (_, i) => sample(7 + i % 3, 1 + Math.floor(i / 3))));
+	}
 
 }
 

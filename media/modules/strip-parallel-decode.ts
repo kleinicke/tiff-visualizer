@@ -22,7 +22,8 @@
  * Falls back to `null` for anything it cannot handle; the caller then uses the
  * ordinary single-worker path.
  */
-import { isPackedTiffRgb, nativeTiffLayout, nativeTiffRaster, sampleRawPreview } from './native-tiff.js';
+import { planHdr, type HdrPlan } from './hdr-plan.js';
+import { isPackedTiffRgb, nativeTiffLayout, nativeTiffRaster, previewCarrier, sampleRawPreview } from './native-tiff.js';
 import { tiffFirstIfdPrefix, tiffMetadataBytes, type TiffImageStream } from './tiff-stream-prefix.js';
 import { cziTileJobs, mergeCziTile } from './czi-tile-merge.js';
 import {
@@ -259,15 +260,16 @@ const codecPool = new StripDecodePool();
 
 /** Small, persistent heaps for interactive detail; never share the retiring full-raster pool. */
 const detailPool = new StripDecodePool();
-const detailPlans = new WeakMap<ArrayBuffer, { job: Record<string, any>, offsets: Float64Array, counts: Float64Array } | null>();
+const detailPlans = new WeakMap<ArrayBuffer, { job: Record<string, any>, offsets: Float64Array, counts: Float64Array, tables?: Uint8Array } | null>();
 let nextDetailWorker = 0;
 
 function detailPlan(plan: any, offsets: Float64Array, counts: Float64Array) {
 	if (plan && plan.planar_configuration === 1 && plan.orientation === 1
-		&& plan.channels === 1 && plan.bits_per_sample === 32 && plan.sample_format === 3
+		&& plan.channels === 1 && ((plan.bits_per_sample === 32 && plan.sample_format === 3)
+			|| (plan.sample_format === 1 && [8, 16].includes(plan.bits_per_sample) && plan.photometric_interpretation === 1))
 		&& (plan.tile_width || plan.width) * (plan.tile_length || Math.min(plan.rows_per_strip, plan.height)) <= 8_000_000) {
 		return {
-			offsets, counts,
+			offsets, counts, tables: plan.compression === 7 ? plan.jpeg_tables : undefined,
 			job: {
 				width: plan.width, height: plan.height, channels: plan.channels,
 				bitsPerSample: plan.bits_per_sample, sampleFormat: plan.sample_format,
@@ -328,27 +330,30 @@ export async function tryParallelTiffDetail(
 		if (blocks > 1 && packedLength > 64 * 1024 * 1024) { return null; }
 	}
 	const offset = offsets[index], count = counts[index];
+	const Carrier = previewCarrier(job.bitsPerSample);
+	const size = Carrier.BYTES_PER_ELEMENT;
 	// A raw pixel has a known byte address. Copy only the requested rows
 	// into a standalone result so neither the cache nor a transfer can
 	// mutate or detach the original file. Byte copies preserve NaN payloads.
 	if (blocks === 1 && job.compression === 1 && job.predictor === 1 && job.littleEndian &&
 		job.photometricInterpretation === 1 && new Uint8Array(Uint16Array.of(1).buffer)[0] === 1 &&
-		count === width * (job.tileWidth ? height : Math.min(height, job.height - row * height)) * 4) {
+		count === width * (job.tileWidth ? height : Math.min(height, job.height - row * height)) * size) {
 		const bytes = new Uint8Array(buffer);
-		const data = new Float32Array(rect.width * rect.height);
+		const data = new Carrier(rect.width * rect.height);
 		const dest = new Uint8Array(data.buffer);
-		const rowBytes = rect.width * 4;
+		const rowBytes = rect.width * size;
 		for (let y = 0; y < rect.height; y++) {
-			const start = offset + ((crop.y + y) * width + crop.x) * 4;
+			const start = offset + ((crop.y + y) * width + crop.x) * size;
 			dest.set(bytes.subarray(start, start + rowBytes), y * rowBytes);
 		}
 		return { width: rect.width, height: rect.height, channels: 1,
-			bitsPerSample: 32, sampleFormat: 3, blocksDecoded: 1, data };
+			bitsPerSample: job.bitsPerSample, sampleFormat: job.sampleFormat, blocksDecoded: 1,
+			data: data instanceof Float32Array ? data : new Float32Array(data) };
 	}
 	try {
 		const activePool = await tiffPool(job.compression, 4, detailPool);
 		if (!activePool || signal?.aborted) { return null; }
-		const { blob, rangeCounts } = packTiffRange(new Uint8Array(buffer), offsets, counts, index, index + blocks);
+		const { blob, rangeCounts } = packTiffRange(new Uint8Array(buffer), offsets, counts, index, index + blocks, plan.tables);
 		// A tile includes its padded edge pixels. Decode it as a one-tile
 		// image so the normal Rust path also handles sparse tiles.
 		const layout = job.tileWidth ? { ...job, width, height, rowsPerStrip: height, blocksAcross: 1 } : job;
@@ -467,20 +472,13 @@ export interface ParallelHdrResult {
  * image is too small to be worth it or anything fails; the caller then
  * decodes the file whole.
  */
-export async function decodeHdrParallel(buffer: ArrayBuffer, wasm: any, packed = false): Promise<ParallelHdrResult | null> {
-	if (typeof wasm?.hdr_scanline_plan !== 'function') { return null; }
+export async function decodeHdrParallel(buffer: ArrayBuffer, wasm: any, packed = false, prepared?: HdrPlan): Promise<ParallelHdrResult | null> {
 	const bytes = new Uint8Array(buffer);
 	const planStart = performance.now();
-	let plan: any;
-	try { plan = wasm.hdr_scanline_plan(bytes); } catch { return null; }
-	const width: number = plan.width;
-	const height: number = plan.height;
-	const offsets: Float64Array = plan.offsets;
-	const exposure: number = plan.exposure;
-	const gamma: number = plan.gamma;
-	const allTagsJson: string = plan.all_tags_json;
-	plan.free?.();
-	const timings = [{ name: 'hdr-plan', durationMs: performance.now() - planStart }];
+	const plan = prepared ?? planHdr(bytes, wasm?.hdr_scanline_plan);
+	if (!plan) return null;
+	const { width, height, offsets, exposure, gamma, allTagsJson } = plan;
+	const timings = prepared ? [] : [{ name: 'hdr-plan', durationMs: performance.now() - planStart }];
 	if (height < MIN_PARALLEL_TIFF_STRIPS || width * height < MIN_PARALLEL_TIFF_PIXELS) { return null; }
 	if (!await pool.ensure() || pool.size < 2) { return null; }
 
@@ -677,13 +675,13 @@ export async function tryParallelTiffPreview(
 	try {
 		try {
 			plan = wasm.tiff_float_strip_plan(metadata);
-			if (!plan || plan.strip_count < 2) { return null; }
+			if (!plan || !plan.strip_count) { return null; }
 			header = wasm.tiff_preview_header(metadata);
 		} catch { return null; }
 		if (!header) { return null; }
 		if (plan.compression === 1 && typeof wasm.decode_tiff_preview_range === 'function') {
 			const raw = nativeTiffLayout(plan, stream?.total ?? bytes.byteLength, 'bands');
-			if (raw?.Carrier === Float32Array && raw.channels === 1) {
+			if (raw?.channels === 1) {
 				return await decodeRawPreview(buffer, bytes, plan, raw, header, wasm, reduction, planStart, stream, onDispatched);
 			}
 		}
@@ -711,7 +709,7 @@ function yieldToViewer(): Promise<void> {
 }
 
 /**
- * A contiguous float TIFF needs no worker-side decompression. Feed the Rust
+ * A contiguous scalar TIFF needs no worker-side decompression. Feed the Rust
  * sampler directly from the incoming buffer in small bands. This avoids
  * copying the entire file into worker messages, then into eight WASM heaps.
  */
@@ -739,7 +737,7 @@ async function decodeRawPreview(
 			const source = stream ? stream.bytes : bytes;
 			if (!source || stream?.error) { throw new Error('Raw preview source unavailable'); }
 			return source.subarray(start, end);
-		});
+		}, raw.bits);
 	} catch (error) {
 		console.warn('[TIFF] Raw preview failed, falling back:', error);
 		return null;
@@ -804,7 +802,9 @@ async function decodePreviewPlan(
 	}
 	const previewWidth: number = header.width;
 	const previewHeight: number = header.height;
-	const data = new Float32Array(previewWidth * previewHeight);
+	const Carrier = previewCarrier(plan.bits_per_sample);
+	const data = new Carrier(previewWidth * previewHeight);
+	const tables = plan.compression === 7 ? plan.jpeg_tables : undefined;
 	let dispatched = 0;
 	let min = Infinity;
 	let max = -Infinity;
@@ -834,7 +834,7 @@ async function decodePreviewPlan(
 				source = stream.bytes!;
 				if (source.byteLength === 0) { throw new Error('stream bytes were released'); }
 			}
-			const { blob, rangeCounts } = packTiffRange(source, offsets, counts, firstBlock, lastBlock);
+			const { blob, rangeCounts } = packTiffRange(source, offsets, counts, firstBlock, lastBlock, tables);
 			if (++dispatched === ranges.length) { onDispatched?.(); }
 			const part = await activePool.run({
 				kind: 'tiff-preview', blob: blob.buffer, counts: rangeCounts.buffer, firstStrip: range.first,
@@ -857,7 +857,7 @@ async function decodePreviewPlan(
 	return previewResult(header, data, min, max, `wasm (bounded preview, ${ranges.length} workers)`, timings);
 }
 
-function previewResult(header: any, data: Float32Array, min: number, max: number,
+function previewResult(header: any, data: Float32Array | Uint8Array | Uint16Array, min: number, max: number,
 	decodedWith: string, timings: { name: string; durationMs: number }[]) {
 	const result = {
 		pageIndex: 1,
@@ -867,7 +867,7 @@ function previewResult(header: any, data: Float32Array, min: number, max: number
 		channels: 1,
 		bitsPerSample: header.bits_per_sample,
 		sampleFormat: header.sample_format,
-		sampleKind: Number(header.sample_kind ?? 0),
+		sampleKind: data instanceof Uint8Array ? 1 : data instanceof Uint16Array ? 3 : 0,
 		compression: header.compression,
 		predictor: header.predictor,
 		photometricInterpretation: header.photometric_interpretation,
@@ -1077,9 +1077,12 @@ export async function tryStreamingStripParallelDecode(
 			const { head, pixels, min, max } = stream.rawPreview;
 			const header = wasm.tiff_preview_header(head);
 			try {
-				if (!header || pixels.byteLength !== header.width * header.height * 4) { return null; }
-				const data = pixels.byteOffset % 4 ? new Float32Array(pixels.slice().buffer)
-					: new Float32Array(pixels.buffer, pixels.byteOffset, pixels.byteLength / 4);
+				if (!header) { return null; }
+				const Carrier = previewCarrier(header.bits_per_sample);
+				const size = Carrier.BYTES_PER_ELEMENT;
+				if (pixels.byteLength !== header.width * header.height * size) { return null; }
+				const data = pixels.byteOffset % size || !(pixels.buffer instanceof ArrayBuffer) ? new Carrier(pixels.slice().buffer)
+					: new Carrier(pixels.buffer, pixels.byteOffset, pixels.byteLength / size);
 				return { preview: previewResult(header, data, min ?? Infinity, max ?? -Infinity, 'wasm (local file preview)', []) };
 			} finally { header?.free(); }
 		}
@@ -1116,6 +1119,8 @@ export function packTiffRange(
 	const rangeCounts = new Uint32Array(lastBlock - firstBlock);
 	let length = 0;
 	for (let i = firstBlock; i < lastBlock; i++) {
+		// A sparse tile is a zero block, even with shared JPEG tables.
+		if (!counts[i]) { continue; }
 		const start = offsets[i];
 		const skip = head?.length && counts[i] >= 2 && source[start] === 0xff && source[start + 1] === 0xd8 ? 2 : 0;
 		const size = counts[i] + (head?.length ?? 0) - skip;
@@ -1126,6 +1131,7 @@ export function packTiffRange(
 	const blob = new Uint8Array(length);
 	let position = 0;
 	for (let i = firstBlock; i < lastBlock; i++) {
+		if (!counts[i]) { continue; }
 		if (head?.length) { blob.set(head, position); position += head.length; }
 		const size = rangeCounts[i - firstBlock] - (head?.length ?? 0);
 		const end = offsets[i] + counts[i];

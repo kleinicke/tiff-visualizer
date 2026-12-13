@@ -1095,7 +1095,7 @@ pub fn decode_tiff_region(
     formats::tiff::region::decode_region(data, &plan, region)
 }
 
-/// Fax scans above either limit cannot be drawn on one browser canvas.
+/// Images above either limit cannot be drawn on one browser canvas.
 #[cfg(feature = "tiff")]
 const MAX_CANVAS_PIXELS: u64 = 16_384 * 16_384;
 #[cfg(feature = "tiff")]
@@ -1124,7 +1124,7 @@ fn bilevel_preview(data: &[u8]) -> Option<(formats::tiff::bilevel::BilevelPlan, 
     Some((plan, reduction))
 }
 
-/// A bounded preview is available for large single-page scalar float TIFFs and
+/// A bounded preview is available for large single-page scalar TIFFs and
 /// for fax scans too large for a canvas.
 /// Keep this conservative: region decoding must preserve the native samples.
 #[cfg(feature = "tiff")]
@@ -1135,10 +1135,7 @@ pub fn tiff_preview_reduction(data: &[u8]) -> u32 {
     let Some(mut plan) = formats::tiff::float_strip_plan_for_page(data, 0) else {
         return 0;
     };
-    if plan.width as u64 * plan.height as u64 <= 130_000_000
-        || plan.channels != 1
-        || plan.sample_format != 3
-        || plan.bits_per_sample != 32
+    if !plan.needs_scalar_preview()
         || !formats::tiff::region::region_decode_supported(&plan)
         || tiff_page_count(data).ok() != Some(1)
     {
@@ -1235,9 +1232,9 @@ fn tiff_preview_shell(data: &[u8], source: &PreviewSource) -> Result<TiffResult,
     })
 }
 
-/// The shell of a float preview with the plan that produces its pixels.
+/// The shell of a scalar preview with the plan that produces its pixels.
 #[cfg(feature = "tiff")]
-fn float_preview_shell(
+fn scalar_preview_shell(
     data: &[u8],
 ) -> Result<(TiffResult, formats::tiff::strips::FloatStripPlan, u32), DecodeError> {
     let no_route = || DecodeError::new("TIFF has no bounded preview route");
@@ -1251,8 +1248,8 @@ fn float_preview_shell(
         width: plan.width,
         height: plan.height,
         reduction,
-        bits_per_sample: 32,
-        sample_format: 3,
+        bits_per_sample: plan.bits_per_sample,
+        sample_format: plan.sample_format,
         compression: plan.compression,
         predictor: plan.predictor,
         rows_per_strip: plan.rows_per_strip,
@@ -1313,7 +1310,7 @@ pub fn tiff_preview_header(data: &[u8]) -> Result<TiffResult, DecodeError> {
     if let Some((plan, reduction)) = bilevel_preview(data) {
         return bilevel_preview_shell(data, &plan, reduction);
     }
-    float_preview_shell(data).map(|(result, _, _)| result)
+    scalar_preview_shell(data).map(|(result, _, _)| result)
 }
 
 /// Generate an overview without allocating the full raster: area-averaged for
@@ -1335,7 +1332,7 @@ pub fn decode_tiff_preview(data: &[u8]) -> Result<TiffResult, DecodeError> {
         result.max_value = f64::from(max);
         return Ok(result);
     }
-    let (mut result, plan, reduction) = float_preview_shell(data)?;
+    let (mut result, plan, reduction) = scalar_preview_shell(data)?;
     let width = result.width;
     let mut pixels = vec![0.0f32; width as usize * result.height as usize];
     let mut min = f32::INFINITY;
@@ -1383,7 +1380,18 @@ pub fn decode_tiff_preview(data: &[u8]) -> Result<TiffResult, DecodeError> {
             }
         }
     }
-    result.data_f32 = pixels;
+    // Every u8/u16 value is exactly representable in the region's f32
+    // carrier. Return the same compact layout as a full-resolution decode.
+    match (plan.sample_format, plan.bits_per_sample) {
+        (1, 8) => result.data = pixels.into_iter().map(|v| v as u8).collect(),
+        (1, 16) => {
+            result.data = pixels
+                .into_iter()
+                .flat_map(|v| (v as u16).to_le_bytes())
+                .collect()
+        }
+        _ => result.data_f32 = pixels,
+    }
     result.min_value = f64::from(min);
     result.max_value = f64::from(max);
     Ok(result)
@@ -1416,10 +1424,17 @@ pub fn decode_tiff_preview_range(
 ) -> Result<TiffPreviewRange, DecodeError> {
     use formats::tiff::strips::decode_unit_into;
     let mut scratch = formats::tiff::strips::BlockScratch::default();
-    if reduction == 0 || plan.channels != 1 || plan.bits_per_sample != 32 || plan.sample_format != 3
+    if reduction == 0
+        || plan.width == 0
+        || plan.height == 0
+        || plan.channels != 1
+        || !matches!(
+            (plan.sample_format, plan.bits_per_sample),
+            (3, 32) | (1, 8 | 16)
+        )
     {
         return Err(DecodeError::new(
-            "Preview range: not a single-channel float32 preview",
+            "Preview range: unsupported scalar samples",
         ));
     }
     let inner = inner_plan(plan);
@@ -1428,11 +1443,15 @@ pub fn decode_tiff_preview_range(
     let little_endian = inner.predictor == 3 || inner.little_endian;
     let swap = little_endian != cfg!(target_endian = "little");
     let blocks_per_unit = inner.blocks_per_unit().max(1);
+    if !counts.len().is_multiple_of(blocks_per_unit) {
+        return Err(DecodeError::new("Preview range: incomplete tile row"));
+    }
     let units = counts.len() / blocks_per_unit;
     let mut out = Vec::new();
     let mut min = f32::INFINITY;
     let mut max = f32::NEG_INFINITY;
     let mut samples = Vec::<f32>::new();
+    let mut integers = Vec::<u8>::new();
     let mut blocks: Vec<&[u8]> = Vec::with_capacity(blocks_per_unit);
     let mut in_pos = 0usize;
     for index in 0..units {
@@ -1457,6 +1476,52 @@ pub fn decode_tiff_preview_range(
             .checked_mul(width)
             .filter(|&n| n <= isize::MAX as usize / 4)
             .ok_or_else(|| DecodeError::new("Preview range: band too large"))?;
+        if plan.sample_format == 1 {
+            // Scan compact samples in place. Only widen values on the preview
+            // grid, keeping even a full tile row out of the float scratch.
+            let size = plan.bits_per_sample as usize / 8;
+            let raw = inner.compression == 1
+                && inner.predictor == 1
+                && !inner.is_tiled()
+                && blocks[0].len() == pixels * size;
+            let values = if raw && (size == 1 || little_endian) {
+                blocks[0]
+            } else {
+                integers.resize(pixels * size, 0);
+                decode_unit_into(&blocks, &inner, unit, rows, &mut integers, &mut scratch)?;
+                if size == 2 && !little_endian {
+                    for pair in integers.as_chunks_mut::<2>().0 {
+                        pair.swap(0, 1);
+                    }
+                }
+                integers.as_slice()
+            };
+            let (low, high) = if size == 1 {
+                raw_range_u8(values)
+            } else {
+                raw_range_u16_le(values)
+            };
+            min = min.min(low as f32);
+            max = max.max(high as f32);
+            let first_row = inner.first_row(unit);
+            for (local, row) in values.chunks_exact(width * size).enumerate() {
+                if !(first_row + local).is_multiple_of(step) {
+                    continue;
+                }
+                if size == 1 {
+                    out.extend(row.iter().step_by(step).map(|&v| f32::from(v)));
+                } else {
+                    out.extend(
+                        row.as_chunks::<2>()
+                            .0
+                            .iter()
+                            .step_by(step)
+                            .map(|&v| f32::from(u16::from_le_bytes(v))),
+                    );
+                }
+            }
+            continue;
+        }
         let native = if !swap
             && inner.compression == 1
             && inner.predictor == 1
@@ -2081,9 +2146,7 @@ pub fn tiff_float_strip_plan(data: &[u8]) -> Option<TiffFloatStripPlan> {
     let mut plan = formats::tiff::float_strip_plan_for_page(data, 0)?;
     // Only the single-image preview uses virtual bands. Multi-page loads
     // retain physical strip boundaries for navigation and metadata.
-    if plan.compression == 1
-        && u64::from(plan.width) * u64::from(plan.height) > 130_000_000
-        && tiff_page_count(data).ok() == Some(1)
+    if plan.compression == 1 && plan.needs_scalar_preview() && tiff_page_count(data).ok() == Some(1)
     {
         plan.split_raw_preview_bands();
     }
@@ -2308,10 +2371,12 @@ pub fn split_sample_planes(
 
 #[cfg(feature = "tiff")]
 fn raw_range_u8(raster: &[u8]) -> (f64, f64) {
-    match (raster.iter().min(), raster.iter().max()) {
-        (Some(&min), Some(&max)) => (f64::from(min), f64::from(max)),
-        _ => (f64::INFINITY, f64::NEG_INFINITY),
+    if raster.is_empty() {
+        return (f64::INFINITY, f64::NEG_INFINITY);
     }
+    // One vectorizable pass over the block, shared with the full decoder.
+    let (min, max) = pipeline::stats::compute_stats_u8(raster);
+    (f64::from(min), f64::from(max))
 }
 
 #[cfg(feature = "tiff")]

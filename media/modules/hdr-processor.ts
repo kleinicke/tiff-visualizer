@@ -1,6 +1,7 @@
 import { imageRaster, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
+import type { HdrPlan } from './hdr-plan.js';
 import { resolveNanColor } from './nan-color.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
@@ -17,7 +18,7 @@ type HdrRaster = HdrSamples & { width: number; height: number; channels: number 
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
-/** Below this a file cannot reach the pool's pixel gate, so skip loading the page's WASM for it. */
+/** Avoid loading page WASM for small standalone files. Highly compressed images can still be large. */
 const PARALLEL_HDR_MIN_BYTES = 1024 * 1024;
 
 /**
@@ -97,13 +98,22 @@ export class HdrProcessor {
         // parse-hdr returns { shape:[width,height], exposure, gamma, data:Float32Array }
         // data is RGBA stride-4, alpha is always 1.0
         // Parsed in the decode worker when available, locally otherwise.
+        // Large local files can overlap the pool startup with the bootstrap
+        // worker's RLE scan. Leave small images on their single worker.
+        const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup;
+        if (warmup?.imageSourceUri === src && warmup.speculativeFormat === 'hdr' &&
+            !warmup.speculativeDecodeClaimed && warmup.speculativeDecodeMetrics?.fileBytes >= 16 * 1024 * 1024) {
+            prewarmStripPool();
+        }
         const speculative = await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'hdr');
         let parsed: any;
         if (speculative?.ok && speculative.result?.deferToParallelHdr && speculative.sourceBuffer instanceof ArrayBuffer) {
-            // The bootstrap already verified the pixel gate. Boot workers
-            // while WASM loads and the scanline plan is built.
+            // Smaller highly compressed files can also pass the pixel gate.
+            for (const timing of speculative.result.decodeTimings ?? []) {
+                PerfTrace.detail(timing.name, timing.durationMs);
+            }
             prewarmStripPool();
-            parsed = await this._decodeParallelOrWhole(speculative.sourceBuffer, src, loadSignal);
+            parsed = await this._decodeParallelOrWhole(speculative.sourceBuffer, src, loadSignal, speculative.result.hdrPlan);
         } else if (speculative?.ok) {
             parsed = speculative.result;
         } else {
@@ -158,12 +168,12 @@ export class HdrProcessor {
      * copies each range), so a declined or failed parallel decode can still
      * decode it whole.
      */
-    async _decodeParallelOrWhole(source: ArrayBuffer, src: string, loadSignal: AbortSignal | undefined): Promise<any> {
+    async _decodeParallelOrWhole(source: ArrayBuffer, src: string, loadSignal: AbortSignal | undefined, prepared?: HdrPlan): Promise<any> {
         const mainWasm = getWasmModuleSync() || await getWasmModule();
         const parallelStart = performance.now();
         if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
         const packed = typeof WebGL2RenderingContext !== 'undefined' && this.settingsManager.settings.gpuAcceleration !== false;
-        const parallel = await decodeHdrParallel(source, mainWasm, packed);
+        const parallel = await decodeHdrParallel(source, mainWasm, packed, prepared);
         if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
         if (!parallel) {
             return DecodeWorkerClient.decodeWithFallback(

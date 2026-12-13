@@ -256,3 +256,27 @@ test('keeps half-scale detail with 31-row PackBits strips', async ({ page }, tes
     await expect(page.locator('#web-status-size')).toContainText('x' + rowAt(y) + ' ' + expected);
   }
 });
+
+for (const bits of [8, 16]) {
+  test(`wide uint${bits} TIFF preserves the source range and zoom detail`, async ({ page }) => {
+    const { wideTiff } = require('../lib/wide-tiff.js');
+    const { bytes, sample } = wideTiff(bits, bits === 16, bits === 8);
+    await page.goto('/');
+    await page.locator('#web-file-input').setInputFiles({ name: 'wide.tif', mimeType: 'image/tiff', buffer: bytes });
+    const scene = page.locator('.pyramid-scene');
+    await expect(scene).toBeVisible();
+    await expect(page.locator('[data-resolution="preview"]')).toHaveText('1/16');
+    for (const [scale, label] of [[0.45, '1/2'], [0.55, '1:1'], [1, '1:1']] as const) {
+      await page.evaluate(value => window.postMessage({ type: 'setScale', scale: value }, '*'), scale);
+      await expect(page.locator('[data-resolution="detail"]')).toHaveText(label);
+      await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/);
+      await expect(page.locator('[data-resolution="preview"]')).toHaveCount(0);
+      const box = (await scene.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2 + 5, box.y + box.height / 2 + 7);
+      await expect.poll(async () => {
+        const match = (await page.locator('#web-status-size').innerText()).match(/(\d+)x(\d+)\s+(\S+)/);
+        return !!match && match[3] === String(sample(Number(match[1]), Number(match[2])));
+      }).toBe(true);
+    }
+  });
+}

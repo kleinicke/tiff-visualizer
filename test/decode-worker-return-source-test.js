@@ -90,6 +90,16 @@ async function main() {
 					assert.equal(response.sourceBuffer, undefined, `${file}: source returned unasked`);
 					continue;
 				}
+				if (hdr) {
+					const wasm = await import('../media/wasm/tiff-wasm.js');
+					await wasm.default({ module_or_path: module });
+					const plan = wasm.hdr_scanline_plan(original);
+					assert.deepEqual(response.result.hdrPlan, {
+						width: plan.width, height: plan.height, offsets: plan.offsets,
+						exposure: plan.exposure, gamma: plan.gamma, allTagsJson: plan.all_tags_json,
+					});
+					plan.free();
+				}
 				assert.ok(response.sourceBuffer instanceof ArrayBuffer, `${file}: source not returned`);
 				assert.ok(Buffer.from(response.sourceBuffer).equals(Buffer.from(original)), `${file}: returned source differs from the input`);
 			}

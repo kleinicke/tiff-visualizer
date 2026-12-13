@@ -61,7 +61,11 @@ async function main() {
  assert.ok(Buffer.from(decoded.samples.data.buffer, decoded.samples.data.byteOffset, decoded.samples.data.byteLength)
   .equals(Buffer.from(expected.buffer, expected.byteOffset, expected.byteLength)), `${file}: samples differ from the whole-file decode`);
 
- const packed = await decodeHdrParallel(source, wasm, true);
+ const { planHdr } = await import('../out/media/modules/hdr-plan.js');
+ const prepared = planHdr(bytes, wasm.hdr_scanline_plan);
+ assert.ok(prepared);
+ const packed = await decodeHdrParallel(source, { ...wasm, hdr_scanline_plan: undefined }, true, prepared);
+ assert.ok(!packed.timings.some(t => t.name === 'hdr-plan'), 'should reuse the worker index');
  assert.equal(packed.samples.rgbe.length, decoded.width * decoded.height * 4);
  assert.equal(packed.samples.scales.length, 256);
  assert.equal(packed.allTagsJson, tags);

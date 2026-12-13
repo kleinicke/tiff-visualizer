@@ -166,8 +166,8 @@ function receive(
 
 let regionId = 0;
 
-/** Original float32 samples behind an initial desktop TIFF preview. */
-export function readPushedRegion(token: string, rect: { x: number; y: number; width: number; height: number }, signal?: AbortSignal) {
+/** Match the region decoder’s float carrier, including exact u8/u16 values. */
+export function readPushedRegion(token: string, rect: { x: number; y: number; width: number; height: number }, signal?: AbortSignal, bits = 32) {
 	const host = channel;
 	if (!host || signal?.aborted) { return null; }
 	const id = ++regionId;
@@ -184,9 +184,14 @@ export function readPushedRegion(token: string, rect: { x: number; y: number; wi
 			const message = event.data;
 			if (message?.type !== 'rawRegion' || message.token !== token || message.id !== id) { return; }
 			const bytes = message.bytes;
-			if (!(bytes instanceof Uint8Array) || bytes.byteLength !== rect.width * rect.height * 4) { stop(); return; }
-			finish(bytes.byteOffset % 4 ? new Float32Array(bytes.slice().buffer)
-				: new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4));
+			const count = rect.width * rect.height;
+			if (!(bytes instanceof Uint8Array) || bytes.byteLength !== count * bits / 8) { stop(); return; }
+			if (bits === 8) { finish(new Float32Array(bytes)); return; }
+			if (bits !== 16 && bits !== 32) { stop(); return; }
+			const aligned = bytes.byteOffset % (bits / 8) ? bytes.slice() : bytes;
+			finish(bits === 16
+				? new Float32Array(new Uint16Array(aligned.buffer, aligned.byteOffset, count))
+				: new Float32Array(aligned.buffer, aligned.byteOffset, count));
 		}
 		window.addEventListener('message', receive);
 		signal?.addEventListener('abort', stop, { once: true });

@@ -1966,9 +1966,10 @@ export class TiffProcessor {
 		}
 		if (this._rawFileToken && pageIndex === 0) {
 			const token = this._rawFileToken;
-			const data = await readPushedRegion(token, rect, signal);
+			const bitsPerSample = this.rawTiffData?.ifd?.t258 ?? 32;
+			const data = await readPushedRegion(token, rect, signal, bitsPerSample);
 			if (!data || signal?.aborted || token !== this._rawFileToken) { return null; }
-			return { width: rect.width, height: rect.height, data, channels: 1, bitsPerSample: 32, sampleFormat: 3 };
+			return { width: rect.width, height: rect.height, data, channels: 1, bitsPerSample, sampleFormat: bitsPerSample === 32 ? 3 : 1 };
 		}
 		const requestedBuffer = this._sourceBuffer;
 		const requestedGeneration = this._regionSourceGeneration;

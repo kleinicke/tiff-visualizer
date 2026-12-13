@@ -244,6 +244,8 @@ pub(crate) struct BlockCodecInfo {
     /// be converted on the way out. Only the codecs that carry colour
     /// themselves (JPEG and JPEG 2000) consult this.
     pub ycbcr: bool,
+    /// Stored block extent, including tile padding.
+    pub jpeg_extent: Option<(usize, usize)>,
     /// `JPEGTables` for compression 7; empty when the blocks are complete streams.
     pub jpeg_tables: Vec<u8>,
 }
@@ -466,7 +468,7 @@ fn decode_jpeg_block(
     // Workers already supply complete streams. Borrow them directly.
     let complete = tables.map(|t| super::codecs::build_jpeg(Some(t), block));
     let jpeg = complete.as_deref().unwrap_or(block);
-    let mut decoder = zune_jpeg::JpegDecoder::new(Cursor::new(jpeg));
+    let mut decoder = super::codecs::jpeg_decoder(jpeg, info.and_then(|i| i.jpeg_extent));
     if info.is_some_and(|info| !info.ycbcr) {
         // Match tiff's whole-image decoder. JPEG component IDs alone do
         // not reliably identify the colour model in a TIFF container.
@@ -1224,6 +1226,7 @@ pub(crate) fn try_decode_general_strips_tiles(
             .get_tag_u32(Tag::PhotometricInterpretation)
             .map(|value| value == 6)
             .unwrap_or(false),
+        jpeg_extent: None,
         jpeg_tables: Vec::new(),
     };
 
@@ -1613,29 +1616,40 @@ pub struct FloatStripPlan {
 }
 
 impl FloatStripPlan {
-    /// A large raw float strip can be read in bands without decompressing
+    /// Preserve full resolution for integer images that fit a canvas.
+    /// Float images also have the existing lower memory threshold.
+    pub(crate) fn needs_scalar_preview(&self) -> bool {
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        let oversized = pixels > crate::MAX_CANVAS_PIXELS
+            || self.width.max(self.height) > crate::MAX_CANVAS_SIDE;
+        self.channels == 1
+            && self.photometric_interpretation == 1
+            && match (self.sample_format, self.bits_per_sample) {
+                (3, 32) => oversized || pixels > 130_000_000,
+                (1, 8 | 16) => oversized,
+                _ => false,
+            }
+    }
+
+    /// A large raw scalar strip can be read in bands without decompressing
     /// preceding rows. Only repartition tightly contiguous data, after
     /// validating every physical strip (including a short last one).
     pub(crate) fn split_raw_preview_bands(&mut self) {
         if self.compression != 1
             || self.predictor != 1
             || self.is_tiled()
-            || self.channels != 1
-            || self.bits_per_sample != 32
-            || self.sample_format != 3
-            || self.photometric_interpretation != 1
+            || !self.needs_scalar_preview()
             || self.orientation != 1
             || self.planar_configuration != 1
             || self.rows_per_strip == 0
             || self.width == 0
             || self.width > 8_000_000
-            || u64::from(self.width) * u64::from(self.height) <= 130_000_000
             || self.height.div_ceil(self.rows_per_strip) as usize != self.offsets.len()
             || self.counts.len() != self.offsets.len()
         {
             return;
         }
-        let row_bytes = u64::from(self.width) * 4;
+        let row_bytes = u64::from(self.width) * u64::from(self.bits_per_sample / 8);
         let first = self.offsets[0];
         let mut next = first;
         for (i, (&offset, &count)) in self.offsets.iter().zip(&self.counts).enumerate() {
@@ -1717,13 +1731,14 @@ impl FloatStripPlan {
             (self.rows_per_strip as usize).min(self.height as usize - first)
         }
     }
-    pub(crate) fn codec_info(&self) -> BlockCodecInfo {
+    pub(crate) fn codec_info(&self, width: usize, rows: usize) -> BlockCodecInfo {
         BlockCodecInfo {
             bits_per_sample: self.bits_per_sample,
             sample_format: self.sample_format,
             little_endian: self.little_endian,
             lerc_additional_compression: self.lerc_additional_compression,
             ycbcr: self.photometric_interpretation == 6,
+            jpeg_extent: Some((width, rows)),
             jpeg_tables: self.jpeg_tables.clone(),
         }
     }
@@ -2016,7 +2031,7 @@ pub(crate) fn decode_block_rows(
             plan.compression,
             expected,
             "Strip decode",
-            Some(&plan.codec_info()),
+            Some(&plan.codec_info(block_width, rows)),
         )?;
         owned.get_mut(..expected).ok_or_else(|| {
             DecodeError::new("Strip decode: strip shorter than its declared geometry")
@@ -2749,7 +2764,15 @@ pub(crate) fn try_decode_planned_blocks(
     if !matches!(photometric_interpretation, 1 | 2) {
         return Ok(None);
     }
-    if !matches!(compression, 5 | 8 | 32946 | 32773 | 50000) {
+    // Large JPEG strips can exceed the underlying decoder's default side
+    // limit. Use the same TIFF-bounded JPEG path as regions and previews.
+    let large_jpeg = compression == 7
+        && width.max(height) > 16_384
+        && matches!((photometric_interpretation, channels), (1, 1) | (2, 3))
+        && bits_per_sample == 8
+        && predictor == 1
+        && planar_configuration == 1;
+    if !large_jpeg && !matches!(compression, 5 | 8 | 32946 | 32773 | 50000) {
         return Ok(None);
     }
     // Alpha is the only extra sample the `tiff` crate keeps; anything else is

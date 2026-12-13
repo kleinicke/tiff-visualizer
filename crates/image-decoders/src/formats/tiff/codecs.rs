@@ -132,6 +132,27 @@ pub(crate) fn build_jpeg(tables: Option<&[u8]>, strip: &[u8]) -> Vec<u8> {
     }
 }
 
+/// A short, wide TIFF strip can exceed JPEG's default side limit without
+/// having many pixels. Bound each axis by the actual TIFF block geometry.
+pub(super) fn jpeg_decoder(
+    jpeg: &[u8],
+    extent: Option<(usize, usize)>,
+) -> zune_jpeg::JpegDecoder<Cursor<&[u8]>> {
+    let mut decoder = zune_jpeg::JpegDecoder::new(Cursor::new(jpeg));
+    if let Some((width, rows)) = extent {
+        let options = decoder.options();
+        // Preserve the decoder's overall pixel ceiling even for a
+        // corrupt IFD claiming an oversized block in both dimensions.
+        if (width > options.max_width() || rows > options.max_height())
+            && width.saturating_mul(rows)
+                <= options.max_width().saturating_mul(options.max_height())
+        {
+            decoder.set_options(options.set_max_width(width).set_max_height(rows));
+        }
+    }
+    decoder
+}
+
 /// Decode a JPEG-compressed YCbCr TIFF (compression 7, photometric 6) by
 /// decoding each strip's JPEG directly with zune-jpeg. The tiff crate applies a
 /// second YCbCr->RGB conversion on top of zune-jpeg's already-RGB output, which
@@ -147,7 +168,6 @@ pub(crate) fn decode_jpeg_ycbcr(
     page_index: u32,
 ) -> Result<TiffResult, DecodeError> {
     use tiff::tags::Tag;
-    use zune_jpeg::JpegDecoder;
 
     if decoder.get_tag_u64_vec(Tag::TileOffsets).is_ok() {
         return decode_jpeg_ycbcr_tiled(data, width, height, orientation, page_index);
@@ -163,6 +183,10 @@ pub(crate) fn decode_jpeg_ycbcr(
 
     let mut rgb: Vec<u8> = Vec::with_capacity((width as usize).saturating_mul(height as usize) * 3);
     let mut channels = 3u32;
+    let rows = decoder
+        .get_tag_u32(Tag::RowsPerStrip)
+        .unwrap_or(height)
+        .min(height);
     for (off, cnt) in offsets.iter().zip(counts.iter()) {
         let start = *off as usize;
         let end = start.saturating_add(*cnt as usize);
@@ -170,7 +194,7 @@ pub(crate) fn decode_jpeg_ycbcr(
             return Err(DecodeError::new("JPEG: strip byte range out of bounds"));
         }
         let jpeg = build_jpeg(tables.as_deref(), &data[start..end]);
-        let mut jd = JpegDecoder::new(Cursor::new(jpeg));
+        let mut jd = jpeg_decoder(&jpeg, Some((width as usize, rows as usize)));
         let px = jd
             .decode()
             .map_err(|e| DecodeError::new(format!("JPEG decode failed: {:?}", e)))?;

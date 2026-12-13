@@ -22,6 +22,13 @@ async function main() {
 		post({ type: 'rawRegion', token: 'old', id, bytes: new Uint8Array(8) });
 		post({ type: 'rawRegion', token: 'raw', id, bytes });
 		assert.deepEqual(await pending, Float32Array.of(-0, NaN));
+		for (const bits of [8, 16]) {
+			const samples = readPushedRegion('raw', rect, undefined, bits);
+			const values = bits === 8 ? [9, 255] : [9, 0, 255, 255];
+			const bytes = Uint8Array.of(0, ...values).subarray(1);
+			post({ type: 'rawRegion', token: 'raw', id: requests.pop().id, bytes });
+			assert.deepEqual(await samples, Float32Array.of(9, 2 ** bits - 1));
+		}
 		const controller = new AbortController();
 		const cancelled = readPushedRegion('raw', rect, controller.signal);
 		controller.abort();

@@ -70,7 +70,7 @@ async function main() {
         const reader = new png.Reader();
         reader.settingsManager = { settings: {} };
         reader._postFormatInfo = () => {};
-        await reader._processWithNativeAPI('image.png', undefined, sourceChannels);
+        await reader._processWithNativeAPI('image.png', { encodedChannels: sourceChannels });
         assert.deepEqual(loadedImage.listeners, {}, 'native load and error listeners released');
         assert.equal(reader.getColorAtPixel(1, 0, 2, 1), expected);
         assert.equal(reader._lastRaw.channels, 4, 'canvas storage stride stays RGBA');
