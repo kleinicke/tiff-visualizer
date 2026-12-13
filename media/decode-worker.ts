@@ -30,7 +30,7 @@ import initTiffWasm, { decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, deco
 // retry path after the core container parser identifies it.
 import initJxlWasm, { decode_jxl_fast } from './wasm/jxl-wasm.js';
 import initCodecWasm, { czi_layout as codec_czi_layout, czi_region_plan as codec_czi_region_plan, decode_czi_region as codec_decode_czi_region } from './wasm/codec-wasm.js';
-import { decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeFitsWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm } from './modules/wasm-decoders.js';
+import { takeTiffRegion, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeFitsWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm } from './modules/wasm-decoders.js';
 import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTiffPlan } from './modules/tiff-parallel-policy.js';
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
 
@@ -368,15 +368,7 @@ async function decodeTiffRegion(buffer: ArrayBuffer, options: Record<string, any
 			Number(rect.width || 0),
 			Number(rect.height || 0),
 		);
-	return {
-		width: Number(region.width),
-		height: Number(region.height),
-		channels: Number(region.channels),
-		bitsPerSample: Number(region.bits_per_sample),
-		sampleFormat: Number(region.sample_format),
-		blocksDecoded: Number(region.blocks_decoded),
-		data: region.take_data_as_f32() as Float32Array,
-	};
+	return takeTiffRegion(region);
 }
 
 /**

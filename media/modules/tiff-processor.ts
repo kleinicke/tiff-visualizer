@@ -4,6 +4,7 @@ import { mirrorWhiteIsZero } from './white-is-zero.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, packFloatRgb24, packRgb24 } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
+import { takeTiffRegion } from './wasm-decoders.js';
 import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
 import { readResponseAsStream, tiffMetadataBytes } from './tiff-stream-prefix.js';
@@ -2058,15 +2059,7 @@ export class TiffProcessor {
 				}
 				const region = wasm.decode_tiff_region(
 					new Uint8Array(buffer), pageIndex, rect.x, rect.y, rect.width, rect.height);
-				resolveResult({
-					width: Number(region.width),
-					height: Number(region.height),
-					channels: Number(region.channels),
-					bitsPerSample: Number(region.bits_per_sample),
-					sampleFormat: Number(region.sample_format),
-					blocksDecoded: Number(region.blocks_decoded),
-					data: region.take_data_as_f32() as Float32Array,
-				});
+				resolveResult(takeTiffRegion(region));
 			} catch {
 				resolveResult(null);
 			}

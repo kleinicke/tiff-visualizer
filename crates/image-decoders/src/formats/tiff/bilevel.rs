@@ -187,10 +187,12 @@ impl BilevelPlan {
     /// The page shrunk by `reduction`, each pixel the average of the source
     /// pixels it covers, with the smallest and largest source value.
     ///
-    /// Black runs go straight into the cells they cover: a long run adds to
-    /// its first and last cell and to a difference array between them, so the
-    /// cost follows the number of runs, not the number of pixels.
+    /// Each run updates just its two boundaries in a difference array,
+    /// regardless of how many output cells it covers.
     pub fn overview(&self, data: &[u8], reduction: u32) -> Result<(Vec<u8>, u8, u8), DecodeError> {
+        if reduction == 0 {
+            return Err(DecodeError::new("CCITT: invalid overview reduction"));
+        }
         let mut overview = Overview::new(self, reduction);
         let across = self.width.div_ceil(self.block_width);
         for block_row in 0..self.height.div_ceil(self.block_height) {
@@ -233,11 +235,9 @@ struct Overview {
     cells_high: u32,
     white: u8,
     black: u8,
-    /// Black pixels counted directly per cell, for a window of output lines.
-    direct: Vec<u32>,
-    /// Range additions: `+n` where a run covers cells from here on, `-n` where
-    /// it stops.
-    spans: Vec<i32>,
+    /// Differences in black pixel count between adjacent cells, plus two
+    /// spare entries for a run ending exactly at the right image edge.
+    deltas: Vec<i64>,
     touched: Vec<bool>,
     /// The first output line of the window.
     first_line: u32,
@@ -252,13 +252,17 @@ impl Overview {
     fn new(plan: &BilevelPlan, reduction: u32) -> Self {
         let cells_wide = plan.width.div_ceil(reduction) as usize;
         let cells_high = plan.height.div_ceil(reduction);
-        let window = plan.block_height.div_ceil(reduction) as usize + 2;
+        let window = plan.block_height.min(plan.height).div_ceil(reduction) as usize + 2;
         let white = plan.coding.zero_sample();
         let black = 255 - white;
-        let area = reduction * reduction;
-        let lut = (0..=area)
-            .map(|b| Self::average(white, black, b, area))
-            .collect();
+        let area = u64::from(reduction).pow(2);
+        let lut = if area <= 65536 {
+            (0..=area)
+                .map(|b| Self::average(white, black, b, area))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             width: plan.width,
             height: plan.height,
@@ -267,8 +271,7 @@ impl Overview {
             cells_high,
             white,
             black,
-            direct: vec![0; cells_wide * window],
-            spans: vec![0; cells_wide * window],
+            deltas: vec![0; (cells_wide + 2) * window],
             touched: vec![false; window],
             first_line: 0,
             lut,
@@ -279,8 +282,8 @@ impl Overview {
     }
 
     /// The rounded mean of `black_count` black and the rest white pixels.
-    fn average(white: u8, black: u8, black_count: u32, area: u32) -> u8 {
-        let sum = u32::from(black) * black_count + u32::from(white) * (area - black_count);
+    fn average(white: u8, black: u8, black_count: u64, area: u64) -> u8 {
+        let sum = u64::from(black) * black_count + u64::from(white) * (area - black_count);
         // An average of values up to 255 fits a byte.
         u8::try_from((sum + area / 2) / area).unwrap_or(u8::MAX)
     }
@@ -290,7 +293,7 @@ impl Overview {
     fn add_row(&mut self, y: u32, left: u32, columns: u32, changes: &[u32]) {
         let reduction = self.reduction;
         let slot = (y / reduction - self.first_line) as usize;
-        let base = slot * self.cells_wide;
+        let base = slot * (self.cells_wide + 2);
         let mut black_total = 0;
         for run in changes.chunks(2) {
             let start = run[0];
@@ -300,18 +303,16 @@ impl Overview {
             let end = run.get(1).map_or(columns, |&end| end.min(columns));
             black_total += end - start;
             let (start, end) = (left + start, left + end);
-            let (first, last) = (start / reduction, (end - 1) / reduction);
-            let (cell, last_cell) = (base + first as usize, base + last as usize);
-            if first == last {
-                self.direct[cell] += end - start;
-            } else {
-                self.direct[cell] += (first + 1) * reduction - start;
-                self.direct[last_cell] += end - last * reduction;
-                if last > first + 1 {
-                    self.spans[cell + 1] += reduction.cast_signed();
-                    self.spans[last_cell] -= reduction.cast_signed();
-                }
-            }
+            // At a boundary x, the remaining pixels of the cell change
+            // now and the rest at the next cell. The end undoes the start.
+            let first = base + (start / reduction) as usize;
+            let last = base + (end / reduction) as usize;
+            let from = i64::from(start % reduction);
+            let to = i64::from(end % reduction);
+            self.deltas[first] += i64::from(reduction) - from;
+            self.deltas[first + 1] += from;
+            self.deltas[last] -= i64::from(reduction) - to;
+            self.deltas[last + 1] -= to;
         }
         if black_total > 0 {
             self.touched[slot] = true;
@@ -323,7 +324,7 @@ impl Overview {
     /// Write out the output line in window slot `slot`.
     fn emit(&mut self, slot: usize) {
         let line = self.first_line + u32::try_from(slot).unwrap_or(u32::MAX);
-        let (wide, base) = (self.cells_wide, slot * self.cells_wide);
+        let (wide, base) = (self.cells_wide, slot * (self.cells_wide + 2));
         let row = line as usize * wide;
         let out = &mut self.out[row..row + wide];
         if !self.touched[slot] {
@@ -333,28 +334,27 @@ impl Overview {
         let reduction = self.reduction;
         let tall = reduction.min(self.height - line * reduction);
         // Cells narrower or shorter than a whole one divide by their own area.
-        let whole = if tall == reduction && self.width.is_multiple_of(reduction) {
-            wide
-        } else if tall == reduction {
-            wide - 1
+        let whole = if tall == reduction && !self.lut.is_empty() {
+            (self.width / reduction) as usize
         } else {
             0
         };
-        let direct = &mut self.direct[base..base + wide];
-        let spans = &mut self.spans[base..base + wide];
-        let mut covered = 0i32;
-        let cells = (0..wide).map(|cell| u32::try_from(cell).unwrap_or(u32::MAX));
-        for (cell, ((out, direct), span)) in cells.zip(out.iter_mut().zip(direct).zip(spans)) {
-            covered += *span;
-            let count = (direct.cast_signed() + covered).cast_unsigned();
-            *out = if (cell as usize) < whole {
-                self.lut[count as usize]
-            } else {
-                let columns = reduction.min(self.width - cell * reduction);
-                Self::average(self.white, self.black, count, columns * tall)
-            };
-            *direct = 0;
-            *span = 0;
+        let deltas = &self.deltas[base..base + wide];
+        let mut count = 0i64;
+        for (pixel, delta) in out[..whole].iter_mut().zip(deltas) {
+            count += *delta;
+            *pixel = self.lut[usize::try_from(count).unwrap()];
+        }
+        for cell in whole..wide {
+            count += deltas[cell];
+            let column = u32::try_from(cell).unwrap_or(u32::MAX);
+            let columns = reduction.min(self.width - column * reduction);
+            out[cell] = Self::average(
+                self.white,
+                self.black,
+                count.cast_unsigned(),
+                u64::from(columns) * u64::from(tall),
+            );
         }
         self.touched[slot] = false;
     }
@@ -372,14 +372,16 @@ impl Overview {
             self.emit(slot);
         }
         if emitted > 0 {
-            let wide = self.cells_wide;
-            let slots = self.touched.len();
-            self.direct.copy_within(emitted * wide.., 0);
-            self.spans.copy_within(emitted * wide.., 0);
-            self.touched.copy_within(emitted.., 0);
-            self.direct[(slots - emitted) * wide..].fill(0);
-            self.spans[(slots - emitted) * wide..].fill(0);
-            self.touched[slots - emitted..].fill(false);
+            // Only the last, partial output line can span block rows.
+            let stride = self.cells_wide + 2;
+            let keep = usize::from(bottom != self.height && !bottom.is_multiple_of(self.reduction));
+            if keep != 0 {
+                self.deltas
+                    .copy_within(emitted * stride..(emitted + 1) * stride, 0);
+                self.touched[0] = self.touched[emitted];
+            }
+            self.deltas[keep * stride..].fill(0);
+            self.touched[keep..].fill(false);
             self.first_line = complete;
         }
     }
@@ -444,7 +446,7 @@ mod tests {
                 }
             }
 
-            for reduction in [2u32, 3, 8] {
+            for reduction in [2u32, 3, 4, 8, 257, 65536] {
                 let (pixels, min, max) = plan.overview(&data, reduction).expect(name);
                 let step = reduction as usize;
                 let columns = width.div_ceil(step);

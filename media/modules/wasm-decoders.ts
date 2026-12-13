@@ -415,3 +415,18 @@ export function decodeNumpySelectedWithWasm(
     return assembleDecoded<Float32Array | Uint8Array | Uint16Array>(
         decode(JSON.stringify(options)), 'npy', context, startedAt);
 }
+
+/** Copy the owned samples out once and release the small WASM result too. */
+export function takeTiffRegion(region: any) {
+	try {
+		return {
+			width: Number(region.width),
+			height: Number(region.height),
+			channels: Number(region.channels),
+			bitsPerSample: Number(region.bits_per_sample),
+			sampleFormat: Number(region.sample_format),
+			blocksDecoded: Number(region.blocks_decoded),
+			data: region.take_data_as_f32() as Float32Array,
+		};
+	} finally { region.free(); }
+}

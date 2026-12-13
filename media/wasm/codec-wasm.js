@@ -4314,9 +4314,8 @@ const TiffRegionDecoderFinalization = (typeof FinalizationRegistry === 'undefine
 /**
  * A TIFF source retained inside WebAssembly for repeated viewport reads.
  *
- * Passing `&[u8]` through wasm-bindgen copies the source into linear memory.
- * Keeping that copy here makes the cost occur once when an image is opened,
- * rather than once per tile (which is prohibitive for large local COGs).
+ * Taking ownership of the binding's Vec avoids a second full-source copy.
+ * The retained source also reuses the current page's parsed block index.
  */
 export class TiffRegionDecoder {
 

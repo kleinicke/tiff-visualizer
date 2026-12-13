@@ -629,33 +629,41 @@ pub fn decode_tiff_region(
 
 /// A TIFF source retained inside WebAssembly for repeated viewport reads.
 ///
-/// Passing `&[u8]` through wasm-bindgen copies the source into linear memory.
-/// Keeping that copy here makes the cost occur once when an image is opened,
-/// rather than once per tile (which is prohibitive for large local COGs).
+/// Taking ownership of the binding's Vec avoids a second full-source copy.
+/// The retained source also reuses the current page's parsed block index.
 #[wasm_bindgen]
 pub struct TiffRegionDecoder {
-    data: Vec<u8>,
+    source: core::TiffRegionSource,
 }
 
 #[wasm_bindgen]
 impl TiffRegionDecoder {
     #[wasm_bindgen(constructor)]
-    pub fn new(data: &[u8]) -> Self {
+    pub fn new(data: Vec<u8>) -> Self {
         prepare();
         Self {
-            data: data.to_vec(),
+            source: core::TiffRegionSource::new(data),
         }
     }
 
     pub fn decode(
-        &self,
+        &mut self,
         page_index: u32,
         x: u32,
         y: u32,
         width: u32,
         height: u32,
     ) -> Result<TiffRegionJs, JsValue> {
-        core::decode_tiff_region(&self.data, page_index, x, y, width, height)
+        self.source
+            .decode(
+                page_index,
+                core::TiffRegion {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+            )
             .map(|inner| TiffRegionJs { inner })
             .map_err(js_error)
     }

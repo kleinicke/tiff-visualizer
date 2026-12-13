@@ -70,6 +70,69 @@ pub struct TiffRegionResult {
     pub blocks_decoded: u32,
 }
 
+/// The parsed block index for one page. It contains owned metadata only.
+/// The compressed bytes stay in a single buffer for the life of the source.
+pub(crate) enum PagePlan {
+    Fax(super::bilevel::BilevelPlan),
+    Raster(FloatStripPlan),
+}
+
+impl PagePlan {
+    pub(crate) fn read(data: &[u8], page_index: u32) -> Result<Self, DecodeError> {
+        if let Some(plan) = super::bilevel::bilevel_plan(data, page_index) {
+            return Ok(Self::Fax(plan));
+        }
+        super::float_strip_plan_for_page(data, page_index)
+            .map(Self::Raster)
+            .ok_or_else(|| {
+                DecodeError::new("Region decode: this file's layout is decoded as a whole image")
+            })
+    }
+
+    pub(crate) fn decode(
+        &self,
+        data: &[u8],
+        region: TiffRegion,
+    ) -> Result<TiffRegionResult, DecodeError> {
+        match self {
+            Self::Fax(plan) => plan.region(data, region),
+            Self::Raster(plan) => decode_region(data, plan, region),
+        }
+    }
+}
+
+/// A local TIFF retained across viewport requests. Keep only the most recent
+/// page's index so navigating a stack does not accumulate block tables.
+pub struct TiffRegionSource {
+    data: Vec<u8>,
+    cached: Option<(u32, PagePlan)>,
+}
+
+impl TiffRegionSource {
+    #[must_use]
+    pub fn new(data: Vec<u8>) -> Self {
+        Self { data, cached: None }
+    }
+
+    /// # Errors
+    /// The page is unsupported, the rectangle is outside it or a block is invalid.
+    pub fn decode(
+        &mut self,
+        page_index: u32,
+        region: TiffRegion,
+    ) -> Result<TiffRegionResult, DecodeError> {
+        let plan = match &mut self.cached {
+            Some((index, plan)) if *index == page_index => plan,
+            cache => {
+                &mut cache
+                    .insert((page_index, PagePlan::read(&self.data, page_index)?))
+                    .1
+            }
+        };
+        plan.decode(&self.data, region)
+    }
+}
+
 /// Whether a page can be decoded a region at a time. Cheap: reads the IFD only.
 pub fn region_decode_supported(plan: &FloatStripPlan) -> bool {
     plan.planar_configuration == 1

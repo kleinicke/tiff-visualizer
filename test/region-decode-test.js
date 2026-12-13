@@ -139,12 +139,16 @@ async function main() {
 		const bytes = new Uint8Array(fs.readFileSync(path.join(samplesDir, 'cog_2band_pyramid.tif')));
 		const expectedA = wasm.decode_tiff_region(bytes, 0, 5, 5, 1, 1).take_data_as_f32();
 		const expectedB = wasm.decode_tiff_region(bytes, 0, 130, 130, 2, 2).take_data_as_f32();
+		const expectedOverview = wasm.decode_tiff_region(bytes, 1, 10, 10, 20, 20).take_data_as_f32();
 		const decoder = new wasm.TiffRegionDecoder(bytes);
 		bytes.fill(0);
 		const actualA = decoder.decode(0, 5, 5, 1, 1).take_data_as_f32();
 		const actualB = decoder.decode(0, 130, 130, 2, 2).take_data_as_f32();
 		assert.deepStrictEqual(Array.from(actualA), Array.from(expectedA));
 		assert.deepStrictEqual(Array.from(actualB), Array.from(expectedB));
+		assert.deepStrictEqual(decoder.decode(1, 10, 10, 20, 20).take_data_as_f32(), expectedOverview);
+		assert.throws(() => decoder.decode(1000, 0, 0, 1, 1));
+		assert.deepStrictEqual(decoder.decode(0, 5, 5, 1, 1).take_data_as_f32(), expectedA);
 		decoder.free();
 		console.log('✅ Repeated local regions reuse one WASM-owned TIFF source');
 	}

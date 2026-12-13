@@ -345,11 +345,26 @@ pub(crate) fn decode(
         };
     match scheme {
         Scheme::Group4 => loop {
-            if bits.has(24) && bits.peek(24) == EOFB {
-                break;
-            }
             if out.ends.len() == rows as usize || bits.at_end() {
                 break;
+            }
+            let prefix = bits.peek(24);
+            if prefix == EOFB && bits.has(24) {
+                break;
+            }
+            // Each vertical-zero code (1) copies the next reference change.
+            // One more advances to the right edge, completing an identical
+            // row. The zero-padded lookahead cannot invent a missing 1.
+            let ones = (prefix << 8).leading_ones() as usize;
+            if !byte_aligned && ones > reference.len() {
+                let width = reference.len() + 1;
+                let repeats = (ones / width).min(rows as usize - out.ends.len());
+                bits.pos += repeats * width;
+                for _ in 0..repeats {
+                    out.changes.extend_from_slice(&reference);
+                    out.ends.push(out.changes.len());
+                }
+                continue;
             }
             line_2d(&mut bits, columns, &reference, &mut cur)?;
             finish_row(&mut out, &mut bits, &mut cur, &mut reference);
@@ -614,3 +629,41 @@ const MODE_CODES: [Code; 9] = [
     (7, 6, 0b000010),  // Vertical_L2
     (8, 7, 0b0000010), // Vertical_L3
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::{decode, Scheme};
+
+    #[test]
+    fn group4_vertical_zero_copies_stop_at_markers_and_row_limits() {
+        // 27 white rows, a horizontal pair (white 0, black 8), then
+        // 31 copies of that black row with a transition at column zero.
+        let bits = format!(
+            "{}00100110101000101{}000000000001000000000001",
+            "1".repeat(27),
+            "11".repeat(31)
+        );
+        let mut bytes = vec![0u8; bits.len().div_ceil(8)];
+        for (i, bit) in bits.bytes().enumerate() {
+            bytes[i / 8] |= (bit - b'0') << (7 - i % 8);
+        }
+        for lsb in [false, true] {
+            if lsb {
+                for byte in &mut bytes {
+                    *byte = byte.reverse_bits();
+                }
+            }
+            for limit in [1, 23, 24, 27, 28, 29, 59, 100] {
+                let rows = decode(&bytes, lsb, 8, limit, Scheme::Group4, false).unwrap();
+                assert_eq!(rows.len(), limit.min(59) as usize);
+                for i in 0..rows.len() {
+                    let expected: &[u32] = if i < 27 { &[] } else { &[0] };
+                    assert_eq!(rows.row(i), expected);
+                }
+            }
+        }
+        // No bits in the decoder's lookahead padding may become extra rows.
+        let white = decode(&[0xff], false, 8, 24, Scheme::Group4, false).unwrap();
+        assert_eq!(white.len(), 8);
+    }
+}

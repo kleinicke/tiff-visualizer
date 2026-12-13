@@ -38,7 +38,7 @@ mod pipeline;
 #[cfg(any(feature = "tiff", feature = "exr", feature = "png", feature = "hdr"))]
 mod time;
 #[cfg(feature = "tiff")]
-pub use formats::tiff::region::{TiffRegion, TiffRegionResult};
+pub use formats::tiff::region::{TiffRegion, TiffRegionResult, TiffRegionSource};
 pub use pipeline::stats;
 
 #[cfg(feature = "czi")]
@@ -1086,13 +1086,7 @@ pub fn decode_tiff_region(
         width,
         height,
     };
-    if let Some(plan) = formats::tiff::bilevel::bilevel_plan(data, page_index) {
-        return plan.region(data, region);
-    }
-    let plan = formats::tiff::float_strip_plan_for_page(data, page_index).ok_or_else(|| {
-        DecodeError::new("Region decode: this file's layout is decoded as a whole image")
-    })?;
-    formats::tiff::region::decode_region(data, &plan, region)
+    formats::tiff::region::PagePlan::read(data, page_index)?.decode(data, region)
 }
 
 /// Images above either limit cannot be drawn on one browser canvas.
