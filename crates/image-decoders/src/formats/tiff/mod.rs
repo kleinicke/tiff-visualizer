@@ -1337,10 +1337,22 @@ mod tests {
         tiff.extend_from_slice(&0u32.to_le_bytes());
         tiff.extend_from_slice(&encoded);
 
+        assert!(crate::tiff_float_strip_plan(&tiff).is_none());
+        assert!(!crate::tiff_region_decode_available(&tiff, 0));
         let decoded = decode_tiff_impl(&tiff, true, 0).unwrap();
         assert_eq!(decoded.data, pixels);
         assert!(decoded.all_tags_json.contains("\"name\":\"FillOrder\""));
         assert!(decoded.all_tags_json.contains("\"value\":\"2\""));
+
+        // Native typed views of an uncompressed strip would otherwise
+        // expose the bit-reversed stored bytes.
+        tiff[10 + 3 * 12 + 8..10 + 3 * 12 + 10].copy_from_slice(&1u16.to_le_bytes());
+        tiff[10 + 9 * 12 + 8..10 + 9 * 12 + 12]
+            .copy_from_slice(&(pixels.len() as u32).to_le_bytes());
+        tiff.remove(data_offset as usize);
+        assert!(crate::tiff_float_strip_plan(&tiff).is_none());
+        let raw = decode_tiff_impl(&tiff, true, 0).unwrap();
+        assert_eq!(raw.data, pixels);
     }
 
     /// Tiled CCITT pages (written by libtiff's `tiffcp -t -w 256 -l 256`,

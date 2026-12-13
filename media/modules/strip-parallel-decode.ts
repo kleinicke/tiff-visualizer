@@ -284,9 +284,9 @@ function detailPlan(plan: any, offsets: Float64Array, counts: Float64Array) {
 }
 
 /**
- * Decode one independent stored block for a generated overview of page zero.
+ * Decode a tile or a bounded run of strips for a generated overview of page zero.
  * The worker returns only the requested crop, including for single-pixel picks.
- * Requests crossing block boundaries use the general region decoder.
+ * Requests crossing tile boundaries use the general region decoder.
  */
 export async function tryParallelTiffDetail(
 	buffer: ArrayBuffer, wasm: any,
@@ -315,15 +315,23 @@ export async function tryParallelTiffDetail(
 	const column = Math.floor(rect.x / width);
 	const row = Math.floor(rect.y / height);
 	const crop = { ...rect, x: rect.x % width, y: rect.y % height };
-	if (crop.x + crop.width > width || crop.y + crop.height > height) { return null; }
+	if (crop.x + crop.width > width || (job.tileWidth && crop.y + crop.height > height)) { return null; }
+	const blocks = Math.ceil((crop.y + crop.height) / height);
+	if (blocks > 1 && blocks * width * height > 8_000_000) { return null; }
 	const index = row * Math.ceil(job.width / width) + column;
+	let packedLength = 0;
+	for (let i = index; i < index + blocks; i++) {
+		const offset = offsets[i], count = counts[i];
+		if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(count) || offset < 0 || count < 0
+			|| (!count && !job.tileWidth) || count > 0xffffffff || offset + count > buffer.byteLength) { return null; }
+		packedLength += count;
+		if (blocks > 1 && packedLength > 64 * 1024 * 1024) { return null; }
+	}
 	const offset = offsets[index], count = counts[index];
-	if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(count) || offset < 0 || count < 0
-		|| (!count && !job.tileWidth) || count > 0xffffffff || offset + count > buffer.byteLength) { return null; }
 	// A raw pixel has a known byte address. Copy only the requested rows
 	// into a standalone result so neither the cache nor a transfer can
 	// mutate or detach the original file. Byte copies preserve NaN payloads.
-	if (job.compression === 1 && job.predictor === 1 && job.littleEndian &&
+	if (blocks === 1 && job.compression === 1 && job.predictor === 1 && job.littleEndian &&
 		job.photometricInterpretation === 1 && new Uint8Array(Uint16Array.of(1).buffer)[0] === 1 &&
 		count === width * (job.tileWidth ? height : Math.min(height, job.height - row * height)) * 4) {
 		const bytes = new Uint8Array(buffer);
@@ -340,19 +348,18 @@ export async function tryParallelTiffDetail(
 	try {
 		const activePool = await tiffPool(job.compression, 4, detailPool);
 		if (!activePool || signal?.aborted) { return null; }
-		const blob = buffer.slice(offset, offset + count);
-		const rangeCounts = new Uint32Array([count]);
+		const { blob, rangeCounts } = packTiffRange(new Uint8Array(buffer), offsets, counts, index, index + blocks);
 		// A tile includes its padded edge pixels. Decode it as a one-tile
 		// image so the normal Rust path also handles sparse tiles.
 		const layout = job.tileWidth ? { ...job, width, height, rowsPerStrip: height, blocksAcross: 1 } : job;
 		const part = await activePool.run({ ...layout, crop, raw: true,
-			firstStrip: job.tileWidth ? 0 : row, blob, counts: rangeCounts.buffer },
-			[blob, rangeCounts.buffer], nextDetailWorker++);
+			firstStrip: job.tileWidth ? 0 : row, blob: blob.buffer, counts: rangeCounts.buffer },
+			[blob.buffer, rangeCounts.buffer], nextDetailWorker++);
 		if (signal?.aborted) { return null; }
 		if (part.samples?.length !== rect.width * rect.height * job.channels) { return null; }
 		return { width: rect.width, height: rect.height, channels: job.channels,
 			bitsPerSample: job.bitsPerSample, sampleFormat: job.sampleFormat,
-			blocksDecoded: 1, data: part.samples };
+			blocksDecoded: blocks, data: part.samples };
 	} catch (error) {
 		console.warn('[DetailPool] Strip failed, using region decoder:', error);
 		return null;

@@ -23,6 +23,7 @@ const root = path.join(__dirname, '..');
 		'uncompressed float32 rasters still benefit from parallel conversion');
 	const gray = { ...eligible(80), width: 5120, height: 5120, channels: 1, sample_format: 1,
 		bits_per_sample: 8, orientation: 1 };
+	assert.equal(policy.shouldUseParallelTiffPlan({ ...gray, compression: 32773 }), false, 'whole PackBits');
 	for (const compression of [5, 7, 8, 32946]) {
 		const plan = { ...gray, compression };
 		assert.equal(policy.shouldUseParallelTiffPlan(plan, 150000), false, 'compact gray LZW/JPEG/Deflate');

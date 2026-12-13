@@ -66,6 +66,10 @@ export function shouldUseParallelTiffPlan(plan: any, encodedBytes = Infinity): b
 	const units = Number(plan?.strip_count || 0);
 	const width = Number(plan?.width || 0);
 	const height = Number(plan?.height || 0);
+	// PackBits expands literals and runs directly into the destination.
+	// Keep whole images on one worker. Bounded previews and detail use
+	// their separate block paths and never allocate the full raster.
+	if (plan?.compression === 32773) { return false; }
 	// Raw unsigned 8/16-bit strips are memory copies, not CPU-bound decode.
 	// In the warm Node candidate benchmark on the same 4032x3024 RGB8 file, a
 	// pool was 33ms versus 8ms for the whole-image worker. Float32 is deliberately

@@ -295,20 +295,32 @@ export function scenePageDirectory(directory: TiffPageEntry[]): TiffPageEntry[] 
 	if (!base || !full) { return directory; }
 	const stripped = full.blockWidth === full.width;
 	if (!stripped && base.lineArt) { return directory; }
+	// A strip can be just one row, or an odd row count that never
+	// coincides with a half-scale boundary by itself. Combine complete
+	// adjacent strips to align display pixels and amortize worker dispatch.
+	const detailRows = (reduction: number) => {
+		let rows = full.blockHeight;
+		if (stripped && !base.lineArt) {
+			while (rows % reduction && 2 * rows * full.width <= 8_000_000) { rows *= 2; }
+			while (rows < 64 && 2 * rows * full.width <= 1_048_576) { rows *= 2; }
+		}
+		return rows;
+	};
 	const extra: TiffPageEntry[] = [];
 	for (let reduction = 2; reduction < base.reduction; reduction *= 2) {
-		// Stored blocks must align with the generated display grid.
-		if (full.blockHeight % reduction !== 0 || (!stripped && full.blockWidth % reduction !== 0)) { continue; }
+		const rows = detailRows(reduction);
+		if (rows % reduction !== 0 || (!stripped && full.blockWidth % reduction !== 0)) { continue; }
 		extra.push({ ...full, index: -reduction, parent: full.index, kind: 'overview',
 			generated: true, sourceIndex: full.index, reduction,
 			width: Math.ceil(full.width / reduction), height: Math.ceil(full.height / reduction),
-			blockWidth: Math.ceil(full.blockWidth / reduction), blockHeight: full.blockHeight / reduction });
+			blockWidth: Math.ceil(full.blockWidth / reduction), blockHeight: rows / reduction });
 	}
 	// Decode entire strips, but retain only the horizontal tiles on screen.
 	// A 20480-wide strip otherwise exhausts 32 MP at just 1563 visible rows.
 	return [...directory, ...extra].map(level =>
 		stripped && (level === full || level.sourceIndex !== undefined)
-			? { ...level, blockWidth: Math.min(2048, level.width) } : level);
+			? { ...level, blockWidth: Math.min(2048, level.width),
+				blockHeight: level === full ? detailRows(1) : level.blockHeight } : level);
 }
 
 type DisplayBlock = { x: number, y: number, width: number, height: number };

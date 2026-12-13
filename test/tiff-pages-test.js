@@ -57,6 +57,19 @@ async function main() {
 			}
 		}
 		assert.deepEqual(pages.scenePageDirectory([full]), [full]);
+		for (const rows of [1, 3, 7, 31, 33, 63]) {
+			const stored = { ...full, blockHeight: rows };
+			const grouped = pages.scenePageDirectory([stored, base]);
+			for (const reduction of [1, 2, 4]) {
+				const level = grouped.find(entry => entry.reduction === reduction);
+				assert.ok(level);
+				const sourceRows = level.blockHeight * reduction;
+				assert.equal(sourceRows % rows, 0, 'read whole strips');
+				assert.ok(sourceRows * full.width <= 8_000_000, 'bounded worker memory');
+				if (rows === 1) assert.ok(sourceRows >= 32, 'avoid one request per row');
+			}
+			assert.equal(stored.blockHeight, rows);
+		}
 	}
 
 	// 1. Parsing tolerates absence and rubbish rather than throwing into a load.

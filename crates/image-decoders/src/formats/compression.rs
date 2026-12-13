@@ -3,6 +3,61 @@
 #[cfg(any(feature = "tiff", feature = "czi"))]
 use crate::DecodeError;
 
+/// TIFF compression 32773 and DICOM RLE (PS3.5 Annex G.3) use the
+/// same PackBits packets. Decode directly into the caller's exact-sized
+/// plane, strip or tile. A trailing pad byte is not part of the output.
+#[cfg(any(feature = "tiff", feature = "dicom"))]
+pub(crate) fn unpack_bits(mut src: &[u8], mut dst: &mut [u8]) -> Result<(), &'static str> {
+    while !dst.is_empty() {
+        let (&control, rest) = src.split_first().ok_or("segment ends mid-frame")?;
+        src = rest;
+        if control == 128 {
+            continue;
+        }
+        let count = if control < 128 {
+            control as usize + 1
+        } else {
+            257 - control as usize
+        };
+        let (run, next) = dst
+            .split_at_mut_checked(count)
+            .ok_or("segment decodes to more bytes than the plane holds")?;
+        if control < 128 {
+            let (literal, rest) = src
+                .split_at_checked(count)
+                .ok_or("literal run overruns the segment")?;
+            run.copy_from_slice(literal);
+            src = rest;
+        } else {
+            let (&value, rest) = src
+                .split_first()
+                .ok_or("replicate run overruns the segment")?;
+            run.fill(value);
+            src = rest;
+        }
+        dst = next;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, any(feature = "tiff", feature = "dicom")))]
+#[test]
+fn packbits_bounds_and_padding() {
+    let mut dst = [0; 132];
+    unpack_bits(&[128, 1, 42, 23, 129, 99, 255, 7, 0], &mut dst).unwrap();
+    assert_eq!(&dst[..2], &[42, 23]);
+    assert_eq!(&dst[2..130], &[99; 128]);
+    assert_eq!(&dst[130..], &[7, 7]);
+    let literal: Vec<_> = (0..128).collect();
+    let mut block = vec![127];
+    block.extend_from_slice(&literal);
+    unpack_bits(&block, &mut dst[..128]).unwrap();
+    assert_eq!(&dst[..128], literal);
+    for bad in [&[128][..], &[1, 33], &[255], &[254, 1], &[2, 1, 2, 3]] {
+        assert!(unpack_bits(bad, &mut dst[..2]).is_err());
+    }
+}
+
 /// Decode TIFF-flavoured LZW into exactly the byte count the container's
 /// geometry declares. CZI compression 2 uses the same MSB-first stream and
 /// TIFF code-width transition as TIFF compression 5.

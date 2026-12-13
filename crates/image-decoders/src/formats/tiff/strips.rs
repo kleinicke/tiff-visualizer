@@ -1766,7 +1766,15 @@ pub(crate) fn float_predictor_plan(
     if !matches!(bits_per_sample, 8 | 16 | 32 | 64) {
         return None;
     }
-    // Every codec `decompress_block` implements IN THIS BUILD. LERC and PNG
+    // Plans address original stored bytes. Only the whole-file decoder
+    // normalizes FillOrder=2 before interpreting control bytes and samples.
+    if decoder.get_tag_u32(Tag::FillOrder).unwrap_or(1) != 1 {
+        return None;
+    }
+    if compression == 32773 && predictor != 1 {
+        return None;
+    }
+    // Every codec `decode_block_rows` implements IN THIS BUILD. LERC and PNG
     // hand back typed values rather than the strip's bytes, which is why the
     // plan carries the sample layout they need to re-serialize against.
     //
@@ -1779,6 +1787,7 @@ pub(crate) fn float_predictor_plan(
             | 7
             | 8
             | 32946
+            | 32773
             | 50000
             | 34933
             | 34925
@@ -1938,6 +1947,10 @@ pub(crate) fn decode_block_rows(
     let row_bytes = samples_per_row * bytes_per_sample;
     let expected = rows * row_bytes;
 
+    if plan.compression == 32773 && plan.predictor == 1 {
+        return crate::formats::compression::unpack_bits(block, &mut out[..expected])
+            .map_err(|why| DecodeError::new(format!("TIFF PackBits: {why}")));
+    }
     if plan.compression == 1 && plan.predictor == 1 {
         let bytes = block.get(..expected).ok_or_else(|| {
             DecodeError::new("Strip decode: strip shorter than its declared geometry")
@@ -2675,7 +2688,7 @@ pub(crate) fn try_decode_planned_blocks(
     }
     let tiled = decoder.get_tag_u32(Tag::TileWidth).unwrap_or(0) > 0
         && decoder.get_tag_u32(Tag::TileLength).unwrap_or(0) > 0;
-    if !(matches!(compression, 5 | 8 | 32946) || (tiled && compression == 50000)) {
+    if !(matches!(compression, 5 | 8 | 32946 | 32773) || (tiled && compression == 50000)) {
         return Ok(None);
     }
     // Alpha is the only extra sample the `tiff` crate keeps; anything else is

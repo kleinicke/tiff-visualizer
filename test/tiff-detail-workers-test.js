@@ -24,7 +24,7 @@ class BrowserWorker {
  postMessage(data, transfer) {
   if (data.blob) {
    jobs++;
-   assert.equal(data.blob.byteLength, new Uint32Array(data.counts)[0], 'transfer exactly one compressed strip');
+   assert.equal(data.blob.byteLength, new Uint32Array(data.counts).reduce((a, b) => a + b, 0), 'transfer only the requested compressed strips');
   }
   this.worker.postMessage(data, transfer);
   if (data.blob) afterDispatch?.();
@@ -80,8 +80,17 @@ async function main() {
   const reference = decoder.decode(0, crop.x, crop.y, crop.width, crop.height);
   assert.deepEqual(cropped.data, reference.take_data_as_f32(), file + ': horizontal crop');
   reference.free();
-  assert.equal(await tryParallelTiffDetail(buffer, wasm, { ...rect, height: rect.height + 1 }), null,
-   'cross-strip and out-of-image requests must fall back');
+  assert.equal(await tryParallelTiffDetail(buffer, wasm, { ...rect, height: plan.height + 1 }), null,
+   'out-of-image requests must fall back');
+  if (count > 1 && plan.compression !== 1 && plan.rows_per_strip * plan.width * 2 <= 8_000_000) {
+   // Cross from the penultimate strip into the potentially short final one.
+   const patch = { x: 2, y: (count - 1) * plan.rows_per_strip - 1, width: plan.width - 3, height: 2 };
+   const two = await tryParallelTiffDetail(buffer, wasm, patch);
+   assert.equal(two.blocksDecoded, 2);
+   const full = decoder.decode(0, patch.x, patch.y, patch.width, patch.height);
+   assert.deepEqual(two.data, full.take_data_as_f32(), file + ': two adjacent strips with crop');
+   full.free();
+  }
   if (plan.compression === 1 && plan.predictor === 1 && plan.little_endian) {
    assert.equal(jobs, before, 'a raw crop needs no worker');
    const pick = await tryParallelTiffDetail(buffer, wasm, { x: 1, y: 0, width: 1, height: 1 });

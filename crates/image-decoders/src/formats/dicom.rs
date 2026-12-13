@@ -1058,50 +1058,6 @@ fn check_lossless_jpeg_predictor(encoded: &[u8]) -> Result<(), DecodeError> {
     Ok(())
 }
 
-/// Decode one PackBits-compressed RLE segment (PS3.5 Annex G.3), appending
-/// exactly `expected` bytes.
-///
-/// The control byte is read as a signed value: 0..=127 copies the next n+1
-/// bytes literally, 129..=255 repeats the next byte 257-n times, and 128 is a
-/// no-op. This is the same scheme as TIFF's compression 32773.
-fn unpack_bits(segment: &[u8], expected: usize, out: &mut Vec<u8>) -> Result<(), DecodeError> {
-    let target = out.len() + expected;
-    let mut offset = 0usize;
-    while out.len() < target {
-        let control = *segment
-            .get(offset)
-            .ok_or_else(|| DecodeError::new("DICOM RLE: segment ends mid-frame"))?;
-        offset += 1;
-        if control == 128 {
-            continue;
-        }
-        if control < 128 {
-            let count = control as usize + 1;
-            let end = offset
-                .checked_add(count)
-                .filter(|end| *end <= segment.len())
-                .ok_or_else(|| DecodeError::new("DICOM RLE: literal run overruns the segment"))?;
-            out.extend_from_slice(&segment[offset..end]);
-            offset = end;
-        } else {
-            let count = 257 - control as usize;
-            let value = *segment
-                .get(offset)
-                .ok_or_else(|| DecodeError::new("DICOM RLE: replicate run overruns the segment"))?;
-            offset += 1;
-            out.resize(out.len() + count, value);
-        }
-    }
-    if out.len() > target {
-        // A run may cross the plane boundary only by overrunning it, which
-        // means the segment does not describe this frame.
-        return Err(DecodeError::new(
-            "DICOM RLE: segment decodes to more bytes than the plane holds",
-        ));
-    }
-    Ok(())
-}
-
 /// Decode an RLE Lossless frame (transfer syntax 1.2.840.10008.1.2.5) into
 /// interleaved little-endian samples.
 ///
@@ -1158,8 +1114,9 @@ fn decode_rle_lossless(
                 frame.len()
             )));
         }
-        let mut plane = Vec::with_capacity(pixels);
-        unpack_bits(&frame[start..end], pixels, &mut plane)?;
+        let mut plane = vec![0; pixels];
+        super::compression::unpack_bits(&frame[start..end], &mut plane)
+            .map_err(|why| DecodeError::new(format!("DICOM RLE: {why}")))?;
         planes.push(plane);
     }
 

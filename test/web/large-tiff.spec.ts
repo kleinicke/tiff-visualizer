@@ -207,3 +207,52 @@ test('zooms and picks original samples inside a single 496 MiB raw strip', async
     }).toBe(true);
   }
 });
+
+test('keeps half-scale detail with 31-row PackBits strips', async ({ page }, testInfo) => {
+  test.setTimeout(60_000);
+  const width = 8192, height = 16000, rows = 31;
+  const strips = Math.ceil(height / rows);
+  const header = scalarTiffHeader(width, height, 32, 3);
+  const offset = header.length + strips * 8;
+  const rowBytes = width * 4 / 128 * 2;
+  const bytes = Buffer.alloc(offset + height * rowBytes);
+  bytes.set(header);
+  const entry = (index: number) => 10 + index * 12;
+  bytes.writeUInt16LE(32773, entry(3) + 8);
+  bytes.writeUInt32LE(rows, entry(7) + 8);
+  for (const [index, table] of [[5, header.length], [8, header.length + strips * 4]]) {
+    bytes.writeUInt32LE(strips, entry(index) + 4);
+    bytes.writeUInt32LE(table, entry(index) + 8);
+    for (let i = 0; i < strips; i++) {
+      const first = i * rows;
+      bytes.writeUInt32LE(index === 5 ? offset + first * rowBytes : Math.min(height - first, rows) * rowBytes,
+        table + i * 4);
+    }
+  }
+  // 129 repeats the next byte 128 times. The 1/4 preview sees only
+  // even rows, so picking odd rows must go back to the original strips.
+  bytes.fill(Buffer.concat([Buffer.alloc(rowBytes).fill(Buffer.from([129, 63])),
+    Buffer.alloc(rowBytes).fill(Buffer.from([129, 64]))]), offset);
+  const path = testInfo.outputPath('packbits-31.tif');
+  await writeFile(path, bytes);
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles(path);
+  const scene = page.locator('.pyramid-scene');
+  await expect(scene).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('[data-resolution="preview"]')).toHaveText('1/4');
+  for (const [scale, label] of [[0.45, '1/2'], [0.55, '1:1'], [0.49, '1/2']] as const) {
+    await page.evaluate(value => window.postMessage({ type: 'setScale', scale: value }, '*'), scale);
+    await expect(page.locator('[data-resolution="detail"]')).toHaveText(label, { timeout: 15_000 });
+    await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/, { timeout: 15_000 });
+    await expect(page.locator('[data-resolution="preview"]')).toHaveCount(0);
+    const box = (await scene.boundingBox())!;
+    const x = box.x + box.width / 2;
+    let y = Math.floor(box.y + box.height / 2);
+    const rowAt = (screenY: number) => Math.floor((screenY - box.y) * height / box.height);
+    while (y < box.y + box.height && rowAt(y) % 2 === 0) y++;
+    expect(rowAt(y) % 2).toBe(1);
+    await page.mouse.move(x, y);
+    const expected = Buffer.alloc(4, 64).readFloatLE().toPrecision(4);
+    await expect(page.locator('#web-status-size')).toContainText('x' + rowAt(y) + ' ' + expected);
+  }
+});
