@@ -79,7 +79,9 @@ async function main() {
 
   let source = measured, pixelWidth = 1, frames = [], changed = 0;
   global.requestAnimationFrame = fn => { frames.push(fn); return frames.length; };
-  const results = new MeasurementResults({getSource:()=>source,getCalibration:()=>({pixelWidth,pixelHeight:1,unit:'px',origin:'none'}),getRois:()=>[{id:'roi',kind:'rect',name:'region',x:0,y:0,width:2,height:1}],provenance:()=>({pixelWidth,fileName:source.fileName}),extraColumns:()=>({batch:source.fileName}),changed:()=>changed++});
+  let reads = 0;
+  const rois = [{id:'roi',kind:'rect',name:'region',x:0,y:0,width:2,height:1}];
+  const results = new MeasurementResults({getSource:()=>{ reads++; return source; },getCalibration:()=>({pixelWidth,pixelHeight:1,unit:'px',origin:'none'}),getRois:()=>rois,provenance:()=>({pixelWidth,fileName:source.fileName}),extraColumns:()=>({batch:source.fileName}),changed:()=>changed++});
   results.collecting = true;
   results.schedule(); results.schedule();
   assert.equal(frames.length,1,'ROI drags coalesce until the next frame'); frames.shift()();
@@ -87,6 +89,11 @@ async function main() {
   assert.equal(results.collected.get('a').provenance.pixelWidth,1,'collected rows retain their own calibration');
   assert.equal(results.collected.get('b').provenance.pixelWidth,2);
   assert.equal(results.exportRows().length,2); assert.equal(changed,1);
+  rois.length = 0;
+  results.measure();
+  assert.equal(reads, 2, 'empty measurement refresh must not unpack the raster');
+  assert.deepEqual(results.getRows(), []);
+  assert.equal(results.exportRows().length, 2, 'removing ROIs preserves collected results');
   console.log('Viewer boundaries: navigation, deferred loading, protocol validation and measurement ownership passed.');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

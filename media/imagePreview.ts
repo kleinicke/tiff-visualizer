@@ -4643,19 +4643,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Max Value': String(r.maxval) };
 			data = r.data;
 		} else if (pngProcessor._lastRaw || pngProcessor._lazyNativeReadback) {
-			const r = pngProcessor._lastRaw;
-			const lazy = pngProcessor._lazyNativeReadback;
-			const isJpeg = currentFormatInfo?.formatType === 'jpg';
-			formatLabel = isJpeg ? 'JPEG' : 'PNG';
-			if (r) {
-				width = r.width; height = r.height; channels = r.channels || 4;
-				fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Bit Depth': String(r.bitDepth || 8) };
-				data = r.data;
-			} else {
-				// Large JPEGs skip pixel-array storage (lazy native-Image
-				// readback) — still show file info and any embedded Exif tags.
-				fileFields = { 'Dimensions': `${lazy.width} x ${lazy.height}` };
-			}
+			const r = pngProcessor.rawForMetadata;
+			if (!r) return null;
+			formatLabel = currentFormatInfo?.formatType === 'jpg' ? 'JPEG' : 'PNG';
+			width = r.width; height = r.height; channels = r.channels || 4;
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(r.sourceChannels ?? channels), 'Bit Depth': String(r.bitDepth || 8) };
+			data = r.data;
 			tags = pngProcessor._lastAllTags || [];
 		} else {
 			return null;
@@ -5040,7 +5033,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 */
 	async function updateImageWithNewSettings() {
 		const canRenderLazyPng = pngProcessor && pngProcessor.hasLazyNativeReadback();
-		if (!canvas || (!primaryImageData && !canRenderLazyPng)) {
+		if (!canvas || (!primaryImageData && !canRenderLazyPng && !pngProcessor._lastRaw)) {
 			return;
 		}
 		if (canRenderLazyPng && pngProcessor.canUseLazyNativeCanvasForSettings(settingsManager.settings)) {
@@ -5098,8 +5091,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				if (!ctx) return;
 				await renderImageDataToCanvas(newImageData, ctx);
 				if (renderGeneration !== navigation.generation) return;
-				if (processor === ppmProcessor || processor === pngProcessor) swapImageElementToCanvas();
 			}
+			if (processor === ppmProcessor || processor === pngProcessor) swapImageElementToCanvas();
 			primaryImageData = newImageData;
 			updateHistogramData();
 			if (processor === tiffProcessor) void updateDetailPatch();

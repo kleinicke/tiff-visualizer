@@ -20,7 +20,7 @@ self.onmessage = (event: MessageEvent<any>) => {
 			return;
 		}
 		const result = format === 'ppm' ? decodeBinaryNetpbmFast(buffer)
-			: format === 'npy' ? decodeNativeNpyFast(buffer, options?.computeStats !== false, options?.numpyDataset === true)
+			: format === 'npy' ? decodeNativeNpyFast(buffer, options?.computeStats ?? true, options?.numpyDataset === true)
 				: format === 'pfm' ? decodeNativePfmFast(buffer)
 				: null;
 		if (!result) {

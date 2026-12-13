@@ -231,6 +231,9 @@ function latin1Decode(bytes: Uint8Array): string {
 }
 
 export interface PngChunkMetadata {
+	/** Native readback must account for transparency and animation. */
+	hasTransparency?: boolean;
+	animated?: boolean;
 	/** raw TIFF-structured bytes from the eXIf chunk, if present */
 	exifBlob: Uint8Array | null;
 	/** tEXt/zTXt/iTXt keyword+text pairs */
@@ -263,7 +266,11 @@ export async function parsePngChunks(bytes: Uint8Array): Promise<PngChunkMetadat
 		const chunk = bytes.subarray(dataStart, dataEnd);
 
 		try {
-			if (type === 'eXIf') {
+			if (type === 'tRNS') {
+				result.hasTransparency = true;
+			} else if (type === 'acTL') {
+				result.animated = true;
+			} else if (type === 'eXIf') {
 				result.exifBlob = chunk;
 			} else if (type === 'tEXt') {
 				const nullIdx = chunk.indexOf(0);

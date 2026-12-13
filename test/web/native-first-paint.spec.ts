@@ -117,6 +117,11 @@ test('adopting the native first-paint image keeps every readout', async ({ page,
     return out;
   });
   const files = [path.resolve('test-samples/png_u8_rgb.png'), path.resolve('test-samples/png_u16_gray.png')];
+  const { encodePng } = require('../lib/png-fixture.js');
+  const transparent = testInfo.outputPath('gray-trns.png');
+  fs.writeFileSync(transparent, encodePng({ width: 61, height: 47, depth: 8, ctype: 0,
+    trns: Buffer.from([0, 3]), sample: (x: number) => x + 3 }));
+  files.push(transparent);
   for (const [name, base64] of Object.entries(encoded)) {
     const file = testInfo.outputPath(name);
     fs.writeFileSync(file, Buffer.from(base64, 'base64'));
@@ -153,6 +158,8 @@ test('adopting the native first-paint image keeps every readout', async ({ page,
     shownCount += native.shown ? 1 : 0;
     expect([...plain.errors, ...native.errors], name).toEqual([]);
     expect(native.result, name).toEqual(plain.result);
+    if (name === 'gray-trns.png') expect(native.result.pixels[0].values[3]).toBe(0);
+    if (name === 'photo.jpg') expect(native.result.pixels[0].values).toHaveLength(4);
   }
   expect(shownCount).toBeGreaterThan(0);
 });
@@ -177,3 +184,42 @@ test('packed PNGs keep odd-width rows and original grayscale values', async ({ p
     }
   }
 });
+
+for (const [depth, bootstrap] of [[8, true], [8, false], [16, true]] as const) {
+  test(`native ${depth}-bit PNG (bootstrap ${bootstrap}) keeps original samples after gamma adjustment`, async ({ page }) => {
+    const { encodePng } = require('../lib/png-fixture.js');
+    const width = 513, height = 257;
+    const sample = (x: number, y: number) => ((x + 3 * y) & 255) * (depth === 16 ? 257 : 1);
+    const buffer = Buffer.from(encodePng({ width, height, ctype: 0, depth, sample }));
+    await captureViewerMessages(page);
+    if (bootstrap) await simulateNativeFirstPaint(page);
+    await page.addInitScript(({ width, height }) => {
+      const read = CanvasRenderingContext2D.prototype.getImageData;
+      (window as any).fullReads = 0;
+      CanvasRenderingContext2D.prototype.getImageData = function (x, y, w, h, settings) {
+        if (w === width && h === height) (window as any).fullReads++;
+        return read.call(this, x, y, w, h, settings);
+      };
+    }, { width, height });
+    await page.goto('/');
+    await page.locator('#web-file-input').setInputFiles({ name: 'gray.png', mimeType: 'image/png', buffer });
+    await expect(page.locator('body')).toHaveClass(/ready/);
+    const displayed = page.locator('img.scale-to-fit:visible');
+    await expect(displayed).toHaveCount(1);
+    // Let the scheduled measurement refresh run with no ROIs selected.
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const before = (await request(page, 'capture')).result.png;
+    const reads = () => page.evaluate(() => (window as any).fullReads);
+    expect(await reads()).toBe(0);
+    const values = depth === 16 ? [sample(7, 12)] : [43, 43, 43, 255];
+    const pixel = async () => (await request(page, 'pixel', { x: 7, y: 12 })).result.values;
+    expect(await pixel()).toEqual(values);
+    expect(await reads()).toBe(depth === 8 ? 1 : 0);
+    const display = await request(page, 'display', { settings: { gamma: { in: 1, out: 2.2 } } });
+    expect(display.error).toBeUndefined();
+    await expect(displayed).toHaveCount(0);
+    expect((await request(page, 'capture')).result.png).not.toBe(before);
+    expect(await pixel()).toEqual(values);
+    expect(await reads()).toBe(depth === 8 ? 1 : 0);
+  });
+}

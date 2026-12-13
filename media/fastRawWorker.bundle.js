@@ -236,7 +236,7 @@
     const scannedSamples = flat ? end : end / stride * scanned;
     return { min, max, validCount: scannedSamples - nonFinite, nonFiniteCount: nonFinite };
   }
-  function decodeNativeNpyFast(buffer, computeStats = true, datasetMode = false) {
+  function decodeNativeNpyFast(buffer, statsMode = true, datasetMode = false) {
     if (!IS_LITTLE_ENDIAN) return null;
     const started = performance.now();
     if (buffer.byteLength < 6 || new Uint8Array(buffer, 0, 6)[0] !== 147) return null;
@@ -252,6 +252,7 @@
     const size = Carrier.BYTES_PER_ELEMENT;
     if (!Number.isSafeInteger(samples) || dataOffset % size || dataOffset + samples * size > buffer.byteLength) return null;
     const data = new Carrier(buffer, dataOffset, samples);
+    const computeStats = typeof statsMode === "boolean" ? statsMode : data instanceof Float32Array ? statsMode.float : statsMode.uint;
     let stats;
     let validCount, nonFiniteCount;
     if (computeStats && data instanceof Float32Array) {
@@ -548,7 +549,7 @@
         self.postMessage({ id, ok: true, result: result2 }, [result2.data.buffer]);
         return;
       }
-      const result = format === "ppm" ? decodeBinaryNetpbmFast(buffer) : format === "npy" ? decodeNativeNpyFast(buffer, options?.computeStats !== false, options?.numpyDataset === true) : format === "pfm" ? decodeNativePfmFast(buffer) : null;
+      const result = format === "ppm" ? decodeBinaryNetpbmFast(buffer) : format === "npy" ? decodeNativeNpyFast(buffer, options?.computeStats ?? true, options?.numpyDataset === true) : format === "pfm" ? decodeNativePfmFast(buffer) : null;
       if (!result) {
         self.postMessage({ id, ok: false, error: "fast path unsupported", buffer }, [buffer]);
         return;

@@ -147,7 +147,7 @@ function finiteRange(data: Float32Array, stride: number, scanned: number) {
 	return { min, max, validCount: scannedSamples - nonFinite, nonFiniteCount: nonFinite };
 }
 
-export function decodeNativeNpyFast(buffer: ArrayBuffer, computeStats = true, datasetMode = false) {
+export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { float: boolean, uint: boolean } = true, datasetMode = false) {
 	if (!IS_LITTLE_ENDIAN) return null;
 	const started = performance.now();
 	if (buffer.byteLength < 6 || new Uint8Array(buffer, 0, 6)[0] !== 0x93) return null;
@@ -167,6 +167,8 @@ export function decodeNativeNpyFast(buffer: ArrayBuffer, computeStats = true, da
 	const size = Carrier.BYTES_PER_ELEMENT;
 	if (!Number.isSafeInteger(samples) || dataOffset % size || dataOffset + samples * size > buffer.byteLength) return null;
 	const data = new Carrier(buffer, dataOffset, samples);
+	const computeStats = typeof statsMode === 'boolean' ? statsMode
+		: data instanceof Float32Array ? statsMode.float : statsMode.uint;
 	let stats: { min: number, max: number } | undefined;
 	let validCount: number | undefined, nonFiniteCount: number | undefined;
 	if (computeStats && data instanceof Float32Array) {

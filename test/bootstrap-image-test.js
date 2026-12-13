@@ -57,6 +57,27 @@ async function main() {
 	assert.equal(messages[0].value.compression, 'JPEG');
 	processor._postFormatInfo(32, 24, 3, 8, 'PNG');
 	assert.equal(messages[1].value.compression, 'Deflate');
+	// Picking on an opaque grayscale PNG reads just the requested pixel.
+	// An analysis followed by a display adjustment can share one full read.
+	let reads = 0;
+	const pixel = new Uint8ClampedArray([43, 43, 43, 255]);
+	const full = { data: new Uint8ClampedArray([...pixel, ...pixel]), width: 2, height: 1 };
+	const ctx = {
+		drawImage() {}, clearRect() {},
+		getImageData(x, y, w) { if (w === 1) return { data: pixel }; reads++; return full; },
+	};
+	document.createElement = () => ({ getContext: () => ctx });
+	processor._lazyNativeReadback = { width: 2, height: 1, image, ctx, format: 'PNG', sourceChannels: 1 };
+	const active = processor.activeImage;
+	assert.equal(active.readPixel(1, 0, 2, 1), '43');
+	processor.settingsManager.settings.normalizedFloatMode = true;
+	assert.equal(active.readPixel(1, 0, 2, 1), (43 / 255).toPrecision(4));
+	assert.equal(reads, 0);
+	assert.equal(active.raster.data, full.data);
+	assert.equal(processor.rawForMetadata.sourceChannels, 1);
+	assert.equal(active.readPixel(1, 0, 2, 1), (43 / 255).toPrecision(4));
+	assert.equal(processor._ensureLazyNativeImageData(), full);
+	assert.equal(reads, 1);
 	console.log('Bootstrap image: encoded host URIs match the normalized <img>, adopted once');
 }
 

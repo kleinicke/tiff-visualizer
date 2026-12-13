@@ -1440,6 +1440,14 @@ export class ImagePreview extends MediaPreview {
 		if (pushedSourceBytes > 0) {
 			this.registerPushableSource(nonce, this.resource, pushedSourceBytes);
 		}
+		// The previous editor's display mode says nothing about a new NPY.
+		// Let the worker select the correct mode once it reads the dtype.
+		const needsStats = ({ normalization }: ImageSettings) =>
+			!normalization.gammaMode && normalization.autoNormalize !== false;
+		const speculativeStats = speculativeDecodeFormat === 'npy' ? {
+			float: needsStats(this._manager.appStateManager.getSettingsForFormat('npy-float')),
+			uint: needsStats(this._manager.appStateManager.getSettingsForFormat('npy-uint')),
+		} : needsStats(targetImageSettings);
 		const decoderWarmupScript = warmSourceRead ? /* html */`
 	<script nonce="${nonce}">
 		(function () {
@@ -1694,7 +1702,7 @@ export class ImagePreview extends MediaPreview {
 							buffer,
 							options: {
 								numpyDataset: speculativeFormat === 'npy',
-								computeStats: ${!settings.normalization?.gammaMode && settings.normalization?.autoNormalize !== false},
+								computeStats: ${JSON.stringify(speculativeStats)},
 								preferParallelTiff: speculativeFormat === 'tiff',
 								preferParallelHdr: speculativeFormat === 'hdr',
 								returnSource: speculativeFormat === 'tiff' || speculativeFormat === 'hdr'
@@ -1798,11 +1806,13 @@ export class ImagePreview extends MediaPreview {
 				}));
 				setTimeout(startApp, 100);
 			};
-			image.addEventListener('load', showThenStart, { once: true });
-			image.addEventListener('error', startApp, { once: true });
+			// A complete cached image may still have a load event queued.
 			if (image.complete) {
 				if (image.naturalWidth > 0) showThenStart();
 				else startApp();
+			} else {
+				image.addEventListener('load', showThenStart, { once: true });
+				image.addEventListener('error', startApp, { once: true });
 			}
 		}());
 	</script>` : '';

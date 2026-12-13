@@ -28,6 +28,8 @@ interface RawImageData {
 }
 
 interface LazyNativeReadback {
+    sourceChannels: number;
+    raw?: RawImageData;
     image: HTMLImageElement;
     canvas: HTMLCanvasElement;
     ctx: CanvasRenderingContext2D;
@@ -36,6 +38,16 @@ interface LazyNativeReadback {
     width: number;
     height: number;
     format: string;
+}
+
+/** Cache one readback, even if a measurement precedes the first adjustment. */
+function nativePixels(lazy: LazyNativeReadback): RawImageData {
+    if (lazy.raw) return lazy.raw;
+    const { ctx, image, width, height, sourceChannels } = lazy;
+    ctx.drawImage(image, 0, 0);
+    const originalImageData = ctx.getImageData(0, 0, width, height);
+    return lazy.raw = { width, height, sourceChannels, data: originalImageData.data,
+        channels: 4, bitDepth: 8, maxValue: 255, isRgbaFormat: true, hasAlpha: false, originalImageData };
 }
 
 /**
@@ -66,8 +78,24 @@ export class PngProcessor {
   }
 
   get activeImage(): ActiveImage {
-      return { stats: this._cachedStats, sampleHistogram: () => this.hasLazyNativeReadback() ? this.getLazyNativeHistogramImageData(1_000_000) : null, raster: imageRaster(this._lastRaw, { isFloat: false, typeMax: this._lastRaw?.maxValue || 255 }),
-          readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'byte' };
+      const raw = this._lastRaw;
+      const lazy = this._lazyNativeReadback;
+      return {
+          stats: this._cachedStats,
+          sampleHistogram: () => lazy?.format === 'JPEG' ? this.getLazyNativeHistogramImageData(1_000_000) : null,
+          // Mouse movement needs just one pixel. Analysis, layers and the
+          // PNG histogram still receive the complete original raster.
+          get raster() {
+              const pixels = raw ?? (lazy ? nativePixels(lazy) : null);
+              return imageRaster(pixels, { isFloat: false, typeMax: pixels?.maxValue || 255 });
+          },
+          readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'byte'
+      };
+  }
+
+  get rawForMetadata(): RawImageData | null {
+      const lazy = this._lazyNativeReadback;
+      return this._lastRaw ?? (lazy ? nativePixels(lazy) : null);
   }
 
     settingsManager: any;
@@ -117,14 +145,14 @@ export class PngProcessor {
         const loadSignal = this.loadSignal;
         loadSignal?.throwIfAborted();
         // JPEG files always use native browser Image API (they don't support 16-bit)
-        const isJpeg = src.toLowerCase().includes('.jpg') || src.toLowerCase().includes('.jpeg');
+        const isJpeg = /\.jpe?g$/i.test(src.split(/[?#]/, 1)[0]);
 
         this._lastAllTags = [];
         if (isJpeg) {
             // Give the visible native decode first access to the resource.
             // Starting an independent full-file Exif fetch first made the two
             // reads contend and delayed first paint for large JPEGs.
-            const result = await this._processWithNativeAPI(src);
+            const result = await this._processWithNativeAPI(src, { isJpeg: true });
             if (!loadSignal?.aborted) { this._scheduleJpegExifTags(src, loadSignal); }
             return result;
         }
@@ -136,7 +164,16 @@ export class PngProcessor {
             this._cachedStatsRgb24Mode = false;
 
             const arrayBuffer = await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'png');
-			const { exifBlob, textEntries } = await parsePngChunks(new Uint8Array(arrayBuffer));
+            loadSignal?.throwIfAborted();
+            // The standalone host uses extensionless blob URLs. Identify JPEG
+            // from the resident bytes and reuse them for embedded metadata.
+            const bytes = new Uint8Array(arrayBuffer);
+            if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+                const exif = findJpegExifBlob(bytes);
+                if (exif) this._scheduleEmbeddedExifTags(exif.slice(), loadSignal, false);
+                return this._processWithNativeAPI(src, { isJpeg: true, encodedBytes: arrayBuffer });
+            }
+            const { exifBlob, textEntries, hasTransparency, animated } = await parsePngChunks(bytes);
             loadSignal?.throwIfAborted();
             this._lastAllTags = textEntries.map(({ name, value }): TagEntry => ({ tag: null, name, group: 'PNG', value }));
             if (exifBlob) {
@@ -154,7 +191,9 @@ export class PngProcessor {
                 // The bytes are already resident for IHDR/metadata inspection.
                 // Decode this exact buffer through Chromium instead of making
                 // the Image element fetch the same resource a second time.
-                return this._processWithNativeAPI(src, arrayBuffer, this._detectPngChannels(arrayBuffer));
+                const channels = this._detectPngChannels(arrayBuffer);
+                const opaque = bitDepth === 8 && (channels === 1 || channels === 3) && !hasTransparency && !animated;
+                return this._processWithNativeAPI(src, { encodedBytes: arrayBuffer, encodedChannels: channels, opaquePng: opaque });
             }
 
 			// Ordinary 8-bit PNGs never pay for the multi-megabyte decode worker.
@@ -361,11 +400,11 @@ export class PngProcessor {
      * Process image using native browser Image API (for 8-bit PNGs and JPEGs)
      * @param src - Source URI
      */
-    async _processWithNativeAPI(src: string, encodedBytes?: ArrayBuffer, encodedChannels?: number | null): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData | null, canvasAlreadyRendered?: boolean, lazyPixelData?: boolean, displayElement?: HTMLElement }> {
+    async _processWithNativeAPI(src: string, {
+        encodedBytes, encodedChannels, opaquePng = false, isJpeg = false
+    }: { encodedBytes?: ArrayBuffer, encodedChannels?: number | null, opaquePng?: boolean, isJpeg?: boolean } = {}): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData | null, canvasAlreadyRendered?: boolean, lazyPixelData?: boolean, displayElement?: HTMLElement }> {
         const signal = this.loadSignal;
         signal?.throwIfAborted();
-        const lowerSrc = src.toLowerCase();
-        const isJpeg = lowerSrc.includes('.jpg') || lowerSrc.includes('.jpeg');
         const bootstrapImage = bootstrapImageFor(src);
         const image = bootstrapImage || new Image();
         const canvas = document.createElement('canvas');
@@ -377,7 +416,7 @@ export class PngProcessor {
         }
 
         const objectUrl = encodedBytes && !bootstrapImage
-            ? URL.createObjectURL(new Blob([encodedBytes], { type: 'image/png' }))
+            ? URL.createObjectURL(new Blob([encodedBytes], { type: isJpeg ? 'image/jpeg' : 'image/png' }))
             : null;
         return new Promise((resolve, reject) => {
             let settled = false;
@@ -401,18 +440,19 @@ export class PngProcessor {
                     canvas.width = image.naturalWidth;
                     canvas.height = image.naturalHeight;
 
-                    const format = lowerSrc.includes('.png') ? 'PNG' :
-                        isJpeg ? 'JPEG' :
-                            'Image';
+                    const format = isJpeg ? 'JPEG' : 'PNG';
 
-                    // Large JPEGs: show <img> immediately and use 1x1 canvas for pixel picking
-                    if (isJpeg && (bootstrapImage || canvas.width * canvas.height > 100_000)) {
+                    // Keep the native image on screen. Avoid copying four bytes
+                    // per pixel until a full-resolution consumer needs them.
+                    const lazyPng = opaquePng && this.canDisplayNativeForSettings(this.settingsManager.settings);
+                    if ((lazyPng || isJpeg) && (bootstrapImage || canvas.width * canvas.height > 100_000)) {
                         image.classList.add('scale-to-fit');
                         this._lastRaw = null;
                         this._cachedStats = undefined;
                         this._cachedStatsRgb24Mode = false;
-                        this._lazyNativeReadback = { image, canvas, ctx, width: canvas.width, height: canvas.height, format: 'JPEG' };
-                        this._postFormatInfo(canvas.width, canvas.height, 3, 8, 'JPEG');
+                        const sourceChannels = encodedChannels ?? 3;
+                        this._lazyNativeReadback = { image, canvas, ctx, width: canvas.width, height: canvas.height, format, sourceChannels };
+                        this._postFormatInfo(canvas.width, canvas.height, sourceChannels, 8, format);
                         this._pendingRenderData = false;
                         this._isInitialLoad = false;
                         resolve({ canvas, imageData: null, canvasAlreadyRendered: true, lazyPixelData: true, displayElement: image });
@@ -425,7 +465,7 @@ export class PngProcessor {
 
                     // JPEG cannot carry alpha — skip the scan
                     let hasAlpha = false;
-                    if (!isJpeg) {
+                    if (!isJpeg && !opaquePng) {
                         for (let i = 3; i < rawData.length; i += 4) {
                             if (rawData[i] < 255) {
                                 hasAlpha = true;
@@ -441,7 +481,7 @@ export class PngProcessor {
                         height: canvas.height,
                         data: rawData,
                         channels: 4,
-                        sourceChannels: encodedChannels ?? undefined,
+                        sourceChannels: isJpeg ? 3 : encodedChannels ?? undefined,
                         bitDepth: 8,
                         maxValue: 255,
                         isRgbaFormat: true,
@@ -596,12 +636,9 @@ export class PngProcessor {
     _ensureLazyNativeImageData(): ImageData | null {
         if (this._lastRaw?.originalImageData) return this._lastRaw.originalImageData;
         if (!this._lazyNativeReadback) return null;
-        const { image, canvas, ctx } = this._lazyNativeReadback;
-        ctx.drawImage(image, 0, 0);
-        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        this._lastRaw = { width: canvas.width, height: canvas.height, data: imageData.data, channels: 4, bitDepth: 8, maxValue: 255, isRgbaFormat: true, hasAlpha: false, originalImageData: imageData };
+        this._lastRaw = nativePixels(this._lazyNativeReadback);
         this._lazyNativeReadback = null;
-        return imageData;
+        return this._lastRaw.originalImageData!;
     }
 
     getLazyNativeHistogramImageData(maxPixels = 1_000_000): ImageData | null {
@@ -634,7 +671,7 @@ export class PngProcessor {
      * @returns Formatted color string
      */
     getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
-        if (!this._lastRaw && this._lazyNativeReadback) {
+        if (!this._lastRaw && this._lazyNativeReadback && !this._lazyNativeReadback.raw) {
             const lazy = this._lazyNativeReadback;
             if (lazy.width !== naturalWidth || lazy.height !== naturalHeight) return '';
             if (!lazy.tempCanvas) {
@@ -647,10 +684,14 @@ export class PngProcessor {
             lazy.tempCtx.clearRect(0, 0, 1, 1);
             lazy.tempCtx.drawImage(lazy.image, x, y, 1, 1, 0, 0, 1, 1);
             const pixel = lazy.tempCtx.getImageData(0, 0, 1, 1).data;
+            if (lazy.sourceChannels === 1) {
+                return this.settingsManager.settings.normalizedFloatMode ? (pixel[0] / 255).toPrecision(4) : String(pixel[0]);
+            }
             return `${pixel[0].toString().padStart(3, '0')} ${pixel[1].toString().padStart(3, '0')} ${pixel[2].toString().padStart(3, '0')}`;
         }
-        if (!this._lastRaw) return '';
-        const { width, height, data, channels, bitDepth, maxValue, hasAlpha, sourceChannels, isRgbaFormat } = this._lastRaw;
+        const raw = this._lastRaw ?? this._lazyNativeReadback?.raw;
+        if (!raw) return '';
+        const { width, height, data, channels, bitDepth, maxValue, hasAlpha, sourceChannels, isRgbaFormat } = raw;
         if (width !== naturalWidth || height !== naturalHeight) return '';
 
         const pixelIdx = y * width + x;

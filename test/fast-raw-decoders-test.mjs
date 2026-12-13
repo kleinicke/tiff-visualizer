@@ -167,6 +167,9 @@ for (let trial = 0; trial < 2000; trial++) {
                 assert.deepEqual(image[key], reference[key], dtype + ' ' + key);
             }
             assert.equal(decodeNativeNpyFast(buffer, false, true).stats, undefined);
+            const float = dtype.endsWith('f4');
+            assert.deepEqual(decodeNativeNpyFast(buffer, { float, uint: !float }, true).stats, reference.stats);
+            assert.equal(decodeNativeNpyFast(buffer, { float: !float, uint: float }, true).stats, undefined);
         }
     }
     for (const dtype of ['>u2', '>f4', '<f8', '|u2']) {

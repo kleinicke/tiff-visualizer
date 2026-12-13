@@ -32,10 +32,13 @@ export class MeasurementResults {
     });
   }
   measure(): void {
+    // Asking for the source can materialize a full native or packed raster.
+    const rois = this.host.getRois();
+    if (!rois.length) { this.rows = []; return; }
     const source = this.host.getSource();
     if (!source) { this.rows = []; return; }
     const channels = this.channelMode === 'all' ? Array.from({ length: source.channels || 1 }, (_, index) => index) : [0];
-    this.rows = measureAll(this.host.getRois(), source, this.host.getCalibration(), channels);
+    this.rows = measureAll(rois, source, this.host.getCalibration(), channels);
     if (this.collecting && source.fileName && this.rows.length) {
       this.collected.set(source.fileName, { rows: this.rows.map(row => ({ ...row })),
         provenance: this.host.provenance(), extraColumns: this.host.extraColumns() });
