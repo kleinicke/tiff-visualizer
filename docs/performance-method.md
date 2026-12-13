@@ -38,6 +38,12 @@ settle. `visible` includes a subsequent paint opportunity. Compare committed
 and requested counts before treating a run as complete. The visibility state
 is sampled at dispatch. A visible webview can still delay timers.
 
+The optional `modules` field measures the wait for lazy processor imports
+on image switches, including the first selection in the browser. Earlier
+builds charged this to the next phase, usually `read`. Include it when
+comparing the combined read and decode time across such builds. Reads that
+started during module loading only contribute their remaining wait to `read`.
+
 The phases are produced by `PerfTrace.mark()` in
 [`media/modules/perf-trace.ts`](../media/modules/perf-trace.ts), which records
 wall-clock since the previous mark and then advances. Marks therefore **partition

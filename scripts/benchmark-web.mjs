@@ -91,10 +91,11 @@ try {
         const run = await page.evaluate(() => window.run);
         if (run.error) throw new Error(run.error + ' for ' + file);
         if (!run.canvas) throw new Error('No image canvas for ' + file);
-        for (const key of ['read', 'decode', 'render', 'total', 'visible']) {
+        for (const key of ['modules', 'read', 'decode', 'render', 'total', 'visible']) {
           const value = run.line.match(new RegExp(key + ' ([0-9.]+)ms'));
           run[key] = value ? Number(value[1]) : null;
         }
+        run.modules ??= 0;
         run.readAndDecode = (run.read ?? 0) + (run.decode ?? 0);
         runs[index].push(run);
       }
@@ -103,7 +104,7 @@ try {
       await page.close();
       const warm = runs[index].slice(1);
       const medians = {};
-      for (const key of ['read', 'decode', 'readAndDecode', 'render', 'total', 'visible', 'logged', 'frame']) {
+      for (const key of ['modules', 'read', 'decode', 'readAndDecode', 'render', 'total', 'visible', 'logged', 'frame']) {
         const a = warm.map(v => v[key]).filter(Number.isFinite).sort((a, b) => a - b);
         medians[key] = a.length === warm.length ? (a[(a.length - 1) >> 1] + a[a.length >> 1]) / 2 : null;
       }

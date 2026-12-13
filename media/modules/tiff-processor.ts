@@ -7,7 +7,7 @@ import { resolveNanColor } from './nan-color.js';
 import { takeTiffRegion } from './wasm-decoders.js';
 import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
-import { largeTiffSource, smallTiffSource, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
+import { largeTiffSource, selectedFile, smallTiffSource, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
 import { tryFilePreview, readFileRegion, type ScalarFileLayout } from './file-tiff-preview.js';
 import { readResponseAsStream, decodeTiffStream, tiffMetadataBytes } from './tiff-stream-prefix.js';
 import { prewarmStripPool, decodeCompleteTiffStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
@@ -691,6 +691,9 @@ export class TiffProcessor {
 					streamedMs = performance.now() - streamStart;
 					if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 				} else if (!warmup && this._sourceBufferSrc !== src &&
+					// A small browser File can use the cancellable FileReader
+					// below. IDE sources still need their revision-checked stream.
+					!(selectedFile(src)?.file && smallTiffSource(src)) &&
 					(src.startsWith('blob:') || (typeof location !== 'undefined' && src.startsWith(location.origin + '/')))) {
 					// Browser files and same-origin IDE responses can use the same
 					// streaming strip decoder as a pushed desktop source.

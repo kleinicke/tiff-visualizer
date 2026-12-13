@@ -1511,6 +1511,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * for every load regardless of DETAILED_PERF_TRACING.
 	 */
 	function formatLoadPerf(label: string, webviewMs: string, totalMs: string | number) {
+		const moduleMs = PerfTrace.totalMatching(/^processor-import$/);
 		const fetchMs = PerfTrace.totalMatching(FETCH_MARK);
 		const decodeMs = PerfTrace.totalMatching(DECODE_MARK);
 		const mark = PerfTrace.firstMatching(DECODE_MARK);
@@ -1529,11 +1530,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const renderMs = PerfTrace.totalMatching(RENDER_MARK);
 		// Whatever the named phases did not account for: settings round-trip,
 		// layer sync, DOM finalize, and any un-instrumented work in between.
-		const otherMs = Math.max(0, Number(webviewMs) - fetchMs - decodeMs - statsMs - shuffleMs - renderMs);
+		const otherMs = Math.max(0, Number(webviewMs) - moduleMs - fetchMs - decodeMs - statsMs - shuffleMs - renderMs);
 
 		const parts = [];
 		if (fetchMs > 0) { parts.push(`read ${fetchMs.toFixed(0)}ms`); }
 		if (decodeMs > 0) { parts.push(`decode ${decodeMs.toFixed(0)}ms${engine ? ` [${engine}]` : ''}`); }
+		if (moduleMs >= 1) { parts.push(`modules ${moduleMs.toFixed(0)}ms`); }
 		if (statsMs > 0) { parts.push(`stats ${statsMs.toFixed(0)}ms`); }
 		if (shuffleMs > 0) { parts.push(`reshape ${shuffleMs.toFixed(0)}ms`); }
 		if (renderMs > 0) { parts.push(`render ${renderMs.toFixed(0)}ms`); }
@@ -7511,6 +7513,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (format && ['tiff', 'exr', 'npy', 'pfm', 'netpbm', 'hdr', 'jxr', 'jp2', 'jxl', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'sgi'].includes(format.kind)) {
 			await ensureProcessorFamily(format.kind, uri);
 			if (gen !== navigation.generation) { return; }
+			// Attribute the wait for lazy imports separately from the next
+			// fetch. Any concurrent host read contributes only its remaining wait.
+			PerfTrace.mark('processor-import');
 		}
 
 		// The cache is keyed by URI/page/frame and knows nothing about plane

@@ -90,6 +90,22 @@ test('downloads the microscopy example when its host ignores byte ranges', async
   expect(requests).toEqual(['bytes=0-4095', undefined]);
 });
 
+test('local files leave the current address and history entry untouched', async ({ page }) => {
+  await page.goto('/?view=a%20b#local');
+  const original = page.url();
+  await page.evaluate(() => {
+    const replace = history.replaceState.bind(history);
+    history.replaceState = (...args) => {
+      document.body.dataset.historyReplaced = 'true';
+      return replace(...args);
+    };
+  });
+  await page.locator('#web-file-input').setInputFiles(path.resolve('test-samples/house.tif'));
+  await expect(page.locator('body > canvas:not(.measure-overlay)')).toBeVisible();
+  expect(page.url()).toBe(original);
+  await expect(page.locator('body')).not.toHaveAttribute('data-history-replaced', 'true');
+});
+
 test('keeps the active remote source in the address bar across tabs', async ({ page }) => {
   const source = fs.readFileSync(path.resolve('test-samples/orientation_tag1.tif'));
   await page.route('https://images.example/**', route => route.fulfill({ status: 200, body: source,

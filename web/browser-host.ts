@@ -1,6 +1,6 @@
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
-import { startSelectedTiff } from '../media/modules/selected-file.js';
+import { startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { installPythonHost } from './python-host';
 import { flushSync, mount } from 'svelte';
@@ -563,6 +563,9 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
   showingOverview = false;
   fileIndex = (index + files.length) % files.length;
   const entry = files[fileIndex];
+  // Compile alongside the first local TIFF's lazy module imports. Embedded
+  // editors already started this work while reading the selected file.
+  if (entry.file && entry.file.size < STREAMED_TIFF_MIN_BYTES && entry.formatHint === 'tiff') void sharedTiffModule();
   updateSourceUrl(entry.sourceUrl);
   if (!preserveDataset && currentDataset) {
     currentDataset = null;
@@ -592,6 +595,10 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
 
 function updateSourceUrl(source?: string): void {
   const url = new URL(window.location.href);
+  // A redundant history write triggers same-document navigation while the
+  // viewer is importing its decoder. Also preserve unrelated query encoding.
+  const current = url.searchParams.getAll('source');
+  if (!url.searchParams.has('url') && (source ? current.length === 1 && current[0] === source : !current.length)) return;
   url.searchParams.delete('url');
   if (source) url.searchParams.set('source', source);
   else url.searchParams.delete('source');
