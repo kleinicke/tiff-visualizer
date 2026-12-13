@@ -124,30 +124,70 @@ export function previewCarrier(bits: number) {
 	return bits === 8 ? Uint8Array : bits === 16 ? Uint16Array : Float32Array;
 }
 
+interface PreviewPart {
+	min: number;
+	max: number;
+	take_data(): Float32Array;
+	free(): void;
+}
+
+export interface BandWindow {
+	start: number;
+	end: number;
+	data: Float32Array<ArrayBuffer> | Uint16Array<ArrayBuffer> | Uint8Array<ArrayBuffer>;
+}
+
+export function previewRows(width: number) {
+	return Math.max(1, Math.floor(1_048_576 / width));
+}
+
+type BandDecoder = (offset: number, length: number, counts: Uint32Array, first: number, rows: number) => Promise<PreviewPart>;
+
 /** One sampler for desktop file reads and in-memory webview streams. Rust
  * computes the finite range over every source sample, including those off
  * the preview grid. A callback may reuse its storage after each band. */
-export async function sampleRawPreview(wasm: any, width: number, height: number, step: number,
-	read: (offset: number, length: number) => Uint8Array | Promise<Uint8Array>, bits = 32) {
+async function sampleBands(width: number, height: number, step: number, bits: number, decode: BandDecoder,
+	compressed?: NonNullable<ReturnType<typeof compressedPreviewLayout>>, window?: BandWindow) {
 	const stride = Math.ceil(width / step);
 	const Carrier = previewCarrier(bits);
-	const data = new Carrier(stride * Math.ceil(height / step));
+	const data = window?.data ?? new Carrier(stride * Math.ceil(height / step));
 	const rowBytes = width * Carrier.BYTES_PER_ELEMENT;
-	const rows = Math.max(1, Math.floor(1_048_576 / width));
+	const rows = compressed?.strips.rows ?? previewRows(width);
+	const units = window?.end ?? Math.ceil(height / rows);
 	let min = Infinity, max = -Infinity;
-	for (let y = 0; y < height; y += rows) {
-		const length = Math.min(rows, height - y) * rowBytes;
-		const band = await read(y * rowBytes, length);
-		if (band.length !== length) { throw new Error('Short raw TIFF band'); }
-		const part = wasm.decode_tiff_preview_range(band, Uint32Array.of(length),
-			y / rows, width, height, 1, bits, 1, rows, 1, bits === 32 ? 3 : 1, true, 1, 1, 0, 0, 1, 0, 1, step);
+	for (let i = window?.start ?? 0; i < units;) {
+		let last = i + 1;
+		let offset: number, length: number, counts: Uint32Array;
+		if (compressed) {
+			const { starts } = compressed.strips;
+			while (last < units && starts[last + 1] - starts[i] <= 4 * 1024 * 1024) { last++; }
+			offset = starts[i] - compressed.first;
+			length = starts[last] - starts[i];
+			counts = Uint32Array.from(compressed.counts.subarray(i, last));
+		} else {
+			offset = i * rows * rowBytes;
+			length = Math.min(rows, height - i * rows) * rowBytes;
+			counts = Uint32Array.of(length);
+		}
+		const part = await decode(offset, length, counts, i, rows);
 		try {
-			data.set(part.take_data(), Math.ceil(y / step) * stride);
+			data.set(part.take_data(), Math.ceil(i * rows / step) * stride);
 			if (part.min < min) { min = part.min; }
 			if (part.max > max) { max = part.max; }
 		} finally { part.free(); }
+		i = last;
 	}
 	return { data, min, max };
+}
+
+export function sampleRawPreview(wasm: any, width: number, height: number, step: number,
+	read: (offset: number, length: number) => Uint8Array | Promise<Uint8Array>, bits = 32) {
+	return sampleBands(width, height, step, bits, async (offset, length, counts, i, rows) => {
+		const band = await read(offset, length);
+		if (band.length !== length) { throw new Error('Short raw TIFF band'); }
+		return wasm.decode_tiff_preview_range(band, counts, i, width, height, 1, bits, 1, rows,
+			1, bits === 32 ? 3 : 1, true, 1, 1, 0, 0, 1, 0, 1, step);
+	});
 }
 
 /** Barely compressed strips can be sampled while reading sequentially.
@@ -176,32 +216,6 @@ function compressedPreviewLayout(plan: any, start: number, end: number) {
 		sampleFormat: plan.sample_format, littleEndian: plan.little_endian, counts, strips: { starts, rows } };
 }
 
-async function sampleCompressedPreview(wasm: any, plan: NonNullable<ReturnType<typeof compressedPreviewLayout>>, step: number,
-	read: (offset: number, length: number) => Uint8Array | Promise<Uint8Array>) {
-	const { width, height, first, bits, counts, strips: { starts, rows } } = plan;
-	const Carrier = previewCarrier(bits);
-	const stride = Math.ceil(width / step);
-	const data = new Carrier(stride * Math.ceil(height / step));
-	let min = Infinity, max = -Infinity;
-	for (let i = 0; i < counts.length;) {
-		let last = i + 1;
-		while (last < counts.length && starts[last + 1] - starts[i] <= 4 * 1024 * 1024) { last++; }
-		const length = starts[last] - starts[i];
-		const band = await read(starts[i] - first, length);
-		if (band.length !== length) { throw new Error('Short compressed TIFF band'); }
-		const part = wasm.decode_tiff_preview_range(band, Uint32Array.from(counts.subarray(i, last)),
-			i, width, height, 1, bits, plan.compression, rows, 1, plan.sampleFormat, plan.littleEndian,
-			1, 1, 0, 0, 1, 0, 1, step);
-		try {
-			data.set(part.take_data(), Math.ceil(i * rows / step) * stride);
-			if (part.min < min) { min = part.min; }
-			if (part.max > max) { max = part.max; }
-		} finally { part.free(); }
-		i = last;
-	}
-	return { data, min, max };
-}
-
 /** One eligibility check for the desktop worker and both browser hosts.
  * Only accept a single contiguous raster disjoint from the metadata. */
 export function scalarPreviewLayout(plan: any, size: number, prefix: {
@@ -216,10 +230,25 @@ export function scalarPreviewLayout(plan: any, size: number, prefix: {
 	return { first, width, height, bits, byteLength };
 }
 
-export async function sampleFilePreview(wasm: any, layout: NonNullable<ReturnType<typeof scalarPreviewLayout>>, step: number,
-	read: (offset: number, length: number) => Uint8Array | Promise<Uint8Array>) {
-	if ('strips' in layout) { return sampleCompressedPreview(wasm, layout, step, read); }
-	return sampleRawPreview(wasm, layout.width, layout.height, step, read, layout.bits);
+interface FilePreviewInput {
+	readonly memory: WebAssembly.Memory;
+	input_ptr(length: number): number;
+	sample(counts: Uint32Array, first: number, rows: number, step: number): PreviewPart;
+	free(): void;
+}
+
+/** Takes ownership of the decoder input. Recreate the view after each
+ * await since unrelated WASM allocations can replace the memory buffer. */
+export async function sampleFilePreview(input: FilePreviewInput, layout: NonNullable<ReturnType<typeof scalarPreviewLayout>>, step: number,
+	fill: (offset: number, length: number, view: () => Uint8Array) => void | Promise<void>, window?: BandWindow) {
+	try {
+		const memory = input.memory;
+		return await sampleBands(layout.width, layout.height, step, layout.bits, async (offset, length, counts, i, rows) => {
+			const address = input.input_ptr(length);
+			await fill(offset, length, () => new Uint8Array(memory.buffer, address, length));
+			return input.sample(counts, i, rows, step);
+		}, 'strips' in layout ? layout : undefined, window);
+	} finally { input.free(); }
 }
 
 /** Match the exact picker carrier both with and without a worker. */

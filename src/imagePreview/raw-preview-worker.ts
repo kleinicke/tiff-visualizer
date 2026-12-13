@@ -34,19 +34,16 @@ async function preview(fd: number, size: number) {
 	const step = wasm.tiff_preview_reduction(head);
 	if (!step) { return null; }
 	const plan = wasm.tiff_float_strip_plan(head);
-	let layout;
-	try { layout = scalarPreviewLayout(plan, size, prefix); }
-	finally { plan?.free(); }
-	if (!layout) { return null; }
+	let layout, input;
+	try {
+		layout = scalarPreviewLayout(plan, size, prefix);
+		if (!layout) { return null; }
+		input = plan.preview_input();
+	} finally { plan?.free(); }
 	const { width, height, first, bits } = layout;
 	const strips = 'strips' in layout ? layout.strips : undefined;
-	let band = new Uint8Array(0);
-	const { data, min, max } = await sampleFilePreview(wasm, layout, step, (offset, length) => {
-		if (band.length < length) { band = new Uint8Array(length); }
-		const part = band.subarray(0, length);
-		read(part, first + offset);
-		return part;
-	});
+	const { data, min, max } = await sampleFilePreview(input, layout, step,
+		(offset, _length, view) => read(view(), first + offset));
 	const { mtimeMs, ctimeMs, ino, dev, size: length } = fstatSync(fd);
 	if (mtimeMs !== before.mtimeMs || ctimeMs !== before.ctimeMs || size !== length) { return null; }
 	return { layout: { mtimeMs, ctimeMs, ino, dev, size, first, width, height, bits, strips }, head, data, min, max };

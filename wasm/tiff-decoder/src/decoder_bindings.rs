@@ -746,6 +746,49 @@ impl TiffPreviewRangeResult {
     }
 }
 
+/// Owned scratch for one file-backed TIFF band. The host writes directly
+/// into the current memory buffer at the offset returned by input_ptr.
+#[wasm_bindgen]
+pub struct TiffPreviewInput {
+    plan: core::TiffFloatStripPlan,
+    bytes: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl TiffPreviewInput {
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn memory(&self) -> JsValue {
+        wasm_bindgen::memory()
+    }
+
+    /// The caller must discard its view before any other WASM call.
+    pub fn input_ptr(&mut self, length: usize) -> Result<*mut u8, JsValue> {
+        if length == 0 || length > 32 * 1024 * 1024 {
+            return Err(JsValue::from_str("Invalid preview band length"));
+        }
+        self.bytes.resize(length, 0);
+        Ok(self.bytes.as_mut_ptr())
+    }
+
+    pub fn sample(
+        &mut self,
+        counts: &[u32],
+        first: u32,
+        rows: u32,
+        step: u32,
+    ) -> Result<TiffPreviewRangeResult, JsValue> {
+        if rows == 0 || (self.plan.compression != 1 && rows != self.plan.rows_per_strip) {
+            return Err(JsValue::from_str("Invalid preview band height"));
+        }
+        // Validated contiguous raw strips can be sampled in smaller bands.
+        self.plan.rows_per_strip = rows;
+        core::decode_tiff_preview_range(&self.bytes, counts, first, &self.plan, step)
+            .map(|inner| TiffPreviewRangeResult { inner })
+            .map_err(js_error)
+    }
+}
+
 /// The bounded preview rows of one strip range, decoded unit by unit.
 ///
 /// # Errors
@@ -1484,6 +1527,14 @@ pub struct TiffFloatStripPlanJs {
 
 #[wasm_bindgen]
 impl TiffFloatStripPlanJs {
+    #[must_use]
+    pub fn preview_input(&self) -> TiffPreviewInput {
+        TiffPreviewInput {
+            plan: self.inner.clone(),
+            bytes: Vec::new(),
+        }
+    }
+
     /// `JPEGTables` to complete each JPEG block with before decoding it; empty
     /// when there are none or the file is not JPEG-compressed.
     #[wasm_bindgen(getter)]

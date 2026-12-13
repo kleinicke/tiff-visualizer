@@ -2151,6 +2151,7 @@ pub use decode_ppm_fast as decode_netpbm;
 /// which is what lets a worker return rows the caller places at a single
 /// offset. `offsets`/`counts` list blocks in row-major order, with
 /// all separate planes of a strip or tile next to one another.
+#[derive(Clone)]
 pub struct TiffFloatStripPlan {
     pub width: u32,
     pub height: u32,

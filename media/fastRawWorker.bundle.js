@@ -3000,6 +3000,13 @@
       return ret !== 0;
     }
     /**
+     * @returns {TiffPreviewInput}
+     */
+    preview_input() {
+      const ret = wasm.tifffloatstripplanjs_preview_input(this.__wbg_ptr);
+      return TiffPreviewInput.__wrap(ret);
+    }
+    /**
      * @returns {number}
      */
     get sample_format() {
@@ -3099,6 +3106,64 @@
     }
   };
   if (Symbol.dispose) TiffFloatStripPlanJs.prototype[Symbol.dispose] = TiffFloatStripPlanJs.prototype.free;
+  var TiffPreviewInputFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
+  }, unregister: () => {
+  } } : new FinalizationRegistry((ptr) => wasm.__wbg_tiffpreviewinput_free(ptr >>> 0, 1));
+  var TiffPreviewInput = class _TiffPreviewInput {
+    static __wrap(ptr) {
+      ptr = ptr >>> 0;
+      const obj = Object.create(_TiffPreviewInput.prototype);
+      obj.__wbg_ptr = ptr;
+      TiffPreviewInputFinalization.register(obj, obj.__wbg_ptr, obj);
+      return obj;
+    }
+    __destroy_into_raw() {
+      const ptr = this.__wbg_ptr;
+      this.__wbg_ptr = 0;
+      TiffPreviewInputFinalization.unregister(this);
+      return ptr;
+    }
+    free() {
+      const ptr = this.__destroy_into_raw();
+      wasm.__wbg_tiffpreviewinput_free(ptr, 0);
+    }
+    /**
+     * @returns {any}
+     */
+    get memory() {
+      const ret = wasm.tiffpreviewinput_memory(this.__wbg_ptr);
+      return ret;
+    }
+    /**
+     * @param {Uint32Array} counts
+     * @param {number} first
+     * @param {number} rows
+     * @param {number} step
+     * @returns {TiffPreviewRangeResult}
+     */
+    sample(counts, first, rows, step) {
+      const ptr0 = passArray32ToWasm0(counts, wasm.__wbindgen_malloc);
+      const len0 = WASM_VECTOR_LEN;
+      const ret = wasm.tiffpreviewinput_sample(this.__wbg_ptr, ptr0, len0, first, rows, step);
+      if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+      }
+      return TiffPreviewRangeResult.__wrap(ret[0]);
+    }
+    /**
+     * The caller must discard its view before any other WASM call.
+     * @param {number} length
+     * @returns {number}
+     */
+    input_ptr(length) {
+      const ret = wasm.tiffpreviewinput_input_ptr(this.__wbg_ptr, length);
+      if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+      }
+      return ret[0] >>> 0;
+    }
+  };
+  if (Symbol.dispose) TiffPreviewInput.prototype[Symbol.dispose] = TiffPreviewInput.prototype.free;
   var TiffPreviewRangeResultFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
   }, unregister: () => {
   } } : new FinalizationRegistry((ptr) => wasm.__wbg_tiffpreviewrangeresult_free(ptr >>> 0, 1));
@@ -3743,6 +3808,10 @@
     imports.wbg = {};
     imports.wbg.__wbg___wbindgen_copy_to_typed_array_33fbd71146904370 = function(arg0, arg1, arg2) {
       new Uint8Array(arg2.buffer, arg2.byteOffset, arg2.byteLength).set(getArrayU8FromWasm0(arg0, arg1));
+    };
+    imports.wbg.__wbg___wbindgen_memory_27faa6e0e73716bd = function() {
+      const ret = wasm.memory;
+      return ret;
     };
     imports.wbg.__wbg___wbindgen_throw_b855445ff6a94295 = function(arg0, arg1) {
       throw new Error(getStringFromWasm0(arg0, arg1));

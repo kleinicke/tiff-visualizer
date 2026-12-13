@@ -1,4 +1,4 @@
-import { scalarPreviewLayout, previewCarrier, sampleFilePreview } from './native-tiff.js';
+import { type BandWindow, previewRows, scalarPreviewLayout, previewCarrier, sampleFilePreview } from './native-tiff.js';
 import { tiffFirstIfdPrefix } from './tiff-stream-prefix.js';
 import { previewResult, tryParallelTiffDetail, warmDetailPool } from './strip-parallel-decode.js';
 import type { RangeSource } from './selected-file.js';
@@ -12,8 +12,82 @@ export interface ScalarFileLayout {
 	compressed?: { head: ArrayBuffer; wasm: any };
 }
 
+type PreviewLayout = NonNullable<ReturnType<typeof scalarPreviewLayout>>;
+
+/** Split only at complete bands. Each stream has private scratch and writes
+ * disjoint rows on the same reduction grid, even at uneven boundaries. */
+async function streamPreview(source: RangeSource, plan: any, layout: PreviewLayout, step: number, signal?: AbortSignal) {
+	const { width, height, first, byteLength, bits } = layout;
+	const compressed = 'strips' in layout;
+	const rows = compressed ? layout.strips.rows : previewRows(width);
+	const units = Math.ceil(height / rows);
+	const count = Math.min(units, source.previewStreams ?? 1, compressed ? 2 : 4);
+	const boundary = (i: number) => i === units ? byteLength :
+		compressed ? layout.strips.starts[i] - first : i * rows * (width * bits / 8);
+	const Carrier = previewCarrier(bits);
+	const data = new Carrier(Math.ceil(width / step) * Math.ceil(height / step));
+	const controller = new AbortController();
+	const abort = () => controller.abort();
+	signal?.throwIfAborted();
+	signal?.addEventListener('abort', abort, { once: true });
+
+	// Count overlapping waits just once. Time spent sampling another band
+	// while a read is outstanding belongs to decode.
+	let busy = 0, since = 0, decodeMs = 0;
+	const resume = () => { if (busy++ === 0) { since = performance.now(); } };
+	const suspend = () => { if (--busy === 0) { decodeMs += performance.now() - since; } };
+
+	async function run(window: BandWindow) {
+		let position = boundary(window.start);
+		const stream = await source.stream(first + position, boundary(window.end) - position, controller.signal);
+		const reader = stream.getReader();
+		const cancel = () => { void reader.cancel().catch(() => {}); };
+		controller.signal.addEventListener('abort', cancel, { once: true });
+		let chunk: Uint8Array = new Uint8Array(0);
+		const fill = async (offset: number, length: number, view: () => Uint8Array) => {
+			if (offset !== position) { throw new Error('Noncontiguous TIFF band'); }
+			position += length;
+			controller.signal.throwIfAborted();
+			for (let at = 0; at < length;) {
+				if (!chunk.length) {
+					suspend();
+					try {
+						const result = await reader.read();
+						controller.signal.throwIfAborted();
+						if (result.done) { throw new Error('Short raw raster'); }
+						chunk = result.value;
+					} finally { resume(); }
+				}
+				const take = Math.min(chunk.length, length - at);
+				view().set(chunk.subarray(0, take), at);
+				chunk = chunk.subarray(take);
+				at += take;
+			}
+		};
+		resume();
+		try {
+			controller.signal.throwIfAborted();
+			return await sampleFilePreview(plan.preview_input(), layout, step, fill, window);
+		} finally {
+			suspend();
+			controller.signal.removeEventListener('abort', cancel);
+			cancel();
+		}
+	}
+
+	try {
+		const parts = await Promise.all(Array.from({ length: count }, (_, i) => run({
+			start: Math.floor(i * units / count), end: Math.floor((i + 1) * units / count), data,
+		})));
+		return { data, min: Math.min(...parts.map(p => p.min)), max: Math.max(...parts.map(p => p.max)), decodeMs };
+	} catch (error) {
+		abort();
+		throw error;
+	} finally { signal?.removeEventListener('abort', abort); }
+}
+
 /** A file-backed preview must use exactly the same range as a full decode.
- * Read every sample once, keeping only one band and the reduced image. */
+ * Read every sample once, keeping one band per stream and the reduced image. */
 export async function tryFilePreview(source: RangeSource, wasm: any, signal?: AbortSignal) {
 	const total = source.size;
 	const length = Math.min(total, 1024 * 1024);
@@ -30,39 +104,14 @@ export async function tryFilePreview(source: RangeSource, wasm: any, signal?: Ab
 	try {
 		const layout = scalarPreviewLayout(plan, total, prefix);
 		if (!layout) { return null; }
-		const { first, width, height, bits, byteLength } = layout;
+		const { first, width, height, bits } = layout;
 		const compressed = 'strips' in layout;
 		const header = wasm.tiff_preview_header(head);
 		if (!header) { return null; }
 		try {
 			if (compressed) { warmDetailPool(); }
-			const reader = (await source.stream(first, byteLength, signal)).getReader();
 			const started = performance.now();
-			let chunk: Uint8Array = new Uint8Array(0);
-			let band: Uint8Array = new Uint8Array(0);
-			let waitMs = 0;
-			let position = 0;
-			const read = async (offset: number, length: number) => {
-				if (offset !== position) { throw new Error('Noncontiguous TIFF band'); }
-				position += length;
-				signal?.throwIfAborted();
-				if (band.length < length) { band = new Uint8Array(length); }
-				for (let at = 0; at < length;) {
-					if (!chunk.length) {
-						const waiting = performance.now();
-						const result = await reader.read();
-						waitMs += performance.now() - waiting;
-						if (result.done) { throw new Error('Short raw raster'); }
-						chunk = result.value;
-					}
-					const take = Math.min(chunk.length, length - at);
-					band.set(chunk.subarray(0, take), at);
-					chunk = chunk.subarray(take);
-					at += take;
-				}
-				return band.subarray(0, length);
-			};
-			const sampled = await sampleFilePreview(wasm, layout, step, read).finally(() => { void reader.cancel().catch(() => {}); });
+			const sampled = await streamPreview(source, plan, layout, step, signal);
 			const duration = performance.now() - started;
 			return {
 				layout: { source, first, width, height, bits,
@@ -70,7 +119,7 @@ export async function tryFilePreview(source: RangeSource, wasm: any, signal?: Ab
 				preview: previewResult(header, sampled.data, sampled.min, sampled.max, compressed ? 'wasm (file-backed strip preview)' : 'wasm (file-backed raw preview)', [
 					{ name: compressed ? 'preview-strips' : 'preview-raw', durationMs: duration },
 				]),
-				decodeMs: duration - waitMs,
+				decodeMs: sampled.decodeMs,
 			};
 		} finally { header.free(); }
 	} finally { plan?.free(); }

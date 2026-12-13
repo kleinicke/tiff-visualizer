@@ -45,6 +45,8 @@ export function takeSelectedTiff(uri: string, signal?: AbortSignal) {
 }
 
 export interface RangeSource {
+	/** Independent sequential reads for a large preview. */
+	readonly previewStreams?: number;
 	readonly size: number;
 	readRows?(start: number, stride: number, width: number, count: number, signal?: AbortSignal): Promise<ArrayBuffer>;
 	stream(start: number, length: number, signal?: AbortSignal): ReadableStream<Uint8Array> | Promise<ReadableStream<Uint8Array>>;
@@ -53,7 +55,7 @@ export interface RangeSource {
 
 function browserFileSource(file: File): RangeSource {
 	return {
-		size: file.size,
+		size: file.size, previewStreams: 4,
 		stream: (start, length) => file.slice(start, start + length).stream(),
 		async read(start, length, signal) {
 			signal?.throwIfAborted();
@@ -83,7 +85,8 @@ function editorFileSource(uri: string, size: number, tag: string): RangeSource {
 		return response;
 	}
 	return {
-		size,
+		// The IDE loopback server has two file-serving threads.
+		size, previewStreams: 2,
 		async readRows(start, stride, width, count, signal) {
 			const rows = new URL('rows', uri);
 			rows.search = new URLSearchParams({

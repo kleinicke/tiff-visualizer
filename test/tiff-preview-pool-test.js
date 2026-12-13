@@ -32,7 +32,7 @@ class BrowserWorker {
 }
 // A single raw strip larger than the preview block budget. Leave the
 // untouched sample pages zero-backed and never duplicate the 496 MiB source.
-async function rawPreview(wasm) {
+async function rawPreview(wasm, memory) {
  const { tryParallelTiffDetail, tryStreamingStripParallelDecode } =
   await import('../out/media/modules/strip-parallel-decode.js');
  const width = 8321, height = 15625, offset = 256;
@@ -90,7 +90,9 @@ async function rawPreview(wasm) {
   assert.equal(point.data.byteLength, 4);
  }
  const { tryFilePreview, readFileRegion } = await import('../out/media/modules/file-tiff-preview.js');
+ const ranges = [];
  const file = {
+  previewStreams: 4,
   size: bytes.length,
   async read(start, length, signal) {
    signal?.throwIfAborted();
@@ -99,9 +101,13 @@ async function rawPreview(wasm) {
   },
   stream(start, length) {
    const end = start + length;
+   ranges.push([start, end]);
+   let chunks = 0;
    return new ReadableStream({
     pull(controller) {
      if (start >= end) { controller.close(); return; }
+     // Simulate another decoder growing WASM memory during a read.
+     if (++chunks === 4) memory.grow(1);
      // Split float samples and rows at different positions each time.
      const next = Math.min(end, start + 65537);
      controller.enqueue(bytes.subarray(start, next));
@@ -111,6 +117,14 @@ async function rawPreview(wasm) {
   },
  };
  const { preview: bounded, layout } = await tryFilePreview(file, wasm);
+ assert.equal(ranges.length, 4);
+ let cursor = offset;
+ for (const [start, end] of ranges.sort((a, b) => a[0] - b[0])) {
+  assert.equal(start, cursor);
+  assert.ok(end > start);
+  cursor = end;
+ }
+ assert.equal(cursor, bytes.length);
  for (const key of ['min', 'max', 'width', 'height', 'allTagsJson', 'pageDirectoryJson', 'bitsPerSample', 'sampleFormat']) {
   assert.equal(bounded[key], preview[key], key);
  }
@@ -148,6 +162,13 @@ async function rawPreview(wasm) {
  await assert.rejects(readFileRegion(short, rect), /Short TIFF region/);
  await assert.rejects(readFileRegion(short, { ...rect, height: 200 }), /Short TIFF region/);
  await assert.rejects(tryFilePreview({ ...file, stream: short.source.stream }, wasm), /Short raw raster/);
+ // A failed range must release its three peers, even with no bytes pending.
+ let cancelled = 0;
+ await assert.rejects(tryFilePreview({ ...file, stream(start) {
+  if (start === offset) return file.stream(start, 11);
+  return new ReadableStream({ cancel() { cancelled++; } });
+ } }, wasm), /Short raw raster/);
+ assert.equal(cancelled, 3);
  // Move just the IFD after the pixels without allocating another half GiB.
  const tail = prefix.slice(8, 134);
  view.setUint32(4, bytes.length, true);
@@ -265,12 +286,12 @@ async function main() {
  const module = await WebAssembly.compile(fs.readFileSync('media/wasm/tiff-wasm.wasm'));
  global.__tiffVisualizerDecoderWarmup = { wasmModulePromise: Promise.resolve(module) };
  const wasm = await import('../media/wasm/tiff-wasm.js');
- await wasm.default({ module_or_path: module });
+ const { memory } = await wasm.default({ module_or_path: module });
  const { tryParallelTiffPreview } = await import('../out/media/modules/strip-parallel-decode.js');
 
  await sparseStrips(wasm);
  await integerPreviews(wasm);
- await rawPreview(wasm);
+ await rawPreview(wasm, memory);
  const file = 'test-samples/large/preview_pool_f32.tif';
  const bytes = new Uint8Array(fs.readFileSync(file));
  assert.ok(wasm.tiff_preview_reduction(bytes) > 0, `${file}: no bounded preview route`);
