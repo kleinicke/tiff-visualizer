@@ -240,6 +240,25 @@ async function main() {
 			const tail = Buffer.concat(webview.messages.map(message => Buffer.from(message.bytes)));
 			assert.ok(tail.equals(Buffer.from(bytes.subarray(start))), 'a resumed push carries exactly the rest of the file');
 		}
+		{
+			// Resume across several smaller chunks without allocating a second
+			// large fixture. The unaligned start must not be rounded to a boundary.
+			const start = 96 * 1024 * 1024 + 19;
+			const tail = bytes.subarray(0, 5 * 1024 * 1024 + 7);
+			const fd = fs.openSync(file, 'w');
+			try { fs.writeSync(fd, tail, 0, tail.length, start); } finally { fs.closeSync(fd); }
+			const webview = recordingWebview();
+			await pushSource(webview, resource, 'large', start + tail.length, start, () => true);
+			let offset = start;
+			for (const message of webview.messages) {
+				assert.equal(message.offset, offset);
+				assert.ok(message.bytes.length <= 2 * 1024 * 1024);
+				assert.deepEqual(message.bytes, tail.subarray(offset - start, offset - start + message.bytes.length));
+				offset += message.bytes.length;
+			}
+			assert.equal(offset, start + tail.length);
+		}
+
 	} finally {
 		fs.rmSync(directory, { recursive: true, force: true });
 	}

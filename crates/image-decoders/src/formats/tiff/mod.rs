@@ -322,10 +322,10 @@ pub(crate) fn decode_tiff_impl(
     let tile_length = decoder
         .get_tag_u32(tiff::tags::Tag::TileLength)
         .unwrap_or(0);
-    let tile_count = decoder
+    let (tile_count, sparse_tiles) = decoder
         .get_tag_u64_vec(tiff::tags::Tag::TileByteCounts)
-        .map(|counts| counts.len() as u32)
-        .unwrap_or(0);
+        .map(|counts| (counts.len() as u32, compression == 1 && counts.contains(&0)))
+        .unwrap_or_default();
 
     // CCITT fax compressions: 2 (Modified Huffman), 3 (Group 3 / T.4) and
     // 4 (Group 4 / T.6). The tiff crate only decodes Group 4, so route all of
@@ -450,6 +450,7 @@ pub(crate) fn decode_tiff_impl(
         predictor,
         planar_configuration,
         photometric_interpretation,
+        compression == 1 && (sparse_tiles || strip_byte_counts.contains(&0)),
     )? {
         direct_decode = true;
         result

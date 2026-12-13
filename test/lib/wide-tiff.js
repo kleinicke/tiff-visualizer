@@ -39,7 +39,7 @@ function wideTiff(bits, compressed = false, le = true, width = 32769, height = 9
  });
  let offset = header.length;
  strips.forEach((strip, i) => {
-  u32(160 + i * 4, offset); u32(160 + (n + i) * 4, strip.length);
+  u32(160 + i * 4, strip.length ? offset : 0); u32(160 + (n + i) * 4, strip.length);
   offset += strip.length;
  });
  return { bytes: Buffer.concat([header, ...strips]), width, height, max, sample };

@@ -143,8 +143,7 @@ pub fn region_decode_supported(plan: &FloatStripPlan) -> bool {
 /// Decode `region` of the page described by `plan`.
 ///
 /// `data` is the whole file; only the blocks the region touches are read from
-/// it. Blocks a sparse file never wrote (byte count 0) read as zeros, as
-/// libtiff does.
+/// it. Blocks a sparse file never wrote (byte count 0) read as zeros.
 pub fn decode_region(
     data: &[u8],
     plan: &FloatStripPlan,
@@ -161,9 +160,19 @@ pub fn decode_region(
 
     let channels = plan.channels as usize;
     let bytes_per_sample = plan.bits_per_sample as usize / 8;
-    let pixel_bytes = channels * bytes_per_sample;
+    // Check both the packed raster and its eventual Float32 conversion.
+    // On wasm32 even a valid full-page request can exceed the address space.
+    let overflow = || DecodeError::new("Region decode: raster size overflow");
+    let pixel_bytes = channels
+        .checked_mul(bytes_per_sample)
+        .ok_or_else(overflow)?;
+    let samples = (region.width as usize)
+        .checked_mul(region.height as usize)
+        .and_then(|n| n.checked_mul(channels))
+        .filter(|&n| n <= isize::MAX as usize / bytes_per_sample.max(4))
+        .ok_or_else(overflow)?;
     let out_row_bytes = region.width as usize * pixel_bytes;
-    let mut raster = vec![0u8; out_row_bytes * region.height as usize];
+    let mut raster = vec![0u8; samples * bytes_per_sample];
 
     // A strip is a full-width block; a tile is `tile_width` wide. Everything
     // below is the same for both once the block geometry is known.
@@ -185,7 +194,7 @@ pub fn decode_region(
     let first_block_row = region.y as usize / block_height;
     let last_block_row = (region.y as usize + region.height as usize - 1) / block_height;
 
-    let block_row_bytes = block_width * pixel_bytes;
+    let block_row_bytes = block_width.checked_mul(pixel_bytes).ok_or_else(overflow)?;
     // Raw blocks can be addressed directly, including when a single strip
     // spans the whole image. Allocate scratch only for decompression.
     let mut scratch = super::strips::BlockScratch::default();
@@ -194,7 +203,10 @@ pub fn decode_region(
 
     for block_row in first_block_row..=last_block_row {
         for block_col in first_block_col..=last_block_col {
-            let index = block_row * blocks_across + block_col;
+            let index = block_row
+                .checked_mul(blocks_across)
+                .and_then(|n| n.checked_add(block_col))
+                .ok_or_else(overflow)?;
             let (Some(&offset), Some(&count)) = (plan.offsets.get(index), plan.counts.get(index))
             else {
                 return Err(DecodeError::new(
@@ -227,6 +239,7 @@ pub fn decode_region(
                 })?;
             let expected = rows_in_block
                 .checked_mul(block_row_bytes)
+                .filter(|&n| n <= isize::MAX as usize)
                 .ok_or_else(|| DecodeError::new("Region decode: block size overflow"))?;
             let block = if plan.compression == 1 && plan.predictor == 1 {
                 data[start..end].get(..expected).ok_or_else(|| {
@@ -248,7 +261,8 @@ pub fn decode_region(
             // Copy the part of this block that is inside the region.
             let block_first_col = block_col * block_width;
             let copy_first_col = block_first_col.max(region.x as usize);
-            let copy_last_col = (block_first_col + block_width)
+            let copy_last_col = block_first_col
+                .saturating_add(block_width)
                 .min(region.x as usize + region.width as usize)
                 .min(plan.width as usize);
             if copy_last_col <= copy_first_col {
@@ -259,7 +273,8 @@ pub fn decode_region(
             let dest_col_offset = (copy_first_col - region.x as usize) * pixel_bytes;
 
             let copy_first_row = block_first_row.max(region.y as usize);
-            let copy_last_row = (block_first_row + rows_in_block)
+            let copy_last_row = block_first_row
+                .saturating_add(rows_in_block)
                 .min(region.y as usize + region.height as usize)
                 .min(plan.height as usize);
             for image_row in copy_first_row..copy_last_row {
@@ -399,6 +414,22 @@ mod tests {
                 height: 256,
             },
         ]
+    }
+
+    #[test]
+    fn oversized_region_returns_an_error_before_allocating() {
+        let data = std::fs::read("../../test-samples/cog_2band_pyramid.tif").unwrap();
+        let mut plan = float_strip_plan_for_page(&data, 0).unwrap();
+        plan.width = u32::MAX;
+        plan.height = u32::MAX;
+        let region = TiffRegion {
+            x: 0,
+            y: 0,
+            width: plan.width,
+            height: plan.height,
+        };
+        let error = decode_region(&data, &plan, region).unwrap_err();
+        assert!(error.to_string().contains("raster size overflow"));
     }
 
     #[test]

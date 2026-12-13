@@ -1303,6 +1303,10 @@ pub(crate) fn try_decode_general_strips_tiles(
                 let count = counts[block_idx];
                 block_idx += 1;
 
+                // Unwritten blocks already have their final zero values in out.
+                if count == 0 {
+                    continue;
+                }
                 let start = offset as usize;
                 let end = start.saturating_add(count as usize);
                 if end > data.len() {
@@ -1332,20 +1336,13 @@ pub(crate) fn try_decode_general_strips_tiles(
                 // bottom of the image.
                 let rows_present = if is_tiled { block_height } else { valid_rows };
                 let expected_bytes = row_bytes.saturating_mul(rows_present as usize);
-                // A byte count of zero marks a block that was never written
-                // (GDAL's SPARSE_OK). libtiff reads those as all-zero pixels,
-                // and there is no compressed stream to hand to a codec.
-                let decompressed = if count == 0 {
-                    vec![0u8; expected_bytes]
-                } else {
-                    decompress_block(
-                        block_bytes,
-                        compression,
-                        expected_bytes,
-                        CTX,
-                        Some(&codec_info),
-                    )?
-                };
+                let decompressed = decompress_block(
+                    block_bytes,
+                    compression,
+                    expected_bytes,
+                    CTX,
+                    Some(&codec_info),
+                )?;
                 if decompressed.len() < expected_bytes {
                     return Err(DecodeError::new(format!(
                         "{}: block decompressed to {} bytes, expected at least {}",
@@ -1871,7 +1868,7 @@ pub(crate) fn float_predictor_plan(
             .unwrap_or(height as u64);
         (offsets, counts, rows_per_strip, 1)
     };
-    if rows_per_unit == 0 {
+    if rows_per_unit == 0 || rows_per_unit > u64::from(u32::MAX) {
         return None;
     }
     if planar_configuration == 2 {
@@ -1995,6 +1992,14 @@ pub(crate) fn decode_block_rows(
     let row_bytes = samples_per_row * bytes_per_sample;
     let expected = rows * row_bytes;
 
+    // A declared zero byte count denotes an unwritten block in a sparse
+    // TIFF. Clear reused scratch too, including a previous plane or tile.
+    // A nonempty block shorter than declared still fails in the codec.
+    if block.is_empty() {
+        out[..expected].fill(0);
+        return Ok(());
+    }
+
     if plan.compression == 32773 && plan.predictor == 1 {
         return crate::formats::compression::unpack_bits(block, &mut out[..expected])
             .map_err(|why| DecodeError::new(format!("TIFF PackBits: {why}")));
@@ -2009,11 +2014,6 @@ pub(crate) fn decode_block_rows(
 
     let mut owned;
     let decompressed = if plan.compression == 50000 {
-        if block.is_empty() {
-            // GDAL sparse strips, like sparse tiles, represent zeroes.
-            out[..expected].fill(0);
-            return Ok(());
-        }
         let target = if plan.predictor == 1 {
             &mut out[..expected]
         } else {
@@ -2313,12 +2313,7 @@ pub(crate) fn decode_unit_into(
         }
         // An edge tile still carries a full tile's rows and columns: the
         // encoder pads it, and the padding is dropped when copying out.
-        if block.is_empty() {
-            // A tile a sparse GeoTIFF never wrote reads as zeros, as in libtiff.
-            tile.iter_mut().for_each(|byte| *byte = 0);
-        } else {
-            decode_block_rows(block, plan, tile_width, tile_length, &mut tile, scratch)?;
-        }
+        decode_block_rows(block, plan, tile_width, tile_length, &mut tile, scratch)?;
 
         let valid_cols = tile_width.min(plan.width as usize - image_col);
         let copy_bytes = valid_cols * (plan.channels as usize) * bytes_per_sample;
@@ -2758,6 +2753,7 @@ pub(crate) fn try_decode_planned_blocks(
     predictor: u32,
     planar_configuration: u32,
     photometric_interpretation: u32,
+    sparse_raw: bool,
 ) -> Result<Option<DecodingResult>, DecodeError> {
     use tiff::tags::Tag;
 
@@ -2772,7 +2768,9 @@ pub(crate) fn try_decode_planned_blocks(
         && bits_per_sample == 8
         && predictor == 1
         && planar_configuration == 1;
-    if !large_jpeg && !matches!(compression, 5 | 8 | 32946 | 32773 | 50000) {
+    // A raw sparse image needs geometric placement. Concatenating strips
+    // shifts later rows, and reading by offset alone can read the TIFF header.
+    if !sparse_raw && !large_jpeg && !matches!(compression, 5 | 8 | 32946 | 32773 | 50000) {
         return Ok(None);
     }
     // Alpha is the only extra sample the `tiff` crate keeps; anything else is
@@ -2808,6 +2806,9 @@ pub(crate) fn try_decode_planned_blocks(
     ) else {
         return Ok(None);
     };
+    if plan.strip_count() != height.div_ceil(plan.rows_per_strip) as usize {
+        return Ok(None);
+    }
     // Predictor 2 differences integers only; the float cases are not defined.
     if !matches!(plan.sample_format, 1..=3)
         || (plan.sample_format == 3 && (plan.bits_per_sample == 8 || plan.predictor == 2))

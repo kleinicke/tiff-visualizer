@@ -13,7 +13,10 @@ import * as vscode from 'vscode';
 export const PUSHED_SOURCE_MIN_BYTES = 1024 * 1024;
 /** The next image of a collection is pushed ahead only up to this size. */
 export const PREFETCH_MAX_BYTES = 256 * 1024 * 1024;
-const PUSHED_SOURCE_CHUNK_BYTES = 8 * 1024 * 1024;
+// On large transfers, 8 MiB messages can delay webview startup until
+// nearly the entire file has been posted. Smaller messages leave time
+// for the viewer and decoder scripts to load between chunks.
+const MIB = 1024 * 1024;
 
 type NodeFs = typeof import('fs');
 
@@ -48,6 +51,7 @@ export async function pushSource(
 	isCurrent: () => boolean,
 ): Promise<void> {
 	const fs = nodeFs();
+	const chunkBytes = size >= 96 * MIB ? 2 * MIB : 8 * MIB;
 	let offset = start;
 	try {
 		if (!fs) {
@@ -56,7 +60,7 @@ export async function pushSource(
 		const handle = await fs.promises.open(resource.fsPath, 'r');
 		try {
 			while (offset < size && isCurrent()) {
-				const bytes = new Uint8Array(Math.min(PUSHED_SOURCE_CHUNK_BYTES, size - offset));
+				const bytes = new Uint8Array(Math.min(chunkBytes, size - offset));
 				let filled = 0;
 				while (filled < bytes.length) {
 					const { bytesRead } = await handle.read(bytes, filled, bytes.length - filled, offset + filled);

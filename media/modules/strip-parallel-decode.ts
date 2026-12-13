@@ -326,7 +326,7 @@ export async function tryParallelTiffDetail(
 	for (let i = index; i < index + blocks; i++) {
 		const offset = offsets[i], count = counts[i];
 		if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(count) || offset < 0 || count < 0
-			|| (!count && !job.tileWidth) || count > 0xffffffff || offset + count > (file?.size ?? buffer.byteLength)) { return null; }
+			|| (!count && file) || count > 0xffffffff || offset + count > (file?.size ?? buffer.byteLength)) { return null; }
 		packedLength += count;
 		if (blocks > 1 && packedLength > 64 * 1024 * 1024) { return null; }
 	}

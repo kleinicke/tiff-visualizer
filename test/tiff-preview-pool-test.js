@@ -91,6 +91,44 @@ async function rawPreview(wasm) {
  }
 }
 
+// A zero-length strip is not the start of the TIFF header. Include both
+// a missing interior strip and a missing short final strip.
+async function sparseStrips(wasm) {
+ const { wideTiff } = require('./lib/wide-tiff.js');
+ const { tryParallelTiffDetail, tryParallelTiffPreview } = await import('../out/media/modules/strip-parallel-decode.js');
+ for (const compression of [1, 8]) {
+  const le = compression === 1;
+  let strip = 0;
+  const { bytes, width, height, sample } = wideTiff(16, true, le, 32769, 97, {
+   compression,
+   encode(data) {
+    if (strip++ % 2) return new Uint8Array();
+    return compression === 1 ? data : require('node:zlib').deflateSync(data);
+   },
+  });
+  const expected = (x, y) => Math.floor(y / 31) % 2 ? 0 : sample(x, y);
+  const full = wasm.decode_tiff(bytes);
+  const values = full.take_data_as_f32();
+  full.free();
+  assert.equal(values.length, width * height);
+  assert.ok(values.every((v, i) => v === expected(i % width, Math.floor(i / width))));
+  const source = Uint8Array.from(bytes).buffer;
+  const preview = await tryParallelTiffPreview(source, wasm);
+  assert.ok(preview?.data instanceof Uint16Array);
+  assert.equal(preview.min, 0);
+  assert.equal(preview.max, 65535);
+  const step = wasm.tiff_preview_reduction(bytes);
+  assert.ok(preview.data.every((v, i) => v === expected(i % preview.width * step, Math.floor(i / preview.width) * step)));
+  const serial = wasm.decode_tiff_preview(bytes);
+  assert.deepEqual(serial.take_data_as_u8(), new Uint8Array(preview.data.buffer));
+  serial.free();
+  for (const y of [30, 42, 61, 92, 95]) {
+   const region = await tryParallelTiffDetail(source, wasm, { x: 7, y, width: 3, height: 2 });
+   assert.deepEqual(region?.data, Float32Array.from({ length: 6 }, (_, i) => expected(7 + i % 3, y + Math.floor(i / 3))));
+  }
+ }
+}
+
 async function integerPreviews(wasm) {
  const { wideTiff } = require('./lib/wide-tiff.js');
  const { tryParallelTiffDetail, tryParallelTiffPreview, packTiffRange } = await import('../out/media/modules/strip-parallel-decode.js');
@@ -161,6 +199,7 @@ async function main() {
  await wasm.default({ module_or_path: module });
  const { tryParallelTiffPreview } = await import('../out/media/modules/strip-parallel-decode.js');
 
+ await sparseStrips(wasm);
  await integerPreviews(wasm);
  await rawPreview(wasm);
  const file = 'test-samples/large/preview_pool_f32.tif';
