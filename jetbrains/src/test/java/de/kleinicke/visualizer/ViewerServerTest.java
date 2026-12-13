@@ -12,6 +12,28 @@ public class ViewerServerTest {
         new ViewerServer(Path.of("unused.ply"), "ply");
     }
 
+    @Test public void refusesDetailFromAReplacedSource() throws Exception {
+        Path source = Files.createTempFile("revision-", ".tiff");
+        Path replacement = Files.createTempFile("replacement-", ".tiff");
+        Files.write(source, new byte[]{1, 2});
+        try (ViewerServer server = new ViewerServer(source, "image")) {
+            HttpClient client = HttpClient.newHttpClient();
+            var request = HttpRequest.newBuilder(URI.create(server.url()).resolve("../source")).header("Range", "bytes=1-1");
+            var bytes = HttpResponse.BodyHandlers.ofByteArray();
+            var initial = client.send(request.build(), bytes);
+            String tag = initial.headers().firstValue("ETag").orElseThrow();
+            var detail = request.copy().header("If-Match", tag).build();
+            assertArrayEquals(new byte[]{2}, client.send(detail, bytes).body());
+            Files.write(replacement, new byte[]{3, 4});
+            Files.setLastModifiedTime(replacement, Files.getLastModifiedTime(source));
+            Files.move(replacement, source, StandardCopyOption.REPLACE_EXISTING);
+            assertEquals(412, client.send(detail, bytes).statusCode());
+            var fresh = client.send(request.build(), bytes);
+            assertNotEquals(tag, fresh.headers().firstValue("ETag").orElseThrow());
+            assertArrayEquals(new byte[]{4}, fresh.body());
+        } finally { Files.deleteIfExists(source); Files.deleteIfExists(replacement); }
+    }
+
     @Test public void streamsOnlyTheSelectedFileAndRejectsCrossSiteRequests() throws Exception {
         Path source = Files.createTempFile("viewer-µ-", ".tiff");
         Files.write(source, new byte[]{0, 1, 2, (byte)255});

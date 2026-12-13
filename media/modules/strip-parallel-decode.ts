@@ -862,7 +862,7 @@ async function decodePreviewPlan(
 	return previewResult(header, data, min, max, `wasm (bounded preview, ${ranges.length} workers)`, timings);
 }
 
-function previewResult(header: any, data: Float32Array | Uint8Array | Uint16Array, min: number, max: number,
+export function previewResult(header: any, data: Float32Array | Uint8Array | Uint16Array, min: number, max: number,
 	decodedWith: string, timings: { name: string; durationMs: number }[]) {
 	const result = {
 		pageIndex: 1,

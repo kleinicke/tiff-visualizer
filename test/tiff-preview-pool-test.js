@@ -89,6 +89,57 @@ async function rawPreview(wasm) {
   assert.equal(point.data[0], pixels[y * width + x]);
   assert.equal(point.data.byteLength, 4);
  }
+ const { tryFilePreview, readFileRegion } = await import('../out/media/modules/file-tiff-preview.js');
+ const file = {
+  size: bytes.length,
+  async read(start, length, signal) {
+   signal?.throwIfAborted();
+   assert.ok(length <= 4 * 1024 * 1024);
+   return bytes.subarray(start, start + length);
+  },
+  stream(start, length) {
+   const end = start + length;
+   return new ReadableStream({
+    pull(controller) {
+     if (start >= end) { controller.close(); return; }
+     // Split float samples and rows at different positions each time.
+     const next = Math.min(end, start + 65537);
+     controller.enqueue(bytes.subarray(start, next));
+     start = next;
+    },
+   });
+  },
+ };
+ const { preview: bounded, layout } = await tryFilePreview(file, wasm);
+ for (const key of ['min', 'max', 'width', 'height', 'allTagsJson', 'pageDirectoryJson', 'bitsPerSample', 'sampleFormat']) {
+  assert.equal(bounded[key], preview[key], key);
+ }
+ assert.ok(Buffer.from(bounded.data.buffer).equals(Buffer.from(preview.data.buffer)));
+ for (const [x, y, w, h] of [[0, 0, 260, 301], [12, height - 1, 1, 1], [width - 100, height - 339, 100, 339]]) {
+  const part = await readFileRegion(layout, { x, y, width: w, height: h });
+  const result = new Uint8Array(part.data.buffer);
+  for (let i = 0; i < h; i++) {
+   const at = offset + ((i + y) * width + x) * 4;
+   assert.deepEqual(result.subarray(i * w * 4, (i + 1) * w * 4), bytes.subarray(at, at + w * 4));
+  }
+ }
+ const rect = { x: 0, y: 0, width: 1, height: 1 };
+ assert.equal(await readFileRegion(layout, { ...rect, x: width }), null);
+ await assert.rejects(readFileRegion(layout, rect, AbortSignal.abort()), { name: 'AbortError' });
+ const short = { ...layout, source: { ...file, read: async () => bytes.subarray(0, 3), stream: () => file.stream(0, 11) } };
+ await assert.rejects(readFileRegion(short, rect), /Short TIFF region/);
+ await assert.rejects(readFileRegion(short, { ...rect, height: 200 }), /Short TIFF region/);
+ await assert.rejects(tryFilePreview({ ...file, stream: short.source.stream }, wasm), /Short raw raster/);
+ // Move just the IFD after the pixels without allocating another half GiB.
+ const tail = prefix.slice(8, 134);
+ view.setUint32(4, bytes.length, true);
+ const trailing = await tryFilePreview({
+  ...file, size: bytes.length + tail.length,
+  async read(start, length) { return start === bytes.length ? tail : file.read(start, length); },
+ }, wasm);
+ assert.ok(Buffer.from(trailing.preview.data.buffer).equals(Buffer.from(preview.data.buffer)));
+ assert.equal(trailing.preview.min, -500);
+ assert.equal(trailing.preview.max, 670);
 }
 
 // A zero-length strip is not the start of the TIFF header. Include both

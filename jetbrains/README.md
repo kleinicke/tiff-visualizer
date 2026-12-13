@@ -34,8 +34,14 @@ callbacks and startup. Worker code, WASM and rendering are shared with VS Code.
 
 Each editor serves its selected file on a private loopback URL. The host reads
 up to 4 KiB to identify it and passes the URL to the normal local decoder.
-The server supports single byte ranges. Ordinary opens still read the complete
-file. VS Code's Node-based preview workers and sibling-file access require
+The website and IDE share a streaming reader for large, contiguous,
+little-endian scalar TIFFs. It scans every sample for the display range and
+retains a reduced image. Zoom and inspection read the original rows on demand.
+The website reads from the selected File. The IDE sends conditional byte
+ranges to the editor server, which checks file identity, size and timestamps
+to avoid combining a preview with detail from a changed file.
+
+VS Code's Node-based preview workers and sibling-file access require
 separate host capabilities. The single-file plugin does not register Xenium
 directories. Compound names such as `.nii.gz` are registered as patterns.
 
@@ -59,7 +65,15 @@ node scripts/smoke-viewers.mjs /absolute/path/sample.tif
 ```
 
 This exercises image loading, status updates, gamma/range changes and the pan
-bridge. It does not replace a clean IDE install or physical trackpad checks.
+bridge. To test conditional reads, supply a single-strip uncompressed scalar
+TIFF larger than 256 MiB that opens at a reduced resolution.
+
+```sh
+export TIFF_RAW_PREVIEW_SAMPLE=/absolute/path/large.tif
+node scripts/smoke-viewers.mjs "$TIFF_RAW_PREVIEW_SAMPLE"
+```
+
+A clean IDE install and physical trackpad checks are still needed.
 See [release checklist](RELEASE.md) for the remaining publication gates and
 [prototype history](PROTOTYPE-HISTORY.md) for earlier development results.
 

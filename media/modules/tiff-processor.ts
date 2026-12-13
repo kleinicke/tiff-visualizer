@@ -7,6 +7,8 @@ import { resolveNanColor } from './nan-color.js';
 import { takeTiffRegion } from './wasm-decoders.js';
 import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
+import { selectedFile } from './selected-file.js';
+import { tryFilePreview, readFileRegion, type RawFileLayout } from './file-tiff-preview.js';
 import { readAndDecodeTiff, tiffMetadataBytes } from './tiff-stream-prefix.js';
 import { decodeCompleteTiffStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
 import { readPushedBytes, readPushedRegion } from './pushed-source.js';
@@ -114,7 +116,7 @@ export class TiffProcessor {
       pageDirectory: this.pageDirectory, geoReference: this.geoReference, gdalMetadata: this.gdalMetadata,
       _lastAllTags: this._lastAllTags, _gdalNodata: this._gdalNodata, _extraSamplesAreAlpha: this._extraSamplesAreAlpha,
       omeMetadata: this.omeMetadata, omeBinaryOnly: this.omeBinaryOnly, omeXml: this.omeXml,
-      _rawFileToken: this._rawFileToken, _fileStrips: this._fileStrips, _sourceBuffer: this._sourceBuffer, _sourceBufferSrc: this._sourceBufferSrc,
+      _rawLayout: this._rawLayout, _rawFileToken: this._rawFileToken, _fileStrips: this._fileStrips, _sourceBuffer: this._sourceBuffer, _sourceBufferSrc: this._sourceBufferSrc,
       _remoteTiff: this._remoteTiff, _remoteTiffUrl: this._remoteTiffUrl, _remoteDecodePool: this._remoteDecodePool,
     };
     return { width: raw.image.getWidth(), height: raw.image.getHeight(), restore: () => {
@@ -208,6 +210,7 @@ export class TiffProcessor {
 	_wasmInitPromise: Promise<boolean> | null;
 	pageIndex: number;
 	pageCount: number;
+	private _rawLayout: RawFileLayout | null = null;
 	_rawFileToken: string | null = null;
 	private _fileStrips: { head: ArrayBuffer; size: number } | null = null;
 	_sourceBuffer: ArrayBuffer | null;
@@ -283,7 +286,7 @@ export class TiffProcessor {
 	}
 
 	get hasLocalFilePreview(): boolean {
-		return !!this._rawFileToken;
+		return !!this._rawFileToken || !!this._rawLayout;
 	}
 
 	get hasGeneratedPreview(): boolean {
@@ -659,6 +662,7 @@ export class TiffProcessor {
 			let streamed: StripParallelResult | null = null;
 			let streamedPreview: Record<string, any> | null = null;
 			let streamedMs = 0;
+			let rawLayout: RawFileLayout | null = null;
 			let rawFileToken: string | null = null;
 			let rawFileSize = 0;
 			let fileStrips = null;
@@ -693,22 +697,40 @@ export class TiffProcessor {
 					// Browser files and same-origin IDE responses can use the same
 					// streaming strip decoder as a pushed desktop source.
 					const readStart = performance.now();
-					const response = await fetch(src, { signal: loadSignal });
-					if (!response.ok) { throw new Error(`Could not read TIFF (HTTP ${response.status})`); }
-					const total = Number(response.headers.get('Content-Length') || 0);
-					if (response.body && total >= STREAMED_TIFF_MIN_BYTES) {
-						const result = await readAndDecodeTiff(response.body, total, async stream => {
-							const mainWasm = getWasmModuleSync() || await getWasmModule();
-							return mainWasm ? tryStreamingStripParallelDecode(stream, mainWasm) : null;
-						});
-						streamedSource = result.buffer;
-						streamedReadMs = result.readEnd - readStart;
-						streamed = result.decoded?.strips ?? null;
-						streamedPreview = result.decoded?.preview ?? null;
-						streamedMs = result.decoded ? result.decodeTailMs : 0;
-					} else {
-						streamedSource = await response.arrayBuffer();
-						streamedReadMs = performance.now() - readStart;
+					const file = selectedFile(src)?.source;
+					if (file && file.size > 256 * 1024 * 1024) {
+						const wasm = getWasmModuleSync() || await getWasmModule();
+						try {
+							const result = wasm && await tryFilePreview(file, wasm, loadSignal);
+							if (result) {
+								rawLayout = result.layout;
+								rawFileSize = file.size;
+								streamedPreview = result.preview;
+								streamedMs = result.decodeMs;
+							}
+						} catch (error) {
+							loadSignal?.throwIfAborted();
+							console.warn('[TIFF] File preview unavailable, using the normal decoder', error);
+						}
+					}
+					if (!rawLayout) {
+						const response = await fetch(src, { signal: loadSignal });
+						if (!response.ok) { throw new Error(`Could not read TIFF (HTTP ${response.status})`); }
+						const total = Number(response.headers.get('Content-Length') || 0);
+						if (response.body && total >= STREAMED_TIFF_MIN_BYTES) {
+							const result = await readAndDecodeTiff(response.body, total, async stream => {
+								const mainWasm = getWasmModuleSync() || await getWasmModule();
+								return mainWasm ? tryStreamingStripParallelDecode(stream, mainWasm) : null;
+							});
+							streamedSource = result.buffer;
+							streamedReadMs = result.readEnd - readStart;
+							streamed = result.decoded?.strips ?? null;
+							streamedPreview = result.decoded?.preview ?? null;
+							streamedMs = result.decoded ? result.decodeTailMs : 0;
+						} else {
+							streamedSource = await response.arrayBuffer();
+							streamedReadMs = performance.now() - readStart;
+						}
 					}
 					if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 				}
@@ -739,9 +761,10 @@ export class TiffProcessor {
 			const speculativeSource = speculative?.sourceBuffer instanceof ArrayBuffer
 				? speculative.sourceBuffer
 				: speculative?.buffer instanceof ArrayBuffer ? speculative.buffer : null;
+			this._rawLayout = rawLayout;
 			this._rawFileToken = rawFileToken;
 			this._fileStrips = fileStrips;
-			if (rawFileToken) {
+			if (rawFileToken || rawLayout) {
 				this._sourceBuffer = null;
 				this._sourceBufferSrc = src;
 				buffer = new ArrayBuffer(0);
@@ -779,7 +802,7 @@ export class TiffProcessor {
 			const fetchTime = performance.now() - startTime;
 			console.log(`[TiffProcessor] Fetch time: ${fetchTime.toFixed(2)}ms`);
 			if (!speculative) {
-				if (streamedSource && (streamed || streamedPreview)) {
+				if ((streamedSource || rawLayout) && (streamed || streamedPreview)) {
 					PerfTrace.markWithTail('fetch', 'decode-wasm-strip-pool', streamedMs);
 				} else { PerfTrace.mark('fetch'); }
 			}
@@ -1399,6 +1422,7 @@ export class TiffProcessor {
 			this._remoteDecodePool = typeof GeoTIFF.Pool === 'function'
 				? new GeoTIFF.Pool(Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2)))
 				: null;
+			this._rawLayout = null;
 			this._rawFileToken = null;
 			this._fileStrips = null;
 			this._sourceBuffer = null;
@@ -1909,7 +1933,7 @@ export class TiffProcessor {
 	 * already had.
 	 */
 	async readStoredPixel(x: number, y: number): Promise<string | null> {
-		if (!this._sourceBuffer && !this._remoteTiff && !this._rawFileToken) { return null; }
+		if (!this._sourceBuffer && !this._remoteTiff && !this.hasLocalFilePreview) { return null; }
 		const current = this.pageDirectory.find(entry => entry.index === this.pageIndex);
 		if (!current || current.reduction <= 1 || !Number.isFinite(x) || !Number.isFinite(y)
 			|| x < 0 || y < 0 || x >= current.width || y >= current.height) { return null; }
@@ -1983,6 +2007,11 @@ export class TiffProcessor {
 			const source = this._remoteTiff;
 			const result = await this._decodeRemoteRegionRaw(pageIndex, rect, signal);
 			return source === this._remoteTiff && !signal?.aborted ? result : null;
+		}
+		if (this._rawLayout && pageIndex === 0) {
+			const layout = this._rawLayout;
+			const result = await readFileRegion(layout, rect, signal);
+			return layout === this._rawLayout && !signal?.aborted ? result : null;
 		}
 		if (this._rawFileToken && pageIndex === 0) {
 			const token = this._rawFileToken;
@@ -2126,7 +2155,7 @@ export class TiffProcessor {
 		signal: AbortSignal | undefined,
 		preferCanvas: boolean,
 	): Promise<ImageData | HTMLCanvasElement | null> {
-		if (!this._sourceBuffer && !this._remoteTiff && !this._rawFileToken) { return null; }
+		if (!this._sourceBuffer && !this._remoteTiff && !this.hasLocalFilePreview) { return null; }
 		try {
 			const generation = this._regionSourceGeneration;
 			const region = this._retainedRenderRegion(pageIndex, rect)

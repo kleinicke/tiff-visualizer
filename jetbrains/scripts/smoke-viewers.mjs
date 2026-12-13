@@ -24,8 +24,10 @@ try {
       await page.setViewportSize({ width: 856, height: 900 });
       const failures = [];
       const sourceResponses = [];
+      const sourceTags = [];
       page.on('response', response => {
         if (new URL(response.url()).pathname.endsWith('/source')) {
+          sourceTags.push([response.headers().etag, response.request().headers()['if-match']]);
           sourceResponses.push({ status: response.status(), size: Number(response.headers()['content-length']) });
         }
       });
@@ -34,6 +36,23 @@ try {
       page.on('response', response => { if (response.status() >= 400) failures.push(`${response.status()} ${response.url()}`); });
       await page.goto(line.toString().trim());
       await page.waitForFunction(() => document.documentElement.dataset.jetbrainsFileDelivered === 'true');
+      // Optional large scalar TIFF fixture. Exercise the versioned file reads
+      // without trying to export the entire raster as a PNG.
+      if (sample === process.env.TIFF_RAW_PREVIEW_SAMPLE) {
+        await page.locator('[data-resolution="preview"]').waitFor();
+        const opened = sourceResponses.length;
+        await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 1 }, '*'));
+        await page.waitForFunction(() => document.querySelector('[data-resolution="detail"]')?.textContent === '1:1');
+        assert.ok(opened >= 3 && sourceResponses.length > opened);
+        const size = (await stat(sample)).size;
+        assert.ok(sourceResponses.every(r => r.status === 206 && r.size > 0 && r.size < size));
+        const [tag] = sourceTags[0];
+        assert.ok(tag && sourceTags.slice(1).every(([actual, expected]) => actual === tag && expected === tag));
+        assert.deepEqual(failures, []);
+        console.log(`${path.basename(sample)}: preview and 1:1 detail used ${sourceResponses.length} versioned ranges`);
+        await page.close();
+        continue;
+      }
       if (kind === 'image') {
         await page.waitForFunction(() => {
           const canvas = document.querySelector('body > canvas:not(.measure-overlay)');

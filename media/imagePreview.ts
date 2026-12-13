@@ -59,6 +59,7 @@ import { toScalarPlane, UNCALIBRATED, type Calibration, type MeasurementSource }
 import type { TagEntry } from './modules/tiff-tag-utils.js';
 import { ColormapConverter } from './modules/colormap-converter.js';
 import { ImageRenderer, ImageStatsCalculator } from './modules/normalization-helper.js';
+import { selectFile } from './modules/selected-file.js';
 import { DecodeWorkerClient } from './modules/decode-worker-client.js';
 import { FastRawWorkerClient } from './modules/fast-raw-worker-client.js';
 import {
@@ -3833,7 +3834,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				break;
 			}
 			case 'clearImage': {
-				DecodeWorkerClient.setFile();
+				selectFile();
 				navigation.clear();
 				signalTiffCanvasReady();
 				invalidatePyramidViewport();
@@ -4258,7 +4259,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				break;
 
 			case 'switchToImage':
-				DecodeWorkerClient.setFile(message.uri, message.file);
+				selectFile(message.uri, message.file, message.sourceSize, message.sourceETag);
 				fastRawWorkerClient.prepareSource(message.uri, message.resourceUri, message.sourceSize ?? message.source?.size, message.npyStats);
 				resetDatasetNavigation();
 				_pendingZoomStateExplicit = !!message.zoomState;
@@ -7033,7 +7034,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	/** Bound retained display pixels while keeping original samples in the picker cache. */
-	function resizeDetailForDisplay(original: ImageData, width: number, height: number): ImageData | null {
+	function resizeDetailForDisplay(original: ImageData, width: number, height: number): HTMLCanvasElement | null {
 		const source = document.createElement('canvas');
 		source.width = original.width;
 		source.height = original.height;
@@ -7047,9 +7048,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		to.imageSmoothingEnabled = true;
 		to.imageSmoothingQuality = 'high';
 		to.drawImage(source, 0, 0, width, height);
-		const result = to.getImageData(0, 0, width, height);
-		source.width = source.height = target.width = target.height = 0;
-		return result;
+		// commitRegion draws directly from a canvas. Avoid a synchronous
+		// GPU readback and a second upload for every intermediate zoom tile.
+		source.width = source.height = 0;
+		return target;
 	}
 
 	/** Lay the patch exactly over the image pixels it stands for. */

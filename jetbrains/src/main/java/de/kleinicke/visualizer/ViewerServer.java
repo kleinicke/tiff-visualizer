@@ -9,6 +9,8 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.util.regex.Pattern;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -85,12 +87,35 @@ public final class ViewerServer implements AutoCloseable {
     }
     private static final Pattern SINGLE_RANGE = Pattern.compile("bytes=([0-9]*)-([0-9]*)", Pattern.CASE_INSENSITIVE);
 
+    // A detail request can arrive long after the preview. Keep the revision
+    // opaque and local to this editor, including across atomic replacements.
+    private record Revision(Object key, FileTime created, FileTime modified, long size) {}
+    private Revision revision;
+    private String etag;
+    private synchronized String currentTag() throws IOException {
+        var attrs = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attrs.isRegularFile()) throw new IOException("Selected file is no longer regular");
+        var next = new Revision(attrs.fileKey(), attrs.creationTime(), attrs.lastModifiedTime(), attrs.size());
+        if (!next.equals(revision)) {
+            revision = next;
+            etag = "\"" + UUID.randomUUID() + "\"";
+        }
+        return etag;
+    }
+
     /** One selected file. Read only the requested bytes, including for the viewer's header probe. */
     private void serveSource(HttpExchange exchange) throws IOException {
         var headers = exchange.getResponseHeaders();
         headers.set("Content-Type", "application/octet-stream");
         headers.set("Accept-Ranges", "bytes");
+        String tag = currentTag();
+        String expected = exchange.getRequestHeaders().getFirst("If-Match");
+        if (expected != null && !expected.equals(tag)) {
+            exchange.sendResponseHeaders(412, -1); return;
+        }
         try (FileChannel fileChannel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            if (!tag.equals(currentTag())) { exchange.sendResponseHeaders(412, -1); return; }
+            headers.set("ETag", tag);
             long size = fileChannel.size();
             long start = 0, end = size - 1;
             var ranges = exchange.getRequestHeaders().get("Range");
@@ -122,6 +147,8 @@ public final class ViewerServer implements AutoCloseable {
             while (length > 0) {
                 int read = input.read(buffer, 0, (int) Math.min(buffer.length, length));
                 if (read < 0) throw new EOFException("Selected file shrank during transfer");
+                // Leave the fixed-length response incomplete if the file changed during the read.
+                if (read == length && !tag.equals(currentTag())) throw new IOException("Selected file changed");
                 output.write(buffer, 0, read);
                 length -= read;
             }

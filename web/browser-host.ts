@@ -31,6 +31,7 @@ import {
 
 interface BrowserFileEntry {
   sourceUrl?: string;
+  sourceETag?: string;
   name: string;
   size: number | null;
   file?: File;
@@ -572,6 +573,7 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
     uri: entry.url,
     resourceUri: entry.resourceUri,
     file: entry.file,
+    sourceETag: entry.sourceETag,
     sourceSize: entry.size ?? undefined,
     npyStats: /\.npy$/i.test(entry.name) ? numpyRangeModes(format => formatSettings.get(format) || defaultsForFormat(format)) : undefined,
     initialDisplay: nativeDisplaySettings(entry.formatHint),
@@ -651,6 +653,7 @@ async function openSelectedFile(): Promise<void> {
     throw new Error('Incomplete file header.');
   }
   openEntries([{ name, size, url, resourceUri: name, ownsObjectUrl: false,
+    sourceETag: header.headers.get('ETag') ?? undefined,
     formatHint: sniffImageFormat(new Uint8Array(bytes))?.hint }]);
 }
 

@@ -1,5 +1,6 @@
 "use strict";
 
+import { selectedFile } from './selected-file.js';
 import { sharedTiffModule } from './shared-tiff-module.js';
 
 /**
@@ -433,11 +434,6 @@ export class DecodeWorkerClient {
 		return response;
 	}
 
-	private static localFile?: { uri: string; file: File };
-	static setFile(uri?: string, file?: File) {
-		this.localFile = uri?.startsWith('blob:') && file ? { uri, file } : undefined;
-	}
-
 	private static readLocalFile(file: File, signal?: AbortSignal): Promise<ArrayBuffer> {
 		return new Promise((resolve, reject) => {
 			if (signal?.aborted) { reject(new DOMException('Load superseded', 'AbortError')); return; }
@@ -497,8 +493,9 @@ export class DecodeWorkerClient {
 				// The push failed or was replaced; read the resource instead.
 			}
 		}
-		if (this.localFile && this.localFile.uri === src) {
-			const bytes = await this.readLocalFile(this.localFile.file, signal);
+		const file = selectedFile(src)?.file;
+		if (file) {
+			const bytes = await this.readLocalFile(file, signal);
 			PerfTrace.mark(`fetch(${format})`);
 			return bytes;
 		}

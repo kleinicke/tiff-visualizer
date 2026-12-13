@@ -187,6 +187,10 @@ test('zooms and picks original samples inside a single 496 MiB raw strip', async
     }
   } finally { await file.close(); }
 
+  const blobReads: string[] = [];
+  page.on('request', request => {
+    if (request.url().startsWith('blob:') && request.resourceType() === 'fetch') blobReads.push(request.url());
+  });
   await page.goto('/');
   await page.locator('#web-file-input').setInputFiles(path);
   const scene = page.locator('.pyramid-scene');
@@ -206,6 +210,7 @@ test('zooms and picks original samples inside a single 496 MiB raw strip', async
       return expected > 0 && match[3] === expected.toPrecision(4);
     }).toBe(true);
   }
+  expect(blobReads, 'keep the source file on disk during preview and detail').toEqual([]);
 });
 
 test('keeps half-scale detail with 31-row PackBits strips', async ({ page }, testInfo) => {

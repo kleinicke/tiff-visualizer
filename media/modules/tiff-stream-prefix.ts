@@ -30,7 +30,7 @@ const DIRECTORY_TAGS = new Set([330, 34665, 34853, 40965]);
  * can never be silently read as missing. Returns null for anything unexpected:
  * the caller then waits for the whole file as before.
  */
-export async function tiffFirstIfdPrefix(stream: TiffImageStream, readTail?: (offset: number) => Uint8Array) {
+export async function tiffFirstIfdPrefix(stream: TiffImageStream, readTail?: (offset: number) => Uint8Array | Promise<Uint8Array>) {
 	const total = stream.total;
 	if (total < 16) { return null; }
 	await stream.whenAvailable(16);
@@ -55,12 +55,12 @@ export async function tiffFirstIfdPrefix(stream: TiffImageStream, readTail?: (of
 	const entryBytes = big ? 20 : 12;
 	const valueBytes = big ? 8 : 4;
 	if (ifdOffset < (big ? 16 : 8) || ifdOffset + countBytes > total) { return null; }
-	// The desktop file worker can read a trailing directory without
+	// File-backed readers can fetch a trailing directory without
 	// allocating the raster between the header and that directory. Directory
 	// indices below are local to the view, tag values stay file-relative.
 	const base = readTail && ifdOffset >= bytes.length ? ifdOffset : 0;
 	if (base && total - base > 4 * 1024 * 1024) { return null; }
-	const directory = base ? readTail!(base) : bytes;
+	const directory = base ? await readTail!(base) : bytes;
 	if (base) { view = new DataView(directory.buffer, directory.byteOffset, directory.byteLength); }
 	const at = ifdOffset - base;
 	if (at + countBytes > directory.length) { return null; }
