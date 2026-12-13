@@ -68,6 +68,18 @@ async function main() {
 			{ x: 2048, y: 64, width: 6144, height: 64 },
 			{ x: 4096, y: 0, width: 2048, height: 64 },
 		], 'one cropped request per stored strip, in centre-first order');
+		const bands = [3, 2, 4, 1, 5, 0, 6, 8, 9].map(n => ({
+			x: n === 9 ? 2048 : 0, y: n * 64, width: 2048, height: n === 9 ? 7 : 64,
+		}));
+		const combined = groupStripColumns(bands, 16384);
+		assert.deepStrictEqual(combined.map(({ y, height }) => [y, height]),
+			[[192, 64], [0, 192], [256, 192], [512, 64], [576, 7]],
+			'keep the centre first and avoid crossing gaps or unlike spans');
+		assert.deepStrictEqual(groupStripColumns(bands, 16384, 2), bands,
+			'bound original sample count at reduced levels');
+		const edge = [{ ...bands[0] }, { ...bands[7] }, { ...bands[8], x: 0 }];
+		assert.strictEqual(groupStripColumns(edge, 16384)[1].height, 71);
+		assert.strictEqual(bands[1].height, 64, 'the display grid remains unchanged');
 		const wide = new PyramidScene(new FakeElement('canvas'), source.width, source.height);
 		const view = { x: 8192, y: 0, width: 2048.5, height: 2048 };
 		assert.strictEqual(wide.canRetain(source, view), false);

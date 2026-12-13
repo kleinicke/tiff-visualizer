@@ -18,7 +18,7 @@ import { SettingsManager, webviewStateMatchesVersions, withWebviewStateVersions 
 import type { ImageSettings } from './modules/settings-manager.js';
 import type { DeferredRenderOptions } from './modules/types.js';
 import { tiffFormatTypeFor, tiffTypeMax, tiffNeedsFloatCarrier } from './modules/tiff-format-utils.js';
-import { groupStripColumns, scenePageDirectory, imagePages, isPyramidal, levelForDisplayWidth, levelForZoom, levelLabel, levelsForPage, pageOwningIfd } from './modules/tiff-pages.js';
+import { scheduleDetailAfterGesture, groupStripColumns, scenePageDirectory, imagePages, isPyramidal, levelForDisplayWidth, levelForZoom, levelLabel, levelsForPage, pageOwningIfd } from './modules/tiff-pages.js';
 import { planRegionForView, snapToBlocks, visibleImageRect } from './modules/viewport-tiles.js';
 import { FULL_RESOLUTION_PIXEL_BUDGET, LARGE_PYRAMID_SCENE_THRESHOLD } from './modules/tiff-pages.js';
 import type { Rect } from './modules/viewport-tiles.js';
@@ -3827,7 +3827,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				navigation.clear();
 				signalTiffCanvasReady();
 				invalidatePyramidViewport();
-				if (_levelRefineTimer !== null) { clearTimeout(_levelRefineTimer); _levelRefineTimer = null; }
+				_cancelLevelRefinement?.();
+				_cancelLevelRefinement = null;
+				_levelRefineRequestedAt = 0;
 				for (const processor of allProcessors) { processor._pendingRenderData = null; }
 				_pyramidScene?.dispose();
 				_pyramidScene = null;
@@ -6566,7 +6568,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** Set while a level switch is in flight, so zoom events do not stack up. */
 	let _levelSwitchPending = false;
 	/** Pending settle timer; see scheduleLevelRefinement. */
-	let _levelRefineTimer: number | null = null;
+	let _cancelLevelRefinement: (() => void) | null = null;
 	let _levelRefineRequestedAt = 0;
 
 
@@ -6879,13 +6881,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// scenePageDirectory can split a wide strip into smaller display
 		// columns. Use the original directory to identify the stored blocks.
 		const full = provider.pageDirectory.find((entry: TiffPageEntry) => entry.index === page) ?? levels[0];
-		const strips = provider.hasGeneratedPreview && full.blockWidth === full.width;
-		const streamBlocks = provider.isRemoteSource || (provider.hasGeneratedPreview
+		const generated = provider.hasGeneratedPreview;
+		const strips = generated && full.blockWidth === full.width;
+		const streamBlocks = provider.isRemoteSource || (generated
 			&& (strips || !base.lineArt) && full.blockWidth * full.blockHeight <= 8_000_000);
 		// Multiple visible columns share one strip decode. Preserve centre-first
 		// row order, including when a pan uncovers just one more column.
 		const requests = strips && streamBlocks
-			? groupStripColumns(missing)
+			? groupStripColumns(missing, provider.hasLocalRawPreview ? full.width : 0, wanted.reduction)
 			: streamBlocks ? missing : [{
 			x: Math.min(...missing.map(rect => rect.x)),
 			y: Math.min(...missing.map(rect => rect.y)),
@@ -6898,12 +6901,30 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const view = _pyramidViewGeneration;
 		const requestController = new AbortController();
 		_pyramidViewportAbortController = requestController;
+		// Commit canvases immediately. Refresh the picker and controls once per
+		// frame instead of forcing layout for every strip in a burst.
+		let progressFrame: number | undefined;
+		const refreshProgress = () => {
+			progressFrame = undefined;
+			if (scene !== _pyramidScene || view !== _pyramidViewGeneration || requestController.signal.aborted) { return; }
+			if (!streamingBase) {
+				const loaded = scene.loadedBounds(wanted, visibleInLevel);
+				if (loaded) { _pyramidPatchRegion = { level: wanted.index, rect: loaded }; }
+			}
+			mouseHandler.refreshAtPointer();
+			updateTiffPageOverlay();
+		};
 		beginTiffViewportLoad();
 		try {
-			const refinementStarted = _levelRefineRequestedAt || performance.now();
+			const dispatched = performance.now();
+			const refinementStarted = _levelRefineRequestedAt || dispatched;
+			const dispatchMs = dispatched - refinementStarted;
+			const visibility = document.visibilityState;
+			let committed = 0;
 			let firstPaintMs = 0;
 			let nextRequest = 0;
-			const paintRect = async (rect: Rect): Promise<void> => {
+			const retry: Rect[] = [];
+			const paintRect = async (rect: Rect, canRetry = false): Promise<void> => {
 				let rendered: ImageData | HTMLCanvasElement | null;
 				if (wanted.sourceIndex !== undefined) {
 					const source = directory.find(level => level.index === wanted.sourceIndex)!;
@@ -6922,30 +6943,27 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				// A block remains useful after a pan because its scene position is
 				// absolute. A different image, however, must never receive it.
 				if (scene !== _pyramidScene || load !== navigation.generation || requestController.signal.aborted) { return; }
-				if (rendered) {
-					if (streamingBase) {
-						scene.commitBaseRegion(wanted, rect, rendered);
-					} else {
-						scene.commitRegion(wanted, rect, rendered, strips && streamBlocks
-							? { ...rect, x: visibleInLevel.x, width: visibleInLevel.width } : rect);
-						const loaded = scene.loadedBounds(wanted, visibleInLevel);
-						if (loaded) { _pyramidPatchRegion = { level: wanted.index, rect: loaded }; }
-					}
-					if (!firstPaintMs) { firstPaintMs = performance.now() - refinementStarted; }
-					mouseHandler.refreshAtPointer();
-					updateTiffPageOverlay();
-					console.log(`[Tiles] painted ${levelLabel(wanted)} ${rect.width}x${rect.height} at ${rect.x},${rect.y}`);
+				const complete = rendered && (streamingBase
+					? scene.commitBaseRegion(wanted, rect, rendered)
+					: scene.commitRegion(wanted, rect, rendered, strips && streamBlocks
+						? { ...rect, x: visibleInLevel.x, width: visibleInLevel.width } : rect));
+				if (!complete) {
+					if (canRetry) { retry.push(rect); }
+					return;
 				}
+				if (++committed === 1) { firstPaintMs = performance.now() - refinementStarted; }
+				progressFrame ??= requestAnimationFrame(refreshProgress);
+				console.log(`[Tiles] painted ${levelLabel(wanted)} ${rect.width}x${rect.height} at ${rect.x},${rect.y}`);
 			};
 			// Establish one normalization range before parallel tiles begin. This
 			// keeps auto-normalized blocks visually identical at their boundaries.
 			if (streamingBase && !provider._lastStatistics && requests.length) {
 				await paintRect(requests[nextRequest++]);
 			}
-			const paintNext = async (): Promise<void> => {
-				while (nextRequest < requests.length && view === _pyramidViewGeneration
+			const paintNext = async (queue: Rect[]): Promise<void> => {
+				while (nextRequest < queue.length && view === _pyramidViewGeneration
 					&& !requestController.signal.aborted) {
-					await paintRect(requests[nextRequest++]);
+					await paintRect(queue[nextRequest++], queue === requests && generated);
 				}
 			};
 			// Match the remote decoder pool: enough parallel ranges to fill the
@@ -6953,11 +6971,18 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const streams = Math.min(requests.length, provider.isRemoteSource
 				? remoteTileConcurrency(wanted.blockWidth, wanted.blockHeight, wanted.samplesPerPixel)
 				: streamBlocks ? 4 : 1);
-			await Promise.all(Array.from({ length: streams }, () => paintNext()));
-			if (firstPaintMs && !requestController.signal.aborted) {
+			await Promise.all(Array.from({ length: streams }, () => paintNext(requests)));
+			// One transient decode or canvas failure must not leave the preview
+			// exposed until another gesture. Retry failed local regions only once.
+			if (retry.length) {
+				nextRequest = 0;
+				await Promise.all(Array.from({ length: Math.min(streams, retry.length) }, () => paintNext(retry)));
+			}
+			if (committed && !requestController.signal.aborted) {
+				const finishedMs = performance.now() - refinementStarted;
 				requestAnimationFrame(() => setTimeout(() => {
 					if (scene === _pyramidScene && view === _pyramidViewGeneration) {
-						logToOutput(`[Refine] first commit ${firstPaintMs.toFixed(0)}ms | visible ${(performance.now() - refinementStarted).toFixed(0)}ms | ${requests.length} regions`);
+						logToOutput(`[Refine] first commit ${firstPaintMs.toFixed(0)}ms | visible ${(performance.now() - refinementStarted).toFixed(0)}ms | ${committed} regions | requested ${requests.length} | dispatch ${dispatchMs.toFixed(0)}ms | finished ${finishedMs.toFixed(0)}ms | ${visibility}`);
 					}
 				}, 0));
 			}
@@ -6969,8 +6994,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				_pyramidPatchRegion = { level: wanted.index, rect: patchRect };
 				scene.retainOnlyLevel(wanted.index);
 			}
-			updateTiffPageOverlay();
+			if (progressFrame !== undefined) {
+				cancelAnimationFrame(progressFrame);
+				refreshProgress();
+			}
 		} finally {
+			if (progressFrame !== undefined) { cancelAnimationFrame(progressFrame); }
 			if (_pyramidViewportAbortController === requestController) {
 				_pyramidViewportAbortController = null;
 				_pyramidTileLoadPending = false;
@@ -7097,16 +7126,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// for a gesture burst, keeping longer delays for remote ranges and
 		// whole-level switches that cannot be discarded as cheaply.
 		const delay = !_pyramidScene ? 250 : sceneSource().hasGeneratedPreview ? 32 : 80;
+		_cancelLevelRefinement?.();
 		_levelRefineRequestedAt = performance.now();
-		if (_levelRefineTimer !== null) { window.clearTimeout(_levelRefineTimer); }
-		_levelRefineTimer = window.setTimeout(() => {
-			_levelRefineTimer = null;
+		_cancelLevelRefinement = scheduleDetailAfterGesture(delay, () => {
+			_cancelLevelRefinement = null;
 			// Patch size and display scale follow the settled zoom/pan even when no
 			// new block is needed.
 			if (isPyramidal(tiffProcessor.pageDirectory)) { updateTiffPageOverlay(); }
 			maybeRefineTiffLevel();
 			void updateDetailPatch();
-		}, delay);
+		});
 	}
 
 	/**

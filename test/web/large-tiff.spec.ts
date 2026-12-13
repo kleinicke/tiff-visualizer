@@ -280,3 +280,33 @@ for (const bits of [8, 16]) {
     }
   });
 }
+
+test('recovers a failed detail canvas without a second gesture', async ({ page }) => {
+  const { wideTiff } = require('../lib/wide-tiff.js');
+  const { bytes } = wideTiff(8);
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles({ name: 'retry.tif', mimeType: 'image/tiff', buffer: bytes });
+  await expect(page.locator('[data-resolution="preview"]')).toBeVisible();
+  await page.evaluate(() => {
+    const original = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...args: Parameters<typeof original>) {
+      if (this.classList.contains('pyramid-tile')) {
+        HTMLCanvasElement.prototype.getContext = original;
+        document.body.dataset.failedDetail = 'once';
+        return null;
+      }
+      return original.apply(this, args);
+    } as typeof original;
+    window.postMessage({ type: 'setScale', scale: 1 }, '*');
+  });
+  await expect(page.locator('body')).toHaveAttribute('data-failed-detail', 'once');
+  await expect(page.locator('[data-resolution="detail"]')).toHaveText('1:1');
+  await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/);
+  await expect.poll(() => page.evaluate(() => {
+    const tiles = Array.from(document.querySelectorAll('.pyramid-tile'), tile => tile.getBoundingClientRect());
+    for (let x = 1; x < window.innerWidth - 16; x += 16) {
+      if (!tiles.some(tile => tile.left <= x && tile.right > x)) { return false; }
+    }
+    return true;
+  })).toBe(true);
+});

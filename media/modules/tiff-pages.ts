@@ -326,7 +326,7 @@ export function scenePageDirectory(directory: TiffPageEntry[]): TiffPageEntry[] 
 type DisplayBlock = { x: number, y: number, width: number, height: number };
 
 /** Preserve centre-first row order, decoding only the span of missing columns. */
-export function groupStripColumns(missing: DisplayBlock[]): DisplayBlock[] {
+export function groupStripColumns(missing: DisplayBlock[], rawStride = 0, reduction = 1): DisplayBlock[] {
 	const rows = new Map<number, DisplayBlock>();
 	for (const tile of missing) {
 		const row = rows.get(tile.y);
@@ -338,5 +338,58 @@ export function groupStripColumns(missing: DisplayBlock[]): DisplayBlock[] {
 			row.width = right - row.x;
 		}
 	}
-	return [...rows.values()];
+	const ordered = [...rows.values()];
+	if (!rawStride || ordered.length <= 2) { return ordered; }
+
+	// Host-backed raw files need no decompression per strip. Keep the centre
+	// request small, then amortize file opens and IPC over adjacent equal
+	// spans. Bound both the strided read and the expanded float raster.
+	const batches = [ordered[0]];
+	rows.delete(ordered[0].y);
+	const ends = new Map([...rows.values()].map(row => [row.y + row.height, row]));
+	for (const row of ordered) {
+		if (!rows.delete(row.y)) { continue; }
+		ends.delete(row.y + row.height);
+		const maxRows = Math.min(4_000_000 / (rawStride * reduction),
+			524_288 / (row.width * reduction * reduction));
+		const matches = (next?: DisplayBlock) => next && next.x === row.x && next.width === row.width
+			&& row.height + next.height <= maxRows;
+		for (;;) {
+			const below = rows.get(row.y + row.height);
+			const above = ends.get(row.y);
+			const next = matches(below) ? below : matches(above) ? above : undefined;
+			if (!next) { break; }
+			rows.delete(next.y);
+			ends.delete(next.y + next.height);
+			row.y = Math.min(row.y, next.y);
+			row.height += next.height;
+		}
+		batches.push(row);
+	}
+	return batches;
+}
+
+/**
+ * A newly visible VS Code webview can still have its timers coalesced to
+ * one second. Let a frame dispatch local detail once the same quiet period
+ * has elapsed. Keep the timer for views where frames are suspended.
+ */
+export function scheduleDetailAfterGesture(delay: number, refine: () => void): () => void {
+	const deadline = performance.now() + delay;
+	let frame: number | undefined;
+	const cancel = () => {
+		window.clearTimeout(timer);
+		if (frame !== undefined) { window.cancelAnimationFrame(frame); }
+	};
+	const run = () => {
+		cancel();
+		refine();
+	};
+	const checkFrame = () => {
+		if (performance.now() >= deadline) { run(); }
+		else { frame = window.requestAnimationFrame(checkFrame); }
+	};
+	const timer = window.setTimeout(run, delay);
+	if (delay <= 32) { frame = window.requestAnimationFrame(checkFrame); }
+	return cancel;
 }

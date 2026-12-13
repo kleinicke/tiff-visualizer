@@ -242,6 +242,49 @@ async function main() {
 		console.log('✅ Zooming out drops a level only once the view is a full step below it');
 	}
 
+	{
+		const clock = global.performance;
+		const frames = new Map(), timers = new Map();
+		let now = 0, id = 0, commits = 0;
+		global.performance = { now: () => now };
+		global.window = {
+			requestAnimationFrame: fn => frames.set(++id, fn) && id,
+			cancelAnimationFrame: key => frames.delete(key),
+			setTimeout: fn => timers.set(++id, fn) && id,
+			clearTimeout: key => timers.delete(key),
+		};
+		const fire = queue => {
+			const [key, fn] = queue.entries().next().value;
+			queue.delete(key);
+			fn();
+		};
+		try {
+			const start = () => pages.scheduleDetailAfterGesture(32, () => commits++);
+			const cancel = start();
+			now = 16;
+			fire(frames);
+			assert.strictEqual(commits, 0);
+			cancel();
+			assert.strictEqual(frames.size + timers.size, 0);
+			start();
+			now = 32;
+			fire(frames);
+			assert.strictEqual(commits, 0, 'another gesture restarts the quiet period');
+			now = 48;
+			fire(frames);
+			assert.strictEqual(commits, 1, 'a visible frame can beat a throttled timer');
+			assert.strictEqual(timers.size + frames.size, 0);
+			start();
+			now = 80;
+			fire(timers);
+			assert.strictEqual(commits, 2, 'detail still loads without frames');
+			assert.strictEqual(frames.size, 0);
+		} finally {
+			global.performance = clock;
+			delete global.window;
+		}
+	}
+
 	console.log('\n🎉 All TIFF pyramid-level policy tests passed.\n');
 }
 

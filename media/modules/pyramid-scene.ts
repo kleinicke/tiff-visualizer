@@ -78,14 +78,15 @@ export class PyramidScene {
 	}
 
 	/** Paint one overview block into its fixed backing canvas as soon as it arrives. */
-	commitBaseRegion(level: TiffPageEntry, rect: Rect, imageData: ImageData | HTMLCanvasElement): void {
+	commitBaseRegion(level: TiffPageEntry, rect: Rect, imageData: ImageData | HTMLCanvasElement): boolean {
 		const context = this._baseCanvas.getContext('2d');
-		if (!context) { return; }
+		if (!context) { return false; }
 		if ('data' in imageData) { context.putImageData(imageData, rect.x, rect.y); }
 		else { context.drawImage(imageData, rect.x, rect.y); }
 		for (const address of this._addresses(level, rect)) {
 			this._baseBlocks.add(this._baseKey(address.column, address.row));
 		}
+		return true;
 	}
 
 	baseLoadedSummary(level: TiffPageEntry, wanted: Rect): { blocks: number, totalBlocks: number, pixels: number } {
@@ -215,26 +216,24 @@ export class PyramidScene {
 
 	/** Bounds of blocks from `level` already visible within the requested area. */
 	loadedBounds(level: TiffPageEntry, wanted: Rect): Rect | null {
-		const loaded = this._addresses(level, wanted)
-			.filter(address => this._tiles.has(this._key(level.index, address.column, address.row)))
-			.map(address => this._rectForAddress(level, address));
-		if (!loaded.length) { return null; }
-		const left = Math.min(...loaded.map(rect => rect.x));
-		const top = Math.min(...loaded.map(rect => rect.y));
-		const right = Math.max(...loaded.map(rect => rect.x + rect.width));
-		const bottom = Math.max(...loaded.map(rect => rect.y + rect.height));
-		return { x: left, y: top, width: right - left, height: bottom - top };
+		return this.loadedSummary(level, wanted).bounds;
 	}
 
 	loadedSummary(level: TiffPageEntry, wanted: Rect): { blocks: number, pixels: number, bounds: Rect | null } {
-		const addresses = this._addresses(level, wanted)
-			.filter(address => this._tiles.has(this._key(level.index, address.column, address.row)));
-		let pixels = 0;
-		for (const address of addresses) {
+		let blocks = 0, pixels = 0;
+		let left = Infinity, top = Infinity, right = 0, bottom = 0;
+		for (const address of this._addresses(level, wanted)) {
+			if (!this._tiles.has(this._key(level.index, address.column, address.row))) { continue; }
 			const rect = this._rectForAddress(level, address);
+			blocks++;
 			pixels += rect.width * rect.height;
+			left = Math.min(left, rect.x);
+			top = Math.min(top, rect.y);
+			right = Math.max(right, rect.x + rect.width);
+			bottom = Math.max(bottom, rect.y + rect.height);
 		}
-		return { blocks: addresses.length, pixels, bounds: this.loadedBounds(level, wanted) };
+		const bounds = blocks ? { x: left, y: top, width: right - left, height: bottom - top } : null;
+		return { blocks, pixels, bounds };
 	}
 
 	/**
@@ -252,7 +251,8 @@ export class PyramidScene {
 	}
 
 	/** Add a decoded region as independently retained block tiles. */
-	commitRegion(level: TiffPageEntry, rect: Rect, imageData: ImageData | HTMLCanvasElement, retain: Rect = rect): void {
+	commitRegion(level: TiffPageEntry, rect: Rect, imageData: ImageData | HTMLCanvasElement, retain: Rect = rect): boolean {
+		let complete = imageData.width >= rect.width && imageData.height >= rect.height;
 		const blockWidth = Math.max(1, level.blockWidth);
 		const blockHeight = Math.max(1, level.blockHeight);
 		for (const address of this._addresses(level, retain)) {
@@ -273,7 +273,7 @@ export class PyramidScene {
 			canvas.width = width;
 			canvas.height = height;
 			const context = canvas.getContext('2d');
-			if (!context) { continue; }
+			if (!context) { complete = false; continue; }
 			if ('data' in imageData) { context.putImageData(imageData, -sourceX, -sourceY); }
 			else { context.drawImage(imageData, -sourceX, -sourceY); }
 			const reduction = Math.max(1, level.reduction);
@@ -292,6 +292,7 @@ export class PyramidScene {
 			this._tilePixels += pixels;
 		}
 		this._evict();
+		return complete;
 	}
 
 	/** Finest resident level covering the entire current view, for truthful status. */

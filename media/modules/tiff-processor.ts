@@ -296,6 +296,10 @@ export class TiffProcessor {
 		return !!this.rawTiffData?.progressiveRemote;
 	}
 
+	get hasLocalRawPreview(): boolean {
+		return !!this._rawFileToken;
+	}
+
 	get hasGeneratedPreview(): boolean {
 		return this.pageDirectory.some(entry => entry.generated === true);
 	}

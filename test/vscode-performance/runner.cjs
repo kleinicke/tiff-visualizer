@@ -52,7 +52,10 @@ function scrape(logRoot) {
 				paintFallback: !!m[8],
 			});
 		}
-		for (const m of text.matchAll(/\[Refine\] first commit (\d+)ms \| visible (\d+)ms \| (\d+) regions/g)) refine.push({ firstCommitMs: +m[1], visibleMs: +m[2], regions: +m[3] });
+		for (const m of text.matchAll(/\[Refine\] first commit (\d+)ms \| visible (\d+)ms \| (\d+) regions(?: \| requested (\d+) \| dispatch (\d+)ms \| finished (\d+)ms \| (visible|hidden))?/g)) {
+			refine.push({ firstCommitMs: +m[1], visibleMs: +m[2], regions: +m[3],
+				...(m[4] ? { requested: +m[4], dispatchMs: +m[5], finishedMs: +m[6], visibility: m[7] } : {}) });
+		}
 		for (const m of text.matchAll(TRACE_LINE)) trace.push(m[1]);
 	}
 	return { perf, trace, refine };

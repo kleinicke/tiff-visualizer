@@ -30,6 +30,14 @@ the individual runs before drawing conclusions.
 **scrapes that same log**. It does not measure anything in parallel with the
 extension, so the benchmark and the user can never disagree.
 
+For a large TIFF that opens as a preview, set `TIFF_PERF_REFINE=1` to
+measure zoom separately. The `[Refine]` times start at the last viewport
+change. `dispatch` includes the gesture delay and viewport planning, `first
+commit` ends at the first new region, and `finished` ends when all requests
+settle. `visible` includes a subsequent paint opportunity. Compare committed
+and requested counts before treating a run as complete. The visibility state
+is sampled at dispatch. A visible webview can still delay timers.
+
 The phases are produced by `PerfTrace.mark()` in
 [`media/modules/perf-trace.ts`](../media/modules/perf-trace.ts), which records
 wall-clock since the previous mark and then advances. Marks therefore **partition
