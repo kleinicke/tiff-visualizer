@@ -695,6 +695,19 @@ test('different files named alike keep independent decoded images', async ({ pag
   await expect(canvas).toHaveAttribute('width', '72');
 });
 
+test('small TIFFs open without starting the strip pool', async ({ page }) => {
+  const requests: string[] = [];
+  page.on('request', request => {
+    if (request.url().endsWith('Worker.bundle.js')) requests.push(request.url().split('/').pop()!);
+  });
+  await page.goto('/');
+  const input = page.locator('#web-file-input');
+  await input.setInputFiles(path.resolve('test-samples/deflate_pred3_f32.tif'));
+  await expect(page.locator('#web-status-size')).toHaveText(/^72x/);
+  expect(requests).toContain('decodeWorker.bundle.js');
+  expect(requests).not.toContain('stripDecodeWorker.bundle.js');
+});
+
 test('shares the core decoder across TIFF workers and defers the layer compositor', async ({ page }) => {
   const modules: string[] = [];
   const compositors: string[] = [];

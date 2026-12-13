@@ -77,6 +77,14 @@ try {
         } else {
           assert.deepEqual(sourceResponses, [{ status: 206, size: Math.min(4096, size) }, { status: 200, size }],
             'one header probe and one viewer request should supply the image');
+          if (/\.tiff?$/i.test(sample) && size <= 256 * 1024 * 1024) {
+            const [tag] = sourceTags[0];
+            assert.ok(tag);
+            assert.deepEqual(sourceTags[1], [tag, tag], 'the full read must match the probed revision');
+            const modules = await page.evaluate(() => performance.getEntriesByType('resource')
+              .filter(entry => entry.name.endsWith('/tiff-wasm.wasm')).length);
+            assert.equal(modules, 1, 'the host and viewer must share one core module');
+          }
         }
         await page.waitForFunction(() => /^\d+x\d+$/.test(document.getElementById('web-status-size').textContent));
         await page.evaluate(() => {

@@ -1,5 +1,7 @@
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
+import { startSelectedTiff } from '../media/modules/selected-file.js';
+import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { installPythonHost } from './python-host';
 import { flushSync, mount } from 'svelte';
 import App from './App.svelte';
@@ -638,6 +640,9 @@ function openEntries(entries: BrowserFileEntry[]): void {
 /** Only the IDE server's selected file is addressable. Keep its private URL
  * out of history and use the local decoder, including for non-COG TIFFs. */
 async function openSelectedFile(): Promise<void> {
+  const ready = document.readyState === 'loading'
+    ? new Promise<void>(resolve => document.addEventListener('DOMContentLoaded', () => resolve(), { once: true }))
+    : undefined;
   const url = new URL('../source', location.href).href;
   const [header, filename] = await Promise.all([
     fetch(url, { headers: { Range: `bytes=0-${IMAGE_HEADER_PROBE_BYTES - 1}` }, redirect: 'error' }),
@@ -655,10 +660,17 @@ async function openSelectedFile(): Promise<void> {
       bytes.byteLength !== Math.min(size, IMAGE_HEADER_PROBE_BYTES) || Number(range[1]) !== bytes.byteLength - 1) {
     throw new Error('Incomplete file header.');
   }
+  const formatHint = sniffImageFormat(new Uint8Array(bytes))?.hint;
+  const sourceETag = header.headers.get('ETag') ?? undefined;
+  if (formatHint === 'tiff') {
+    void sharedTiffModule();
+    startSelectedTiff(url, size, sourceETag);
+  }
+  await ready;
   openEntries([{ name, size, url, resourceUri: name, ownsObjectUrl: false,
-    sourceETag: header.headers.get('ETag') ?? undefined,
+    sourceETag,
     sourceHeader: /\.nii$/i.test(name) ? new Uint8Array(bytes) : undefined,
-    formatHint: sniffImageFormat(new Uint8Array(bytes))?.hint }]);
+    formatHint }]);
 }
 
 /**

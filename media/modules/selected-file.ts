@@ -1,3 +1,49 @@
+import { readResponseAsStream } from './tiff-stream-prefix.js';
+
+export const STREAMED_TIFF_MIN_BYTES = 8 * 1024 * 1024;
+const FILE_PREVIEW_THRESHOLD = 256 * 1024 * 1024;
+type PendingRead = {
+	uri: string;
+	tag: string;
+	controller: AbortController;
+	result: Promise<ReturnType<typeof readResponseAsStream>>;
+};
+// The host and the viewer are separate bundles in this page. The selected
+// URL and its revision must both match before the viewer takes the stream.
+const page = globalThis as typeof globalThis & { __tiffSelectedRead?: PendingRead };
+
+export function startSelectedTiff(uri: string, size: number, tag?: string): void {
+	if (!tag || !Number.isSafeInteger(size) || size <= 0 || size > FILE_PREVIEW_THRESHOLD || page.__tiffSelectedRead) { return; }
+	const controller = new AbortController();
+	const result = (async () => {
+		const response = await fetch(uri, {
+			headers: { 'If-Match': tag }, signal: controller.signal, mode: 'same-origin', redirect: 'error',
+		});
+		if (response.status !== 200 || !response.body || response.headers.get('ETag') !== tag
+			|| Number(response.headers.get('Content-Length')) !== size) {
+			await response.body?.cancel();
+			throw new Error('Selected TIFF changed or returned an invalid response');
+		}
+		const read = readResponseAsStream(response.body, size);
+		// The body can fail before the viewer has installed its listeners.
+		void read.done.catch(() => {});
+		return read;
+	})();
+	void result.catch(() => {});
+	page.__tiffSelectedRead = { uri, tag, controller, result };
+}
+
+export function takeSelectedTiff(uri: string, signal?: AbortSignal) {
+	const pending = page.__tiffSelectedRead;
+	if (!pending || pending.uri !== uri) { return; }
+	delete page.__tiffSelectedRead;
+	const { controller } = pending;
+	const abort = () => controller.abort();
+	if (signal?.aborted) { abort(); }
+	else { signal?.addEventListener('abort', abort, { once: true }); }
+	return pending.result;
+}
+
 export interface RangeSource {
 	readonly size: number;
 	readRows?(start: number, stride: number, width: number, count: number, signal?: AbortSignal): Promise<ArrayBuffer>;
@@ -63,6 +109,11 @@ function editorFileSource(uri: string, size: number, tag: string): RangeSource {
 let selected: { uri: string; source: RangeSource; file?: File; header?: Uint8Array } | undefined;
 
 export function selectFile(uri?: string, file?: File, size?: number, tag?: string, header?: Uint8Array) {
+	const pending = page.__tiffSelectedRead;
+	if (pending && (pending.uri !== uri || pending.tag !== tag)) {
+		pending.controller.abort();
+		delete page.__tiffSelectedRead;
+	}
 	selected = undefined;
 	if (uri?.startsWith('blob:') && file) {
 		selected = { uri, file, header, source: browserFileSource(file) };
@@ -77,8 +128,15 @@ export function selectedFile(uri: string) {
 	return selected?.uri === uri ? selected : undefined;
 }
 
+/** Small selections have the entire input before planning. Let the Rust
+ * plan request workers only if the decoded raster warrants them. */
+export function smallTiffSource(uri: string) {
+	const source = selectedFile(uri)?.source;
+	return source && source.size < STREAMED_TIFF_MIN_BYTES ? source : undefined;
+}
+
 /** The file-backed TIFF planner probes only large local sources. */
 export function largeTiffSource(uri: string) {
 	const source = selectedFile(uri)?.source;
-	return source && source.size > 256 * 1024 * 1024 ? source : undefined;
+	return source && source.size > FILE_PREVIEW_THRESHOLD ? source : undefined;
 }

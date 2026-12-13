@@ -59,7 +59,7 @@ import { toScalarPlane, UNCALIBRATED, type Calibration, type MeasurementSource }
 import type { TagEntry } from './modules/tiff-tag-utils.js';
 import { ColormapConverter } from './modules/colormap-converter.js';
 import { ImageRenderer, ImageStatsCalculator } from './modules/normalization-helper.js';
-import { largeTiffSource, selectFile } from './modules/selected-file.js';
+import { largeTiffSource, smallTiffSource, selectFile } from './modules/selected-file.js';
 import { DecodeWorkerClient } from './modules/decode-worker-client.js';
 import { FastRawWorkerClient } from './modules/fast-raw-worker-client.js';
 import {
@@ -289,7 +289,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						void stream.whenAvailable(16).then(() => {
 							if (!stream.rawPreview) { strips.prewarmStripPool(); }
 						}, () => {});
-					} else if (!largeTiffSource(uri)) { strips.prewarmStripPool(); }
+					} else if (!largeTiffSource(uri) && !smallTiffSource(uri)) { strips.prewarmStripPool(); }
 				}
 			} else if (family === 'exr') {
 				const [{ ExrProcessor }, strips] = await Promise.all([
@@ -7546,7 +7546,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// preview appeared and delayed the next editor until it finished.
 			void layeredDecodeWorkerClient.start();
 		} else if (format && !localBinaryPgm && !['png', 'tga', 'web-image'].includes(format.kind)
-			&& !(format.kind === 'tiff' && largeTiffSource(uri))) {
+			&& !(format.kind === 'tiff' && (largeTiffSource(uri) || smallTiffSource(uri)))) {
 			// Boot alongside the format's file fetch. PNG starts this itself only
 			// after its IHDR confirms that the 16-bit worker path is necessary.
 			void decodeWorkerClient.start();

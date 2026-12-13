@@ -60,7 +60,9 @@ window.jetbrainsGesture = (type, scale) => {
 
 // The shared host opens the selected source directly. Keep the hidden input
 // for user-initiated file and layer actions only.
-window.addEventListener('load', async () => {
+// The header and decoder can load while the viewer module graph starts.
+// Deliver the selection only once the module has installed its listeners.
+(async () => {
   try {
     await window.scientificImageHost.openSelectedFile();
     document.documentElement.dataset.jetbrainsFileDelivered = 'true';
@@ -71,4 +73,4 @@ window.addEventListener('load', async () => {
     message.textContent = `Could not open the IDE file: ${error.message}`;
     document.body.append(message);
   }
-}, { once: true });
+})();

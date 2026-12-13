@@ -33,7 +33,14 @@ commands. The IDE entry point in `viewer.js` adds native gestures, status
 callbacks and startup. Worker code, WASM and rendering are shared with VS Code.
 
 Each editor serves its selected file on a private loopback URL. The host reads
-up to 4 KiB to identify it and passes the URL to the normal local decoder.
+up to 4 KiB to identify it while the viewer modules load. For TIFFs up to
+256 MiB it also starts a conditional read against that revision. The viewer
+takes over the same stream and compiled WebAssembly module when ready.
+Larger TIFFs keep the range-based preview path. For uncompressed NIfTI
+volumes from 8 MiB, the shared Rust decoder uses the initial header to
+request only the chosen Z/T plane. Gzip volumes are inflated once and
+kept for navigation.
+
 All three hosts share preview planning and sampling for large scalar TIFFs.
 Eligible files have a contiguous little-endian raw raster or contiguous
 Deflate, PackBits or Zstd strips without prediction that occupy at least 98%

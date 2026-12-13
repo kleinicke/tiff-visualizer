@@ -139,7 +139,7 @@ async function main() {
 	global.__tiffVisualizerDecoderWarmup = { wasmModulePromise: Promise.resolve(module) };
 	const wasm = await import('../media/wasm/tiff-wasm.js');
 	await wasm.default({ module_or_path: module });
-	const { tiffFirstIfdPrefix, tiffMetadataBytes, readResponseAsStream, readAndDecodeTiff } = await import('../out/media/modules/tiff-stream-prefix.js');
+	const { tiffFirstIfdPrefix, tiffMetadataBytes, readResponseAsStream, decodeTiffStream } = await import('../out/media/modules/tiff-stream-prefix.js');
 	const { decodeCompleteTiffStrips, tryStripParallelDecode, tryParallelTiffPreview, tryParallelTiffDetail, tryStreamingStripParallelDecode } = await import('../out/media/modules/strip-parallel-decode.js');
 
 	// 1. Prefix equivalence on every TIFF fixture.
@@ -378,12 +378,12 @@ async function main() {
 		// receives the failure without having to await the decoder first.
 		let release;
 		const blocked = new Promise(resolve => { release = resolve; });
-		const broken = readAndDecodeTiff(new ReadableStream({ start(c) { c.close(); } }), 8, () => blocked);
+		const broken = decodeTiffStream(readResponseAsStream(new ReadableStream({ start(c) { c.close(); } }), 8), () => blocked);
 		try {
 			await assert.rejects(Promise.race([broken, new Promise(resolve => setImmediate(resolve))]), /shrank/);
 		} finally { release(); }
 
-		const result = await readAndDecodeTiff(body(bytes, 3001), bytes.length, async stream => {
+		const result = await decodeTiffStream(readResponseAsStream(body(bytes, 3001), bytes.length), async stream => {
 			await stream.whenAvailable(bytes.length);
 			await new Promise(resolve => setTimeout(resolve, 12));
 			return 'decoded';
@@ -396,6 +396,46 @@ async function main() {
 		await assert.rejects(short.done, /shrank/, 'a truncated body must fail the read');
 		const long = readResponseAsStream(body(bytes, 3001), bytes.length - 1);
 		await assert.rejects(long.done, /grew/, 'a longer body must fail the read');
+	}
+	// JetBrains can start a version-checked transfer before the viewer is
+	// ready. Only the matching selection may consume it, exactly once.
+	{
+		const { startSelectedTiff, takeSelectedTiff, selectFile } = await import('../out/media/modules/selected-file.js');
+		const savedFetch = global.fetch;
+		const url = 'http://127.0.0.1/selected/source';
+		const tag = '"revision"';
+		let calls = 0, signal;
+		try {
+			global.fetch = async (uri, opts) => {
+				calls++;
+				signal = opts.signal;
+				assert.equal(uri, url);
+				assert.equal(opts.headers['If-Match'], tag);
+				return new Response(Uint8Array.of(42, 43), { headers: { ETag: tag, 'Content-Length': '2' } });
+			};
+			startSelectedTiff(url, 256 * 1024 * 1024 + 1, tag);
+			startSelectedTiff(url, 2, undefined);
+			assert.equal(calls, 0, 'large and unversioned selections stay on the ordinary path');
+			startSelectedTiff(url, 2, tag);
+			assert.equal(takeSelectedTiff('blob:unrelated'), undefined);
+			const read = await takeSelectedTiff(url);
+			assert.deepEqual(new Uint8Array(await read.done), Uint8Array.of(42, 43));
+			assert.equal(takeSelectedTiff(url), undefined);
+			assert.equal(calls, 1);
+			startSelectedTiff(url, 2, tag);
+			selectFile();
+			assert.equal(signal.aborted, true);
+			assert.equal(takeSelectedTiff(url), undefined);
+			startSelectedTiff(url, 2, tag);
+			const load = new AbortController();
+			await takeSelectedTiff(url, load.signal);
+			load.abort();
+			assert.equal(signal.aborted, true, 'the active viewer cancels the adopted request');
+			global.fetch = async () => new Response(Uint8Array.of(0, 0),
+				{ headers: { ETag: '"changed"', 'Content-Length': '2' } });
+			startSelectedTiff(url, 2, tag);
+			await assert.rejects(takeSelectedTiff(url), /changed/);
+		} finally { selectFile(); global.fetch = savedFetch; }
 	}
 	console.log(`TIFF streaming: prefix plan/metadata identical on ${tiffs.length} fixtures (${single} single-image), ${cases.length} streamed decodes (bootstrap and response streams), a large streamed decode and a streamed bounded preview identical, failed and truncated reads fall back`);
 }

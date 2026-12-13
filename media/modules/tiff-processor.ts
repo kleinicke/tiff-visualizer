@@ -7,9 +7,9 @@ import { resolveNanColor } from './nan-color.js';
 import { takeTiffRegion } from './wasm-decoders.js';
 import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
-import { largeTiffSource } from './selected-file.js';
+import { largeTiffSource, smallTiffSource, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
 import { tryFilePreview, readFileRegion, type ScalarFileLayout } from './file-tiff-preview.js';
-import { readAndDecodeTiff, tiffMetadataBytes } from './tiff-stream-prefix.js';
+import { readResponseAsStream, decodeTiffStream, tiffMetadataBytes } from './tiff-stream-prefix.js';
 import { prewarmStripPool, decodeCompleteTiffStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
 import { readPushedBytes, readPushedRegion } from './pushed-source.js';
 import { openRemoteTiff } from './remote-tiff-source.js';
@@ -65,8 +65,6 @@ interface CachedRegionSamples {
 // another 32 MP of visible detail, which is ~61 MiB in the same source format.
 // This fits both while remaining bounded for multi-band or exceptional scenes.
 const REGION_SAMPLE_CACHE_MAX_BYTES = 160 * 1024 * 1024;
-/** A local file at least this large is decoded while it is read (as VS Code does). */
-const STREAMED_TIFF_MIN_BYTES = 8 * 1024 * 1024;
 
 /**
  * Typed array used to carry interleaved TIFF pixel data. See
@@ -720,11 +718,21 @@ export class TiffProcessor {
 							prewarmStripPool();
 							void this.decodeWorker?.start();
 						}
-						const response = await fetch(src, { signal: loadSignal });
-						if (!response.ok) { throw new Error(`Could not read TIFF (HTTP ${response.status})`); }
-						const total = Number(response.headers.get('Content-Length') || 0);
-						if (response.body && total >= STREAMED_TIFF_MIN_BYTES) {
-							const result = await readAndDecodeTiff(response.body, total, async stream => {
+						let read = await takeSelectedTiff(src, loadSignal);
+						if (!read) {
+							const response = await fetch(src, { signal: loadSignal });
+							if (!response.ok) { throw new Error(`Could not read TIFF (HTTP ${response.status})`); }
+							const total = Number(response.headers.get('Content-Length') || 0);
+							if (response.body && total >= STREAMED_TIFF_MIN_BYTES) {
+								read = readResponseAsStream(response.body, total);
+							} else {
+								streamedSource = await response.arrayBuffer();
+								streamedReadMs = performance.now() - readStart;
+							}
+						}
+						if (read) {
+							const result = await decodeTiffStream(read, async stream => {
+								if (stream.total < STREAMED_TIFF_MIN_BYTES) { return null; }
 								const mainWasm = getWasmModuleSync() || await getWasmModule();
 								return mainWasm ? tryStreamingStripParallelDecode(stream, mainWasm) : null;
 							});
@@ -733,9 +741,6 @@ export class TiffProcessor {
 							streamed = result.decoded?.strips ?? null;
 							streamedPreview = result.decoded?.preview ?? null;
 							streamedMs = result.decoded ? result.decodeTailMs : 0;
-						} else {
-							streamedSource = await response.arrayBuffer();
-							streamedReadMs = performance.now() - readStart;
 						}
 					}
 					if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
@@ -843,7 +848,8 @@ export class TiffProcessor {
 			// WASM decoder locally would just fail again.
 			// Wait for worker startup so an early load does not take a
 			// synchronous main-thread decoder merely because boot is in flight.
-			if (!bootstrapWasmResult && !streamed && !streamedPreview && this.decodeWorker && !this.decodeWorker.canDecode('tiff')) {
+			const deferWorker = !!smallTiffSource(src);
+			if (!bootstrapWasmResult && !streamed && !streamedPreview && !deferWorker && this.decodeWorker && !this.decodeWorker.canDecode('tiff')) {
 				await Promise.race([
 					this.decodeWorker.start(),
 					new Promise(resolve => setTimeout(resolve, 500)),
@@ -984,7 +990,9 @@ export class TiffProcessor {
 			// 24-bit grayscale is a post-decode reinterpretation (combine R/G/B
 			// into one value), handled later in renderTiff/ImageRenderer, so the
 			// Rust/WASM decoder can decode these images like any other RGB TIFF.
-			const workerBooting = !wasmResult ? this.decodeWorker?.whenBooting?.() : null;
+			const workerBooting = !wasmResult && this.decodeWorker
+				? (deferWorker ? this.decodeWorker.start() : this.decodeWorker.whenBooting?.())
+				: null;
 			if (workerBooting) { await workerBooting; }
 			loadSignal?.throwIfAborted();
 			if (!wasmResult && this.decodeWorker?.canDecode('tiff')) {

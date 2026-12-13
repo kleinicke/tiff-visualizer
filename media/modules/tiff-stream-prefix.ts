@@ -184,11 +184,10 @@ export function readResponseAsStream(body: ReadableStream<Uint8Array>, total: nu
 /** Observe the read and decode together. A failed transfer must be handled
  * even if WASM is still starting. Only work after the last byte extends
  * the decode phase beyond the read on the critical path. */
-export async function readAndDecodeTiff<T>(
-	body: ReadableStream<Uint8Array>, total: number,
+export async function decodeTiffStream<T>(
+	local: ReturnType<typeof readResponseAsStream>,
 	decode: (stream: TiffImageStream) => Promise<T>,
 ) {
-	const local = readResponseAsStream(body, total);
 	const [{ buffer, readEnd }, decoded] = await Promise.all([
 		local.done.then(buffer => ({ buffer, readEnd: performance.now() })),
 		decode(local.stream),
