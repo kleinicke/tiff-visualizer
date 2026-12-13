@@ -18,7 +18,7 @@ const path = require('node:path');
 const vscode = require('vscode');
 
 // Phases are optional: a format that emits no read/decode marks still matches.
-const PERF_LINE = /\[Perf\] ([^\r\n:]+?): (?:read ([0-9.]+)ms \| )?(?:decode ([0-9.]+)ms(?: \[([^\]]*)\])? \| )?[^\r\n]*?webview ([0-9.]+)ms \| total ([0-9.]+)ms(?: \| visible ([0-9.]+)ms)?/g;
+const PERF_LINE = /\[Perf\] ([^\r\n:]+?): (?:read ([0-9.]+)ms \| )?(?:decode ([0-9.]+)ms(?: \[([^\]]*)\])? \| )?[^\r\n]*?webview ([0-9.]+)ms \| total ([0-9.]+)ms(?: \| visible ([0-9.]+)ms( \(timer\))?)?/g;
 // Only emitted when DETAILED_PERF_TRACING is on in media/modules/perf-trace.ts.
 const TRACE_LINE = /\[PerfTrace\] ([^\r\n]+)/g;
 
@@ -48,7 +48,8 @@ function scrape(logRoot) {
 				engine: m[4] || '',
 				loadMs: Number(m[5]),
 				totalMs: Number(m[6]),
-				visibleMs: Number(m[7] || 0),
+				visibleMs: m[7] ? Number(m[7]) : null,
+				paintFallback: !!m[8],
 			});
 		}
 		for (const m of text.matchAll(/\[Refine\] first commit (\d+)ms \| visible (\d+)ms \| (\d+) regions/g)) refine.push({ firstCommitMs: +m[1], visibleMs: +m[2], regions: +m[3] });
@@ -94,7 +95,7 @@ async function run() {
 		} catch {
 			// A file that never reports must not abort the whole run: record it
 			// as a miss so the rest of the corpus still produces numbers.
-			perf = { line: '', format: 'NO-PERF-LINE', fetchMs: 0, decodeMs: 0, engine: '', loadMs: 0, totalMs: 0, visibleMs: 0 };
+			perf = { line: '', format: 'NO-PERF-LINE', fetchMs: 0, decodeMs: 0, engine: '', loadMs: 0, totalMs: 0, visibleMs: null };
 		}
 		let refinement;
 		if (process.env.TIFF_PERF_REFINE === '1' && perf.line) {

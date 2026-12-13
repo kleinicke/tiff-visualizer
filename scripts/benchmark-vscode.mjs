@@ -41,8 +41,10 @@ const iterations = Math.max(1, Number(process.env.ITER || 3));
 const only = String(process.env.ONLY || '').split(',').map(v => v.trim()).filter(Boolean);
 
 function median(values) {
+	if (!values.length) return null;
 	const sorted = [...values].sort((a, b) => a - b);
-	return sorted.length ? sorted[sorted.length >> 1] : 0;
+	const mid = Math.floor(sorted.length / 2);
+	return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 async function main() {
@@ -136,13 +138,15 @@ async function main() {
 		grouped.get(row.id).push(row);
 	}
 
-	const pad = (v, n) => String(v).padStart(n);
+	const pad = (v, n) => (v == null ? '-' : typeof v === 'number' ? v.toFixed(0) : v).padStart(n);
 	console.log('\n' + 'file'.padEnd(34) + pad('MB', 8) + pad('read', 7) + pad('decode', 8)
 		+ pad('cold', 8) + pad('warm', 8) + pad('cold vis', 10) + pad('warm vis', 10) + '  engine');
 	const rows = [];
 	for (const [id, runs] of grouped) {
 		// Keep the cold first open separate; warm aggregates exclude it.
-		const warm = runs.length > 1 ? runs.slice(1) : runs;
+		const warm = runs.slice(1).filter(run => run.line);
+		const last = warm.at(-1) || runs[0];
+		const visible = warm.map(r => r.visibleMs).filter(Number.isFinite);
 		const bytes = base.find(f => f.id === id)?.bytes || 0;
 		const row = {
 			id,
@@ -150,33 +154,38 @@ async function main() {
 			read: median(warm.map(r => r.fetchMs)),
 			decode: median(warm.map(r => r.decodeMs)),
 			total: median(warm.map(r => r.totalMs)),
-			visible: median(warm.map(r => r.visibleMs || 0)),
-			engine: warm[0].engine || '-',
+			visible: median(visible),
+			engine: (warm[0] || runs[0]).engine || '-',
 			samples: warm.length,
+			paintFallbacks: warm.filter(run => run.paintFallback).length,
+			coldPaintFallback: !!runs[0].paintFallback,
+			runs: runs.map(({ line, trace, wallMs }) => ({ line, trace, wallMs })),
 			refinement: process.env.TIFF_PERF_REFINE === '1' ? {
 				cold: runs[0].refinement,
 				warm: warm.map(run => run.refinement || null),
 			} : undefined,
-			cold: runs[0].totalMs,
-			coldVisible: runs[0].visibleMs || 0,
+			cold: runs[0].line ? runs[0].totalMs : null,
+			coldVisible: runs[0].visibleMs ?? null,
 			warmRange: {
-				total: [Math.min(...warm.map(r => r.totalMs)), Math.max(...warm.map(r => r.totalMs))],
-				visible: [Math.min(...warm.map(r => r.visibleMs || 0)), Math.max(...warm.map(r => r.visibleMs || 0))],
+				total: warm.length ? [Math.min(...warm.map(r => r.totalMs)), Math.max(...warm.map(r => r.totalMs))] : null,
+				visible: visible.length ? [Math.min(...visible), Math.max(...visible)] : null,
 			},
-			line: warm[warm.length - 1].line,
-			trace: warm[warm.length - 1].trace || '',
+			line: last.line,
+			trace: last.trace || '',
 		};
 		rows.push(row);
-		console.log(id.slice(0, 33).padEnd(34) + pad(row.mb.toFixed(1), 8) + pad(row.read.toFixed(0), 7)
-			+ pad(row.decode.toFixed(0), 8) + pad(row.cold.toFixed(0), 8) + pad(row.total.toFixed(0), 8)
-			+ pad(row.coldVisible.toFixed(0), 10) + pad(row.visible.toFixed(0), 10) + '  ' + row.engine);
+		console.log(id.slice(0, 33).padEnd(34) + pad(row.mb.toFixed(1), 8) + pad(row.read, 7)
+			+ pad(row.decode, 8) + pad(row.cold, 8) + pad(row.total, 8)
+			+ pad(row.coldVisible, 10) + pad(row.visible, 10) + '  ' + row.engine);
 	}
-	const missing = rows.filter(r => r.line === '');
-	if (missing.length) console.log(`\n${missing.length} file(s) produced no [Perf] line: ${missing.map(r => r.id).join(', ')}`);
+	const timers = results.filter(r => r.paintFallback);
+	if (timers.length) console.warn(`\n${timers.length}/${results.length} visible timings used a timer instead of animation frames. Check for throttling before comparing runs.`);
+	const missing = results.filter(r => r.line === '');
+	if (missing.length) console.log(`\n${missing.length} open(s) produced no [Perf] line: ${missing.map(r => r.id).join(', ')}`);
 
 	const out = path.join(root, 'benchmark-vscode-result.json');
 	fs.writeFileSync(out, JSON.stringify({ benchDir, iterations, rows }, null, 2));
-	console.log(`\nCold = iteration 1; warm = median of iterations 2..${iterations}. Full detail: ${out}`);
+	console.log(`\nCold = iteration 1${iterations > 1 ? '; warm = median of iterations 2..' + iterations : ' (no warm opens)'}. Full detail: ${out}`);
 }
 
 main().catch(error => { console.error(error); process.exit(1); });

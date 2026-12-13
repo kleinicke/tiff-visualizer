@@ -21,6 +21,8 @@
  * Options:
  *   --old <dir>   directory holding tiff-wasm.js + the .wasm (required)
  *   --new <dir>   defaults to media/wasm
+ *   --with-codecs retry TIFF external-codec markers using codec-wasm and
+ *                 jxl-wasm from the respective build directories
  *   --decoder     tiff (default) | exr | dicom | png16 | fits | netcdf | czi
  *
  * NaN compares equal to NaN here: it is a legitimate sample value in scientific
@@ -40,6 +42,7 @@ function flag(name, fallback) {
 const oldRoot = flag('--old');
 const newRoot = flag('--new', 'media/wasm');
 const decoder = flag('--decoder', 'tiff');
+const withCodecs = args.includes('--with-codecs');
 const files = args.filter(a => !a.startsWith('--'));
 
 if (!oldRoot || !files.length) {
@@ -60,11 +63,11 @@ const entry = ENTRY[decoder];
 if (!entry) { console.error(`unknown --decoder ${decoder}`); process.exit(2); }
 
 /** wasm-pack "web" glue needs its payload handed over explicitly under Node. */
-async function load(root) {
+async function load(root, name = 'tiff-wasm') {
 	const dir = path.resolve(root);
-	const glue = path.join(dir, 'tiff-wasm.js');
+	const glue = path.join(dir, name + '.js');
 	// wasm-pack writes tiff-wasm_bg.wasm; the build:wasm script renames it.
-	const payload = ['tiff-wasm.wasm', 'tiff-wasm_bg.wasm']
+	const payload = [name + '.wasm', name + '_bg.wasm']
 		.map(n => path.join(dir, n)).find(p => fs.existsSync(p));
 	if (!payload) throw new Error(`no .wasm payload in ${dir}`);
 	const module = await import(glue);
@@ -75,22 +78,60 @@ async function load(root) {
 const A = await load(oldRoot);
 const B = await load(newRoot);
 
+// Honor only the decoder's explicit external-codec signal. A corrupt
+// stream or regression in a supported path must still fail the comparison.
+async function decodeFile(module, root, bytes) {
+	try {
+		return module[entry](bytes);
+	} catch (error) {
+		const codec = /\[external-codec:([^\]]+)\]/.exec(String(error))?.[1];
+		if (!withCodecs || decoder !== 'tiff' || !codec) throw error;
+		const fallback = await load(root, codec === 'JPEG XL' ? 'jxl-wasm' : 'codec-wasm');
+		return fallback[entry](bytes);
+	}
+}
+
 let failures = 0;
 for (const file of files) {
 	const bytes = new Uint8Array(fs.readFileSync(file));
+	// These methods move the samples. Capture dimensions before freeing
+	// each result, including when a later decode or extraction fails.
+	async function decode(module, root) {
+		const result = await decodeFile(module, root, bytes);
+		try {
+			const label = `${result.width}x${result.height}x${result.channels}@${result.bits_per_sample ?? result.bit_depth ?? '?'}`;
+			const samples = decoder === 'png16' ? result.take_data_as_u16()
+				: (result.take_data_as_f32 || result.get_data_as_f32).call(result);
+			const metadata = decoder === 'tiff' ? {
+				sampleFormat: result.sample_format, photometric: result.photometric_interpretation,
+				tags: result.all_tags_json, geo: result.geo_json, ome: result.ome_xml, pages: result.page_directory_json,
+			} : {};
+			return { label, samples, metadata };
+		} finally { result.free?.(); }
+	}
 	let a;
 	let b;
 	try {
-		a = A[entry](bytes);
-		b = B[entry](bytes);
+		a = await decode(A, oldRoot);
+		b = await decode(B, newRoot);
 	} catch (error) {
 		console.log(`ERROR      ${path.basename(file).padEnd(34)} ${error}`);
 		failures++;
 		continue;
 	}
-	// take_data_as_f32 is one-shot (it MOVES the samples out), so call it once.
-	const da = (a.take_data_as_f32 || a.get_data_as_f32).call(a);
-	const db = (b.take_data_as_f32 || b.get_data_as_f32).call(b);
+	if (a.label !== b.label) {
+		console.log(`LAYOUT     ${path.basename(file).padEnd(34)} old=${a.label} new=${b.label}`);
+		failures++;
+		continue;
+	}
+	const changed = Object.keys(a.metadata).filter(key => a.metadata[key] !== b.metadata[key]);
+	if (changed.length) {
+		console.log(`METADATA   ${path.basename(file).padEnd(34)} ${changed.join(', ')}`);
+		failures++;
+		continue;
+	}
+	const { label, samples: da } = a;
+	const db = b.samples;
 
 	let firstDiff = -1;
 	let diffCount = 0;
@@ -101,7 +142,7 @@ for (const file of files) {
 		for (let i = 0; i < da.length; i++) {
 			const x = da[i];
 			const y = db[i];
-			if (x === y || (Number.isNaN(x) && Number.isNaN(y))) continue;
+			if (Object.is(x, y)) continue;
 			if (firstDiff < 0) firstDiff = i;
 			diffCount++;
 			const delta = Math.abs(x - y);
@@ -109,7 +150,6 @@ for (const file of files) {
 		}
 	}
 
-	const label = `${a.width}x${a.height}x${a.channels}@${a.bits_per_sample ?? '?'}`;
 	if (firstDiff === -1) {
 		console.log(`IDENTICAL  ${path.basename(file).padEnd(34)} ${label} n=${da.length}`);
 	} else if (firstDiff === -2) {

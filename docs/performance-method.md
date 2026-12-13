@@ -19,7 +19,12 @@ Every image load logs one line to the extension's Output channel:
 `visible` uses the same extension-host open timestamp as `total`. It is recorded
 after the completed image element has been committed and Chromium has had a
 paint opportunity; for the native-image fast path this happens before the full
-viewer and picker code starts.
+viewer and picker code starts. A `(timer)` suffix means the webview's
+fallback timer fired before both animation frames. Treat this as a timing
+estimate only. The benchmark JSON retains every log line and counts warm timer
+fallbacks per file. Repeated delays around 0.7 or 1.7 seconds across unrelated
+files suggest throttling. Retry in smaller batches with `BATCH=3` and check
+the individual runs before drawing conclusions.
 
 `test/vscode-performance/runner.cjs` boots a real VS Code, opens files, and
 **scrapes that same log**. It does not measure anything in parallel with the
