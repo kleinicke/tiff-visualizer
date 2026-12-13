@@ -459,6 +459,9 @@ export class ImageRenderer {
         }
 
         const result = this._renderInternal(data, width, height, channels, isFloat, stats, settings, options);
+        if (options.collectHistogram && options.renderHistogramResult?.valueRange) {
+            options.renderHistogramResult.valueRange.isFloat = isFloat;
+        }
 
         // Apply a display colormap (pseudocolor) to single-channel images. This is
         // a non-destructive render-time step: the grayscale intensity already
@@ -485,13 +488,24 @@ export class ImageRenderer {
     // Keep only the last table, keyed by values because settings mutate in place.
     private static lastLut?: { key: string, values: Uint8Array };
 
-    private static _displayLut(settings: ImageSettings, bits: number, max: number, low: number, high: number) {
+    static displayLut(settings: ImageSettings, bits: number, max: number, low: number, high: number) {
         const key = [bits, max, low, high, settings.gamma?.in ?? 1, settings.gamma?.out ?? 1,
             settings.brightness?.offset ?? 0].join('/');
         if (this.lastLut?.key === key) { return this.lastLut.values; }
         const values = NormalizationHelper.generateLut(settings, bits, max, low, high);
         this.lastLut = { key, values };
         return values;
+    }
+
+    /** Apply exposure through the input range and gamma through the table.
+     * The histogram and CPU renderer must quantize the same way. */
+    static floatDisplayLut(settings: ImageSettings, min: number, max: number) {
+        const { min: low, max: high } = NormalizationHelper.getEffectiveVisualizationRange(settings, min, max);
+        const lutSettings = { ...settings, brightness: { ...settings.brightness, offset: 0 } };
+        return {
+            lut: this.displayLut(lutSettings, 16, 65535, 0, 65535),
+            low, scale: high > low ? 65535 / (high - low) : 0,
+        };
     }
 
     /** RGB24 is one unsigned depth value, regardless of the source carrier. */
@@ -561,10 +575,13 @@ export class ImageRenderer {
             return this._renderRgb24(data, width, height, channels, min, max, options,
                 isGammaMode && !isIdentity ? settings : undefined);
         }
+        // A signed or wide integer in Float32 storage needs float arithmetic
+        // after the manual range has been mapped in integer sample units.
+        const useFloatPath = isFloat || (data instanceof Float32Array && !options.uint16Samples && (typeMax > 255 || typeMin < 0));
         if (isGammaMode) {
             if (isIdentity) {
                 // Identity in gamma mode: just normalize, no LUT needed
-                if (isFloat) {
+                if (useFloatPath) {
                     return this._renderFloatDirect(data, width, height, channels, min, max, options);
                 } else if (options.uint16Samples || data instanceof Uint16Array) {
                     return this._renderUint16Direct(data, width, height, channels, min, max, options);
@@ -574,7 +591,7 @@ export class ImageRenderer {
             } else {
                 // Non-identity in gamma mode: use LUT
                 // Wide and signed integers in a float carrier cannot index a byte LUT.
-                if (isFloat || (data instanceof Float32Array && !options.uint16Samples && (typeMax > 255 || typeMin < 0))) {
+                if (useFloatPath) {
                     return this._renderFloatWithLUT(data, width, height, channels, min, max, settings, options);
                 } else if (options.uint16Samples || data instanceof Uint16Array) {
                     return this._renderUint16WithLUT(data, width, height, channels, min, max, settings, options);
@@ -584,7 +601,7 @@ export class ImageRenderer {
             }
         } else {
             // Not in gamma mode: direct normalization only (no gamma/brightness, no LUT)
-            if (isFloat) {
+            if (useFloatPath) {
                 return this._renderFloatDirect(data, width, height, channels, min, max, options);
             } else if (options.uint16Samples || data instanceof Uint16Array) {
                 return this._renderUint16Direct(data, width, height, channels, min, max, options);
@@ -665,6 +682,7 @@ export class ImageRenderer {
         // A sample beyond the colour samples is alpha only when the file
         // says so; see `extraSamplesAreAlpha` in types.ts. Hoisted out of
         // the pixel loop.
+        const alphaMax = options.typeMax || 1;
         const alphaFromExtraSample = options.extraSamplesAreAlpha !== false;
         // A nodata sentinel is data the file says is absent, not a very low
         // measurement — drawing it as a dark pixel invents coverage that does
@@ -777,7 +795,7 @@ export class ImageRenderer {
                     g = Math.round(Math.max(0, Math.min(1, (gVal - min) * invRange)) * 255);
                     b = Math.round(Math.max(0, Math.min(1, (bVal - min) * invRange)) * 255);
                     if (alphaFromExtraSample && Number.isFinite(aVal)) {
-                        alpha = Math.round(Math.max(0, Math.min(1, aVal)) * 255);
+                        alpha = Math.round(Math.max(0, Math.min(1, aVal / alphaMax)) * 255);
                     }
                 }
             } else if (channels === 2) {
@@ -798,7 +816,7 @@ export class ImageRenderer {
                 out[p] = intensity;
                 out[p + 1] = intensity;
                 out[p + 2] = intensity;
-                out[p + 3] = alphaFromExtraSample ? (Number.isFinite(aVal) ? Math.round(Math.max(0, Math.min(1, aVal)) * 255) : 255) : 255;
+                out[p + 3] = alphaFromExtraSample ? (Number.isFinite(aVal) ? Math.round(Math.max(0, Math.min(1, aVal / alphaMax)) * 255) : 255) : 255;
                 continue;
             } else if (channels > 4) {
                 // Extra samples beyond the first 3 are display-ignored (but
@@ -858,6 +876,7 @@ export class ImageRenderer {
         // A sample beyond the colour samples is alpha only when the file
         // says so; see `extraSamplesAreAlpha` in types.ts. Hoisted out of
         // the pixel loop.
+        const alphaMax = options.typeMax || 1;
         const alphaFromExtraSample = options.extraSamplesAreAlpha !== false;
         // A nodata sentinel is data the file says is absent, not a very low
         // measurement — drawing it as a dark pixel invents coverage that does
@@ -865,22 +884,7 @@ export class ImageRenderer {
         // every file that declares none, at the cost of one comparison.
         const nodataValue = options.nodataValue ?? NaN;
 
-        // Generate 16-bit LUT for gamma/brightness
-        const { min: vMin, max: vMax } = NormalizationHelper.getEffectiveVisualizationRange(settings, min, max);
-
-        // For float, we map the quantized 0-65535 range to the LUT.
-        // Since we already accounted for brightness/exposure in getEffectiveVisualizationRange (by expanding/shrinking vMin/vMax),
-        // we must NOT apply it again in the LUT. The LUT should only handle gamma.
-        const lutSettings = {
-            ...settings,
-            brightness: {
-                ...settings.brightness,
-                offset: 0
-            }
-        };
-        const lut = this._displayLut(lutSettings, 16, 65535, 0, 65535);
-        const vRange = vMax - vMin;
-        const invVRange = vRange > 0 ? 65535 / vRange : 0;
+        const { lut, low: vMin, scale: invVRange } = this.floatDisplayLut(settings, min, max);
         const collectHistogram = options.collectHistogram === true && channels === 1;
         const renderHist = collectHistogram ? new Uint32Array(256) : null;
         let renderHistNanCount = 0;
@@ -990,7 +994,7 @@ export class ImageRenderer {
                     g = lut[gIdx];
                     b = lut[bIdx];
                     if (alphaFromExtraSample && Number.isFinite(aVal)) {
-                        alpha = Math.round(Math.max(0, Math.min(1, aVal)) * 255);
+                        alpha = Math.round(Math.max(0, Math.min(1, aVal / alphaMax)) * 255);
                     }
                 }
             } else if (channels === 2) {
@@ -1012,7 +1016,7 @@ export class ImageRenderer {
                 out[p] = intensity;
                 out[p + 1] = intensity;
                 out[p + 2] = intensity;
-                out[p + 3] = alphaFromExtraSample ? (Number.isFinite(aVal) ? Math.round(Math.max(0, Math.min(1, aVal)) * 255) : 255) : 255;
+                out[p + 3] = alphaFromExtraSample ? (Number.isFinite(aVal) ? Math.round(Math.max(0, Math.min(1, aVal / alphaMax)) * 255) : 255) : 255;
                 continue;
             } else if (channels > 4) {
                 // Extra samples beyond the first 3 are display-ignored (but
@@ -1197,7 +1201,7 @@ export class ImageRenderer {
         // Generate 16-bit LUT
         const normMin = Math.round(Math.max(0, Math.min(65535, min)));
         const normMax = Math.round(Math.max(0, Math.min(65535, max)));
-        const lut = this._displayLut(settings, 16, 65535, normMin, normMax);
+        const lut = this.displayLut(settings, 16, 65535, normMin, normMax);
 
         for (let i = 0; i < width * height; i++) {
             let r = 0, g = 0, b = 0, alpha = 255;
@@ -1489,7 +1493,7 @@ export class ImageRenderer {
         // Generate 8-bit LUT
         const normMin = Math.round(Math.max(0, Math.min(255, min)));
         const normMax = Math.round(Math.max(0, Math.min(255, max)));
-        const lut = this._displayLut(settings, 8, 255, normMin, normMax);
+        const lut = this.displayLut(settings, 8, 255, normMin, normMax);
 
         for (let i = 0; i < width * height; i++) {
             let r = 0, g = 0, b = 0, alpha = 255;

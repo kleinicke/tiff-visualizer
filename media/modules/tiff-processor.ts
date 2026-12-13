@@ -23,10 +23,10 @@ import { DeferredRenderOptions, RenderOptions, Stats } from './types.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { findOmeXmlInTags, OmeBinaryOnly, OmeMetadata, parseOmeBinaryOnly, parseOmeXml, parseImageJLabels, parseImageJMetadata } from './ome-tiff.js';
 import { loadGeoTiff } from './lazy-vendor-loader.js';
-import { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax } from './tiff-format-utils.js';
+import { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin } from './tiff-format-utils.js';
 import { isPackedTiffRgb } from './native-tiff.js';
 import { finiteRange, mergeRanges } from './finite-range.js';
-export { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax } from './tiff-format-utils.js';
+export { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin } from './tiff-format-utils.js';
 
 interface VsCodeApi {
 	postMessage: (msg: any) => any;
@@ -99,24 +99,6 @@ function displayRaster(
 }
 
 /**
- * "Full range" upper bound for a TIFF sample format/bit depth: 1.0 for
- * float, the largest positive value for signed integers (e.g. 32767 for
- * 16-bit — gamma mode's [0, typeMax] full-range convention only covers the
- * positive half of signed data), and 2^bits - 1 for unsigned integers.
- */
-/**
- * Per-format settings key (AppStateManager.ImageFormatType) for a TIFF's
- * SampleFormat/bit depth. IEEE float and <=16-bit unsigned integer keep
- * their existing defaults (float range controls / gamma mode over the full
- * type range). Signed integer gets its own key defaulting to data-driven
- * auto-normalize, since signed scientific data (e.g. a depth map around an
- * arbitrary zero) rarely fits gamma mode's [0, typeMax] assumption. Wide
- * (>16-bit) unsigned integer — e.g. uint32 — gets its own key for the same
- * reason from the other direction: gamma mode's full range there is
- * [0, 2^32-1], and typical data (which rarely spans anywhere near that) would
- * render essentially black.
- */
-/**
  * TIFF Processor Module
  * Handles TIFF image processing, normalization, and data extraction
  */
@@ -161,7 +143,9 @@ export class TiffProcessor {
   }
 
   get activeImage(): ActiveImage {
-      return { stats: this._lastStatistics, histogram: this._lastRenderHistogram,
+      const ifd = this.rawTiffData?.ifd;
+      return { typeMin: ifd && tiffTypeMin(ifd.t339, ifd.t258), nodataValue: this._gdalNodata,
+          stats: this._lastStatistics, histogram: this._lastRenderHistogram,
           planar: this.rawTiffData?.rasters?.length ? this.rawTiffData.rasters : undefined,
           page: this.rawTiffData?.ifd.pageIndex, pageCount: this.rawTiffData?.ifd.pageCount,
           raster: this.imageRaster(), readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'tiff' };
@@ -551,6 +535,14 @@ export class TiffProcessor {
 		}
 		if (!hasBandScaling(this.gdalMetadata)) {
 			const settings = this.settingsManager.settings;
+			if (values.length === 1 && settings.normalizedFloatMode) {
+				const source = format ?? this.rawTiffData?.ifd?.t339 ?? 1;
+				const depth = bits ?? this.rawTiffData?.ifd?.t258;
+				if (depth && (Array.isArray(source) ? source[0] : source) !== 3) {
+					const low = tiffTypeMin(source, depth);
+					return ((values[0] - low) / (tiffTypeMax(source, depth) - low)).toPrecision(4);
+				}
+			}
 			if (values.length < 3 || !settings.rgbAs24BitGrayscale) { return null; }
 			const [r, g, b] = values;
 			if (g === this._gdalNodata || b === this._gdalNodata) { return 'nodata'; }
@@ -1780,6 +1772,12 @@ export class TiffProcessor {
 			PerfTrace.mark('interleave');
 		}
 
+		// The numeric domain comes from the tags. A Float32Array can also
+		// carry signed integers or wide unsigned samples.
+		const typeMin = currentRgb24Mode ? 0 : tiffTypeMin(renderSampleFormat, bitsPerSample);
+		const typeMax = currentRgb24Mode ? 0xffffff : tiffTypeMax(renderSampleFormat, bitsPerSample);
+		const floatSamples = showNorm || (isFloat && !tiffNeedsFloatCarrier(renderSampleFormat, bitsPerSample));
+
 		// WhiteIsZero is a display convention: paint a mirrored copy. A colormap
 		// is a value-to-colour key of its own, so it reads the stored values.
 		// 1-bit pages already decode to display bytes; they report 8 bits, so
@@ -1791,24 +1789,18 @@ export class TiffProcessor {
 			&& !settings.rgbAs24BitGrayscale;
 		if (inverted) {
 			display = mirrorWhiteIsZero({
-				...display, channels, isFloat,
-				pivot: tiffTypeMax(renderSampleFormat, bitsPerSample),
+				...display, channels, isFloat: showNorm,
+				pivot: typeMin + typeMax,
 			});
 			PerfTrace.mark('white-is-zero');
 		}
 		// A render-time histogram would count the mirrored values.
 		const collectHistogram = renderOptions.collectHistogram === true && !inverted;
 
-		// Create options object. typeMax must be passed explicitly: the carrier
-		// array alone would make ImageRenderer assume 65535 for any Uint16Array,
-		// but a 12-bit image's full range is 4095 (and signed data rides in a
-		// Float32Array with an integer typeMax).
-		const typeMax = currentRgb24Mode
-			? 0xffffff : tiffTypeMax(renderSampleFormat, bitsPerSample);
 		const options: RenderOptions = {
 			nanColor: nanColor,
 			rgbAs24BitGrayscale: settings.rgbAs24BitGrayscale,
-			typeMax: typeMax,
+			typeMin, typeMax,
 			collectHistogram,
 			extraSamplesAreAlpha: bandCount > 1 ? false : this._extraSamplesAreAlpha,
 			nodataValue: display.nodata
@@ -1820,7 +1812,7 @@ export class TiffProcessor {
 			width,
 			height,
 			channels,
-			isFloat,
+			isFloat: floatSamples,
 			settings: display.settings,
 			collectHistogram
 		})) {
@@ -1832,11 +1824,11 @@ export class TiffProcessor {
 				// float (`isFloat !== false`), so omitting it gave integer data an
 				// r32f texture, failed the upload and silently fell back to the CPU
 				// renderer -- ~190ms on a 5120x5120 uint16 image.
-				isFloat,
-				min: (display.stats && Number.isFinite(display.stats.min)) ? display.stats.min : 0,
+				isFloat: floatSamples,
+				min: (display.stats && Number.isFinite(display.stats.min)) ? display.stats.min : typeMin,
 				max: (display.stats && Number.isFinite(display.stats.max)) ? display.stats.max : typeMax,
-				typeMax,
-				alphaMax: channels === 4 && options.extraSamplesAreAlpha !== false ? (isFloat ? 1 : typeMax) : undefined,
+				typeMin, typeMax,
+				alphaMax: channels === 4 && options.extraSamplesAreAlpha !== false ? typeMax : undefined,
 				settings: display.settings,
 				nanColor,
 				// Same rule as the CPU path: a nodata sentinel is absence, not a
@@ -1857,7 +1849,7 @@ export class TiffProcessor {
 			width,
 			height,
 			channels,
-			isFloat,
+			floatSamples,
 			display.stats || { min: 0, max: 1 },
 			display.settings,
 			options
@@ -2204,8 +2196,11 @@ export class TiffProcessor {
 			if (signal?.aborted) { return null; }
 			// Reuse one GPU context/program, then snapshot into a 2D tile before
 			// the next async job can reuse it. Original picker samples are untouched.
+			const typeMin = rgb24 ? 0 : tiffTypeMin(sampleFormat, bitsPerSample);
+			const typeMax = rgb24 ? 0xffffff : tiffTypeMax(sampleFormat, bitsPerSample);
+			const floatSamples = (Array.isArray(sampleFormat) ? sampleFormat[0] : sampleFormat) === 3;
 			const gpuParams = { data: renderData, width, height, channels: renderChannels,
-				isFloat: floatCarrier, settings, typeMax: tiffTypeMax(sampleFormat, bitsPerSample),
+				isFloat: floatSamples, settings, typeMin, typeMax,
 				min: this._lastStatistics?.min ?? 0, max: this._lastStatistics?.max ?? 1,
 				nanColor: this._getNanColor(settings), nodataValue: this._gdalNodata };
 			// The CPU colormap works on quantized grayscale bytes; preserve that
@@ -2227,7 +2222,7 @@ export class TiffProcessor {
 			}
 			return ImageRenderer.render(
 				renderData, width, height, renderChannels,
-				floatCarrier,
+				floatSamples,
 				// The whole image's statistics, not this rectangle's: auto-
 				// normalizing a patch to its own range would make it disagree
 				// with the image it sits on.
@@ -2236,7 +2231,7 @@ export class TiffProcessor {
 				{
 					nanColor: this._getNanColor(settings),
 					uint16Samples, rgbAs24BitGrayscale: rgb24,
-					typeMax: tiffTypeMax(sampleFormat, bitsPerSample),
+					typeMin, typeMax,
 					extraSamplesAreAlpha: bandCount > 1 ? false : this._extraSamplesAreAlpha,
 					nodataValue: this._gdalNodata,
 				},
@@ -2294,14 +2289,6 @@ export class TiffProcessor {
 		if (samples === 1) { // Grayscale
 			const value = data[pixelIndex];
 
-			// Check if normalized float mode is enabled for uint images
-			if (settings.normalizedFloatMode && format !== 3) {
-				// Convert uint to normalized float (0-1)
-				const maxValue = tiffTypeMax(format, bitsPerSample);
-				const normalized = value / maxValue;
-				return normalized.toPrecision(4);
-			}
-
 			return format === 3 ? value.toPrecision(4) : value.toString();
 		} else if (samples === 2) { // Gray plus alpha or an unspecified extra sample
 			const formatSample = (value: number) =>
@@ -2318,8 +2305,9 @@ export class TiffProcessor {
 			}
 
 			if (settings.normalizedFloatMode && format !== 3) {
-				const maxValue = tiffTypeMax(format, bitsPerSample);
-				return `${(gray / maxValue).toPrecision(4)} ${extraLabel}:${(alpha / maxValue).toPrecision(4)}`;
+				const min = tiffTypeMin(format, bitsPerSample);
+				const span = tiffTypeMax(format, bitsPerSample) - min;
+				return `${((gray - min) / span).toPrecision(4)} ${extraLabel}:${((alpha - min) / span).toPrecision(4)}`;
 			}
 
 			return `${formatSample(gray)} ${extraLabel}:${formatSample(alpha)}`;

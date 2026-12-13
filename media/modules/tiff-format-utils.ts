@@ -9,6 +9,10 @@ export function tiffNeedsFloatCarrier(sampleFormat: number | number[], bitsPerSa
 	return format === 3 || format === 2 || bitsPerSample > 16;
 }
 
+export function tiffTypeMin(sampleFormat: number | number[], bitsPerSample: number): number {
+	return primarySampleFormat(sampleFormat) === 2 ? -(2 ** (bitsPerSample - 1)) : 0;
+}
+
 export function tiffTypeMax(sampleFormat: number | number[], bitsPerSample: number): number {
 	const format = primarySampleFormat(sampleFormat);
 	if (format === 3) { return 1.0; }

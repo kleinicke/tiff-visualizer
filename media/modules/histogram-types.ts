@@ -23,6 +23,7 @@ export interface HistogramOptions {
 	settings?: ImageSettings;
 	isFloat?: boolean;
 	typeMin?: number;
+	nodataValue?: number;
 	typeMax?: number;
 	stats?: { min: number, max: number } | null;
 	lut?: Uint8Array | null;

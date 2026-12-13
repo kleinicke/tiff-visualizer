@@ -1,7 +1,25 @@
 import * as vscode from 'vscode';
+import { tiffTypeMin, tiffTypeMax } from '../../media/modules/tiff-format-utils';
 import { PreviewStatusBarEntry } from '../ownedStatusBarEntry';
 
 const NORMALIZATION_RANGE_COMMAND_ID = 'tiffVisualizer.setNormalizationRange';
+
+interface SampleFormatInfo {
+	bitsPerSample?: number;
+	sampleFormat?: number;
+	typeMin?: number;
+	typeMax?: number;
+}
+
+/** Use decoder bounds when present. Other formats report TIFF sample codes. */
+export function sampleBounds(info: SampleFormatInfo) {
+	const bits = info.bitsPerSample || 8;
+	const format = info.sampleFormat ?? 1;
+	return {
+		min: info.typeMin ?? tiffTypeMin(format, bits),
+		max: info.typeMax ?? tiffTypeMax(format, bits),
+	};
+}
 
 export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 
@@ -12,7 +30,6 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 	private _normMax: number | undefined;
 	private _rgbAs24BitMode: boolean = false;
 	private _normalizedFloatMode: boolean = false;
-	private _bitsPerSample: number | undefined;
 	private _sampleFormat: number | undefined;
 	private _typeMin: number | undefined;
 	private _typeMax: number | undefined;
@@ -32,29 +49,19 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 
 		// Determine the normalization range based on data type
 		const isFloat = this._sampleFormat === 3;
-		let typeMinValue = this._typeMin ?? 0;
-		let typeMaxValue = this._typeMax ?? 1;
-		if (!isFloat) {
-			// Full type range from the actual bit depth (255, 1023, 4095, 16383,
-			// 65535, ...), including the negative half for signed samples.
-			const bits = this._bitsPerSample ?? 8;
-			if (this._typeMax === undefined) {
-				typeMinValue = this._sampleFormat === 2 ? -Math.pow(2, bits - 1) : 0;
-				typeMaxValue = this._sampleFormat === 2
-					? Math.pow(2, bits - 1) - 1
-					: Math.pow(2, bits) - 1;
-			}
-		}
+		const typeMinValue = this._typeMin ?? 0;
+		const typeMaxValue = this._typeMax ?? 1;
+		const normalized = this._normalizedFloatMode && !isFloat && typeMaxValue > typeMinValue;
 
 		if (autoNormalize) {
 			// Show the actual image range when auto-normalizing
 			if (this._rgbAs24BitMode && this._imageRealMax !== undefined && this._imageRealMax > 1000) {
 				// For 24-bit mode with large values, use integer formatting
 				text = `Auto-Norm: [${Math.round(this._imageRealMin ?? 0)}, ${Math.round(this._imageRealMax ?? 16777215)}]`;
-			} else if (this._normalizedFloatMode) {
-				// For normalized float mode, convert uint range to 0-1
-				const minNorm = (this._imageRealMin ?? 0) / (this._imageRealMax ?? 255);
-				const maxNorm = (this._imageRealMax ?? 255) / (this._imageRealMax ?? 255);
+			} else if (normalized) {
+				const span = typeMaxValue - typeMinValue;
+				const minNorm = ((this._imageRealMin ?? typeMinValue) - typeMinValue) / span;
+				const maxNorm = ((this._imageRealMax ?? typeMaxValue) - typeMinValue) / span;
 				text = `Auto-Norm: [${minNorm.toFixed(2)}, ${maxNorm.toFixed(2)}]`;
 			} else {
 				text = `Auto-Norm: [${(this._imageRealMin ?? 0).toFixed(2)}, ${(this._imageRealMax ?? 1).toFixed(2)}]`;
@@ -84,7 +91,9 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 			// For gamma mode, show normalization range in tooltip
 			if (this._rgbAs24BitMode) {
 				tooltip += `Normalization: [0, 16777215]\n`;
-			} else if (this._normalizedFloatMode || isFloat) {
+			} else if (normalized) {
+				tooltip += 'Normalization: [0.00, 1.00]\n';
+			} else if (isFloat) {
 				tooltip += `Normalization: [${typeMinValue.toFixed(2)}, ${typeMaxValue.toFixed(2)}]\n`;
 			} else {
 				tooltip += `Normalization: [${typeMinValue}, ${typeMaxValue}]\n`;
@@ -126,9 +135,9 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 	}
 
 	public updateFormatInfo(formatInfo: { bitsPerSample: number, sampleFormat: number, typeMin?: number, typeMax?: number }) {
-		this._bitsPerSample = formatInfo.bitsPerSample;
+		const bounds = sampleBounds(formatInfo);
 		this._sampleFormat = formatInfo.sampleFormat;
-		this._typeMin = formatInfo.typeMin;
-		this._typeMax = formatInfo.typeMax;
+		this._typeMin = bounds.min;
+		this._typeMax = bounds.max;
 	}
 }

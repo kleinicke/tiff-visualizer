@@ -34,7 +34,7 @@ const cache = new WeakMap<object, Entry>();
  * Cheap guard against a buffer being rewritten in place under the same
  * identity: hash a strided sample of every source.
  */
-function fingerprint(sources: readonly CountableArray[]): number {
+function fingerprint(sources: readonly (CountableArray | Uint32Array)[]): number {
 	let h = 2166136261;
 	for (const data of sources) {
 		const step = Math.max(1, Math.floor(data.length / 2048));
@@ -111,4 +111,23 @@ export function getIntegerCounts(
 		sources: sources.slice(), channels, interleaved, fingerprint: fingerprint(sources), value,
 	});
 	return value;
+}
+
+// Signed TIFF and NumPy samples may use Float32 storage. Only cache a
+// complete, verified integer plane, never rounded or clipped measurements.
+const signedCache = new WeakMap<Float32Array, { hash: number, counts: Uint32Array }>();
+
+export function signedPlaneCounts(data: Float32Array, build: boolean): Uint32Array | null {
+	const hash = fingerprint([new Uint32Array(data.buffer, data.byteOffset, data.length)]);
+	const hit = signedCache.get(data);
+	if (hit?.hash === hash) { return hit.counts; }
+	if (!build) { return null; }
+	const counts = new Uint32Array(65536);
+	for (let i = 0; i < data.length; i++) {
+		const value = data[i];
+		if ((value | 0) !== value || value < -32768 || value > 32767) { return null; }
+		counts[value + 32768]++;
+	}
+	signedCache.set(data, { hash, counts });
+	return counts;
 }

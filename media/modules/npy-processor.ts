@@ -7,7 +7,7 @@ import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-clien
 import { decodeNumpySelectedLocal } from './main-thread-decode.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
-import type { DeferredRenderOptions } from './types.js';
+import type { DeferredRenderOptions, RenderOptions } from './types.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
@@ -214,6 +214,7 @@ export class NpyProcessor {
         // re-deriving it from the dtype string here.
         const typeMax = rgbAs24BitMode ? 0xffffff : isFloat ? undefined : numericDomain?.typeMax;
         const effectiveTypeMax = typeMax ?? 1.0;
+        const typeMin = rgbAs24BitMode || isFloat ? 0 : numericDomain?.typeMin ?? 0;
 
         if (renderOptions.targetCanvas && this._webglRenderer.canRender({
             data,
@@ -228,9 +229,10 @@ export class NpyProcessor {
                 data,
                 width,
                 height,
-                min: (stats && Number.isFinite(stats.min)) ? stats.min : 0,
+                min: (stats && Number.isFinite(stats.min)) ? stats.min : typeMin,
                 max: (stats && Number.isFinite(stats.max)) ? stats.max : effectiveTypeMax,
-                typeMax: effectiveTypeMax,
+                typeMin, typeMax: effectiveTypeMax,
+                alphaMax: channels === 4 ? effectiveTypeMax : undefined,
                 settings,
                 nanColor,
                 channels,
@@ -243,11 +245,11 @@ export class NpyProcessor {
         }
 
         // Create options object
-        const options: { nanColor: { r: number, g: number, b: number }, rgbAs24BitGrayscale: boolean, flipY: boolean, typeMax: number | undefined, collectHistogram: boolean, renderHistogramResult?: any } = {
+        const options: RenderOptions = {
             nanColor: nanColor,
             rgbAs24BitGrayscale: rgbAs24BitMode,
             flipY: false, // NPY is usually top-down
-            typeMax: typeMax,
+            typeMin, typeMax,
             collectHistogram: renderOptions.collectHistogram === true
         };
 
@@ -277,7 +279,7 @@ export class NpyProcessor {
 
     getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
         if (!this._lastRaw) return '';
-        const { width, height, data, channels, dtype } = this._lastRaw;
+        const { width, height, data, channels, numericDomain } = this._lastRaw;
         if (width !== naturalWidth || height !== naturalHeight) return '';
 
         const pixelIdx = y * width + x;
@@ -320,12 +322,9 @@ export class NpyProcessor {
         } else {
             // Grayscale data
             const value = data[pixelIdx];
-            // Check if normalized float mode is enabled for uint images
-            if (normalizedFloatMode && dtype && !dtype.includes('f') && Number.isFinite(value)) {
-                // Convert uint to normalized float (0-1)
-                const maxValue = this._lastRaw.numericDomain?.typeMax ?? 255;
-                const normalized = value / maxValue;
-                return formatNumber(normalized);
+            if (normalizedFloatMode && numericDomain && numericDomain.sampleFormat !== 3 && Number.isFinite(value)) {
+                const { typeMin, typeMax } = numericDomain;
+                return formatNumber((value - typeMin) / (typeMax - typeMin));
             }
             return formatNumber(value);
         }
@@ -371,6 +370,7 @@ export class NpyProcessor {
                 bitsPerSample,
                 sampleFormat,
                 ...this.metadata,
+                typeMin: numericDomain?.typeMin, typeMax: numericDomain?.typeMax,
                 floatCarrier: this._lastRaw?.data instanceof Float32Array,
                 formatLabel,
                 formatType, // For per-format settings: 'npy-float' or 'npy-uint'

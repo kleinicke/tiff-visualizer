@@ -4,8 +4,9 @@ import { mountView } from '../../ui/mount.js';
 "use strict";
 
 import { PerfTrace } from './perf-trace.js';
-import { getIntegerCounts, hasIntegerCounts, isCountable, type CountableArray } from './histogram-counts.js';
-import type { SettingsManager, ImageSettings } from './settings-manager.js';
+import { getIntegerCounts, hasIntegerCounts, signedPlaneCounts, isCountable, type CountableArray } from './histogram-counts.js';
+import { ImageRenderer, NormalizationHelper } from './normalization-helper.js';
+import type { SettingsManager } from './settings-manager.js';
 
 interface VsCodeApi {
 	postMessage: (msg: any) => any;
@@ -277,57 +278,11 @@ export class HistogramOverlay {
 		});
 	}
 
-	/**
-	 * Generate a Look-Up Table for gamma/brightness transformation.
-	 * Maps input values (0-inputMax) to output bins (0-255).
-	 * This is the same transformation as NormalizationHelper.generateLut.
-	 * @param settings - Settings with gamma and brightness
-	 * @param inputMax - Maximum input value (255, 65535)
-	 * @returns LUT mapping input -> output bin
-	 */
-	generateTransformLUT(settings: ImageSettings, inputMax: number): Uint8Array {
-		const lutSize = inputMax + 1;
-		const lut = new Uint8Array(lutSize);
-		
-		const gammaIn = settings.gamma?.in ?? 1.0;
-		const gammaOut = settings.gamma?.out ?? 1.0;
-		const exposureMultiplier = Math.pow(2, settings.brightness?.offset ?? 0);
-		const invGammaOut = 1.0 / gammaOut;
-		
-		for (let i = 0; i < lutSize; i++) {
-			const normalized = i / inputMax;
-			let linear = Math.pow(normalized, gammaIn);
-			linear *= exposureMultiplier;
-			const output = Math.pow(Math.max(0, linear), invGammaOut);
-			lut[i] = Math.max(0, Math.min(255, (output * 255) | 0));
-		}
-		
-		return lut;
-	}
-
-	/**
-	 * Generate a 16-bit LUT for float data.
-	 * Quantizes float range to 65536 steps and applies gamma/brightness.
-	 * @param settings - Settings with gamma and brightness
-	 * @returns LUT mapping quantized float (0-65535) -> output bin (0-255)
-	 */
-	generateFloatLUT(settings: ImageSettings): Uint8Array {
-		const lut = new Uint8Array(65536);
-		
-		const gammaIn = settings.gamma?.in ?? 1.0;
-		const gammaOut = settings.gamma?.out ?? 1.0;
-		const exposureMultiplier = Math.pow(2, settings.brightness?.offset ?? 0);
-		const invGammaOut = 1.0 / gammaOut;
-		
-		for (let i = 0; i < 65536; i++) {
-			const normalized = i / 65535;
-			let linear = Math.pow(normalized, gammaIn);
-			linear *= exposureMultiplier;
-			const output = Math.pow(Math.max(0, linear), invGammaOut);
-			lut[i] = Math.max(0, Math.min(255, (output * 255) | 0));
-		}
-		
-		return lut;
+	private signedCounts(options: HistogramOptions, build: boolean): Uint32Array | null {
+		if (options.isFloat || options.channels !== 1 || options.forceScan
+			|| (options.typeMin !== -32768 && options.typeMin !== -128)) { return null; }
+		const data = options.planarData?.[0] ?? options.rawData;
+		return data instanceof Float32Array && data.length >= 65536 ? signedPlaneCounts(data, build) : null;
 	}
 
 	/**
@@ -340,6 +295,8 @@ export class HistogramOverlay {
 		sources: CountableArray[]; channels: number; interleaved: boolean;
 		slotSource: [number, number, number]; slotCounted: [boolean, boolean, boolean]; gray: boolean;
 	} | null {
+		// Independent channel counts cannot identify a pixel with nodata in another band.
+		if (options.nodataValue !== undefined && options.channels !== 1) { return null; }
 		const { rawData, planarData } = options;
 		if (planarData) {
 			const n = planarData.length;
@@ -370,6 +327,7 @@ export class HistogramOverlay {
 	 * histogram can be computed exactly without any scan of the samples.
 	 */
 	hasExactCounts(options: HistogramOptions): boolean {
+		if (this.signedCounts(options, false)) { return true; }
 		const layout = this.integerCountLayout(options);
 		return !!layout && hasIntegerCounts(layout.sources, layout.channels, layout.interleaved);
 	}
@@ -397,26 +355,12 @@ export class HistogramOverlay {
 
 		const settings = options.settings || this.settingsManager.settings;
 		const isGammaMode = settings.normalization?.gammaMode || false;
-		const isAutoNormalize = settings.normalization?.autoNormalize || false;
 		const isFloat = options.isFloat || false;
 		const typeMin = options.typeMin ?? 0;
 		const typeMax = options.typeMax ?? (isFloat ? 1.0 : 255);
-
-		// Determine the value range for binning
-		let normMin: number, normMax: number;
-		if (isAutoNormalize && options.stats) {
-			normMin = options.stats.min;
-			normMax = options.stats.max;
-		} else if (isGammaMode) {
-			normMin = typeMin;
-			normMax = typeMax;
-		} else if (settings.normalization?.min !== undefined && settings.normalization?.max !== undefined) {
-			normMin = settings.normalization.min;
-			normMax = settings.normalization.max;
-		} else {
-			normMin = typeMin;
-			normMax = typeMax;
-		}
+		const nodata = options.nodataValue ?? NaN;
+		const { min: normMin, max: normMax } = NormalizationHelper.getNormalizationRange(
+			settings, options.stats, typeMax, isFloat, typeMin);
 
 		this.valueRange = { min: normMin, max: normMax, isFloat: isFloat };
 
@@ -438,51 +382,45 @@ export class HistogramOverlay {
 		let origMinG = Infinity, origMaxG = -Infinity, origSumG = 0, origCountG = 0;
 		let origMinB = Infinity, origMaxB = -Infinity, origSumB = 0, origCountB = 0;
 
-		// For gamma mode, use LUT for speed (both integer and float)
-		let lut = options.lut || null;
-		const intTypeMax = typeMax | 0;
-		const useIntegerLUT = isGammaMode && !isFloat && hasRawData && (intTypeMax === 255 || intTypeMax === 65535);
-		const useFloatLUT = isGammaMode && isFloat && hasRawData;
-		
-		if (useIntegerLUT && !lut) {
-			lut = this.generateTransformLUT(settings, intTypeMax);
-			PerfTrace.mark('histogram-lut');
-		} else if (useFloatLUT && !lut) {
-			// For float, use 16-bit quantization LUT (same as image rendering)
-			lut = this.generateFloatLUT(settings);
-			PerfTrace.mark('histogram-lut');
-		}
-		// Non-null assertion: lut is only accessed inside useIntegerLUT/useFloatLUT branches above
-		const safeLut = lut as Uint8Array;
-		
-		// For float LUT, precompute the quantization scale
-		const floatToLutScale = useFloatLUT ? (65535 / range) : 0;
+		const transform = isGammaMode && hasRawData && !NormalizationHelper.isIdentityTransformation(settings);
+		const useIntegerLUT = transform && !isFloat && typeMin === 0 && typeMax <= 65535;
+		const useFloatLUT = transform && !useIntegerLUT;
+		const intTypeMax = typeMax > 255 ? 65535 : 255;
+		const floatLut = useFloatLUT ? ImageRenderer.floatDisplayLut(settings, normMin, normMax) : null;
+		const floatToLutScale = floatLut?.scale ?? 0;
+		const safeLut = (options.lut ?? floatLut?.lut ?? (useIntegerLUT
+			? ImageRenderer.displayLut(settings, intTypeMax === 255 ? 8 : 16, intTypeMax, normMin, normMax)
+			: null)) as Uint8Array;
+		if (transform) { PerfTrace.mark('histogram-lut'); }
 
 		// 8/16-bit integer data: derive everything from exact per-value counts
 		// (built once per image). The counts are exact, so a sampled request
 		// is only served from them when they already exist; a cold sampled
 		// request keeps the cheap strided scan.
+		const signed = this.signedCounts(options, sampleStep === 1);
 		const countLayout = options.forceScan ? null : this.integerCountLayout(options);
 		const useCounts = !!countLayout
 			&& (sampleStep === 1 || hasIntegerCounts(countLayout.sources, countLayout.channels, countLayout.interleaved));
 
-		if (useCounts && countLayout) {
-			const { counts } = getIntegerCounts(countLayout.sources, countLayout.channels, countLayout.interleaved);
+		if (signed || (useCounts && countLayout)) {
+			const counts = signed ? [signed] : getIntegerCounts(countLayout!.sources, countLayout!.channels, countLayout!.interleaved).counts;
 			const binned: Uint32Array[] = [];
 			const stat: { min: number, max: number, sum: number, count: number }[] = [];
 			for (const table of counts) {
 				const hist = new Uint32Array(256);
 				let min = Infinity, max = -Infinity, sum = 0, count = 0;
-				for (let v = 0; v < table.length; v++) {
-					const c = table[v];
+				for (let index = 0; index < table.length; index++) {
+					const c = table[index];
 					if (c === 0) { continue; }
+					const v = signed ? index - 32768 : index;
+					if (v === nodata) { nanCount += c; continue; }
 					let bin: number;
 					if (useIntegerLUT) {
 						bin = safeLut[Math.max(0, Math.min(intTypeMax, v | 0))];
 					} else if (useFloatLUT) {
-						bin = safeLut[Math.max(0, Math.min(65535, ((v - normMin) * floatToLutScale) | 0))];
+						bin = safeLut[Math.max(0, Math.min(65535, Math.round((v - normMin) * floatToLutScale)))];
 					} else {
-						bin = Math.max(0, Math.min(255, ((v - normMin) * invRange * 255) | 0));
+						bin = Math.max(0, Math.min(255, Math.round((v - normMin) * invRange * 255)));
 					}
 					hist[bin] += c;
 					if (v < min) min = v;
@@ -493,7 +431,7 @@ export class HistogramOverlay {
 				binned.push(hist);
 				stat.push({ min, max, sum, count });
 			}
-			const { slotSource, slotCounted, gray } = countLayout;
+			const { slotSource, slotCounted, gray } = countLayout ?? { slotSource: [0, 0, 0], slotCounted: [true, false, false], gray: true };
 			histR.set(binned[slotSource[0]]);
 			histG.set(binned[slotSource[1]]);
 			histB.set(binned[slotSource[2]]);
@@ -514,7 +452,7 @@ export class HistogramOverlay {
 					if (useIntegerLUT) {
 						for (let i = 0; i < len; i += sampleStep) {
 							const value = grayData[i];
-							if (!Number.isFinite(value)) { nanCount++; continue; }
+							if (!Number.isFinite(value) || value === nodata) { nanCount++; continue; }
 							histR[safeLut[Math.max(0, Math.min(intTypeMax, value | 0))]]++;
 							if (value < origMinR) origMinR = value;
 							if (value > origMaxR) origMaxR = value;
@@ -524,8 +462,8 @@ export class HistogramOverlay {
 					} else if (useFloatLUT) {
 						for (let i = 0; i < len; i += sampleStep) {
 							const value = grayData[i];
-							if (!Number.isFinite(value)) { nanCount++; continue; }
-							const lutIdx = Math.max(0, Math.min(65535, ((value - normMin) * floatToLutScale) | 0));
+							if (!Number.isFinite(value) || value === nodata) { nanCount++; continue; }
+							const lutIdx = Math.max(0, Math.min(65535, Math.round((value - normMin) * floatToLutScale)));
 							histR[safeLut[lutIdx]]++;
 							if (value < origMinR) origMinR = value;
 							if (value > origMaxR) origMaxR = value;
@@ -535,8 +473,8 @@ export class HistogramOverlay {
 					} else {
 						for (let i = 0; i < len; i += sampleStep) {
 							const value = grayData[i];
-							if (!Number.isFinite(value)) { nanCount++; continue; }
-							const bin = Math.max(0, Math.min(255, ((value - normMin) * invRange * 255) | 0));
+							if (!Number.isFinite(value) || value === nodata) { nanCount++; continue; }
+							const bin = Math.max(0, Math.min(255, Math.round((value - normMin) * invRange * 255)));
 							histR[bin]++;
 							if (value < origMinR) origMinR = value;
 							if (value > origMaxR) origMaxR = value;
@@ -557,7 +495,7 @@ export class HistogramOverlay {
 					// Fast path: integer data with LUT - process ALL pixels
 				for (let i = 0; i < len; i += sampleStep) {
 						const rv = rCh[i], gv = gCh[i], bv = bCh[i];
-						if (!Number.isFinite(rv) || !Number.isFinite(gv) || !Number.isFinite(bv)) { nanCount++; continue; }
+						if (!Number.isFinite(rv) || !Number.isFinite(gv) || !Number.isFinite(bv) || rv === nodata || gv === nodata || bv === nodata) { nanCount++; continue; }
 						
 						histR[safeLut[Math.max(0, Math.min(intTypeMax, rv | 0))]]++;
 						histG[safeLut[Math.max(0, Math.min(intTypeMax, gv | 0))]]++;
@@ -579,12 +517,12 @@ export class HistogramOverlay {
 					// Float data with LUT - quantize to 16-bit and lookup
 					for (let i = 0; i < len; i += sampleStep) {
 						const rv = rCh[i], gv = gCh[i], bv = bCh[i];
-						if (!Number.isFinite(rv) || !Number.isFinite(gv) || !Number.isFinite(bv)) { nanCount++; continue; }
+						if (!Number.isFinite(rv) || !Number.isFinite(gv) || !Number.isFinite(bv) || rv === nodata || gv === nodata || bv === nodata) { nanCount++; continue; }
 						
 						// Quantize to 0-65535 and lookup in LUT
-						const rIdx = Math.max(0, Math.min(65535, ((rv - normMin) * floatToLutScale) | 0));
-						const gIdx = Math.max(0, Math.min(65535, ((gv - normMin) * floatToLutScale) | 0));
-						const bIdx = Math.max(0, Math.min(65535, ((bv - normMin) * floatToLutScale) | 0));
+						const rIdx = Math.max(0, Math.min(65535, Math.round((rv - normMin) * floatToLutScale)));
+						const gIdx = Math.max(0, Math.min(65535, Math.round((gv - normMin) * floatToLutScale)));
+						const bIdx = Math.max(0, Math.min(65535, Math.round((bv - normMin) * floatToLutScale)));
 						
 						histR[safeLut[rIdx]]++;
 						histG[safeLut[gIdx]]++;
@@ -606,12 +544,12 @@ export class HistogramOverlay {
 					// Non-gamma mode (no transformation needed) - process ALL pixels
 					for (let i = 0; i < len; i += sampleStep) {
 						const rv = rCh[i], gv = gCh[i], bv = bCh[i];
-						if (!Number.isFinite(rv) || !Number.isFinite(gv) || !Number.isFinite(bv)) { nanCount++; continue; }
+						if (!Number.isFinite(rv) || !Number.isFinite(gv) || !Number.isFinite(bv) || rv === nodata || gv === nodata || bv === nodata) { nanCount++; continue; }
 						
 						// Just normalize to 0-255 bins
-						const rBin = Math.max(0, Math.min(255, ((rv - normMin) * invRange * 255) | 0));
-						const gBin = Math.max(0, Math.min(255, ((gv - normMin) * invRange * 255) | 0));
-						const bBin = Math.max(0, Math.min(255, ((bv - normMin) * invRange * 255) | 0));
+						const rBin = Math.max(0, Math.min(255, Math.round((rv - normMin) * invRange * 255)));
+						const gBin = Math.max(0, Math.min(255, Math.round((gv - normMin) * invRange * 255)));
+						const bBin = Math.max(0, Math.min(255, Math.round((bv - normMin) * invRange * 255)));
 						
 						histR[rBin]++;
 						histG[gBin]++;
@@ -639,7 +577,7 @@ export class HistogramOverlay {
 						const rv = rawData[i];
 						const gv = channels > 1 ? rawData[i + 1] : rv;
 						const bv = channels > 2 ? rawData[i + 2] : rv;
-						if (!Number.isFinite(rv) || !Number.isFinite(gv) || !Number.isFinite(bv)) { nanCount++; continue; }
+						if (!Number.isFinite(rv) || !Number.isFinite(gv) || !Number.isFinite(bv) || rv === nodata || gv === nodata || bv === nodata) { nanCount++; continue; }
 						
 						histR[safeLut[Math.max(0, Math.min(intTypeMax, rv | 0))]]++;
 						histG[safeLut[Math.max(0, Math.min(intTypeMax, gv | 0))]]++;
@@ -665,11 +603,11 @@ export class HistogramOverlay {
 						const rv = rawData[i];
 						const gv = channels > 1 ? rawData[i + 1] : rv;
 						const bv = channels > 2 ? rawData[i + 2] : rv;
-						if (!Number.isFinite(rv) || !Number.isFinite(gv) || !Number.isFinite(bv)) { nanCount++; continue; }
+						if (!Number.isFinite(rv) || !Number.isFinite(gv) || !Number.isFinite(bv) || rv === nodata || gv === nodata || bv === nodata) { nanCount++; continue; }
 						
-						const rIdx = Math.max(0, Math.min(65535, ((rv - normMin) * floatToLutScale) | 0));
-						const gIdx = Math.max(0, Math.min(65535, ((gv - normMin) * floatToLutScale) | 0));
-						const bIdx = Math.max(0, Math.min(65535, ((bv - normMin) * floatToLutScale) | 0));
+						const rIdx = Math.max(0, Math.min(65535, Math.round((rv - normMin) * floatToLutScale)));
+						const gIdx = Math.max(0, Math.min(65535, Math.round((gv - normMin) * floatToLutScale)));
+						const bIdx = Math.max(0, Math.min(65535, Math.round((bv - normMin) * floatToLutScale)));
 						
 						histR[safeLut[rIdx]]++;
 						histG[safeLut[gIdx]]++;
@@ -695,11 +633,11 @@ export class HistogramOverlay {
 						const rv = rawData[i];
 						const gv = channels > 1 ? rawData[i + 1] : rv;
 						const bv = channels > 2 ? rawData[i + 2] : rv;
-						if (!Number.isFinite(rv) || !Number.isFinite(gv) || !Number.isFinite(bv)) { nanCount++; continue; }
+						if (!Number.isFinite(rv) || !Number.isFinite(gv) || !Number.isFinite(bv) || rv === nodata || gv === nodata || bv === nodata) { nanCount++; continue; }
 						
-						const rBin = Math.max(0, Math.min(255, ((rv - normMin) * invRange * 255) | 0));
-						const gBin = Math.max(0, Math.min(255, ((gv - normMin) * invRange * 255) | 0));
-						const bBin = Math.max(0, Math.min(255, ((bv - normMin) * invRange * 255) | 0));
+						const rBin = Math.max(0, Math.min(255, Math.round((rv - normMin) * invRange * 255)));
+						const gBin = Math.max(0, Math.min(255, Math.round((gv - normMin) * invRange * 255)));
+						const bBin = Math.max(0, Math.min(255, Math.round((bv - normMin) * invRange * 255)));
 						
 						histR[rBin]++;
 						histG[gBin]++;

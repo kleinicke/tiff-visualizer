@@ -104,6 +104,28 @@ async function main() {
 	}
 
 	{
+		const { NpyProcessor } = await import('../out/media/modules/npy-processor.js');
+		const settings = { ...gammaOffFloatSettings, normalizedFloatMode: true };
+		const processor = new NpyProcessor({ settings }, { postMessage() {} });
+		const numericDomain = { sampleFormat: 2, typeMin: -32768, typeMax: 32767, bitsPerSample: 16 };
+		processor._lastRaw = {
+			width: 5, height: 1, channels: 1, dtype: '<i2', numericDomain,
+			data: Float32Array.of(-32768, -16384, 0, 16384, 32767),
+		};
+		const gray = () => [...processor.renderWithSettings().data].filter((_, i) => i % 4 === 0);
+		assert.deepStrictEqual(gray(), [0, 64, 128, 191, 255]);
+		assert.strictEqual(processor.getColorAtPixel(0, 0, 5, 1), '0');
+		assert.strictEqual(processor.getColorAtPixel(2, 0, 5, 1), '0.500008');
+		assert.strictEqual(processor.getColorAtPixel(4, 0, 5, 1), '1');
+		settings.normalization = { gammaMode: true };
+		assert.deepStrictEqual(gray(), [0, 64, 128, 191, 255]);
+		settings.gamma = { in: 1, out: 2 };
+		assert.deepStrictEqual(gray(), [0, 128, 180, 221, 255]);
+		processor._lastRaw = { ...processor._lastRaw, width: 1, channels: 4, data: Float32Array.of(-32768, 0, 32767, 16384) };
+		assert.deepStrictEqual([...processor.renderWithSettings().data], [0, 180, 255, 128]);
+	}
+
+	{
 		const settings = { ...gammaOnNonIdentitySettings, gamma: { in: 1, out: 2 }, brightness: { offset: 0 } };
 		const data = Float32Array.of(0, 256, 16384, 65535);
 		const render = (typeMax = 65535) => ImageRenderer.render(data, 4, 1, 1, false, null, settings,

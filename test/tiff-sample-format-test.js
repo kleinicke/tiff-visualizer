@@ -261,7 +261,7 @@ async function main() {
 	assert.strictEqual(tiffTypeMax(1, 12), 4095);
 	assert.strictEqual(tiffTypeMax(1, 14), 16383);
 	assert.strictEqual(tiffTypeMax(1, 16), 65535);
-	assert.strictEqual(tiffTypeMax(2, 16), 32767, 'signed 16-bit full range is the positive half');
+	assert.strictEqual(tiffTypeMax(2, 16), 32767, 'signed 16-bit upper bound');
 	assert.strictEqual(tiffTypeMax(3, 32), 1.0);
 	assert.strictEqual(tiffTypeMax([1, 1, 1], 12), 4095, 'per-channel SampleFormat arrays use the first entry');
 	assert.strictEqual(tiffFormatTypeFor(1), 'tiff-int');
@@ -393,6 +393,26 @@ async function main() {
 		assert.strictEqual(p.getColorAtPixel(0, 2, synthetic.width, synthetic.height), 'nodata');
 		assert.strictEqual(p.getColorAtPixel(2, 0, synthetic.width, synthetic.height), '2');
 		console.log('✅ Signed int16: plain integers, and a nodata pixel reads as nodata');
+		assert.strictEqual(p.activeImage.typeMin, -32768);
+		p._sourceBuffer = new ArrayBuffer(1);
+		const rect = { x: 0, y: 0, width: synthetic.width, height: synthetic.height };
+		p._decodeRegionRaw = async () => ({ ...rect, channels: 1, data, sampleFormat: 2, bitsPerSample: 16 });
+		for (const settings of [gammaIdentitySettings, {
+			...gammaIdentitySettings, normalizedFloatMode: true,
+			normalization: { min: 0, max: 1, autoNormalize: false, gammaMode: false },
+		}]) {
+			p.settingsManager.settings = settings;
+			const frame = await p.renderWithSettings();
+			assert.strictEqual(frame.data[0], 128, 'signed zero renders at mid-gray');
+			assert.strictEqual(frame.data[5 * 4], 127, 'negative values retain the lower half of the scale');
+			assert.strictEqual(frame.data[8 * 4], 0, 'nodata remains absent');
+			const tile = await p.renderRegion(0, rect);
+			assert.deepStrictEqual(tile.data, frame.data);
+		}
+		assert.strictEqual(p.getColorAtPixel(0, 0, rect.width, rect.height), '0.5000');
+		assert.strictEqual(p.readCachedFullResolutionPixel(0, 0), '0.5000');
+		assert.strictEqual(p.readCachedFullResolutionPixel(0, 2), 'nodata');
+
 	}
 
 	// --- 3. Signed int16 via the WASM decoder path -------------------------

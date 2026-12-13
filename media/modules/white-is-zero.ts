@@ -13,7 +13,7 @@ export function mirrorWhiteIsZero(source: {
 	data: Samples,
 	channels: number,
 	isFloat: boolean,
-	/** Value that is painted black: the type maximum, or 1 for float. */
+	/** Sum of the minimum and maximum sample values, or 1 for float. */
 	pivot: number,
 	settings: ImageSettings,
 	stats: Range | null,

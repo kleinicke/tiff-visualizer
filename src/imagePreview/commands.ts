@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { Utils } from 'vscode-uri';
 import { BinarySizeStatusBarEntry } from '../binarySizeStatusBarEntry';
+import { sampleBounds } from './normalizationStatusBarEntry';
 import { SizeStatusBarEntry } from './sizeStatusBarEntry';
 import { ImagePreviewManager } from './imagePreviewManager';
 import { getOutputChannel } from '../extension';
@@ -390,19 +391,14 @@ export function registerImagePreviewCommands(
 
 		// Check if we have an RGB image (3 or more channels)
 		const formatInfo = activePreview?.getManager().appStateManager.uiState.formatInfo;
-		const isSingleChannelUint = formatInfo && formatInfo.samplesPerPixel === 1 && formatInfo.sampleFormat !== 3 && !formatInfo.floatCarrier; // Not float
+		const isSingleChannelInteger = formatInfo && formatInfo.samplesPerPixel === 1 && formatInfo.sampleFormat !== 3
+			&& (!formatInfo.floatCarrier || formatInfo.formatType === 'npy-uint');
 		const normalizedFloatModeEnabled = previewManager.appStateManager.imageSettings.normalizedFloatMode;
 
-		// Gamma mode normalizes to the full type range: 0-1 for float images, but
-		// 0-typeMax for integer images (e.g. 0-255 for uint8, 0-65535 for uint16).
-		// Reflect the actual range in the labels so it isn't misleading.
-		const isFloatImage = !formatInfo || formatInfo.sampleFormat === 3;
-		const gammaMin = normalizedFloatModeEnabled ? 0 : (formatInfo?.typeMin ?? 0);
-		const gammaMax = normalizedFloatModeEnabled
-			? 1
-			: (formatInfo?.typeMax ?? (isFloatImage ? 1 : (Math.pow(2, formatInfo.bitsPerSample || 8) - 1)));
+		const { min: gammaMin, max: gammaMax } = normalizedFloatModeEnabled || !formatInfo
+			? { min: 0, max: 1 } : sampleBounds(formatInfo);
 		const gammaRangeLabel = formatInfo
-			? `${gammaMin}-${gammaMax}`
+			? `[${gammaMin}, ${gammaMax}]`
 			: '0-1 (float) or 0-255/0-65535 (integer)';
 
 		// First show a QuickPick with options
@@ -427,8 +423,8 @@ export function registerImagePreviewCommands(
 			}
 		];
 
-		// Add normalized float mode option for single-channel uint images
-		if (isSingleChannelUint) {
+		// Add normalized float mode option for single-channel integer images
+		if (isSingleChannelInteger) {
 			options.push(
 				{
 					label: '',
@@ -436,7 +432,7 @@ export function registerImagePreviewCommands(
 				},
 				{
 					label: normalizedFloatModeEnabled ? '$(check) Normalized Float Mode' : '$(square) Normalized Float Mode',
-					description: 'Display uint values as normalized floats (0-1)',
+					description: 'Display integer values as normalized floats (0-1)',
 					detail: 'Color picker shows float values, normalization borders use float range',
 					action: 'normalizedFloat'
 				}

@@ -22,8 +22,7 @@ const { loadSource } = require('./lib/load-source.cjs');
 const AUTO_NORMALIZE = [
 	// NumPy arrays: computed data, arbitrary range, either sample type.
 	'npy-float', 'npy-uint',
-	// Signed and wide-unsigned TIFFs: gamma mode's unsigned [0, typeMax]
-	// assumption does not hold for either.
+	// These TIFF measurements rarely span the full type range.
 	'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
 	// Scientific containers: values are measurements, not display levels.
 	'fits', 'dicom', 'netcdf', 'czi',
@@ -48,6 +47,27 @@ async function main() {
 
 	console.log('🧪 Running per-format default settings tests...\n');
 	let count = 0;
+
+	const { NormalizationStatusBarEntry, sampleBounds } = loadSource('src/imagePreview/normalizationStatusBarEntry.ts');
+	const status = Object.create(NormalizationStatusBarEntry.prototype);
+	status.entry = { show() {} };
+	const signed = { sampleFormat: 2, bitsPerSample: 16 };
+	assert.deepStrictEqual(sampleBounds(signed), { min: -32768, max: 32767 });
+	assert.deepStrictEqual(sampleBounds({ ...signed, typeMin: -17, typeMax: 99 }), { min: -17, max: 99 });
+	status.updateFormatInfo(signed);
+	status.show(false, true);
+	assert.match(status.entry.tooltip, /\[-32768, 32767\]/);
+	status.setNormalizedFloatMode(true);
+	status.updateImageStats(-16384, 0);
+	status.show(true, false);
+	assert.strictEqual(status.entry.text, 'Auto-Norm: [0.25, 0.50]');
+	status.updateFormatInfo({ sampleFormat: 1, bitsPerSample: 8 });
+	status.updateImageStats(0, 0);
+	status.show(true, false);
+	assert.strictEqual(status.entry.text, 'Auto-Norm: [0.00, 0.00]');
+	status.updateImageStats(16, 128);
+	status.show(true, false);
+	assert.strictEqual(status.entry.text, 'Auto-Norm: [0.06, 0.50]');
 
 	const settingsFor = (format) => {
 		const manager = new AppStateManager();

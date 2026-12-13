@@ -118,6 +118,43 @@ function equalResult(a, b, label) {
 		}
 	}
 
+	// Check the full numeric domain against rendered pixels. Comparing only
+	// the two histogram paths would miss an error shared by both.
+	const { ImageRenderer } = await import('../out/media/modules/normalization-helper.js');
+	global.ImageData = class { constructor(data) { this.data = data; } };
+	for (const [Ctor, typeMin, typeMax] of [[Float32Array, -32768, 32767], [Uint16Array, 0, 65535], [Uint16Array, 0, 4095], [Uint8Array, 0, 255]]) {
+		const data = Ctor.from({ length: 65536 }, (_, i) => typeMin + (i % (typeMax - typeMin + 1)));
+		const nodataValue = typeMin + 1;
+		for (const settings of [
+			{ normalization: { gammaMode: true } },
+			{ normalization: { gammaMode: true }, gamma: { in: 1, out: 2.2 }, brightness: { offset: 0.4 } },
+			{ normalization: { gammaMode: true }, gamma: { in: 2, out: 1 }, brightness: { offset: -1 } },
+			{ normalization: { min: 0, max: 1 }, normalizedFloatMode: true },
+		]) {
+			const options = { rawData: data, channels: 1, typeMin, typeMax, isFloat: false, settings, nodataValue };
+			const actual = run(options);
+			assert.ok(overlay.hasExactCounts(options));
+			equalResult(actual, run({ ...options, forceScan: true }), 'integer domain ' + typeMin);
+			const frame = ImageRenderer.render(data, data.length, 1, 1, false, null, settings, { typeMin, typeMax, nodataValue });
+			const expected = new Uint32Array(256);
+			for (let j = 0; j < data.length; j++) if (data[j] !== nodataValue) expected[frame.data[j * 4]]++;
+			assert.deepStrictEqual(actual.hist.r, expected, 'histogram bins must match rendered intensities for ' + JSON.stringify(settings));
+			assert.strictEqual(actual.hist.nanCount, data.length / (typeMax - typeMin + 1));
+			assert.strictEqual(actual.originalStats.r.total, data.length - actual.hist.nanCount);
+		}
+	}
+	const signed = new Float32Array(65536);
+	const signedOptions = { planarData: [signed], channels: 1, typeMin: -32768, typeMax: 32767, isFloat: false };
+	run({ ...signedOptions, sampleStep: 4 });
+	assert.ok(!overlay.hasExactCounts(signedOptions), 'a sampled histogram cannot populate exact counts');
+	run(signedOptions);
+	assert.ok(overlay.hasExactCounts(signedOptions));
+	for (const invalid of [NaN, Infinity, -Infinity, 0.25, 32768, -32769]) {
+		signed[0] = invalid;
+		equalResult(run(signedOptions), run({ ...signedOptions, forceScan: true }), 'outside signed domain');
+		assert.ok(!overlay.hasExactCounts(signedOptions));
+	}
+
 	// Ineligible inputs fall through to the scan unchanged.
 	const f32 = { rawData: new Float32Array([0, 1, 2, NaN, 4, 5]), channels: 3, isFloat: true, typeMax: 5, settings: { normalization: {} } };
 	assert.ok(!overlay.hasExactCounts(f32));

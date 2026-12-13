@@ -8,6 +8,7 @@ export interface ActiveImage {
   raster: Pick<LayerInput, 'data' | 'width' | 'height' | 'channels' | 'isFloat' | 'typeMax' | 'sourceNumericType'> | null;
   stats?: { min: number; max: number } | null;
   typeMin?: number;
+  nodataValue?: number;
   planar?: ArrayLike<number>[];
   page?: number;
   pageCount?: number;
@@ -53,7 +54,8 @@ export function imageHistogram(image: ActiveImage | null | undefined): Histogram
   const raster = image?.raster;
   if (!raster) return {};
   return { rawData: image.planar ? undefined : raster.data, planarData: image.planar,
-    channels: raster.channels, isFloat: raster.isFloat, typeMax: raster.typeMax,
+    channels: raster.channels, isFloat: raster.sourceNumericType?.startsWith('float') ?? raster.isFloat,
+    nodataValue: image.nodataValue, typeMax: raster.typeMax,
     typeMin: image.typeMin, stats: image.stats };
 }
 
