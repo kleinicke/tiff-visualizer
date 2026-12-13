@@ -122,8 +122,14 @@ async function main() {
 }
 
 async function sweep(mod, coreBuild, extraFiles) {
+	const { packTiffRange } = await import('../out/media/modules/strip-parallel-decode.js');
 
+	// libtiff via tiffcp -c zip:3, with either -s -r 2 or -t -w 16 -l 16.
+	// These independent samples catch predictor errors shared by both decoders.
 	const files = [
+		...['rgb32-strip.tiff', 'rgba16-tile.tiff'].map(name => ({
+			name, fullPath: path.join(samplesDir, 'predictors', name), knownFloatPattern: true,
+		})),
 		...fs.readdirSync(samplesDir).filter(name => /\.(tif|tiff)$/i.test(name)).sort()
 			.map(name => ({ name, fullPath: path.join(samplesDir, name) })),
 		...extraFiles.map(fullPath => ({ name: path.basename(fullPath), fullPath })),
@@ -140,16 +146,28 @@ async function sweep(mod, coreBuild, extraFiles) {
 
 		let plan;
 		try { plan = mod.tiff_float_strip_plan(bytes); } catch { plan = null; }
+		if (entry.knownFloatPattern) assert.ok(plan, file + ': expected a float plan');
 		if (!plan) { continue; }
 		const extended = new Set([34887, 34925, 34712, 33003, 33004, 33005, 34934, 22610]);
-		if (coreBuild && extended.has(plan.compression)) { continue; }
+		if (coreBuild && extended.has(plan.compression)) { plan.free(); continue; }
 
 		// Ground truth: the ordinary whole-file decode.
 		let reference;
-		try { reference = Array.from(mod.decode_tiff(bytes).get_data_as_f32()); } catch (error) {
+		try {
+			const decoded = mod.decode_tiff(bytes);
+			try { reference = decoded.take_data_as_f32(); } finally { decoded.free(); }
+		} catch (error) {
 			// A file the plan accepts but the normal path rejects would mean the
 			// two disagree about what is decodable, which is itself a bug.
 			assert.fail(`${file}: plan accepted the file but decode_tiff failed: ${error}`);
+		}
+
+		if (entry.knownFloatPattern) {
+			assert.equal(plan.predictor, 3);
+			assert.equal(reference.length, 37 * 19 * (file.startsWith('rgba') ? 4 : 3));
+			for (let i = 0; i < reference.length; i++) {
+				assert.equal(reference[i], (i % 531 - 265) / 8, file + ': source sample ' + i);
+			}
 		}
 
 		const blocksPerUnit = plan.blocks_per_unit;
@@ -165,62 +183,56 @@ async function sweep(mod, coreBuild, extraFiles) {
 		if (plan.orientation !== 1) { oriented++; }
 		codecs.add(plan.compression);
 
-		// Three ranges, so the split lands mid-image rather than on a boundary
-		// that happens to be safe.
-		const ranges = splitRanges(unitCount, 3);
 		const carrier = carrierFor(bits, format);
-
+		const tables = plan.jpeg_tables;
+		// Exercise full worker counts and an uneven three-way split.
+		const splits = new Set([1, 2, 3, 4, 8].map(n => Math.min(n, unitCount)));
 		for (const raw of carrier ? [false, true] : [false]) {
-			const total = width * height * outputChannels;
-			const assembled = raw
-				? (carrier === 'u8' ? new Uint8Array(total)
-					: carrier === 'u16' ? new Uint16Array(total) : new Float32Array(total))
-				: new Float32Array(total);
+			for (const parts of splits) {
+				const ranges = splitRanges(unitCount, parts);
+				const total = width * height * outputChannels;
+				const assembled = raw
+					? (carrier === 'u8' ? new Uint8Array(total)
+						: carrier === 'u16' ? new Uint16Array(total) : new Float32Array(total))
+					: new Float32Array(total);
 
-			for (const range of ranges) {
-				const firstBlock = range.first * blocksPerUnit;
-				const lastBlock = range.last * blocksPerUnit;
-				let blobLength = 0;
-				for (let i = firstBlock; i < lastBlock; i++) { blobLength += counts[i]; }
-				const blob = new Uint8Array(blobLength);
-				const rangeCounts = new Uint32Array(lastBlock - firstBlock);
-				let position = 0;
-				for (let i = firstBlock; i < lastBlock; i++) {
-					blob.set(bytes.subarray(offsets[i], offsets[i] + counts[i]), position);
-					position += counts[i];
-					rangeCounts[i - firstBlock] = counts[i];
+				for (const range of ranges) {
+					const firstBlock = range.first * blocksPerUnit;
+					const lastBlock = range.last * blocksPerUnit;
+					const { blob, rangeCounts } = packTiffRange(bytes, offsets, counts, firstBlock, lastBlock, tables);
+
+					const args = [
+						blob, rangeCounts, range.first,
+						width, height, channels, bits, plan.compression,
+						plan.rows_per_strip, plan.predictor, format, plan.little_endian,
+						plan.planar_configuration, plan.orientation,
+						plan.tile_width, plan.tile_length, plan.blocks_across,
+						plan.lerc_additional_compression,
+						plan.photometric_interpretation,
+					];
+					const part = raw
+						? mod.decode_tiff_strip_range_raw(...args)
+						: mod.decode_tiff_float_strip_range(...args);
+					const samples = !raw ? part
+						: carrier === 'u8' ? part
+							: carrier === 'f32'
+								? new Float32Array(part.buffer, part.byteOffset, part.byteLength / 4)
+								: new Uint16Array(part.buffer, part.byteOffset, part.byteLength / 2);
+					assembled.set(samples, range.first * plan.rows_per_strip * width * outputChannels);
 				}
 
-				const args = [
-					blob, rangeCounts, range.first,
-					width, height, channels, bits, plan.compression,
-					plan.rows_per_strip, plan.predictor, format, plan.little_endian,
-					plan.planar_configuration, plan.orientation,
-					plan.tile_width, plan.tile_length, plan.blocks_across,
-					plan.lerc_additional_compression,
-					plan.photometric_interpretation,
-				];
-				const part = raw
-					? mod.decode_tiff_strip_range_raw(...args)
-					: mod.decode_tiff_float_strip_range(...args);
-				const samples = !raw ? part
-					: carrier === 'u8' ? part
-						: carrier === 'f32'
-							? new Float32Array(part.buffer, part.byteOffset, part.byteLength / 4)
-							: new Uint16Array(part.buffer, part.byteOffset, part.byteLength / 2);
-				assembled.set(samples, range.first * plan.rows_per_strip * width * outputChannels);
-			}
-
-			const final = applyOrientation(assembled, width, height, outputChannels, plan.orientation);
-			const label = `${file} (${isTiled ? `tiled ${plan.tile_width}x${plan.tile_length}` : 'strips'}, compression ${plan.compression}, ${raw ? 'raw bytes' : 'f32'})`;
-			assert.strictEqual(final.length, reference.length, `${label}: sample count`);
-			for (let i = 0; i < reference.length; i++) {
-				if (final[i] !== reference[i] && !(Number.isNaN(final[i]) && Number.isNaN(reference[i]))) {
-					assert.fail(`${label}: sample ${i} is ${final[i]}, whole-file decode says ${reference[i]}`);
+				const final = applyOrientation(assembled, width, height, outputChannels, plan.orientation);
+				const label = `${file} [${parts} ranges] (${isTiled ? `tiled ${plan.tile_width}x${plan.tile_length}` : 'strips'}, compression ${plan.compression}, ${raw ? 'raw bytes' : 'f32'})`;
+				assert.strictEqual(final.length, reference.length, `${label}: sample count`);
+				for (let i = 0; i < reference.length; i++) {
+					if (final[i] !== reference[i] && !(Number.isNaN(final[i]) && Number.isNaN(reference[i]))) {
+						assert.fail(`${label}: sample ${i} is ${final[i]}, whole-file decode says ${reference[i]}`);
+					}
 				}
 			}
-			console.log(`✅ ${label} matches the whole-file decode exactly`);
+			console.log(`✅ ${file} (${raw ? 'raw bytes' : 'f32'}) matches whole-file decode at ${[...splits].join('/')} ranges`);
 		}
+		plan.free();
 	}
 
 	return { eligible, tiled, planar, oriented, codecs };

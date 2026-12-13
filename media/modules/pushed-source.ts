@@ -38,8 +38,9 @@ export function offerPushedSource(uri: string, token: string, size: number, mtim
 	claimed?.cancel?.();
 	claimed = null;
 	offered = null;
-	if (prefetch && sameFile(prefetch.offer, uri, size, mtime)) {
-		// The prefetch serves this switch.
+	// A switch can beat the scheduled prefetch. Use its fresh host token
+	// unless a transfer is already in flight or complete.
+	if (prefetch?.bytes && sameFile(prefetch.offer, uri, size, mtime)) {
 		claimed = prefetch;
 		prefetch = null;
 		return;
@@ -81,10 +82,9 @@ export function startPrefetch(): void {
  */
 export function takePushedSource(uri: string, signal?: AbortSignal): Promise<ArrayBuffer> | null {
 	if (!channel) { return null; }
-	if (claimed && claimed.offer.uri === uri) {
+	if (claimed?.bytes && claimed.offer.uri === uri) {
 		const entry = claimed;
 		claimed = null;
-		if (!entry.bytes) { return receive(entry.offer, signal, cancel => { cancelActive = cancel; }); }
 		// Still arriving: a newer switch must be able to stop it, or it would
 		// stall, ask again and replace that switch's push.
 		cancelActive = entry.cancel;
@@ -115,7 +115,7 @@ function receive(
 	const host = channel!;
 	const { token, size } = offer;
 	return new Promise<ArrayBuffer>((resolve, reject) => {
-		const bytes = new Uint8Array(size);
+		let bytes: Uint8Array<ArrayBuffer> | undefined;
 		let received = 0;
 		let retries = 0;
 		let idle: ReturnType<typeof setTimeout> | undefined;
@@ -125,7 +125,7 @@ function receive(
 			signal?.removeEventListener('abort', onAbort);
 			if (cancelActive === cancel) { cancelActive = null; }
 			onSettled?.();
-			if (error) { reject(error); } else { resolve(bytes.buffer); }
+			if (error) { reject(error); } else { resolve(bytes!.buffer); }
 		};
 		const cancel = () => finish(new DOMException('Pushed source replaced', 'AbortError'));
 		const onAbort = () => finish(new DOMException('Load superseded', 'AbortError'));
@@ -143,7 +143,13 @@ function receive(
 			// A chunk of a push this request has since replaced.
 			if (chunk.offset !== received) { return; }
 			if (received + chunk.bytes.byteLength > size) { finish(new Error('Pushed image source is larger than announced')); return; }
-			bytes.set(chunk.bytes, received);
+			if (!bytes && chunk.bytes.byteLength === size && chunk.bytes.byteOffset === 0
+				&& chunk.bytes.buffer.byteLength === size) {
+				bytes = chunk.bytes;
+			} else {
+				bytes ??= new Uint8Array(size);
+				bytes.set(chunk.bytes, received);
+			}
 			received += chunk.bytes.byteLength;
 			if (received === size) { finish(null); return; }
 			retries = 0;

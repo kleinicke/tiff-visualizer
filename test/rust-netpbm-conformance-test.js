@@ -104,6 +104,17 @@ async function main() {
 
 	let count = 0;
 
+	// CR and LF after the scale line can be the low bytes of the first float.
+	for (const ending of ['\n', '\r\n']) {
+		const header = Buffer.from(['Pf', '1 1', '-1', ''].join(ending));
+		const decoded = mod.decode_pfm_fast(Buffer.concat([header, Buffer.from([10, 13, 128, 63])]), true);
+		const values = decoded.take_data_as_f32();
+		assert.equal(new Uint32Array(values.buffer, values.byteOffset, 1)[0], 0x3f800d0a);
+		decoded.free();
+	}
+	assert.match(getErrorMessage(() => mod.decode_pfm_fast(Buffer.from('PF\n90000 90000\n-1\n'), true)),
+		/Invalid PFM dimensions|unexpected end/, 'validate dimensions before allocating the raster');
+
 	// --- PFM cases --------------------------------------------------------
 	for (const kase of pfmCases) {
 		let rust = null;

@@ -18,7 +18,7 @@ import { SettingsManager, webviewStateMatchesVersions, withWebviewStateVersions 
 import type { ImageSettings } from './modules/settings-manager.js';
 import type { DeferredRenderOptions } from './modules/types.js';
 import { tiffFormatTypeFor, tiffTypeMax, tiffNeedsFloatCarrier } from './modules/tiff-format-utils.js';
-import { scenePageDirectory, imagePages, isPyramidal, levelForDisplayWidth, levelForZoom, levelLabel, levelsForPage, pageOwningIfd } from './modules/tiff-pages.js';
+import { groupStripColumns, scenePageDirectory, imagePages, isPyramidal, levelForDisplayWidth, levelForZoom, levelLabel, levelsForPage, pageOwningIfd } from './modules/tiff-pages.js';
 import { planRegionForView, snapToBlocks, visibleImageRect } from './modules/viewport-tiles.js';
 import { FULL_RESOLUTION_PIXEL_BUDGET, LARGE_PYRAMID_SCENE_THRESHOLD } from './modules/tiff-pages.js';
 import type { Rect } from './modules/viewport-tiles.js';
@@ -243,6 +243,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const pngDecodeWorkerClient = new DecodeWorkerClient('pngDecodeWorker.bundle.js');
 	const layeredDecodeWorkerClient = new DecodeWorkerClient('layeredDecodeWorker.bundle.js', false);
 	const fastRawWorkerClient = new FastRawWorkerClient(decodeWorkerClient);
+	tgaProcessor.decodeWorker = fastRawWorkerClient;
 	const processorFamilyLoads = new Map<string, Promise<void>>();
 	const installProcessor = (processor: any, worker: DecodeWorkerClient | FastRawWorkerClient = decodeWorkerClient) => {
 		processor.decodeWorker = worker;
@@ -266,8 +267,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				tiffProcessor = installProcessor(new TiffProcessor(settingsManager, vscode));
 				tiffProcessor.pageIndex = pendingPageIndex;
 
-				void wasm.getWasmModule();
-				strips.prewarmStripPool();
+				// A small speculative open already has a decoder. Let a positive
+				// parallel plan start the pool instead of booting eight idle workers.
+				const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup;
+				if (!warmup?.speculativeDecodePromise || warmup.imageStream) {
+					void wasm.getWasmModule();
+					strips.prewarmStripPool();
+				}
 			} else if (family === 'exr') {
 				const [{ ExrProcessor }, strips] = await Promise.all([
 					import('./modules/exr-processor.js'),
@@ -1451,8 +1457,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let isShowingPeer = false;
 	let initialLoadStartTime = 0;
 	let extensionLoadStartTime = 0; // Time when extension started loading (from settings)
-	let visibleTotalMs: number | null = nativeBootstrap?.visibleTotalMs ?? null;
-	let visiblePaintPromise: Promise<number> | null = visibleTotalMs === null ? null : Promise.resolve(visibleTotalMs);
+	const nativeVisibleMs = nativeBootstrap?.visibleTotalMs ?? null;
+	let visiblePaintPromise: Promise<{ ms: number; fallback: boolean }> | null = nativeVisibleMs === null
+		? null : Promise.resolve({ ms: nativeVisibleMs, fallback: false });
 	let currentLoadFormat = '';
 	let currentLoadDecodeInfo: { engine: string, durationMs: number } | null = null;
 	let _deferredHistogramTimer: number | null = null;
@@ -1521,21 +1528,22 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** Record when a newly committed image has had one browser paint opportunity. */
 	function scheduleVisiblePaintMeasurement(): void {
-		if (visibleTotalMs !== null || visiblePaintPromise) { return; }
+		if (visiblePaintPromise) { return; }
+		// Deferred renders clear their start time immediately after logging.
+		// A later switch can also install new clocks before these frames arrive.
+		const hostStart = extensionLoadStartTime;
+		const localStart = initialLoadStartTime;
 		visiblePaintPromise = new Promise(resolve => {
 			let finished = false;
-			const markVisible = () => {
+			const markVisible = (fallback: boolean) => {
 				if (finished) { return; }
 				finished = true;
-				visibleTotalMs = extensionLoadStartTime
-					? Math.max(0, Date.now() - extensionLoadStartTime)
-					: Math.max(0, performance.now() - initialLoadStartTime);
-				resolve(visibleTotalMs);
+				resolve({ ms: Math.max(0, hostStart ? Date.now() - hostStart : performance.now() - localStart), fallback });
 			};
-			requestAnimationFrame(() => requestAnimationFrame(markVisible));
+			requestAnimationFrame(() => requestAnimationFrame(() => markVisible(false)));
 			// Hidden webviews may not receive animation frames. Preserve logging
 			// without claiming a value earlier than the DOM commit.
-			setTimeout(markVisible, 100);
+			setTimeout(() => markVisible(true), 100);
 		});
 	}
 
@@ -1621,9 +1629,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	function logLoadPerformance(label: string, webviewMs: string, totalMs: string | number): void {
-		setTimeout(() => { void layerCompositorWorker.start(); }, 0);
-		// The image has loaded: a prefetch of the collection's next one may start.
-		startPrefetch();
+		// Keep background worker startup and next-file transfers out of the
+		// first frame. A switch before paint invalidates this callback.
+		scheduleAfterVisiblePaint(() => {
+			startPrefetch();
+			void layerCompositorWorker.start();
+		});
 		// Capture phase totals immediately; PerfTrace may be reused by another
 		// navigation before the paint callback runs.
 		const summary = formatLoadPerf(label, webviewMs, totalMs);
@@ -1633,12 +1644,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// change may already have moved the state it reads.
 		const visibleSummary = formatVisibleSummary(label);
 		const logVisible = () => { if (visibleSummary) { logToOutput(visibleSummary); } };
-		if (visibleTotalMs !== null) {
-			logToOutput(`${summary} | visible ${visibleTotalMs.toFixed(0)}ms`);
-			logVisible();
-		} else if (pendingVisible) {
-			void pendingVisible.then(ms => {
-				logToOutput(`${summary} | visible ${ms.toFixed(0)}ms`);
+		if (pendingVisible) {
+			void pendingVisible.then(({ ms, fallback }) => {
+				logToOutput(`${summary} | visible ${ms.toFixed(0)}ms${fallback ? ' (timer)' : ''}`);
 				logVisible();
 			});
 		} else {
@@ -1648,7 +1656,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	function resetVisibleTiming(): void {
-		visibleTotalMs = null;
 		visiblePaintPromise = null;
 	}
 
@@ -2030,6 +2037,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 */
 	function reloadImage() {
 		resetVisibleTiming();
+		initialLoadStartTime = performance.now();
+		extensionLoadStartTime = Date.now();
 		// Reset the state
 		hasLoadedImage = false;
 		canvas = null;
@@ -4228,6 +4237,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				_pendingZoomStateExplicit = !!message.zoomState;
 				if (Number.isFinite(Number(message.loadStartTime))) {
 					extensionLoadStartTime = Number(message.loadStartTime);
+				} else {
+					extensionLoadStartTime = 0;
 				}
 				// The target position travels with the switch so the loading badge never
 				// flashes the outgoing image number before the separate overlay update.
@@ -4448,7 +4459,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			case 'prefetchSource':
 				offerPrefetch(message.uri, message.token, message.size, message.mtime);
 				// Already idle: the current image finished before the offer arrived.
-				if (!_imageTransitionActive && document.body.classList.contains('ready')) { startPrefetch(); }
+				if (!_imageTransitionActive && document.body.classList.contains('ready')) { scheduleAfterVisiblePaint(startPrefetch); }
 				break;
 
 			case 'toggleDebayer':
@@ -6377,6 +6388,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const resourceUri = settingsManager.settings.resourceUri || '';
 		if (!src || !resourceUri) { planeLoadInFlight = false; return; }
 		navOverlay?.classList.add('dataset-overlay--loading');
+		extensionLoadStartTime = 0;
 		switchToNewImage(src, resourceUri, { planeOptions: { indices: { ...planeSelection.indices } }, planeChange: true });
 	}
 
@@ -6386,6 +6398,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const resourceUri = settingsManager.settings.resourceUri || '';
 		if (!src || !resourceUri) { return; }
 		navOverlay?.classList.add('dataset-overlay--loading');
+		extensionLoadStartTime = 0;
 		switchToNewImage(src, resourceUri, { netcdfOptions: { ...netcdfSelection, indices: { ...netcdfSelection.indices } } });
 	}
 
@@ -6775,10 +6788,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const page = pageOwningIfd(directory, provider.pageIndex);
 		const levels = levelsForPage(directory, page);
 		const base = directory.find((entry: TiffPageEntry) => entry.index === provider.pageIndex);
-		const wanted = levelForDisplayWidth(directory, page, displayedImageWidthPx());
-		if (!base || !wanted) { return; }
-		const streamingBase = provider.isProgressiveRemoteBase && wanted.index === base.index;
-		if (wanted.width <= base.width && !streamingBase) {
+		const target = levelForDisplayWidth(directory, page, displayedImageWidthPx());
+		if (!base || !target) { return; }
+		const streamingBase = provider.isProgressiveRemoteBase && target.index === base.index;
+		if (target.width <= base.width && !streamingBase) {
 			// Retained detail is the bridge across a gesture, not a permanent
 			// patchwork. Once the overview is the chosen level, converge to it.
 			_pyramidPatchRegion = null;
@@ -6800,13 +6813,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			Math.max(0, -elementRect.left),
 			Math.max(0, -elementRect.top),
 		);
-		const reduction = Math.max(1, wanted.reduction);
-		const visibleInLevel = {
-			x: visibleInFull.x / reduction,
-			y: visibleInFull.y / reduction,
-			width: visibleInFull.width / reduction,
-			height: visibleInFull.height / reduction,
-		};
+		const atLevel = (level: TiffPageEntry) => ({
+			x: visibleInFull.x / level.reduction, y: visibleInFull.y / level.reduction,
+			width: visibleInFull.width / level.reduction, height: visibleInFull.height / level.reduction,
+		});
+		// If a HiDPI view exceeds the cache, use the next finest affordable
+		// detail level. Keep resident tiles until their replacement has painted.
+		const wanted = streamingBase ? target : levels.find(level =>
+			level.width <= target.width && level.width > base.width && scene.canRetain(level, atLevel(level)));
+		if (!wanted) { return; }
+		const visibleInLevel = atLevel(wanted);
 		const patchRect = snapToBlocks(visibleInLevel, {
 			imageWidth: wanted.width,
 			imageHeight: wanted.height,
@@ -6826,15 +6842,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}
 			return;
 		}
-		// If a very large/HiDPI viewport cannot fit at this level, stay on the
-		// complete overview. Starting work that must evict itself creates holes.
-		if (!streamingBase && !scene.canRetain(wanted, visibleInLevel)) {
-			_pyramidPatchRegion = null;
-			if (scene.tileCount) { scene.clearTiles(); }
-			updateTiffPageOverlay();
-			return;
-		}
-
 		// Decode precisely the settled viewport. Blocks are independent in a COG;
 		// centre-first streaming makes the useful part appear as soon as each
 		// range arrives and never rerenders the complete scene.
@@ -6855,9 +6862,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 		// Generated previews stream independent strips center-first, like remote
 		// COG blocks. Each result can paint while the next strips decode.
+		// scenePageDirectory can split a wide strip into smaller display
+		// columns. Use the original directory to identify the stored blocks.
+		const full = provider.pageDirectory.find((entry: TiffPageEntry) => entry.index === page) ?? levels[0];
+		const strips = provider.hasGeneratedPreview && full.blockWidth === full.width;
 		const streamBlocks = provider.isRemoteSource || (provider.hasGeneratedPreview
-			&& wanted.blockWidth === wanted.width && wanted.blockWidth * wanted.blockHeight <= 8_000_000);
-		const requests = streamBlocks ? missing : [{
+			&& (strips || !base.lineArt) && full.blockWidth * full.blockHeight <= 8_000_000);
+		// Multiple visible columns share one strip decode. Preserve centre-first
+		// row order, including when a pan uncovers just one more column.
+		const requests = strips && streamBlocks
+			? groupStripColumns(missing)
+			: streamBlocks ? missing : [{
 			x: Math.min(...missing.map(rect => rect.x)),
 			y: Math.min(...missing.map(rect => rect.y)),
 			width: Math.max(...missing.map(rect => rect.x + rect.width)) - Math.min(...missing.map(rect => rect.x)),
@@ -6897,7 +6912,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					if (streamingBase) {
 						scene.commitBaseRegion(wanted, rect, rendered);
 					} else {
-						scene.commitRegion(wanted, rect, rendered);
+						scene.commitRegion(wanted, rect, rendered, strips && streamBlocks
+							? { ...rect, x: visibleInLevel.x, width: visibleInLevel.width } : rect);
 						const loaded = scene.loadedBounds(wanted, visibleInLevel);
 						if (loaded) { _pyramidPatchRegion = { level: wanted.index, rect: loaded }; }
 					}
@@ -7300,7 +7316,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		canvas.width = width;
 		canvas.height = height;
 		canvas.classList.add('scale-to-fit');
-		primaryImageData = new ImageData(width, height);
+		primaryImageData = new ImageData(1, 1);
 		imageElement = canvas;
 		hasLoadedImage = true;
 		PerfTrace.mark('decoded-cache-hit');
@@ -7442,7 +7458,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			hideNavOverlay();
 		}
 		const localBinaryPgm = format?.kind === 'netpbm' && lower.endsWith('.pgm');
-		const fastRawFormat = format?.kind === 'pfm' ||
+		const fastRawFormat = format?.kind === 'pfm' || format?.kind === 'tga' ||
 			(format?.kind === 'netpbm' && lower.endsWith('.ppm')) ||
 			(format?.kind === 'npy' && lower.endsWith('.npy'));
 		if (fastRawFormat) {

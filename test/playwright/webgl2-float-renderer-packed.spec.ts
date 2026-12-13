@@ -136,3 +136,84 @@ test('canRender accepts integer-domain Float32 carriers and declines unsupported
 		u8: true, u16: true, i16Carrier: false, f64Carrier: false, gpuOff: false,
 	});
 });
+
+test('RGB24 maps 8-bit and 16-bit source views into the same depth range', async ({ page }) => {
+	const bundle = buildSync({
+		entryPoints: [path.join(__dirname, '..', '..', 'media', 'modules', 'webgl2-float-renderer.ts')],
+		bundle: true, write: false, format: 'iife', globalName: 'Rgb24Test', platform: 'browser',
+	}).outputFiles[0].text;
+	await page.addScriptTag({ content: bundle });
+	const frames = await page.evaluate(() => {
+		const Renderer = (window as any).Rgb24Test.WebGL2FloatRenderer;
+		return [Uint8Array, Uint16Array].map(Carrier => {
+			const scale = Carrier === Uint16Array ? 257 : 1;
+			const data = new Carrier(32).subarray(5, 14);
+			data.set([0, 0, 0, 128, 0, 0, 255, 255, 255].map(v => v * scale));
+			const renderer = new Renderer();
+			const canvas = document.createElement('canvas');
+			const settings = {
+				normalization: { autoNormalize: false, gammaMode: true },
+				gamma: { in: 1, out: 1 }, brightness: { offset: 0 }, rgbAs24BitGrayscale: true,
+			};
+			if (!renderer.render(canvas, {
+				data, width: 3, height: 1, channels: 3, isFloat: false,
+				min: 0, max: 0xffffff, typeMax: 0xffffff, settings, nanColor: { r: 255, g: 0, b: 255 },
+			})) { throw new Error('RGB24 render failed'); }
+			const context = document.createElement('canvas').getContext('2d')!;
+			context.drawImage(canvas, 0, 0);
+			return Array.from(context.getImageData(0, 0, 3, 1).data);
+		});
+	});
+	for (const pixels of frames) {
+		expect(pixels).toEqual([0, 0, 0, 255, 128, 128, 128, 255, 255, 255, 255, 255]);
+	}
+});
+
+test('packed RGBE is pixel-identical to float RGB before and after settings changes', async ({ page }) => {
+	const bundle = buildSync({
+		entryPoints: [path.join(__dirname, '..', '..', 'media', 'modules', 'webgl2-float-renderer.ts')],
+		bundle: true, write: false, format: 'iife', globalName: 'HdrTest', platform: 'browser',
+	}).outputFiles[0].text;
+	await page.addScriptTag({ content: bundle });
+	const differences = await page.evaluate(() => {
+		const Renderer = (window as any).HdrTest.WebGL2FloatRenderer;
+		const width = 257, height = 13;
+		const rgbe = new Uint8Array(width * height * 4);
+		const floats = new Float32Array(width * height * 3);
+		const scales = Float32Array.from({ length: 256 }, (_, e) => e ? 2 ** (e - 128) / 255 : 0);
+		for (let i = 0; i < width * height; i++) {
+			const e = i < 256 ? i : 121 + i % 12;
+			rgbe.set([i * 13 + 19, i * 31, 255 - i, e], i * 4);
+			for (let c = 0; c < 3; c++) floats[i * 3 + c] = rgbe[i * 4 + c] * scales[e];
+		}
+		const makeRenderer = (data: Uint8Array | Float32Array, rgbeScales?: Float32Array) => {
+			const renderer = new Renderer();
+			const canvas = document.createElement('canvas');
+			const copy = document.createElement('canvas');
+			copy.width = width; copy.height = height;
+			const ctx = copy.getContext('2d')!;
+			return (gamma: number, flipY: boolean) => {
+				const params = {
+					data, width, height, channels: 3, isFloat: true, rgbeScales, flipY,
+					min: 0, max: 1, typeMax: 1, nanColor: { r: 255, g: 0, b: 255 },
+					settings: {
+						normalization: { autoNormalize: false, gammaMode: true },
+						gamma: { in: 1, out: gamma }, brightness: { offset: 0 },
+					},
+				};
+				if (!renderer.canRender(params) || !renderer.render(canvas, params)) throw new Error('HDR upload failed');
+				ctx.drawImage(canvas, 0, 0);
+				return ctx.getImageData(0, 0, width, height).data;
+			};
+		};
+		const packed = makeRenderer(rgbe, scales);
+		const reference = makeRenderer(floats);
+		return [1, 2.2, 0.6].map(gamma => {
+			const expected = reference(gamma, gamma !== 1);
+			const actual = packed(gamma, gamma !== 1);
+			if (!expected.some((v, i) => i % 4 !== 3 && v > 0 && v < 255)) throw new Error('Blank reference');
+			return actual.reduce((n, v, i) => n + Number(v !== expected[i]), 0);
+		});
+	});
+	expect(differences).toEqual([0, 0, 0]);
+});

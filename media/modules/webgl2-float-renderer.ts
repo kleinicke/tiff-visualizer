@@ -8,7 +8,12 @@ import { getColormapLut } from './colormaps.js';
 /** Concrete typed-array types actually passed in as pixel data by callers. */
 type TypedPixelData = Uint8Array | Uint16Array | Float32Array;
 
-export interface CanRenderParams {
+interface PixelEncoding {
+	/** Packed Radiance RGBE uses an integer RGBA texture with float semantics. */
+	rgbeScales?: Float32Array;
+}
+
+export interface CanRenderParams extends PixelEncoding {
 	data: TypedPixelData;
 	width: number;
 	height: number;
@@ -18,7 +23,7 @@ export interface CanRenderParams {
 	collectHistogram?: boolean;
 }
 
-export interface RenderParams {
+export interface RenderParams extends PixelEncoding {
 	data: TypedPixelData;
 	width: number;
 	height: number;
@@ -136,6 +141,9 @@ export class WebGL2FloatRenderer {
 		// Rather than pay that for everyone, decline and let the CPU renderer —
 		// which writes real alpha — handle the files where it was asked for.
 		if (nanIsTransparent(params.settings)) { return false; }
+		// RGB24 on RGBA ignores the fourth channel, as in the CPU renderer.
+		// The RGBA shader would draw ordinary colour instead.
+		if (params.settings?.rgbAs24BitGrayscale && params.channels === 4) { return false; }
 		const wantsRgb24 = params.settings?.rgbAs24BitGrayscale && params.channels === 3;
 		const wantsScalar = params.channels === 1;
 		// Debayering happens on the CPU inside NormalizationHelper.render(), which
@@ -145,7 +153,11 @@ export class WebGL2FloatRenderer {
 		const wantsColor = !wantsRgb24 && (params.channels === 3 || params.channels === 4);
 		// Integer-domain data (NPY/FITS/DICOM i16/i32/u32) rides in a Float32Array
 		// with isFloat=false; it uploads as a float texture like any f32 carrier.
-		if (params.isFloat || params.data instanceof Float32Array) {
+		if (params.rgbeScales) {
+			if (this.uintTextureFailed || !params.isFloat || params.channels !== 3 ||
+				!(params.data instanceof Uint8Array) || params.data.length !== params.width * params.height * 4 ||
+				params.rgbeScales.length !== 256) { return false; }
+		} else if (params.isFloat || params.data instanceof Float32Array) {
 			// The CPU gamma path for integer-domain samples builds an 8-bit LUT
 			// indexed by raw value, which a wide Float32 carrier overruns; keep
 			// that output as is rather than change it from the GPU side.
@@ -202,7 +214,7 @@ export class WebGL2FloatRenderer {
 		}
 	}
 
-	_disableAfterFailure(params: { channels?: number; isFloat?: boolean; settings?: any; data?: TypedPixelData }, error: unknown): void {
+	_disableAfterFailure(params: PixelEncoding & { channels?: number; isFloat?: boolean; settings?: any; data?: TypedPixelData }, error: unknown): void {
 		const textureFormat = this._getTextureFormat(params);
 		if (textureFormat.endsWith('ui')) {
 			this.uintTextureFailed = true;
@@ -229,7 +241,7 @@ export class WebGL2FloatRenderer {
 		this.pendingUploadCheck = null;
 		const gl = this.gl as WebGL2RenderingContext;
 		const settings = params.settings;
-		const failureParams = { channels: params.channels, isFloat: params.isFloat, settings, data: params.data };
+		const failureParams = { rgbeScales: params.rgbeScales, channels: params.channels, isFloat: params.isFloat, settings, data: params.data };
 		let done = false;
 		const run = () => {
 			if (done) { return; }
@@ -471,7 +483,8 @@ export class WebGL2FloatRenderer {
 		console.log(`[WebGL2] Float texture upload took ${(performance.now() - start).toFixed(2)}ms`);
 	}
 
-	_getTextureFormat(params: { channels?: number; isFloat?: boolean; settings?: any; data?: TypedPixelData }): TextureFormat {
+	_getTextureFormat(params: PixelEncoding & { channels?: number; isFloat?: boolean; settings?: any; data?: TypedPixelData }): TextureFormat {
+		if (params.rgbeScales) { return 'rgba8ui'; }
 		const channels = params.channels || 1;
 		const wantsRgb24 = params.settings?.rgbAs24BitGrayscale && channels === 3;
 		if (params.isFloat !== false || params.data instanceof Float32Array) {
@@ -515,7 +528,7 @@ export class WebGL2FloatRenderer {
 		PerfTrace.detail('webgl-colormap-upload', performance.now() - start);
 	}
 
-	_draw(params: { min: number; max: number; typeMin?: number; typeMax: number; settings: any; nanColor: { r: number; g: number; b: number }; channels?: number; isFloat?: boolean; flipY?: boolean; nodataValue?: number }): void {
+	_draw(params: PixelEncoding & { min: number; max: number; typeMin?: number; typeMax: number; settings: any; nanColor: { r: number; g: number; b: number }; channels?: number; isFloat?: boolean; flipY?: boolean; nodataValue?: number }): void {
 		const gl = this.gl as WebGL2RenderingContext;
 		const program = this.program as WebGLProgram;
 		const settings = params.settings || {};
@@ -553,6 +566,12 @@ export class WebGL2FloatRenderer {
 		gl.bindVertexArray(this.vao);
 		gl.activeTexture(gl.TEXTURE0);
 		gl.bindTexture(gl.TEXTURE_2D, isUintTexture ? this.dummyFloatTexture : this.texture);
+		// Integer uploads leave the float sampler free for the Rust decoder's
+		// 256 exact RGBE multipliers. No additional texture unit is required.
+		if (params.rgbeScales) {
+			gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, 256, 1, 0, gl.RED, gl.FLOAT, params.rgbeScales);
+		}
+		gl.uniform1i(gl.getUniformLocation(program, 'u_rgbe'), params.rgbeScales ? 1 : 0);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_dataFloat'), 0);
 		gl.activeTexture(gl.TEXTURE1);
 		gl.bindTexture(gl.TEXTURE_2D, this.colormapTexture);
@@ -573,7 +592,7 @@ export class WebGL2FloatRenderer {
 		gl.uniform1i(gl.getUniformLocation(program, 'u_linearRgb'), this.textureLinear ? 1 : 0);
 		gl.uniform2i(gl.getUniformLocation(program, 'u_imageSize'), this.textureWidth, this.textureHeight);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_useColormap'), !!settings.displayColormap && settings.displayColormap !== 'none' ? 1 : 0);
-		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24ChannelDivisor'), params.typeMax > 255 ? 257.0 : 1.0);
+		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24ChannelDivisor'), textureFormat === 'rgb16ui' ? 257.0 : 1.0);
 		const nodata = Number(params.nodataValue);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_hasNodata'), Number.isFinite(nodata) ? 1 : 0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_nodata'), Number.isFinite(nodata) ? nodata : 0);
@@ -623,6 +642,7 @@ uniform float u_nodata;
 uniform bool u_hasNodata;
 // Three-channel data stored three texels wide per pixel (see the upload).
 uniform bool u_packedRgb;
+uniform bool u_rgbe;
 // Three-channel data stored back to back, four samples per texel.
 uniform bool u_linearRgb;
 uniform ivec2 u_imageSize;
@@ -657,6 +677,10 @@ vec3 sampleFloatRgb(vec2 texCoord) {
 		texelFetch(u_dataFloat, ivec2(x + 2, p.y), 0).r);
 }
 vec3 sampleUintRgb(vec2 texCoord) {
+	if (u_rgbe) {
+		uvec4 rgbe = texture(u_dataUint, texCoord);
+		return vec3(rgbe.rgb) * texelFetch(u_dataFloat, ivec2(int(rgbe.a), 0), 0).r;
+	}
 	if (u_linearRgb) {
 		ivec2 p = packedPixel(texCoord);
 		int start = (p.y * u_imageSize.x + p.x) * 3;

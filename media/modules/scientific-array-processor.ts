@@ -191,7 +191,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 				height: decoded.height,
 				channels: decoded.channels,
 			};
-			return { canvas, imageData: new ImageData(decoded.width, decoded.height) };
+			return { canvas, imageData: new ImageData(1, 1) };
 		}
 
 		const imageData = this._toImageDataFloat(decoded.data, decoded.width, decoded.height, decoded.channels, {

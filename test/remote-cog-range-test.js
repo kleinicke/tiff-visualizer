@@ -116,6 +116,34 @@ async function main() {
 		assert.strictEqual(processor._readCachedPagePixel(0, 2, 0), '3',
 			'the newest detail tile remains immediately pickable');
 		console.log('✅ Picker cache retains the visible overview before stale detail');
+
+		// Abort while a retained file is resolving its directory. The old
+		// request must never adopt the next load's signal or overwrite its page.
+		const superseded = new AbortController();
+		processor.loadSignal = superseded.signal;
+		let resolveCount;
+		const started = new Promise(resolve => {
+			processor._remoteTiff.getImageCount = () => new Promise(done => { resolveCount = done; resolve(); });
+		});
+		const oldLoad = processor.load('obsolete');
+		await started;
+		superseded.abort();
+		processor.loadSignal = new AbortController().signal;
+		processor.pageCount = 23;
+		resolveCount(1);
+		await assert.rejects(oldLoad, error => error.name === 'AbortError');
+		assert.equal(processor.pageCount, 23);
+
+		// Failure from a previous pool must not tear down the new one.
+		let rejectOld;
+		processor._remoteDecodePool = { destroy() {} };
+		const oldRead = processor._readRemoteRasters({ readRasters: () => new Promise((_, reject) => {
+			rejectOld = reject;
+		}) }, { signal: processor.loadSignal });
+		const current = processor._remoteDecodePool = { destroy() { assert.fail('new pool was destroyed'); } };
+		rejectOld(new Error('old worker closed'));
+		await assert.rejects(oldRead, /old worker closed/);
+		assert.strictEqual(processor._remoteDecodePool, current);
 	} finally {
 		await new Promise(resolve => server.close(resolve));
 	}

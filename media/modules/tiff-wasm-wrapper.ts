@@ -14,13 +14,13 @@ import initTiffWasm, {
 	decode_czi_fast, decode_dicom_fast, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, label_components_fast, fill_mask_holes_fast, distance_transform_fast, gaussian_blur_fast, subtract_background_fast, decode_fits_fast, decode_netcdf_fast, decode_npy_display_fast, decode_numpy_selected, NiftiDataset,
     decode_sgi_fast, decode_pfm_display_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_page,
     demosaic, extract_exif_tags, tiff_page_count, tiff_page_directory,
-    decode_tiff_region, tiff_region_decode_available, decode_tiff_preview, tiff_preview_reduction,
+    decode_png_low, decode_tiff_region, tiff_region_decode_available, decode_tiff_preview, tiff_preview_reduction,
     remote_tiff_header, remote_tiff_ifd, remote_tiff_index_values,
     compute_image_stats_f32, compute_image_stats_u8, compute_image_stats_u16,
     build_histogram_fast, auto_threshold_bin_fast, global_threshold_mask_fast,
     local_threshold_mask_fast, local_auto_threshold_mask_fast, compute_stability_curve_fast,
     tiff_float_strip_plan, tiff_strip_metadata,
-    exr_zip_f32_plan, hdr_scanline_plan, psd_composite_plan, tiff_preview_header,
+    exr_zip_f32_plan, hdr_scanline_plan, expand_hdr_rgbe, hdr_exponent_scales, psd_composite_plan, tiff_preview_header, decode_tiff_preview_range,
 } from '../wasm/tiff-wasm.js';
 
 /**
@@ -74,7 +74,7 @@ async function initWasm(): Promise<any> {
             wasmModule = {
                 decode_tiff, decode_tiff_page, tiff_page_count, tiff_page_directory, extract_exif_tags, demosaic,
                 // Rectangle reads: the cost of a view follows the window, not the file.
-                decode_tiff_region, tiff_region_decode_available, decode_tiff_preview, tiff_preview_reduction,
+                decode_png_low, decode_tiff_region, tiff_region_decode_available, decode_tiff_preview, tiff_preview_reduction,
     remote_tiff_header, remote_tiff_ifd, remote_tiff_index_values,
                 decode_sgi_fast, decode_pfm_display_fast, decode_ppm_display_fast, decode_npy_display_fast, decode_numpy_selected, NiftiDataset, decode_fits_fast,
 				decode_netcdf_fast, decode_dicom_fast, decode_czi_fast, decode_nd2_fast, decode_lif_fast, decode_sdt_fast,
@@ -86,11 +86,11 @@ async function initWasm(): Promise<any> {
                 tiff_float_strip_plan, tiff_strip_metadata,
                 exr_zip_f32_plan,
                 // Scanline offsets backing the parallel HDR decode.
-                hdr_scanline_plan,
+                hdr_scanline_plan, expand_hdr_rgbe, hdr_exponent_scales,
                 // Composite row offsets backing the parallel PSD/PSB preview.
                 psd_composite_plan,
                 // Header of a bounded preview whose pixels the strip pool decodes.
-                tiff_preview_header,
+                tiff_preview_header, decode_tiff_preview_range,
             };
             return wasmModule;
         } catch (error) {

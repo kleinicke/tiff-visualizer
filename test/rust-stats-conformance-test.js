@@ -312,6 +312,15 @@ async function main() {
 		if (channels >= 3) { checkInt(`u16 ${channels}ch`, u16, width, height, channels, true); }
 	}
 
+	test('u16 RGB24 rounds before packing and ignores alpha', () => {
+		const data = Uint16Array.of(128, 129, 514, 65535, 65535, 0, 257, 0);
+		const expected = { min: 0x000102, max: 0xff0001 };
+		assert.deepStrictEqual(ImageStatsCalculator.calculateIntegerStats(data, 2, 1, 4, true), expected);
+		const rust = rustBasic(mod.compute_image_stats_u16(data, 2, 1, 4, true));
+		assert.strictEqual(rust.min, expected.min);
+		assert.strictEqual(rust.max, expected.max);
+	});
+
 	// Values at type extremes.
 	{
 		checkInt('u8-extremes', new Uint8Array([0, 255, 0, 255]), 4, 1, 1, false);

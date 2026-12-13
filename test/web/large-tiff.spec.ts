@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { fromFile } from 'geotiff';
+import { open, writeFile } from 'node:fs/promises';
+import { scalarTiff, scalarTiffHeader } from './scalar-tiff';
 
 // Opt-in real-file regression: TIFF_LARGE_SAMPLE=/path/to/large.tif
 // npx playwright test --config web/playwright.config.ts large-tiff
@@ -60,10 +62,20 @@ test('opens a large scalar TIFF, picks original values, and streams zoomed detai
       await expect(scene.locator('.pyramid-tile').first()).toBeVisible();
       const tiles = await scene.locator('.pyramid-tile').evaluateAll(elements =>
         elements.map(el => ({ width: (el as HTMLCanvasElement).width, height: (el as HTMLCanvasElement).height })));
-      expect(tiles.every(tile => tile.width === image.getWidth() / Number(detail.slice(2)))).toBe(true);
+      await expect(page.locator('[data-resolution="preview"]')).toHaveCount(0);
+      expect(tiles.every(tile => tile.width <= 2048)).toBe(true);
       expect(tiles.reduce((sum, tile) => sum + tile.width * tile.height, 0)).toBeLessThanOrEqual(32_000_000);
       await checkPicker();
     }
+    // Just past 1/2, full-width strips covering 1100 / 0.55 rows of
+    // the 20480-wide sample used to exceed 32 MP and clear every detail tile.
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 0.55 }, '*'));
+    await expect(page.locator('[data-resolution="detail"]')).toHaveText('1:1', { timeout: 30_000 });
+    await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/, { timeout: 30_000 });
+    await expect(page.locator('[data-resolution="preview"]')).toHaveCount(0);
+    await expect(scene.locator('.pyramid-tile').first()).toBeVisible();
+    await checkPicker();
     await page.locator('#web-status-zoom').click();
     await page.locator('#web-control-popover select[name="scale"]').selectOption('1');
     await page.locator('#web-control-popover button[type="submit"]').click();
@@ -80,6 +92,24 @@ test('opens a large scalar TIFF, picks original values, and streams zoomed detai
     await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/);
     await checkPicker();
   } finally { await source.close(); }
+});
+
+// A tiled float file also needs intermediate detail. Otherwise crossing the
+// preview threshold can demand more full-size tiles than the cache can hold.
+test('keeps detail across the half-scale boundary in a tiled Zstd preview', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles('test-samples/large/preview_pool_f32.tif');
+  const scene = page.locator('.pyramid-scene');
+  await expect(scene).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('[data-resolution="preview"]')).toHaveText('1/4');
+  for (const [scale, detail] of [[0.4, '1/2'], [0.55, '1:1'], [0.45, '1/2']] as const) {
+    await page.evaluate(value => window.postMessage({ type: 'setScale', scale: value }, '*'), scale);
+    await expect(page.locator('[data-resolution="detail"]')).toHaveText(detail, { timeout: 15_000 });
+    await expect(page.locator('[data-resolution="preview"]')).toHaveCount(0);
+    await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/, { timeout: 15_000 });
+    await expect(scene.locator('.pyramid-tile').first()).toBeVisible();
+  }
 });
 
 // A previously supported ~100 MP file must retain the ordinary full-raster path.
@@ -100,4 +130,80 @@ test('keeps a 100 MP TIFF at full resolution without a preview readout', async (
     await expect(page.locator('.pyramid-scene')).toHaveCount(0);
     await expect(page.locator('.nav-overlay')).toBeHidden();
   } finally { await source.close(); }
+});
+
+// Default to deterministic images with distinct ranges. TIFF_SCALAR_DIR can
+// point to the 26 MP benchmark versions for a real-file run.
+test('opens native scalar TIFF views and reads original samples after switches', async ({ page }, testInfo) => {
+  const directory = process.env.TIFF_SCALAR_DIR;
+  test.setTimeout(120_000);
+  await page.goto('/');
+  const canvas = page.locator('body > canvas:not(.measure-overlay)');
+  for (const [kind, Carrier] of [['uint8', Uint8Array], ['uint16', Uint16Array], ['float32', Float32Array]] as const) {
+    const file = directory ? `${directory}/${kind}.tif` : testInfo.outputPath(`${kind}.tif`);
+    if (!directory) {
+      const samples = new Carrier(1024 * 768);
+      for (let i = 0; i < samples.length; i++) {
+        samples[i] = kind === 'float32' ? -10.25 - (i % 251) / 8 : kind === 'uint16' ? 51000 + i % 12000 : i % 251;
+      }
+      await writeFile(file, scalarTiff(samples, 1024, Carrier.BYTES_PER_ELEMENT * 8, kind === 'float32' ? 3 : 1));
+    }
+    const source = await fromFile(file);
+    try {
+      const image = await source.getImage();
+      const load = page.waitForEvent('console', message =>
+        message.text().includes('[Perf] TIFF:') && message.text().includes('native TIFF view'));
+      await page.locator('#web-file-input').setInputFiles(file);
+      await load;
+      await expect(canvas).toHaveJSProperty('width', image.getWidth());
+      await expect(canvas).toHaveJSProperty('height', image.getHeight());
+      const box = (await canvas.boundingBox())!;
+      await page.mouse.move(box.x + box.width * 0.48, box.y + box.height * 0.46);
+      await page.mouse.move(box.x + box.width * 0.51, box.y + box.height * 0.53);
+      const status = page.locator('#web-status-size');
+      await expect(status).toContainText(/\d+x\d+\s+\S+/);
+      const [, x, y, displayed] = (await status.innerText()).match(/(\d+)x(\d+)\s+(\S+)/)!;
+      const values = await image.readRasters({ window: [+x, +y, +x + 1, +y + 1] });
+      const value = Number(values[0][0]);
+      expect(displayed).toBe(kind === 'float32' ? value.toPrecision(4) : String(value));
+    } finally { await source.close(); }
+  }
+});
+
+test('zooms and picks original samples inside a single 496 MiB raw strip', async ({ page }, testInfo) => {
+  test.setTimeout(60_000);
+  const width = 8321, height = 15625;
+  const path = testInfo.outputPath('single-strip.tif');
+  const file = await open(path, 'w');
+  try {
+    const header = scalarTiffHeader(width, height, 32, 3);
+    await file.write(header);
+    await file.truncate(header.length + width * height * 4);
+    // Values depend on both coordinates, including positions the preview skips.
+    const patch = Buffer.alloc(256 * 4);
+    for (let y = 7700; y < 7956; y++) {
+      for (let i = 0; i < 256; i++) patch.writeFloatLE((y - 7700) * 256 + i, i * 4);
+      await file.write(patch, 0, patch.length, header.length + (y * width + 4032) * 4);
+    }
+  } finally { await file.close(); }
+
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles(path);
+  const scene = page.locator('.pyramid-scene');
+  await expect(scene).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('[data-resolution="preview"]')).toHaveText('1/4');
+  for (const [scale, label] of [[0.45, '1/2'], [1, '1:1']] as const) {
+    await page.evaluate(value => window.postMessage({ type: 'setScale', scale: value }, '*'), scale);
+    await expect(page.locator('[data-resolution="detail"]')).toHaveText(label, { timeout: 10_000 });
+    await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/);
+    await expect(page.locator('[data-resolution="preview"]')).toHaveCount(0);
+    const box = (await scene.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2 + 5, box.y + box.height / 2 + 7);
+    await expect.poll(async () => {
+      const match = (await page.locator('#web-status-size').innerText()).match(/(\d+)x(\d+)\s+(\S+)/);
+      if (!match) return false;
+      const expected = (Number(match[2]) - 7700) * 256 + Number(match[1]) - 4032;
+      return expected > 0 && match[3] === expected.toPrecision(4);
+    }).toBe(true);
+  }
 });

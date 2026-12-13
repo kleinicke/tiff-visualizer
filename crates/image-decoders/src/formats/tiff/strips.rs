@@ -242,8 +242,7 @@ pub(crate) struct BlockCodecInfo {
     pub lerc_additional_compression: u32,
     /// PhotometricInterpretation 6: the block's samples are YCbCr and have to
     /// be converted on the way out. Only the codecs that carry colour
-    /// themselves (JPEG 2000) consult this.
-    #[cfg_attr(not(feature = "codec-jpeg2000"), allow(dead_code))]
+    /// themselves (JPEG and JPEG 2000) consult this.
     pub ycbcr: bool,
     /// `JPEGTables` for compression 7; empty when the blocks are complete streams.
     pub jpeg_tables: Vec<u8>,
@@ -464,8 +463,20 @@ fn decode_jpeg_block(
     let tables = info
         .map(|info| info.jpeg_tables.as_slice())
         .filter(|tables| !tables.is_empty());
-    let jpeg = super::codecs::build_jpeg(tables, block);
+    // Workers already supply complete streams. Borrow them directly.
+    let complete = tables.map(|t| super::codecs::build_jpeg(Some(t), block));
+    let jpeg = complete.as_deref().unwrap_or(block);
     let mut decoder = zune_jpeg::JpegDecoder::new(Cursor::new(jpeg));
+    if info.is_some_and(|info| !info.ycbcr) {
+        // Match tiff's whole-image decoder. JPEG component IDs alone do
+        // not reliably identify the colour model in a TIFF container.
+        decoder
+            .decode_headers()
+            .map_err(|e| DecodeError::new(format!("{context}: JPEG headers: {e:?}")))?;
+        if let Some(space) = decoder.input_colorspace() {
+            decoder.set_options(decoder.options().jpeg_set_out_colorspace(space));
+        }
+    }
     let pixels = decoder
         .decode()
         .map_err(|e| DecodeError::new(format!("{context}: JPEG decode failed: {e:?}")))?;
@@ -1357,9 +1368,7 @@ pub(crate) fn try_decode_general_strips_tiles(
                         let bytes_per_sample = bits_per_sample as usize / 8;
                         fp_planes.clear();
                         fp_planes.extend_from_slice(row);
-                        for i in 1..row_bytes {
-                            fp_planes[i] = fp_planes[i].wrapping_add(fp_planes[i - 1]);
-                        }
+                        prefix_sum_bytes(&mut fp_planes, channels_per_block as usize);
                         fp_samples.resize(row_bytes, 0);
                         for sample in 0..samples_per_row {
                             for byte in 0..bytes_per_sample {
@@ -1604,6 +1613,61 @@ pub struct FloatStripPlan {
 }
 
 impl FloatStripPlan {
+    /// A large raw float strip can be read in bands without decompressing
+    /// preceding rows. Only repartition tightly contiguous data, after
+    /// validating every physical strip (including a short last one).
+    pub(crate) fn split_raw_preview_bands(&mut self) {
+        if self.compression != 1
+            || self.predictor != 1
+            || self.is_tiled()
+            || self.channels != 1
+            || self.bits_per_sample != 32
+            || self.sample_format != 3
+            || self.photometric_interpretation != 1
+            || self.orientation != 1
+            || self.planar_configuration != 1
+            || self.rows_per_strip == 0
+            || self.width == 0
+            || self.width > 8_000_000
+            || u64::from(self.width) * u64::from(self.height) <= 130_000_000
+            || u64::from(self.width) * u64::from(self.rows_per_strip) <= 8_000_000
+            || self.height.div_ceil(self.rows_per_strip) as usize != self.offsets.len()
+            || self.counts.len() != self.offsets.len()
+        {
+            return;
+        }
+        let row_bytes = u64::from(self.width) * 4;
+        let first = self.offsets[0];
+        let mut next = first;
+        for (i, (&offset, &count)) in self.offsets.iter().zip(&self.counts).enumerate() {
+            if offset != next || count != self.rows_in(i) as u64 * row_bytes {
+                return;
+            }
+            let Some(end) = next.checked_add(count) else {
+                return;
+            };
+            next = end;
+        }
+        // Power-of-two row counts keep intermediate overview levels aligned.
+        // About 1 MP per band on ordinary images, never more than 8 MP.
+        let mut rows = 128;
+        while rows > 1 && u64::from(rows) * u64::from(self.width) > 1_048_576 {
+            rows /= 2;
+        }
+        // Do not turn a malformed header into an unbounded allocation.
+        if self.height.div_ceil(rows) > 1_000_000 {
+            return;
+        }
+        self.rows_per_strip = rows;
+        self.offsets.clear();
+        self.counts.clear();
+        for y in (0..self.height).step_by(rows as usize) {
+            self.offsets.push(first + u64::from(y) * row_bytes);
+            self.counts
+                .push(u64::from(rows.min(self.height - y)) * row_bytes);
+        }
+    }
+
     pub fn is_tiled(&self) -> bool {
         self.tile_width > 0 && self.tile_length > 0
     }
@@ -1659,8 +1723,7 @@ impl FloatStripPlan {
             sample_format: self.sample_format,
             little_endian: self.little_endian,
             lerc_additional_compression: self.lerc_additional_compression,
-            // YCbCr only reaches the plan as JPEG, which converts to RGB itself.
-            ycbcr: false,
+            ycbcr: self.photometric_interpretation == 6,
             jpeg_tables: self.jpeg_tables.clone(),
         }
     }
@@ -1875,6 +1938,14 @@ pub(crate) fn decode_block_rows(
     let row_bytes = samples_per_row * bytes_per_sample;
     let expected = rows * row_bytes;
 
+    if plan.compression == 1 && plan.predictor == 1 {
+        let bytes = block.get(..expected).ok_or_else(|| {
+            DecodeError::new("Strip decode: strip shorter than its declared geometry")
+        })?;
+        out[..expected].copy_from_slice(bytes);
+        return Ok(());
+    }
+
     let mut decompressed = decompress_block(
         block,
         plan.compression,
@@ -1913,7 +1984,7 @@ pub(crate) fn decode_block_rows(
             // second bytes, ...). Undo the differencing, then de-planarize
             // straight into LITTLE-endian samples, whatever the file's order.
             _ => {
-                prefix_sum_bytes(row_slice);
+                prefix_sum_bytes(row_slice, plan.channels as usize);
                 planes_to_le_samples(row_slice, dst, samples_per_row, bytes_per_sample);
             }
         }
@@ -1921,9 +1992,16 @@ pub(crate) fn decode_block_rows(
     Ok(())
 }
 
-/// Running wrapping sum over `row`, in place: the inverse of the byte-wise
-/// differencing TIFF predictor 3 applies.
-fn prefix_sum_bytes(row: &mut [u8]) {
+/// Floating-point predictor 3 differences each component against the same
+/// component of the preceding pixel. The carry continues across byte planes
+/// and restarts at each scanline. A separate plane has just one component.
+fn prefix_sum_bytes(row: &mut [u8], channels: usize) {
+    if channels > 1 {
+        for i in channels..row.len() {
+            row[i] = row[i].wrapping_add(row[i - channels]);
+        }
+        return;
+    }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     let start = simd128::prefix_sum_bytes(row);
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
@@ -2708,7 +2786,31 @@ mod tests {
 
 #[cfg(test)]
 mod predictor_tests {
-    use super::{undo_horizontal_predictor_into, undo_horizontal_predictor_row};
+    use super::{prefix_sum_bytes, undo_horizontal_predictor_into, undo_horizontal_predictor_row};
+
+    #[test]
+    fn floating_predictor_carries_per_component_across_byte_planes() {
+        for channels in 1..=8 {
+            for bytes in [2, 4, 8] {
+                for width in [1, 3, 5, 15, 16, 17, 127] {
+                    let expected: Vec<u8> = (0..channels * width * bytes)
+                        .map(|i| (i * 127 + i / 3 + 19) as u8)
+                        .collect();
+                    let mut row = expected.clone();
+                    for component in 0..channels {
+                        let mut last = 0;
+                        for value in row[component..].iter_mut().step_by(channels) {
+                            let original = *value;
+                            *value = original.wrapping_sub(last);
+                            last = original;
+                        }
+                    }
+                    prefix_sum_bytes(&mut row, channels);
+                    assert_eq!(row, expected);
+                }
+            }
+        }
+    }
 
     #[test]
     fn fused_predictor_matches_in_place_for_every_layout() {

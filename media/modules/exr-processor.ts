@@ -259,7 +259,7 @@ export class ExrProcessor {
 				this._pendingRenderData = { width, height, data, channels, type, format };
 
 				// Return placeholder - actual rendering happens when settings update
-				const placeholderImageData = new ImageData(width, height);
+				const placeholderImageData = new ImageData(1, 1);
 				return {
 					canvas: canvas,
 					imageData: placeholderImageData,
@@ -339,7 +339,7 @@ export class ExrProcessor {
 			});
 			if (rendered) {
 				this._lastRenderUsedWebGL = true;
-				return renderOptions.placeholderImageData || new ImageData(width, height);
+				return renderOptions.placeholderImageData || new ImageData(1, 1);
 			}
 		}
 

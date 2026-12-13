@@ -1,6 +1,6 @@
 import { imageRaster, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
-import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
+import { NormalizationHelper, ImageRenderer, packRgb24, ImageStatsCalculator } from './normalization-helper.js';
 import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
 import { decodePpmLocal } from './main-thread-decode.js';
 import { decodeBinaryNetpbmFast } from './fast-raw-decoders.js';
@@ -150,7 +150,7 @@ export class PpmProcessor {
             this._postFormatInfo(width, height, channels, format, maxval);
             this._pendingRenderData = { displayData, width, height, maxval, channels };
             // Return placeholder
-            const placeholderImageData = new ImageData(width, height);
+            const placeholderImageData = new ImageData(1, 1);
             return { canvas, imageData: placeholderImageData };
         }
 
@@ -175,33 +175,7 @@ export class PpmProcessor {
         let stats = this._cachedStats;
         if (!stats && NormalizationHelper.needsStats(settings)) {
             if (rgbAs24BitMode) {
-                // For 24-bit mode, compute stats from combined 24-bit values
-                let min = Infinity;
-                let max = -Infinity;
-                const len = width * height;
-
-                // Check if data is 16-bit to handle scaling correctly
-                const is16Bit = data instanceof Uint16Array;
-
-                for (let i = 0; i < len; i++) {
-                    const srcIdx = i * 3;
-                    let r, g, b;
-
-                    if (is16Bit) {
-                        r = Math.round(data[srcIdx] / 257);
-                        g = Math.round(data[srcIdx + 1] / 257);
-                        b = Math.round(data[srcIdx + 2] / 257);
-                    } else {
-                        r = data[srcIdx];
-                        g = data[srcIdx + 1];
-                        b = data[srcIdx + 2];
-                    }
-
-                    const combined24bit = (r << 16) | (g << 8) | b;
-                    if (combined24bit < min) min = combined24bit;
-                    if (combined24bit > max) max = combined24bit;
-                }
-                stats = { min, max };
+                stats = ImageStatsCalculator.calculateIntegerStats(data, width, height, channels, true);
             } else {
                 stats = this._decodedStats || ImageStatsCalculator.calculateIntegerStats(data, width, height, channels, false);
             }
@@ -240,7 +214,7 @@ export class PpmProcessor {
             });
             if (rendered) {
                 this._lastRenderUsedWebGL = true;
-                return renderOptions.placeholderImageData || new ImageData(width, height);
+                return renderOptions.placeholderImageData || new ImageData(1, 1);
             }
         }
 
@@ -288,10 +262,7 @@ export class PpmProcessor {
             // RGB as 24-bit grayscale: show combined value
             const baseIdx = idx * 3;
             if (baseIdx >= 0 && baseIdx + 2 < data.length) {
-                const r = Math.round(Math.max(0, Math.min(255, data[baseIdx])));
-                const g = Math.round(Math.max(0, Math.min(255, data[baseIdx + 1])));
-                const b = Math.round(Math.max(0, Math.min(255, data[baseIdx + 2])));
-                const combined24bit = (r << 16) | (g << 8) | b;
+                const combined24bit = packRgb24(data[baseIdx], data[baseIdx + 1], data[baseIdx + 2], data instanceof Uint16Array);
 
                 // Apply scale factor for display
                 const scaleFactor = settings.scale24BitFactor || 1000;

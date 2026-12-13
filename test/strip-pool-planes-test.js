@@ -1,6 +1,6 @@
 /**
  * The strip pool returns per-channel planes alongside the interleaved buffer
- * for multi-channel images. The workers split their own bands so the main
+ * for scientific bands and float images. Integer RGB stays interleaved. The workers split their own bands so the main
  * thread only copies; this checks, through the real worker bundle, that every
  * plane is exactly the de-interleaved data and that the data itself matches the
  * single-threaded whole-file decode. Orientation 6 cannot be placed band by
@@ -41,13 +41,24 @@ async function main() {
  await wasm.default({ module_or_path: module });
  const { tryStripParallelDecode } = await import('../out/media/modules/strip-parallel-decode.js');
  const cases = [
-  { file: 'test-samples/strip_pool_rgb8.tif', planes: true },
-  { file: 'test-samples/strip_pool_rgb16_orient3.tif', planes: true },
+  { file: 'test-samples/strip_pool_rgb8.tif', planes: false },
+  { file: 'test-samples/strip_pool_rgb8.tif', bands: true, planes: true },
+  { file: 'test-samples/strip_pool_rgb16_orient3.tif', planes: false },
+  { file: 'test-samples/strip_pool_rgb16_orient3.tif', bands: true, planes: true },
   { file: 'test-samples/strip_pool_rgbf32.tif', planes: true },
   { file: 'test-samples/strip_pool_rgb8_orient6.tif', planes: false },
  ];
- for (const { file, planes } of cases) {
+ for (const { file, planes, bands } of cases) {
   const bytes = fs.readFileSync(file);
+  if (bands) {
+   // Reinterpret the same three stored channels as independent grayscale
+   // bands. Only the in-memory photometric tag changes.
+   const ifd = bytes.readUInt32LE(4);
+   const tags = Array.from({ length: bytes.readUInt16LE(ifd) }, (_, i) => ifd + 2 + i * 12);
+   const photo = tags.find(at => bytes.readUInt16LE(at) === 262);
+   assert.equal(bytes.readUInt16LE(photo + 8), 2);
+   bytes.writeUInt16LE(1, photo + 8);
+  }
   const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   const result = await tryStripParallelDecode(buffer, wasm);
   assert.ok(result, `${file}: strip pool declined the fixture`);
@@ -64,7 +75,7 @@ async function main() {
   }
 
   if (!planes) {
-   assert.equal(result.planes, undefined, `${file}: transposed orientation must not return planes`);
+   assert.equal(result.planes, undefined, `${file}: integer RGB must not allocate extra planes`);
    continue;
   }
   assert.equal(result.planes?.length, channels, `${file}: one plane per channel`);

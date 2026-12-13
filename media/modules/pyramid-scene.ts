@@ -153,11 +153,11 @@ export class PyramidScene {
 		const top = Math.max(0, Math.floor(rect.y / blockHeight));
 		const right = Math.min(
 			Math.ceil(level.width / blockWidth) - 1,
-			Math.floor(Math.max(rect.x, rect.x + rect.width - 1) / blockWidth),
+			Math.ceil((rect.x + rect.width) / blockWidth) - 1,
 		);
 		const bottom = Math.min(
 			Math.ceil(level.height / blockHeight) - 1,
-			Math.floor(Math.max(rect.y, rect.y + rect.height - 1) / blockHeight),
+			Math.ceil((rect.y + rect.height) / blockHeight) - 1,
 		);
 		const addresses: PyramidTileAddress[] = [];
 		for (let row = top; row <= bottom; row++) {
@@ -252,10 +252,10 @@ export class PyramidScene {
 	}
 
 	/** Add a decoded region as independently retained block tiles. */
-	commitRegion(level: TiffPageEntry, rect: Rect, imageData: ImageData | HTMLCanvasElement): void {
+	commitRegion(level: TiffPageEntry, rect: Rect, imageData: ImageData | HTMLCanvasElement, retain: Rect = rect): void {
 		const blockWidth = Math.max(1, level.blockWidth);
 		const blockHeight = Math.max(1, level.blockHeight);
-		for (const address of this._addresses(level, rect)) {
+		for (const address of this._addresses(level, retain)) {
 			const key = this._key(level.index, address.column, address.row);
 			if (this._tiles.has(key)) { continue; }
 			const x = address.column * blockWidth;

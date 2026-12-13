@@ -15,6 +15,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const workers = [];
+let heldJobs = null;
 const nativeFetch = global.fetch;
 class BrowserWorker {
 	constructor() {
@@ -31,7 +32,11 @@ class BrowserWorker {
 		this.worker.on('error', error => this.onerror?.(error));
 		workers.push(this.worker);
 	}
-	postMessage(data, transfer) { this.worker.postMessage(data, transfer); }
+	postMessage(data, transfer) {
+		const send = () => this.worker.postMessage(data, transfer);
+		if (heldJobs && data.id) heldJobs.push(send);
+		else send();
+	}
 	addEventListener(_type, callback) { this.listeners.add(callback); }
 	removeEventListener(_type, callback) { this.listeners.delete(callback); }
 	terminate() { this.worker.terminate(); }
@@ -69,21 +74,23 @@ function makeStream(file, chunk, failAt = Infinity) {
 	return stream;
 }
 
-/** A deflate-compressed, chunky RGB float32 TIFF whose samples are not zero. */
-function largeDeflateRgbF32(width, height) {
+/** Chunky Deflate RGB or uncompressed scalar float32 with a short last strip. */
+function largeFloatTiff(width, height, scalar = false) {
+	const channels = scalar ? 1 : 3;
 	const zlib = require('node:zlib');
 	const rowsPerStrip = 16;
 	const strips = [];
 	for (let y = 0; y < height; y += rowsPerStrip) {
 		const rows = Math.min(rowsPerStrip, height - y);
-		const samples = new Float32Array(rows * width * 3);
-		for (let i = 0; i < samples.length; i++) { samples[i] = 1 + ((y * width * 3 + i) % 251) * 0.5; }
-		strips.push(zlib.deflateSync(Buffer.from(samples.buffer)));
+		const samples = new Float32Array(rows * width * channels);
+		for (let i = 0; i < samples.length; i++) { samples[i] = 1 + ((y * width * channels + i) % 251) * 0.5; }
+		if (scalar) samples.set([NaN, Infinity, -Infinity, -0, -17]);
+		strips.push(scalar ? Buffer.from(samples.buffer) : zlib.deflateSync(Buffer.from(samples.buffer)));
 	}
 	const tags = [
-		[256, 4, 1, width], [257, 4, 1, height], [258, 3, 3, 'bits'], [259, 3, 1, 8], [262, 3, 1, 2],
-		[273, 4, strips.length, 'offsets'], [277, 3, 1, 3], [278, 4, 1, rowsPerStrip],
-		[279, 4, strips.length, 'counts'], [284, 3, 1, 1], [339, 3, 3, 'format'],
+		[256, 4, 1, width], [257, 4, 1, height], [258, 3, channels, scalar ? 32 : 'bits'], [259, 3, 1, scalar ? 1 : 8], [262, 3, 1, scalar ? 1 : 2],
+		[273, 4, strips.length, 'offsets'], [277, 3, 1, channels], [278, 4, 1, rowsPerStrip],
+		[279, 4, strips.length, 'counts'], [284, 3, 1, 1], [339, 3, channels, scalar ? 3 : 'format'],
 	];
 	const ifdSize = 2 + tags.length * 12 + 4;
 	const extraStart = 8 + ifdSize;
@@ -125,13 +132,15 @@ function samePlan(a, b) {
 async function main() {
 	global.Worker = BrowserWorker;
 	global.fetch = async url => String(url).endsWith('stripDecodeWorker.bundle.js')
-		? new Response(fs.readFileSync('media/stripDecodeWorker.bundle.js')) : nativeFetch(url);
+		? new Response(fs.readFileSync('media/stripDecodeWorker.bundle.js'))
+		: String(url).endsWith('codec-wasm.wasm') ? new Response(fs.readFileSync('media/wasm/codec-wasm.wasm'))
+		: nativeFetch(url);
 	const module = await WebAssembly.compile(fs.readFileSync('media/wasm/tiff-wasm.wasm'));
 	global.__tiffVisualizerDecoderWarmup = { wasmModulePromise: Promise.resolve(module) };
 	const wasm = await import('../media/wasm/tiff-wasm.js');
 	await wasm.default({ module_or_path: module });
-	const { tiffFirstIfdPrefix, readResponseAsStream } = await import('../out/media/modules/tiff-stream-prefix.js');
-	const { tryStripParallelDecode, tryParallelTiffPreview, tryStreamingStripParallelDecode } = await import('../out/media/modules/strip-parallel-decode.js');
+	const { tiffFirstIfdPrefix, tiffMetadataBytes, readResponseAsStream } = await import('../out/media/modules/tiff-stream-prefix.js');
+	const { decodeCompleteTiffStrips, tryStripParallelDecode, tryParallelTiffPreview, tryParallelTiffDetail, tryStreamingStripParallelDecode } = await import('../out/media/modules/strip-parallel-decode.js');
 
 	// 1. Prefix equivalence on every TIFF fixture.
 	const tiffs = fs.readdirSync('test-samples').filter(name => /\.tiff?$/i.test(name));
@@ -142,6 +151,9 @@ async function main() {
 		const prefix = await tiffFirstIfdPrefix(stream);
 		if (!prefix) continue;
 		const head = file.subarray(0, prefix.needed);
+		const metadataBytes = await tiffMetadataBytes(file);
+		if (!prefix.singleImage) { assert.strictEqual(metadataBytes, file); }
+		else { assert.ok(metadataBytes.length <= prefix.needed); }
 		if (prefix.singleImage) {
 			single++;
 			let pages = 1;
@@ -159,11 +171,64 @@ async function main() {
 		}
 		const metadata = bytes => { try { const m = wasm.tiff_strip_metadata(bytes); return JSON.stringify([m.page_count, m.photometric_interpretation, m.all_tags_json, m.ome_xml, m.geo_json, m.page_directory_json]); } catch (error) { return 'error'; } };
 		if (prefix.singleImage) {
+			assert.equal(metadata(metadataBytes), metadata(file), name + ': compact tags');
+			assert.equal(wasm.tiff_preview_reduction(metadataBytes), wasm.tiff_preview_reduction(file), name + ': compact preview gate');
 			assert.equal(metadata(head), metadata(file), `${name}: metadata from prefix differs`);
 			assert.equal(wasm.tiff_preview_reduction(head), wasm.tiff_preview_reduction(file), `${name}: preview gate differs`);
 		}
 	}
 	assert.ok(single >= 50, `only ${single} single-image fixtures; the walker rejects too much`);
+
+	// Move a real float image's IFD and its two strip tables after the
+	// pixels, as libtiff does. Only the metadata pointers should relocate.
+	{
+		const file = largeFloatTiff(2048, 1025, true);
+		const plan = wasm.tiff_float_strip_plan(file);
+		const first = plan.offsets[0];
+		const end = 8 + file.length - first;
+		const tail = Buffer.concat([file.subarray(0, 8), file.subarray(first), file.subarray(8, first)]);
+		tail.writeUInt32LE(end, 4);
+		for (const tagIndex of [5, 8]) {
+			const pointer = end + 2 + tagIndex * 12 + 8;
+			tail.writeUInt32LE(tail.readUInt32LE(pointer) + end - 8, pointer);
+		}
+		const table = tail.readUInt32LE(end + 2 + 5 * 12 + 8);
+		plan.offsets.forEach((offset, i) => tail.writeUInt32LE(offset - first + 8, table + i * 4));
+		const original = Buffer.from(tail);
+		const compact = await tiffMetadataBytes(tail);
+		assert.equal(compact.length, first);
+		assert.equal(samePlan(wasm.tiff_float_strip_plan(compact), wasm.tiff_float_strip_plan(tail)), '');
+		assert.equal(wasm.tiff_strip_metadata(compact).all_tags_json, wasm.tiff_strip_metadata(tail).all_tags_json);
+		assert.ok(tail.equals(original));
+		const stream = makeStream(tail, 524288);
+		assert.equal(await tryStreamingStripParallelDecode(stream, wasm), null,
+			'aligned float strips must wait for stable ownership');
+		const result = await decodeCompleteTiffStrips(stream.bytes.buffer, compact, wasm);
+		assert.strictEqual(result.data.buffer, stream.bytes.buffer);
+		assert.deepEqual(result.data, wasm.decode_tiff(file).take_data_as_f32());
+		// Explicit pool callers still receive a complete and identical decode.
+		const pooled = await tryStripParallelDecode(stream.bytes.buffer, wasm);
+		assert.deepEqual(pooled.data, result.data);
+		// Nested Exif/GPS pointers can lead outside the IFD prefix. Preserve
+		// the entire source instead of silently omitting those subdirectories.
+		for (const tag of [34665, 34853]) {
+			tail.writeUInt16LE(tag, end + 2 + 9 * 12);
+			assert.strictEqual(await tiffMetadataBytes(tail), tail);
+		}
+	}
+
+	// Packed float bands must preserve the exact samples (including signed
+	// zero) and exclude NaN and infinities from the display range.
+	{
+		const raw = largeFloatTiff(2048, 1025, true);
+		const decoded = wasm.decode_tiff(raw);
+		const expected = decoded.take_data_as_f32();
+		decoded.free();
+		const result = await tryStreamingStripParallelDecode(makeStream(raw, 524288), wasm, () => {});
+		assert.ok(result?.strips);
+		assert.deepEqual(result.strips.data, expected);
+		assert.deepEqual([result.strips.min, result.strips.max], [-17, 126]);
+	}
 
 	// 2. Streamed decode equals the whole-file decode.
 	const cases = ['test-samples/strip_pool_rgb8.tif', 'test-samples/strip_pool_rgb16_orient3.tif', 'test-samples/strip_pool_rgbf32.tif', 'test-samples/strip_pool_rgb8_orient6.tif'];
@@ -176,6 +241,9 @@ async function main() {
 		assert.ok(streamed, `${file}: streaming decode declined`);
 		assert.ok(released >= 1, `${file}: stream never released`);
 		assert.ok(Buffer.from(streamed.data.buffer).equals(Buffer.from(reference.data.buffer)), `${file}: streamed samples differ`);
+		if (file.includes('rgb8') || file.includes('rgb16')) {
+			assert.equal(streamed.planes, undefined, 'integer RGB should use one interleaved buffer');
+		}
 		assert.equal(streamed.planes?.length, reference.planes?.length, `${file}: plane count`);
 		for (let c = 0; c < (reference.planes?.length || 0); c++) {
 			assert.ok(Buffer.from(streamed.planes[c].buffer).equals(Buffer.from(reference.planes[c].buffer)), `${file}: plane ${c} differs`);
@@ -184,6 +252,59 @@ async function main() {
 		assert.equal(streamed.max, reference.max, `${file}: max`);
 		assert.equal(streamed.allTagsJson, reference.allTagsJson, `${file}: tags`);
 	}
+	// A large decode used to retire every worker while a subsequent open
+	// still had outstanding requests. Hold the second file's jobs until
+	// retirement would have killed them, then verify every sample arrives.
+	{
+		const large = largeFloatTiff(4096, 4096, true);
+		const next = new Uint8Array(fs.readFileSync(cases[0]));
+		const reference = await tryStripParallelDecode(next.buffer, wasm);
+		let pending;
+		const first = await tryStripParallelDecode(large.buffer, wasm, undefined, () => {
+			queueMicrotask(() => {
+				heldJobs = [];
+				pending = tryStripParallelDecode(next.buffer, wasm);
+			});
+		});
+		assert.ok(first && heldJobs?.length, 'opens must overlap');
+		const jobs = heldJobs;
+		heldJobs = null;
+		for (const send of jobs) send();
+		let timeout;
+		try {
+			const result = await Promise.race([pending, new Promise((_, reject) => {
+				timeout = setTimeout(() => reject(new Error('pool abandoned the second open')), 5000);
+			})]);
+			assert.deepEqual(result.data, reference.data);
+		} finally { clearTimeout(timeout); }
+	}
+	// Exact detail strips must use the module that supports their codec.
+	// A full-source fallback into the core build cannot decode LZMA.
+	{
+		const heavy = await import('../media/wasm/codec-wasm.js');
+		await heavy.default({ module_or_path: fs.readFileSync('media/wasm/codec-wasm.wasm') });
+		for (const file of ['pred_ref_f32.tif', 'lzma_pred3_f32.tif', 'lerc_tiled_f32.tif', 'zstd_tiled_f32.tif']) {
+			const bytes = new Uint8Array(fs.readFileSync('test-samples/' + file));
+			const decoded = heavy.decode_tiff_fast(bytes);
+			const rect = { x: 0, y: 0, width: decoded.width, height: decoded.height };
+			const expected = decoded.take_data_as_f32();
+			decoded.free();
+			const result = await tryParallelTiffDetail(bytes.buffer, wasm, rect);
+			if (file.includes('tiled')) {
+				assert.equal(result, null, 'cross-tile requests use the general region decoder');
+			} else {
+				assert.deepEqual(result?.data, expected, file + ': full strip detail must equal whole-image decode');
+			}
+			const crop = { x: rect.width - 7, y: rect.height - 3, width: 7, height: 3 };
+			const cropped = await tryParallelTiffDetail(bytes.buffer, wasm, crop);
+			const values = expected.filter((_, i) => i % rect.width >= crop.x && Math.floor(i / rect.width) >= crop.y);
+			assert.deepEqual(cropped?.data, values, file + ': cropped bottom right');
+			const pick = await tryParallelTiffDetail(bytes.buffer, wasm, { x: 3, y: 5, width: 1, height: 1 });
+			assert.deepEqual(pick?.data, Float32Array.of(expected[5 * rect.width + 3]), file + ': exact single pixel');
+			assert.equal(await tryParallelTiffDetail(bytes.buffer, wasm, rect, AbortSignal.abort()), null);
+		}
+	}
+
 	// A TIFF too large to display whole streams into its bounded preview.
 	{
 		const file = 'test-samples/large/preview_pool_f32.tif';
@@ -229,7 +350,7 @@ async function main() {
 	// A decoded image large enough that its pages are committed between
 	// chunks, while copies land: slices already copied into must keep their samples.
 	{
-		const bytes = largeDeflateRgbF32(2048, 2048);
+		const bytes = largeFloatTiff(2048, 2048);
 		const reference = await tryStripParallelDecode(bytes.slice().buffer, wasm);
 		assert.ok(reference, 'large: whole-file pool decode declined');
 		const read = readResponseAsStream(body(bytes, 16384), bytes.length);

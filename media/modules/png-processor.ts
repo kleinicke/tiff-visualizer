@@ -1,12 +1,13 @@
 import { imageRaster, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 import { bootstrapImageFor } from './bootstrap-image.js';
 "use strict";
-import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
+import { NormalizationHelper, ImageRenderer, packRgb24, ImageStatsCalculator } from './normalization-helper.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
 import { PerfTrace } from './perf-trace.js';
 import { findJpegExifBlob, parsePngChunks, TagEntry } from './tiff-tag-utils.js';
 import { DeferredRenderOptions } from './types.js';
+import { decodePngSamples } from './wasm-decoders.js';
 import { loadUpng } from './lazy-vendor-loader.js';
 
 interface RawImageData {
@@ -114,6 +115,7 @@ export class PngProcessor {
      */
     async load(src: string): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData | null, canvasAlreadyRendered?: boolean, lazyPixelData?: boolean, displayElement?: HTMLElement }> {
         const loadSignal = this.loadSignal;
+        loadSignal?.throwIfAborted();
         // JPEG files always use native browser Image API (they don't support 16-bit)
         const isJpeg = src.toLowerCase().includes('.jpg') || src.toLowerCase().includes('.jpeg');
 
@@ -135,6 +137,7 @@ export class PngProcessor {
 
             const arrayBuffer = await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'png');
 			const { exifBlob, textEntries } = await parsePngChunks(new Uint8Array(arrayBuffer));
+            loadSignal?.throwIfAborted();
             this._lastAllTags = textEntries.map(({ name, value }): TagEntry => ({ tag: null, name, group: 'PNG', value }));
             if (exifBlob) {
 				// The decode worker takes ownership of arrayBuffer below. Preserve only
@@ -155,15 +158,25 @@ export class PngProcessor {
             }
 
 			// Ordinary 8-bit PNGs never pay for the multi-megabyte decode worker.
-			// Start it only after IHDR selects the 16-bit path.
+			// Start it only for precise 16-bit or packed samples.
 			await this.decodeWorker?.start();
 			if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 
 			// Decode with the precise Rust worker. Only a rejected/unsupported
 			// 16-bit PNG loads UPNG locally as the compatibility fallback.
+            const packed = bitDepth < 8;
             const png = await DecodeWorkerClient.decodeWithFallback(
-                this.decodeWorker, 'png16', arrayBuffer, src, loadSignal,
-				async (b) => (await loadUpng()).decode(b));
+                this.decodeWorker, packed ? 'png-low' : 'png16', arrayBuffer, src, loadSignal,
+                async (b) => {
+                    if (!packed) return (await loadUpng()).decode(b);
+                    // UPNG returns packed bytes, including row padding. Never
+                    // expose those bytes as if each one represented a pixel.
+                    const { getWasmModule } = await import('./tiff-wasm-wrapper.js');
+                    const wasm = await getWasmModule();
+                    loadSignal?.throwIfAborted();
+                    return decodePngSamples(b, wasm.decode_png_low, true, 'main');
+                });
+            loadSignal?.throwIfAborted();
             if (png.wasmFallbackReason) {
                 console.warn('[PngProcessor] Rust PNG decoder fell back to UPNG:', png.wasmFallbackReason);
             }
@@ -204,8 +217,11 @@ export class PngProcessor {
 
             // Convert palette images to RGBA8
             let rawData;
-            if (colorType === 3) {
+            if (png.decodedData instanceof Uint8Array) {
+                rawData = png.decodedData;
+            } else if (colorType === 3) {
 				const rgba = (await loadUpng()).toRGBA8(png);
+                loadSignal?.throwIfAborted();
                 rawData = new Uint8Array(rgba[0]); // First frame
                 channels = 4;
                 pngBitDepth = 8;
@@ -240,7 +256,7 @@ export class PngProcessor {
                 data: rawData,
                 channels,
                 bitDepth: pngBitDepth,
-                maxValue: pngBitDepth === 16 ? 65535 : 255,
+                maxValue: 2 ** pngBitDepth - 1,
                 isRgbaFormat: false  // UPNG path stores raw channel format
             };
 
@@ -265,7 +281,7 @@ export class PngProcessor {
                 this._postFormatInfo(width, height, channels, bitDepth, 'PNG');
                 this._pendingRenderData = true; // Flag that _lastRaw is ready for deferred render
                 // Return placeholder
-                const placeholderImageData = new ImageData(width, height);
+                const placeholderImageData = new ImageData(1, 1);
                 return { canvas, imageData: placeholderImageData };
             }
 
@@ -275,7 +291,9 @@ export class PngProcessor {
             this.vscode.postMessage({ type: 'refresh-status' });
             return { canvas, imageData };
         } catch (error) {
-            console.error('UPNG.js processing failed, falling back to browser Image API:', error);
+            loadSignal?.throwIfAborted();
+            if ((error as Error)?.name === 'AbortError') throw error;
+            console.error('PNG processing failed, falling back to browser Image API:', error);
             return this._processWithNativeAPI(src);
         }
     }
@@ -344,6 +362,8 @@ export class PngProcessor {
      * @param src - Source URI
      */
     async _processWithNativeAPI(src: string, encodedBytes?: ArrayBuffer, encodedChannels?: number | null): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData | null, canvasAlreadyRendered?: boolean, lazyPixelData?: boolean, displayElement?: HTMLElement }> {
+        const signal = this.loadSignal;
+        signal?.throwIfAborted();
         const lowerSrc = src.toLowerCase();
         const isJpeg = lowerSrc.includes('.jpg') || lowerSrc.includes('.jpeg');
         const bootstrapImage = bootstrapImageFor(src);
@@ -359,10 +379,21 @@ export class PngProcessor {
         const objectUrl = encodedBytes && !bootstrapImage
             ? URL.createObjectURL(new Blob([encodedBytes], { type: 'image/png' }))
             : null;
-        const releaseObjectUrl = () => { if (objectUrl) URL.revokeObjectURL(objectUrl); };
-
         return new Promise((resolve, reject) => {
             let settled = false;
+            const cleanup = () => {
+                signal?.removeEventListener('abort', onAbort);
+                image.removeEventListener('load', onLoad);
+                image.removeEventListener('error', onError);
+                if (objectUrl) URL.revokeObjectURL(objectUrl);
+            };
+            const onAbort = () => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                if (!bootstrapImage) image.removeAttribute('src');
+                reject(new DOMException('Load superseded', 'AbortError'));
+            };
             const onLoad = () => {
                 if (settled) return;
                 settled = true;
@@ -433,17 +464,18 @@ export class PngProcessor {
                 } catch (error) {
                     reject(error);
                 } finally {
-                    releaseObjectUrl();
+                    cleanup();
                 }
             };
 
             const onError = () => {
                 if (settled) return;
                 settled = true;
-                releaseObjectUrl();
+                cleanup();
                 reject(new Error('Failed to load image'));
             };
 
+            signal?.addEventListener('abort', onAbort, { once: true });
             image.addEventListener('load', onLoad, { once: true });
             image.addEventListener('error', onError, { once: true });
             if (bootstrapImage?.complete) {
@@ -537,7 +569,7 @@ export class PngProcessor {
             });
             if (rendered) {
                 this._lastRenderUsedWebGL = true;
-                return renderOptions.placeholderImageData || new ImageData(width, height);
+                return renderOptions.placeholderImageData || new ImageData(1, 1);
             }
         }
 
@@ -642,7 +674,7 @@ export class PngProcessor {
                 return value.toString();
             } else if (channels === 2 || (isRgbaFormat && (sourceChannels === 1 || sourceChannels === 2))) {
                 // Grayscale + Alpha
-                const maxVal = bitDepth === 16 ? 65535 : 255;
+                const maxVal = maxValue;
                 const gray = data[dataIdx];
                 const alpha = data[dataIdx + (isRgbaFormat ? 3 : 1)];
                 return `${gray} α:${(alpha / maxVal).toFixed(2)}`;
@@ -654,13 +686,7 @@ export class PngProcessor {
 
                 // If RGB as 24-bit grayscale is enabled, show combined value
                 if (settings.rgbAs24BitGrayscale && channels >= 3) {
-                    // Scale to 8-bit if needed
-                    const rByte = bitDepth === 16 ? Math.round(r / 257) : r;
-                    const gByte = bitDepth === 16 ? Math.round(g / 257) : g;
-                    const bByte = bitDepth === 16 ? Math.round(b / 257) : b;
-
-                    // Combine into 24-bit value
-                    const combined24bit = (rByte << 16) | (gByte << 8) | bByte;
+                    const combined24bit = packRgb24(r, g, b, bitDepth === 16);
 
                     // Apply scale factor for display
                     const scaleFactor = settings.scale24BitFactor || 1000;
@@ -713,7 +739,7 @@ export class PngProcessor {
             value: {
                 width,
                 height,
-                compression: 'Deflate',
+                compression: formatLabel === 'JPEG' ? 'JPEG' : 'Deflate',
                 predictor: 1,
                 photometricInterpretation: channels >= 3 ? 2 : 1,
                 planarConfig: 1,
@@ -760,7 +786,7 @@ export class PngProcessor {
             const data = new Uint8Array(arrayBuffer);
 
             // PNG signature: 137 80 78 71 13 10 26 10
-            if (data.length < 8 || data[0] !== 137 || data[1] !== 80 || data[2] !== 78 || data[3] !== 71) {
+            if (data.length < 26 || data[0] !== 137 || data[1] !== 80 || data[2] !== 78 || data[3] !== 71) {
                 console.warn('PNG: Invalid PNG signature');
                 return null;
             }

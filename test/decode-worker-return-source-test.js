@@ -23,12 +23,40 @@ function request(worker, message, transfer) {
 			const wanted = message.type === 'init' ? data?.type === 'ready' : data?.id === message.id;
 			if (!wanted) { return; }
 			worker.off('message', onMessage);
+			worker.off('error', reject);
 			resolve(data);
 		};
 		worker.on('message', onMessage);
 		worker.once('error', reject);
 		worker.postMessage(message, transfer);
 	});
+}
+
+// Two full strips and a shorter final strip. Optional gaps mean that the
+// source cannot be viewed directly even though every strip is uncompressed.
+function rawStrips(gap, rgb = false) {
+	const channels = rgb ? 3 : 1;
+	const entries = [
+		[256, 4, 1, 4], [257, 4, 1, 5], [258, 3, channels, rgb ? 152 : 8], [259, 3, 1, 1], [262, 3, 1, rgb ? 2 : 1],
+		[273, 4, 3, 128], [277, 3, 1, channels], [278, 4, 1, 2], [279, 4, 3, 140],
+	];
+	const bytes = Buffer.alloc(160 + 20 * channels + 2 * gap);
+	if (rgb) { [152, 154, 156].forEach(at => bytes.writeUInt16LE(8, at)); }
+	bytes.write('II'); bytes.writeUInt16LE(42, 2); bytes.writeUInt32LE(8, 4);
+	bytes.writeUInt16LE(entries.length, 8);
+	entries.forEach(([tag, type, count, value], i) => {
+		const pos = 10 + i * 12;
+		bytes.writeUInt16LE(tag, pos); bytes.writeUInt16LE(type, pos + 2);
+		bytes.writeUInt32LE(count, pos + 4); bytes.writeUInt32LE(value, pos + 8);
+	});
+	[8, 8, 4].forEach((count, i) => {
+		count *= channels;
+		const offset = 160 + i * (8 * channels + gap);
+		bytes.writeUInt32LE(offset, 128 + i * 4);
+		bytes.writeUInt32LE(count, 140 + i * 4);
+		for (let j = 0; j < count; j++) bytes[offset + j] = 100 + 8 * i + j;
+	});
+	return bytes;
 }
 
 async function main() {
@@ -66,7 +94,29 @@ async function main() {
 				assert.ok(Buffer.from(response.sourceBuffer).equals(Buffer.from(original)), `${file}: returned source differs from the input`);
 			}
 		}
-		console.log(`Decode worker returns the untouched source on request (${cases.length} files: TIFF and HDR, deferred and decoded)`);
+		// Compare worker responses including all metadata and typed samples.
+		// Disabling speculative routing forces the ordinary Rust decoder.
+		for (const [file, direct] of [
+			['rgb8', true], ['rgb8-gaps', false], ['gray8', true], ['gray8-gaps', false], ['bigtiff_u16.tif', true],
+			['geotiff_utm31n.tif', true], ['pred_ref_f32.tif', true],
+			['pred_ref_f16_as_f32.tif', false], ['gray_u32.tif', false],
+			['codec_ref_f16.tif', false], ['ome_3ch_z.ome.tif', false],
+		]) {
+			const original = /^(gray|rgb)8/.test(file) ? rawStrips(direct ? 0 : 2, file.startsWith('rgb')) : fs.readFileSync('test-samples/' + file);
+			const decode = async preferParallelTiff => {
+				const buffer = Uint8Array.from(original).buffer;
+				const response = await request(worker, {
+					id: id++, format: 'tiff', buffer, options: { preferParallelTiff, returnSource: true },
+				}, [buffer]);
+				assert.ok(response.ok, file + ': ' + response.error);
+				assert.ok(Buffer.from(response.sourceBuffer).equals(original), file + ': source changed');
+				const { decodedWith, decodeTimings, ...result } = response.result;
+				assert.equal(result.data.buffer === response.sourceBuffer, direct && preferParallelTiff, file + ': storage');
+				return result;
+			};
+			assert.deepEqual(await decode(true), await decode(false), file);
+		}
+		console.log(`Decode worker returns intact sources for ${cases.length} TIFF and HDR fixtures. Eleven TIFF view and fallback checks match Rust.`);
 	} finally {
 		await worker.terminate();
 	}

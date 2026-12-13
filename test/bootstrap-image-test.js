@@ -24,6 +24,39 @@ async function main() {
 
 	delete globalThis.__tiffVisualizerBootstrap;
 	assert.equal(bootstrapImageFor(hostUri), null, 'no bootstrap');
+	// Do not retry an abandoned PNG fetch via a second native image. An
+	// older image's delayed load event must not publish metadata either.
+	const { PngProcessor } = await import('../out/media/modules/png-processor.js');
+	const messages = [];
+	const processor = new PngProcessor({ settings: {} }, { postMessage: m => messages.push(m) });
+	const aborted = new AbortController();
+	processor.loadSignal = aborted.signal;
+	globalThis.__tiffVisualizerDecoderWarmup = {
+		imageSourceUri: hostUri, imageBufferPromise: Promise.resolve(new ArrayBuffer(16)),
+	};
+	const pending = processor.load(hostUri);
+	aborted.abort();
+	await assert.rejects(pending, { name: 'AbortError' });
+	delete globalThis.__tiffVisualizerDecoderWarmup;
+
+	const next = new AbortController();
+	processor.loadSignal = next.signal;
+	let loading;
+	globalThis.Image = class extends EventTarget {
+		constructor() { super(); loading = this; }
+		removeAttribute(name) { delete this[name]; }
+	};
+	document.createElement = () => ({ classList: { add() {} }, getContext: () => ({}) });
+	const jpeg = processor.load('https://webview.invalid/sample.jpg');
+	next.abort();
+	loading.dispatchEvent(new Event('load'));
+	await assert.rejects(jpeg, { name: 'AbortError' });
+	assert.equal(loading.src, undefined);
+	assert.equal(messages.length, 0);
+	processor._postFormatInfo(32, 24, 3, 8, 'JPEG');
+	assert.equal(messages[0].value.compression, 'JPEG');
+	processor._postFormatInfo(32, 24, 3, 8, 'PNG');
+	assert.equal(messages[1].value.compression, 'Deflate');
 	console.log('Bootstrap image: encoded host URIs match the normalized <img>, adopted once');
 }
 

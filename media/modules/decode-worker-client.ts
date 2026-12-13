@@ -431,7 +431,7 @@ export class DecodeWorkerClient {
 	 * Fetch a source as bytes with consistent performance breakdown for
 	 * worker-decoded formats.
 	 */
-	static async takeSpeculativeDecode(src: string, signal: AbortSignal | undefined, format: string): Promise<any | null> {
+	static async takeSpeculativeDecode(src: string, signal: AbortSignal | undefined, format: string, streamedMs = 0): Promise<any | null> {
 		const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup as {
 			imageSourceUri?: string;
 			speculativeFormat?: string;
@@ -466,7 +466,7 @@ export class DecodeWorkerClient {
 		if (response && typeof response === 'object') {
 			response.bootstrapDecodeDurationMs = decodeDuration;
 		}
-		PerfTrace.markWithTail(`fetch(${format})`, `decode-worker(${format})`, decodeDuration);
+		PerfTrace.markWithTail(`fetch(${format})`, streamedMs ? 'decode-wasm-strip-pool' : `decode-worker(${format})`, streamedMs || decodeDuration);
 		PerfTrace.note(`fetch-${format}-bytes`, `${(Number(warmup.speculativeDecodeMetrics?.fileBytes || 0) / (1024 * 1024)).toFixed(1)}MB`);
 		PerfTrace.note(`decode-${format}-bootstrap`, response?.ok ? 'adopted' : 'fallback');
 		return response;

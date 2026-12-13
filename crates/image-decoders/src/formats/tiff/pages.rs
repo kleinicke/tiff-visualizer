@@ -181,7 +181,16 @@ pub fn page_directory(data: &[u8]) -> Vec<TiffPageInfo> {
 /// carrier convention of `all_tags_json` and `geo_json`: one string field on
 /// the decode result, parsed once by the caller.
 pub fn page_directory_json(data: &[u8]) -> String {
-    let pages = page_directory(data);
+    page_directory_json_with_rows(data, None)
+}
+
+/// For a generated preview only, report the independently accessible band
+/// height for display and picking. The stored TIFF tags remain unchanged.
+pub(crate) fn page_directory_json_with_rows(data: &[u8], rows: Option<u32>) -> String {
+    let mut pages = page_directory(data);
+    if let (Some(rows), [page]) = (rows, pages.as_mut_slice()) {
+        page.block_height = rows;
+    }
     if pages.is_empty() {
         return String::new();
     }

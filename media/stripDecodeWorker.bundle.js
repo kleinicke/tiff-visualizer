@@ -157,32 +157,6 @@ function decode_tiff_preview_range(blob, counts, first_strip, width, height, cha
   }
   return TiffPreviewRangeResult.__wrap(ret[0]);
 }
-function decode_psd_composite_rows(blob, counts, width, rows, targets, compression, global_alpha, grayscale) {
-  const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
-  const len0 = WASM_VECTOR_LEN;
-  const ptr1 = passArray32ToWasm0(counts, wasm.__wbindgen_malloc);
-  const len1 = WASM_VECTOR_LEN;
-  const ptr2 = passArray8ToWasm0(targets, wasm.__wbindgen_malloc);
-  const len2 = WASM_VECTOR_LEN;
-  const ret = wasm.decode_psd_composite_rows(ptr0, len0, ptr1, len1, width, rows, ptr2, len2, compression, global_alpha, grayscale);
-  if (ret[3]) {
-    throw takeFromExternrefTable0(ret[2]);
-  }
-  var v4 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-  wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-  return v4;
-}
-function decode_hdr_rows(blob, width, rows) {
-  const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
-  const len0 = WASM_VECTOR_LEN;
-  const ret = wasm.decode_hdr_rows(ptr0, len0, width, rows);
-  if (ret[3]) {
-    throw takeFromExternrefTable0(ret[2]);
-  }
-  var v2 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-  wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-  return v2;
-}
 function decode_exr_zip_f32_blocks_selected(blob, counts, rows, width, kinds, selection) {
   const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
   const len0 = WASM_VECTOR_LEN;
@@ -213,6 +187,58 @@ function decode_exr_zip_f32_blocks_stats(blob, counts, rows, width) {
   }
   return RawRangeResult.__wrap(ret[0]);
 }
+function decode_psd_composite_rows(blob, counts, width, rows, targets, compression, global_alpha, grayscale) {
+  const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+  const len0 = WASM_VECTOR_LEN;
+  const ptr1 = passArray32ToWasm0(counts, wasm.__wbindgen_malloc);
+  const len1 = WASM_VECTOR_LEN;
+  const ptr2 = passArray8ToWasm0(targets, wasm.__wbindgen_malloc);
+  const len2 = WASM_VECTOR_LEN;
+  const ret = wasm.decode_psd_composite_rows(ptr0, len0, ptr1, len1, width, rows, ptr2, len2, compression, global_alpha, grayscale);
+  if (ret[3]) {
+    throw takeFromExternrefTable0(ret[2]);
+  }
+  var v4 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+  wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+  return v4;
+}
+function passArrayF64ToWasm0(arg, malloc) {
+  const ptr = malloc(arg.length * 8, 8) >>> 0;
+  getFloat64ArrayMemory0().set(arg, ptr / 8);
+  WASM_VECTOR_LEN = arg.length;
+  return ptr;
+}
+function decode_hdr_rows(blob, width, rows) {
+  const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+  const len0 = WASM_VECTOR_LEN;
+  const ret = wasm.decode_hdr_rows(ptr0, len0, width, rows);
+  if (ret[3]) {
+    throw takeFromExternrefTable0(ret[2]);
+  }
+  var v2 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+  wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+  return v2;
+}
+function decode_hdr_rgbe_rows(blob, width, rows) {
+  const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+  const len0 = WASM_VECTOR_LEN;
+  const ret = wasm.decode_hdr_rgbe_rows(ptr0, len0, width, rows);
+  if (ret[2]) {
+    throw takeFromExternrefTable0(ret[1]);
+  }
+  return RawRangeResult.__wrap(ret[0]);
+}
+function decode_tiff_strip_range_raw_stats(blob, counts, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation, output_channels) {
+  const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+  const len0 = WASM_VECTOR_LEN;
+  const ptr1 = passArray32ToWasm0(counts, wasm.__wbindgen_malloc);
+  const len1 = WASM_VECTOR_LEN;
+  const ret = wasm.decode_tiff_strip_range_raw_stats(ptr0, len0, ptr1, len1, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation, output_channels);
+  if (ret[2]) {
+    throw takeFromExternrefTable0(ret[1]);
+  }
+  return RawRangeResult.__wrap(ret[0]);
+}
 function decode_czi_region(directory, options_json, blob, offsets) {
   const ptr0 = passArray8ToWasm0(directory, wasm.__wbindgen_malloc);
   const len0 = WASM_VECTOR_LEN;
@@ -228,12 +254,6 @@ function decode_czi_region(directory, options_json, blob, offsets) {
   }
   return DecodedArray.__wrap(ret[0]);
 }
-function passArrayF64ToWasm0(arg, malloc) {
-  const ptr = malloc(arg.length * 8, 8) >>> 0;
-  getFloat64ArrayMemory0().set(arg, ptr / 8);
-  WASM_VECTOR_LEN = arg.length;
-  return ptr;
-}
 function decode_tiff_float_strip_range(blob, counts, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation) {
   const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
   const len0 = WASM_VECTOR_LEN;
@@ -246,17 +266,6 @@ function decode_tiff_float_strip_range(blob, counts, first_strip, width, height,
   var v3 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
   wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
   return v3;
-}
-function decode_tiff_strip_range_raw_stats(blob, counts, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation, output_channels) {
-  const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
-  const len0 = WASM_VECTOR_LEN;
-  const ptr1 = passArray32ToWasm0(counts, wasm.__wbindgen_malloc);
-  const len1 = WASM_VECTOR_LEN;
-  const ret = wasm.decode_tiff_strip_range_raw_stats(ptr0, len0, ptr1, len1, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation, output_channels);
-  if (ret[2]) {
-    throw takeFromExternrefTable0(ret[1]);
-  }
-  return RawRangeResult.__wrap(ret[0]);
 }
 function getArrayU32FromWasm0(ptr, len) {
   ptr = ptr >>> 0;
@@ -1317,6 +1326,90 @@ var LabelResult = class _LabelResult {
   }
 };
 if (Symbol.dispose) LabelResult.prototype[Symbol.dispose] = LabelResult.prototype.free;
+var LowBitPngJsFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
+}, unregister: () => {
+} } : new FinalizationRegistry((ptr) => wasm.__wbg_lowbitpngjs_free(ptr >>> 0, 1));
+var LowBitPngJs = class _LowBitPngJs {
+  static __wrap(ptr) {
+    ptr = ptr >>> 0;
+    const obj = Object.create(_LowBitPngJs.prototype);
+    obj.__wbg_ptr = ptr;
+    LowBitPngJsFinalization.register(obj, obj.__wbg_ptr, obj);
+    return obj;
+  }
+  __destroy_into_raw() {
+    const ptr = this.__wbg_ptr;
+    this.__wbg_ptr = 0;
+    LowBitPngJsFinalization.unregister(this);
+    return ptr;
+  }
+  free() {
+    const ptr = this.__destroy_into_raw();
+    wasm.__wbg_lowbitpngjs_free(ptr, 0);
+  }
+  /**
+   * @returns {number}
+   */
+  get width() {
+    const ret = wasm.__wbg_get_lowbitpngjs_width(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @param {number} arg0
+   */
+  set width(arg0) {
+    wasm.__wbg_set_lowbitpngjs_width(this.__wbg_ptr, arg0);
+  }
+  /**
+   * @returns {number}
+   */
+  get height() {
+    const ret = wasm.__wbg_get_lowbitpngjs_height(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @param {number} arg0
+   */
+  set height(arg0) {
+    wasm.__wbg_set_lowbitpngjs_height(this.__wbg_ptr, arg0);
+  }
+  /**
+   * @returns {number}
+   */
+  get bit_depth() {
+    const ret = wasm.__wbg_get_lowbitpngjs_bit_depth(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @param {number} arg0
+   */
+  set bit_depth(arg0) {
+    wasm.__wbg_set_lowbitpngjs_bit_depth(this.__wbg_ptr, arg0);
+  }
+  /**
+   * @returns {number}
+   */
+  get color_type() {
+    const ret = wasm.__wbg_get_lowbitpngjs_color_type(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @param {number} arg0
+   */
+  set color_type(arg0) {
+    wasm.__wbg_set_lowbitpngjs_color_type(this.__wbg_ptr, arg0);
+  }
+  /**
+   * @returns {Uint8Array}
+   */
+  take_data() {
+    const ret = wasm.lowbitpngjs_take_data(this.__wbg_ptr);
+    var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v1;
+  }
+};
+if (Symbol.dispose) LowBitPngJs.prototype[Symbol.dispose] = LowBitPngJs.prototype.free;
 var NiftiDatasetFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
 }, unregister: () => {
 } } : new FinalizationRegistry((ptr) => wasm.__wbg_niftidataset_free(ptr >>> 0, 1));
@@ -3371,6 +3464,36 @@ function withPlanes(oriented, job) {
   transfer.push(planes.buffer);
   return { message: { ...oriented, planes }, transfer };
 }
+function packedFloatStripView(job) {
+  if (!job.raw || job.compression !== 1 || job.predictor !== 1 || !job.littleEndian || job.sampleFormat !== 3 || job.bitsPerSample !== 32 || job.channels !== 1 || job.tileWidth || job.planarConfiguration !== 1 || job.orientation !== 1 || job.photometricInterpretation !== 1 || new Uint8Array(Uint16Array.of(1).buffer)[0] !== 1) {
+    return null;
+  }
+  const counts = new Uint32Array(job.counts);
+  let length = 0;
+  for (let i = 0; i < counts.length; i++) {
+    const rows = Math.min(job.rowsPerStrip, job.height - (job.firstStrip + i) * job.rowsPerStrip);
+    if (rows <= 0 || counts[i] !== rows * job.width * 4) {
+      return null;
+    }
+    length += counts[i];
+  }
+  return length === job.blob.byteLength ? new Float32Array(job.blob) : null;
+}
+function sendDetail(job, samples, started) {
+  const { x, y, width, height } = job.crop;
+  if (x + width > job.width || (y + height) * job.width > samples.length) {
+    throw new Error("TIFF detail crop exceeds decoded block");
+  }
+  let result = samples;
+  if (width !== job.width || width * height !== samples.length) {
+    result = new Float32Array(width * height);
+    for (let row = 0; row < height; row++) {
+      const start = (y + row) * job.width + x;
+      result.set(samples.subarray(start, start + width), row * width);
+    }
+  }
+  self.postMessage({ id: job.id, samples: result, ms: performance.now() - started }, [result.buffer]);
+}
 self.onmessage = async (event) => {
   const message = event.data;
   if (message?.type === "init") {
@@ -3433,8 +3556,20 @@ self.onmessage = async (event) => {
       return;
     }
     if (job.kind === "hdr-rows") {
-      const samples2 = decode_hdr_rows(new Uint8Array(job.blob), job.width, job.rows);
-      self.postMessage({ id: job.id, samples: samples2, ms: performance.now() - started }, [samples2.buffer]);
+      const blob = new Uint8Array(job.blob);
+      const packed2 = job.packed ? decode_hdr_rgbe_rows(blob, job.width, job.rows) : null;
+      try {
+        const samples2 = packed2 ? packed2.take_data() : decode_hdr_rows(blob, job.width, job.rows);
+        self.postMessage({
+          id: job.id,
+          samples: samples2,
+          min: packed2?.min,
+          max: packed2?.max,
+          ms: performance.now() - started
+        }, [samples2.buffer]);
+      } finally {
+        packed2?.free();
+      }
       return;
     }
     if (job.kind === "psd-rows") {
@@ -3485,7 +3620,11 @@ self.onmessage = async (event) => {
       );
       return;
     }
-    if (job.raw) {
+    const packed = packedFloatStripView(job);
+    if (packed && job.crop) {
+      return sendDetail(job, packed, started);
+    }
+    if (job.raw && !packed) {
       const outputChannels = job.outputChannels || job.channels;
       const rustPlanes = !!job.planes && outputChannels > 1 && (job.orientation || 1) === 1;
       const decoded = decode_tiff_strip_range_raw_stats(
@@ -3518,6 +3657,9 @@ self.onmessage = async (event) => {
       decoded.free();
       const asCarrier = (raw) => job.bitsPerSample === 8 ? raw : job.sampleFormat === 3 ? new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4) : new Uint16Array(raw.buffer, raw.byteOffset, raw.byteLength / 2);
       const view = asCarrier(bytes);
+      if (job.crop && view instanceof Float32Array) {
+        return sendDetail(job, view, started);
+      }
       if (!hasRange) {
         rmin = Infinity;
         rmax = -Infinity;
@@ -3565,7 +3707,7 @@ self.onmessage = async (event) => {
       );
       return;
     }
-    const samples = decode_tiff_float_strip_range(
+    const samples = packed ?? decode_tiff_float_strip_range(
       new Uint8Array(job.blob),
       new Uint32Array(job.counts),
       job.firstStrip,
@@ -3588,32 +3730,13 @@ self.onmessage = async (event) => {
     );
     let min = Infinity;
     let max = -Infinity;
-    let sawNonFinite = false;
     for (let i = 0; i < samples.length; i++) {
       const value = samples[i];
-      if (value < min) {
+      if (value < min && value !== -Infinity) {
         min = value;
       }
-      if (value > max) {
+      if (value > max && value !== Infinity) {
         max = value;
-      }
-      if (value !== value) {
-        sawNonFinite = true;
-      }
-    }
-    if (sawNonFinite || !Number.isFinite(min) || !Number.isFinite(max)) {
-      min = Infinity;
-      max = -Infinity;
-      for (let i = 0; i < samples.length; i++) {
-        const value = samples[i];
-        if (Number.isFinite(value)) {
-          if (value < min) {
-            min = value;
-          }
-          if (value > max) {
-            max = value;
-          }
-        }
       }
     }
     const oriented = orientTiffRange(

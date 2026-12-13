@@ -4,7 +4,7 @@ import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './norm
 import { resolveNanColor } from './nan-color.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
-import { decodeHdrParallel } from './strip-parallel-decode.js';
+import { decodeHdrParallel, prewarmStripPool, type HdrSamples } from './strip-parallel-decode.js';
 import { getWasmModule, getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import { PerfTrace } from './perf-trace.js';
 import parseHdr from 'parse-hdr';
@@ -12,6 +12,8 @@ import { parseAllTagsJson } from './tiff-tag-utils.js';
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import type { TagEntry } from './tiff-tag-utils.js';
 import type { DeferredRenderOptions, RenderOptions, Stats } from './types.js';
+
+type HdrRaster = HdrSamples & { width: number; height: number; channels: number };
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
@@ -24,36 +26,45 @@ const PARALLEL_HDR_MIN_BYTES = 1024 * 1024;
  * alpha fixed at 1.0, so its stride is retained only on that fallback path.
  */
 export class HdrProcessor {
-  captureDecoded(): DecodedSnapshot | null {
-      const raw = this._lastRaw;
-      if (!raw?.data)
-          return null;
-      const { width, height } = raw;
-      return { width, height, restore: () => {
-              this._lastRaw = raw;
-              this._cachedStats = undefined;
-              this._isInitialLoad = true;
-              this._pendingRenderData = { data: raw.data, width: raw.width, height: raw.height, renderChannels: raw.channels };
-          } };
-  }
+    captureDecoded(): DecodedSnapshot | null {
+        const raw = this._lastRaw;
+        if (!raw) return null;
+        const tags = this._lastAllTags;
+        return { width: raw.width, height: raw.height, restore: () => {
+            this.resetForNewFile();
+            this._lastRaw = raw;
+            this._lastAllTags = tags;
+            this._pendingRenderData = raw;
+        } };
+    }
 
-  resetForNewFile(): void {
-    this._isInitialLoad = true;
-    this._pendingRenderData = null;
-    this._lastRaw = null;
-  }
+    resetForNewFile(): void {
+        this._isInitialLoad = true;
+        this._pendingRenderData = null;
+        this._lastRaw = null;
+        this._lastAllTags = [];
+        this._cachedStats = undefined;
+        this._lastRenderHistogram = null;
+        this._lastDecodeInfo = null;
+    }
 
-  get activeImage(): ActiveImage {
-      return { stats: this._cachedStats, histogram: this._lastRenderHistogram, raster: imageRaster(this._lastRaw, { isFloat: true, typeMax: 1 }),
-          readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'float' };
-  }
+    get activeImage(): ActiveImage {
+        const raw = this._lastRaw;
+        return {
+            stats: this._cachedStats, histogram: this._lastRenderHistogram,
+            // A pointer move needs only one RGBE pixel, not the full float raster.
+            get raster() { return imageRaster(raw, { isFloat: true, typeMax: 1 }); },
+            readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height),
+            pixelDisplay: 'float'
+        };
+    }
 
     settingsManager: SettingsManager;
     vscode: VsCodeApi;
-    _lastRaw: { width: number; height: number; data: Float32Array; channels: number } | null;
+    _lastRaw: HdrRaster | null;
     /** HDR header lines, for the Metadata panel (Rust decode path only) */
     _lastAllTags: TagEntry[];
-    _pendingRenderData: { data: Float32Array; width: number; height: number; renderChannels: number } | null;
+    _pendingRenderData: HdrRaster | null;
     _isInitialLoad: boolean;
     _cachedStats: Stats | undefined;
     _lastRenderHistogram: any;
@@ -89,6 +100,9 @@ export class HdrProcessor {
         const speculative = await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'hdr');
         let parsed: any;
         if (speculative?.ok && speculative.result?.deferToParallelHdr && speculative.sourceBuffer instanceof ArrayBuffer) {
+            // The bootstrap already verified the pixel gate. Boot workers
+            // while WASM loads and the scanline plan is built.
+            prewarmStripPool();
             parsed = await this._decodeParallelOrWhole(speculative.sourceBuffer, src, loadSignal);
         } else if (speculative?.ok) {
             parsed = speculative.result;
@@ -104,18 +118,22 @@ export class HdrProcessor {
                 : await DecodeWorkerClient.decodeWithFallback(
                     this.decodeWorker, 'hdr', buffer, src, loadSignal, (b: ArrayBuffer) => parseHdr(b));
         }
+        if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
         const width = parsed.shape[0];
         const height = parsed.shape[1];
         this._lastAllTags = parseAllTagsJson(parsed.allTagsJson);
 
-        const data: Float32Array = parsed.data;
+        const samples: HdrSamples = parsed.samples || { data: parsed.data };
 
         // Rust is RGB; parse-hdr fallback is RGBA with a constant alpha.
         const channels = 3;
         const renderChannels = parsed.channels === 3 ? 3 : 4;
 
         this._cachedStats = undefined;
-        this._lastRaw = { width, height, data, channels: renderChannels };
+        this._lastRaw = {
+            width, height, channels: renderChannels, rgbe: samples.rgbe, scales: samples.scales, range: samples.range,
+            get data() { return samples.data; },
+        };
 
         const canvas = document.createElement('canvas');
         canvas.width = width;
@@ -123,12 +141,12 @@ export class HdrProcessor {
 
         if (this._isInitialLoad) {
             this._postFormatInfo(width, height, channels, 'HDR');
-            this._pendingRenderData = { data, width, height, renderChannels };
-            return { canvas, imageData: new ImageData(width, height) };
+            this._pendingRenderData = this._lastRaw;
+            return { canvas, imageData: new ImageData(1, 1) };
         }
 
         this._postFormatInfo(width, height, channels, 'HDR');
-        const imageData = this._toImageDataFloat(data, width, height, renderChannels);
+        const imageData = this._toImageDataFloat(this._lastRaw);
         if (this.vscode) {
             this.vscode.postMessage({ type: 'refresh-status' });
         }
@@ -143,7 +161,9 @@ export class HdrProcessor {
     async _decodeParallelOrWhole(source: ArrayBuffer, src: string, loadSignal: AbortSignal | undefined): Promise<any> {
         const mainWasm = getWasmModuleSync() || await getWasmModule();
         const parallelStart = performance.now();
-        const parallel = await decodeHdrParallel(source, mainWasm);
+        if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+        const packed = typeof WebGL2RenderingContext !== 'undefined' && this.settingsManager.settings.gpuAcceleration !== false;
+        const parallel = await decodeHdrParallel(source, mainWasm, packed);
         if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
         if (!parallel) {
             return DecodeWorkerClient.decodeWithFallback(
@@ -157,37 +177,32 @@ export class HdrProcessor {
         return {
             shape: [parallel.width, parallel.height], channels: 3,
             exposure: parallel.exposure, gamma: parallel.gamma,
-            data: parallel.data, allTagsJson: parallel.allTagsJson,
+            samples: parallel.samples, allTagsJson: parallel.allTagsJson,
             decodedWith, durationMs,
         };
     }
 
-    /**
-     * @param renderChannels actual data stride (4 from parse-hdr)
-     */
-    _toImageDataFloat(data: Float32Array, width: number, height: number, renderChannels: number, renderOptions: DeferredRenderOptions = {}): ImageData {
+    _toImageDataFloat(raw: HdrRaster, renderOptions: DeferredRenderOptions = {}): ImageData {
+        const { width, height, channels: renderChannels, rgbe, scales } = raw;
         this._lastRenderHistogram = null;
         this._lastRenderUsedWebGL = false;
         const settings = this.settingsManager.settings;
-        const isGammaMode = settings.normalization?.gammaMode || false;
 
         let stats = this._cachedStats;
         if (!stats && NormalizationHelper.needsStats(settings)) {
             // Calculate stats over RGB channels only (ignore alpha at index 3)
-            stats = ImageStatsCalculator.calculateFloatStats(data, width, height, renderChannels);
+            stats = raw.range ?? ImageStatsCalculator.calculateFloatStats(raw.data, width, height, renderChannels);
             this._cachedStats = stats;
             if (this.vscode) {
                 this.vscode.postMessage({ type: 'stats', value: stats });
             }
         }
         const nanColor = this._getNanColor(settings);
-        // Three-channel HDR renders on the GPU: the float RGB texture is uploaded
-        // packed as one channel three texels wide (see WebGL2FloatRenderer), which
-        // removed the driver's RGB->RGBA expansion that once made this upload
-        // slower than the whole CPU render. Other strides stay on the CPU.
-        const webglData: Float32Array | null = renderChannels === 3 ? data : null;
+        // A packed RGBE texture carries four bytes per pixel. The shader
+        // samples the same exponent table as the Rust float decoder.
+        const webglData = renderChannels === 3 ? rgbe ?? raw.data : null;
         if (webglData && renderOptions.targetCanvas && this._webglRenderer.canRender({
-            data: webglData,
+            data: webglData, rgbeScales: scales,
             width,
             height,
             channels: 3,
@@ -195,7 +210,7 @@ export class HdrProcessor {
             settings
         })) {
             const rendered = this._webglRenderer.render(renderOptions.targetCanvas, {
-                data: webglData,
+                data: webglData, rgbeScales: scales,
                 width,
                 height,
                 channels: 3,
@@ -208,7 +223,7 @@ export class HdrProcessor {
             });
             if (rendered) {
                 this._lastRenderUsedWebGL = true;
-                return renderOptions.placeholderImageData || new ImageData(width, height);
+                return renderOptions.placeholderImageData || new ImageData(1, 1);
             }
         }
 
@@ -218,7 +233,7 @@ export class HdrProcessor {
         };
 
         const imageData = ImageRenderer.render(
-            data,
+            raw.data,
             width,
             height,
             renderChannels,
@@ -237,15 +252,14 @@ export class HdrProcessor {
 
     getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
         if (!this._lastRaw) return '';
-        const { width, height, data, channels } = this._lastRaw;
-        if (width !== naturalWidth || height !== naturalHeight) return '';
+        const { width, height, channels, rgbe, scales } = this._lastRaw;
+        if (width !== naturalWidth || height !== naturalHeight ||
+            !Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= width || y >= height) return '';
 
-        const baseIdx = (y * width + x) * channels;
-        if (baseIdx < 0 || baseIdx + 2 >= data.length) return '';
-
-        const r = data[baseIdx];
-        const g = data[baseIdx + 1];
-        const b = data[baseIdx + 2];
+        const pixel = y * width + x;
+        const value = (channel: number) => rgbe && scales
+            ? Math.fround(rgbe[pixel * 4 + channel] * scales[rgbe[pixel * 4 + 3]])
+            : this._lastRaw!.data[pixel * channels + channel];
 
         const fmt = (v: number) => {
             if (Number.isNaN(v)) return 'NaN';
@@ -254,7 +268,7 @@ export class HdrProcessor {
             return parseFloat(v.toFixed(6)).toString();
         };
 
-        return `${fmt(r)} ${fmt(g)} ${fmt(b)}`;
+        return `${fmt(value(0))} ${fmt(value(1))} ${fmt(value(2))}`;
     }
 
     _postFormatInfo(width: number, height: number, channels: number, formatLabel: string) {
@@ -280,10 +294,10 @@ export class HdrProcessor {
 
     performDeferredRender(renderOptions: DeferredRenderOptions = {}): ImageData | null {
         if (!this._pendingRenderData) return null;
-        const { data, width, height, renderChannels } = this._pendingRenderData;
+        const raw = this._pendingRenderData;
         this._pendingRenderData = null;
         this._isInitialLoad = false;
-        const imageData = this._toImageDataFloat(data, width, height, renderChannels, renderOptions);
+        const imageData = this._toImageDataFloat(raw, renderOptions);
         if (this.vscode) {
             this.vscode.postMessage({ type: 'refresh-status' });
         }
@@ -292,7 +306,6 @@ export class HdrProcessor {
 
     renderWithSettings(renderOptions: DeferredRenderOptions = {}): ImageData | null {
         if (!this._lastRaw) return null;
-        const { width, height, data, channels } = this._lastRaw;
-        return this._toImageDataFloat(data, width, height, channels, renderOptions);
+        return this._toImageDataFloat(this._lastRaw, renderOptions);
     }
 }

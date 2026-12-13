@@ -2,12 +2,12 @@ import { imageRaster, type ActiveImage, type DecodedSnapshot } from './active-im
 import type { LayerInput } from './layer-manager';
 import { mirrorWhiteIsZero } from './white-is-zero.js';
 "use strict";
-import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
+import { NormalizationHelper, ImageRenderer, packRgb24 } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
 import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
-import { readResponseAsStream } from './tiff-stream-prefix.js';
-import { tryStripParallelDecode, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
+import { readResponseAsStream, tiffMetadataBytes } from './tiff-stream-prefix.js';
+import { decodeCompleteTiffStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
 import { openRemoteTiff } from './remote-tiff-source.js';
 import { PerfTrace } from './perf-trace.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
@@ -22,6 +22,7 @@ import { DecodeWorkerClient } from './decode-worker-client.js';
 import { findOmeXmlInTags, OmeBinaryOnly, OmeMetadata, parseOmeBinaryOnly, parseOmeXml, parseImageJLabels, parseImageJMetadata } from './ome-tiff.js';
 import { loadGeoTiff } from './lazy-vendor-loader.js';
 import { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax } from './tiff-format-utils.js';
+import { isPackedTiffRgb } from './native-tiff.js';
 import { finiteRange, mergeRanges } from './finite-range.js';
 export { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax } from './tiff-format-utils.js';
 
@@ -73,6 +74,26 @@ const STREAMED_TIFF_MIN_BYTES = 8 * 1024 * 1024;
 function pickTiffArrayCtor(sampleFormat: number | number[], bitsPerSample: number): Float32ArrayConstructor | Uint16ArrayConstructor | Uint8ArrayConstructor {
 	if (tiffNeedsFloatCarrier(sampleFormat, bitsPerSample)) { return Float32Array; }
 	return bitsPerSample > 8 ? Uint16Array : Uint8Array;
+}
+
+/** geotiff.js returns planes. A matching scalar plane is already the
+ * display raster. Signed or wide samples still need the wider carrier. */
+function displayRaster(
+	Carrier: ReturnType<typeof pickTiffArrayCtor>, rasters: ArrayLike<ArrayLike<number>>,
+	pixels: number, channels: number,
+) {
+	if (channels === 1) {
+		const plane = rasters[0];
+		if (plane instanceof Carrier && plane.length === pixels) { return plane; }
+		const data = new Carrier(pixels);
+		data.set(plane);
+		return data;
+	}
+	const data = new Carrier(pixels * channels);
+	for (let i = 0; i < pixels; i++) {
+		for (let c = 0; c < channels; c++) { data[i * channels + c] = rasters[c][i]; }
+	}
+	return data;
 }
 
 /**
@@ -139,7 +160,8 @@ export class TiffProcessor {
 
   get activeImage(): ActiveImage {
       return { stats: this._lastStatistics, histogram: this._lastRenderHistogram,
-          planar: this.rawTiffData?.rasters, page: this.rawTiffData?.ifd.pageIndex, pageCount: this.rawTiffData?.ifd.pageCount,
+          planar: this.rawTiffData?.rasters?.length ? this.rawTiffData.rasters : undefined,
+          page: this.rawTiffData?.ifd.pageIndex, pageCount: this.rawTiffData?.ifd.pageCount,
           raster: this.imageRaster(), readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'tiff' };
   }
   private imageRaster(): ActiveImage['raster'] {
@@ -380,6 +402,7 @@ export class TiffProcessor {
 	}
 
 	private _readCachedPagePixel(pageIndex: number, x: number, y: number): string | null {
+		if (!Number.isFinite(x) || !Number.isFinite(y)) { return null; }
 		const storedX = Math.floor(x);
 		const storedY = Math.floor(y);
 		let match: { key: string, region: CachedRegionSamples } | null = null;
@@ -589,6 +612,11 @@ export class TiffProcessor {
 		levelHint?: TiffLevelHint,
 	): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData, tiffData: any, decodeInfo: { engine: string, durationMs: number } }> {
 		const startTime = performance.now();
+		// Comparison loads and direct page requests can bypass resetForNewFile.
+		// A fast decoder may omit extrema, so discard the previous range first.
+		this._lastStatistics = null;
+		this._convertedFloatData = null;
+		this._lastWasmFailure = '';
 		this._lastRenderHistogram = null;
 		const loadSignal = this.loadSignal;
 		const remoteUrl = this.settingsManager.settings.remoteTiffUrl;
@@ -634,11 +662,11 @@ export class TiffProcessor {
 					const streamStart = performance.now();
 					const mainWasm = getWasmModuleSync() || await getWasmModule();
 					const decoded = mainWasm
-						? await tryStreamingStripParallelDecode(stream, mainWasm, () => warmup.releaseImageStream?.())
+						? await tryStreamingStripParallelDecode(stream, mainWasm)
 						: null;
 					streamed = decoded?.strips ?? null;
 					streamedPreview = decoded?.preview ?? null;
-					warmup.releaseImageStream?.();
+					warmup.releaseImageStream?.(decoded ? 'decoded' : undefined);
 					streamedMs = performance.now() - streamStart;
 					if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 				} else if (!warmup && src.startsWith('blob:') && this._sourceBufferSrc !== src) {
@@ -650,7 +678,7 @@ export class TiffProcessor {
 					if (response.body && total >= STREAMED_TIFF_MIN_BYTES) {
 						const local = readResponseAsStream(response.body, total);
 						const mainWasm = getWasmModuleSync() || await getWasmModule();
-						const decoded = mainWasm ? await tryStreamingStripParallelDecode(local.stream, mainWasm, () => {}) : null;
+						const decoded = mainWasm ? await tryStreamingStripParallelDecode(local.stream, mainWasm) : null;
 						streamedSource = await local.done;
 						streamedReadMs = performance.now() - readStart;
 						streamed = decoded?.strips ?? null;
@@ -664,11 +692,13 @@ export class TiffProcessor {
 				}
 			}
 			const speculative = pageIndex === 0
-				? await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'tiff')
+				? await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'tiff', streamed || streamedPreview ? streamedMs : 0)
 				: null;
 			const deferredToParallel = speculative?.ok && speculative.result?.deferToParallelTiff === true;
 			let bootstrapWasmResult: any = speculative?.ok && !deferredToParallel ? speculative.result : null;
-			if (deferredToParallel) {
+			if (streamed || streamedPreview) {
+				PerfTrace.note('decode-tiff-bootstrap', 'reused streamed decode');
+			} else if (deferredToParallel) {
 				PerfTrace.note('decode-tiff-bootstrap', `parallel route (${Number(speculative.result?.stripCount || 0)} strips)`);
 			}
 			// `buffer` IS the retained source (`this._sourceBuffer`), not a copy:
@@ -779,16 +809,17 @@ export class TiffProcessor {
 			// tiff_float_strip_plan returns nothing for any other shape -- and
 			// this returns null whenever the pool is unavailable or the file is
 			// too small to be worth it, leaving the normal route untouched.
-			// Only a trivially small file is rejected on size: a well-compressed
-			// TIFF can be 2MB and still hold 10M pixels, which is exactly the
-			// case the pool helps most. The real gates (strip count, pixel
-			// count) are applied against the plan inside tryStripParallelDecode.
-			if (!wasmResult && pageIndex === 0 && buffer.byteLength >= 512 * 1024) {
+			// A 26 MP TIFF can compress below 100 KiB. Honor the worker's
+			// plan and let the standalone viewer check decoded dimensions too.
+			if (!wasmResult && pageIndex === 0) {
 				try {
 					const mainWasm = getWasmModuleSync() || await getWasmModule();
 					// A streamed decode already checked, on its single IFD, what the
 					// level choice and preview gate below check on the whole file.
-					if (mainWasm && levelHint && !streamed && !streamedPreview) {
+					const metadata = mainWasm && !streamed && !streamedPreview
+						? await tiffMetadataBytes(new Uint8Array(buffer)) : null;
+					if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+					if (metadata && levelHint) {
 						// The plan below describes PAGE 0, so a pyramidal file
 						// whose best level is an overview must not take this
 						// path — it would decode the full-resolution page in
@@ -796,13 +827,13 @@ export class TiffProcessor {
 						// here costs an IFD walk (about 2 ms on a 40 MB file) on
 						// a module this branch has already loaded; a file with
 						// no pyramid falls straight through.
-						const chosen = this._chooseOpenLevel(mainWasm, buffer, levelHint);
+						const chosen = this._chooseOpenLevel(mainWasm, metadata, levelHint);
 						if (chosen > 0) {
 							pageIndex = chosen;
 							this.pageIndex = chosen;
 						}
 					}
-					const previewReduction = streamed || !mainWasm ? 0 : streamedPreview ? 1 : Number(mainWasm.tiff_preview_reduction?.(new Uint8Array(buffer)) || 0);
+					const previewReduction = streamed || !mainWasm ? 0 : streamedPreview ? 1 : Number(mainWasm.tiff_preview_reduction?.(metadata) || 0);
 					if (mainWasm && pageIndex === 0 && previewReduction > 0) {
 						// Too large to display whole: the bounded preview (page 1 of
 						// the generated pyramid), decoded across the pool rather than
@@ -824,33 +855,14 @@ export class TiffProcessor {
 					}
 					if (mainWasm && pageIndex === 0 && previewReduction === 0) {
 						const parallelStart = performance.now() - streamedMs;
-						const parallel = streamed ?? await tryStripParallelDecode(buffer, mainWasm);
+						const decoded = streamed ?? await decodeCompleteTiffStrips(buffer, metadata!, mainWasm);
 						if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
-						if (parallel) {
-							// renderTiff still needs per-channel planes: it takes the
-							// channel count from rasters.length and scans them for
-							// non-finite samples. The planes use the SAME carrier type
-							// as the interleaved buffer so that
-							// `canUseStoredInterleaved` holds and the interleaved copy
-							// is used directly rather than rebuilt (~213ms on a
-							// 5120x5120 RGB8 image).
-							const pixelCount = parallel.width * parallel.height;
-							const Carrier = (parallel.data as any).constructor as
-								{ new(length: number): Float32Array | Uint16Array | Uint8Array };
-							const rasters: any[] = [];
-							if (parallel.channels === 1) {
-								rasters.push(parallel.data);
-							} else if (parallel.planes?.length === parallel.channels) {
-								rasters.push(...parallel.planes);
-							} else {
-								for (let c = 0; c < parallel.channels; c++) {
-									const channel = new Carrier(pixelCount);
-									for (let i = 0; i < pixelCount; i++) {
-										channel[i] = parallel.data[i * parallel.channels + c];
-									}
-									rasters.push(channel);
-								}
-							}
+						if (decoded && 'rasters' in decoded) {
+							wasmResult = decoded;
+							decodeInfo = { engine: decoded.decodedWith, durationMs: performance.now() - parallelStart };
+							PerfTrace.mark('decode-wasm-local');
+						} else if (decoded && 'workers' in decoded) {
+							const parallel = decoded;
 							wasmResult = {
 								pageIndex: 0,
 								pageCount: parallel.pageCount,
@@ -872,7 +884,7 @@ export class TiffProcessor {
 								tileCount: parallel.tileCount,
 								directDecode: true,
 								data: parallel.data,
-								rasters,
+								rasters: parallel.planes,
 								min: parallel.min,
 								max: parallel.max,
 								allTagsJson: parallel.allTagsJson,
@@ -906,6 +918,7 @@ export class TiffProcessor {
 			// Rust/WASM decoder can decode these images like any other RGB TIFF.
 			const workerBooting = !wasmResult ? this.decodeWorker?.whenBooting?.() : null;
 			if (workerBooting) { await workerBooting; }
+			loadSignal?.throwIfAborted();
 			if (!wasmResult && this.decodeWorker?.canDecode('tiff')) {
 				const workerStart = performance.now();
 				const workerResponse = await this.decodeWorker.decode('tiff', buffer.slice(0), { pageIndex });
@@ -996,6 +1009,7 @@ export class TiffProcessor {
 				}
 			}
 
+			loadSignal?.throwIfAborted();
 			if (wasmResult) {
 				try {
 					this.pageIndex = Number(wasmResult.pageIndex ?? pageIndex);
@@ -1011,7 +1025,12 @@ export class TiffProcessor {
 					// Per-channel rasters: the worker already deinterleaved them
 					// off-thread; the local WASM path deinterleaves here.
 					let rasters: Array<Float32Array | Uint16Array | Uint8Array>;
-					if (wasmResult.rasters) {
+					if (isPackedTiffRgb(samplesPerPixel, wasmResult.photometricInterpretation, sampleFormat, bitsPerSample)
+						&& (wasmResult.data instanceof Uint8Array || wasmResult.data instanceof Uint16Array)) {
+						// No duplicate channel buffers. The histogram, renderer and picker
+						// all accept the same interleaved RGB samples.
+						rasters = [];
+					} else if (wasmResult.rasters) {
 						rasters = wasmResult.rasters;
 					} else if (samplesPerPixel === 1) {
 						rasters = [wasmResult.data];
@@ -1125,7 +1144,7 @@ export class TiffProcessor {
 						const canvas = document.createElement('canvas');
 						canvas.width = width;
 						canvas.height = height;
-						const placeholderImageData = new ImageData(width, height);
+						const placeholderImageData = new ImageData(1, 1);
 						return { canvas, imageData: placeholderImageData, tiffData: this.rawTiffData, decodeInfo: decodeInfo as { engine: string, durationMs: number } };
 					}
 
@@ -1172,13 +1191,16 @@ export class TiffProcessor {
 					? `${this._lastWasmFailure} (the geotiff.js fallback also failed: ${fallbackError instanceof Error ? fallbackError.message : fallbackError})`
 					: String(fallbackError instanceof Error ? fallbackError.message : fallbackError));
 			}
-			this.pageCount = Math.max(1, await tiff.getImageCount());
+			const pageCount = Math.max(1, await tiff.getImageCount());
+			loadSignal?.throwIfAborted();
+			this.pageCount = pageCount;
 			if (pageIndex < 0 || pageIndex >= this.pageCount) {
 				throw new Error(`TIFF page index ${pageIndex} is out of range (page count: ${this.pageCount})`);
 			}
 			this.pageIndex = pageIndex;
 			const image = await tiff.getImage(pageIndex);
 			const firstImage = pageIndex === 0 ? image : await tiff.getImage(0);
+			loadSignal?.throwIfAborted();
 			const firstDescription = String(firstImage?.fileDirectory?.ImageDescription || '');
 			this._setOmeXml(firstDescription);
 			const sampleFormat = image.getSampleFormat();
@@ -1199,7 +1221,8 @@ export class TiffProcessor {
 			canvas.width = width;
 			canvas.height = height;
 
-			const rasters = await image.readRasters();
+			const rasters = await image.readRasters({ signal: loadSignal });
+			loadSignal?.throwIfAborted();
 			const decodeTime = performance.now() - decodeStart;
 			decodeInfo = {
 				engine: use24BitMode ? 'geotiff.js (main thread, 24-bit mode)' : 'geotiff.js (main thread)',
@@ -1213,19 +1236,7 @@ export class TiffProcessor {
 
 			// Choose the correct typed array based on sample format and bits per sample
 			const ArrayCtor = pickTiffArrayCtor(sampleFormat, bitsPerSample);
-			const data = new ArrayCtor(width * height * samplesPerPixel);
-
-			// Store data properly based on samples per pixel
-			if (samplesPerPixel === 1) {
-				data.set(rasters[0]);
-			} else {
-				// Interleave the data: RGBRGBRGB...
-				for (let i = 0; i < rasters[0].length; i++) {
-					for (let j = 0; j < samplesPerPixel; j++) {
-						data[i * samplesPerPixel + j] = rasters[j][i];
-					}
-				}
-			}
+			const data = displayRaster(ArrayCtor, rasters, width * height, samplesPerPixel);
 			PerfTrace.mark('interleave-raw');
 
 			// Store TIFF data for pixel inspection and re-rendering
@@ -1291,7 +1302,7 @@ export class TiffProcessor {
 				});
 
 				// Return placeholder - actual rendering happens when settings update
-				const placeholderImageData = new ImageData(width, height);
+				const placeholderImageData = new ImageData(1, 1);
 				return { canvas, imageData: placeholderImageData, tiffData: this.rawTiffData, decodeInfo };
 			}
 
@@ -1317,15 +1328,32 @@ export class TiffProcessor {
 		levelHint: TiffLevelHint | undefined,
 		startTime: number,
 	): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData, tiffData: any, decodeInfo: { engine: string, durationMs: number } }> {
+		const signal = this.loadSignal;
 		const GeoTIFF = await loadGeoTiff();
+		signal?.throwIfAborted();
 		if (this._remoteTiffUrl !== url || !this._remoteTiff) {
 			this.displayBand = 0;
 			this.displayRgbBands = null;
 			this._clearRegionSampleCache();
 			this._remoteDecodePool?.destroy?.();
-			await this._remoteTiff?.close?.();
-			this._lastStatistics = null;
-			this._remoteTiff = await openRemoteTiff(url, GeoTIFF, getWasmModuleSync() || await getWasmModule(), this.loadSignal);
+			this._remoteDecodePool = null;
+			const previous = this._remoteTiff;
+			this._remoteTiff = null;
+			this._remoteTiffUrl = null;
+			await previous?.close?.();
+			const wasm = getWasmModuleSync() || await getWasmModule();
+			signal?.throwIfAborted();
+			const source = await openRemoteTiff(url, GeoTIFF, wasm, signal);
+			try {
+				signal?.throwIfAborted();
+				const directory = await this._buildRemotePageDirectory(source, signal);
+				signal?.throwIfAborted();
+				this.pageDirectory = directory;
+			} catch (error) {
+				await source.close?.();
+				throw error;
+			}
+			this._remoteTiff = source;
 			this._remoteTiffUrl = url;
 			// geotiff.js's browser bundle creates blob-backed decoder workers;
 			// network stays range-backed while decompression stays off the UI.
@@ -1336,12 +1364,13 @@ export class TiffProcessor {
 			this._sourceBufferSrc = null;
 			this._regionSourceGeneration++;
 			this._regionWorkerPrimed = false;
-			this.pageDirectory = await this._buildRemotePageDirectory(this._remoteTiff);
 		}
 
 		const tiff = this._remoteTiff;
-		tiff.setLoadSignal?.(this.loadSignal);
-		this.pageCount = Math.max(1, await tiff.getImageCount());
+		tiff.setLoadSignal?.(signal);
+		const pageCount = Math.max(1, await tiff.getImageCount());
+		signal?.throwIfAborted();
+		this.pageCount = pageCount;
 		if (levelHint && pageIndex === 0 && this.pageDirectory.length > 1) {
 			const canDisplay = (width: number, height: number) =>
 				width <= levelHint.maxAxis && height <= levelHint.maxAxis
@@ -1359,6 +1388,7 @@ export class TiffProcessor {
 		const decodeStart = performance.now();
 		const image = await tiff.getImage(pageIndex);
 		const firstImage = pageIndex === 0 ? image : await tiff.getImage(0);
+		signal?.throwIfAborted();
 		this._setOmeXml(String(firstImage?.fileDirectory?.ImageDescription || ''));
 		const width = image.getWidth();
 		const height = image.getHeight();
@@ -1368,7 +1398,8 @@ export class TiffProcessor {
 		const progressiveRemote = !!levelHint && width * height > levelHint.pixelBudget;
 		const rasters = progressiveRemote
 			? null
-			: await this._readRemoteRasters(image, { signal: this.loadSignal });
+			: await this._readRemoteRasters(image, { signal });
+		signal?.throwIfAborted();
 		const decodeInfo = {
 			engine: 'geotiff.js (HTTP ranges)',
 			durationMs: performance.now() - decodeStart,
@@ -1380,16 +1411,8 @@ export class TiffProcessor {
 		const samplesPerPixel = image.getSamplesPerPixel();
 		const bitsPerSample = image.getBitsPerSample();
 		const ArrayCtor = pickTiffArrayCtor(sampleFormat, bitsPerSample);
-		const data = progressiveRemote ? new ArrayCtor(0) : new ArrayCtor(width * height * samplesPerPixel);
-		if (!progressiveRemote && samplesPerPixel === 1) {
-			data.set(rasters[0]);
-		} else if (!progressiveRemote) {
-			for (let i = 0; i < rasters[0].length; i++) {
-				for (let sample = 0; sample < samplesPerPixel; sample++) {
-					data[i * samplesPerPixel + sample] = rasters[sample][i];
-				}
-			}
-		}
+		const data = progressiveRemote ? new ArrayCtor(0)
+			: displayRaster(ArrayCtor, rasters, width * height, samplesPerPixel);
 
 		const fileDir = image.fileDirectory || {};
 		this.rawTiffData = {
@@ -1463,7 +1486,7 @@ export class TiffProcessor {
 				canvas,
 				// Do not allocate a second full-overview RGBA placeholder while the
 				// canvas itself is waiting for its first progressively decoded block.
-				imageData: progressiveRemote ? new ImageData(1, 1) : new ImageData(width, height),
+				imageData: new ImageData(1, 1),
 				tiffData: this.rawTiffData,
 				decodeInfo,
 			};
@@ -1478,11 +1501,12 @@ export class TiffProcessor {
 		return { canvas, imageData, tiffData: this.rawTiffData, decodeInfo };
 	}
 
-	private async _buildRemotePageDirectory(tiff: any): Promise<TiffPageEntry[]> {
+	private async _buildRemotePageDirectory(tiff: any, signal?: AbortSignal): Promise<TiffPageEntry[]> {
 		const count = Math.max(1, await tiff.getImageCount());
 		const entries: TiffPageEntry[] = [];
 		let parent: TiffPageEntry | null = null;
 		for (let index = 0; index < count; index++) {
+			signal?.throwIfAborted();
 			const image = await tiff.getImage(index);
 			const width = Number(image.getWidth());
 			const height = Number(image.getHeight());
@@ -1520,11 +1544,13 @@ export class TiffProcessor {
 	}
 
 	private async _readRemoteRasters(image: any, options: Record<string, any>): Promise<any> {
-		if (this._remoteDecodePool) {
+		const pool = this._remoteDecodePool;
+		if (pool) {
 			try {
-				return await image.readRasters({ ...options, pool: this._remoteDecodePool });
+				return await image.readRasters({ ...options, pool });
 			} catch (error) {
-				if ((error as any)?.name === 'AbortError') { throw error; }
+				options.signal?.throwIfAborted();
+				if ((error as any)?.name === 'AbortError' || this._remoteDecodePool !== pool) { throw error; }
 				console.warn('[TiffProcessor] Remote decode pool unavailable; decoding fetched blocks locally:', error);
 				this._remoteDecodePool.destroy?.();
 				this._remoteDecodePool = null;
@@ -1582,7 +1608,8 @@ export class TiffProcessor {
 			? (sampleFormat[selectedBand] ?? sampleFormat[0])
 			: sampleFormat;
 		PerfTrace.mark('raster-copy-skipped');
-		const channels = rastersCopy.length;
+		const packedRgb = rastersCopy.length === 0 ? this.rawTiffData?.data : undefined;
+		const channels = packedRgb ? 3 : rastersCopy.length;
 
 		const showNorm = Array.isArray(renderSampleFormat) ? renderSampleFormat.includes(3) : renderSampleFormat === 3;
 		// Signed integer samples and wide (>16-bit) unsigned integer samples are
@@ -1599,7 +1626,7 @@ export class TiffProcessor {
 		// every plane is a genuine integer typed array, no element can be
 		// non-finite, so the scan is guaranteed to find nothing: skip it rather
 		// than walk every sample (54ms on a 5120x5120 RGB8 image).
-		const allIntegerCarriers = rastersCopy.length > 0 && rastersCopy.every(
+		const allIntegerCarriers = !!packedRgb || rastersCopy.length > 0 && rastersCopy.every(
 			(plane: any) => ArrayBuffer.isView(plane)
 				&& !(plane instanceof Float32Array)
 				&& !(plane instanceof Float64Array));
@@ -1625,93 +1652,37 @@ export class TiffProcessor {
 			this._lastStatistics = null;
 		}
 		let stats: Stats | null = this._lastStatistics;
-		const isGammaMode = settings.normalization?.gammaMode || false;
 		// GDAL_NODATA sentinel (e.g. -32768), if the file declares one — excluded
 		// from auto-normalize stats below so it can't drag the visible range down
 		// to a value that never actually appears in the rendered image.
 		const nodata = this._gdalNodata;
 
 		if (!stats && NormalizationHelper.needsStats(settings)) {
-			if (isFloat) {
-				// Use centralized float stats calculator
-				// We need to interleave data for the calculator if it's planar
-				// But ImageStatsCalculator expects interleaved data or we can pass rasters?
-				// ImageStatsCalculator expects a single data array (interleaved).
-				// TIFF rasters are separate arrays (planar).
-				// We need to combine them or update ImageStatsCalculator to handle planar.
-				// Actually, let's just use the existing logic for now but simplified, OR
-				// create a temporary interleaved buffer? That's expensive.
-				// Better: Use a helper that handles planar data or just loop here.
-
-				// Wait, ImageStatsCalculator.calculateFloatStats takes (data, width, height, channels).
-				// If data is planar (array of arrays), it won't work.
-				// Let's check ImageStatsCalculator implementation.
-
-				// It assumes interleaved.
-				// For TIFF, we might want to keep the local stats calculation for now to avoid copying data,
-				// OR update ImageStatsCalculator to support planar data.
-				// Given the performance focus, let's keep local stats calculation for TIFF planar data
-				// but use the same logic structure.
-
-				let min = Infinity;
-				let max = -Infinity;
-
-				// Use the first 3 channels to determine the image stats
-				if (settings.rgbAs24BitGrayscale && rastersCopy.length >= 3) {
-					// Calculate min/max of combined 24-bit values
-					const r0 = rastersCopy[0];
-					const r1 = rastersCopy[1];
-					const r2 = rastersCopy[2];
-					for (let j = 0; j < rastersCopy[0].length; j++) {
-						const rv = r0[j], gv = r1[j], bv = r2[j];
-						const r = (rv === rv && rv !== Infinity && rv !== -Infinity) ? Math.round(Math.max(0, Math.min(255, rv))) : 0;
-						const g = (gv === gv && gv !== Infinity && gv !== -Infinity) ? Math.round(Math.max(0, Math.min(255, gv))) : 0;
-						const b = (bv === bv && bv !== Infinity && bv !== -Infinity) ? Math.round(Math.max(0, Math.min(255, bv))) : 0;
-						const combined24bit = (r << 16) | (g << 8) | b;
-						if (combined24bit < min) min = combined24bit;
-						if (combined24bit > max) max = combined24bit;
-					}
-				} else {
-					// Normal mode: use individual channel values. channels === 2
-					// is gray+alpha: scan only the gray raster (index 0), not
-					// alpha, so it doesn't skew the normalization range.
-					const scanChannels = rastersCopy.length === 2 ? 1 : Math.min(rastersCopy.length, 3);
-					const planeRanges = [];
-					for (let i = 0; i < scanChannels; i++) {
-						planeRanges.push(finiteRange(rastersCopy[i], nodata));
-					}
-					({ min, max } = mergeRanges(planeRanges));
+			if (currentRgb24Mode && channels >= 3) {
+				const sixteenBit = (packedRgb ?? rastersCopy[0]) instanceof Uint16Array;
+				const byte = (value: number) => Number.isFinite(value) ? Math.round(Math.max(0, Math.min(255, value))) : 0;
+				let min = Infinity, max = -Infinity;
+				for (let i = 0; i < width * height; i++) {
+					const r = packedRgb ? packedRgb[3 * i] : rastersCopy[0][i];
+					const g = packedRgb ? packedRgb[3 * i + 1] : rastersCopy[1][i];
+					const b = packedRgb ? packedRgb[3 * i + 2] : rastersCopy[2][i];
+					if (r === nodata || g === nodata || b === nodata ||
+						!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) { continue; }
+					const combined = isFloat ? packRgb24(byte(r), byte(g), byte(b), false) : packRgb24(r, g, b, sixteenBit);
+					if (combined < min) { min = combined; }
+					if (combined > max) { max = combined; }
 				}
 				stats = { min, max };
+			} else if (packedRgb) {
+				stats = finiteRange(packedRgb, nodata);
 			} else {
-				// Integer stats
-				// Similar logic for integer
-				let min = Infinity;
-				let max = -Infinity;
-
-				if (settings.rgbAs24BitGrayscale && rastersCopy.length >= 3) {
-					// Same 24-bit logic
-					const r0 = rastersCopy[0];
-					const r1 = rastersCopy[1];
-					const r2 = rastersCopy[2];
-					for (let j = 0; j < rastersCopy[0].length; j++) {
-						const r = Math.round(Math.max(0, Math.min(255, r0[j])));
-						const g = Math.round(Math.max(0, Math.min(255, r1[j])));
-						const b = Math.round(Math.max(0, Math.min(255, r2[j])));
-						const combined24bit = (r << 16) | (g << 8) | b;
-						if (combined24bit < min) min = combined24bit;
-						if (combined24bit > max) max = combined24bit;
-					}
-				} else {
-					// channels === 2 is gray+alpha: scan only the gray raster.
-					const scanChannels = rastersCopy.length === 2 ? 1 : Math.min(rastersCopy.length, 3);
-					const planeRanges = [];
-					for (let i = 0; i < scanChannels; i++) {
-						planeRanges.push(finiteRange(rastersCopy[i], nodata));
-					}
-					({ min, max } = mergeRanges(planeRanges));
+				// Gray+alpha and RGBA exclude alpha from normalization.
+				const scanChannels = channels === 2 ? 1 : Math.min(channels, 3);
+				const planeRanges = [];
+				for (let i = 0; i < scanChannels; i++) {
+					planeRanges.push(finiteRange(rastersCopy[i], nodata));
 				}
-				stats = { min, max };
+				stats = mergeRanges(planeRanges);
 			}
 
 			this._lastStatistics = stats;
@@ -1726,10 +1697,7 @@ export class TiffProcessor {
 
 		const nanColor = this._getNanColor(settings);
 
-		// Prepare data for ImageRenderer
-		// ImageRenderer expects interleaved data. TIFF rasters are planar.
-		// We MUST interleave the data before passing to ImageRenderer.
-		// This is a necessary step for centralization.
+		// Reuse the interleaved samples unless the display selects different bands.
 
 		let interleavedData: Float32Array | Uint16Array | Uint8Array;
 		const len = width * height;
@@ -1794,7 +1762,8 @@ export class TiffProcessor {
 		// array alone would make ImageRenderer assume 65535 for any Uint16Array,
 		// but a 12-bit image's full range is 4095 (and signed data rides in a
 		// Float32Array with an integer typeMax).
-		const typeMax = tiffTypeMax(renderSampleFormat, bitsPerSample);
+		const typeMax = currentRgb24Mode && channels >= 3 && !isFloat
+			? 0xffffff : tiffTypeMax(renderSampleFormat, bitsPerSample);
 		const options: RenderOptions = {
 			nanColor: nanColor,
 			rgbAs24BitGrayscale: settings.rgbAs24BitGrayscale,
@@ -1837,7 +1806,7 @@ export class TiffProcessor {
 			if (rendered) {
 				this._lastRenderUsedWebGL = true;
 				this._lastRenderHistogram = null;
-				return renderOptions.placeholderImageData || new ImageData(width, height);
+				return renderOptions.placeholderImageData || new ImageData(1, 1);
 			}
 		}
 
@@ -1860,11 +1829,11 @@ export class TiffProcessor {
 	 * already-initialized module. 0 means "the file as it is" — no pyramid, or
 	 * one whose full resolution is the right thing to show.
 	 */
-	_chooseOpenLevel(wasm: any, buffer: ArrayBuffer, hint: TiffLevelHint): number {
+	_chooseOpenLevel(wasm: any, metadata: Uint8Array, hint: TiffLevelHint): number {
 		if (typeof wasm?.tiff_page_directory !== 'function') { return 0; }
 		let directory: TiffPageEntry[] = [];
 		try {
-			directory = parsePageDirectory(wasm.tiff_page_directory(new Uint8Array(buffer)));
+			directory = parsePageDirectory(wasm.tiff_page_directory(metadata));
 		} catch {
 			return 0;
 		}
@@ -1901,32 +1870,17 @@ export class TiffProcessor {
 	async readStoredPixel(x: number, y: number): Promise<string | null> {
 		if (!this._sourceBuffer && !this._remoteTiff) { return null; }
 		const current = this.pageDirectory.find(entry => entry.index === this.pageIndex);
-		const reduction = current && current.reduction > 1 ? current.reduction : 1;
-		if (reduction === 1) { return null; }
-		const page = current?.parent ?? 0;
-
-		try {
-			// The centre of the block of stored pixels this display pixel
-			// stands for, rather than its corner: at 1/8 the corner is one of
-			// 64 stored values, and the middle is the least arbitrary of them.
-			const storedX = Math.floor(x * reduction + reduction / 2);
-			const storedY = Math.floor(y * reduction + reduction / 2);
-			const region = await this._decodeRegionRaw(page, {
-				x: storedX, y: storedY, width: 1, height: 1,
-			});
-			if (!region) { return null; }
-			const samples = Array.from(region.data as Float32Array) as number[];
-			if (!samples.length) { return null; }
-			const declared = this._formatDeclaredSamples(samples);
-			if (declared !== null) { return declared; }
-			const sampleFormat = Number(region.sampleFormat ?? this.rawTiffData?.ifd?.t339);
-			return samples
-				.map(value => sampleFormat === 3 ? value.toPrecision(4) : String(value))
-				.join(' ');
-		} catch {
-			// Includes the deliberate "this layout is decoded whole" refusal.
-			return null;
-		}
+		if (!current || current.reduction <= 1 || !Number.isFinite(x) || !Number.isFinite(y)
+			|| x < 0 || y < 0 || x >= current.width || y >= current.height) { return null; }
+		const full = this.pageDirectory.find(entry => entry.index === (current.parent ?? 0));
+		if (!full) { return null; }
+		// Choose the centre of the represented block. A partial final block
+		// can be narrower than half the reduction, even just one pixel.
+		const centre = (coord: number, extent: number) => {
+			const first = Math.floor(coord) * current.reduction;
+			return Math.floor(first + Math.min(current.reduction, extent - first) / 2);
+		};
+		return this.readFullResolutionPixel(centre(x, full.width), centre(y, full.height));
 	}
 
 	/** Exact full-resolution value for a stable pyramid-scene coordinate. */
@@ -1935,6 +1889,10 @@ export class TiffProcessor {
 		const page = current?.parent ?? this.pageIndex;
 		const storedX = Math.floor(x);
 		const storedY = Math.floor(y);
+		const full = this.pageDirectory.find(entry => entry.index === page);
+		if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 ||
+			(full && (storedX >= full.width || storedY >= full.height))) { return null; }
+		const generation = this._regionSourceGeneration;
 		const cached = this.readCachedFullResolutionPixel(storedX, storedY);
 		if (cached !== null) { return cached; }
 		try {
@@ -1942,7 +1900,6 @@ export class TiffProcessor {
 			// pixel. Keep that work: one first read can then serve every following
 			// mouse position in the same tile synchronously. Very wide strips stay
 			// on the 1x1 path so inspection cannot allocate an enormous band.
-			const full = this.pageDirectory.find(entry => entry.index === page);
 			const blockWidth = Math.max(1, Number(full?.blockWidth || 1));
 			const blockHeight = Math.max(1, Number(full?.blockHeight || 1));
 			const cacheWholeBlock = blockWidth * blockHeight * Math.max(1, Number(full?.samplesPerPixel || 1)) <= 2_000_000;
@@ -1953,11 +1910,14 @@ export class TiffProcessor {
 				height: Math.min(blockHeight, Math.max(1, Number(full?.height || storedY + 1) - Math.floor(storedY / blockHeight) * blockHeight)),
 			} : { x: storedX, y: storedY, width: 1, height: 1 };
 			const region = await this._decodeRegionRaw(page, rect);
-			if (!region?.data?.length) { return null; }
+			if (generation !== this._regionSourceGeneration || !region?.data?.length) { return null; }
 			this._cacheRegionSamples(page, rect.x, rect.y, region);
 			const retained = this.readCachedFullResolutionPixel(storedX, storedY);
 			if (retained !== null) { return retained; }
-			const samples = Array.from(region.data as Float32Array) as number[];
+			// A block too large for the cache still has a precise pixel offset.
+			const offset = ((storedY - rect.y) * region.width + storedX - rect.x) * region.channels;
+			const samples = Array.from((region.data as Float32Array).subarray(offset, offset + region.channels));
+			if (samples.length !== region.channels) { return null; }
 			const declared = this._formatDeclaredSamples(samples);
 			if (declared !== null) { return declared; }
 			const sampleFormat = Number(region.sampleFormat ?? this.rawTiffData?.ifd?.t339);
@@ -2300,37 +2260,16 @@ export class TiffProcessor {
 
 			return `${formatSample(gray)} ${extraLabel}:${formatSample(alpha)}`;
 		} else if (samples >= 3) {
-			// Integers stay plain integer strings; zero-padding is only safe for
-			// unsigned values (padStart would mangle a negative like -5 to "0-5").
-			const formatSample = (value: number) =>
-				format === 3 ? value.toPrecision(4) : (format === 2 ? value.toString() : value.toString().padStart(3, '0'));
-			const values = [];
-			if (planarConfig === 2) { // Planar data
-				const planeSize = naturalWidth * naturalHeight;
-				for (let i = 0; i < samples; i++) {
-					values.push(formatSample(data[pixelIndex + i * planeSize]));
-				}
-			} else { // Interleaved data
-				for (let i = 0; i < samples; i++) {
-					values.push(formatSample(data[pixelIndex * samples + i]));
-				}
+			if (settings.rgbAs24BitGrayscale) {
+				const byte = (value: number) => Math.round(Math.max(0, Math.min(255, value)));
+				const [r, g, b] = rawSamples;
+				const combined = data instanceof Float32Array
+					? packRgb24(byte(r), byte(g), byte(b), false)
+					: packRgb24(r, g, b, data instanceof Uint16Array);
+				return (combined / (settings.scale24BitFactor || 1000)).toFixed(3);
 			}
-
-			// If RGB as 24-bit grayscale is enabled, show combined value
-			if (settings.rgbAs24BitGrayscale && samples >= 3) {
-				// Convert string values back to numbers for calculation
-				const r = parseInt(values[0]);
-				const g = parseInt(values[1]);
-				const b = parseInt(values[2]);
-				// Combine into 24-bit value: (R << 16) | (G << 8) | B
-				const combined24bit = (r << 16) | (g << 8) | b;
-
-				// Apply scale factor for display
-				const scaleFactor = settings.scale24BitFactor || 1000;
-				const scaledValue = (combined24bit / scaleFactor).toFixed(3);
-
-				return scaledValue;
-			}
+			const values = rawSamples.map(value =>
+				format === 3 ? value.toPrecision(4) : (format === 2 ? value.toString() : value.toString().padStart(3, '0')));
 
 			if (format === 3) {
 				return values.join(' ');

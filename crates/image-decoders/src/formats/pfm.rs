@@ -11,7 +11,7 @@ use crate::DecodedArray;
 
 /// Read one line the same way the TS `readLine` closure does: skip leading
 /// CR/LF, read up to the next CR/LF, trim trailing space/tab, `.trim()` the
-/// result, then skip trailing CR/LF.
+/// result, then consume one line ending.
 fn read_line(bytes: &[u8], offset: &mut usize) -> String {
     while *offset < bytes.len() && (bytes[*offset] == 10 || bytes[*offset] == 13) {
         *offset += 1;
@@ -26,7 +26,11 @@ fn read_line(bytes: &[u8], offset: &mut usize) -> String {
     }
     let line: String = bytes[start..end].iter().map(|&b| b as char).collect();
     let trimmed = line.trim().to_string();
-    while *offset < bytes.len() && (bytes[*offset] == 10 || bytes[*offset] == 13) {
+    // The next byte may be the first binary sample, including 0x0a or
+    // 0x0d. Further blank lines are skipped at the start of the next read.
+    if bytes[*offset..].starts_with(b"\r\n") {
+        *offset += 2;
+    } else if *offset < bytes.len() {
         *offset += 1;
     }
     trimmed
@@ -164,8 +168,9 @@ pub(crate) fn decode_pfm_impl(
     if width <= 0 || height <= 0 {
         return Err(DecodeError::new("Invalid PFM dimensions"));
     }
-    let width = width as usize;
-    let height = height as usize;
+    let invalid_dimensions = || DecodeError::new("Invalid PFM dimensions");
+    let width = u32::try_from(width).map_err(|_| invalid_dimensions())? as usize;
+    let height = u32::try_from(height).map_err(|_| invalid_dimensions())? as usize;
 
     let mut scale_line = read_line(data, &mut offset);
     while scale_line.starts_with('#') || scale_line.is_empty() {
@@ -179,14 +184,16 @@ pub(crate) fn decode_pfm_impl(
     let little_endian = scale < 0.0;
 
     let channels: usize = if magic == "PF" { 3 } else { 1 };
-    let values_per_row = width * channels;
-    let pixels = width * height;
-    let mut out = vec![0f32; pixels * channels];
-
-    let raster_bytes = out.len().saturating_mul(4);
-    let source = data
-        .get(offset..offset.saturating_add(raster_bytes))
+    let values_per_row = width.checked_mul(channels).ok_or_else(invalid_dimensions)?;
+    let samples = values_per_row
+        .checked_mul(height)
+        .ok_or_else(invalid_dimensions)?;
+    let raster_bytes = samples.checked_mul(4).ok_or_else(invalid_dimensions)?;
+    // Validate the declared raster against the file before allocating output.
+    let source = data[offset..]
+        .get(..raster_bytes)
         .ok_or_else(|| DecodeError::new("PFM: unexpected end of data while reading samples"))?;
+    let mut out = vec![0f32; samples];
     let native_endian = little_endian == cfg!(target_endian = "little");
 
     if native_endian && top_down {

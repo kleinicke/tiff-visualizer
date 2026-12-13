@@ -1,10 +1,19 @@
 "use strict";
 
+import { finiteRange } from './finite-range.js';
 import { PerfTrace } from './perf-trace.js';
 import { getColormapLut } from './colormaps.js';
 import { demosaicPlane, extractView, shouldDebayer } from './debayer.js';
 import type { ImageSettings } from './settings-manager.js';
 import type { RenderOptions } from './types.js';
+
+/** Convert unsigned RGB samples into the depth code used by the RGB24 shader. */
+export function packRgb24(r: number, g: number, b: number, sixteenBit: boolean): number {
+    if (sixteenBit) {
+        return (Math.round(r / 257) << 16) | (Math.round(g / 257) << 8) | Math.round(b / 257);
+    }
+    return (r << 16) | (g << 8) | b;
+}
 
 /**
  * Helper class for normalization, gamma, and brightness corrections.
@@ -220,13 +229,14 @@ export class ImageStatsCalculator {
         let maxVal = -Infinity;
 
         const len = width * height;
-        if (channels === 1) {
-            for (let i = 0; i < len; i++) {
+        if (channels === 1 || channels === 3) {
+            // Ordered comparisons ignore NaN. Only a new extreme can be
+            // infinite, so ordinary samples need no separate finite check.
+            const end = len * channels;
+            for (let i = 0; i < end; i++) {
                 const val = data[i];
-                if (val === val && val !== Infinity && val !== -Infinity) {
-                    if (val < minVal) minVal = val;
-                    if (val > maxVal) maxVal = val;
-                }
+                if (val < minVal && val !== -Infinity) minVal = val;
+                if (val > maxVal && val !== Infinity) maxVal = val;
             }
         } else {
             // channels === 2 is gray+alpha: scan only the gray sample (channel
@@ -265,12 +275,18 @@ export class ImageStatsCalculator {
 
         const len = width * height;
         if (rgbAs24Bit && channels >= 3) {
+            const sixteenBit = data instanceof Uint16Array;
             for (let i = 0; i < len; i++) {
                 const idx = i * channels;
-                const val24 = (data[idx] << 16) | (data[idx + 1] << 8) | data[idx + 2];
+                const val24 = packRgb24(data[idx], data[idx + 1], data[idx + 2], sixteenBit);
                 if (val24 < minVal) minVal = val24;
                 if (val24 > maxVal) maxVal = val24;
             }
+        } else if ((channels === 1 || channels === 3) && data.length === len * channels &&
+            (data instanceof Uint16Array || data instanceof Uint8Array || data instanceof Uint8ClampedArray)) {
+            const range = finiteRange(data);
+            minVal = range.min;
+            maxVal = range.max;
         } else if (channels === 1) {
             for (let i = 0; i < len; i++) {
                 const val = data[i];
@@ -1033,10 +1049,7 @@ export class ImageRenderer {
                     continue;
                 }
 
-                const r = Math.round(rVal / 257);
-                const g = Math.round(gVal / 257);
-                const b = Math.round(bVal / 257);
-                const val24 = (r << 16) | (g << 8) | b;
+                const val24 = packRgb24(rVal, gVal, bVal, true);
 
                 const normalized = (val24 - min) * invRange;
                 const val8 = Math.round(Math.max(0, Math.min(1, normalized)) * 255);
@@ -1175,10 +1188,7 @@ export class ImageRenderer {
                     continue;
                 }
 
-                const r = Math.round(rVal / 257);
-                const g = Math.round(gVal / 257);
-                const b = Math.round(bVal / 257);
-                const val24 = (r << 16) | (g << 8) | b;
+                const val24 = packRgb24(rVal, gVal, bVal, true);
 
                 let normalized = (val24 - min) * invRange;
                 normalized = NormalizationHelper.applyGammaAndBrightness(normalized, settings);

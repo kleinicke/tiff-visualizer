@@ -45,13 +45,14 @@ async function main() {
     nav.tiffProcessor.displayRgbBands = [0, 1, 2];
     assert.equal(nav.tiffBandControls().length, 4, 'multiband RGB retains three band mappings');
 
-    let pixels;
+    let pixels, loadedImage;
     const png = {
         bootstrapImageFor: () => null,
         Image: class {
             naturalWidth = 2; naturalHeight = 1; listeners = {};
             addEventListener(name, fn) { this.listeners[name] = fn; }
-            set src(_value) { queueMicrotask(this.listeners.load); }
+            removeEventListener(name, fn) { if (this.listeners[name] === fn) delete this.listeners[name]; }
+            set src(_value) { loadedImage = this; queueMicrotask(this.listeners.load); }
         },
         document: { createElement: () => ({ classList: { add() {} }, getContext: () => ({
             drawImage() {}, getImageData: () => ({ data: pixels }),
@@ -70,6 +71,7 @@ async function main() {
         reader.settingsManager = { settings: {} };
         reader._postFormatInfo = () => {};
         await reader._processWithNativeAPI('image.png', undefined, sourceChannels);
+        assert.deepEqual(loadedImage.listeners, {}, 'native load and error listeners released');
         assert.equal(reader.getColorAtPixel(1, 0, 2, 1), expected);
         assert.equal(reader._lastRaw.channels, 4, 'canvas storage stride stays RGBA');
         if (sourceChannels === 1 && values[7] === 255) {

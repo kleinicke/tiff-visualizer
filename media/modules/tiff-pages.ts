@@ -292,15 +292,39 @@ export function levelLabel(level: TiffPageEntry): string {
 export function scenePageDirectory(directory: TiffPageEntry[]): TiffPageEntry[] {
 	const base = directory.find(level => level.generated);
 	const full = base && directory.find(level => level.index === base.parent);
-	if (!base || !full || full.blockWidth !== full.width) { return directory; }
+	if (!base || !full) { return directory; }
+	const stripped = full.blockWidth === full.width;
+	if (!stripped && base.lineArt) { return directory; }
 	const extra: TiffPageEntry[] = [];
 	for (let reduction = 2; reduction < base.reduction; reduction *= 2) {
-		// Strip boundaries must align with the generated display grid.
-		if (full.blockHeight % reduction !== 0) { continue; }
+		// Stored blocks must align with the generated display grid.
+		if (full.blockHeight % reduction !== 0 || (!stripped && full.blockWidth % reduction !== 0)) { continue; }
 		extra.push({ ...full, index: -reduction, parent: full.index, kind: 'overview',
 			generated: true, sourceIndex: full.index, reduction,
 			width: Math.ceil(full.width / reduction), height: Math.ceil(full.height / reduction),
-			blockWidth: Math.ceil(full.width / reduction), blockHeight: full.blockHeight / reduction });
+			blockWidth: Math.ceil(full.blockWidth / reduction), blockHeight: full.blockHeight / reduction });
 	}
-	return [...directory, ...extra];
+	// Decode entire strips, but retain only the horizontal tiles on screen.
+	// A 20480-wide strip otherwise exhausts 32 MP at just 1563 visible rows.
+	return [...directory, ...extra].map(level =>
+		stripped && (level === full || level.sourceIndex !== undefined)
+			? { ...level, blockWidth: Math.min(2048, level.width) } : level);
+}
+
+type DisplayBlock = { x: number, y: number, width: number, height: number };
+
+/** Preserve centre-first row order, decoding only the span of missing columns. */
+export function groupStripColumns(missing: DisplayBlock[]): DisplayBlock[] {
+	const rows = new Map<number, DisplayBlock>();
+	for (const tile of missing) {
+		const row = rows.get(tile.y);
+		if (!row) {
+			rows.set(tile.y, { ...tile });
+		} else {
+			const right = Math.max(row.x + row.width, tile.x + tile.width);
+			row.x = Math.min(row.x, tile.x);
+			row.width = right - row.x;
+		}
+	}
+	return [...rows.values()];
 }

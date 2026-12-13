@@ -41,6 +41,24 @@ function tag(format: string, context: DecodeContext): string {
 	return `rust-${format}-wasm (${context === 'worker' ? 'worker' : 'main thread'})`;
 }
 
+/** Both precise PNG paths keep the source sample range, including packed gray. */
+export function decodePngSamples(
+	buffer: ArrayBuffer, decode: (bytes: Uint8Array) => any, packed: boolean, context: DecodeContext,
+) {
+	const started = performance.now();
+	const result = decode(new Uint8Array(buffer));
+	try {
+		const decodedData = packed ? result.take_data() : result.take_data_as_u16();
+		return {
+			width: result.width, height: result.height, depth: result.bit_depth, ctype: result.color_type,
+			decodedData,
+			decodedWith: tag('png', context),
+			decodeTimings: [{ name: packed ? 'decode-png-low-rust' : 'decode-png16-rust', durationMs: performance.now() - started }],
+		};
+	} finally { result.free(); }
+}
+
+
 function timing(format: string, startedAt: number): DecodeTiming[] {
 	// The name matters: `DecodeWorkerClient` recognizes `decode-${format}-rust`
 	// when attributing worker time.

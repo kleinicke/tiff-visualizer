@@ -42,15 +42,27 @@ export class TiffRangeSource {
 			throw new Error(`TIFF server must support byte ranges (HTTP ${response.status})`);
 		}
 		const range = response.headers.get('content-range');
+		let expectedLength: number | undefined;
 		if (range) {
 			const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(range);
 			if (!match || Number(match[1]) !== offset || Number(match[2]) >= offset + length) {
 				await response.body?.cancel(); throw new Error('TIFF server returned an unexpected range');
 			}
-			if (match[3] !== '*') { this.size = Number(match[3]); }
+			const end = Number(match[2]);
+			const size = match[3] === '*' ? this.size : Number(match[3]);
+			if (end < offset || (size !== null && (!Number.isSafeInteger(size) || end !== Math.min(size, offset + length) - 1
+				|| (this.size !== null && size !== this.size)))) {
+				await response.body?.cancel();
+				throw new Error('TIFF server returned an inconsistent range');
+			}
+			expectedLength = end - offset + 1;
+			this.size = size;
 		}
 		// Content-Range may be hidden by CORS. Content-Length is never the file size.
 		const data = await response.arrayBuffer();
+		if (expectedLength !== undefined && data.byteLength !== expectedLength) {
+			throw new Error('TIFF range response length differs from Content-Range');
+		}
 		if (data.byteLength < length && this.size === null) { this.size = offset + data.byteLength; }
 		if (data.byteLength > length) { throw new Error('TIFF range response exceeds requested length'); }
 		return data;
@@ -81,12 +93,28 @@ export class TiffRangeSource {
 	async header(offset: number, length: number, signal?: AbortSignal): Promise<ArrayBuffer> {
 		if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0 || length > CACHE_BYTES) { throw new Error('TIFF metadata range is too large or invalid'); }
 		if (this.size !== null) { length = Math.min(length, Math.max(0, this.size - offset)); }
+		aborted(signal);
+		if (!length) { return new ArrayBuffer(0); }
 		const start = Math.floor(offset / HEADER_BLOCK) * HEADER_BLOCK;
+		// A strip or tile index is normally just 4 or 8 bytes. Slice only
+		// those bytes, preserving the cached block for other requests.
+		if (offset + length <= start + HEADER_BLOCK) {
+			const block = await this.cached(start, HEADER_BLOCK, signal);
+			return block.slice(offset - start, offset - start + length);
+		}
 		const chunks = await Promise.all(Array.from({ length: Math.ceil((offset + length - start) / HEADER_BLOCK) }, (_, i) =>
 			this.cached(start + i * HEADER_BLOCK, HEADER_BLOCK, signal)));
-		const joined = new Uint8Array(chunks.reduce((sum, data) => sum + data.byteLength, 0));
-		let at = 0; for (const data of chunks) { joined.set(new Uint8Array(data), at); at += data.byteLength; }
-		return joined.slice(offset - start, offset - start + length).buffer;
+		const available = chunks.reduce((sum, data) => sum + data.byteLength, 0) - (offset - start);
+		const joined = new Uint8Array(Math.max(0, Math.min(available, length)));
+		let at = 0;
+		for (const [i, data] of chunks.entries()) {
+			const skip = i === 0 ? offset - start : 0;
+			const count = Math.min(data.byteLength - skip, joined.length - at);
+			if (count <= 0) { break; }
+			joined.set(new Uint8Array(data, skip, count), at);
+			at += count;
+		}
+		return joined.buffer;
 	}
 
 	async fetch(slices: Slice[], signal?: AbortSignal): Promise<ArrayBuffer[]> {

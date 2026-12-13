@@ -342,7 +342,9 @@ async function main() {
 		const messages = [];
 		const vscodeStub = { postMessage: (msg) => messages.push(msg) };
 		const p = makeProcessor(TiffProcessor, autoNormalizeSettings, vscodeStub);
-		await p.load(syntheticInt16Path);
+		const pending = await p.load(syntheticInt16Path);
+		assert.deepStrictEqual([pending.canvas.width, pending.canvas.height], [synthetic.width, synthetic.height]);
+		assert.equal(pending.imageData.data.byteLength, 4, 'deferred load should only allocate a sentinel');
 
 		// Initial load defers rendering and posts formatInfo first: signed int
 		// must be routed to the 'tiff-int-signed' per-format settings key
@@ -367,7 +369,8 @@ async function main() {
 		// Deferred render with auto-normalize: stats must exclude the nodata
 		// sentinel (-32768 would otherwise become the range minimum and flatten
 		// the real 0..2 data to a single gray level).
-		const imageData = await p.performDeferredRender();
+		const imageData = await p.performDeferredRender({ placeholderImageData: pending.imageData });
+		assert.deepStrictEqual([imageData.width, imageData.height], [synthetic.width, synthetic.height]);
 		assert.deepStrictEqual(p._lastStatistics, { min: -5, max: 2 },
 			'auto-normalize stats must exclude the GDAL_NODATA value');
 		const statsMsg = messages.find(m => m.type === 'stats');
@@ -436,6 +439,36 @@ async function main() {
 		console.log('✅ Signed int16 (WASM path): Float32 data reused, nodata-tainted stats recomputed');
 	}
 
+	// Integer RGB shares one interleaved buffer between rendering, histogram
+	// and picker. A 16-bit replica of the same colour must encode the same depth.
+	for (const bits of [8, 16]) {
+		const rgb = [1, 2, 3, 128, 0, 0, 255, 255, 255];
+		const data = bits === 8 ? Uint8Array.from(rgb) : Uint16Array.from(rgb, v => v * 257);
+		const p = makeProcessor(TiffProcessor, { ...autoNormalizeSettings });
+		const wasmResult = {
+			width: 3, height: 1, channels: 3, bitsPerSample: bits, sampleFormat: 1,
+			compression: 1, predictor: 1, photometricInterpretation: 2, planarConfiguration: 1,
+			data, rasters: [], min: NaN, max: NaN, allTagsJson: '[]', decodedWith: 'wasm (stub)',
+		};
+		p._wasmAvailable = true;
+		p._wasmProcessor = { init: async () => true, decode: async () => wasmResult };
+		await p.load(syntheticInt16Path);
+		assert.strictEqual(p.activeImage.raster.data, data);
+		assert.strictEqual(p.activeImage.planar, undefined);
+		assert.deepStrictEqual(p._lastStatistics, { min: 0, max: bits === 8 ? 255 : 65535 });
+		assert.strictEqual(p.getColorAtPixel(0, 0, 3, 1), bits === 8 ? '001 002 003' : '257 514 771');
+		const snapshot = p.captureDecoded();
+		p.settingsManager.settings.rgbAs24BitGrayscale = true;
+		snapshot.restore();
+		const frame = await p.renderWithSettings({});
+		assert.deepStrictEqual(p._lastStatistics, { min: 0x010203, max: 0xffffff });
+		assert.deepStrictEqual([...frame.data.slice(0, 4)], [0, 0, 0, 255]);
+		assert.strictEqual(p.getColorAtPixel(0, 0, 3, 1), '66.051');
+		p.settingsManager.settings = { ...gammaIdentitySettings, rgbAs24BitGrayscale: true };
+		const gamma = await p.renderWithSettings({});
+		assert.deepStrictEqual([...gamma.data.slice(4, 8)], [128, 128, 128, 255]);
+	}
+
 	// --- 4. Wide unsigned integer (uint32) via the geotiff.js path --------
 	{
 		const synthetic = makeUint32Tiff();
@@ -481,6 +514,12 @@ async function main() {
 		assert.strictEqual(p.getColorAtPixel(1, 1, synthetic.width, synthetic.height), '70000');
 		assert.strictEqual(p.getColorAtPixel(0, 2, synthetic.width, synthetic.height), '4294967040');
 		console.log('✅ Wide uint32: pixel inspection shows plain integers');
+
+		// Direct processor reuse (e.g. loading a comparison peer) bypasses
+		// the navigation coordinator's resetForNewFile.
+		const second = await p.load(syntheticInt16Path);
+		assert.deepStrictEqual(p._lastStatistics, { min: -5, max: 2 }, 'second file needs its own range');
+		assert.strictEqual(second.imageData.data[2 * 4], 255, 'second file maximum should be white');
 	}
 
 	// --- 5. Wide unsigned integer (uint32) via the WASM decoder path ------
@@ -568,6 +607,29 @@ async function main() {
 		p.rawTiffData.data[1] = 128;
 		assert.strictEqual(p.getColorAtPixel(0, 0, 1, 1), '205 α:128');
 		assert.deepStrictEqual(Array.from(p.rawTiffData.data), [205, 128]);
+	}
+	// The last overview pixel can represent just one stored sample. A pick
+	// outside the scene or belonging to a replaced source must not enter cache.
+	{
+		const p = makeProcessor(TiffProcessor, gammaIdentitySettings);
+		p.pageDirectory = [
+			{ index: 0, width: 17, height: 9, blockWidth: 17, blockHeight: 9, reduction: 1 },
+			{ index: 1, parent: 0, width: 3, height: 2, reduction: 8 },
+		];
+		p.pageIndex = 1;
+		p._sourceBuffer = new ArrayBuffer(8);
+		p._regionSampleCacheMaxBytes = 1;
+		const region = { width: 17, height: 9, channels: 1, sampleFormat: 3, bitsPerSample: 32,
+			data: Float32Array.from({ length: 153 }, (_, i) => i) };
+		p._decodeRegionRaw = async () => region;
+		assert.strictEqual(await p.readStoredPixel(2, 1), '152.0');
+		assert.strictEqual(await p.readStoredPixel(0, 0), '72.00');
+		assert.strictEqual(await p.readStoredPixel(3, 1), null);
+		assert.strictEqual(await p.readFullResolutionPixel(NaN, 1), null);
+		p._regionSampleCacheMaxBytes = 1024;
+		p._decodeRegionRaw = async () => { p._regionSourceGeneration++; return region; };
+		assert.strictEqual(await p.readFullResolutionPixel(1, 1), null);
+		assert.strictEqual(p.readCachedFullResolutionPixel(1, 1), null);
 	}
 	console.log('\n🎉 All TIFF sample-format tests passed.\n');
 }

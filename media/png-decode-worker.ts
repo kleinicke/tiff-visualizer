@@ -9,25 +9,10 @@
  * authoritative precise PNG decoder. Compatibility fallback is deliberately
  * returned to the webview, which loads UPNG only if Rust rejects the file.
  */
-import initTiffWasm, { decode_png16_fast } from './wasm/tiff-wasm.js';
+import { decodePngSamples } from './modules/wasm-decoders.js';
+import initTiffWasm, { decode_png16_fast, decode_png_low } from './wasm/tiff-wasm.js';
 
 let wasmReady = false;
-
-function decodeWithRust(buffer: ArrayBuffer) {
-	if (!wasmReady) throw new Error('PNG WASM decoder not initialized');
-	const started = performance.now();
-	const result = decode_png16_fast(new Uint8Array(buffer));
-	const decodedData = result.take_data_as_u16();
-	return {
-		width: result.width,
-		height: result.height,
-		depth: result.bit_depth,
-		ctype: result.color_type,
-		decodedData,
-		decodedWith: 'rust-png-wasm (png worker)',
-		decodeTimings: [{ name: 'decode-png16-rust', durationMs: performance.now() - started }],
-	};
-}
 
 (self as any).onmessage = async (event: MessageEvent<any>) => {
 	const msg = event.data;
@@ -38,20 +23,21 @@ function decodeWithRust(buffer: ArrayBuffer) {
 		} catch (error) {
 			console.warn('[PngDecodeWorker] WASM unavailable; the webview will load its fallback on demand:', error);
 		}
-		(self as any).postMessage({ type: 'ready', caps: { png16: true } });
+		(self as any).postMessage({ type: 'ready', caps: { png16: wasmReady, 'png-low': wasmReady } });
 		return;
 	}
 
 	const { id, format, buffer } = msg;
-	if (format !== 'png16') {
+	if (format !== 'png16' && format !== 'png-low') {
 		(self as any).postMessage({ id, ok: false, error: `Unsupported PNG worker format: ${format}`, buffer }, [buffer]);
 		return;
 	}
 	try {
-		const result: any = decodeWithRust(buffer);
+		if (!wasmReady) throw new Error('PNG WASM decoder not initialized');
+		const packed = format === 'png-low';
+		const result = decodePngSamples(buffer, packed ? decode_png_low : decode_png16_fast, packed, 'worker');
 		const transferables: ArrayBuffer[] = [];
 		if (result.decodedData?.buffer instanceof ArrayBuffer) transferables.push(result.decodedData.buffer);
-		else if (result.data instanceof ArrayBuffer) transferables.push(result.data);
 		(self as any).postMessage({ id, ok: true, result }, transferables);
 	} catch (error) {
 		(self as any).postMessage({ id, ok: false, error: String((error as Error)?.message || error), buffer }, [buffer]);

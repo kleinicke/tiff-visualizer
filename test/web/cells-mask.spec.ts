@@ -1,3 +1,4 @@
+import { scalarTiff } from './scalar-tiff';
 import { expect, test, type Page } from '@playwright/test';
 import { buildSync } from 'esbuild';
 import * as path from 'node:path';
@@ -7,14 +8,7 @@ const script = buildSync({ stdin: { contents: `export { ImageCells } from './med
 
 // A real uncompressed TIFF exercises the production decoder, worker and tracer.
 function tiff(values: number[], width: number, bits = 16, sampleFormat = 1): number[] {
-  const tags = [[256, 4, width], [257, 4, values.length / width], [258, 3, bits], [259, 3, 1], [262, 3, 1], [273, 4, 0], [277, 3, 1], [278, 4, values.length / width], [279, 4, values.length * bits / 8], [339, 3, sampleFormat]];
-  const offset = 8 + 2 + tags.length * 12 + 4;
-  tags[5][2] = offset;
-  const bytes = new Uint8Array(offset + values.length * bits / 8), view = new DataView(bytes.buffer);
-  bytes.set([73, 73, 42, 0, 8, 0, 0, 0]); view.setUint16(8, tags.length, true);
-  tags.forEach(([tag, type, value], i) => { const at = 10 + i * 12; view.setUint16(at, tag, true); view.setUint16(at + 2, type, true); view.setUint32(at + 4, 1, true); view.setUint32(at + 8, value, true); });
-  values.forEach((value, i) => { const at = offset + i * bits / 8; if (sampleFormat === 3) view.setFloat32(at, value, true); else if (bits === 32) view.setUint32(at, value, true); else view.setUint16(at, value, true); });
-  return [...bytes];
+  return [...scalarTiff(values, width, bits, sampleFormat, false)];
 }
 async function open(page: Page) {
   await page.route('**/mask-test', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><body><canvas id="image" width="8" height="4" style="position:absolute;left:20px;top:20px;width:400px;height:200px"></canvas><style>.cells-overlay{position:fixed;inset:0;pointer-events:none}</style></body>' }));

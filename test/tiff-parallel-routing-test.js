@@ -21,6 +21,18 @@ const root = path.join(__dirname, '..');
 		'uncompressed uint8 rasters must avoid copy-bound pool dispatch');
 	assert.strictEqual(policy.shouldUseParallelTiffPlan({ ...eligible(100), compression: 1, sample_format: 3, bits_per_sample: 32 }), true,
 		'uncompressed float32 rasters still benefit from parallel conversion');
+	const gray = { ...eligible(80), width: 5120, height: 5120, channels: 1, sample_format: 1,
+		bits_per_sample: 8, orientation: 1 };
+	for (const compression of [5, 7, 8, 32946]) {
+		const plan = { ...gray, compression };
+		assert.equal(policy.shouldUseParallelTiffPlan(plan, 150000), false, 'compact gray LZW/JPEG/Deflate');
+		assert.equal(policy.shouldUseParallelTiffPlan(plan, 2000000), true);
+		assert.equal(policy.shouldUseParallelTiffPlan({ ...plan, width: 10240 }, 150000), true);
+	}
+	for (const compression of [34925, 50000]) {
+		assert.equal(policy.shouldUseParallelTiffPlan({ ...gray, compression }, 100000), true,
+			'encoded length must not prevent parallel LZMA or Zstd');
+	}
 	const lzma = strips => ({ ...eligible(strips), width: 4032, height: 3024, channels: 1,
 		bits_per_sample: 8, compression: 34925 });
 	assert.strictEqual(policy.shouldUseParallelTiffPlan(lzma(1)), false,

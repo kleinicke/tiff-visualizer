@@ -1,10 +1,9 @@
 import { imageRaster, type ActiveImage } from './active-image.js';
 "use strict";
-import TgaLoader from 'tga-js';
-import { expandTgaPixels } from './tga-fast.js';
+import { decodeTga } from './tga-fast.js';
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
-import { DecodeWorkerClient } from './decode-worker-client.js';
+import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import type { Stats } from './types.js';
 
@@ -29,6 +28,7 @@ export class TgaProcessor {
           readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'byte' };
   }
 
+    decodeWorker: DecodeWorkerLike | null = null;
     settingsManager: SettingsManager;
     vscode: VsCodeApi;
     _lastRaw: {
@@ -63,22 +63,20 @@ export class TgaProcessor {
         try {
             this._cachedStats = undefined;
 
-			const arrayBuffer = await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'tga');
-            if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
-
-            const tga = new TgaLoader();
-            tga.load(new Uint8Array(arrayBuffer));
-
-            const width = tga.header.width;
-            const height = tga.header.height;
-            const originalBitDepth = tga.header.pixelDepth;
-            const originalIsGrey = tga.header.isGreyColor;
-
-            // tga-js always decodes into RGBA ImageData
-            const imageData = new ImageData(width, height);
-            if (!expandTgaPixels(tga.header, tga.imageData, imageData.data)) {
-                tga.getImageData(imageData);
+            const speculative = await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'tga');
+            let decoded: ReturnType<typeof decodeTga>;
+            if (speculative?.ok) {
+                decoded = speculative.result;
+            } else {
+                const buffer = speculative?.buffer instanceof ArrayBuffer ? speculative.buffer
+                    : await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'tga');
+                if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+                decoded = await DecodeWorkerClient.decodeWithFallback(
+                    this.decodeWorker, 'tga', buffer, src, loadSignal, decodeTga);
             }
+            if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+            const { width, height, originalBitDepth, originalIsGrey, hasEncoding } = decoded;
+            const imageData = new ImageData(decoded.data, width, height);
 
             // Determine if the source image actually carries an alpha channel.
             // 32-bit color TGA = RGBA (8 bits per channel).
@@ -107,7 +105,7 @@ export class TgaProcessor {
             const logicalChannels = originalIsGrey ? 1 : (hasAlpha ? 4 : 3);
 
             if (this._isInitialLoad) {
-                this._postFormatInfo(width, height, logicalChannels, originalBitDepth);
+                this._postFormatInfo(width, height, logicalChannels, originalBitDepth, hasEncoding);
                 this._pendingRenderData = true;
 				// The deferred settings response paints the real ImageData. A full-size
 				// blank placeholder allocated another 100MB at 5120² and the handler
@@ -115,13 +113,14 @@ export class TgaProcessor {
 				return { canvas, imageData: new ImageData(1, 1) };
             }
 
-            this._postFormatInfo(width, height, logicalChannels, originalBitDepth);
+            this._postFormatInfo(width, height, logicalChannels, originalBitDepth, hasEncoding);
             const processedImageData = this._renderToImageData();
             if (this.vscode) {
                 this.vscode.postMessage({ type: 'refresh-status' });
             }
             return { canvas, imageData: processedImageData };
         } catch (error) {
+            if (error instanceof DOMException && error.name === 'AbortError') throw error;
             const msg = error instanceof Error ? error.message : String(error);
             throw new Error(`Failed to process TGA image: ${msg}`);
         }
@@ -173,7 +172,8 @@ export class TgaProcessor {
     getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
         if (!this._lastRaw) return '';
         const { width, height, data, originalBitDepth, originalIsGrey, hasAlpha } = this._lastRaw;
-        if (width !== naturalWidth || height !== naturalHeight) return '';
+        if (width !== naturalWidth || height !== naturalHeight || !Number.isInteger(x) || !Number.isInteger(y) ||
+            x < 0 || y < 0 || x >= width || y >= height) return '';
 
         const pixelIdx = y * width + x;
         const dataIdx = pixelIdx * 4; // tga-js stores RGBA
@@ -215,14 +215,14 @@ export class TgaProcessor {
         return resolveNanColor(settings);
     }
 
-    _postFormatInfo(width: number, height: number, channels: number, bitDepth: number) {
+    _postFormatInfo(width: number, height: number, channels: number, bitDepth: number, hasEncoding: boolean) {
         if (!this.vscode) return;
         this.vscode.postMessage({
             type: 'formatInfo',
             value: {
                 width,
                 height,
-                compression: 'None/RLE',
+                compression: hasEncoding ? 'RLE' : 'None',
                 predictor: 1,
                 photometricInterpretation: channels >= 3 ? 2 : 1,
                 planarConfig: 1,

@@ -31,6 +31,18 @@ async function main() {
 	post(chunk('t1', 40, 100));
 	assert.ok(Buffer.from(await first).equals(Buffer.from(file)), 'assembled bytes');
 
+	// A complete chunk needs no assembly copy. A view into a larger
+	// allocation must never expose bytes outside the file.
+	for (const bytes of [file.slice(), new Uint8Array(102).subarray(1, 101)]) {
+		bytes.set(file);
+		offerPushedSource('a', 'complete', file.length);
+		const pending = takePushedSource('a');
+		post({ type: 'sourceChunk', token: 'complete', offset: 0, bytes });
+		const source = await pending;
+		assert.deepEqual(new Uint8Array(source), file);
+		assert.equal(source === bytes.buffer, bytes.byteOffset === 0);
+	}
+
 	// An error chunk rejects.
 	offerPushedSource('a', 't2', 100);
 	const failing = takePushedSource('a');
@@ -61,6 +73,14 @@ async function main() {
 	// even when the next prefetch offer arrives before the switch reads it.
 	const { offerPrefetch, startPrefetch } = await import('../out/media/modules/pushed-source.js');
 	requests.length = 0;
+	// A user can navigate before the first frame triggers prefetch.
+	offerPrefetch('immediate', 'old', 100, 7);
+	offerPushedSource('immediate', 'new', 100, 7);
+	const immediate = takePushedSource('immediate');
+	assert.deepEqual(requests.pop(), { type: 'sourceRequest', token: 'new', offset: 0 });
+	post(chunk('new', 0, 100));
+	assert.deepEqual(new Uint8Array(await immediate), file);
+
 	offerPrefetch('next', 'p1', 100, 7);
 	assert.equal(requests.length, 0, 'a prefetch waits for startPrefetch');
 	startPrefetch();

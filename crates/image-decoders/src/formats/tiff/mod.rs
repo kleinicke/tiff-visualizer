@@ -1142,7 +1142,9 @@ pub(crate) fn patch_photometric_to_grayscale(buf: &mut [u8], page_index: u32) ->
 /// Parse just enough of `data` to describe a predictor-3 float strip layout.
 /// Used by the strip-parallel entry points in the crate root.
 pub(crate) fn float_strip_plan_for(data: &[u8]) -> Option<strips::FloatStripPlan> {
-    float_strip_plan_for_page(data, 0)
+    let mut plan = float_strip_plan_for_page(data, 0)?;
+    plan.split_raw_preview_bands();
+    Some(plan)
 }
 
 /// The same plan for any page in the chain. A pyramid's overviews are pages,
@@ -1226,7 +1228,12 @@ pub(crate) fn float_strip_plan_for_page(
     if photometric != 1 && photometric != 2 && !parallel_cmyk && !jpeg_ycbcr {
         return None;
     }
-    if compression == 7 && !jpeg_ycbcr {
+    // JPEG with explicit RGB or black-is-zero channels must retain the
+    // encoded components. Never apply the YCbCr conversion to these blocks.
+    let jpeg_native = matches!((photometric, channels), (1, 1) | (2, 3))
+        && bits_per_sample == 8
+        && planar_configuration == 1;
+    if compression == 7 && !jpeg_ycbcr && !jpeg_native {
         return None;
     }
     let orientation = decoder

@@ -8,7 +8,7 @@ const require = createRequire(import.meta.url);
 const { listCases, bufferToArrayBuffer } = require('./lib/decoder-cases');
 const { expectsRejection } = require('./lib/golden-io');
 const moduleUrl = pathToFileURL(path.resolve('out/media/modules/fast-raw-decoders.js')).href;
-const { decodeBinaryNetpbmFast, decodeNativeF32NpyFast, decodeNativePfmFast } = await import(moduleUrl);
+const { decodeBinaryNetpbmFast, decodeNativeNpyFast, decodeNativePfmFast } = await import(moduleUrl);
 
 let supported = 0;
 let fallback = 0;
@@ -21,7 +21,7 @@ for (const testCase of listCases()) {
 	try {
 		decoded = testCase.format === 'ppm'
 			? decodeBinaryNetpbmFast(input)
-			: testCase.format === 'npy' ? decodeNativeF32NpyFast(input) : decodeNativePfmFast(input);
+			: testCase.format === 'npy' ? decodeNativeNpyFast(input) : decodeNativePfmFast(input);
 	} catch (error) {
 		// Malformed inputs may be rejected by the fast path or returned to Rust;
 		// either outcome preserves the normal decoder's authoritative error path.
@@ -66,9 +66,30 @@ for (const testCase of listCases()) {
 assert.ok(supported >= 5, `Expected several fast-path fixtures, got ${supported}`);
 assert.ok(fallback >= 5, `Expected unsupported variants to retain Rust fallback, got ${fallback}`);
 
+// Exercise all header alignments, binary samples whose first bytes look
+// like line endings, signed zero, and an arbitrary NaN payload.
+for (const newline of ['\n', '\r\n']) {
+	for (let padding = 0; padding < 4; padding++) {
+		const header = Buffer.from(['Pf', '#' + 'x'.repeat(padding), '3 3', '-1', ''].join(newline));
+		const words = [0x3f800d0a, 0x80000000, 0x7fc01234, 4, 5, 6, 7, 8, 9];
+		const encoded = Buffer.alloc(4 * words.length);
+		words.forEach((value, i) => encoded.writeUInt32LE(value, 4 * i));
+		const buffer = bufferToArrayBuffer(Buffer.concat([header, encoded]));
+		const { data } = decodeNativePfmFast(buffer);
+		assert.equal(data.buffer, buffer);
+		assert.deepEqual(new Uint32Array(data.buffer, data.byteOffset, data.length),
+			Uint32Array.from([...words.slice(6), ...words.slice(3, 6), ...words.slice(0, 3)]));
+		const ppm = Buffer.from(['P5', '#' + 'x'.repeat(padding), '3 1', '65535', ''].join(newline));
+		const bytes = bufferToArrayBuffer(Buffer.concat([ppm, Buffer.from([0x0a, 13, 0, 1, 255, 254])]));
+		const image = decodeBinaryNetpbmFast(bytes);
+		assert.equal(image.data.buffer, bytes);
+		assert.deepEqual(image.data, Uint16Array.of(0x0a0d, 1, 65534));
+	}
+}
+
 const lazyStatsCase = listCases().find(testCase => testCase.id === 'npy-dtype-le-f4');
 assert.ok(lazyStatsCase, 'Expected native float32 NPY fixture');
-const lazyStatsDecoded = decodeNativeF32NpyFast(bufferToArrayBuffer(lazyStatsCase.bytes), false);
+const lazyStatsDecoded = decodeNativeNpyFast(bufferToArrayBuffer(lazyStatsCase.bytes), false);
 assert.equal(lazyStatsDecoded?.stats, undefined, 'NPY hot path skips an unneeded full-raster stats pass');
 assert.equal(
 	lazyStatsDecoded?.data.length,
@@ -113,7 +134,7 @@ for (let trial = 0; trial < 2000; trial++) {
 	for (let i = 0; i < values.length; i++) {
 		values[i] = random() < 0.25 ? specials[Math.floor(random() * specials.length)] : (random() - 0.5) * 100;
 	}
-	const decoded = decodeNativeF32NpyFast(npyBytes(height, width, channels, values));
+	const decoded = decodeNativeNpyFast(npyBytes(height, width, channels, values));
 	assert.ok(decoded, `trial ${trial}: fast path declined a native float32 array`);
 	const got = [decoded.stats.min, decoded.stats.max, decoded.validCount, decoded.nonFiniteCount];
 	const expected = referenceRange(values, width, height, channels);
@@ -126,13 +147,34 @@ for (let trial = 0; trial < 2000; trial++) {
 {
     const { npy } = require('./lib/numpy-dataset-fixtures.cjs');
     for (const shape of [[2, 5, 6], [5, 6, 3], [2, 5, 6, 3]]) {
-        assert.equal(decodeNativeF32NpyFast(bufferToArrayBuffer(npy(shape)), true, true), null);
+        assert.equal(decodeNativeNpyFast(bufferToArrayBuffer(npy(shape)), true, true), null);
     }
-    assert.equal(decodeNativeF32NpyFast(bufferToArrayBuffer(npy([5, 6], { fortran: true })), true, true), null);
-    const buffer = bufferToArrayBuffer(npy([5, 6]));
-    const image = decodeNativeF32NpyFast(buffer, true, true);
-    assert.equal(image.data.buffer, buffer);
-    assert.equal(image.data[29], 29);
+    assert.equal(decodeNativeNpyFast(bufferToArrayBuffer(npy([5, 6], { fortran: true })), true, true), null);
+    const wasm = await import('../media/wasm/tiff-wasm.js');
+    await wasm.default({ module_or_path: require('node:fs').readFileSync('media/wasm/tiff-wasm.wasm') });
+    const { decodeNumpySelectedWithWasm } = await import('../out/media/modules/wasm-decoders.js');
+    for (const dtype of ['<f4', '=f4', '<u2', '=u2', '|u1', '<u1']) {
+        for (const version of [1, 2]) {
+            const buffer = bufferToArrayBuffer(npy([5, 6], { dtype, version, value: i => i * 2089 }));
+            const dataset = new wasm.NumpyDataset(new Uint8Array(buffer));
+            const reference = decodeNumpySelectedWithWasm(json => dataset.decode(json), {}, 'worker');
+            dataset.free();
+            const image = decodeNativeNpyFast(buffer, true, true);
+            assert.equal(image.data.buffer, buffer);
+            assert.equal(image.sourceRetained, false);
+            for (const key of ['data', 'width', 'height', 'channels', 'metadata', 'stats',
+                'numericDomain', 'formatLabel', 'validCount', 'nonFiniteCount']) {
+                assert.deepEqual(image[key], reference[key], dtype + ' ' + key);
+            }
+            assert.equal(decodeNativeNpyFast(buffer, false, true).stats, undefined);
+        }
+    }
+    for (const dtype of ['>u2', '>f4', '<f8', '|u2']) {
+        assert.equal(decodeNativeNpyFast(bufferToArrayBuffer(npy([5, 6], { dtype })), true, true), null);
+    }
+    const malformed = npy([5, 6]);
+    malformed.write('Other', malformed.indexOf('False'));
+    assert.equal(decodeNativeNpyFast(bufferToArrayBuffer(malformed), true, true), null);
 }
 
 console.log(`✅ Fast raw decoders: ${supported} optimized fixtures, ${fallback} Rust fallbacks, 2000 randomized NPY ranges`);

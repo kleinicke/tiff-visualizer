@@ -30,6 +30,67 @@ class BrowserWorker {
  removeEventListener(_type, callback) { this.listeners.delete(callback); }
  terminate() { this.worker.terminate(); }
 }
+// A single raw strip larger than the preview block budget. Leave the
+// untouched sample pages zero-backed and never duplicate the 496 MiB source.
+async function rawPreview(wasm) {
+ const { tryParallelTiffDetail, tryStreamingStripParallelDecode } =
+  await import('../out/media/modules/strip-parallel-decode.js');
+ const width = 8321, height = 15625, offset = 256;
+ const size = width * height * 4;
+ const bytes = new Uint8Array(offset + size);
+ const view = new DataView(bytes.buffer);
+ const tags = [
+  [256, 4, width], [257, 4, height], [258, 3, 32], [259, 3, 1], [262, 3, 1],
+  [273, 4, offset], [277, 3, 1], [278, 4, height], [279, 4, size], [339, 3, 3],
+ ];
+ bytes.set([73, 73, 42, 0, 8, 0, 0, 0, tags.length, 0]);
+ tags.forEach(([tag, type, value], i) => {
+  const pos = 10 + i * 12;
+  view.setUint16(pos, tag, true); view.setUint16(pos + 2, type, true);
+  view.setUint32(pos + 4, 1, true); view.setUint32(pos + 8, value, true);
+ });
+ const prefix = bytes.subarray(0, offset);
+ assert.equal(wasm.tiff_preview_reduction(prefix), 4);
+ view.setUint16(10 + 3 * 12 + 8, 8, true);
+ assert.equal(wasm.tiff_preview_reduction(prefix), 0, 'never split a compressed strip');
+ view.setUint16(10 + 3 * 12 + 8, 1, true);
+ view.setUint32(10 + 8 * 12 + 8, size - 4, true);
+ assert.equal(wasm.tiff_preview_reduction(prefix), 0, 'reject a short strip');
+ view.setUint32(10 + 8 * 12 + 8, size, true);
+ const pixels = new Float32Array(bytes.buffer, offset);
+ pixels[0] = NaN;
+ pixels[129 * width + 129] = -500;
+ pixels[pixels.length - 1] = 670;
+ pixels[1024 * width + 4] = 23.5;
+ pixels[64 * width + 7] = Infinity;
+ pixels[pixels.length - width + 12] = -0;
+ const stream = {
+  total: bytes.length, bytes, received: 0, error: null,
+  async whenAvailable(end) {
+   assert.ok(end <= bytes.length);
+   this.received = Math.max(this.received, end);
+  },
+ };
+ const result = await tryStreamingStripParallelDecode(stream, wasm);
+ const preview = result?.preview;
+ assert.equal(preview?.decodedWith, 'wasm (bounded raw preview)');
+ assert.equal(preview.stripCount, 1);
+ assert.equal(preview.rowsPerStrip, height);
+ assert.equal(preview.min, -500);
+ assert.equal(preview.max, 670);
+ assert.equal(preview.data.length, Math.ceil(width / 4) * Math.ceil(height / 4));
+ const [source] = JSON.parse(preview.pageDirectoryJson);
+ assert.equal(source.blockHeight, 64);
+ for (let y = 0; y < height; y += 4) for (let x = 0; x < width; x += 4) {
+  assert.ok(Object.is(preview.data[y / 4 * preview.width + x / 4], pixels[y * width + x]));
+ }
+ for (const [x, y] of [[129, 129], [7, 64], [width - 1, height - 1]]) {
+  const point = await tryParallelTiffDetail(bytes.buffer, wasm, { x, y, width: 1, height: 1 });
+  assert.equal(point.data[0], pixels[y * width + x]);
+  assert.equal(point.data.byteLength, 4);
+ }
+}
+
 async function main() {
  global.Worker = BrowserWorker;
  global.fetch = async url => String(url).endsWith('stripDecodeWorker.bundle.js')
@@ -40,6 +101,7 @@ async function main() {
  await wasm.default({ module_or_path: module });
  const { tryParallelTiffPreview } = await import('../out/media/modules/strip-parallel-decode.js');
 
+ await rawPreview(wasm);
  const file = 'test-samples/large/preview_pool_f32.tif';
  const bytes = new Uint8Array(fs.readFileSync(file));
  assert.ok(wasm.tiff_preview_reduction(bytes) > 0, `${file}: no bounded preview route`);

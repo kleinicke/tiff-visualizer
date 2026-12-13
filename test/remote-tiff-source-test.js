@@ -36,6 +36,18 @@ async function main() {
   return new Response(source.subarray(start,end+1),{status:206,headers:{'content-range':`bytes ${start}-${end}/${source.length}`}});
  };
  try {
+  // Index reads must return independently writable slices. The directory
+  // patcher modifies its copy in place, never the shared cached block.
+  source=Buffer.from(Array.from({length:32768+7},(_,i)=>i%251));
+  const slices=new TiffRangeSource('https://test.invalid/index');
+  for(const [offset,length] of [[4,4],[16381,8],[8192,21000],[32760,16],[32775,4]]) {
+   const expected=source.subarray(offset,offset+length);
+   const part=new Uint8Array(await slices.header(offset,length));
+   assert.deepEqual(Buffer.from(part),expected);
+   part.fill(0);
+   assert.deepEqual(Buffer.from(await slices.header(offset,length)),expected);
+  }
+  assert.equal(requests,3,'read each header block once');
   let compared=0;
   for(const name of ['shapes_lzw_tiled_planar.tif','shapes_lzw_planar.tif','house.tif','bigtiff_deflate_tiled.tif','cog_2band_pyramid.tif','deflate_pred3_f32.tif','pred_ref_rgb8.tif','geotiff_utm31n.tif','cog_pyramid_detail.tif']) {
    source=fs.readFileSync(path.join('test-samples',name));
@@ -79,6 +91,10 @@ async function main() {
   assert.equal(remoteTileConcurrency(512,512,1),16);
   assert.equal(remoteTileConcurrency(512,512,8),2);
   assert.equal(remoteTileConcurrency(8192,8192,4),1);
+  for(const range of ['bytes 0-3/8','bytes 0-3/2','bytes 0-7/8']) {
+   global.fetch=async()=>new Response(new Uint8Array(4),{status:206,headers:{'content-range':range}});
+   await assert.rejects(new TiffRangeSource('https://test.invalid').header(0,8),/range/i);
+  }
   global.fetch=async()=>new Response('ignored range',{status:200});
   await assert.rejects(new TiffRangeSource('https://test.invalid').fetch([{offset:0,length:16}]),/must support byte ranges/);
   global.fetch=async()=>new Response('missing file',{status:404,statusText:'Not Found'});

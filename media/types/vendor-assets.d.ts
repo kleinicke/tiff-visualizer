@@ -57,6 +57,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export const decode_pfm_fast: any;
     export const decode_pfm_display_fast: any;
     export const decode_png16_fast: any;
+    export const decode_png_low: any;
     export const decode_ppm_fast: any;
     export const decode_ppm_display_fast: any;
     export const RgbaLayerCompositor: any;
@@ -86,6 +87,11 @@ declare module '*/wasm/tiff-wasm.js' {
 	export const decode_tiff_strip_range_raw_stats: any;
 	export const hdr_scanline_plan: any;
 	export const decode_hdr_rows: any;
+	export function decode_hdr_rgbe_rows(blob: Uint8Array, width: number, rows: number): {
+		readonly min: number; readonly max: number; take_data(): Uint8Array; free(): void;
+	};
+	export function expand_hdr_rgbe(bytes: Uint8Array): Float32Array;
+	export function hdr_exponent_scales(): Float32Array;
 	export const psd_composite_plan: any;
 	export const decode_psd_composite_rows: any;
 	export const tiff_preview_header: any;

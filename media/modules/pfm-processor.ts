@@ -123,7 +123,7 @@ export class PfmProcessor {
             this._postFormatInfo(width, height, channels, 'PFM');
             this._pendingRenderData = { displayData, width, height, channels };
             // Return placeholder
-            const placeholderImageData = new ImageData(width, height);
+            const placeholderImageData = new ImageData(1, 1);
             return { canvas, imageData: placeholderImageData };
         }
 
@@ -178,7 +178,7 @@ export class PfmProcessor {
             });
             if (rendered) {
                 this._lastRenderUsedWebGL = true;
-                return renderOptions.placeholderImageData || new ImageData(width, height);
+                return renderOptions.placeholderImageData || new ImageData(1, 1);
             }
         }
 

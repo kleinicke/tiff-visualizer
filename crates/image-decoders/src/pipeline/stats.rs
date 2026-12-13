@@ -644,7 +644,8 @@ pub fn compute_image_stats_f32_impl(
 ///
 /// `rgb_as_24bit` (only takes effect when `channels >= 3`, matching the TS
 /// `rgbAs24Bit && channels >= 3` guard) packs the first three channels of
-/// each pixel into one value as `(r << 16) | (g << 8) | b`, ignoring any
+/// each pixel into one value as `(r << 16) | (g << 8) | b` after rounding
+/// 16-bit samples to the nearest byte (divide by 257), ignoring any
 /// 4th (alpha) channel — the same packing `calculateIntegerStats` uses for
 /// the depth-as-RGB24 render mode. Otherwise the plain `scan_channels`
 /// convention applies, same as the float path.
@@ -673,7 +674,14 @@ where
                 (Some(&r), Some(&g), Some(&b)) => (r, g, b),
                 _ => continue,
             };
-            let val24 = ((r.into()) << 16) | ((g.into()) << 8) | (b.into());
+            let byte = |v: T| {
+                if std::mem::size_of::<T>() == 2 {
+                    (v.into() + 128) / 257
+                } else {
+                    v.into()
+                }
+            };
+            let val24 = (byte(r) << 16) | (byte(g) << 8) | byte(b);
             let v64 = val24 as f64;
             if v64 < min {
                 min = v64;

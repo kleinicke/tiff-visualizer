@@ -17,8 +17,10 @@
  */
 
 import './modules/worker-shims.js';
+import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
+import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import parseHdr from 'parse-hdr';
-import initTiffWasm, { decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_fast, exr_zip_f32_plan, decode_fits_fast, decode_hdr_fast, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_fast, exr_zip_f32_plan, decode_fits_fast, decode_hdr_fast, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
 // few KB of bundle; the ~2.2 MB payload is fetched by `initJxlWasm` below only
 // for standalone JXL worker jobs. Embedded JXL takes the main-thread module
@@ -167,7 +169,7 @@ interface TiffLevelHint {
 	pixelBudget: number;
 }
 
-function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLevelHint) {
+function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLevelHint, metadata: Uint8Array = new Uint8Array(buffer)) {
 	if (!tiffWasmReady) {
 		throw new Error('TIFF WASM decoder not initialized');
 	}
@@ -181,9 +183,9 @@ function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLeve
 	const bytes = new Uint8Array(buffer);
 	// A level hint only applies to an unqualified open; an explicit page is a
 	// request for THAT page.
-	if (pageIndex === 0 && levelHint) { pageIndex = chooseLevelForHint(bytes, levelHint); }
-	const generatedPreview = (pageIndex === 0 || pageIndex === 1) && tiff_preview_reduction(bytes) > 0;
-	const pageCount = generatedPreview ? 2 : (typeof tiffPageCount === 'function' ? tiffPageCount(bytes) : 1);
+	if (pageIndex === 0 && levelHint) { pageIndex = chooseLevelForHint(metadata, levelHint); }
+	const generatedPreview = (pageIndex === 0 || pageIndex === 1) && tiff_preview_reduction(metadata) > 0;
+	const pageCount = generatedPreview ? 2 : (typeof tiffPageCount === 'function' ? tiffPageCount(metadata) : 1);
 	if (pageIndex < 0 || pageIndex >= pageCount) {
 		throw new Error(`TIFF page index ${pageIndex} is out of range (page count: ${pageCount})`);
 	}
@@ -224,7 +226,9 @@ function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLeve
 	// Channel planes are split in Rust, before the data is moved out: the
 	// JavaScript loop below took ~450 ms on a 100M-pixel RGB image.
 	let planeStore: Uint8Array | Float32Array | null = null;
-	if (channels > 1) {
+	const packedRgb = isPackedTiffRgb(channels, result.photometric_interpretation, result.sample_format, result.bits_per_sample)
+		&& (sampleKind === 1 || sampleKind === 3);
+	if (channels > 1 && !packedRgb) {
 		if ((sampleKind === 1 || sampleKind === 3) && typeof result.planes_u8 === 'function') {
 			planeStore = result.planes_u8();
 		} else if (sampleKind === 0 && typeof result.planes_f32 === 'function') {
@@ -258,7 +262,7 @@ function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLeve
 		for (let c = 0; c < channels; c++) {
 			rasters.push(planeCarrier.subarray(c * pixelCount, (c + 1) * pixelCount));
 		}
-	} else {
+	} else if (!packedRgb) {
 		const Carrier = data.constructor as { new(length: number): Float32Array | Uint16Array | Uint8Array };
 		for (let c = 0; c < channels; c++) {
 			const channel = new Carrier(pixelCount);
@@ -305,7 +309,7 @@ function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLeve
 	};
 }
 
-async function decodeTiff(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLevelHint) {
+async function decodeTiff(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLevelHint, metadata?: Uint8Array) {
 	if (tiffWasmInitPromise) {
 		// WASM is preferred, but a slow or wedged initialization must never
 		// delay handing unsupported inputs back to the webview fallback.
@@ -313,7 +317,7 @@ async function decodeTiff(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLe
 			.catch(error => console.warn('[DecodeWorker]', error));
 	}
 	try {
-		return decodeTiffWasm(buffer, pageIndex, levelHint);
+		return decodeTiffWasm(buffer, pageIndex, levelHint, metadata ?? await tiffMetadataBytes(new Uint8Array(buffer)));
 	} catch (error) {
 		const message = String((error instanceof Error ? error.message : error) || 'WASM decode failed');
 		throw new Error(message);
@@ -391,6 +395,7 @@ function hdrWorthParallel(buffer: ArrayBuffer): boolean {
 }
 
 async function decodeTiffSpeculatively(buffer: ArrayBuffer, pageIndex = 0) {
+	const metadata = await tiffMetadataBytes(new Uint8Array(buffer));
 	if (pageIndex === 0) {
 		if (tiffWasmInitPromise) {
 			await withTimeout(tiffWasmInitPromise, TIFF_WASM_INIT_TIMEOUT_MS, 'TIFF WASM init wait timed out')
@@ -398,21 +403,31 @@ async function decodeTiffSpeculatively(buffer: ArrayBuffer, pageIndex = 0) {
 		}
 		if (tiffWasmReady && typeof tiff_float_strip_plan === 'function') {
 			const started = performance.now();
+			let plan;
 			try {
-				const plan = tiff_float_strip_plan(new Uint8Array(buffer));
-				if (shouldUseParallelTiffPlan(plan) || tiff_preview_reduction(new Uint8Array(buffer)) > 0) {
+				plan = tiff_float_strip_plan(metadata);
+				const parallel = shouldUseParallelTiffPlan(plan, buffer.byteLength);
+				// Compressed parallel candidates already defer to the main
+				// planner, which checks preview eligibility before dispatch.
+				const preview = (!parallel || plan?.compression === 1) && tiff_preview_reduction(metadata) > 0;
+				if (!preview) {
+					const native = nativeTiffRaster(buffer, metadata, plan, tiff_strip_metadata, started);
+					if (native) { return { ...native, decodedWith: 'native TIFF view (worker)' }; }
+				}
+				if (preview || parallel) {
 					return {
 						deferToParallelTiff: true,
-						width: Number(plan.width || 0),
-						height: Number(plan.height || 0),
-						stripCount: Number(plan.strip_count || 0),
+						width: Number(plan?.width || 0),
+						height: Number(plan?.height || 0),
+						stripCount: Number(plan?.strip_count || 0),
 						decodeTimings: [{ name: 'decode-tiff-route-plan', durationMs: performance.now() - started }],
 					};
 				}
 			} catch { /* the normal decoder retains all compatibility fallbacks */ }
+			finally { plan?.free(); }
 		}
 	}
-	return decodeTiff(buffer, pageIndex);
+	return decodeTiff(buffer, pageIndex, undefined, metadata);
 }
 
 /**
@@ -510,42 +525,44 @@ function decodeHdrWasm(buffer: ArrayBuffer) {
 	const timings = [];
 	let phaseStart = performance.now();
 	const result = decode_hdr_fast(new Uint8Array(buffer));
-	let now = performance.now();
-	timings.push({ name: 'decode-hdr-rust', durationMs: now - phaseStart });
+	try {
+		let now = performance.now();
+		timings.push({ name: 'decode-hdr-rust', durationMs: now - phaseStart });
 
-	phaseStart = now;
-	const data = result.take_data_as_f32();
-	const metadata = result.take_metadata_as_f64();
-	now = performance.now();
-	timings.push({ name: 'decode-hdr-transfer-f32', durationMs: now - phaseStart });
-	const [
-		width = 0,
-		height = 0,
-		exposure = 1,
-		gamma = 1,
-		timingHeader = NaN,
-		timingDecode = NaN,
-		timingConvert = NaN,
-	] = metadata;
-	if (Number.isFinite(timingHeader)) {
-		timings.push({ name: 'decode-hdr-header', durationMs: timingHeader });
-	}
-	if (Number.isFinite(timingDecode)) {
-		timings.push({ name: 'decode-hdr-rle', durationMs: timingDecode });
-	}
-	if (Number.isFinite(timingConvert)) {
-		timings.push({ name: 'decode-hdr-to-f32', durationMs: timingConvert });
-	}
-	return {
-		shape: [width, height],
-		channels: result.channels,
-		exposure,
-		gamma,
-		data,
-		allTagsJson: result.all_tags_json,
-		decodedWith: 'rust-hdr-wasm (worker)',
-		decodeTimings: timings,
-	};
+		phaseStart = now;
+		const data = result.take_data_as_f32();
+		const metadata = result.take_metadata_as_f64();
+		now = performance.now();
+		timings.push({ name: 'decode-hdr-transfer-f32', durationMs: now - phaseStart });
+		const [
+			width = 0,
+			height = 0,
+			exposure = 1,
+			gamma = 1,
+			timingHeader = NaN,
+			timingDecode = NaN,
+			timingConvert = NaN,
+		] = metadata;
+		if (Number.isFinite(timingHeader)) {
+			timings.push({ name: 'decode-hdr-header', durationMs: timingHeader });
+		}
+		if (Number.isFinite(timingDecode)) {
+			timings.push({ name: 'decode-hdr-rle', durationMs: timingDecode });
+		}
+		if (Number.isFinite(timingConvert)) {
+			timings.push({ name: 'decode-hdr-to-f32', durationMs: timingConvert });
+		}
+		return {
+			shape: [width, height],
+			channels: result.channels,
+			exposure,
+			gamma,
+			data,
+			allTagsJson: result.all_tags_json,
+			decodedWith: 'rust-hdr-wasm (worker)',
+			decodeTimings: timings,
+		};
+	} finally { result.free(); }
 }
 
 function decodeHdrParseHdr(buffer: ArrayBuffer, wasmError = '') {
@@ -973,11 +990,11 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		// Decoders that opt in must copy out of the source rather than aliasing
 		// it, since the cached buffer outlives the response.
 		// `returnSource` hands the caller's untouched input back, so it need not
-		// copy the file before transferring it here. The decoders copy the bytes
-		// into WebAssembly; a result that aliases the input keeps it instead.
+		// copy the file before transferring it here. A native TIFF view shares
+		// the unmodified source, so send both references with a single transfer.
 		const returnSource = !!options?.returnSource && !cacheKey && !servedFromCache
-			&& buffer?.byteLength > 0 && !transferables.includes(buffer);
-		if (returnSource) { transferables.push(buffer); }
+			&& buffer?.byteLength > 0 && (format === 'tiff' || !transferables.includes(buffer));
+		if (returnSource && !transferables.includes(buffer)) { transferables.push(buffer); }
 		self.postMessage({ id, ok: true, result, sourceCached: !!cacheKey, retireWorker, ...(returnSource ? { sourceBuffer: buffer } : {}) }, transferables);
 	} catch (error) {
 		const message = String((error instanceof Error ? error.message : error) || 'decode failed');

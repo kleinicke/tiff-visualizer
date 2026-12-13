@@ -1,0 +1,68 @@
+/** Ordinary integer RGB has no independently selectable data bands or alpha.
+ * Keep only the interleaved buffer shared by rendering and sample consumers. */
+export function isPackedTiffRgb(channels: number, photo: number, format: number, bits: number) {
+	return channels === 3 && photo === 2 && format === 1 && (bits === 8 || bits === 16);
+}
+
+/**
+ * A contiguous grayscale or RGB raster can stay in the transferred source. Rust still
+ * validates the TIFF layout and provides all tags. Only accept byte-for-byte
+ * native strips, including a possibly shorter final strip.
+ */
+export function nativeTiffLayout(plan: any, sourceLength: number) {
+	if (!plan || plan.compression !== 1 || plan.predictor !== 1 || plan.tile_width
+		|| plan.orientation !== 1 || plan.planar_configuration !== 1
+		|| !plan.little_endian
+		|| new Uint8Array(Uint16Array.of(1).buffer)[0] !== 1) { return null; }
+	const bits = plan.bits_per_sample;
+	const format = plan.sample_format;
+	const channels = plan.channels;
+	const photo = plan.photometric_interpretation;
+	if (!(channels === 1 && photo === 1) && !isPackedTiffRgb(channels, photo, format, bits)) { return null; }
+	const Carrier = format === 1 && bits === 8 ? Uint8Array
+		: format === 1 && bits === 16 ? Uint16Array
+			: format === 3 && bits === 32 ? Float32Array : null;
+	if (!Carrier) { return null; }
+
+	const { width, height, offsets, counts } = plan;
+	const rows = plan.rows_per_strip;
+	const first = offsets[0];
+	const length = width * height * channels;
+	const byteLength = length * Carrier.BYTES_PER_ELEMENT;
+	if (!width || !height || !rows || !Number.isSafeInteger(byteLength)
+		|| !Number.isSafeInteger(first) || first < 0 || first % Carrier.BYTES_PER_ELEMENT
+		|| first + byteLength > sourceLength || offsets.length !== Math.ceil(height / rows)
+		|| counts.length !== offsets.length) { return null; }
+	const rowBytes = width * channels * Carrier.BYTES_PER_ELEMENT;
+	for (let i = 0; i < offsets.length; i++) {
+		if (offsets[i] !== first + i * rows * rowBytes
+			|| counts[i] !== Math.min(rows, height - i * rows) * rowBytes) { return null; }
+	}
+	return { Carrier, width, height, channels, photo, bits, format, first, length, byteLength, rows, counts };
+}
+
+export function nativeTiffRaster(
+	buffer: ArrayBuffer, metadata: Uint8Array, plan: any,
+	readTags: (bytes: Uint8Array) => any, started: number,
+) {
+	const layout = nativeTiffLayout(plan, buffer.byteLength);
+	if (!layout) { return null; }
+	const { Carrier, width, height, channels, photo, bits, format, first, length, byteLength, rows, counts } = layout;
+	const tags = readTags(metadata);
+	try {
+		if (tags.page_count !== 1 || tags.photometric_interpretation !== photo) { return null; }
+		const data = new Carrier(buffer, first, length);
+		return {
+			pageIndex: 0, pageCount: 1, width, height, channels,
+			bitsPerSample: bits, sampleFormat: format, sampleKind: bits === 8 ? 1 : bits === 16 ? 3 : 0,
+			compression: 1, predictor: 1, photometricInterpretation: photo, planarConfiguration: 1,
+			rowsPerStrip: rows, stripCount: counts.length, stripByteCountTotal: byteLength,
+			stripByteCountMax: counts[0], tileWidth: 0, tileLength: 0, tileCount: 0,
+			directDecode: true, data, rasters: channels === 1 ? [data] : [], min: NaN, max: NaN,
+			allTagsJson: tags.all_tags_json, omeXml: tags.ome_xml || undefined,
+			geoJson: tags.geo_json || undefined, pageDirectoryJson: tags.page_directory_json || undefined,
+			decodedWith: 'native TIFF view',
+			decodeTimings: [{ name: 'decode-tiff-native-view', durationMs: performance.now() - started }],
+		};
+	} finally { tags.free(); }
+}

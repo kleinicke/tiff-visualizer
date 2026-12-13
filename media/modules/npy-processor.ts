@@ -1,7 +1,7 @@
 import { imageRaster, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 import type { LayerInput } from './layer-manager';
 "use strict";
-import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
+import { NormalizationHelper, ImageRenderer, ImageStatsCalculator, packRgb24 } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
 import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
 import { decodeNumpySelectedLocal } from './main-thread-decode.js';
@@ -134,7 +134,7 @@ export class NpyProcessor {
             throw error;
         }
         if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
-        this._workerCachedSource = parsed.metadata?.arrays || decodeOptions.niftiDataset ? src : '';
+        this._workerCachedSource = parsed.sourceRetained !== false && (parsed.metadata?.arrays || decodeOptions.niftiDataset) ? src : '';
         this.metadata = parsed.metadata || {};
         const { data, width, height, metadata, numericDomain, channels, stats } = parsed;
         // The numpy dtype string (e.g. "<f4") is user-visible display info,
@@ -158,7 +158,7 @@ export class NpyProcessor {
         if (this._isInitialLoad) {
             this._pendingRenderData = { data, width, height };
             // Return placeholder
-            const placeholderImageData = new ImageData(width, height);
+            const placeholderImageData = new ImageData(1, 1);
             return { canvas, imageData: placeholderImageData };
         }
 
@@ -212,7 +212,7 @@ export class NpyProcessor {
         // parsed the dtype (see crates/image-decoders/src/formats/npy.rs's
         // `numeric_info_from_dtype`), so this reads its result instead of
         // re-deriving it from the dtype string here.
-        const typeMax = isFloat ? undefined : numericDomain?.typeMax;
+        const typeMax = isFloat ? undefined : rgbAs24BitMode ? 0xffffff : numericDomain?.typeMax;
         const effectiveTypeMax = typeMax ?? 1.0;
 
         if (renderOptions.targetCanvas && this._webglRenderer.canRender({
@@ -238,7 +238,7 @@ export class NpyProcessor {
             });
             if (rendered) {
                 this._lastRenderUsedWebGL = true;
-                return renderOptions.placeholderImageData || new ImageData(width, height);
+                return renderOptions.placeholderImageData || new ImageData(1, 1);
             }
         }
 
@@ -294,10 +294,10 @@ export class NpyProcessor {
         if (rgbAs24BitMode) {
             // RGB as 24-bit grayscale: show combined value
             const srcIdx = pixelIdx * 3;
-            const rVal = Math.round(Math.max(0, Math.min(255, data[srcIdx + 0])));
-            const gVal = Math.round(Math.max(0, Math.min(255, data[srcIdx + 1])));
-            const bVal = Math.round(Math.max(0, Math.min(255, data[srcIdx + 2])));
-            const combined24bit = (rVal << 16) | (gVal << 8) | bVal;
+            const byte = (value: number) => Math.round(Math.max(0, Math.min(255, value)));
+            const combined24bit = data instanceof Float32Array
+                ? packRgb24(byte(data[srcIdx]), byte(data[srcIdx + 1]), byte(data[srcIdx + 2]), false)
+                : packRgb24(data[srcIdx], data[srcIdx + 1], data[srcIdx + 2], data instanceof Uint16Array);
 
             // Apply scale factor for display
             const scaleFactor = settings.scale24BitFactor || 1000;

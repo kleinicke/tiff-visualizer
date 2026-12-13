@@ -1,6 +1,8 @@
 "use strict";
 
-import { decodeBinaryNetpbmFast, decodeNativeF32NpyFast, decodeNativePfmFast } from './modules/fast-raw-decoders.js';
+import { decodeBinaryNetpbmFast, decodeNativeNpyFast, decodeNativePfmFast } from './modules/fast-raw-decoders.js';
+
+import { decodeTga } from './modules/tga-fast.js';
 
 declare const self: any;
 
@@ -12,8 +14,13 @@ self.onmessage = (event: MessageEvent<any>) => {
 	}
 	const { id, format, buffer, options } = message;
 	try {
+		if (format === 'tga') {
+			const result = decodeTga(buffer);
+			self.postMessage({ id, ok: true, result }, [result.data.buffer]);
+			return;
+		}
 		const result = format === 'ppm' ? decodeBinaryNetpbmFast(buffer)
-			: format === 'npy' ? decodeNativeF32NpyFast(buffer, options?.computeStats !== false, options?.numpyDataset === true)
+			: format === 'npy' ? decodeNativeNpyFast(buffer, options?.computeStats !== false, options?.numpyDataset === true)
 				: format === 'pfm' ? decodeNativePfmFast(buffer)
 				: null;
 		if (!result) {

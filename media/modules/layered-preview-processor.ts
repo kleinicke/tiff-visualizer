@@ -94,7 +94,7 @@ export class LayeredPreviewProcessor {
 		canvas.height = decoded.height;
 		if (this._isInitialLoad) {
 			this._pendingRenderData = true;
-			return { canvas, imageData: new ImageData(decoded.width, decoded.height) };
+			return { canvas, imageData: new ImageData(1, 1) };
 		}
 		return { canvas, imageData: this.renderWithSettings() };
 	}

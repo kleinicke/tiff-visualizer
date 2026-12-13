@@ -973,6 +973,37 @@ pub fn decode_png16_fast(data: &[u8]) -> Result<PngResult, JsValue> {
         .map_err(js_error)
 }
 
+#[wasm_bindgen]
+pub struct LowBitPngJs {
+    pub width: u32,
+    pub height: u32,
+    pub bit_depth: u32,
+    pub color_type: u32,
+    samples: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl LowBitPngJs {
+    pub fn take_data(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.samples)
+    }
+}
+
+/// # Errors
+/// Returns an error for invalid images or a PNG with a depth above four.
+#[wasm_bindgen]
+pub fn decode_png_low(data: &[u8]) -> Result<LowBitPngJs, JsValue> {
+    prepare();
+    let result = core::decode_png_low(data).map_err(js_error)?;
+    Ok(LowBitPngJs {
+        width: result.width,
+        height: result.height,
+        bit_depth: result.bit_depth,
+        color_type: result.color_type,
+        samples: result.data,
+    })
+}
+
 /// A PNG decoded to 8-bit RGBA.
 #[wasm_bindgen]
 pub struct PngRgba8Js {
@@ -1166,6 +1197,32 @@ pub fn hdr_scanline_plan(data: &[u8]) -> Result<HdrScanlinePlanJs, JsValue> {
 #[wasm_bindgen]
 pub fn decode_hdr_rows(blob: &[u8], width: u32, rows: u32) -> Result<Vec<f32>, JsValue> {
     core::decode_hdr_rows(blob, width, rows).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// # Errors
+///
+/// Malformed or truncated scanlines.
+#[wasm_bindgen]
+pub fn decode_hdr_rgbe_rows(blob: &[u8], width: u32, rows: u32) -> Result<RawRangeResult, JsValue> {
+    let result = core::decode_hdr_rgbe_rows(blob, width, rows).map_err(js_error)?;
+    Ok(RawRangeResult {
+        data: result.data,
+        planes: Vec::new(),
+        range: Some((f64::from(result.min), f64::from(result.max))),
+    })
+}
+
+/// # Errors
+///
+/// Incomplete pixels or oversized output.
+#[wasm_bindgen]
+pub fn expand_hdr_rgbe(bytes: &[u8]) -> Result<Vec<f32>, JsValue> {
+    core::expand_hdr_rgbe(bytes).map_err(js_error)
+}
+
+#[wasm_bindgen]
+pub fn hdr_exponent_scales() -> Vec<f32> {
+    core::hdr_exponent_scales().to_vec()
 }
 
 #[wasm_bindgen]
@@ -1650,7 +1707,7 @@ pub fn decode_tiff_strip_range_raw(
 }
 
 /// A decoded range's native little-endian sample bytes, their min/max and,
-/// optionally, its channel planes (TIFF strip ranges and EXR ZIP blocks).
+/// optionally, its channel planes (TIFF strips, HDR rows and EXR ZIP blocks).
 #[wasm_bindgen]
 pub struct RawRangeResult {
     data: Vec<u8>,

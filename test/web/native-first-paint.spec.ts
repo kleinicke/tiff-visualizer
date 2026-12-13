@@ -156,3 +156,24 @@ test('adopting the native first-paint image keeps every readout', async ({ page,
   }
   expect(shownCount).toBeGreaterThan(0);
 });
+
+test('packed PNGs keep odd-width rows and original grayscale values', async ({ page }) => {
+  const { encodePng } = require('../lib/png-fixture.js');
+  const width = 37, height = 23;
+  await captureViewerMessages(page);
+  await page.goto('/');
+  for (const depth of [1, 2, 4]) {
+    const max = 2 ** depth - 1;
+    const sample = (x: number, y: number) => (x + 3 * y) & max;
+    const trns = depth === 2 ? Buffer.from([0, 1]) : undefined;
+    const buffer = Buffer.from(encodePng({ width, height, ctype: 0, depth, interlace: true, sample, trns }));
+    await page.locator('#web-file-input').setInputFiles({ name: `gray${depth}.png`, mimeType: 'image/png', buffer });
+    await expect(page.locator('body')).toHaveClass(/ready/);
+    await expect.poll(async () => (await request(page, 'inspect')).result?.typeMax).toBe(max);
+    for (const [x, y] of [[0, 0], [1, 0], [0, 1], [35, 17], [36, 22]]) {
+      const value = sample(x, y);
+      const pixel = (await request(page, 'pixel', { x, y })).result;
+      expect(pixel.values).toEqual(trns ? [value, value === 1 ? 0 : max] : [value]);
+    }
+  }
+});

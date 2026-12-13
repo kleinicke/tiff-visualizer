@@ -57,9 +57,49 @@ async function main() {
  assert.equal(decoded.exposure, metadata[2], `${file}: exposure`);
  assert.equal(decoded.gamma, metadata[3], `${file}: gamma`);
  assert.equal(decoded.allTagsJson, tags, `${file}: header tags`);
- assert.equal(decoded.data.length, expected.length, `${file}: sample count`);
- assert.ok(Buffer.from(decoded.data.buffer, decoded.data.byteOffset, decoded.data.byteLength)
+ assert.equal(decoded.samples.data.length, expected.length, `${file}: sample count`);
+ assert.ok(Buffer.from(decoded.samples.data.buffer, decoded.samples.data.byteOffset, decoded.samples.data.byteLength)
   .equals(Buffer.from(expected.buffer, expected.byteOffset, expected.byteLength)), `${file}: samples differ from the whole-file decode`);
+
+ const packed = await decodeHdrParallel(source, wasm, true);
+ assert.equal(packed.samples.rgbe.length, decoded.width * decoded.height * 4);
+ assert.equal(packed.samples.scales.length, 256);
+ assert.equal(packed.allTagsJson, tags);
+ const { ImageStatsCalculator } = await import('../out/media/modules/normalization-helper.js');
+ assert.deepEqual(packed.samples.range, ImageStatsCalculator.calculateFloatStats(expected, packed.width, packed.height, 3));
+ assert.deepEqual(packed.samples.data, expected, 'packed RGBE expands to the very same float samples');
+ assert.equal(packed.samples.data, packed.samples.data, 'reuse the materialized raster');
+ const { HdrProcessor } = await import('../out/media/modules/hdr-processor.js');
+ const processor = new HdrProcessor({ settings: {} }, null);
+ let accesses = 0;
+ processor._lastRaw = {
+  width: packed.width, height: packed.height, channels: 3,
+  rgbe: packed.samples.rgbe, scales: packed.samples.scales, range: packed.samples.range,
+  get data() { accesses++; return packed.samples.data; }
+ };
+ processor._lastAllTags = [{ name: 'EXPOSURE', value: '2' }];
+ const snapshot = processor.captureDecoded();
+ processor.resetForNewFile();
+ processor._lastAllTags = [];
+ snapshot.restore();
+ assert.equal(processor._lastAllTags[0].name, 'EXPOSURE');
+ const image = processor.activeImage;
+ for (const i of [0, 3, 10, Math.floor(expected.length / 6), expected.length / 3 - 1]) {
+  const values = Array.from(expected.subarray(i * 3, i * 3 + 3), v => parseFloat(v.toFixed(6))).join(' ');
+  assert.equal(image.readPixel(i % packed.width, Math.floor(i / packed.width), packed.width, packed.height), values);
+ }
+ assert.equal(image.readPixel(packed.width, 0, packed.width, packed.height), '');
+ assert.equal(accesses, 0, 'cache and picker must not expand the image');
+ processor.settingsManager.settings.normalization = { autoNormalize: true, gammaMode: false };
+ processor._webglRenderer = { canRender: () => true, render: (_canvas, params) => {
+  assert.equal(params.min, packed.samples.range.min);
+  assert.equal(params.max, packed.samples.range.max);
+  assert.equal(params.data, packed.samples.rgbe);
+  return true;
+ } };
+ processor.performDeferredRender({ targetCanvas: {}, placeholderImageData: {} });
+ assert.equal(accesses, 0, 'auto-normalized GPU rendering must not expand the image');
+ assert.equal(image.raster.data, packed.samples.data);
 
  // Below the size gate the pool declines and the caller decodes whole.
  const small = fs.readdirSync('test-samples').find(name => name.endsWith('.hdr') && name !== 'hdr_pool_rgb.hdr');

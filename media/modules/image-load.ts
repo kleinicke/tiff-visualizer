@@ -1,6 +1,8 @@
 /** Results shared by resident, native-image and deferred decoders. */
 export interface ImageLoadResult {
   canvas: HTMLCanvasElement;
+  /** Pending renders use a one-pixel sentinel. Only the canvas carries
+   * dimensions until CPU pixels arrive or the GPU paints it directly. */
   imageData: ImageData | null;
   displayElement?: HTMLElement;
   canvasAlreadyRendered?: boolean;

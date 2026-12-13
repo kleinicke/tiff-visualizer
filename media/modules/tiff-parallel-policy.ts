@@ -62,7 +62,7 @@ export function parallelTiffWorkerCount(plan: any, maximum = MAX_PARALLEL_TIFF_W
  * Keeping this in one module prevents the bootstrap worker from preempting a
  * file that the webview would otherwise decode in parallel.
  */
-export function shouldUseParallelTiffPlan(plan: any): boolean {
+export function shouldUseParallelTiffPlan(plan: any, encodedBytes = Infinity): boolean {
 	const units = Number(plan?.strip_count || 0);
 	const width = Number(plan?.width || 0);
 	const height = Number(plan?.height || 0);
@@ -75,6 +75,15 @@ export function shouldUseParallelTiffPlan(plan: any): boolean {
 		&& Number(plan?.bits_per_sample || 8) <= 16) {
 		return false;
 	}
+	// On highly compressible 26 MP gray8 strips, one worker decoded LZW
+	// and Deflate in 12–22 ms versus 28–31 ms with pool startup. The same
+	// size gate hurt Zstd and LZMA, and must never suppress a large preview.
+	// The 26 MP gray JPEG also took 16 ms whole versus 42 ms in the pool.
+	const compactLimit = plan?.compression === 7 ? 1024 * 1024 : 512 * 1024;
+	if (encodedBytes < compactLimit && width * height <= 32 * 1024 * 1024
+		&& plan?.channels === 1 && plan.bits_per_sample === 8 && plan.sample_format === 1
+		&& !plan.tile_width && plan.orientation === 1
+		&& [5, 7, 8, 32946].includes(plan.compression)) { return false; }
 	const minUnits = Number(plan?.compression) === TIFF_COMPRESSION_LZMA
 		? 2
 		: Number(plan?.tile_length || 0) > 0

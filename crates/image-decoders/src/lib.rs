@@ -1154,7 +1154,8 @@ pub fn tiff_preview_reduction(data: &[u8]) -> u32 {
     } else {
         plan.rows_per_strip
     };
-    // A stored block is the minimum allocation even for a one-pixel request.
+    // Raw contiguous strips may already be split into independent bands.
+    // A compressed block is still the minimum allocation for one pixel.
     if block_width as u64 * block_height as u64 > 8_000_000 {
         return 0;
     }
@@ -1177,6 +1178,8 @@ struct PreviewSource {
     byte_count_max: u64,
     tile_width: u32,
     tile_length: u32,
+    /// Independent row bands for oversized, uncompressed strips.
+    detail_rows: Option<u32>,
     /// Black-and-white content, which the viewer keeps filtering when shrunk.
     line_art: bool,
 }
@@ -1187,7 +1190,11 @@ fn tiff_preview_shell(data: &[u8], source: &PreviewSource) -> Result<TiffResult,
     let reduction = source.reduction;
     let width = source.width.div_ceil(reduction);
     let height = source.height.div_ceil(reduction);
-    let meta = formats::tiff::strip_metadata_for(data)?;
+    let mut meta = formats::tiff::strip_metadata_for(data)?;
+    if source.detail_rows.is_some() {
+        meta.page_directory_json =
+            formats::tiff::pages::page_directory_json_with_rows(data, source.detail_rows);
+    }
     let directory = format!(
         "{},{{\"index\":1,\"width\":{},\"height\":{},\"samplesPerPixel\":1,\"kind\":\"overview\",\"parent\":0,\"reduction\":{},\"blockWidth\":{},\"blockHeight\":{},\"generated\":true{}}}]",
         meta.page_directory_json.trim_end().trim_end_matches(']'), width, height, reduction, width, height,
@@ -1237,8 +1244,9 @@ fn float_preview_shell(
     if reduction == 0 {
         return Err(no_route());
     }
-    let plan = formats::tiff::float_strip_plan_for(data).ok_or_else(no_route)?;
-    let source = PreviewSource {
+    let mut plan = formats::tiff::float_strip_plan_for_page(data, 0).ok_or_else(no_route)?;
+    // Preserve the actual strip count, sizes and RowsPerStrip for metadata.
+    let mut source = PreviewSource {
         width: plan.width,
         height: plan.height,
         reduction,
@@ -1252,8 +1260,13 @@ fn float_preview_shell(
         byte_count_max: *plan.counts.iter().max().unwrap_or(&0),
         tile_width: plan.tile_width,
         tile_length: plan.tile_length,
+        detail_rows: None,
         line_art: false,
     };
+    plan.split_raw_preview_bands();
+    if plan.rows_per_strip != source.rows_per_strip {
+        source.detail_rows = Some(plan.rows_per_strip);
+    }
     Ok((tiff_preview_shell(data, &source)?, plan, reduction))
 }
 
@@ -1282,6 +1295,7 @@ fn bilevel_preview_shell(
         byte_count_max: *plan.counts.iter().max().unwrap_or(&0),
         tile_width,
         tile_length,
+        detail_rows: None,
         line_art: true,
     };
     tiff_preview_shell(data, &source)
@@ -1399,7 +1413,7 @@ pub fn decode_tiff_preview_range(
     plan: &TiffFloatStripPlan,
     reduction: u32,
 ) -> Result<TiffPreviewRange, DecodeError> {
-    use formats::tiff::strips::{decode_unit_into, strip_bytes_to_f32};
+    use formats::tiff::strips::decode_unit_into;
     if reduction == 0 || plan.channels != 1 || plan.bits_per_sample != 32 || plan.sample_format != 3
     {
         return Err(DecodeError::new(
@@ -1409,13 +1423,15 @@ pub fn decode_tiff_preview_range(
     let inner = inner_plan(plan);
     let width = plan.width as usize;
     let step = reduction as usize;
-    let row_bytes = inner.row_bytes();
+    let little_endian = inner.predictor == 3 || inner.little_endian;
+    let swap = little_endian != cfg!(target_endian = "little");
     let blocks_per_unit = inner.blocks_per_unit().max(1);
     let units = counts.len() / blocks_per_unit;
     let mut out = Vec::new();
     let mut min = f32::INFINITY;
     let mut max = f32::NEG_INFINITY;
-    let mut band = Vec::new();
+    let mut samples = Vec::<f32>::new();
+    let mut blocks: Vec<&[u8]> = Vec::with_capacity(blocks_per_unit);
     let mut in_pos = 0usize;
     for index in 0..units {
         let unit = first_strip as usize + index;
@@ -1423,7 +1439,7 @@ pub fn decode_tiff_preview_range(
         if rows == 0 {
             break;
         }
-        let mut blocks: Vec<&[u8]> = Vec::with_capacity(blocks_per_unit);
+        blocks.clear();
         for block in 0..blocks_per_unit {
             let count = counts[index * blocks_per_unit + block] as usize;
             let end = in_pos
@@ -1435,11 +1451,48 @@ pub fn decode_tiff_preview_range(
             blocks.push(&blob[in_pos..end]);
             in_pos = end;
         }
-        band.clear();
-        band.resize(rows * row_bytes, 0);
-        decode_unit_into(&blocks, &inner, unit, rows, &mut band)?;
-        let samples = strip_bytes_to_f32(&band, &inner);
-        let (low, high, _) = pipeline::stats::finite_range_mono_f32(&samples);
+        let pixels = rows
+            .checked_mul(width)
+            .filter(|&n| n <= isize::MAX as usize / 4)
+            .ok_or_else(|| DecodeError::new("Preview range: band too large"))?;
+        let native = if !swap
+            && inner.compression == 1
+            && inner.predictor == 1
+            && !inner.is_tiled()
+            && blocks[0].len() == pixels * 4
+        {
+            // SAFETY: all f32 bit patterns are valid. Borrow only a fully
+            // aligned block and keep the original bytes immutable throughout.
+            match unsafe { blocks[0].align_to::<f32>() } {
+                ([], values, []) => Some(values),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let values = if let Some(values) = native {
+            values
+        } else {
+            // Decode into the aligned sample band itself. The decoder writes
+            // every row, so consecutive strips reuse storage without clearing.
+            samples.resize(pixels, 0.0);
+            // SAFETY: the initialized, exclusively borrowed f32 slice spans
+            // exactly this many bytes. All bit patterns are valid f32 values.
+            let band = unsafe {
+                std::slice::from_raw_parts_mut(
+                    samples.as_mut_ptr().cast::<u8>(),
+                    std::mem::size_of_val(samples.as_slice()),
+                )
+            };
+            decode_unit_into(&blocks, &inner, unit, rows, band)?;
+            if swap {
+                for sample in &mut samples {
+                    *sample = f32::from_bits(sample.to_bits().swap_bytes());
+                }
+            }
+            samples.as_slice()
+        };
+        let (low, high, _) = pipeline::stats::finite_range_mono_f32(values);
         if low < min {
             min = low;
         }
@@ -1451,7 +1504,7 @@ pub fn decode_tiff_preview_range(
             if !(first_row + local).is_multiple_of(step) {
                 continue;
             }
-            let row = &samples[local * width..(local + 1) * width];
+            let row = &values[local * width..(local + 1) * width];
             out.extend(row.iter().step_by(step));
         }
     }
@@ -1519,7 +1572,7 @@ pub fn decode_exr_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
 }
 
 #[cfg(feature = "png")]
-pub use formats::png::PngRgba8;
+pub use formats::png::{decode_png_low, LowBitPng, PngRgba8};
 
 /// A PNG as 8-bit RGBA, identical to UPNG's `toRGBA8` for every PNG it
 /// accepts (see the format module).
@@ -1544,7 +1597,7 @@ pub fn decode_hdr_fast(data: &[u8]) -> Result<HdrResult, DecodeError> {
 }
 
 #[cfg(feature = "hdr")]
-pub use formats::hdr::HdrScanlinePlan;
+pub use formats::hdr::{HdrRgbeRows, HdrScanlinePlan};
 
 /// Where each scanline of an HDR file starts, for decoding scanline ranges in
 /// parallel with `decode_hdr_rows`.
@@ -1566,6 +1619,37 @@ pub fn hdr_scanline_plan(data: &[u8]) -> Result<HdrScanlinePlan, DecodeError> {
 #[cfg(feature = "hdr")]
 pub fn decode_hdr_rows(blob: &[u8], width: u32, rows: u32) -> Result<Vec<f32>, DecodeError> {
     formats::hdr::decode_hdr_rows(blob, width as usize, rows as usize)
+}
+
+/// Decode HDR scanlines to packed RGBE for display.
+///
+/// # Errors
+///
+/// Malformed or truncated scanlines.
+#[cfg(feature = "hdr")]
+pub fn decode_hdr_rgbe_rows(
+    blob: &[u8],
+    width: u32,
+    rows: u32,
+) -> Result<HdrRgbeRows, DecodeError> {
+    formats::hdr::decode_hdr_rgbe_rows(blob, width as usize, rows as usize)
+}
+
+/// Expand packed RGBE pixels into the same RGB samples as the whole-file decoder.
+///
+/// # Errors
+///
+/// Incomplete pixels or oversized output.
+#[cfg(feature = "hdr")]
+pub fn expand_hdr_rgbe(bytes: &[u8]) -> Result<Vec<f32>, DecodeError> {
+    formats::hdr::expand_hdr_rgbe(bytes)
+}
+
+/// Exact RGBE multipliers for GPU display, including black for exponent zero.
+#[cfg(feature = "hdr")]
+#[must_use]
+pub fn hdr_exponent_scales() -> [f32; 256] {
+    formats::hdr::exponent_scales()
 }
 
 #[cfg(feature = "psd")]

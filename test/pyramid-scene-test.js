@@ -52,6 +52,36 @@ async function main() {
 		path.join('..', 'out', 'media', 'modules', 'pyramid-scene.js').replace(/\\/g, '/')
 	);
 
+	// The source strip is wide enough that retaining its entire width would
+	// discard detail immediately above 50% zoom. Paint only visible columns.
+	{
+		const { scenePageDirectory, groupStripColumns } = await import('../out/media/modules/tiff-pages.js');
+		const source = { index: 0, width: 20480, height: 20480, blockWidth: 20480, blockHeight: 64, reduction: 1 };
+		const [level] = scenePageDirectory([source, { index: 1, parent: 0, reduction: 8, generated: true }]);
+		const tiled = scenePageDirectory([{ ...source, blockWidth: 512, blockHeight: 256 },
+			{ index: 1, parent: 0, reduction: 8, generated: true }]);
+		assert.deepStrictEqual(tiled.slice(2).map(item => [item.reduction, item.blockWidth, item.blockHeight]),
+			[[2, 256, 128], [4, 128, 64]]);
+		const missing = [ [4096, 64], [4096, 0], [2048, 64], [6144, 64] ]
+			.map(([x, y]) => ({ x, y, width: 2048, height: 64 }));
+		assert.deepStrictEqual(groupStripColumns(missing), [
+			{ x: 2048, y: 64, width: 6144, height: 64 },
+			{ x: 4096, y: 0, width: 2048, height: 64 },
+		], 'one cropped request per stored strip, in centre-first order');
+		const wide = new PyramidScene(new FakeElement('canvas'), source.width, source.height);
+		const view = { x: 8192, y: 0, width: 2048.5, height: 2048 };
+		assert.strictEqual(wide.canRetain(source, view), false);
+		assert.strictEqual(wide.canRetain(level, view), true);
+		for (let y = 0; y < view.height; y += 64) {
+			const strip = { x: 0, y, width: source.width, height: 64 };
+			wide.commitRegion(level, strip, { ...strip, data: [] }, { ...strip, x: view.x, width: view.width });
+		}
+		assert.strictEqual(wide.missingRect(level, view), null);
+		assert.strictEqual(wide.tilePixels, 4096 * 2048, 'include the fractional right edge');
+		assert.ok(wide.missingRect(level, { ...view, x: 0 }), 'offscreen columns were not retained');
+		assert.strictEqual(wide.element.children[1].lastPut[1], -view.x);
+	}
+
 	const full = { index: 0, width: 40000, height: 40000, reduction: 1, blockWidth: 512, blockHeight: 512 };
 	const half = { index: 1, width: 20000, height: 20000, reduction: 2, blockWidth: 512, blockHeight: 512 };
 	const base = new FakeElement('canvas');

@@ -1,3 +1,5 @@
+import TgaLoader from 'tga-js';
+
 /**
  * RGBA expansion of decoded TGA pixels, for the layouts nearly every TGA
  * uses: 24/32-bit colour and 8-bit grey, rows stored left to right. tga-js
@@ -69,4 +71,17 @@ export function expandTgaPixels(header: TgaLayout, pixels: Uint8Array, out: Uint
 		}
 	}
 	return true;
+}
+
+/** The same expansion runs in the speculative worker and local fallback.
+ * tga-js accepts a supplied pixel destination without a DOM or a canvas. */
+export function decodeTga(buffer: ArrayBuffer) {
+	const tga = new TgaLoader();
+	tga.load(new Uint8Array(buffer));
+	const { width, height, pixelDepth, isGreyColor, hasEncoding } = tga.header;
+	const data = new Uint8ClampedArray(width * height * 4);
+	if (!expandTgaPixels(tga.header, tga.imageData, data)) {
+		tga.getImageData({ width, height, data });
+	}
+	return { width, height, data, originalBitDepth: pixelDepth, originalIsGrey: isGreyColor, hasEncoding };
 }

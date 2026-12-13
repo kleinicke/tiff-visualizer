@@ -1386,12 +1386,13 @@ export class ImagePreview extends MediaPreview {
 			imagejRoi: imagejRoiUri.toString(),
 			nonce,
 		};
-		const warmFastRawDecoder = lower.endsWith('.ppm') || isPfm || lower.endsWith('.npy');
+		const warmFastRawDecoder = lower.endsWith('.tga') || lower.endsWith('.ppm') || isPfm || lower.endsWith('.npy');
 		const warmGeneralDecoder = isTiff || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower) || isExr || isHdr || isScientificArray;
 		const warmDecoderUri = isLayeredDocument ? layeredDecodeWorkerUri : warmFastRawDecoder ? fastRawWorkerUri : warmGeneralDecoder ? decodeWorkerUri : null;
 		const warmDecoderBundleName = !warmDecoderUri ? null : isLayeredDocument ? 'layeredDecodeWorker.bundle.js'
 			: warmFastRawDecoder ? 'fastRawWorker.bundle.js' : 'decodeWorker.bundle.js';
 		const speculativeDecodeFormat = isTiff ? 'tiff'
+			: lower.endsWith('.tga') ? 'tga'
 			: lower.endsWith('.ppm') ? 'ppm'
 			: isPfm ? 'pfm'
 				: lower.endsWith('.npy') ? 'npy'
@@ -1460,8 +1461,7 @@ export class ImagePreview extends MediaPreview {
 			});
 			const imageStream = streamBytes > 0 ? createStream(streamBytes) : null;
 			const readPushed = stream => new Promise((resolve, reject) => {
-				const bytes = new Uint8Array(stream.total);
-				stream.bytes = bytes;
+				let bytes = null;
 				let idle = 0;
 				let retries = 0;
 				const finish = error => {
@@ -1485,10 +1485,18 @@ export class ImagePreview extends MediaPreview {
 					if (chunk.error) return finish(new Error(chunk.error));
 					// A chunk of a push this page has since replaced.
 					if (chunk.offset !== stream.received) return;
-					if (stream.received + chunk.bytes.byteLength > bytes.byteLength) {
+					if (stream.received + chunk.bytes.byteLength > stream.total) {
 						return finish(new Error('pushed image source is larger than announced'));
 					}
-					bytes.set(chunk.bytes, chunk.offset);
+					// A single complete, independently owned chunk is already the source.
+					if (!bytes && chunk.bytes.byteLength === stream.total && chunk.bytes.byteOffset === 0
+						&& chunk.bytes.buffer.byteLength === stream.total) {
+						bytes = chunk.bytes;
+					} else {
+						bytes ||= new Uint8Array(stream.total);
+						bytes.set(chunk.bytes, chunk.offset);
+					}
+					stream.bytes = bytes;
 					stream.received += chunk.bytes.byteLength;
 					stream.settle();
 					if (stream.received === bytes.byteLength) finish(null);
@@ -1615,7 +1623,14 @@ export class ImagePreview extends MediaPreview {
 			const speculativeFormat = ${JSON.stringify(speculativeDecodeFormat)};
 			const speculativeDecodeMetrics = {};
 			const speculativeDecodePromise = speculativeFormat && readyWorkerPromise
-				? Promise.all([readyWorkerPromise, imageBufferPromise, imageStreamReleased]).then(([adopted, buffer]) => new Promise(resolve => {
+				? Promise.all([readyWorkerPromise, imageBufferPromise, imageStreamReleased]).then(([adopted, buffer, streamed]) => new Promise(resolve => {
+					// The stream has already decoded this IFD. Keep the original buffer
+					// here instead of sending the entire file through WASM to plan it again.
+					if (streamed === 'decoded') {
+						speculativeDecodeMetrics.fileBytes = buffer.byteLength;
+						resolve({ ok: true, sourceBuffer: buffer, result: { deferToParallelTiff: true } });
+						return;
+					}
 					const id = 0;
 					// TIFF page navigation and decoder fallback need the source bytes
 					// after the decode. Rather than copying them before the transfer
@@ -1675,7 +1690,7 @@ export class ImagePreview extends MediaPreview {
 				imageSourceUri,
 				imageBufferPromise,
 				imageStream,
-				releaseImageStream: () => releaseImageStream(),
+				releaseImageStream,
 				sourceReadMetrics,
 				imageBufferClaimed: false,
 				speculativeFormat,

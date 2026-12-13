@@ -183,6 +183,23 @@ async function main() {
 		assert.ok(closeEnough(floatStats.min, 0.2), 'float stats for channels=2 must scan only the gray channel (min)');
 		assert.ok(closeEnough(floatStats.max, 0.4), 'float stats for channels=2 must scan only the gray channel (max), excluding alpha=0.9');
 
+		const { finiteRange } = await import('../out/media/modules/finite-range.js');
+		for (const Carrier of [Uint8Array, Uint8ClampedArray, Uint16Array]) {
+			const max = Carrier === Uint16Array ? 65535 : 255;
+			const rgb = new Carrier(32771 * 3 + 2).subarray(1, -1);
+			rgb.fill(17);
+			rgb[32767] = 0;
+			rgb[rgb.length - 1] = max;
+			assert.deepStrictEqual(ImageStatsCalculator.calculateIntegerStats(rgb, 32771, 1, 3), { min: 0, max });
+			assert.deepStrictEqual(finiteRange(rgb, max), { min: 0, max: 17 });
+			assert.deepStrictEqual(finiteRange(rgb, 0), { min: 17, max });
+			rgb[0] = max;
+			assert.deepStrictEqual(finiteRange(rgb), { min: 0, max });
+			rgb.fill(9);
+			assert.deepStrictEqual(finiteRange(rgb, 9), { min: Infinity, max: -Infinity });
+			assert.deepStrictEqual(finiteRange(new Carrier(0)), { min: Infinity, max: -Infinity });
+		}
+
 		const intData = new Uint8Array([10, 250, 20, 250]); // gray: 10, 20 ; alpha: 250, 250
 		const intStats = ImageStatsCalculator.calculateIntegerStats(intData, 2, 1, 2);
 		assert.strictEqual(intStats.min, 10, 'integer stats for channels=2 must scan only the gray channel (min)');

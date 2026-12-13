@@ -1,5 +1,7 @@
 "use strict";
 
+import { finiteRange as integerRange } from './finite-range.js';
+
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
 /**
@@ -59,16 +61,16 @@ export function decodeBinaryNetpbmFast(buffer: ArrayBuffer) {
 	if (bytesPerSample === 1) {
 		data = bytes.subarray(rasterOffset, rasterOffset + rasterBytes);
 	} else {
-		// A Uint16Array requires alignment. Compact within the transferred source
-		// buffer, then swap two samples per u32. This avoids both a second raster
-		// allocation and the WASM linear-memory round trip.
-		bytes.copyWithin(0, rasterOffset, rasterOffset + rasterBytes);
-		const pairs = new Uint32Array(buffer, 0, Math.floor(rasterBytes / 4));
+		// Swap two big-endian samples per word. Only move the raster when
+		// the header ends between 32-bit words.
+		const aligned = rasterOffset % 4 === 0 ? rasterOffset : 0;
+		if (aligned === 0) { bytes.copyWithin(0, rasterOffset, rasterOffset + rasterBytes); }
+		const pairs = new Uint32Array(buffer, aligned, Math.floor(rasterBytes / 4));
 		for (let i = 0; i < pairs.length; i++) {
 			const value = pairs[i];
 			pairs[i] = ((value & 0x00ff00ff) << 8) | ((value & 0xff00ff00) >>> 8);
 		}
-		data = new Uint16Array(buffer, 0, samples);
+		data = new Uint16Array(buffer, aligned, samples);
 		if ((samples & 1) !== 0) {
 			const i = samples - 1;
 			const value = data[i];
@@ -99,22 +101,26 @@ function parseNpyHeader(buffer: ArrayBuffer) {
 	const major = view.getUint8(6);
 	if (major !== 1 && major !== 2) return null;
 	const headerStart = major === 1 ? 10 : 12;
+	if (buffer.byteLength < headerStart) return null;
 	const headerLength = major === 1 ? view.getUint16(8, true) : view.getUint32(8, true);
 	if (headerStart + headerLength > buffer.byteLength) throw new Error('Invalid NPY file');
 	const header = new TextDecoder('latin1').decode(new Uint8Array(buffer, headerStart, headerLength));
 	const dtype = /'descr':\s*'([^']+)'/.exec(header)?.[1];
 	const shape = /'shape':\s*\(([^)]+)\)/.exec(header)?.[1]
-		.split(',').map(value => value.trim()).filter(Boolean).map(Number);
+		.split(',').map(value => value.trim()).filter(Boolean).map(value => /^\d+$/.test(value) ? Number(value) : NaN);
 	if (!dtype || !shape || !shape.every(value => Number.isSafeInteger(value) && value >= 0)) throw new Error('Invalid NPY header');
-	return { dtype, shape, fortran: /'fortran_order':\s*True/.test(header), dataOffset: headerStart + headerLength };
+	// Accept only an explicit C-order declaration. A missing field or an
+	// unrecognized spelling must never silently turn a column-major matrix
+	// into a row-major one.
+	if (!/'fortran_order':\s*False\b/.test(header)) return null;
+	return { dtype, shape, dataOffset: headerStart + headerLength };
 }
 
 /**
  * Finite min/max and finite/non-finite counts over the first `scanned`
- * channels of each pixel. The hot loop uses only `<`/`>` (false for NaN) and
- * `v - v !== 0` (true exactly for NaN and +-Infinity), about three times
- * faster than an `isFinite` branch per sample; the rare image whose extreme
- * is an infinity gets a second, finite-only pass.
+ * channels of each pixel. Skip non-finite samples before either comparison
+ * so even a single infinity never forces a second pass. Strict comparisons
+ * preserve the sign of the first zero on a tie.
  */
 function finiteRange(data: Float32Array, stride: number, scanned: number) {
 	let min = Infinity, max = -Infinity, nonFinite = 0;
@@ -123,31 +129,17 @@ function finiteRange(data: Float32Array, stride: number, scanned: number) {
 	if (flat) {
 		for (let i = 0; i < end; i++) {
 			const value = data[i];
+			if (!Number.isFinite(value)) { nonFinite++; continue; }
 			if (value < min) min = value;
 			if (value > max) max = value;
-			if (value - value !== 0) nonFinite++;
 		}
 	} else {
 		for (let base = 0; base < end; base += stride) {
 			for (let channel = 0; channel < scanned; channel++) {
 				const value = data[base + channel];
+				if (!Number.isFinite(value)) { nonFinite++; continue; }
 				if (value < min) min = value;
 				if (value > max) max = value;
-				if (value - value !== 0) nonFinite++;
-			}
-		}
-	}
-	if (min === -Infinity || max === Infinity) {
-		min = Infinity; max = -Infinity;
-		const step = flat ? 1 : stride;
-		const width = flat ? 1 : scanned;
-		for (let base = 0; base < end; base += step) {
-			for (let channel = 0; channel < width; channel++) {
-				const value = data[base + channel];
-				if (value - value === 0) {
-					if (value < min) min = value;
-					if (value > max) max = value;
-				}
 			}
 		}
 	}
@@ -155,29 +147,54 @@ function finiteRange(data: Float32Array, stride: number, scanned: number) {
 	return { min, max, validCount: scannedSamples - nonFinite, nonFiniteCount: nonFinite };
 }
 
-export function decodeNativeF32NpyFast(buffer: ArrayBuffer, computeStats = true, datasetMode = false) {
+export function decodeNativeNpyFast(buffer: ArrayBuffer, computeStats = true, datasetMode = false) {
 	if (!IS_LITTLE_ENDIAN) return null;
 	const started = performance.now();
 	if (buffer.byteLength < 6 || new Uint8Array(buffer, 0, 6)[0] !== 0x93) return null;
 	const parsed = parseNpyHeader(buffer);
-	if (!parsed || parsed.fortran || (datasetMode && (parsed.shape.length !== 2 || parsed.shape.some(d => d === 0))) || (parsed.dtype !== '<f4' && parsed.dtype !== '=f4') || (parsed.shape.length !== 2 && parsed.shape.length !== 3)) return null;
-	const [height, width, shapeChannels = 1] = parsed.shape;
+	if (!parsed || (parsed.shape.length !== 2 && parsed.shape.length !== 3)) return null;
+	const { shape, dtype, dataOffset } = parsed;
+	// Stacks, layout selectors, empty axes and NPZ archives stay in the
+	// persistent Rust dataset. A standalone 2D matrix needs no navigation.
+	if (datasetMode && (shape.length !== 2 || shape.some(d => d === 0))) return null;
+	const [height, width, shapeChannels = 1] = shape;
 	if (shapeChannels !== 1 && shapeChannels !== 3 && shapeChannels !== 4) return null;
+	const Carrier = dtype === '<f4' || dtype === '=f4' ? Float32Array
+		: datasetMode && ['|u1', '<u1', '=u1'].includes(dtype) ? Uint8Array
+		: datasetMode && (dtype === '<u2' || dtype === '=u2') ? Uint16Array : null;
+	if (!Carrier) return null;
 	const samples = width * height * shapeChannels;
-	if (parsed.dataOffset % 4 !== 0 || parsed.dataOffset + samples * 4 > buffer.byteLength) return null;
-	const data = new Float32Array(buffer, parsed.dataOffset, samples);
+	const size = Carrier.BYTES_PER_ELEMENT;
+	if (!Number.isSafeInteger(samples) || dataOffset % size || dataOffset + samples * size > buffer.byteLength) return null;
+	const data = new Carrier(buffer, dataOffset, samples);
 	let stats: { min: number, max: number } | undefined;
 	let validCount: number | undefined, nonFiniteCount: number | undefined;
-	if (computeStats) {
+	if (computeStats && data instanceof Float32Array) {
 		const range = finiteRange(data, shapeChannels, shapeChannels >= 3 ? 3 : 1);
 		stats = { min: range.min, max: range.max };
 		validCount = range.validCount;
 		nonFiniteCount = range.nonFiniteCount;
+	} else if (computeStats) {
+		stats = integerRange(data);
+		validCount = samples;
+		nonFiniteCount = 0;
 	}
 	return {
 		width, height, channels: shapeChannels, data,
-		metadata: { dtype: parsed.dtype },
-		numericDomain: { bitsPerSample: 32, sampleFormat: 3, typeMin: 0, typeMax: 1, sourceNumericType: 'float32' },
+		// Keep the same metadata as NumpyDataset, even when the source
+		// returns with the samples and no worker retains a dataset handle.
+		metadata: datasetMode ? {
+			dtype, shape, array: 'array', fortranOrder: false,
+			arrays: [{ name: 'array', shape, dtype }], selectors: [] as never[],
+			selectorResets: { Array: ['Layout'] }, selectedIndices: { Array: 0, Layout: 0 },
+		} : { dtype },
+		sourceRetained: false,
+		formatLabel: 'NumPy',
+		numericDomain: {
+			bitsPerSample: size * 8, sampleFormat: size === 4 ? 3 : 1, typeMin: 0,
+			typeMax: size === 4 ? 1 : size === 2 ? 65535 : 255,
+			sourceNumericType: size === 4 ? 'float32' : size === 2 ? 'uint16' : 'uint8',
+		},
 		stats,
 		validCount,
 		nonFiniteCount,
@@ -193,14 +210,17 @@ function readPfmLine(bytes: Uint8Array, state: { offset: number }): string {
 	let end = state.offset;
 	while (end > start && (bytes[end - 1] === 9 || bytes[end - 1] === 32)) end--;
 	const line = new TextDecoder('latin1').decode(bytes.subarray(start, end)).trim();
-	while (state.offset < bytes.length && (bytes[state.offset] === 10 || bytes[state.offset] === 13)) state.offset++;
+	// Only consume the line terminator. The first raster byte may itself
+	// equal CR or LF. Leading blank lines are skipped on the next call.
+	if (bytes[state.offset] === 13 && bytes[state.offset + 1] === 10) state.offset += 2;
+	else if (state.offset < bytes.length) state.offset++;
 	return line;
 }
 
 /**
  * Fast display path for ordinary little-endian PFM files. PFM stores rows
- * bottom-up, so the transferred source buffer is compacted and its rows are
- * reversed in place with one row-sized scratch buffer. Big-endian and unusual
+ * bottom-up. Swap raw words to preserve signed zero and NaN payload bits
+ * without row scratch space or per-row views. Big-endian and unusual
  * headers remain the Rust decoder's responsibility.
  */
 export function decodeNativePfmFast(buffer: ArrayBuffer) {
@@ -226,21 +246,20 @@ export function decodeNativePfmFast(buffer: ArrayBuffer) {
 	const samples = width * height * channels;
 	const rasterBytes = samples * 4;
 	if (!Number.isSafeInteger(samples) || width < 1 || height < 1 || state.offset + rasterBytes > bytes.length) return null;
-	bytes.copyWithin(0, state.offset, state.offset + rasterBytes);
-	const rowBytes = width * channels * 4;
-	if (height > 1) {
-		const scratch = new Uint8Array(rowBytes);
-		for (let top = 0, bottom = height - 1; top < bottom; top++, bottom--) {
-			const topOffset = top * rowBytes;
-			const bottomOffset = bottom * rowBytes;
-			scratch.set(bytes.subarray(topOffset, topOffset + rowBytes));
-			bytes.copyWithin(topOffset, bottomOffset, bottomOffset + rowBytes);
-			bytes.set(scratch, bottomOffset);
+	const aligned = state.offset % 4 === 0 ? state.offset : 0;
+	if (!aligned) { bytes.copyWithin(0, state.offset, state.offset + rasterBytes); }
+	const words = new Uint32Array(buffer, aligned, samples);
+	const stride = width * channels;
+	for (let top = 0, bottom = samples - stride; top < bottom; top += stride, bottom -= stride) {
+		for (let x = 0; x < stride; x++) {
+			const value = words[top + x];
+			words[top + x] = words[bottom + x];
+			words[bottom + x] = value;
 		}
 	}
 	return {
 		width, height, channels,
-		data: new Float32Array(buffer, 0, samples),
+		data: new Float32Array(buffer, aligned, samples),
 		numericDomain: { bitsPerSample: 32, sampleFormat: 3, typeMin: 0, typeMax: 1, sourceNumericType: 'float32' },
 		stats: undefined as { min: number, max: number } | undefined,
 		formatLabel: '',

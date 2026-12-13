@@ -18,10 +18,16 @@ const EMPTY = (): FiniteRange => ({ min: Infinity, max: -Infinity });
 function rangeUint8(raster: Uint8Array | Uint8ClampedArray, nodata: number | undefined): FiniteRange {
 	let lo = 255, hi = 0;
 	if (nodata === undefined) {
-		for (let j = 0; j < raster.length; j++) {
-			const v = raster[j];
-			if (v < lo) { lo = v; }
-			if (v > hi) { hi = v; }
+		// Once both representable extrema are present the range is exact.
+		// Check at chunk boundaries so the hot loop stays branch-free.
+		for (let base = 0; base < raster.length; base += 32768) {
+			const end = Math.min(raster.length, base + 32768);
+			for (let j = base; j < end; j++) {
+				const v = raster[j];
+				lo = Math.min(lo, v);
+				hi = Math.max(hi, v);
+			}
+			if (lo === 0 && hi === 255) { break; }
 		}
 	} else {
 		for (let j = 0; j < raster.length; j++) {
@@ -38,10 +44,16 @@ function rangeUint8(raster: Uint8Array | Uint8ClampedArray, nodata: number | und
 function rangeUint16(raster: Uint16Array, nodata: number | undefined): FiniteRange {
 	let lo = 65535, hi = 0;
 	if (nodata === undefined) {
-		for (let j = 0; j < raster.length; j++) {
-			const v = raster[j];
-			if (v < lo) { lo = v; }
-			if (v > hi) { hi = v; }
+		// Once both representable extrema are present the range is exact.
+		// Check at chunk boundaries so the hot loop stays branch-free.
+		for (let base = 0; base < raster.length; base += 32768) {
+			const end = Math.min(raster.length, base + 32768);
+			for (let j = base; j < end; j++) {
+				const v = raster[j];
+				lo = Math.min(lo, v);
+				hi = Math.max(hi, v);
+			}
+			if (lo === 0 && hi === 65535) { break; }
 		}
 	} else {
 		for (let j = 0; j < raster.length; j++) {

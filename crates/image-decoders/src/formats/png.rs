@@ -14,19 +14,25 @@ pub(crate) fn decode_png16_impl(data: &[u8]) -> Result<PngResult, DecodeError> {
         .map_err(|e| DecodeError::new(format!("Failed to read PNG info: {}", e)))?;
     let read_info_time = crate::time::now_ms() - start_time;
 
-    let decode_start = crate::time::now_ms();
-    let mut raw = vec![0u8; reader.output_buffer_size()];
-    let info = reader
-        .next_frame(&mut raw)
-        .map_err(|e| DecodeError::new(format!("Failed to decode PNG frame: {}", e)))?;
-    raw.truncate(info.buffer_size());
-    let decode_time = crate::time::now_ms() - decode_start;
-
-    if info.bit_depth != png::BitDepth::Sixteen {
+    if reader.output_color_type().1 != png::BitDepth::Sixteen {
         return Err(DecodeError::new(
             "Rust PNG fast path only supports 16-bit PNG output",
         ));
     }
+
+    // Decode directly into the final aligned storage. A 5120 x 5120 RGB16
+    // image would otherwise keep a second 150 MiB frame alive for conversion.
+    let decode_start = crate::time::now_ms();
+    let mut values = vec![0u16; reader.output_buffer_size() / 2];
+    let byte_len = std::mem::size_of_val(values.as_slice());
+    // SAFETY: u16 has no padding or invalid bit patterns. The exclusive
+    // byte view has the same extent as the allocation and lower alignment.
+    let raw = unsafe { std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), byte_len) };
+    let info = reader
+        .next_frame(raw)
+        .map_err(|e| DecodeError::new(format!("Failed to decode PNG frame: {}", e)))?;
+    let decode_time = crate::time::now_ms() - decode_start;
+
     let channels = match info.color_type {
         png::ColorType::Grayscale => 1,
         png::ColorType::Rgb => 3,
@@ -43,26 +49,16 @@ pub(crate) fn decode_png16_impl(data: &[u8]) -> Result<PngResult, DecodeError> {
         .checked_mul(info.height as usize)
         .and_then(|v| v.checked_mul(channels as usize))
         .ok_or_else(|| DecodeError::new("PNG dimensions overflow"))?;
-    if raw.len() < expected_values * 2 {
+    if expected_values > values.len() || info.buffer_size() / 2 < expected_values {
         return Err(DecodeError::new(
             "PNG decoded byte count is smaller than expected",
         ));
     }
 
     let convert_start = crate::time::now_ms();
-    let mut values: Vec<u16> = Vec::with_capacity(expected_values);
-    let src_ptr = raw.as_ptr();
-    let dst = values.as_mut_ptr();
-    for i in 0..expected_values {
-        // SAFETY: `raw` was checked to contain at least `expected_values * 2`
-        // bytes, and `values` has capacity for every output sample.
-        unsafe {
-            let be = (src_ptr.add(i * 2) as *const u16).read_unaligned();
-            dst.add(i).write(u16::from_be(be));
-        }
-    }
-    unsafe {
-        values.set_len(expected_values);
+    values.truncate(expected_values);
+    for value in &mut values {
+        *value = u16::from_be(*value);
     }
     let convert_time = crate::time::now_ms() - convert_start;
     let total_time = crate::time::now_ms() - start_time;
@@ -89,6 +85,55 @@ fn png_color_type_to_u32(color_type: png::ColorType) -> u32 {
         png::ColorType::GrayscaleAlpha => 4,
         png::ColorType::Rgba => 6,
     }
+}
+
+/// Packed grayscale retains its source domain. Palette entries are RGB(A) bytes.
+pub struct LowBitPng {
+    pub width: u32,
+    pub height: u32,
+    pub bit_depth: u32,
+    pub color_type: u32,
+    pub data: Vec<u8>,
+}
+
+/// Decode 1-, 2- and 4-bit PNGs, including padded rows and Adam7 passes.
+///
+/// # Errors
+/// Returns an error for invalid PNGs and other bit depths.
+pub fn decode_png_low(data: &[u8]) -> Result<LowBitPng, DecodeError> {
+    let limits = png::Limits {
+        bytes: 512 * 1024 * 1024,
+    };
+    let mut decoder = png::Decoder::new_with_limits(Cursor::new(data), limits);
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder
+        .read_info()
+        .map_err(|e| DecodeError::new(format!("Failed to read PNG info: {e}")))?;
+    let depth = reader.info().bit_depth as u32;
+    if !matches!(depth, 1 | 2 | 4) {
+        return Err(DecodeError::new("Expected a packed PNG"));
+    }
+    let gray = reader.info().color_type == png::ColorType::Grayscale;
+    let mut samples = vec![0; reader.output_buffer_size()];
+    let frame = reader
+        .next_frame(&mut samples)
+        .map_err(|e| DecodeError::new(format!("Failed to decode PNG frame: {e}")))?;
+    samples.truncate(frame.buffer_size());
+    if gray {
+        // EXPAND scales grayscale to 0..255 and adds binary alpha for tRNS.
+        // Every possible value is an exact multiple of 255, 85 or 17.
+        let step = 255 / ((1u8 << depth) - 1);
+        for sample in &mut samples {
+            *sample /= step;
+        }
+    }
+    Ok(LowBitPng {
+        width: frame.width,
+        height: frame.height,
+        bit_depth: if gray { depth } else { 8 },
+        color_type: png_color_type_to_u32(frame.color_type),
+        data: samples,
+    })
 }
 
 /// An 8-bit RGBA picture.

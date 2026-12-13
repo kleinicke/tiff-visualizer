@@ -7,6 +7,8 @@
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { Worker } = require('node:worker_threads');
+const { once } = require('node:events');
 const path = require('node:path');
 const TgaLoader = require('tga-js').default || require('tga-js');
 
@@ -47,7 +49,7 @@ function makeTga(rand, { imageType, pixelDepth, origin, width, height }) {
 	return new Uint8Array([...header, ...Array(idLength).fill(7), ...palette, ...body]);
 }
 
-async function main() {
+async function main(worker) {
 	const { expandTgaPixels } = await import('../out/media/modules/tga-fast.js');
 	const decode = (file, fast) => {
 		const tga = new TgaLoader();
@@ -74,6 +76,13 @@ async function main() {
 				const actual = decode(file, true);
 				assert.ok(Buffer.from(actual.data.buffer).equals(Buffer.from(expected.buffer)), `type ${imageType}, ${pixelDepth}-bit, origin ${origin}, ${width}x${height}`);
 				if (actual.handled) fast++; else fallback++;
+				worker.postMessage({ id: trial, format: 'tga', buffer: file.buffer }, [file.buffer]);
+				const [response] = await once(worker, 'message');
+				assert.ok(response.ok, response.error);
+				assert.equal(response.result.originalBitDepth, pixelDepth);
+				assert.equal(response.result.hasEncoding, imageType >= 9);
+				assert.equal(response.result.originalIsGrey, imageType === 3 || imageType === 11);
+				assert.deepEqual(response.result.data, expected, 'transferred RGBA pixels');
 			}
 		}
 	}
@@ -95,4 +104,10 @@ async function main() {
 	console.log(`TGA fast expansion: ${fast} images identical to tga-js, ${fallback} left to tga-js${real}`);
 }
 
-main().catch(error => { console.error(error); process.exitCode = 1; });
+const worker = new Worker(`
+	const { parentPort } = require('node:worker_threads');
+	globalThis.self = { postMessage: (data, transfer) => parentPort.postMessage(data, transfer) };
+	${fs.readFileSync(path.resolve(__dirname, '../media/fastRawWorker.bundle.js'), 'utf8')}
+	parentPort.on('message', data => self.onmessage({ data }));
+`, { eval: true });
+main(worker).catch(error => { console.error(error); process.exitCode = 1; }).finally(() => worker.terminate());

@@ -12,7 +12,7 @@
  * (compiled once, instantiated N times) because this runs from a blob URL and
  * cannot fetch webview-resource URLs itself.
  */
-import initTiffWasm, { decode_czi_region, decode_exr_zip_f32_blocks_selected, decode_exr_zip_f32_blocks_stats, decode_hdr_rows, decode_psd_composite_rows, decode_tiff_float_strip_range, decode_tiff_preview_range, decode_tiff_strip_range_raw_stats } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_czi_region, decode_exr_zip_f32_blocks_selected, decode_exr_zip_f32_blocks_stats, decode_hdr_rows, decode_hdr_rgbe_rows, decode_psd_composite_rows, decode_tiff_float_strip_range, decode_tiff_preview_range, decode_tiff_strip_range_raw_stats } from './wasm/tiff-wasm.js';
 import { orientTiffRange } from './modules/tiff-orientation-range.js';
 
 let ready: Promise<unknown> | null = null;
@@ -45,6 +45,42 @@ function withPlanes(oriented: { samples: any, transposed: boolean }, job: any): 
 	const planes = splitPlanes(oriented.samples, channels);
 	transfer.push(planes.buffer);
 	return { message: { ...oriented, planes }, transfer };
+}
+
+// The pool already packed these strips into an aligned, transferable buffer.
+// Require exact per-strip lengths so padding or a short strip still reaches Rust.
+function packedFloatStripView(job: any): Float32Array | null {
+	if (!job.raw || job.compression !== 1 || job.predictor !== 1 || !job.littleEndian
+		|| job.sampleFormat !== 3 || job.bitsPerSample !== 32 || job.channels !== 1
+		|| job.tileWidth || job.planarConfiguration !== 1 || job.orientation !== 1
+		|| job.photometricInterpretation !== 1 || new Uint8Array(Uint16Array.of(1).buffer)[0] !== 1) {
+		return null;
+	}
+	const counts = new Uint32Array(job.counts);
+	let length = 0;
+	for (let i = 0; i < counts.length; i++) {
+		const rows = Math.min(job.rowsPerStrip, job.height - (job.firstStrip + i) * job.rowsPerStrip);
+		if (rows <= 0 || counts[i] !== rows * job.width * 4) { return null; }
+		length += counts[i];
+	}
+	return length === job.blob.byteLength ? new Float32Array(job.blob) : null;
+}
+
+/** Single-channel float detail only. No display transforms or range scan. */
+function sendDetail(job: any, samples: Float32Array, started: number) {
+	const { x, y, width, height } = job.crop;
+	if (x + width > job.width || (y + height) * job.width > samples.length) {
+		throw new Error('TIFF detail crop exceeds decoded block');
+	}
+	let result = samples;
+	if (width !== job.width || width * height !== samples.length) {
+		result = new Float32Array(width * height);
+		for (let row = 0; row < height; row++) {
+			const start = (y + row) * job.width + x;
+			result.set(samples.subarray(start, start + width), row * width);
+		}
+	}
+	(self as any).postMessage({ id: job.id, samples: result, ms: performance.now() - started }, [result.buffer]);
 }
 
 self.onmessage = async (event: MessageEvent) => {
@@ -93,8 +129,14 @@ self.onmessage = async (event: MessageEvent) => {
 			return;
 		}
 		if (job.kind === 'hdr-rows') {
-			const samples = decode_hdr_rows(new Uint8Array(job.blob), job.width, job.rows);
-			(self as any).postMessage({ id: job.id, samples, ms: performance.now() - started }, [samples.buffer]);
+			const blob = new Uint8Array(job.blob);
+			const packed = job.packed ? decode_hdr_rgbe_rows(blob, job.width, job.rows) : null;
+			try {
+				const samples = packed ? packed.take_data() : decode_hdr_rows(blob, job.width, job.rows);
+				(self as any).postMessage({
+					id: job.id, samples, min: packed?.min, max: packed?.max, ms: performance.now() - started,
+				}, [samples.buffer]);
+			} finally { packed?.free(); }
 			return;
 		}
 		if (job.kind === 'psd-rows') {
@@ -141,7 +183,9 @@ self.onmessage = async (event: MessageEvent) => {
 		// wraps in the carrier its pipeline wants (Uint8/Uint16/Float32) with no
 		// conversion. Half floats and >16-bit integers still need widening, so
 		// those keep the f32 path.
-		if (job.raw) {
+		const packed = packedFloatStripView(job);
+		if (packed && job.crop) { return sendDetail(job, packed, started); }
+		if (job.raw && !packed) {
 			const outputChannels = job.outputChannels || job.channels;
 			// Rust splits the planes before orientation, so it can only do so
 			// for an image that needs none; the others are split after orienting.
@@ -182,6 +226,7 @@ self.onmessage = async (event: MessageEvent) => {
 					? new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4)
 					: new Uint16Array(raw.buffer, raw.byteOffset, raw.byteLength / 2);
 			const view = asCarrier(bytes);
+			if (job.crop && view instanceof Float32Array) { return sendDetail(job, view, started); }
 			if (!hasRange) {
 				rmin = Infinity;
 				rmax = -Infinity;
@@ -212,7 +257,7 @@ self.onmessage = async (event: MessageEvent) => {
 				transfer);
 			return;
 		}
-		const samples = decode_tiff_float_strip_range(
+		const samples = packed ?? decode_tiff_float_strip_range(
 			new Uint8Array(job.blob),
 			new Uint32Array(job.counts),
 			job.firstStrip,
@@ -237,25 +282,10 @@ self.onmessage = async (event: MessageEvent) => {
 		// here keeps the stats pass parallel and off the main thread.
 		let min = Infinity;
 		let max = -Infinity;
-		let sawNonFinite = false;
 		for (let i = 0; i < samples.length; i++) {
 			const value = samples[i];
-			if (value < min) { min = value; }
-			if (value > max) { max = value; }
-			if (value !== value) { sawNonFinite = true; }
-		}
-		if (sawNonFinite || !Number.isFinite(min) || !Number.isFinite(max)) {
-			// The fast loop is poisoned by NaN/Infinity; redo it finite-aware.
-			// Rare enough not to be worth paying for on every range.
-			min = Infinity;
-			max = -Infinity;
-			for (let i = 0; i < samples.length; i++) {
-				const value = samples[i];
-				if (Number.isFinite(value)) {
-					if (value < min) { min = value; }
-					if (value > max) { max = value; }
-				}
-			}
+			if (value < min && value !== -Infinity) { min = value; }
+			if (value > max && value !== Infinity) { max = value; }
 		}
 		const oriented = orientTiffRange(samples, job.width, job.height, job.outputChannels || job.channels,
 			job.firstStrip * job.rowsPerStrip, job.orientation || 1);

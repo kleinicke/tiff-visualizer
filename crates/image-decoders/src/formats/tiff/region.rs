@@ -123,7 +123,9 @@ pub fn decode_region(
     let last_block_row = (region.y as usize + region.height as usize - 1) / block_height;
 
     let block_row_bytes = block_width * pixel_bytes;
-    let mut block_buffer = vec![0u8; block_height * block_row_bytes];
+    // Raw blocks can be addressed directly, including when a single strip
+    // spans the whole image. Allocate scratch only for decompression.
+    let mut block_buffer = Vec::new();
     let mut blocks_decoded = 0u32;
 
     for block_row in first_block_row..=last_block_row {
@@ -145,26 +147,38 @@ pub fn decode_region(
                 block_height.min(plan.height as usize - block_first_row)
             };
 
+            blocks_decoded += 1;
             if count == 0 {
-                // Sparse: never written, reads as zeros.
-                block_buffer.iter_mut().for_each(|byte| *byte = 0);
+                // A sparse block leaves the zero-initialized output untouched.
+                continue;
+            }
+            let start = usize::try_from(offset)
+                .map_err(|_| DecodeError::new("Region decode: invalid block offset"))?;
+            let end = offset
+                .checked_add(count)
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|&n| n <= data.len())
+                .ok_or_else(|| {
+                    DecodeError::new("Region decode: block byte range outside the file")
+                })?;
+            let expected = rows_in_block
+                .checked_mul(block_row_bytes)
+                .ok_or_else(|| DecodeError::new("Region decode: block size overflow"))?;
+            let block = if plan.compression == 1 && plan.predictor == 1 {
+                data[start..end].get(..expected).ok_or_else(|| {
+                    DecodeError::new("Region decode: raw block shorter than its geometry")
+                })?
             } else {
-                let start = offset as usize;
-                let end = start.saturating_add(count as usize);
-                if end > data.len() {
-                    return Err(DecodeError::new(
-                        "Region decode: block byte range outside the file",
-                    ));
-                }
+                block_buffer.resize(expected, 0);
                 decode_block_rows(
                     &data[start..end],
                     plan,
                     block_width,
                     rows_in_block,
-                    &mut block_buffer[..rows_in_block * block_row_bytes],
+                    &mut block_buffer,
                 )?;
-            }
-            blocks_decoded += 1;
+                &block_buffer
+            };
 
             // Copy the part of this block that is inside the region.
             let block_first_col = block_col * block_width;
@@ -188,7 +202,7 @@ pub fn decode_region(
                     (image_row - block_first_row) * block_row_bytes + source_col_offset;
                 let dest_start = (image_row - region.y as usize) * out_row_bytes + dest_col_offset;
                 raster[dest_start..dest_start + copy_bytes]
-                    .copy_from_slice(&block_buffer[source_start..source_start + copy_bytes]);
+                    .copy_from_slice(&block[source_start..source_start + copy_bytes]);
             }
         }
     }

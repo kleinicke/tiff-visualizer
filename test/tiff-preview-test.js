@@ -37,9 +37,47 @@ function fixture() {
  return { bytes: Buffer.concat([head,...strips]), width, height, value };
 }
 
+// A worker can start mid-grid. Include a short final strip and extrema
+// between sampled pixels, which still have to influence the display range.
+function checkRange(wasm, littleEndian, compression) {
+ const width = 7, height = 8, rows = 3, reduction = 2;
+ const value = (x, y) => {
+  if (x === 3 && y === 3) return -999;
+  if (x === 5 && y === 7) return 888;
+  if (y === 4 && x === 2) return NaN;
+  if (y === 6 && x === 0) return Infinity;
+  if (y === 6 && x === 4) return -Infinity;
+  return y * width + x + 0.125;
+ };
+ const strips = [];
+ for (let first = rows; first < height; first += rows) {
+  const count = Math.min(rows, height - first) * width;
+  const bytes = Buffer.alloc(count * 4);
+  for (let i = 0; i < count; i++) {
+   const sample = value(i % width, first + Math.floor(i / width));
+   if (littleEndian) bytes.writeFloatLE(sample, i * 4);
+   else bytes.writeFloatBE(sample, i * 4);
+  }
+  strips.push(compression === 1 ? bytes : zlib.deflateSync(bytes));
+ }
+ const counts = Uint32Array.from(strips, strip => strip.length);
+ const result = wasm.decode_tiff_preview_range(Buffer.concat(strips), counts, 1, width, height,
+  1, 32, compression, rows, 1, 3, littleEndian, 1, 1, 0, 0, 1, 0, 1, reduction);
+ try {
+  assert.equal(result.min, -999);
+  assert.equal(result.max, 888);
+  const expected = [];
+  for (let y = 4; y < height; y += reduction) {
+   for (let x = 0; x < width; x += reduction) expected.push(value(x, y));
+  }
+  assert.deepEqual(result.take_data(), Float32Array.from(expected));
+ } finally { result.free(); }
+}
+
 async function main() {
  const wasm = await import('../media/wasm/tiff-wasm.js');
  await wasm.default({ module_or_path: fs.readFileSync(path.join(__dirname, '../media/wasm/tiff-wasm.wasm')) });
+ for (const le of [true, false]) for (const compression of [1, 8]) checkRange(wasm, le, compression);
  const input = fixture();
  // Header-only routing checks: 130 MP itself stays on the normal path.
  const smaller = Buffer.from(input.bytes);

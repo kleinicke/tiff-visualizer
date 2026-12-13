@@ -12,70 +12,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const zlib = require('node:zlib');
+const { encodePng, CHANNELS } = require('./lib/png-fixture.js');
 const UPNG = require('upng-js');
-
-const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
-	let c = n;
-	for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-	return c >>> 0;
-});
-function crc32(bytes) {
-	let c = 0xffffffff;
-	for (const byte of bytes) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8);
-	return (c ^ 0xffffffff) >>> 0;
-}
-function chunk(type, data) {
-	const out = Buffer.alloc(12 + data.length);
-	out.writeUInt32BE(data.length, 0);
-	out.write(type, 4, 'latin1');
-	Buffer.from(data).copy(out, 8);
-	out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length);
-	return out;
-}
-
-const CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
-const ADAM7 = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
-
-/** `sample(x, y, channel)` returns values in `0 .. 2^depth - 1`. */
-function encodePng({ width, height, ctype, depth, interlace = false, palette, trns, sample }) {
-	const channels = CHANNELS[ctype];
-	const rowsOf = (x0, y0, dx, dy) => {
-		const rows = [];
-		for (let y = y0; y < height; y += dy) {
-			const xs = [];
-			for (let x = x0; x < width; x += dx) xs.push(x);
-			if (!xs.length) continue;
-			const bits = xs.length * channels * depth;
-			const row = Buffer.alloc(1 + Math.ceil(bits / 8));
-			let bit = 0;
-			for (const x of xs) {
-				for (let c = 0; c < channels; c++) {
-					const value = sample(x, y, c);
-					if (depth === 16) { row.writeUInt16BE(value, 1 + bit / 8); }
-					else if (depth === 8) { row[1 + bit / 8] = value; }
-					else { row[1 + (bit >> 3)] |= value << (8 - depth - (bit & 7)); }
-					bit += depth;
-				}
-			}
-			rows.push(row);
-		}
-		return rows;
-	};
-	const rows = interlace ? ADAM7.flatMap(([x0, y0, dx, dy]) => rowsOf(x0, y0, dx, dy)) : rowsOf(0, 0, 1, 1);
-	const ihdr = Buffer.alloc(13);
-	ihdr.writeUInt32BE(width, 0);
-	ihdr.writeUInt32BE(height, 4);
-	ihdr[8] = depth; ihdr[9] = ctype; ihdr[12] = interlace ? 1 : 0;
-	return new Uint8Array(Buffer.concat([
-		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-		chunk('IHDR', ihdr),
-		...(palette ? [chunk('PLTE', palette)] : []),
-		...(trns ? [chunk('tRNS', trns)] : []),
-		chunk('IDAT', zlib.deflateSync(Buffer.concat(rows))),
-		chunk('IEND', Buffer.alloc(0)),
-	]));
-}
 
 function upngRgba8(bytes) {
 	const png = UPNG.decode(bytes.slice().buffer);
@@ -105,7 +43,25 @@ async function main() {
 			const max = 2 ** depth - 1;
 			const value = (x, y, c) => hash(x, y, c) % (max + 1);
 			for (const ctype of [0, 2, 4, 6]) {
-				same(`ctype ${ctype} ${depth}-bit${interlace ? ' Adam7' : ''}`, encodePng({ width, height, ctype, depth, interlace, sample: value }));
+				const bytes = encodePng({ width, height, ctype, depth, interlace, sample: value });
+				same(`ctype ${ctype} ${depth}-bit${interlace ? ' Adam7' : ''}`, bytes);
+				if (depth === 16) {
+					// RGBA8 drops each low byte. Verify the precise reader separately,
+					// including the alpha channel and the Adam7 scatter.
+					const result = wasm.decode_png16_fast(bytes);
+					const channels = CHANNELS[ctype];
+					assert.deepEqual([result.width, result.height, result.channels, result.bit_depth, result.color_type],
+						[width, height, channels, depth, ctype]);
+					const samples = result.take_data_as_u16();
+					result.free();
+					assert.equal(samples.length, width * height * channels);
+					for (let i = 0; i < samples.length; i++) {
+						const pixel = Math.floor(i / channels);
+						assert.equal(samples[i], value(pixel % width, Math.floor(pixel / width), i % channels));
+					}
+				} else {
+					assert.throws(() => wasm.decode_png16_fast(bytes), /only supports 16-bit/);
+				}
 				encoded++;
 			}
 			// tRNS: one gray / RGB value is fully transparent. Use values that occur.
@@ -130,6 +86,34 @@ async function main() {
 			encoded += 2;
 		}
 	}
+	// The precise PNG worker must unpack 1/2/4-bit grayscale without
+	// dropping low samples, padding odd-width rows, or losing tRNS.
+	for (const interlace of [false, true]) {
+		for (const depth of [1, 2, 4]) {
+			const max = (1 << depth) - 1;
+			const sample = (x, y) => (x + 3 * y) & max;
+			for (const trns of [undefined, Buffer.from([0, 1])]) {
+				const image = wasm.decode_png_low(encodePng({ width, height, ctype: 0, depth, interlace, sample, trns }));
+				assert.deepEqual([image.width, image.height, image.color_type, image.bit_depth],
+					[width, height, trns ? 4 : 0, depth]);
+				const expected = [];
+				for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+					const gray = sample(x, y);
+					expected.push(gray);
+					if (trns) expected.push(gray === 1 ? 0 : max);
+				}
+				assert.deepEqual(image.take_data(), Uint8Array.from(expected), `gray${depth} Adam7=${interlace} tRNS=${!!trns}`);
+				image.free();
+			}
+			const palette = Buffer.from(Array.from({ length: 3 * (max + 1) }, (_, i) => (i * 43) & 255));
+			const indexed = wasm.decode_png_low(encodePng({ width, height, ctype: 3, depth, interlace, sample, palette }));
+			assert.deepEqual([indexed.color_type, indexed.bit_depth], [2, 8]);
+			assert.deepEqual(indexed.take_data(), Uint8Array.from({ length: width * height * 3 },
+				(_, i) => palette[3 * sample(Math.floor(i / 3) % width, Math.floor(i / (3 * width))) + i % 3]));
+			indexed.free();
+		}
+	}
+
 	// Refused: grayscale below 8 bits (UPNG ignores the row padding there) and
 	// interlaced images below 8 bits.
 	for (const depth of [1, 2, 4]) {

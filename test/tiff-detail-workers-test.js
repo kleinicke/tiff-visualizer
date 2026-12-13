@@ -5,6 +5,7 @@ const { Worker } = require('node:worker_threads');
 const workers = [];
 const nativeFetch = global.fetch;
 let jobs = 0;
+let afterDispatch;
 class BrowserWorker {
  constructor() {
   const source = `import { parentPort } from 'node:worker_threads';
@@ -26,6 +27,7 @@ class BrowserWorker {
    assert.equal(data.blob.byteLength, new Uint32Array(data.counts)[0], 'transfer exactly one compressed strip');
   }
   this.worker.postMessage(data, transfer);
+  if (data.blob) afterDispatch?.();
  }
  addEventListener(_type, callback) { this.listeners.add(callback); }
  removeEventListener(_type, callback) { this.listeners.delete(callback); }
@@ -73,12 +75,30 @@ async function main() {
   const before = jobs;
   assert.equal(await tryParallelTiffDetail(buffer, wasm, rect, AbortSignal.abort()), null);
   assert.equal(jobs, before, 'cancelled work is never dispatched');
-  assert.equal(await tryParallelTiffDetail(buffer, wasm, { ...rect, x: 1, width: rect.width - 1 }), null);
+  const crop = { ...rect, x: 1, width: rect.width - 1 };
+  const cropped = await tryParallelTiffDetail(buffer, wasm, crop);
+  const reference = decoder.decode(0, crop.x, crop.y, crop.width, crop.height);
+  assert.deepEqual(cropped.data, reference.take_data_as_f32(), file + ': horizontal crop');
+  reference.free();
+  assert.equal(await tryParallelTiffDetail(buffer, wasm, { ...rect, height: rect.height + 1 }), null,
+   'cross-strip and out-of-image requests must fall back');
+  if (plan.compression === 1 && plan.predictor === 1 && plan.little_endian) {
+   assert.equal(jobs, before, 'a raw crop needs no worker');
+   const pick = await tryParallelTiffDetail(buffer, wasm, { x: 1, y: 0, width: 1, height: 1 });
+   assert.equal(pick.data.buffer.byteLength, 4);
+   const value = pick.data[0];
+   pick.data[0] = 999;
+   const again = await tryParallelTiffDetail(buffer, wasm, { x: 1, y: 0, width: 1, height: 1 });
+   assert.equal(again.data[0], value, 'the returned samples do not alias the source');
+   decoder.free(); plan.free();
+   continue;
+  }
   const controller = new AbortController();
-  const pending = tryParallelTiffDetail(buffer, wasm, rect, controller.signal);
-  await Promise.resolve(); // Let the warm pool dispatch before cancellation.
-  controller.abort();
-  assert.equal(await pending, null, 'cancellation after dispatch drops the result');
+  afterDispatch = () => controller.abort();
+  const cancelled = await tryParallelTiffDetail(buffer, wasm, rect, controller.signal);
+  afterDispatch = undefined;
+  assert.ok(controller.signal.aborted, 'cancel only after dispatch');
+  assert.equal(cancelled, null, 'cancellation after dispatch drops the result');
   decoder.free(); plan.free();
  }
  assert.ok(checked > 0);

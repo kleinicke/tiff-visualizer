@@ -26,6 +26,7 @@ export class FastRawWorkerClient implements DecodeWorkerLike {
 	}
 
 	canDecode(format: string): boolean {
+		if (format === 'tga') return this.ready;
 		return (this.ready || this.fallback?.canDecode(format) === true) && (format === 'ppm' || format === 'npy' || format === 'pfm');
 	}
 
@@ -86,7 +87,7 @@ export class FastRawWorkerClient implements DecodeWorkerLike {
 	}
 
 	decode(format: string, buffer: ArrayBuffer, options: Record<string, any> = {}): Promise<any> | null {
-		if (format !== 'ppm' && format !== 'npy' && format !== 'pfm') return null;
+		if (format !== 'ppm' && format !== 'npy' && format !== 'pfm' && format !== 'tga') return null;
 		if (options.numpyDataset && this.fallback && (options.niftiDataset || !buffer.byteLength || new Uint8Array(buffer)[0] === 0x50)) {
 			return this.fallback.start().then(() => this.fallback!.decode(format, buffer, options));
 		}
@@ -96,7 +97,7 @@ export class FastRawWorkerClient implements DecodeWorkerLike {
 				: { ok: false, error: 'fast raw worker unavailable', buffer });
 		}
 		return this.decodeFast(format, buffer, options).then(async response => {
-			if (response?.ok || !response?.buffer || !this.fallback) return response;
+			if (format === 'tga' || response?.ok || !response?.buffer || !this.fallback) return response;
 			await this.fallback.start();
 			return this.fallback.decode(format, response.buffer, options) || response;
 		});
