@@ -1352,10 +1352,7 @@ pub(crate) fn try_decode_general_strips_tiles(
                     )));
                 }
 
-                for row_idx in 0..(block_height as usize) {
-                    if (row_idx as u32) >= valid_rows {
-                        continue;
-                    }
+                for row_idx in 0..valid_rows as usize {
                     let row = &decompressed[row_idx * row_bytes..(row_idx + 1) * row_bytes];
                     // Predictor 3 stores each row as byte planes (all the
                     // samples' first bytes, then all their second bytes, ...)
@@ -1612,6 +1609,13 @@ pub struct FloatStripPlan {
     pub jpeg_tables: Vec<u8>,
 }
 
+/// One full-width band contains all components of every tile column.
+/// Strips use one column, and interleaved pixels use one plane.
+pub(crate) fn blocks_per_band(across: u32, channels: u32, planar: u32) -> usize {
+    let planes = if planar == 2 { channels.max(1) } else { 1 };
+    (across.max(1) as usize).saturating_mul(planes as usize)
+}
+
 impl FloatStripPlan {
     /// Preserve full resolution for integer images that fit a canvas.
     /// Float images also have the existing lower memory threshold.
@@ -1687,13 +1691,7 @@ impl FloatStripPlan {
     /// image, which is what lets a worker return rows the caller can place
     /// with a single offset.
     pub fn blocks_per_unit(&self) -> usize {
-        if self.planar_configuration == 2 {
-            self.channels as usize
-        } else if self.is_tiled() {
-            (self.blocks_across as usize).max(1)
-        } else {
-            1
-        }
+        blocks_per_band(self.blocks_across, self.channels, self.planar_configuration)
     }
     /// Number of units of work — strips, or tile ROWS.
     pub fn strip_count(&self) -> usize {
@@ -1706,7 +1704,12 @@ impl FloatStripPlan {
     /// `TileWidth` for a tile (edge tiles are padded to that width).
     pub fn block_row_bytes(&self) -> usize {
         if self.planar_configuration == 2 {
-            (self.width as usize) * (self.bits_per_sample as usize / 8)
+            let width = if self.is_tiled() {
+                self.tile_width
+            } else {
+                self.width
+            };
+            width as usize * (self.bits_per_sample as usize / 8)
         } else if self.is_tiled() {
             (self.tile_width as usize)
                 * (self.channels as usize)
@@ -1830,9 +1833,12 @@ pub(crate) fn float_predictor_plan(
     let tile_length = decoder.get_tag_u32(Tag::TileLength).unwrap_or(0);
     let is_tiled = tile_width > 0 && tile_length > 0;
 
-    if is_tiled && planar_configuration == 2 {
-        // Separate tiled planes need both a channel and a tile-column axis.
-        // Keep that uncommon shape on the established whole-image decoder.
+    if is_tiled
+        && planar_configuration == 2
+        && (!matches!(compression, 1 | 5 | 8 | 32946 | 32773 | 50000)
+            || !matches!(photometric_interpretation, 1 | 2)
+            || channels < 2)
+    {
         return None;
     }
     let (mut offsets, mut counts, rows_per_unit, blocks_across) = if is_tiled {
@@ -1846,9 +1852,14 @@ pub(crate) fn float_predictor_plan(
         };
         let across = (width as u64).div_ceil(tile_width as u64) as u32;
         let down = (height as u64).div_ceil(tile_length as u64) as u32;
-        // The tiles must be exactly the row-major grid this assumes; anything
-        // else (a missing tile, a second plane) is not this path's to guess at.
-        if across == 0 || offsets.len() as u64 != (across as u64) * (down as u64) {
+        // Each separate plane must contain the same complete tile grid.
+        let planes = if planar_configuration == 2 {
+            channels
+        } else {
+            1
+        };
+        let expected = (across as u64 * down as u64).checked_mul(planes as u64)?;
+        if across == 0 || offsets.len() as u64 != expected {
             return None;
         }
         (offsets, counts, tile_length as u64, across)
@@ -1872,19 +1883,19 @@ pub(crate) fn float_predictor_plan(
         return None;
     }
     if planar_configuration == 2 {
-        let strips_per_plane = (height as u64).div_ceil(rows_per_unit) as usize;
+        let blocks_per_plane = ((height as u64).div_ceil(rows_per_unit) as usize)
+            .checked_mul(blocks_across as usize)?;
         let channel_count = channels as usize;
-        if channel_count == 0 || offsets.len() != strips_per_plane * channel_count {
+        if channel_count == 0 || offsets.len() != blocks_per_plane.checked_mul(channel_count)? {
             return None;
         }
-        // TIFF stores separate planes plane-major. Reorder only the small IFD
-        // tables to band-major so one unit contains all channel blocks for the
-        // same rows and can be assembled at a single output offset.
+        // TIFF stores all blocks of each plane together. Reorder only the
+        // directory so the blocks for a single spatial position are adjacent.
         let mut band_offsets = Vec::with_capacity(offsets.len());
         let mut band_counts = Vec::with_capacity(counts.len());
-        for strip in 0..strips_per_plane {
+        for block in 0..blocks_per_plane {
             for channel in 0..channel_count {
-                let index = channel * strips_per_plane + strip;
+                let index = channel * blocks_per_plane + block;
                 band_offsets.push(offsets[index]);
                 band_counts.push(counts[index]);
             }
@@ -1988,7 +1999,13 @@ pub(crate) fn decode_block_rows(
     scratch: &mut BlockScratch,
 ) -> Result<(), DecodeError> {
     let bytes_per_sample = plan.bits_per_sample as usize / 8;
-    let samples_per_row = block_width * (plan.channels as usize);
+    // A separate strip contains one component, including for predictors.
+    let components = if plan.planar_configuration == 2 {
+        1
+    } else {
+        plan.channels as usize
+    };
+    let samples_per_row = block_width * components;
     let row_bytes = samples_per_row * bytes_per_sample;
     let expected = rows * row_bytes;
 
@@ -2052,7 +2069,7 @@ pub(crate) fn decode_block_rows(
             2 => undo_horizontal_predictor_into(
                 row_slice,
                 dst,
-                plan.channels as usize,
+                components,
                 bytes_per_sample,
                 plan.little_endian,
             ),
@@ -2062,7 +2079,7 @@ pub(crate) fn decode_block_rows(
             // second bytes, ...). Undo the differencing, then de-planarize
             // straight into LITTLE-endian samples, whatever the file's order.
             _ => {
-                prefix_sum_bytes(row_slice, plan.channels as usize);
+                prefix_sum_bytes(row_slice, components);
                 planes_to_le_samples(row_slice, dst, samples_per_row, bytes_per_sample);
             }
         }
@@ -2251,6 +2268,37 @@ mod simd128 {
     }
 }
 
+fn write_plane(
+    plane: &[u8],
+    band: &mut [u8],
+    channels: usize,
+    channel: usize,
+    bytes: usize,
+) -> Result<(), DecodeError> {
+    // Fixed-size assignments compile to sample loads and stores.
+    // A dynamic slice copy here would call memcpy for every sample.
+    match bytes {
+        1 => insert_plane::<1>(plane, band, channels, channel),
+        2 => insert_plane::<2>(plane, band, channels, channel),
+        4 => insert_plane::<4>(plane, band, channels, channel),
+        8 => insert_plane::<8>(plane, band, channels, channel),
+        _ => return Err(DecodeError::new("Unsupported planar sample width")),
+    }
+    Ok(())
+}
+
+fn insert_plane<const N: usize>(plane: &[u8], band: &mut [u8], channels: usize, channel: usize) {
+    let dst = band.as_chunks_mut::<N>().0;
+    for (sample, pixel) in plane
+        .as_chunks::<N>()
+        .0
+        .iter()
+        .zip(dst.chunks_exact_mut(channels))
+    {
+        pixel[channel] = *sample;
+    }
+}
+
 /// Decode one UNIT of work into `band`, the full-width rows it covers.
 ///
 /// A strip is one block spanning the whole width, so it lands in `band`
@@ -2266,28 +2314,13 @@ pub(crate) fn decode_unit_into(
     band: &mut [u8],
     scratch: &mut BlockScratch,
 ) -> Result<(), DecodeError> {
-    if plan.planar_configuration == 2 {
-        let bytes_per_sample = plan.bits_per_sample as usize / 8;
-        let plane_row_bytes = plan.width as usize * bytes_per_sample;
-        let mut plane_plan = plan.clone();
-        plane_plan.channels = 1;
-        plane_plan.planar_configuration = 1;
-        let mut plane = vec![0u8; rows * plane_row_bytes];
+    if plan.planar_configuration == 2 && !plan.is_tiled() {
+        let bytes = plan.bits_per_sample as usize / 8;
+        let channels = plan.channels as usize;
+        let mut plane = vec![0u8; rows * plan.width as usize * bytes];
         for (channel, block) in blocks.iter().enumerate() {
-            decode_block_rows(
-                block,
-                &plane_plan,
-                plan.width as usize,
-                rows,
-                &mut plane,
-                scratch,
-            )?;
-            for pixel in 0..rows * plan.width as usize {
-                let source = pixel * bytes_per_sample;
-                let destination = (pixel * plan.channels as usize + channel) * bytes_per_sample;
-                band[destination..destination + bytes_per_sample]
-                    .copy_from_slice(&plane[source..source + bytes_per_sample]);
-            }
+            decode_block_rows(block, plan, plan.width as usize, rows, &mut plane, scratch)?;
+            write_plane(&plane, band, channels, channel, bytes)?;
         }
         return Ok(());
     }
@@ -2304,10 +2337,15 @@ pub(crate) fn decode_unit_into(
     let tile_length = plan.tile_length as usize;
     let tile_width = plan.tile_width as usize;
     let first_row = plan.first_row(unit);
-    let mut tile = vec![0u8; tile_length * tile_row_bytes];
+    let tile_bytes = tile_length
+        .checked_mul(tile_row_bytes)
+        .ok_or_else(|| DecodeError::new("Tile byte count overflow"))?;
+    let mut tile = vec![0u8; tile_bytes];
 
-    for (column, block) in blocks.iter().enumerate() {
-        let image_col = column * tile_width;
+    let separate = plan.planar_configuration == 2;
+    let planes = if separate { plan.channels as usize } else { 1 };
+    for (index, block) in blocks.iter().enumerate() {
+        let image_col = (index / planes) * tile_width;
         if image_col >= plan.width as usize {
             break;
         }
@@ -2317,11 +2355,18 @@ pub(crate) fn decode_unit_into(
 
         let valid_cols = tile_width.min(plan.width as usize - image_col);
         let copy_bytes = valid_cols * (plan.channels as usize) * bytes_per_sample;
+        let src_bytes = copy_bytes / planes;
         let dst_col_offset = image_col * (plan.channels as usize) * bytes_per_sample;
         for row in 0..rows.min(plan.height as usize - first_row) {
-            let src = &tile[row * tile_row_bytes..row * tile_row_bytes + copy_bytes];
+            let src_start = row * tile_row_bytes;
+            let src = &tile[src_start..src_start + src_bytes];
             let dst_start = row * row_bytes + dst_col_offset;
-            band[dst_start..dst_start + copy_bytes].copy_from_slice(src);
+            let dst = &mut band[dst_start..dst_start + copy_bytes];
+            if separate {
+                write_plane(src, dst, planes, index % planes, bytes_per_sample)?;
+            } else {
+                dst.copy_from_slice(src);
+            }
         }
     }
     Ok(())
@@ -2342,7 +2387,10 @@ pub(crate) fn decode_unit_range(
     let row_bytes = plan.row_bytes();
     let blocks_per_unit = plan.blocks_per_unit();
     let first = first_unit as usize;
-    let units = counts.len() / blocks_per_unit.max(1);
+    if !counts.len().is_multiple_of(blocks_per_unit) {
+        return Err(DecodeError::new("Strip range: incomplete band"));
+    }
+    let units = counts.len() / blocks_per_unit;
 
     let mut rows_total = 0usize;
     for index in 0..units {
@@ -2733,8 +2781,8 @@ fn raster_to_decoding_result(
 /// the alternatives are slower for the same files: the `tiff` crate streams
 /// every block through its own reader, and `try_decode_general_strips_tiles`
 /// widens each sample to `u64`. Files that reach here: LZW, Deflate, PackBits and
-/// ZSTD blocks at 8/16/32/64 bits, any predictor the sample type allows,
-/// chunky or planar.
+/// ZSTD blocks at 8/16/32/64 bits, including separate channel planes.
+/// This also handles raw planar data without widening it to u64.
 ///
 /// It declines (`Ok(None)`) rather than guess whenever the layout is outside
 /// what the `tiff` crate would return with the same channel count: other
@@ -2770,7 +2818,12 @@ pub(crate) fn try_decode_planned_blocks(
         && planar_configuration == 1;
     // A raw sparse image needs geometric placement. Concatenating strips
     // shifts later rows, and reading by offset alone can read the TIFF header.
-    if !sparse_raw && !large_jpeg && !matches!(compression, 5 | 8 | 32946 | 32773 | 50000) {
+    let raw_planes = compression == 1 && planar_configuration == 2;
+    if !sparse_raw
+        && !raw_planes
+        && !large_jpeg
+        && !matches!(compression, 5 | 8 | 32946 | 32773 | 50000)
+    {
         return Ok(None);
     }
     // Alpha is the only extra sample the `tiff` crate keeps; anything else is

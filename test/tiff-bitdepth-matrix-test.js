@@ -57,7 +57,7 @@ function buildTiff({ big = false, width, height, tags, strips }) {
 
 	// Patch in the offsets now that they are known.
 	for (const e of entries) {
-		if (e.tag === 273) { e.values = stripOffsets; }
+		if (e.tag === 273 || e.tag === 324) { e.values = stripOffsets; }
 	}
 
 	let p = header + 2;
@@ -157,6 +157,89 @@ function stripRowsExceedingHeight() {
 	assert.strictEqual(r.d[1], code(0, 0, 1), 'planes interleave into channels');
 	assert.strictEqual(r.d[(1 * W + 2) * 3], code(2, 1, 0), 'row/col addressing');
 	ok('planar strips with RowsPerStrip > height decode (strips are not padded)');
+}
+
+function separatePlanes() {
+	// Two bands per component, with a short last band and an unwritten
+	// green strip. Distinct byte patterns expose lane and endian mistakes.
+	for (const bits of [8, 16, 32, 64]) for (const big of [false, true]) {
+		const float = bits >= 32;
+		const value = (x, y, c) => {
+			if (c === 1 && y === 2) return 0;
+			const v = code(x, y, c);
+			return float ? v - 50.25 : bits === 16 ? v * 251 + 257 : v;
+		};
+		const strips = [];
+		for (let c = 0; c < 3; c++) {
+			for (let first = 0; first < H; first += 2) {
+				const rows = Math.min(2, H - first);
+				const buf = Buffer.alloc(rows * W * (bits / 8));
+				for (let i = 0; i < rows * W; i++) {
+					const v = value(i % W, first + Math.floor(i / W), c);
+					const type = float ? (bits === 32 ? 'Float' : 'Double') : 'UInt16';
+					if (bits === 8) buf[i] = v;
+					else buf['write' + type + (big ? 'BE' : 'LE')](v, i * (bits / 8));
+				}
+				strips.push(c === 1 && first === 2 ? Buffer.alloc(0) : buf);
+			}
+		}
+		const { bytes } = buildTiff({
+			big, width: W, height: H, strips,
+			tags: [
+				tag(256, T.SHORT, W), tag(257, T.SHORT, H),
+				tag(258, T.SHORT, [bits, bits, bits]), tag(259, T.SHORT, 1), tag(262, T.SHORT, 2),
+				tag(273, T.LONG, strips.map(() => 0)), tag(277, T.SHORT, 3), tag(278, T.LONG, 2),
+				tag(279, T.LONG, strips.map(b => b.length)), tag(284, T.SHORT, 2),
+				tag(339, T.SHORT, Array(3).fill(float ? 3 : 1)),
+			],
+		});
+		const r = decode(bytes);
+		assert.deepStrictEqual([r.w, r.h, r.ch, r.bps, r.sf], [W, H, 3, bits, float ? 3 : 1]);
+		assert.deepStrictEqual(r.d, Array.from({ length: W * H * 3 }, (_, i) =>
+			value(Math.floor(i / 3) % W, Math.floor(i / (3 * W)), i % 3)));
+	}
+	ok('separate RGB strips preserve sample widths, byte order, partial bands and empty planes');
+}
+
+function planarPackBitsTiles() {
+	// Two columns and two tile rows with padding on both edges.
+	const width = 19, height = 17, side = 16;
+	const strips = [];
+	const sample = (x, y, c) => (x + 23 * y + c * 71) & 255;
+	for (let c = 0; c < 3; c++) {
+		for (let tile = 0; tile < 4; tile++) {
+			const bytes = [];
+			for (let row = 0; row < side; row++) {
+				bytes.push(side - 1);
+				for (let col = 0; col < side; col++) {
+					bytes.push(sample(tile % 2 * side + col, Math.floor(tile / 2) * side + row, c));
+				}
+			}
+			strips.push(Buffer.from(bytes));
+		}
+	}
+	const { bytes } = buildTiff({ width, height, strips, tags: [
+		tag(256, T.SHORT, width), tag(257, T.SHORT, height), tag(258, T.SHORT, [8, 8, 8]),
+		tag(259, T.SHORT, 32773), tag(262, T.SHORT, 2), tag(277, T.SHORT, 3),
+		tag(284, T.SHORT, 2), tag(322, T.LONG, side), tag(323, T.LONG, side),
+		tag(324, T.LONG, strips.map(() => 0)), tag(325, T.LONG, strips.map(b => b.length)),
+	] });
+	const expected = Array.from({ length: width * height * 3 }, (_, i) =>
+		sample(Math.floor(i / 3) % width, Math.floor(i / (width * 3)), i % 3));
+	assert.deepStrictEqual(decode(bytes).d, expected);
+	const plan = mod.tiff_float_strip_plan(bytes);
+	try {
+		assert.deepStrictEqual([plan.strip_count, plan.blocks_per_unit, plan.blocks_across], [2, 6, 2]);
+		const offsets = plan.offsets, counts = plan.counts;
+		const packed = Buffer.concat(Array.from(offsets, (offset, i) => bytes.subarray(offset, offset + counts[i])));
+		const range = sizes => mod.decode_tiff_strip_range_raw_stats(packed, sizes, 0,
+			width, height, 3, 8, 32773, side, 1, 1, true, 2, 1, side, side, 2, 0, 2, 0);
+		const decoded = range(new Uint32Array(counts));
+		try { assert.deepStrictEqual(Array.from(decoded.take_data()), expected); }
+		finally { decoded.free(); }
+		assert.throws(() => range(new Uint32Array(counts.slice(0, -1))), /incomplete band/);
+	} finally { plan.free(); }
+	ok('separate PackBits tiles assemble all channels and crop both padded edges');
 }
 
 function oddDepth(bits, big) {
@@ -317,6 +400,8 @@ async function main() {
 
 	console.log('🧪 TIFF sample-layout matrix\n');
 	stripRowsExceedingHeight();
+	separatePlanes();
+	planarPackBitsTiles();
 	for (const bits of [4, 8, 16, 24]) { oddDepth(bits, true); }
 	for (const bits of [16, 24]) { oddDepth(bits, false); }
 	signedSamples();

@@ -4213,7 +4213,7 @@ export class TiffFloatStripPlanJs {
         return ret >>> 0;
     }
     /**
-     * Blocks per unit of work: 1 for strips, one per tile column for tiles.
+     * All plane blocks across one full-width band.
      * @returns {number}
      */
     get blocks_per_unit() {

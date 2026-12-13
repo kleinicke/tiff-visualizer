@@ -19,6 +19,20 @@ pub(crate) fn unpack_bits(mut src: &[u8], mut dst: &mut [u8]) -> Result<(), &'st
         } else {
             257 - control as usize
         };
+        // Short packets dominate separate photo channels. Fixed-width
+        // stores avoid one variable-sized copy or fill per small packet.
+        // Subsequent packets overwrite the extra bytes before success.
+        if count <= 16 && dst.len() >= 16 && src.len() >= 16 {
+            if control < 128 {
+                dst[..16].copy_from_slice(&src[..16]);
+                src = &src[count..];
+            } else {
+                dst[..16].fill(src[0]);
+                src = &src[1..];
+            }
+            dst = &mut dst[count..];
+            continue;
+        }
         let (run, next) = dst
             .split_at_mut_checked(count)
             .ok_or("segment decodes to more bytes than the plane holds")?;
@@ -43,6 +57,26 @@ pub(crate) fn unpack_bits(mut src: &[u8], mut dst: &mut [u8]) -> Result<(), &'st
 #[cfg(all(test, any(feature = "tiff", feature = "dicom")))]
 #[test]
 fn packbits_bounds_and_padding() {
+    // Every short packet size must leave the following packet intact,
+    // including the last bytes where a wide store would exceed the output.
+    for n in 1..=16u8 {
+        let mut packets = vec![n - 1];
+        packets.extend(0..n);
+        if n > 1 {
+            packets.extend([0u8.wrapping_sub(n - 1), 200]);
+        }
+        packets.push(31);
+        packets.extend(0..32);
+        let mut expected = (0..n).collect::<Vec<_>>();
+        if n > 1 {
+            expected.extend(std::iter::repeat_n(200, usize::from(n)));
+        }
+        expected.extend(0..32);
+        let mut actual = vec![255; expected.len()];
+        unpack_bits(&packets, &mut actual).unwrap();
+        assert_eq!(actual, expected);
+        assert!(unpack_bits(&packets[..packets.len() - 1], &mut actual).is_err());
+    }
     let mut dst = [0; 132];
     unpack_bits(&[128, 1, 42, 23, 129, 99, 255, 7, 0], &mut dst).unwrap();
     assert_eq!(&dst[..2], &[42, 23]);

@@ -2136,8 +2136,8 @@ pub use decode_ppm_fast as decode_netpbm;
 /// A "strip" in this API is a UNIT OF WORK: one strip of a stripped file, or
 /// one whole tile ROW of a tiled one. Both are full-width bands of the image,
 /// which is what lets a worker return rows the caller places at a single
-/// offset. `offsets`/`counts` list every BLOCK — one per strip, or
-/// `blocks_across` per tile row, in row-major order.
+/// offset. `offsets`/`counts` list blocks in row-major order, with
+/// all separate planes of a strip or tile next to one another.
 pub struct TiffFloatStripPlan {
     pub width: u32,
     pub height: u32,
@@ -2170,6 +2170,17 @@ pub struct TiffFloatStripPlan {
     /// `JPEGTables` (tag 347) for compression 7; empty otherwise. Callers that
     /// slice blocks for workers complete each block with these.
     pub jpeg_tables: Vec<u8>,
+}
+
+#[cfg(feature = "tiff")]
+impl TiffFloatStripPlan {
+    pub fn blocks_per_unit(&self) -> usize {
+        formats::tiff::strips::blocks_per_band(
+            self.blocks_across,
+            self.channels,
+            self.planar_configuration,
+        )
+    }
 }
 
 #[cfg(feature = "tiff")]

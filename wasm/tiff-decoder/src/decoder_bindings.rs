@@ -1533,16 +1533,10 @@ impl TiffFloatStripPlanJs {
     pub fn tile_length(&self) -> u32 {
         self.inner.tile_length
     }
-    /// Blocks per unit of work: 1 for strips, one per tile column for tiles.
+    /// All plane blocks across one full-width band.
     #[wasm_bindgen(getter)]
     pub fn blocks_per_unit(&self) -> u32 {
-        if self.inner.planar_configuration == 2 {
-            self.inner.channels.max(1)
-        } else if self.inner.tile_width > 0 && self.inner.tile_length > 0 {
-            self.inner.blocks_across.max(1)
-        } else {
-            1
-        }
+        self.inner.blocks_per_unit() as u32
     }
     #[wasm_bindgen(getter)]
     pub fn blocks_across(&self) -> u32 {
