@@ -20,7 +20,7 @@ import type { IImagePreviewManager, LayerExportFormat, LayerExportOption, LayerE
 import type { ImageFormatType, ImageSettings } from './appStateManager';
 import type { DatasetManifest, DatasetPlane, DatasetSeries, WebviewDatasetManifest } from './datasetTypes';
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
-import { canPushSource, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource } from './source-push';
+import { canPushSource, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, startRawPreview, readRawRegion, type RawLayout } from './source-push';
 
 // Extended settings for webview (includes preview-local display settings).
 interface WebviewImageSettings extends ImageSettings {
@@ -119,6 +119,8 @@ export class ImagePreview extends MediaPreview {
 	/** The sources the page may still request (its first image, recent switches), by token. */
 	private readonly _pushableSources = new Map<string, { resource: vscode.Uri; size: number }>();
 	private _sourcePushGeneration = 0;
+	private _rawPreview: ReturnType<typeof startRawPreview> = null;
+	private _rawFile?: { token: string; resource: vscode.Uri; layout: RawLayout };
 	private _switchGeneration = 0;
 	/** +1 or -1: the next image in this direction is prefetched. */
 	private _switchDirection = 1;
@@ -179,7 +181,17 @@ export class ImagePreview extends MediaPreview {
 				return;
 			}
 			if (message?.type === 'sourceRequest') {
-				this.onSourceRequest(message);
+				void this.onSourceRequest(message);
+				return;
+			}
+			if (message?.type === 'rawRegionRequest') {
+				const file = this._rawFile;
+				const { id, token } = message;
+				if (file && file.token === token && Number.isSafeInteger(id)) {
+					void readRawRegion(file.resource, file.layout, message).catch(() => undefined).then(bytes => {
+						if (this._rawFile === file) { void this.postViewerMessage({ type: 'rawRegion', token, id, bytes }); }
+					});
+				}
 				return;
 			}
 			this._messageRouter.handle(message);
@@ -309,6 +321,9 @@ export class ImagePreview extends MediaPreview {
 	}
 
 	public override dispose(): void {
+		this._rawPreview?.cancel();
+		this._rawPreview = null;
+		this._rawFile = undefined;
 		if (this.previewState === PreviewState.Active) {
 			this._sizeStatusBarEntry.hide(this);
 			this._zoomStatusBarEntry.hide(this);
@@ -1454,7 +1469,7 @@ export class ImagePreview extends MediaPreview {
 				waiters: [],
 				whenAvailable(end) {
 					if (this.error) return Promise.reject(this.error);
-					if (this.received >= Math.min(end, this.total)) return Promise.resolve();
+					if (this.rawPreview || this.received >= Math.min(end, this.total)) return Promise.resolve();
 					return new Promise((resolve, reject) => this.waiters.push({ end, resolve, reject }));
 				},
 				settle() {
@@ -1462,7 +1477,7 @@ export class ImagePreview extends MediaPreview {
 					this.waiters = [];
 					for (const waiter of pending) {
 						if (this.error) waiter.reject(this.error);
-						else if (this.received >= Math.min(waiter.end, this.total)) waiter.resolve();
+						else if (this.rawPreview || this.received >= Math.min(waiter.end, this.total)) waiter.resolve();
 						else this.waiters.push(waiter);
 					}
 				}
@@ -1485,12 +1500,21 @@ export class ImagePreview extends MediaPreview {
 						if (++retries > 3) finish(new Error('pushed image source stalled'));
 						else request();
 					}, 5000);
-					vscodeApi.postMessage({ type: 'sourceRequest', token: pushToken, offset: stream.received });
+					vscodeApi.postMessage({ type: 'sourceRequest', token: pushToken, offset: stream.received,
+						allowPreview: stream === imageStream && !retries && stream.total > 520000000 });
 				};
 				function onChunk(event) {
 					const chunk = event.data;
 					if (chunk?.type !== 'sourceChunk' || chunk.token !== pushToken) return;
 					if (chunk.error) return finish(new Error(chunk.error));
+					if (chunk.rawPreview && stream === imageStream && !stream.received) {
+						stream.rawPreview = { ...chunk.rawPreview, token: pushToken };
+						// No resident source. The token authorizes original sample reads.
+						bytes = new Uint8Array(0);
+						stream.settle();
+						finish(null);
+						return;
+					}
 					// A chunk of a push this page has since replaced.
 					if (chunk.offset !== stream.received) return;
 					if (stream.received + chunk.bytes.byteLength > stream.total) {
@@ -1634,6 +1658,11 @@ export class ImagePreview extends MediaPreview {
 				? Promise.all([readyWorkerPromise, imageBufferPromise, imageStreamReleased]).then(([adopted, buffer, streamed]) => new Promise(resolve => {
 					// The stream has already decoded this IFD. Keep the original buffer
 					// here instead of sending the entire file through WASM to plan it again.
+					if (imageStream && buffer.byteLength === 0) {
+						speculativeDecodeMetrics.fileBytes = streamBytes;
+						resolve({ ok: true, result: { deferToParallelTiff: true } });
+						return;
+					}
 					if (streamed === 'decoded') {
 						speculativeDecodeMetrics.fileBytes = buffer.byteLength;
 						resolve({ ok: true, sourceBuffer: buffer, result: { deferToParallelTiff: true } });
@@ -1827,6 +1856,9 @@ export class ImagePreview extends MediaPreview {
 			this._webviewEditor.webview.html = content;
 			// The replaced page's push, if any, stops; the new page holds no prefetch.
 			this._sourcePushGeneration++;
+			this._rawPreview?.cancel();
+			this._rawPreview = null;
+			this._rawFile = undefined;
 			this._lastPrefetchKey = '';
 			this.updateStatusBar();
 		} catch (error) {
@@ -1839,14 +1871,32 @@ export class ImagePreview extends MediaPreview {
 	 * where it stopped if chunks stop arriving (a reloaded page asks afresh).
 	 * Each request replaces the push before it.
 	 */
-	private onSourceRequest(message: { token?: unknown; offset?: unknown }): void {
+	private async onSourceRequest(message: { token?: unknown; offset?: unknown; allowPreview?: boolean }): Promise<void> {
 		const token = typeof message.token === 'string' ? message.token : '';
 		const source = this._pushableSources.get(token);
 		const offset = Number(message.offset);
 		if (!source || !Number.isSafeInteger(offset) || offset < 0 || offset > source.size) { return; }
 		const generation = ++this._sourcePushGeneration;
-		void pushSource(this._webviewEditor.webview, source.resource, token, source.size, offset,
-			() => generation === this._sourcePushGeneration && this.previewState !== PreviewState.Disposed);
+		const current = () => generation === this._sourcePushGeneration && this.previewState !== PreviewState.Disposed;
+		this._rawPreview?.cancel();
+		this._rawPreview = null;
+		if (message.allowPreview === true && !offset && source.size > 520_000_000) {
+			try {
+				const job = startRawPreview(source.resource, source.size, this.extensionResource('media', 'wasm', 'tiff-wasm.wasm').fsPath);
+				this._rawPreview = job;
+				const result = await job?.result;
+				if (!current()) { return; }
+				if (result) {
+					const { layout, data, head, min, max } = result;
+					this._rawFile = { token, resource: source.resource, layout };
+					const posted = await this.postViewerMessage({ type: 'sourceChunk', token, offset,
+						rawPreview: { head, pixels: new Uint8Array(data.buffer), min, max } });
+					if (posted) { return; }
+				}
+			} catch { /* Optional host preview. Continue with the normal source. */ }
+			finally { if (current()) { this._rawPreview = null; } }
+		}
+		if (current()) { void pushSource(this._webviewEditor.webview, source.resource, token, source.size, offset, current); }
 	}
 
 	private registerPushableSource(token: string, resource: vscode.Uri, size: number): void {

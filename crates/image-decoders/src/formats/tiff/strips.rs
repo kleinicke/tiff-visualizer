@@ -1630,7 +1630,6 @@ impl FloatStripPlan {
             || self.width == 0
             || self.width > 8_000_000
             || u64::from(self.width) * u64::from(self.height) <= 130_000_000
-            || u64::from(self.width) * u64::from(self.rows_per_strip) <= 8_000_000
             || self.height.div_ceil(self.rows_per_strip) as usize != self.offsets.len()
             || self.counts.len() != self.offsets.len()
         {
@@ -1654,8 +1653,9 @@ impl FloatStripPlan {
         while rows > 1 && u64::from(rows) * u64::from(self.width) > 1_048_576 {
             rows /= 2;
         }
-        // Do not turn a malformed header into an unbounded allocation.
-        if self.height.div_ceil(rows) > 1_000_000 {
+        // Also coalesce tiny raw strips. Otherwise a file stored one row
+        // per strip would issue a separate detail request per visible row.
+        if self.rows_per_strip == rows || self.height.div_ceil(rows) > 1_000_000 {
             return;
         }
         self.rows_per_strip = rows;

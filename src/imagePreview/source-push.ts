@@ -65,6 +65,7 @@ export async function pushSource(
 					}
 					filled += bytesRead;
 				}
+				if (!isCurrent()) { return; }
 				void webview.postMessage({ type: 'sourceChunk', token, offset, bytes });
 				offset += bytes.length;
 			}
@@ -76,4 +77,74 @@ export async function pushSource(
 			void webview.postMessage({ type: 'sourceChunk', token, offset, error: error instanceof Error ? error.message : String(error) });
 		}
 	}
+}
+
+export interface RawLayout {
+	first: number; width: number; height: number; size: number;
+	mtimeMs: number; ctimeMs: number; ino: number; dev: number;
+}
+interface RawPreview {
+	layout: RawLayout; head: Uint8Array; data: Float32Array; min: number; max: number;
+}
+
+/** One short-lived Node worker. A missing worker or unsupported layout
+ * resumes the ordinary source push. Never run this in the browser host. */
+export function startRawPreview(resource: vscode.Uri, size: number, wasm: string) {
+	if (!canPushSource(resource)) { return null; }
+	const threads = typeof process !== 'undefined' ? require('worker_threads') as typeof import('worker_threads') : null;
+	if (!threads) { return null; }
+	const worker = new threads.Worker(require('path').join(__dirname, 'raw-preview-worker.mjs'), {
+		workerData: { path: resource.fsPath, size, wasm },
+	});
+	const result = new Promise<RawPreview | null>(resolve => {
+		worker.once('message', resolve);
+		worker.once('error', () => resolve(null));
+		worker.once('exit', () => resolve(null));
+	});
+	return { result, cancel: () => { void worker.terminate(); } };
+}
+
+/** A local detail request can only name a rectangle within the already
+ * validated raster. File paths and byte offsets never come from the viewer. */
+export async function readRawRegion(resource: vscode.Uri, layout: RawLayout,
+	rect: { x: number; y: number; width: number; height: number }): Promise<Uint8Array | undefined> {
+	const fs = nodeFs();
+	const { x, y, width, height } = rect;
+	if (!fs || ![x, y, width, height].every(Number.isSafeInteger) || x < 0 || y < 0
+		|| width < 1 || height < 1 || x + width > layout.width || y + height > layout.height
+		|| (height - 1) * layout.width + width > 8_000_000) { return; }
+	const file = await fs.promises.open(resource.fsPath, 'r');
+	try {
+		const unchanged = async () => {
+			const stat = await file.stat();
+			return stat.dev === layout.dev && stat.ino === layout.ino && stat.size === layout.size
+				&& stat.ctimeMs === layout.ctimeMs && stat.mtimeMs === layout.mtimeMs;
+		};
+		if (!await unchanged()) { return; }
+		const stride = layout.width * 4;
+		const row = width * 4;
+		const start = layout.first + y * stride + x * 4;
+		const result = new Uint8Array(row * height);
+		// Read adjacent rows in bounded batches to avoid a syscall per row.
+		const rows = Math.max(1, Math.floor(4 * 1024 * 1024 / stride));
+		const scratch = row === stride || rows === 1 || height === 1 ? null
+			: new Uint8Array((Math.min(rows, height) - 1) * stride + row);
+		for (let i = 0; i < height;) {
+			const n = row === stride ? height : Math.min(height - i, rows);
+			const length = (n - 1) * stride + row;
+			const bytes = scratch || result.subarray(i * row, (i + n) * row);
+			for (let at = 0; at < length;) {
+				const { bytesRead } = await file.read(bytes, at, length - at, start + i * stride + at);
+				if (!bytesRead) { return; }
+				at += bytesRead;
+			}
+			if (scratch) {
+				for (let j = 0; j < n; j++) {
+					result.set(scratch.subarray(j * stride, j * stride + row), (i + j) * row);
+				}
+			}
+			i += n;
+		}
+		return await unchanged() ? result : undefined;
+	} finally { await file.close(); }
 }

@@ -46,7 +46,9 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   requestHistogram: Empty; convertColormapToFloat: { colormap: string; min: number; max: number; inverted?: boolean; logarithmic?: boolean };
   revertToOriginal: Empty; setDisplayColormap: { colormap: string }; toggleDebayer: Empty;
   /** Image source bytes pushed by the host; consumed by the webview bootstrap. */
-  sourceChunk: { token: string; offset: number; bytes?: Uint8Array; error?: string };
+  sourceChunk: { token: string; offset: number; bytes?: Uint8Array; error?: string;
+    rawPreview?: { head: Uint8Array; pixels: Uint8Array; min: number; max: number } };
+  rawRegion: { token: string; id: number; bytes?: Uint8Array };
 }>;
 
 export type ViewerToHostMessage = MessageMap<{
@@ -54,7 +56,9 @@ export type ViewerToHostMessage = MessageMap<{
   automationResult: { id: string; result?: unknown; error?: string };
   'get-initial-data': Empty; ready: Empty;
   /** From the webview bootstrap: push the page's source from `offset` on. */
-  sourceRequest: { token: string; offset: number }; measureCheckSidecar: Empty; requestInitialLayers: Empty;
+  sourceRequest: { token: string; offset: number; allowPreview?: boolean };
+  rawRegionRequest: { token: string; id: number; x: number; y: number; width: number; height: number };
+  measureCheckSidecar: Empty; requestInitialLayers: Empty;
   restorePeerImage: { peerUri: string }; error: { message: string }; notifyRevert: { message: string }; 'reopen-as-text': Empty;
   'show-loading': Empty; 'comparison-ready': Empty; formatInfo: { value: FormatInfo };
   size: { value: string }; zoom: { value: number | string }; pixelFocus: { value: string }; pixelBlur: Empty;

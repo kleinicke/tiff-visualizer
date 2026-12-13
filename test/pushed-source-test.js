@@ -10,10 +10,27 @@ const assert = require('node:assert/strict');
 
 async function main() {
 	global.window = new EventTarget();
-	const { setPushedSourceChannel, offerPushedSource, takePushedSource } = await import('../out/media/modules/pushed-source.js');
+	const { setPushedSourceChannel, offerPushedSource, takePushedSource, readPushedRegion } = await import('../out/media/modules/pushed-source.js');
 	const requests = [];
 	setPushedSourceChannel({ postMessage: message => requests.push(message) });
 	const post = data => window.dispatchEvent(new MessageEvent('message', { data }));
+	{
+		const rect = { x: 5, y: 7, width: 2, height: 1 };
+		const pending = readPushedRegion('raw', rect);
+		const { id } = requests.pop();
+		const bytes = new Uint8Array(Float32Array.of(-0, NaN).buffer);
+		post({ type: 'rawRegion', token: 'old', id, bytes: new Uint8Array(8) });
+		post({ type: 'rawRegion', token: 'raw', id, bytes });
+		assert.deepEqual(await pending, Float32Array.of(-0, NaN));
+		const controller = new AbortController();
+		const cancelled = readPushedRegion('raw', rect, controller.signal);
+		controller.abort();
+		assert.equal(await cancelled, null);
+		requests.pop();
+		const short = readPushedRegion('raw', rect);
+		post({ type: 'rawRegion', token: 'raw', id: requests.pop().id, bytes: bytes.subarray(0, 4) });
+		assert.equal(await short, null);
+	}
 	const file = Uint8Array.from({ length: 100 }, (_, i) => (i * 37) & 0xff);
 	const chunk = (token, offset, end) => ({ type: 'sourceChunk', token, offset, bytes: file.slice(offset, end) });
 

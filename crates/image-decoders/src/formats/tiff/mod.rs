@@ -1139,15 +1139,7 @@ pub(crate) fn patch_photometric_to_grayscale(buf: &mut [u8], page_index: u32) ->
     false
 }
 
-/// Parse just enough of `data` to describe a predictor-3 float strip layout.
-/// Used by the strip-parallel entry points in the crate root.
-pub(crate) fn float_strip_plan_for(data: &[u8]) -> Option<strips::FloatStripPlan> {
-    let mut plan = float_strip_plan_for_page(data, 0)?;
-    plan.split_raw_preview_bands();
-    Some(plan)
-}
-
-/// The same plan for any page in the chain. A pyramid's overviews are pages,
+/// Physical storage plan for any page in the chain. A pyramid's overviews are pages,
 /// and a region read of the level being displayed needs that level's geometry.
 pub(crate) fn float_strip_plan_for_page(
     data: &[u8],

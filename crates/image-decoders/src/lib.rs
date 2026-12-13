@@ -1132,7 +1132,7 @@ pub fn tiff_preview_reduction(data: &[u8]) -> u32 {
     if let Some((_, reduction)) = bilevel_preview(data) {
         return reduction;
     }
-    let Some(plan) = formats::tiff::float_strip_plan_for(data) else {
+    let Some(mut plan) = formats::tiff::float_strip_plan_for_page(data, 0) else {
         return 0;
     };
     if plan.width as u64 * plan.height as u64 <= 130_000_000
@@ -1144,6 +1144,7 @@ pub fn tiff_preview_reduction(data: &[u8]) -> u32 {
     {
         return 0;
     }
+    plan.split_raw_preview_bands();
     let block_width = if plan.is_tiled() {
         plan.tile_width
     } else {
@@ -2076,7 +2077,16 @@ pub struct TiffFloatStripPlan {
 
 #[cfg(feature = "tiff")]
 pub fn tiff_float_strip_plan(data: &[u8]) -> Option<TiffFloatStripPlan> {
-    formats::tiff::float_strip_plan_for(data).map(|plan| TiffFloatStripPlan {
+    let mut plan = formats::tiff::float_strip_plan_for_page(data, 0)?;
+    // Only the single-image preview uses virtual bands. Multi-page loads
+    // retain physical strip boundaries for navigation and metadata.
+    if plan.compression == 1
+        && u64::from(plan.width) * u64::from(plan.height) > 130_000_000
+        && tiff_page_count(data).ok() == Some(1)
+    {
+        plan.split_raw_preview_bands();
+    }
+    Some(TiffFloatStripPlan {
         width: plan.width,
         height: plan.height,
         channels: plan.channels,

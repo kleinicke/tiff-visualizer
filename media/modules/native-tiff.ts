@@ -7,9 +7,10 @@ export function isPackedTiffRgb(channels: number, photo: number, format: number,
 /**
  * A contiguous grayscale or RGB raster can stay in the transferred source. Rust still
  * validates the TIFF layout and provides all tags. Only accept byte-for-byte
- * native strips, including a possibly shorter final strip.
+ * native strips, including a possibly shorter final strip. Byte-addressed
+ * preview bands can start unaligned. A direct typed-array view cannot.
  */
-export function nativeTiffLayout(plan: any, sourceLength: number) {
+export function nativeTiffLayout(plan: any, sourceLength: number, mode: 'view' | 'bands' = 'view') {
 	if (!plan || plan.compression !== 1 || plan.predictor !== 1 || plan.tile_width
 		|| plan.orientation !== 1 || plan.planar_configuration !== 1
 		|| !plan.little_endian
@@ -30,7 +31,7 @@ export function nativeTiffLayout(plan: any, sourceLength: number) {
 	const length = width * height * channels;
 	const byteLength = length * Carrier.BYTES_PER_ELEMENT;
 	if (!width || !height || !rows || !Number.isSafeInteger(byteLength)
-		|| !Number.isSafeInteger(first) || first < 0 || first % Carrier.BYTES_PER_ELEMENT
+		|| !Number.isSafeInteger(first) || first < 0 || (mode === 'view' && first % Carrier.BYTES_PER_ELEMENT)
 		|| first + byteLength > sourceLength || offsets.length !== Math.ceil(height / rows)
 		|| counts.length !== offsets.length) { return null; }
 	const rowBytes = width * channels * Carrier.BYTES_PER_ELEMENT;
@@ -65,4 +66,28 @@ export function nativeTiffRaster(
 			decodeTimings: [{ name: 'decode-tiff-native-view', durationMs: performance.now() - started }],
 		};
 	} finally { tags.free(); }
+}
+
+/** One sampler for desktop file reads and in-memory webview streams. Rust
+ * computes the finite range over every source sample, including those off
+ * the preview grid. A callback may reuse its storage after each band. */
+export async function sampleRawPreview(wasm: any, width: number, height: number, step: number,
+	read: (offset: number, length: number) => Uint8Array | Promise<Uint8Array>) {
+	const stride = Math.ceil(width / step);
+	const data = new Float32Array(stride * Math.ceil(height / step));
+	const rows = Math.max(1, Math.floor(1_048_576 / width));
+	let min = Infinity, max = -Infinity;
+	for (let y = 0; y < height; y += rows) {
+		const length = Math.min(rows, height - y) * width * 4;
+		const band = await read(y * width * 4, length);
+		if (band.length !== length) { throw new Error('Short raw TIFF band'); }
+		const part = wasm.decode_tiff_preview_range(band, Uint32Array.of(length),
+			y / rows, width, height, 1, 32, 1, rows, 1, 3, true, 1, 1, 0, 0, 1, 0, 1, step);
+		try {
+			data.set(part.take_data(), Math.ceil(y / step) * stride);
+			if (part.min < min) { min = part.min; }
+			if (part.max > max) { max = part.max; }
+		} finally { part.free(); }
+	}
+	return { data, min, max };
 }

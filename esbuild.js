@@ -346,6 +346,12 @@ async function buildAll() {
 
     // Build extension for Node.js
     await build(extensionBuildOptions);
+    await build({
+      ...extensionBuildOptions,
+      entryPoints: ['src/imagePreview/raw-preview-worker.ts'],
+      outfile: 'out/raw-preview-worker.mjs',
+      format: 'esm',
+    });
     console.log('Extension (Node.js) built successfully');
 
     // Build extension for browser

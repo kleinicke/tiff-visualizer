@@ -4465,6 +4465,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				await handleSetDisplayColormap(message.colormap || 'none');
 				break;
 
+			case 'rawRegion':
 			case 'sourceChunk':
 				// Read by the bootstrap script in the webview HTML, or pushed-source.ts.
 				break;
@@ -7099,6 +7100,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * a moment of softness and saves every intermediate decode.
 	 */
 	function scheduleLevelRefinement(): void {
+		// Local previews decode independent bands. Wait two 60 Hz frames
+		// for a gesture burst, keeping longer delays for remote ranges and
+		// whole-level switches that cannot be discarded as cheaply.
+		const delay = !_pyramidScene ? 250 : sceneSource().hasGeneratedPreview ? 32 : 80;
 		_levelRefineRequestedAt = performance.now();
 		if (_levelRefineTimer !== null) { window.clearTimeout(_levelRefineTimer); }
 		_levelRefineTimer = window.setTimeout(() => {
@@ -7108,7 +7113,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (isPyramidal(tiffProcessor.pageDirectory)) { updateTiffPageOverlay(); }
 			maybeRefineTiffLevel();
 			void updateDetailPatch();
-		}, _pyramidScene ? 80 : 250);
+		}, delay);
 	}
 
 	/**

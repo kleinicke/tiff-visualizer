@@ -6,6 +6,7 @@
  * decoding can start before the read ends.
  */
 export interface TiffImageStream {
+	rawPreview?: { head: Uint8Array; pixels: Uint8Array; min: number; max: number; token: string };
 	total: number;
 	received: number;
 	bytes: Uint8Array | null;
@@ -29,13 +30,13 @@ const DIRECTORY_TAGS = new Set([330, 34665, 34853, 40965]);
  * can never be silently read as missing. Returns null for anything unexpected:
  * the caller then waits for the whole file as before.
  */
-export async function tiffFirstIfdPrefix(stream: TiffImageStream): Promise<{ needed: number; singleImage: boolean; metadata: () => Uint8Array } | null> {
+export async function tiffFirstIfdPrefix(stream: TiffImageStream, readTail?: (offset: number) => Uint8Array) {
 	const total = stream.total;
 	if (total < 16) { return null; }
 	await stream.whenAvailable(16);
 	const bytes = stream.bytes;
 	if (!bytes) { return null; }
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	let view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const order = view.getUint16(0);
 	if (order !== 0x4949 && order !== 0x4d4d) { return null; }
 	const little = order === 0x4949;
@@ -54,12 +55,21 @@ export async function tiffFirstIfdPrefix(stream: TiffImageStream): Promise<{ nee
 	const entryBytes = big ? 20 : 12;
 	const valueBytes = big ? 8 : 4;
 	if (ifdOffset < (big ? 16 : 8) || ifdOffset + countBytes > total) { return null; }
-	await stream.whenAvailable(ifdOffset + countBytes);
-	const entries = big ? readOffset(ifdOffset) : view.getUint16(ifdOffset, little);
+	// The desktop file worker can read a trailing directory without
+	// allocating the raster between the header and that directory. Directory
+	// indices below are local to the view, tag values stay file-relative.
+	const base = readTail && ifdOffset >= bytes.length ? ifdOffset : 0;
+	if (base && total - base > 4 * 1024 * 1024) { return null; }
+	const directory = base ? readTail!(base) : bytes;
+	if (base) { view = new DataView(directory.buffer, directory.byteOffset, directory.byteLength); }
+	const at = ifdOffset - base;
+	if (at + countBytes > directory.length) { return null; }
+	if (!base) { await stream.whenAvailable(ifdOffset + countBytes); }
+	const entries = big ? readOffset(at) : view.getUint16(at, little);
 	if (!Number.isFinite(entries) || entries === 0 || entries > 4096) { return null; }
 	const ifdEnd = ifdOffset + countBytes + entries * entryBytes + valueBytes;
-	if (ifdEnd > total) { return null; }
-	await stream.whenAvailable(ifdEnd);
+	if (ifdEnd > total || ifdEnd - base > directory.length) { return null; }
+	if (!base) { await stream.whenAvailable(ifdEnd); }
 
 	let needed = ifdEnd;
 	let singleImage = true;
@@ -68,7 +78,7 @@ export async function tiffFirstIfdPrefix(stream: TiffImageStream): Promise<{ nee
 	// and tile offsets, must continue to refer to the unmodified source.
 	let pointers: number[] | null = ifdOffset >= 512 * 1024 ? [] : null;
 	for (let index = 0; index < entries; index++) {
-		const entry = ifdOffset + countBytes + index * entryBytes;
+		const entry = at + countBytes + index * entryBytes;
 		const tag = view.getUint16(entry, little);
 		const type = view.getUint16(entry + 2, little);
 		const count = big ? readOffset(entry + 4) : view.getUint32(entry + 4, little);
@@ -80,13 +90,15 @@ export async function tiffFirstIfdPrefix(stream: TiffImageStream): Promise<{ nee
 			const pointer = entry + (big ? 12 : 8);
 			const start = readOffset(pointer);
 			if (start < ifdEnd) { pointers = null; }
-			pointers?.push(pointer);
+			pointers?.push(pointer + base);
 			const end = start + size;
 			if (!Number.isFinite(end) || end > total) { return null; }
 			needed = Math.max(needed, end);
 		}
 	}
-	if (readOffset(ifdEnd - valueBytes) !== 0) { singleImage = false; }
+	if (needed - base > directory.length || (base && !pointers)) { return null; }
+	if (readOffset(ifdEnd - base - valueBytes) !== 0) { singleImage = false; }
+	if (base && !singleImage) { return null; }
 	// Called only after the caller has waited for all out-of-line values.
 	const metadata = () => {
 		if (!singleImage || !pointers || needed - ifdOffset > 4 * 1024 * 1024) {
@@ -96,17 +108,17 @@ export async function tiffFirstIfdPrefix(stream: TiffImageStream): Promise<{ nee
 		const shift = ifdOffset - header;
 		const result = new Uint8Array(needed - shift);
 		result.set(bytes.subarray(0, header));
-		result.set(bytes.subarray(ifdOffset, needed), header);
+		result.set(directory.subarray(at, needed - base), header);
 		const relocated = new DataView(result.buffer);
 		const writeOffset = (at: number, value: number) => {
 			if (big) { relocated.setBigUint64(at, BigInt(value), little); }
 			else { relocated.setUint32(at, value, little); }
 		};
 		writeOffset(big ? 8 : 4, header);
-		for (const at of pointers) { writeOffset(at - shift, readOffset(at) - shift); }
+		for (const pointer of pointers) { writeOffset(pointer - shift, readOffset(pointer - base) - shift); }
 		return result;
 	};
-	return { needed, singleImage, metadata };
+	return { needed, singleImage, metadata, tailOffset: base, headerBytes: big ? 16 : 8 };
 }
 
 /** Bound IFD-only WASM calls on an already complete, single-page TIFF. */

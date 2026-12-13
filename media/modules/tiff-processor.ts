@@ -8,6 +8,7 @@ import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
 import { readResponseAsStream, tiffMetadataBytes } from './tiff-stream-prefix.js';
 import { decodeCompleteTiffStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
+import { readPushedRegion } from './pushed-source.js';
 import { openRemoteTiff } from './remote-tiff-source.js';
 import { PerfTrace } from './perf-trace.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
@@ -130,7 +131,7 @@ export class TiffProcessor {
       pageDirectory: this.pageDirectory, geoReference: this.geoReference, gdalMetadata: this.gdalMetadata,
       _lastAllTags: this._lastAllTags, _gdalNodata: this._gdalNodata, _extraSamplesAreAlpha: this._extraSamplesAreAlpha,
       omeMetadata: this.omeMetadata, omeBinaryOnly: this.omeBinaryOnly, omeXml: this.omeXml,
-      _sourceBuffer: this._sourceBuffer, _sourceBufferSrc: this._sourceBufferSrc,
+      _rawFileToken: this._rawFileToken, _sourceBuffer: this._sourceBuffer, _sourceBufferSrc: this._sourceBufferSrc,
       _remoteTiff: this._remoteTiff, _remoteTiffUrl: this._remoteTiffUrl, _remoteDecodePool: this._remoteDecodePool,
     };
     return { width: raw.image.getWidth(), height: raw.image.getHeight(), restore: () => {
@@ -222,6 +223,7 @@ export class TiffProcessor {
 	_wasmInitPromise: Promise<boolean> | null;
 	pageIndex: number;
 	pageCount: number;
+	_rawFileToken: string | null = null;
 	_sourceBuffer: ArrayBuffer | null;
 	_sourceBufferSrc: string | null;
 	_remoteTiff: any = null;
@@ -650,6 +652,8 @@ export class TiffProcessor {
 			let streamed: StripParallelResult | null = null;
 			let streamedPreview: Record<string, any> | null = null;
 			let streamedMs = 0;
+			let rawFileToken: string | null = null;
+			let rawFileSize = 0;
 			/** The whole file, when the standalone viewer read it as a stream. */
 			let streamedSource: ArrayBuffer | null = null;
 			let streamedReadMs = 0;
@@ -666,6 +670,10 @@ export class TiffProcessor {
 						: null;
 					streamed = decoded?.strips ?? null;
 					streamedPreview = decoded?.preview ?? null;
+					if (streamedPreview && stream.rawPreview) {
+						rawFileToken = stream.rawPreview.token;
+						rawFileSize = stream.total;
+					}
 					warmup.releaseImageStream?.(decoded ? 'decoded' : undefined);
 					streamedMs = performance.now() - streamStart;
 					if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
@@ -694,6 +702,13 @@ export class TiffProcessor {
 			const speculative = pageIndex === 0
 				? await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'tiff', streamed || streamedPreview ? streamedMs : 0)
 				: null;
+			// A desktop preview has no full source buffer. Release the bootstrap
+			// message after adoption so it cannot pin a second copy of the pixels.
+			const bootstrap = (globalThis as any).__tiffVisualizerDecoderWarmup;
+			if (bootstrap?.imageSourceUri === src && bootstrap.imageStream?.rawPreview) {
+				bootstrap.imageStream.rawPreview = undefined;
+				bootstrap.imageBufferClaimed = true;
+			}
 			const deferredToParallel = speculative?.ok && speculative.result?.deferToParallelTiff === true;
 			let bootstrapWasmResult: any = speculative?.ok && !deferredToParallel ? speculative.result : null;
 			if (streamed || streamedPreview) {
@@ -710,7 +725,12 @@ export class TiffProcessor {
 			const speculativeSource = speculative?.sourceBuffer instanceof ArrayBuffer
 				? speculative.sourceBuffer
 				: speculative?.buffer instanceof ArrayBuffer ? speculative.buffer : null;
-			if (speculativeSource?.byteLength) {
+			this._rawFileToken = rawFileToken;
+			if (rawFileToken) {
+				this._sourceBuffer = null;
+				this._sourceBufferSrc = src;
+				buffer = new ArrayBuffer(0);
+			} else if (speculativeSource?.byteLength) {
 				// The bootstrap kept this copy before transferring its decode copy.
 				// Retain it for page changes and fallbacks exactly as the ordinary
 				// fetch path does.
@@ -735,7 +755,7 @@ export class TiffProcessor {
 				this._sourceBufferSrc = src;
 				buffer = sourceBuffer;
 			}
-			const megabytes = buffer.byteLength / (1024 * 1024);
+			const megabytes = (rawFileSize || buffer.byteLength) / (1024 * 1024);
 			PerfTrace.note('fetch-tiff-bytes', `${megabytes.toFixed(1)}MB`);
 			if (readDuration > 0) {
 				PerfTrace.note('fetch-tiff-arrayBuffer-rate', `${(megabytes / (readDuration / 1000)).toFixed(0)}MB/s`);
@@ -1360,6 +1380,7 @@ export class TiffProcessor {
 			this._remoteDecodePool = typeof GeoTIFF.Pool === 'function'
 				? new GeoTIFF.Pool(Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2)))
 				: null;
+			this._rawFileToken = null;
 			this._sourceBuffer = null;
 			this._sourceBufferSrc = null;
 			this._regionSourceGeneration++;
@@ -1868,7 +1889,7 @@ export class TiffProcessor {
 	 * already had.
 	 */
 	async readStoredPixel(x: number, y: number): Promise<string | null> {
-		if (!this._sourceBuffer && !this._remoteTiff) { return null; }
+		if (!this._sourceBuffer && !this._remoteTiff && !this._rawFileToken) { return null; }
 		const current = this.pageDirectory.find(entry => entry.index === this.pageIndex);
 		if (!current || current.reduction <= 1 || !Number.isFinite(x) || !Number.isFinite(y)
 			|| x < 0 || y < 0 || x >= current.width || y >= current.height) { return null; }
@@ -1942,6 +1963,12 @@ export class TiffProcessor {
 			const source = this._remoteTiff;
 			const result = await this._decodeRemoteRegionRaw(pageIndex, rect, signal);
 			return source === this._remoteTiff && !signal?.aborted ? result : null;
+		}
+		if (this._rawFileToken && pageIndex === 0) {
+			const token = this._rawFileToken;
+			const data = await readPushedRegion(token, rect, signal);
+			if (!data || signal?.aborted || token !== this._rawFileToken) { return null; }
+			return { width: rect.width, height: rect.height, data, channels: 1, bitsPerSample: 32, sampleFormat: 3 };
 		}
 		const requestedBuffer = this._sourceBuffer;
 		const requestedGeneration = this._regionSourceGeneration;
@@ -2078,7 +2105,7 @@ export class TiffProcessor {
 		signal: AbortSignal | undefined,
 		preferCanvas: boolean,
 	): Promise<ImageData | HTMLCanvasElement | null> {
-		if (!this._sourceBuffer && !this._remoteTiff) { return null; }
+		if (!this._sourceBuffer && !this._remoteTiff && !this._rawFileToken) { return null; }
 		try {
 			const generation = this._regionSourceGeneration;
 			const region = this._retainedRenderRegion(pageIndex, rect)

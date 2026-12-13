@@ -22,7 +22,7 @@
  * Falls back to `null` for anything it cannot handle; the caller then uses the
  * ordinary single-worker path.
  */
-import { isPackedTiffRgb, nativeTiffLayout, nativeTiffRaster } from './native-tiff.js';
+import { isPackedTiffRgb, nativeTiffLayout, nativeTiffRaster, sampleRawPreview } from './native-tiff.js';
 import { tiffFirstIfdPrefix, tiffMetadataBytes, type TiffImageStream } from './tiff-stream-prefix.js';
 import { cziTileJobs, mergeCziTile } from './czi-tile-merge.js';
 import {
@@ -675,7 +675,7 @@ export async function tryParallelTiffPreview(
 		} catch { return null; }
 		if (!header) { return null; }
 		if (plan.compression === 1 && typeof wasm.decode_tiff_preview_range === 'function') {
-			const raw = nativeTiffLayout(plan, stream?.total ?? bytes.byteLength);
+			const raw = nativeTiffLayout(plan, stream?.total ?? bytes.byteLength, 'bands');
 			if (raw?.Carrier === Float32Array && raw.channels === 1) {
 				return await decodeRawPreview(buffer, bytes, plan, raw, header, wasm, reduction, planStart, stream, onDispatched);
 			}
@@ -685,6 +685,22 @@ export async function tryParallelTiffPreview(
 		plan?.free();
 		header?.free();
 	}
+}
+
+// A throttled webview can stretch each setTimeout(0) into a full second.
+// Let the browser process input without putting preview work behind timers.
+function yieldToViewer(): Promise<void> {
+	const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+	if (scheduler?.yield) { return scheduler.yield(); }
+	return new Promise(resolve => {
+		const { port1, port2 } = new MessageChannel();
+		port1.onmessage = () => {
+			port1.close();
+			port2.close();
+			resolve();
+		};
+		port2.postMessage(null);
+	});
 }
 
 /**
@@ -698,33 +714,25 @@ async function decodeRawPreview(
 	reduction: number, planStart: number, stream?: TiffImageStream, onDispatched?: () => void,
 ) {
 	const { first, width, height } = raw;
-	const data = new Float32Array(header.width * header.height);
-	const rows = Math.max(1, Math.floor(1_048_576 / width));
 	const started = performance.now();
 	let sliceStart = started;
-	let min = Infinity, max = -Infinity;
+	let sampled;
 	try {
-		for (let y = 0; y < height; y += rows) {
-			const start = first + y * width * 4;
-			const end = start + Math.min(rows, height - y) * width * 4;
+		sampled = await sampleRawPreview(wasm, width, height, reduction, async (offset, length) => {
+			const start = first + offset;
+			const end = start + length;
 			if (stream && stream.received < end) {
 				await stream.whenAvailable(end);
 				sliceStart = performance.now();
 			} else if (performance.now() - sliceStart >= 6) {
 				// Already buffered: allow input and paint between bursts.
-				await new Promise(resolve => setTimeout(resolve, 0));
+				await yieldToViewer();
 				sliceStart = performance.now();
 			}
 			const source = stream ? stream.bytes : bytes;
-			if (!source || source.length < end || stream?.error) { return null; }
-			const part = wasm.decode_tiff_preview_range(source.subarray(start, end), Uint32Array.of(end - start),
-				y / rows, width, height, 1, 32, 1, rows, 1, 3, true, 1, 1, 0, 0, 1, 0, 1, reduction);
-			try {
-				data.set(part.take_data(), Math.ceil(y / reduction) * header.width);
-				if (part.min < min) { min = part.min; }
-				if (part.max > max) { max = part.max; }
-			} finally { part.free(); }
-		}
+			if (!source || stream?.error) { throw new Error('Raw preview source unavailable'); }
+			return source.subarray(start, end);
+		});
 	} catch (error) {
 		console.warn('[TIFF] Raw preview failed, falling back:', error);
 		return null;
@@ -732,7 +740,7 @@ async function decodeRawPreview(
 	const source = stream?.bytes?.buffer ?? buffer;
 	if (source instanceof ArrayBuffer) { detailPlans.set(source, detailPlan(plan, plan.offsets, raw.counts)); }
 	onDispatched?.();
-	return previewResult(header, data, min, max, 'wasm (bounded raw preview)', [
+	return previewResult(header, sampled.data, sampled.min, sampled.max, 'wasm (bounded raw preview)', [
 		{ name: 'preview-plan', durationMs: started - planStart },
 		{ name: 'preview-raw', durationMs: performance.now() - started },
 	]);
@@ -1057,6 +1065,17 @@ export async function tryStreamingStripParallelDecode(
 	onDispatched?: () => void,
 ): Promise<StreamedTiffDecode | null> {
 	try {
+		await stream.whenAvailable(16);
+		if (stream.rawPreview) {
+			const { head, pixels, min, max } = stream.rawPreview;
+			const header = wasm.tiff_preview_header(head);
+			try {
+				if (!header || pixels.byteLength !== header.width * header.height * 4) { return null; }
+				const data = pixels.byteOffset % 4 ? new Float32Array(pixels.slice().buffer)
+					: new Float32Array(pixels.buffer, pixels.byteOffset, pixels.byteLength / 4);
+				return { preview: previewResult(header, data, min ?? Infinity, max ?? -Infinity, 'wasm (local file preview)', []) };
+			} finally { header?.free(); }
+		}
 		const prefix = await tiffFirstIfdPrefix(stream);
 		if (!prefix?.singleImage || !stream.bytes) { return null; }
 		await stream.whenAvailable(prefix.needed);

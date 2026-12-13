@@ -163,3 +163,33 @@ function receive(
 		request();
 	});
 }
+
+let regionId = 0;
+
+/** Original float32 samples behind an initial desktop TIFF preview. */
+export function readPushedRegion(token: string, rect: { x: number; y: number; width: number; height: number }, signal?: AbortSignal) {
+	const host = channel;
+	if (!host || signal?.aborted) { return null; }
+	const id = ++regionId;
+	return new Promise<Float32Array | null>(resolve => {
+		const stop = () => finish(null);
+		const timer = setTimeout(stop, 10000);
+		function finish(data: Float32Array | null) {
+			clearTimeout(timer);
+			window.removeEventListener('message', receive);
+			signal?.removeEventListener('abort', stop);
+			resolve(data);
+		}
+		function receive(event: MessageEvent) {
+			const message = event.data;
+			if (message?.type !== 'rawRegion' || message.token !== token || message.id !== id) { return; }
+			const bytes = message.bytes;
+			if (!(bytes instanceof Uint8Array) || bytes.byteLength !== rect.width * rect.height * 4) { stop(); return; }
+			finish(bytes.byteOffset % 4 ? new Float32Array(bytes.slice().buffer)
+				: new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4));
+		}
+		window.addEventListener('message', receive);
+		signal?.addEventListener('abort', stop, { once: true });
+		host.postMessage({ ...rect, type: 'rawRegionRequest', token, id });
+	});
+}
