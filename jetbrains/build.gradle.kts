@@ -91,3 +91,9 @@ tasks.named<VerifyPluginTask>("verifyPlugin") {
     val ide = file(providers.gradleProperty("verificationIde").orElse(installedIde).get())
     ides.setFrom(if (ide.extension == "app") ide.resolve("Contents") else ide)
 }
+
+// Swing gesture unit tests need no display. Avoid initializing the native
+// graphics pipeline in a test worker, especially on unattended macOS builds.
+tasks.withType<Test>().configureEach {
+    systemProperty("java.awt.headless", "true")
+}

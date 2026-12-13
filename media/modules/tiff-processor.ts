@@ -688,11 +688,13 @@ export class TiffProcessor {
 					warmup.releaseImageStream?.(decoded ? 'decoded' : undefined);
 					streamedMs = performance.now() - streamStart;
 					if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
-				} else if (!warmup && src.startsWith('blob:') && this._sourceBufferSrc !== src) {
-					// A local file in the standalone viewer: read it the same way,
-					// so decoding overlaps the read instead of following it.
+				} else if (!warmup && this._sourceBufferSrc !== src &&
+					(src.startsWith('blob:') || (typeof location !== 'undefined' && src.startsWith(location.origin + '/')))) {
+					// Browser files and same-origin IDE responses can use the same
+					// streaming strip decoder as a pushed desktop source.
 					const readStart = performance.now();
 					const response = await fetch(src, { signal: loadSignal });
+					if (!response.ok) { throw new Error(`Could not read TIFF (HTTP ${response.status})`); }
 					const total = Number(response.headers.get('Content-Length') || 0);
 					if (response.body && total >= STREAMED_TIFF_MIN_BYTES) {
 						const local = readResponseAsStream(response.body, total);

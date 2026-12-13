@@ -26,7 +26,7 @@ public final class VisualizerEditor extends UserDataHolderBase implements FileEd
             return;
         }
         try {
-            String kind = ViewerFormats.kind(file.getExtension());
+            String kind = ViewerFormats.kindForName(file.getName());
             server = new ViewerServer(Path.of(file.getPath()), kind);
             // Set before browser creation: changing the live OSR cap did not update
             // animation cadence in the tested runtime (30 fps versus 60 fps).

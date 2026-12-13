@@ -53,7 +53,8 @@ interface ViewerSettings extends DisplaySettings {
 }
 
 // Mount synchronously before the host binds native file and message handlers.
-const embeddedIde = new URLSearchParams(location.search).get('host') === 'jetbrains';
+declare const __JETBRAINS_BUILD__: boolean;
+const embeddedIde = __JETBRAINS_BUILD__ || new URLSearchParams(location.search).get('host') === 'jetbrains';
 if (embeddedIde) document.documentElement.classList.add('jetbrains-host');
 flushSync(() => mount(embeddedIde ? JetBrainsApp : App, { target: document.body }));
 const toolbar = document.querySelector<HTMLElement>('.web-toolbar')!;
@@ -583,24 +584,29 @@ async function openFiles(selected: File[], sourceUrl?: string): Promise<void> {
     showToast('No readable files were selected.');
     return;
   }
-  if (currentDataset) sendToViewer({ type: 'setDataset', manifest: null, seriesIndex: 0, coordinates: {} });
-  const firstNewIndex = files.length;
   const detected = await Promise.all(nextFiles.map(async file => {
     try {
       const prefix = new Uint8Array(await file.slice(0, IMAGE_HEADER_PROBE_BYTES).arrayBuffer());
       return sniffImageFormat(prefix)?.hint;
     } catch { return undefined; }
   }));
-  files.push(...nextFiles.map((file, index) => ({
-      file,
-      name: file.name,
-      size: file.size,
-      url: URL.createObjectURL(file),
-      resourceUri: file.name,
-      sourceUrl,
-      ownsObjectUrl: true,
-      formatHint: detected[index],
-    })));
+  openEntries(nextFiles.map((file, index) => ({
+    file,
+    name: file.name,
+    size: file.size,
+    url: URL.createObjectURL(file),
+    resourceUri: file.name,
+    sourceUrl,
+    ownsObjectUrl: true,
+    formatHint: detected[index],
+  })));
+}
+
+/** The web file picker, range-backed URLs and embedded hosts share one open operation. */
+function openEntries(entries: BrowserFileEntry[]): void {
+  if (currentDataset) sendToViewer({ type: 'setDataset', manifest: null, seriesIndex: 0, coordinates: {} });
+  const firstNewIndex = files.length;
+  files.push(...entries);
   currentDataset = null;
   currentDatasetCoordinates = {};
   currentFormatInfo = null;
@@ -608,6 +614,30 @@ async function openFiles(selected: File[], sourceUrl?: string): Promise<void> {
   currentSize = '';
   currentPixel = '';
   switchTo(firstNewIndex, false, true);
+}
+
+/** Only the IDE server's selected file is addressable. Keep its private URL
+ * out of history and use the local decoder, including for non-COG TIFFs. */
+async function openSelectedFile(): Promise<void> {
+  const url = new URL('../source', location.href).href;
+  const [header, filename] = await Promise.all([
+    fetch(url, { headers: { Range: `bytes=0-${IMAGE_HEADER_PROBE_BYTES - 1}` }, redirect: 'error' }),
+    fetch('../filename', { redirect: 'error' }),
+  ]);
+  if (header.status === 416) throw new Error('The selected file is empty or unavailable.');
+  const range = /^bytes 0-(\d+)\/(\d+)$/.exec(header.headers.get('Content-Range') || '');
+  if (!filename.ok || header.status !== 206 || !range) {
+    await header.body?.cancel();
+    throw new Error('Could not read the selected file header.');
+  }
+  const size = Number(range[2]);
+  const [name, bytes] = await Promise.all([filename.text(), header.arrayBuffer()]);
+  if (!name || !Number.isSafeInteger(size) || size <= 0 ||
+      bytes.byteLength !== Math.min(size, IMAGE_HEADER_PROBE_BYTES) || Number(range[1]) !== bytes.byteLength - 1) {
+    throw new Error('Incomplete file header.');
+  }
+  openEntries([{ name, size, url, resourceUri: name, ownsObjectUrl: false,
+    formatHint: sniffImageFormat(new Uint8Array(bytes))?.hint }]);
 }
 
 /**
@@ -674,9 +704,8 @@ async function openUrl(rawUrl: string): Promise<void> {
 
   const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf)$/i.test(parsed.pathname);
   if (supportsRanges !== false && (detected?.hint === 'tiff' || (!detected && suffixSaysTiff))) {
-    if (currentDataset) sendToViewer({ type: 'setDataset', manifest: null, seriesIndex: 0, coordinates: {} });
-    const firstNewIndex = files.length;
-    files.push({
+    showToast(`Opening ${name}…`);
+    openEntries([{
       name,
       size: null,
       url: canonicalUrl,
@@ -684,15 +713,7 @@ async function openUrl(rawUrl: string): Promise<void> {
       sourceUrl: canonicalUrl,
       ownsObjectUrl: false,
       formatHint: detected?.hint || 'tiff',
-    });
-    currentDataset = null;
-    currentDatasetCoordinates = {};
-    currentFormatInfo = null;
-    currentStats = null;
-    currentSize = '';
-    currentPixel = '';
-    showToast(`Opening ${name}…`);
-    switchTo(firstNewIndex, false, true);
+    }]);
     return;
   }
 
@@ -1257,6 +1278,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 // Native IDE controls share the browser host's settings and command semantics.
 installEmbeddedImageHost({
+  openSelectedFile,
   snapshot: () => ({
     ready: !!files[fileIndex],
     readout: [currentPixel || currentSize, currentZoom === 'fit' ? 'Fit' : `${Math.round(currentZoom * 100)}%`, document.getElementById('web-status-bytes')?.textContent].filter(Boolean).join('  |  '),
@@ -1329,7 +1351,7 @@ async function waitForAutomationImage() {
     await new Promise(resolve=>setTimeout(resolve,50));
   }
 }
-document.addEventListener('DOMContentLoaded', () => installPythonHost({
+if (!embeddedIde) document.addEventListener('DOMContentLoaded', () => installPythonHost({
   open: async selected => {
     while (files.length) closeImageAt(files.length-1);
     await openFiles(selected);

@@ -1,5 +1,6 @@
 /** Explicit host boundary for embedded IDE controls; contains no rendering code. */
 export interface EmbeddedImageHost {
+  openSelectedFile(): Promise<void>;
   snapshot(): unknown;
   adjust(name: string, values: number[]): void;
   command(name: string): void;

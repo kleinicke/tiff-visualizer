@@ -196,3 +196,28 @@ groups is meaningless.
 **Decode cost tracks sample count, not file size.** A 1.2 MB 8-bit RGB file holds
 78.6M samples; a 14.4 MB uint16 file holds 26.2M. Twelve times the file size, a
 third of the work.
+
+## Standalone browser and JetBrains comparisons
+
+Build the website with `npm run web:build`. Use a separate, already built
+checkout for an optional reference. Run from the repository root.
+
+```sh
+WEB_REFERENCE=/path/to/reference ITER=6 node scripts/benchmark-web.mjs test-samples/house.tif
+```
+
+The script uses local servers on ports 4373 and 4374 and blocks off-origin
+requests. Playwright routing disables HTTP caching. Each trial reloads the
+viewer, waits for its welcome image, then starts timing when the input changes.
+The order alternates. Keep the first trial separate from the remaining medians.
+Inspect the individual runs in `benchmark-web-result.json` (override with
+`RESULT`). For streaming TIFFs, use the per-trial sum of read and decode
+because decoding can overlap the read. The frame measurement includes waiting
+for a GPU fence on WebGL canvases and then one animation frame. Check the
+`gpu` flag. This is a proxy for presentation and excludes opening the site.
+
+For JetBrains, build the plugin and follow the smoke checks in
+[the plugin README](../jetbrains/README.md). Time from viewer navigation if
+measuring startup. Record whether the IDE shell and native tab creation are
+included. Keep comparisons within each host because the VS Code performance
+log, file-input benchmark and JCEF navigation have different timing boundaries.

@@ -1,8 +1,9 @@
 import { build } from 'esbuild';
 import sveltePlugin from './svelte-plugin.cjs';
-import { cp, mkdir, rm } from 'node:fs/promises';
+import { access, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 
-const outputDirectory = 'web-dist';
+const jetbrains = process.argv.includes('--jetbrains');
+const outputDirectory = jetbrains ? 'jetbrains/build/viewer-resources/viewers/image' : 'web-dist';
 const mediaDirectory = `${outputDirectory}/media`;
 
 await rm(outputDirectory, { recursive: true, force: true });
@@ -20,7 +21,13 @@ const browserBuild = {
 };
 
 await Promise.all([
-  build({ ...browserBuild, entryPoints: ['web/browser-host.ts'], outfile: `${outputDirectory}/browserHost.bundle.js`, format: 'iife' }),
+  build({
+    ...browserBuild,
+    entryPoints: [jetbrains ? 'jetbrains/viewer.js' : 'web/browser-host.ts'],
+    define: { __JETBRAINS_BUILD__: String(jetbrains) },
+    outfile: `${outputDirectory}/browserHost.bundle.js`,
+    format: 'iife',
+  }),
   build({
     ...browserBuild,
     entryPoints: ['media/imagePreview.ts'],
@@ -49,16 +56,22 @@ await Promise.all([
   }),
 ]);
 
+// Host-specific resources are selected at build time. The IDE shares
+// the web entry markup and worker bundles while staying fully offline.
+const template = await readFile('web/index.html', 'utf8');
+const parts = template.split('<!-- website-only -->');
+const html = parts.shift() + parts.map(part => {
+  const [site, viewer] = part.split('<!-- end-website-only -->');
+  if (viewer === undefined) throw new Error('Unclosed website-only block');
+  return jetbrains ? viewer : site + viewer;
+}).join('');
+if (jetbrains && /https?:\/\//.test(html)) throw new Error('External link in embedded viewer markup');
+const websiteFiles = ['guide.html', 'manifest.webmanifest', 'robots.txt', 'sitemap.xml', 'plausible-init.js', 'og.png'];
 await Promise.all([
-  cp('web/index.html', `${outputDirectory}/index.html`),
-  cp('web/guide.html', `${outputDirectory}/guide.html`),
-  cp('web/manifest.webmanifest', `${outputDirectory}/manifest.webmanifest`),
-  cp('web/robots.txt', `${outputDirectory}/robots.txt`),
-  cp('web/sitemap.xml', `${outputDirectory}/sitemap.xml`),
-  cp('web/website.css', `${outputDirectory}/website.css`),
-  cp('web/plausible-init.js', `${outputDirectory}/plausible-init.js`),
+  writeFile(`${outputDirectory}/index.html`, html),
+  ...(jetbrains ? [] : websiteFiles.map(name => cp(`web/${name}`, `${outputDirectory}/${name}`))),
   cp('web/vendor-assets.js', `${outputDirectory}/vendor-assets.js`),
-  cp('web/og.png', `${outputDirectory}/og.png`),
+  cp('web/website.css', `${outputDirectory}/website.css`),
   cp('icon.png', `${outputDirectory}/icon.png`),
   cp('media/imagePreview.css', `${mediaDirectory}/imagePreview.css`),
   cp('media/geotiff.min.js', `${mediaDirectory}/geotiff.min.js`),
@@ -72,4 +85,8 @@ await Promise.all([
   cp('node_modules/tapirscan/wasm/medium.wasm', `${mediaDirectory}/wasm/tapirscan-medium.wasm`),
 ]);
 
-console.log(`Standalone website built in ${outputDirectory}/`);
+for (const [, asset] of html.matchAll(/(?:src|href)="\.\/([^"]+)"/g)) {
+  await access(`${outputDirectory}/${asset}`);
+}
+
+console.log(`Viewer built in ${outputDirectory}/`);

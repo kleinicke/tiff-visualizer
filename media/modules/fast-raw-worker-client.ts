@@ -56,9 +56,10 @@ export class FastRawWorkerClient implements DecodeWorkerLike {
 			} catch { /* use ordinary startup */ }
 		}
 		const candidates = [
+			(globalThis as any).__tiffVisualizerVendorAssets?.workers?.['fastRawWorker.bundle.js'],
 			new URL('./fastRawWorker.bundle.js', import.meta.url).href,
 			new URL('../fastRawWorker.bundle.js', import.meta.url).href,
-		];
+		].filter((url): url is string => typeof url === 'string' && url.length > 0);
 		let source: string | null = null;
 		if (warmup?.bundleName === 'fastRawWorker.bundle.js' && warmup.sourcePromise) {
 			try { source = await warmup.sourcePromise; } catch { /* use ordinary candidates */ }

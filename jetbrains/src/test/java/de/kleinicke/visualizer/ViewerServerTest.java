@@ -21,6 +21,25 @@ public class ViewerServerTest {
             var response = client.send(HttpRequest.newBuilder(root.resolve("source")).build(), HttpResponse.BodyHandlers.ofByteArray());
             assertEquals(200, response.statusCode());
             assertArrayEquals(Files.readAllBytes(source), response.body());
+            assertEquals("4", response.headers().firstValue("Content-Length").orElseThrow());
+            assertEquals("bytes", response.headers().firstValue("Accept-Ranges").orElseThrow());
+            for (String range : new String[]{"1-3", "1-", "-3", "1-4095"}) {
+                var part = client.send(HttpRequest.newBuilder(root.resolve("source"))
+                    .header("Range", "bytes=" + range).build(), HttpResponse.BodyHandlers.ofByteArray());
+                assertEquals(206, part.statusCode());
+                assertEquals("bytes 1-3/4", part.headers().firstValue("Content-Range").orElseThrow());
+                assertArrayEquals(new byte[]{1, 2, (byte)255}, part.body());
+            }
+            var prefix = client.send(HttpRequest.newBuilder(root.resolve("source"))
+                .header("Range", "bytes=0-1").build(), HttpResponse.BodyHandlers.ofByteArray());
+            assertArrayEquals(new byte[]{0, 1}, prefix.body());
+            for (String range : new String[]{"4-", "3-1", "-0", "0-1,2-3", "-", "abc", "999999999999999999999-"}) {
+                var rejected = client.send(HttpRequest.newBuilder(root.resolve("source"))
+                    .header("Range", "bytes=" + range).build(), HttpResponse.BodyHandlers.ofByteArray());
+                assertEquals(416, rejected.statusCode());
+                assertEquals("bytes */4", rejected.headers().firstValue("Content-Range").orElseThrow());
+                assertEquals(0, rejected.body().length);
+            }
             assertEquals(404, client.send(HttpRequest.newBuilder(root.resolve("other.tiff")).build(), HttpResponse.BodyHandlers.discarding()).statusCode());
             assertEquals(404, client.send(HttpRequest.newBuilder(root.resolve("../../source")).build(), HttpResponse.BodyHandlers.discarding()).statusCode());
             assertEquals(403, client.send(HttpRequest.newBuilder(root.resolve("source")).header("Sec-Fetch-Site", "cross-site").build(), HttpResponse.BodyHandlers.discarding()).statusCode());

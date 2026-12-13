@@ -4,7 +4,10 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.*;
 import java.net.*;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.util.regex.Pattern;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -58,11 +61,7 @@ public final class ViewerServer implements AutoCloseable {
                 "connect-src 'self' blob: data:; worker-src 'self' blob:; " +
                 "object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'");
             if (relative.equals("source")) {
-                exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
-                try (InputStream input = Files.newInputStream(file)) {
-                    exchange.sendResponseHeaders(200, 0);
-                    input.transferTo(exchange.getResponseBody());
-                }
+                serveSource(exchange);
                 return;
             }
             if (relative.equals("filename")) {
@@ -72,8 +71,8 @@ public final class ViewerServer implements AutoCloseable {
                 exchange.getResponseBody().write(name);
                 return;
             }
-            String resource = relative.equals("bridge.js") ? "/bridge.js" : "/viewers/" + relative;
-            if (!relative.equals("bridge.js") && !relative.startsWith(kind + "/")) {
+            String resource = "/viewers/" + relative;
+            if (!relative.startsWith(kind + "/")) {
                 exchange.sendResponseHeaders(404, -1); return;
             }
             try (InputStream input = ViewerServer.class.getResourceAsStream(resource)) {
@@ -84,6 +83,51 @@ public final class ViewerServer implements AutoCloseable {
             }
         }
     }
+    private static final Pattern SINGLE_RANGE = Pattern.compile("bytes=([0-9]*)-([0-9]*)", Pattern.CASE_INSENSITIVE);
+
+    /** One selected file. Read only the requested bytes, including for the viewer's header probe. */
+    private void serveSource(HttpExchange exchange) throws IOException {
+        var headers = exchange.getResponseHeaders();
+        headers.set("Content-Type", "application/octet-stream");
+        headers.set("Accept-Ranges", "bytes");
+        try (FileChannel fileChannel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            long size = fileChannel.size();
+            long start = 0, end = size - 1;
+            var ranges = exchange.getRequestHeaders().get("Range");
+            if (ranges != null) {
+                var match = SINGLE_RANGE.matcher(ranges.get(0));
+                try {
+                    if (ranges.size() != 1 || !match.matches()) throw new NumberFormatException();
+                    if (match.group(1).isEmpty()) {
+                        start = Math.max(0, size - Long.parseLong(match.group(2)));
+                    } else {
+                        start = Long.parseLong(match.group(1));
+                        if (!match.group(2).isEmpty()) end = Math.min(end, Long.parseLong(match.group(2)));
+                    }
+                    if (start > end) throw new NumberFormatException();
+                } catch (NumberFormatException invalid) {
+                    headers.set("Content-Range", "bytes */" + size);
+                    exchange.sendResponseHeaders(416, -1);
+                    return;
+                }
+                headers.set("Content-Range", "bytes " + start + "-" + end + "/" + size);
+            }
+            long length = end - start + 1;
+            exchange.sendResponseHeaders(ranges == null ? 200 : 206, length == 0 ? -1 : length);
+            if (length == 0) return;
+            fileChannel.position(start);
+            InputStream input = Channels.newInputStream(fileChannel);
+            OutputStream output = exchange.getResponseBody();
+            byte[] buffer = new byte[(int) Math.min(128 * 1024, length)];
+            while (length > 0) {
+                int read = input.read(buffer, 0, (int) Math.min(buffer.length, length));
+                if (read < 0) throw new EOFException("Selected file shrank during transfer");
+                output.write(buffer, 0, read);
+                length -= read;
+            }
+        }
+    }
+
     private static String mime(String path) {
         String extension = path.substring(path.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
         return switch (extension) {

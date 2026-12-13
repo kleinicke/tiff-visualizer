@@ -24,6 +24,21 @@ means it is not replaced automatically. The standalone 3D Visualizer can remain 
 The development IDE opens `../../test_data`; override with
 `-PviewerTestProject=/absolute/path`. JCEF debugging uses port 9223 in `runIde` only.
 
+## Shared viewer
+
+Gradle runs `node scripts/build-web.mjs --jetbrains` from the repository root.
+It builds directly into the plugin resources, independently of `web-dist`.
+The website and IDE share the file list, format detection, settings and viewer
+commands. The IDE entry point in `viewer.js` adds native gestures, status
+callbacks and startup. Worker code, WASM and rendering are shared with VS Code.
+
+Each editor serves its selected file on a private loopback URL. The host reads
+up to 4 KiB to identify it and passes the URL to the normal local decoder.
+The server supports single byte ranges. Ordinary opens still read the complete
+file. VS Code's Node-based preview workers and sibling-file access require
+separate host capabilities. The single-file plugin does not register Xenium
+directories. Compound names such as `.nii.gz` are registered as patterns.
+
 ## Scope and validation
 
 Image associations are generated from this repository's VS Code manifest:

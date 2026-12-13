@@ -31,6 +31,8 @@
     "lif",
     "nc",
     "nd2",
+    "nii",
+    "nii.gz",
     "npy",
     "npz",
     "ora",

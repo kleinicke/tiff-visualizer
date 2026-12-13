@@ -145,7 +145,7 @@ assert.doesNotMatch(host, /window\.prompt\('Open an image from a link'/, 'openin
 assert.match(html, /id="web-image-tabs-shell"[^>]*hidden/, 'the toolbar should reserve its free space for open image tabs');
 assert.match(html, /id="web-image-tabs-previous"[\s\S]*?id="web-image-tabs"[^>]*role="tablist"[\s\S]*?id="web-image-tabs-next"/, 'overflowing image tabs should have scroll controls on both sides');
 assert.doesNotMatch(html, /id="web-file-summary"/, 'the current filename should not be repeated below the website title');
-assert.match(host, /files\.push\(\.\.\.nextFiles/, 'opening more files should add tabs instead of replacing the current collection');
+assert.match(host, /openEntries\(nextFiles\.map[\s\S]*?files\.push\(\.\.\.entries/, 'opening more files should add tabs instead of replacing the current collection');
 assert.match(host, /new UrlHistoryCursor\(urlHistory\)/, 'the website URL field should retain draft-preserving history navigation');
 assert.match(commands, /createInputBox\(\)/, 'the extension URL prompt should be one text field');
 assert.doesNotMatch(commands, /createQuickPick<UrlQuickPickItem>/,

@@ -7358,8 +7358,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	function decodedCacheKey(resourceUri: string, formatHint?: string, pageIndex = 0, frameIndex = 0): string {
 		const kind = resolveFormat(resourceUri, formatHint)?.kind;
-		return kind === 'tiff' ? `${resourceUri}#tiff-page=${pageIndex}`
-			: kind === 'dicom' ? `${resourceUri}#dicom-frame=${frameIndex}` : resourceUri;
+		// Separate picks can have identical file names. A blob URL identifies
+		// one browser selection and remains stable for its tab's lifetime.
+		const src = settingsManager.settings.src;
+		const key = src?.startsWith('blob:') ? src : resourceUri;
+		return kind === 'tiff' ? `${key}#tiff-page=${pageIndex}`
+			: kind === 'dicom' ? `${key}#dicom-frame=${frameIndex}` : key;
 	}
 
 	function captureCurrentDecodedImage(): CachedImage<FormatInfo> | null {

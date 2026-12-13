@@ -24,15 +24,16 @@ an English summary; no marketing adjectives or unverifiable claims.
 
 Inspect scientific, HDR and standard images in editor tabs: exact pixel values, normalization, gamma and exposure. Decoding runs locally in Rust compiled to WebAssembly; image data is never uploaded.
 
-Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/NPZ, FITS, DICOM, classic NetCDF, Zeiss CZI, Nikon ND2, Leica LIF, Becker & Hickl SDT, Radiance HDR, PFM, PPM/PGM/PBM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP and ICO. Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity Photo are previewed too.
+Supports TIFF and single-file OME-TIFF, OpenEXR, NumPy NPY/NPZ, NIfTI-1, FITS, DICOM, classic NetCDF, Zeiss CZI, Nikon ND2, Leica LIF, Becker & Hickl SDT, Radiance HDR, PFM, PPM/PGM/PBM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP and ICO. Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity Photo are previewed too.
 
 ## Sample types
 
 | Format | uint8 | uint16 | float16 | float32 | Notes |
 | --- | :-: | :-: | :-: | :-: | --- |
-| TIFF / OME-TIFF | Yes | Yes | Yes | Yes | Multi-page and multi-file OME C/Z/T navigation |
+| TIFF / OME-TIFF | Yes | Yes | Yes | Yes | Multi-page TIFF and single-file OME C/Z/T navigation |
 | EXR | No | No | Yes | Yes | HDR floating point |
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
+| NIfTI-1 | Yes | Yes | No | Yes | Scalar volumes in `.nii` and `.nii.gz` files |
 | FITS / DICOM / NetCDF / CZI / ND2 / LIF / SDT | Yes | Yes | No | Yes | Numeric HDUs, DICOM frames, NetCDF variables, microscopy stacks, FLIM/TCSPC histograms |
 | HDR | No | No | No | Yes | Radiance RGBE, decoded to float32 |
 | PFM | No | No | No | Yes | Portable Float Map |
@@ -61,7 +62,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 
 ## Multi-dimensional data
 
-- **OME-TIFF**: series, channels, Z slices and timepoints from OME-XML. A multi-file dataset behaves as one image: changing C/Z/T opens the right file and page. `BinaryOnly` members follow metadata in a master OME-TIFF or a companion `.ome`/`.ome.xml` file.
+- **OME-TIFF** supports series, channels, Z slices and timepoints described in the selected file. The editor cannot automatically open companion files.
 - **Multi-page TIFF**: step through pages, even without dimension metadata.
 - **DICOM**: frames of multi-frame objects, including JPEG Baseline.
 - **CZI / ND2 / LIF**: arrow keys for Z, `[` and `]` for channels, or one slider per axis; channel sliders show the dye name. Mosaic tiles are assembled into the full frame. ND2 adds time and stage-position axes; LIF adds a series selector.
@@ -74,7 +75,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 - PNG, JPEG, BMP, ICO, WebP and AVIF keep the IDE's own image editor by default; switch to this viewer's editor tab to use it.
 - Viewer settings are not restored when an editor is reopened.
 - Not yet supported: NetCDF-4/HDF5, multi-file CZI, compressed and pre-2012 ND2, and DICOM JPEG XR and video transfer syntaxes.
-- Images above about 268 megapixels decode, and their values, metadata and statistics remain available, but cannot be displayed: a browser canvas is limited to 2^28 pixels.
+- Large supported TIFFs use an overview and load original detail when you zoom. Other large images can exceed the browser’s canvas or memory limits.
 - DICOM folder import, image collections and side-by-side comparison are currently only in the VS Code extension.
 
 **Medical-use notice:** DICOM support is intended for development, research and scientific visualization. This plugin is not a certified or cleared medical device and must not be used for diagnosis, treatment planning, clinical decisions or any other clinical use.

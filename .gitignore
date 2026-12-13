@@ -70,8 +70,9 @@ media/xeniumTileWorker.bundle.js.map
 media/xeniumViewer.bundle.js
 media/xeniumViewer.bundle.js.map
 
-# Output of `npm run benchmark:vscode`
+# Local VS Code and browser benchmark results
 benchmark-vscode-result.json
+benchmark-web-result.json
 
 # Compiled Svelte component styles
 media/*.bundle.css

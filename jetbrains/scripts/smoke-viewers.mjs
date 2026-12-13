@@ -1,6 +1,6 @@
 import { chromium } from '@playwright/test';
 import { spawn } from 'node:child_process';
-import { readFile, mkdir } from 'node:fs/promises';
+import { readFile, mkdir, stat } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,9 +23,15 @@ try {
       const page = await browser.newPage();
       await page.setViewportSize({ width: 856, height: 900 });
       const failures = [];
+      const sourceResponses = [];
+      page.on('response', response => {
+        if (new URL(response.url()).pathname.endsWith('/source')) {
+          sourceResponses.push({ status: response.status(), size: Number(response.headers()['content-length']) });
+        }
+      });
       page.on('pageerror', error => failures.push(error.message));
       page.on('console', message => { if (message.type() === 'error') console.error(message.text()); });
-      page.on('response', response => { if (response.status() >= 400) console.error(response.status(), response.url()); });
+      page.on('response', response => { if (response.status() >= 400) failures.push(`${response.status()} ${response.url()}`); });
       await page.goto(line.toString().trim());
       await page.waitForFunction(() => document.documentElement.dataset.jetbrainsFileDelivered === 'true');
       if (kind === 'image') {
@@ -36,6 +42,10 @@ try {
       }
       if (kind === 'image') {
         await page.waitForFunction(() => window.scientificImageHost?.snapshot().ready);
+        const size = (await stat(sample)).size;
+        assert.equal(await page.evaluate(() => window.scientificImageHost.snapshot().fileSize), size);
+        assert.deepEqual(sourceResponses, [{ status: 206, size: Math.min(4096, size) }, { status: 200, size }],
+          'one header probe and one viewer request should supply the image');
         await page.waitForFunction(() => /^\d+x\d+$/.test(document.getElementById('web-status-size').textContent));
         await page.evaluate(() => {
           const canvas = document.querySelector('body > canvas:not(.measure-overlay)');

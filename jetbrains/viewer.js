@@ -1,3 +1,6 @@
+// Mount the shared browser host before installing IDE callbacks.
+import '../web/browser-host.ts';
+
 // One latest-state update per frame, with no polling or per-pixel native queue.
 window.jetbrainsConnectStatus = receiver => {
   window.jetbrainsDisconnectStatus?.();
@@ -55,20 +58,11 @@ window.jetbrainsGesture = (type, scale) => {
   document.body.dispatchEvent(event);
 };
 
-/* Thin image adapter: deliver the IDE's selected file through the viewer's
- * existing file input. No decoder, renderer or privileged browser API is added. */
+// The shared host opens the selected source directly. Keep the hidden input
+// for user-initiated file and layer actions only.
 window.addEventListener('load', async () => {
   try {
-    const input = document.querySelector('#web-file-input');
-    if (!input) throw new Error('Viewer file input is unavailable');
-    const [source, filename] = await Promise.all([fetch('../source'), fetch('../filename')]);
-    if (!source.ok || !filename.ok) throw new Error('The selected file could not be read');
-    const transfer = new DataTransfer();
-    // JCEF can fail when response.blob() spills larger responses to its blob store.
-    // Read bytes directly; the decoder needs an ArrayBuffer in every host anyway.
-    transfer.items.add(new File([await source.arrayBuffer()], await filename.text()));
-    input.files = transfer.files;
-    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await window.scientificImageHost.openSelectedFile();
     document.documentElement.dataset.jetbrainsFileDelivered = 'true';
   } catch (error) {
     const message = document.createElement('div');

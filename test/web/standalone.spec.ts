@@ -674,3 +674,23 @@ test('zooming a gigapixel pyramid never asks for more than can be drawn', async 
   expect(canvas!.alpha, 'the view must not be transparent').toBe(255);
   expect(problems, 'no refused render and no main-thread geotiff.js fallback').toEqual([]);
 });
+
+test('different files named alike keep independent decoded images', async ({ page }) => {
+  await page.goto('/');
+  const input = page.locator('#web-file-input');
+  const canvas = page.locator('body > canvas:not(.measure-overlay)');
+  for (const [file, name, width] of [
+    ['house.tif', 'scan.tif', 512],
+    ['deflate_pred3_f32.tif', 'other.tif', 72],
+    ['deflate_pred3_f32.tif', 'scan.tif', 72],
+  ] as const) {
+    const loaded = page.waitForEvent('console', message => /^\[Perf\] TIFF:.*visible /.test(message.text()));
+    await input.setInputFiles({ name, mimeType: 'image/tiff', buffer: fs.readFileSync(path.resolve('test-samples', file)) });
+    await loaded;
+    await expect(canvas).toHaveAttribute('width', String(width));
+  }
+  await page.getByRole('tab', { name: 'scan.tif', exact: true }).first().click();
+  await expect(canvas).toHaveAttribute('width', '512');
+  await page.getByRole('tab', { name: 'scan.tif', exact: true }).last().click();
+  await expect(canvas).toHaveAttribute('width', '72');
+});
