@@ -13,7 +13,7 @@ function browserFileSource(file: File): RangeSource {
 			signal?.throwIfAborted();
 			const bytes = await file.slice(start, start + length).arrayBuffer();
 			signal?.throwIfAborted();
-			if (bytes.byteLength !== length) { throw new Error('Short TIFF file read'); }
+			if (bytes.byteLength !== length) { throw new Error('Short file read'); }
 			return new Uint8Array(bytes);
 		},
 	};
@@ -60,16 +60,16 @@ function editorFileSource(uri: string, size: number, tag: string): RangeSource {
 	};
 }
 
-let selected: { uri: string; source: RangeSource; file?: File } | undefined;
+let selected: { uri: string; source: RangeSource; file?: File; header?: Uint8Array } | undefined;
 
-export function selectFile(uri?: string, file?: File, size?: number, tag?: string) {
+export function selectFile(uri?: string, file?: File, size?: number, tag?: string, header?: Uint8Array) {
 	selected = undefined;
 	if (uri?.startsWith('blob:') && file) {
-		selected = { uri, file, source: browserFileSource(file) };
+		selected = { uri, file, header, source: browserFileSource(file) };
 	} else if (tag && size && Number.isSafeInteger(size) && size > 0
 		&& new URLSearchParams(location.search).get('host') === 'jetbrains'
 		&& uri === new URL('../source', location.href).href) {
-		selected = { uri, source: editorFileSource(uri, size, tag) };
+		selected = { uri, header, source: editorFileSource(uri, size, tag) };
 	}
 }
 

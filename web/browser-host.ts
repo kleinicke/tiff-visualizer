@@ -32,6 +32,7 @@ import {
 interface BrowserFileEntry {
   sourceUrl?: string;
   sourceETag?: string;
+  sourceHeader?: Uint8Array;
   name: string;
   size: number | null;
   file?: File;
@@ -574,6 +575,7 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
     resourceUri: entry.resourceUri,
     file: entry.file,
     sourceETag: entry.sourceETag,
+    sourceHeader: entry.sourceHeader,
     sourceSize: entry.size ?? undefined,
     npyStats: /\.npy$/i.test(entry.name) ? numpyRangeModes(format => formatSettings.get(format) || defaultsForFormat(format)) : undefined,
     initialDisplay: nativeDisplaySettings(entry.formatHint),
@@ -603,7 +605,7 @@ async function openFiles(selected: File[], sourceUrl?: string): Promise<void> {
   const detected = await Promise.all(nextFiles.map(async file => {
     try {
       const prefix = new Uint8Array(await file.slice(0, IMAGE_HEADER_PROBE_BYTES).arrayBuffer());
-      return sniffImageFormat(prefix)?.hint;
+      return { hint: sniffImageFormat(prefix)?.hint, header: /\.nii$/i.test(file.name) ? prefix : undefined };
     } catch { return undefined; }
   }));
   openEntries(nextFiles.map((file, index) => ({
@@ -614,7 +616,8 @@ async function openFiles(selected: File[], sourceUrl?: string): Promise<void> {
     resourceUri: file.name,
     sourceUrl,
     ownsObjectUrl: true,
-    formatHint: detected[index],
+    formatHint: detected[index]?.hint,
+    sourceHeader: detected[index]?.header,
   })));
 }
 
@@ -654,6 +657,7 @@ async function openSelectedFile(): Promise<void> {
   }
   openEntries([{ name, size, url, resourceUri: name, ownsObjectUrl: false,
     sourceETag: header.headers.get('ETag') ?? undefined,
+    sourceHeader: /\.nii$/i.test(name) ? new Uint8Array(bytes) : undefined,
     formatHint: sniffImageFormat(new Uint8Array(bytes))?.hint }]);
 }
 

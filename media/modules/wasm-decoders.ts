@@ -331,7 +331,7 @@ export function decodeRangedWithWasm(
 	const { rangedOffsets, rangedLengths, fileSize, ...rest } = options || {};
 	const result = decodeRanged(new Uint8Array(buffer), new Float64Array(rangedOffsets || []), new Uint32Array(rangedLengths || []),
 		Number(fileSize) || 0, JSON.stringify(rest));
-	return assembleDecoded<Float32Array>(result, format, context, startedAt);
+	return assembleDecoded<Float32Array | Uint8Array | Uint16Array>(result, format, context, startedAt);
 }
 
 /**
@@ -413,7 +413,7 @@ export function decodeNumpySelectedWithWasm(
 ) {
     const startedAt = performance.now();
     return assembleDecoded<Float32Array | Uint8Array | Uint16Array>(
-        decode(JSON.stringify(options)), 'npy', context, startedAt);
+        decode(JSON.stringify(options)), options.niftiDataset ? 'nifti' : 'npy', context, startedAt);
 }
 
 /** Copy the owned samples out once and release the small WASM result too. */

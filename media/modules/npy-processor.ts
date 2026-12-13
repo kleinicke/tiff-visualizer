@@ -4,6 +4,8 @@ import type { LayerInput } from './layer-manager';
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator, packFloatRgb24, packRgb24 } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
 import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
+import { RangedFile, RangeUnavailable } from './ranged-source.js';
+import { PerfTrace } from './perf-trace.js';
 import { decodeNumpySelectedLocal } from './main-thread-decode.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
@@ -44,6 +46,7 @@ interface PendingRenderData {
 export class NpyProcessor {
     readonly config = { formatLabel: 'NPY/NPZ' };
     metadata: Record<string, any> = {};
+    private _rangedFile?: RangedFile;
     private _workerCachedSource = '';
 
   captureDecoded(): DecodedSnapshot | null {
@@ -63,6 +66,7 @@ export class NpyProcessor {
   }
 
   resetForNewFile(): void {
+    this._rangedFile = undefined;
     this._workerCachedSource = '';
     this.metadata = {};
     this._isInitialLoad = true;
@@ -110,10 +114,29 @@ export class NpyProcessor {
         this.decodeWorker = null;
     }
 
-    async load(src: string, decodeOptions: Record<string, any> = {}) {
-        const loadSignal = this.loadSignal;
-        this._cachedStats = undefined;
-        this._cachedStatsRgb24Mode = false;
+    private async _decode(src: string, decodeOptions: Record<string, any>, loadSignal?: AbortSignal) {
+        const computeStats = NormalizationHelper.needsStats(this.settingsManager.settings);
+        if (decodeOptions.rawNifti && this.decodeWorker && this._workerCachedSource !== src) {
+            const cached = this._rangedFile?.src === src ? this._rangedFile : undefined;
+            const before = cached?.bytesRead || 0;
+            try {
+                const file = cached || await RangedFile.openNifti(src, loadSignal);
+                if (file) {
+                    await this.decodeWorker.start();
+                    loadSignal?.throwIfAborted();
+                    if (this.decodeWorker.canDecode('nifti-ranged')) {
+                        const result = await file.decode(this.decodeWorker, 'nifti', { ...decodeOptions, computeStats }, loadSignal);
+                        this._rangedFile = file;
+                        this._workerCachedSource = '';
+                        PerfTrace.note('nifti-ranged-bytes', String(file.bytesRead - before));
+                        PerfTrace.markWithTail('fetch(nifti)', 'decode-worker(nifti)', file.lastWorkerMs);
+                        return result;
+                    }
+                }
+            } catch (error) {
+                if (loadSignal?.aborted || !(error instanceof RangeUnavailable)) { throw error; }
+            }
+        }
         const speculative = await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'npy');
         const reuseSource = this._workerCachedSource === src && this.decodeWorker?.canDecode('npy');
         const buffer = speculative?.ok || reuseSource
@@ -123,7 +146,7 @@ export class NpyProcessor {
                 : await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'npy');
         if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
         const options = { ...decodeOptions, numpyDataset: true, sourceCacheKey: src,
-            computeStats: NormalizationHelper.needsStats(this.settingsManager.settings) };
+            computeStats };
         let parsed;
         try {
             parsed = speculative?.ok ? speculative.result : await DecodeWorkerClient.decodeWithFallback(
@@ -135,6 +158,15 @@ export class NpyProcessor {
         }
         if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
         this._workerCachedSource = parsed.sourceRetained !== false && (parsed.metadata?.arrays || decodeOptions.niftiDataset) ? src : '';
+        return parsed;
+    }
+
+    async load(src: string, decodeOptions: Record<string, any> = {}) {
+        const loadSignal = this.loadSignal;
+        this._cachedStats = undefined;
+        this._cachedStatsRgb24Mode = false;
+        const parsed = await this._decode(src, decodeOptions, loadSignal);
+        loadSignal?.throwIfAborted();
         this.metadata = parsed.metadata || {};
         const { data, width, height, metadata, numericDomain, channels, stats } = parsed;
         // The numpy dtype string (e.g. "<f4") is user-visible display info,

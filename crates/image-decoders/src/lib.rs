@@ -1948,7 +1948,7 @@ pub fn decode_lif_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, 
 
 /// The pieces of a partially read file as a `SparseFile`: `blob` holds them
 /// back to back, `lengths[i]` bytes each, read from file offset `offsets[i]`.
-#[cfg(any(feature = "nd2", feature = "lif"))]
+#[cfg(any(feature = "nd2", feature = "lif", feature = "npy"))]
 fn sparse_pieces<'a>(
     blob: &'a [u8],
     offsets: &[f64],
@@ -1987,6 +1987,19 @@ fn sparse_pieces<'a>(
         as_usize(file_size, "file size")?,
         pieces,
     ))
+}
+
+/// Decode one uncompressed NIfTI plane with only its header and sample range.
+#[cfg(feature = "npy")]
+pub fn decode_nifti_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<DecodedArray, DecodeError> {
+    let file = sparse_pieces(blob, offsets, lengths, file_size)?;
+    NiftiDataset::decode_ranged(&file, options_json)
 }
 
 /// `decode_nd2_fast` on a partially read file (see `sparse_pieces`). A plane

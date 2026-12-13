@@ -66,8 +66,18 @@ try {
         await page.waitForFunction(() => window.scientificImageHost?.snapshot().ready);
         const size = (await stat(sample)).size;
         assert.equal(await page.evaluate(() => window.scientificImageHost.snapshot().fileSize), size);
-        assert.deepEqual(sourceResponses, [{ status: 206, size: Math.min(4096, size) }, { status: 200, size }],
-          'one header probe and one viewer request should supply the image');
+        if (/\.nii$/i.test(sample) && size >= 8 * 1024 * 1024) {
+          const [probe, plane] = sourceResponses;
+          assert.equal(sourceResponses.length, 2);
+          assert.deepEqual(probe, { status: 206, size: 4096 });
+          assert.ok(plane.status === 206 && plane.size > 0 && plane.size < size);
+          const [tag] = sourceTags[0];
+          assert.ok(tag);
+          assert.deepEqual(sourceTags[1], [tag, tag]);
+        } else {
+          assert.deepEqual(sourceResponses, [{ status: 206, size: Math.min(4096, size) }, { status: 200, size }],
+            'one header probe and one viewer request should supply the image');
+        }
         await page.waitForFunction(() => /^\d+x\d+$/.test(document.getElementById('web-status-size').textContent));
         await page.evaluate(() => {
           const canvas = document.querySelector('body > canvas:not(.measure-overlay)');

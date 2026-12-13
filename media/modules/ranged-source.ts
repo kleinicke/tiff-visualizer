@@ -10,6 +10,7 @@
  * metadata) stay cached per file, so a plane change usually costs one read.
  */
 import type { DecodeWorkerLike } from './decode-worker-client.js';
+import { selectedFile, type RangeSource } from './selected-file.js';
 
 export class RangeUnavailable extends Error {}
 
@@ -20,8 +21,17 @@ export async function readRange(src: string, position: number, length: number, s
 		void response.body?.cancel().catch((): void => undefined);
 		throw new RangeUnavailable(`Range request answered ${response.status}`);
 	}
-	const total = Number(/\/(\d+)\s*$/.exec(response.headers.get('content-range') || '')?.[1]);
-	return { bytes: new Uint8Array(await response.arrayBuffer()), total };
+	const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') || '');
+	const total = Number(range?.[3]);
+	const expected = Math.min(length, total - position);
+	if (!Number.isSafeInteger(total) || expected <= 0 || Number(range?.[1]) !== position
+		|| Number(range?.[2]) !== position + expected - 1) {
+		void response.body?.cancel().catch((): void => undefined);
+		throw new RangeUnavailable('Invalid Content-Range');
+	}
+	const bytes = new Uint8Array(await response.arrayBuffer());
+	if (bytes.length !== expected) { throw new RangeUnavailable('Incomplete range'); }
+	return { bytes, total };
 }
 
 const NEED_RANGE = /\[need-range:(\d+):(\d+)\]/;
@@ -40,8 +50,9 @@ export class RangedFile {
 	bytesRead = 0;
 	/** Round trips of the last decode. */
 	lastRoundTrips = 0;
+	lastWorkerMs = 0;
 
-	private constructor(src: string, size: number) {
+	private constructor(src: string, size: number, private readonly source?: RangeSource) {
 		this.src = src;
 		this.size = size;
 	}
@@ -56,6 +67,21 @@ export class RangedFile {
 			if (signal?.aborted) { throw error; }
 			return null;
 		}
+	}
+
+	/** Seed only the NIfTI header. Rust computes and checks the selected plane offset. */
+	static async openNifti(src: string, signal?: AbortSignal): Promise<RangedFile | null> {
+		const { source, header } = selectedFile(src) || {};
+		const minimum = 8 * 1024 * 1024;
+		if (source && source.size < minimum) { return null; }
+		const { bytes, total } = source
+			? { bytes: header && header.length >= 352 ? header.subarray(0, 352) : await source.read(0, 352, signal), total: source.size }
+			: await readRange(src, 0, 352, signal);
+		if (total < minimum || (bytes[0] === 0x1f && bytes[1] === 0x8b)) { return null; }
+		const file = new RangedFile(src, total, source);
+		file._retain({ offset: 0, bytes });
+		file.bytesRead = bytes.length;
+		return file;
 	}
 
 	private _retain(piece: Piece): void {
@@ -75,6 +101,7 @@ export class RangedFile {
 	 */
 	async decode(worker: DecodeWorkerLike, format: string, options: Record<string, any>, signal?: AbortSignal): Promise<any> {
 		const fresh: Piece[] = [];
+		let workerMs = 0;
 		for (let trip = 0; trip <= MAX_ROUND_TRIPS; trip++) {
 			const pieces = [...this._retained, ...fresh];
 			const total = pieces.reduce((sum, piece) => sum + piece.bytes.length, 0);
@@ -88,21 +115,31 @@ export class RangedFile {
 				lengths.push(piece.bytes.length);
 				at += piece.bytes.length;
 			}
+			const started = performance.now();
 			const response = await worker.decode(`${format}-ranged`, blob.buffer, {
 				...options, rangedOffsets: offsets, rangedLengths: lengths, fileSize: this.size,
 			});
+			workerMs += performance.now() - started;
 			if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 			if (!response) { throw new Error('Decode worker unavailable'); }
 			if (response.ok) {
 				this.lastRoundTrips = trip;
-				for (const piece of fresh) { this._retain(piece); }
+				this.lastWorkerMs = workerMs;
+				// NIfTI planes are disjoint. Repacking every earlier plane on
+				// each slider change would eventually copy the entire volume.
+				if (format !== 'nifti') {
+					for (const piece of fresh) { this._retain(piece); }
+				}
 				return response.result;
 			}
 			const need = NEED_RANGE.exec(String(response.error || ''));
 			if (!need) { throw new Error(String(response.error || `${format} decode failed`)); }
 			const offset = Number(need[1]);
 			const length = Number(need[2]);
-			const { bytes } = await readRange(this.src, offset, length, signal);
+			const { bytes, total: size } = this.source
+				? { bytes: await this.source.read(offset, length, signal), total: this.source.size }
+				: await readRange(this.src, offset, length, signal);
+			if (size !== this.size || bytes.length !== length) { throw new RangeUnavailable('File size changed'); }
 			this.bytesRead += bytes.length;
 			fresh.push({ offset, bytes });
 		}

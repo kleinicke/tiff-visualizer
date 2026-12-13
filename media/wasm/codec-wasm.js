@@ -1078,6 +1078,30 @@ function passArrayF64ToWasm0(arg, malloc) {
  * @param {string} options_json
  * @returns {DecodedArray}
  */
+export function decode_nifti_ranged(blob, offsets, lengths, file_size, options_json) {
+    const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
+    const len2 = WASM_VECTOR_LEN;
+    const ptr3 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len3 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_nifti_ranged(ptr0, len0, ptr1, len1, ptr2, len2, file_size, ptr3, len3);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return DecodedArray.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array} blob
+ * @param {Float64Array} offsets
+ * @param {Uint32Array} lengths
+ * @param {number} file_size
+ * @param {string} options_json
+ * @returns {DecodedArray}
+ */
 export function decode_nd2_ranged(blob, offsets, lengths, file_size, options_json) {
     const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
@@ -1119,28 +1143,14 @@ export function decode_lif_ranged(blob, offsets, lengths, file_size, options_jso
 }
 
 /**
- * @param {Uint8Array} head
- * @returns {string}
+ * @param {Uint8Array} data
+ * @returns {TiffFloatStripPlanJs | undefined}
  */
-export function czi_header(head) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.czi_header(ptr0, len0);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
-        if (ret[3]) {
-            ptr2 = 0; len2 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-    }
+export function tiff_float_strip_plan(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.tiff_float_strip_plan(ptr0, len0);
+    return ret === 0 ? undefined : TiffFloatStripPlanJs.__wrap(ret);
 }
 
 /**
@@ -1337,21 +1347,28 @@ export function remote_tiff_ifd(header, data, offset) {
 }
 
 /**
- * @param {Uint8Array} data
- * @param {number} item_bytes
- * @param {boolean} little
- * @returns {Float64Array}
+ * @param {Uint8Array} head
+ * @returns {string}
  */
-export function remote_tiff_index_values(data, item_bytes, little) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.remote_tiff_index_values(ptr0, len0, item_bytes, little);
-    if (ret[3]) {
-        throw takeFromExternrefTable0(ret[2]);
+export function czi_header(head) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.czi_header(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
     }
-    var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
-    wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
-    return v2;
 }
 
 /**
@@ -1489,13 +1506,20 @@ export function decode_sdt_fast(data, options_json) {
 
 /**
  * @param {Uint8Array} data
- * @returns {TiffFloatStripPlanJs | undefined}
+ * @param {number} item_bytes
+ * @param {boolean} little
+ * @returns {Float64Array}
  */
-export function tiff_float_strip_plan(data) {
+export function remote_tiff_index_values(data, item_bytes, little) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.tiff_float_strip_plan(ptr0, len0);
-    return ret === 0 ? undefined : TiffFloatStripPlanJs.__wrap(ret);
+    const ret = wasm.remote_tiff_index_values(ptr0, len0, item_bytes, little);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+    return v2;
 }
 
 /**
@@ -2982,7 +3006,8 @@ const NiftiDatasetFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_niftidataset_free(ptr >>> 0, 1));
 /**
- * Persistent NumPy source: index once, inflate the active member once.
+ * Persistent NIfTI source. Take ownership of wasm-bindgen's input allocation
+ * so a raw volume does not need a second full-size copy in linear memory.
  */
 export class NiftiDataset {
 
@@ -3030,7 +3055,9 @@ if (Symbol.dispose) NiftiDataset.prototype[Symbol.dispose] = NiftiDataset.protot
 const NumpyDatasetFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_numpydataset_free(ptr >>> 0, 1));
-
+/**
+ * Persistent NumPy source: index once, inflate the active member once.
+ */
 export class NumpyDataset {
 
     __destroy_into_raw() {

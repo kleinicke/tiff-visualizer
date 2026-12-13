@@ -2586,7 +2586,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	async function handleScientificArray(processor: any, src: string, gen: number = navigation.generation, decodeOptions: Record<string, any> = {}) {
-		currentLoadFormat = decodeOptions.niftiDataset ? 'NIfTI' : processor.config.formatLabel;
+		const label = decodeOptions.niftiDataset ? 'NIfTI' : processor.config.formatLabel;
+		currentLoadFormat = label;
 		currentLoadDecodeInfo = null;
 		try {
 			const result = await processor.load(src, decodeOptions);
@@ -2636,8 +2637,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				navOverlay?.classList.remove('dataset-overlay--loading');
 				onPlaneLoadSettled();
 			}
-			console.error(`Error handling ${processor.config.formatLabel}:`, error);
-			onImageError(`Failed to load ${processor.config.formatLabel}: ${error instanceof Error ? error.message : String(error)}`);
+			console.error(`Error handling ${label}:`, error);
+			onImageError(`Failed to load ${label}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 
@@ -4259,7 +4260,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				break;
 
 			case 'switchToImage':
-				selectFile(message.uri, message.file, message.sourceSize, message.sourceETag);
+				selectFile(message.uri, message.file, message.sourceSize, message.sourceETag, message.sourceHeader);
 				fastRawWorkerClient.prepareSource(message.uri, message.resourceUri, message.sourceSize ?? message.source?.size, message.npyStats);
 				resetDatasetNavigation();
 				_pendingZoomStateExplicit = !!message.zoomState;
@@ -6388,7 +6389,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// say the same thing twice.
 		renderNavOverlay({
 			owner: 'plane',
-			title: planeNavProcessor?.config.formatLabel || 'Image',
+			title: currentLoadFormat === 'NIfTI' ? 'NIfTI' : planeNavProcessor?.config.formatLabel || 'Image',
 			controls: planeControlsFromSelectors(metadata),
 			loading,
 		});
@@ -7563,7 +7564,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'png') {
 			handleImageLoad(pngProcessor, 'PNG/JPEG', uri, gen);
 		} else if (format?.kind === 'npy') {
-			handleScientificArray(npyProcessor, uri, gen, { ...(planeOptions || planeSelection), niftiDataset: /\.nii(?:\.gz)?(?:[?#]|$)/i.test(resourceUri) });
+			const niftiDataset = /\.nii(?:\.gz)?(?:[?#]|$)/i.test(resourceUri);
+			npyProcessor.decodeWorker = niftiDataset ? decodeWorkerClient : fastRawWorkerClient;
+			handleScientificArray(npyProcessor, uri, gen, {
+				...(planeOptions || planeSelection), niftiDataset, rawNifti: /\.nii(?:[?#]|$)/i.test(resourceUri),
+			});
 		} else if (format?.kind === 'hdr') {
 			handleImageLoad(hdrProcessor, 'HDR', uri, gen);
 		} else if (format?.kind === 'tga') {

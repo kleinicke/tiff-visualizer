@@ -893,7 +893,7 @@ function passArrayF64ToWasm0(arg, malloc) {
  * @param {string} options_json
  * @returns {DecodedArray}
  */
-export function decode_nd2_ranged(blob, offsets, lengths, file_size, options_json) {
+export function decode_nifti_ranged(blob, offsets, lengths, file_size, options_json) {
     const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
     const ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
@@ -902,7 +902,7 @@ export function decode_nd2_ranged(blob, offsets, lengths, file_size, options_jso
     const len2 = WASM_VECTOR_LEN;
     const ptr3 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len3 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_nd2_ranged(ptr0, len0, ptr1, len1, ptr2, len2, file_size, ptr3, len3);
+    const ret = wasm.decode_nifti_ranged(ptr0, len0, ptr1, len1, ptr2, len2, file_size, ptr3, len3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -1061,6 +1061,30 @@ export function decode_ppm_fast(data) {
  * @param {string} options_json
  * @returns {DecodedArray}
  */
+export function decode_nd2_ranged(blob, offsets, lengths, file_size, options_json) {
+    const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
+    const len2 = WASM_VECTOR_LEN;
+    const ptr3 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len3 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_nd2_ranged(ptr0, len0, ptr1, len1, ptr2, len2, file_size, ptr3, len3);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return DecodedArray.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array} blob
+ * @param {Float64Array} offsets
+ * @param {Uint32Array} lengths
+ * @param {number} file_size
+ * @param {string} options_json
+ * @returns {DecodedArray}
+ */
 export function decode_lif_ranged(blob, offsets, lengths, file_size, options_json) {
     const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
@@ -1130,34 +1154,6 @@ export function czi_layout(directory, metadata, options_json) {
         return getStringFromWasm0(ptr4, len4);
     } finally {
         wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
-    }
-}
-
-/**
- * @param {Uint8Array} directory
- * @param {string} options_json
- * @returns {string}
- */
-export function czi_region_plan(directory, options_json) {
-    let deferred4_0;
-    let deferred4_1;
-    try {
-        const ptr0 = passArray8ToWasm0(directory, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ret = wasm.czi_region_plan(ptr0, len0, ptr1, len1);
-        var ptr3 = ret[0];
-        var len3 = ret[1];
-        if (ret[3]) {
-            ptr3 = 0; len3 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred4_0 = ptr3;
-        deferred4_1 = len3;
-        return getStringFromWasm0(ptr3, len3);
-    } finally {
-        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
 }
 
@@ -1342,6 +1338,34 @@ export function decode_sgi_fast(data) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return DecodedArray.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array} directory
+ * @param {string} options_json
+ * @returns {string}
+ */
+export function czi_region_plan(directory, options_json) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passArray8ToWasm0(directory, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.czi_region_plan(ptr0, len0, ptr1, len1);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
 }
 
 /**
@@ -2941,7 +2965,8 @@ const NiftiDatasetFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_niftidataset_free(ptr >>> 0, 1));
 /**
- * Persistent NumPy source: index once, inflate the active member once.
+ * Persistent NIfTI source. Take ownership of wasm-bindgen's input allocation
+ * so a raw volume does not need a second full-size copy in linear memory.
  */
 export class NiftiDataset {
 
@@ -2989,7 +3014,9 @@ if (Symbol.dispose) NiftiDataset.prototype[Symbol.dispose] = NiftiDataset.protot
 const NumpyDatasetFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_numpydataset_free(ptr >>> 0, 1));
-
+/**
+ * Persistent NumPy source: index once, inflate the active member once.
+ */
 export class NumpyDataset {
 
     __destroy_into_raw() {

@@ -531,13 +531,15 @@ export class DecodeWorkerClient {
 		parseLocal: (buffer: ArrayBuffer, options?: Record<string, any>) => any,
 		options: Record<string, any> = {},
 	) {
+		// NIfTI shares NumPy's navigation protocol, but uses its own Rust decoder.
+		const decoder = options.niftiDataset ? 'nifti' : format;
 		const workerStart = performance.now();
 		// A source that arrives before its worker has booted (pushed sources
 		// often do) must not fall back to decoding on the main thread.
 		const booting = client && !client.canDecode(format) ? client.whenBooting?.() : null;
 		if (booting) {
 			await booting;
-			PerfTrace.detail(`decode-${format}-await-worker-boot`, performance.now() - workerStart);
+			PerfTrace.detail(`decode-${decoder}-await-worker-boot`, performance.now() - workerStart);
 			if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 		}
 		const response = client ? await client.decode(format, buffer, options) : null;
@@ -546,31 +548,31 @@ export class DecodeWorkerClient {
 			throw new DOMException('Load superseded', 'AbortError');
 		}
 		if (response?.ok) {
-			PerfTrace.mark(`decode-worker(${format})`);
+			PerfTrace.mark(`decode-worker(${decoder})`);
 			if (Array.isArray(response.result?.decodeTimings)) {
 				let measuredWorkerTime = 0;
 				let topLevelDecodeTime = 0;
 				for (const timing of response.result.decodeTimings) {
 					const durationMs = Number(timing?.durationMs);
 					if (!Number.isFinite(durationMs)) { continue; }
-					const name = String(timing.name || `${format}-decode-detail`);
+					const name = String(timing.name || `${decoder}-decode-detail`);
 					measuredWorkerTime += durationMs;
 					if (
-						name === `decode-${format}-rust` ||
-						name === `decode-${format}-parse-exr` ||
-						name === `decode-${format}-upng` ||
-						name === `decode-${format}-parse`
+						name === `decode-${decoder}-rust` ||
+						name === `decode-${decoder}-parse-exr` ||
+						name === `decode-${decoder}-upng` ||
+						name === `decode-${decoder}-parse`
 					) {
 						topLevelDecodeTime += durationMs;
 					}
 					PerfTrace.detail(name, durationMs);
 				}
-				PerfTrace.detail(`decode-${format}-worker-transfer+overhead`, workerDuration - (topLevelDecodeTime || measuredWorkerTime));
+				PerfTrace.detail(`decode-${decoder}-worker-transfer+overhead`, workerDuration - (topLevelDecodeTime || measuredWorkerTime));
 			}
 			return response.result;
 		}
 		if (response) {
-			console.warn(`[DecodeWorker] ${format} worker decode failed, decoding locally:`, response.error);
+			console.warn(`[DecodeWorker] ${decoder} worker decode failed, decoding locally:`, response.error);
 		}
 		let localBuffer = response ? response.buffer : buffer;
 		if (!localBuffer || localBuffer.byteLength === 0) {
@@ -578,7 +580,7 @@ export class DecodeWorkerClient {
 			localBuffer = await refetched.arrayBuffer();
 		}
 		const result = await parseLocal(localBuffer, options);
-		PerfTrace.mark(`decode-local(${format})`);
+		PerfTrace.mark(`decode-local(${decoder})`);
 		return result;
 	}
 }

@@ -1353,6 +1353,20 @@ pub fn decode_czi_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, 
 }
 
 #[wasm_bindgen]
+pub fn decode_nifti_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<DecodedArray, JsValue> {
+    prepare();
+    core::decode_nifti_ranged(blob, offsets, lengths, file_size, options_json)
+        .map(Into::into)
+        .map_err(js_error)
+}
+
+#[wasm_bindgen]
 pub fn decode_nd2_ranged(
     blob: &[u8],
     offsets: &[f64],
@@ -1857,7 +1871,8 @@ pub fn decode_sgi_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
         .map_err(js_error)
 }
 
-/// Persistent NumPy source: index once, inflate the active member once.
+/// Persistent NIfTI source. Take ownership of wasm-bindgen's input allocation
+/// so a raw volume does not need a second full-size copy in linear memory.
 #[wasm_bindgen]
 pub struct NiftiDataset {
     inner: core::NiftiDataset,
@@ -1865,10 +1880,10 @@ pub struct NiftiDataset {
 #[wasm_bindgen]
 impl NiftiDataset {
     #[wasm_bindgen(constructor)]
-    pub fn new(data: &[u8]) -> Result<NiftiDataset, JsValue> {
+    pub fn new(data: Vec<u8>) -> Result<NiftiDataset, JsValue> {
         prepare();
         Ok(Self {
-            inner: core::NiftiDataset::new(data.to_vec()).map_err(js_error)?,
+            inner: core::NiftiDataset::new(data).map_err(js_error)?,
         })
     }
     pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, JsValue> {
@@ -1879,6 +1894,7 @@ impl NiftiDataset {
     }
 }
 
+/// Persistent NumPy source: index once, inflate the active member once.
 #[wasm_bindgen]
 pub struct NumpyDataset {
     inner: core::NumpyDataset,
@@ -1886,10 +1902,10 @@ pub struct NumpyDataset {
 #[wasm_bindgen]
 impl NumpyDataset {
     #[wasm_bindgen(constructor)]
-    pub fn new(data: &[u8]) -> Result<NumpyDataset, JsValue> {
+    pub fn new(data: Vec<u8>) -> Result<NumpyDataset, JsValue> {
         prepare();
         Ok(Self {
-            inner: core::NumpyDataset::new(data.to_vec()).map_err(js_error)?,
+            inner: core::NumpyDataset::new(data).map_err(js_error)?,
         })
     }
     pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, JsValue> {
@@ -1901,9 +1917,9 @@ impl NumpyDataset {
 }
 
 #[wasm_bindgen]
-pub fn decode_numpy_selected(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
+pub fn decode_numpy_selected(data: Vec<u8>, options_json: &str) -> Result<DecodedArray, JsValue> {
     prepare();
-    core::NumpyDataset::new(data.to_vec())
+    core::NumpyDataset::new(data)
         .and_then(|mut dataset| dataset.decode(options_json))
         .map(Into::into)
         .map_err(js_error)

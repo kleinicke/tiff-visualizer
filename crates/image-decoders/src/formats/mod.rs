@@ -80,7 +80,8 @@ pub(crate) mod psd;
     feature = "czi",
     feature = "nd2",
     feature = "lif",
-    feature = "sdt"
+    feature = "sdt",
+    feature = "npy"
 ))]
 pub(crate) mod scientific_common;
 #[cfg(feature = "sdt")]

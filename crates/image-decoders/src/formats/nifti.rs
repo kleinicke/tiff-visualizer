@@ -2,6 +2,7 @@
 //! inflate a compressed volume or copy its samples again.
 use super::json_value::{self, JsonValue as J};
 use super::npy::{numeric_info_from_dtype, read_npy_samples};
+use super::scientific_common::SparseFile;
 use crate::{DecodeError, DecodedArray};
 use std::io::Read;
 
@@ -29,6 +30,16 @@ impl NiftiDataset {
             // Bound decompression before allocating an attacker-controlled volume.
             const LIMIT: u64 = 1024 * 1024 * 1024;
             let mut out = Vec::new();
+            // ISIZE is only a hint. Bound both the absolute reservation and
+            // amplification, and leave room for read_to_end to probe EOF.
+            // GzDecoder still verifies the actual length and CRC.
+            if source.len() >= 18 {
+                let tail = &source[source.len() - 4..];
+                let hint = u32::from_le_bytes(tail.try_into().unwrap()) as usize;
+                if hint <= (256 << 20) && hint <= source.len().saturating_mul(256) {
+                    let _ = out.try_reserve_exact(hint + 32);
+                }
+            }
             flate2::read::GzDecoder::new(source.as_slice())
                 .take(LIMIT + 1)
                 .read_to_end(&mut out)
@@ -38,6 +49,19 @@ impl NiftiDataset {
             }
             source = out;
         }
+        let size = source.len();
+        Self::parse(source, size)
+    }
+
+    pub(crate) fn decode_ranged(
+        file: &SparseFile<'_>,
+        options_json: &str,
+    ) -> Result<DecodedArray, DecodeError> {
+        let header = file.slice(0, 352, "NIfTI header")?;
+        Self::parse(header.to_vec(), file.len())?.decode_plane(file, options_json)
+    }
+
+    fn parse(source: Vec<u8>, file_size: usize) -> Result<Self, DecodeError> {
         if source.len() < 352 {
             return Err(err("Truncated NIfTI-1 header"));
         }
@@ -122,7 +146,7 @@ impl NiftiDataset {
             .try_fold(size, |n, d| n.checked_mul(*d))
             .and_then(|n| n.checked_add(offset))
             .ok_or_else(|| err("NIfTI dimensions overflow"))?;
-        if bytes > source.len() {
+        if bytes > file_size {
             return Err(err("Truncated NIfTI voxel data"));
         }
         let slope = f32at(112);
@@ -196,6 +220,14 @@ impl NiftiDataset {
         })
     }
     pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, DecodeError> {
+        self.decode_plane(&SparseFile::whole(&self.source), options_json)
+    }
+
+    fn decode_plane(
+        &self,
+        file: &SparseFile<'_>,
+        options_json: &str,
+    ) -> Result<DecodedArray, DecodeError> {
         let options = json_value::parse(options_json).map_err(|e| err(&e))?;
         let dims = &self.dims;
         let coordinate = |name: &str, size: usize| -> usize {
@@ -219,6 +251,7 @@ impl NiftiDataset {
             .parse()
             .map_err(|_| err("Invalid NIfTI datatype"))?;
         let start = self.offset + (t * zsize + z) * count * size;
+        let plane = file.slice(start, count * size, "NIfTI plane")?;
         let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) =
             numeric_info_from_dtype(&self.dtype);
         let mut selectors = Vec::new();
@@ -281,11 +314,11 @@ impl NiftiDataset {
         };
         if !scaled && self.dtype.ends_with("u1") {
             result.sample_kind = 1;
-            result.data_u8 = self.source[start..start + count].to_vec();
+            result.data_u8 = plane.to_vec();
         } else if !scaled && self.dtype.ends_with("u2") {
             result.sample_kind = 2;
             let little = self.dtype.starts_with('<');
-            result.data_u16 = self.source[start..start + count * 2]
+            result.data_u16 = plane
                 .as_chunks::<2>()
                 .0
                 .iter()
@@ -298,7 +331,7 @@ impl NiftiDataset {
                 })
                 .collect();
         } else {
-            result.data_f32 = read_npy_samples(&self.source, start, count, &self.dtype)?;
+            result.data_f32 = read_npy_samples(plane, 0, count, &self.dtype)?;
             if scaled {
                 for v in &mut result.data_f32 {
                     *v = *v * self.slope + self.intercept;

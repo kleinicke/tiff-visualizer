@@ -1969,9 +1969,9 @@ export class ImagePreview extends MediaPreview {
 			// Remote TIFFs are read in ranges.
 			return !/^(?:https?)$/.test(resource.scheme);
 		}
-		// CZI, ND2 and LIF are absent: the page reads only the parts of them a
+		// Raw NIfTI, CZI, ND2 and LIF are absent: the page reads only the parts of them a
 		// plane needs (czi-source.ts, ranged-source.ts), never the whole file.
-		return /\.(?:ppm|pgm|pbm|pfm|npy|npz|nii(?:\.gz)?|exr|hdr|tga)$/.test(lower)
+		return /\.(?:ppm|pgm|pbm|pfm|npy|npz|nii\.gz|exr|hdr|tga)$/.test(lower)
 			|| /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|dcm|dicom|nc|cdf|sdt)$/.test(lower)
 			|| /\.(?:jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc)$/.test(lower)
 			|| /\.(?:ora|kra|psd|psb|xcf|afphoto|af)$/.test(lower);
