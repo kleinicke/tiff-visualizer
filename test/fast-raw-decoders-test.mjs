@@ -10,6 +10,16 @@ const { expectsRejection } = require('./lib/golden-io');
 const moduleUrl = pathToFileURL(path.resolve('out/media/modules/fast-raw-decoders.js')).href;
 const { decodeBinaryNetpbmFast, decodeNativeNpyFast, decodeNativePfmFast } = await import(moduleUrl);
 
+const { isNpyStack, NPY_RANGE_MIN_BYTES } = await import(new URL('./npy-header.js', moduleUrl));
+const { npy } = require('./lib/numpy-dataset-fixtures.cjs');
+const stack = npy([2, 3, 5, 6]);
+assert.ok(isNpyStack(stack, NPY_RANGE_MIN_BYTES));
+assert.ok(isNpyStack(npy([2, 5, 6, 3]), NPY_RANGE_MIN_BYTES));
+for (const matrix of [npy([5, 6]), npy([5, 6, 3]), npy([2, 5, 6], { fortran: true }), stack.subarray(0, 12)]) {
+	assert.equal(isNpyStack(matrix, NPY_RANGE_MIN_BYTES), false);
+}
+assert.equal(isNpyStack(stack, NPY_RANGE_MIN_BYTES - 1), false);
+
 let supported = 0;
 let fallback = 0;
 

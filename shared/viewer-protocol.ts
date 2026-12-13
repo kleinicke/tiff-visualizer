@@ -38,6 +38,7 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
     sourceSize?: number;
     sourceETag?: string;
     sourceHeader?: Uint8Array;
+    rangedNpy?: boolean;
     npyStats?: { float: boolean; uint: boolean };
     /** Known before decoding when the header determines the display format. */
     initialDisplay?: Pick<ImageSettings, 'normalization' | 'gamma' | 'brightness' | 'rgbAs24BitGrayscale' | 'scale24BitFactor' | 'normalizedFloatMode' | 'displayColormap'>;

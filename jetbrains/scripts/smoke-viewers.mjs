@@ -66,7 +66,9 @@ try {
         await page.waitForFunction(() => window.scientificImageHost?.snapshot().ready);
         const size = (await stat(sample)).size;
         assert.equal(await page.evaluate(() => window.scientificImageHost.snapshot().fileSize), size);
-        if (/\.nii$/i.test(sample) && size >= 8 * 1024 * 1024) {
+        // An optional C-order stack can exercise the same versioned reads
+        // as a raw NIfTI. A large 2D NumPy matrix still needs every byte.
+        if (sample === process.env.TIFF_NPY_STACK_SAMPLE || (/\.nii$/i.test(sample) && size >= 8 * 1024 * 1024)) {
           const [probe, plane] = sourceResponses;
           assert.equal(sourceResponses.length, 2);
           assert.deepEqual(probe, { status: 206, size: 4096 });

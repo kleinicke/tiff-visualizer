@@ -21,7 +21,8 @@ import type { IImagePreviewManager, LayerExportFormat, LayerExportOption, LayerE
 import type { ImageFormatType, ImageSettings } from './appStateManager';
 import type { DatasetManifest, DatasetPlane, DatasetSeries, WebviewDatasetManifest } from './datasetTypes';
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
-import { canPushSource, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, startRawPreview, readRawRegion, type RawLayout } from './source-push';
+import { isNpyStack, NPY_RANGE_MIN_BYTES } from '../../media/modules/npy-header';
+import { canPushSource, readLocalPrefix, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, startRawPreview, readRawRegion, type RawLayout } from './source-push';
 
 // Extended settings for webview (includes preview-local display settings).
 interface WebviewImageSettings extends ImageSettings {
@@ -1116,10 +1117,10 @@ export class ImagePreview extends MediaPreview {
 		const cachedData = this._preloadedImageData.get(cacheKey);
 		const loadStartTime = Date.now();
 		const generation = ++this._switchGeneration;
-		void this.sourceOffer(newResource).then(source => {
+		void this.sourceOffer(newResource).then(({ source, rangedNpy }) => {
 			// A later switch has already been sent.
 			if (generation !== this._switchGeneration) { return; }
-			this.postSwitchToImage(newResource, cachedData?.webviewUri, loadStartTime, source);
+			this.postSwitchToImage(newResource, cachedData?.webviewUri, loadStartTime, source, rangedNpy);
 			this.offerPrefetch(generation);
 		});
 	}
@@ -1139,7 +1140,7 @@ export class ImagePreview extends MediaPreview {
 	/** Offer `resource` (shown at `uri`) for the viewer to read while it is idle. */
 	private offerPrefetchOf(resource: vscode.Uri, uri: string, generation: number): void {
 		void this.pushableStat(resource, PREFETCH_MAX_BYTES).then(stat => {
-			if (!stat || generation !== this._switchGeneration) { return; }
+			if (!stat || stat.rangedNpy || generation !== this._switchGeneration) { return; }
 			// The viewer already holds (or is fetching) this exact file.
 			const key = `${resource.toString()}|${stat.size}|${stat.mtime}`;
 			if (key === this._lastPrefetchKey) { return; }
@@ -1155,7 +1156,7 @@ export class ImagePreview extends MediaPreview {
 			|| this._webviewEditor.webview.asWebviewUri(resource).toString();
 	}
 
-	private postSwitchToImage(newResource: vscode.Uri, webviewUri: string | undefined, loadStartTime: number, source: { token: string; size: number; mtime: number } | undefined): void {
+	private postSwitchToImage(newResource: vscode.Uri, webviewUri: string | undefined, loadStartTime: number, source: { token: string; size: number; mtime: number } | undefined, rangedNpy?: boolean): void {
 		// Dataset navigation belongs to the outgoing entry, not the collection.
 		this._datasetManifest = undefined;
 		this._datasetCurrentResource = undefined;
@@ -1172,7 +1173,7 @@ export class ImagePreview extends MediaPreview {
 				totalImages: this._imageCollection.length,
 				show: this._imageCollection.length > 1
 			},
-			source,
+			source, rangedNpy,
 		});
 
 		const dataset = this._collectionDatasets.get(newResource.toString());
@@ -1354,6 +1355,7 @@ export class ImagePreview extends MediaPreview {
 			src: uri.toString(),
 			remoteTiffUrl,
 			formatHint,
+			rangedNpy: false,
 			folder: folderUri.toString(),
 			version: version,
 			surfaceMode: this._surfaceMode, // 'layers' = dedicated Layers window
@@ -1423,7 +1425,7 @@ export class ImagePreview extends MediaPreview {
 				: lower.endsWith('.npy') ? 'npy'
 					: isHdr ? 'hdr'
 							: null;
-		const warmSourceRead = this.sourceIsReadWhole(this.resource);
+		let warmSourceRead = this.sourceIsReadWhole(this.resource);
 		// Large TIFFs are read as a stream into a buffer of the file's size, so the
 		// strip pool can start decoding ranges whose bytes have arrived while the
 		// rest is still being read. The size comes from the host because webview
@@ -1436,7 +1438,11 @@ export class ImagePreview extends MediaPreview {
 			try {
 				const { size } = await vscode.workspace.fs.stat(this.resource);
 				streamSourceBytes = isTiff && size >= STREAMED_TIFF_MIN_BYTES ? size : 0;
-				pushedSourceBytes = pushable && size >= PUSHED_SOURCE_MIN_BYTES ? size : 0;
+				if (pushable && !isTiff && await this.isRangedNpy(this.resource, size)) {
+					extendedSettings.rangedNpy = true;
+					warmSourceRead = false;
+				}
+				pushedSourceBytes = warmSourceRead && pushable && size >= PUSHED_SOURCE_MIN_BYTES ? size : 0;
 			} catch { /* stream nothing; the ordinary read still works */ }
 		}
 		if (pushedSourceBytes > 0) {
@@ -1977,21 +1983,26 @@ export class ImagePreview extends MediaPreview {
 			|| /\.(?:ora|kra|psd|psb|xcf|afphoto|af)$/.test(lower);
 	}
 
+	private async isRangedNpy(resource: vscode.Uri, size: number): Promise<boolean> {
+		if (size < NPY_RANGE_MIN_BYTES || !/\.npy$/i.test(resource.path)) { return false; }
+		return isNpyStack(await readLocalPrefix(resource, 4096), size);
+	}
+
 	/** Offers a collection image for pushing, when it is local and read whole. */
-	private async sourceOffer(resource: vscode.Uri): Promise<{ token: string; size: number; mtime: number } | undefined> {
+	private async sourceOffer(resource: vscode.Uri) {
 		const stat = await this.pushableStat(resource);
-		if (!stat) { return undefined; }
+		if (!stat || stat.rangedNpy) { return { source: undefined, rangedNpy: stat?.rangedNpy }; }
 		const token = getNonce();
 		this.registerPushableSource(token, resource, stat.size);
-		return { token, ...stat };
+		return { source: { token, size: stat.size, mtime: stat.mtime }, rangedNpy: false };
 	}
 
 	/** Size and mtime of a local, whole-read file worth pushing (1 MB to `maxBytes`). */
-	private async pushableStat(resource: vscode.Uri, maxBytes = Infinity): Promise<{ size: number; mtime: number } | undefined> {
+	private async pushableStat(resource: vscode.Uri, maxBytes = Infinity): Promise<{ size: number; mtime: number; rangedNpy: boolean } | undefined> {
 		if (!canPushSource(resource) || !this.sourceIsReadWhole(resource)) { return undefined; }
 		try {
 			const { size, mtime } = await vscode.workspace.fs.stat(resource);
-			return size >= PUSHED_SOURCE_MIN_BYTES && size <= maxBytes ? { size, mtime } : undefined;
+			return size >= PUSHED_SOURCE_MIN_BYTES && size <= maxBytes ? { size, mtime, rangedNpy: await this.isRangedNpy(resource, size) } : undefined;
 		} catch {
 			return undefined;
 		}

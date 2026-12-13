@@ -1,3 +1,4 @@
+import { isNpyStack } from '../media/modules/npy-header.js';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
 import { startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
@@ -581,6 +582,7 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
     file: entry.file,
     sourceETag: entry.sourceETag,
     sourceHeader: entry.sourceHeader,
+    rangedNpy: isNpyStack(entry.sourceHeader, entry.size || 0),
     sourceSize: entry.size ?? undefined,
     npyStats: /\.npy$/i.test(entry.name) ? numpyRangeModes(format => formatSettings.get(format) || defaultsForFormat(format)) : undefined,
     initialDisplay: nativeDisplaySettings(entry.formatHint),
@@ -614,7 +616,7 @@ async function openFiles(selected: File[], sourceUrl?: string): Promise<void> {
   const detected = await Promise.all(nextFiles.map(async file => {
     try {
       const prefix = new Uint8Array(await file.slice(0, IMAGE_HEADER_PROBE_BYTES).arrayBuffer());
-      return { hint: sniffImageFormat(prefix)?.hint, header: /\.nii$/i.test(file.name) ? prefix : undefined };
+      return { hint: sniffImageFormat(prefix)?.hint, header: /\.(?:nii|npy)$/i.test(file.name) ? prefix : undefined };
     } catch { return undefined; }
   }));
   openEntries(nextFiles.map((file, index) => ({
@@ -676,7 +678,7 @@ async function openSelectedFile(): Promise<void> {
   await ready;
   openEntries([{ name, size, url, resourceUri: name, ownsObjectUrl: false,
     sourceETag,
-    sourceHeader: /\.nii$/i.test(name) ? new Uint8Array(bytes) : undefined,
+    sourceHeader: /\.(?:nii|npy)$/i.test(name) ? new Uint8Array(bytes) : undefined,
     formatHint }]);
 }
 

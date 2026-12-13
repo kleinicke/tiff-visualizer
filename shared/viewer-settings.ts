@@ -64,6 +64,7 @@ export interface ImageSettings extends Partial<DisplaySettings> {
 	remoteTiffUrl?: string;
 	/** Content-derived registry hint; overrides a missing or misleading suffix. */
 	formatHint?: string;
+	rangedNpy?: boolean;
   loadStartTime?: number;
   surfaceMode?: 'editor' | 'layers';
   extensionVersion?: string;

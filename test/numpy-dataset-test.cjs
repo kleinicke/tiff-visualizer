@@ -12,6 +12,32 @@ const { npy, npz, researchEntries } = require('./lib/numpy-dataset-fixtures.cjs'
     r.free();
     return image;
   }
+  // Supply only a header and the requested C-order plane. Compare the
+  // complete decoded result, including selectors and sample statistics.
+  for (const dtype of ['>u2', '|u1', '<f4', '>f8']) {
+    for (const [shape, indices, start, count] of [
+      [[5, 6, 7], { 'Axis 0': 3 }, 126, 42],
+      [[5, 3, 6, 7], { 'Axis 0': 2, Layout: 1 }, 252, 126],
+      [[5, 6, 7, 3], { 'Axis 0': 2 }, 252, 126],
+      [[5, 6, 7, 3], { 'Axis 0': 2, 'Axis 1': 3, Layout: 0 }, 315, 21],
+    ]) {
+      const file = npy(shape, { dtype });
+      const header = file.subarray(0, 10 + file.readUInt16LE(8));
+      const size = Number(dtype.slice(2));
+      const pos = header.length + start * size;
+      const length = count * size;
+      const data = file.subarray(pos, pos + length);
+      const dataset = new wasm.NumpyDataset(file);
+      try {
+        const ranged = (bytes, offsets, lengths, total = file.length) => wasm.decode_npy_ranged(
+          bytes, new Float64Array(offsets), new Uint32Array(lengths), total, JSON.stringify({ indices }));
+        assert.throws(() => ranged(header, [0], [header.length]), e => String(e).includes(`[need-range:${pos}:${length}]`));
+        assert.throws(() => ranged(header, [0], [header.length], file.length - 1), /Truncated/);
+        const result = decoded({ decode: () => ranged(Buffer.concat([header, data]), [0, pos], [header.length, length]) });
+        assert.deepEqual(result, decoded(dataset, indices));
+      } finally { dataset.free(); }
+    }
+  }
   for (const compressed of [false, true]) for (const descriptor of [false, true]) for (const zip64 of [false, true]) {
     const dataset = new wasm.NumpyDataset(npz(researchEntries(), { compressed, descriptor, zip64 }));
     try {

@@ -34,7 +34,7 @@ test.beforeEach(async ({ page }) => {
     (window as any).__numpyRequests = [];
     window.Worker = class extends NativeWorker {
       postMessage(message: any, transfer: any) {
-        if (message?.format === 'npy') {
+        if (message?.format === 'npy' || message?.format === 'npy-ranged') {
           (window as any).__numpyRequests.push({ bytes: message.buffer?.byteLength, dataset: message.options?.numpyDataset });
         }
         super.postMessage(message, transfer);
@@ -368,4 +368,29 @@ test('switching files cancels a pending local read and keeps the replacement sam
   await expect(page.locator('#web-status-size')).toHaveText('6x4');
   await expect.poll(reads).toEqual(['held.npy', 'cancelled', 'next.npy']);
   await expect.poll(() => pixel(page)).toEqual([-17.25]);
+});
+
+test('large C-order NPY reads one plane per step and retains only its header', async ({ page }) => {
+  const { buildNpyRaw } = require('../lib/decoder-cases');
+  const bytesPerPlane = 512 * 512 * 2;
+  const samples = Buffer.alloc(16 * bytesPerPlane);
+  for (let z = 0; z < 16; z++) samples.writeUInt16BE(60000 + z, z * bytesPerPlane);
+  const buffer = buildNpyRaw("{'descr': '>u2', 'fortran_order': False, 'shape': (16, 512, 512), }", 1, samples);
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles({ name: 'large.npy', mimeType: 'application/octet-stream', buffer });
+  await expect.poll(() => pixel(page)).toEqual([60000]);
+  const slider = page.locator('.dataset-overlay input[type=range]').last();
+  for (const z of [15, 2]) {
+    // Repeat the value emitted by fill while the first read is pending.
+    await slider.fill(String(z));
+    await slider.dispatchEvent('input');
+    await expect.poll(() => pixel(page)).toEqual([60000 + z]);
+  }
+  const sizes: number[] = await page.evaluate(() => (window as any).__numpyRequests.map((r: any) => r.bytes));
+  expect(sizes.filter(size => size > 4096)).toEqual(Array(3).fill(4096 + bytesPerPlane));
+  // A second selection with the same filename must start at its first slice.
+  await page.locator('#web-file-input').setInputFiles({
+    name: 'large.npy', mimeType: 'application/octet-stream', buffer: npy([5, 6, 7], { value: (_, c) => 100 + c[0] }),
+  });
+  await expect.poll(() => pixel(page)).toEqual([100]);
 });

@@ -566,6 +566,18 @@ fn decode_npz(data: &[u8]) -> Result<NpyParsed, DecodeError> {
 
 /// Shared header reader for the compatibility raster API and dataset navigation.
 pub(super) fn read_header(data: &[u8], allow_v3: bool) -> Result<(String, usize), DecodeError> {
+    let (header_start, header_end) = header_extent(data, allow_v3)?;
+    let header_bytes = data
+        .get(header_start..header_end)
+        .ok_or_else(|| DecodeError::new("Invalid NPY file"))?;
+    // latin1: each byte maps 1:1 to the Unicode code point of the same value,
+    // exactly like `TextDecoder('latin1').decode(...)`.
+    let header: String = header_bytes.iter().map(|&b| b as char).collect();
+    Ok((header, header_end))
+}
+
+/// Locate the dictionary without requiring its body to be in memory.
+pub(super) fn header_extent(data: &[u8], allow_v3: bool) -> Result<(usize, usize), DecodeError> {
     let magic = data
         .get(0..6)
         .ok_or_else(|| DecodeError::new("Invalid NPY file"))?;
@@ -600,15 +612,8 @@ pub(super) fn read_header(data: &[u8], allow_v3: bool) -> Result<(String, usize)
     let header_end = header_start
         .checked_add(header_len)
         .ok_or_else(|| DecodeError::new("Invalid NPY header length"))?;
-    let header_bytes = data
-        .get(header_start..header_end)
-        .ok_or_else(|| DecodeError::new("Invalid NPY file"))?;
-    // latin1: each byte maps 1:1 to the Unicode code point of the same value,
-    // exactly like `TextDecoder('latin1').decode(...)`.
-    let header: String = header_bytes.iter().map(|&b| b as char).collect();
-    Ok((header, header_end))
+    Ok((header_start, header_end))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

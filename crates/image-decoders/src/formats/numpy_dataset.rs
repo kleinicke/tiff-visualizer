@@ -2,6 +2,7 @@
 //! only the selected member is inflated, and only the selected plane converted.
 use super::json_value::{self, to_json_string, JsonValue as J};
 use super::npy::{extract_group, numeric_info_from_dtype, read_header, read_npy_samples};
+use super::scientific_common::SparseFile;
 use crate::{DecodeError, DecodedArray};
 use std::io::Read;
 
@@ -147,19 +148,26 @@ pub struct NumpyDataset {
     inflated: Option<(usize, Vec<u8>)>,
 }
 impl NumpyDataset {
+    fn single_array(data: &[u8], size: usize) -> Entry {
+        Entry {
+            name: "array".into(),
+            offset: 0,
+            compressed: size,
+            size,
+            method: 0,
+            header: Header::parse(data).map_err(|e| e.to_string()),
+        }
+    }
+
     pub fn new(source: Vec<u8>) -> Result<Self, DecodeError> {
-        let mut entries = if source.starts_with(b"\x93NUMPY") {
-            vec![Entry {
-                name: "array".into(),
-                offset: 0,
-                compressed: source.len(),
-                size: source.len(),
-                method: 0,
-                header: Header::parse(&source).map_err(|e| e.to_string()),
-            }]
-        } else {
-            directory(&source)?
-        };
+        if source.starts_with(b"\x93NUMPY") {
+            return Ok(Self {
+                entries: vec![Self::single_array(&source, source.len())],
+                source,
+                inflated: None,
+            });
+        }
+        let mut entries = directory(&source)?;
         for entry in &mut entries {
             if entry.method == 0 {
                 entry.header = bytes(&source, entry.offset, entry.compressed)
@@ -211,6 +219,29 @@ impl NumpyDataset {
     }
 
     pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, DecodeError> {
+        self.decode_plane(options_json, None)
+    }
+
+    pub(crate) fn decode_ranged(
+        file: &SparseFile<'_>,
+        options_json: &str,
+    ) -> Result<DecodedArray, DecodeError> {
+        let prefix = file.slice(0, 12, "NPY prefix")?;
+        let (_, end) = super::npy::header_extent(prefix, true)?;
+        let header = file.slice(0, end, "NPY header")?;
+        Self {
+            source: Vec::new(),
+            entries: vec![Self::single_array(header, file.len())],
+            inflated: None,
+        }
+        .decode_plane(options_json, Some(file))
+    }
+
+    fn decode_plane(
+        &mut self,
+        options_json: &str,
+        file: Option<&SparseFile<'_>>,
+    ) -> Result<DecodedArray, DecodeError> {
         let options = json_value::parse(options_json).map_err(|e| error(&e))?;
         let candidates: Vec<usize> = self
             .entries
@@ -395,11 +426,6 @@ impl NumpyDataset {
             }
             self.inflated = Some((selected, data));
         }
-        let data = if entry.method == 0 {
-            bytes(&self.source, entry.offset, entry.size)?
-        } else {
-            &self.inflated.as_ref().unwrap().1
-        };
         let mut strides = vec![0; ndim];
         let mut stride = header.item_size;
         let axes: Vec<_> = if header.fortran {
@@ -429,6 +455,18 @@ impl NumpyDataset {
         let contiguous = (width == 1 || sx == channels * header.item_size)
             && (height == 1 || sy == width * channels * header.item_size)
             && (channels == 1 || sc == header.item_size);
+        // In C order all selected axes form a suffix, even for channels
+        // first. The same byte span feeds both direct and gathered layouts.
+        let (data, base) = if let Some(file) = file {
+            if header.fortran {
+                return Err(error("Ranged NPY requires C order"));
+            }
+            (file.slice(base, count * header.item_size, "NPY plane")?, 0)
+        } else if entry.method == 0 {
+            (bytes(&self.source, entry.offset, entry.size)?, base)
+        } else {
+            (self.inflated.as_ref().unwrap().1.as_slice(), base)
+        };
         let packed;
         let (samples, offset) = if contiguous {
             (data, base)

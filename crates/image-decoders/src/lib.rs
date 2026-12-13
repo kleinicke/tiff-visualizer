@@ -1989,6 +1989,19 @@ fn sparse_pieces<'a>(
     ))
 }
 
+/// Decode one C-order NPY plane with only its header and sample range.
+#[cfg(feature = "npy")]
+pub fn decode_npy_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<DecodedArray, DecodeError> {
+    let file = sparse_pieces(blob, offsets, lengths, file_size)?;
+    NumpyDataset::decode_ranged(&file, options_json)
+}
+
 /// Decode one uncompressed NIfTI plane with only its header and sample range.
 #[cfg(feature = "npy")]
 pub fn decode_nifti_ranged(

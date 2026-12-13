@@ -116,20 +116,21 @@ export class NpyProcessor {
 
     private async _decode(src: string, decodeOptions: Record<string, any>, loadSignal?: AbortSignal) {
         const computeStats = NormalizationHelper.needsStats(this.settingsManager.settings);
-        if (decodeOptions.rawNifti && this.decodeWorker && this._workerCachedSource !== src) {
+        if ((decodeOptions.rawNifti || decodeOptions.rangedNpy) && this.decodeWorker && this._workerCachedSource !== src) {
+            const format = decodeOptions.rawNifti ? 'nifti' : 'npy';
             const cached = this._rangedFile?.src === src ? this._rangedFile : undefined;
             const before = cached?.bytesRead || 0;
             try {
-                const file = cached || await RangedFile.openNifti(src, loadSignal);
+                const file = cached || await RangedFile.openArray(src, format, loadSignal);
                 if (file) {
                     await this.decodeWorker.start();
                     loadSignal?.throwIfAborted();
-                    if (this.decodeWorker.canDecode('nifti-ranged')) {
-                        const result = await file.decode(this.decodeWorker, 'nifti', { ...decodeOptions, computeStats }, loadSignal);
+                    if (this.decodeWorker.canDecode(`${format}-ranged`)) {
+                        const result = await file.decode(this.decodeWorker, format, { ...decodeOptions, computeStats }, loadSignal);
                         this._rangedFile = file;
                         this._workerCachedSource = '';
-                        PerfTrace.note('nifti-ranged-bytes', String(file.bytesRead - before));
-                        PerfTrace.markWithTail('fetch(nifti)', 'decode-worker(nifti)', file.lastWorkerMs);
+                        PerfTrace.note(`${format}-ranged-bytes`, String(file.bytesRead - before));
+                        PerfTrace.markWithTail(`fetch(${format})`, `decode-worker(${format})`, file.lastWorkerMs);
                         return result;
                     }
                 }

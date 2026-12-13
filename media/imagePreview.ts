@@ -129,6 +129,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const originalVscode = nativeBootstrap?.vscode || (window as any).__tiffVisualizerVsCodeApi || acquireVsCodeApi() as { postMessage: (message: any) => any, setState: (state: any) => void, getState: () => any };
 	setPushedSourceChannel(originalVscode);
 	const settingsManager = new SettingsManager();
+	let rangedNpyUri = settingsManager.settings.rangedNpy ? settingsManager.settings.src : undefined;
 	const navigationKeys = new NavigationKeys(() => settingsManager.settings.navigationShortcuts, () => {
 		if (navigationView) {
 			navigationModel = { ...navigationModel, hints: navKeyHints(navControls) };
@@ -4262,6 +4263,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				break;
 
 			case 'switchToImage':
+				rangedNpyUri = message.rangedNpy ? message.uri : undefined;
 				selectFile(message.uri, message.file, message.sourceSize, message.sourceETag, message.sourceHeader);
 				fastRawWorkerClient.prepareSource(message.uri, message.resourceUri, message.sourceSize ?? message.source?.size, message.npyStats);
 				resetDatasetNavigation();
@@ -6051,6 +6053,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			value: Number(planeSelection.indices[selector.name] ?? selector.value) || 0,
 		}));
 		return controlsFromSelectors('sel', selectors, (selector, index) => {
+			// Duplicate events for the same position must not queue a second
+			// plane read. Allow retry if the previous request failed.
+			if (planeSelection.indices[selector.name] === index &&
+				(planeLoadInFlight || metadata.selectedIndices?.[selector.name] === index)) { return; }
 			const resets = (metadata.selectorResets || {})[selector.name];
 			const retained = { ...planeSelection.indices };
 			if (Array.isArray(resets)) { for (const name of resets) { delete retained[String(name)]; } }
@@ -7425,7 +7431,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 */
 	function switchToNewImage(uri: string, resourceUri: string, options: { initialDisplay?: ImageSettings, formatHint?: string, pageIndex?: number, frameIndex?: number, netcdfOptions?: Record<string, any>, planeOptions?: Record<string, any>, planeChange?: boolean } = {}) {
 		const planeChange = !!options.planeChange;
-		if (!planeChange && resourceUri !== settingsManager.settings.resourceUri) {
+		// Two local files can have the same displayed filename and different
+		// blob URLs. Their plane coordinates and pending loads are independent.
+		if (!planeChange && (resourceUri !== settingsManager.settings.resourceUri || uri !== settingsManager.settings.src)) {
 			planeSelection = { indices: {} };
 			planeLoadPending = false;
 			planeLoadInFlight = false;
@@ -7540,7 +7548,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const localBinaryPgm = format?.kind === 'netpbm' && lower.endsWith('.pgm');
 		const fastRawFormat = format?.kind === 'pfm' || format?.kind === 'tga' ||
 			(format?.kind === 'netpbm' && lower.endsWith('.ppm')) ||
-			(format?.kind === 'npy' && lower.endsWith('.npy'));
+			(format?.kind === 'npy' && lower.endsWith('.npy') && uri !== rangedNpyUri);
 		if (fastRawFormat) {
 			void fastRawWorkerClient.start();
 		} else if (format?.kind === 'layered') {
@@ -7570,9 +7578,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			handleImageLoad(pngProcessor, 'PNG/JPEG', uri, gen);
 		} else if (format?.kind === 'npy') {
 			const niftiDataset = /\.nii(?:\.gz)?(?:[?#]|$)/i.test(resourceUri);
-			npyProcessor.decodeWorker = niftiDataset ? decodeWorkerClient : fastRawWorkerClient;
+			const rangedNpy = uri === rangedNpyUri && lower.endsWith('.npy');
+			npyProcessor.decodeWorker = niftiDataset || rangedNpy ? decodeWorkerClient : fastRawWorkerClient;
 			handleScientificArray(npyProcessor, uri, gen, {
-				...(planeOptions || planeSelection), niftiDataset, rawNifti: /\.nii(?:[?#]|$)/i.test(resourceUri),
+				...(planeOptions || planeSelection), niftiDataset, rangedNpy, rawNifti: /\.nii(?:[?#]|$)/i.test(resourceUri),
 			});
 		} else if (format?.kind === 'hdr') {
 			handleImageLoad(hdrProcessor, 'HDR', uri, gen);

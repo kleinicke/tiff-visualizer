@@ -1,3 +1,4 @@
+import { parseNpyHeader } from './npy-header.js';
 import { swapSamples, type SwapBytes } from './swap-samples.js';
 
 import { finiteRange as integerRange } from './finite-range.js';
@@ -98,29 +99,6 @@ export function decodeBinaryNetpbmFast(buffer: ArrayBuffer, swap?: SwapBytes) {
 		decodedWith: 'javascript-zero-copy (worker)',
 		decodeTimings: [{ name: swap && bytesPerSample === 2 ? 'decode-ppm-wasm-swap' : 'decode-ppm-js-zero-copy', durationMs: performance.now() - started }],
 	};
-}
-
-function parseNpyHeader(buffer: ArrayBuffer) {
-	const view = new DataView(buffer);
-	if (buffer.byteLength < 10 || view.getUint32(0, false) !== 0x934e554d || view.getUint16(4, false) !== 0x5059) {
-		throw new Error('Invalid NPY file');
-	}
-	const major = view.getUint8(6);
-	if (major !== 1 && major !== 2) return null;
-	const headerStart = major === 1 ? 10 : 12;
-	if (buffer.byteLength < headerStart) return null;
-	const headerLength = major === 1 ? view.getUint16(8, true) : view.getUint32(8, true);
-	if (headerStart + headerLength > buffer.byteLength) throw new Error('Invalid NPY file');
-	const header = new TextDecoder('latin1').decode(new Uint8Array(buffer, headerStart, headerLength));
-	const dtype = /'descr':\s*'([^']+)'/.exec(header)?.[1];
-	const shape = /'shape':\s*\(([^)]+)\)/.exec(header)?.[1]
-		.split(',').map(value => value.trim()).filter(Boolean).map(value => /^\d+$/.test(value) ? Number(value) : NaN);
-	if (!dtype || !shape || !shape.every(value => Number.isSafeInteger(value) && value >= 0)) throw new Error('Invalid NPY header');
-	// Accept only an explicit C-order declaration. A missing field or an
-	// unrecognized spelling must never silently turn a column-major matrix
-	// into a row-major one.
-	if (!/'fortran_order':\s*False\b/.test(header)) return null;
-	return { dtype, shape, dataOffset: headerStart + headerLength };
 }
 
 /**

@@ -36,6 +36,18 @@ export function canPushSource(resource: vscode.Uri): boolean {
 	return resource.scheme === 'file' && !!nodeFs();
 }
 
+/** Probe a local file before committing to a whole-file push. */
+export async function readLocalPrefix(resource: vscode.Uri, length: number): Promise<Uint8Array | undefined> {
+	const fs = nodeFs();
+	if (!fs || resource.scheme !== 'file') { return; }
+	const file = await fs.promises.open(resource.fsPath, 'r');
+	try {
+		const prefix = new Uint8Array(length);
+		const { bytesRead } = await file.read(prefix, 0, length, 0);
+		return prefix.subarray(0, bytesRead);
+	} finally { await file.close(); }
+}
+
 /**
  * Posts bytes `start..size` of `resource` as `sourceChunk` messages tagged
  * with `token`, in file order. Stops quietly once `isCurrent` turns false (a

@@ -9,6 +9,7 @@
  * which is read and the decode retried. Small pieces (headers, chunk maps,
  * metadata) stay cached per file, so a plane change usually costs one read.
  */
+import { NPY_RANGE_MIN_BYTES } from './npy-header.js';
 import type { DecodeWorkerLike } from './decode-worker-client.js';
 import { selectedFile, type RangeSource } from './selected-file.js';
 
@@ -69,14 +70,15 @@ export class RangedFile {
 		}
 	}
 
-	/** Seed only the NIfTI header. Rust computes and checks the selected plane offset. */
-	static async openNifti(src: string, signal?: AbortSignal): Promise<RangedFile | null> {
+	/** Seed the header only. Rust computes and checks the selected plane offset. */
+	static async openArray(src: string, format: 'npy' | 'nifti', signal?: AbortSignal): Promise<RangedFile | null> {
 		const { source, header } = selectedFile(src) || {};
-		const minimum = 8 * 1024 * 1024;
+		const minimum = format === 'npy' ? NPY_RANGE_MIN_BYTES : 8 * 1024 * 1024;
+		const length = format === 'npy' ? 4096 : 352;
 		if (source && source.size < minimum) { return null; }
 		const { bytes, total } = source
-			? { bytes: header && header.length >= 352 ? header.subarray(0, 352) : await source.read(0, 352, signal), total: source.size }
-			: await readRange(src, 0, 352, signal);
+			? { bytes: header && header.length >= length ? header.subarray(0, length) : await source.read(0, length, signal), total: source.size }
+			: await readRange(src, 0, length, signal);
 		if (total < minimum || (bytes[0] === 0x1f && bytes[1] === 0x8b)) { return null; }
 		const file = new RangedFile(src, total, source);
 		file._retain({ offset: 0, bytes });
@@ -125,9 +127,9 @@ export class RangedFile {
 			if (response.ok) {
 				this.lastRoundTrips = trip;
 				this.lastWorkerMs = workerMs;
-				// NIfTI planes are disjoint. Repacking every earlier plane on
-				// each slider change would eventually copy the entire volume.
-				if (format !== 'nifti') {
+				// Keep only the header for arrays. Repacking earlier planes
+				// on every slider change would copy the entire volume.
+				if (format !== 'nifti' && format !== 'npy') {
 					for (const piece of fresh) { this._retain(piece); }
 				}
 				return response.result;
