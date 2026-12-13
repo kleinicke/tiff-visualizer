@@ -310,3 +310,28 @@ test('recovers a failed detail canvas without a second gesture', async ({ page }
     return true;
   })).toBe(true);
 });
+
+test('16-bit detail uses the source gamma range after a settings change', async ({ page }) => {
+  const { wideTiff } = require('../lib/wide-tiff.js');
+  const { bytes, width, height, sample } = wideTiff(16, true, false);
+  await page.goto('/?host=jetbrains');
+  await page.locator('#web-file-input').setInputFiles({ name: 'gamma.tif', mimeType: 'image/tiff', buffer: bytes });
+  await expect(page.locator('.pyramid-scene')).toBeVisible();
+  await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 1 }, '*'));
+  await expect(page.locator('[data-resolution="detail"]')).toHaveText('1:1');
+  for (const gamma of [2.2, 1.5]) {
+    await page.evaluate(value => (window as any).scientificImageHost.adjust('gamma', [1, value]), gamma);
+    await expect.poll(async () => {
+      const tiles = await page.locator('.pyramid-tile').evaluateAll((elements, [w, h]) =>
+        elements.map(element => {
+          const tile = element as HTMLCanvasElement;
+          const x = Math.round(parseFloat(tile.style.left) * w / 100);
+          const y = Math.round(parseFloat(tile.style.top) * h / 100);
+          return { x, y, gray: tile.getContext('2d')!.getImageData(0, 0, 1, 1).data[0] };
+        }), [width, height]);
+      return tiles.length > 0 && tiles.every(({ x, y, gray }) =>
+        gray === Math.round(255 * Math.pow(sample(x, y) / 65535, 1 / gamma)));
+    }).toBe(true);
+    await expect(page.locator('[data-resolution="detail"]')).toHaveText('1:1');
+  }
+});

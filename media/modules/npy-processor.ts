@@ -1,7 +1,7 @@
 import { imageRaster, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 import type { LayerInput } from './layer-manager';
 "use strict";
-import { NormalizationHelper, ImageRenderer, ImageStatsCalculator, packRgb24 } from './normalization-helper.js';
+import { NormalizationHelper, ImageRenderer, ImageStatsCalculator, packFloatRgb24, packRgb24 } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
 import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
 import { decodeNumpySelectedLocal } from './main-thread-decode.js';
@@ -191,7 +191,7 @@ export class NpyProcessor {
                 // its stats don't apply here. Recompute in JS rather than trying
                 // to make this wasm-synchronous — see CLAUDE.md/task notes on
                 // this being an intentionally JS-only path.
-                stats = ImageStatsCalculator.calculateIntegerStats(data as any, width, height, channels, true);
+                stats = ImageStatsCalculator.calculateIntegerStats(data, width, height, channels, true);
             } else {
                 // Already computed once inside the Rust decoder.
                 stats = this._decodedStats || (data instanceof Float32Array
@@ -212,7 +212,7 @@ export class NpyProcessor {
         // parsed the dtype (see crates/image-decoders/src/formats/npy.rs's
         // `numeric_info_from_dtype`), so this reads its result instead of
         // re-deriving it from the dtype string here.
-        const typeMax = isFloat ? undefined : rgbAs24BitMode ? 0xffffff : numericDomain?.typeMax;
+        const typeMax = rgbAs24BitMode ? 0xffffff : isFloat ? undefined : numericDomain?.typeMax;
         const effectiveTypeMax = typeMax ?? 1.0;
 
         if (renderOptions.targetCanvas && this._webglRenderer.canRender({
@@ -294,9 +294,8 @@ export class NpyProcessor {
         if (rgbAs24BitMode) {
             // RGB as 24-bit grayscale: show combined value
             const srcIdx = pixelIdx * 3;
-            const byte = (value: number) => Math.round(Math.max(0, Math.min(255, value)));
             const combined24bit = data instanceof Float32Array
-                ? packRgb24(byte(data[srcIdx]), byte(data[srcIdx + 1]), byte(data[srcIdx + 2]), false)
+                ? packFloatRgb24(data[srcIdx], data[srcIdx + 1], data[srcIdx + 2])
                 : packRgb24(data[srcIdx], data[srcIdx + 1], data[srcIdx + 2], data instanceof Uint16Array);
 
             // Apply scale factor for display

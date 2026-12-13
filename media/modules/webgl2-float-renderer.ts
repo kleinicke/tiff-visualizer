@@ -11,6 +11,8 @@ type TypedPixelData = Uint8Array | Uint16Array | Float32Array;
 interface PixelEncoding {
 	/** Packed Radiance RGBE uses an integer RGBA texture with float semantics. */
 	rgbeScales?: Float32Array;
+	/** Explicit RGBA coverage. Packed RGB and scientific extra bands stay opaque. */
+	alphaMax?: number;
 }
 
 export interface CanRenderParams extends PixelEncoding {
@@ -136,10 +138,7 @@ export class WebGL2FloatRenderer {
 		if (this.failed) { return false; }
 		if (!ArrayBuffer.isView(params.data)) { return false; }
 		// Drawing pixels with no value as HOLES needs a canvas that can be
-		// transparent; this context is deliberately `alpha: false`, which is
-		// what lets the compositor skip blending for every ordinary image.
-		// Rather than pay that for everyone, decline and let the CPU renderer —
-		// which writes real alpha — handle the files where it was asked for.
+		// transparent. The CPU path supplies the selected missing-value alpha.
 		if (nanIsTransparent(params.settings)) { return false; }
 		// RGB24 on RGBA ignores the fourth channel, as in the CPU renderer.
 		// The RGBA shader would draw ordinary colour instead.
@@ -158,11 +157,6 @@ export class WebGL2FloatRenderer {
 				!(params.data instanceof Uint8Array) || params.data.length !== params.width * params.height * 4 ||
 				params.rgbeScales.length !== 256) { return false; }
 		} else if (params.isFloat || params.data instanceof Float32Array) {
-			// The CPU gamma path for integer-domain samples builds an 8-bit LUT
-			// indexed by raw value, which a wide Float32 carrier overruns; keep
-			// that output as is rather than change it from the GPU side.
-			if (!params.isFloat && params.settings?.normalization?.gammaMode
-				&& !NormalizationHelper.isIdentityTransformation(params.settings)) { return false; }
 			if (params.data.BYTES_PER_ELEMENT !== 4) { return false; }
 			if (wantsRgb24 && this.rgb32fFailed) { return false; }
 			if (!wantsScalar && !wantsRgb24 && !wantsColor) { return false; }
@@ -186,7 +180,7 @@ export class WebGL2FloatRenderer {
 	render(canvas: HTMLCanvasElement, params: RenderParams): boolean {
 		try {
 			const setupStart = performance.now();
-			if (!this._ensureContext(canvas)) { return false; }
+			if (!this._ensureContext(canvas, !!params.alphaMax)) { return false; }
 			PerfTrace.mark('webgl-context-setup');
 			PerfTrace.detail('webgl-context-setup-detail', performance.now() - setupStart);
 			const gl = this.gl as WebGL2RenderingContext;
@@ -288,13 +282,13 @@ export class WebGL2FloatRenderer {
 		this.textureHeight = 0;
 	}
 
-	_ensureContext(canvas: HTMLCanvasElement): boolean {
+	_ensureContext(canvas: HTMLCanvasElement, alpha = false): boolean {
 		if (this.gl && this.canvas === canvas && this.program && this.texture && this.vao) {
-			return true;
+			return !alpha || !!this.gl.getContextAttributes()?.alpha;
 		}
 		this.dispose();
 		const gl = canvas.getContext('webgl2', {
-			alpha: false,
+			alpha,
 			antialias: false,
 			depth: false,
 			stencil: false,
@@ -306,6 +300,8 @@ export class WebGL2FloatRenderer {
 			return false;
 		}
 
+		// Context attributes are fixed by the canvas's first user.
+		if (alpha && !gl.getContextAttributes()?.alpha) { return false; }
 		// Dithering changes scientific display pixels by one level on hardware GPUs.
 		gl.disable(gl.DITHER);
 		const program = this._createProgram(gl);
@@ -546,7 +542,8 @@ export class WebGL2FloatRenderer {
 			displayMin = params.typeMin ?? 0;
 			displayMax = params.typeMax;
 		} else {
-			const range = NormalizationHelper.getNormalizationRange(settings, stats, params.typeMax, params.isFloat !== false, params.typeMin ?? 0);
+			const range = NormalizationHelper.getNormalizationRange(settings, stats, params.typeMax,
+				params.isFloat !== false && !(settings.rgbAs24BitGrayscale && params.channels === 3), params.typeMin ?? 0);
 			displayMin = range.min;
 			displayMax = range.max;
 		}
@@ -588,6 +585,7 @@ export class WebGL2FloatRenderer {
 			? (isUintTexture ? 4 : 2)
 			: (channels >= 3 ? (isUintTexture ? 5 : 3) : (isUintTexture ? 1 : 0));
 		gl.uniform1i(gl.getUniformLocation(program, 'u_renderMode'), renderMode);
+		gl.uniform1f(gl.getUniformLocation(program, 'u_alphaMax'), channels === 4 ? params.alphaMax ?? 0 : 0);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_packedRgb'), this.texturePacked ? 1 : 0);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_linearRgb'), this.textureLinear ? 1 : 0);
 		gl.uniform2i(gl.getUniformLocation(program, 'u_imageSize'), this.textureWidth, this.textureHeight);
@@ -631,6 +629,7 @@ uniform float u_min;
 uniform float u_invRange;
 uniform float u_gammaExponent;
 uniform float u_rgb24ChannelDivisor;
+uniform float u_alphaMax;
 uniform bool u_flipY;
 uniform int u_renderMode;
 uniform bool u_useColormap;
@@ -730,11 +729,16 @@ void main() {
 			outColor = vec4(u_nanColor, 1.0);
 			return;
 		}
+		float alpha = 1.0;
+		if (u_alphaMax > 0.0) {
+			float coverage = u_renderMode == 3 ? texture(u_dataFloat, texCoord).a : float(texture(u_dataUint, texCoord).a);
+			if (!isnan(coverage) && !isinf(coverage)) { alpha = clamp(coverage / u_alphaMax, 0.0, 1.0); }
+		}
 		outColor = vec4(
 			applyGamma(sampleRgb.r),
 			applyGamma(sampleRgb.g),
 			applyGamma(sampleRgb.b),
-			1.0
+			alpha
 		);
 		return;
 	}

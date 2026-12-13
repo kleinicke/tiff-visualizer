@@ -12,6 +12,8 @@ export interface RenderOptions {
   typeMin?: number;
   typeMax?: number;
   rgbAs24BitGrayscale?: boolean;
+  /** A TIFF region can carry original 9–16 bit unsigned values in Float32Array. */
+  uint16Samples?: boolean;
   planarData?: any;
   collectHistogram?: boolean;
   renderHistogramResult?: any;

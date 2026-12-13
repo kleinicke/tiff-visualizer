@@ -441,22 +441,28 @@ async function main() {
 
 	// Integer RGB shares one interleaved buffer between rendering, histogram
 	// and picker. A 16-bit replica of the same colour must encode the same depth.
-	for (const bits of [8, 16]) {
+	for (const bits of [8, 16, 32]) {
 		const rgb = [1, 2, 3, 128, 0, 0, 255, 255, 255];
-		const data = bits === 8 ? Uint8Array.from(rgb) : Uint16Array.from(rgb, v => v * 257);
+		const data = bits === 8 ? Uint8Array.from(rgb) : bits === 16 ? Uint16Array.from(rgb, v => v * 257)
+			: Float32Array.of(0.6, 2.4, 3, 127.5, 0, -7, 255, 255, 300);
+		const rasters = bits === 32 ? [0, 1, 2].map(c => data.filter((_, i) => i % 3 === c)) : [];
 		const p = makeProcessor(TiffProcessor, { ...autoNormalizeSettings });
 		const wasmResult = {
-			width: 3, height: 1, channels: 3, bitsPerSample: bits, sampleFormat: 1,
+			width: 3, height: 1, channels: 3, bitsPerSample: bits, sampleFormat: bits === 32 ? 3 : 1,
 			compression: 1, predictor: 1, photometricInterpretation: 2, planarConfiguration: 1,
-			data, rasters: [], min: NaN, max: NaN, allTagsJson: '[]', decodedWith: 'wasm (stub)',
+			data, rasters, min: NaN, max: NaN, allTagsJson: '[]', decodedWith: 'wasm (stub)',
 		};
 		p._wasmAvailable = true;
 		p._wasmProcessor = { init: async () => true, decode: async () => wasmResult };
 		await p.load(syntheticInt16Path);
 		assert.strictEqual(p.activeImage.raster.data, data);
-		assert.strictEqual(p.activeImage.planar, undefined);
-		assert.deepStrictEqual(p._lastStatistics, { min: 0, max: bits === 8 ? 255 : 65535 });
-		assert.strictEqual(p.getColorAtPixel(0, 0, 3, 1), bits === 8 ? '001 002 003' : '257 514 771');
+		if (bits !== 32) {
+			assert.strictEqual(p.activeImage.planar, undefined);
+			assert.deepStrictEqual(p._lastStatistics, { min: 0, max: bits === 8 ? 255 : 65535 });
+			assert.strictEqual(p.getColorAtPixel(0, 0, 3, 1), bits === 8 ? '001 002 003' : '257 514 771');
+		} else {
+			assert.deepStrictEqual(p._lastStatistics, { min: -7, max: 300 });
+		}
 		const snapshot = p.captureDecoded();
 		p.settingsManager.settings.rgbAs24BitGrayscale = true;
 		snapshot.restore();
@@ -467,6 +473,15 @@ async function main() {
 		p.settingsManager.settings = { ...gammaIdentitySettings, rgbAs24BitGrayscale: true };
 		const gamma = await p.renderWithSettings({});
 		assert.deepStrictEqual([...gamma.data.slice(4, 8)], [128, 128, 128, 255]);
+		p._sourceBuffer = new ArrayBuffer(1);
+		p._decodeRegionRaw = async () => ({ ...wasmResult, data: Float32Array.from(data) });
+		const rect = { x: 0, y: 0, width: 3, height: 1 };
+		const tile = await p.renderRegion(0, rect);
+		assert.deepStrictEqual(tile.data, gamma.data, 'RGB24 depth must survive a region decode');
+		assert.strictEqual(p.readCachedFullResolutionPixel(0, 0), '66.051');
+		p.settingsManager.settings = { ...gammaIdentitySettings, gamma: { in: 1, out: 2.2 } };
+		const color = await p.renderWithSettings({});
+		assert.deepStrictEqual((await p.renderRegion(0, rect)).data, color.data, 'gamma-corrected detail must match the base');
 	}
 
 	// --- 4. Wide unsigned integer (uint32) via the geotiff.js path --------

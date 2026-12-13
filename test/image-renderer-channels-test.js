@@ -70,9 +70,69 @@ function pixelAt(imageData, x, y) {
 async function main() {
 	console.log('🧪 Running ImageRenderer channel-count tests...\n');
 
-	const { ImageRenderer } = await import(
+	const { ImageRenderer, ImageStatsCalculator: stats } = await import(
 		path.join('..', 'out', 'media', 'modules', 'normalization-helper.js').replace(/\\/g, '/')
 	);
+
+	{
+		const data = Float32Array.of(-1, 0, 0, 127.5, 0, 0, 256, 255, 255, NaN, 0, 0, 1, Infinity, 4);
+		const options = { rgbAs24BitGrayscale: true, nanColor: { r: 11, g: 22, b: 33, a: 0 } };
+		const range = stats.calculateIntegerStats(data, 5, 1, 3, true);
+		assert.deepStrictEqual(range, { min: 0, max: 0xffffff });
+		const settings = { ...gammaOffFloatSettings, normalizedFloatMode: true };
+		const image = ImageRenderer.render(data, 5, 1, 3, true, range, settings, options);
+		assert.deepStrictEqual([...image.data], [
+			0, 0, 0, 255, 128, 128, 128, 255, 255, 255, 255, 255, 11, 22, 33, 0, 11, 22, 33, 0,
+		]);
+		const gamma = ImageRenderer.render(data, 5, 1, 3, true, null, gammaOnNonIdentitySettings, options);
+		const gray = Math.round(Math.pow(0x800000 / 0xffffff, 1 / 2.2) * 255);
+		assert.deepStrictEqual([...gamma.data.slice(4, 8)], [gray, gray, gray, 255]);
+	}
+
+	{
+		const { NpyProcessor } = await import('../out/media/modules/npy-processor.js');
+		const settings = { normalization: { autoNormalize: true }, rgbAs24BitGrayscale: true };
+		const processor = new NpyProcessor({ settings }, { postMessage() {} });
+		processor._lastRaw = {
+			width: 3, height: 1, channels: 3, dtype: '<f4',
+			data: Float32Array.of(0.6, 2.4, 3, 127.5, 0, -7, 255, 255, 300),
+		};
+		const frame = processor.renderWithSettings();
+		assert.deepStrictEqual(processor._cachedStats, { min: 0x010203, max: 0xffffff });
+		assert.strictEqual(processor.getColorAtPixel(0, 0, 3, 1), '66.051');
+		assert.deepStrictEqual([...frame.data.slice(0, 4)], [0, 0, 0, 255]);
+	}
+
+	{
+		const settings = { ...gammaOnNonIdentitySettings, gamma: { in: 1, out: 2 }, brightness: { offset: 0 } };
+		const data = Float32Array.of(0, 256, 16384, 65535);
+		const render = (typeMax = 65535) => ImageRenderer.render(data, 4, 1, 1, false, null, settings,
+			{ uint16Samples: true, typeMax }).data[8];
+		assert.strictEqual(render(), 128);
+		assert.strictEqual(render(), 128);
+		settings.brightness.offset = 1;
+		assert.strictEqual(render(), 180);
+		settings.gamma.out = 1;
+		assert.strictEqual(render(), 128);
+		settings.gamma.in = 2;
+		assert.strictEqual(render(), 32);
+		assert.strictEqual(render(32767), 128);
+	}
+
+	for (const Processor of [(await import('../out/media/modules/tga-processor.js')).TgaProcessor,
+		(await import('../out/media/modules/web-image-processor.js')).WebImageProcessor]) {
+		const settings = { normalization: { autoNormalize: true }, rgbAs24BitGrayscale: false };
+		const processor = new Processor({ settings }, { postMessage() {} });
+		processor._lastRaw = { width: 2, height: 1, channels: 4, data: Uint8Array.of(1, 2, 3, 255, 4, 5, 6, 255) };
+		processor._renderToImageData();
+		assert.deepStrictEqual(processor._cachedStats, { min: 1, max: 6 });
+		settings.rgbAs24BitGrayscale = true;
+		assert.deepStrictEqual([...processor._renderToImageData().data], [0, 0, 0, 255, 255, 255, 255, 255]);
+		assert.deepStrictEqual(processor._cachedStats, { min: 0x010203, max: 0x040506 });
+		settings.rgbAs24BitGrayscale = false;
+		processor._renderToImageData();
+		assert.deepStrictEqual(processor._cachedStats, { min: 1, max: 6 });
+	}
 
 	// ---------------------------------------------------------------------
 	// 1. Synthetic 2-channel (gray+alpha) uint8 data, gamma off (direct path).
@@ -344,6 +404,19 @@ async function main() {
 			{ nanColor: hole, nodataValue: 10 });
 		assert.strictEqual(pixelAt(rgb, 0, 0).a, 0, 'an RGB pixel with a nodata sample becomes a hole');
 		assert.strictEqual(pixelAt(rgb, 1, 0).a, 255);
+
+		for (const mode of [gammaOffFloatSettings, gammaOnNonIdentitySettings]) {
+			const rgba = ImageRenderer.render(new Float32Array([NaN, 0, 0, 1, 1, 1, 1, 0.5]), 2, 1, 4,
+				true, null, mode, { nanColor: hole });
+			assert.strictEqual(pixelAt(rgba, 0, 0).a, 0, 'missing RGB overrides source opacity');
+			assert.strictEqual(pixelAt(rgba, 1, 0).a, 128, 'valid RGB keeps source opacity');
+			const gray = ImageRenderer.render(new Float32Array([4095, 2048]), 1, 1, 2,
+				false, null, mode, { typeMax: 4095, uint16Samples: true });
+			assert.strictEqual(pixelAt(gray, 0, 0).a, 128, '12-bit coverage uses the declared domain');
+		}
+		const signed = ImageRenderer.render(new Float32Array([-32768, 0, 32767]), 3, 1, 1,
+			false, null, gammaOnNonIdentitySettings, { typeMin: -32768, typeMax: 32767 });
+		assert.deepStrictEqual([0, 1, 2].map(x => pixelAt(signed, x, 0).r), [0, 186, 255]);
 
 		// The default stays opaque: only an explicit alpha makes holes.
 		const opaque = ImageRenderer.render(floats, 2, 1, 1, true, stats, settings,

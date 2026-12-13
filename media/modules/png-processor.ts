@@ -604,6 +604,7 @@ export class PngProcessor {
                 min: (stats && Number.isFinite(stats.min)) ? stats.min : 0,
                 max: (stats && Number.isFinite(stats.max)) ? stats.max : typeMax,
                 typeMax,
+                alphaMax: channels === 4 && this._lastRaw.hasAlpha !== false ? maxValue : undefined,
                 settings,
                 nanColor: { r: 0, g: 0, b: 0 }
             });

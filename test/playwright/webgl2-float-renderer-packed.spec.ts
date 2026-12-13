@@ -114,7 +114,17 @@ test('canRender accepts integer-domain Float32 carriers and declines unsupported
 		const gamma = { ...base, normalization: { ...base.normalization, gammaMode: true }, gamma: { in: 1.8, out: 2.2 } };
 		const ask = (Carrier: any, channels: number, isFloat: boolean, settings: any = base) =>
 			renderer.canRender({ data: new Carrier(4 * channels), width: 2, height: 2, channels, isFloat, settings });
+		const canvas = document.createElement('canvas');
+		if (!renderer.render(canvas, {
+			data: new Float32Array([-32768, 0, 32767]), width: 3, height: 1, channels: 1, isFloat: false,
+			typeMin: -32768, typeMax: 32767, min: -32768, max: 32767, nanColor: { r: 255, g: 0, b: 255 },
+			settings: { ...gamma, gamma: { in: 1, out: 2.2 } },
+		})) { throw new Error('signed gamma render failed'); }
+		const ctx = document.createElement('canvas').getContext('2d')!;
+		ctx.drawImage(canvas, 0, 0);
+		const pixels = ctx.getImageData(0, 0, 3, 1).data;
 		return {
+			signedGamma: [pixels[0], pixels[4], pixels[8]],
 			f32Float: ask(Float32Array, 1, true),
 			f32IntDomain1: ask(Float32Array, 1, false),
 			f32IntDomain3: ask(Float32Array, 3, false),
@@ -131,13 +141,14 @@ test('canRender accepts integer-domain Float32 carriers and declines unsupported
 		};
 	});
 	expect(results).toEqual({
+		signedGamma: [0, 186, 255],
 		f32Float: true, f32IntDomain1: true, f32IntDomain3: true, f32IntDomain4: true,
-		f32IntDomain2: false, f32IntDomain5: false, f32IntDomainGamma: false, f32FloatGamma: true,
+		f32IntDomain2: false, f32IntDomain5: false, f32IntDomainGamma: true, f32FloatGamma: true,
 		u8: true, u16: true, i16Carrier: false, f64Carrier: false, gpuOff: false,
 	});
 });
 
-test('RGB24 maps 8-bit and 16-bit source views into the same depth range', async ({ page }) => {
+test('RGB24 maps 8-bit, 16-bit and float views into the same depth range', async ({ page }) => {
 	const bundle = buildSync({
 		entryPoints: [path.join(__dirname, '..', '..', 'media', 'modules', 'webgl2-float-renderer.ts')],
 		bundle: true, write: false, format: 'iife', globalName: 'Rgb24Test', platform: 'browser',
@@ -145,10 +156,11 @@ test('RGB24 maps 8-bit and 16-bit source views into the same depth range', async
 	await page.addScriptTag({ content: bundle });
 	const frames = await page.evaluate(() => {
 		const Renderer = (window as any).Rgb24Test.WebGL2FloatRenderer;
-		return [Uint8Array, Uint16Array].map(Carrier => {
+		return [Uint8Array, Uint16Array, Float32Array].map(Carrier => {
 			const scale = Carrier === Uint16Array ? 257 : 1;
 			const data = new Carrier(32).subarray(5, 14);
-			data.set([0, 0, 0, 128, 0, 0, 255, 255, 255].map(v => v * scale));
+			data.set(Carrier === Float32Array ? [-10, 0, 0, 127.5, 0, 0, 255, 255, 300]
+				: [0, 0, 0, 128, 0, 0, 255, 255, 255].map(v => v * scale));
 			const renderer = new Renderer();
 			const canvas = document.createElement('canvas');
 			const settings = {
@@ -156,7 +168,7 @@ test('RGB24 maps 8-bit and 16-bit source views into the same depth range', async
 				gamma: { in: 1, out: 1 }, brightness: { offset: 0 }, rgbAs24BitGrayscale: true,
 			};
 			if (!renderer.render(canvas, {
-				data, width: 3, height: 1, channels: 3, isFloat: false,
+				data, width: 3, height: 1, channels: 3, isFloat: Carrier === Float32Array,
 				min: 0, max: 0xffffff, typeMax: 0xffffff, settings, nanColor: { r: 255, g: 0, b: 255 },
 			})) { throw new Error('RGB24 render failed'); }
 			const context = document.createElement('canvas').getContext('2d')!;
@@ -216,4 +228,33 @@ test('packed RGBE is pixel-identical to float RGB before and after settings chan
 		});
 	});
 	expect(differences).toEqual([0, 0, 0]);
+});
+
+test('gamma changes preserve RGBA coverage and leave non-alpha fourth samples opaque', async ({ page }) => {
+	const bundle = buildSync({
+		entryPoints: [path.join(__dirname, '..', '..', 'media', 'modules', 'webgl2-float-renderer.ts')],
+		bundle: true, write: false, format: 'iife', globalName: 'AlphaTest', platform: 'browser',
+	}).outputFiles[0].text;
+	await page.addScriptTag({ content: bundle });
+	const frames = await page.evaluate(() => {
+		const Renderer = (window as any).AlphaTest.WebGL2FloatRenderer;
+		return [Uint8Array, Uint16Array, Float32Array].flatMap(Carrier => {
+			const typeMax = Carrier === Uint16Array ? 65535 : Carrier === Uint8Array ? 255 : 1;
+			const data = new Carrier([0, 128, 255].flatMap(a => [1, 0, 0, a / 255].map(n => n * typeMax)));
+			const renderer = new Renderer();
+			const canvas = document.createElement('canvas');
+			return [typeMax, undefined].map(alphaMax => {
+				if (!renderer.render(canvas, {
+					data, width: 3, height: 1, channels: 4, isFloat: Carrier === Float32Array,
+					min: 0, max: typeMax, typeMax, alphaMax, nanColor: { r: 255, g: 0, b: 255 },
+					settings: { normalization: { gammaMode: true }, gamma: { in: 1, out: 2.2 } },
+				})) { throw new Error('RGBA render failed'); }
+				const context = document.createElement('canvas').getContext('2d')!;
+				context.drawImage(canvas, 0, 0);
+				const bytes = context.getImageData(0, 0, 3, 1).data;
+				return [bytes[3], bytes[7], bytes[11]];
+			});
+		});
+	});
+	for (let i = 0; i < frames.length; i++) expect(frames[i]).toEqual(i % 2 ? [255, 255, 255] : [0, 128, 255]);
 });

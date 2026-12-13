@@ -15,6 +15,14 @@ export function packRgb24(r: number, g: number, b: number, sixteenBit: boolean):
     return (r << 16) | (g << 8) | b;
 }
 
+/** Float carriers store byte-valued RGB depth channels, including signed
+ * and wide integer sources. Match the WebGL clamp and rounding rules. */
+export function packFloatRgb24(r: number, g: number, b: number): number {
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) { return NaN; }
+    return packRgb24(Math.round(Math.max(0, Math.min(255, r))),
+        Math.round(Math.max(0, Math.min(255, g))), Math.round(Math.max(0, Math.min(255, b))), false);
+}
+
 /**
  * Helper class for normalization, gamma, and brightness corrections.
  * Centralizes logic for range calculation and LUT generation.
@@ -269,16 +277,18 @@ export class ImageStatsCalculator {
      * @param channels - Number of channels
      * @returns Statistics
      */
-    static calculateIntegerStats(data: Uint8Array | Uint8ClampedArray | Uint16Array, width: number, height: number, channels: number, rgbAs24Bit = false): { min: number, max: number } {
+    static calculateIntegerStats(data: Uint8Array | Uint8ClampedArray | Uint16Array | Float32Array, width: number, height: number, channels: number, rgbAs24Bit = false): { min: number, max: number } {
         let minVal = Infinity;
         let maxVal = -Infinity;
 
         const len = width * height;
         if (rgbAs24Bit && channels >= 3) {
             const sixteenBit = data instanceof Uint16Array;
+            const floats = data instanceof Float32Array;
             for (let i = 0; i < len; i++) {
                 const idx = i * channels;
-                const val24 = packRgb24(data[idx], data[idx + 1], data[idx + 2], sixteenBit);
+                const val24 = floats ? packFloatRgb24(data[idx], data[idx + 1], data[idx + 2])
+                    : packRgb24(data[idx], data[idx + 1], data[idx + 2], sixteenBit);
                 if (val24 < minVal) minVal = val24;
                 if (val24 > maxVal) maxVal = val24;
             }
@@ -471,15 +481,56 @@ export class ImageRenderer {
         return result;
     }
 
+    // A zoom can draw dozens of strips with the same transfer function.
+    // Keep only the last table, keyed by values because settings mutate in place.
+    private static lastLut?: { key: string, values: Uint8Array };
+
+    private static _displayLut(settings: ImageSettings, bits: number, max: number, low: number, high: number) {
+        const key = [bits, max, low, high, settings.gamma?.in ?? 1, settings.gamma?.out ?? 1,
+            settings.brightness?.offset ?? 0].join('/');
+        if (this.lastLut?.key === key) { return this.lastLut.values; }
+        const values = NormalizationHelper.generateLut(settings, bits, max, low, high);
+        this.lastLut = { key, values };
+        return values;
+    }
+
+    /** RGB24 is one unsigned depth value, regardless of the source carrier. */
+    static _renderRgb24(data: ArrayLike<number>, width: number, height: number, channels: number,
+        min: number, max: number, options: RenderOptions, gamma?: ImageSettings): ImageData {
+        const out = new Uint8ClampedArray(width * height * 4);
+        const invalid = options.nanColor || { r: 255, g: 0, b: 255 };
+        const alpha = (invalid as { a?: number }).a ?? 255;
+        const nodata = options.nodataValue ?? NaN;
+        const invRange = max > min ? 1 / (max - min) : 0;
+        const sixteenBit = options.uint16Samples || data instanceof Uint16Array;
+        const floats = !sixteenBit && !(data instanceof Uint8Array || data instanceof Uint8ClampedArray);
+        for (let i = 0, p = 0; p < out.length; i += channels, p += 4) {
+            const r = data[i], g = data[i + 1], b = data[i + 2];
+            const depth = floats ? packFloatRgb24(r, g, b) : packRgb24(r, g, b, sixteenBit);
+            if (!Number.isFinite(depth) || r === nodata || g === nodata || b === nodata) {
+                out[p] = invalid.r; out[p + 1] = invalid.g; out[p + 2] = invalid.b; out[p + 3] = alpha;
+                continue;
+            }
+            let value = (depth - min) * invRange;
+            if (gamma) { value = NormalizationHelper.applyGammaAndBrightness(value, gamma); }
+            out[p] = out[p + 1] = out[p + 2] = Math.round(Math.max(0, Math.min(1, value)) * 255);
+            out[p + 3] = 255;
+        }
+        return new ImageData(out, width, height);
+    }
+
     static _renderInternal(data: ArrayLike<number>, width: number, height: number, channels: number, isFloat: boolean, stats: { min: number, max: number } | null | undefined, settings: ImageSettings, options: RenderOptions = {}): ImageData {
         // Determine typeMax based on data type
         let typeMax: number;
         const typeMin = options.typeMin ?? 0;
-        if (options.typeMax !== undefined) {
+        const rgb24 = options.rgbAs24BitGrayscale && channels >= 3;
+        if (rgb24) {
+            typeMax = 0xffffff;
+        } else if (options.typeMax !== undefined) {
             typeMax = options.typeMax;
         } else if (isFloat) {
             typeMax = 1.0;
-        } else if (data instanceof Uint16Array) {
+        } else if (options.uint16Samples || data instanceof Uint16Array) {
             typeMax = 65535;
         } else {
             typeMax = 255;
@@ -500,27 +551,32 @@ export class ImageRenderer {
         } else {
             // Other modes: need to calculate proper normalization range from stats
             const range = NormalizationHelper.getNormalizationRange(
-                settings, stats, typeMax, isFloat, typeMin
+                settings, stats, typeMax, isFloat && !rgb24, typeMin
             );
             min = range.min;
             max = range.max;
         }
 
+        if (rgb24) {
+            return this._renderRgb24(data, width, height, channels, min, max, options,
+                isGammaMode && !isIdentity ? settings : undefined);
+        }
         if (isGammaMode) {
             if (isIdentity) {
                 // Identity in gamma mode: just normalize, no LUT needed
                 if (isFloat) {
                     return this._renderFloatDirect(data, width, height, channels, min, max, options);
-                } else if (data instanceof Uint16Array) {
+                } else if (options.uint16Samples || data instanceof Uint16Array) {
                     return this._renderUint16Direct(data, width, height, channels, min, max, options);
                 } else {
                     return this._renderUint8Direct(data, width, height, channels, min, max, options);
                 }
             } else {
                 // Non-identity in gamma mode: use LUT
-                if (isFloat) {
+                // Wide and signed integers in a float carrier cannot index a byte LUT.
+                if (isFloat || (data instanceof Float32Array && !options.uint16Samples && (typeMax > 255 || typeMin < 0))) {
                     return this._renderFloatWithLUT(data, width, height, channels, min, max, settings, options);
-                } else if (data instanceof Uint16Array) {
+                } else if (options.uint16Samples || data instanceof Uint16Array) {
                     return this._renderUint16WithLUT(data, width, height, channels, min, max, settings, options);
                 } else {
                     return this._renderUint8WithLUT(data, width, height, channels, min, max, settings, options);
@@ -530,7 +586,7 @@ export class ImageRenderer {
             // Not in gamma mode: direct normalization only (no gamma/brightness, no LUT)
             if (isFloat) {
                 return this._renderFloatDirect(data, width, height, channels, min, max, options);
-            } else if (data instanceof Uint16Array) {
+            } else if (options.uint16Samples || data instanceof Uint16Array) {
                 return this._renderUint16Direct(data, width, height, channels, min, max, options);
             } else {
                 return this._renderUint8Direct(data, width, height, channels, min, max, options);
@@ -720,14 +776,10 @@ export class ImageRenderer {
                     r = Math.round(Math.max(0, Math.min(1, (rVal - min) * invRange)) * 255);
                     g = Math.round(Math.max(0, Math.min(1, (gVal - min) * invRange)) * 255);
                     b = Math.round(Math.max(0, Math.min(1, (bVal - min) * invRange)) * 255);
+                    if (alphaFromExtraSample && Number.isFinite(aVal)) {
+                        alpha = Math.round(Math.max(0, Math.min(1, aVal)) * 255);
+                    }
                 }
-
-                const p = i * 4;
-                out[p] = r;
-                out[p + 1] = g;
-                out[p + 2] = b;
-                out[p + 3] = alphaFromExtraSample ? (Number.isFinite(aVal) ? Math.round(Math.max(0, Math.min(1, aVal)) * 255) : 255) : 255;
-                continue;
             } else if (channels === 2) {
                 // Two samples: value = data[i*2]. The second is alpha only
                 // when the file declares it so, else a data band, shown opaque.
@@ -826,7 +878,7 @@ export class ImageRenderer {
                 offset: 0
             }
         };
-        const lut = NormalizationHelper.generateLut(lutSettings, 16, 65535, 0, 65535);
+        const lut = this._displayLut(lutSettings, 16, 65535, 0, 65535);
         const vRange = vMax - vMin;
         const invVRange = vRange > 0 ? 65535 / vRange : 0;
         const collectHistogram = options.collectHistogram === true && channels === 1;
@@ -937,14 +989,10 @@ export class ImageRenderer {
                     r = lut[rIdx];
                     g = lut[gIdx];
                     b = lut[bIdx];
+                    if (alphaFromExtraSample && Number.isFinite(aVal)) {
+                        alpha = Math.round(Math.max(0, Math.min(1, aVal)) * 255);
+                    }
                 }
-
-                const p = i * 4;
-                out[p] = r;
-                out[p + 1] = g;
-                out[p + 2] = b;
-                out[p + 3] = alphaFromExtraSample ? (Number.isFinite(aVal) ? Math.round(Math.max(0, Math.min(1, aVal)) * 255) : 255) : 255;
-                continue;
             } else if (channels === 2) {
                 // Two samples: value = data[i*2]. The second is alpha only
                 // when the file declares it so, else a data band, shown opaque.
@@ -1027,40 +1075,13 @@ export class ImageRenderer {
         // says so; see `extraSamplesAreAlpha` in types.ts. Hoisted out of
         // the pixel loop.
         const alphaFromExtraSample = options.extraSamplesAreAlpha !== false;
+        const alphaScale = 255 / (options.typeMax || 65535);
         // A nodata sentinel is data the file says is absent, not a very low
         // measurement — drawing it as a dark pixel invents coverage that does
         // not exist. Defaulting to NaN makes the per-pixel test below false for
         // every file that declares none, at the cost of one comparison.
         const nodataValue = options.nodataValue ?? NaN;
 
-        if (options.rgbAs24BitGrayscale && channels >= 3) {
-            // Scale 16-bit down to 8-bit for 24-bit display
-            const range = max - min;
-            const invRange = range > 0 ? 1.0 / range : 0;
-
-            for (let i = 0; i < width * height; i++) {
-                const idx = i * channels;
-                const rVal = data[idx], gVal = data[idx + 1], bVal = data[idx + 2];
-                const p = i * 4;
-
-                if (!Number.isFinite(rVal) || !Number.isFinite(gVal) || !Number.isFinite(bVal)
-                    || rVal === nodataValue || gVal === nodataValue || bVal === nodataValue) {
-                    out[p] = nanColor.r; out[p + 1] = nanColor.g; out[p + 2] = nanColor.b; out[p + 3] = nanAlpha;
-                    continue;
-                }
-
-                const val24 = packRgb24(rVal, gVal, bVal, true);
-
-                const normalized = (val24 - min) * invRange;
-                const val8 = Math.round(Math.max(0, Math.min(1, normalized)) * 255);
-
-                out[p] = val8;
-                out[p + 1] = val8;
-                out[p + 2] = val8;
-                out[p + 3] = 255;
-            }
-            return new ImageData(out, width, height);
-        }
         const range = max - min;
         const invRange = range > 0 ? 255.0 / range : 0;
 
@@ -1104,7 +1125,7 @@ export class ImageRenderer {
                 out[p] = r;
                 out[p + 1] = g;
                 out[p + 2] = b;
-                out[p + 3] = alphaFromExtraSample ? Math.round(data[idx + 3] / 257) : 255; // 65535 -> 255
+                out[p + 3] = alphaFromExtraSample ? Math.round(data[idx + 3] * alphaScale) : 255;
                 continue;
             } else if (channels === 2) {
                 // Two samples: value = data[i*2]. The second is alpha only
@@ -1120,7 +1141,7 @@ export class ImageRenderer {
                 out[p] = intensity;
                 out[p + 1] = intensity;
                 out[p + 2] = intensity;
-                out[p + 3] = alphaFromExtraSample ? (Number.isFinite(aVal) ? Math.round(aVal / 257) : 255) : 255; // 65535 -> 255
+                out[p + 3] = alphaFromExtraSample ? (Number.isFinite(aVal) ? Math.round(aVal * alphaScale) : 255) : 255;
                 continue;
             } else if (channels > 4) {
                 // Extra samples beyond the first 3 are display-ignored (but
@@ -1166,46 +1187,17 @@ export class ImageRenderer {
         // says so; see `extraSamplesAreAlpha` in types.ts. Hoisted out of
         // the pixel loop.
         const alphaFromExtraSample = options.extraSamplesAreAlpha !== false;
+        const alphaScale = 255 / (options.typeMax || 65535);
         // A nodata sentinel is data the file says is absent, not a very low
         // measurement — drawing it as a dark pixel invents coverage that does
         // not exist. Defaulting to NaN makes the per-pixel test below false for
         // every file that declares none, at the cost of one comparison.
         const nodataValue = options.nodataValue ?? NaN;
 
-        if (options.rgbAs24BitGrayscale && channels >= 3) {
-            // Scale 16-bit down to 8-bit for 24-bit display
-            const range = max - min;
-            const invRange = range > 0 ? 1.0 / range : 0;
-
-            for (let i = 0; i < width * height; i++) {
-                const idx = i * channels;
-                const rVal = data[idx], gVal = data[idx + 1], bVal = data[idx + 2];
-                const p = i * 4;
-
-                if (!Number.isFinite(rVal) || !Number.isFinite(gVal) || !Number.isFinite(bVal)
-                    || rVal === nodataValue || gVal === nodataValue || bVal === nodataValue) {
-                    out[p] = nanColor.r; out[p + 1] = nanColor.g; out[p + 2] = nanColor.b; out[p + 3] = nanAlpha;
-                    continue;
-                }
-
-                const val24 = packRgb24(rVal, gVal, bVal, true);
-
-                let normalized = (val24 - min) * invRange;
-                normalized = NormalizationHelper.applyGammaAndBrightness(normalized, settings);
-                const val8 = Math.round(Math.max(0, Math.min(1, normalized)) * 255);
-
-                out[p] = val8;
-                out[p + 1] = val8;
-                out[p + 2] = val8;
-                out[p + 3] = 255;
-            }
-            return new ImageData(out, width, height);
-        }
-
         // Generate 16-bit LUT
         const normMin = Math.round(Math.max(0, Math.min(65535, min)));
         const normMax = Math.round(Math.max(0, Math.min(65535, max)));
-        const lut = NormalizationHelper.generateLut(settings, 16, 65535, normMin, normMax);
+        const lut = this._displayLut(settings, 16, 65535, normMin, normMax);
 
         for (let i = 0; i < width * height; i++) {
             let r = 0, g = 0, b = 0, alpha = 255;
@@ -1247,7 +1239,7 @@ export class ImageRenderer {
                 out[p] = r;
                 out[p + 1] = g;
                 out[p + 2] = b;
-                out[p + 3] = alphaFromExtraSample ? Math.round(data[idx + 3] / 257) : 255; // 65535 -> 255
+                out[p + 3] = alphaFromExtraSample ? Math.round(data[idx + 3] * alphaScale) : 255;
                 continue;
             } else if (channels === 2) {
                 // Two samples: value = data[i*2]. The second is alpha only
@@ -1263,7 +1255,7 @@ export class ImageRenderer {
                 out[p] = intensity;
                 out[p + 1] = intensity;
                 out[p + 2] = intensity;
-                out[p + 3] = alphaFromExtraSample ? (Number.isFinite(aVal) ? Math.round(aVal / 257) : 255) : 255; // 65535 -> 255
+                out[p + 3] = alphaFromExtraSample ? (Number.isFinite(aVal) ? Math.round(aVal * alphaScale) : 255) : 255;
                 continue;
             } else if (channels > 4) {
                 // Extra samples beyond the first 3 are display-ignored (but
@@ -1309,38 +1301,12 @@ export class ImageRenderer {
         // says so; see `extraSamplesAreAlpha` in types.ts. Hoisted out of
         // the pixel loop.
         const alphaFromExtraSample = options.extraSamplesAreAlpha !== false;
+        const alphaScale = 255 / (options.typeMax || 255);
         // A nodata sentinel is data the file says is absent, not a very low
         // measurement — drawing it as a dark pixel invents coverage that does
         // not exist. Defaulting to NaN makes the per-pixel test below false for
         // every file that declares none, at the cost of one comparison.
         const nodataValue = options.nodataValue ?? NaN;
-
-        if (options.rgbAs24BitGrayscale && channels >= 3) {
-            const range = max - min;
-            const invRange = range > 0 ? 1.0 / range : 0;
-
-            for (let i = 0; i < width * height; i++) {
-                const idx = i * channels;
-                const rVal = data[idx], gVal = data[idx + 1], bVal = data[idx + 2];
-                const p = i * 4;
-
-                if (!Number.isFinite(rVal) || !Number.isFinite(gVal) || !Number.isFinite(bVal)
-                    || rVal === nodataValue || gVal === nodataValue || bVal === nodataValue) {
-                    out[p] = nanColor.r; out[p + 1] = nanColor.g; out[p + 2] = nanColor.b; out[p + 3] = nanAlpha;
-                    continue;
-                }
-
-                const val24 = (rVal << 16) | (gVal << 8) | bVal;
-                const normalized = (val24 - min) * invRange;
-                const val8 = Math.round(Math.max(0, Math.min(1, normalized)) * 255);
-
-                out[p] = val8;
-                out[p + 1] = val8;
-                out[p + 2] = val8;
-                out[p + 3] = 255;
-            }
-            return new ImageData(out, width, height);
-        }
 
         if (min === 0 && max === 255) {
             // Ultra-fast path: direct copy for full range
@@ -1375,7 +1341,7 @@ export class ImageRenderer {
                     out[p] = rVal;
                     out[p + 1] = gVal;
                     out[p + 2] = bVal;
-                    out[p + 3] = alphaFromExtraSample ? data[idx + 3] : 255;
+                    out[p + 3] = alphaFromExtraSample ? Math.round(data[idx + 3] * alphaScale) : 255;
                     continue;
                 } else if (channels === 2) {
                     // Two samples: value = data[i*2]. The second is alpha only
@@ -1387,7 +1353,7 @@ export class ImageRenderer {
                         continue;
                     }
                     out[p] = out[p + 1] = out[p + 2] = value;
-                    out[p + 3] = alphaFromExtraSample ? aVal : 255;
+                    out[p + 3] = alphaFromExtraSample ? Math.round(aVal * alphaScale) : 255;
                     continue;
                 } else if (channels > 4) {
                     // Extra samples beyond the first 3 are display-ignored
@@ -1451,7 +1417,7 @@ export class ImageRenderer {
                     out[p] = r;
                     out[p + 1] = g;
                     out[p + 2] = b;
-                    out[p + 3] = alphaFromExtraSample ? data[idx + 3] : 255;
+                    out[p + 3] = alphaFromExtraSample ? Math.round(data[idx + 3] * alphaScale) : 255;
                     continue;
                 } else if (channels === 2) {
                     // Two samples: value = data[i*2]. The second is alpha only
@@ -1468,7 +1434,7 @@ export class ImageRenderer {
                     out[p] = r;
                     out[p + 1] = g;
                     out[p + 2] = b;
-                    out[p + 3] = alphaFromExtraSample ? aVal : 255;
+                    out[p + 3] = alphaFromExtraSample ? Math.round(aVal * alphaScale) : 255;
                     continue;
                 } else if (channels > 4) {
                     // Extra samples beyond the first 3 are display-ignored
@@ -1513,44 +1479,17 @@ export class ImageRenderer {
         // says so; see `extraSamplesAreAlpha` in types.ts. Hoisted out of
         // the pixel loop.
         const alphaFromExtraSample = options.extraSamplesAreAlpha !== false;
+        const alphaScale = 255 / (options.typeMax || 255);
         // A nodata sentinel is data the file says is absent, not a very low
         // measurement — drawing it as a dark pixel invents coverage that does
         // not exist. Defaulting to NaN makes the per-pixel test below false for
         // every file that declares none, at the cost of one comparison.
         const nodataValue = options.nodataValue ?? NaN;
 
-        if (options.rgbAs24BitGrayscale && channels >= 3) {
-            const range = max - min;
-            const invRange = range > 0 ? 1.0 / range : 0;
-
-            for (let i = 0; i < width * height; i++) {
-                const idx = i * channels;
-                const rVal = data[idx], gVal = data[idx + 1], bVal = data[idx + 2];
-                const p = i * 4;
-
-                if (!Number.isFinite(rVal) || !Number.isFinite(gVal) || !Number.isFinite(bVal)
-                    || rVal === nodataValue || gVal === nodataValue || bVal === nodataValue) {
-                    out[p] = nanColor.r; out[p + 1] = nanColor.g; out[p + 2] = nanColor.b; out[p + 3] = nanAlpha;
-                    continue;
-                }
-
-                const val24 = (rVal << 16) | (gVal << 8) | bVal;
-                let normalized = (val24 - min) * invRange;
-                normalized = NormalizationHelper.applyGammaAndBrightness(normalized, settings);
-                const val8 = Math.round(Math.max(0, Math.min(1, normalized)) * 255);
-
-                out[p] = val8;
-                out[p + 1] = val8;
-                out[p + 2] = val8;
-                out[p + 3] = 255;
-            }
-            return new ImageData(out, width, height);
-        }
-
         // Generate 8-bit LUT
         const normMin = Math.round(Math.max(0, Math.min(255, min)));
         const normMax = Math.round(Math.max(0, Math.min(255, max)));
-        const lut = NormalizationHelper.generateLut(settings, 8, 255, normMin, normMax);
+        const lut = this._displayLut(settings, 8, 255, normMin, normMax);
 
         for (let i = 0; i < width * height; i++) {
             let r = 0, g = 0, b = 0, alpha = 255;
@@ -1592,7 +1531,7 @@ export class ImageRenderer {
                 out[p] = r;
                 out[p + 1] = g;
                 out[p + 2] = b;
-                out[p + 3] = alphaFromExtraSample ? data[idx + 3] : 255;
+                out[p + 3] = alphaFromExtraSample ? Math.round(data[idx + 3] * alphaScale) : 255;
                 continue;
             } else if (channels === 2) {
                 // Two samples: value = data[i*2]. The second is alpha only
@@ -1610,7 +1549,7 @@ export class ImageRenderer {
                 out[p] = r;
                 out[p + 1] = g;
                 out[p + 2] = b;
-                out[p + 3] = alphaFromExtraSample ? aVal : 255;
+                out[p + 3] = alphaFromExtraSample ? Math.round(aVal * alphaScale) : 255;
                 continue;
             } else if (channels > 4) {
                 // Extra samples beyond the first 3 are display-ignored (but

@@ -45,6 +45,7 @@ export class WebImageProcessor {
     _pendingRenderData: boolean | null;
     _isInitialLoad: boolean;
     _cachedStats: Stats | undefined;
+    private _cachedStatsRgb24 = false;
     loadSignal: AbortSignal | undefined;
 
     constructor(settingsManager: SettingsManager, vscode: VsCodeApi) {
@@ -194,24 +195,23 @@ export class WebImageProcessor {
         const settings = this.settingsManager.settings;
         const isGammaMode = settings.normalization?.gammaMode || false;
         const isIdentity = NormalizationHelper.isIdentityTransformation(settings);
-        const rgbAs24BitMode = settings.rgbAs24BitGrayscale && channels >= 3;
+        const rgbAs24BitMode = !!settings.rgbAs24BitGrayscale && channels >= 3;
 
         // Zero-copy fast path
         if (originalImageData && isGammaMode && isIdentity && !rgbAs24BitMode) {
             return originalImageData;
         }
 
-        let stats = this._cachedStats;
-        if (!stats && !isGammaMode) {
-            stats = ImageStatsCalculator.calculateIntegerStats(data, width, height, channels);
+        let stats = this._cachedStatsRgb24 === rgbAs24BitMode ? this._cachedStats : undefined;
+        if (!stats && NormalizationHelper.needsStats(settings)) {
+            stats = ImageStatsCalculator.calculateIntegerStats(data, width, height, channels, rgbAs24BitMode);
+            this._cachedStatsRgb24 = rgbAs24BitMode;
             this._cachedStats = stats;
             if (this.vscode) {
                 this.vscode.postMessage({ type: 'stats', value: stats });
             }
         }
-        if (isGammaMode && !stats) {
-            stats = { min: 0, max: 255 };
-        }
+
 
         return ImageRenderer.render(
             data,
@@ -221,7 +221,7 @@ export class WebImageProcessor {
             false, // isFloat
             stats,
             settings,
-            { rgbAs24BitGrayscale: rgbAs24BitMode, typeMax: 255 }
+            { rgbAs24BitGrayscale: rgbAs24BitMode }
         );
     }
 

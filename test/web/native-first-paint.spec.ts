@@ -182,6 +182,16 @@ test('packed PNGs keep odd-width rows and original grayscale values', async ({ p
       const pixel = (await request(page, 'pixel', { x, y })).result;
       expect(pixel.values).toEqual(trns ? [value, value === 1 ? 0 : max] : [value]);
     }
+    if (trns) {
+      await request(page, 'display', { settings: { gamma: { in: 1, out: 2.2 } } });
+      const alpha = await page.locator('body > canvas:not(.measure-overlay):visible').first().evaluate((canvas: HTMLCanvasElement) => {
+        const ctx = document.createElement('canvas').getContext('2d')!;
+        ctx.drawImage(canvas, 0, 0);
+        const rgba = ctx.getImageData(0, 0, 4, 1).data;
+        return [rgba[3], rgba[7], rgba[11], rgba[15]];
+      });
+      expect(alpha).toEqual([255, 0, 255, 255]);
+    }
   }
 });
 

@@ -5085,7 +5085,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					void updatePyramidSceneTiles();
 					return;
 				}
-				_pyramidScene?.clearTiles();
+				if (_pyramidScene) {
+					// A pending region may have been rendered with the old transfer
+					// function. Keep its samples, but never commit its old colours.
+					invalidatePyramidViewport();
+					_pyramidScene.clearTiles();
+					_pyramidPatchRegion = null;
+					_levelRefineRequestedAt = performance.now();
+				}
 			}
 			const newImageData = await processor.renderWithSettings({
 				collectHistogram: histogramOverlay.getVisibility(),
