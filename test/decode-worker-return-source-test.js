@@ -104,6 +104,62 @@ async function main() {
 				assert.ok(Buffer.from(response.sourceBuffer).equals(Buffer.from(original)), `${file}: returned source differs from the input`);
 			}
 		}
+		// A valid TIFF may begin its raster between native word boundaries.
+		// Include a noncanonical NaN payload, negative zero and a short tail.
+		for (const bits of [16, 32]) {
+			for (let pad = 1; pad < bits / 8; pad++) {
+				const offset = 160 + pad;
+				const size = bits / 8;
+				const original = Buffer.alloc(offset + 20 * size);
+				rawStrips(0).copy(original, 0, 0, 118);
+				original.writeUInt32LE(136, 10 + 5 * 12 + 8);
+				original.writeUInt32LE(148, 10 + 8 * 12 + 8);
+				original.writeUInt16LE(bits, 10 + 2 * 12 + 8);
+				original.writeUInt16LE(10, 8);
+				const tag = 10 + 9 * 12;
+				original.writeUInt16LE(339, tag);
+				original.writeUInt16LE(3, tag + 2);
+				original.writeUInt32LE(1, tag + 4);
+				original.writeUInt16LE(bits === 32 ? 3 : 1, tag + 8);
+				[8, 8, 4].forEach((count, i) => {
+					original.writeUInt32LE(offset + i * 8 * size, 136 + i * 4);
+					original.writeUInt32LE(count * size, 148 + i * 4);
+				});
+				for (let i = 0; i < 20; i++) {
+					if (bits === 16) original.writeUInt16LE(i * 3011, offset + i * size);
+					else original.writeUInt32LE([0x7fc01234, 0x80000000, 0x40000000, 0xbf800000][i % 4], offset + i * size);
+				}
+				const expected = Buffer.from(original.subarray(offset));
+				for (const bigEndian of [false, true]) {
+					if (bigEndian) {
+						original.write('MM');
+						original.subarray(2, 4).swap16();
+						original.subarray(4, 8).swap32();
+						original.subarray(8, 10).swap16();
+						for (let pos = 10; pos < 130; pos += 12) {
+							const short = original.readUInt16LE(pos + 2) === 3;
+							original.subarray(pos, pos + 4).swap16();
+							original.subarray(pos + 4, pos + 8).swap32();
+							const field = original.subarray(pos + 8, pos + 12);
+							if (short) field.swap16(); else field.swap32();
+						}
+						original.subarray(136, 160).swap32();
+						if (bits === 16) original.subarray(offset).swap16();
+						else original.subarray(offset).swap32();
+					}
+					const buffer = Uint8Array.from(original).buffer;
+					const response = await request(worker, {
+						id: id++, format: 'tiff', buffer, options: { preferParallelTiff: true, returnSource: true },
+					}, [buffer]);
+					assert.ok(response.ok, response.error);
+					assert.match(response.result.decodedWith, bigEndian ? /byte swap/ : /aligned copy/);
+					assert.deepEqual(Buffer.from(response.sourceBuffer), original);
+					assert.deepEqual(Buffer.from(response.result.data.buffer), expected);
+					assert.equal(response.result.rasters[0].buffer, response.result.data.buffer);
+				}
+			}
+		}
+
 		// Compare worker responses including all metadata and typed samples.
 		// Disabling speculative routing forces the ordinary Rust decoder.
 		for (const [file, direct] of [

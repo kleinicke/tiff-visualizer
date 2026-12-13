@@ -87,6 +87,24 @@ for (const newline of ['\n', '\r\n']) {
 	}
 }
 
+// Exercise the JS byte swap at each alignment, including an odd
+// last sample and a payload that begins between native word boundaries.
+for (const magic of ['P5', 'P6']) {
+	for (let width = 1; width <= 24; width++) {
+		const samples = width * (magic === 'P6' ? 3 : 1);
+		const values = Uint16Array.from({ length: samples }, (_, i) => (i * 40009 + 0xff0a) & 65535);
+		const payload = Buffer.alloc(samples * 2);
+		values.forEach((value, i) => payload.writeUInt16BE(value, i * 2));
+		for (let pad = 0; pad < 4; pad++) {
+			const header = Buffer.from([magic, '#' + 'x'.repeat(pad), width + ' 1', '65535', ''].join('\n'));
+			const buffer = bufferToArrayBuffer(Buffer.concat([header, payload]));
+			const image = decodeBinaryNetpbmFast(buffer);
+			assert.deepEqual(image.data, values);
+			assert.equal(image.data.buffer, buffer);
+		}
+	}
+}
+
 const lazyStatsCase = listCases().find(testCase => testCase.id === 'npy-dtype-le-f4');
 assert.ok(lazyStatsCase, 'Expected native float32 NPY fixture');
 const lazyStatsDecoded = decodeNativeNpyFast(bufferToArrayBuffer(lazyStatsCase.bytes), false);
@@ -211,6 +229,21 @@ for (let trial = 0; trial < 2000; trial++) {
 		];
 		for (const tiffWasmModule of [undefined, module]) {
 			assert.equal((await send({ type: 'init', tiffWasmModule })).type, 'ready');
+			// Cross the WASM chunk boundary at both even and odd raster offsets.
+			for (const magic of ['P5', 'P6']) {
+				const width = 262145;
+				const payload = Buffer.alloc(width * (magic === 'P6' ? 6 : 2));
+				for (let i = 0; i < payload.length; i++) payload[i] = (i * 37 + (i >>> 16)) & 255;
+				for (const pad of ['', 'x']) {
+					const header = Buffer.from([magic, '#' + pad, width + ' 1', '65535', ''].join('\n'));
+					const buffer = bufferToArrayBuffer(Buffer.concat([header, payload]));
+					const reply = await send({ id: 2, format: 'ppm', buffer });
+					assert.ok(reply.ok, reply.error);
+					assert.equal(reply.result.decodeTimings[0].name, tiffWasmModule ? 'decode-ppm-wasm-swap' : 'decode-ppm-js-zero-copy');
+					const { data } = reply.result;
+					assert.deepEqual(Buffer.from(data.buffer, data.byteOffset, data.byteLength).swap16(), payload);
+				}
+			}
 			for (const bytes of cases) {
 				const expected = decodeNativeNpyFast(bufferToArrayBuffer(bytes), true, true);
 				const reply = await send({ id: 1, format: 'npy', buffer: bufferToArrayBuffer(bytes),

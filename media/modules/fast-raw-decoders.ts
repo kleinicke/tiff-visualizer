@@ -1,4 +1,4 @@
-"use strict";
+import { swapSamples, type SwapBytes } from './swap-samples.js';
 
 import { finiteRange as integerRange } from './finite-range.js';
 
@@ -37,7 +37,7 @@ function netpbmTokens(bytes: Uint8Array): { tokens: string[], rasterOffset: numb
 	return { tokens, rasterOffset: offset };
 }
 
-export function decodeBinaryNetpbmFast(buffer: ArrayBuffer) {
+export function decodeBinaryNetpbmFast(buffer: ArrayBuffer, swap?: SwapBytes) {
 	if (!IS_LITTLE_ENDIAN) return null;
 	const started = performance.now();
 	const bytes = new Uint8Array(buffer);
@@ -60,6 +60,13 @@ export function decodeBinaryNetpbmFast(buffer: ArrayBuffer) {
 	let data: Uint8Array | Uint16Array;
 	if (bytesPerSample === 1) {
 		data = bytes.subarray(rasterOffset, rasterOffset + rasterBytes);
+	} else if (swap) {
+		// NetPBM transfers ownership of this buffer. Only an odd byte
+		// offset requires moving samples before creating the final view.
+		const aligned = rasterOffset % 2 === 0 ? rasterOffset : 0;
+		if (aligned === 0) bytes.copyWithin(0, rasterOffset, rasterOffset + rasterBytes);
+		swapSamples(bytes.subarray(aligned, aligned + rasterBytes), 2, swap);
+		data = new Uint16Array(buffer, aligned, samples);
 	} else {
 		// Swap two big-endian samples per word. Only move the raster when
 		// the header ends between 32-bit words.
@@ -89,7 +96,7 @@ export function decodeBinaryNetpbmFast(buffer: ArrayBuffer) {
 		stats: undefined as { min: number, max: number } | undefined,
 		formatLabel: magic === 'P6' ? 'PPM (Binary)' : 'PGM (Binary)',
 		decodedWith: 'javascript-zero-copy (worker)',
-		decodeTimings: [{ name: 'decode-ppm-js-zero-copy', durationMs: performance.now() - started }],
+		decodeTimings: [{ name: swap && bytesPerSample === 2 ? 'decode-ppm-wasm-swap' : 'decode-ppm-js-zero-copy', durationMs: performance.now() - started }],
 	};
 }
 

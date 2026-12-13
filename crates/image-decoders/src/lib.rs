@@ -41,6 +41,30 @@ mod time;
 pub use formats::tiff::region::{TiffRegion, TiffRegionResult, TiffRegionSource};
 pub use pipeline::stats;
 
+/// Reverse each complete sample without interpreting floating-point bits.
+/// Fixed-width chunks allow vector shuffles for the common raster layouts.
+pub fn swap_sample_bytes(data: &mut [u8], width: usize) {
+    match width {
+        0 | 1 => {}
+        2 => data
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .for_each(|word| word.reverse()),
+        4 => data
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .for_each(|word| word.reverse()),
+        8 => data
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .for_each(|word| word.reverse()),
+        _ => data.chunks_exact_mut(width).for_each(<[u8]>::reverse),
+    }
+}
+
 #[cfg(feature = "czi")]
 use formats::czi::{
     czi_header_json, czi_layout_json, czi_region_plan_json, decode_czi_impl, decode_czi_region_impl,
@@ -2270,9 +2294,7 @@ pub fn decode_tiff_strip_range_raw(
     // Predictor 3 already yields little-endian samples.
     let big_endian = plan.predictor != 3 && !plan.little_endian;
     if big_endian && bytes_per_sample > 1 {
-        for sample in raster.chunks_exact_mut(bytes_per_sample) {
-            sample.reverse();
-        }
+        swap_sample_bytes(&mut raster, bytes_per_sample);
     }
     if plan.photometric_interpretation == 5 {
         raster = formats::tiff::convert_cmyk_u8_to_rgb(raster, plan.channels).0;

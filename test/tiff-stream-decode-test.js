@@ -75,7 +75,7 @@ function makeStream(file, chunk, failAt = Infinity) {
 }
 
 /** Chunky Deflate RGB or uncompressed scalar float32 with a short last strip. */
-function largeFloatTiff(width, height, scalar = false) {
+function largeFloatTiff(width, height, scalar = false, gap = 0) {
 	const channels = scalar ? 1 : 3;
 	const zlib = require('node:zlib');
 	const rowsPerStrip = 16;
@@ -96,7 +96,7 @@ function largeFloatTiff(width, height, scalar = false) {
 	const extraStart = 8 + ifdSize;
 	const bitsAt = extraStart, formatAt = bitsAt + 6, offsetsAt = formatAt + 6, countsAt = offsetsAt + strips.length * 4;
 	let dataAt = countsAt + strips.length * 4;
-	const total = dataAt + strips.reduce((sum, strip) => sum + strip.length, 0);
+	const total = dataAt + strips.reduce((sum, strip) => sum + strip.length + gap, 0);
 	const out = Buffer.alloc(total);
 	out.write('II', 0); out.writeUInt16LE(42, 2); out.writeUInt32LE(8, 4);
 	out.writeUInt16LE(tags.length, 8);
@@ -113,7 +113,7 @@ function largeFloatTiff(width, height, scalar = false) {
 		out.writeUInt32LE(dataAt, offsetsAt + i * 4);
 		out.writeUInt32LE(strip.length, countsAt + i * 4);
 		strip.copy(out, dataAt);
-		dataAt += strip.length;
+		dataAt += strip.length + gap;
 	});
 	return new Uint8Array(out.buffer, out.byteOffset, out.length);
 }
@@ -217,10 +217,22 @@ async function main() {
 		}
 	}
 
+	// Contiguous big-endian data needs a stable source and a separate
+	// native result. Compare across the conversion chunk boundary.
+	{
+		const { bytes, sample, width, height } = require('./lib/wide-tiff').wideTiff(16, false, false, 1023, 333);
+		const original = Uint8Array.from(bytes);
+		const result = await decodeCompleteTiffStrips(original.buffer, original, wasm);
+		assert.equal(result.decodedWith, 'TIFF byte swap');
+		assert.deepEqual(original, Uint8Array.from(bytes));
+		assert.deepEqual(result.data, Uint16Array.from({ length: width * height }, (_, i) => sample(i % width, Math.floor(i / width))));
+	}
+
 	// Packed float bands must preserve the exact samples (including signed
 	// zero) and exclude NaN and infinities from the display range.
 	{
-		const raw = largeFloatTiff(2048, 1025, true);
+		// Leave gaps between strips so this still exercises the stream pool.
+		const raw = largeFloatTiff(2048, 1025, true, 2);
 		const decoded = wasm.decode_tiff(raw);
 		const expected = decoded.take_data_as_f32();
 		decoded.free();

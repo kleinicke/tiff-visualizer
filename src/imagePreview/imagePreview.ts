@@ -1453,10 +1453,10 @@ export class ImagePreview extends MediaPreview {
 			const display = this._manager.appStateManager.getSettingsForFormat(format);
 			return needsStats(display) && !display.rgbAs24BitGrayscale;
 		}) : null;
-		// The scalar scan pays back WASM startup only on larger arrays.
+		// Only large PPM byte swaps and NumPy range scans warm up optional WASM.
 		// Header parsing and transferring samples never require the module.
-		const warmNpyRange = pushedSourceBytes >= 16 * 1024 * 1024 && typeof speculativeStats !== 'boolean'
-			&& (speculativeStats.float || speculativeStats.uint);
+		const warmRawWasm = pushedSourceBytes >= 16 * 1024 * 1024 && (speculativeDecodeFormat === 'ppm'
+			|| (typeof speculativeStats !== 'boolean' && (speculativeStats.float || speculativeStats.uint)));
 		const decoderWarmupScript = warmSourceRead ? /* html */`
 	<script nonce="${nonce}">
 		(function () {
@@ -1617,7 +1617,7 @@ export class ImagePreview extends MediaPreview {
 			})` : 'null'};
 			// Layered documents use it too: embedded PNGs decode in Rust on their
 			// worker, and a PSD composite on the strip pool.
-			const wasmResourcePromise = ${warmGeneralDecoder || isLayeredDocument || warmNpyRange ? `fetch(${JSON.stringify(wasmUri.toString())}).then(response => {
+			const wasmResourcePromise = ${warmGeneralDecoder || isLayeredDocument || warmRawWasm ? `fetch(${JSON.stringify(wasmUri.toString())}).then(response => {
 				if (!response.ok) throw new Error('decoder WASM warmup failed');
 				return { compileResponse: response.clone(), bytesResponse: response };
 			})` : 'null'};
@@ -1641,7 +1641,7 @@ export class ImagePreview extends MediaPreview {
 			]).then(async ([source, wasmModule]) => {
 				// A transferable compiled module is sufficient. Read and copy the
 				// 3 MB payload only on the compile fallback path.
-				const wasmBytes = !wasmModule && getWasmBytes && !${warmNpyRange} ? await getWasmBytes() : null;
+				const wasmBytes = !wasmModule && getWasmBytes && !${warmRawWasm} ? await getWasmBytes() : null;
 				return new Promise((resolve, reject) => {
 				const blobUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
 				const worker = ${warmFastRawDecoder ? 'new Worker(blobUrl)' : `new Worker(blobUrl, { type: 'module' })`};

@@ -1,3 +1,5 @@
+import { swapSamples, type SwapBytes } from './swap-samples.js';
+
 /** Ordinary integer RGB has no independently selectable data bands or alpha.
  * Keep only the interleaved buffer shared by rendering and sample consumers. */
 export function isPackedTiffRgb(channels: number, photo: number, format: number, bits: number) {
@@ -6,14 +8,15 @@ export function isPackedTiffRgb(channels: number, photo: number, format: number,
 
 /**
  * A contiguous grayscale or RGB raster can stay in the transferred source. Rust still
- * validates the TIFF layout and provides all tags. Only accept byte-for-byte
- * native strips, including a possibly shorter final strip. Byte-addressed
- * preview bands can start unaligned. A direct typed-array view cannot.
+ * validates the TIFF layout and provides all tags. Only accept tightly packed
+ * strips, including a possibly shorter final strip. Byte-addressed
+ * preview bands can start anywhere. Whole rasters use one aligned copy if
+ * the first sample starts between typed-array boundaries or needs a byte swap.
  */
-export function nativeTiffLayout(plan: any, sourceLength: number, mode: 'view' | 'bands' = 'view') {
+export function nativeTiffLayout(plan: any, sourceLength: number, allowSwap = false) {
 	if (!plan || plan.compression !== 1 || plan.predictor !== 1 || plan.tile_width
 		|| plan.orientation !== 1 || plan.planar_configuration !== 1
-		|| !plan.little_endian
+		|| (!plan.little_endian && !allowSwap)
 		|| new Uint8Array(Uint16Array.of(1).buffer)[0] !== 1) { return null; }
 	const bits = plan.bits_per_sample;
 	const format = plan.sample_format;
@@ -31,7 +34,7 @@ export function nativeTiffLayout(plan: any, sourceLength: number, mode: 'view' |
 	const length = width * height * channels;
 	const byteLength = length * Carrier.BYTES_PER_ELEMENT;
 	if (!width || !height || !rows || !Number.isSafeInteger(byteLength)
-		|| !Number.isSafeInteger(first) || first < 0 || (mode === 'view' && first % Carrier.BYTES_PER_ELEMENT)
+		|| !Number.isSafeInteger(first) || first < 0
 		|| first + byteLength > sourceLength || offsets.length !== Math.ceil(height / rows)
 		|| counts.length !== offsets.length) { return null; }
 	const rowBytes = width * channels * Carrier.BYTES_PER_ELEMENT;
@@ -45,14 +48,23 @@ export function nativeTiffLayout(plan: any, sourceLength: number, mode: 'view' |
 export function nativeTiffRaster(
 	buffer: ArrayBuffer, metadata: Uint8Array, plan: any,
 	readTags: (bytes: Uint8Array) => any, started: number,
+	swap?: SwapBytes,
 ) {
-	const layout = nativeTiffLayout(plan, buffer.byteLength);
+	const layout = nativeTiffLayout(plan, buffer.byteLength, !!swap);
 	if (!layout) { return null; }
 	const { Carrier, width, height, channels, photo, bits, format, first, length, byteLength, rows, counts } = layout;
 	const tags = readTags(metadata);
 	try {
 		if (tags.page_count !== 1 || tags.photometric_interpretation !== photo) { return null; }
-		const data = new Carrier(buffer, first, length);
+		// Do not slide pixels down over the header. Navigation and metadata
+		// consumers still expect the exact source file after worker transfer.
+		const swapWidth = !plan.little_endian && bits > 8 ? bits / 8 : 0;
+		const aligned = !swapWidth && first % Carrier.BYTES_PER_ELEMENT === 0;
+		const data = aligned ? new Carrier(buffer, first, length)
+			: new Carrier(buffer.slice(first, first + byteLength));
+		if (swapWidth === 2 || swapWidth === 4) {
+			swapSamples(new Uint8Array(data.buffer), swapWidth, swap!);
+		}
 		return {
 			pageIndex: 0, pageCount: 1, width, height, channels,
 			bitsPerSample: bits, sampleFormat: format, sampleKind: bits === 8 ? 1 : bits === 16 ? 3 : 0,
@@ -62,8 +74,8 @@ export function nativeTiffRaster(
 			directDecode: true, data, rasters: channels === 1 ? [data] : [], min: NaN, max: NaN,
 			allTagsJson: tags.all_tags_json, omeXml: tags.ome_xml || undefined,
 			geoJson: tags.geo_json || undefined, pageDirectoryJson: tags.page_directory_json || undefined,
-			decodedWith: 'native TIFF view',
-			decodeTimings: [{ name: 'decode-tiff-native-view', durationMs: performance.now() - started }],
+			decodedWith: aligned ? 'native TIFF view' : swapWidth ? 'TIFF byte swap' : 'native TIFF aligned copy',
+			decodeTimings: [{ name: aligned ? 'decode-tiff-native-view' : swapWidth ? 'decode-tiff-byte-swap' : 'decode-tiff-aligned-copy', durationMs: performance.now() - started }],
 		};
 	} finally { tags.free(); }
 }

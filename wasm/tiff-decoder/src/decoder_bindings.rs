@@ -1904,3 +1904,9 @@ pub fn decode_numpy_selected(data: &[u8], options_json: &str) -> Result<DecodedA
         .map(Into::into)
         .map_err(js_error)
 }
+
+/// Swap byte order in a bounded chunk of TIFF or NetPBM samples.
+#[wasm_bindgen]
+pub fn swap_sample_bytes(data: &mut [u8], width: usize) {
+    core::swap_sample_bytes(data, width);
+}

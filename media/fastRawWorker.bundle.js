@@ -1,5 +1,13 @@
 "use strict";
 (() => {
+  // media/modules/swap-samples.ts
+  function swapSamples(bytes, width, swap) {
+    const chunk = 512 * 1024;
+    for (let start = 0; start < bytes.length; start += chunk) {
+      swap(bytes.subarray(start, start + chunk), width);
+    }
+  }
+
   // media/modules/finite-range.ts
   var EMPTY = () => ({ min: Infinity, max: -Infinity });
   function rangeUint8(raster, nodata) {
@@ -131,7 +139,7 @@
     else return null;
     return { tokens, rasterOffset: offset };
   }
-  function decodeBinaryNetpbmFast(buffer) {
+  function decodeBinaryNetpbmFast(buffer, swap) {
     if (!IS_LITTLE_ENDIAN) return null;
     const started = performance.now();
     const bytes = new Uint8Array(buffer);
@@ -153,6 +161,11 @@
     let data;
     if (bytesPerSample === 1) {
       data = bytes.subarray(rasterOffset, rasterOffset + rasterBytes);
+    } else if (swap) {
+      const aligned = rasterOffset % 2 === 0 ? rasterOffset : 0;
+      if (aligned === 0) bytes.copyWithin(0, rasterOffset, rasterOffset + rasterBytes);
+      swapSamples(bytes.subarray(aligned, aligned + rasterBytes), 2, swap);
+      data = new Uint16Array(buffer, aligned, samples);
     } else {
       const aligned = rasterOffset % 4 === 0 ? rasterOffset : 0;
       if (aligned === 0) {
@@ -185,7 +198,7 @@
       stats: void 0,
       formatLabel: magic === "P6" ? "PPM (Binary)" : "PGM (Binary)",
       decodedWith: "javascript-zero-copy (worker)",
-      decodeTimings: [{ name: "decode-ppm-js-zero-copy", durationMs: performance.now() - started }]
+      decodeTimings: [{ name: swap && bytesPerSample === 2 ? "decode-ppm-wasm-swap" : "decode-ppm-js-zero-copy", durationMs: performance.now() - started }]
     };
   }
   function parseNpyHeader(buffer) {
@@ -541,6 +554,10 @@
     }
     return cachedUint8ArrayMemory0;
   }
+  function getArrayU8FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
+  }
   var cachedTextDecoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: true });
   cachedTextDecoder.decode();
   var MAX_SAFARI_DECODE_BYTES = 2146435072;
@@ -568,10 +585,6 @@
   function getArrayU16FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getUint16ArrayMemory0().subarray(ptr / 2, ptr / 2 + len);
-  }
-  function getArrayU8FromWasm0(ptr, len) {
-    ptr = ptr >>> 0;
-    return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
   }
   var cachedFloat32ArrayMemory0 = null;
   function getFloat32ArrayMemory0() {
@@ -709,6 +722,11 @@
     getFloat64ArrayMemory0().set(arg, ptr / 8);
     WASM_VECTOR_LEN = arg.length;
     return ptr;
+  }
+  function swap_sample_bytes(data, width) {
+    var ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    var len0 = WASM_VECTOR_LEN;
+    wasm.swap_sample_bytes(ptr0, len0, data, width);
   }
   function getArrayU32FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
@@ -3713,6 +3731,9 @@
   function __wbg_get_imports() {
     const imports = {};
     imports.wbg = {};
+    imports.wbg.__wbg___wbindgen_copy_to_typed_array_33fbd71146904370 = function(arg0, arg1, arg2) {
+      new Uint8Array(arg2.buffer, arg2.byteOffset, arg2.byteLength).set(getArrayU8FromWasm0(arg0, arg1));
+    };
     imports.wbg.__wbg___wbindgen_throw_b855445ff6a94295 = function(arg0, arg1) {
       throw new Error(getStringFromWasm0(arg0, arg1));
     };
@@ -3857,14 +3878,14 @@
   }
 
   // media/fast-raw-worker.ts
-  var rangeReady = false;
+  var wasmReady = false;
   self.onmessage = (event) => {
     const message = event.data;
     if (message.type === "init") {
       if (message.tiffWasmModule || message.tiffWasmBuffer) {
         try {
           initSync({ module: message.tiffWasmModule || message.tiffWasmBuffer });
-          rangeReady = true;
+          wasmReady = true;
         } catch {
         }
       }
@@ -3878,7 +3899,7 @@
         self.postMessage({ id, ok: true, result: result2 }, [result2.data.buffer]);
         return;
       }
-      const result = format === "ppm" ? decodeBinaryNetpbmFast(buffer) : format === "npy" ? decodeNativeNpyFast(buffer, options?.computeStats ?? true, options?.numpyDataset === true, rangeReady ? scalarRange : void 0) : format === "pfm" ? decodeNativePfmFast(buffer) : null;
+      const result = format === "ppm" ? decodeBinaryNetpbmFast(buffer, wasmReady ? swap_sample_bytes : void 0) : format === "npy" ? decodeNativeNpyFast(buffer, options?.computeStats ?? true, options?.numpyDataset === true, wasmReady ? scalarRange : void 0) : format === "pfm" ? decodeNativePfmFast(buffer) : null;
       if (!result) {
         self.postMessage({ id, ok: false, error: "fast path unsupported", buffer }, [buffer]);
         return;

@@ -85,7 +85,7 @@ async function preview(fd: number, size: number) {
 	const end = prefix.tailOffset || size;
 	let sampled;
 	try {
-		const raw = nativeTiffLayout(plan, size, 'bands');
+		const raw = nativeTiffLayout(plan, size);
 		if (raw?.channels === 1) {
 			if (raw.first < start || raw.first + raw.byteLength > end) { return null; }
 			let band = new Uint8Array(0);

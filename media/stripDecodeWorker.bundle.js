@@ -7,6 +7,10 @@ function getUint8ArrayMemory0() {
   }
   return cachedUint8ArrayMemory0;
 }
+function getArrayU8FromWasm0(ptr, len) {
+  ptr = ptr >>> 0;
+  return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
+}
 var cachedTextDecoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: true });
 cachedTextDecoder.decode();
 var MAX_SAFARI_DECODE_BYTES = 2146435072;
@@ -34,10 +38,6 @@ function getUint16ArrayMemory0() {
 function getArrayU16FromWasm0(ptr, len) {
   ptr = ptr >>> 0;
   return getUint16ArrayMemory0().subarray(ptr / 2, ptr / 2 + len);
-}
-function getArrayU8FromWasm0(ptr, len) {
-  ptr = ptr >>> 0;
-  return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
 }
 var cachedFloat32ArrayMemory0 = null;
 function getFloat32ArrayMemory0() {
@@ -3270,6 +3270,9 @@ async function __wbg_load(module, imports) {
 function __wbg_get_imports() {
   const imports = {};
   imports.wbg = {};
+  imports.wbg.__wbg___wbindgen_copy_to_typed_array_33fbd71146904370 = function(arg0, arg1, arg2) {
+    new Uint8Array(arg2.buffer, arg2.byteOffset, arg2.byteLength).set(getArrayU8FromWasm0(arg0, arg1));
+  };
   imports.wbg.__wbg___wbindgen_throw_b855445ff6a94295 = function(arg0, arg1) {
     throw new Error(getStringFromWasm0(arg0, arg1));
   };

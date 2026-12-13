@@ -690,7 +690,7 @@ export async function tryParallelTiffPreview(
 		} catch { return null; }
 		if (!header) { return null; }
 		if (plan.compression === 1 && typeof wasm.decode_tiff_preview_range === 'function') {
-			const raw = nativeTiffLayout(plan, stream?.total ?? bytes.byteLength, 'bands');
+			const raw = nativeTiffLayout(plan, stream?.total ?? bytes.byteLength);
 			if (raw?.channels === 1) {
 				return await decodeRawPreview(buffer, bytes, plan, raw, header, wasm, reduction, planStart, stream, onDispatched);
 			}
@@ -1161,7 +1161,7 @@ export async function decodeCompleteTiffStrips(buffer: ArrayBuffer, metadata: Ui
 	const plan = wasm.tiff_float_strip_plan?.(metadata);
 	if (!plan) { return null; }
 	try {
-		const native = nativeTiffRaster(buffer, metadata, plan, wasm.tiff_strip_metadata, started);
+		const native = nativeTiffRaster(buffer, metadata, plan, wasm.tiff_strip_metadata, started, wasm.swap_sample_bytes);
 		if (native || !shouldUseParallelTiffPlan(plan, buffer.byteLength)) { return native; }
 		return await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started);
 	} finally { plan.free(); }
@@ -1185,7 +1185,7 @@ export async function tryStripParallelDecode(
 		if (!shouldUseParallelTiffPlan(plan, stream?.total ?? bytes.byteLength)) { return null; }
 		// Defer contiguous native data until the complete file has a stable
 		// owner. A view created here could detach during bootstrap transfer.
-		if (stream && nativeTiffLayout(plan, stream.total)) { return null; }
+		if (stream && nativeTiffLayout(plan, stream.total, !!wasm.swap_sample_bytes)) { return null; }
 		return await decodeStripPlan(bytes, metadata, wasm, plan, planStart, stream, onDispatched);
 	} finally { plan.free(); }
 }

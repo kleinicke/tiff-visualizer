@@ -286,8 +286,8 @@ pub(crate) fn decode_ppm_impl(
 /// checked `offset + raster_bytes <= data.len()`.
 fn be_u16_raster_to_native_in_place(data: &mut [u8], offset: usize, raster_bytes: usize) {
     data.copy_within(offset..offset + raster_bytes, 0);
-    for chunk in data[..raster_bytes].as_chunks_mut::<2>().0 {
-        *chunk = u16::from_be_bytes(*chunk).to_ne_bytes();
+    if cfg!(target_endian = "little") {
+        crate::swap_sample_bytes(&mut data[..raster_bytes], 2);
     }
 }
 

@@ -13,6 +13,7 @@ declare module '*/wasm/tiff-wasm.js' {
     const initTiffWasm: any;
     export default initTiffWasm;
     export function initSync(input: { module: WebAssembly.Module | ArrayBuffer }): unknown;
+    export function swap_sample_bytes(data: Uint8Array, width: number): void;
     export function scalar_range_f32(data: Float32Array): Float64Array;
     export function scalar_range_u16(data: Uint16Array): Float64Array;
     export function scalar_range_u8(data: Uint8Array): Float64Array;
