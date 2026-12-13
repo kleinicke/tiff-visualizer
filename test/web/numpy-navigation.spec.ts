@@ -335,3 +335,37 @@ test('German defaults move plane sliders without Shift and US hints retain symbo
   await navigationKey(page, '>', 'Period', { shiftKey: true });
   await expect.poll(() => pixel(page)).toEqual([100]);
 });
+
+test('switching files cancels a pending local read and keeps the replacement samples', async ({ page }) => {
+  await page.addInitScript(() => {
+    const NativeReader = FileReader;
+    (window as any).localReads = [];
+    window.FileReader = class extends NativeReader {
+      private held = false;
+      readAsArrayBuffer(blob: Blob) {
+        if (blob instanceof File) {
+          (window as any).localReads.push(blob.name);
+          if (blob.name === 'held.npy') { this.held = true; return; }
+        }
+        super.readAsArrayBuffer(blob);
+      }
+      abort() {
+        if (!this.held) { super.abort(); return; }
+        (window as any).localReads.push('cancelled');
+        this.dispatchEvent(new ProgressEvent('abort'));
+        this.dispatchEvent(new ProgressEvent('loadend'));
+      }
+    };
+  });
+  await page.goto('/');
+  const input = page.locator('#web-file-input');
+  await input.setInputFiles({ name: 'held.npy', mimeType: 'application/octet-stream',
+    buffer: npy([3, 5], { value: () => 99 }) });
+  const reads = () => page.evaluate(() => (window as any).localReads);
+  await expect.poll(reads).toEqual(['held.npy']);
+  await input.setInputFiles({ name: 'next.npy', mimeType: 'application/octet-stream',
+    buffer: npy([4, 6], { value: () => -17.25 }) });
+  await expect(page.locator('#web-status-size')).toHaveText('6x4');
+  await expect.poll(reads).toEqual(['held.npy', 'cancelled', 'next.npy']);
+  await expect.poll(() => pixel(page)).toEqual([-17.25]);
+});

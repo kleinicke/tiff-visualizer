@@ -1,5 +1,7 @@
 "use strict";
 
+import { sharedTiffModule } from './shared-tiff-module.js';
+
 import { parseAllTagsJson, TagEntry } from './tiff-tag-utils.js';
 // Imported STATICALLY, exactly as media/decode-worker.ts does it, so esbuild
 // inlines the wasm-pack glue into the bundle. That matters for how the glue
@@ -46,18 +48,7 @@ async function initWasm(): Promise<any> {
 
     wasmInitPromise = (async () => {
         try {
-			// Code-split processor chunks live under media/chunks/, so allowing the
-			// wasm-pack glue to resolve its default URL relative to import.meta.url
-			// would incorrectly request media/chunks/wasm/. Prefer the module already
-			// compiled by the tiny VS Code bootstrap; the standalone web build uses
-			// the explicit asset URL instead.
-			const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup as {
-				wasmModulePromise?: Promise<WebAssembly.Module>;
-			} | undefined;
-			let initInput: WebAssembly.Module | ArrayBuffer | undefined;
-			if (warmup?.wasmModulePromise) {
-				try { initInput = await warmup.wasmModulePromise; } catch { /* use explicit asset */ }
-			}
+			let initInput: WebAssembly.Module | ArrayBuffer | undefined = await sharedTiffModule() ?? undefined;
 			if (!initInput) {
 				const wasmUrl = (globalThis as any).__tiffVisualizerVendorAssets?.wasm;
 				if (wasmUrl) {
@@ -66,7 +57,7 @@ async function initWasm(): Promise<any> {
 					initInput = await response.arrayBuffer();
 				}
 			}
-			await initTiffWasm(initInput);
+			await initTiffWasm(initInput ? { module_or_path: initInput } : undefined);
             // These decode_*_fast entries back the main-thread decode path
             // in `main-thread-decode.ts`, taken when the decode worker is
             // unavailable. They share this one cached module instance rather

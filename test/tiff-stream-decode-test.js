@@ -139,7 +139,7 @@ async function main() {
 	global.__tiffVisualizerDecoderWarmup = { wasmModulePromise: Promise.resolve(module) };
 	const wasm = await import('../media/wasm/tiff-wasm.js');
 	await wasm.default({ module_or_path: module });
-	const { tiffFirstIfdPrefix, tiffMetadataBytes, readResponseAsStream } = await import('../out/media/modules/tiff-stream-prefix.js');
+	const { tiffFirstIfdPrefix, tiffMetadataBytes, readResponseAsStream, readAndDecodeTiff } = await import('../out/media/modules/tiff-stream-prefix.js');
 	const { decodeCompleteTiffStrips, tryStripParallelDecode, tryParallelTiffPreview, tryParallelTiffDetail, tryStreamingStripParallelDecode } = await import('../out/media/modules/strip-parallel-decode.js');
 
 	// 1. Prefix equivalence on every TIFF fixture.
@@ -374,6 +374,23 @@ async function main() {
 		}
 	}
 	{
+		// The body can fail before the decoder is ready. Ensure the caller
+		// receives the failure without having to await the decoder first.
+		let release;
+		const blocked = new Promise(resolve => { release = resolve; });
+		const broken = readAndDecodeTiff(new ReadableStream({ start(c) { c.close(); } }), 8, () => blocked);
+		try {
+			await assert.rejects(Promise.race([broken, new Promise(resolve => setImmediate(resolve))]), /shrank/);
+		} finally { release(); }
+
+		const result = await readAndDecodeTiff(body(bytes, 3001), bytes.length, async stream => {
+			await stream.whenAvailable(bytes.length);
+			await new Promise(resolve => setTimeout(resolve, 12));
+			return 'decoded';
+		});
+		assert.equal(result.decoded, 'decoded');
+		assert.deepEqual(new Uint8Array(result.buffer), bytes);
+		assert.ok(result.decodeTailMs >= 5, 'decode work after the final byte belongs to the decode phase');
 		const short = readResponseAsStream(body(bytes, 3001, bytes.length >> 1), bytes.length);
 		assert.equal(await tryStreamingStripParallelDecode(short.stream, wasm, () => {}), null, 'a truncated body must fall back');
 		await assert.rejects(short.done, /shrank/, 'a truncated body must fail the read');

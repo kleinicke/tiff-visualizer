@@ -45,6 +45,15 @@ export function defaultDisplaySettings(format?: string): DisplaySettings {
   };
 }
 
+/** Decide whether to scan samples before the decoder knows the array dtype. */
+export function needsDisplayRange({ normalization }: DisplaySettings): boolean {
+  return !normalization.gammaMode && normalization.autoNormalize !== false;
+}
+
+export function numpyRangeModes(get: (format: 'npy-float' | 'npy-uint') => DisplaySettings) {
+  return { float: needsDisplayRange(get('npy-float')), uint: needsDisplayRange(get('npy-uint')) };
+}
+
 export function copyDisplaySettings(settings: DisplaySettings): DisplaySettings {
   return { ...settings, normalization: { ...settings.normalization }, gamma: { ...settings.gamma }, brightness: { ...settings.brightness } };
 }

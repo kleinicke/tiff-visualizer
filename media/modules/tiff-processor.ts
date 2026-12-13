@@ -7,7 +7,7 @@ import { resolveNanColor } from './nan-color.js';
 import { takeTiffRegion } from './wasm-decoders.js';
 import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
-import { readResponseAsStream, tiffMetadataBytes } from './tiff-stream-prefix.js';
+import { readAndDecodeTiff, tiffMetadataBytes } from './tiff-stream-prefix.js';
 import { decodeCompleteTiffStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
 import { readPushedBytes, readPushedRegion } from './pushed-source.js';
 import { openRemoteTiff } from './remote-tiff-source.js';
@@ -697,14 +697,15 @@ export class TiffProcessor {
 					if (!response.ok) { throw new Error(`Could not read TIFF (HTTP ${response.status})`); }
 					const total = Number(response.headers.get('Content-Length') || 0);
 					if (response.body && total >= STREAMED_TIFF_MIN_BYTES) {
-						const local = readResponseAsStream(response.body, total);
-						const mainWasm = getWasmModuleSync() || await getWasmModule();
-						const decoded = mainWasm ? await tryStreamingStripParallelDecode(local.stream, mainWasm) : null;
-						streamedSource = await local.done;
-						streamedReadMs = performance.now() - readStart;
-						streamed = decoded?.strips ?? null;
-						streamedPreview = decoded?.preview ?? null;
-						streamedMs = performance.now() - readStart;
+						const result = await readAndDecodeTiff(response.body, total, async stream => {
+							const mainWasm = getWasmModuleSync() || await getWasmModule();
+							return mainWasm ? tryStreamingStripParallelDecode(stream, mainWasm) : null;
+						});
+						streamedSource = result.buffer;
+						streamedReadMs = result.readEnd - readStart;
+						streamed = result.decoded?.strips ?? null;
+						streamedPreview = result.decoded?.preview ?? null;
+						streamedMs = result.decoded ? result.decodeTailMs : 0;
 					} else {
 						streamedSource = await response.arrayBuffer();
 						streamedReadMs = performance.now() - readStart;
@@ -777,7 +778,11 @@ export class TiffProcessor {
 			if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 			const fetchTime = performance.now() - startTime;
 			console.log(`[TiffProcessor] Fetch time: ${fetchTime.toFixed(2)}ms`);
-			if (!speculative) { PerfTrace.mark('fetch'); }
+			if (!speculative) {
+				if (streamedSource && (streamed || streamedPreview)) {
+					PerfTrace.markWithTail('fetch', 'decode-wasm-strip-pool', streamedMs);
+				} else { PerfTrace.mark('fetch'); }
+			}
 
 			const withinDisplayLimits = (width: number, height: number) => !levelHint
 				|| (width <= levelHint.maxAxis && height <= levelHint.maxAxis

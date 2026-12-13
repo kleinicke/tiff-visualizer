@@ -43,7 +43,7 @@ try {
         const info = console.info;
         console.info = function (line, ...rest) {
           info.call(console, line, ...rest);
-          // The overview renders a 1x1 PNG before the first file is opened.
+          // Older builds render a 1x1 PNG before the first file is opened.
           if (!start && typeof line === 'string' && line.startsWith('[Perf]') && line.includes(' | visible ')) window.overviewReady = true;
           if (!start || typeof line !== 'string' || !line.startsWith('[Perf]') || !line.includes(' | visible ')) return;
           const begin = start;
@@ -84,7 +84,8 @@ try {
         const page = pages[index];
         await page.bringToFront();
         if (i) await page.reload();
-        await page.waitForFunction(() => window.overviewReady);
+        await page.waitForFunction(() => window.overviewReady ||
+          !JSON.parse(document.querySelector('#image-preview-settings').dataset.settings).src);
         await page.locator('#web-file-input').setInputFiles(file);
         await page.waitForFunction(() => !!window.run, null, { timeout: 60000 });
         const run = await page.evaluate(() => window.run);

@@ -533,8 +533,8 @@ self.onmessage = async (event: MessageEvent) => {
 	const message = event.data;
 	if (message?.type === 'init-wasm') {
 		try {
-			if (message.buffer?.byteLength) {
-				await initTiffWasm({ module_or_path: message.buffer });
+			if (message.module || message.buffer?.byteLength) {
+				await initTiffWasm({ module_or_path: message.module ?? message.buffer });
 				rustCompositorReady = true;
 			}
 		} catch (error) {

@@ -1,5 +1,5 @@
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
-import { defaultDisplaySettings, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
+import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
 import { installPythonHost } from './python-host';
 import { flushSync, mount } from 'svelte';
 import App from './App.svelte';
@@ -543,6 +543,16 @@ function showOverview(): void {
   syncStatusBar();
 }
 
+// Native PNG/JPEG and browser image paths decide whether to defer pixel
+// readback before sending formatInfo. Use this file's policy at that point.
+function nativeDisplaySettings(hint?: string) {
+  if (!hint || !['png', 'jpg', 'webp', 'avif', 'bmp', 'ico'].includes(hint)) return undefined;
+  const { normalization, gamma, brightness, rgbAs24BitGrayscale, scale24BitFactor, normalizedFloatMode, displayColormap } =
+    formatSettings.get(hint) || defaultsForFormat(hint);
+  return { normalization, gamma, brightness, rgbAs24BitGrayscale, scale24BitFactor, normalizedFloatMode,
+    displayColormap: displayColormap ?? 'none' };
+}
+
 function switchTo(index: number, preserveDataset = false, resetView = false): void {
   if (files.length === 0) return;
   resetView ||= showingOverview;
@@ -561,6 +571,10 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
     type: 'switchToImage',
     uri: entry.url,
     resourceUri: entry.resourceUri,
+    file: entry.file,
+    sourceSize: entry.size ?? undefined,
+    npyStats: /\.npy$/i.test(entry.name) ? numpyRangeModes(format => formatSettings.get(format) || defaultsForFormat(format)) : undefined,
+    initialDisplay: nativeDisplaySettings(entry.formatHint),
     zoomState: resetView ? { scale: 'fit', x: 0, y: 0 } : undefined,
     loadStartTime: Date.now(),
     collection: collectionState(),

@@ -694,3 +694,28 @@ test('different files named alike keep independent decoded images', async ({ pag
   await page.getByRole('tab', { name: 'scan.tif', exact: true }).last().click();
   await expect(canvas).toHaveAttribute('width', '72');
 });
+
+test('shares the core decoder across TIFF workers and defers the layer compositor', async ({ page }) => {
+  const modules: string[] = [];
+  const compositors: string[] = [];
+  page.on('request', request => {
+    const url = request.url();
+    if (url.endsWith('/tiff-wasm.wasm')) modules.push(url);
+    if (url.endsWith('/layerCompositorWorker.bundle.js')) compositors.push(url);
+  });
+  // Disable HTTP caching so repeated decoder requests are observable.
+  await page.route('**/tiff-wasm.wasm', route => route.continue());
+  await page.goto('/');
+  const input = page.locator('#web-file-input');
+  await expect(page.locator('#web-empty-state')).toBeVisible();
+  await expect(page.locator('body > img, body > canvas:not(.measure-overlay)')).toHaveCount(0);
+  await input.setInputFiles(path.resolve('test-samples/npy_f32_gray.npy'));
+  await expect(page.locator('#web-status-size')).toHaveText('12x8');
+  expect(modules).toHaveLength(0);
+  await input.setInputFiles(path.resolve('test-samples/house.tif'));
+  await expect(page.locator('#web-status-size')).toHaveText('512x512');
+  await input.setInputFiles(path.resolve('test-samples/deflate_pred3_f32.tif'));
+  await expect(page.locator('#web-status-size')).toHaveText(/^72x/);
+  expect(modules).toHaveLength(1);
+  expect(compositors).toHaveLength(0);
+});

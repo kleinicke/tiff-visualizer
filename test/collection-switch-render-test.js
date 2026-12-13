@@ -35,7 +35,7 @@
  *     message on every isInitialLoad formatInfo post, same-formatType or
  *     not, since that reply is what triggers the webview's deferred render
  *     at all. Verified by driving the real compiled MessageRouter +
- *     AppStateManager (out/imagePreview/*.js) through two formatInfo posts
+ *     AppStateManager (out/collection-test/src/imagePreview/*.js) through two formatInfo posts
  *     of the same 'tiff-int' formatType (12-bit then 14-bit, mirroring
  *     shapes_lzw_12bps.tif / shapes_lzw_14bps.tif in an image collection).
  *     When the standalone test modules are not emitted, the same invariant is
@@ -46,9 +46,8 @@
  *     a canvas left webgl2-locked by a failed fast-path attempt is swapped
  *     out instead of silently never being painted.
  *
- * Run with: node test/collection-switch-render-test.js
- * (requires `npm run compile` first, for out/imagePreview/*.js — mirrors
- * test:behavior's own "npm run compile && node test/..." pattern)
+ * Run with npm run test:collection-switch. The host CommonJS build stays
+ * separate from the ESM viewer modules in out/media used by decoder tests.
  */
 
 const assert = require('assert');
@@ -57,9 +56,9 @@ const path = require('path');
 const Module = require('module');
 
 function testMessageFlowReplaysOnSameFormatTypeSwitch() {
-	const appStateModulePath = path.join(__dirname, '..', 'out', 'imagePreview', 'appStateManager.js');
-	const messageHandlersModulePath = path.join(__dirname, '..', 'out', 'imagePreview', 'messageHandlers.js');
-	const extensionJsPath = path.join(__dirname, '..', 'out', 'extension.js');
+	const appStateModulePath = path.join(__dirname, '..', 'out', 'collection-test', 'src', 'imagePreview', 'appStateManager.js');
+	const messageHandlersModulePath = path.join(__dirname, '..', 'out', 'collection-test', 'src', 'imagePreview', 'messageHandlers.js');
+	const extensionJsPath = path.join(__dirname, '..', 'out', 'collection-test', 'src', 'extension.js');
 
 	if (!fs.existsSync(appStateModulePath) || !fs.existsSync(messageHandlersModulePath)) {
 		const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'imagePreview', 'messageHandlers.ts'), 'utf8');
@@ -428,7 +427,7 @@ function testContainerStateBelongsToTheCollectionEntry() {
 		return originalLoad.call(this, request, ...args);
 	};
 	try {
-		const { ImagePreview } = require('../out/src/imagePreview/imagePreview.js');
+		const { ImagePreview } = require('../out/collection-test/src/imagePreview/imagePreview.js');
 		const preview = Object.create(ImagePreview.prototype);
 		const first = URI.file('/collection/first.dcm');
 		const second = URI.file('/collection/second.dcm');
@@ -478,8 +477,8 @@ function testContainerStateBelongsToTheCollectionEntry() {
 }
 
 async function testRawPreviewHandoff() {
-	const { ImagePreview } = require('../out/src/imagePreview/imagePreview.js');
-	const source = require('../out/src/imagePreview/source-push.js');
+	const { ImagePreview } = require('../out/collection-test/src/imagePreview/imagePreview.js');
+	const source = require('../out/collection-test/src/imagePreview/source-push.js');
 	const originalStart = source.startRawPreview;
 	const jobs = [];
 	const messages = [];

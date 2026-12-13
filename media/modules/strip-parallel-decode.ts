@@ -1,4 +1,6 @@
 "use strict";
+
+import { sharedTiffModule } from './shared-tiff-module.js';
 /**
  * Parallel TIFF decoding across a pool of workers, one range of units each.
  *
@@ -156,15 +158,8 @@ class StripDecodePool {
 		if (this._module) {
 			return this._spawn(this._module, target);
 		}
-		const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup as {
-			wasmModulePromise?: Promise<WebAssembly.Module>;
-		} | undefined;
-		if (warmup?.wasmModulePromise) {
-			try {
-				this._module = await warmup.wasmModulePromise;
-				return this._spawn(this._module, target);
-			} catch { /* use the explicit asset below */ }
-		}
+		this._module = await sharedTiffModule();
+		if (this._module) { return this._spawn(this._module, target); }
 		const wasmUrls = [
 			(globalThis as any).__tiffVisualizerVendorAssets?.wasm,
 			new URL('./wasm/tiff-wasm.wasm', import.meta.url).href,

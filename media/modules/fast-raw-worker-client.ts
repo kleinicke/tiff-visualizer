@@ -1,5 +1,6 @@
 "use strict";
 
+import { sharedTiffModule } from './shared-tiff-module.js';
 import type { DecodeWorkerLike } from './decode-worker-client.js';
 
 const TIMEOUT_MS = 30_000;
@@ -12,6 +13,22 @@ export class FastRawWorkerClient implements DecodeWorkerLike {
 	private nextId = 1;
 	private pending = new Map<number, (response: any) => void>();
 	private fallback: DecodeWorkerLike | null;
+
+	private statsSource?: string;
+	private statsModes?: { float: boolean; uint: boolean };
+	private module: WebAssembly.Module | null = null;
+	private moduleWorker: Worker | null = null;
+
+	// Compile alongside the source read. Never hold a finished read for
+	// optional SIMD code, and never reuse a previous tab's normalization.
+	prepareSource(uri: string, name: string, size?: number, modes?: { float: boolean; uint: boolean }): void {
+		this.statsSource = uri;
+		this.statsModes = modes;
+		if (!this.module && size && size >= 16 * 1024 * 1024 &&
+			(/\.ppm$/i.test(name) || modes?.float || modes?.uint)) {
+			void sharedTiffModule().then(module => { this.module = module; });
+		}
+	}
 
 	constructor(fallback: DecodeWorkerLike | null = null) {
 		this.fallback = fallback;
@@ -110,7 +127,18 @@ export class FastRawWorkerClient implements DecodeWorkerLike {
 		return new Promise(resolve => {
 			const timer = setTimeout(() => { this.teardown(); resolve({ ok: false, error: 'fast raw worker timeout' }); }, TIMEOUT_MS);
 			this.pending.set(id, response => { clearTimeout(timer); resolve(response); });
-			try { worker.postMessage({ id, format, buffer, options }, [buffer]); }
+			try {
+				if (format === 'npy' && this.statsModes && options.sourceCacheKey === this.statsSource) {
+					options = { ...options, computeStats: this.statsModes };
+				}
+				if (this.module && worker !== this.moduleWorker && (format === 'npy' || format === 'ppm')) {
+					try {
+						worker.postMessage({ type: 'init', tiffWasmModule: this.module });
+						this.moduleWorker = worker;
+					} catch { /* use the JavaScript scan */ }
+				}
+				worker.postMessage({ id, format, buffer, options }, [buffer]);
+			}
 			catch (error) { clearTimeout(timer); this.pending.delete(id); resolve({ ok: false, error: String(error), buffer }); }
 		});
 	}
@@ -124,6 +152,7 @@ export class FastRawWorkerClient implements DecodeWorkerLike {
 	private teardown(): void {
 		try { this.worker?.terminate(); } catch { /* already gone */ }
 		this.worker = null;
+		this.moduleWorker = null;
 		this.ready = false;
 		for (const resolve of this.pending.values()) resolve({ ok: false, error: 'fast raw worker unavailable' });
 		this.pending.clear();

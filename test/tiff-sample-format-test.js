@@ -51,15 +51,7 @@ const syntheticUint32Path = 'synthetic-uint32.tif';
 const syntheticFiles = new Map();
 
 global.window = { GeoTIFF: require('geotiff') };
-global.fetch = async (filePath) => {
-	const synthetic = syntheticFiles.get(filePath);
-	if (synthetic) {
-		return { arrayBuffer: async () => synthetic.slice(0) };
-	}
-	const buf = fs.readFileSync(filePath);
-	const arrayBuffer = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-	return { arrayBuffer: async () => arrayBuffer };
-};
+global.fetch = async filePath => new Response(syntheticFiles.get(filePath) ?? fs.readFileSync(filePath));
 global.document = { createElement: () => ({}) };
 // Minimal ImageData polyfill for ImageRenderer's CPU paths.
 global.ImageData = class ImageData {

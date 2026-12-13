@@ -33,6 +33,12 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   getComparisonState: Empty;
   restoreComparisonState: { state: { peerUris: string[]; isShowingPeer: boolean } };
   switchToImage: { uri: string; resourceUri: string; formatHint?: string; loadStartTime?: number; zoomState?: ZoomState; collection?: CollectionState;
+    /** Browser File handles are structured-cloned. The URL remains the cache key. */
+    file?: File;
+    sourceSize?: number;
+    npyStats?: { float: boolean; uint: boolean };
+    /** Known before decoding when the header determines the display format. */
+    initialDisplay?: Pick<ImageSettings, 'normalization' | 'gamma' | 'brightness' | 'rgbAs24BitGrayscale' | 'scale24BitFactor' | 'normalizedFloatMode' | 'displayColormap'>;
     /** The host pushes this local file on a `sourceRequest` carrying `token`. */
     source?: { token: string; size: number; mtime: number } };
   /** The collection's next image, pushed on request once the current one has loaded. */

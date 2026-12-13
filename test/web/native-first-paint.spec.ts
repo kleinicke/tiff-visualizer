@@ -233,3 +233,19 @@ for (const [depth, bootstrap] of [[8, true], [8, false], [16, true]] as const) {
     expect(await reads()).toBe(depth === 8 ? 1 : 0);
   });
 }
+
+test('opening an opaque PNG after an auto-normalized array still defers pixel readback', async ({ page }) => {
+  const { encodePng } = require('../lib/png-fixture.js');
+  const width = 513, height = 257;
+  const buffer = Buffer.from(encodePng({ width, height, ctype: 0, depth: 8,
+    sample: (x: number, y: number) => (x + 3 * y) & 255 }));
+  await captureViewerMessages(page);
+  await page.goto('/');
+  const input = page.locator('#web-file-input');
+  await input.setInputFiles(path.resolve('test-samples/npy_f32_gray.npy'));
+  await expect(page.locator('#web-status-size')).toHaveText('12x8');
+  await input.setInputFiles({ name: 'gray.png', mimeType: 'image/png', buffer });
+  await expect(page.locator('#web-status-size')).toHaveText('513x257');
+  await expect(page.locator('img.scale-to-fit:visible')).toHaveCount(1);
+  expect((await request(page, 'pixel', { x: 7, y: 12 })).result.values).toEqual([43, 43, 43, 255]);
+});

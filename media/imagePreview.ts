@@ -1649,7 +1649,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// first frame. A switch before paint invalidates this callback.
 		scheduleAfterVisiblePaint(() => {
 			startPrefetch();
-			void layerCompositorWorker.start();
+			if (layerManager.active && layerManager.hasCompositeStack()) { void layerCompositorWorker.start(); }
 		});
 		// Capture phase totals immediately; PerfTrace may be reused by another
 		// navigation before the paint callback runs.
@@ -1993,8 +1993,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		window.addEventListener('beforeunload', saveState);
 		window.addEventListener('pagehide', saveState);
 
-		// Start loading the image
+		// Browser hosts can initialize before the user picks a source.
+		// Leave the viewer empty so the first real image needs no transition.
 		const settings = settingsManager.settings;
+		if (!settings.src && !settings.resourceUri) { return; }
 		const resourceUri = settings.resourceUri ?? '';
 
 		// Load image based on file extension
@@ -3831,6 +3833,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				break;
 			}
 			case 'clearImage': {
+				DecodeWorkerClient.setFile();
 				navigation.clear();
 				signalTiffCanvasReady();
 				invalidatePyramidViewport();
@@ -4255,6 +4258,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				break;
 
 			case 'switchToImage':
+				DecodeWorkerClient.setFile(message.uri, message.file);
+				fastRawWorkerClient.prepareSource(message.uri, message.resourceUri, message.sourceSize ?? message.source?.size, message.npyStats);
 				resetDatasetNavigation();
 				_pendingZoomStateExplicit = !!message.zoomState;
 				if (Number.isFinite(Number(message.loadStartTime))) {
@@ -4291,6 +4296,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				if (message.source) { offerPushedSource(message.uri, message.source.token, message.source.size, message.source.mtime); }
 				switchToNewImage(message.uri, message.resourceUri, {
 					formatHint: message.formatHint,
+					initialDisplay: message.initialDisplay,
 				});
 				break;
 
@@ -7412,7 +7418,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/**
 	 * Switch to a new image in the collection (legacy - for fallback)
 	 */
-	function switchToNewImage(uri: string, resourceUri: string, options: { formatHint?: string, pageIndex?: number, frameIndex?: number, netcdfOptions?: Record<string, any>, planeOptions?: Record<string, any>, planeChange?: boolean } = {}) {
+	function switchToNewImage(uri: string, resourceUri: string, options: { initialDisplay?: ImageSettings, formatHint?: string, pageIndex?: number, frameIndex?: number, netcdfOptions?: Record<string, any>, planeOptions?: Record<string, any>, planeChange?: boolean } = {}) {
 		const planeChange = !!options.planeChange;
 		if (!planeChange && resourceUri !== settingsManager.settings.resourceUri) {
 			planeSelection = { indices: {} };
@@ -7428,7 +7434,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const gen = planeChange ? navigation.changePlane() : navigation.openFile(captureCurrentDecodedImage());
 		if (!planeChange) beginSeamlessImageTransition(true);
 
-		// Update the settings with the new resource URI
+		// Apply the incoming display policy only after capturing the outgoing image.
+		if (options.initialDisplay) { settingsManager.updateSettings(options.initialDisplay); }
 		settingsManager.settings.resourceUri = resourceUri;
 		settingsManager.settings.src = uri;
 		settingsManager.settings.formatHint = options.formatHint;

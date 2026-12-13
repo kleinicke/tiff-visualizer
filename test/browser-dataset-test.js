@@ -131,7 +131,7 @@ assert.match(css, /--context-menu-bottom-inset:\s*28px/, 'the website context me
 assert.match(css, /\.web-app \.dataset-overlay \{ top: 58px; \}/, 'dataset navigation should sit below the website toolbar');
 assert.match(host, /!controlPopover\.contains\(target as Node\)/, 'display popovers should close after an outside click');
 assert.match(host, /activeControlPopover === kind[\s\S]*?closeControlPopover\(\)/, 'clicking the active status control should close its popover');
-assert.match(html, /resourceUri":"welcome\.png","src":"data:image\/png;base64,/, 'the initial placeholder MIME type and bytes should agree');
+assert.doesNotMatch(html, /"resourceUri":"welcome\.png"/, 'the overview should not start a placeholder decode');
 assert.match(html, /data-web-command="tiffVisualizer\.openAsPointCloud"/, 'supported depth images should retain the point-cloud action');
 assert.match(html, /<footer[^>]*web-status-bar[\s\S]*?data-status-action="options"[\s\S]*?data-status-action="layers"/, 'Options should be the first website status-bar action');
 assert.match(html, /data-supported-formats/, 'the file-opening surface should expose its supported formats');

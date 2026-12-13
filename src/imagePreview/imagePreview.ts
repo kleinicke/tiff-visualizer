@@ -1,4 +1,5 @@
 import { getCellIdColumns } from '../cells/cellIdColumns';
+import { needsDisplayRange, numpyRangeModes } from '../../shared/display-settings';
 import type { HostToViewerMessage } from '../../shared/viewer-protocol';
 import type { ChannelDefaults } from '../../shared/viewer-settings';
 import * as vscode from 'vscode';
@@ -1443,15 +1444,12 @@ export class ImagePreview extends MediaPreview {
 		}
 		// The previous editor's display mode says nothing about a new NPY.
 		// Let the worker select the correct mode once it reads the dtype.
-		const needsStats = ({ normalization }: ImageSettings) =>
-			!normalization.gammaMode && normalization.autoNormalize !== false;
-		const speculativeStats = speculativeDecodeFormat === 'npy' ? {
-			float: needsStats(this._manager.appStateManager.getSettingsForFormat('npy-float')),
-			uint: needsStats(this._manager.appStateManager.getSettingsForFormat('npy-uint')),
-		} : needsStats(targetImageSettings);
+		const speculativeStats = speculativeDecodeFormat === 'npy'
+			? numpyRangeModes(format => this._manager.appStateManager.getSettingsForFormat(format))
+			: needsDisplayRange(targetImageSettings);
 		const rangeFormats = isTiff ? (['tiff-int', 'tiff-uint16', 'tiff-float'] as const).filter(format => {
 			const display = this._manager.appStateManager.getSettingsForFormat(format);
-			return needsStats(display) && !display.rgbAs24BitGrayscale;
+			return needsDisplayRange(display) && !display.rgbAs24BitGrayscale;
 		}) : null;
 		// Only large PPM byte swaps and NumPy range scans warm up optional WASM.
 		// Header parsing and transferring samples never require the module.

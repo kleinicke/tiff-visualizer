@@ -1,5 +1,7 @@
 "use strict";
 
+import { sharedTiffModule } from './shared-tiff-module.js';
+
 import type { CompositeRegion, CompositeResult, Layer } from './layer-compositor.js';
 
 export type LayerCompositorBackend = 'webgpu' | 'gpu' | 'wasm' | 'javascript';
@@ -180,7 +182,15 @@ export class LayerCompositorWorkerClient {
 			setTimeout(() => reject(new Error('worker init timeout')), 20_000);
 		});
 		let wasmPosted = false;
+		const module = await sharedTiffModule();
+		if (module) {
+			try {
+				worker.postMessage({ type: 'init-wasm', module });
+				wasmPosted = true;
+			} catch { /* fall back to transferring bytes */ }
+		}
 		for (const url of wasmCandidates) {
+			if (wasmPosted) { break; }
 			try {
 				const response = await fetch(url);
 				if (!response.ok) { continue; }

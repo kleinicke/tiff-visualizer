@@ -724,7 +724,7 @@
     "test:tiff-sample-formats": "node test/tiff-sample-format-test.js",
     "test:ome-tiff": "node test/ome-tiff-test.js",
     "test:image-renderer-channels": "node test/image-renderer-channels-test.js",
-    "test:collection-switch": "tsc -p tsconfig.json && node test/collection-switch-render-test.js",
+    "test:collection-switch": "tsc -p tsconfig.json --outDir out/collection-test && node test/collection-switch-render-test.js",
     "benchmark:layers": "npm run compile:quick && node test/layer-compositor-benchmark.js",
     "benchmark:accelerators": "npm run compile:quick && playwright test test/playwright/accelerator-speed.spec.ts --workers=1 --headed",
     "benchmark:accelerators:software": "npm run compile:quick && playwright test test/playwright/accelerator-speed.spec.ts --workers=1",

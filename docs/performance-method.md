@@ -208,11 +208,15 @@ WEB_REFERENCE=/path/to/reference ITER=6 node scripts/benchmark-web.mjs test-samp
 
 The script uses local servers on ports 4373 and 4374 and blocks off-origin
 requests. Playwright routing disables HTTP caching. Each trial reloads the
-viewer, waits for its welcome image, then starts timing when the input changes.
+viewer and starts timing when the input changes. When comparing an older
+build it first waits for that build’s welcome image to finish.
 The order alternates. Keep the first trial separate from the remaining medians.
 Inspect the individual runs in `benchmark-web-result.json` (override with
 `RESULT`). For streaming TIFFs, use the per-trial sum of read and decode
-because decoding can overlap the read. The frame measurement includes waiting
+because decoding can overlap the read. In the current browser and JetBrains
+viewers, read includes the time up to the last byte. The streamed decode
+phase counts the remaining work after that point. Older builds included
+that work in read. The frame measurement includes waiting
 for a GPU fence on WebGL canvases and then one animation frame. Check the
 `gpu` flag. This is a proxy for presentation and excludes opening the site.
 

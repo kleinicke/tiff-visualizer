@@ -138,10 +138,25 @@ try {
       }, bytes.toString('base64'));
       await page.evaluate(() => { window.__previousCanvas = document.querySelector('body > canvas:not(.measure-overlay)'); });
       await page.locator('#web-file-input').setInputFiles(exported);
+      // Opaque PNGs can remain a native image until the first pixel read.
+      // Verify the replacement itself, including the deferred readback path.
       await page.waitForFunction(() => {
-        const current = document.querySelector('body > canvas:not(.measure-overlay)');
-        return current && current !== window.__previousCanvas && document.body.classList.contains('ready');
+        const current = document.querySelector('body > canvas:not(.measure-overlay), body > img.scale-to-fit');
+        return current && !window.__previousCanvas.isConnected && document.body.classList.contains('ready')
+          && (!(current instanceof HTMLImageElement) || (current.complete && current.naturalWidth > 0));
       });
+      await page.evaluate(([width, height]) => {
+        const current = document.querySelector('body > canvas:not(.measure-overlay), body > img.scale-to-fit');
+        const size = current instanceof HTMLImageElement
+          ? [current.naturalWidth, current.naturalHeight] : [current.width, current.height];
+        if (size[0] !== width || size[1] !== height) throw new Error('Reopened PNG dimensions differ');
+        const copy = document.createElement('canvas');
+        copy.width = width; copy.height = height;
+        const ctx = copy.getContext('2d');
+        ctx.drawImage(current, 0, 0);
+        const pixels = ctx.getImageData(0, 0, width, height).data;
+        if (pixels.some((v, i) => v !== window.__exportPixels[i])) throw new Error('Reopened PNG pixels differ');
+      }, dimensions);
       await page.reload();
       await page.waitForFunction(() => document.body.classList.contains('ready') && document.documentElement.dataset.jetbrainsFileDelivered === 'true');
       console.log(`${path.basename(sample)}: PNG export dimensions, pixel equality and reopen passed`);

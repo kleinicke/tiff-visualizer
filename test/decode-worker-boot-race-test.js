@@ -69,6 +69,31 @@ async function main() {
 		delete globalThis.__tiffVisualizerDecoderWarmup;
 	}
 
+	// Concurrent consumers share a single download. A transient failure
+	// should allow a later open, including a host serving a generic MIME type.
+	const { sharedTiffModule } = await import('../out/media/modules/shared-tiff-module.js');
+	const originalFetch = globalThis.fetch;
+	const tinyWasm = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
+	let requests = 0;
+	globalThis.__tiffVisualizerVendorAssets = { wasm: 'decoder.wasm' };
+	globalThis.fetch = async () => ++requests === 1
+		? new Response('', { status: 503 })
+		: new Response(tinyWasm, { headers: { 'Content-Type': 'application/octet-stream' } });
+	try {
+		assert.deepEqual(await Promise.all([sharedTiffModule(), sharedTiffModule()]), [null, null]);
+		assert.equal(requests, 1);
+		const [one, two] = await Promise.all([sharedTiffModule(), sharedTiffModule()]);
+		assert.ok(one instanceof WebAssembly.Module);
+		assert.equal(one, two);
+		assert.equal(await sharedTiffModule(), one);
+		assert.equal(requests, 2);
+		globalThis.fetch = async () => new Response('File no longer available', { status: 404 });
+		await assert.rejects(DecodeWorkerClient.fetchArrayBuffer('missing', undefined, 'tiff'), /HTTP 404/);
+	} finally {
+		globalThis.fetch = originalFetch;
+		delete globalThis.__tiffVisualizerVendorAssets;
+	}
+
 	console.log('Decode worker boot race: booting worker awaited, absent worker falls back, superseded load aborts, terminated warm workers are not re-adopted');
 }
 

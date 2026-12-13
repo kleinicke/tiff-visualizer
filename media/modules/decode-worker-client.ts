@@ -1,5 +1,7 @@
 "use strict";
 
+import { sharedTiffModule } from './shared-tiff-module.js';
+
 /**
  * Main-thread client for the decode Web Worker (media/decode-worker.js).
  *
@@ -59,10 +61,7 @@ export class DecodeWorkerClient {
 	_startPromise: Promise<void> | null;
 	_readyResolve: ((caps: any) => void) | undefined;
 	_blobUrl: string | null;
-	_tiffWasmBytes: ArrayBuffer | null;
-	_tiffWasmFetchPromise: Promise<ArrayBuffer | null> | null;
 	_tiffWasmModule: WebAssembly.Module | null;
-	_tiffWasmCompilePromise: Promise<WebAssembly.Module | null> | null;
 	/**
 	 * The two on-demand WebAssembly modules — JPEG XL, and the heavy-codec
 	 * build — compiled HERE rather than in the worker: blob workers cannot
@@ -86,10 +85,7 @@ export class DecodeWorkerClient {
 		this._startPromise = null;
 		this._readyResolve = undefined;
 		this._blobUrl = null;
-		this._tiffWasmBytes = null;
-		this._tiffWasmFetchPromise = null;
 		this._tiffWasmModule = null;
-		this._tiffWasmCompilePromise = null;
 		this._extraWasmUrls = { jxl: [] };
 		this._extraModulePromises = { jxl: null };
 		this._extraModuleWorkers = { jxl: null };
@@ -168,27 +164,9 @@ export class DecodeWorkerClient {
 			new URL(`../wasm/${name}`, import.meta.url).href,
 		].filter(Boolean) as string[];
 		this._extraWasmUrls = { jxl: wasmCandidates(assets?.jxlWasm, 'jxl-wasm.wasm') };
-		if (this._needsWasm && !this._tiffWasmBytes && !this._tiffWasmFetchPromise) {
-			const warmBytes = matchingWarmup?.wasmBytesPromise || matchingWarmup?.getWasmBytes?.();
-			if (warmBytes) {
-				this._tiffWasmFetchPromise = warmBytes
-					.then(bytes => {
-						this._tiffWasmBytes = bytes;
-						return bytes;
-					})
-					.catch(() => fetchFirstArrayBuffer(tiffWasmUrls))
-					.finally(() => { this._tiffWasmFetchPromise = null; });
-			} else {
-			this._tiffWasmFetchPromise = fetchFirstArrayBuffer(tiffWasmUrls)
-				.then(bytes => {
-					this._tiffWasmBytes = bytes;
-					return bytes;
-				})
-				.finally(() => {
-					this._tiffWasmFetchPromise = null;
-				});
-			}
-		}
+		// Start compilation alongside the script fetch. Layer-only workers
+		// do not need the decoder and should not start a download.
+		const compiling = this._needsWasm && !this._tiffWasmModule ? sharedTiffModule() : null;
 		let source: string | null = null;
 		if (matchingWarmup?.sourcePromise) {
 			try { source = await matchingWarmup.sourcePromise; } catch { /* use ordinary candidates */ }
@@ -220,35 +198,18 @@ export class DecodeWorkerClient {
 			this._teardown();
 		};
 
-		// VS Code webview-resource URLs are authorized in the webview, but a
-		// blob worker may be unable to fetch them. Fetch the WASM here and
-		// transfer a copy into the worker; retain URLs as a browser fallback.
-		const cachedWasmBytes = this._needsWasm ? (this._tiffWasmBytes || await this._tiffWasmFetchPromise) : null;
-		// Large decoded rasters retire their worker to release its expanded WASM
-		// heap. Keep the immutable compiled module in the webview so the next
-		// worker can instantiate it without recompiling the multi-megabyte binary.
-		if (!this._tiffWasmModule && !this._tiffWasmCompilePromise && matchingWarmup?.wasmModulePromise) {
-			this._tiffWasmCompilePromise = matchingWarmup.wasmModulePromise
-				.then(module => {
-					this._tiffWasmModule = module;
-					return module;
-				})
-				.catch((): WebAssembly.Module | null => null)
-				.finally((): void => { this._tiffWasmCompilePromise = null; });
-		} else if (!this._tiffWasmModule && !this._tiffWasmCompilePromise && cachedWasmBytes) {
-			this._tiffWasmCompilePromise = WebAssembly.compile(cachedWasmBytes)
-				.then(module => {
-					this._tiffWasmModule = module;
-					return module;
-				})
-				.catch((error: unknown): WebAssembly.Module | null => {
-					console.warn('[DecodeWorker] WASM precompile failed; sending bytes:', error);
-					return null;
-				})
-				.finally((): void => { this._tiffWasmCompilePromise = null; });
+		const tiffWasmModule = this._tiffWasmModule ?? await compiling;
+		this._tiffWasmModule = tiffWasmModule;
+		let tiffWasmBuffer: ArrayBuffer | null = null;
+		if (this._needsWasm && !tiffWasmModule) {
+			// A blob worker may not be able to fetch webview resources.
+			// Never detach bytes owned by the extension bootstrap.
+			const warmBytes = matchingWarmup?.wasmBytesPromise || matchingWarmup?.getWasmBytes?.();
+			if (warmBytes) {
+				try { tiffWasmBuffer = (await warmBytes).slice(0); } catch { /* try packaged URLs */ }
+			}
+			tiffWasmBuffer ??= await fetchFirstArrayBuffer(tiffWasmUrls);
 		}
-		const tiffWasmModule = this._tiffWasmModule || await this._tiffWasmCompilePromise;
-		const tiffWasmBuffer = tiffWasmModule ? null : (cachedWasmBytes?.slice(0) || null);
 		const caps: any = await new Promise((resolve, reject) => {
 			this._readyResolve = resolve;
 			setTimeout(() => reject(new Error('worker init timeout')), 20000);
@@ -472,6 +433,25 @@ export class DecodeWorkerClient {
 		return response;
 	}
 
+	private static localFile?: { uri: string; file: File };
+	static setFile(uri?: string, file?: File) {
+		this.localFile = uri?.startsWith('blob:') && file ? { uri, file } : undefined;
+	}
+
+	private static readLocalFile(file: File, signal?: AbortSignal): Promise<ArrayBuffer> {
+		return new Promise((resolve, reject) => {
+			if (signal?.aborted) { reject(new DOMException('Load superseded', 'AbortError')); return; }
+			const reader = new FileReader();
+			const abort = () => reader.abort();
+			reader.onload = () => resolve(reader.result as ArrayBuffer);
+			reader.onerror = () => reject(reader.error);
+			reader.onabort = () => reject(new DOMException('Load superseded', 'AbortError'));
+			reader.onloadend = () => signal?.removeEventListener('abort', abort);
+			reader.readAsArrayBuffer(file);
+			signal?.addEventListener('abort', abort, { once: true });
+		});
+	}
+
 	static async fetchArrayBuffer(src: string, signal: AbortSignal | undefined, format: string): Promise<ArrayBuffer> {
 		const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup as {
 			imageSourceUri?: string;
@@ -517,8 +497,14 @@ export class DecodeWorkerClient {
 				// The push failed or was replaced; read the resource instead.
 			}
 		}
+		if (this.localFile && this.localFile.uri === src) {
+			const bytes = await this.readLocalFile(this.localFile.file, signal);
+			PerfTrace.mark(`fetch(${format})`);
+			return bytes;
+		}
 		const responseStart = performance.now();
 		const response = await fetch(src, { signal });
+		if (!response.ok) { throw new Error(`Could not read ${format} (HTTP ${response.status})`); }
 		PerfTrace.detail(`fetch-${format}-response`, performance.now() - responseStart);
 		const readStart = performance.now();
 		const buffer = await response.arrayBuffer();
