@@ -16,16 +16,21 @@ final class ImageStatusBridge implements AutoCloseable {
     record Item(String id, String text, boolean visible, String tooltip) { }
     record Normalization(double min, double max, boolean autoNormalize, boolean gammaMode) { }
     record Gamma(double in, double out) { }
-    record Stats(double min, double max) { }
-    record State(boolean ready, boolean modifiedPicker, List<Item> statusItems, String size, String pixel,
-                 String zoom, Long fileSize, Normalization normalization, Gamma gamma, double exposure, Stats stats) { }
+    record State(boolean ready, List<Item> statusItems, Normalization normalization, Gamma gamma, double exposure) {
+        Item item(String id) {
+            for (Item item : statusItems) {
+                if (item != null && id.equals(item.id())) return item;
+            }
+            return null;
+        }
+    }
     private static final Gson JSON = new Gson();
     private final JBCefBrowser browser;
     private final String url;
     private final JBCefJSQuery query;
     private final List<Runnable> listeners = new CopyOnWriteArrayList<>();
     private final AtomicBoolean updateQueued = new AtomicBoolean();
-    private volatile State state = new State(false, false, List.of(), "", "", "fit", null, null, null, 0, null);
+    private volatile State state = new State(false, List.of(), null, null, 0);
     private volatile boolean closed;
     private volatile boolean nativeActive;
     private final java.util.Set<Object> nativeOwners = new java.util.HashSet<>();

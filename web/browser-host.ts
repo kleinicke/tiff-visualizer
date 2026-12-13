@@ -236,19 +236,28 @@ function formatLogBytes(size: number): string {
   return `${(size / 1024 ** 2).toFixed(2)} MB`;
 }
 
+function rangeLabel(mode: string, { min, max }: { min: number; max: number }): string {
+  const low = formatNumber(min), high = formatNumber(max);
+  // Keep distinct endpoints distinguishable even for a very narrow range.
+  return min !== max && low === high ? `${mode}: [${min}, ${max}]` : `${mode}: [${low}, ${high}]`;
+}
+
 function normalizationLabel(): string {
   const normalization = currentSettings.normalization;
   if (normalization.autoNormalize) {
-    return currentStats
-      ? `Auto-Norm: [${formatNumber(currentStats.min)}, ${formatNumber(currentStats.max)}]`
-      : 'Auto-Norm';
+    return currentStats ? rangeLabel('Auto-Norm', currentStats) : 'Auto-Norm';
   }
   if (normalization.gammaMode) return 'Gamma-Norm';
-  return `Norm: [${formatNumber(normalization.min)}, ${formatNumber(normalization.max)}]`;
+  return rangeLabel('Norm', normalization);
+}
+
+function syncReadout(): void {
+  const size = document.getElementById('web-status-size');
+  const readout = currentPixel || currentSize || '—';
+  if (size && size.textContent !== readout) size.textContent = readout;
 }
 
 function syncStatusBar(): void {
-  const size = document.getElementById('web-status-size');
   const bytes = document.getElementById('web-status-bytes');
   const zoom = document.getElementById('web-status-zoom');
   const normalization = document.getElementById('web-status-normalization');
@@ -256,8 +265,7 @@ function syncStatusBar(): void {
   const exposure = document.getElementById('web-status-exposure');
   const layers = document.getElementById('web-status-layers');
   const pointCloud = document.querySelector('[data-web-point-cloud]') as HTMLButtonElement | null;
-  const readout = currentPixel || currentSize || '—';
-  if (size && size.textContent !== readout) size.textContent = readout;
+  syncReadout();
   if (bytes) {
     const entry = files[fileIndex];
     bytes.textContent = entry ? (entry.size === null ? 'Remote' : formatBytes(entry.size)) : '—';
@@ -975,20 +983,22 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       break;
     case 'size':
       currentSize = String(message.value || '');
-      syncStatusBar();
+      syncReadout();
+      notifyEmbeddedImageHost();
       break;
     case 'zoom':
       currentZoom = message.value === 'fit' ? 'fit' : Number(message.value || 1);
       syncStatusBar();
       break;
     case 'pixelFocus':
-      currentPixel = String(message.value || '');
-      syncStatusBar();
+    case 'pixelBlur': {
+      const pixel = message.type === 'pixelFocus' ? String(message.value || '') : '';
+      if (currentPixel === pixel) break;
+      currentPixel = pixel;
+      syncReadout();
+      notifyEmbeddedImageHost();
       break;
-    case 'pixelBlur':
-      currentPixel = '';
-      syncStatusBar();
-      break;
+    }
     case 'stats':
       currentStats = message.value && Number.isFinite(Number(message.value.min)) && Number.isFinite(Number(message.value.max))
         ? { min: Number(message.value.min), max: Number(message.value.max) }

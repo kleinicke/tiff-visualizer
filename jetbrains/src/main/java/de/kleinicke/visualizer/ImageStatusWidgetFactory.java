@@ -15,7 +15,6 @@ import javax.swing.*;
 import java.awt.*;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.*;
-import java.util.Locale;
 
 /** One registered IDE widget per control, matching the VS Code status areas. */
 public abstract class ImageStatusWidgetFactory implements StatusBarWidgetFactory {
@@ -78,32 +77,15 @@ public abstract class ImageStatusWidgetFactory implements StatusBarWidgetFactory
         }
         private void render() {
             if (disposed) return;
-            boolean ready = bridge != null && bridge.state().ready() && bridge.state().normalization() != null;
-            if (bridge != null) bridge.setNativeActive(this, ready);
-            if (!ready) { label.setVisible(false); return; }
-            var state = bridge.state();
-            boolean visible = !item.equals("gamma") && !item.equals("exposure") || state.normalization().gammaMode();
-            label.setVisible(visible);
-            String text = switch (item) {
-                case "size" -> state.pixel() == null || state.pixel().isEmpty() ? state.size() : state.pixel();
-                case "zoom" -> "fit".equals(state.zoom()) ? "Whole Image" : Math.round(Double.parseDouble(state.zoom()) * 100) + "%";
-                case "gamma" -> String.format(Locale.ROOT, "γ: %.1f→%.1f", state.gamma().in(), state.gamma().out());
-                case "exposure" -> String.format(Locale.ROOT, "Exposure: %+.1f EV", state.exposure());
-                case "normalization" -> state.normalization().autoNormalize()
-                    ? (state.stats() == null ? "Auto-Norm" : range("Auto-Norm", state.stats().min(), state.stats().max()))
-                    : state.normalization().gammaMode() ? "Gamma-Norm" : range("Norm", state.normalization().min(), state.normalization().max());
-                case "bytes" -> bytes(state.fileSize());
-                default -> "";
-            };
-            if (!java.util.Objects.equals(label.getText(), text)) label.setText(text);
-
-        }
-        private static String range(String mode, double min, double max) { return String.format(Locale.ROOT, "%s: [%.2f, %.2f]", mode, min, max); }
-        private static String bytes(Long size) {
-            if (size == null) return "Remote";
-            if (size < 1024) return size + " B";
-            if (size < 1024 * 1024) return String.format(Locale.ROOT, "%.1f KB", size / 1024.0);
-            return String.format(Locale.ROOT, "%.2f MB", size / (1024.0 * 1024));
+            // Use the shared labels and visibility. Keep numeric settings only
+            // for editing so tiny scientific ranges retain their precision.
+            var state = bridge == null ? null : bridge.state();
+            var value = state == null || !state.ready() || state.normalization() == null || state.gamma() == null
+                ? null : state.item(item);
+            if (bridge != null) bridge.setNativeActive(this, value != null);
+            boolean visible = value != null && value.visible();
+            if (label.isVisible() != visible) label.setVisible(visible);
+            if (visible && !java.util.Objects.equals(label.getText(), value.text())) label.setText(value.text());
         }
         private void click() {
             ImageStatusBridge selected = bridge;

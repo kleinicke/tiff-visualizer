@@ -103,15 +103,29 @@ try {
           const canvas = document.querySelector('body > canvas:not(.measure-overlay)');
           const size = document.getElementById('web-status-size');
           const dimensions = size.textContent;
+          const observer = new MutationObserver(() => {});
+          observer.observe(document.getElementById('web-status-bar'), { childList: true, subtree: true, attributes: true });
           const rect = canvas.getBoundingClientRect();
           canvas.dispatchEvent(new MouseEvent('mouseenter', { clientX: rect.left + 10, clientY: rect.top + 10 }));
           if (size.textContent === dimensions) throw new Error('Pixel readout did not appear');
           canvas.dispatchEvent(new MouseEvent('mouseleave'));
           if (size.textContent !== dimensions) throw new Error('Dimensions were not restored after mouse leave');
+          const changes = observer.takeRecords();
+          observer.disconnect();
+          if (changes.some(record => record.target !== size)) throw new Error('Pixel hover rewrote unrelated status controls');
           const bar = document.querySelector('.web-status-bar');
           if (bar.scrollWidth <= bar.clientWidth && Math.abs(bar.lastElementChild.getBoundingClientRect().right - bar.getBoundingClientRect().right) > 2) {
             throw new Error('Status controls are not aligned to the right');
           }
+        });
+        await page.evaluate(() => {
+          const host = window.scientificImageHost;
+          const item = id => host.snapshot().statusItems.find(entry => entry.id === id);
+          host.adjust('range', [0.000001, 0.000002]);
+          if (item('normalization').text !== 'Norm: [1.000e-6, 2.000e-6]') throw new Error('Scientific range lost precision');
+          if (item('gamma').visible || item('exposure').visible) throw new Error('Inactive gamma controls remained visible');
+          host.adjust('range', [1.000001, 1.000002]);
+          if (item('normalization').text !== 'Norm: [1.000001, 1.000002]') throw new Error('Narrow range endpoints collapsed');
         });
         await page.evaluate(() => window.scientificImageHost.adjust('range', [0, 128]));
         const range = await page.evaluate(() => window.scientificImageHost.snapshot().normalization);
