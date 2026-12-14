@@ -82,7 +82,8 @@ export async function tryParallelExrDecode(
 			height: Number(plan.height),
 			data: decoded.data,
 			format: decoded.channels === 1 ? 1028 : 1023,
-			type: 1015,
+			// Samples are f32 either way; the type names the source precision.
+			type: sourceIsHalf(plan.channelKinds, plan.selection) ? 1016 : 1015,
 			channelNames,
 			displayedChannels,
 			flipY: false,
@@ -96,4 +97,11 @@ export async function tryParallelExrDecode(
 			],
 		},
 	};
+}
+
+/** True when every displayed source channel is half float (EXR pixel type 1). */
+function sourceIsHalf(kinds: unknown, selection: unknown): boolean {
+	if (!(kinds instanceof Uint32Array) || !(selection instanceof Int32Array)) { return false; }
+	const shown = Array.from(selection).filter(index => index >= 0);
+	return shown.length > 0 && shown.every(index => kinds[index] === 1);
 }

@@ -2,9 +2,9 @@ name: Rust
 
 on:
   push:
-    branches: [ main, develop ]
+    branches: [ main, develop, 'dev-*' ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, 'dev-*' ]
 
 jobs:
   check:

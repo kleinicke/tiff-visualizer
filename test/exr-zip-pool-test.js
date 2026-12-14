@@ -114,10 +114,15 @@ async function main() {
   const multiReference = {
    channels: whole.channels, min: whole.data_min, max: whole.data_max,
    names: whole.channel_names_csv.split(','), displayed: whole.displayed_channels_csv.split(','),
+   dataType: whole.data_type,
   };
   whole.free();
   assert.deepEqual(channelNames, multiReference.names, `${multiFile}: channel names`);
   assert.deepEqual(displayed, multiReference.displayed, `${multiFile}: displayed channels`);
+  // Samples are f32 either way; the type names the displayed channels' source precision.
+  const halfShown = Array.from(selection).filter(index => index >= 0).every(index => kinds[index] === 1);
+  assert.equal(multiReference.dataType, halfShown ? 1016 : 1015, `${multiFile}: reported precision`);
+  assert.equal(halfShown, multiFile.includes('half'), `${multiFile}: fixture precision`);
   assert.equal(selection.length, multiReference.channels, `${multiFile}: displayed channel count`);
   const offsets = [];
   for (let i = 0, at = 0; i < counts.length; i++) { offsets.push(at); at += counts[i]; }

@@ -16,6 +16,13 @@ export default defineConfig({
     {
       name: 'chromium',
       use: { ...devices['Desktop Chrome'] },
+      // Timing needs an otherwise idle browser; run it with test:web:load-time.
+      testIgnore: /load-time\.spec\.ts/,
+    },
+    {
+      name: 'load-time',
+      use: { ...devices['Desktop Chrome'] },
+      testMatch: /load-time\.spec\.ts/,
     },
   ],
   webServer: {
