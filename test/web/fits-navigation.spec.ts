@@ -1,4 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 /** A 2x2 float32 FITS cube with `planes` planes; plane p holds 10p + 1. */
 function fitsCube(planes: number): Buffer {
@@ -76,4 +78,24 @@ test('a plain FITS image shows no plane control', async ({ page }) => {
   await expect(page.locator('body')).toHaveClass(/ready/);
   await expect.poll(() => pixel(page)).toEqual([1]);
   await expect(page.locator('.dataset-overlay input[type=range]')).toHaveCount(0);
+});
+
+// Tile-compressed cubes used to stop at their first plane. These Rice tiles
+// are two planes deep, so plane 1 is the second slice of the first tile layer.
+test('a tile-compressed FITS cube steps through its planes', async ({ page }) => {
+  const cube = readFileSync(join(__dirname, '../../test-samples/scientific/synthetic-cube-rice.fits.fz'));
+  const plain = readFileSync(join(__dirname, '../../test-samples/scientific/synthetic-cube.fits'));
+  // The top-left pixel of plane p: FITS rows run bottom-up, so the last
+  // stored row of that plane in the uncompressed cube (int16, big-endian).
+  const expected = (p: number) => plain.readInt16BE(2880 + (p * 24 * 20 + 19 * 24) * 2);
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles({ name: 'cube.fits.fz', mimeType: 'application/octet-stream', buffer: cube });
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  await expect.poll(() => pixel(page)).toEqual([expected(0)]);
+  const slider = page.locator('.dataset-overlay input[type=range]');
+  await expect(slider).toHaveCount(1);
+  for (const p of [1, 4, 3]) {
+    await slider.fill(String(p)); await slider.dispatchEvent('input');
+    await expect.poll(() => pixel(page)).toEqual([expected(p)]);
+  }
 });
