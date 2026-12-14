@@ -71,7 +71,7 @@ const POINT_CLOUD_FORMATS = new Set([
   'tiff-float', 'tiff-int', 'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
   'pfm', 'npy', 'npy-float', 'npy-uint', 'png',
 ]);
-const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, PNG, JPEG, WebP, AVIF, HDR, JXL, TGA, BMP, ICO, PPM/PGM/PBM, FITS, DICOM, classic NetCDF, CZI, ND2, LIF, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
+const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, NIfTI-1, PNG, JPEG, WebP, AVIF, HDR, JPEG XL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM/PGM/PBM, FITS, DICOM, classic NetCDF, CZI, ND2, LIF, SDT, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
 const formatSettings = new Map<string, ViewerSettings>();
 let files: BrowserFileEntry[] = [];
 let urlHistory = normalizeUrlHistory(readJson(STORAGE_URL_HISTORY));
