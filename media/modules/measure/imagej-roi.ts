@@ -1,6 +1,6 @@
 "use strict";
 
-import pako from 'pako';
+import { deflateRaw, inflateRaw } from 'pako';
 import { simplifyPolyline } from './geometry.js';
 import { isAreaKind, type LineRoi, type PointRoi, type PolygonRoi, type Roi } from './types.js';
 
@@ -347,7 +347,7 @@ export function readRoiZip(bytes: Uint8Array): ZipEntry[] {
 			const dataStart = localOffset + 30 + localNameLength + localExtraLength;
 			const raw = bytes.subarray(dataStart, dataStart + compressedSize);
 			try {
-				const content = method === 0 ? raw.slice() : pako.inflateRaw(raw);
+				const content = method === 0 ? raw.slice() : inflateRaw(raw);
 				entries.push({ name, bytes: content });
 			} catch {
 				// A single unreadable member must not lose the rest of the set.
@@ -368,7 +368,7 @@ export function writeRoiZip(entries: ZipEntry[]): Uint8Array {
 
 	for (const entry of entries) {
 		const nameBytes = new TextEncoder().encode(entry.name);
-		const compressed = pako.deflateRaw(entry.bytes);
+		const compressed = deflateRaw(entry.bytes);
 		const crc = crc32(entry.bytes);
 
 		const local = new Uint8Array(30 + nameBytes.length + compressed.length);

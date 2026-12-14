@@ -90,7 +90,8 @@ async function initWasm(): Promise<any> {
             // wasm-pack "web" glue fetches its payload, which Node cannot
             // serve from a file URL. Tests that need the decoder pass explicit
             // bytes to `init()` instead.
-            const isNode = typeof process !== 'undefined' && !!(process as any).versions?.node;
+            const nodeProcess = (globalThis as any).process;
+            const isNode = !!nodeProcess?.versions?.node;
             console.warn(isNode
                 ? `[tiff-wasm-wrapper] WASM self-initialization is unavailable under Node (expected); pass explicit bytes to init(). ${error}`
                 : `Failed to load WASM module, will use geotiff.js fallback: ${error}`);
