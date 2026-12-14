@@ -300,6 +300,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					import('./modules/strip-parallel-decode.js'),
 				]);
 				exrProcessor = installProcessor(new ExrProcessor(settingsManager, vscode));
+				// Its "Channels" selector (layers, AOVs, a render's Z) is a plane selector.
+				planeNavProcessors.push(exrProcessor);
 
 				strips.prewarmStripPool();
 			} else if (family === 'npy') {
@@ -2604,11 +2606,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}, processor, result, gen);
 	}
 
-	async function handleImageLoad(processor: LoadProcessor & { load(src: string): Promise<ImageLoadResult>; _lastDecodeInfo?: typeof currentLoadDecodeInfo }, label: string, src: string, gen = navigation.generation) {
+	async function handleImageLoad(processor: LoadProcessor & { load(src: string, options?: Record<string, any>): Promise<ImageLoadResult>; _lastDecodeInfo?: typeof currentLoadDecodeInfo }, label: string, src: string, gen = navigation.generation, decodeOptions?: Record<string, any>) {
 		currentLoadFormat = label;
 		currentLoadDecodeInfo = null;
+		const planeNav = isPlaneNavProcessor(processor);
 		try {
-			const result = await processor.load(src);
+			const result = await processor.load(src, decodeOptions);
+			if (planeNav && gen === navigation.generation) { adoptPlaneNavigation(processor); }
 			if (!await installLoadedImage(processor, result, gen)) return;
 			currentLoadDecodeInfo = processor._lastDecodeInfo ?? null;
 			if (!processor._pendingRenderData && !result.lazyPixelData) {
@@ -2616,11 +2620,29 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const webviewTime = (performance.now() - initialLoadStartTime).toFixed(2);
 				logLoadPerformance(label, webviewTime, extensionLoadStartTime ? Date.now() - extensionLoadStartTime : webviewTime);
 			}
+			if (planeNav) { onPlaneLoadSettled(); }
 		} catch (error) {
 			if (gen !== navigation.generation) return;
+			if (planeNav) {
+				navOverlay?.classList.remove('dataset-overlay--loading');
+				onPlaneLoadSettled();
+			}
 			console.error(`Error handling ${label}:`, error);
 			onImageError(`Failed to load ${label}: ${error instanceof Error ? error.message : String(error)}`);
 		}
+	}
+
+	/**
+	 * Show a plane-navigated processor's selectors for the image it decoded.
+	 * Completed planes show during scrubbing, but the controls stay at the
+	 * newest requested position rather than the older decoded one.
+	 */
+	function adoptPlaneNavigation(processor: any) {
+		planeNavProcessor = processor;
+		if (!planeLoadPending) {
+			planeSelection = { indices: { ...(processor.metadata?.selectedIndices || {}) } };
+		}
+		updatePlaneOverlay(processor.metadata || {}, planeLoadPending);
 	}
 
 	async function handleScientificArray(processor: any, src: string, gen: number = navigation.generation, decodeOptions: Record<string, any> = {}) {
@@ -2639,15 +2661,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				return;
 			}
 			if (processor === dicomProcessor) { registerDicomDataset(); }
-			if (isPlaneNavProcessor(processor)) {
-				// Show completed planes during scrubbing, but keep the controls at
-				// the newest requested position rather than the older decoded one.
-				planeNavProcessor = processor;
-				if (!planeLoadPending) {
-					planeSelection = { indices: { ...(processor.metadata.selectedIndices || {}) } };
-				}
-				updatePlaneOverlay(processor.metadata, planeLoadPending);
-			}
+			if (isPlaneNavProcessor(processor)) { adoptPlaneNavigation(processor); }
 			if (processor === netcdfProcessor) {
 				netcdfSelection = {
 					variableName: String(processor.metadata.variable || ''),
@@ -7469,6 +7483,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 		if (resolveFormat(resourceUri, formatHint)?.kind === 'tiff') { registerTiffDataset(); }
 		if (resolveFormat(resourceUri, formatHint)?.kind === 'dicom') { registerDicomDataset(); }
+		// A restored plane-navigated image (an EXR showing one of its channel
+		// groups) brings its selectors back with it.
+		const restoredPlaneNav = planeNavProcessors.find(processor => processor?.config?.formatLabel === cache.label && processor.metadata?.selectors);
+		if (restoredPlaneNav) { adoptPlaneNavigation(restoredPlaneNav); }
 		installCachedPlaceholder(cache.snapshot.width, cache.snapshot.height);
 		vscode.postMessage({ type: 'formatInfo', value: { ...cache.formatInfo, isInitialLoad: true, decodedWith: 'decoded-cache' } });
 		return true;
@@ -7589,7 +7607,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// overlay is driven by a host message (a DICOM manifest) they could stay
 		// gone entirely. Only a format that can never navigate clears it, and it
 		// is cleared as soon as the format is known rather than on every load.
-		const NAVIGABLE_KINDS = ['npy', 'tiff', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt'];
+		const NAVIGABLE_KINDS = ['npy', 'tiff', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'exr'];
 		if (!format || !NAVIGABLE_KINDS.includes(format.kind)) {
 			hideNavOverlay();
 		}
@@ -7617,7 +7635,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'tiff') {
 			handleTiff(uri, gen, pageIndex);
 		} else if (format?.kind === 'exr') {
-			handleImageLoad(exrProcessor, 'EXR', uri, gen);
+			handleImageLoad(exrProcessor, 'EXR', uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'pfm') {
 			handleImageLoad(pfmProcessor, 'PFM', uri, gen);
 		} else if (format?.kind === 'netpbm') {
@@ -7979,6 +7997,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				// EXR peer — use exrProcessor, preserve primary's raw data
 				const savedExrData = exrProcessor.rawExrData;
 				const savedExrStats = exrProcessor._cachedStats;
+				const savedExrMetadata = exrProcessor.metadata;
+				const savedExrTags = exrProcessor._lastAllTags;
 
 				result = await exrProcessor.load(peerUri);
 				peerImageData = result.imageData;
@@ -7987,6 +8007,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				peerExrStats = exrProcessor._cachedStats;
 				exrProcessor.rawExrData = savedExrData;
 				exrProcessor._cachedStats = savedExrStats;
+				exrProcessor.metadata = savedExrMetadata;
+				exrProcessor._lastAllTags = savedExrTags;
 			} else {
 				// TIFF / other — use tiffProcessor, preserve primary's raw data
 				const savedRawTiffData = tiffProcessor.rawTiffData;

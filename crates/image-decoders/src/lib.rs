@@ -174,6 +174,9 @@ pub struct ExrResult {
     // plus the crate's generic "other"/custom-attribute bags), in the same
     // {"tag","name","group","value"} shape as TiffResult.all_tags_json.
     all_tags_json: String,
+    // The "Channels" selector (`selectors`/`selectedIndices`, as the
+    // plane-navigated formats publish them) and the chosen group's label.
+    metadata_json: String,
     // The displayed channels before interleaving, when the result was decoded
     // with `decode_exr_planar_fast`; `data_f32` is then empty until taken.
     #[cfg(feature = "exr")]
@@ -202,6 +205,8 @@ pub struct ExrZipPlan {
     pub counts: Vec<u32>,
     pub y_coordinates: Vec<i32>,
     pub all_tags_json: String,
+    /// As [`ExrResult::metadata_json`].
+    pub metadata_json: String,
 }
 
 pub struct PngResult {
@@ -795,6 +800,12 @@ impl ExrResult {
 
     pub fn all_tags_json(&self) -> String {
         self.all_tags_json.clone()
+    }
+
+    /// The "Channels" selector: `{"selectors":[{"name":"Channels","size",
+    /// "value","labels"}],"selectedIndices":{"Channels":n},"channelGroup"}`.
+    pub fn metadata_json(&self) -> String {
+        self.metadata_json.clone()
     }
 
     pub fn take_data_as_f32(&mut self) -> Vec<f32> {
@@ -1805,7 +1816,25 @@ pub fn decode_tiff_page_fast(data: &[u8], page_index: u32) -> Result<TiffResult,
 
 #[cfg(feature = "exr")]
 pub fn decode_exr_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
-    decode_exr_impl(data, false)
+    decode_exr_impl(data, false, 0)
+}
+
+/// [`decode_exr_fast`] (or, with `planar`, [`decode_exr_planar_fast`])
+/// showing channel group `group` of the file's "Channels" selector instead of
+/// the default display: a layer such as `ViewLayer.Normal`, or one channel
+/// such as the `Z` of an RGBA+Z render. Out-of-range groups clamp to the
+/// last; [`ExrResult::metadata_json`] lists them all.
+///
+/// # Errors
+///
+/// As [`decode_exr_fast`].
+#[cfg(feature = "exr")]
+pub fn decode_exr_channels_fast(
+    data: &[u8],
+    group: u32,
+    planar: bool,
+) -> Result<ExrResult, DecodeError> {
+    decode_exr_impl(data, planar, group)
 }
 
 /// [`decode_exr_fast`] that keeps a multi-channel image's displayed channels
@@ -1819,7 +1848,7 @@ pub fn decode_exr_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
 /// As [`decode_exr_fast`].
 #[cfg(feature = "exr")]
 pub fn decode_exr_planar_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
-    decode_exr_impl(data, true)
+    decode_exr_impl(data, true, 0)
 }
 
 #[cfg(feature = "png")]
@@ -2262,7 +2291,21 @@ pub use decode_nd2_fast as decode_nd2;
 pub use decode_sdt_fast as decode_sdt;
 #[cfg(feature = "exr")]
 pub fn exr_zip_f32_plan(data: &[u8]) -> Result<Option<ExrZipPlan>, DecodeError> {
-    formats::exr::zip_f32_plan(data)
+    formats::exr::zip_f32_plan(data, 0)
+}
+
+/// [`exr_zip_f32_plan`] for channel group `group` (as
+/// [`decode_exr_channels_fast`] numbers them).
+///
+/// # Errors
+///
+/// As [`exr_zip_f32_plan`].
+#[cfg(feature = "exr")]
+pub fn exr_zip_f32_plan_channels(
+    data: &[u8],
+    group: u32,
+) -> Result<Option<ExrZipPlan>, DecodeError> {
+    formats::exr::zip_f32_plan(data, group)
 }
 
 #[cfg(feature = "exr")]

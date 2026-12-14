@@ -1892,11 +1892,42 @@ function listScientificCases() {
 // Public API
 // =============================================================================
 
+/**
+ * EXR "Channels" selector cases: each committed multi-channel fixture decoded
+ * at every group its selector lists (0 is the default display), plus an
+ * out-of-range request that clamps to the last group.
+ */
+function listExrCases() {
+	const groups = [
+		['exr_multilayer_aovs.exr', 7],
+		['exr_zip_rgbaz_f32.exr', 2],
+		['exr_named_aovs.exr', 2],
+		['exr_zip_rgba_half_id.exr', 2],
+	];
+	const cases = [];
+	for (const [file, count] of groups) {
+		const bytes = fs.readFileSync(path.join(samplesDir, file));
+		for (const channelGroup of [...Array.from({ length: count }, (_, i) => i), 99]) {
+			if (channelGroup === 99 && file !== 'exr_zip_rgbaz_f32.exr') { continue; }
+			cases.push({
+				id: `exr-${slugify(file.replace(/^exr_|\.exr$/g, ''))}-channels-${channelGroup}`,
+				format: 'exr',
+				bytes,
+				options: { channelGroup },
+				external: false,
+				sourceFile: file,
+			});
+		}
+	}
+	return cases;
+}
+
 function listCases() {
 	return [
 		...listPfmNetpbmCases(),
 		...listNpyCases(),
 		...listScientificCases(),
+		...listExrCases(),
 	];
 }
 

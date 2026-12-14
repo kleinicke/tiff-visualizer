@@ -46,6 +46,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export const extract_exif_tags: any;
     export const decode_exr_fast: any;
     export const decode_exr_planar_fast: any;
+    export const decode_exr_channels: any;
     export const decode_fits_fast: any;
     export const decode_fits_plane: (data: Uint8Array, optionsJson: string) => any;
     export const decode_hdr_fast: any;
@@ -93,6 +94,7 @@ declare module '*/wasm/tiff-wasm.js' {
 	export const tiff_float_strip_plan: any;
 	export const tiff_float_strip_plan_page: any;
 	export const exr_zip_f32_plan: any;
+	export const exr_zip_f32_plan_channels: any;
 	export const decode_exr_zip_f32_blocks: any;
 	export const decode_exr_zip_f32_blocks_stats: any;
 	export const decode_exr_zip_f32_blocks_selected: any;
