@@ -252,11 +252,26 @@ async function main() {
 			let offset = start;
 			for (const message of webview.messages) {
 				assert.equal(message.offset, offset);
-				assert.ok(message.bytes.length <= 2 * 1024 * 1024);
+				assert.ok(message.bytes.length <= 512 * 1024);
 				assert.deepEqual(message.bytes, tail.subarray(offset - start, offset - start + message.bytes.length));
 				offset += message.bytes.length;
 			}
 			assert.equal(offset, start + tail.length);
+			// Check the first chunk of a sparse file at each cutoff. The size
+			// and extension also govern a resumed read from an arbitrary offset.
+			for (const [suffix, mib, expectedKiB] of [
+				['TIF', 23, 8192], ['tiff', 24, 512], ['npy', 128, 512], ['tif', 129, 2048],
+				['tga', 75, 512], ['pfm', 100, 512], ['exr', 44, 8192], ['ppm', 150, 2048],
+			]) {
+				const fsPath = path.join(directory, 'boundary.' + suffix);
+				const fd = fs.openSync(fsPath, 'w');
+				try { fs.ftruncateSync(fd, mib * 1024 * 1024); } finally { fs.closeSync(fd); }
+				const target = recordingWebview();
+				await pushSource(target, { scheme: 'file', fsPath }, 'boundary', mib * 1024 * 1024, 17, () => !target.messages.length);
+				assert.equal(target.messages.length, 1);
+				assert.equal(target.messages[0].offset, 17);
+				assert.equal(target.messages[0].bytes.length, expectedKiB * 1024, suffix + ' ' + mib);
+			}
 		}
 
 	} finally {
