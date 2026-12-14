@@ -147,25 +147,25 @@ fn parse_attributes(body: &str) -> Vec<(String, String)> {
     let bytes = body.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         let start = i;
-        while i < bytes.len() && bytes[i] != b'=' && !(bytes[i] as char).is_whitespace() {
+        while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         if start == i {
             break;
         }
         let key = body[start..i].to_string();
-        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         if i >= bytes.len() || bytes[i] != b'=' {
             continue;
         }
         i += 1;
-        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         if i >= bytes.len() || (bytes[i] != b'"' && bytes[i] != b'\'') {
@@ -1010,6 +1010,20 @@ fn read_sample(
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+
+    /// U+0085 and U+00A0 are Unicode whitespace, and their low bytes are UTF-8
+    /// continuation bytes: testing single bytes as chars split `ą` (C4 85) and
+    /// sliced the header mid-character, a panic that trapped the WASM module.
+    #[test]
+    fn attributes_with_non_ascii_names_do_not_split_characters() {
+        let attributes = parse_attributes("a=\"1\" \u{0105}b=\"2\" c\u{00e0}=\"\u{00e0}\"");
+        assert_eq!(attributes[0], ("a".to_string(), "1".to_string()));
+        assert_eq!(attributes[1], ("\u{0105}b".to_string(), "2".to_string()));
+        assert_eq!(
+            attributes[2],
+            ("c\u{00e0}".to_string(), "\u{00e0}".to_string())
+        );
+    }
 
     /// Per-sample reference for a whole plane.
     fn fill_reference(
