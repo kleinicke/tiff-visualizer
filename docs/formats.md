@@ -267,8 +267,8 @@ holds, let you pick one, then treat it as an image with extra dimensions.
   images (`.fits.fz` from fpack/CFITSIO) with RICE, GZIP, HCOMPRESS (lossless
   or scaled, with or without smoothing), PLIO or no compression and dithered
   or plain float quantization. Data cubes (NAXIS3 and beyond, such as
-  spectral or time axes) step through their planes with the plane control;
-  tile-compressed cubes show their first plane.
+  spectral or time axes), tile-compressed ones too, step through their planes
+  with the plane control.
 - **DICOM** — series, slices, frames, echoes and time points. Use
   **Open Folder as DICOM Dataset** for extensionless studies; the viewer reads
   headers rather than filenames, groups by series, drops duplicate SOP
