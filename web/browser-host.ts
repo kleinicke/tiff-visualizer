@@ -65,6 +65,10 @@ interface ViewerSettings extends DisplaySettings {
 declare const __JETBRAINS_BUILD__: boolean;
 const embeddedIde = __JETBRAINS_BUILD__ || new URLSearchParams(location.search).get('host') === 'jetbrains';
 if (embeddedIde) document.documentElement.classList.add('jetbrains-host');
+/** One side of the website's side-by-side compare, framed by the main page. */
+const comparePane = !embeddedIde && window.parent !== window
+  && new URLSearchParams(location.search).get('pane') === 'compare';
+if (comparePane) document.documentElement.classList.add('web-compare-pane');
 flushSync(() => mount(embeddedIde ? JetBrainsApp : App, { target: document.body }));
 const toolbar = document.querySelector<HTMLElement>('.web-toolbar')!;
 const toolbarObserver = new ResizeObserver(() => {
@@ -131,7 +135,9 @@ let fileIndex = 0;
 let showingOverview = true;
 let currentFormat = '';
 let copiedPosition: any = null;
-let state: any = (ideInitialState ? ideInitialState.document : readJson(STORAGE_STATE)) || {};
+let state: any = (ideInitialState ? ideInitialState.document : comparePane ? null : readJson(STORAGE_STATE)) || {};
+/** The image chosen with "Select for compare", kept until its tab closes. */
+let compareBase: BrowserFileEntry | null = null;
 let showScaleBar = true;
 let currentSettings = baseSettings();
 let pendingImportKind: 'imagej' | 'sidecar' = 'sidecar';
@@ -802,6 +808,88 @@ async function openDicomFolder(selected: File[]): Promise<void> {
   showToast(`Opened ${dataset.series.length} series (${planeCount} planes) from ${folderName}.`);
 }
 
+/** What a compare pane needs to open an entry itself, or null when it cannot. */
+function compareSource(entry: BrowserFileEntry): { name: string; file?: File; url?: string } | null {
+  if (entry.dataset) return null;
+  if (entry.file) return { name: entry.name, file: entry.file };
+  if (/^https?:/i.test(entry.url)) return { name: entry.name, url: entry.url };
+  return null;
+}
+
+function selectForCompare(): void {
+  const entry = files[fileIndex];
+  if (!entry || showingOverview) { showToast('Open an image first.'); return; }
+  if (!compareSource(entry)) { showToast('DICOM folders cannot be compared side by side yet.'); return; }
+  compareBase = entry;
+  showToast(`${entry.name} selected. Open another image and choose “Compare side by side with selected”.`);
+}
+
+/**
+ * The extension compares by opening two full editors beside each other. The
+ * website does the same with two complete viewers framed in this page: each
+ * side keeps its own decoding, display settings, inspection and viewport.
+ */
+function compareWithSelected(): void {
+  const current = files[fileIndex];
+  if (!compareBase || !files.includes(compareBase)) {
+    compareBase = null;
+    showToast('Select an image for comparison first.');
+    return;
+  }
+  if (!current || showingOverview || current === compareBase) {
+    showToast('Open a different image before comparing with the selected image.');
+    return;
+  }
+  const left = compareSource(current);
+  const right = compareSource(compareBase);
+  if (!left || !right) { showToast('DICOM folders cannot be compared side by side yet.'); return; }
+  openCompare(left, right);
+}
+
+function openCompare(...sources: Array<{ name: string; file?: File; url?: string }>): void {
+  const view = document.getElementById('web-compare') as HTMLElement | null;
+  if (!view) return;
+  closeCompare?.();
+  const frames = ['left', 'right'].map(side => document.getElementById(`web-compare-${side}`) as HTMLIFrameElement);
+  ['left', 'right'].forEach((side, index) => {
+    const label = document.getElementById(`web-compare-${side}-name`);
+    if (label) label.textContent = sources[index].name;
+  });
+  view.hidden = false;
+  // An iframe's window proxy survives its navigation, so the pane can be keyed now.
+  const pending = new Map(frames.map((frame, index) => [frame.contentWindow, sources[index]]));
+  const onReady = (event: MessageEvent) => {
+    if (event.origin !== location.origin || event.data?.type !== 'scientific-compare-ready') return;
+    const source = pending.get(event.source as Window);
+    if (!source) return;
+    pending.delete(event.source as Window);
+    (event.source as Window).postMessage({ type: 'scientific-compare-open', ...source }, location.origin);
+    if (pending.size === 0) window.removeEventListener('message', onReady);
+  };
+  window.addEventListener('message', onReady);
+  for (const frame of frames) frame.src = './?pane=compare';
+  closeCompare = () => {
+    window.removeEventListener('message', onReady);
+    for (const frame of frames) frame.src = 'about:blank';
+    view.hidden = true;
+    closeCompare = null;
+  };
+}
+let closeCompare: (() => void) | null = null;
+
+if (comparePane) {
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || event.origin !== location.origin) return;
+    const message = event.data;
+    if (message?.type !== 'scientific-compare-open') return;
+    if (message.file instanceof File) void openFiles([message.file]);
+    else if (typeof message.url === 'string') void openUrl(message.url);
+  });
+  document.addEventListener('DOMContentLoaded', () => {
+    window.parent.postMessage({ type: 'scientific-compare-ready' }, location.origin);
+  });
+}
+
 function pickDicomFolder(): void {
   const input = document.createElement('input');
   input.type = 'file';
@@ -1104,6 +1192,10 @@ function executeCommand(command: string): void {
     const logarithmic = window.confirm('Use logarithmic value mapping? Select Cancel for linear mapping.');
     const inverted = window.confirm('Invert the colormap direction? Select Cancel for normal direction.');
     sendToViewer({ type: 'convertColormapToFloat', colormap: colormap.trim(), min, max, logarithmic, inverted });
+  } else if (command === 'tiffVisualizer.selectForCompare') {
+    selectForCompare();
+  } else if (command === 'tiffVisualizer.compareWithSelected') {
+    compareWithSelected();
   } else if (command === 'tiffVisualizer.openDicomFolder') {
     pickDicomFolder();
   } else if (command === 'tiffVisualizer.openAsPointCloud') {
@@ -1241,6 +1333,7 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
   setState(nextState: any) {
     state = nextState || {};
     if (embeddedIde) saveIdeState('document');
+    else if (comparePane) { /* the main page owns the saved view state */ }
     else try { localStorage.setItem(STORAGE_STATE, JSON.stringify(state)); } catch { /* storage unavailable */ }
     return state;
   },
@@ -1376,6 +1469,7 @@ document.addEventListener('DOMContentLoaded', () => {
     moreMenu.hidden = !moreMenu.hidden;
     moreButton.setAttribute('aria-expanded', String(!moreMenu.hidden));
   });
+  document.querySelector('[data-web-action="close-compare"]')?.addEventListener('click', () => closeCompare?.());
   document.querySelector('[data-web-action="theme"]')?.addEventListener('click', () => {
     applyTheme(document.documentElement.classList.contains('web-light') ? 'dark' : 'light');
     moreMenu.hidden = true;
@@ -1413,6 +1507,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !controlPopover.hidden) closeControlPopover();
     if (event.key === 'Escape' && logPanel && !logPanel.hidden) setLoadingLogOpen(false);
+    else if (event.key === 'Escape' && closeCompare) closeCompare();
   });
   imageTabs?.addEventListener('scroll', updateTabScrollControls, { passive: true });
   previousImageTabs?.addEventListener('click', () => {
