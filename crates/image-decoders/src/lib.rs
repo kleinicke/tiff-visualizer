@@ -190,7 +190,11 @@ pub struct ExrZipPlan {
     /// shown as 1.0), as `decode_exr_fast` selects them.
     pub selection: Vec<i32>,
     pub displayed_names: Vec<String>,
+    /// The blocks joined, only when `offsets` is empty.
     pub compressed: Vec<u8>,
+    /// Where each block's compressed bytes start in the planned file, in block
+    /// order, or empty when the blocks are in `compressed` instead.
+    pub offsets: Vec<u32>,
     pub counts: Vec<u32>,
     pub y_coordinates: Vec<i32>,
     pub all_tags_json: String,
