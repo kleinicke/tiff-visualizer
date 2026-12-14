@@ -3832,7 +3832,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						if (message.operation === 'pixel') {
 							if (!Number.isInteger(args.x)||!Number.isInteger(args.y)||args.x<0||args.y<0||args.x>=source.width||args.y>=source.height) throw new Error('Pixel coordinates are outside the decoded image');
 							result={x:args.x,y:args.y,values:Array.from({length:source.channels},(_,channel)=>sampleAt(source,args.x,args.y,channel)),coordinateSpace:'decoded-image'};
-						} else if (message.operation === 'inspect') result={width:source.width,height:source.height,channels:source.channels,isFloat:source.isFloat,typeMax:source.typeMax,settings:settingsManager.settings};
+						} else if (message.operation === 'inspect') {
+							// Report the source's numeric domain, not the carrier array: an
+							// 8-bit JPEG 2000 or 16-bit DICOM can be decoded into a Float32Array.
+							const sourceNumericType=source.sourceNumericType;
+							result={width:source.width,height:source.height,channels:source.channels,isFloat:sourceNumericType?.startsWith('float')??source.isFloat,sourceNumericType,typeMax:source.typeMax,settings:settingsManager.settings};
+						}
 						else throw new Error('Unknown image operation');
 					}
 					vscode.postMessage({type:'automationResult',id:message.id,result});

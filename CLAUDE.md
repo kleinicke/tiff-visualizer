@@ -92,6 +92,9 @@ npm run format:rust:check  # use format:rust to apply Rust formatting
 npm run test:behavior       # real production settings, no IDE or Rust rebuild
 npm run test:format-defaults
 npm run test               # full numerical/format/behavior suite
+npm run test:committed     # the same without external datasets (what CI runs)
+npm run test:web:formats   # every supported format opened and rendered against goldens
+npm run test:web:load-time # load-time budgets, one worker on an idle machine
 npm run test:web            # standalone build plus browser regressions
 npm run web:dev             # local standalone viewer
 ```
@@ -120,6 +123,8 @@ run `npm run test:strip-parallel` before widening strip-plan eligibility.
   upstream temporary-file path cannot replace them.
 - Formats: update the registry, `package.json` custom-editor selectors and the
   owning decoder/processor. `test:format-registry` checks registration parity.
+  Add a representative file to `test/web/format-matrix.spec.ts` and record
+  its golden after checking the rendered output.
   Use the shared settings policy if a new decoded format needs a display default.
 - Commands: register in `package.json`, implement host integration in `src/`,
   then run `npm run docs:commands`. `docs/commands.md` is generated and ships in
