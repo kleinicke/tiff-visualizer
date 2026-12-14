@@ -383,10 +383,7 @@ one that looks plausible and is wrong.
 - Multi-file CZI sets. CZI subblocks decode when uncompressed or compressed
   with JPEG, LZW, JPEG XR, Zstd-0/Zstd-1, or experimental CHUNKED
 - SDT LZ4-frame-compressed blocks and non-image curve-only measurements
-- DICOM JPEG XR transfer syntaxes, the MPEG/HEVC video ones, and
-  lossless JPEG with predictor 5 or 6 — the pure-Rust decoder reproduces
-  selection values 1-4 and 7 exactly and those two incorrectly, so they are
-  refused rather than returned wrong (transfer syntax .70 mandates value 1)
+- DICOM JPEG XR transfer syntaxes and the MPEG/HEVC video ones
 - Writing back to any scientific format — export targets are listed in
   [export](./export.md)
 
