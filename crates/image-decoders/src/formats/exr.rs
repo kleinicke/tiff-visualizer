@@ -516,6 +516,11 @@ pub(crate) fn decode_exr_impl(data: &[u8]) -> Result<ExrResult, DecodeError> {
     use exr::prelude::*;
 
     let start_time = crate::time::now_ms();
+    if let Some(name) = newer_exr_compression(data) {
+        return Err(DecodeError::new(format!(
+            "EXR uses {name} compression (OpenEXR 3.4 or newer), which this viewer cannot decode yet"
+        )));
+    }
     let cursor = Cursor::new(data);
     let image = read()
         .no_deep_data()
@@ -639,6 +644,35 @@ pub(crate) fn decode_exr_impl(data: &[u8]) -> Result<ExrResult, DecodeError> {
     })
 }
 
+/// The name of a compression method added after the `exr` crate's set
+/// (`HTJ2K`, lossless J2K, `ZSTD`), read from the first header's `compression`
+/// attribute. The crate reports these as an unknown method, which tells the
+/// user nothing about why an otherwise valid file does not open.
+fn newer_exr_compression(data: &[u8]) -> Option<&'static str> {
+    const ATTRIBUTE: &[u8] = b"compression\0compression\0";
+    // Magic and version, then `name\0type\0size value` attributes until an
+    // empty name ends the header.
+    let mut pos = 8;
+    while pos < data.len() && data[pos] != 0 {
+        if data[pos..].starts_with(ATTRIBUTE) {
+            let value = pos + ATTRIBUTE.len() + 4;
+            return match data.get(value)? {
+                10 => Some("HTJ2K (256-line)"),
+                11 => Some("HTJ2K (32-line)"),
+                12 => Some("lossless JPEG 2000"),
+                13 => Some("ZSTD"),
+                _ => None,
+            };
+        }
+        let name_end = pos + data.get(pos..)?.iter().position(|&b| b == 0)?;
+        let type_end = name_end + 1 + data.get(name_end + 1..)?.iter().position(|&b| b == 0)?;
+        let size_bytes: [u8; 4] = data.get(type_end + 1..type_end + 5)?.try_into().ok()?;
+        let size = usize::try_from(i32::from_le_bytes(size_bytes)).ok()?;
+        pos = (type_end + 5).checked_add(size)?;
+    }
+    None
+}
+
 struct ExrChannelSelection {
     source_indices: Vec<Option<usize>>,
     displayed_names: Vec<String>,
@@ -702,9 +736,22 @@ fn select_exr_display_channels(channel_names: &[String]) -> ExrChannelSelection 
         }
     }
 
-    ExrChannelSelection {
-        source_indices: Vec::new(),
-        displayed_names: Vec::new(),
+    // Nothing recognisable (an alpha-only matte, or AOVs with their own names
+    // such as `c00`..`c11`): show the alpha channel, else the first channel,
+    // as grayscale rather than refusing a file every other viewer opens.
+    match a.or(if channel_names.is_empty() {
+        None
+    } else {
+        Some(0)
+    }) {
+        Some(index) => ExrChannelSelection {
+            source_indices: vec![Some(index)],
+            displayed_names: vec![channel_names[index].clone()],
+        },
+        None => ExrChannelSelection {
+            source_indices: Vec::new(),
+            displayed_names: Vec::new(),
+        },
     }
 }
 
@@ -821,6 +868,60 @@ mod tests {
             vec![Some(3), Some(2), Some(1), Some(0)]
         );
         assert_eq!(rgba.displayed_names, names(&["R", "G", "B", "A"]));
+    }
+
+    #[test]
+    fn newer_compressions_are_named() {
+        let header = |compression: u8| {
+            let mut file = vec![0x76, 0x2f, 0x31, 0x01, 2, 0, 0, 0];
+            file.extend_from_slice(b"channels\0chlist\0\x01\0\0\0\0");
+            file.extend_from_slice(b"compression\0compression\0\x01\0\0\0");
+            file.push(compression);
+            file.push(0);
+            file
+        };
+        assert_eq!(newer_exr_compression(&header(13)), Some("ZSTD"));
+        assert_eq!(newer_exr_compression(&header(10)), Some("HTJ2K (256-line)"));
+        assert_eq!(newer_exr_compression(&header(3)), None);
+        assert_eq!(newer_exr_compression(&header(13)[..30]), None);
+        let error = decode_exr_impl(&header(13)).err().expect("refused");
+        assert!(
+            error.message().contains("ZSTD compression"),
+            "{}",
+            error.message()
+        );
+    }
+
+    #[test]
+    fn unrecognised_channel_names_still_display() {
+        let names = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let alpha = select_exr_display_channels(&names(&["A"]));
+        assert_eq!(alpha.source_indices, vec![Some(0)]);
+        let aovs = select_exr_display_channels(&names(&["c00", "c01", "c02", "c03"]));
+        assert_eq!(aovs.source_indices, vec![Some(0)]);
+        assert_eq!(aovs.displayed_names, names(&["c00"]));
+        assert!(select_exr_display_channels(&[]).source_indices.is_empty());
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp, reason = "exact half and float samples")]
+    fn alpha_only_and_named_aov_files_decode_as_grayscale() {
+        let read = |name: &str| {
+            let path = format!("{}/../../test-samples/{name}", env!("CARGO_MANIFEST_DIR"));
+            decode_exr_impl(&std::fs::read(path).expect("sample")).expect("decodes")
+        };
+        let mut alpha = read("exr_alpha_only.exr");
+        assert_eq!((alpha.width, alpha.height, alpha.channels), (4, 3, 1));
+        assert_eq!(alpha.displayed_channels_csv, "A");
+        let samples = alpha.take_data_as_f32();
+        assert_eq!(samples[0], 0.0);
+        assert_eq!(samples[11], 1.0);
+
+        let mut aovs = read("exr_named_aovs.exr");
+        assert_eq!(aovs.channel_names_csv, "albedo,emission");
+        assert_eq!(aovs.displayed_channels_csv, "albedo");
+        let expected: Vec<f32> = (0..12u8).map(f32::from).collect();
+        assert_eq!(aovs.take_data_as_f32(), expected);
     }
 
     #[allow(
