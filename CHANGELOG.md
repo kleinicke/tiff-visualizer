@@ -3,6 +3,7 @@
 ## 1.12.0
 
 - Open `.geotiff` files as TIFFs in VS Code, the browser viewer and JetBrains IDEs.
+- Open JPEG XL images and JPEG XL-compressed TIFFs written by libjxl 0.12 or older that strictly conforming decoders reject, such as some lossless float32 depth maps.
 - Add optional barcode and QR code scanning with Tapirscan. Turn on **Scan Barcodes** in the image's right-click menu to scan every image you view; each code shows its type and text on the image, ready to select or copy.
 - Group the Explorer right-click entries in a **Visualizer** submenu, shared with the 3D Visualizer.
 - Show the stored values in 8- and 16-bit `WhiteIsZero` TIFFs and invert only what is painted. Compressed and tiled files used to report inverted values, and uncompressed ones were not painted inverted.

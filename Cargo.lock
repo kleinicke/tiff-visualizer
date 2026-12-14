@@ -269,9 +269,8 @@ dependencies = [
 
 [[package]]
 name = "jxl"
-version = "0.7.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43b041e4bd5bb931cf73b271bc3304eb135bb473914877d64bf77fdf5b4d4687"
+version = "0.8.0"
+source = "git+https://github.com/kleinicke/jxl-rs?rev=10249e6cea8a4f80a1a014acd084dba1da6484c9#10249e6cea8a4f80a1a014acd084dba1da6484c9"
 dependencies = [
  "array-init",
  "byteorder",
@@ -294,26 +293,23 @@ dependencies = [
 
 [[package]]
 name = "jxl_macros"
-version = "0.7.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7401c9c53e44e2efa17d7562c613f0972b93cf134aa91f08c14e00c8278ce663"
+version = "0.8.0"
+source = "git+https://github.com/kleinicke/jxl-rs?rev=10249e6cea8a4f80a1a014acd084dba1da6484c9#10249e6cea8a4f80a1a014acd084dba1da6484c9"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
 name = "jxl_simd"
-version = "0.7.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba1f65c01a3f807385be7a1200f78b9d958bff1321b753b859ecfcba63a0642d"
+version = "0.8.0"
+source = "git+https://github.com/kleinicke/jxl-rs?rev=10249e6cea8a4f80a1a014acd084dba1da6484c9#10249e6cea8a4f80a1a014acd084dba1da6484c9"
 
 [[package]]
 name = "jxl_transforms"
-version = "0.7.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f72e196c6c1e938a4c7e2175d7c83464fa9e7f587224d310cac15d83fc80a37"
+version = "0.8.0"
+source = "git+https://github.com/kleinicke/jxl-rs?rev=10249e6cea8a4f80a1a014acd084dba1da6484c9#10249e6cea8a4f80a1a014acd084dba1da6484c9"
 dependencies = [
  "jxl_simd",
 ]
@@ -420,13 +416,13 @@ dependencies = [
 
 [[package]]
 name = "num-derive"
-version = "0.4.2"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed3955f1a9c7c0c15e092f9c887db08b1fc683305fdf6eb6684f22555355e202"
+checksum = "e4e98dc3b890f6c23a0f9d3d491a2823d0dea0fa656302a13dd225fa924112a8"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
