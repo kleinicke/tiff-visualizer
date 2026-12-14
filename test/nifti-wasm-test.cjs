@@ -14,6 +14,10 @@ const { fixture } = require('./lib/nifti-fixtures.cjs');
         const image = dataset.decode(JSON.stringify({indices:{Z:z,T:t}}));
         assert.deepEqual([image.width,image.height], [2,2]);
         assert.deepEqual(Array.from(image.take_data_as_f32()), expected);
+        // Scaled int16: the source keeps its dtype, and its range is the
+        // int16 range scaled by 2 and offset by -1.
+        assert.equal(image.source_numeric_type, 'int16');
+        assert.deepEqual([image.type_min, image.type_max], [-65537, 65533]);
         const meta = JSON.parse(image.metadata_json);
         assert.deepEqual(meta.selectors.map(s => s.name), ['Z','T']);
         assert.deepEqual(meta.spacing, [1,2,3,4]);

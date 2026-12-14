@@ -2487,7 +2487,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		container.classList.remove('loading');
 		const errorEl = container.querySelector('.image-load-error p');
 		if (errorEl) {
-			errorEl.textContent = message || 'An error occurred while loading the image.';
+			// Rust's I/O wording for a short read says nothing about the file.
+			errorEl.textContent = message.replace(/failed to fill whole buffer/g, 'the file ends early (it is truncated or damaged)')
+				|| 'An error occurred while loading the image.';
 		}
 	}
 

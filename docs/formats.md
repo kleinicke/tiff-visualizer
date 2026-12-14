@@ -40,7 +40,10 @@ of samples plus a description of what those samples are (bit depth, channel
 count, integer or float, and the type's nominal maximum). Rendering,
 statistics, the histogram and measurement all operate on that one
 representation, which is why a 16-bit TIFF, a float EXR and a NumPy array behave
-identically once loaded.
+identically once loaded. Because the carrier is float32, integers wider than
+24 bits and float64 samples are rounded to the nearest float32, and float64
+values beyond its range (about ±3.4e38) read as ±Infinity, so statistics count
+them with the non-finite values.
 
 Decoding runs in a worker thread wherever possible, so a large file does not
 freeze the editor. Bytes are transferred rather than copied. Every worker path
