@@ -1,4 +1,4 @@
-import type { Layer, LayerAdjustment } from './layer-compositor.js';
+import { isPassThroughGroup, type Layer, type LayerAdjustment } from './layer-compositor.js';
 
 export interface XcfWriteResult { data: Uint8Array; warnings: string[]; }
 
@@ -274,7 +274,8 @@ export function writeLayerStackAsXcf(layers: Layer[], canvasWidth: number, canva
 		propU32(writer, 6, Math.round(Math.max(0, Math.min(1, layer.opacity ?? 1)) * 255));
 		propU32(writer, 8, layer.visible === false ? 0 : 1);
 		propOffsets(writer, isGroup ? 0 : Math.round(layer.offsetX || 0), isGroup ? 0 : Math.round(layer.offsetY || 0));
-		const mode = XCF_MODE[layer.blendMode || 'normal'];
+		// 61: GimpLayerMode PASS_THROUGH, kept for groups imported that way.
+		const mode = isGroup && isPassThroughGroup(layer) && (layer.blendMode || 'normal') === 'normal' ? 61 : XCF_MODE[layer.blendMode || 'normal'];
 		propU32(writer, 7, mode ?? 0);
 		if (mode === undefined && (layer.blendMode || 'normal') !== 'normal') { warnings.push(`“${layer.name || 'Layer'}” blend mode ${layer.blendMode} was exported as normal`); }
 		if (isGroup) { writer.u32(29); writer.u32(0); }
