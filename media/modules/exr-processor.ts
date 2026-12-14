@@ -289,7 +289,9 @@ export class ExrProcessor {
 			};
 
 		} catch (error) {
-			console.error('Error processing EXR:', error);
+			if ((error as { name?: string } | null)?.name !== 'AbortError') {
+				console.error('Error processing EXR:', error);
+			}
 			throw error;
 		}
 	}

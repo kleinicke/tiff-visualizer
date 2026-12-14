@@ -1414,6 +1414,8 @@ export class TiffProcessor {
 			console.log(`[TiffProcessor] Total geotiff.js processing time: ${totalTime.toFixed(2)}ms`);
 			return { canvas, imageData, tiffData: this.rawTiffData, decodeInfo };
 		} catch (error) {
+			// A newer open cancels this one; that is not a decoding problem.
+			if ((error as { name?: string } | null)?.name === 'AbortError') throw error;
 			console.error('Error processing TIFF:', error);
 			const message = error instanceof Error ? error.message : String(error);
 			if (this._lastWasmFailure && !(error instanceof DOMException) && !message.includes(this._lastWasmFailure)) {
