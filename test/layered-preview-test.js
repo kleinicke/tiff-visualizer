@@ -309,6 +309,11 @@ async function main() {
 		const coverage = [0, 1, 2, 3].map(x => x >= mask.x && x < mask.x + mask.width ? mask.data[x - mask.x] : 0);
 		assert.deepStrictEqual(coverage, expected, `PSD mask with default colour ${defaultColor}`);
 	}
+	const clippedGroupPsd = decodeLayeredPreview('psd', asArrayBuffer(new Uint8Array(writePsd({
+		width: 2, height: 1, imageData,
+		children: [{ name: 'Base', left: 0, top: 0, imageData }, { name: 'Clipped group', clipping: true, children: [{ name: 'Inside', left: 0, top: 0, imageData }] }],
+	}))));
+	assert.strictEqual(clippedGroupPsd.layerAssets.find(asset => asset.kind === 'group').clipped, true, 'a PSD group clipped to the layer below stays clipped');
 	const adjustmentMask = maskedPsd(255, { type: 'invert' }).layerAssets[0].rasterMask;
 	assert.deepStrictEqual([adjustmentMask.x, adjustmentMask.width, Array.from(adjustmentMask.data)], [0, 4, [255, 0, 255, 255]], 'an adjustment mask widens to the canvas');
 	assert.strictEqual(adjustmentAsset.adjustment.type, 'levels');
