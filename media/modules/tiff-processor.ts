@@ -13,6 +13,7 @@ import { readResponseAsStream, decodeTiffStream, tiffMetadataBytes } from './tif
 import { prewarmStripPool, decodeCompleteTiffStrips, decodeTiffPageStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
 import { readPushedBytes, readPushedRegion } from './pushed-source.js';
 import { openRemoteTiff } from './remote-tiff-source.js';
+import { readFileRange } from './ranged-source.js';
 import { PerfTrace } from './perf-trace.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
 import { parseAllTagsJson, buildTagsFromGeotiffImage, parseGdalNodata, parseBitsPerSample, parseExtraSamplesAreAlpha, TagEntry } from './tiff-tag-utils.js';
@@ -144,7 +145,7 @@ export class TiffProcessor {
       pageDirectory: this.pageDirectory, geoReference: this.geoReference, gdalMetadata: this.gdalMetadata,
       _lastAllTags: this._lastAllTags, _gdalNodata: this._gdalNodata, _extraSamplesAreAlpha: this._extraSamplesAreAlpha,
       omeMetadata: this.omeMetadata, omeBinaryOnly: this.omeBinaryOnly, omeXml: this.omeXml,
-      _scalarLayout: this._scalarLayout, _rawFileToken: this._rawFileToken, _fileStrips: this._fileStrips, _sourceBuffer: this._sourceBuffer, _sourceBufferSrc: this._sourceBufferSrc,
+      _scalarLayout: this._scalarLayout, _rawFileToken: this._rawFileToken, _fileStrips: this._fileStrips, _sourceBuffer: this._sourceBuffer, _sourceBufferSrc: this._sourceBufferSrc, _pagedFile: this._pagedFile,
       _remoteTiff: this._remoteTiff, _remoteTiffUrl: this._remoteTiffUrl, _remoteDecodePool: this._remoteDecodePool,
     };
     return { width: raw.image.getWidth(), height: raw.image.getHeight(), restore: () => {
@@ -243,6 +244,11 @@ export class TiffProcessor {
 	private _fileStrips: { head: ArrayBuffer; size: number } | null = null;
 	_sourceBuffer: ArrayBuffer | null;
 	_sourceBufferSrc: string | null;
+	/**
+	 * A stack of plain pages whose retained file was let go: its directory
+	 * stand-in, and the file's size, for reading a page's own bytes by range.
+	 */
+	_pagedFile: { src: string, total: number, metadata: Uint8Array } | null = null;
 	_remoteTiff: any = null;
 	_remoteTiffUrl: string | null = null;
 	_remoteDecodePool: any = null;
@@ -297,6 +303,7 @@ export class TiffProcessor {
 		this.pageCount = 1;
 		this._sourceBuffer = null;
 		this._sourceBufferSrc = null;
+		this._pagedFile = null;
 		this.omeMetadata = null;
 		this.omeBinaryOnly = null;
 		this.omeXml = null;
@@ -326,12 +333,90 @@ export class TiffProcessor {
 	}
 
 	/**
+	 * A stack of plain pages (no pyramid levels, generated previews or SubIFDs)
+	 * needs its retained file only to decode other pages, and each page can be
+	 * read by itself: keep the directory stand-in and let the file go, as a
+	 * single image does. Only where ranged reads of `src` work, every page so
+	 * far had a strip plan, and nothing has replaced the file meanwhile.
+	 */
+	private async _releaseSourceOfPagedFile(src: string): Promise<void> {
+		const buffer = this._sourceBuffer;
+		const plain = this.pageCount > 1 && this.pageDirectory.length === this.pageCount
+			&& this.pageDirectory.every(entry => entry.reduction === 1 && !entry.generated && entry.subIfdCount === 0);
+		if (!buffer?.byteLength || !plain || this._remoteTiff || this.hasLocalFilePreview || this._sourceBufferSrc !== src) { return; }
+		try {
+			const wasm = getWasmModuleSync() || await getWasmModule();
+			if (typeof wasm?.tiff_float_strip_plan_page !== 'function') { return; }
+			const metadata = await this._metadataOf(buffer);
+			// The whole file came back: its directories could not be packed.
+			if (metadata.byteLength === buffer.byteLength) { return; }
+			const plan = wasm.tiff_float_strip_plan_page(metadata, this.pageIndex);
+			if (!plan) { return; }
+			plan.free();
+			const { bytes, total } = await readFileRange(src, 0, 1);
+			if (bytes.length !== 1 || total !== buffer.byteLength || bytes[0] !== new Uint8Array(buffer, 0, 1)[0]) { return; }
+			if (this._sourceBuffer !== buffer || this._sourceBufferSrc !== src) { return; }
+			this._pagedFile = { src, total, metadata };
+			this._sourceBuffer = null;
+		} catch {
+			// No ranged reads: keep the file.
+		}
+	}
+
+	/**
+	 * One page of a released stack from its own bytes: one ranged read of the
+	 * span its blocks occupy, placed at its offset in an otherwise untouched
+	 * file-sized buffer (zero pages that cost no memory) so the ordinary page
+	 * decoder reads it as from the file. Null whenever the page needs more.
+	 */
+	private async _decodePageByRanges(pageIndex: number, signal?: AbortSignal) {
+		const paged = this._pagedFile;
+		if (!paged) { return null; }
+		try {
+			const wasm = getWasmModuleSync() || await getWasmModule();
+			const plan = wasm?.tiff_float_strip_plan_page?.(paged.metadata, pageIndex);
+			if (!plan) { return null; }
+			let start = Infinity;
+			let end = 0;
+			try {
+				const offsets: Float64Array = plan.offsets;
+				const counts: Float64Array = plan.counts;
+				for (let i = 0; i < offsets.length; i++) {
+					if (!counts[i]) { continue; }
+					start = Math.min(start, offsets[i]);
+					end = Math.max(end, offsets[i] + counts[i]);
+				}
+			} finally { plan.free(); }
+			// Pages interleaved through the file would read most of it per page.
+			if (!(end > start) || end > paged.total || end - start > paged.total / 2) { return null; }
+			const readStart = performance.now();
+			const { bytes, total } = await readFileRange(paged.src, start, end - start, signal);
+			if (total !== paged.total || bytes.length !== end - start) { return null; }
+			const readMs = performance.now() - readStart;
+			const file = new ArrayBuffer(paged.total);
+			new Uint8Array(file, start, bytes.length).set(bytes);
+			const decodeStart = performance.now();
+			const decoded = await decodeTiffPageStrips(file, paged.metadata, wasm, pageIndex);
+			return decoded ? { decoded: decoded as any, readMs, decodeMs: performance.now() - decodeStart } : null;
+		} catch (error) {
+			if ((error as any)?.name === 'AbortError') { throw error; }
+			console.warn('[TiffProcessor] Ranged page read failed, reading the whole file:', error);
+			return null;
+		}
+	}
+
+	/**
 	 * Another page of the open multi-image file, decoded from its own strips
 	 * out of the retained file, as page changes are. Null when the page needs
 	 * the decode worker (no strip plan, a generated preview) or no file is kept.
 	 */
 	async decodeStoredPage(pageIndex: number): Promise<{ data: Float32Array | Uint16Array | Uint8Array, width: number, height: number, channels: number } | null> {
 		const buffer = this._sourceBuffer;
+		if (!buffer?.byteLength && this._pagedFile && this._pagedFile.src === this._sourceBufferSrc) {
+			const paged = await this._decodePageByRanges(pageIndex);
+			const decoded = paged?.decoded;
+			return decoded ? { data: decoded.data, width: decoded.width, height: decoded.height, channels: decoded.channels } : null;
+		}
 		if (!buffer?.byteLength || this.pageCount <= 1 || this._remoteTiff) { return null; }
 		try {
 			const wasm = getWasmModuleSync() || await getWasmModule();
@@ -719,6 +804,7 @@ export class TiffProcessor {
 		let decodeInfo: { engine: string, durationMs: number } | null = null;
 		try {
 			if (this._sourceBufferSrc !== src) {
+				this._pagedFile = null;
 				this.displayBand = 0;
 				this.displayRgbBands = null;
 				this._clearRegionSampleCache();
@@ -851,6 +937,7 @@ export class TiffProcessor {
 			// transfers or hands it to a library takes its own copy below.
 			let buffer: ArrayBuffer;
 			let readDuration = 0;
+			let pagedResult: Awaited<ReturnType<TiffProcessor['_decodePageByRanges']>> = null;
 			const speculativeSource = speculative?.sourceBuffer instanceof ArrayBuffer
 				? speculative.sourceBuffer
 				: speculative?.buffer instanceof ArrayBuffer ? speculative.buffer : null;
@@ -876,7 +963,13 @@ export class TiffProcessor {
 			} else if (this._sourceBufferSrc === src && this._sourceBuffer) {
 				buffer = this._sourceBuffer;
 				PerfTrace.mark('tiff-source-cache-hit');
+			} else if (this._sourceBufferSrc === src && this._pagedFile?.src === src
+				&& (pagedResult = await this._decodePageByRanges(pageIndex, loadSignal))) {
+				// A page of a stack whose file was let go: read only that page.
+				buffer = new ArrayBuffer(0);
+				readDuration = pagedResult.readMs;
 			} else {
+				this._pagedFile = null;
 				const readStart = performance.now();
 				const sourceBuffer = await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'tiff');
 				readDuration = performance.now() - readStart;
@@ -897,6 +990,9 @@ export class TiffProcessor {
 			if (!speculative) {
 				if ((streamedSource || scalarLayout) && (streamed || streamedPreview)) {
 					PerfTrace.markWithTail('fetch', 'decode-wasm-strip-pool', streamedMs);
+				} else if (pagedResult) {
+					// The page's range read, then its decode.
+					PerfTrace.markWithTail('fetch', 'workers' in pagedResult.decoded ? 'decode-wasm-strip-pool' : 'decode-wasm-local', pagedResult.decodeMs);
 				} else { PerfTrace.mark('fetch'); }
 			}
 
@@ -990,6 +1086,12 @@ export class TiffProcessor {
 				decodedWith: `wasm (${parallel.workers} ${parallel.tileLength ? 'tile-row' : 'strip'} workers${streamed ? ', streamed' : ''})`,
 				decodeTimings: parallel.timings,
 			});
+
+			if (!wasmResult && pagedResult) {
+				const paged = pagedResult.decoded;
+				wasmResult = 'workers' in paged ? fromStripPool(paged, pageIndex) : paged;
+				decodeInfo = { engine: wasmResult.decodedWith, durationMs: pagedResult.decodeMs };
+			}
 
 			// Strip-parallel path: for large, byte-aligned strip/tile TIFFs
 			// (predictor 1/2/3, including separate planes and orientation)
@@ -1303,6 +1405,7 @@ export class TiffProcessor {
 					this._extraSamplesAreAlpha = parseExtraSamplesAreAlpha(this._lastAllTags);
 					this.pageDirectory = parsePageDirectory((wasmResult as any).pageDirectoryJson);
 					this._releaseSourceOfSingleImage();
+					void this._releaseSourceOfPagedFile(src);
 					this.gdalMetadata = parseGdalMetadata(this._lastAllTags);
 					if (this.selectableBandCount > 1) { this._lastStatistics = null; }
 					if (this._gdalNodata !== undefined && this._lastStatistics &&
@@ -1584,6 +1687,7 @@ export class TiffProcessor {
 			this._fileStrips = null;
 			this._sourceBuffer = null;
 			this._sourceBufferSrc = null;
+			this._pagedFile = null;
 			this._regionSourceGeneration++;
 			this._regionWorkerPrimed = false;
 		}

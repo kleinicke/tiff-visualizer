@@ -82,16 +82,17 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     let bpc = data[3] as usize;
     let dim = u16be(data, 4)?;
     let width = u16be(data, 6)?;
-    let height = u16be(data, 8)?;
-    let channels = u16be(data, 10)?;
+    // The format names the sizes a dimension does not use as ignored: a
+    // one-dimensional image is one greyscale row, a two-dimensional one a
+    // single channel, whatever YSIZE and ZSIZE say.
+    let height = if dim == 1 { 1 } else { u16be(data, 8)? };
+    let channels = if dim < 3 { 1 } else { u16be(data, 10)? };
     if storage > 1
         || !(1..=2).contains(&bpc)
         || !(1..=3).contains(&dim)
         || width == 0
         || height == 0
         || !(1..=4).contains(&channels)
-        || (dim == 1 && (height != 1 || channels != 1))
-        || (dim == 2 && channels != 1)
     {
         return Err(invalid());
     }
@@ -198,16 +199,14 @@ mod tests {
         let bpc = data[3] as usize;
         let dim = u16be(data, 4)?;
         let width = u16be(data, 6)?;
-        let height = u16be(data, 8)?;
-        let channels = u16be(data, 10)?;
+        let height = if dim == 1 { 1 } else { u16be(data, 8)? };
+        let channels = if dim < 3 { 1 } else { u16be(data, 10)? };
         if storage > 1
             || !(1..=2).contains(&bpc)
             || !(1..=3).contains(&dim)
             || width == 0
             || height == 0
             || !(1..=4).contains(&channels)
-            || (dim == 1 && (height != 1 || channels != 1))
-            || (dim == 2 && channels != 1)
         {
             return Err(invalid());
         }
@@ -442,5 +441,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sizes_a_dimension_does_not_use_are_ignored() {
+        let header = |dim: u16, y: u16, z: u16| {
+            let mut h = vec![0u8; 512];
+            h[..2].copy_from_slice(&474u16.to_be_bytes());
+            h[3] = 1;
+            h[4..6].copy_from_slice(&dim.to_be_bytes());
+            h[6..8].copy_from_slice(&3u16.to_be_bytes());
+            h[8..10].copy_from_slice(&y.to_be_bytes());
+            h[10..12].copy_from_slice(&z.to_be_bytes());
+            h
+        };
+        let mut row = header(1, 7, 9);
+        row.extend([1, 2, 3]);
+        let decoded = decode(&row).unwrap();
+        assert_eq!((decoded.height, decoded.channels), (1, 1));
+        let mut grey = header(2, 2, 5);
+        grey.extend([1, 2, 3, 4, 5, 6]);
+        assert_eq!(decode(&grey).unwrap().channels, 1);
     }
 }
