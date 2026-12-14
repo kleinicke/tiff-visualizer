@@ -1,0 +1,89 @@
+import { test, expect, type Page } from '@playwright/test';
+
+const WIDTH = 256, HEIGHT = 256, PAGES = 6, ROWS_PER_STRIP = 32;
+
+/** Uncompressed u16 stack, each page's IFD followed by its strips. */
+function stack(): Uint8Array {
+  const strips = HEIGHT / ROWS_PER_STRIP, stripBytes = WIDTH * ROWS_PER_STRIP * 2;
+  const tagCount = 10, ifdBytes = 2 + tagCount * 12 + 4, arrays = strips * 8;
+  const pageBytes = ifdBytes + arrays + strips * stripBytes;
+  const bytes = new Uint8Array(8 + PAGES * pageBytes);
+  const view = new DataView(bytes.buffer);
+  bytes.set([73, 73, 42, 0]); view.setUint32(4, 8, true);
+  for (let page = 0; page < PAGES; page++) {
+    const ifd = 8 + page * pageBytes, offsets = ifd + ifdBytes, counts = offsets + strips * 4, data = counts + strips * 4;
+    const tags = [
+      [256, 4, 1, WIDTH], [257, 4, 1, HEIGHT], [258, 3, 1, 16], [259, 3, 1, 1], [262, 3, 1, 1],
+      [273, 4, strips, offsets], [277, 3, 1, 1], [278, 4, 1, ROWS_PER_STRIP], [279, 4, strips, counts], [339, 3, 1, 1],
+    ];
+    view.setUint16(ifd, tagCount, true);
+    tags.forEach(([tag, type, count, value], i) => {
+      const at = ifd + 2 + i * 12;
+      view.setUint16(at, tag, true); view.setUint16(at + 2, type, true);
+      view.setUint32(at + 4, count, true);
+      if (type === 3 && count === 1) view.setUint16(at + 8, value, true); else view.setUint32(at + 8, value, true);
+    });
+    view.setUint32(ifd + 2 + tagCount * 12, page + 1 < PAGES ? ifd + pageBytes : 0, true);
+    for (let s = 0; s < strips; s++) {
+      view.setUint32(offsets + s * 4, data + s * stripBytes, true);
+      view.setUint32(counts + s * 4, stripBytes, true);
+    }
+    for (let y = 0; y < HEIGHT; y++) for (let x = 0; x < WIDTH; x++) {
+      view.setUint16(data + (y * WIDTH + x) * 2, page * 1000 + ((y * 7 + x) & 255), true);
+    }
+  }
+  return bytes;
+}
+
+async function pixel(page: Page, x: number, y: number) {
+  return page.evaluate(({ x, y }) => new Promise<number[]>((resolve, reject) => {
+    const id = crypto.randomUUID();
+    const timer = setTimeout(() => reject(new Error('Pixel request timed out')), 5000);
+    const listener = (event: Event) => {
+      const message = (event as CustomEvent).detail;
+      if (message.type !== 'automationResult' || message.id !== id) return;
+      window.removeEventListener('__pageRangeMessage', listener); clearTimeout(timer);
+      if (message.error) reject(new Error(message.error)); else resolve(message.result.values);
+    };
+    window.addEventListener('__pageRangeMessage', listener);
+    window.postMessage({ type: 'automationRequest', id, operation: 'pixel', args: { x, y } }, location.origin);
+  }), { x, y });
+}
+
+test('a released multi-page stack reads later pages by byte range', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'acquireVsCodeApi', { configurable: true, set(factory) {
+      Object.defineProperty(window, 'acquireVsCodeApi', { configurable: true, value: () => {
+        const api = factory(); const post = api.postMessage;
+        api.postMessage = (message: unknown) => {
+          window.dispatchEvent(new CustomEvent('__pageRangeMessage', { detail: message }));
+          return post(message);
+        };
+        return api;
+      } });
+    } });
+    const slice = Blob.prototype.slice;
+    (window as any).__reads = [];
+    Blob.prototype.slice = function (start?: number, end?: number, type?: string) {
+      if (this instanceof File) (window as any).__reads.push((end ?? this.size) - (start ?? 0));
+      return slice.call(this, start, end, type);
+    };
+  });
+  await page.goto('/');
+  const file = stack();
+  await page.locator('#web-file-input').setInputFiles({ name: 'stack.tif', mimeType: 'image/tiff', buffer: Buffer.from(file) });
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  await expect.poll(() => pixel(page, 3, 2)).toEqual([(2 * 7 + 3) & 255]);
+  await page.evaluate(() => { (window as any).__reads = []; });
+  for (let index = 1; index < PAGES; index++) {
+    await page.keyboard.press('BracketRight');
+    await expect.poll(() => pixel(page, 5, 9)).toEqual([index * 1000 + ((9 * 7 + 5) & 255)]);
+    expect(await pixel(page, WIDTH - 1, HEIGHT - 1)).toEqual([index * 1000 + (((HEIGHT - 1) * 7 + WIDTH - 1) & 255)]);
+  }
+  await page.keyboard.press('BracketLeft');
+  await expect.poll(() => pixel(page, 5, 9)).toEqual([(PAGES - 2) * 1000 + ((9 * 7 + 5) & 255)]);
+  // After the first page the stack keeps only its directory: no step reads the whole file.
+  const reads: number[] = await page.evaluate(() => (window as any).__reads);
+  expect(reads.length).toBeGreaterThan(0);
+  expect(Math.max(...reads)).toBeLessThan(file.length / 2);
+});

@@ -35,6 +35,18 @@ export async function readRange(src: string, position: number, length: number, s
 	return { bytes, total };
 }
 
+/**
+ * `length` bytes of `src` from `position`: through the selected file's own
+ * source when it has one (a browser File, the JetBrains editor source),
+ * otherwise as an HTTP Range read. Rejects when neither can serve it.
+ */
+export async function readFileRange(src: string, position: number, length: number, signal?: AbortSignal): Promise<{ bytes: Uint8Array, total: number }> {
+	const source = selectedFile(src)?.source;
+	return source
+		? { bytes: await source.read(position, length, signal), total: source.size }
+		: readRange(src, position, length, signal);
+}
+
 const NEED_RANGE = /\[need-range:(\d+):(\d+)\]/;
 /** Pieces up to this size are kept for later decodes of the same file. */
 const RETAINED_PIECE_BYTES = 4 * 1024 * 1024;
