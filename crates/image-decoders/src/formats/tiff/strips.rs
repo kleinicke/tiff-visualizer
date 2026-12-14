@@ -2092,7 +2092,11 @@ pub(crate) fn decode_block_rows(
 /// and restarts at each scanline. A separate plane has just one component.
 fn prefix_sum_bytes(row: &mut [u8], channels: usize) {
     if channels > 1 {
-        for i in channels..row.len() {
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        let start = simd128::prefix_sum_bytes_strided(row, channels);
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        let start = channels;
+        for i in start..row.len() {
             row[i] = row[i].wrapping_add(row[i - channels]);
         }
         return;
@@ -2127,7 +2131,9 @@ fn planes_to_le_samples(planes: &[u8], dst: &mut [u8], samples: usize, bytes_per
 /// the row, so both paths always produce identical bytes.
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod simd128 {
-    use core::arch::wasm32::{i8x16_shuffle, u8x16_add, u8x16_splat, v128, v128_load, v128_store};
+    use core::arch::wasm32::{
+        i8x16_shuffle, u8x16_add, u8x16_splat, u8x16_swizzle, v128, v128_load, v128_store,
+    };
 
     /// Interleave the low halves of `a` and `b` byte by byte: a0 b0 a1 b1 ...
     #[inline]
@@ -2200,6 +2206,49 @@ mod simd128 {
         } else {
             done.max(1)
         }
+    }
+
+    /// In-place running byte sum per component of `stride` interleaved
+    /// components (2..16), over whole vectors; returns the first index the
+    /// scalar loop must continue from (`stride` when no vector fits).
+    pub(super) fn prefix_sum_bytes_strided(row: &mut [u8], stride: usize) -> usize {
+        if !(2..16).contains(&stride) || row.len() < 16 {
+            return stride;
+        }
+        // Swizzle lanes: an index of 16 or more reads as 0.
+        let lanes = |f: &dyn Fn(usize) -> usize| -> v128 {
+            let mut bytes = [0u8; 16];
+            for (j, byte) in bytes.iter_mut().enumerate() {
+                *byte = u8::try_from(f(j)).unwrap_or(0x80);
+            }
+            // SAFETY: `bytes` is 16 bytes; unaligned v128 access is legal.
+            unsafe { v128_load(bytes.as_ptr().cast()) }
+        };
+        // Log-step scan with steps stride, 2 stride, 4 stride, 8 stride below 16.
+        let mut steps = [u8x16_splat(0); 4];
+        let mut step_count = 0;
+        let mut step = stride;
+        while step < 16 {
+            steps[step_count] = lanes(&|j| if j >= step { j - step } else { 0x80 });
+            step_count += 1;
+            step *= 2;
+        }
+        // Lane j continues from the previous vector's last lane of its component.
+        let carry_lanes = lanes(&|j| 16 - stride + j % stride);
+        let mut previous = u8x16_splat(0);
+        let mut chunks = row.chunks_exact_mut(16);
+        for chunk in &mut chunks {
+            // SAFETY: `chunk` is exactly 16 bytes.
+            let mut v = unsafe { v128_load(chunk.as_ptr().cast()) };
+            for shift in &steps[..step_count] {
+                v = u8x16_add(v, u8x16_swizzle(v, *shift));
+            }
+            v = u8x16_add(v, u8x16_swizzle(previous, carry_lanes));
+            previous = v;
+            // SAFETY: as above.
+            unsafe { v128_store(chunk.as_mut_ptr().cast(), v) };
+        }
+        row.len() - row.len() % 16
     }
 
     /// De-planarize whole vectors of 64-, 32- or 16-bit samples; returns how many
