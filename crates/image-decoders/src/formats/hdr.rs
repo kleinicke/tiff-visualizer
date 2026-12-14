@@ -99,6 +99,7 @@ fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
     let mut exposure = 1.0f32;
     let mut gamma = 1.0f32;
     let mut rle = false;
+    let mut unknown_format = false;
     // Every non-empty header line (comments, SOFTWARE=, VIEW=, custom fields,
     // and the recognized ones below), kept generically for the Metadata panel.
     let mut header_lines: Vec<String> = Vec::new();
@@ -124,6 +125,8 @@ fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
         } else if line == "FORMAT=32-bit_rle_xyze" {
             rle = true;
             xyz = true;
+        } else if line.starts_with("FORMAT=") {
+            unknown_format = true;
         } else if let Some(value) = line.strip_prefix("EXPOSURE=") {
             exposure = value.trim().parse::<f32>().unwrap_or(1.0);
         } else if let Some(value) = line.strip_prefix("GAMMA=") {
@@ -136,6 +139,11 @@ fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
 
     if width == 0 || height == 0 {
         return Err(DecodeError::new("HDR resolution line not found"));
+    }
+    // Radiance treats a header without a FORMAT line as RGBE, and some
+    // writers leave it out.
+    if !rle && !unknown_format {
+        rle = true;
     }
     if !rle {
         return Err(DecodeError::new(
@@ -783,6 +791,17 @@ mod tests {
             assert_eq!(red, expected, "{line}");
             assert!(hdr_scanline_plan(&data).is_err() || line == "-Y 2 +X 3");
         }
+    }
+
+    #[test]
+    fn a_missing_format_line_means_rgbe_and_an_unknown_one_is_refused() {
+        let mut bare = b"#?RADIANCE\n\n-Y 1 +X 1\n".to_vec();
+        bare.extend_from_slice(&[128, 64, 32, 129]);
+        let decoded = decode_hdr_impl(&bare).unwrap();
+        assert_eq!(decoded.data_f32, vec![1.0, 0.5, 0.25]);
+        let mut other = b"#?RADIANCE\nFORMAT=48-bit_rgb\n\n-Y 1 +X 1\n".to_vec();
+        other.extend_from_slice(&[128, 64, 32, 129]);
+        assert!(decode_hdr_impl(&other).is_err());
     }
 
     #[test]
