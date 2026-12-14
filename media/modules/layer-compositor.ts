@@ -549,7 +549,8 @@ export function resetLayerCompositorCacheStats(): void {
 function materializeGroupSurfaces(layers: Layer[], canvasWidth: number, canvasHeight: number, parentId?: string, ancestors = new Set<string>()): Layer[] {
 	const siblings = layers.filter(layer => (layer.parentId || undefined) === parentId);
 	const output: Layer[] = [];
-	for (const node of siblings) {
+	for (let index = 0; index < siblings.length; index++) {
+		const node = siblings[index];
 		if (node.kind !== 'group') {
 			if (node.data || (node.kind === 'adjustment' && node.adjustment)) { output.push(node); }
 			continue;
@@ -569,10 +570,17 @@ function materializeGroupSurfaces(layers: Layer[], canvasWidth: number, canvasHe
 			surface = compositeFlat(children, canvasWidth, canvasHeight);
 			groupSurfaceCache.set(node, { snapshots, width: canvasWidth, height: canvasHeight, surface });
 		}
-		// Keep an empty group as a transparent raster surface. Removing it would
-		// allow a following clipped adjustment to attach to the previous,
-		// unrelated sibling when composing a region where this group happens to
-		// have no coverage.
+		// A group with no visible pixel layer (empty, or every child hidden)
+		// contributes nothing, and neither do the layers clipped to it. Its
+		// surface has no colour channels to offer either: an empty composite is
+		// a one-channel no-data image, which would turn an RGBA parent stack
+		// into NaN. Drop the clipped followers with it, so none can attach to an
+		// unrelated sibling below. (This depends only on the layer tree, never
+		// on coverage, so row bands and regions decide it like the full canvas.)
+		if (!children.some(child => child.visible !== false && (child.opacity ?? 1) > 0 && child.data)) {
+			while (siblings[index + 1]?.clipped) { index++; }
+			continue;
+		}
 		output.push({
 			...node,
 			kind: 'raster',

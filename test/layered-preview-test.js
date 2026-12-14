@@ -296,6 +296,21 @@ async function main() {
 	}));
 	const adjustedPsd = decodeLayeredPreview('psd', asArrayBuffer(adjustedPsdBytes));
 	const adjustmentAsset = adjustedPsd.layerAssets.find(asset => asset.kind === 'adjustment');
+
+	// A PSD mask keeps only its bounding box; outside it the default colour
+	// applies. White outside must leave the rest of the layer visible.
+	const maskedPsd = (defaultColor, adjustment) => decodeLayeredPreview('psd', asArrayBuffer(new Uint8Array(writePsd({
+		width: 4, height: 1, imageData: { width: 4, height: 1, data: new Uint8ClampedArray(16) },
+		children: [{ name: 'Masked', left: 0, top: 0, ...(adjustment ? { adjustment } : { imageData: { width: 4, height: 1, data: new Uint8ClampedArray([255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255]) } }),
+			mask: { left: 1, top: 0, right: 2, bottom: 1, defaultColor, imageData: { width: 1, height: 1, data: new Uint8ClampedArray([0, 0, 0, 255]) } } }],
+	}))));
+	for (const [defaultColor, expected] of [[255, [255, 0, 255, 255]], [0, [0, 0, 0, 0]]]) {
+		const mask = maskedPsd(defaultColor).layerAssets[0].rasterMask;
+		const coverage = [0, 1, 2, 3].map(x => x >= mask.x && x < mask.x + mask.width ? mask.data[x - mask.x] : 0);
+		assert.deepStrictEqual(coverage, expected, `PSD mask with default colour ${defaultColor}`);
+	}
+	const adjustmentMask = maskedPsd(255, { type: 'invert' }).layerAssets[0].rasterMask;
+	assert.deepStrictEqual([adjustmentMask.x, adjustmentMask.width, Array.from(adjustmentMask.data)], [0, 4, [255, 0, 255, 255]], 'an adjustment mask widens to the canvas');
 	assert.strictEqual(adjustmentAsset.adjustment.type, 'levels');
 	assert.strictEqual(adjustmentAsset.support, 'approximate');
 	const colorizedPsdBytes = new Uint8Array(writePsd({

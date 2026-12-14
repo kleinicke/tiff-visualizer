@@ -889,21 +889,39 @@ function summarizePsdLayers(layers: any[] | undefined, path = 'layer'): LayerNod
 	});
 }
 
-function psdMaskAsset(mask: any, layerLeft: number, layerTop: number, bitDepth: number): LayeredRasterAsset['rasterMask'] | undefined {
+interface PixelRect { x: number; y: number; width: number; height: number }
+
+/**
+ * A PSD user mask stores only its bounding rectangle; everything outside it
+ * takes the mask's default colour. Where that colour is not black, the mask
+ * is widened to `cover` (the layer's pixels, or the canvas for an adjustment)
+ * so the area outside the stored rectangle stays visible.
+ */
+function psdMaskAsset(mask: any, layerLeft: number, layerTop: number, bitDepth: number, cover: PixelRect): LayeredRasterAsset['rasterMask'] | undefined {
 	if (!mask?.imageData?.data || mask.disabled) { return undefined; }
-	const source = mask.imageData.data as ArrayLike<number>, pixels = mask.imageData.width * mask.imageData.height;
+	const source = mask.imageData.data as ArrayLike<number>, width = mask.imageData.width, height = mask.imageData.height, pixels = width * height;
 	const channels = Math.max(1, Math.floor(source.length / Math.max(1, pixels)));
-	const data = new Uint8Array(pixels);
 	const maximum = bitDepth === 32 ? 1 : bitDepth === 16 ? 65535 : 255;
-	for (let pixel = 0; pixel < pixels; pixel++) {
-		data[pixel] = Math.max(0, Math.min(255, Math.round(Number(source[pixel * channels]) * 255 / maximum)));
-	}
 	const relative = !!mask.positionRelativeToLayer;
-	return {
-		data, width: mask.imageData.width, height: mask.imageData.height, channels: 1, typeMax: 255,
-		x: Math.trunc(Number(mask.left || 0) + (relative ? layerLeft : 0)),
-		y: Math.trunc(Number(mask.top || 0) + (relative ? layerTop : 0)),
-	};
+	const x = Math.trunc(Number(mask.left || 0) + (relative ? layerLeft : 0));
+	const y = Math.trunc(Number(mask.top || 0) + (relative ? layerTop : 0));
+	const outside = Math.max(0, Math.min(255, Math.round(Number(mask.defaultColor) || 0)));
+	const left = outside ? Math.min(x, cover.x) : x, top = outside ? Math.min(y, cover.y) : y;
+	const right = outside ? Math.max(x + width, cover.x + cover.width) : x + width;
+	const bottom = outside ? Math.max(y + height, cover.y + cover.height) : y + height;
+	const fullWidth = right - left, fullHeight = bottom - top;
+	// An empty black mask hides the whole layer: one black sample does that too.
+	if (fullWidth <= 0 || fullHeight <= 0) { return { data: new Uint8Array(1), width: 1, height: 1, channels: 1, typeMax: 255, x, y }; }
+	assertDimensions(fullWidth, fullHeight, 1);
+	const data = new Uint8Array(fullWidth * fullHeight);
+	if (outside) { data.fill(outside); }
+	for (let row = 0; row < height; row++) {
+		const target = (row + y - top) * fullWidth + (x - left);
+		for (let column = 0; column < width; column++) {
+			data[target + column] = Math.max(0, Math.min(255, Math.round(Number(source[(row * width + column) * channels]) * 255 / maximum)));
+		}
+	}
+	return { data, width: fullWidth, height: fullHeight, channels: 1, typeMax: 255, x: left, y: top };
 }
 
 const PSD_NAMED_CHANNELS = ['rgb', 'red', 'green', 'blue'] as const;
@@ -962,7 +980,7 @@ function supportedPsdAdjustment(value: any): LayerAdjustment | undefined {
 	return value as LayerAdjustment;
 }
 
-function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth: number, parentId?: string, groupPath: string[] = [], groupIds: string[] = [], path = 'psd'): LayeredRasterAsset[] {
+function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth: number, canvas: PixelRect, parentId?: string, groupPath: string[] = [], groupIds: string[] = [], path = 'psd'): LayeredRasterAsset[] {
 	if (!Array.isArray(layers)) { return []; }
 	const assets: LayeredRasterAsset[] = [];
 	for (let index = 0; index < layers.length; index++) {
@@ -972,7 +990,7 @@ function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth:
 		const visible = !layer.hidden, blendMode = editableBlendMode(layer.blendMode);
 		if (kind === 'group') {
 			assets.push({ nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: psdPassThroughApproximated(layer) ? 'approximate' : 'native' });
-			assets.push(...buildPsdAssets(layer.children, warnings, bitDepth, id, [...groupPath, name], [...groupIds, id], id));
+			assets.push(...buildPsdAssets(layer.children, warnings, bitDepth, canvas, id, [...groupPath, name], [...groupIds, id], id));
 			continue;
 		}
 		const left = Math.trunc(Number(layer.left || 0)), top = Math.trunc(Number(layer.top || 0));
@@ -985,7 +1003,7 @@ function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth:
 		if (layer.adjustment) {
 			const supported = !!adjustment;
 			if (!supported) { warnings.push(`PSD adjustment “${name}” (${layer.adjustment.type || 'unknown'}) is inspect-only`); }
-			assets.push({ nodeId: id, name, sourcePath: '', kind: 'adjustment', adjustment, parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: supported ? 'approximate' : 'unsupported', clipped: !!layer.clipping, rasterMask: psdMaskAsset(layer.realMask || layer.mask, left, top, bitDepth) });
+			assets.push({ nodeId: id, name, sourcePath: '', kind: 'adjustment', adjustment, parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: supported ? 'approximate' : 'unsupported', clipped: !!layer.clipping, rasterMask: psdMaskAsset(layer.realMask || layer.mask, left, top, bitDepth, canvas) });
 			continue;
 		}
 		if (!layer.imageData?.data) { warnings.push(`PSD ${kind} layer “${name}” has no cached raster pixels`); continue; }
@@ -997,7 +1015,7 @@ function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth:
 			sourceNumericType: bitDepth === 32 ? 'float32' : bitDepth === 16 ? 'uint16' : 'uint8',
 			x: left, y: top, opacity, visible, blendMode, groupPath, groupIds,
 			support: kind === 'raster' ? 'native' : 'cached-raster', clipped: !!layer.clipping,
-			rasterMask: psdMaskAsset(layer.realMask || layer.mask, left, top, bitDepth),
+			rasterMask: psdMaskAsset(layer.realMask || layer.mask, left, top, bitDepth, { x: left, y: top, width: layer.imageData.width, height: layer.imageData.height }),
 		});
 	}
 	return assets;
@@ -1048,7 +1066,7 @@ function decodePsdPreview(
 	if (layerDecodeWarning) { warnings.push(layerDecodeWarning); }
 	if (Number(psd.colorMode) !== 3) { warnings.push(`${colorMode} is converted to RGB by the PSD decoder; exact Photoshop color-management parity is unavailable`); }
 	if (bitDepth !== 8) { warnings.push(`${bitDepth}-bit PSD layers depend on decoder conversion and may not match Photoshop exactly`); }
-	const layerAssets = previewOnly ? [] : buildPsdAssets(psd.children, warnings, bitDepth);
+	const layerAssets = previewOnly ? [] : buildPsdAssets(psd.children, warnings, bitDepth, { x: 0, y: 0, width: psd.width, height: psd.height });
 	const document: LayeredDocumentSummary = {
 		format: psb ? 'psb' : 'psd', width: psd.width, height: psd.height, bitDepth, colorMode,
 		previewKind: 'integrated', previewIsAuthoritative: true,

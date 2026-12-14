@@ -533,6 +533,20 @@ async function main() {
 		console.log('✅ Mixed group/mask caches invalidate on semantic changes');
 	}
 
+	// A group with nothing visible inside leaves an RGBA stack untouched, and
+	// takes the layers clipped to it along.
+	{
+		const base = layer({ id: 'eg-base', data: new Uint8Array([200, 100, 50, 255, 10, 20, 30, 255]), width: 2, height: 1, channels: 4, typeMax: 255 });
+		const group = layer({ id: 'eg-group', kind: 'group', width: 2, height: 1, channels: 4, typeMax: 255 });
+		const hiddenChild = layer({ id: 'eg-hidden', parentId: 'eg-group', data: new Uint8Array(8).fill(255), width: 2, height: 1, channels: 4, typeMax: 255, visible: false });
+		const clipped = layer({ id: 'eg-clipped', data: new Uint8Array([0, 0, 0, 255, 0, 0, 0, 255]), width: 2, height: 1, channels: 4, typeMax: 255, clipped: true });
+		const expected = Array.from(composite([base], 2, 1).data);
+		assert.deepStrictEqual(Array.from(composite([base, group], 2, 1).data), expected, 'an empty group draws nothing');
+		assert.deepStrictEqual(Array.from(composite([base, group, hiddenChild], 2, 1).data), expected, 'a group of hidden layers draws nothing');
+		assert.deepStrictEqual(Array.from(composite([base, group, hiddenChild, clipped], 2, 1).data), expected, 'layers clipped to an empty group draw nothing');
+		console.log('✅ Empty and all-hidden groups leave the stack below untouched');
+	}
+
 	// Pass-through groups: children blend onto the layers below the group,
 	// exactly as if the group were not there; isolated otherwise.
 	{
