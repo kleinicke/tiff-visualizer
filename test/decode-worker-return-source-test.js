@@ -134,6 +134,19 @@ async function main() {
 				assert.ok(Buffer.from(response.sourceBuffer).equals(Buffer.from(original)), `${file}: returned source differs from the input`);
 			}
 		}
+		// A small page decoded out of a large file asks to be retired once idle,
+		// not at once (page stepping keeps a warm worker); a small file neither.
+		{
+			const original = fs.readFileSync('test-samples/pred_ref_f32.tif');
+			for (const padding of [0, 64 * 1024 * 1024]) {
+				const bytes = Buffer.concat([original, Buffer.alloc(padding)]);
+				const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length);
+				const response = await request(worker, { id: id++, format: 'tiff', buffer, options: {} }, [buffer]);
+				assert.equal(response.ok, true, response.error);
+				assert.equal(response.retireWorker, false, `padding ${padding}: immediate retire`);
+				assert.equal(response.retireWhenIdle, padding > 0, `padding ${padding}: idle retire`);
+			}
+		}
 		// A valid TIFF may begin its raster between native word boundaries.
 		// Include a noncanonical NaN payload, negative zero and a short tail.
 		for (const bits of [16, 32]) {
