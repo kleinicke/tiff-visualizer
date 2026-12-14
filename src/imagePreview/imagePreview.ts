@@ -1335,7 +1335,7 @@ export class ImagePreview extends MediaPreview {
 		const isTga = lower.endsWith('.tga');
 		const isWebImage = lower.endsWith('.webp') || lower.endsWith('.avif') || lower.endsWith('.bmp') || lower.endsWith('.ico');
 		const isJxl = lower.endsWith('.jxl');
-		const isScientificArray = /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|dcm|dicom|nc|cdf|czi)$/.test(lower);
+		const isScientificArray = /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|fz|dcm|dicom|nc|cdf|czi)$/.test(lower);
 		const isLayeredDocument = /\.(?:ora|kra|psd|psb|xcf|afphoto|af)$/.test(lower);
 		this._isTiff = isTiff || isPpm || isPng || isPfm || isNpy || isExr || isHdr || isTga || isWebImage || isJxl || isScientificArray || isLayeredDocument;
 		// A content-identified TIFF whose URL happens to end in .jpg must never
@@ -2019,7 +2019,7 @@ export class ImagePreview extends MediaPreview {
 		// Raw NIfTI, CZI, ND2 and LIF are absent: the page reads only the parts of them a
 		// plane needs (czi-source.ts, ranged-source.ts), never the whole file.
 		return /\.(?:ppm|pgm|pbm|pam|pfm|npy|npz|nii\.gz|exr|hdr|tga)$/.test(lower)
-			|| /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|dcm|dicom|nc|cdf|sdt)$/.test(lower)
+			|| /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|fz|dcm|dicom|nc|cdf|sdt)$/.test(lower)
 			|| /\.(?:jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc)$/.test(lower)
 			|| /\.(?:ora|kra|psd|psb|xcf|afphoto|af)$/.test(lower);
 	}
