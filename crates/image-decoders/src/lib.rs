@@ -2670,6 +2670,15 @@ pub use formats::tiff::remote::{
     index_values as remote_tiff_index_values,
 };
 
+/// Decode a Truevision TGA to a top-down RGBA8 raster.
+#[cfg(feature = "tga")]
+pub fn decode_tga_rgba(data: &[u8]) -> Result<formats::tga::TgaImage, DecodeError> {
+    formats::tga::decode(data)
+}
+
+#[cfg(feature = "tga")]
+pub use formats::tga::TgaImage;
+
 /// Decode SGI RGB (verbatim or RLE, 8/16-bit) to top-down interleaved samples.
 #[cfg(feature = "sgi")]
 pub fn decode_sgi_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {

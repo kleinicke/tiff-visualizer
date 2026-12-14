@@ -1,7 +1,7 @@
 "use strict";
 /**
  * Main-thread Rust/WASM decode path for the formats that have no
- * TypeScript parser: HDR, PFM, NetPBM, NPY/NPZ, FITS, NetCDF, DICOM, CZI, ND2, LIF and SDT.
+ * TypeScript parser: HDR, TGA, PFM, NetPBM, NPY/NPZ, FITS, NetCDF, DICOM, CZI, ND2, LIF and SDT.
  *
  * `DecodeWorkerClient.decodeWithFallback` runs these when the decode worker is
  * unavailable or its response is not ok. That used to be where the TypeScript
@@ -21,6 +21,7 @@ import { initWasm } from './tiff-wasm-wrapper.js';
 import { initJxlDecoder } from './jxl-wasm-wrapper.js';
 import {
 	decodeHdrWithWasm,
+	decodeTgaWithWasm,
 	decodeSgiWithWasm,
 	decodeCziWithWasm,
 	decodeLifWithWasm,
@@ -61,6 +62,11 @@ export async function decodePfmLocal(buffer: ArrayBuffer, options: Record<string
 export async function decodeHdrLocal(buffer: ArrayBuffer) {
 	const wasm = await requireWasm('HDR');
 	return decodeHdrWithWasm(wasm.decode_hdr_fast, buffer, 'main');
+}
+
+export async function decodeTgaLocal(buffer: ArrayBuffer) {
+	const wasm = await requireWasm('TGA');
+	return decodeTgaWithWasm(wasm.decode_tga_rgba, buffer, 'main');
 }
 
 export async function decodePpmLocal(buffer: ArrayBuffer) {

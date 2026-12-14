@@ -788,7 +788,6 @@
     "parse-exr": "^1.1.0",
     "path-browserify": "^1.0.1",
     "tapirscan": "^1.8.0",
-    "tga-js": "^1.1.1",
     "tslib": "^2.9.1",
     "upng-js": "^2.1.0",
     "vscode-uri": "^3.2.0"

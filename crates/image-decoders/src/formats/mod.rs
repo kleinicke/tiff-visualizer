@@ -95,3 +95,5 @@ pub(crate) mod tiff;
 
 #[cfg(feature = "sgi")]
 pub(crate) mod sgi;
+#[cfg(feature = "tga")]
+pub(crate) mod tga;

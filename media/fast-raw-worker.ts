@@ -1,7 +1,7 @@
 "use strict";
 
 import { decodeBinaryNetpbmFast, decodeNativeNpyFast, decodeNativePfmFast } from './modules/fast-raw-decoders.js';
-import { decodeTga } from './modules/tga-fast.js';
+import { decodeTgaFast } from './modules/tga-fast.js';
 import { scalarRange } from './modules/scalar-range.js';
 import { initSync, swap_sample_bytes } from './wasm/tiff-wasm.js';
 
@@ -23,12 +23,8 @@ self.onmessage = (event: MessageEvent<any>) => {
 	}
 	const { id, format, buffer, options } = message;
 	try {
-		if (format === 'tga') {
-			const result = decodeTga(buffer);
-			self.postMessage({ id, ok: true, result }, [result.data.buffer]);
-			return;
-		}
-		const result = format === 'ppm' ? decodeBinaryNetpbmFast(buffer, wasmReady ? swap_sample_bytes : undefined)
+		const result = format === 'tga' ? decodeTgaFast(buffer)
+			: format === 'ppm' ? decodeBinaryNetpbmFast(buffer, wasmReady ? swap_sample_bytes : undefined)
 			: format === 'npy' ? decodeNativeNpyFast(buffer, options?.computeStats ?? true, options?.numpyDataset === true, wasmReady ? scalarRange : undefined)
 				: format === 'pfm' ? decodeNativePfmFast(buffer)
 				: null;

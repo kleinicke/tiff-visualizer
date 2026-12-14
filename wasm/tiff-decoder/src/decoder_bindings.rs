@@ -2038,6 +2038,52 @@ pub fn decode_jpeg_lossless_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
         .map_err(js_error)
 }
 
+/// A TGA decoded to top-down RGBA8, with what the file declared.
+#[wasm_bindgen]
+pub struct TgaResult {
+    inner: core::TgaImage,
+}
+
+#[wasm_bindgen]
+impl TgaResult {
+    #[wasm_bindgen(getter)]
+    pub fn width(&self) -> u32 {
+        self.inner.width
+    }
+    #[wasm_bindgen(getter)]
+    pub fn height(&self) -> u32 {
+        self.inner.height
+    }
+    #[wasm_bindgen(getter)]
+    pub fn pixel_depth(&self) -> u32 {
+        self.inner.pixel_depth
+    }
+    #[wasm_bindgen(getter)]
+    pub fn is_grey(&self) -> bool {
+        self.inner.is_grey
+    }
+    #[wasm_bindgen(getter)]
+    pub fn run_length(&self) -> bool {
+        self.inner.run_length
+    }
+    #[wasm_bindgen(getter)]
+    pub fn has_alpha(&self) -> bool {
+        self.inner.has_alpha
+    }
+    /// One-shot move of the RGBA8 raster.
+    pub fn take_rgba(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.rgba)
+    }
+}
+
+#[wasm_bindgen]
+pub fn decode_tga_rgba(data: &[u8]) -> Result<TgaResult, JsValue> {
+    prepare();
+    core::decode_tga_rgba(data)
+        .map(|inner| TgaResult { inner })
+        .map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn decode_sgi_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
     prepare();

@@ -1,6 +1,6 @@
 import { imageRaster, type ActiveImage } from './active-image.js';
 "use strict";
-import { decodeTga } from './tga-fast.js';
+import { decodeTgaLocal } from './main-thread-decode.js';
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
 import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
@@ -11,10 +11,10 @@ type VsCodeApi = { postMessage: (msg: any) => any };
 
 /**
  * Targa (TGA) Processor for TIFF Visualizer.
- * Uses tga-js to decode TGA files. tga-js always decodes to 4-channel RGBA
- * regardless of the source bit depth, so we track the original bit depth and
- * whether the source actually has an alpha channel to display correct pixel
- * values and alpha visibility.
+ * Common uncompressed layouts expand on the fast raw worker (tga-fast.ts);
+ * everything else decodes in Rust. Both return 4-channel RGBA whatever the
+ * source depth, so the original depth and whether the source has an alpha
+ * channel are kept to display correct pixel values and alpha visibility.
  */
 export class TgaProcessor {
   resetForNewFile(): void {
@@ -65,7 +65,7 @@ export class TgaProcessor {
             this._cachedStats = undefined;
 
             const speculative = await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'tga');
-            let decoded: ReturnType<typeof decodeTga>;
+            let decoded: Awaited<ReturnType<typeof decodeTgaLocal>>;
             if (speculative?.ok) {
                 decoded = speculative.result;
             } else {
@@ -73,23 +73,21 @@ export class TgaProcessor {
                     : await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'tga');
                 if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
                 decoded = await DecodeWorkerClient.decodeWithFallback(
-                    this.decodeWorker, 'tga', buffer, src, loadSignal, decodeTga);
+                    this.decodeWorker, 'tga', buffer, src, loadSignal, decodeTgaLocal);
             }
             if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
             const { width, height, originalBitDepth, originalIsGrey, hasEncoding } = decoded;
             const imageData = new ImageData(decoded.data, width, height);
 
-            // Determine if the source image actually carries an alpha channel.
-            // 32-bit color TGA = RGBA (8 bits per channel).
-            // 16-bit grey TGA is grey (8-bit) + alpha (8-bit) by the TGA spec.
-            // All other depths do not have a dedicated alpha channel.
-            const hasAlpha = (originalBitDepth === 32) || (originalIsGrey && originalBitDepth === 16);
+            // Whether the source carries alpha comes from its header: 32-bit
+            // colour, 16-bit grey, or a declared 16-bit or colour-map alpha.
+            const hasAlpha = decoded.hasAlpha;
 
             this._lastRaw = {
                 width,
                 height,
                 data: imageData.data,
-                channels: 4, // tga-js always outputs RGBA
+                channels: 4, // always decoded to RGBA
                 bitDepth: 8,
                 maxValue: 255,
                 originalBitDepth,
@@ -176,7 +174,7 @@ export class TgaProcessor {
             x < 0 || y < 0 || x >= width || y >= height) return '';
 
         const pixelIdx = y * width + x;
-        const dataIdx = pixelIdx * 4; // tga-js stores RGBA
+        const dataIdx = pixelIdx * 4; // RGBA
         const settings = this.settingsManager.settings;
 
         if (dataIdx < 0 || dataIdx + 3 >= data.length) return '';

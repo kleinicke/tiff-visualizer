@@ -456,6 +456,32 @@ export function decodeHdrWithWasm(
 	} finally { result.free(); }
 }
 
+/**
+ * TGA to RGBA8 in Rust: every image type, depth, colour map and origin. The
+ * fast raw worker expands only the common uncompressed layouts itself
+ * (`tga-fast.ts`) and delegates the rest here.
+ */
+export function decodeTgaWithWasm(
+	decodeTgaRgba: (bytes: Uint8Array) => any, buffer: ArrayBuffer, context: DecodeContext,
+) {
+	const started = performance.now();
+	const result = decodeTgaRgba(new Uint8Array(buffer));
+	try {
+		const rgba: Uint8Array = result.take_rgba();
+		return {
+			width: result.width as number,
+			height: result.height as number,
+			data: new Uint8ClampedArray(rgba.buffer as ArrayBuffer, rgba.byteOffset, rgba.byteLength),
+			originalBitDepth: result.pixel_depth as number,
+			originalIsGrey: result.is_grey as boolean,
+			hasEncoding: result.run_length as boolean,
+			hasAlpha: result.has_alpha as boolean,
+			decodedWith: `rust-tga-wasm (${context})`,
+			decodeTimings: [{ name: 'decode-tga-rust', durationMs: performance.now() - started }],
+		};
+	} finally { result.free(); }
+}
+
 export function decodeSgiWithWasm(
 	decodeSgiFast: (bytes: Uint8Array) => any, buffer: ArrayBuffer, context: DecodeContext,
 ) {

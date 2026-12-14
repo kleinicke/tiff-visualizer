@@ -1,17 +1,16 @@
-import TgaLoader from 'tga-js';
-
 /**
- * RGBA expansion of decoded TGA pixels, for the layouts nearly every TGA
- * uses: 24/32-bit colour and 8-bit grey, rows stored left to right. tga-js
- * computes a destination index and writes four bytes per pixel; this writes
- * one 32-bit word per pixel along each row from whole-word reads: a
- * 5120² 24-bit image expands in ~30 instead of ~80 ms.
- * The output equals tga-js `getImageData` byte for byte (BGR(A) to RGBA,
- * alpha 255 without an alpha channel, the 32-bit alpha byte kept as is,
- * bottom-up rows flipped). Other layouts return false and stay with tga-js.
+ * A zero-copy accelerator for the TGA layouts nearly every file uses:
+ * uncompressed 24/32-bit colour and 8-bit grey, rows stored left to right.
+ * It writes one 32-bit word per pixel along each row from whole-word reads
+ * (a 5120² 24-bit image expands in ~30 ms) on the fast raw worker, which
+ * starts without WebAssembly. Everything else (RLE, colour maps, 15/16-bit,
+ * right-to-left rows) returns null and keeps its buffer for the Rust decoder
+ * (`crates/image-decoders/src/formats/tga.rs`), whose output this matches
+ * byte for byte: BGR(A) to RGBA, alpha 255 without an alpha channel, the
+ * 32-bit alpha byte kept, bottom-up rows flipped.
  */
 
-/** The parts of a tga-js `header` this reads. */
+/** The header fields the expansion reads. */
 export interface TgaLayout {
 	width: number;
 	height: number;
@@ -24,7 +23,7 @@ export interface TgaLayout {
 const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
 /**
- * Write `pixels` (tga-js `imageData`: RLE already expanded) into `out`, a
+ * Write `pixels` (the uncompressed pixel bytes after the header) into `out`, a
  * width × height RGBA buffer. Returns false, writing nothing, when the layout
  * is not one handled here.
  */
@@ -73,15 +72,36 @@ export function expandTgaPixels(header: TgaLayout, pixels: Uint8Array, out: Uint
 	return true;
 }
 
-/** The same expansion runs in the speculative worker and local fallback.
- * tga-js accepts a supplied pixel destination without a DOM or a canvas. */
-export function decodeTga(buffer: ArrayBuffer) {
-	const tga = new TgaLoader();
-	tga.load(new Uint8Array(buffer));
-	const { width, height, pixelDepth, isGreyColor, hasEncoding } = tga.header;
+/** The 18-byte header, read only far enough to choose the fast path. */
+function readHeader(bytes: Uint8Array) {
+	if (bytes.length < 18) { return null; }
+	const u16 = (at: number) => bytes[at] | (bytes[at + 1] << 8);
+	const imageType = bytes[2];
+	const colorMapType = bytes[1];
+	const colorMapLength = u16(5);
+	const colorMapDepth = bytes[7];
+	return {
+		idLength: bytes[0], colorMapType, imageType,
+		colorMapBytes: colorMapType === 1 ? colorMapLength * Math.ceil(colorMapDepth / 8) : 0,
+		width: u16(12), height: u16(14), pixelDepth: bytes[16], flags: bytes[17],
+		isGreyColor: imageType === 3, hasColorMap: imageType === 1 || imageType === 9,
+	};
+}
+
+/**
+ * Decode an uncompressed common-layout TGA, or return null so the caller
+ * hands the untouched buffer to Rust.
+ */
+export function decodeTgaFast(buffer: ArrayBuffer) {
+	const bytes = new Uint8Array(buffer);
+	const header = readHeader(bytes);
+	if (!header || (header.imageType !== 2 && header.imageType !== 3) || !header.width || !header.height) { return null; }
+	const start = 18 + header.idLength + header.colorMapBytes;
+	const { width, height, pixelDepth } = header;
 	const data = new Uint8ClampedArray(width * height * 4);
-	if (!expandTgaPixels(tga.header, tga.imageData, data)) {
-		tga.getImageData({ width, height, data });
-	}
-	return { width, height, data, originalBitDepth: pixelDepth, originalIsGrey: isGreyColor, hasEncoding };
+	if (!expandTgaPixels(header, bytes.subarray(start), data)) { return null; }
+	return {
+		width, height, data, originalBitDepth: pixelDepth, originalIsGrey: header.isGreyColor,
+		hasEncoding: false, hasAlpha: pixelDepth === 32,
+	};
 }

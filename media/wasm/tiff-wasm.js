@@ -2359,6 +2359,81 @@ export class StabilityCurveResult {
 }
 if (Symbol.dispose) StabilityCurveResult.prototype[Symbol.dispose] = StabilityCurveResult.prototype.free;
 
+/**
+ * A TGA decoded to top-down RGBA8, with what the file declared.
+ */
+export class TgaResult {
+    static __wrap(ptr) {
+        const obj = Object.create(TgaResult.prototype);
+        obj.__wbg_ptr = ptr;
+        TgaResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        TgaResultFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_tgaresult_free(ptr, 0);
+    }
+    /**
+     * @returns {boolean}
+     */
+    get has_alpha() {
+        const ret = wasm.tgaresult_has_alpha(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get height() {
+        const ret = wasm.tgaresult_height(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    get is_grey() {
+        const ret = wasm.tgaresult_is_grey(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get pixel_depth() {
+        const ret = wasm.tgaresult_pixel_depth(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    get run_length() {
+        const ret = wasm.tgaresult_run_length(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * One-shot move of the RGBA8 raster.
+     * @returns {Uint8Array}
+     */
+    take_rgba() {
+        const ret = wasm.tgaresult_take_rgba(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @returns {number}
+     */
+    get width() {
+        const ret = wasm.tgaresult_width(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) TgaResult.prototype[Symbol.dispose] = TgaResult.prototype.free;
+
 export class TiffFloatStripPlanJs {
     static __wrap(ptr) {
         const obj = Object.create(TiffFloatStripPlanJs.prototype);
@@ -4231,6 +4306,20 @@ export function decode_sgi_fast(data) {
 
 /**
  * @param {Uint8Array | number[]} data
+ * @returns {TgaResult}
+ */
+export function decode_tga_rgba(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_tga_rgba(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return TgaResult.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array | number[]} data
  * @returns {TiffResult}
  */
 export function decode_tiff(data) {
@@ -5405,6 +5494,9 @@ const RgbaLayerCompositorFinalization = (typeof FinalizationRegistry === 'undefi
 const StabilityCurveResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_stabilitycurveresult_free(ptr, 1));
+const TgaResultFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_tgaresult_free(ptr, 1));
 const TiffFloatStripPlanJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_tifffloatstripplanjs_free(ptr, 1));

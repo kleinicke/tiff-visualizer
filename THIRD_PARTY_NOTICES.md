@@ -130,15 +130,6 @@ Used for decoding OpenEXR images.
 
 ---
 
-## tga-js
-
-Used for decoding TGA images.
-
-- **Homepage**: https://github.com/vthibault/tga.js
-- **License**: MIT
-
----
-
 ## UPNG.js
 
 Used for decoding 16-bit PNG images.
