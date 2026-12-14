@@ -1,5 +1,6 @@
 import { expandGlobPatternAsync as expandFilePattern, hasGlob, pathModuleFor, pathToUri, readDirPath, resolveWildcardDirsAsync, segmentToRegex, statPath } from '../util/globPaths';
 import { openSelectedDepth } from './pointCloud';
+import type { AutomationArguments, AutomationOperation } from '../../shared/viewer-protocol';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { Utils } from 'vscode-uri';
@@ -288,6 +289,14 @@ export function registerImagePreviewCommands(
 		} catch (error) {
 			logCommand('zoomOut', 'error', String(error));
 		}
+	}));
+
+	// Internal (not contributed): lets extension-host tests and integrations run
+	// the viewer automation contract against an open preview.
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer._automation', (resource: vscode.Uri | undefined, operation: AutomationOperation, args?: AutomationArguments) => {
+		const preview = resource ? previewManager.getPreviewFor(resource) : previewManager.activePreview;
+		if (!preview) { return Promise.reject(new Error('No image preview is open for that resource.')); }
+		return preview.automate(operation, args);
 	}));
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.resetZoom', () => {
