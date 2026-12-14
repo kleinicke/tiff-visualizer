@@ -19,7 +19,7 @@
 | PFM | No | No | No | Yes | Portable Float Map |
 | PPM / PGM / PBM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha |
 | SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`) | Yes | Yes | No | No | Uncompressed and RLE; grayscale, grayscale-alpha, RGB and RGBA. Obsolete colormap modes are unsupported. |
-| PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGBA |
+| PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
 | JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit |
 | Lossless JPEG (`.jpg`, greyscale) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit); arithmetic-coded, hierarchical and 12-bit lossy JPEG report an error instead of a blank image |
 | JPEG XL (`.jxl`) | Yes | Yes | No | Yes | Decoded in Rust; 8/16-bit and float, greyscale or RGB(A) |
@@ -335,6 +335,12 @@ being crushed to 8. JPEG, WebP, AVIF, BMP, ICO and TGA are decoded as 8-bit
 image data. These formats are worth opening here mainly when you want pixel
 inspection, the histogram, measurement, or comparison against a scientific
 image.
+
+The browser hands 8-bit PNG and JPEG pixels over as RGBA. Pixel values from the
+Python, REST and MCP session (and `inspect`'s channel count) still follow what
+the file stores: one value for a grey PNG, grey and alpha when a `tRNS` key
+makes it transparent, RGB for JPEG and opaque RGB or palette PNG. A 16-bit PNG
+`tRNS` key is not applied; such pixels report their stored RGB.
 
 ### How the decoder is packaged
 

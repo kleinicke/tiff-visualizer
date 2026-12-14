@@ -130,6 +130,16 @@ export class PngProcessor {
               const pixels = raw ?? (lazy ? nativePixels(lazy) : null);
               return imageRaster(pixels, { isFloat: false, typeMax: pixels?.maxValue || 255 });
           },
+          get storedChannels() {
+              const pixels = raw ?? (lazy ? nativePixels(lazy) : null);
+              if (!pixels?.isRgbaFormat || !pixels.sourceChannels) return undefined;
+              // A tRNS key or palette alpha shows up as transparency in the
+              // expansion even though the colour type has no alpha channel.
+              const alpha = pixels.hasAlpha !== false;
+              if (pixels.sourceChannels === 1) return alpha ? 2 : 1;
+              if (pixels.sourceChannels === 3) return alpha ? 4 : 3;
+              return pixels.sourceChannels;
+          },
           readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'byte'
       };
   }

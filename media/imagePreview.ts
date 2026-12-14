@@ -5,7 +5,7 @@ import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMess
 import { ImageNavigation, type CachedImage } from './modules/image-navigation';
 import { installImageLoad, type ImageLoadResult, type LoadProcessor } from './modules/image-load';
 import { imageMeasurement, imageHistogram, imageLayer, type ActiveImage, type DecodedSnapshot } from './modules/active-image';
-import { sampleAt } from './modules/measure/types';
+import { storedSamples } from './modules/measure/types';
 import { openContextMenu, type MenuItem } from '../ui/context-menu';
 import Navigation from '../ui/components/Navigation.svelte';
 import { mountView } from '../ui/mount.js';
@@ -3870,12 +3870,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						if (!source) throw new Error('Original pixel data is not available for this image or preview');
 						if (message.operation === 'pixel') {
 							if (!Number.isInteger(args.x)||!Number.isInteger(args.y)||args.x<0||args.y<0||args.x>=source.width||args.y>=source.height) throw new Error('Pixel coordinates are outside the decoded image');
-							result={x:args.x,y:args.y,values:Array.from({length:source.channels},(_,channel)=>sampleAt(source,args.x,args.y,channel)),coordinateSpace:'decoded-image'};
+							result={x:args.x,y:args.y,values:storedSamples(source,args.x,args.y),coordinateSpace:'decoded-image'};
 						} else if (message.operation === 'inspect') {
 							// Report the source's numeric domain, not the carrier array: an
 							// 8-bit JPEG 2000 or 16-bit DICOM can be decoded into a Float32Array.
 							const sourceNumericType=source.sourceNumericType;
-							result={width:source.width,height:source.height,channels:source.channels,isFloat:sourceNumericType?.startsWith('float')??source.isFloat,sourceNumericType,typeMax:source.typeMax,settings:settingsManager.settings};
+							result={width:source.width,height:source.height,channels:source.storedChannels??source.channels,isFloat:sourceNumericType?.startsWith('float')??source.isFloat,sourceNumericType,typeMax:source.typeMax,settings:settingsManager.settings};
 						}
 						else throw new Error('Unknown image operation');
 					}
