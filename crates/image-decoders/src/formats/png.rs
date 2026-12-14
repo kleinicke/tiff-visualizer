@@ -1,6 +1,15 @@
 use crate::DecodeError;
 use crate::PngResult;
-use std::io::Cursor;
+use std::io::{BufRead, Cursor, Seek};
+
+/// The frame buffer size, which png reports as `None` when it overflows usize.
+pub(crate) fn output_buffer_size<R: BufRead + Seek>(
+    reader: &png::Reader<R>,
+) -> Result<usize, DecodeError> {
+    reader
+        .output_buffer_size()
+        .ok_or_else(|| DecodeError::new("PNG frame is too large for this platform"))
+}
 
 pub(crate) fn decode_png16_impl(data: &[u8]) -> Result<PngResult, DecodeError> {
     let start_time = crate::time::now_ms();
@@ -23,7 +32,7 @@ pub(crate) fn decode_png16_impl(data: &[u8]) -> Result<PngResult, DecodeError> {
     // Decode directly into the final aligned storage. A 5120 x 5120 RGB16
     // image would otherwise keep a second 150 MiB frame alive for conversion.
     let decode_start = crate::time::now_ms();
-    let mut values = vec![0u16; reader.output_buffer_size() / 2];
+    let mut values = vec![0u16; output_buffer_size(&reader)? / 2];
     let byte_len = std::mem::size_of_val(values.as_slice());
     // SAFETY: u16 has no padding or invalid bit patterns. The exclusive
     // byte view has the same extent as the allocation and lower alignment.
@@ -105,7 +114,7 @@ pub(crate) fn decode_png_samples_impl(data: &[u8]) -> Result<PngResult, DecodeEr
     };
     let read_info_time = crate::time::now_ms() - start_time;
     let decode_start = crate::time::now_ms();
-    let mut raw = vec![0u8; reader.output_buffer_size()];
+    let mut raw = vec![0u8; output_buffer_size(&reader)?];
     let info = reader
         .next_frame(&mut raw)
         .map_err(|e| DecodeError::new(format!("Failed to decode PNG frame: {}", e)))?;
@@ -171,7 +180,7 @@ pub fn decode_png_low(data: &[u8]) -> Result<LowBitPng, DecodeError> {
         return Err(DecodeError::new("Expected a packed PNG"));
     }
     let gray = reader.info().color_type == png::ColorType::Grayscale;
-    let mut samples = vec![0; reader.output_buffer_size()];
+    let mut samples = vec![0; output_buffer_size(&reader)?];
     let frame = reader
         .next_frame(&mut samples)
         .map_err(|e| DecodeError::new(format!("Failed to decode PNG frame: {e}")))?;
@@ -226,7 +235,7 @@ pub(crate) fn decode_png_rgba8_impl(data: &[u8]) -> Result<PngRgba8, DecodeError
             "Grayscale or interlaced below 8 bits is left to UPNG",
         ));
     }
-    let mut raw = vec![0u8; reader.output_buffer_size()];
+    let mut raw = vec![0u8; output_buffer_size(&reader)?];
     let frame = reader
         .next_frame(&mut raw)
         .map_err(|e| DecodeError::new(format!("Failed to decode PNG frame: {e}")))?;

@@ -632,6 +632,23 @@ export class F32RangeResult {
         wasm.__wbg_f32rangeresult_free(ptr, 0);
     }
     /**
+     * Moves the samples into the start of a JavaScript-owned array instead
+     * of allocating a new one, so a worker can assemble its range in place.
+     *
+     * # Errors
+     *
+     * The target is shorter than the samples.
+     * @param {Float32Array} target
+     * @returns {number}
+     */
+    copy_data_into(target) {
+        const ret = wasm.f32rangeresult_copy_data_into(this.__wbg_ptr, target);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
+    }
+    /**
      * @returns {number}
      */
     get max() {
@@ -1461,6 +1478,24 @@ export class RawRangeResult {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_rawrangeresult_free(ptr, 0);
+    }
+    /**
+     * One-shot like `take_data`, but into the start of a JavaScript-owned
+     * array, so a worker can assemble its range in place. Returns the byte
+     * count.
+     *
+     * # Errors
+     *
+     * The target is shorter than the bytes.
+     * @param {Uint8Array} target
+     * @returns {number}
+     */
+    copy_data_into(target) {
+        const ret = wasm.rawrangeresult_copy_data_into(this.__wbg_ptr, target);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
     }
     /**
      * False when the carrier has no Rust-side scan; the caller then scans.
