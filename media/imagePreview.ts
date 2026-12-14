@@ -530,8 +530,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					channels: tiffProcessor.rawTiffData.ifd.t277 || 1,
 				};
 			} else {
+				// The open file's other pages decode from their own strips, with
+				// no second read of the file and no copy of it for the worker.
+				decoded = await tiffProcessor.decodeStoredPage(ifd);
+			}
+			if (!decoded) {
 				try {
 					if (!fileBytes) { fileBytes = await (await fetch(src)).arrayBuffer(); }
+					// The visible page may have been decoded without the worker.
+					if (!decodeWorkerClient.canDecode('tiff')) { await decodeWorkerClient.start(); }
 					const pending = decodeWorkerClient.decode('tiff', fileBytes, { pageIndex: ifd, returnSource: true });
 					fileBytes = null;
 					const result = pending ? await pending : null;

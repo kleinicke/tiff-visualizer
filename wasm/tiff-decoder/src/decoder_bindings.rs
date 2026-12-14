@@ -1718,6 +1718,12 @@ pub fn tiff_float_strip_plan(data: &[u8]) -> Option<TiffFloatStripPlanJs> {
     core::tiff_float_strip_plan(data).map(|inner| TiffFloatStripPlanJs { inner })
 }
 
+/// `tiff_float_strip_plan` for any zero-based page of a multi-image file.
+#[wasm_bindgen]
+pub fn tiff_float_strip_plan_page(data: &[u8], page_index: u32) -> Option<TiffFloatStripPlanJs> {
+    core::tiff_float_strip_plan_page(data, page_index).map(|inner| TiffFloatStripPlanJs { inner })
+}
+
 /// Decode the units `[first_strip, first_strip + counts.len() / blocks_per_unit)`.
 ///
 /// `blob` is those units' blocks' compressed bytes concatenated in order;
@@ -1873,6 +1879,17 @@ impl TiffStripMetadataJs {
 #[wasm_bindgen]
 pub fn tiff_strip_metadata(data: &[u8]) -> Result<TiffStripMetadataJs, JsValue> {
     core::tiff_strip_metadata(data)
+        .map(|inner| TiffStripMetadataJs { inner })
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// `tiff_strip_metadata` with the tags of any zero-based page.
+#[wasm_bindgen]
+pub fn tiff_strip_metadata_page(
+    data: &[u8],
+    page_index: u32,
+) -> Result<TiffStripMetadataJs, JsValue> {
+    core::tiff_strip_metadata_page(data, page_index)
         .map(|inner| TiffStripMetadataJs { inner })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }

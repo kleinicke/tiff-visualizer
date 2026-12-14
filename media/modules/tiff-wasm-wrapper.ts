@@ -21,7 +21,7 @@ import initTiffWasm, {
     compute_image_stats_f32, compute_image_stats_u8, compute_image_stats_u16,
     build_histogram_fast, auto_threshold_bin_fast, global_threshold_mask_fast,
     local_threshold_mask_fast, local_auto_threshold_mask_fast, compute_stability_curve_fast,
-    tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes,
+    tiff_float_strip_plan, tiff_float_strip_plan_page, tiff_strip_metadata, tiff_strip_metadata_page, swap_sample_bytes,
     exr_zip_f32_plan, decode_hdr_fast, decode_tga_rgba, hdr_scanline_plan, expand_hdr_rgbe, hdr_exponent_scales, psd_composite_plan, tiff_preview_header, decode_tiff_preview_range,
 } from '../wasm/tiff-wasm.js';
 
@@ -74,7 +74,7 @@ async function initWasm(): Promise<any> {
                 build_histogram_fast, auto_threshold_bin_fast, global_threshold_mask_fast,
                 local_threshold_mask_fast, local_auto_threshold_mask_fast, compute_stability_curve_fast,
                 // IFD-only reads backing the strip-parallel decode path.
-                tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes,
+                tiff_float_strip_plan, tiff_float_strip_plan_page, tiff_strip_metadata, tiff_strip_metadata_page, swap_sample_bytes,
                 exr_zip_f32_plan,
                 // Scanline offsets backing the parallel HDR decode.
                 decode_hdr_fast, decode_tga_rgba, hdr_scanline_plan, expand_hdr_rgbe, hdr_exponent_scales,

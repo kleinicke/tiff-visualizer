@@ -10,7 +10,7 @@ import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
 import { largeTiffSource, readParallel, selectedFile, smallTiffSource, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
 import { tryFilePreview, readFileRegion, type ScalarFileLayout } from './file-tiff-preview.js';
 import { readResponseAsStream, decodeTiffStream, tiffMetadataBytes } from './tiff-stream-prefix.js';
-import { prewarmStripPool, decodeCompleteTiffStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
+import { prewarmStripPool, decodeCompleteTiffStrips, decodeTiffPageStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
 import { readPushedBytes, readPushedRegion } from './pushed-source.js';
 import { openRemoteTiff } from './remote-tiff-source.js';
 import { PerfTrace } from './perf-trace.js';
@@ -281,6 +281,39 @@ export class TiffProcessor {
 	/** The initial remote overview is being filled block-by-block by the view. */
 	get isProgressiveRemoteBase(): boolean {
 		return !!this.rawTiffData?.progressiveRemote;
+	}
+
+	/** The directory stand-in of a retained file, built once per file. */
+	private _sourceMetadata = new WeakMap<ArrayBuffer, Uint8Array>();
+
+	private async _metadataOf(buffer: ArrayBuffer): Promise<Uint8Array> {
+		let metadata = this._sourceMetadata.get(buffer);
+		if (!metadata) {
+			metadata = await tiffMetadataBytes(new Uint8Array(buffer));
+			this._sourceMetadata.set(buffer, metadata);
+		}
+		return metadata;
+	}
+
+	/**
+	 * Another page of the open multi-image file, decoded from its own strips
+	 * out of the retained file, as page changes are. Null when the page needs
+	 * the decode worker (no strip plan, a generated preview) or no file is kept.
+	 */
+	async decodeStoredPage(pageIndex: number): Promise<{ data: Float32Array | Uint16Array | Uint8Array, width: number, height: number, channels: number } | null> {
+		const buffer = this._sourceBuffer;
+		if (!buffer?.byteLength || this.pageCount <= 1 || this._remoteTiff) { return null; }
+		try {
+			const wasm = getWasmModuleSync() || await getWasmModule();
+			if (!wasm || buffer !== this._sourceBuffer) { return null; }
+			const metadata = await this._metadataOf(buffer);
+			if (pageIndex === 1 && Number(wasm.tiff_preview_reduction?.(metadata) || 0) > 0) { return null; }
+			const decoded = await decodeTiffPageStrips(buffer, metadata, wasm, pageIndex);
+			return decoded ? { data: decoded.data, width: decoded.width, height: decoded.height, channels: decoded.channels } : null;
+		} catch (error) {
+			console.warn('[TiffProcessor] Stored page decode failed, using the decode worker:', error);
+			return null;
+		}
 	}
 
 	/**
@@ -895,6 +928,39 @@ export class TiffProcessor {
 				}
 			}
 
+			/** The page record of an image the strip pool decoded. */
+			const fromStripPool = (parallel: StripParallelResult, page: number) => ({
+				pageIndex: page,
+				pageCount: parallel.pageCount,
+				width: parallel.width,
+				height: parallel.height,
+				channels: parallel.channels,
+				bitsPerSample: parallel.bitsPerSample,
+				sampleFormat: parallel.sampleFormat,
+				compression: parallel.compression,
+				predictor: parallel.predictor,
+				photometricInterpretation: parallel.photometricInterpretation,
+				planarConfiguration: parallel.planarConfiguration,
+				// A tiled file decodes a tile ROW per unit, so report
+				// the real layout rather than the unit geometry.
+				rowsPerStrip: parallel.tileLength ? undefined : parallel.rowsPerStrip,
+				stripCount: parallel.tileLength ? undefined : parallel.stripCount,
+				tileWidth: parallel.tileWidth,
+				tileLength: parallel.tileLength,
+				tileCount: parallel.tileCount,
+				directDecode: true,
+				data: parallel.data,
+				rasters: parallel.planes,
+				min: parallel.min,
+				max: parallel.max,
+				allTagsJson: parallel.allTagsJson,
+				omeXml: parallel.omeXml,
+				geoJson: parallel.geoJson,
+				pageDirectoryJson: parallel.pageDirectoryJson,
+				decodedWith: `wasm (${parallel.workers} ${parallel.tileLength ? 'tile-row' : 'strip'} workers${streamed ? ', streamed' : ''})`,
+				decodeTimings: parallel.timings,
+			});
+
 			// Strip-parallel path: for large, byte-aligned strip/tile TIFFs
 			// (predictor 1/2/3, including separate planes and orientation)
 			// the strips are independently compressed, so a pool of workers can
@@ -955,50 +1021,52 @@ export class TiffProcessor {
 							decodeInfo = { engine: decoded.decodedWith, durationMs: performance.now() - parallelStart };
 							PerfTrace.mark('decode-wasm-local');
 						} else if (decoded && 'workers' in decoded) {
-							const parallel = decoded;
-							wasmResult = {
-								pageIndex: 0,
-								pageCount: parallel.pageCount,
-								width: parallel.width,
-								height: parallel.height,
-								channels: parallel.channels,
-								bitsPerSample: parallel.bitsPerSample,
-								sampleFormat: parallel.sampleFormat,
-								compression: parallel.compression,
-								predictor: parallel.predictor,
-								photometricInterpretation: parallel.photometricInterpretation,
-								planarConfiguration: parallel.planarConfiguration,
-								// A tiled file decodes a tile ROW per unit, so report
-								// the real layout rather than the unit geometry.
-								rowsPerStrip: parallel.tileLength ? undefined : parallel.rowsPerStrip,
-								stripCount: parallel.tileLength ? undefined : parallel.stripCount,
-								tileWidth: parallel.tileWidth,
-								tileLength: parallel.tileLength,
-								tileCount: parallel.tileCount,
-								directDecode: true,
-								data: parallel.data,
-								rasters: parallel.planes,
-								min: parallel.min,
-								max: parallel.max,
-								allTagsJson: parallel.allTagsJson,
-								omeXml: parallel.omeXml,
-								geoJson: parallel.geoJson,
-								pageDirectoryJson: parallel.pageDirectoryJson,
-								decodedWith: `wasm (${parallel.workers} ${parallel.tileLength ? 'tile-row' : 'strip'} workers${streamed ? ', streamed' : ''})`,
-								decodeTimings: parallel.timings,
-							};
+							wasmResult = fromStripPool(decoded, 0);
 							// localBuffer is cleared after its declaration below.
 							decodeInfo = { engine: wasmResult.decodedWith, durationMs: performance.now() - parallelStart };
 							PerfTrace.mark('decode-wasm-strip-pool');
-							for (const timing of parallel.timings) {
+							for (const timing of decoded.timings) {
 								PerfTrace.detail(String(timing.name), Number(timing.durationMs) || 0);
 							}
-							console.log(`[TiffProcessor] Strip-parallel decode: ${decodeInfo.durationMs.toFixed(2)}ms across ${parallel.workers} workers`);
+							console.log(`[TiffProcessor] Strip-parallel decode: ${decodeInfo.durationMs.toFixed(2)}ms across ${decoded.workers} workers`);
 						}
 					}
 				} catch (error) {
 					if ((error as any)?.name === 'AbortError') { throw error; }
 					console.warn('[TiffProcessor] Strip-parallel decode failed, using the normal path:', error);
+					wasmResult = null;
+				}
+			}
+			// Any later page of a multi-image file: decoded from its own blocks
+			// rather than by sending the decode worker the whole file again.
+			// Page 1 of a file with a generated preview is that preview, which
+			// only the worker builds.
+			if (!wasmResult && pageIndex > 0 && buffer.byteLength > 0) {
+				try {
+					const mainWasm = getWasmModuleSync() || await getWasmModule();
+					const metadata = mainWasm ? await this._metadataOf(buffer) : null;
+					loadSignal?.throwIfAborted();
+					const generatedPreview = pageIndex === 1 && Number(mainWasm?.tiff_preview_reduction?.(metadata) || 0) > 0;
+					if (metadata && !generatedPreview) {
+						const pageStart = performance.now();
+						const decoded = await decodeTiffPageStrips(buffer, metadata, mainWasm, pageIndex);
+						loadSignal?.throwIfAborted();
+						if (decoded && 'rasters' in decoded) {
+							wasmResult = decoded;
+							decodeInfo = { engine: decoded.decodedWith, durationMs: performance.now() - pageStart };
+							PerfTrace.mark('decode-wasm-local');
+						} else if (decoded && 'workers' in decoded) {
+							wasmResult = fromStripPool(decoded, pageIndex);
+							decodeInfo = { engine: wasmResult.decodedWith, durationMs: performance.now() - pageStart };
+							PerfTrace.mark('decode-wasm-strip-pool');
+							for (const timing of decoded.timings) {
+								PerfTrace.detail(String(timing.name), Number(timing.durationMs) || 0);
+							}
+						}
+					}
+				} catch (error) {
+					if ((error as any)?.name === 'AbortError') { throw error; }
+					console.warn('[TiffProcessor] Page decode from its own strips failed, using the normal path:', error);
 					wasmResult = null;
 				}
 			}

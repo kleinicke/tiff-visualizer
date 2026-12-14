@@ -1258,34 +1258,46 @@ pub(crate) struct StripMetadata {
     pub page_directory_json: String,
 }
 
-pub(crate) fn strip_metadata_for(data: &[u8]) -> Result<StripMetadata, DecodeError> {
+pub(crate) fn strip_metadata_for(
+    data: &[u8],
+    page_index: u32,
+) -> Result<StripMetadata, DecodeError> {
     let cfa_patched = demosaic::neutralize_cfa_photometric(data);
     let raw: &[u8] = cfa_patched.as_deref().unwrap_or(data);
     let mut decoder = Decoder::new(Cursor::new(raw))
         .map_err(|e| DecodeError::new(format!("Failed to create decoder: {}", e)))?
         .with_limits(tiff::decoder::Limits::unlimited());
-    // Read the first page's tags before advancing the decoder. Reopening
-    // the same IFD to get these values also reparses large tile directories.
-    let rows_per_strip = decoder
-        .get_tag_u32(tiff::tags::Tag::RowsPerStrip)
-        .unwrap_or_else(|_| decoder.dimensions().map_or(0, |(_, height)| height));
-    let photometric_interpretation = decoder
-        .get_tag_u64(tiff::tags::Tag::PhotometricInterpretation)
-        .unwrap_or(1) as u32;
-    let mut page_count = 1u32;
-    while decoder.more_images() {
-        if decoder.next_image().is_err() {
-            break;
+    // Read the requested page's tags as the walk passes it. Reopening the
+    // same IFD to get these values also reparses large tile directories.
+    let mut page_tags = None;
+    let mut page_count = 0u32;
+    loop {
+        if page_count == page_index {
+            let rows_per_strip = decoder
+                .get_tag_u32(tiff::tags::Tag::RowsPerStrip)
+                .unwrap_or_else(|_| decoder.dimensions().map_or(0, |(_, height)| height));
+            let photometric_interpretation = decoder
+                .get_tag_u64(tiff::tags::Tag::PhotometricInterpretation)
+                .unwrap_or(1) as u32;
+            page_tags = Some((rows_per_strip, photometric_interpretation));
         }
         page_count += 1;
+        if !decoder.more_images() || decoder.next_image().is_err() {
+            break;
+        }
     }
+    let (rows_per_strip, photometric_interpretation) = page_tags.ok_or_else(|| {
+        DecodeError::new(format!(
+            "TIFF page index {page_index} is out of range (page count: {page_count})"
+        ))
+    })?;
     Ok(StripMetadata {
         page_count,
         rows_per_strip,
         photometric_interpretation,
-        all_tags_json: extract_page_tags_json(data, 0),
+        all_tags_json: extract_page_tags_json(data, page_index),
         ome_xml: extract_ome_xml(data),
-        geo_json: extract_geo_json(data, 0),
+        geo_json: extract_geo_json(data, page_index),
         page_directory_json: pages::page_directory_json(data),
     })
 }
@@ -1350,6 +1362,75 @@ mod tests {
         assert!(crate::tiff_float_strip_plan(&tiff).is_none());
         let raw = decode_tiff_impl(&tiff, true, 0).unwrap();
         assert_eq!(raw.data, pixels);
+    }
+
+    /// A little-endian TIFF of uncompressed 8-bit gray pages, one strip each,
+    /// with each page's width, height and photometric interpretation.
+    fn gray_pages(pages: &[(u32, u32, u16)]) -> Vec<u8> {
+        const TAGS: u16 = 9;
+        let ifd_bytes = 2 + TAGS as usize * 12 + 4;
+        let mut tiff = b"II".to_vec();
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        for (index, &(width, height, photometric)) in pages.iter().enumerate() {
+            let ifd_start = tiff.len();
+            let data_offset = (ifd_start + ifd_bytes) as u32;
+            let size = width * height;
+            let next = if index + 1 < pages.len() {
+                data_offset + size
+            } else {
+                0
+            };
+            tiff.extend_from_slice(&TAGS.to_le_bytes());
+            let mut put = |tag: u16, kind: u16, value: u32| {
+                tiff.extend_from_slice(&tag.to_le_bytes());
+                tiff.extend_from_slice(&kind.to_le_bytes());
+                tiff.extend_from_slice(&1u32.to_le_bytes());
+                if kind == 3 {
+                    tiff.extend_from_slice(&(value as u16).to_le_bytes());
+                    tiff.extend_from_slice(&[0, 0]);
+                } else {
+                    tiff.extend_from_slice(&value.to_le_bytes());
+                }
+            };
+            put(256, 4, width); // ImageWidth
+            put(257, 4, height); // ImageLength
+            put(258, 3, 8); // BitsPerSample
+            put(259, 3, 1); // No compression
+            put(262, 3, u32::from(photometric));
+            put(273, 4, data_offset); // StripOffsets
+            put(277, 3, 1); // SamplesPerPixel
+            put(278, 4, height); // RowsPerStrip
+            put(279, 4, size); // StripByteCounts
+            tiff.extend_from_slice(&next.to_le_bytes());
+            tiff.extend((0..size).map(|i| (i as u8).wrapping_add(index as u8 * 50)));
+        }
+        tiff
+    }
+
+    #[test]
+    fn a_later_page_has_its_own_strip_plan_and_tags() {
+        let tiff = gray_pages(&[(4, 2, 0), (3, 5, 1), (2, 2, 0)]);
+        // WhiteIsZero has no strip plan; the next page does.
+        assert!(crate::tiff_float_strip_plan(&tiff).is_none());
+        let second = crate::tiff_float_strip_plan_page(&tiff, 1).unwrap();
+        assert_eq!((second.width, second.height), (3, 5));
+        assert_eq!(second.counts, vec![15]);
+        let decoded = decode_tiff_impl(&tiff, true, 1).unwrap();
+        let start = second.offsets[0] as usize;
+        assert_eq!(&tiff[start..start + 15], decoded.data.as_slice());
+        assert!(crate::tiff_float_strip_plan_page(&tiff, 3).is_none());
+
+        let meta = crate::tiff_strip_metadata_page(&tiff, 1).unwrap();
+        assert_eq!(meta.page_count, 3);
+        assert_eq!(meta.rows_per_strip, 5);
+        assert_eq!(meta.photometric_interpretation, 1);
+        assert_eq!(meta.all_tags_json, decoded.all_tags_json);
+        let page_zero = crate::tiff_strip_metadata(&tiff).unwrap();
+        assert_eq!(page_zero.page_count, 3);
+        assert_eq!(page_zero.rows_per_strip, 2);
+        assert_eq!(page_zero.photometric_interpretation, 0);
+        assert!(crate::tiff_strip_metadata_page(&tiff, 3).is_err());
     }
 
     /// Tiled CCITT pages (written by libtiff's `tiffcp -t -w 256 -l 256`,
