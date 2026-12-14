@@ -1389,10 +1389,22 @@ function compositeByte(value: number): number {
 	return Number.isFinite(value) ? Math.max(0, Math.min(255, Math.round(value))) : 0;
 }
 
+/**
+ * GIMP 2.10+ layer modes with a blend this compositor has. GIMP composites them
+ * in linear light (and blends most of them perceptually), so only Normal over
+ * hard-edged, fully opaque pixels is exact; the rest are close approximations.
+ */
+const XCF_LINEAR_MODES: Record<number, string> = { 23: 'overlay', 28: 'normal', 30: 'multiply', 31: 'screen', 32: 'difference', 35: 'darken', 36: 'lighten', 52: 'exclusion' };
+
+function hasOnlyHardAlpha(rgba: Uint8Array): boolean {
+	for (let i = 3; i < rgba.length; i += 4) { if (rgba[i] !== 0 && rgba[i] !== 255) { return false; } }
+	return true;
+}
+
 function xcfBlendMode(mode: number): string {
 	// 61 is GimpLayerMode PASS_THROUGH, the default for new groups since GIMP 2.10.
 	const legacy: Record<number, string> = { 0: 'normal', 3: 'multiply', 4: 'screen', 5: 'overlay', 6: 'difference', 9: 'darken', 10: 'lighten', 61: PASS_THROUGH };
-	return legacy[mode] || `gimp-${mode}`;
+	return legacy[mode] || XCF_LINEAR_MODES[mode] || `gimp-${mode}`;
 }
 
 type CompositeLayers = typeof compositeLayers;
@@ -1488,8 +1500,13 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 				writeXcfTileRgba(pixels, raw, tx, ty, tw, th, layerWidth, bpp, type, imageProps.colormap);
 			}
 		}
+		const linearMode = !props.group && XCF_LINEAR_MODES[mode] !== undefined;
+		if (linearMode && !(mode === 28 && (props.opacity ?? 1) >= 1 && (!pixels || hasOnlyHardAlpha(pixels)))) {
+			node.support = 'approximate';
+			warnings.push(`Layer “${node.name}” uses GIMP's linear-light ${blendMode} mode, composited here in perceptual sRGB`);
+		}
 		if (blendMode.startsWith('gimp-') && !props.group) { warnings.push(`Layer “${node.name}” blend mode ${mode} is approximated as normal`); }
-		else if (mode !== 0 && !props.group) { warnings.push(`Layer “${node.name}” uses ${blendMode}; the quick preview is flattened normally, while Layers View preserves the blend mode`); }
+		else if (mode !== 0 && !props.group && !linearMode) { warnings.push(`Layer “${node.name}” uses ${blendMode}; the quick preview is flattened normally, while Layers View preserves the blend mode`); }
 		if (props.group && (blendMode !== PASS_THROUGH || (props.opacity ?? 1) < 1)) { warnings.push(`Group “${node.name}” is composited as an isolated editable surface after opening Layers View`); }
 		if (maskPointer) { warnings.push(`Layer mask on “${node.name}” is present but is not yet decoded by the XCF importer`); }
 		for (const effect of effects) if (!effect.adjustment) { warnings.push(`Layer effect “${effect.name}” (${effect.operation}) on “${node.name}” is not supported by the compositor`); }

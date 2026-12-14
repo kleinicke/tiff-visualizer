@@ -357,6 +357,31 @@ async function main() {
 	assert.deepStrictEqual(Array.from(exportedPaint.data.slice(3, 8)), [255, 0, 255, 0, 0], 'raster mask is baked into exported XCF alpha');
 	assert.ok(exported.warnings.some(warning => warning.includes('baked into alpha')));
 
+	// GIMP 2.10+ layer modes keep their blend; only hard-edged Normal is exact.
+	const modernXcf = (mode, alpha) => {
+		const bytes = writeLayerStackAsXcf([
+			{ id: 'base', kind: 'raster', name: 'Base', data: new Uint8Array([200, 100, 50, 255, 20, 40, 60, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' },
+			{ id: 'top', kind: 'raster', name: 'Top', data: new Uint8Array([128, 128, 128, alpha, 255, 0, 0, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'multiply' },
+		], 2, 1).data.slice();
+		// Rewrite the top layer's PROP_MODE (type 7, length 4, legacy multiply 3).
+		const view = new DataView(bytes.buffer);
+		for (let offset = 0; offset + 12 <= bytes.length; offset++) {
+			if (view.getUint32(offset) === 7 && view.getUint32(offset + 4) === 4 && view.getUint32(offset + 8) === 3) { view.setUint32(offset + 8, mode); return bytes; }
+		}
+		throw new Error('PROP_MODE not found');
+	};
+	const linearMultiply = decodeLayeredPreview('xcf', asArrayBuffer(modernXcf(30, 255)));
+	const top = linearMultiply.layerAssets.find(asset => asset.name === 'Top');
+	assert.strictEqual(top.blendMode, 'multiply', 'GIMP 2.10 Multiply (30) is a multiply layer, not normal');
+	assert.strictEqual(top.support, 'approximate');
+	assert.ok(linearMultiply.document.warnings.some(warning => warning.includes('linear-light multiply')));
+	assert.deepStrictEqual(Array.from(linearMultiply.data.slice(0, 4)), [100, 50, 25, 255], 'multiplied in the preview');
+	const hardNormal = decodeLayeredPreview('xcf', asArrayBuffer(modernXcf(28, 255)));
+	assert.strictEqual(hardNormal.layerAssets.find(asset => asset.name === 'Top').support, 'native', 'opaque GIMP 2.10 Normal is exact');
+	assert.strictEqual(hardNormal.document.warnings.length, 0);
+	const softNormal = decodeLayeredPreview('xcf', asArrayBuffer(modernXcf(28, 128)));
+	assert.strictEqual(softNormal.layerAssets.find(asset => asset.name === 'Top').support, 'approximate', 'translucent GIMP 2.10 Normal composites in linear light');
+
 	const exportLayers = [
 		{ id: 'base', kind: 'raster', name: 'Base', data: new Uint8Array([30, 60, 90, 255, 100, 120, 140, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 0.5, blendMode: 'normal' },
 		{ id: 'levels', kind: 'adjustment', name: 'Levels', width: 1, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 0.23, blendMode: 'normal', clipped: true, adjustment: { type: 'levels', rgb: { shadowInput: 10, highlightInput: 240, shadowOutput: 3, highlightOutput: 250, midtoneInput: 1.35 } } },

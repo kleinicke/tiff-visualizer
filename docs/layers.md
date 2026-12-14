@@ -81,6 +81,12 @@ the source application does. A pass-through group with partial opacity or a
 group mask is still approximated by an isolated group and carries the badge.
 Exports keep the pass-through mode.
 
+GIMP 2.10 and later layer modes (Normal, Multiply, Screen, Overlay, Difference,
+Darken only, Lighten only, Exclusion) keep their blend. GIMP composites them in
+linear light, which this viewer does not reproduce, so they are badged
+**approximated**, except Normal layers with hard-edged opaque pixels, which
+match exactly. Legacy modes match GIMP.
+
 If you are checking whether a composite matches what Photoshop shows, read the
 badges first. Broader layer reconstruction is tracked in the
 [backlog](https://github.com/kleinicke/tiff-visualizer/blob/main/BACKLOG.md).
