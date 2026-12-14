@@ -62,6 +62,8 @@ function carrierFor(bitsPerSample: number, sampleFormat: number): 'u8' | 'u16' |
 
 /** Below this the page faults are too cheap to be worth moving. */
 const PREFAULT_MIN_BYTES = 16 * 1024 * 1024;
+/** Decoded bytes per EXR ZIP pool job; see decodeExrZipBlocks. */
+const EXR_JOB_BYTES = 8 * 1024 * 1024;
 
 /** Commits a fresh buffer's pages by writing zero (its current value) once per page. */
 function prefaultPages(array: Float32Array | Uint16Array | Uint8Array): void {
@@ -446,6 +448,8 @@ export interface ExrZipBlockPlan {
 	 */
 	compressed: Uint8Array;
 	offsets?: Uint32Array;
+	/** Decoded bytes per pool job; tests shrink it to split ranges into several jobs. */
+	jobBytes?: number;
 	/** Each channel's pixel type in the blocks (0 u32, 1 half, 2 float); one float when absent. */
 	channelKinds?: Uint32Array;
 	/** Displayed channels as indices into the block's channels (-1: 1.0), interleaved per pixel. */
@@ -998,52 +1002,90 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 		cursor = end;
 	}
 
-	const started = performance.now();
-	const jobs = ranges.map((range, workerIndex) => {
-		const blobStart = offsets[range.first];
-		const last = range.last - 1;
+	// Each worker takes its range in jobs of about EXR_JOB_BYTES of output,
+	// two in flight, instead of one job for the whole range: a worker then
+	// holds a few jobs' blocks and samples rather than a third of the image
+	// twice over, and each part is copied into the output as soon as it lands.
+	// The file stays until the last job has gathered its blocks.
+	const jobBytes = plan.jobBytes ?? EXR_JOB_BYTES;
+	const jobsOf = (range: { first: number; last: number }) => {
+		const jobs: { first: number; last: number }[] = [];
+		for (let first = range.first; first < range.last;) {
+			let last = first;
+			let bytes = 0;
+			do { bytes += rows[last] * width * outChannels * 4; last++; }
+			while (last < range.last && bytes < jobBytes);
+			jobs.push({ first, last });
+			first = last;
+		}
+		return jobs;
+	};
+	const dispatch = (job: { first: number; last: number }, workerIndex: number) => {
+		const blobStart = offsets[job.first];
+		const last = job.last - 1;
 		const blobEnd = offsets[last] + counts[last];
 		let blob: Uint8Array;
 		if (fileOffsets) {
-			// Gather this range's blocks out of the file, skipping the block
+			// Gather this job's blocks out of the file, skipping the block
 			// headers between them, into the same layout as a joined plan.
 			blob = new Uint8Array(blobEnd - blobStart);
-			for (let index = range.first; index <= last; index++) {
+			for (let index = job.first; index <= last; index++) {
 				const start = fileOffsets[index];
 				blob.set(compressed.subarray(start, start + counts[index]), offsets[index] - blobStart);
 			}
 		} else {
 			blob = compressed.slice(blobStart, blobEnd);
 		}
-		const rangeCounts = counts.slice(range.first, range.last);
-		const rangeRows = rows.slice(range.first, range.last);
+		const jobCounts = counts.slice(job.first, job.last);
+		const jobRows = rows.slice(job.first, job.last);
 		return pool.run({
 			kind: 'exr-zip',
 			blob: blob.buffer,
-			counts: rangeCounts.buffer,
-			rows: rangeRows.buffer,
+			counts: jobCounts.buffer,
+			rows: jobRows.buffer,
 			width,
 			kinds: selection ? Array.from(kinds) : undefined,
 			selection: selection ? Array.from(selection) : undefined,
-		}, [blob.buffer, rangeCounts.buffer, rangeRows.buffer], workerIndex);
-	});
+		}, [blob.buffer, jobCounts.buffer, jobRows.buffer], workerIndex);
+	};
 
-	compressed = plan.compressed = new Uint8Array(0);
-
+	const started = performance.now();
 	const output = new Float32Array(width * height * outChannels);
-	// Commit output pages while ZIP workers inflate, before any band is copied.
+	// Commit output pages before the first part arrives.
 	if (output.byteLength >= PREFAULT_MIN_BYTES) { prefaultPages(output); }
 	let min = Infinity;
 	let max = -Infinity;
+	let open = ranges.length;
+	let failed = false;
+	const lane = async (range: { first: number; last: number }, workerIndex: number) => {
+		const queue = jobsOf(range);
+		const inFlight: { job: { first: number; last: number }; part: Promise<any> }[] = [];
+		try {
+			while (queue.length || inFlight.length) {
+				while (!failed && queue.length && inFlight.length < 2) {
+					const job = queue.shift()!;
+					inFlight.push({ job, part: dispatch(job, workerIndex) });
+				}
+				if (!inFlight.length) { break; }
+				const { job, part: pending } = inFlight.shift()!;
+				const part = await pending;
+				const row = yCoordinates[job.first] - dataY;
+				output.set(part.samples, row * width * outChannels);
+				releaseBuffer(part.samples);
+				if (part.min < min) { min = part.min; }
+				if (part.max > max) { max = part.max; }
+			}
+		} catch (error) {
+			failed = true;
+			await Promise.allSettled(inFlight.map(entry => entry.part));
+			throw error;
+		} finally {
+			// The last lane to have gathered everything lets the file go.
+			if (--open === 0) { compressed = plan.compressed = new Uint8Array(0); }
+		}
+	};
 	try {
-		await Promise.all(jobs.map(async (job, index) => {
-			const part = await job;
-			const row = yCoordinates[ranges[index].first] - dataY;
-			output.set(part.samples, row * width * outChannels);
-			releaseBuffer(part.samples);
-			if (part.min < min) { min = part.min; }
-			if (part.max > max) { max = part.max; }
-		}));
+		await Promise.all(ranges.map((range, index) => lane(range, index)));
 	} catch (error) {
 		console.warn('[StripPool] EXR ZIP range failed, falling back:', error);
 		return null;
