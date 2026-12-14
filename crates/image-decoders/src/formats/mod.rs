@@ -8,6 +8,8 @@ pub(crate) mod exr;
 #[cfg(feature = "fits")]
 pub(crate) mod fits;
 #[cfg(feature = "fits")]
+pub(crate) mod fits_hcompress;
+#[cfg(feature = "fits")]
 pub(crate) mod fits_tiles;
 #[cfg(feature = "hdr")]
 pub(crate) mod hdr;

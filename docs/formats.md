@@ -254,9 +254,9 @@ These share a lifecycle: parse the container, list the numeric arrays it
 holds, let you pick one, then treat it as an image with extra dimensions.
 
 - **FITS** — numeric HDUs from astronomy pipelines, including tile-compressed
-  images (`.fits.fz` from fpack/CFITSIO) with RICE, GZIP or no compression and
-  dithered or plain float quantization. HCOMPRESS and PLIO tiles are named in
-  the error but not decoded yet.
+  images (`.fits.fz` from fpack/CFITSIO) with RICE, GZIP, HCOMPRESS (lossless
+  or scaled, with or without smoothing), PLIO or no compression and dithered
+  or plain float quantization.
 - **DICOM** — series, slices, frames, echoes and time points. Use
   **Open Folder as DICOM Dataset** for extensionless studies; the viewer reads
   headers rather than filenames, groups by series, drops duplicate SOP
