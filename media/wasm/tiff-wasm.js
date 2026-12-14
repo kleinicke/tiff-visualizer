@@ -416,6 +416,38 @@ export class ExrResult {
         return ret >>> 0;
     }
     /**
+     * The module's memory, which `pack_pixels` points into.
+     * @returns {any}
+     */
+    get memory() {
+        const ret = wasm.exrresult_memory(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Interleave `count` pixels from `first_pixel` of a planar result
+     * (`decode_exr_planar_fast`) and return where they start in `memory`.
+     * The caller must copy them out before any other call into the module.
+     * @param {number} first_pixel
+     * @param {number} count
+     * @returns {number}
+     */
+    pack_pixels(first_pixel, count) {
+        const ret = wasm.exrresult_pack_pixels(this.__wbg_ptr, first_pixel, count);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
+    }
+    /**
+     * Whether `pack_pixels` serves this result (`decode_exr_planar_fast` of a
+     * multi-channel image); otherwise `take_data_as_f32` holds the samples.
+     * @returns {boolean}
+     */
+    get planar() {
+        const ret = wasm.exrresult_planar(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {Float32Array}
      */
     take_data_as_f32() {
@@ -3625,6 +3657,22 @@ export function decode_exr_fast(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.decode_exr_fast(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ExrResult.__wrap(ret[0]);
+}
+
+/**
+ * `decode_exr_fast` that leaves a multi-channel image planar, for the
+ * caller to interleave in bands with `pack_pixels`.
+ * @param {Uint8Array | number[]} data
+ * @returns {ExrResult}
+ */
+export function decode_exr_planar_fast(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_exr_planar_fast(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }

@@ -22,7 +22,7 @@ import { tiffFormatTypeFor } from './modules/tiff-format-utils.js';
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import { planHdr } from './modules/hdr-plan.js';
-import initTiffWasm, { decode_tga_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_fast, exr_zip_f32_plan, decode_fits_fast, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_tga_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_fast, decode_exr_planar_fast, exr_zip_f32_plan, decode_fits_fast, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
 // few KB of bundle; the ~2.2 MB payload is fetched by `initJxlWasm` below only
 // for standalone JXL worker jobs. Embedded JXL takes the main-thread module
@@ -445,7 +445,9 @@ function decodeExrWasm(buffer: ArrayBuffer) {
 	}
 	const timings = [];
 	let phaseStart = performance.now();
-	const result = decode_exr_fast(new Uint8Array(buffer));
+	const result = typeof decode_exr_planar_fast === 'function'
+		? decode_exr_planar_fast(new Uint8Array(buffer))
+		: decode_exr_fast(new Uint8Array(buffer));
 	let now = performance.now();
 	timings.push({ name: 'decode-exr-rust', durationMs: now - phaseStart });
 	if (Number.isFinite(result.timing_read_ms)) {
@@ -456,13 +458,13 @@ function decodeExrWasm(buffer: ArrayBuffer) {
 	}
 
 	phaseStart = now;
-	const data = result.take_data_as_f32();
+	const data = result.planar ? interleaveExrInBands(result) : result.take_data_as_f32();
 	now = performance.now();
 	timings.push({ name: 'decode-exr-to-f32', durationMs: now - phaseStart });
 
 	const channelNames = String(result.channel_names_csv || '').split(',').filter(Boolean);
 	const displayedChannels = String(result.displayed_channels_csv || '').split(',').filter(Boolean);
-	return {
+	const decoded = {
 		width: result.width,
 		height: result.height,
 		data,
@@ -480,6 +482,30 @@ function decodeExrWasm(buffer: ArrayBuffer) {
 		decodedWith: 'rust-exr-wasm (worker)',
 		decodeTimings: timings,
 	};
+	// The decoded channels a planar result still holds go back to WASM now.
+	result.free?.();
+	return decoded;
+}
+
+/** Pixels interleaved per `pack_pixels` call. */
+const EXR_BAND_PIXELS = 256 * 1024;
+
+/**
+ * A planar EXR result interleaved band by band straight out of WASM memory.
+ * WASM memory never shrinks, so interleaving the whole image there (and then
+ * copying it out) held the image twice beside its decoded channels: 200 MB
+ * more at the peak of a 4096x4096 RGB file.
+ */
+function interleaveExrInBands(result: any): Float32Array {
+	const channels = result.channels;
+	const pixels = result.width * result.height;
+	const data = new Float32Array(pixels * channels);
+	for (let first = 0; first < pixels; first += EXR_BAND_PIXELS) {
+		const count = Math.min(EXR_BAND_PIXELS, pixels - first);
+		const at = result.pack_pixels(first, count);
+		data.set(new Float32Array(result.memory.buffer, at, count * channels), first * channels);
+	}
+	return data;
 }
 
 async function decodeExr(buffer: ArrayBuffer) {
