@@ -41,6 +41,46 @@ interface LazyNativeReadback {
     format: string;
 }
 
+/**
+ * The stored 8-bit samples of a PNG with alpha. Canvas readback is
+ * premultiplied, so under partial alpha it rounds colour (a stored
+ * (81, 73, 142, α 175) reads back as (82, 73, 141)) and a fully transparent
+ * pixel loses it. `ImageDecoder` can hand over straight alpha, and is faster
+ * than a canvas round trip; where it is missing the canvas path remains.
+ */
+async function decodeStraightAlphaPng(bytes: ArrayBuffer): Promise<{ data: Uint8ClampedArray<ArrayBuffer>; width: number; height: number } | null> {
+    if (typeof ImageDecoder !== 'function') return null;
+    let decoder: ImageDecoder | null = null;
+    let frame: VideoFrame | null = null;
+    try {
+        // premultiplyAlpha is in the WebCodecs spec but not yet in TS's DOM lib.
+        const init = { data: bytes, type: 'image/png', premultiplyAlpha: 'none', colorSpaceConversion: 'none' };
+        decoder = new ImageDecoder(init as ImageDecoderInit);
+        frame = (await decoder.decode()).image;
+        const format = String(frame.format);
+        if (!/^(RGB|BGR)[AX]$/.test(format)) return null;
+        if (!frame.visibleRect) return null;
+        const { width, height } = frame.visibleRect;
+        const data = new Uint8ClampedArray(width * height * 4);
+        await frame.copyTo(data, { layout: [{ offset: 0, stride: width * 4 }] });
+        const swap = format.startsWith('BGR');
+        const opaque = format.endsWith('X');
+        if (swap || opaque) {
+            for (let i = 0; i < data.length; i += 4) {
+                if (swap) { const blue = data[i]; data[i] = data[i + 2]; data[i + 2] = blue; }
+                if (opaque) data[i + 3] = 255;
+            }
+        }
+        return { data, width, height };
+    } catch (error) {
+        console.warn('[PngProcessor] Straight-alpha decode unavailable, reading the canvas:', error);
+        return null;
+    } finally {
+        frame?.close();
+        decoder?.close();
+    }
+}
+
 /** Cache one readback, even if a measurement precedes the first adjustment. */
 function nativePixels(lazy: LazyNativeReadback): RawImageData {
     if (lazy.raw) return lazy.raw;
@@ -212,7 +252,7 @@ export class PngProcessor {
                 // the Image element fetch the same resource a second time.
                 const channels = this._detectPngChannels(arrayBuffer);
                 const opaque = bitDepth === 8 && (channels === 1 || channels === 3) && !hasTransparency && !animated;
-                return this._processWithNativeAPI(src, { encodedBytes: arrayBuffer, encodedChannels: channels, opaquePng: opaque });
+                return this._processWithNativeAPI(src, { encodedBytes: arrayBuffer, encodedChannels: channels, opaquePng: opaque, straightAlpha: bitDepth === 8 && !opaque && !animated });
             }
 
 			// Ordinary 8-bit PNGs never pay for the multi-megabyte decode worker.
@@ -475,8 +515,8 @@ export class PngProcessor {
      * @param src - Source URI
      */
     async _processWithNativeAPI(src: string, {
-        encodedBytes, encodedChannels, opaquePng = false, isJpeg = false
-    }: { encodedBytes?: ArrayBuffer, encodedChannels?: number | null, opaquePng?: boolean, isJpeg?: boolean } = {}): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData | null, canvasAlreadyRendered?: boolean, lazyPixelData?: boolean, displayElement?: HTMLElement }> {
+        encodedBytes, encodedChannels, opaquePng = false, isJpeg = false, straightAlpha = false
+    }: { encodedBytes?: ArrayBuffer, encodedChannels?: number | null, opaquePng?: boolean, isJpeg?: boolean, straightAlpha?: boolean } = {}): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData | null, canvasAlreadyRendered?: boolean, lazyPixelData?: boolean, displayElement?: HTMLElement }> {
         const signal = this.loadSignal;
         signal?.throwIfAborted();
         const bootstrapImage = bootstrapImageFor(src);
@@ -489,6 +529,9 @@ export class PngProcessor {
             throw new Error('Could not get canvas context');
         }
 
+        // Started alongside the element's own decode; awaited only for the
+        // full readback below, never by the lazy opaque path.
+        const straightPixels = straightAlpha && encodedBytes ? decodeStraightAlphaPng(encodedBytes) : null;
         const objectUrl = encodedBytes && !bootstrapImage
             ? URL.createObjectURL(new Blob([encodedBytes], { type: isJpeg ? 'image/jpeg' : 'image/png' }))
             : null;
@@ -510,6 +553,9 @@ export class PngProcessor {
             const onLoad = () => {
                 if (settled) return;
                 settled = true;
+                void finishLoad();
+            };
+            const finishLoad = async () => {
                 try {
                     canvas.width = image.naturalWidth;
                     canvas.height = image.naturalHeight;
@@ -533,8 +579,15 @@ export class PngProcessor {
                         return;
                     }
 
-                    ctx.drawImage(image, 0, 0);
-                    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                    const straight = straightPixels ? await straightPixels : null;
+                    if (signal?.aborted) throw new DOMException('Load superseded', 'AbortError');
+                    let imageData: ImageData;
+                    if (straight && straight.width === canvas.width && straight.height === canvas.height) {
+                        imageData = new ImageData(straight.data, straight.width, straight.height);
+                    } else {
+                        ctx.drawImage(image, 0, 0);
+                        imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                    }
                     const rawData = imageData.data;
 
                     // JPEG cannot carry alpha — skip the scan
