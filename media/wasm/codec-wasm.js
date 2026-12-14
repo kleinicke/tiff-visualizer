@@ -545,6 +545,22 @@ export function decode_tiff_preview_range(blob, counts, first_strip, width, heig
 }
 
 /**
+ * [`decode_png16_fast`] that also takes 8-bit samples, for a PNG whose
+ * stored values a browser decode would colour-manage.
+ * @param {Uint8Array} data
+ * @returns {PngResult}
+ */
+export function decode_png_samples_fast(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_png_samples_fast(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return PngResult.__wrap(ret[0]);
+}
+
+/**
  * @param {Uint8Array} data
  * @returns {PngResult}
  */
@@ -572,24 +588,6 @@ export function decode_png_low(data) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return LowBitPngJs.__wrap(ret[0]);
-}
-
-/**
- * # Errors
- *
- * Malformed PNGs, animated PNGs, and grayscale or interlaced images below
- * 8 bits.
- * @param {Uint8Array} data
- * @returns {PngRgba8Js}
- */
-export function decode_png_rgba8(data) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_png_rgba8(ptr0, len0);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return PngRgba8Js.__wrap(ret[0]);
 }
 
 /**
@@ -729,6 +727,24 @@ export function decode_exr_zip_f32_blocks_stats(blob, counts, rows, width) {
 /**
  * # Errors
  *
+ * Malformed PNGs, animated PNGs, and grayscale or interlaced images below
+ * 8 bits.
+ * @param {Uint8Array} data
+ * @returns {PngRgba8Js}
+ */
+export function decode_png_rgba8(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_png_rgba8(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return PngRgba8Js.__wrap(ret[0]);
+}
+
+/**
+ * # Errors
+ *
  * Not an 8-bit RGB or grayscale PSD/PSB with a raw or `PackBits` composite,
  * or truncated.
  * @param {Uint8Array} data
@@ -745,33 +761,18 @@ export function psd_composite_plan(data) {
 }
 
 /**
- * # Errors
- *
- * Counts that do not match the blob, or a row that does not fill the width.
- * @param {Uint8Array} blob
- * @param {Uint32Array} counts
- * @param {number} width
- * @param {number} rows
- * @param {Uint8Array} targets
- * @param {number} compression
- * @param {boolean} global_alpha
- * @param {boolean} grayscale
- * @returns {Uint8Array}
+ * @param {Uint8Array} data
+ * @param {boolean} top_down
+ * @returns {DecodedArray}
  */
-export function decode_psd_composite_rows(blob, counts, width, rows, targets, compression, global_alpha, grayscale) {
-    const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+export function decode_pfm_display_fast(data, top_down) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray32ToWasm0(counts, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passArray8ToWasm0(targets, wasm.__wbindgen_malloc);
-    const len2 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_psd_composite_rows(ptr0, len0, ptr1, len1, width, rows, ptr2, len2, compression, global_alpha, grayscale);
-    if (ret[3]) {
-        throw takeFromExternrefTable0(ret[2]);
+    const ret = wasm.decode_pfm_display_fast(ptr0, len0, top_down);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
     }
-    var v4 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v4;
+    return DecodedArray.__wrap(ret[0]);
 }
 
 /**
@@ -886,20 +887,33 @@ export function decode_fits_fast(data) {
 }
 
 /**
- * @param {Uint8Array} data
- * @param {string} options_json
- * @returns {DecodedArray}
+ * # Errors
+ *
+ * Counts that do not match the blob, or a row that does not fill the width.
+ * @param {Uint8Array} blob
+ * @param {Uint32Array} counts
+ * @param {number} width
+ * @param {number} rows
+ * @param {Uint8Array} targets
+ * @param {number} compression
+ * @param {boolean} global_alpha
+ * @param {boolean} grayscale
+ * @returns {Uint8Array}
  */
-export function decode_netcdf_fast(data, options_json) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+export function decode_psd_composite_rows(blob, counts, width, rows, targets, compression, global_alpha, grayscale) {
+    const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const ptr1 = passArray32ToWasm0(counts, wasm.__wbindgen_malloc);
     const len1 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_netcdf_fast(ptr0, len0, ptr1, len1);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
+    const ptr2 = passArray8ToWasm0(targets, wasm.__wbindgen_malloc);
+    const len2 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_psd_composite_rows(ptr0, len0, ptr1, len1, width, rows, ptr2, len2, compression, global_alpha, grayscale);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
     }
-    return DecodedArray.__wrap(ret[0]);
+    var v4 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v4;
 }
 
 /**
@@ -1019,13 +1033,15 @@ export function decode_pfm_fast(data, top_down) {
 
 /**
  * @param {Uint8Array} data
- * @param {boolean} top_down
+ * @param {string} options_json
  * @returns {DecodedArray}
  */
-export function decode_pfm_display_fast(data, top_down) {
+export function decode_netcdf_fast(data, options_json) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_pfm_display_fast(ptr0, len0, top_down);
+    const ptr1 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_netcdf_fast(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -1095,23 +1111,16 @@ export function decode_npy_ranged(blob, offsets, lengths, file_size, options_jso
 }
 
 /**
- * @param {Uint8Array} blob
- * @param {Float64Array} offsets
- * @param {Uint32Array} lengths
- * @param {number} file_size
+ * @param {Uint8Array} data
  * @param {string} options_json
  * @returns {DecodedArray}
  */
-export function decode_nifti_ranged(blob, offsets, lengths, file_size, options_json) {
-    const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+export function decode_lif_fast(data, options_json) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+    const ptr1 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
-    const len2 = WASM_VECTOR_LEN;
-    const ptr3 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len3 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_nifti_ranged(ptr0, len0, ptr1, len1, ptr2, len2, file_size, ptr3, len3);
+    const ret = wasm.decode_lif_fast(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -1291,6 +1300,30 @@ export function decode_tiff_strip_range_raw(blob, counts, first_strip, width, he
  * @param {string} options_json
  * @returns {DecodedArray}
  */
+export function decode_nifti_ranged(blob, offsets, lengths, file_size, options_json) {
+    const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
+    const len2 = WASM_VECTOR_LEN;
+    const ptr3 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len3 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_nifti_ranged(ptr0, len0, ptr1, len1, ptr2, len2, file_size, ptr3, len3);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return DecodedArray.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array} blob
+ * @param {Float64Array} offsets
+ * @param {Uint32Array} lengths
+ * @param {number} file_size
+ * @param {string} options_json
+ * @returns {DecodedArray}
+ */
 export function decode_nd2_ranged(blob, offsets, lengths, file_size, options_json) {
     const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
@@ -1449,23 +1482,6 @@ export function decode_nd2_fast(data, options_json) {
     const ptr1 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len1 = WASM_VECTOR_LEN;
     const ret = wasm.decode_nd2_fast(ptr0, len0, ptr1, len1);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return DecodedArray.__wrap(ret[0]);
-}
-
-/**
- * @param {Uint8Array} data
- * @param {string} options_json
- * @returns {DecodedArray}
- */
-export function decode_lif_fast(data, options_json) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_lif_fast(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }

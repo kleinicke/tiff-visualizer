@@ -10,7 +10,7 @@
  * returned to the webview, which loads UPNG only if Rust rejects the file.
  */
 import { decodePngSamples } from './modules/wasm-decoders.js';
-import initTiffWasm, { decode_png16_fast, decode_png_low } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_png16_fast, decode_png_low, decode_png_samples_fast } from './wasm/tiff-wasm.js';
 
 let wasmReady = false;
 
@@ -23,19 +23,20 @@ let wasmReady = false;
 		} catch (error) {
 			console.warn('[PngDecodeWorker] WASM unavailable; the webview will load its fallback on demand:', error);
 		}
-		(self as any).postMessage({ type: 'ready', caps: { png16: wasmReady, 'png-low': wasmReady } });
+		(self as any).postMessage({ type: 'ready', caps: { png16: wasmReady, png8: wasmReady, 'png-low': wasmReady } });
 		return;
 	}
 
 	const { id, format, buffer } = msg;
-	if (format !== 'png16' && format !== 'png-low') {
+	if (format !== 'png16' && format !== 'png8' && format !== 'png-low') {
 		(self as any).postMessage({ id, ok: false, error: `Unsupported PNG worker format: ${format}`, buffer }, [buffer]);
 		return;
 	}
 	try {
 		if (!wasmReady) throw new Error('PNG WASM decoder not initialized');
 		const packed = format === 'png-low';
-		const result = decodePngSamples(buffer, packed ? decode_png_low : decode_png16_fast, packed, 'worker');
+		const decode = packed ? decode_png_low : format === 'png8' ? decode_png_samples_fast : decode_png16_fast;
+		const result = decodePngSamples(buffer, decode, packed, 'worker');
 		const transferables: ArrayBuffer[] = [];
 		if (result.decodedData?.buffer instanceof ArrayBuffer) transferables.push(result.decodedData.buffer);
 		// As in decode-worker.ts: the WebAssembly heap grew to hold the file and

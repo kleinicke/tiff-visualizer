@@ -188,7 +188,7 @@ export class PngProcessor {
                 if (exif) this._scheduleEmbeddedExifTags(exif.slice(), loadSignal, false);
                 return this._processWithNativeAPI(src, { isJpeg: true, encodedBytes: arrayBuffer });
             }
-            const { exifBlob, textEntries, hasTransparency, animated } = await parsePngChunks(bytes);
+            const { exifBlob, textEntries, hasTransparency, animated, colorManaged } = await parsePngChunks(bytes);
             loadSignal?.throwIfAborted();
             this._lastAllTags = textEntries.map(({ name, value }): TagEntry => ({ tag: null, name, group: 'PNG', value }));
             if (exifBlob) {
@@ -201,8 +201,12 @@ export class PngProcessor {
 
             // Quick bit depth detection from PNG IHDR chunk (just reads byte 24)
             const bitDepth = this._detectPngBitDepth(arrayBuffer);
-            // For 8-bit images, use native browser API for better performance
-            if (bitDepth === 8 || bitDepth === null) {
+            // For 8-bit images, use native browser API for better performance.
+            // Not when the file carries gAMA, cHRM or iCCP: the browser converts
+            // those samples (a stored 1 reads back as 13 with gAMA 1.0), and the
+            // picker, histogram and exports must see what the file stores.
+            const exactEight = bitDepth === 8 && colorManaged === true && !animated;
+            if ((bitDepth === 8 || bitDepth === null) && !exactEight) {
                 // The bytes are already resident for IHDR/metadata inspection.
                 // Decode this exact buffer through Chromium instead of making
                 // the Image element fetch the same resource a second time.
@@ -220,7 +224,7 @@ export class PngProcessor {
 			// 16-bit PNG loads UPNG locally as the compatibility fallback.
             const packed = bitDepth < 8;
             const png = await DecodeWorkerClient.decodeWithFallback(
-                this.decodeWorker, packed ? 'png-low' : 'png16', arrayBuffer, src, loadSignal,
+                this.decodeWorker, packed ? 'png-low' : exactEight ? 'png8' : 'png16', arrayBuffer, src, loadSignal,
                 async (b) => {
                     if (!packed) return (await loadUpng()).decode(b);
                     // UPNG returns packed bytes, including row padding. Never
@@ -273,6 +277,9 @@ export class PngProcessor {
             let rawData;
             if (png.decodedData instanceof Uint8Array) {
                 rawData = png.decodedData;
+            } else if (png.decodedData instanceof Uint16Array && pngBitDepth === 8) {
+                // The exact 8-bit path shares the 16-bit carrier; keep uint8.
+                rawData = Uint8Array.from(png.decodedData);
             } else if (colorType === 3) {
 				const rgba = (await loadUpng()).toRGBA8(png);
                 loadSignal?.throwIfAborted();

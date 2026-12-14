@@ -1021,6 +1021,16 @@ pub fn decode_exr_zip_f32_blocks_stats(
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
+/// [`decode_png16_fast`] that also takes 8-bit samples, for a PNG whose
+/// stored values a browser decode would colour-manage.
+#[wasm_bindgen]
+pub fn decode_png_samples_fast(data: &[u8]) -> Result<PngResult, JsValue> {
+    prepare();
+    core::decode_png_samples_fast(data)
+        .map(|inner| PngResult { inner })
+        .map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn decode_png16_fast(data: &[u8]) -> Result<PngResult, JsValue> {
     prepare();
