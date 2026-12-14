@@ -44,6 +44,7 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/test.ppm' },
   { file: 'test-samples/test.pgm' },
   { file: 'test-samples/test.pbm' },
+  { file: 'test-samples/rgba.pam', note: 'PAM with alpha' },
   { file: 'test-samples/npy_u8_rgb.npy' },
   { file: 'test-samples/npy_f32_gray.npy' },
   { file: 'test-samples/npz_f32.npz' },
