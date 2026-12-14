@@ -53,7 +53,9 @@ export class ExrProcessor {
       const { width, height } = raw;
       const tags = this._lastAllTags;
       const metadata = this.metadata;
-      return { width, height, restore: () => {
+      const preferred = this.preferredChannelLabel;
+      // Picking another layer since makes a decode show that layer instead.
+      return { width, height, stillCurrent: () => this.preferredChannelLabel === preferred, restore: () => {
               this.rawExrData = raw;
               this._lastAllTags = tags;
               this.metadata = metadata;
@@ -100,6 +102,11 @@ export class ExrProcessor {
 	 * fallback, which only shows the default display.
 	 */
 	metadata: Record<string, any> = {};
+	/**
+	 * The "Channels" label last picked (empty: the default display), shown
+	 * by name in the next file that has it. It lives as long as the viewer.
+	 */
+	preferredChannelLabel = '';
 	_lastRaw: any;
 	/** EXR header attributes, for the Metadata panel (Rust decode path only) */
 	_lastAllTags: TagEntry[];
@@ -155,10 +162,15 @@ export class ExrProcessor {
 		// Which "Channels" group to show; 0 is the file's default display.
 		const requestedGroup = Number(options.indices?.Channels ?? 0);
 		const channelGroup = Number.isInteger(requestedGroup) && requestedGroup > 0 ? requestedGroup : 0;
+		// A picked group is shown as asked. Opening another file (the next
+		// frame of a render sequence) shows the layer last picked, by name,
+		// when that file has it.
+		const picked = options.indices?.Channels !== undefined;
+		const channelLabel = picked ? '' : this.preferredChannelLabel;
 		// The parse-exr fallback has no bounds checks and can loop forever on a
 		// cut or corrupt file, so it only runs for what the Rust decoder does
 		// not support, not for a file it found damaged.
-		const decodeOptions = { channelGroup, skipLocalWhenDamaged: true };
+		const decodeOptions = { channelGroup, channelLabel, skipLocalWhenDamaged: true };
 		try {
 			this._lastDecodeInfo = null;
 			// Invalidate stats cache for new image
@@ -170,7 +182,7 @@ export class ExrProcessor {
 			// HalfFloatType (1016) returns Uint16Array with raw bytes which need decoding
 			const FloatType = 1015;
 			// The page bootstrap's speculative decode shows the default group.
-			const speculative = channelGroup === 0
+			const speculative = channelGroup === 0 && !channelLabel
 				? await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'exr')
 				: null;
 			let exrResult: any;
@@ -215,6 +227,10 @@ export class ExrProcessor {
 			const flipY = exrResult.flipY !== false;
 			this._lastAllTags = parseAllTagsJson(exrResult.allTagsJson);
 			this.metadata = exrResult.metadata && typeof exrResult.metadata === 'object' ? exrResult.metadata : {};
+			if (picked) {
+				const shown = Number(this.metadata.selectedIndices?.Channels ?? 0);
+				this.preferredChannelLabel = shown > 0 && typeof this.metadata.channelGroup === 'string' ? this.metadata.channelGroup : '';
+			}
 
 			// Determine channels based on format
 			// RGBAFormat = 1023, RedFormat = 1028

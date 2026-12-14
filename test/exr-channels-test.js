@@ -87,7 +87,7 @@ async function main() {
 		const bytes = new Uint8Array(kase.bytes);
 		const group = kase.options.channelGroup >>> 0;
 
-		const eager = wasm.decode_exr_channels(bytes, group, false);
+		const eager = wasm.decode_exr_channels(bytes, group, '', false);
 		const data = eager.take_data_as_f32();
 		const metadata = JSON.parse(eager.metadata_json);
 		const displayed = eager.displayed_channels_csv.split(',');
@@ -116,13 +116,13 @@ async function main() {
 		assert.equal(metadata.channelGroup, selector.labels[shown], `${kase.id}: shown label`);
 
 		// The worker decodes planar; it must show the same samples.
-		const planar = wasm.decode_exr_channels(bytes, group, true);
+		const planar = wasm.decode_exr_channels(bytes, group, '', true);
 		assert.ok(sameBits(planar.take_data_as_f32(), data), `${kase.id}: planar samples`);
 		assert.deepEqual([planar.data_min, planar.data_max], range, `${kase.id}: planar range`);
 		planar.free();
 
 		// The parallel path decodes the same group from its block plan.
-		const plan = wasm.exr_zip_f32_plan_channels(bytes, group);
+		const plan = wasm.exr_zip_f32_plan_channels(bytes, group, '');
 		if (plan) {
 			if (kase.sourceFile === 'exr_multipart_aovs.exr') {
 				assert.equal(plan.offsets.length, 0, `${kase.id}: one part's blocks are joined`);
@@ -170,6 +170,20 @@ async function main() {
 		}
 		checked++;
 	}
+
+	// A label picked in one frame of a sequence names the same layer in the
+	// next; a file without it shows the requested group instead.
+	const sample = name => new Uint8Array(fs.readFileSync(path.join(__dirname, '..', 'test-samples', name)));
+	const byLabel = wasm.decode_exr_channels(sample('exr_multilayer_aovs.exr'), 0, 'ViewLayer.Normal.XYZ', true);
+	assert.equal(byLabel.displayed_channels_csv, 'ViewLayer.Normal.X,ViewLayer.Normal.Y,ViewLayer.Normal.Z');
+	assert.equal(JSON.parse(byLabel.metadata_json).selectedIndices.Channels, 2);
+	byLabel.free();
+	const absent = wasm.decode_exr_channels(sample('exr_zip_rgbaz_f32.exr'), 0, 'ViewLayer.Normal.XYZ', true);
+	assert.equal(absent.displayed_channels_csv, 'R,G,B,A');
+	absent.free();
+	const planByLabel = wasm.exr_zip_f32_plan_channels(sample('exr_zip_rgbaz_f32.exr'), 0, 'Z');
+	assert.deepEqual(Array.from(planByLabel.displayed_names), ['Z']);
+	planByLabel.free();
 
 	// The default display of a plain RGBA file has nothing else to offer.
 	const plain = wasm.decode_exr_fast(new Uint8Array(fs.readFileSync(path.join(__dirname, '..', 'test-samples', 'exr_zip_rgbaz_f32.exr'))));

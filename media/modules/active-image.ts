@@ -66,6 +66,8 @@ export function imageLayer(image: ActiveImage | null | undefined, name: string, 
 export interface DecodedSnapshot {
   width: number;
   height: number;
+  /** False when decoding again would now show something else, so the snapshot must not stand in. */
+  stillCurrent?(): boolean;
   restore(): void;
 }
 

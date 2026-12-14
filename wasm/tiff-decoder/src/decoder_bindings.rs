@@ -913,11 +913,17 @@ pub fn decode_exr_planar_fast(data: &[u8]) -> Result<ExrResult, JsValue> {
 }
 
 /// `decode_exr_planar_fast` (or, without `planar`, `decode_exr_fast`) showing
-/// channel group `group` of the result's "Channels" selector.
+/// channel group `group` of the result's "Channels" selector, or the group
+/// labelled `label` when the file has one ("" for none).
 #[wasm_bindgen]
-pub fn decode_exr_channels(data: &[u8], group: u32, planar: bool) -> Result<ExrResult, JsValue> {
+pub fn decode_exr_channels(
+    data: &[u8],
+    group: u32,
+    label: &str,
+    planar: bool,
+) -> Result<ExrResult, JsValue> {
     prepare();
-    core::decode_exr_channels_fast(data, group, planar)
+    core::decode_exr_channels_fast(data, group, label, planar)
         .map(|inner| ExrResult {
             inner,
             scratch: Vec::new(),
@@ -1022,9 +1028,13 @@ pub fn exr_zip_f32_plan(data: &[u8]) -> Result<Option<ExrZipPlanJs>, JsValue> {
 /// `exr_zip_f32_plan` for channel group `group` (as `decode_exr_channels`
 /// numbers them).
 #[wasm_bindgen]
-pub fn exr_zip_f32_plan_channels(data: &[u8], group: u32) -> Result<Option<ExrZipPlanJs>, JsValue> {
+pub fn exr_zip_f32_plan_channels(
+    data: &[u8],
+    group: u32,
+    label: &str,
+) -> Result<Option<ExrZipPlanJs>, JsValue> {
     prepare();
-    core::exr_zip_f32_plan_channels(data, group)
+    core::exr_zip_f32_plan_channels(data, group, label)
         .map(|plan| plan.map(|inner| ExrZipPlanJs { inner }))
         .map_err(js_error)
 }

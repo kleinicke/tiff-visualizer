@@ -26,7 +26,7 @@ export interface ParallelExrResult {
 export async function tryParallelExrDecode(
 	buffer: ArrayBuffer,
 	worker: DecodeWorkerLike | null | undefined,
-	options: { channelGroup?: number } = {},
+	options: { channelGroup?: number; channelLabel?: string } = {},
 ): Promise<{ result: ParallelExrResult | null; source: ArrayBuffer }> {
 	// A source that arrives before the worker has booted (a file picked in the
 	// standalone viewer does) would otherwise skip the parallel path entirely.

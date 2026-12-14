@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
 
 import { automation, captureViewerMessages, collectProblems, openInViewer } from './viewer-automation';
 
@@ -71,5 +73,70 @@ test('a multi-part EXR shows every part from the Channels selector', async ({ pa
   await expect.poll(regionRow, { timeout: 20_000 }).toEqual([Math.round((50 * 47 + (47 * 48 / 2 - 3) / 4) / 47 * 1e4) / 1e4, 50, 61.75]);
   await select.selectOption({ label: 'albedo.RGB' });
   await expect.poll(async () => (await automation(page, 'inspect'))?.channels, { timeout: 20_000 }).toBe(4);
+  expect(problems).toEqual([]);
+});
+
+/**
+ * Frames of a render sequence share their layers. The layer picked in one
+ * frame is shown, by name, in the next one opened, including a revisit of
+ * the previous frame; a file without that layer opens on its default view.
+ */
+test('the picked EXR layer carries over to the next frame', async ({ page }) => {
+  test.setTimeout(90_000);
+  await captureViewerMessages(page);
+  const problems = collectProblems(page);
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  const frame = fs.readFileSync(path.resolve('test-samples/exr_multilayer_aovs.exr'));
+  await page.locator('#web-file-input').setInputFiles([
+    { name: 'render_0001.exr', mimeType: 'image/x-exr', buffer: frame },
+    { name: 'render_0002.exr', mimeType: 'image/x-exr', buffer: frame },
+    { name: 'exr_zip_rgbaz_f32.exr', mimeType: 'image/x-exr', buffer: fs.readFileSync(path.resolve('test-samples/exr_zip_rgbaz_f32.exr')) },
+  ]);
+  const tabs = page.locator('.web-image-tab-select');
+  await expect(tabs).toHaveCount(3, { timeout: 30_000 });
+  const select = page.locator('.dataset-overlay').locator('label', { hasText: /^Channels\b/ }).locator('select');
+  const selected = () => select.evaluate((element: HTMLSelectElement) => element.selectedOptions[0]?.textContent?.trim());
+  const ready = () => expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+
+  await tabs.nth(0).click();
+  await ready();
+  await select.selectOption({ label: 'ViewLayer.Depth.Z' });
+  await expect.poll(async () => (await automation(page, 'inspect'))?.channels, { timeout: 20_000 }).toBe(1);
+
+  await tabs.nth(1).click();
+  await ready();
+  await expect.poll(selected, { timeout: 20_000 }).toBe('ViewLayer.Depth.Z');
+  await expect.poll(async () => (await automation(page, 'inspect'))?.channels).toBe(1);
+
+  // The other file has no such layer and opens on its colour view.
+  await tabs.nth(2).click();
+  await ready();
+  await expect.poll(selected, { timeout: 20_000 }).toBe('RGBA');
+
+  // Picking the default view again stops carrying a layer over.
+  await tabs.nth(1).click();
+  await ready();
+  await expect.poll(selected, { timeout: 20_000 }).toBe('ViewLayer.Depth.Z');
+  await select.selectOption({ index: 0 });
+  await expect.poll(async () => (await automation(page, 'inspect'))?.channels, { timeout: 20_000 }).toBe(4);
+  await tabs.nth(0).click();
+  await ready();
+  await expect.poll(selected, { timeout: 20_000 }).toBe('ViewLayer.Combined.RGBA');
+
+  // The frame just left is kept decoded for a quick return, but not when a
+  // layer was picked since: returning shows the picked layer.
+  await tabs.nth(1).click();
+  await ready();
+  const vectorW = async () => {
+    const region = await automation(page, 'region', { x: 0, y: 0, width: 8, height: 6 }).catch(() => null);
+    const row = region?.rows?.[0];
+    return row && [Math.round(row.mean * 1e4) / 1e4, row.min, row.max];
+  };
+  await select.selectOption({ label: 'ViewLayer.Vector.W' });
+  await expect.poll(vectorW, { timeout: 20_000 }).toEqual([82.9375, 80, 85.875]);
+  await tabs.nth(0).click();
+  await ready();
+  await expect.poll(selected, { timeout: 20_000 }).toBe('ViewLayer.Vector.W');
+  await expect.poll(vectorW, { timeout: 20_000 }).toEqual([82.9375, 80, 85.875]);
   expect(problems).toEqual([]);
 });
