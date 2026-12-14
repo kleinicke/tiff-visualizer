@@ -288,6 +288,9 @@ function testDicomTransferSyntaxes() {
 		['synthetic-ct-jpeg2000.dcm', '1.2.840.10008.1.2.4.90', 'JPEG 2000 Lossless'],
 		['synthetic-ct-jpegls.dcm', '1.2.840.10008.1.2.4.80', 'JPEG-LS Lossless'],
 		['synthetic-ct-jpeglossless.dcm', '1.2.840.10008.1.2.4.70', 'JPEG Lossless SV1'],
+		// Predictor 6 rounds negative differences down (T.81 Table H.1); a
+		// truncating decoder drifts and returns a visibly wrong image.
+		['synthetic-ct-jpeglossless-predictor6.dcm', '1.2.840.10008.1.2.4.57', 'JPEG Lossless predictor 6'],
 		['synthetic-ct-rle.dcm', '1.2.840.10008.1.2.5', 'RLE Lossless'],
 	]) {
 		const image = parseDicom(arrayBuffer(file));
@@ -338,16 +341,6 @@ function testDicomTransferSyntaxes() {
 			`${label}: worst sample error ${worst} exceeds the IDCT tolerance ${JPEG_IDCT_TOLERANCE}`);
 		console.log(`  ✅ ${label} matches libjpeg's decode (worst error ${worst})`);
 	}
-
-	// A lossless-JPEG predictor the decoder reproduces incorrectly must be
-	// REFUSED, not returned as a plausible-looking wrong image. Predictor 6 is
-	// one of the two it gets wrong; the error has to name it.
-	assert.throws(
-		() => parseDicom(arrayBuffer('synthetic-ct-jpeglossless-predictor6.dcm')),
-		/predictor 6 is not supported/,
-		'an unsupported lossless-JPEG predictor must fail loudly',
-	);
-	console.log('  ✅ Lossless JPEG with an unsupported predictor is refused, not mis-decoded');
 }
 
 /** `decode_dicom_fast` decodes JPEG Baseline Pixel Data natively now (via

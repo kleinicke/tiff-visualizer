@@ -14,8 +14,8 @@ checks plus parser regression tests:
   (`-deflated`, `-jpeg2000`, `-jpegls`, `-jpeglossless`, `-rle`): the same
   64 x 48 12-bit pixels under six transfer syntaxes, so a decode can be
   compared against an uncompressed reference rather than merely inspected.
-  `-jpeglossless-predictor6` uses a predictor the decoder does NOT reproduce
-  correctly and must be refused. These are written by
+  `-jpeglossless-predictor6` uses predictor 6, whose rounding of negative
+  differences a decoder must follow to match the twin. These are written by
   `scripts/make-dicom-testdata.py`, which needs pydicom and imagecodecs.
 - `synthetic-ct-jpegxl.dcm`: the same pixels under JPEG XL Lossless, generated
   by `scripts/make-embedded-jxl-testdata.py`.

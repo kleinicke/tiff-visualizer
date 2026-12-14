@@ -87,6 +87,8 @@ Pure-Rust JPEG-LS and lossless JPEG decoders, used for the DICOM
 - **Homepage**: https://crates.io/crates/pure_jpegls and
   https://crates.io/crates/pure_jpegli
 - **License**: MIT OR Apache-2.0
+- **Modified**: `pure_jpegli` 2.1.0 is vendored at `crates/pure-jpegli` with
+  corrected rounding for predictors 5-7; see its `VENDORING.md`.
 
 ---
 

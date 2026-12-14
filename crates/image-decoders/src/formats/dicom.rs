@@ -1226,9 +1226,6 @@ fn decode_own_codec_frame(
         }
         #[cfg(feature = "codec-jpegls")]
         CompressedCodec::JpegLs | CompressedCodec::JpegLossless => {
-            if codec == CompressedCodec::JpegLossless {
-                super::ljpeg::check_predictor(&encoded, "DICOM lossless JPEG")?;
-            }
             let (samples, _, _) = if codec == CompressedCodec::JpegLs {
                 jpegls::decode(&encoded, width, height)
                     .map_err(|e| DecodeError::new(format!("DICOM JPEG-LS decode: {:?}", e)))?
