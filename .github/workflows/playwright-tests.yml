@@ -78,6 +78,12 @@ jobs:
     - name: Format matrix in the JetBrains host
       run: npm run test:jetbrains:formats
 
+    # Short files served by the Java host must end in an image or an error.
+    - name: Truncated files in the JetBrains host
+      run: npm run test:jetbrains:truncated
+      env:
+        SKIP_VIEWER_BUILD: '1'
+
     - name: Test standalone website
       run: npm run test:web
 
