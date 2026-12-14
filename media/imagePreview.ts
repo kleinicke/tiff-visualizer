@@ -2461,6 +2461,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** Human-readable "this image is too big to display" message. */
 	function tooLargeMessage(width: number, height: number): string {
+		if (!(width >= 1 && height >= 1)) {
+			return `This image declares ${width} x ${height} pixels, so there is nothing to display; the file is likely damaged.`;
+		}
 		const megapixels = (width * height / 1e6).toFixed(1);
 		return `This image is ${width} x ${height} (${megapixels} megapixels), which exceeds the maximum canvas size this browser can allocate. `
 			+ `The file decoded correctly; it cannot be displayed at full resolution.`;

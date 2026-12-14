@@ -41,6 +41,20 @@ def main():
     rgba.save(OUT / 'pattern_rgba.tga', rle=True)
     rgb.save(OUT / 'pattern.sgi')
     rgb.save(OUT / 'pattern.ico', sizes=[(W, H)], bitmap_format='bmp')
+    geotiff_nodata()
+
+
+def geotiff_nodata():
+    """A float32 GeoTIFF with a GDAL_NODATA block and one NaN: statistics,
+    histogram and rendering must all leave both out (needs numpy, tifffile)."""
+    import numpy as np
+    import tifffile
+    y, x = np.mgrid[0:24, 0:32].astype(np.float32)
+    data = (x * 0.5 + y * 0.25 - 3).astype(np.float32)
+    data[2:6, 3:9] = -9999
+    data[10, 10] = np.nan
+    tifffile.imwrite(OUT / 'geotiff_nodata_f32.tif', data,
+                     extratags=[(42113, 's', 0, '-9999', False)])
 
 
 if __name__ == '__main__':

@@ -102,6 +102,36 @@ function displayRaster(
  * TIFF Processor Module
  * Handles TIFF image processing, normalization, and data extraction
  */
+/**
+ * Bytes an uncompressed, stripped TIFF page needs but its strips do not hold
+ * within the file (0 when complete, or for compressed and tiled pages).
+ */
+export function missingUncompressedStripBytes(
+	fileDirectory: Record<string, any>, width: number, height: number, fileLength: number,
+): number {
+	const offsets = fileDirectory.StripOffsets;
+	const counts = fileDirectory.StripByteCounts;
+	if (Number(fileDirectory.Compression ?? 1) !== 1 || !offsets?.length || !counts?.length || fileDirectory.TileWidth) {
+		return 0;
+	}
+	const samples = Number(fileDirectory.SamplesPerPixel || 1);
+	const bits = [...(fileDirectory.BitsPerSample?.length ? fileDirectory.BitsPerSample : [fileDirectory.BitsPerSample || 1])]
+		.slice(0, samples).map(Number);
+	const planar = Number(fileDirectory.PlanarConfiguration || 1) === 2;
+	const rowBytes = planar
+		? bits.reduce((sum, b) => sum + Math.ceil(width * b / 8), 0)
+		: Math.ceil(width * bits.reduce((sum, b) => sum + b, 0) / 8);
+	const needed = rowBytes * height;
+	let held = 0;
+	for (let i = 0; i < offsets.length; i++) {
+		held += Math.max(0, Math.min(Number(counts[i] ?? 0), fileLength - Number(offsets[i])));
+	}
+	return Math.max(0, needed - held);
+}
+
+/** Largest raster the geotiff.js fallback decodes: Chromium's maximum canvas area. */
+const GEOTIFF_FALLBACK_MAX_PIXELS = 16384 * 16384;
+
 export class TiffProcessor {
   captureDecoded(): DecodedSnapshot | null {
     const raw = this.rawTiffData;
@@ -1386,6 +1416,19 @@ export class TiffProcessor {
 			const planarConfig = fileDir.PlanarConfiguration;
 			const layoutInfo = this._getTiffLayoutInfo(image);
 			this._logTiffLayout(layoutInfo);
+
+			// geotiff.js allocates the whole declared raster up front, so a damaged
+			// header claiming 60000 x 60000 pixels would reserve gigabytes that the
+			// page keeps. Nothing past the largest canvas could be shown anyway.
+			if (!(width * height <= GEOTIFF_FALLBACK_MAX_PIXELS)) {
+				throw new Error(`the TIFF declares ${width} x ${height} pixels, more than the fallback decoder can display`);
+			}
+			// geotiff.js zero-fills uncompressed strips that the file does not
+			// hold, so a cut-off or damaged file would show invented pixels.
+			const missing = missingUncompressedStripBytes(fileDir, width, height, localBuffer.byteLength);
+			if (missing > 0) {
+				throw new Error(`the TIFF image data ends early: ${missing} bytes of uncompressed strips are missing`);
+			}
 
 			const canvas = document.createElement('canvas');
 			canvas.width = width;
