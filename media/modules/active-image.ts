@@ -67,7 +67,7 @@ export interface DecodedSnapshot {
 export function imageMeasurement(image: ActiveImage | null | undefined, fileName?: string): MeasurementSource | null {
   const raster = image ? withImpliedAlpha(image) : null;
   if (!raster?.width || !raster.height) return null;
-  return { ...raster, data: raster.data, typeMin: image.typeMin,
+  return { ...raster, data: raster.data, typeMin: image.typeMin, nodataValue: image.nodataValue,
     fileName, page: image.page, pageCount: image.pageCount };
 }
 

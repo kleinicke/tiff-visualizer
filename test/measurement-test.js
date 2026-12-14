@@ -215,6 +215,22 @@ async function main() {
 		assert.strictEqual(row.pixelCount, 100, 'area still counts every pixel in the ROI');
 	});
 
+	await test('the no-data value is excluded from statistics like NaN', () => {
+		const source = discImage(10, 10, 5, 5, 100, 10, 10);
+		source.data[0] = -9999;
+		source.data[1] = -9999;
+		source.data[2] = NaN;
+		source.nodataValue = -9999;
+		const rect = { id: 'a', name: 'a', kind: 'rect', x: 0, y: 0, width: 10, height: 10 };
+		const row = statistics.measureRoi(rect, source, PIXELS, 0);
+		close(row.mean, 10, 1e-9, 'mean without no-data pixels');
+		assert.strictEqual(row.min, 10);
+		assert.strictEqual(row.nonFiniteCount, 3);
+		const points = statistics.measureRoi({ id: 'p', name: 'p', kind: 'point', points: [0, 0, 3, 0] }, source, PIXELS, 0);
+		assert.strictEqual(points.mean, 10);
+		assert.strictEqual(points.nonFiniteCount, 1);
+	});
+
 	await test('calibration scales area but never intensity', () => {
 		const source = discImage(64, 64, 32, 32, 100, 7, 7);
 		const roi = { id: 'a', name: 'a', kind: 'rect', x: 0, y: 0, width: 10, height: 10 };

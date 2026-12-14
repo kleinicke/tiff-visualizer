@@ -857,7 +857,7 @@ export class MeasurePanel {
 		if (row.circularity !== undefined) { entries.push(['Circularity', formatNumber(row.circularity, 3)]); }
 		if (row.feret !== undefined) { entries.push(['Feret', `${formatNumber(row.feret)} ${calibration.unit}`]); }
 		if (row.pixelCount !== undefined) { entries.push(['Pixels', String(row.pixelCount)]); }
-		if (row.nonFiniteCount) { entries.push(['NaN / Inf pixels', String(row.nonFiniteCount)]); }
+		if (row.nonFiniteCount) { entries.push(['NaN / Inf / no-data pixels', String(row.nonFiniteCount)]); }
 
 		return entries;
 	}

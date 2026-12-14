@@ -178,10 +178,22 @@ export interface MeasurementSource {
 	/** Nominal maximum of the sample type (255, 65535, 1.0, …). */
 	typeMax: number;
 	typeMin?: number;
+	/** GDAL no-data value: such samples are excluded from statistics. */
+	nodataValue?: number;
 	/** Identifies the image for provenance columns. */
 	fileName?: string;
 	page?: number;
 	pageCount?: number;
+}
+
+/**
+ * A sample as statistics see it: the no-data value reads as NaN, so it is
+ * excluded and counted with NaN and Infinity, as the histogram and renderer
+ * treat it.
+ */
+export function measuredSampleAt(source: MeasurementSource, x: number, y: number, channel: number): number {
+	const value = sampleAt(source, x, y, channel);
+	return value === source.nodataValue ? NaN : value;
 }
 
 /** Read one channel of one pixel from either storage layout. */
