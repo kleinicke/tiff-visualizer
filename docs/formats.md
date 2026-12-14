@@ -263,6 +263,8 @@ holds, let you pick one, then treat it as an image with extra dimensions.
   **More → Open DICOM folder…** or drop the folder on the page.
   `MONOCHROME1` images are painted inverted, while the pixel picker,
   histogram and measurements report the stored (rescaled) values.
+  `PALETTE COLOR` images expand through their lookup tables (plain or
+  segmented) to RGB in the palette's 8- or 16-bit entry depth.
 - **NetCDF** — classic (v3) format. Regular X/Y variables render as rasters;
   MPAS `nCells` fields render on their unstructured cell polygons in an
   equirectangular mesh view.
