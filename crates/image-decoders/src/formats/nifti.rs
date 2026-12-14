@@ -3,7 +3,7 @@
 //! again.
 use super::json_value::{self, JsonValue as J};
 use super::npy::{numeric_info_from_dtype, read_npy_samples};
-use super::scientific_common::SparseFile;
+use super::scientific_common::{scaled_domain, SparseFile};
 use crate::{DecodeError, DecodedArray};
 use std::io::Read;
 
@@ -435,11 +435,23 @@ impl NiftiDataset {
                 for v in &mut result.data_f32 {
                     *v = *v * self.slope + self.intercept;
                 }
+                // The carrier is float32, but the source keeps its dtype: an
+                // integer volume's range is its type's range, scaled (as
+                // DICOM and FITS report rescaled samples).
+                let integer_source = result.sample_format != 3;
                 result.sample_format = 3;
                 result.bits_per_sample = 32;
-                result.source_numeric_type = "float32".into();
-                result.type_min = f32::MIN as f64;
-                result.type_max = f32::MAX as f64;
+                if integer_source {
+                    (result.type_min, result.type_max) = scaled_domain(
+                        result.type_min,
+                        result.type_max,
+                        f64::from(self.slope),
+                        f64::from(self.intercept),
+                    );
+                } else {
+                    result.type_min = f64::from(f32::MIN);
+                    result.type_max = f64::from(f32::MAX);
+                }
             }
         }
         Ok(result.finalize_stats())
