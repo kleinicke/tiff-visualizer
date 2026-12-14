@@ -334,16 +334,18 @@ fn convert<const N: usize>(
     step: usize,
     conv: impl Fn([u8; N]) -> f32,
 ) -> Result<Vec<f32>, DecodeError> {
-    let mut out = vec![0f32; elems];
     if elems == 0 {
-        return Ok(out);
+        return Ok(Vec::new());
     }
-    // Last record starts at off + (elems - 1) * step and spans N bytes.
+    // Last record starts at off + (elems - 1) * step and spans N bytes. Check
+    // the source before allocating, so a corrupt shape is an error rather
+    // than a reservation of the size it claims.
     let total = (elems - 1)
         .checked_mul(step)
         .and_then(|v| v.checked_add(N))
         .ok_or_else(oob)?;
     let src = get_slice(data, off, total)?;
+    let mut out = vec![0f32; elems];
     if step == N {
         for (slot, b) in out.iter_mut().zip(src.as_chunks::<N>().0) {
             *slot = conv(*b);
@@ -389,9 +391,20 @@ pub(crate) fn decode_npy_single(
     if height < 0 || width < 0 || channels < 0 {
         return Err(DecodeError::new("Invalid NPY dimensions"));
     }
-    let height = height as usize;
-    let width = width as usize;
-    let channels = channels as usize;
+    // Dimensions beyond the address space (or u32, which the result carries)
+    // cannot describe data in this buffer.
+    let dim = |value: i64| {
+        u32::try_from(value)
+            .ok()
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or_else(|| DecodeError::new("NPY dimensions are too large"))
+    };
+    let height = dim(height)?;
+    let width = dim(width)?;
+    let channels = dim(channels)?;
+    if channels == 0 {
+        return Err(DecodeError::new("NPY array has no channels"));
+    }
 
     let elems = width.saturating_mul(height).saturating_mul(channels);
     let reusable_native_f32 = reuse_native_f32
@@ -425,7 +438,7 @@ pub(crate) fn decode_npy_single(
         } else {
             // Any other channel count: keep only the first channel, but STILL
             // report the original `channels` value, exactly as the TS does.
-            let mut o = vec![0f32; width * height];
+            let mut o = vec![0f32; raw.len() / channels];
             for (i, slot) in o.iter_mut().enumerate() {
                 *slot = *raw.get(i * channels).unwrap_or(&0.0);
             }
@@ -617,6 +630,21 @@ pub(super) fn header_extent(data: &[u8], allow_v3: bool) -> Result<(usize, usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrupt_shapes_are_errors_before_allocating() {
+        for shape in ["(8, 99999999999, 3)", "(4294967296, 2)", "(3, 4, 0)"] {
+            for descr in ["|u1", "<f8", "<f4"] {
+                let header =
+                    format!("{{'descr': '{descr}', 'fortran_order': False, 'shape': {shape}, }}");
+                let mut data = b"\x93NUMPY\x01\x00".to_vec();
+                data.extend((header.len() as u16).to_le_bytes());
+                data.extend(header.as_bytes());
+                data.extend([0u8; 64]);
+                assert!(decode_npy_single(&data, false).is_err(), "{descr} {shape}");
+            }
+        }
+    }
 
     // Slow oracle: the previous per-element implementation, kept verbatim.
     fn oracle_f16(bits: u16) -> f32 {

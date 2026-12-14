@@ -136,12 +136,24 @@ pub(crate) fn decode_ppm_impl(
     if width <= 0 || height <= 0 || (!is_pbm && maxval <= 0) {
         return Err(DecodeError::new("Invalid PPM/PGM/PBM dimensions or maxval"));
     }
-    let width = width as usize;
-    let height = height as usize;
-    let maxval = maxval as u32;
+    let too_large = || DecodeError::new("PPM/PGM/PBM dimensions are too large");
+    let width = usize::try_from(width).map_err(|_| too_large())?;
+    let height = usize::try_from(height).map_err(|_| too_large())?;
+    let maxval = u32::try_from(maxval).map_err(|_| too_large())?;
 
-    let pixel_count = width * height;
-    let total_values = pixel_count * channels;
+    let pixel_count = width.checked_mul(height).ok_or_else(too_large)?;
+    let total_values = pixel_count.checked_mul(channels).ok_or_else(too_large)?;
+    // Every ASCII sample takes at least one byte of the file, so a header
+    // claiming more samples than bytes is corrupt. Checking before allocating
+    // keeps a bad header from reserving gigabytes; the error is the one the
+    // token loop below would report on running out.
+    if is_ascii && total_values > data.len().saturating_sub(offset) {
+        return Err(DecodeError::new(if is_pbm {
+            "Invalid PBM pixel value:  (must be 0 or 1)"
+        } else {
+            "Invalid pixel value: "
+        }));
+    }
 
     let use16bit = !is_pbm && maxval > 255;
 
@@ -171,11 +183,9 @@ pub(crate) fn decode_ppm_impl(
             offset += 1;
         }
 
-        // Retain the original overflow behavior for very large dimensions.
-        #[allow(clippy::manual_div_ceil)]
-        let bytes_per_row = (width + 7) / 8;
-        let expected_bytes = bytes_per_row * height;
-        if offset + expected_bytes > data.len() {
+        let expected_bytes = width.div_ceil(8).checked_mul(height);
+        let bytes_per_row = width.div_ceil(8);
+        if expected_bytes.is_none_or(|bytes| offset.saturating_add(bytes) > data.len()) {
             return Err(DecodeError::new("Insufficient data for binary PBM"));
         }
 
@@ -228,10 +238,10 @@ pub(crate) fn decode_ppm_impl(
         }
 
         let bytes_per_value = if use16bit { 2 } else { 1 };
-        let expected_bytes = total_values * bytes_per_value;
-        if offset + expected_bytes > data.len() {
-            return Err(DecodeError::new("Insufficient data for binary PPM/PGM"));
-        }
+        let expected_bytes = total_values
+            .checked_mul(bytes_per_value)
+            .filter(|bytes| offset.saturating_add(*bytes) <= data.len())
+            .ok_or_else(|| DecodeError::new("Insufficient data for binary PPM/PGM"))?;
 
         if use16bit {
             let mut out = vec![0u16; total_values];
@@ -327,8 +337,9 @@ pub(crate) fn decode_ppm_display_owned_impl(
     if offset < data.len() && is_ws(data[offset]) {
         offset += 1;
     }
-    let width = width as usize;
-    let height = height as usize;
+    let (Ok(width), Ok(height)) = (usize::try_from(width), usize::try_from(height)) else {
+        return Err(DecodeError::new("PPM/PGM dimensions overflow"));
+    };
     let total_values = width
         .checked_mul(height)
         .and_then(|pixels| pixels.checked_mul(channels))
@@ -378,6 +389,21 @@ pub(crate) fn decode_ppm_display_owned_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrupt_dimensions_are_errors_before_allocating() {
+        for header in [
+            "P1\n6 4294967295\n0 1\n",
+            "P2\n4 99999999999\n255\n1 2 3\n",
+            "P3\n2 99999999999\n255\n1 2 3\n",
+            "P4\n8 4294967295\n\0\0",
+            "P5\n4294967295 4294967295\n255\n\0",
+            "P6\n99999999999999999 9\n65535\n\0",
+        ] {
+            let error = decode_ppm_impl(header.as_bytes(), false).err();
+            assert!(error.is_some(), "{header:?} decoded");
+        }
+    }
 
     fn p5(width: usize, height: usize, maxval: u32, samples: &[u16]) -> Vec<u8> {
         let mut out = format!("P5\n# c\n{width} {height}\n{maxval}\n").into_bytes();
