@@ -1,5 +1,6 @@
 "use strict";
 
+import { releaseBuffer } from './release-buffer.js';
 import { sharedTiffModule } from './shared-tiff-module.js';
 /**
  * Parallel TIFF decoding across a pool of workers, one range of units each.
@@ -547,6 +548,7 @@ export async function decodeHdrParallel(buffer: ArrayBuffer, wasm: any, packed =
 			max = Math.max(max, part.max);
 		}
 		output.set(part.samples, range.first * width * stride);
+		releaseBuffer(part.samples);
 	});
 	// Every range is dispatched and no result can arrive before this task
 	// ends, so commit the output's pages while the workers decode (see the
@@ -667,6 +669,7 @@ export async function decodePsdCompositeParallel(
 			}, [job.blob.buffer, job.rangeCounts.buffer], workerIndex);
 			slowest = Math.max(slowest, Number(part.ms) || 0);
 			output.set(part.rgba, job.range.first * width * 4);
+			releaseBuffer(part.rgba);
 		}));
 	} catch (error) {
 		console.warn('[StripPool] PSD composite decode failed, falling back:', error);
@@ -877,6 +880,7 @@ async function decodePreviewPlan(
 			}, [blob.buffer, rangeCounts.buffer], index);
 			// This range's first preview row: the grid rows before its first source row.
 			data.set(part.samples, Math.ceil(range.first * rowsPerUnit / reduction) * previewWidth);
+			releaseBuffer(part.samples);
 			if (part.min < min) { min = part.min; }
 			if (part.max > max) { max = part.max; }
 		}));
@@ -1036,6 +1040,7 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 			const part = await job;
 			const row = yCoordinates[ranges[index].first] - dataY;
 			output.set(part.samples, row * width * outChannels);
+			releaseBuffer(part.samples);
 			if (part.min < min) { min = part.min; }
 			if (part.max > max) { max = part.max; }
 		}));
@@ -1462,6 +1467,8 @@ async function decodeStripPlan(
 					}
 				}
 			}
+			releaseBuffer(part.samples);
+			releaseBuffer(part.planes);
 			copyMs += performance.now() - copyStart;
 			if (part.min < min) { min = part.min; }
 			if (part.max > max) { max = part.max; }

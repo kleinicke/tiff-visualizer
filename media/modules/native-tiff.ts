@@ -1,3 +1,4 @@
+import { releaseBuffer } from './release-buffer.js';
 import { swapSamples, type SwapBytes } from './swap-samples.js';
 
 /** Ordinary integer RGB has no independently selectable data bands or alpha.
@@ -171,7 +172,9 @@ async function sampleBands(width: number, height: number, step: number, bits: nu
 		}
 		const part = await decode(offset, length, counts, i, rows);
 		try {
-			data.set(part.take_data(), Math.ceil(i * rows / step) * stride);
+			const samples = part.take_data();
+			data.set(samples, Math.ceil(i * rows / step) * stride);
+			releaseBuffer(samples);
 			if (part.min < min) { min = part.min; }
 			if (part.max > max) { max = part.max; }
 		} finally { part.free(); }
