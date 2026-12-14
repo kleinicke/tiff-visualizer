@@ -396,6 +396,33 @@ async function main() {
 		await assert.rejects(short.done, /shrank/, 'a truncated body must fail the read');
 		const long = readResponseAsStream(body(bytes, 3001), bytes.length - 1);
 		await assert.rejects(long.done, /grew/, 'a longer body must fail the read');
+
+		// Blob and fetch bodies are byte streams: those are read into one
+		// recycled scratch buffer instead of a fresh chunk per read, with the
+		// same result and the same short/long checks.
+		const byteBody = (file, chunk, length = file.length) => {
+			let at = 0;
+			return new ReadableStream({
+				type: 'bytes',
+				async pull(controller) {
+					await new Promise(resolve => setTimeout(resolve, 0));
+					const request = controller.byobRequest;
+					assert.ok(request, 'a byte stream must be read through a BYOB request');
+					if (at >= length) { controller.close(); request.respond(0); return; }
+					const next = Math.min(length, at + chunk, at + request.view.byteLength);
+					new Uint8Array(request.view.buffer, request.view.byteOffset).set(file.subarray(at, next));
+					request.respond(next - at);
+					at = next;
+				},
+			});
+		};
+		const viaBytes = await readResponseAsStream(byteBody(bytes, 3001), bytes.length).done;
+		assert.deepEqual(new Uint8Array(viaBytes), bytes, 'a byte-stream read must return the file');
+		const big = largeFloatTiff(512, 512);
+		const viaLarge = await readResponseAsStream(byteBody(big, 1 << 22), big.length).done;
+		assert.deepEqual(new Uint8Array(viaLarge), big, 'reads larger than the scratch buffer must be split');
+		await assert.rejects(readResponseAsStream(byteBody(bytes, 3001, bytes.length >> 1), bytes.length).done, /shrank/);
+		await assert.rejects(readResponseAsStream(byteBody(bytes, 3001), bytes.length - 1).done, /grew/);
 	}
 	// A later range may finish before the header. Never expose a gap to
 	// strip decoders, even when a single chunk completes multiple ranges.

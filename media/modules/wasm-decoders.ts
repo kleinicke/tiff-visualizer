@@ -73,6 +73,14 @@ function timing(format: string, startedAt: number): DecodeTiming[] {
  */
 function takeDecodedData(result: any, reusableBuffer?: ArrayBuffer): Float32Array | Uint8Array | Uint16Array {
 	const length = Number(result.data_len || 0);
+	// The raster keeps the whole buffer it views alive, so writing a small
+	// result into a much larger source (an f64 or ASCII file decoded to f32/u8)
+	// would retain the source for as long as the image is open. Reuse only
+	// when the result fills most of it; otherwise take a right-sized copy.
+	const resultBytes = length * (result.sample_kind === 1 ? 1 : result.sample_kind === 0 ? 4 : 2);
+	if (reusableBuffer && reusableBuffer.byteLength - resultBytes > Math.max(resultBytes / 8, 1 << 20)) {
+		reusableBuffer = undefined;
+	}
 	if (reusableBuffer && Number.isSafeInteger(length) && length >= 0) {
 		const sourceOffset = Number(result.source_data_offset || 0);
 		if (result.can_reuse_source === true && result.sample_kind === 0 &&
@@ -265,7 +273,7 @@ export function decodeFitsWithWasm(
 ) {
 	const startedAt = performance.now();
 	const result = decodeFitsFast(new Uint8Array(buffer));
-	return assembleDecoded<Float32Array>(result, 'fits', context, startedAt);
+	return assembleDecoded<Float32Array>(result, 'fits', context, startedAt, true, buffer);
 }
 
 export function decodeNetcdfWithWasm(
@@ -276,7 +284,7 @@ export function decodeNetcdfWithWasm(
 ) {
 	const startedAt = performance.now();
 	const result = decodeNetcdfFast(new Uint8Array(buffer), JSON.stringify(options || {}));
-	return assembleDecoded<Float32Array>(result, 'netcdf', context, startedAt);
+	return assembleDecoded<Float32Array>(result, 'netcdf', context, startedAt, true, buffer);
 }
 
 /**
@@ -402,7 +410,7 @@ export function decodeSgiWithWasm(
 	decodeSgiFast: (bytes: Uint8Array) => any, buffer: ArrayBuffer, context: DecodeContext,
 ) {
 	const startedAt = performance.now();
-	return assembleDecoded<Float32Array>(decodeSgiFast(new Uint8Array(buffer)), 'sgi', context, startedAt);
+	return assembleDecoded<Float32Array>(decodeSgiFast(new Uint8Array(buffer)), 'sgi', context, startedAt, true, buffer);
 }
 
 /** Dataset navigation owns its source; never overwrite or transfer that cache. */
