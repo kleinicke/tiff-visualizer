@@ -19,6 +19,8 @@ import { takePushedSource } from './pushed-source.js';
 import { PerfTrace } from './perf-trace.js';
 
 const DECODE_TIMEOUT_MS = 30000;
+/** How long a worker whose heap grew for a large input waits for another request. */
+const IDLE_RETIRE_MS = 5000;
 const WASM_FETCH_TIMEOUT_MS = 3000;
 
 export interface DecodeWorkerLike {
@@ -268,6 +270,7 @@ export class DecodeWorkerClient {
 	}
 
 	_codecModuleWorker: Worker | null = null;
+	_idleRetireTimer: ReturnType<typeof setTimeout> | null = null;
 
 	/**
 	 * Hand the heavy-codec module (JPEG XR, JPEG 2000, ...) to `worker`, once
@@ -295,6 +298,7 @@ export class DecodeWorkerClient {
 		}
 		const worker = this._worker as Worker;
 		const id = this._nextId++;
+		this._cancelIdleRetire();
 		return new Promise<any>(resolve => {
 			const timer = setTimeout(() => {
 				// A hung decode (e.g. a WASM panic loop) must not wedge image
@@ -338,6 +342,9 @@ export class DecodeWorkerClient {
 		const resolve = this._pending.get(msg?.id);
 		if (resolve) {
 			this._pending.delete(msg.id);
+			if (msg?.retireWhenIdle === true && this._pending.size === 0) {
+				this._scheduleIdleRetire();
+			}
 			if (msg?.retireWorker === true && this._pending.size === 0) {
 				// The result's transferable buffers have already arrived. Terminate
 				// before resolving so the old WASM heap is released before WebGL
@@ -362,6 +369,22 @@ export class DecodeWorkerClient {
 		this._teardown();
 	}
 
+	/**
+	 * Release a heap that grew for a large input once no decode has followed
+	 * for a while. A worker that is stepping through pages stays warm.
+	 */
+	_scheduleIdleRetire(): void {
+		this._cancelIdleRetire();
+		this._idleRetireTimer = setTimeout(() => {
+			this._idleRetireTimer = null;
+			if (this._pending.size === 0 && this._worker) { this.retireAfterDecode(); }
+		}, IDLE_RETIRE_MS);
+	}
+
+	_cancelIdleRetire(): void {
+		if (this._idleRetireTimer !== null) { clearTimeout(this._idleRetireTimer); this._idleRetireTimer = null; }
+	}
+
 	/** Release a WASM heap after a large decode result has safely transferred. */
 	retireAfterDecode(): void {
 		if (this._pending.size !== 0) { return; }
@@ -370,6 +393,7 @@ export class DecodeWorkerClient {
 	}
 
 	_teardown(): void {
+		this._cancelIdleRetire();
 		this._ready = false;
 		const worker = this._worker;
 		this._worker = null;

@@ -1018,8 +1018,13 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		// A request that left nothing cached (a NumPy array with no slices to
 		// choose) counts by the file it copied in as well as by its result.
 		const keepsSource = !!cacheKey && result?.sourceRetained !== false;
+		const largeInput = (buffer?.byteLength ?? 0) >= 64 * 1024 * 1024;
 		const retireWorker = !keepsSource && (transferables.some(item => item.byteLength >= 64 * 1024 * 1024)
-			|| (!!cacheKey && (buffer?.byteLength ?? 0) >= 64 * 1024 * 1024));
+			|| (!!cacheKey && largeInput));
+		// One page of a large multi-page file is a small result, but decoding it
+		// copied the whole file into this heap. Release that once the viewer
+		// stops asking, so stepping through pages keeps a warm worker.
+		const retireWhenIdle = !keepsSource && !retireWorker && largeInput;
 		// `sourceCached` tells the caller it may withhold the bytes next time.
 		// Decoders that opt in must copy out of the source rather than aliasing
 		// it, since the cached buffer outlives the response.
@@ -1029,7 +1034,7 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		const returnSource = !!options?.returnSource && !cacheKey && !servedFromCache
 			&& buffer?.byteLength > 0 && (format === 'tiff' || !transferables.includes(buffer));
 		if (returnSource && !transferables.includes(buffer)) { transferables.push(buffer); }
-		self.postMessage({ id, ok: true, result, sourceCached: keepsSource, retireWorker, ...(returnSource ? { sourceBuffer: buffer } : {}) }, transferables);
+		self.postMessage({ id, ok: true, result, sourceCached: keepsSource, retireWorker, retireWhenIdle, ...(returnSource ? { sourceBuffer: buffer } : {}) }, transferables);
 	} catch (error) {
 		const message = String((error instanceof Error ? error.message : error) || 'decode failed');
 		// A failure involving the cache invalidates it: the caller has no bytes
