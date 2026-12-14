@@ -2202,7 +2202,7 @@ mod simd128 {
         }
     }
 
-    /// De-planarize whole vectors of 32- or 16-bit samples; returns how many
+    /// De-planarize whole vectors of 64-, 32- or 16-bit samples; returns how many
     /// samples were written (0 for widths handled only by the scalar loop).
     pub(super) fn planes_to_le_samples(
         planes: &[u8],
@@ -2215,6 +2215,7 @@ mod simd128 {
             return 0;
         }
         match bytes_per_sample {
+            8 => planes_to_le_u64(planes, dst, samples, vectors),
             4 => planes_to_le_u32(planes, dst, samples, vectors),
             2 => planes_to_le_u16(planes, dst, samples, vectors),
             _ => return 0,
@@ -2222,30 +2223,59 @@ mod simd128 {
         vectors * 16
     }
 
+    /// Reassemble the four most- or least-significant byte planes of 16
+    /// consecutive samples. The caller provides four planes with at least
+    /// 16 bytes remaining at each load, separated by the row's sample count.
+    #[inline]
+    unsafe fn four_planes(src: *const u8, samples: usize) -> [v128; 4] {
+        // SAFETY: the caller checked all four 16-byte spans.
+        unsafe {
+            let p0 = v128_load(src.cast());
+            let p1 = v128_load(src.add(samples).cast());
+            let p2 = v128_load(src.add(2 * samples).cast());
+            let p3 = v128_load(src.add(3 * samples).cast());
+            let low_lo = zip_low_bytes(p3, p2);
+            let low_hi = zip_high_bytes(p3, p2);
+            let high_lo = zip_low_bytes(p1, p0);
+            let high_hi = zip_high_bytes(p1, p0);
+            [
+                zip_low_pairs(low_lo, high_lo),
+                zip_high_pairs(low_lo, high_lo),
+                zip_low_pairs(low_hi, high_hi),
+                zip_high_pairs(low_hi, high_hi),
+            ]
+        }
+    }
+
     fn planes_to_le_u32(planes: &[u8], dst: &mut [u8], samples: usize, vectors: usize) {
-        let src = planes.as_ptr();
-        let out = dst.as_mut_ptr();
         for i in 0..vectors {
-            let at = i * 16;
-            // SAFETY: plane `b` spans `planes[b * samples..(b + 1) * samples]`
-            // and `at + 16 <= samples`, so every load is in bounds; the stores
-            // write `dst[at * 4..at * 4 + 64]`, inside its `samples * 4` bytes
-            // (both lengths are checked by the caller).
+            // SAFETY: i * 16 + 16 <= samples. The caller checked the input
+            // and output each hold four bytes per sample.
             unsafe {
-                let p0 = v128_load(src.add(at).cast());
-                let p1 = v128_load(src.add(samples + at).cast());
-                let p2 = v128_load(src.add(2 * samples + at).cast());
-                let p3 = v128_load(src.add(3 * samples + at).cast());
-                // Least significant byte first: (p3, p2) pairs, then (p1, p0).
-                let low_lo = zip_low_bytes(p3, p2);
-                let low_hi = zip_high_bytes(p3, p2);
-                let high_lo = zip_low_bytes(p1, p0);
-                let high_hi = zip_high_bytes(p1, p0);
-                let o = out.add(at * 4);
-                v128_store(o.cast(), zip_low_pairs(low_lo, high_lo));
-                v128_store(o.add(16).cast(), zip_high_pairs(low_lo, high_lo));
-                v128_store(o.add(32).cast(), zip_low_pairs(low_hi, high_hi));
-                v128_store(o.add(48).cast(), zip_high_pairs(low_hi, high_hi));
+                let words = four_planes(planes.as_ptr().add(i * 16), samples);
+                let out = dst.as_mut_ptr().add(i * 64);
+                for (j, word) in words.into_iter().enumerate() {
+                    v128_store(out.add(j * 16).cast(), word);
+                }
+            }
+        }
+    }
+
+    fn planes_to_le_u64(planes: &[u8], dst: &mut [u8], samples: usize, vectors: usize) {
+        use core::arch::wasm32::i32x4_shuffle;
+        for i in 0..vectors {
+            // SAFETY: i * 16 + 16 <= samples. Both groups of four planes
+            // and the 128 output bytes lie within the checked 8-byte layout.
+            unsafe {
+                let src = planes.as_ptr().add(i * 16);
+                let high = four_planes(src, samples);
+                let low = four_planes(src.add(4 * samples), samples);
+                let out = dst.as_mut_ptr().add(i * 128);
+                for (j, (lo, hi)) in low.into_iter().zip(high).enumerate() {
+                    let pair = out.add(j * 32);
+                    v128_store(pair.cast(), i32x4_shuffle::<0, 4, 1, 5>(lo, hi));
+                    v128_store(pair.add(16).cast(), i32x4_shuffle::<2, 6, 3, 7>(lo, hi));
+                }
             }
         }
     }

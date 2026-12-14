@@ -73,6 +73,37 @@ function applyOrientation(source, width, height, channels, orientation) {
 	return output;
 }
 
+// Encode byte planes independently. Compare all bits before the display
+// conversion, including float64 low words, NaN payloads and the scalar tail.
+function checkFloatPredictor(mod) {
+	const { deflateSync } = require('node:zlib');
+	for (const bytes of [2, 4, 8]) {
+		for (const channels of [1, 3]) {
+			for (const width of [15, 16, 17, 37]) {
+				const samples = width * channels;
+				const row = samples * bytes;
+				const expected = Uint8Array.from({ length: 3 * row }, (_, i) => (i * 37 + (i >> 3) * 11) & 255);
+				if (bytes === 8) expected.set([1, 0, 0, 0, 0, 0, 248, 127]);
+				const encoded = new Uint8Array(expected.length);
+				for (let start = 0; start < expected.length; start += row) {
+					for (let i = 0; i < row; i++) {
+						encoded[start + i] = expected[start + (i % samples) * bytes + bytes - 1 - Math.floor(i / samples)];
+					}
+					for (let i = row - 1; i >= channels; i--) {
+						encoded[start + i] -= encoded[start + i - channels];
+					}
+				}
+				const data = deflateSync(encoded);
+				for (const little of [true, false]) {
+					const actual = mod.decode_tiff_strip_range_raw(data, Uint32Array.of(data.length), 0,
+						width, 3, channels, bytes * 8, 8, 3, 3, 3, little, 1, 1, 0, 0, 1, 0, channels === 1 ? 1 : 2);
+					assert.deepEqual(actual, expected, `Predictor 3: ${bytes} bytes, ${channels} channels, width ${width}, LE ${little}`);
+				}
+			}
+		}
+	}
+}
+
 async function main() {
 	if (!fs.existsSync(wasmBin)) {
 		console.log('⚠️  media/wasm/tiff-wasm.wasm not found — run `npm run build:wasm` first. Skipping.');
@@ -99,6 +130,7 @@ async function main() {
 		const mod = await import(js.replace(/\\/g, '/'));
 		await mod.default({ module_or_path: fs.readFileSync(bin) });
 		console.log(`— ${label} —`);
+		checkFloatPredictor(mod);
 		const swept = await sweep(mod, label === 'core module', extraFiles);
 		totals.eligible += swept.eligible;
 		totals.tiled += swept.tiled;
