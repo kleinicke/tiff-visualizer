@@ -813,6 +813,29 @@ function registerDicomFrames(frameCountValue: unknown, frameLabelsValue?: unknow
   if (manifest) setDataset(manifest, 0, { frame: 0 });
 }
 
+/**
+ * The JetBrains host opens one file, but serves the other members of its
+ * multi-file OME-TIFF from the same directory on request. Register them as
+ * lazy same-origin URLs: a member is only read when its plane is viewed.
+ */
+function addIdeSiblings(description: any): void {
+  const known = new Set(files.map(entry => entry.name));
+  for (const series of description.series) {
+    for (const plane of Array.isArray(series?.planes) ? series.planes : []) {
+      const name = String(plane?.fileName || '').replace(/\\/g, '/').split('/').pop() || '';
+      if (!name || known.has(name)) continue;
+      known.add(name);
+      files.push({
+        name,
+        size: null,
+        url: new URL(`../sibling/${encodeURIComponent(name)}`, location.href).href,
+        resourceUri: name,
+        ownsObjectUrl: false,
+      });
+    }
+  }
+}
+
 function registerOmeDataset(description: any): void {
   if (!description || !Array.isArray(description.series)) {
     if (description?.metadataFile) {
@@ -821,6 +844,7 @@ function registerOmeDataset(description: any): void {
     return;
   }
   const current = files[fileIndex];
+  if (embeddedIde) addIdeSiblings(description);
   const result = createOmeDataset(
     description,
     files.map(entry => ({ name: entry.name, url: entry.url })),

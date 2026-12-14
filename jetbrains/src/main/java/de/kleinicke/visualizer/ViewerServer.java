@@ -15,7 +15,7 @@ import java.nio.file.attribute.FileTime;
 import java.util.*;
 import java.util.concurrent.*;
 
-/** A per-editor, loopback-only origin exposing bundled assets and one selected file. */
+/** A per-editor, loopback-only origin exposing bundled assets, one selected file and its image siblings. */
 public final class ViewerServer implements AutoCloseable {
     private final HttpServer server;
     private final ExecutorService executor;
@@ -65,6 +65,12 @@ public final class ViewerServer implements AutoCloseable {
                 "object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'");
             if (relative.equals("source") || relative.equals("rows")) {
                 serveSource(exchange, relative.equals("rows"));
+                return;
+            }
+            if (relative.startsWith("sibling/")) {
+                Path sibling = sibling(relative.substring("sibling/".length()));
+                if (sibling == null) { exchange.sendResponseHeaders(404, -1); return; }
+                sendFile(exchange, sibling);
                 return;
             }
             if (relative.equals("filename")) {
@@ -206,6 +212,71 @@ public final class ViewerServer implements AutoCloseable {
         }
     }
 
+    private static final java.util.regex.Pattern RANGE = java.util.regex.Pattern.compile("bytes=(\\d+)-(\\d*)");
+    /** Streams a file, answering a single `bytes=a-b` Range with 206 so the viewer reads only the planes it shows. */
+    private static void sendFile(HttpExchange exchange, Path path) throws IOException {
+        long size = Files.size(path);
+        exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
+        exchange.getResponseHeaders().set("Accept-Ranges", "bytes");
+        String header = exchange.getRequestHeaders().getFirst("Range");
+        var match = header == null ? null : RANGE.matcher(header.trim());
+        if (match == null || !match.matches()) {
+            try (InputStream input = Files.newInputStream(path)) {
+                exchange.sendResponseHeaders(200, size);
+                input.transferTo(exchange.getResponseBody());
+            }
+            return;
+        }
+        long start;
+        long end;
+        try {
+            start = Long.parseLong(match.group(1));
+            end = match.group(2).isEmpty() ? size - 1 : Math.min(Long.parseLong(match.group(2)), size - 1);
+        } catch (NumberFormatException error) {
+            start = size;
+            end = -1;
+        }
+        if (start >= size || end < start) {
+            exchange.getResponseHeaders().set("Content-Range", "bytes */" + size);
+            exchange.sendResponseHeaders(416, -1);
+            return;
+        }
+        long length = end - start + 1;
+        exchange.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + end + "/" + size);
+        try (var channel = java.nio.channels.FileChannel.open(path, StandardOpenOption.READ)) {
+            exchange.sendResponseHeaders(206, length);
+            OutputStream output = exchange.getResponseBody();
+            var buffer = java.nio.ByteBuffer.allocate((int) Math.min(length, 1 << 20));
+            long position = start;
+            while (position <= end) {
+                buffer.clear().limit((int) Math.min(buffer.capacity(), end - position + 1));
+                int read = channel.read(buffer, position);
+                if (read <= 0) break;
+                output.write(buffer.array(), 0, read);
+                position += read;
+            }
+        }
+    }
+    /**
+     * A multi-file OME-TIFF names its other members by plain file name. Serve only
+     * those: a regular file in the opened file's own directory, with a registered
+     * image suffix, reached without following a link out of that directory.
+     */
+    Path sibling(String name) {
+        if (name.isEmpty() || name.startsWith(".") || name.contains("/") || name.contains("\\")
+                || name.contains("\0") || ViewerFormats.kindForName(name) == null) return null;
+        Path directory = file.getParent();
+        if (directory == null) return null;
+        try {
+            Path candidate = directory.resolve(name);
+            if (!directory.equals(candidate.getParent())) return null;
+            Path real = candidate.toRealPath();
+            if (!directory.equals(real.getParent()) || !Files.isRegularFile(real)) return null;
+            return real;
+        } catch (IOException | InvalidPathException error) {
+            return null;
+        }
+    }
     private static String mime(String path) {
         String extension = path.substring(path.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
         return switch (extension) {

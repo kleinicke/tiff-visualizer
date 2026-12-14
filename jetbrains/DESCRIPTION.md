@@ -24,13 +24,13 @@ an English summary; no marketing adjectives or unverifiable claims.
 
 Inspect scientific, HDR and standard images in editor tabs: exact pixel values, normalization, gamma and exposure. Decoding runs locally in Rust compiled to WebAssembly; image data is never uploaded.
 
-Supports TIFF and single-file OME-TIFF, OpenEXR, NumPy NPY/NPZ, NIfTI-1, FITS, DICOM, classic NetCDF, Zeiss CZI, Nikon ND2, Leica LIF, Becker & Hickl SDT, Radiance HDR, PFM, PPM/PGM/PBM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP and ICO. Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity Photo are previewed too.
+Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/NPZ, NIfTI-1, FITS, DICOM, classic NetCDF, Zeiss CZI, Nikon ND2, Leica LIF, Becker & Hickl SDT, Radiance HDR, PFM, PPM/PGM/PBM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP and ICO. Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity Photo are previewed too.
 
 ## Sample types
 
 | Format | uint8 | uint16 | float16 | float32 | Notes |
 | --- | :-: | :-: | :-: | :-: | --- |
-| TIFF / OME-TIFF | Yes | Yes | Yes | Yes | Multi-page TIFF and single-file OME C/Z/T navigation |
+| TIFF / OME-TIFF | Yes | Yes | Yes | Yes | Multi-page TIFF and multi-file OME C/Z/T navigation |
 | EXR | No | No | Yes | Yes | HDR floating point |
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
 | NIfTI-1 | Yes | Yes | No | Yes | Scalar volumes in `.nii` and `.nii.gz` files |
@@ -62,7 +62,7 @@ Supports TIFF and single-file OME-TIFF, OpenEXR, NumPy NPY/NPZ, NIfTI-1, FITS, D
 
 ## Multi-dimensional data
 
-- **OME-TIFF** supports series, channels, Z slices and timepoints described in the selected file. The editor cannot automatically open companion files.
+- **OME-TIFF**: series, channels, Z slices and timepoints from OME-XML. A multi-file dataset opened from its master file behaves as one image: changing C/Z/T reads the right file from the same folder and page. Opening a `BinaryOnly` member, whose metadata lives in another file, is not yet supported in this IDE.
 - **Multi-page TIFF**: step through pages, even without dimension metadata.
 - **DICOM**: frames of multi-frame objects, including JPEG Baseline.
 - **CZI / ND2 / LIF**: arrow keys for Z, `[` and `]` for channels, or one slider per axis; channel sliders show the dye name. Mosaic tiles are assembled into the full frame. ND2 adds time and stage-position axes; LIF adds a series selector.
