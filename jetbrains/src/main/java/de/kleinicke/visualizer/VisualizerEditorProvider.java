@@ -9,7 +9,7 @@ import org.jetbrains.annotations.NotNull;
 public final class VisualizerEditorProvider implements FileEditorProvider, DumbAware {
     @Override public boolean accept(@NotNull Project project, @NotNull VirtualFile file) {
         if (file.isDirectory() || !file.isInLocalFileSystem()) return false;
-        return ViewerFormats.kind(file.getExtension()) != null;
+        return ViewerFormats.kindForName(file.getName()) != null;
     }
     @Override public @NotNull FileEditor createEditor(@NotNull Project project, @NotNull VirtualFile file) {
         return new VisualizerEditor(file);

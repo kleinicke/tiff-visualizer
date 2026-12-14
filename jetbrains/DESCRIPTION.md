@@ -24,7 +24,7 @@ an English summary; no marketing adjectives or unverifiable claims.
 
 Inspect scientific, HDR and standard images in editor tabs: exact pixel values, normalization, gamma and exposure. Decoding runs locally in Rust compiled to WebAssembly; image data is never uploaded.
 
-Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/NPZ, FITS, DICOM, classic NetCDF, Zeiss CZI, Nikon ND2, Leica LIF, Becker & Hickl SDT, Radiance HDR, PFM, PPM/PGM/PBM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP and ICO. Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity Photo are previewed too.
+Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/NPZ, NIfTI-1 (`.nii`, `.nii.gz`), FITS, DICOM, classic NetCDF, Zeiss CZI, Nikon ND2, Leica LIF, Becker & Hickl SDT, Radiance HDR, PFM, PPM/PGM/PBM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP and ICO. Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity Photo are previewed too.
 
 ## Sample types
 
@@ -33,6 +33,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 | TIFF / OME-TIFF | Yes | Yes | Yes | Yes | Multi-page and multi-file OME C/Z/T navigation |
 | EXR | No | No | Yes | Yes | HDR floating point |
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
+| NIfTI-1 | Yes | Yes | No | Yes | Scalar `.nii` and `.nii.gz`; Z and time navigation |
 | FITS / DICOM / NetCDF / CZI / ND2 / LIF / SDT | Yes | Yes | No | Yes | Numeric HDUs, DICOM frames, NetCDF variables, microscopy stacks, FLIM/TCSPC histograms |
 | HDR | No | No | No | Yes | Radiance RGBE, decoded to float32 |
 | PFM | No | No | No | Yes | Portable Float Map |
