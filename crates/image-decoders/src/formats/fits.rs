@@ -29,6 +29,24 @@ enum HeaderValue {
 
 type Header = HashMap<String, HeaderValue>;
 
+/// The integer type the physical values have. FITS stores unsigned and
+/// signed-byte data as the opposite signedness with `BZERO` offsetting it by
+/// half the range (2^15 for uint16, -128 for int8), with `BSCALE` 1.
+fn integer_numeric_type(bits: u32, scale: f64, zero: f64) -> &'static str {
+    #[allow(clippy::float_cmp, reason = "the convention writes these exactly")]
+    let offset = |value: f64| scale == 1.0 && zero == value;
+    match bits {
+        8 if offset(-128.0) => "int8",
+        8 => "uint8",
+        16 if offset(32_768.0) => "uint16",
+        16 => "int16",
+        32 if offset(2_147_483_648.0) => "uint32",
+        32 => "int32",
+        64 if offset(9_223_372_036_854_775_808.0) => "uint64",
+        _ => "int64",
+    }
+}
+
 /// JS `typeof value === 'number' ? value : Number(value)`, then
 /// `Number.isFinite(...) ? parsed : fallback` — mirrors TS `finiteNumber`
 /// exactly, including its quirks: a missing key (JS `undefined`) yields
@@ -402,12 +420,8 @@ pub(crate) fn decode_fits_impl(data: &[u8]) -> Result<ScientificParsed, DecodeEr
                 } else {
                     "float64"
                 }
-            } else if sample_format == 1 {
-                "uint8"
-            } else if bits_per_sample <= 16 {
-                "int16"
             } else {
-                "int32"
+                integer_numeric_type(bits_per_sample, scale, zero)
             };
 
             let plane_pixels = width
@@ -674,6 +688,17 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn offset_integers_report_their_physical_type() {
+        assert_eq!(integer_numeric_type(16, 1.0, 32_768.0), "uint16");
+        assert_eq!(integer_numeric_type(32, 1.0, 2_147_483_648.0), "uint32");
+        assert_eq!(integer_numeric_type(8, 1.0, -128.0), "int8");
+        assert_eq!(integer_numeric_type(64, 1.0, 0.0), "int64");
+        // A scaled image keeps the stored type: its samples are not that type.
+        assert_eq!(integer_numeric_type(16, 0.5, 32_768.0), "int16");
+        assert_eq!(integer_numeric_type(8, 1.0, 0.0), "uint8");
     }
 
     #[test]

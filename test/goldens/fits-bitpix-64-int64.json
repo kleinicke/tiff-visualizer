@@ -21,7 +21,7 @@
     "sampleFormat": 2,
     "typeMin": -9223372036854776000,
     "typeMax": 9223372036854776000,
-    "sourceNumericType": "int32"
+    "sourceNumericType": "int64"
   },
   "formatLabel": "",
   "dataLength": 6,
