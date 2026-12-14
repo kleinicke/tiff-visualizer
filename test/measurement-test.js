@@ -84,6 +84,7 @@ async function main() {
 	const expression = await import(moduleUrl('expression.js'));
 	const roiIo = await import(moduleUrl('roi-io.js'));
 	const calibration = await import(moduleUrl('calibration.js'));
+	const types = await import(moduleUrl('types.js'));
 
 	const PIXELS = { pixelWidth: 1, pixelHeight: 1, unit: 'px', origin: 'none' };
 
@@ -229,6 +230,9 @@ async function main() {
 		const points = statistics.measureRoi({ id: 'p', name: 'p', kind: 'point', points: [0, 0, 3, 0] }, source, PIXELS, 0);
 		assert.strictEqual(points.mean, 10);
 		assert.strictEqual(points.nonFiniteCount, 1);
+		// Thresholds and the wand read the same exclusion from the scalar plane.
+		const plane = types.toScalarPlane(source);
+		assert.ok(Number.isNaN(plane[0]) && Number.isNaN(plane[1]) && plane[3] === 10);
 	});
 
 	await test('calibration scales area but never intensity', () => {

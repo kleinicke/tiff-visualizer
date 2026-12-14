@@ -217,10 +217,10 @@ export function sampleAt(source: MeasurementSource, x: number, y: number, channe
  */
 export function scalarAt(source: MeasurementSource, x: number, y: number): number {
 	const channels = source.channels || 1;
-	if (channels === 1) { return sampleAt(source, x, y, 0); }
-	const r = sampleAt(source, x, y, 0);
-	const g = sampleAt(source, x, y, 1);
-	const b = channels >= 3 ? sampleAt(source, x, y, 2) : g;
+	if (channels === 1) { return measuredSampleAt(source, x, y, 0); }
+	const r = measuredSampleAt(source, x, y, 0);
+	const g = measuredSampleAt(source, x, y, 1);
+	const b = channels >= 3 ? measuredSampleAt(source, x, y, 2) : g;
 	if (channels === 2) { return (r + g) / 2; }
 	return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
@@ -231,12 +231,15 @@ export function toScalarPlane(source: MeasurementSource): Float32Array {
 	const out = new Float32Array(width * height);
 	const channels = source.channels || 1;
 	if (channels === 1) {
-		if (source.planar) {
-			const plane = source.planar[0];
-			for (let i = 0; i < out.length; i++) { out[i] = Number(plane[i]); }
-		} else if (source.data) {
-			const data = source.data;
-			for (let i = 0; i < out.length; i++) { out[i] = Number(data[i]); }
+		const samples = source.planar ? source.planar[0] : source.data;
+		if (samples) {
+			for (let i = 0; i < out.length; i++) { out[i] = Number(samples[i]); }
+		}
+		// Thresholds, the wand and segmentation skip NaN; no-data joins it,
+		// compared as the renderer and statistics compare it.
+		const nodata = source.nodataValue;
+		if (samples && nodata !== undefined && !Number.isNaN(nodata)) {
+			for (let i = 0; i < out.length; i++) { if (Number(samples[i]) === nodata) { out[i] = NaN; } }
 		}
 		return out;
 	}
