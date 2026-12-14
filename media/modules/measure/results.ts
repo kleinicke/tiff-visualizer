@@ -56,9 +56,13 @@ export class MeasurementResults {
       const shared = {};
       for (const channel of channels) {
         const key = rowKey(roi, channel, calibration);
-        const row = (key !== null && (next.get(key) ?? previous?.get(key))) || measureRoi(roi, source, calibration, channel, shared);
-        if (key !== null) next.set(key, row);
-        rows.push({ ...row, roiName: roi.name, group: roi.group });
+        let row = next.get(key) ?? previous?.get(key) ?? measureRoi(roi, source, calibration, channel, shared);
+        // Rows are read-only to their consumers, so an unchanged one is reused
+        // as is: copying a measured row costs microseconds each, which adds up
+        // over thousands of particle ROIs on every refresh.
+        if (row.roiName !== roi.name || row.group !== roi.group) row = { ...row, roiName: roi.name, group: roi.group };
+        next.set(key, row);
+        rows.push(row);
       }
     }
     this.cache.set(source, next);
@@ -76,14 +80,23 @@ export class MeasurementResults {
 /**
  * Everything a measured row depends on besides the source: channel, pixel
  * size and the ROI's geometry (name and group are copied fresh). Signed zero
- * and non-finite numbers are spelled out, as JSON would merge them. Raster
- * mask ROIs are not cached; their bytes can change in place.
+ * and non-finite numbers are spelled out, as JSON would merge them. A raster
+ * mask stands in by identity: ROI edits replace masks rather than writing
+ * into them (brush strokes and merges build new arrays, undo deserializes).
  */
-function rowKey(roi: Roi, channel: number, calibration: Calibration): string | null {
-  if (roi.kind === 'mask') return null;
+function rowKey(roi: Roi, channel: number, calibration: Calibration): string {
   return JSON.stringify([channel, calibration.pixelWidth, calibration.pixelHeight, roi], (key, value) => {
     if (key === 'name' || key === 'group') return undefined;
+    if (value instanceof Uint8Array) return `#mask${maskId(value)}`;
     if (typeof value !== 'number') return value;
     return Object.is(value, -0) || !Number.isFinite(value) ? `#${Object.is(value, -0) ? '-0' : value}` : value;
   });
+}
+
+const maskIds = new WeakMap<Uint8Array, number>();
+let nextMaskId = 0;
+function maskId(mask: Uint8Array): number {
+  let id = maskIds.get(mask);
+  if (id === undefined) { id = nextMaskId++; maskIds.set(mask, id); }
+  return id;
 }
