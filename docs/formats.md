@@ -9,7 +9,7 @@
 | TIFF / OME-TIFF | Yes | Yes | Yes | Yes | Rust/WASM decoding; multi-page and multi-file OME C/Z/T navigation |
 | EXR | No | No | Yes | Yes | HDR floating-point |
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
-| NIfTI-1 | Yes | Yes | No | Yes | Scalar `.nii` and `.nii.gz`; Z and time navigation |
+| NIfTI-1/2 | Yes | Yes | No | Yes | Scalar and RGB(A) `.nii` and `.nii.gz`; Z and time navigation |
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic NetCDF variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed frames, T/P/Z/C plane selection |
@@ -198,7 +198,7 @@ Because EXR is scene-referred, the default is gamma mode with a 0–1 range rath
 than auto-normalization. Values above 1 are real, not errors — use the histogram
 and the normalization range to explore them.
 
-### NIfTI-1
+### NIfTI-1 and NIfTI-2
 
 Open single-file scalar `.nii` and gzip-compressed `.nii.gz` images with 2D,
 3D, or 4D data. The Z and T controls select slices and time points. Integer
@@ -212,9 +212,10 @@ metadata. Slices are shown in stored voxel order: the viewer does not reorient
 or resample them. Measurements use the spatial units and voxel spacing when the
 displayed axes are orthogonal; unknown units or sheared axes remain uncalibrated.
 Wide integers and float64 samples use a float32 display carrier and
-can lose precision; scaled values also use float32. NIfTI-2, paired `.hdr` /
-`.img` files, complex or RGB voxels, and non-singleton dimensions beyond time
-are not supported.
+can lose precision; scaled values also use float32. RGB24 and RGBA32 voxels
+open as colour images and are never intensity-scaled. Paired `.hdr` / `.img`
+files, complex voxels, and non-singleton dimensions beyond time are not
+supported.
 
 ### NPY / NPZ
 
