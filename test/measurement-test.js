@@ -1199,6 +1199,22 @@ async function main() {
 		assert.ok(together.some(row => row.roiId === 'e' && row.channel === 2 && Number.isFinite(row.major)));
 	});
 
+
+	await test('mask contours are traced once per mask array and box', async () => {
+		const { maskContour } = await import(moduleUrl('geometry.js'));
+		const mask = new Uint8Array(6 * 5); for (const i of [7, 8, 9, 13, 14, 15, 20]) mask[i] = 1;
+		const roi = { x: 3, y: 4, width: 6, height: 5, mask };
+		const first = maskContour(roi);
+		assert.ok(first.length >= 8 && Object.isFrozen(first));
+		assert.strictEqual(maskContour({ ...roi }), first, 'same mask and box reuse the trace');
+		const moved = maskContour({ ...roi, x: 4 });
+		assert.notStrictEqual(moved, first);
+		assert.deepStrictEqual(moved.filter((_, i) => i % 2 === 0), first.filter((_, i) => i % 2 === 0).map(x => x + 1));
+		const copy = maskContour({ ...roi, mask: mask.slice() });
+		assert.notStrictEqual(copy, moved);
+		assert.deepStrictEqual([...copy], [...first], 'a new array traces to the same outline');
+	});
+
 	console.log('\n' + '─'.repeat(60));
 	if (failed === 0) {
 		console.log(`🎉 All ${passed} measurement tests passed.`);

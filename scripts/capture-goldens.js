@@ -55,6 +55,7 @@ function decodeWithRust(mod, kase, codecMod, jxlMod) {
 		dicom: () => mod.decode_dicom_fast(new Uint8Array(kase.bytes), (kase.options.frameIndex || 0) >>> 0),
 		czi: () => mod.decode_czi_fast(new Uint8Array(kase.bytes), JSON.stringify(kase.options)),
 	};
+	if (kase.format === 'exr') { return decodeExrWithRust(mod, kase); }
 	const decodeFn = decodeFns[kase.format];
 	if (!decodeFn) { throw new Error(`capture-goldens: unknown format ${kase.format}`); }
 
@@ -83,6 +84,28 @@ function decodeWithRust(mod, kase, codecMod, jxlMod) {
 		},
 		formatLabel: r.format_label,
 	};
+}
+
+/**
+ * An EXR "Channels" case: the shown group's samples (always f32), with the
+ * selector metadata and the names of every channel and of the shown ones.
+ */
+function decodeExrWithRust(mod, kase) {
+	const r = mod.decode_exr_channels(new Uint8Array(kase.bytes), kase.options.channelGroup >>> 0, false);
+	const data = r.take_data_as_f32();
+	const decoded = {
+		width: r.width, height: r.height, channels: r.channels, data,
+		metadata: {
+			...JSON.parse(r.metadata_json),
+			channelNames: r.channel_names_csv.split(','),
+			displayedChannels: r.displayed_channels_csv.split(','),
+			dataType: r.data_type === 1016 ? 'float16' : 'float32',
+			dataMin: r.data_min,
+			dataMax: r.data_max,
+		},
+	};
+	r.free();
+	return decoded;
 }
 
 function buildGoldenRecord(kase, decoded) {

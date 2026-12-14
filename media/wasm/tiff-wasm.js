@@ -424,6 +424,23 @@ export class ExrResult {
         return ret;
     }
     /**
+     * The "Channels" selector in the plane-navigation `selectors` /
+     * `selectedIndices` shape, plus the shown group's `channelGroup` label.
+     * @returns {string}
+     */
+    get metadata_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.exrresult_metadata_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * Interleave `count` pixels from `first_pixel` of a planar result
      * (`decode_exr_planar_fast`) and return where they start in `memory`.
      * The caller must copy them out before any other call into the module.
@@ -590,6 +607,22 @@ export class ExrZipPlanJs {
     get height() {
         const ret = wasm.exrzipplanjs_height(this.__wbg_ptr);
         return ret >>> 0;
+    }
+    /**
+     * As `ExrResult.metadata_json`.
+     * @returns {string}
+     */
+    get metadata_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.exrzipplanjs_metadata_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
     }
     /**
      * Each block's start in the planned file; empty when the blocks were
@@ -3650,6 +3683,26 @@ export function decode_dicom_fast(data, frame_index) {
 }
 
 /**
+ * `decode_exr_planar_fast` (or, without `planar`, `decode_exr_fast`) showing
+ * channel group `group` of the result's "Channels" selector.
+ * @param {Uint8Array | number[]} data
+ * @param {number} group
+ * @param {boolean} planar
+ * @returns {ExrResult}
+ */
+export function decode_exr_channels(data, group, planar) {
+    const val2 = +group;
+    const val3 = +planar;
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_exr_channels(ptr0, len0, val2, val3);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ExrResult.__wrap(ret[0]);
+}
+
+/**
  * @param {Uint8Array | number[]} data
  * @returns {ExrResult}
  */
@@ -4887,6 +4940,24 @@ export function exr_zip_f32_plan(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.exr_zip_f32_plan(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ret[0] === 0 ? undefined : ExrZipPlanJs.__wrap(ret[0]);
+}
+
+/**
+ * `exr_zip_f32_plan` for channel group `group` (as `decode_exr_channels`
+ * numbers them).
+ * @param {Uint8Array | number[]} data
+ * @param {number} group
+ * @returns {ExrZipPlanJs | undefined}
+ */
+export function exr_zip_f32_plan_channels(data, group) {
+    const val2 = +group;
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.exr_zip_f32_plan_channels(ptr0, len0, val2);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }

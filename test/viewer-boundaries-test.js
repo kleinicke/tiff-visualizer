@@ -133,6 +133,20 @@ async function main() {
   results.measure();
   assert.ok(dataReads > beforeCalibration, 'a calibration change re-measures');
   assert.equal(results.getRows()[0].area, 6);
+  // Masks are cached by array identity: edits replace the array.
+  rois.length = 0;
+  rois.push({id:'m',kind:'mask',name:'mask',x:0,y:0,width:2,height:1,mask:new Uint8Array([1,1])});
+  results.measure();
+  const maskReads = dataReads;
+  results.measure();
+  assert.equal(dataReads, maskReads, 'an unchanged mask ROI is not measured again');
+  const unchangedRow = results.getRows()[0];
+  results.measure();
+  assert.equal(results.getRows()[0], unchangedRow, 'an unchanged row is reused, not copied');
+  rois[0] = {...rois[0], mask:new Uint8Array([1,0])};
+  results.measure();
+  assert.ok(dataReads > maskReads, 'a replaced mask is measured again');
+  assert.equal(results.getRows()[0].pixelCount, 1);
   console.log('Viewer boundaries: navigation, deferred loading, protocol validation and measurement ownership passed.');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

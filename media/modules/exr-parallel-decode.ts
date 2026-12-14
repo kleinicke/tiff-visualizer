@@ -14,6 +14,8 @@ export interface ParallelExrResult {
 	displayedChannels: string[];
 	flipY: boolean;
 	allTagsJson: string;
+	/** The "Channels" selector (`selectors` / `selectedIndices`). */
+	metadata?: Record<string, any>;
 	stats: { min: number; max: number };
 	channels: number;
 	decodedWith: string;
@@ -24,6 +26,7 @@ export interface ParallelExrResult {
 export async function tryParallelExrDecode(
 	buffer: ArrayBuffer,
 	worker: DecodeWorkerLike | null | undefined,
+	options: { channelGroup?: number } = {},
 ): Promise<{ result: ParallelExrResult | null; source: ArrayBuffer }> {
 	// A source that arrives before the worker has booted (a file picked in the
 	// standalone viewer does) would otherwise skip the parallel path entirely.
@@ -31,7 +34,7 @@ export async function tryParallelExrDecode(
 	if (!worker?.canDecode('exr-zip-plan') || buffer.byteLength === 0) {
 		return { result: null, source: buffer };
 	}
-	const response = await worker.decode('exr-zip-plan', buffer);
+	const response = await worker.decode('exr-zip-plan', buffer, options);
 	const plan = response?.ok ? response.result : null;
 	let source: ArrayBuffer | null = plan?.source instanceof ArrayBuffer
 		? plan.source
@@ -88,6 +91,7 @@ export async function tryParallelExrDecode(
 			displayedChannels,
 			flipY: false,
 			allTagsJson: String(plan.allTagsJson || '[]'),
+			metadata: plan.metadata && typeof plan.metadata === 'object' ? plan.metadata : undefined,
 			stats: { min: decoded.min, max: decoded.max },
 			channels: decoded.channels,
 			decodedWith: `wasm (${decoded.workers} EXR ZIP workers)`,
