@@ -164,21 +164,24 @@ pub(crate) fn decode_ppm_impl(
     let pixel_data: PixelData;
 
     if is_pbm && is_ascii {
-        // PBM ASCII (P1): 0/1 tokens, polarity inverted for display.
+        // PBM ASCII (P1): one '0'/'1' character per pixel, polarity inverted
+        // for display. The format does not require whitespace between pixels
+        // (`0110` is four pixels), so read characters rather than tokens.
         let mut out = vec![0u8; total_values];
         for slot in out.iter_mut().take(total_values) {
-            let token = read_token(data, &mut offset);
-            let value = parse_int_js(&token);
-            match value {
-                Some(0) => *slot = 255,
-                Some(1) => *slot = 0,
+            skip_ws_and_comments(data, &mut offset);
+            match data.get(offset) {
+                Some(b'0') => *slot = 255,
+                Some(b'1') => *slot = 0,
                 _ => {
+                    let token = read_token(data, &mut offset);
                     return Err(DecodeError::new(format!(
                         "Invalid PBM pixel value: {} (must be 0 or 1)",
                         token
-                    )))
+                    )));
                 }
             }
+            offset += 1;
         }
         pixel_data = PixelData::U8(out);
     } else if is_pbm && !is_ascii {
@@ -601,6 +604,15 @@ mod tests {
         let mut bytes = format!("P7\n{header}ENDHDR\n").into_bytes();
         bytes.extend_from_slice(raster);
         bytes
+    }
+
+    #[test]
+    fn plain_pbm_pixels_need_no_separators() {
+        // Netpbm allows `0110` for four pixels; comments may sit in the raster.
+        let packed = decode_ppm_impl(b"P1\n4 2\n0110\n# row two\n1 0 0 1\n", false).unwrap();
+        assert_eq!(packed.data_u8, vec![255, 0, 0, 255, 0, 255, 255, 0]);
+        assert!(decode_ppm_impl(b"P1\n2 1\n02\n", false).is_err());
+        assert!(decode_ppm_impl(b"P1\n3 1\n01", false).is_err());
     }
 
     #[test]
