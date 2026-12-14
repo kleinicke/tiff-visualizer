@@ -2311,15 +2311,20 @@ mod zip_plan_tests {
         // A label chooses its group in any file that has it, and falls back
         // to the requested group in one that does not.
         let labelled = decode_exr_labelled(&file, false, 0, "normal.XYZ").expect("decodes");
-        assert!(labelled.metadata_json.contains(r#""selectedIndices":{"Channels":2}"#));
+        assert!(labelled
+            .metadata_json
+            .contains(r#""selectedIndices":{"Channels":2}"#));
         let missing = decode_exr_labelled(&file, false, 1, "ViewLayer.Depth.Z").expect("decodes");
-        assert!(missing.metadata_json.contains(r#""channelGroup":"depth.Z""#));
+        assert!(missing
+            .metadata_json
+            .contains(r#""channelGroup":"depth.Z""#));
         let plan = zip_f32_plan_labelled(&file, 0, "depth.Z")
             .expect("plan")
             .expect("eligible");
         assert_eq!(plan.displayed_names, ["Z"]);
         let other = std::fs::read(fixture_path()).expect("fixture");
-        let same_layer = decode_exr_labelled(&other, false, 0, "ViewLayer.Depth.Z").expect("decodes");
+        let same_layer =
+            decode_exr_labelled(&other, false, 0, "ViewLayer.Depth.Z").expect("decodes");
         assert_eq!(same_layer.displayed_channels_csv, "ViewLayer.Depth.Z");
         // A single-part file reports no part name.
         let single = decode_exr_impl(&std::fs::read(fixture_path()).expect("fixture"), false, 0)
