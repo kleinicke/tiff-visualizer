@@ -1064,6 +1064,12 @@ export class TiffProcessor {
 					// instead — `TiffWasmProcessor.decode` retries in the
 					// heavy-codec module itself.
 					workerNeedsCodecModule = /\[external-codec:/.test(String(workerResponse?.error ?? ''));
+					// The Rust reason ("strip runs past the end of the file")
+					// explains the file; geotiff.js tends to fail later and
+					// less usefully, so keep it for the error the user sees.
+					if (!workerNeedsCodecModule && workerResponse?.error) {
+						this._lastWasmFailure = String(workerResponse.error);
+					}
 					console.warn(
 						workerNeedsCodecModule
 							? '[TiffProcessor] Worker decode needs an external codec module:'
@@ -1409,6 +1415,10 @@ export class TiffProcessor {
 			return { canvas, imageData, tiffData: this.rawTiffData, decodeInfo };
 		} catch (error) {
 			console.error('Error processing TIFF:', error);
+			const message = error instanceof Error ? error.message : String(error);
+			if (this._lastWasmFailure && !(error instanceof DOMException) && !message.includes(this._lastWasmFailure)) {
+				throw new Error(`${this._lastWasmFailure} (the geotiff.js fallback also failed: ${message})`, { cause: error });
+			}
 			throw error;
 		}
 	}

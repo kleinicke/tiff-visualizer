@@ -356,7 +356,9 @@ export class PngProcessor {
             const expectedSamples = width * height * channels;
             if (rawData.length < expectedSamples) {
                 const reason = png.wasmFallbackReason ? ` (${png.wasmFallbackReason})` : '';
-                throw new Error(`The PNG image data ends early: ${rawData.length.toLocaleString()} of ${expectedSamples.toLocaleString()} samples${reason}`);
+                const truncated = new Error(`The PNG image data ends early: ${rawData.length.toLocaleString()} of ${expectedSamples.toLocaleString()} samples${reason}`);
+                truncated.name = 'TruncatedPngError';
+                throw truncated;
             }
 
             // Store raw data
@@ -402,7 +404,9 @@ export class PngProcessor {
             return { canvas, imageData };
         } catch (error) {
             loadSignal?.throwIfAborted();
-            if ((error as Error)?.name === 'AbortError' || nonNativeJpeg) throw error;
+            // The browser decodes PNG to 8 bits and stops at the same missing
+            // bytes, so it cannot rescue a truncated file; report why instead.
+            if ((error as Error)?.name === 'AbortError' || (error as Error)?.name === 'TruncatedPngError' || nonNativeJpeg) throw error;
             console.error('PNG processing failed, falling back to browser Image API:', error);
             return this._processWithNativeAPI(src);
         }

@@ -17,6 +17,7 @@ import { sharedTiffModule } from './shared-tiff-module.js';
 
 import { takePushedSource } from './pushed-source.js';
 import { PerfTrace } from './perf-trace.js';
+import { externalCodecName } from './external-codec.js';
 
 const DECODE_TIMEOUT_MS = 30000;
 /** How long a worker whose heap grew for a large input waits for another request. */
@@ -629,6 +630,10 @@ export class DecodeWorkerClient {
 			const workerError = typeof response?.error === 'string' ? response.error : '';
 			if (!workerError || workerError === 'decode worker unavailable' || (error instanceof DOMException && error.name === 'AbortError')) { throw error; }
 			const localMessage = error instanceof Error ? error.message : String(error);
+			// When the worker only lacked a codec, the fallback is the decoder
+			// that has it, so its error is the one about the file. The marker is
+			// a protocol between modules, not a message for the user.
+			if (externalCodecName(workerError) || localMessage === workerError) { throw error; }
 			throw new Error(`${workerError} (the fallback decoder also failed: ${localMessage})`, { cause: error });
 		}
 		PerfTrace.mark(`decode-local(${decoder})`);
