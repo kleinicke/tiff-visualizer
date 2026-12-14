@@ -2,8 +2,39 @@ import { build } from 'esbuild';
 import sveltePlugin from './svelte-plugin.cjs';
 import { access, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { compile } from 'svelte/compiler';
+import { render } from 'svelte/server';
 
 const { patchHyparquetEncoding } = createRequire(import.meta.url)('../esbuild-hyparquet-patch.js');
+
+async function prerenderApp() {
+  const outfile = `${outputDirectory}/.prerender-app.mjs`;
+  await build({
+    entryPoints: ['web/App.svelte'],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile,
+    logLevel: 'warning',
+    plugins: [{
+      name: 'svelte-server',
+      setup(pluginBuild) {
+        pluginBuild.onLoad({ filter: /\.svelte$/ }, async args => ({
+          contents: compile(await readFile(args.path, 'utf8'), { filename: args.path, generate: 'server', css: 'external', dev: false }).js.code,
+          loader: 'js',
+        }));
+      },
+    }],
+  });
+  try {
+    const { default: App } = await import(pathToFileURL(resolve(outfile)).href);
+    return render(App).body;
+  } finally {
+    await rm(outfile, { force: true });
+  }
+}
 
 const jetbrains = process.argv.includes('--jetbrains');
 const outputDirectory = jetbrains ? 'jetbrains/build/viewer-resources/viewers/image' : 'web-dist';
@@ -72,9 +103,14 @@ const html = parts.shift() + parts.map(part => {
   return jetbrains ? viewer : site + viewer;
 }).join('');
 if (jetbrains && /https?:\/\//.test(html)) throw new Error('External link in embedded viewer markup');
+// The website's page shell (toolbar, drop zone, examples) is static Svelte
+// markup. Rendered here, it paints as soon as the stylesheets arrive instead
+// of after browserHost.bundle.js has downloaded and run; browser-host.ts then
+// hydrates it. The IDE build mounts its own small component as before.
+const shell = jetbrains ? '' : await prerenderApp();
+const page = jetbrains ? html : html.replace(/(<body\b[^>]*)>/, (_, open) => `${open} data-prerendered="app">${shell}`);
 const websiteFiles = ['guide.html', 'manifest.webmanifest', 'robots.txt', 'sitemap.xml', 'plausible-init.js', 'og.png'];
 await Promise.all([
-  writeFile(`${outputDirectory}/index.html`, html),
   ...(jetbrains ? [] : websiteFiles.map(name => cp(`web/${name}`, `${outputDirectory}/${name}`))),
   cp('web/vendor-assets.js', `${outputDirectory}/vendor-assets.js`),
   cp('web/website.css', `${outputDirectory}/website.css`),
@@ -91,7 +127,26 @@ await Promise.all([
   cp('node_modules/tapirscan/wasm/medium.wasm', `${mediaDirectory}/wasm/tapirscan-medium.wasm`),
 ]);
 
-for (const [, asset] of html.matchAll(/(?:src|href)="\.\/([^"]+)"/g)) {
+// One stylesheet instead of four: each was a render-blocking request, two of
+// them under 1 KB. Concatenated in document order, inside media/ so the
+// relative url()s of imagePreview.css still resolve.
+const stylesheets = [...page.matchAll(/^\s*<link rel="stylesheet" href="\.\/([^"]+)">\n/gm)].map(match => match[1]);
+const css = await Promise.all(stylesheets.map(file => readFile(`${outputDirectory}/${file}`, 'utf8')));
+stylesheets.forEach((file, index) => {
+  if (!file.startsWith('media/') && /url\(/.test(css[index])) {
+    throw new Error(`${file} uses url(); merging it into media/viewer.css would break its relative paths`);
+  }
+});
+await writeFile(`${mediaDirectory}/viewer.css`, css.join('\n'));
+let merged = false;
+const finalPage = page.replace(/^\s*<link rel="stylesheet" href="\.\/[^"]+">\n/gm, line => {
+  if (merged) return '';
+  merged = true;
+  return line.replace(/href="[^"]+"/, 'href="./media/viewer.css"');
+});
+await writeFile(`${outputDirectory}/index.html`, finalPage);
+
+for (const [, asset] of finalPage.matchAll(/(?:src|href)="\.\/([^"]+)"/g)) {
   await access(`${outputDirectory}/${asset}`);
 }
 
