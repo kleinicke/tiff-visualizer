@@ -93,6 +93,35 @@ function decodeExrZipRange(job: any): { samples: Float32Array, min: number, max:
 	return { samples, min, max };
 }
 
+/**
+ * One worker's Radiance scanlines, packed as RGBE, decoded a chunk of rows
+ * at a time into the range's output (see `decodeExrZipRange`). Scanlines
+ * are independent; `rowOffsets` delimits them within the blob.
+ */
+function decodeHdrRgbeRange(job: any): { samples: Uint8Array, min: number, max: number } {
+	const blob = new Uint8Array(job.blob);
+	const rowOffsets = new Float64Array(job.rowOffsets);
+	const width = Number(job.width);
+	const rows = Number(job.rows);
+	if (rowOffsets.length !== rows + 1 || rowOffsets[rows] !== blob.length) { throw new Error('Invalid HDR row offsets'); }
+	const rowBytes = width * 4;
+	const chunkRows = Math.max(1, Math.min(EXR_CHUNK_ROWS, Math.floor(EXR_CHUNK_BYTES / rowBytes)));
+	const samples = new Uint8Array(rows * rowBytes);
+	let min = Infinity;
+	let max = -Infinity;
+	for (let first = 0; first < rows; first += chunkRows) {
+		const last = Math.min(rows, first + chunkRows);
+		const decoded = decode_hdr_rgbe_rows(blob.subarray(rowOffsets[first], rowOffsets[last]), width, last - first);
+		try {
+			const copied = decoded.copy_data_into(samples.subarray(first * rowBytes, last * rowBytes));
+			if (copied !== (last - first) * rowBytes) { throw new Error('HDR chunk decoded to an unexpected size'); }
+			if (decoded.min < min) { min = decoded.min; }
+			if (decoded.max > max) { max = decoded.max; }
+		} finally { decoded.free(); }
+	}
+	return { samples, min, max };
+}
+
 /** Attach channel planes when the orchestrator asked for them and they can be placed by band. */
 function withPlanes(oriented: { samples: any, transposed: boolean }, job: any): { message: Record<string, unknown>, transfer: ArrayBuffer[] } {
 	const channels = job.outputChannels || job.channels;
@@ -173,6 +202,11 @@ self.onmessage = async (event: MessageEvent) => {
 			const samples = decoded.take_data_as_f32();
 			decoded.free();
 			(self as any).postMessage({ id: job.id, samples, width, height, channels, ms: performance.now() - started }, [samples.buffer]);
+			return;
+		}
+		if (job.kind === 'hdr-rows' && job.packed && job.rowOffsets) {
+			const { samples, min, max } = decodeHdrRgbeRange(job);
+			(self as any).postMessage({ id: job.id, samples, min, max, ms: performance.now() - started }, [samples.buffer]);
 			return;
 		}
 		if (job.kind === 'hdr-rows') {
