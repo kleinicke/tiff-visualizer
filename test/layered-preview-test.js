@@ -184,6 +184,37 @@ async function main() {
 	assert.deepStrictEqual(Array.from(grouped.reconstructedData), [64, 64, 0, 255, 64, 64, 0, 255], 'group opacity uses an isolated group surface');
 	assert.strictEqual(grouped.document.reconstruction.differentPixelRatio, 0);
 
+	// OpenRaster isolation="auto" (the default) composites a full-opacity
+	// normal stack as pass-through: its multiply child darkens the layers below.
+	const passThroughStack = isolation => zipSync({
+		'mimetype': strToU8('image/openraster'),
+		'mergedimage.png': rgbaPng(2, 1, [100, 50, 0, 255]),
+		'stack.xml': strToU8(`<image w="2" h="1"><stack><stack name="Shading"${isolation}><layer name="Shade" src="data/shade.png" composite-op="svg:multiply"/></stack><layer name="Background" src="data/orange.png"/></stack></image>`),
+		'data/shade.png': rgbaPng(2, 1, [128, 128, 128, 255]),
+		'data/orange.png': rgbaPng(2, 1, [200, 100, 0, 255]),
+	});
+	const autoIsolation = decodeLayeredPreview('ora', asArrayBuffer(passThroughStack('')));
+	assert.deepStrictEqual(Array.from(autoIsolation.reconstructedData.slice(0, 4)), [100, 50, 0, 255], 'auto isolation multiplies onto the background');
+	assert.strictEqual(autoIsolation.layerAssets.find(asset => asset.kind === 'group').blendMode, 'pass through');
+	assert.strictEqual(autoIsolation.layerAssets.find(asset => asset.kind === 'group').support, 'native');
+	assert.strictEqual(autoIsolation.document.reconstruction.differentPixelRatio, 0);
+	const isolatedStack = decodeLayeredPreview('ora', asArrayBuffer(passThroughStack(' isolation="isolate"')));
+	assert.deepStrictEqual(Array.from(isolatedStack.reconstructedData.slice(0, 4)), [128, 128, 128, 255], 'an isolated stack multiplies against transparency');
+
+	// Writers keep pass-through groups, and only those, in every layered format.
+	const groupLayers = passThrough => [
+		{ id: 'g', kind: 'group', name: 'Group', width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal', ...(passThrough ? { sourceBlendMode: 'pass through' } : {}) },
+		{ id: 'c', kind: 'raster', name: 'Child', parentId: 'g', data: new Uint8Array([128, 128, 128, 255, 128, 128, 128, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'multiply' },
+	];
+	const groupRendered = { width: 2, height: 1, data: new Uint8ClampedArray(8) };
+	for (const format of ['ora', 'kra', 'psd', 'xcf']) {
+		for (const passThrough of [true, false]) {
+			const reopened = decodeLayeredPreview(format, asArrayBuffer(writeLayerDocument(format, groupLayers(passThrough), 2, 1, groupRendered).data));
+			const groupAsset = reopened.layerAssets.find(asset => asset.kind === 'group');
+			assert.strictEqual(groupAsset.blendMode === 'pass through', passThrough, `${format} ${passThrough ? 'keeps' : 'does not invent'} pass-through`);
+		}
+	}
+
 	const kra = zipSync({
 		'mimetype': strToU8('application/x-krita'),
 		'mergedimage.png': png,

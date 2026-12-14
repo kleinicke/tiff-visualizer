@@ -74,6 +74,13 @@ filter layers, and GIMP 3 XCF layer effects are approximated. PSD cached raster
 and group layers, ORA layers, Krita paint layers and common XCF rasters compose
 properly.
 
+Pass-through groups (Photoshop's and GIMP's default group mode, Krita's
+pass-through toggle, and OpenRaster stacks without `isolation="isolate"`) let
+their layers' blend modes and adjustments act on everything below the group, as
+the source application does. A pass-through group with partial opacity or a
+group mask is still approximated by an isolated group and carries the badge.
+Exports keep the pass-through mode.
+
 If you are checking whether a composite matches what Photoshop shows, read the
 badges first. Broader layer reconstruction is tracked in the
 [backlog](https://github.com/kleinicke/tiff-visualizer/blob/main/BACKLOG.md).

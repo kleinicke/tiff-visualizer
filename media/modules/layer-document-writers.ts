@@ -1,7 +1,7 @@
 import { writePsdUint8Array } from 'ag-psd';
 import { strToU8, zipSync } from 'fflate';
 import UPNG from 'upng-js';
-import type { Layer, LayerAdjustment } from './layer-compositor.js';
+import { isPassThroughGroup, type Layer, type LayerAdjustment } from './layer-compositor.js';
 import { writeLayerStackAsXcf } from './xcf-writer.js';
 
 export type LayerExportFormat = 'png' | 'ora' | 'xcf' | 'kra' | 'psd';
@@ -226,6 +226,11 @@ function psdBlendMode(mode: string | undefined): string {
 	return supported.has(mode || 'normal') ? (mode || 'normal') : 'normal';
 }
 
+/** Groups imported as pass-through keep that mode while their blend mode is unchanged. */
+function exportsPassThrough(layer: Layer): boolean {
+	return isPassThroughGroup(layer) && (layer.blendMode || 'normal') === 'normal';
+}
+
 function writePsd(layers: Layer[], width: number, height: number, rendered: ImageData): LayerDocumentWriteResult {
 	const warnings: string[] = [];
 	// ag-psd reads and writes sibling arrays in compositing order. The manager
@@ -236,7 +241,7 @@ function writePsd(layers: Layer[], width: number, height: number, rendered: Imag
 			blendMode: psdBlendMode(layer.blendMode), clipping: !!layer.clipped,
 		};
 		if (common.blendMode !== (layer.blendMode || 'normal')) { warnings.push(`“${common.name}” blend mode ${layer.blendMode} was exported as normal`); }
-		if (layer.kind === 'group') { return { ...common, children: build(layer.id as string), opened: true }; }
+		if (layer.kind === 'group') { return { ...common, ...(exportsPassThrough(layer) ? { blendMode: 'pass through' } : {}), children: build(layer.id as string), opened: true }; }
 		if (layer.kind === 'adjustment' && layer.adjustment) { return { ...common, adjustment: psdAdjustment(layer.adjustment), mask: maskImageData(layer) }; }
 		const data = layerRgba(layer, warnings, false);
 		return {
@@ -281,7 +286,7 @@ function writeOra(layers: Layer[], width: number, height: number, rendered: Imag
 		const content: string[] = [];
 		for (const layer of layers.filter(item => (item.parentId || undefined) === parentId).reverse()) {
 			if (layer.kind === 'group') {
-				content.push(`<stack name="${xml(layer.name || 'Group')}" visibility="${layer.visible === false ? 'hidden' : 'visible'}" opacity="${layer.opacity ?? 1}" composite-op="${xml(oraCompositeMode(layer.blendMode))}">${build(layer.id as string)}</stack>`);
+				content.push(`<stack name="${xml(layer.name || 'Group')}" visibility="${layer.visible === false ? 'hidden' : 'visible'}" opacity="${layer.opacity ?? 1}" composite-op="${xml(oraCompositeMode(layer.blendMode))}" isolation="${exportsPassThrough(layer) ? 'auto' : 'isolate'}">${build(layer.id as string)}</stack>`);
 			} else if (layer.kind === 'adjustment') {
 				warnings.push(`“${layer.name || layer.adjustment?.type || 'Filter'}” is represented only by the merged preview in ORA`);
 			} else if (layer.data) {
@@ -385,7 +390,7 @@ function writeKra(layers: Layer[], width: number, height: number, rendered: Imag
 			const filename = `layer${++index}`;
 			const common = `name="${xml(layer.name || 'Layer')}" filename="${filename}" visible="${layer.visible === false ? 0 : 1}" opacity="${Math.round((layer.opacity ?? 1) * 255)}" compositeop="${xml(layer.blendMode || 'normal')}"`;
 			if (layer.kind === 'group') {
-				output.push(`<layer ${common} nodetype="grouplayer"><layers>${build(layer.id as string)}</layers></layer>`);
+				output.push(`<layer ${common} nodetype="grouplayer" passthrough="${exportsPassThrough(layer) ? 1 : 0}"><layers>${build(layer.id as string)}</layers></layer>`);
 			} else if (layer.kind === 'adjustment' && layer.adjustment) {
 				const config = kraFilterConfig(layer.adjustment);
 				if (!config) { warnings.push(`“${layer.name || layer.adjustment.type}” is represented only by the merged preview in KRA`); continue; }

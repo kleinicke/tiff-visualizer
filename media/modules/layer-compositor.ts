@@ -1078,9 +1078,82 @@ function compositePrepared(layers: Layer[], canvasWidth: number, canvasHeight: n
 	return { data, width: canvasWidth, height: canvasHeight, channels: outChannels, isFloat, typeMax, stats: { min, max }, coveredCount };
 }
 
-/** Composite an ordered stack (index 0 = bottom), including isolated groups. */
+/** Composite an ordered stack (index 0 = bottom), including isolated and pass-through groups. */
 export function composite(layers: Layer[], canvasWidth: number, canvasHeight: number): CompositeResult {
-	return compositeFlat(materializeGroupSurfaces(layers, canvasWidth, canvasHeight), canvasWidth, canvasHeight);
+	return compositeFlat(materializeGroupSurfaces(resolvePassThroughGroups(layers), canvasWidth, canvasHeight), canvasWidth, canvasHeight);
+}
+
+const PASS_THROUGH_MODES = new Set(['pass through', 'pass-through', 'passthrough']);
+
+/** A group imported as pass-through (PSD, XCF, KRA and OpenRaster "auto" isolation). */
+export function isPassThroughGroup(layer: Layer): boolean {
+	return layer.kind === 'group' && PASS_THROUGH_MODES.has((layer.sourceBlendMode || '').toLowerCase());
+}
+
+/**
+ * Whether a pass-through group composites exactly like its children placed
+ * directly in the parent stack. Opacity below one, a group mask or clipping
+ * across the group boundary need the backdrop-aware form, which stays
+ * approximated by an isolated surface.
+ */
+function flattensPassThrough(group: Layer, next: Layer | undefined, children: Layer[] | undefined): boolean {
+	return isPassThroughGroup(group) && (group.blendMode || 'normal') === 'normal' && (group.opacity ?? 1) >= 1
+		&& group.visible !== false && !group.rasterMask && !group.clipped && !next?.clipped && !children?.[0]?.clipped;
+}
+
+const passThroughMoves = new WeakMap<Layer, { parentId: string | undefined; dx: number; dy: number; layer: Layer }>();
+
+function moveIntoParent(layer: Layer, parentId: string | undefined, dx: number, dy: number): Layer {
+	if ((layer.parentId || undefined) === parentId && !dx && !dy) { return layer; }
+	// Reuse the moved object while the source layer is unchanged, so group and
+	// clipping surface caches (keyed by layer object) keep hitting.
+	const cached = passThroughMoves.get(layer);
+	if (cached && cached.parentId === parentId && cached.dx === dx && cached.dy === dy) { return cached.layer; }
+	const moved: Layer = {
+		...layer, parentId,
+		offsetX: (layer.offsetX || 0) + dx, offsetY: (layer.offsetY || 0) + dy,
+		rasterMask: layer.rasterMask ? {
+			...layer.rasterMask,
+			offsetX: (layer.rasterMask.offsetX ?? layer.offsetX ?? 0) + dx,
+			offsetY: (layer.rasterMask.offsetY ?? layer.offsetY ?? 0) + dy,
+		} : undefined,
+	};
+	passThroughMoves.set(layer, { parentId, dx, dy, layer: moved });
+	return moved;
+}
+
+/**
+ * Replace every pass-through group that can be flattened exactly by its
+ * children, re-parented in its place: their blend modes and adjustments then
+ * act on everything below the group, as they do in the source application.
+ * Group offsets are folded into the moved children. Returns the input array
+ * when the stack has no pass-through group.
+ */
+export function resolvePassThroughGroups(layers: Layer[]): Layer[] {
+	if (!layers.some(isPassThroughGroup)) { return layers; }
+	const childrenOf = new Map<string | undefined, Layer[]>();
+	for (const layer of layers) {
+		const key = layer.parentId || undefined;
+		const siblings = childrenOf.get(key);
+		if (siblings) { siblings.push(layer); } else { childrenOf.set(key, [layer]); }
+	}
+	const output: Layer[] = [];
+	const visit = (sourceParent: string | undefined, targetParent: string | undefined, dx: number, dy: number, ancestors: Set<string>): void => {
+		const siblings = childrenOf.get(sourceParent) || [];
+		for (let index = 0; index < siblings.length; index++) {
+			const node = siblings[index], id = node.id;
+			const expandable = node.kind === 'group' && !!id && !ancestors.has(id);
+			const nextAncestors = expandable ? new Set(ancestors).add(id as string) : ancestors;
+			if (expandable && flattensPassThrough(node, siblings[index + 1], childrenOf.get(id))) {
+				visit(id, targetParent, dx + (node.offsetX || 0), dy + (node.offsetY || 0), nextAncestors);
+				continue;
+			}
+			output.push(moveIntoParent(node, targetParent, dx, dy));
+			if (expandable) { visit(id, id, 0, 0, nextAncestors); }
+		}
+	};
+	visit(undefined, undefined, 0, 0, new Set());
+	return output;
 }
 
 export interface CompositeRegion { x: number; y: number; width: number; height: number }

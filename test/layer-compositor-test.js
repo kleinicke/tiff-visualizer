@@ -17,7 +17,7 @@ async function main() {
 	const {
 		composite, compositeRegion, blendValue, blendDocumentValue, evaluateCurvePoints,
 		isArithmeticMode, centeredOffset, BLEND_MODES, getLayerCompositorCacheStats,
-		resetLayerCompositorCacheStats,
+		resetLayerCompositorCacheStats, resolvePassThroughGroups,
 	} = mod;
 	const { LayerManager } = await import(path.join('..', 'out', 'media', 'modules', 'layer-manager.js').replace(/\\/g, '/'));
 	const { blendModePatch } = await import(path.join('..', 'out', 'media', 'modules', 'layer-panel-model.js').replace(/\\/g, '/'));
@@ -531,6 +531,47 @@ async function main() {
 		const second = composite([group, base, mask], 2, 1);
 		assert.strictEqual(second.coveredCount, 2, 'mask threshold invalidates the isolated group cache');
 		console.log('✅ Mixed group/mask caches invalidate on semantic changes');
+	}
+
+	// Pass-through groups: children blend onto the layers below the group,
+	// exactly as if the group were not there; isolated otherwise.
+	{
+		const rgba = (w, h, f) => { const d = new Uint8Array(w * h * 4); for (let i = 0; i < w * h; i++) { d.set(f(i), i * 4); } return d; };
+		const base = layer({ id: 'pt-base', data: rgba(4, 2, i => [40 + i * 20, 200 - i * 10, 90, 255]), width: 4, height: 2, channels: 4, typeMax: 255 });
+		const shade = (props) => layer({ id: 'pt-shade', data: rgba(2, 2, i => [128, 64 + i * 30, 255, 200]), width: 2, height: 2, channels: 4, typeMax: 255, blendMode: 'multiply', offsetX: 1, ...props });
+		const flat = composite([base, shade({})], 4, 2);
+		const group = (props) => layer({ id: 'pt-group', kind: 'group', width: 4, height: 2, channels: 4, typeMax: 255, sourceBlendMode: 'pass through', ...props });
+		const passThrough = composite([base, group({}), shade({ parentId: 'pt-group' })], 4, 2);
+		assert.deepStrictEqual(Array.from(passThrough.data), Array.from(flat.data), 'a pass-through group composites like its children in the parent stack');
+		const isolated = composite([base, group({ sourceBlendMode: undefined }), shade({ parentId: 'pt-group' })], 4, 2);
+		assert.notDeepStrictEqual(Array.from(isolated.data), Array.from(flat.data), 'an isolated group multiplies against its own transparent backdrop');
+		// Group offsets fold into the moved children, nested pass-through included.
+		const nested = composite([base, group({ offsetX: 1 }), layer({ id: 'pt-inner', kind: 'group', parentId: 'pt-group', width: 4, height: 2, channels: 4, typeMax: 255, sourceBlendMode: 'pass through' }),
+			shade({ parentId: 'pt-inner', offsetX: 0 })], 4, 2);
+		assert.deepStrictEqual(Array.from(nested.data), Array.from(flat.data), 'nested pass-through offsets accumulate');
+		// An adjustment inside a pass-through group affects everything below it.
+		const invert = { type: 'invert' };
+		const adjusted = composite([base, group({}), layer({ id: 'pt-adjust', kind: 'adjustment', adjustment: invert, parentId: 'pt-group', width: 1, height: 1, channels: 4 })], 4, 2);
+		const adjustedFlat = composite([base, layer({ id: 'pt-adjust', kind: 'adjustment', adjustment: invert, width: 1, height: 1, channels: 4 })], 4, 2);
+		assert.deepStrictEqual(Array.from(adjusted.data), Array.from(adjustedFlat.data), 'adjustments in a pass-through group reach the layers below');
+		// Partial opacity, a changed blend mode, hidden groups and clipping keep the isolated surface.
+		for (const props of [{ opacity: 0.5 }, { blendMode: 'screen' }, { visible: false }]) {
+			const stack = [base, group(props), shade({ parentId: 'pt-group' })];
+			assert.ok(resolvePassThroughGroups(stack).some(item => item.id === 'pt-group'), `kept isolated for ${JSON.stringify(props)}`);
+		}
+		const clippedAbove = [base, group({}), shade({ parentId: 'pt-group' }), layer({ id: 'pt-clip', data: rgba(1, 1, () => [0, 0, 0, 255]), width: 1, height: 1, channels: 4, typeMax: 255, clipped: true })];
+		assert.ok(resolvePassThroughGroups(clippedAbove).some(item => item.id === 'pt-group'), 'a layer clipped to the group keeps it isolated');
+		const plain = [base, shade({})];
+		assert.strictEqual(resolvePassThroughGroups(plain), plain, 'stacks without pass-through groups are returned unchanged');
+		// Moved children keep their identity between composites, so caches hit.
+		const stack = [base, group({ offsetX: 1 }), shade({ parentId: 'pt-group' })];
+		assert.strictEqual(resolvePassThroughGroups(stack)[1], resolvePassThroughGroups(stack)[1], 'moved children are reused');
+		// The on-demand region path agrees with the full composite.
+		const region = compositeRegion([base, group({ offsetX: 1 }), shade({ parentId: 'pt-group', offsetX: 0 })], 4, 2, { x: 1, y: 0, width: 3, height: 2 });
+		for (let y = 0; y < 2; y++) for (let x = 0; x < 3; x++) for (let c = 0; c < 4; c++) {
+			assert.ok(approx(region.data[(y * 3 + x) * 4 + c], flat.data[(y * 4 + x + 1) * 4 + c], 1e-4), 'region composite matches');
+		}
+		console.log('✅ Pass-through groups blend their children onto the layers below');
 	}
 
 	console.log('\n🎉 All layer compositor tests passed.\n');
