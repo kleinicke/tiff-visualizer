@@ -2586,7 +2586,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} catch (error) {
 			if (gen !== navigation.generation) return;
 			console.error(`Error handling ${label}:`, error);
-			onImageError();
+			onImageError(`Failed to load ${label}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 

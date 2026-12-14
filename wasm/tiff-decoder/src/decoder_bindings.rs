@@ -1979,6 +1979,16 @@ pub fn remote_tiff_index_values(
     core::remote_tiff_index_values(data, item_bytes, little).map_err(js_error)
 }
 
+/// Standalone lossless JPEG. The core build reports `[external-codec:…]`;
+/// the heavy-codec build decodes it.
+#[wasm_bindgen]
+pub fn decode_jpeg_lossless_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
+    prepare();
+    core::decode_jpeg_lossless_fast(data)
+        .map(Into::into)
+        .map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn decode_sgi_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
     prepare();
