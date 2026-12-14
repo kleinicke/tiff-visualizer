@@ -1451,6 +1451,15 @@ pub fn decode_fits_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
         .map_err(js_error)
 }
 
+/// A FITS cube's plane: `{"indices":{"Axis 3":k,...}}`.
+#[wasm_bindgen]
+pub fn decode_fits_plane(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
+    prepare();
+    core::decode_fits_plane_fast(data, options_json)
+        .map(Into::into)
+        .map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn decode_netcdf_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
     prepare();

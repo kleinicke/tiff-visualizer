@@ -1246,7 +1246,7 @@ function listScientificCases() {
 		});
 	}
 
-	// --- FITS: 3-axis cube (first-plane-only) ------------------------------------
+	// --- FITS: 3-axis cube (plane 0 by default, NAXIS3 as a plane selector) -----
 	{
 		const width = 3, height = 2, depth = 4;
 		const values = Array.from({ length: width * height * depth }, (_, i) => i);
@@ -1258,7 +1258,7 @@ function listScientificCases() {
 			external: false,
 			expectError: false,
 			label: 'FITS 3-axis cube',
-			expectedMeta: { firstPlaneOnly: true, dataLength: width * height },
+			expectedMeta: { firstPlaneOnly: false, dataLength: width * height },
 		});
 	}
 

@@ -3800,6 +3800,31 @@ export function decode_fits_fast(data) {
 }
 
 /**
+ * A FITS cube's plane: `{"indices":{"Axis 3":k,...}}`.
+ * @param {Uint8Array | number[]} data
+ * @param {string} options_json
+ * @returns {DecodedArray}
+ */
+export function decode_fits_plane(data, options_json) {
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.decode_fits_plane(ptr0, len0, ptr1, len1);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return DecodedArray.__wrap(ret[0]);
+}
+
+/**
  * @param {Uint8Array | number[]} data
  * @returns {HdrResult}
  */

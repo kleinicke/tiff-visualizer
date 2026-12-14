@@ -2000,6 +2000,21 @@ pub fn decode_fits_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     Ok(decode_fits_impl(data)?.into())
 }
 
+/// [`decode_fits_fast`] at the cube plane `options_json` selects
+/// (`{"indices":{"Axis 3":k}}`); the metadata lists the cube's axes as
+/// `selectors`.
+///
+/// # Errors
+///
+/// As [`decode_fits_fast`], or unparseable options.
+#[cfg(feature = "fits")]
+pub fn decode_fits_plane_fast(
+    data: &[u8],
+    options_json: &str,
+) -> Result<DecodedArray, DecodeError> {
+    Ok(formats::fits::decode_fits_with(data, options_json)?.into())
+}
+
 /// Decode a classic NetCDF (CDF-1/CDF-2) file as either a regular raster or
 /// an MPAS `nCells` polygon mesh. `options_json` is the JSON-serialized
 /// `NetCdfDecodeOptions` (`{ variableName?, indices? }`).
