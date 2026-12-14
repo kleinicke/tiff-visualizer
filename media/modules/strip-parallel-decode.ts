@@ -1215,9 +1215,36 @@ export async function decodeCompleteTiffStrips(buffer: ArrayBuffer, metadata: Ui
 	const plan = wasm.tiff_float_strip_plan?.(metadata);
 	if (!plan) { return null; }
 	try {
-		const native = nativeTiffRaster(buffer, metadata, plan, wasm.tiff_strip_metadata, started, wasm.swap_sample_bytes);
+		// Page 0 of a multi-image file is copied out, as later pages are.
+		const native = nativeTiffRaster(buffer, metadata, plan, wasm.tiff_strip_metadata, started, wasm.swap_sample_bytes, 0);
 		if (native || !shouldUseParallelTiffPlan(plan, buffer.byteLength)) { return native; }
 		return await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started);
+	} finally { plan.free(); }
+}
+
+/**
+ * One page of a complete multi-image TIFF from that page's own blocks: copied
+ * straight out of the file when it is stored contiguous and uncompressed, or
+ * packed into ranges for the strip pool. The ordinary page decode hands the
+ * decode worker a copy of the whole file, which WebAssembly copies again into
+ * memory that never shrinks, for every page the viewer steps to. Null when the
+ * page has no strip plan or the pool would not pay; the caller then decodes it
+ * the ordinary way.
+ */
+export async function decodeTiffPageStrips(buffer: ArrayBuffer, metadata: Uint8Array, wasm: any, pageIndex: number) {
+	if (typeof wasm?.tiff_float_strip_plan_page !== 'function' || typeof wasm.tiff_strip_metadata_page !== 'function') { return null; }
+	const started = performance.now();
+	let plan: any;
+	try { plan = wasm.tiff_float_strip_plan_page(metadata, pageIndex); } catch { return null; }
+	if (!plan) { return null; }
+	try {
+		const readTags = (bytes: Uint8Array) => wasm.tiff_strip_metadata_page(bytes, pageIndex);
+		const native = nativeTiffRaster(buffer, metadata, plan, readTags, started, wasm.swap_sample_bytes, pageIndex);
+		if (native) { return native; }
+		let encoded = 0;
+		for (const count of plan.counts as Float64Array) { encoded += count; }
+		if (!shouldUseParallelTiffPlan(plan, encoded)) { return null; }
+		return await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started, undefined, undefined, pageIndex);
 	} finally { plan.free(); }
 }
 
@@ -1246,7 +1273,7 @@ export async function tryStripParallelDecode(
 
 async function decodeStripPlan(
 	bytes: Uint8Array, metadata: Uint8Array, wasm: any, plan: any, planStart: number,
-	stream?: TiffImageStream, onDispatched?: () => void,
+	stream?: TiffImageStream, onDispatched?: () => void, pageIndex = 0,
 ): Promise<StripParallelResult | null> {
 	const stripCount: number = plan.strip_count;
 	const width: number = plan.width;
@@ -1280,7 +1307,7 @@ async function decodeStripPlan(
 	const metaStart = performance.now();
 	let meta;
 	try {
-		const tags = wasm.tiff_strip_metadata(metadata);
+		const tags = pageIndex === 0 ? wasm.tiff_strip_metadata(metadata) : wasm.tiff_strip_metadata_page(metadata, pageIndex);
 		try {
 			meta = {
 				photometric_interpretation: tags.photometric_interpretation, page_count: tags.page_count,

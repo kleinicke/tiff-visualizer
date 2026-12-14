@@ -5337,6 +5337,20 @@ export function tiff_float_strip_plan(data) {
 }
 
 /**
+ * `tiff_float_strip_plan` for any zero-based page of a multi-image file.
+ * @param {Uint8Array | number[]} data
+ * @param {number} page_index
+ * @returns {TiffFloatStripPlanJs | undefined}
+ */
+export function tiff_float_strip_plan_page(data, page_index) {
+    const val2 = +page_index;
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.tiff_float_strip_plan_page(ptr0, len0, val2);
+    return ret === 0 ? undefined : TiffFloatStripPlanJs.__wrap(ret);
+}
+
+/**
  * @param {Uint8Array | number[]} data
  * @returns {number}
  */
@@ -5426,6 +5440,23 @@ export function tiff_strip_metadata(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.tiff_strip_metadata(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return TiffStripMetadataJs.__wrap(ret[0]);
+}
+
+/**
+ * `tiff_strip_metadata` with the tags of any zero-based page.
+ * @param {Uint8Array | number[]} data
+ * @param {number} page_index
+ * @returns {TiffStripMetadataJs}
+ */
+export function tiff_strip_metadata_page(data, page_index) {
+    const val2 = +page_index;
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.tiff_strip_metadata_page(ptr0, len0, val2);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
