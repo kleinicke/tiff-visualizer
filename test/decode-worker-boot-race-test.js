@@ -69,6 +69,66 @@ async function main() {
 		delete globalThis.__tiffVisualizerDecoderWarmup;
 	}
 
+	// A decode that copied a large file in asks to be retired once idle: the
+	// worker survives a following request, and is released after a quiet spell.
+	{
+		const posted = [];
+		const terminated = [];
+		let handler = null;
+		const fakeWorker = {
+			postMessage(message) { posted.push(message); }, terminate() { terminated.push(this); },
+			addEventListener() {}, removeEventListener() {},
+			set onmessage(value) { handler = value; }, get onmessage() { return handler; },
+		};
+		globalThis.__tiffVisualizerDecoderWarmup = {
+			bundleName: 'decodeWorker.bundle.js',
+			workerPromise: Promise.resolve({ worker: fakeWorker, blobUrl: 'blob:warm', caps: {} }),
+		};
+		const realFetch = globalThis.fetch;
+		globalThis.fetch = async () => new Response('', { status: 404 });
+		const realSetTimeout = globalThis.setTimeout;
+		const realClearTimeout = globalThis.clearTimeout;
+		const idle = new Map();
+		let nextTimer = 1;
+		globalThis.setTimeout = (callback, ms, ...args) => {
+			if (ms !== 5000) return realSetTimeout(callback, ms, ...args);
+			const handle = { idle: nextTimer++ };
+			idle.set(handle, callback);
+			return handle;
+		};
+		globalThis.clearTimeout = handle => { if (idle.has(handle)) idle.delete(handle); else realClearTimeout(handle); };
+		try {
+			const client = new DecodeWorkerClient('decodeWorker.bundle.js', false);
+			await client.start();
+			const answer = async (extra) => {
+				const decoding = client.decode('npy', new ArrayBuffer(8));
+				const { id } = posted.at(-1);
+				handler({ data: { id, ok: true, result: {}, ...extra } });
+				return decoding;
+			};
+			await answer({ retireWhenIdle: true });
+			assert.equal(idle.size, 1, 'a large input schedules an idle retirement');
+			await answer({ retireWhenIdle: true });
+			assert.equal(idle.size, 1, 'the next request cancels the earlier timer and starts its own');
+			assert.equal(terminated.length, 0, 'stepping through pages keeps the warm worker');
+			await answer({});
+			assert.equal(idle.size, 0, 'a small input cancels the timer and schedules nothing');
+			await answer({ retireWhenIdle: true });
+			const [fire] = idle.values();
+			idle.clear();
+			fire();
+			assert.deepEqual(terminated, [fakeWorker], 'a quiet worker releases its heap');
+			// Let the replacement boot (it fails here: no Worker in Node) settle
+			// before the stubbed fetch is restored.
+			await new Promise(resolve => realSetTimeout(resolve, 50));
+		} finally {
+			globalThis.setTimeout = realSetTimeout;
+			globalThis.clearTimeout = realClearTimeout;
+			globalThis.fetch = realFetch;
+			delete globalThis.__tiffVisualizerDecoderWarmup;
+		}
+	}
+
 	// Concurrent consumers share a single download. A transient failure
 	// should allow a later open, including a host serving a generic MIME type.
 	const { sharedTiffModule } = await import('../out/media/modules/shared-tiff-module.js');
