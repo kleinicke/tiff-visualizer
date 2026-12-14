@@ -110,7 +110,8 @@ exports.run = async () => {
 			assert.ok(diff.length === 0, `decoded data differs from the website golden: ${diff.join('; ')}`);
 			assert.deepEqual([summary.width, summary.height], [golden.rendered.width, golden.rendered.height], 'rendered size differs');
 			const worst = summary.grid.reduce((max, value, i) => Math.max(max, Math.abs(value - golden.rendered.grid[i])), 0);
-			assert.ok(worst <= RENDER_TOLERANCE, `rendered 8x8 block means differ from the golden by ${worst} (limit ${RENDER_TOLERANCE})`);
+			assert.ok(worst <= RENDER_TOLERANCE, `rendered 8x8 block means differ from the golden by ${worst} (limit ${RENDER_TOLERANCE}); `
+				+ `first row RGBA ${JSON.stringify(summary.grid.slice(0, 32))}, golden ${JSON.stringify(golden.rendered.grid.slice(0, 32))}`);
 			console.log(`PASS ${file} (${Date.now() - started} ms)`);
 		} catch (error) {
 			failures.push(file);

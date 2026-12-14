@@ -1166,8 +1166,22 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		scheduleSaveState();
 	}
 
+	/**
+	 * Set while the post-paint measurement invalidation of a newly shown image
+	 * is still queued. Anything that measures before then (an automation
+	 * request arriving right after `ready`) flushes it first, or it would see
+	 * the previous image's calibration and measurement source.
+	 */
+	let measurementInvalidationPending = false;
+	function flushMeasurementInvalidation(): void {
+		if (!measurementInvalidationPending) { return; }
+		measurementInvalidationPending = false;
+		invalidateMeasurementForNewImage();
+	}
+
 	/** Drop measurement caches when the displayed image changes. */
 	function invalidateMeasurementForNewImage(): void {
+		measurementInvalidationPending = false;
 		measurementSourceCache = null;
 		scalarPlaneCache = null;
 		refreshMeasureCalibration();
@@ -2796,10 +2810,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!hasPendingDeferred) {
 			navigation.markReady(navigation.generation);
 			PerfTrace.end();
+			if (!analysisNeededForCommittedFrame) { measurementInvalidationPending = true; }
 			scheduleAfterVisiblePaint(() => {
-				if (!analysisNeededForCommittedFrame) {
-					invalidateMeasurementForNewImage();
-				}
+				flushMeasurementInvalidation();
 				// Metadata/histogram refresh and opening the
 				// dedicated layer controls do not affect the committed base frame.
 				updateHistogramData();
@@ -3793,6 +3806,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						if (performance.now()>deadline) throw new Error('Image is still loading; retry inspection after decoding completes');
 						await new Promise(resolve=>setTimeout(resolve,25));
 					}
+					flushMeasurementInvalidation();
 					const { args } = parseAutomationRequest(message);
 					let result: unknown;
 					if (message.operation === 'display') {
