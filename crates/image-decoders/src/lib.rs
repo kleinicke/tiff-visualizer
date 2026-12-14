@@ -1794,6 +1794,13 @@ pub fn decode_png16_fast(data: &[u8]) -> Result<PngResult, DecodeError> {
     decode_png16_impl(data)
 }
 
+/// [`decode_png16_fast`] that also returns 8-bit greyscale/RGB(A) samples
+/// unchanged, for PNGs a browser decode would colour-manage.
+#[cfg(feature = "png")]
+pub fn decode_png_samples_fast(data: &[u8]) -> Result<PngResult, DecodeError> {
+    formats::png::decode_png_samples_impl(data)
+}
+
 #[cfg(feature = "hdr")]
 pub fn decode_hdr_fast(data: &[u8]) -> Result<HdrResult, DecodeError> {
     decode_hdr_impl(data)

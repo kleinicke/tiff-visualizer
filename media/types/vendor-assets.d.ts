@@ -64,6 +64,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export const decode_pfm_fast: any;
     export const decode_pfm_display_fast: any;
     export const decode_png16_fast: any;
+    export const decode_png_samples_fast: any;
     export const decode_png_low: any;
     export const decode_ppm_fast: any;
     export const decode_ppm_display_fast: any;

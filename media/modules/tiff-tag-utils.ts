@@ -234,6 +234,8 @@ export interface PngChunkMetadata {
 	/** Native readback must account for transparency and animation. */
 	hasTransparency?: boolean;
 	animated?: boolean;
+	/** gAMA, cHRM or iCCP: a browser decode converts the stored samples. */
+	colorManaged?: boolean;
 	/** raw TIFF-structured bytes from the eXIf chunk, if present */
 	exifBlob: Uint8Array | null;
 	/** tEXt/zTXt/iTXt keyword+text pairs */
@@ -270,6 +272,8 @@ export async function parsePngChunks(bytes: Uint8Array): Promise<PngChunkMetadat
 				result.hasTransparency = true;
 			} else if (type === 'acTL') {
 				result.animated = true;
+			} else if (type === 'gAMA' || type === 'cHRM' || type === 'iCCP') {
+				result.colorManaged = true;
 			} else if (type === 'eXIf') {
 				result.exifBlob = chunk;
 			} else if (type === 'tEXt') {
