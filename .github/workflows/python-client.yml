@@ -20,4 +20,6 @@ jobs:
       - run: python -m unittest discover -s packages/python/tests -v
       - run: npx playwright install --with-deps chromium
       - run: IMAGE_VIEWER_PYTHON="$(command -v python)" npx playwright test test/playwright/python-client.spec.ts
+      # The website format matrix through the Python session API.
+      - run: IMAGE_VIEWER_PYTHON="$(command -v python)" npm run test:python:formats
       - run: python -m build packages/python
