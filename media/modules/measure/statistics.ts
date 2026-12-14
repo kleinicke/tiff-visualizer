@@ -182,13 +182,16 @@ export function measureIntensity(
 }
 
 /**
- * Most frequent value, binned at 256 levels like ImageJ's mode. An exact mode
- * is meaningless for float data where no two samples repeat, so the binned
- * definition is both faster and more useful.
+ * Most frequent value. Whole-number samples (integer images, labels, counts)
+ * report the exact most frequent value, as ImageJ does for 8- and 16-bit
+ * images; ties go to the smallest value. Fractional data, where no two
+ * samples need repeat, is binned at 256 levels like ImageJ's float mode.
  */
 function estimateMode(sorted: Float64Array, n: number, min: number, max: number): number {
 	if (n === 0 || !Number.isFinite(min) || !Number.isFinite(max)) { return NaN; }
 	if (max === min) { return min; }
+	const exact = exactIntegerMode(sorted, n);
+	if (exact !== null) { return exact; }
 	const bins = 256;
 	const counts = new Int32Array(bins);
 	const scale = bins / (max - min);
@@ -201,6 +204,18 @@ function estimateMode(sorted: Float64Array, n: number, min: number, max: number)
 	let bestBin = 0;
 	for (let i = 1; i < bins; i++) { if (counts[i] > counts[bestBin]) { bestBin = i; } }
 	return min + (bestBin + 0.5) / scale;
+}
+
+/** The most frequent value of sorted whole numbers, or null if any is fractional. */
+function exactIntegerMode(sorted: Float64Array, n: number): number | null {
+	let best = sorted[0], bestRun = 0, run = 0;
+	for (let i = 0; i < n; i++) {
+		const value = sorted[i];
+		if (!Number.isInteger(value)) { return null; }
+		run = i > 0 && value === sorted[i - 1] ? run + 1 : 1;
+		if (run > bestRun) { bestRun = run; best = value; }
+	}
+	return best;
 }
 
 /**
