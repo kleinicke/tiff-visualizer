@@ -130,15 +130,6 @@ Used for decoding OpenEXR images.
 
 ---
 
-## parse-hdr
-
-Used for decoding Radiance HDR images.
-
-- **Author**: Marcin Ignac
-- **License**: MIT
-
----
-
 ## tga-js
 
 Used for decoding TGA images.
