@@ -88,6 +88,53 @@ test('large raw NIfTI transfers only the header and selected plane', async ({ pa
   }
   const requests = await page.evaluate(() => (window as any).__numpyRequests);
   expect(requests).toEqual([0,8,24].flatMap(delta => [
-    { bytes: 352, offsets: [0] }, { bytes: 360, offsets: [0, offset + delta] },
+    { bytes: 544, offsets: [0] }, { bytes: 552, offsets: [0, offset + delta] },
   ]));
+});
+
+for (const big of [false, true]) {
+  test(`NIfTI-2 ${big ? 'big' : 'little'}-endian navigates scaled Z and T planes`, async ({ page }) => {
+    const { fixture2 } = require('../lib/nifti-fixtures.cjs');
+    await page.goto('/');
+    await page.locator('#web-file-input').setInputFiles({ name: 'volume2.nii', mimeType: 'application/octet-stream', buffer: fixture2(big) });
+    await expect.poll(() => pixel(page)).toEqual([-1]);
+    const overlay = page.locator('.dataset-overlay');
+    const z = overlay.locator('[data-axis="Z"] input[type=range]');
+    const t = overlay.locator('[data-axis="T"] input[type=range]');
+    await z.fill('1'); await z.dispatchEvent('input');
+    await expect.poll(() => pixel(page)).toEqual([7]);
+    await t.fill('1'); await t.dispatchEvent('input');
+    await expect.poll(() => pixel(page)).toEqual([23]);
+  });
+}
+
+for (const alpha of [false, true]) {
+  test(`NIfTI ${alpha ? 'RGBA32' : 'RGB24'} voxels open as colour`, async ({ page }) => {
+    const { rgbFixture } = require('../lib/nifti-fixtures.cjs');
+    await page.goto('/');
+    await page.locator('#web-file-input').setInputFiles({ name: 'colour.nii', mimeType: 'application/octet-stream', buffer: rgbFixture(alpha) });
+    await expect.poll(() => pixel(page)).toEqual(alpha ? [10, 20, 30, 40] : [10, 20, 30]);
+  });
+}
+
+test('large raw NIfTI-2 reads planes through the ranged path', async ({ page }, testInfo) => {
+  const { fixture2 } = require('../lib/nifti-fixtures.cjs');
+  const { open } = await import('node:fs/promises');
+  const path = testInfo.outputPath('large2.nii');
+  const source = fixture2(false);
+  const offset = 16 * 1024 * 1024;
+  source.writeBigInt64LE(BigInt(offset), 168);
+  const file = await open(path, 'w');
+  try {
+    await file.write(source, 0, 544, 0);
+    await file.write(source, 544, 32, offset);
+  } finally { await file.close(); }
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles(path);
+  await expect.poll(() => pixel(page)).toEqual([-1]);
+  const slider = page.locator('.dataset-overlay [data-axis="T"] input[type=range]');
+  await slider.fill('1');
+  await expect.poll(() => pixel(page)).toEqual([15]);
+  const requests = await page.evaluate(() => (window as any).__numpyRequests);
+  expect(requests.every((r: any) => r.bytes <= 552)).toBe(true);
 });

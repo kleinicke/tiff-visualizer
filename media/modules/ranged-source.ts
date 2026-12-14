@@ -74,7 +74,9 @@ export class RangedFile {
 	static async openArray(src: string, format: 'npy' | 'nifti', signal?: AbortSignal): Promise<RangedFile | null> {
 		const { source, header } = selectedFile(src) || {};
 		const minimum = format === 'npy' ? NPY_RANGE_MIN_BYTES : 8 * 1024 * 1024;
-		const length = format === 'npy' ? 4096 : 352;
+		// 544 covers a NIfTI-2 header (540 bytes plus the extension flag), so
+		// neither version needs a second read for its header.
+		const length = format === 'npy' ? 4096 : 544;
 		if (source && source.size < minimum) { return null; }
 		const { bytes, total } = source
 			? { bytes: header && header.length >= length ? header.subarray(0, length) : await source.read(0, length, signal), total: source.size }
