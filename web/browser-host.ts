@@ -78,7 +78,48 @@ const POINT_CLOUD_FORMATS = new Set([
   'pfm', 'npy', 'npy-float', 'npy-uint', 'png',
 ]);
 const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, NIfTI-1, PNG, JPEG, WebP, AVIF, HDR, JPEG XL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM/PGM/PBM, FITS, DICOM, classic NetCDF, CZI, ND2, LIF, SDT, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
-const formatSettings = new Map<string, ViewerSettings>();
+// The JetBrains host injects its session state into the page: each editor runs
+// on its own loopback origin, so localStorage would start empty every time.
+const ideInitialState: { document?: any; formats?: Record<string, ViewerSettings> } | null =
+  embeddedIde ? ((window as any).__scientificIdeState || {}) : null;
+const formatSettings = new Map<string, ViewerSettings>(
+  Object.entries(ideInitialState?.formats || {}).filter(([, value]) => value && typeof value === 'object'),
+);
+const ideSaveTimers = new Map<'document' | 'formats', number>();
+
+/** Saves to the JetBrains session (debounced); the website keeps its own storage. */
+function saveIdeState(target: 'document' | 'formats'): void {
+  if (!embeddedIde) return;
+  window.clearTimeout(ideSaveTimers.get(target));
+  ideSaveTimers.set(target, window.setTimeout(() => flushIdeState(target), 250));
+}
+
+function flushIdeState(target: 'document' | 'formats', keepalive = false): void {
+  ideSaveTimers.delete(target);
+  let body: string;
+  if (target === 'document') {
+    body = JSON.stringify(state || {});
+  } else {
+    // Settings are per format; the file-specific source fields are not.
+    const formats: Record<string, ViewerSettings> = {};
+    for (const [format, settings] of formatSettings) {
+      if (!format) continue;
+      const { resourceUri: _resourceUri, src: _src, ...shared } = settings;
+      formats[format] = shared;
+    }
+    body = JSON.stringify(formats);
+  }
+  void fetch(`../state/${target}`, { method: 'PUT', body, keepalive }).catch(() => undefined);
+}
+
+if (embeddedIde) {
+  window.addEventListener('pagehide', () => {
+    for (const target of [...ideSaveTimers.keys()]) {
+      window.clearTimeout(ideSaveTimers.get(target));
+      flushIdeState(target, true);
+    }
+  });
+}
 let files: BrowserFileEntry[] = [];
 let urlHistory = normalizeUrlHistory(readJson(STORAGE_URL_HISTORY));
 const urlHistoryCursor = new UrlHistoryCursor(urlHistory);
@@ -86,7 +127,7 @@ let fileIndex = 0;
 let showingOverview = true;
 let currentFormat = '';
 let copiedPosition: any = null;
-let state: any = readJson(STORAGE_STATE) || {};
+let state: any = (ideInitialState ? ideInitialState.document : readJson(STORAGE_STATE)) || {};
 let showScaleBar = true;
 let currentSettings = baseSettings();
 let pendingImportKind: 'imagej' | 'sidecar' = 'sidecar';
@@ -364,6 +405,7 @@ function sendCurrentSettings(reason: string): void {
     currentSettings.src = files[fileIndex].url;
   }
   formatSettings.set(currentFormat, structuredClone(currentSettings));
+  saveIdeState('formats');
   sendToViewer({ type: 'updateSettings', settings: currentSettings, reason });
   syncStatusBar();
 }
@@ -1118,7 +1160,8 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
   },
   setState(nextState: any) {
     state = nextState || {};
-    try { localStorage.setItem(STORAGE_STATE, JSON.stringify(state)); } catch { /* storage unavailable */ }
+    if (embeddedIde) saveIdeState('document');
+    else try { localStorage.setItem(STORAGE_STATE, JSON.stringify(state)); } catch { /* storage unavailable */ }
     return state;
   },
   getState() {
