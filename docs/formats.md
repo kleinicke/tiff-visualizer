@@ -249,7 +249,7 @@ holds, let you pick one, then treat it as an image with extra dimensions.
   **Open Folder as DICOM Dataset** for extensionless studies; the viewer reads
   headers rather than filenames, groups by series, drops duplicate SOP
   instances, and orders slices spatially. The website offers the same as
-  **More → Open DICOM folder…**.
+  **More → Open DICOM folder…** or drop the folder on the page.
 - **NetCDF** — classic (v3) format. Regular X/Y variables render as rasters;
   MPAS `nCells` fields render on their unstructured cell polygons in an
   equirectangular mesh view.

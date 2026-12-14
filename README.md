@@ -37,7 +37,7 @@ NetCDF-4/HDF5, multi-file CZI sets, compressed ND2 frames and legacy (pre-2012) 
 
 Images above roughly 268 megapixels (for example 20480x20480) decode correctly and their pixel values, metadata and statistics remain fully available, but cannot be displayed: a browser canvas cannot exceed 2^28 pixels. Tiled rendering for images that large is planned.
 Small synthetic files for manual checks live in `test-samples/scientific/`.
-Extensionless DICOM studies can be opened with **Scientific Image Visualizer: Open Folder as DICOM Dataset**. The viewer scans technical headers, groups images by series, removes duplicate SOP instances, and orders slices spatially. On the website, use **More → Open DICOM folder…**; files are read locally.
+Extensionless DICOM studies can be opened with **Scientific Image Visualizer: Open Folder as DICOM Dataset**. The viewer scans technical headers, groups images by series, removes duplicate SOP instances, and orders slices spatially. On the website, use **More → Open DICOM folder…** or drop the folder on the page; files are read locally. A dropped folder without DICOM images opens its images as tabs.
 
 ## Features
 

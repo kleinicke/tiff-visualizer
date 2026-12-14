@@ -1,4 +1,5 @@
 import { isNpyStack } from '../media/modules/npy-header.js';
+import { extensionOf, resolveFormat } from '../media/modules/format-registry.js';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
 import { startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
@@ -760,10 +761,17 @@ async function openSelectedFile(): Promise<void> {
  * slices with the shared builder, and show the folder as a single tab.
  * Members stay local blob: URLs and decode only when their plane is shown.
  */
-async function openDicomFolder(selected: File[]): Promise<void> {
+/** Paths of files read from a dropped folder; picked folders carry `webkitRelativePath`. */
+const droppedPaths = new WeakMap<File, string>();
+function folderPath(file: File): string {
+  return droppedPaths.get(file) || file.webkitRelativePath || file.name;
+}
+
+/** Returns false when the folder holds no DICOM images, without reporting it. */
+async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promise<boolean> {
   const candidates = selected.filter(file => file.size > 132);
-  if (candidates.length === 0) { showToast('The selected folder contains no files.'); return; }
-  const folderName = (candidates[0].webkitRelativePath || candidates[0].name).split('/')[0] || 'DICOM folder';
+  if (candidates.length === 0) { if (!quietWhenEmpty) showToast('The selected folder contains no files.'); return false; }
+  const folderName = folderPath(candidates[0]).split('/')[0] || 'DICOM folder';
   showToast(`Scanning ${candidates.length} files for DICOM images…`);
   const images: (DicomFolderImage & { file: File })[] = [];
   let next = 0;
@@ -772,19 +780,20 @@ async function openDicomFolder(selected: File[]): Promise<void> {
       const file = candidates[next++];
       try {
         const header = parseDicomImageHeader(new Uint8Array(await file.arrayBuffer()));
-        const relativePath = file.webkitRelativePath || file.name;
+        const relativePath = folderPath(file);
         if (header?.hasPixelData) images.push({ resourceUri: relativePath, path: relativePath, header, file });
       } catch {
         // Mixed-content folders are expected; other files are ignored.
       }
     }
   }));
+  if (images.length === 0 && quietWhenEmpty) return false;
   let manifest;
   try {
     manifest = buildDicomManifest(images, folderName, folderName);
   } catch (error) {
     showToast(error instanceof Error ? error.message : String(error));
-    return;
+    return true;
   }
   const urls = new Map(images.map(image => [image.resourceUri, URL.createObjectURL(image.file)]));
   const dataset: BrowserDatasetManifest = {
@@ -813,6 +822,55 @@ async function openDicomFolder(selected: File[]): Promise<void> {
   switchTo(files.length - 1, false, true);
   const planeCount = dataset.series.reduce((total, series) => total + series.planes.length, 0);
   showToast(`Opened ${dataset.series.length} series (${planeCount} planes) from ${folderName}.`);
+  return true;
+}
+
+/** Every file below the dropped folders, with its path from the dropped folder. */
+async function readDroppedFolders(entries: FileSystemDirectoryEntry[], limit = 10_000): Promise<File[]> {
+  const files: File[] = [];
+  const walk = async (directory: FileSystemDirectoryEntry, prefix: string): Promise<void> => {
+    const reader = directory.createReader();
+    for (;;) {
+      // readEntries returns the listing in batches until it answers empty.
+      const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+      if (batch.length === 0) return;
+      for (const entry of batch) {
+        if (files.length >= limit || entry.name.startsWith('.')) continue;
+        const path = `${prefix}/${entry.name}`;
+        if (entry.isDirectory) {
+          await walk(entry as FileSystemDirectoryEntry, path);
+        } else {
+          const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject));
+          droppedPaths.set(file, path);
+          files.push(file);
+        }
+      }
+    }
+  };
+  for (const entry of entries) await walk(entry, entry.name);
+  return files;
+}
+
+/** A dropped folder opens as a DICOM dataset when it holds one, else its images open as tabs. */
+async function openDrop(transfer: DataTransfer | null): Promise<void> {
+  if (!transfer) return;
+  const entries = Array.from(transfer.items || []).map(item => item.webkitGetAsEntry?.() ?? null);
+  const folders = entries.filter((entry): entry is FileSystemDirectoryEntry => !!entry?.isDirectory);
+  const plainFiles = Array.from(transfer.files).filter((_, index) => !entries[index]?.isDirectory);
+  if (folders.length === 0) { await openFiles(plainFiles); return; }
+  let contents: File[];
+  try {
+    contents = await readDroppedFolders(folders);
+  } catch {
+    showToast('The browser could not read the dropped folder.');
+    return;
+  }
+  if (folders.length === 1 && plainFiles.length === 0 && await openDicomFolder(contents, true)) return;
+  // Extensionless names are left out here: inside a folder they are rarely images.
+  const images = [...plainFiles, ...contents].filter(file =>
+    extensionOf(file.name) !== '' && resolveFormat(file.name) !== null);
+  if (images.length === 0) { showToast('The dropped folder contains no supported images.'); return; }
+  await openFiles(images);
 }
 
 /** Plain-text summary for the clipboard, like the extension's image information. */
@@ -1622,7 +1680,7 @@ document.addEventListener('DOMContentLoaded', () => {
     event.preventDefault();
     dragDepth = 0;
     document.body.classList.remove('web-drag-active');
-    openFiles(Array.from(event.dataTransfer?.files || []));
+    void openDrop(event.dataTransfer);
   });
   syncStatusBar();
 });
