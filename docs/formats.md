@@ -226,7 +226,9 @@ Axis numbers refer to the original NumPy shape and slice indices start at zero.
 
 C-order and Fortran-order arrays, little/big-endian samples, and NPY versions
 1–3 are supported. Numeric dtypes include `f2 f4 f8`, `u1 u2 u4 u8`,
-`i1 i2 i4 i8`, and booleans. Scalars and vectors are displayed as a single pixel
+`i1 i2 i4 i8`, booleans, and complex `c8 c16`. A complex array adds a
+**Component** dropdown to show its magnitude, real part, imaginary part or phase
+(in radians). Scalars and vectors are displayed as a single pixel
 or row. Unsupported object/string/structured arrays are skipped during image
 selection; their names and reasons remain in array metadata. Pickle is never
 executed. Image-sized members are preferred over small calibration matrices.

@@ -380,6 +380,13 @@ pub(crate) fn decode_npy_single(
         .map(|s| parse_int_js(s).unwrap_or(0))
         .collect();
 
+    if dtype.ends_with("c8") || dtype.ends_with("c16") {
+        // Read as integers these would be garbage; the dataset decoder offers
+        // magnitude, real, imaginary and phase views.
+        return Err(DecodeError::new(
+            "Complex NPY arrays open through the NumPy dataset decoder",
+        ));
+    }
     let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) =
         numeric_info_from_dtype(&dtype);
 
