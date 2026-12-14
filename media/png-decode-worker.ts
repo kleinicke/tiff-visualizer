@@ -38,7 +38,11 @@ let wasmReady = false;
 		const result = decodePngSamples(buffer, packed ? decode_png_low : decode_png16_fast, packed, 'worker');
 		const transferables: ArrayBuffer[] = [];
 		if (result.decodedData?.buffer instanceof ArrayBuffer) transferables.push(result.decodedData.buffer);
-		(self as any).postMessage({ id, ok: true, result }, transferables);
+		// As in decode-worker.ts: the WebAssembly heap grew to hold the file and
+		// its samples and never shrinks, so after a large image the client
+		// replaces this worker instead of keeping that heap for the session.
+		const retireWorker = transferables.some(item => item.byteLength >= 64 * 1024 * 1024);
+		(self as any).postMessage({ id, ok: true, result, retireWorker }, transferables);
 	} catch (error) {
 		(self as any).postMessage({ id, ok: false, error: String((error as Error)?.message || error), buffer }, [buffer]);
 	}
