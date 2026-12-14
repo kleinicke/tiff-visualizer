@@ -63,11 +63,16 @@ export class ImageNavigation<Metadata> {
   /** Keep worker source caches and renderers while scrubbing the same dataset. */
   changePlane(): number { this.candidate = null; return this.begin(false); }
   changeLevel(): number { this.candidate = null; return this.begin(true); }
+  /**
+   * The candidate serves only the open that made it one. On a miss it is
+   * released, so viewing a third file does not keep the first one's decoded
+   * samples alive beside the previous file's until the next switch.
+   */
   restore(key: string): CachedImage<Metadata> | null {
     const cached = this.candidate;
+    this.candidate = null;
     if (!cached || cached.cacheKey !== key) return null;
     cached.snapshot.restore();
-    this.candidate = null;
     return cached;
   }
   clear(): void {

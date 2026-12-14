@@ -910,7 +910,7 @@ async function answerCellBrowse(requestId: number): Promise<void> {
   const file = await new Promise<File | null>(resolve => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.parquet,.tif,.tiff,.csv,.tsv';
+    input.accept = '.parquet,.tif,.tiff,.geotiff,.csv,.tsv';
     input.addEventListener('change', () => resolve(input.files?.[0] ?? null), { once: true });
     input.addEventListener('cancel', () => resolve(null), { once: true });
     input.click();
@@ -1076,7 +1076,7 @@ async function openUrl(rawUrl: string): Promise<void> {
     window.clearTimeout(probeTimeout);
   }
 
-  const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf)$/i.test(parsed.pathname);
+  const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf|geotiff)$/i.test(parsed.pathname);
   if (supportsRanges !== false && (detected?.hint === 'tiff' || (!detected && suffixSaysTiff))) {
     showToast(`Opening ${name}…`);
     openEntries([{

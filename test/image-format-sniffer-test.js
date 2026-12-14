@@ -45,6 +45,7 @@ async function main() {
 	const tiff = sniffImageFormat(bytes(0x49, 0x49, 0x2a, 0x00));
 	assert.equal(filenameForDetectedFormat('download', tiff), 'download.tif');
 	assert.equal(filenameForDetectedFormat('scene.TIFF', tiff), 'scene.TIFF');
+	assert.equal(filenameForDetectedFormat('dem.geotiff', tiff), 'dem.geotiff');
 	assert.equal(filenameForDetectedFormat('misleading.jpg', tiff), 'misleading.jpg.tif');
 
 	const response = new Response(new Uint8Array(20_000).fill(7));

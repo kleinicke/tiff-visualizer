@@ -143,6 +143,7 @@ declare module '*/wasm/codec-wasm.js' {
 	export const remote_tiff_index_values: any;
     export const decode_dicom_fast: any;
     export const decode_jpeg2000_fast: any;
+    export const decode_jpeg_lossless_fast: any;
     export const decode_czi_fast: any;
     export const czi_layout: any;
     export const decode_npy_ranged: any;

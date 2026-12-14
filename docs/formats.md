@@ -17,15 +17,16 @@
 | SDT | No | Yes | No | Yes | uint16/uint32/float64 source histograms; intensity, mean-arrival, and raw time-bin views |
 | HDR | No | No | No | Yes | Radiance RGBE, decoded to float32 |
 | PFM | No | No | No | Yes | Portable Float Map |
-| PPM / PGM / PBM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit |
+| PPM / PGM / PBM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha |
 | SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`) | Yes | Yes | No | No | Uncompressed and RLE; grayscale, grayscale-alpha, RGB and RGBA. Obsolete colormap modes are unsupported. |
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGBA |
 | JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit |
+| Lossless JPEG (`.jpg`, greyscale) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit); arithmetic-coded, hierarchical and 12-bit lossy JPEG report an error instead of a blank image |
 | JPEG XL (`.jxl`) | Yes | Yes | No | Yes | Decoded in Rust; 8/16-bit and float, greyscale or RGB(A) |
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf exr pfm npy npz nii nii.gz ppm pgm pbm hdr tga rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf geotiff exr pfm npy npz nii nii.gz ppm pgm pbm pam hdr tga rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc fits fit fts dcm dicom nc cdf czi nd2 lif sdt ora
 kra psd psb xcf afphoto af` open automatically, as do
 `png jpeg jpg bmp ico webp avif`. If another extension or an earlier choice
@@ -135,7 +136,7 @@ samples would produce a plausible-looking wrong picture.
 ### GeoTIFF
 
 A GeoTIFF is an ordinary TIFF carrying a few extra tags, so these files open
-like any other TIFF — what changes is what the viewer can tell you about them.
+like any other TIFF (the `.geotiff` suffix included) — what changes is what the viewer can tell you about them.
 
 The GeoKeyDirectory (34735, with values indirected through 34736 and 34737) is
 unpacked into named keys, so the metadata panel shows
@@ -301,11 +302,13 @@ holds, let you pick one, then treat it as an image with extra dimensions.
 
 See [datasets](./datasets.md) for navigation.
 
-### HDR, PFM, PPM/PGM/PBM
+### HDR, PFM, PPM/PGM/PBM/PAM
 
 Small, plain formats with no surprises. HDR is Radiance RGBE expanded to
 float32. PFM is float32 with the scale-sign endianness convention. The NetPBM
-family supports both binary and ASCII variants.
+family supports both binary and ASCII variants. PAM (`P7`) reads 1 to 4
+samples per pixel, 8- or 16-bit: greyscale, greyscale with alpha, RGB and RGBA.
+Its `BLACKANDWHITE` maps keep 1 as white, unlike PBM.
 
 ### PNG, JPEG and the browser formats
 

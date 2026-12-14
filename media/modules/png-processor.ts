@@ -9,6 +9,7 @@ import { findJpegExifBlob, parsePngChunks, TagEntry } from './tiff-tag-utils.js'
 import { DeferredRenderOptions } from './types.js';
 import { decodePngSamples } from './wasm-decoders.js';
 import { loadUpng } from './lazy-vendor-loader.js';
+import { JPEG_HEAD_BYTES, jpegProcess, readResourceHead, type JpegProcess } from './jpeg-process.js';
 
 interface RawImageData {
     width: number;
@@ -149,6 +150,12 @@ export class PngProcessor {
 
         this._lastAllTags = [];
         if (isJpeg) {
+            // Only the frame header is read here: a cancelled prefix read, so
+            // the native decode below still gets the resource to itself.
+            const head = await readResourceHead(src, JPEG_HEAD_BYTES, loadSignal);
+            loadSignal?.throwIfAborted();
+            const process = jpegProcess(head);
+            if (process.kind !== 'native') { return this._loadNonNativeJpeg(src, process); }
             // Give the visible native decode first access to the resource.
             // Starting an independent full-file Exif fetch first made the two
             // reads contend and delayed first paint for large JPEGs.
@@ -158,6 +165,9 @@ export class PngProcessor {
         }
 
         // For PNG files, detect bit depth and choose appropriate loader
+        // A JPEG the browser cannot draw must report its own error: falling
+        // back to the native path below would show the same empty canvas.
+        let nonNativeJpeg = false;
         try {
             // Invalidate stats cache for new image
             this._cachedStats = undefined;
@@ -169,6 +179,11 @@ export class PngProcessor {
             // from the resident bytes and reuse them for embedded metadata.
             const bytes = new Uint8Array(arrayBuffer);
             if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+                const process = jpegProcess(bytes.subarray(0, JPEG_HEAD_BYTES));
+                if (process.kind !== 'native') {
+                    nonNativeJpeg = true;
+                    return await this._loadNonNativeJpeg(src, process, arrayBuffer);
+                }
                 const exif = findJpegExifBlob(bytes);
                 if (exif) this._scheduleEmbeddedExifTags(exif.slice(), loadSignal, false);
                 return this._processWithNativeAPI(src, { isJpeg: true, encodedBytes: arrayBuffer });
@@ -331,10 +346,62 @@ export class PngProcessor {
             return { canvas, imageData };
         } catch (error) {
             loadSignal?.throwIfAborted();
-            if ((error as Error)?.name === 'AbortError') throw error;
+            if ((error as Error)?.name === 'AbortError' || nonNativeJpeg) throw error;
             console.error('PNG processing failed, falling back to browser Image API:', error);
             return this._processWithNativeAPI(src);
         }
+    }
+
+    /**
+     * A JPEG coding process browsers cannot decode. Lossless greyscale JPEG
+     * (process 14, as scientific cameras and DICOM use) decodes in the Rust
+     * heavy-codec module with its true precision, so a 12-bit image keeps
+     * 4095 as its type maximum; the other processes fail by name.
+     */
+    async _loadNonNativeJpeg(
+        src: string,
+        process: Exclude<JpegProcess, { kind: 'native' }>,
+        encoded?: ArrayBuffer,
+    ): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData | null }> {
+        if (process.kind === 'unsupported') {
+            throw new Error(`This JPEG uses ${process.description}, which browsers cannot decode.`);
+        }
+        const loadSignal = this.loadSignal;
+        this._cachedStats = undefined;
+        this._cachedStatsRgb24Mode = false;
+        const arrayBuffer = encoded ?? await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'jpeg-lossless');
+        loadSignal?.throwIfAborted();
+        const { initCodecDecoder } = await import('./codec-wasm-wrapper.js');
+        const wasm = await initCodecDecoder();
+        loadSignal?.throwIfAborted();
+        const startedAt = performance.now();
+        const result = wasm.decode_jpeg_lossless_fast(new Uint8Array(arrayBuffer));
+        let samples: Uint16Array;
+        let width: number, height: number, bits: number, typeMax: number;
+        try {
+            width = result.width;
+            height = result.height;
+            bits = result.bits_per_sample;
+            typeMax = result.type_max;
+            samples = result.take_data_as_u16();
+        } finally {
+            result.free?.();
+        }
+        PerfTrace.detail('jpeg-lossless-decode', performance.now() - startedAt);
+        this._lastRaw = {
+            width, height, data: samples, channels: 1, bitDepth: 16, maxValue: typeMax, isRgbaFormat: false,
+        };
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        this._postFormatInfo(width, height, 1, bits, 'Lossless JPEG');
+        if (this._isInitialLoad) {
+            this._pendingRenderData = true;
+            return { canvas, imageData: new ImageData(1, 1) };
+        }
+        const imageData = this._renderToImageData();
+        this.vscode.postMessage({ type: 'refresh-status' });
+        return { canvas, imageData };
     }
 
     /**

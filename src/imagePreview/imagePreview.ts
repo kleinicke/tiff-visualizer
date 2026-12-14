@@ -1293,12 +1293,12 @@ export class ImagePreview extends MediaPreview {
 		const lower = this.resource.path.toLowerCase();
 		const formatHint = this._manager.getResourceFormatHint(this.resource);
 		const isTiff = formatHint
-			? /^(?:tiff|tif|tf2|tf8|btf)$/i.test(formatHint)
-			: /\.(?:tif|tiff|tf2|tf8|btf)$/.test(lower);
+			? /^(?:tiff|tif|tf2|tf8|btf|geotiff)$/i.test(formatHint)
+			: /\.(?:tif|tiff|tf2|tf8|btf|geotiff)$/.test(lower);
 		const remoteTiffUrl = isTiff && /^(?:https?)$/.test(this.resource.scheme)
 			? this.resource.toString()
 			: undefined;
-		const isPpm = lower.endsWith('.ppm') || lower.endsWith('.pgm') || lower.endsWith('.pbm');
+		const isPpm = lower.endsWith('.ppm') || lower.endsWith('.pgm') || lower.endsWith('.pbm') || lower.endsWith('.pam');
 		const isPng = lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg');
 		const isPfm = lower.endsWith('.pfm');
 		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower);
@@ -1982,15 +1982,15 @@ export class ImagePreview extends MediaPreview {
 		const lower = resource.path.toLowerCase();
 		const formatHint = this._manager.getResourceFormatHint(resource);
 		const isTiff = formatHint
-			? /^(?:tiff|tif|tf2|tf8|btf)$/i.test(formatHint)
-			: /\.(?:tif|tiff|tf2|tf8|btf)$/.test(lower);
+			? /^(?:tiff|tif|tf2|tf8|btf|geotiff)$/i.test(formatHint)
+			: /\.(?:tif|tiff|tf2|tf8|btf|geotiff)$/.test(lower);
 		if (isTiff) {
 			// Remote TIFFs are read in ranges.
 			return !/^(?:https?)$/.test(resource.scheme);
 		}
 		// Raw NIfTI, CZI, ND2 and LIF are absent: the page reads only the parts of them a
 		// plane needs (czi-source.ts, ranged-source.ts), never the whole file.
-		return /\.(?:ppm|pgm|pbm|pfm|npy|npz|nii\.gz|exr|hdr|tga)$/.test(lower)
+		return /\.(?:ppm|pgm|pbm|pam|pfm|npy|npz|nii\.gz|exr|hdr|tga)$/.test(lower)
 			|| /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|dcm|dicom|nc|cdf|sdt)$/.test(lower)
 			|| /\.(?:jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc)$/.test(lower)
 			|| /\.(?:ora|kra|psd|psb|xcf|afphoto|af)$/.test(lower);

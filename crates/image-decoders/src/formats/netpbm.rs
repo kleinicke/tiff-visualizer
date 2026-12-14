@@ -1,4 +1,5 @@
-//! NetPBM (PBM/PGM/PPM) decoder — ASCII (P1/P2/P3) and binary (P4/P5/P6).
+//! NetPBM (PBM/PGM/PPM) decoder — ASCII (P1/P2/P3) and binary (P4/P5/P6),
+//! plus the PAM (P7) arbitrary-map variant with its keyword header.
 //!
 //! Bit-exact port of `PpmProcessor._parsePpm` in
 //! `media/modules/ppm-processor.ts`. Two deliberately separate header
@@ -102,6 +103,9 @@ pub(crate) fn decode_ppm_impl(
     let mut offset = 0usize;
 
     let magic = read_token(data, &mut offset);
+    if magic == "P7" {
+        return decode_pam(data, offset, compute_stats);
+    }
     if !matches!(magic.as_str(), "P1" | "P2" | "P3" | "P4" | "P5" | "P6") {
         return Err(DecodeError::new(format!(
             "Invalid PPM/PGM/PBM magic number: {}",
@@ -276,6 +280,129 @@ pub(crate) fn decode_ppm_impl(
         },
         sample_kind: if use16bit { 2 } else { 1 },
         format_label: format.to_string(),
+        metadata_json: "{}".to_string(),
+        data_f32: Vec::new(),
+        data_u8,
+        data_u16,
+        source_data_offset: 0,
+        can_reuse_source: false,
+        data_min: 0.0,
+        data_max: 0.0,
+        non_finite_count: 0.0,
+        valid_count: 0.0,
+    }
+    .maybe_finalize_stats(compute_stats))
+}
+
+/// PAM (P7): `KEY value` header lines ending in `ENDHDR`, then a binary
+/// raster of `DEPTH` samples per pixel, big-endian when `MAXVAL > 255`.
+///
+/// The tuple type names the channels. Depth 2 and 4 carry alpha (the
+/// `*_ALPHA` types) and are returned as gray+alpha and RGBA, which the
+/// renderer composites; `BLACKANDWHITE` is a 0/1 map where 1 is white,
+/// unlike PBM's inverted bits, so its samples are kept as they are. An
+/// unknown tuple type with depth 1 to 4 is read by depth.
+fn decode_pam(
+    data: &[u8],
+    mut offset: usize,
+    compute_stats: bool,
+) -> Result<DecodedArray, DecodeError> {
+    let header_error = |message: &str| DecodeError::new(format!("Invalid PAM header: {message}"));
+    let (mut width, mut height, mut depth, mut maxval) = (None, None, None, None);
+    let mut tuple_type = String::new();
+    loop {
+        if offset >= data.len() {
+            return Err(header_error("missing ENDHDR"));
+        }
+        let line_end = data[offset..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(data.len(), |p| offset + p);
+        let line = std::str::from_utf8(&data[offset..line_end])
+            .map_err(|_| header_error("header is not text"))?
+            .trim();
+        offset = (line_end + 1).min(data.len());
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let value = value.trim();
+        let number = || {
+            value.parse::<u64>().map_err(|_| {
+                header_error(&format!("{key} must be a whole number, got \"{value}\""))
+            })
+        };
+        match key {
+            "ENDHDR" => break,
+            "WIDTH" => width = Some(number()?),
+            "HEIGHT" => height = Some(number()?),
+            "DEPTH" => depth = Some(number()?),
+            "MAXVAL" => maxval = Some(number()?),
+            "TUPLTYPE" => {
+                if !tuple_type.is_empty() {
+                    tuple_type.push(' ');
+                }
+                tuple_type.push_str(value);
+            }
+            _ => return Err(header_error(&format!("unknown keyword {key}"))),
+        }
+    }
+    let missing = |name: &str| header_error(&format!("{name} is missing"));
+    let width = width.ok_or_else(|| missing("WIDTH"))?;
+    let height = height.ok_or_else(|| missing("HEIGHT"))?;
+    let depth = depth.ok_or_else(|| missing("DEPTH"))?;
+    let maxval = maxval.ok_or_else(|| missing("MAXVAL"))?;
+    if width == 0 || height == 0 || depth == 0 || !(1..=65535).contains(&maxval) {
+        return Err(DecodeError::new("Invalid PAM dimensions, depth or maxval"));
+    }
+    if depth > 4 {
+        return Err(DecodeError::new(format!(
+            "PAM with DEPTH {depth} is not supported; only 1 to 4 samples per pixel (grayscale, RGB, with or without alpha) can be shown"
+        )));
+    }
+    let too_large = || DecodeError::new("PAM dimensions are too large");
+    let width = usize::try_from(width).map_err(|_| too_large())?;
+    let height = usize::try_from(height).map_err(|_| too_large())?;
+    let channels = depth as usize;
+    let use16bit = maxval > 255;
+    let bytes_per_value = if use16bit { 2 } else { 1 };
+    let total_values = width
+        .checked_mul(height)
+        .and_then(|n| n.checked_mul(channels))
+        .ok_or_else(too_large)?;
+    let raster_bytes = total_values
+        .checked_mul(bytes_per_value)
+        .filter(|bytes| offset.saturating_add(*bytes) <= data.len())
+        .ok_or_else(|| DecodeError::new("Insufficient data for PAM raster"))?;
+    let raster = &data[offset..offset + raster_bytes];
+    let (data_u8, data_u16) = if use16bit {
+        let samples = raster
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_be_bytes(*b))
+            .collect();
+        (Vec::new(), samples)
+    } else {
+        (raster.to_vec(), Vec::new())
+    };
+    let format_label = if tuple_type.is_empty() {
+        "PAM".to_string()
+    } else {
+        format!("PAM ({tuple_type})")
+    };
+    Ok(DecodedArray {
+        taken: false,
+        width: width as u32,
+        height: height as u32,
+        channels: channels as u32,
+        bits_per_sample: if use16bit { 16 } else { 8 },
+        sample_format: 1,
+        type_min: 0.0,
+        type_max: maxval as f64,
+        source_numeric_type: if use16bit { "uint16" } else { "uint8" }.to_string(),
+        sample_kind: if use16bit { 2 } else { 1 },
+        format_label,
         metadata_json: "{}".to_string(),
         data_f32: Vec::new(),
         data_u8,
@@ -469,5 +596,57 @@ mod tests {
         file.truncate(file.len() - 1);
         assert!(decode_ppm_display_owned_impl(file.clone()).is_err());
         assert!(decode_ppm_impl(&file, false).is_err());
+    }
+    fn pam(header: &str, raster: &[u8]) -> Vec<u8> {
+        let mut bytes = format!("P7\n{header}ENDHDR\n").into_bytes();
+        bytes.extend_from_slice(raster);
+        bytes
+    }
+
+    #[test]
+    fn pam_rgb_alpha_and_16bit_gray() {
+        let rgba = pam(
+            "WIDTH 2\nHEIGHT 1\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\n",
+            &[255, 0, 0, 128, 0, 255, 0, 255],
+        );
+        let decoded = decode_ppm_impl(&rgba, false).unwrap();
+        assert_eq!((decoded.width, decoded.height, decoded.channels), (2, 1, 4));
+        assert_eq!(decoded.data_u8, vec![255, 0, 0, 128, 0, 255, 0, 255]);
+        assert_eq!(decoded.format_label, "PAM (RGB_ALPHA)");
+
+        // Comments, a repeated TUPLTYPE and a 16-bit big-endian raster.
+        let gray = pam(
+            "# made by hand\nWIDTH 2\nHEIGHT 2\nDEPTH 1\nMAXVAL 4095\nTUPLTYPE GRAY\nTUPLTYPE SCALE\n",
+            &[0x0f, 0xff, 0, 1, 0, 2, 0x08, 0],
+        );
+        let decoded = decode_ppm_impl(&gray, false).unwrap();
+        assert_eq!(decoded.data_u16, vec![4095, 1, 2, 2048]);
+        assert_eq!(decoded.type_max, 4095.0);
+        assert_eq!(decoded.format_label, "PAM (GRAY SCALE)");
+        // The display path falls back to the same reader for P7.
+        let owned = decode_ppm_display_owned_impl(gray.clone()).unwrap();
+        assert_eq!(owned.width, 2);
+    }
+
+    #[test]
+    fn pam_header_errors_are_explained() {
+        let error = |bytes: &[u8]| match decode_ppm_impl(bytes, false) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("expected an error"),
+        };
+        assert!(error(b"P7\nWIDTH 1\nHEIGHT 1\nDEPTH 1\n").contains("missing ENDHDR"));
+        assert!(error(b"P7\nWIDTH 1\nHEIGHT 1\nMAXVAL 1\nENDHDR\n\0").contains("DEPTH is missing"));
+        assert!(
+            error(&pam("WIDTH 1\nHEIGHT 1\nDEPTH 5\nMAXVAL 255\n", &[0; 5])).contains("DEPTH 5")
+        );
+        assert!(
+            error(&pam("WIDTH 4\nHEIGHT 4\nDEPTH 3\nMAXVAL 255\n", &[0; 5]))
+                .contains("Insufficient data")
+        );
+        assert!(error(&pam(
+            "WIDTH 99999999999\nHEIGHT 99999999999\nDEPTH 4\nMAXVAL 255\n",
+            &[]
+        ))
+        .contains("PAM"));
     }
 }

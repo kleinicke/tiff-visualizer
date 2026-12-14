@@ -566,6 +566,13 @@ pub(crate) fn decode_exr_impl(data: &[u8]) -> Result<ExrResult, DecodeError> {
         }
     }
 
+    // The output is always f32; `data_type` reports the source precision so the
+    // viewer can describe a half-float file as half float.
+    let all_half = selection
+        .source_indices
+        .iter()
+        .flatten()
+        .all(|&index| matches!(channels[index].sample_data, FlatSamples::F16(_)));
     let output_channels = selection.source_indices.len();
     let interleaved = if output_channels == 1 {
         let source_index = selection.source_indices[0].ok_or_else(|| {
@@ -624,7 +631,7 @@ pub(crate) fn decode_exr_impl(data: &[u8]) -> Result<ExrResult, DecodeError> {
         format,
         data_min: range_min,
         data_max: range_max,
-        data_type: 1015,
+        data_type: if all_half { 1016 } else { 1015 },
         timing_read_ms: read_time,
         timing_pack_ms: pack_time,
         timing_total_ms: total_time,

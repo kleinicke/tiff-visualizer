@@ -1546,6 +1546,22 @@ export function remote_tiff_index_values(data, item_bytes, little) {
 }
 
 /**
+ * Standalone lossless JPEG. The core build reports `[external-codec:…]`;
+ * the heavy-codec build decodes it.
+ * @param {Uint8Array} data
+ * @returns {DecodedArray}
+ */
+export function decode_jpeg_lossless_fast(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_jpeg_lossless_fast(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return DecodedArray.__wrap(ret[0]);
+}
+
+/**
  * @param {Uint8Array} data
  * @returns {DecodedArray}
  */
