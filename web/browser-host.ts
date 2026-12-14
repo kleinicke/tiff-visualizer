@@ -78,6 +78,7 @@ if (toolbar) toolbarObserver.observe(toolbar);
 
 const STORAGE_STATE = 'scientific-image-visualizer.webview-state';
 const STORAGE_THEME = 'scientific-image-visualizer.theme';
+const STORAGE_SCROLL_TO_ZOOM = 'scientific-image-visualizer.scroll-to-zoom';
 const STORAGE_URL_HISTORY = 'scientific-image-visualizer.url-history';
 const POINT_CLOUD_URL = 'https://3d.f-kleinicke.de/';
 const POINT_CLOUD_ORIGIN = new URL(POINT_CLOUD_URL).origin;
@@ -162,6 +163,7 @@ function baseSettings(): ViewerSettings {
     nanColor: 'black',
     colorPickerShowModified: false,
     showScaleBar,
+    scrollToZoom: readScrollToZoom(),
     gpuAcceleration: true,
     // Matches the extension's default: the region path is proven against the
     // whole-image one by tests, but not yet the default anywhere.
@@ -171,6 +173,11 @@ function baseSettings(): ViewerSettings {
     vscodeVersion: 'browser',
     surfaceMode: 'editor',
   };
+}
+
+/** The extension's `tiffVisualizer.scrollToZoom` preference, kept in this browser. */
+function readScrollToZoom(): boolean {
+  try { return localStorage.getItem(STORAGE_SCROLL_TO_ZOOM) === 'true'; } catch { return false; }
 }
 
 function defaultsForFormat(format: string): ViewerSettings {
@@ -808,6 +815,28 @@ async function openDicomFolder(selected: File[]): Promise<void> {
   showToast(`Opened ${dataset.series.length} series (${planeCount} planes) from ${folderName}.`);
 }
 
+/** Plain-text summary for the clipboard, like the extension's image information. */
+async function copyImageInfo(): Promise<void> {
+  const entry = files[fileIndex];
+  if (!entry || showingOverview) { showToast('Open an image first.'); return; }
+  const info = currentFormatInfo || {};
+  const lines = [
+    `File: ${entry.name}`,
+    info.width && info.height ? `Size: ${info.width} × ${info.height}` : currentSize ? `Size: ${currentSize}` : '',
+    info.formatType ? `Format: ${info.formatType}` : '',
+    info.samplesPerPixel ? `Channels: ${info.samplesPerPixel}` : '',
+    info.bitsPerSample ? `Bits per sample: ${info.bitsPerSample}` : '',
+    currentStats ? `Value range: ${formatNumber(currentStats.min)} to ${formatNumber(currentStats.max)}` : '',
+    entry.size !== null ? `File size: ${formatBytes(entry.size)}` : '',
+  ].filter(Boolean);
+  try {
+    await navigator.clipboard.writeText(lines.join('\n'));
+    showToast('Image information copied to clipboard.');
+  } catch {
+    showToast('The browser could not copy the image information.');
+  }
+}
+
 /** What a compare pane needs to open an entry itself, or null when it cannot. */
 function compareSource(entry: BrowserFileEntry): { name: string; file?: File; url?: string } | null {
   if (entry.dataset) return null;
@@ -1128,6 +1157,10 @@ function executeCommand(command: string): void {
     'tiffVisualizer.toggleMetadata': { type: 'toggleMetadata' },
     'tiffVisualizer.revertToOriginal': { type: 'revertToOriginal' },
   };
+  directMessages['tiffVisualizer.zoomIn'] = { type: 'zoomIn' };
+  directMessages['tiffVisualizer.zoomOut'] = { type: 'zoomOut' };
+  directMessages['tiffVisualizer.resetZoom'] = { type: 'resetZoom' };
+  directMessages['tiffVisualizer.toggleDebayer'] = { type: 'toggleDebayer' };
   if (directMessages[command]) {
     sendToViewer(directMessages[command]);
     return;
@@ -1192,6 +1225,31 @@ function executeCommand(command: string): void {
     const logarithmic = window.confirm('Use logarithmic value mapping? Select Cancel for linear mapping.');
     const inverted = window.confirm('Invert the colormap direction? Select Cancel for normal direction.');
     sendToViewer({ type: 'convertColormapToFloat', colormap: colormap.trim(), min, max, logarithmic, inverted });
+  } else if (command === 'tiffVisualizer.toggleScrollToZoom') {
+    const enabled = !readScrollToZoom();
+    try { localStorage.setItem(STORAGE_SCROLL_TO_ZOOM, String(enabled)); } catch { /* storage unavailable */ }
+    currentSettings.scrollToZoom = enabled;
+    for (const settings of formatSettings.values()) settings.scrollToZoom = enabled;
+    sendCurrentSettings('browser-scroll-to-zoom');
+    showToast(enabled ? 'Scroll to zoom on: the wheel zooms and dragging pans.' : 'Scroll to zoom off: hold Ctrl (⌥ on Mac) to zoom with the wheel.');
+  } else if (command === 'tiffVisualizer.resetAllSettings') {
+    if (!window.confirm('Reset all display settings to defaults? This clears the normalization, gamma and brightness kept for every image format.')) return;
+    formatSettings.clear();
+    currentSettings = defaultsForFormat(currentFormat);
+    sendCurrentSettings('browser-reset-all');
+    showToast('All display settings have been reset to defaults.');
+  } else if (command === 'tiffVisualizer.copyImageInfo') {
+    void copyImageInfo();
+  } else if (command === 'tiffVisualizer.setNormalizationRange') {
+    openControlPopover('normalization');
+  } else if (command === 'tiffVisualizer.setGamma') {
+    openControlPopover('gamma');
+  } else if (command === 'tiffVisualizer.setBrightness') {
+    openControlPopover('exposure');
+  } else if (command === 'tiffVisualizer.openImageFromUrl') {
+    document.querySelector<HTMLElement>('[data-web-action="open-url"]')?.click();
+  } else if (command === 'tiffVisualizer.showDocumentation') {
+    window.open('/guide.html', '_blank', 'noopener');
   } else if (command === 'tiffVisualizer.selectForCompare') {
     selectForCompare();
   } else if (command === 'tiffVisualizer.compareWithSelected') {
