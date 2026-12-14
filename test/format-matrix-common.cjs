@@ -1,10 +1,12 @@
 'use strict';
 
 // Shared by the hosts that replay the website format matrix
-// (test/web/goldens/format-matrix.json): VS Code and the JetBrains Java host.
+// (test/web/goldens/format-matrix.json): VS Code desktop and Web, and the
+// JetBrains Java host. Also bundled into VS Code for the Web's worker
+// extension host, so it avoids Node-only APIs outside GOLDEN_PATH.
 
-const GOLDEN_PATH = require('node:path').join(__dirname, 'web/goldens/format-matrix.json');
-const RENDER_TOLERANCE = Number(process.env.FORMAT_RENDER_TOLERANCE || 3);
+const GOLDEN_PATH = typeof __dirname === 'string' ? `${__dirname}/web/goldens/format-matrix.json` : '';
+const RENDER_TOLERANCE = Number((typeof process === 'object' && process.env?.FORMAT_RENDER_TOLERANCE) || 3);
 const GRID = 8;
 
 /** Same rounding as test/web/format-matrix.spec.ts. */
@@ -21,7 +23,8 @@ function canonical(value) {
 
 function blockMeans(png) {
 	const UPNG = require('upng-js');
-	const image = UPNG.decode(Buffer.from(png, 'base64'));
+	const bytes = Uint8Array.from(atob(png), character => character.charCodeAt(0));
+	const image = UPNG.decode(bytes.buffer);
 	const data = new Uint8Array(UPNG.toRGBA8(image)[0]);
 	const { width, height } = image;
 	const means = [];
