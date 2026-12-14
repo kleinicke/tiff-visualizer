@@ -54,4 +54,29 @@ public class ViewerServerTest {
             for (Path path : new Path[]{link, outside, master, member, secret, nested, directory}) if (path != null) Files.deleteIfExists(path);
         }
     }
+
+    @Test public void keepsSessionStateForSameOriginWritesOnly() throws Exception {
+        ViewerSessionState.clear();
+        Path source = Files.createTempFile("viewer-state-", ".tif");
+        try (ViewerServer server = new ViewerServer(source, "image")) {
+            HttpClient client = HttpClient.newHttpClient();
+            URI root = URI.create(server.url()).resolve("../");
+            java.util.function.BiFunction<String, String, HttpRequest.Builder> put = (target, body) ->
+                HttpRequest.newBuilder(root.resolve("state/" + target)).PUT(HttpRequest.BodyPublishers.ofString(body));
+            assertEquals(403, client.send(put.apply("document", "{\"scale\":2}").build(), HttpResponse.BodyHandlers.discarding()).statusCode());
+            assertEquals(204, client.send(put.apply("document", "{\"scale\":2,\"note\":\"</script>\"}").header("Sec-Fetch-Site", "same-origin").build(), HttpResponse.BodyHandlers.discarding()).statusCode());
+            assertEquals(204, client.send(put.apply("formats", "{\"tiff-float\":{\"gamma\":{\"in\":1,\"out\":1}}}").header("Sec-Fetch-Site", "same-origin").build(), HttpResponse.BodyHandlers.discarding()).statusCode());
+            assertEquals(403, client.send(put.apply("other", "{}").header("Sec-Fetch-Site", "same-origin").build(), HttpResponse.BodyHandlers.discarding()).statusCode());
+            assertEquals(413, client.send(put.apply("document", "not json").header("Sec-Fetch-Site", "same-origin").build(), HttpResponse.BodyHandlers.discarding()).statusCode());
+            assertEquals(413, client.send(put.apply("document", "{" + "x".repeat(ViewerSessionState.MAX_BYTES) + "}").header("Sec-Fetch-Site", "same-origin").build(), HttpResponse.BodyHandlers.discarding()).statusCode());
+            String script = ViewerSessionState.script(source.toRealPath().toString());
+            assertTrue(script, script.contains("\"document\":{\"scale\":2,"));
+            assertTrue(script, script.contains("\"tiff-float\""));
+            assertFalse(script, script.contains("</script>\"}"));
+            // Another file shares the per-format settings but not the view.
+            Path other = Files.createTempFile("viewer-state-other-", ".tif");
+            try { assertTrue(ViewerSessionState.script(other.toRealPath().toString()).contains("\"document\":null")); }
+            finally { Files.deleteIfExists(other); }
+        } finally { Files.deleteIfExists(source); ViewerSessionState.clear(); }
+    }
 }

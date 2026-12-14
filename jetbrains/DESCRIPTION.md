@@ -73,7 +73,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 
 - IDE build 2024.3 or later with JCEF (the default JetBrains Runtime). Tested in PyCharm.
 - PNG, JPEG, BMP, ICO, WebP and AVIF keep the IDE's own image editor by default; switch to this viewer's editor tab to use it.
-- Viewer settings are not restored when an editor is reopened.
+- Viewer settings and each file's view are kept for the IDE session, as in VS Code; they are not saved across IDE restarts.
 - Not yet supported: NetCDF-4/HDF5, multi-file CZI, compressed and pre-2012 ND2, and DICOM JPEG XR and video transfer syntaxes.
 - Images above about 268 megapixels decode, and their values, metadata and statistics remain available, but cannot be displayed: a browser canvas is limited to 2^28 pixels.
 - DICOM folder import, image collections and side-by-side comparison are currently only in the VS Code extension.

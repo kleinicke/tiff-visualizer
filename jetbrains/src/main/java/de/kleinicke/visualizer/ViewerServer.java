@@ -40,14 +40,18 @@ public final class ViewerServer implements AutoCloseable {
                     || "cross-site".equals(exchange.getRequestHeaders().getFirst("Sec-Fetch-Site"))) {
                 exchange.sendResponseHeaders(403, -1); return;
             }
-            if (!"GET".equals(exchange.getRequestMethod())) {
-                exchange.sendResponseHeaders(405, -1); return;
-            }
             String path = exchange.getRequestURI().getPath();
             if (!path.startsWith(prefix)) { exchange.sendResponseHeaders(404, -1); return; }
             String relative = path.substring(prefix.length());
             if (relative.contains("..") || relative.contains("\\") || relative.contains("\0")) {
                 exchange.sendResponseHeaders(404, -1); return;
+            }
+            if ("PUT".equals(exchange.getRequestMethod()) && relative.startsWith("state/")) {
+                saveState(exchange, relative.substring("state/".length()));
+                return;
+            }
+            if (!"GET".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(405, -1); return;
             }
             exchange.getResponseHeaders().set("Cache-Control", "no-store");
             exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
@@ -78,6 +82,19 @@ public final class ViewerServer implements AutoCloseable {
                 exchange.getResponseBody().write(name);
                 return;
             }
+            if (relative.equals(kind + "/index.html")) {
+                try (InputStream input = ViewerServer.class.getResourceAsStream("/viewers/" + relative)) {
+                    if (input == null) { exchange.sendResponseHeaders(404, -1); return; }
+                    String html = new String(input.readAllBytes(), StandardCharsets.UTF_8)
+                        .replaceFirst("</head>", java.util.regex.Matcher.quoteReplacement(
+                            ViewerSessionState.script(file.toString()) + "</head>"));
+                    byte[] body = html.getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", mime(relative));
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+                return;
+            }
             String resource = relative.equals("bridge.js") ? "/bridge.js" : "/viewers/" + relative;
             if (!relative.equals("bridge.js") && !relative.startsWith(kind + "/")) {
                 exchange.sendResponseHeaders(404, -1); return;
@@ -89,6 +106,21 @@ public final class ViewerServer implements AutoCloseable {
                 input.transferTo(exchange.getResponseBody());
             }
         }
+    }
+    /** Same-origin page writes only: the viewer's view state or the shared per-format settings. */
+    private void saveState(HttpExchange exchange, String target) throws IOException {
+        if (!"same-origin".equals(exchange.getRequestHeaders().getFirst("Sec-Fetch-Site"))
+                || !(target.equals("document") || target.equals("formats"))) {
+            exchange.sendResponseHeaders(403, -1); return;
+        }
+        byte[] body = exchange.getRequestBody().readNBytes(ViewerSessionState.MAX_BYTES + 1);
+        String json = new String(body, StandardCharsets.UTF_8);
+        if (body.length > ViewerSessionState.MAX_BYTES || !ViewerSessionState.acceptable(json)) {
+            exchange.sendResponseHeaders(413, -1); return;
+        }
+        if (target.equals("document")) ViewerSessionState.document(file.toString(), json.strip());
+        else ViewerSessionState.formats(json.strip());
+        exchange.sendResponseHeaders(204, -1);
     }
     private static final java.util.regex.Pattern RANGE = java.util.regex.Pattern.compile("bytes=(\\d+)-(\\d*)");
     /** Streams a file, answering a single `bytes=a-b` Range with 206 so the viewer reads only the planes it shows. */
