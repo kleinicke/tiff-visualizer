@@ -34,6 +34,11 @@ jobs:
     - name: Build extension
       run: npm run compile:quick
 
+    - name: Check format registration parity (VS Code and JetBrains)
+      run: |
+        npm run test:format-registry
+        node jetbrains/scripts/register-formats.mjs --check
+
     - name: Test standalone website
       run: npm run test:web
 
