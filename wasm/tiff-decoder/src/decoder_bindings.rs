@@ -253,6 +253,9 @@ impl PngResult {
 #[wasm_bindgen]
 pub struct ExrResult {
     inner: core::ExrResult,
+    /// The last band `pack_pixels` interleaved, read by the caller through
+    /// `memory`.
+    scratch: Vec<f32>,
 }
 
 #[wasm_bindgen]
@@ -313,6 +316,35 @@ impl ExrResult {
     }
     pub fn take_data_as_f32(&mut self) -> Vec<f32> {
         self.inner.take_data_as_f32()
+    }
+
+    /// Whether `pack_pixels` serves this result (`decode_exr_planar_fast` of a
+    /// multi-channel image); otherwise `take_data_as_f32` holds the samples.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn planar(&self) -> bool {
+        self.inner.is_planar()
+    }
+
+    /// The module's memory, which `pack_pixels` points into.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn memory(&self) -> JsValue {
+        wasm_bindgen::memory()
+    }
+
+    /// Interleave `count` pixels from `first_pixel` of a planar result
+    /// (`decode_exr_planar_fast`) and return where they start in `memory`.
+    /// The caller must copy them out before any other call into the module.
+    pub fn pack_pixels(&mut self, first_pixel: usize, count: usize) -> Result<*const f32, JsValue> {
+        let samples = count
+            .checked_mul(self.inner.channels() as usize)
+            .ok_or_else(|| JsValue::from_str("EXR band is too large"))?;
+        self.scratch.resize(samples, 0.0);
+        if !self.inner.pack_pixels_into(first_pixel, &mut self.scratch) {
+            return Err(JsValue::from_str("EXR band is outside the image"));
+        }
+        Ok(self.scratch.as_ptr())
     }
 }
 
@@ -861,11 +893,27 @@ pub fn decode_tiff_page_fast(data: &[u8], page_index: u32) -> Result<TiffResult,
         .map_err(js_error)
 }
 
+/// `decode_exr_fast` that leaves a multi-channel image planar, for the
+/// caller to interleave in bands with `pack_pixels`.
+#[wasm_bindgen]
+pub fn decode_exr_planar_fast(data: &[u8]) -> Result<ExrResult, JsValue> {
+    prepare();
+    core::decode_exr_planar_fast(data)
+        .map(|inner| ExrResult {
+            inner,
+            scratch: Vec::new(),
+        })
+        .map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn decode_exr_fast(data: &[u8]) -> Result<ExrResult, JsValue> {
     prepare();
     core::decode_exr_fast(data)
-        .map(|inner| ExrResult { inner })
+        .map(|inner| ExrResult {
+            inner,
+            scratch: Vec::new(),
+        })
         .map_err(js_error)
 }
 
