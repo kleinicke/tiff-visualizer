@@ -2,11 +2,16 @@
 members = [
     "crates/image-decoders",
     "crates/jpegxr",
+    "crates/pure-jpegli",
     "wasm/tiff-decoder",
     "wasm/jxl-decoder",
     "wasm/transcripts-decoder",
 ]
 resolver = "2"
+
+# Vendored with a predictor fix; see crates/pure-jpegli/VENDORING.md.
+[patch.crates-io]
+pure_jpegli = { path = "crates/pure-jpegli" }
 
 [profile.release]
 opt-level = 3

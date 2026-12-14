@@ -222,9 +222,7 @@ async function main() {
 		assert.deepStrictEqual([...heavyCodecCases].sort().join('\n'), [
 			'dicom-fixture-synthetic-ct-jpeg2000-dcm:JPEG 2000',
 			'dicom-fixture-synthetic-ct-jpeglossless-dcm:JPEG-LS',
-			// Routed to the codec module and rejected THERE, for its
-			// unsupported predictor — the refusal a user needs to see survives
-			// the extra hop rather than being replaced by a codec-missing one.
+			// Predictor 6, whose rounding the vendored decoder now follows.
 			'dicom-fixture-synthetic-ct-jpeglossless-predictor6-dcm:JPEG-LS',
 			'dicom-fixture-synthetic-ct-jpegls-dcm:JPEG-LS',
 		].join('\n'), 'exactly the JPEG 2000 / JPEG-LS DICOM fixtures should need the codec module');

@@ -491,8 +491,6 @@ dependencies = [
 [[package]]
 name = "pure_jpegli"
 version = "2.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "58629740c489eecae4daf75c28d9d5ace0c288653a2fbe8a226f8d9f05c18fcc"
 dependencies = [
  "thiserror",
 ]

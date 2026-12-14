@@ -60,28 +60,6 @@ pub(crate) fn lossless_frame(data: &[u8]) -> Option<LosslessFrame> {
     })
 }
 
-/// Refuse a lossless-JPEG codestream whose predictor the decoder gets wrong.
-///
-/// `pure_jpegli` reproduces selection values 1, 2, 3, 4 and 7 exactly (checked
-/// against libjpeg-turbo's own encoder) but not 5 or 6, which come back
-/// visibly wrong rather than slightly wrong, so those are refused by name
-/// instead of returning a corrupt image. The predictor is the first byte after
-/// the component specification in the SOS segment (T.81 Annex H: Ss carries
-/// the selection value).
-pub(crate) fn check_predictor(encoded: &[u8], label: &str) -> Result<(), DecodeError> {
-    if let Some((_, sos)) = segments(encoded).find(|(marker, _)| *marker == 0xda) {
-        let components = *sos.first().unwrap_or(&0) as usize;
-        let predictor = sos.get(1 + 2 * components).copied().unwrap_or(1);
-        if matches!(predictor, 5 | 6) {
-            return Err(DecodeError::new(format!(
-                "{label}: predictor {predictor} is not supported (the decoder \
-                 reproduces selection values 1-4 and 7 exactly, 5 and 6 incorrectly)"
-            )));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(feature = "codec-jpegls")]
 pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     let frame = lossless_frame(data)
@@ -98,7 +76,6 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
             frame.precision
         )));
     }
-    check_predictor(data, "Lossless JPEG")?;
     let (samples, width, height) =
         jpegli::decode(data, u32::from(frame.width), u32::from(frame.height))
             .map_err(|e| DecodeError::new(format!("Lossless JPEG decode: {e:?}")))?;
@@ -130,7 +107,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frame_header_and_predictor_are_found_past_app_segments() {
+    fn frame_header_is_found_past_app_segments() {
         let mut data = vec![0xff, 0xd8];
         // An APP1 segment with a fake marker byte inside its payload.
         data.extend_from_slice(&[0xff, 0xe1, 0x00, 0x06, 0xff, 0xc0, 0x00, 0x00]);
@@ -143,12 +120,8 @@ mod tests {
             (frame.precision, frame.height, frame.width, frame.components),
             (12, 30, 40, 1)
         );
-        let error = check_predictor(&data, "Lossless JPEG").err().unwrap();
-        assert!(error.to_string().contains("predictor 6"), "{error}");
-
         for cut in 0..data.len() {
             let _ = lossless_frame(&data[..cut]);
-            let _ = check_predictor(&data[..cut], "x");
         }
         assert!(lossless_frame(&[0xff, 0xd8, 0xff, 0xc0, 0, 0x11]).is_none());
     }
