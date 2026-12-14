@@ -27,7 +27,7 @@
 
 File extensions registered by the extension:
 `tif tiff tf2 tf8 btf geotiff exr pfm npy npz nii nii.gz ppm pgm pbm pam hdr tga rgb rgba sgi bw jxl jxr wdp hdp
-jp2 jpf jpx j2k j2c jpc fits fit fts dcm dicom nc cdf czi nd2 lif sdt ora
+jp2 jpf jpx j2k j2c jpc fits fit fts fz dcm dicom nc cdf czi nd2 lif sdt ora
 kra psd psb xcf afphoto af` open automatically, as do
 `png jpeg jpg bmp ico webp avif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
@@ -252,12 +252,17 @@ See [multi-dimensional datasets](./datasets.md#numpy-npy--npz) for an example.
 These share a lifecycle: parse the container, list the numeric arrays it
 holds, let you pick one, then treat it as an image with extra dimensions.
 
-- **FITS** — numeric HDUs from astronomy pipelines.
+- **FITS** — numeric HDUs from astronomy pipelines, including tile-compressed
+  images (`.fits.fz` from fpack/CFITSIO) with RICE, GZIP or no compression and
+  dithered or plain float quantization. HCOMPRESS and PLIO tiles are named in
+  the error but not decoded yet.
 - **DICOM** — series, slices, frames, echoes and time points. Use
   **Open Folder as DICOM Dataset** for extensionless studies; the viewer reads
   headers rather than filenames, groups by series, drops duplicate SOP
   instances, and orders slices spatially. The website offers the same as
   **More → Open DICOM folder…** or drop the folder on the page.
+  `MONOCHROME1` images are painted inverted, while the pixel picker,
+  histogram and measurements report the stored (rescaled) values.
 - **NetCDF** — classic (v3) format. Regular X/Y variables render as rasters;
   MPAS `nCells` fields render on their unstructured cell polygons in an
   equirectangular mesh view.

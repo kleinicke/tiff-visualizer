@@ -5,8 +5,9 @@
 //! when there is none, explicit/implicit VR, little/big-endian transfer
 //! syntaxes, undefined-length sequence skipping, Pixel Representation
 //! (signed/unsigned) including the sub-byte/sub-word masking quirks,
-//! Rescale Slope/Intercept, multi-frame selection, the MONOCHROME1
-//! inversion, and the calibration tags `test/measurement-test.js` depends on
+//! Rescale Slope/Intercept, multi-frame selection, the MONOCHROME1 flag
+//! (the viewer inverts the display), and the calibration tags
+//! `test/measurement-test.js` depends on
 //! — Pixel Spacing, Imager Pixel Spacing, Slice Thickness, Spacing Between
 //! Slices) remains a hand-rolled walk. It used to be bit-exact against a now
 //! -deleted TS oracle; today the oracle is `test/goldens/*.json` (regression)
@@ -17,7 +18,7 @@
 //! What DID change: compressed (encapsulated) Pixel Data used to be rejected
 //! outright. Every codec below is now decoded straight from the encapsulated
 //! fragments — see `decode_own_codec_frame` — and the decoded bytes are run
-//! back through the same [`read_sample`]/Rescale Slope-Intercept/MONOCHROME1
+//! back through the same [`read_sample`]/Rescale Slope-Intercept
 //! pipeline the native path uses, so behavior stays uniform between the two.
 //!
 //! None of it goes through `dicom-object`/`dicom-pixeldata`. Those decoded
@@ -1456,7 +1457,7 @@ pub(crate) fn decode_dicom_impl(
         .checked_mul(info.rows as usize)
         .and_then(|v| v.checked_mul(info.samples as usize))
         .ok_or_else(|| DecodeError::new("DICOM: dimensions overflow"))?;
-    let (mut output, photometric) = if let Some(codec) = context.encoding.compressed {
+    let (output, photometric) = if let Some(codec) = context.encoding.compressed {
         let bytes = decode_own_codec_frame(&context, &info, safe_frame, codec)?;
         let output =
             if let Some(output) = rescaled_samples(&info, &bytes, 0, sample_count, true, None) {
@@ -1501,21 +1502,9 @@ pub(crate) fn decode_dicom_impl(
         (output, info.photometric.clone())
     };
 
-    if photometric == "MONOCHROME1" {
-        let mut min = f32::INFINITY;
-        let mut max = f32::NEG_INFINITY;
-        for &v in output.iter() {
-            if v < min {
-                min = v;
-            }
-            if v > max {
-                max = v;
-            }
-        }
-        for v in output.iter_mut() {
-            *v = max + min - *v;
-        }
-    }
+    // MONOCHROME1 (lowest value is white) is a display convention. The samples
+    // stay as stored, so the picker, statistics and Hounsfield readouts match
+    // the file; the viewer inverts only what it paints.
     let mut fields = info.metadata_fields;
     if let Some(entry) = fields.iter_mut().find(|(k, _)| k == "photometric") {
         entry.1 = JsonValue::Str(photometric.clone());

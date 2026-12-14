@@ -68,6 +68,7 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/standalone_gray8.j2k' },
   // Scientific containers.
   { file: 'test-samples/scientific/synthetic-gradient.fits' },
+  { file: 'test-samples/scientific/synthetic-gradient-rice.fits.fz' },
   { file: 'test-samples/scientific/synthetic-ct.dcm' },
   { file: 'test-samples/scientific/synthetic-ct-jpeg2000.dcm' },
   { file: 'test-samples/scientific/synthetic-temperature.nc' },

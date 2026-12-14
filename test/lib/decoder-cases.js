@@ -1079,7 +1079,7 @@ function listScientificFixtureCases(dir, external) {
 	for (const file of files) {
 		const lower = file.toLowerCase();
 		const full = path.join(dir, file);
-		const isFits = lower.endsWith('.fits');
+		const isFits = lower.endsWith('.fits') || lower.endsWith('.fits.fz');
 		const isNetCdf = lower.endsWith('.nc');
 		const isCzi = lower.endsWith('.czi');
 		const isDicom = lower.endsWith('.dcm') || lower.endsWith('.dicom')

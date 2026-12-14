@@ -6,11 +6,13 @@ on:
   pull_request:
     branches: [ main, 'dev-*' ]
 
-# A newer push to the same branch supersedes a running check; main keeps
-# every run so each merge there is verified on its own.
+# One run per branch at a time: a running check always finishes, and of the
+# pushes that arrive meanwhile only the newest waits to run. Cancelling the
+# running check instead meant that, with several threads pushing every few
+# minutes, no 16-minute run ever completed.
 concurrency:
   group: playwright-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: false
 
 jobs:
   test:
