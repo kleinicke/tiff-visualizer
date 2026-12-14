@@ -121,6 +121,16 @@ pub(crate) fn zip_f32_plan(
     data: &[u8],
     group: u32,
 ) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
+    zip_f32_plan_labelled(data, group, "")
+}
+
+/// [`zip_f32_plan`] for the group labelled `label` when the file has one, else
+/// for `group`.
+pub(crate) fn zip_f32_plan_labelled(
+    data: &[u8],
+    group: u32,
+    label: &str,
+) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
     use exr::meta::attribute::{LineOrder, SampleType};
     use exr::prelude::Compression;
 
@@ -128,7 +138,8 @@ pub(crate) fn zip_f32_plan(
         .map_err(|e| DecodeError::new(format!("Failed to read EXR header: {e}")))?;
     let metadata = reader.meta_data();
     // The same part and channels, in the same order, as `decode_exr_impl` shows.
-    let Some((part, selection, metadata_json)) = exr_choose_part_group(&metadata.headers, group)
+    let Some((part, selection, metadata_json)) =
+        exr_choose_part_group(&metadata.headers, group, label)
     else {
         return Ok(None);
     };
@@ -521,12 +532,24 @@ fn exr_zip_interleave_byte_blocks(bytes: &mut [u8]) {
     }
 }
 
-/// Decode the first part of an EXR, showing the channel group `group` of
-/// [`exr_channel_groups`] (clamped; 0 is the default display).
+/// Decode an EXR, showing the channel group `group` of
+/// [`exr_choose_part_group`] (clamped; 0 is the default display).
 pub(crate) fn decode_exr_impl(
     data: &[u8],
     planar: bool,
     group: u32,
+) -> Result<ExrResult, DecodeError> {
+    decode_exr_labelled(data, planar, group, "")
+}
+
+/// [`decode_exr_impl`] showing the group labelled `label` when the file has
+/// one (the layer a user was viewing in the previous frame of a sequence),
+/// else group `group`.
+pub(crate) fn decode_exr_labelled(
+    data: &[u8],
+    planar: bool,
+    group: u32,
+    label: &str,
 ) -> Result<ExrResult, DecodeError> {
     use exr::prelude::*;
 
@@ -539,7 +562,8 @@ pub(crate) fn decode_exr_impl(
     let headers = exr::meta::MetaData::read_from_buffered(Cursor::new(data), false)
         .map_err(|e| DecodeError::new(format!("Failed to decode EXR: {}", e)))?
         .headers;
-    let Some((part, selection, metadata_json)) = exr_choose_part_group(&headers, group) else {
+    let Some((part, selection, metadata_json)) = exr_choose_part_group(&headers, group, label)
+    else {
         return Err(DecodeError::new(
             if headers.iter().all(|header| header.deep) {
                 "EXR holds only deep data, which this viewer cannot show"
@@ -1015,9 +1039,11 @@ fn exr_part_name(header: &exr::meta::header::Header, index: usize) -> String {
 /// channel names already start with it (`beauty.RGBA`, `depth.Z`, and
 /// `albedo.RGB` for a part `albedo` whose channels are `albedo.R` ...). Group
 /// 0 is the first part's default display: the part a file always opened on.
+/// A non-empty `label` naming one of the groups chooses it instead.
 fn exr_choose_part_group(
     headers: &[exr::meta::header::Header],
     requested: u32,
+    label: &str,
 ) -> Option<(usize, ExrChannelSelection, String)> {
     let shown: Vec<(usize, &exr::meta::header::Header)> = headers
         .iter()
@@ -1067,7 +1093,10 @@ fn exr_choose_part_group(
     if groups.is_empty() {
         return None;
     }
-    let chosen = (requested as usize).min(groups.len() - 1);
+    let chosen = groups
+        .iter()
+        .position(|(_, group)| !label.is_empty() && group.label == label)
+        .unwrap_or_else(|| (requested as usize).min(groups.len() - 1));
     let part_name = multi_part.then(|| exr_part_name(&headers[groups[chosen].0], groups[chosen].0));
     let labels: Vec<&ExrChannelGroup> = groups.iter().map(|(_, group)| group).collect();
     let metadata = exr_groups_metadata_json(&labels, chosen, part_name.as_deref());
@@ -2279,6 +2308,19 @@ mod zip_plan_tests {
                 (eager.data_min.to_bits(), eager.data_max.to_bits())
             );
         }
+        // A label chooses its group in any file that has it, and falls back
+        // to the requested group in one that does not.
+        let labelled = decode_exr_labelled(&file, false, 0, "normal.XYZ").expect("decodes");
+        assert!(labelled.metadata_json.contains(r#""selectedIndices":{"Channels":2}"#));
+        let missing = decode_exr_labelled(&file, false, 1, "ViewLayer.Depth.Z").expect("decodes");
+        assert!(missing.metadata_json.contains(r#""channelGroup":"depth.Z""#));
+        let plan = zip_f32_plan_labelled(&file, 0, "depth.Z")
+            .expect("plan")
+            .expect("eligible");
+        assert_eq!(plan.displayed_names, ["Z"]);
+        let other = std::fs::read(fixture_path()).expect("fixture");
+        let same_layer = decode_exr_labelled(&other, false, 0, "ViewLayer.Depth.Z").expect("decodes");
+        assert_eq!(same_layer.displayed_channels_csv, "ViewLayer.Depth.Z");
         // A single-part file reports no part name.
         let single = decode_exr_impl(&std::fs::read(fixture_path()).expect("fixture"), false, 0)
             .expect("decodes");

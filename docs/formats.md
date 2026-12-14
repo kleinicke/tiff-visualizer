@@ -200,7 +200,10 @@ channels, or with three one-letter components such as X/Y/Z, is shown as one
 colour image; any other channel is shown alone as grayscale. The shortcut shown
 beside the selector steps through the list. A multi-part file lists every
 part's channels the same way, named by part (`beauty.RGBA`, `depth.Z`), and
-decodes only the part being shown; deep parts are skipped. The HTJ2K and ZSTD compressions added in OpenEXR 3.4 are reported by
+decodes only the part being shown; deep parts are skipped. A picked layer
+carries over by name: the next file you open (the next frame of a render, say)
+opens on the same layer when it has one, and on its default view otherwise.
+Picking the default view again stops carrying a layer over. The HTJ2K and ZSTD compressions added in OpenEXR 3.4 are reported by
 name but cannot be decoded yet. EXR stores rows bottom-up, so the
 viewer flips the Y axis on load; the pixel coordinates you see are ordinary
 top-left-origin image coordinates.

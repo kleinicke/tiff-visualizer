@@ -1823,7 +1823,9 @@ pub fn decode_exr_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
 /// showing channel group `group` of the file's "Channels" selector instead of
 /// the default display: a layer such as `ViewLayer.Normal`, or one channel
 /// such as the `Z` of an RGBA+Z render. Out-of-range groups clamp to the
-/// last; [`ExrResult::metadata_json`] lists them all.
+/// last; [`ExrResult::metadata_json`] lists them all. A non-empty `label`
+/// naming one of the groups (`ViewLayer.Depth.Z`) chooses it instead, so a
+/// sequence of renders keeps showing the same layer from frame to frame.
 ///
 /// # Errors
 ///
@@ -1832,9 +1834,10 @@ pub fn decode_exr_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
 pub fn decode_exr_channels_fast(
     data: &[u8],
     group: u32,
+    label: &str,
     planar: bool,
 ) -> Result<ExrResult, DecodeError> {
-    decode_exr_impl(data, planar, group)
+    formats::exr::decode_exr_labelled(data, planar, group, label)
 }
 
 /// [`decode_exr_fast`] that keeps a multi-channel image's displayed channels
@@ -2294,8 +2297,8 @@ pub fn exr_zip_f32_plan(data: &[u8]) -> Result<Option<ExrZipPlan>, DecodeError> 
     formats::exr::zip_f32_plan(data, 0)
 }
 
-/// [`exr_zip_f32_plan`] for channel group `group` (as
-/// [`decode_exr_channels_fast`] numbers them).
+/// [`exr_zip_f32_plan`] for channel group `group`, or the group labelled
+/// `label` (as [`decode_exr_channels_fast`] chooses them).
 ///
 /// # Errors
 ///
@@ -2304,8 +2307,9 @@ pub fn exr_zip_f32_plan(data: &[u8]) -> Result<Option<ExrZipPlan>, DecodeError> 
 pub fn exr_zip_f32_plan_channels(
     data: &[u8],
     group: u32,
+    label: &str,
 ) -> Result<Option<ExrZipPlan>, DecodeError> {
-    formats::exr::zip_f32_plan(data, group)
+    formats::exr::zip_f32_plan_labelled(data, group, label)
 }
 
 #[cfg(feature = "exr")]

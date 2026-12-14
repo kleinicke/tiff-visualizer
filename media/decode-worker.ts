@@ -445,6 +445,11 @@ function exrChannelGroup(options: Record<string, any>): number {
 	return Number.isInteger(group) && group > 0 ? group : 0;
 }
 
+/** A "Channels" label to show when the file has it, such as `ViewLayer.Depth.Z`. */
+function exrChannelLabel(options: Record<string, any>): string {
+	return typeof options?.channelLabel === 'string' ? options.channelLabel : '';
+}
+
 function decodeExrWasm(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	if (!tiffWasmReady || typeof decode_exr_fast !== 'function') {
 		throw new Error('EXR WASM decoder not initialized');
@@ -452,7 +457,7 @@ function decodeExrWasm(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	const timings = [];
 	let phaseStart = performance.now();
 	const result = typeof decode_exr_channels === 'function'
-		? decode_exr_channels(new Uint8Array(buffer), exrChannelGroup(options), true)
+		? decode_exr_channels(new Uint8Array(buffer), exrChannelGroup(options), exrChannelLabel(options), true)
 		: typeof decode_exr_planar_fast === 'function'
 			? decode_exr_planar_fast(new Uint8Array(buffer))
 			: decode_exr_fast(new Uint8Array(buffer));
@@ -543,8 +548,8 @@ function planExrZip(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	const started = performance.now();
 	const group = exrChannelGroup(options);
 	const plan = typeof exr_zip_f32_plan_channels === 'function'
-		? exr_zip_f32_plan_channels(new Uint8Array(buffer), group)
-		: group === 0 ? exr_zip_f32_plan(new Uint8Array(buffer)) : null;
+		? exr_zip_f32_plan_channels(new Uint8Array(buffer), group, exrChannelLabel(options))
+		: group === 0 && !exrChannelLabel(options) ? exr_zip_f32_plan(new Uint8Array(buffer)) : null;
 	if (!plan) {
 		return { supported: false, source: buffer };
 	}

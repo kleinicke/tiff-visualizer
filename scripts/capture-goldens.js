@@ -91,7 +91,7 @@ function decodeWithRust(mod, kase, codecMod, jxlMod) {
  * selector metadata and the names of every channel and of the shown ones.
  */
 function decodeExrWithRust(mod, kase) {
-	const r = mod.decode_exr_channels(new Uint8Array(kase.bytes), kase.options.channelGroup >>> 0, false);
+	const r = mod.decode_exr_channels(new Uint8Array(kase.bytes), kase.options.channelGroup >>> 0, '', false);
 	const data = r.take_data_as_f32();
 	const decoded = {
 		width: r.width, height: r.height, channels: r.channels, data,

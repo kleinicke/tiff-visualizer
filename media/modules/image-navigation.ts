@@ -72,6 +72,7 @@ export class ImageNavigation<Metadata> {
     const cached = this.candidate;
     this.candidate = null;
     if (!cached || cached.cacheKey !== key) return null;
+    if (cached.snapshot.stillCurrent && !cached.snapshot.stillCurrent()) return null;
     cached.snapshot.restore();
     return cached;
   }
