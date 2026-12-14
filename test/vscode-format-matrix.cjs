@@ -98,6 +98,9 @@ exports.run = async () => {
 				if (JSON.stringify(next) === JSON.stringify(summary)) break;
 				summary = next;
 			}
+			// Rows name the file by its resource: a full URI here, the File's
+			// name on the website. Compare the last path segment.
+			for (const row of region.rows) if (typeof row.fileName === 'string') row.fileName = decodeURIComponent(row.fileName.split('/').pop());
 			const decoded = JSON.parse(JSON.stringify(canonical({
 				width: inspect.width, height: inspect.height, channels: inspect.channels,
 				isFloat: inspect.isFloat, sourceNumericType: inspect.sourceNumericType, typeMax: inspect.typeMax, region: region.rows,
