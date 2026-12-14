@@ -49,7 +49,7 @@ test.describe('truncated files', () => {
         // instead of waiting out its loading deadline.
         const asked = Date.now();
         const failure = await automation(page, 'inspect').then(() => '', error => (error as Error).message);
-        expect(failure).not.toMatch(/still loading|^$/);
+        expect(failure).not.toMatch(/still loading|failed to fill whole buffer|^$/);
         expect(Date.now() - asked).toBeLessThan(5000);
       }
 
