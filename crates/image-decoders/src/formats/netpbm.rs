@@ -275,7 +275,9 @@ pub(crate) fn decode_ppm_impl(
         bits_per_sample: if use16bit { 16 } else { 8 },
         sample_format: 1,
         type_min: 0.0,
-        type_max: maxval as f64,
+        // PBM bits are decoded to display bytes (0 black, 255 white), like
+        // 1-bit TIFF pages, so their range is that of the bytes, not maxval 1.
+        type_max: if is_pbm { 255.0 } else { maxval as f64 },
         source_numeric_type: if use16bit {
             "uint16".to_string()
         } else {
@@ -611,6 +613,9 @@ mod tests {
         // Netpbm allows `0110` for four pixels; comments may sit in the raster.
         let packed = decode_ppm_impl(b"P1\n4 2\n0110\n# row two\n1 0 0 1\n", false).unwrap();
         assert_eq!(packed.data_u8, vec![255, 0, 0, 255, 0, 255, 255, 0]);
+        // The range must describe those bytes, or a picker, histogram or
+        // manual normalisation in sample units sees 255 in a 0..1 domain.
+        assert_eq!(packed.type_max, 255.0);
         assert!(decode_ppm_impl(b"P1\n2 1\n02\n", false).is_err());
         assert!(decode_ppm_impl(b"P1\n3 1\n01", false).is_err());
     }

@@ -4424,7 +4424,7 @@
    "channels": 1,
    "isFloat": false,
    "sourceNumericType": "uint8",
-   "typeMax": 1,
+   "typeMax": 255,
    "region": [
     {
      "roiName": "API region",
