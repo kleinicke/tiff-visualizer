@@ -106,6 +106,33 @@ async function main() {
   assert.equal(reads, 2, 'empty measurement refresh must not unpack the raster');
   assert.deepEqual(results.getRows(), []);
   assert.equal(results.exportRows().length, 2, 'removing ROIs preserves collected results');
+  // Unchanged ROIs reuse their rows; a rename refreshes the name only, an edit re-measures.
+  let dataReads = 0;
+  const cachedSource = {...measured, fileName:'c'};
+  Object.defineProperty(cachedSource, 'data', { get() { dataReads++; return data; } });
+  source = cachedSource; pixelWidth = 1; results.collecting = false;
+  rois.push({id:'r1',kind:'rect',name:'one',x:0,y:0,width:2,height:1}, {id:'r2',kind:'ellipse',name:'two',x:0,y:0,width:2,height:1});
+  results.measure();
+  const firstRows = results.getRows().map(row => ({...row}));
+  const readsAfterFirst = dataReads;
+  assert.ok(readsAfterFirst > 0);
+  results.measure();
+  assert.equal(dataReads, readsAfterFirst, 'unchanged ROIs are not measured again');
+  assert.deepEqual(results.getRows(), firstRows);
+  rois[0].name = 'renamed';
+  results.measure();
+  assert.equal(dataReads, readsAfterFirst, 'a rename does not re-measure');
+  assert.equal(results.getRows()[0].roiName, 'renamed');
+  assert.deepEqual({...results.getRows()[0], roiName:'one'}, firstRows[0]);
+  rois[0].width = 1;
+  results.measure();
+  assert.ok(dataReads > readsAfterFirst, 'an edited ROI is measured again');
+  assert.equal(results.getRows()[0].pixelCount, 1);
+  rois[0].width = 2; pixelWidth = 3;
+  const beforeCalibration = dataReads;
+  results.measure();
+  assert.ok(dataReads > beforeCalibration, 'a calibration change re-measures');
+  assert.equal(results.getRows()[0].area, 6);
   console.log('Viewer boundaries: navigation, deferred loading, protocol validation and measurement ownership passed.');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
