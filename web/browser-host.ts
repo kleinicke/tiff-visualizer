@@ -1804,6 +1804,12 @@ function automationRequest(operation: string, args: Record<string, any> = {}): P
 async function waitForAutomationImage() {
   const deadline = performance.now()+15000;
   while (!currentFormatInfo || !document.body.classList.contains('ready')) {
+    // A file the viewer could not open fails now with its message, rather
+    // than after the full wait with a generic one.
+    if (document.body.classList.contains('error')) {
+      const message = document.querySelector('.image-load-error p')?.textContent?.trim();
+      throw new Error(message || 'The viewer could not open this image.');
+    }
     if (performance.now()>deadline) throw new Error('Image did not decode within 15 seconds. Check the viewer error message or choose a supported image.');
     await new Promise(resolve=>setTimeout(resolve,50));
   }
