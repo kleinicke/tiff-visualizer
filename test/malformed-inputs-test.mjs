@@ -14,26 +14,34 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const wasmJs = path.join(root, "media", "wasm", "tiff-wasm.js");
-const wasmBin = path.join(root, "media", "wasm", "tiff-wasm.wasm");
+const wasmPath = (module, ext) =>
+  path.join(root, "media", "wasm", `${module}-wasm.${ext}`);
 const MUTATIONS = 60;
 /** Growth from one input beyond what any fixture here needs: a corrupt count reserved. */
 const GROWTH_LIMIT = 256 * 1024 * 1024;
 
-if (!fs.existsSync(wasmBin)) {
-  throw new Error(
-    "media/wasm/tiff-wasm.wasm not found; run `npm run build:wasm` first",
-  );
+for (const module of ["tiff", "codec"]) {
+  if (!fs.existsSync(wasmPath(module, "wasm"))) {
+    throw new Error(
+      `media/wasm/${module}-wasm.wasm not found; run \`npm run build:wasm\` and \`npm run build:wasm:codecs\` first`,
+    );
+  }
 }
-const wasmBytes = fs.readFileSync(wasmBin);
+const wasmBytes = new Map();
 let generation = 0;
 
-/** A fresh module instance: after a trap the old one cannot be trusted. */
-async function loadWasm() {
+/**
+ * A fresh instance of the core ("tiff") or heavy-codec ("codec") module:
+ * after a trap the old one cannot be trusted.
+ */
+async function loadWasm(module = "tiff") {
   generation += 1;
-  const url = `${pathToFileURL(wasmJs).href}?instance=${generation}`;
+  if (!wasmBytes.has(module)) {
+    wasmBytes.set(module, fs.readFileSync(wasmPath(module, "wasm")));
+  }
+  const url = `${pathToFileURL(wasmPath(module, "js")).href}?instance=${generation}`;
   const mod = await import(url);
-  await mod.default({ module_or_path: wasmBytes });
+  await mod.default({ module_or_path: wasmBytes.get(module) });
   return mod;
 }
 
@@ -81,6 +89,7 @@ const DECODERS = {
   nd2: (w, d) => free(w.decode_nd2_fast(d, "{}")),
   lif: (w, d) => free(w.decode_lif_fast(d, "{}")),
   sdt: (w, d) => free(w.decode_sdt_fast(d, "{}")),
+  jxr: (w, d) => free(w.decode_jpegxr_fast(d)),
 };
 
 const FIXTURES = [
@@ -105,6 +114,10 @@ const FIXTURES = [
   "scientific/synthetic-stack.nd2",
   "scientific/synthetic-stack.lif",
   "scientific/synthetic-flim.sdt",
+  // JPEG XR lives in the heavy-codec module. A corrupt coefficient run once
+  // indexed past a table in the vendored decoder and trapped it.
+  "codec:jxr_rgb8.tif",
+  "codec:standalone_rgb8.jxr",
 ];
 
 /** Deterministic linear congruential generator, so a failure is reproducible. */
@@ -163,10 +176,11 @@ function mutate(source, index, rnd) {
   }
 }
 
-let wasm = await loadWasm();
 const problems = [];
 let inputs = 0;
-for (const relative of FIXTURES) {
+for (const entry of FIXTURES) {
+  const [module, relative] = entry.includes(":") ? entry.split(":") : ["tiff", entry];
+  let wasm = await loadWasm(module);
   const file = path.join(root, "test-samples", relative);
   assert.ok(fs.existsSync(file), `missing fixture ${relative}`);
   const bytes = new Uint8Array(fs.readFileSync(file));
@@ -183,7 +197,7 @@ for (const relative of FIXTURES) {
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) {
         problems.push(`${relative} mutation ${i}: trap (${error.message})`);
-        wasm = await loadWasm();
+        wasm = await loadWasm(module);
         continue;
       }
     }
@@ -193,7 +207,7 @@ for (const relative of FIXTURES) {
       problems.push(
         `${relative} mutation ${i}: memory grew by ${grown >> 20} MB`,
       );
-      wasm = await loadWasm();
+      wasm = await loadWasm(module);
     }
   }
 }

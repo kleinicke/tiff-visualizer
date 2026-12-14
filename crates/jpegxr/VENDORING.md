@@ -25,8 +25,8 @@ the fix cannot live outside the crate.
 
 ## Changes from upstream
 
-Only two, both in service of decoding from memory. Everything else, including
-the encoder, is untouched.
+Two in service of decoding from memory, and one bounds check. Everything
+else, including the encoder, is untouched.
 
 1. **`src/api.rs` — decode from memory instead of a temp file.**
    `DecoderInput` gains a `Memory(Box<[u8]>)` variant; `Decoder::from_bytes`
@@ -46,13 +46,21 @@ the encoder, is untouched.
    `Codec(Fail)` at the last packet, which is why the file path worked and the
    memory path did not.
 
-Both are worth sending upstream; with them the crate needs no filesystem at
-all for decoding.
+3. **`src/image/decode/segdec.rs` — `decode_significant_run` checks its tables.**
+   A corrupt stream can ask for a run longer than `gSignificantRunBin` covers
+   (`15 - iLocation` with `iLocation` 0) or decode a Huffman index past
+   `aRemap`. C reads out of bounds; the translation's indexing panicked, which
+   traps the WebAssembly module for every later image. It now returns `None`,
+   which its callers already treat as a decode error.
+   `npm run test:malformed-inputs` mutates JPEG XR fixtures to cover it.
+
+All three are worth sending upstream; with the first two the crate needs no
+filesystem at all for decoding.
 
 ## Re-syncing with upstream
 
 Copy `src/` and `LICENSE.md` over, keep this repo's `Cargo.toml` (the package
 is renamed to `jpegxr-wasm` and is `publish = false`, with the library still
-named `jpegxr`), then re-apply the two changes above. `npm run test:wasm`
+named `jpegxr`), then re-apply the three changes above. `npm run test:wasm`
 covers the result: `jxr_*.tif` in `test-samples/` decode through this crate,
 and the fixtures' pixels are checked against jxrlib's own output.
