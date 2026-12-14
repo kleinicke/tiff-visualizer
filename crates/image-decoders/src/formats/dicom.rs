@@ -1440,6 +1440,193 @@ fn inflate_deflated_dataset(data: &[u8]) -> Option<Vec<u8>> {
 /// Decode one DICOM frame — native (uncompressed) or compressed (JPEG
 /// Baseline / RLE Lossless) Pixel Data alike. Patient-identifying tags are
 /// not retained.
+/// Red, green and blue Palette Color Lookup Tables (PS3.3 C.7.6.3), expanded.
+struct PaletteLut {
+    first_mapped: i64,
+    /// Entry depth for the output domain: 8 or 16 bits.
+    depth: u32,
+    channels: [Vec<u16>; 3],
+}
+
+const PALETTE_MAX_ENTRIES: usize = 1 << 16;
+
+/// Reads the three palette tables, plain (0028,1201-1203) or segmented
+/// (0028,1221-1223). `None` leaves the stored indices untouched, which is
+/// what the viewer showed before palettes were applied.
+fn palette_lut(context: &DicomContext, signed: bool) -> Option<PaletteLut> {
+    let DicomContext {
+        data,
+        encoding,
+        tags,
+        ..
+    } = context;
+    let little = encoding.little;
+    let bytes = |tag: u32| -> Option<&[u8]> {
+        let el = tags.get(&tag)?;
+        data.get(el.offset..el.offset.checked_add(el.length as usize)?)
+    };
+    let mut first_mapped = 0i64;
+    let mut depth = 0u32;
+    let mut channels: [Vec<u16>; 3] = Default::default();
+    for (index, colour) in channels.iter_mut().enumerate() {
+        let offset = index as u32;
+        let descriptor = bytes(0x0028_1101 + offset)?;
+        if descriptor.len() < 6 {
+            return None;
+        }
+        let count = match read_u16(descriptor, 0, little)? {
+            0 => PALETTE_MAX_ENTRIES,
+            n => n as usize,
+        };
+        let first = read_u16(descriptor, 2, little)?;
+        first_mapped = if signed {
+            first as i16 as i64
+        } else {
+            first as i64
+        };
+        let nominal = read_u16(descriptor, 4, little)? as u32;
+        if nominal != 8 && nominal != 16 {
+            return None;
+        }
+        *colour = if let Some(table) = bytes(0x0028_1201 + offset) {
+            // Eight-bit entries may be packed one per byte or held in words.
+            if nominal == 8 && (table.len() == count || table.len() == count + 1) {
+                table[..count].iter().map(|&v| v as u16).collect()
+            } else if table.len() >= count * 2 {
+                (0..count)
+                    .map(|i| read_u16(table, i * 2, little))
+                    .collect::<Option<Vec<u16>>>()?
+            } else {
+                return None;
+            }
+        } else {
+            let segmented = bytes(0x0028_1221 + offset)?;
+            let words: Vec<u16> = if nominal == 8 {
+                segmented.iter().map(|&v| v as u16).collect()
+            } else {
+                (0..segmented.len() / 2)
+                    .map(|i| read_u16(segmented, i * 2, little))
+                    .collect::<Option<Vec<u16>>>()?
+            };
+            let mut lut = Vec::new();
+            let mut budget = 1usize << 20;
+            expand_segmented_lut(
+                &words,
+                nominal == 8,
+                little,
+                None,
+                None,
+                0,
+                &mut budget,
+                &mut lut,
+            )?;
+            lut.truncate(count);
+            lut
+        };
+        if colour.is_empty() {
+            return None;
+        }
+        depth = depth.max(nominal);
+    }
+    if channels.iter().any(|c| c.iter().any(|&v| v > 0xff)) {
+        depth = 16;
+    }
+    Some(PaletteLut {
+        first_mapped,
+        depth,
+        channels,
+    })
+}
+
+/// PS3.3 C.7.9.2: discrete (0), linear (1) and indirect (2) segments. An
+/// indirect segment replays segments from a byte offset; the nesting depth,
+/// the number of segments read and the table length are bounded so a
+/// malformed or cyclic table cannot run away.
+#[allow(clippy::too_many_arguments)]
+fn expand_segmented_lut(
+    data: &[u16],
+    eight_bit: bool,
+    little: bool,
+    segments: Option<usize>,
+    last_value: Option<u16>,
+    nesting: u32,
+    budget: &mut usize,
+    lut: &mut Vec<u16>,
+) -> Option<()> {
+    if nesting > 8 {
+        return None;
+    }
+    let mut offset = 0usize;
+    let mut read = 0usize;
+    while offset + 1 < data.len() {
+        if lut.len() > PALETTE_MAX_ENTRIES || *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        let opcode = data[offset];
+        let length = data[offset + 1] as usize;
+        offset += 2;
+        match opcode {
+            0 => {
+                lut.extend_from_slice(data.get(offset..offset.checked_add(length)?)?);
+                offset += length;
+            }
+            1 => {
+                let y0 = lut.last().copied().or(last_value)? as f64;
+                let y1 = *data.get(offset)? as f64;
+                offset += 1;
+                let step = (y1 - y0) / length.max(1) as f64;
+                lut.extend((1..=length).map(|i| (y0 + step * i as f64).round() as u16));
+            }
+            2 => {
+                let last = *lut.last()?;
+                let byte_offset = if eight_bit {
+                    let b = data.get(offset..offset + 4)?;
+                    let order = if little { [3, 2, 1, 0] } else { [2, 3, 0, 1] };
+                    let i = order.map(|k| b[k] as usize);
+                    ((i[0] << 8 | i[1]) << 16) | (i[2] << 8 | i[3])
+                } else {
+                    let b = data.get(offset..offset + 2)?;
+                    (b[1] as usize) << 16 | b[0] as usize
+                };
+                offset += if eight_bit { 4 } else { 2 };
+                expand_segmented_lut(
+                    data.get(byte_offset..)?,
+                    eight_bit,
+                    little,
+                    Some(length),
+                    Some(last),
+                    nesting + 1,
+                    budget,
+                    lut,
+                )?;
+            }
+            _ => return None,
+        }
+        read += 1;
+        if Some(read) == segments {
+            return Some(());
+        }
+    }
+    Some(())
+}
+
+/// Maps stored indices through the palette into interleaved RGB.
+fn apply_palette(indices: &[f32], palette: &PaletteLut) -> Vec<f32> {
+    let mut rgb = Vec::with_capacity(indices.len() * 3);
+    for &value in indices {
+        for colour in &palette.channels {
+            let index = if value.is_finite() {
+                (value as i64 - palette.first_mapped).clamp(0, colour.len() as i64 - 1) as usize
+            } else {
+                0
+            };
+            rgb.push(colour[index] as f32);
+        }
+    }
+    rgb
+}
+
 pub(crate) fn decode_dicom_impl(
     data: &[u8],
     frame_index: u32,
@@ -1510,6 +1697,33 @@ pub(crate) fn decode_dicom_impl(
         entry.1 = JsonValue::Str(photometric.clone());
     }
     fields.push(("frameIndex".to_string(), JsonValue::Num(safe_frame as f64)));
+
+    // PALETTE COLOR indices are colour keys, not intensities: like TIFF and
+    // PNG palettes they expand to RGB in the palette's own entry depth.
+    let palette = if photometric == "PALETTE COLOR" && info.samples == 1 {
+        palette_lut(&context, info.signed)
+    } else {
+        None
+    };
+    if let Some(palette) = palette {
+        fields.push((
+            "paletteEntries".to_string(),
+            JsonValue::Num(palette.channels[0].len() as f64),
+        ));
+        let depth = palette.depth;
+        return Ok(ScientificParsed {
+            width: info.columns,
+            height: info.rows,
+            channels: 3,
+            bits_per_sample: depth,
+            sample_format: 1,
+            type_min: 0.0,
+            type_max: pow2(depth as f64) - 1.0,
+            source_numeric_type: format!("uint{depth}"),
+            metadata_json: to_json_string(&JsonValue::Obj(fields)),
+            data: apply_palette(&output, &palette),
+        });
+    }
     let metadata_json = to_json_string(&JsonValue::Obj(fields));
 
     Ok(ScientificParsed {
@@ -1885,5 +2099,139 @@ mod tests {
                 }
             }
         }
+    }
+    /// An explicit VR little-endian PALETTE COLOR file with 8-bit indices.
+    fn palette_file(indices: &[u8], descriptor: [u16; 3], tables: &[(u32, Vec<u8>)]) -> Vec<u8> {
+        fn element(out: &mut Vec<u8>, tag: u32, vr: &str, value: &[u8]) {
+            out.extend_from_slice(&((tag >> 16) as u16).to_le_bytes());
+            out.extend_from_slice(&(tag as u16).to_le_bytes());
+            out.extend_from_slice(vr.as_bytes());
+            if matches!(vr, "OB" | "OW") {
+                out.extend_from_slice(&[0, 0]);
+                out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+            } else {
+                out.extend_from_slice(&(value.len() as u16).to_le_bytes());
+            }
+            out.extend_from_slice(value);
+        }
+        let us = |v: u16| v.to_le_bytes().to_vec();
+        let mut out = vec![0u8; 128];
+        out.extend_from_slice(b"DICM");
+        element(&mut out, 0x0002_0010, "UI", b"1.2.840.10008.1.2.1\0");
+        element(&mut out, 0x0028_0002, "US", &us(1));
+        element(&mut out, 0x0028_0004, "CS", b"PALETTE COLOR ");
+        element(&mut out, 0x0028_0010, "US", &us(1));
+        element(&mut out, 0x0028_0011, "US", &us(indices.len() as u16));
+        element(&mut out, 0x0028_0100, "US", &us(8));
+        element(&mut out, 0x0028_0101, "US", &us(8));
+        element(&mut out, 0x0028_0102, "US", &us(7));
+        element(&mut out, 0x0028_0103, "US", &us(0));
+        let descriptor: Vec<u8> = descriptor.iter().flat_map(|v| v.to_le_bytes()).collect();
+        for channel in 0..3 {
+            element(&mut out, 0x0028_1101 + channel, "US", &descriptor);
+        }
+        let mut tables = tables.to_vec();
+        tables.sort_by_key(|(tag, _)| *tag);
+        for (tag, value) in &tables {
+            element(&mut out, *tag, "OW", value);
+        }
+        let mut pixels = indices.to_vec();
+        if pixels.len() % 2 == 1 {
+            pixels.push(0);
+        }
+        element(&mut out, 0x7fe0_0010, "OB", &pixels);
+        out
+    }
+
+    fn words(values: &[u16]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn palette_color_expands_to_rgb_and_clamps_indices() {
+        // Four entries starting at index 2: below 2 takes the first entry,
+        // past the end the last.
+        let red = words(&[100, 200, 300, 400]);
+        let green = words(&[1, 2, 3, 4]);
+        let blue = words(&[65535, 0, 7, 9]);
+        let file = palette_file(
+            &[0, 2, 3, 5, 9],
+            [4, 2, 16],
+            &[
+                (0x0028_1201, red),
+                (0x0028_1202, green),
+                (0x0028_1203, blue),
+            ],
+        );
+        let parsed = decode_dicom_impl(&file, 0).unwrap();
+        assert_eq!(parsed.channels, 3);
+        assert_eq!(parsed.source_numeric_type, "uint16");
+        assert_eq!(parsed.type_max, 65535.0);
+        assert_eq!(
+            parsed.data,
+            vec![
+                100.0, 1.0, 65535.0, 100.0, 1.0, 65535.0, 200.0, 2.0, 0.0, 400.0, 4.0, 9.0, 400.0,
+                4.0, 9.0
+            ]
+        );
+    }
+
+    #[test]
+    fn palette_color_reads_packed_eight_bit_entries() {
+        let table: Vec<u8> = (0..=255u8).rev().collect();
+        let file = palette_file(
+            &[0, 1, 255],
+            [256, 0, 8],
+            &[
+                (0x0028_1201, table.clone()),
+                (0x0028_1202, table.clone()),
+                (0x0028_1203, table),
+            ],
+        );
+        let parsed = decode_dicom_impl(&file, 0).unwrap();
+        assert_eq!(parsed.source_numeric_type, "uint8");
+        assert_eq!(parsed.data[..3], [255.0, 255.0, 255.0]);
+        assert_eq!(parsed.data[3], 254.0);
+        assert_eq!(parsed.data[6], 0.0);
+    }
+
+    #[test]
+    fn segmented_palette_expands_discrete_linear_and_indirect_segments() {
+        // Discrete [10, 20], linear to 50 over 3, indirect replaying the
+        // first two segments, then a discrete 7.
+        let segments = words(&[0, 2, 10, 20, 1, 3, 50, 2, 2, 0, 0, 0, 1, 7]);
+        let file = palette_file(
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            [11, 0, 16],
+            &[
+                (0x0028_1221, segments.clone()),
+                (0x0028_1222, segments.clone()),
+                (0x0028_1223, segments),
+            ],
+        );
+        let parsed = decode_dicom_impl(&file, 0).unwrap();
+        let red: Vec<f32> = parsed.data.iter().step_by(3).copied().collect();
+        assert_eq!(
+            red,
+            vec![10.0, 20.0, 30.0, 40.0, 50.0, 10.0, 20.0, 30.0, 40.0, 50.0, 7.0]
+        );
+    }
+
+    #[test]
+    fn cyclic_segmented_palette_keeps_the_stored_indices() {
+        // An indirect segment pointing at itself must not run away.
+        let segments = words(&[0, 1, 5, 2, 9, 0, 0]);
+        let file = palette_file(
+            &[0, 1],
+            [2, 0, 16],
+            &[
+                (0x0028_1221, segments.clone()),
+                (0x0028_1222, segments.clone()),
+                (0x0028_1223, segments),
+            ],
+        );
+        let parsed = decode_dicom_impl(&file, 0).unwrap();
+        assert_eq!(parsed.channels, 1);
+        assert_eq!(parsed.data, vec![0.0, 1.0]);
     }
 }
