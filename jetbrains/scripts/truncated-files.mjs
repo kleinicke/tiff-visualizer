@@ -1,6 +1,7 @@
 // Opens the first half and the first twentieth of every format-matrix file
 // through the JetBrains plugin's Java host, as test/web/truncated-files.spec.ts
-// does on the website. The host serves files with its own ranged reads, so a
+// does on the website, and then the damaged headers of
+// test/web/damaged-headers.spec.ts, which must end in a visible error. The host serves files with its own ranged reads, so a
 // short file has to reach the viewer as a visible error (or an image) rather
 // than a stalled load, a failed request or a page error.
 //
@@ -19,7 +20,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repo = path.resolve(root, '..');
-const { GOLDEN_PATH } = createRequire(import.meta.url)(path.join(repo, 'test/format-matrix-common.cjs'));
+const requireRepo = createRequire(import.meta.url);
+const { GOLDEN_PATH } = requireRepo(path.join(repo, 'test/format-matrix-common.cjs'));
+const { damagedHeaderFiles } = requireRepo(path.join(repo, 'test/damaged-header-files.cjs'));
 const bin = name => process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', name) : name;
 
 function run(command, args, options = {}) {
@@ -38,7 +41,19 @@ const classpath = [classes, path.join(root, 'build/viewer-resources')].join(path
 
 const filter = process.env.FORMAT_FILTER;
 const files = Object.keys(JSON.parse(readFileSync(GOLDEN_PATH, 'utf8'))).filter(file => !filter || file.includes(filter));
-if (!files.length) throw new Error('no format-matrix cases selected');
+const damaged = Object.entries(damagedHeaderFiles()).filter(([name]) => !filter || name.includes(filter));
+if (!files.length && !damaged.length) throw new Error('no cases selected');
+
+// Every truncated cut, then every damaged header (which must not open).
+const cases = [];
+for (const file of files) {
+	const bytes = readFileSync(path.join(repo, file));
+	for (const fraction of [0.5, 0.05]) {
+		cases.push({ label: `${file} cut to ${fraction * 100}%`, name: path.basename(file),
+			bytes: bytes.subarray(0, Math.max(16, Math.floor(bytes.length * fraction))) });
+	}
+}
+for (const [name, bytes] of damaged) cases.push({ label: `damaged header ${name}`, name, bytes, mustFail: true });
 
 async function startHost(file) {
 	const host = spawn(bin('java'), ['-cp', classpath, path.join(root, 'scripts/smoke-server.java'), file, 'image'],
@@ -54,18 +69,14 @@ async function startHost(file) {
 
 const browser = await chromium.launch();
 const failures = [];
-let cases = 0;
 try {
-	for (const file of files) {
-		const bytes = readFileSync(path.join(repo, file));
-		for (const fraction of [0.5, 0.05]) {
-			cases++;
-			const label = `${file} cut to ${fraction * 100}%`;
+	for (const [index, { label, name, bytes, mustFail }] of cases.entries()) {
+		{
 			// Keep the name: the host and the viewer route by extension.
-			const directory = path.join(scratch, `${cases}`);
+			const directory = path.join(scratch, `${index}`);
 			mkdirSync(directory);
-			const short = path.join(directory, path.basename(file));
-			writeFileSync(short, bytes.subarray(0, Math.max(16, Math.floor(bytes.length * fraction))));
+			const short = path.join(directory, name);
+			writeFileSync(short, bytes);
 			const host = await startHost(short);
 			const page = await browser.newPage({ viewport: { width: 856, height: 900 } });
 			const problems = [];
@@ -84,6 +95,7 @@ try {
 				state = await page.evaluate(() => document.body.classList.contains('ready') ? 'ready'
 					: `error: ${document.querySelector('.image-load-error')?.textContent?.trim() ?? ''}`);
 				if (state === 'error: ') problems.push('error state without a message');
+				if (mustFail && state === 'ready') problems.push('a damaged header opened as an image');
 			} catch (error) {
 				problems.push(error instanceof Error ? error.message.split('\n')[0] : String(error));
 			} finally {
@@ -102,5 +114,5 @@ try {
 	await browser.close();
 	rmSync(scratch, { recursive: true, force: true });
 }
-console.log(`${cases - failures.length}/${cases} truncated files settled in the JetBrains host`);
+console.log(`${cases.length - failures.length}/${cases.length} truncated and damaged files settled in the JetBrains host`);
 if (failures.length) process.exitCode = 1;
