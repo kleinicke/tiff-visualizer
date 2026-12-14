@@ -21,7 +21,6 @@ import { scalarRange } from './modules/scalar-range.js';
 import { tiffFormatTypeFor } from './modules/tiff-format-utils.js';
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
-import parseHdr from 'parse-hdr';
 import { planHdr } from './modules/hdr-plan.js';
 import initTiffWasm, { decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_fast, exr_zip_f32_plan, decode_fits_fast, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
@@ -30,7 +29,7 @@ import initTiffWasm, { decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, deco
 // retry path after the core container parser identifies it.
 import initJxlWasm, { decode_jxl_fast } from './wasm/jxl-wasm.js';
 import initCodecWasm, { czi_layout as codec_czi_layout, czi_region_plan as codec_czi_region_plan, decode_czi_region as codec_decode_czi_region } from './wasm/codec-wasm.js';
-import { takeTiffRegion, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeFitsWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm } from './modules/wasm-decoders.js';
+import { takeTiffRegion, decodeHdrWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeFitsWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm } from './modules/wasm-decoders.js';
 import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTiffPlan } from './modules/tiff-parallel-policy.js';
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
 
@@ -526,79 +525,16 @@ function planExrZip(buffer: ArrayBuffer) {
 	};
 }
 
-function decodeHdrWasm(buffer: ArrayBuffer) {
-	if (!tiffWasmReady || typeof decode_hdr_fast !== 'function') {
-		throw new Error('HDR WASM decoder not initialized');
-	}
-	const timings = [];
-	let phaseStart = performance.now();
-	const result = decode_hdr_fast(new Uint8Array(buffer));
-	try {
-		let now = performance.now();
-		timings.push({ name: 'decode-hdr-rust', durationMs: now - phaseStart });
-
-		phaseStart = now;
-		const data = result.take_data_as_f32();
-		const metadata = result.take_metadata_as_f64();
-		now = performance.now();
-		timings.push({ name: 'decode-hdr-transfer-f32', durationMs: now - phaseStart });
-		const [
-			width = 0,
-			height = 0,
-			exposure = 1,
-			gamma = 1,
-			timingHeader = NaN,
-			timingDecode = NaN,
-			timingConvert = NaN,
-		] = metadata;
-		if (Number.isFinite(timingHeader)) {
-			timings.push({ name: 'decode-hdr-header', durationMs: timingHeader });
-		}
-		if (Number.isFinite(timingDecode)) {
-			timings.push({ name: 'decode-hdr-rle', durationMs: timingDecode });
-		}
-		if (Number.isFinite(timingConvert)) {
-			timings.push({ name: 'decode-hdr-to-f32', durationMs: timingConvert });
-		}
-		return {
-			shape: [width, height],
-			channels: result.channels,
-			exposure,
-			gamma,
-			data,
-			allTagsJson: result.all_tags_json,
-			decodedWith: 'rust-hdr-wasm (worker)',
-			decodeTimings: timings,
-		};
-	} finally { result.free(); }
-}
-
-function decodeHdrParseHdr(buffer: ArrayBuffer, wasmError = '') {
-	const phaseStart = performance.now();
-	// Cast to any: HdrResult (media/types/parse-hdr.d.ts) only describes the
-	// library's own output shape, not the decodedWith/wasmFallbackReason/
-	// decodeTimings fields this worker layers on top of it.
-	const result: any = parseHdr(buffer);
-	result.decodedWith = 'parse-hdr (worker)';
-	if (wasmError) {
-		result.wasmFallbackReason = wasmError;
-	}
-	result.decodeTimings = [{ name: 'decode-hdr-parse-hdr', durationMs: performance.now() - phaseStart }];
-	return result;
-}
-
 async function decodeHdr(buffer: ArrayBuffer) {
 	if (tiffWasmInitPromise) {
 		await withTimeout(tiffWasmInitPromise, TIFF_WASM_INIT_TIMEOUT_MS, 'WASM init wait timed out')
 			.catch(error => console.warn('[DecodeWorker]', error));
 	}
-	try {
-		return decodeHdrWasm(buffer);
-	} catch (error) {
-		const message = String((error instanceof Error ? error.message : error) || 'WASM HDR decode failed');
-		console.warn('[DecodeWorker] HDR WASM decode failed, using parse-hdr in worker:', message);
-		return decodeHdrParseHdr(buffer, message);
+	if (!tiffWasmReady || typeof decode_hdr_fast !== 'function') {
+		throw new Error('HDR WASM decoder not initialized');
 	}
+	// A file Rust rejects is reported as such; there is no second parser.
+	return decodeHdrWithWasm(decode_hdr_fast, buffer, 'worker');
 }
 
 function decodePng16Wasm(buffer: ArrayBuffer) {
