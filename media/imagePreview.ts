@@ -5005,7 +5005,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} catch (error) {
 			console.error('Error during colormap conversion:', error);
 			vscode.postMessage({
-				type: 'error',
+				type: 'showMessage',
+				level: 'error',
 				message: `Colormap conversion failed: ${(error as any).message}`
 			});
 		}
@@ -5037,7 +5038,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			reloadImage();
 
 			vscode.postMessage({
-				type: 'notifyRevert',
+				type: 'showMessage',
 				message: 'Reverted to original image'
 			});
 
@@ -5045,7 +5046,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} catch (error) {
 			console.error('Error reverting to original image:', error);
 			vscode.postMessage({
-				type: 'error',
+				type: 'showMessage',
+				level: 'error',
 				message: `Failed to revert to original image: ${(error as any).message}`
 			});
 		}
