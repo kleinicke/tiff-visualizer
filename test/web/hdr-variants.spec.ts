@@ -19,7 +19,7 @@ test('a bottom-up, right-to-left Radiance file is shown upright', async ({ page 
   await open(page, radiance('+Y 2 -X 3'));
   await expect(page.locator('body')).toHaveClass(/ready/, { timeout: 30_000 });
   // Stored first is the bottom row, right to left: the top-left pixel is the last one stored.
-  const scale = 2 ** (136 - 128) / 255;
+  const scale = 2 ** (136 - 128) / 256;
   const topLeft = await automation(page, 'pixel', { x: 0, y: 0 });
   const bottomRight = await automation(page, 'pixel', { x: 2, y: 1 });
   expect(topLeft.values[0]).toBeCloseTo(6 * scale, 5);

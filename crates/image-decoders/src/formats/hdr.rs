@@ -156,11 +156,14 @@ fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
     })
 }
 
-/// RGBE exponent byte to its linear scale, `2^(e - 128) / 255`.
+/// RGBE exponent byte to its linear scale, `2^(e - 128) / 256`: a mantissa
+/// is a fraction of 256, as in Radiance's own `colr_color` (less its half-step
+/// rounding), stb_image, OpenCV, OpenImageIO and imageio. three.js divides
+/// by 255, which reads every value 0.4% high.
 pub(crate) fn exponent_scales() -> [f32; 256] {
     let mut scales = [0f32; 256];
     for (e, scale) in scales.iter_mut().enumerate().skip(1) {
-        *scale = 2f32.powi(e as i32 - 128) / 255.0;
+        *scale = 2f32.powi(e as i32 - 136);
     }
     scales
 }
@@ -711,8 +714,8 @@ mod tests {
         let file = solid_rle_file(width, height, [64, 128, 32, 129]);
         let decoded = decode_hdr_impl(&file).unwrap().data_f32;
         assert_eq!(decoded.len(), width * height * 3);
-        // Exponent 129 scales each mantissa by 2 / 255.
-        let expected = [64.0f32, 128.0, 32.0].map(|m| m * 2.0 / 255.0);
+        // Exponent 129 scales each mantissa by 2 / 256.
+        let expected = [64.0f32, 128.0, 32.0].map(|m| m * 2.0 / 256.0);
         assert!(decoded.as_chunks::<3>().0.iter().all(|p| *p == expected));
         // The same bytes under a header claiming 64x the rows, or a width the
         // scanlines do not have: errors, from walking the runs.
@@ -816,7 +819,7 @@ mod tests {
                 assert_eq!(flat.data_f32, rle.data_f32);
             }
             let (r, g, b, e) = (px[1][0], px[1][1], px[1][2], px[1][3]);
-            let scale = 2f32.powi(i32::from(e) - 128) / 255.0;
+            let scale = 2f32.powi(i32::from(e) - 128) / 256.0;
             assert_eq!(
                 &flat.data_f32[3..6],
                 &[
@@ -863,7 +866,7 @@ mod tests {
         for x in 0..259 {
             assert_eq!(&result.data_f32[x * 3..x * 3 + 3], first, "pixel {x}");
         }
-        let scale = 2f32.powi(1) / 255.0;
+        let scale = 2f32.powi(1) / 256.0;
         assert_eq!(
             &result.data_f32[259 * 3..260 * 3],
             &[5.0 * scale, 6.0 * scale, 7.0 * scale]
