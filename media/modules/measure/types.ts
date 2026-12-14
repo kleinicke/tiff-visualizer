@@ -196,6 +196,18 @@ export function measuredSampleAt(source: MeasurementSource, x: number, y: number
 	return value === source.nodataValue ? NaN : value;
 }
 
+/**
+ * `sampleAt`'s storage for one channel, resolved once for a sweep: pixel
+ * `index` reads `Number(array[index * stride + offset])`, or NaN with no array.
+ */
+export function channelSamples(source: MeasurementSource, channel: number): { array: ArrayLike<number> | null; stride: number; offset: number } {
+	if (source.planar) {
+		return { array: source.planar[Math.min(channel, source.planar.length - 1)] ?? null, stride: 1, offset: 0 };
+	}
+	const channels = source.channels || 1;
+	return { array: source.data ?? null, stride: channels, offset: Math.min(channel, channels - 1) };
+}
+
 /** Read one channel of one pixel from either storage layout. */
 export function sampleAt(source: MeasurementSource, x: number, y: number, channel: number): number {
 	const index = y * source.width + x;
