@@ -18,6 +18,7 @@ import {
   type BrowserDatasetManifest,
 } from './browser-dataset.js';
 import { normalizeRemoteImageUrl } from '../src/util/remoteImageUrl.js';
+import { buildDicomManifest, parseDicomImageHeader, type DicomFolderImage } from '../src/util/dicomManifest.js';
 import { normalizeUrlHistory, rememberUrl, UrlHistoryCursor } from '../src/util/urlHistory.js';
 import {
   IMAGE_HEADER_PROBE_BYTES,
@@ -39,6 +40,9 @@ interface BrowserFileEntry {
   ownsObjectUrl: boolean;
   /** Content-derived registry hint; valid even when the name is misleading. */
   formatHint?: string;
+  /** A DICOM folder opened as one tab: its dataset and the member URLs it owns. */
+  dataset?: BrowserDatasetManifest;
+  datasetUrls?: string[];
 }
 
 interface ViewerSettings extends DisplaySettings {
@@ -544,6 +548,7 @@ function closeImageAt(index: number, restoreFocus = false): void {
   const closingActiveImage = index === fileIndex;
   const [removed] = files.splice(index, 1);
   if (removed.ownsObjectUrl) { URL.revokeObjectURL(removed.url); }
+  for (const url of removed.datasetUrls || []) { if (url !== removed.url) URL.revokeObjectURL(url); }
   if (files.length === 0) {
     fileIndex = 0;
     showOverview();
@@ -607,6 +612,10 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
     collection: collectionState(),
     formatHint: entry.formatHint,
   });
+  if (entry.dataset && !preserveDataset) {
+    // A DICOM folder tab: its series navigation applies to the plane just requested.
+    setDataset(entry.dataset, 0, { ...entry.dataset.series[0]?.planes[0]?.coordinates });
+  }
   updateCollectionOverlay();
   syncStatusBar();
 }
@@ -650,6 +659,75 @@ async function openFiles(selected: File[], sourceUrl?: string): Promise<void> {
   currentSize = '';
   currentPixel = '';
   switchTo(firstNewIndex, false, true);
+}
+
+/**
+ * Open a picked folder as one DICOM dataset, as the extension's "Open Folder
+ * as DICOM Dataset" does: read each file's header, group series and order
+ * slices with the shared builder, and show the folder as a single tab.
+ * Members stay local blob: URLs and decode only when their plane is shown.
+ */
+async function openDicomFolder(selected: File[]): Promise<void> {
+  const candidates = selected.filter(file => file.size > 132);
+  if (candidates.length === 0) { showToast('The selected folder contains no files.'); return; }
+  const folderName = (candidates[0].webkitRelativePath || candidates[0].name).split('/')[0] || 'DICOM folder';
+  showToast(`Scanning ${candidates.length} files for DICOM images…`);
+  const images: (DicomFolderImage & { file: File })[] = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(8, candidates.length) }, async () => {
+    while (next < candidates.length) {
+      const file = candidates[next++];
+      try {
+        const header = parseDicomImageHeader(new Uint8Array(await file.arrayBuffer()));
+        const relativePath = file.webkitRelativePath || file.name;
+        if (header?.hasPixelData) images.push({ resourceUri: relativePath, path: relativePath, header, file });
+      } catch {
+        // Mixed-content folders are expected; other files are ignored.
+      }
+    }
+  }));
+  let manifest;
+  try {
+    manifest = buildDicomManifest(images, folderName, folderName);
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : String(error));
+    return;
+  }
+  const urls = new Map(images.map(image => [image.resourceUri, URL.createObjectURL(image.file)]));
+  const dataset: BrowserDatasetManifest = {
+    id: manifest.id,
+    kind: 'dicom',
+    label: manifest.label,
+    series: manifest.series.map(series => ({
+      ...series,
+      planes: series.planes.map(plane => ({ ...plane, src: urls.get(plane.resourceUri)! })),
+    })),
+  };
+  const firstPlane = dataset.series[0].planes[0];
+  const firstFile = images.find(image => image.resourceUri === firstPlane.resourceUri)!.file;
+  files.push({
+    name: `${folderName}/`,
+    size: images.reduce((total, image) => total + image.file.size, 0),
+    file: firstFile,
+    url: firstPlane.src,
+    resourceUri: firstPlane.resourceUri,
+    ownsObjectUrl: true,
+    formatHint: 'dicom',
+    dataset,
+    datasetUrls: [...urls.values()],
+  });
+  currentFormatInfo = null;
+  switchTo(files.length - 1, false, true);
+  const planeCount = dataset.series.reduce((total, series) => total + series.planes.length, 0);
+  showToast(`Opened ${dataset.series.length} series (${planeCount} planes) from ${folderName}.`);
+}
+
+function pickDicomFolder(): void {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.webkitdirectory = true;
+  input.addEventListener('change', () => { void openDicomFolder(Array.from(input.files || [])); }, { once: true });
+  input.click();
 }
 
 /**
@@ -952,6 +1030,8 @@ function executeCommand(command: string): void {
     const logarithmic = window.confirm('Use logarithmic value mapping? Select Cancel for linear mapping.');
     const inverted = window.confirm('Invert the colormap direction? Select Cancel for normal direction.');
     sendToViewer({ type: 'convertColormapToFloat', colormap: colormap.trim(), min, max, logarithmic, inverted });
+  } else if (command === 'tiffVisualizer.openDicomFolder') {
+    pickDicomFolder();
   } else if (command === 'tiffVisualizer.openAsPointCloud') {
     void openCurrentAsPointCloud();
   } else {
