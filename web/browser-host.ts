@@ -1,5 +1,6 @@
 import { isNpyStack } from '../media/modules/npy-header.js';
 import { extensionOf, resolveFormat } from '../media/modules/format-registry.js';
+import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
 import { startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
@@ -895,6 +896,25 @@ async function copyImageInfo(): Promise<void> {
   }
 }
 
+/** The extension's "Add cells" dialog: the picked table or mask, handed over as bytes. */
+async function answerCellBrowse(requestId: number): Promise<void> {
+  const file = await new Promise<File | null>(resolve => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.parquet,.tif,.tiff,.csv,.tsv';
+    input.addEventListener('change', () => resolve(input.files?.[0] ?? null), { once: true });
+    input.addEventListener('cancel', () => resolve(null), { once: true });
+    input.click();
+  });
+  if (!file) { sendToViewer({ type: 'cellSource', requestId, cancelled: true }); return; }
+  try {
+    const bytes = await file.arrayBuffer();
+    sendToViewer({ type: 'cellSource', requestId, spec: { name: sourceNameFromPath(file.name), kind: 'unknown', path: file.name, found: true, bytes } });
+  } catch (error) {
+    sendToViewer({ type: 'cellSource', requestId, error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
 /** What a compare pane needs to open an entry itself, or null when it cannot. */
 function compareSource(entry: BrowserFileEntry): { name: string; file?: File; url?: string } | null {
   if (entry.dataset) return null;
@@ -1219,6 +1239,7 @@ function executeCommand(command: string): void {
   directMessages['tiffVisualizer.zoomOut'] = { type: 'zoomOut' };
   directMessages['tiffVisualizer.resetZoom'] = { type: 'resetZoom' };
   directMessages['tiffVisualizer.toggleDebayer'] = { type: 'toggleDebayer' };
+  directMessages['tiffVisualizer.toggleCells'] = { type: 'toggleCells' };
   if (directMessages[command]) {
     sendToViewer(directMessages[command]);
     return;
@@ -1422,6 +1443,16 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       break;
     case 'measureSaveSidecar':
       downloadBytes(`${files[fileIndex]?.name || 'image'}.rois.json`, new TextEncoder().encode(String(message.content || '')), 'application/json');
+      break;
+    case 'browseCell':
+      void answerCellBrowse(message.requestId);
+      break;
+    case 'resolveCell':
+      // Typed paths need a filesystem; the page reads only files the user picks.
+      sendToViewer({ type: 'cellSource', requestId: message.requestId, error: 'On the website, choose the cell file with Browse… instead of typing a path.' });
+      break;
+    case 'configuredCells':
+      // settings.json cell sources are an extension feature; nothing is configured here.
       break;
     case 'measureRequestImport': {
       pendingImportKind = message.kind === 'imagej' ? 'imagej' : 'sidecar';

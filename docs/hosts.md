@@ -14,7 +14,8 @@ remembered between sessions.
 | Huge images (region decode) | Opt-in setting | Opt-in setting | `?regionDecode` in the address | Not yet |
 | Side-by-side compare | Two editor groups | Two editor groups | **More → Select for compare**, then **Compare side by side with selected** | Split the editor and open both files |
 | Collections and comparison gallery | Yes | Yes | Tabs | No |
-| Cells and Xenium bundles | Yes | Not yet tested | No | No |
+| Cells panel (masks, cell tables) | Yes | Not yet tested | Yes, files chosen with **Browse…** | Yes, files chosen with **Browse…** |
+| Xenium bundles | Yes | Not yet tested | No | No |
 | Measurement, channels, layers, histogram | Yes | Yes | Yes | Yes |
 | Display settings between images | Per format, for the session | Per format, for the session | Per format, for the page | Per format, for the IDE session |
 | View state when reopening a file | Restored | Restored | n/a | Restored for the IDE session |
