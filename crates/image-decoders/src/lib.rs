@@ -1282,7 +1282,7 @@ fn tiff_preview_shell(data: &[u8], source: &PreviewSource) -> Result<TiffResult,
     let reduction = source.reduction;
     let width = source.width.div_ceil(reduction);
     let height = source.height.div_ceil(reduction);
-    let mut meta = formats::tiff::strip_metadata_for(data)?;
+    let mut meta = formats::tiff::strip_metadata_for(data, 0)?;
     if source.detail_rows.is_some() {
         meta.page_directory_json =
             formats::tiff::pages::page_directory_json_with_rows(data, source.detail_rows);
@@ -2380,10 +2380,20 @@ impl TiffFloatStripPlan {
 
 #[cfg(feature = "tiff")]
 pub fn tiff_float_strip_plan(data: &[u8]) -> Option<TiffFloatStripPlan> {
-    let mut plan = formats::tiff::float_strip_plan_for_page(data, 0)?;
+    tiff_float_strip_plan_page(data, 0)
+}
+
+/// [`tiff_float_strip_plan`] for any zero-based page, so one image of a
+/// multi-image file can be decoded from its own blocks.
+#[cfg(feature = "tiff")]
+pub fn tiff_float_strip_plan_page(data: &[u8], page_index: u32) -> Option<TiffFloatStripPlan> {
+    let mut plan = formats::tiff::float_strip_plan_for_page(data, page_index)?;
     // Only the single-image preview uses virtual bands. Multi-page loads
     // retain physical strip boundaries for navigation and metadata.
-    if plan.compression == 1 && plan.needs_scalar_preview() && tiff_page_count(data).ok() == Some(1)
+    if page_index == 0
+        && plan.compression == 1
+        && plan.needs_scalar_preview()
+        && tiff_page_count(data).ok() == Some(1)
     {
         plan.split_raw_preview_bands();
     }
@@ -2499,7 +2509,16 @@ pub struct TiffStripMetadata {
 
 #[cfg(feature = "tiff")]
 pub fn tiff_strip_metadata(data: &[u8]) -> Result<TiffStripMetadata, DecodeError> {
-    formats::tiff::strip_metadata_for(data).map(|m| TiffStripMetadata {
+    tiff_strip_metadata_page(data, 0)
+}
+
+/// [`tiff_strip_metadata`] with the tags of any zero-based page.
+#[cfg(feature = "tiff")]
+pub fn tiff_strip_metadata_page(
+    data: &[u8],
+    page_index: u32,
+) -> Result<TiffStripMetadata, DecodeError> {
+    formats::tiff::strip_metadata_for(data, page_index).map(|m| TiffStripMetadata {
         rows_per_strip: m.rows_per_strip,
         page_count: m.page_count,
         photometric_interpretation: m.photometric_interpretation,

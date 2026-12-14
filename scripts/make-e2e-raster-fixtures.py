@@ -42,6 +42,7 @@ def main():
     rgb.save(OUT / 'pattern.sgi')
     rgb.save(OUT / 'pattern.ico', sizes=[(W, H)], bitmap_format='bmp')
     geotiff_nodata()
+    rgb_1bit()
 
 
 def geotiff_nodata():
@@ -55,6 +56,20 @@ def geotiff_nodata():
     data[10, 10] = np.nan
     tifffile.imwrite(OUT / 'geotiff_nodata_f32.tif', data,
                      extratags=[(42113, 's', 0, '-9999', False)])
+
+
+def rgb_1bit():
+    """1-bit RGB, contiguous strips, tiles and planar: each sample is 0 or 1
+    (pixel (x, y) has red x & 1, green y & 1, blue (x + y) // 2 & 1)."""
+    import numpy as np
+    import tifffile
+    y, x = np.mgrid[0:19, 0:37]
+    data = np.stack([x & 1, y & 1, (x + y) // 2 & 1], axis=-1).astype(np.uint8)
+    kw = dict(bitspersample=1, photometric='rgb')
+    tifffile.imwrite(OUT / 'rgb_1bit_strips.tif', data, rowsperstrip=4, **kw)
+    tifffile.imwrite(OUT / 'rgb_1bit_tiles.tif', data, tile=(16, 16), **kw)
+    tifffile.imwrite(OUT / 'rgb_1bit_planar.tif', np.ascontiguousarray(data.transpose(2, 0, 1)),
+                     planarconfig='separate', rowsperstrip=4, **kw)
 
 
 if __name__ == '__main__':
