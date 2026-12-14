@@ -59,14 +59,25 @@ window.jetbrainsGesture = (type, scale) => {
  * existing file input. No decoder, renderer or privileged browser API is added. */
 window.addEventListener('load', async () => {
   try {
+    const filenameResponse = await fetch('../filename');
+    if (!filenameResponse.ok) throw new Error('The selected file could not be read');
+    const name = await filenameResponse.text();
+    // Preferred: hand the viewer the file's loopback URL, as VS Code hands it a
+    // webview resource URI. It streams the file once and serves byte ranges,
+    // instead of first copying the whole file into this page.
+    if (window.scientificImageOpenIdeSource) {
+      await window.scientificImageOpenIdeSource(new URL('../source', location.href).href, name);
+      document.documentElement.dataset.jetbrainsFileDelivered = 'true';
+      return;
+    }
     const input = document.querySelector('#web-file-input');
     if (!input) throw new Error('Viewer file input is unavailable');
-    const [source, filename] = await Promise.all([fetch('../source'), fetch('../filename')]);
-    if (!source.ok || !filename.ok) throw new Error('The selected file could not be read');
+    const source = await fetch('../source');
+    if (!source.ok) throw new Error('The selected file could not be read');
     const transfer = new DataTransfer();
     // JCEF can fail when response.blob() spills larger responses to its blob store.
     // Read bytes directly; the decoder needs an ArrayBuffer in every host anyway.
-    transfer.items.add(new File([await source.arrayBuffer()], await filename.text()));
+    transfer.items.add(new File([await source.arrayBuffer()], name));
     input.files = transfer.files;
     input.dispatchEvent(new Event('change', { bubbles: true }));
     document.documentElement.dataset.jetbrainsFileDelivered = 'true';

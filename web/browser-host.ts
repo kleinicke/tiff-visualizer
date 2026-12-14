@@ -722,6 +722,31 @@ async function openDicomFolder(selected: File[]): Promise<void> {
   showToast(`Opened ${dataset.series.length} series (${planeCount} planes) from ${folderName}.`);
 }
 
+/**
+ * JetBrains: open the IDE's file from its loopback URL. The server answers
+ * byte ranges, so the viewer reads it like a VS Code webview resource:
+ * streamed once, with partial reads for decoders that need only part of it.
+ */
+async function openIdeSource(url: string, name: string): Promise<void> {
+  let formatHint: string | undefined;
+  let size: number | null = null;
+  try {
+    const response = await fetch(url, { headers: { Range: `bytes=0-${IMAGE_HEADER_PROBE_BYTES - 1}` } });
+    if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+    size = Number(/\/(\d+)\s*$/.exec(response.headers.get('content-range') || '')?.[1]) || null;
+    formatHint = sniffImageFormat(new Uint8Array(await response.arrayBuffer()))?.hint;
+  } catch (error) {
+    throw new Error(`The selected file could not be read (${error instanceof Error ? error.message : String(error)})`);
+  }
+  if (size === 0) { showToast(`${name} is empty.`); return; }
+  files.push({ name, size, url, resourceUri: name, ownsObjectUrl: false, formatHint });
+  currentDataset = null;
+  currentDatasetCoordinates = {};
+  currentFormatInfo = null;
+  switchTo(files.length - 1, false, true);
+}
+if (embeddedIde) (window as any).scientificImageOpenIdeSource = openIdeSource;
+
 function pickDicomFolder(): void {
   const input = document.createElement('input');
   input.type = 'file';

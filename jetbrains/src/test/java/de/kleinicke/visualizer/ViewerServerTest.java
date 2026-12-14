@@ -21,6 +21,10 @@ public class ViewerServerTest {
             var response = client.send(HttpRequest.newBuilder(root.resolve("source")).build(), HttpResponse.BodyHandlers.ofByteArray());
             assertEquals(200, response.statusCode());
             assertArrayEquals(Files.readAllBytes(source), response.body());
+            var ranged = client.send(HttpRequest.newBuilder(root.resolve("source")).header("Range", "bytes=1-2").build(), HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(206, ranged.statusCode());
+            assertEquals("bytes 1-2/4", ranged.headers().firstValue("Content-Range").orElse(""));
+            assertArrayEquals(new byte[]{1, 2}, ranged.body());
             assertEquals(404, client.send(HttpRequest.newBuilder(root.resolve("other.tiff")).build(), HttpResponse.BodyHandlers.discarding()).statusCode());
             assertEquals(404, client.send(HttpRequest.newBuilder(root.resolve("../../source")).build(), HttpResponse.BodyHandlers.discarding()).statusCode());
             assertEquals(403, client.send(HttpRequest.newBuilder(root.resolve("source")).header("Sec-Fetch-Site", "cross-site").build(), HttpResponse.BodyHandlers.discarding()).statusCode());

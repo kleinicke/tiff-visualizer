@@ -62,11 +62,7 @@ public final class ViewerServer implements AutoCloseable {
                 "connect-src 'self' blob: data:; worker-src 'self' blob:; " +
                 "object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'");
             if (relative.equals("source")) {
-                exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
-                try (InputStream input = Files.newInputStream(file)) {
-                    exchange.sendResponseHeaders(200, 0);
-                    input.transferTo(exchange.getResponseBody());
-                }
+                sendFile(exchange, file);
                 return;
             }
             if (relative.startsWith("sibling/")) {
