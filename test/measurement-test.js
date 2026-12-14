@@ -1174,6 +1174,31 @@ async function main() {
 		assert.ok(cases === generators.length * 12);
 	});
 
+
+	await test('shared ROI geometry across channels gives the same rows as measuring each alone', () => {
+		const width = 40, height = 30, channels = 3;
+		const data = new Float32Array(width * height * channels);
+		for (let i = 0; i < data.length; i++) data[i] = ((i * 2654435761) >>> 20) / 7 - 100;
+		data[5] = NaN; data[17] = -0;
+		const source = { width, height, channels, data, isFloat: true, typeMax: 1, page: 0, fileName: 'f' };
+		const mask = new Uint8Array(12 * 8); for (let i = 0; i < mask.length; i += 3) mask[i] = 1;
+		const rois = [
+			{ id: 'r', kind: 'rect', name: 'r', x: 2, y: 3, width: 20, height: 10 },
+			{ id: 'e', kind: 'ellipse', name: 'e', x: 5, y: 4, width: 25, height: 18, angle: 0.4 },
+			{ id: 'p', kind: 'polygon', name: 'p', points: [1, 1, 30, 4, 22, 25, 3, 20] },
+			{ id: 'm', kind: 'mask', name: 'm', x: 10, y: 10, width: 12, height: 8, mask },
+			{ id: 'z', kind: 'rect', name: 'z', x: 39, y: 29, width: 0, height: 0 },
+			{ id: 'l', kind: 'line', name: 'l', points: [0, 0, 30, 20] },
+			{ id: 't', kind: 'point', name: 't', points: [3, 4, 10, 11] },
+		];
+		const calibration = { pixelWidth: 0.5, pixelHeight: 2, unit: 'um', origin: 'none' };
+		const together = statistics.measureAll(rois, source, calibration, [0, 1, 2]);
+		const alone = rois.flatMap(roi => [0, 1, 2].map(channel => statistics.measureRoi(roi, source, calibration, channel)));
+		const spell = rows => JSON.stringify(rows, (key, value) => typeof value === 'number' && (Object.is(value, -0) || !Number.isFinite(value)) ? `#${Object.is(value, -0) ? '-0' : value}` : value);
+		assert.strictEqual(spell(together), spell(alone));
+		assert.ok(together.some(row => row.roiId === 'e' && row.channel === 2 && Number.isFinite(row.major)));
+	});
+
 	console.log('\n' + '─'.repeat(60));
 	if (failed === 0) {
 		console.log(`🎉 All ${passed} measurement tests passed.`);

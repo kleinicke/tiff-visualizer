@@ -420,6 +420,72 @@ export function sampleBilinear(source: MeasurementSource, x: number, y: number, 
 }
 
 /**
+ * The channel-independent part of an area ROI's row (raster, size, shape
+ * descriptors), computed once and shared by every channel measured.
+ */
+function measureAreaGeometry(
+	roi: Roi,
+	source: MeasurementSource,
+	pixelWidth: number,
+	pixelHeight: number,
+): { region: RoiMask; geometry: Partial<MeasurementRow> } {
+	const region = rasterizeRoi(roi, source.width, source.height);
+	const geometry: Partial<MeasurementRow> = {};
+	geometry.pixelCount = region.count;
+	geometry.area = region.count * pixelWidth * pixelHeight;
+	geometry.bx = region.x * pixelWidth;
+	geometry.by = region.y * pixelHeight;
+	geometry.width = region.width * pixelWidth;
+	geometry.height = region.height * pixelHeight;
+
+	if (region.count === 0) { return { region, geometry }; }
+
+	// Perimeter: analytic for shapes that have one, traced for raster regions.
+	if (roi.kind === 'rect' || roi.kind === 'polygon' || roi.kind === 'freehand') {
+		geometry.perimeter = polygonPerimeter(roiOutline(roi), pixelWidth, pixelHeight);
+	} else if (roi.kind === 'ellipse') {
+		geometry.perimeter = polygonPerimeter(roiOutline(roi), pixelWidth, pixelHeight);
+	} else {
+		geometry.perimeter = maskPerimeter(region, pixelWidth, pixelHeight);
+	}
+
+	const ellipse = fitEllipse(region, pixelWidth, pixelHeight);
+	geometry.major = ellipse.major;
+	geometry.minor = ellipse.minor;
+	geometry.angle = ellipse.angle;
+	geometry.centroidX = ellipse.centroidX * pixelWidth;
+	geometry.centroidY = ellipse.centroidY * pixelHeight;
+
+	// Hull-derived descriptors come from the outline for vector ROIs and from
+	// the traced contour for raster ones, so both see a real boundary.
+	const outline = roi.kind === 'mask' ? roiOutline(roi) : roiOutline(roi);
+	if (outline.length >= 6) {
+		const feret = feretDiameters(outline, pixelWidth, pixelHeight);
+		geometry.feret = feret.feret;
+		geometry.minFeret = feret.minFeret;
+		geometry.feretAngle = feret.feretAngle;
+		geometry.feretX = feret.feretX * pixelWidth;
+		geometry.feretY = feret.feretY * pixelHeight;
+
+		const hull = convexHull(outline);
+		const hullArea = polygonArea(hull, pixelWidth, pixelHeight);
+		geometry.solidity = hullArea > 0 ? (geometry.area as number) / hullArea : NaN;
+	}
+
+	if (geometry.perimeter && geometry.perimeter > 0) {
+		// Clamped at 1: digitisation can push a near-circular region marginally
+		// above it, and reporting circularity > 1 only ever confuses.
+		geometry.circularity = Math.min(1, (4 * Math.PI * (geometry.area as number)) / (geometry.perimeter * geometry.perimeter));
+	}
+	if (geometry.minor && geometry.minor > 0) { geometry.aspectRatio = (geometry.major as number) / geometry.minor; }
+	if (geometry.major && geometry.major > 0) {
+		geometry.roundness = (4 * (geometry.area as number)) / (Math.PI * geometry.major * geometry.major);
+	}
+
+	return { region, geometry };
+}
+
+/**
  * Measure one ROI on one channel, producing a fully populated row.
  *
  * Geometry is calibrated here; intensities deliberately are not, because a
@@ -430,6 +496,8 @@ export function measureRoi(
 	source: MeasurementSource,
 	calibration: Calibration,
 	channel: number,
+	/** Shared across the channels of one ROI so its geometry is computed once. */
+	shared?: { shape?: { region: RoiMask; geometry: Partial<MeasurementRow> } },
 ): MeasurementRow {
 	const pixelWidth = calibration.pixelWidth || 1;
 	const pixelHeight = calibration.pixelHeight || 1;
@@ -515,57 +583,11 @@ export function measureRoi(
 
 	if (!isAreaKind(roi.kind)) { return row; }
 
-	const region = rasterizeRoi(roi, source.width, source.height);
-	row.pixelCount = region.count;
-	row.area = region.count * pixelWidth * pixelHeight;
-	row.bx = region.x * pixelWidth;
-	row.by = region.y * pixelHeight;
-	row.width = region.width * pixelWidth;
-	row.height = region.height * pixelHeight;
-
+	const shape = shared?.shape ?? measureAreaGeometry(roi, source, pixelWidth, pixelHeight);
+	if (shared) { shared.shape = shape; }
+	const { region } = shape;
+	Object.assign(row, shape.geometry);
 	if (region.count === 0) { return row; }
-
-	// Perimeter: analytic for shapes that have one, traced for raster regions.
-	if (roi.kind === 'rect' || roi.kind === 'polygon' || roi.kind === 'freehand') {
-		row.perimeter = polygonPerimeter(roiOutline(roi), pixelWidth, pixelHeight);
-	} else if (roi.kind === 'ellipse') {
-		row.perimeter = polygonPerimeter(roiOutline(roi), pixelWidth, pixelHeight);
-	} else {
-		row.perimeter = maskPerimeter(region, pixelWidth, pixelHeight);
-	}
-
-	const ellipse = fitEllipse(region, pixelWidth, pixelHeight);
-	row.major = ellipse.major;
-	row.minor = ellipse.minor;
-	row.angle = ellipse.angle;
-	row.centroidX = ellipse.centroidX * pixelWidth;
-	row.centroidY = ellipse.centroidY * pixelHeight;
-
-	// Hull-derived descriptors come from the outline for vector ROIs and from
-	// the traced contour for raster ones, so both see a real boundary.
-	const outline = roi.kind === 'mask' ? roiOutline(roi) : roiOutline(roi);
-	if (outline.length >= 6) {
-		const feret = feretDiameters(outline, pixelWidth, pixelHeight);
-		row.feret = feret.feret;
-		row.minFeret = feret.minFeret;
-		row.feretAngle = feret.feretAngle;
-		row.feretX = feret.feretX * pixelWidth;
-		row.feretY = feret.feretY * pixelHeight;
-
-		const hull = convexHull(outline);
-		const hullArea = polygonArea(hull, pixelWidth, pixelHeight);
-		row.solidity = hullArea > 0 ? (row.area as number) / hullArea : NaN;
-	}
-
-	if (row.perimeter && row.perimeter > 0) {
-		// Clamped at 1: digitisation can push a near-circular region marginally
-		// above it, and reporting circularity > 1 only ever confuses.
-		row.circularity = Math.min(1, (4 * Math.PI * (row.area as number)) / (row.perimeter * row.perimeter));
-	}
-	if (row.minor && row.minor > 0) { row.aspectRatio = (row.major as number) / row.minor; }
-	if (row.major && row.major > 0) {
-		row.roundness = (4 * (row.area as number)) / (Math.PI * row.major * row.major);
-	}
 
 	const intensity = measureIntensity(source, region, channel);
 	row.mean = intensity.mean;
@@ -594,8 +616,9 @@ export function measureAll(
 ): MeasurementRow[] {
 	const rows: MeasurementRow[] = [];
 	for (const roi of rois) {
+		const shared = {};
 		for (const channel of channels) {
-			rows.push(measureRoi(roi, source, calibration, channel));
+			rows.push(measureRoi(roi, source, calibration, channel, shared));
 		}
 	}
 	return rows;

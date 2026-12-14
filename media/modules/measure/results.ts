@@ -52,9 +52,11 @@ export class MeasurementResults {
     const rows: MeasurementRow[] = [];
     // The order of measureAll: every channel of one ROI before the next ROI.
     for (const roi of rois) {
+      // Shape descriptors do not depend on the channel; compute them once.
+      const shared = {};
       for (const channel of channels) {
         const key = rowKey(roi, channel, calibration);
-        const row = (key !== null && (next.get(key) ?? previous?.get(key))) || measureRoi(roi, source, calibration, channel);
+        const row = (key !== null && (next.get(key) ?? previous?.get(key))) || measureRoi(roi, source, calibration, channel, shared);
         if (key !== null) next.set(key, row);
         rows.push({ ...row, roiName: roi.name, group: roi.group });
       }
