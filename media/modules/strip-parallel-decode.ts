@@ -533,9 +533,13 @@ export async function decodeHdrParallel(buffer: ArrayBuffer, wasm: any, packed =
 	const output = packed ? new Uint8Array(width * height * stride) : new Float32Array(width * height * stride);
 	const jobs = ranges.map(async (range, workerIndex) => {
 		const blob = bytes.slice(offsets[range.first], offsets[range.last]);
+		// Where each scanline starts within the blob, so the worker can decode
+		// a few rows per call instead of holding the whole range in WASM.
+		const rowOffsets = new Float64Array(range.last - range.first + 1);
+		for (let y = range.first; y <= range.last; y++) { rowOffsets[y - range.first] = offsets[y] - offsets[range.first]; }
 		const part = await pool.run({
-			kind: 'hdr-rows', packed, blob: blob.buffer, width, rows: range.last - range.first,
-		}, [blob.buffer], workerIndex);
+			kind: 'hdr-rows', packed, blob: blob.buffer, width, rows: range.last - range.first, rowOffsets: rowOffsets.buffer,
+		}, [blob.buffer, rowOffsets.buffer], workerIndex);
 		if (part.samples.length !== (range.last - range.first) * width * stride ||
 			part.samples.constructor !== output.constructor) { throw new Error('Invalid HDR worker result'); }
 		if (packed) {
