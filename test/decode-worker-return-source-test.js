@@ -229,7 +229,25 @@ async function main() {
 				assert.deepEqual(ranged, { ...native, min, max }, file + ': normalized range');
 			}
 		}
-		console.log(`Decode worker returns intact sources for ${cases.length} TIFF and HDR fixtures. TIFF view, tile and fallback checks match Rust.`);
+		// A NumPy dataset stays in the worker only while it has slices, arrays,
+		// layouts or components to choose; a plain 2D array is released.
+		const npy = (shape, dtype = '<f8') => {
+			const header = `{'descr': '${dtype}', 'fortran_order': False, 'shape': (${shape.join(', ')}${shape.length === 1 ? ',' : ''}), }`;
+			const padded = header.padEnd(Math.ceil((header.length + 11) / 64) * 64 - 11) + '\n';
+			const samples = Buffer.alloc(shape.reduce((n, d) => n * d, 1) * 8);
+			return Buffer.concat([Buffer.from('\x93NUMPY\x01\x00', 'latin1'), Buffer.from([padded.length & 255, padded.length >> 8]), Buffer.from(padded, 'latin1'), samples]);
+		};
+		for (const [name, shape, retained] of [['2D', [4, 5], false], ['stack', [3, 4, 5], true]]) {
+			const buffer = Uint8Array.from(npy(shape)).buffer;
+			const key = `dataset-${name}`;
+			const first = await request(worker, { id: id++, format: 'npy', buffer, options: { numpyDataset: true, sourceCacheKey: key } }, [buffer]);
+			assert.ok(first.ok, `${name}: ${first.error}`);
+			assert.equal(first.result.sourceRetained !== false, retained, `${name}: dataset retention`);
+			assert.equal(first.sourceCached, retained, `${name}: reported cache`);
+			const again = await request(worker, { id: id++, format: 'npy', buffer: new ArrayBuffer(0), options: { numpyDataset: true, sourceCacheKey: key } });
+			assert.equal(again.ok, retained, `${name}: a request without bytes ${retained ? 'reuses' : 'cannot reuse'} the dataset`);
+		}
+		console.log(`Decode worker returns intact sources for ${cases.length} TIFF and HDR fixtures. TIFF view, tile and fallback checks match Rust. NumPy datasets stay only while navigable.`);
 	} finally {
 		await worker.terminate();
 	}
