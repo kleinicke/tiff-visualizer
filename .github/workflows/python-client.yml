@@ -22,4 +22,6 @@ jobs:
       - run: IMAGE_VIEWER_PYTHON="$(command -v python)" npx playwright test test/playwright/python-client.spec.ts
       # The website format matrix through the Python session API.
       - run: IMAGE_VIEWER_PYTHON="$(command -v python)" npm run test:python:formats
+      # Short files must reach Python as the viewer's own error, promptly.
+      - run: IMAGE_VIEWER_PYTHON="$(command -v python)" npm run test:python:truncated
       - run: python -m build packages/python

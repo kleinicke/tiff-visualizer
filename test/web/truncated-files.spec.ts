@@ -44,6 +44,13 @@ test.describe('truncated files', () => {
         const inspect = await automation(page, 'inspect');
         const row = (await automation(page, 'region', { x: 0, y: 0, width: inspect.width, height: inspect.height })).rows[0];
         expect(Number.isFinite(row.mean), 'an image shown as loaded has samples').toBe(true);
+      } else {
+        // Automation (Python, REST, MCP) gets the viewer's message at once
+        // instead of waiting out its loading deadline.
+        const asked = Date.now();
+        const failure = await automation(page, 'inspect').then(() => '', error => (error as Error).message);
+        expect(failure).not.toMatch(/still loading|^$/);
+        expect(Date.now() - asked).toBeLessThan(5000);
       }
 
       await page.locator('#web-file-input').setInputFiles(path.resolve(GOOD));

@@ -701,6 +701,7 @@
     "test:jetbrains:truncated": "node jetbrains/scripts/truncated-files.mjs",
     "test:vscode-web:formats": "node test/vscode-web-format-matrix.cjs",
     "test:python:formats": "node test/python-format-matrix.mjs",
+    "test:python:truncated": "node test/python-truncated-files.mjs",
     "test:vscode:formats": "node test/vscode-format-matrix.cjs",
     "test:cells-relevance": "node test/cells-relevance-test.js",
     "test:cells-tables": "node test/cells-tables-test.js",
