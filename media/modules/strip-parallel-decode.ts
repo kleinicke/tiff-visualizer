@@ -437,7 +437,14 @@ export interface ExrZipBlockPlan {
 	dataY: number;
 	counts: Uint32Array;
 	yCoordinates: Int32Array;
+	/**
+	 * Every block joined, or the planned file itself when `offsets` says where
+	 * each block starts in it. Either way each worker receives a copy of only
+	 * its own blocks, and the pool empties this field once every copy has been
+	 * dispatched, so a plan does not keep the file alive through the decode.
+	 */
 	compressed: Uint8Array;
+	offsets?: Uint32Array;
 	/** Each channel's pixel type in the blocks (0 u32, 1 half, 2 float); one float when absent. */
 	channelKinds?: Uint32Array;
 	/** Displayed channels as indices into the block's channels (-1: 1.0), interleaved per pixel. */
@@ -931,7 +938,9 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 	durationMs: number;
 	channels: number;
 } | null> {
-	const { width, height, dataY, counts, yCoordinates, compressed } = plan;
+	const { width, height, dataY, counts, yCoordinates } = plan;
+	let compressed = plan.compressed;
+	const fileOffsets = plan.offsets?.length ? plan.offsets : null;
 	const kinds = plan.channelKinds ?? Uint32Array.of(2);
 	const channelCount = kinds.length;
 	// One float channel shown as it is stored keeps the plain path; anything
@@ -955,7 +964,12 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 		offsets[index] = totalCompressed;
 		totalCompressed += counts[index];
 	}
-	if (totalCompressed !== compressed.byteLength) { return null; }
+	if (fileOffsets) {
+		if (fileOffsets.length !== counts.length) { return null; }
+		for (let index = 0; index < counts.length; index++) {
+			if (fileOffsets[index] + counts[index] > compressed.byteLength) { return null; }
+		}
+	} else if (totalCompressed !== compressed.byteLength) { return null; }
 
 	// Same cost model as the TIFF strips below: compressed plus half the decoded bytes.
 	const workerCount = Math.min(pool.size, counts.length);
@@ -981,7 +995,18 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 		const blobStart = offsets[range.first];
 		const last = range.last - 1;
 		const blobEnd = offsets[last] + counts[last];
-		const blob = compressed.slice(blobStart, blobEnd);
+		let blob: Uint8Array;
+		if (fileOffsets) {
+			// Gather this range's blocks out of the file, skipping the block
+			// headers between them, into the same layout as a joined plan.
+			blob = new Uint8Array(blobEnd - blobStart);
+			for (let index = range.first; index <= last; index++) {
+				const start = fileOffsets[index];
+				blob.set(compressed.subarray(start, start + counts[index]), offsets[index] - blobStart);
+			}
+		} else {
+			blob = compressed.slice(blobStart, blobEnd);
+		}
 		const rangeCounts = counts.slice(range.first, range.last);
 		const rangeRows = rows.slice(range.first, range.last);
 		return pool.run({
@@ -994,6 +1019,8 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 			selection: selection ? Array.from(selection) : undefined,
 		}, [blob.buffer, rangeCounts.buffer, rangeRows.buffer], workerIndex);
 	});
+
+	compressed = plan.compressed = new Uint8Array(0);
 
 	const output = new Float32Array(width * height * outChannels);
 	// Commit output pages while ZIP workers inflate, before any band is copied.

@@ -283,6 +283,22 @@ export class TiffProcessor {
 		return !!this.rawTiffData?.progressiveRemote;
 	}
 
+	/**
+	 * The retained file serves page changes, reduced levels and region reads.
+	 * A file holding one image that is now decoded at full resolution needs
+	 * none of them, and keeping its compressed bytes beside the samples costs
+	 * up to the file's size for as long as the image is open. `_sourceBufferSrc`
+	 * stays, so the file still counts as the one open; anything that does need
+	 * the bytes again reads them as on a first open.
+	 */
+	private _releaseSourceOfSingleImage(): void {
+		const single = this.pageCount === 1 && this.pageDirectory.length <= 1
+			&& this.pageDirectory.every(entry => entry.reduction === 1 && !entry.generated && entry.subIfdCount === 0);
+		if (single && !this.hasLocalFilePreview && !this._remoteTiff) {
+			this._sourceBuffer = null;
+		}
+	}
+
 	get hasLocalFilePreview(): boolean {
 		return !!this._rawFileToken || !!this._scalarLayout;
 	}
@@ -1182,6 +1198,7 @@ export class TiffProcessor {
 					this._gdalNodata = parseGdalNodata(this._lastAllTags);
 					this._extraSamplesAreAlpha = parseExtraSamplesAreAlpha(this._lastAllTags);
 					this.pageDirectory = parsePageDirectory((wasmResult as any).pageDirectoryJson);
+					this._releaseSourceOfSingleImage();
 					this.gdalMetadata = parseGdalMetadata(this._lastAllTags);
 					if (this.selectableBandCount > 1) { this._lastStatistics = null; }
 					if (this._gdalNodata !== undefined && this._lastStatistics &&

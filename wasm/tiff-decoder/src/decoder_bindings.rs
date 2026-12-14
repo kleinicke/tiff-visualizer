@@ -918,6 +918,12 @@ impl ExrZipPlanJs {
     pub fn counts(&self) -> Vec<u32> {
         self.inner.counts.clone()
     }
+    /// Each block's start in the planned file; empty when the blocks were
+    /// joined into `take_compressed` instead.
+    #[wasm_bindgen(getter)]
+    pub fn offsets(&self) -> Vec<u32> {
+        self.inner.offsets.clone()
+    }
     #[wasm_bindgen(getter)]
     pub fn y_coordinates(&self) -> Vec<i32> {
         self.inner.y_coordinates.clone()

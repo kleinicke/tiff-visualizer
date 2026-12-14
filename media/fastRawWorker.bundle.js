@@ -1351,6 +1351,17 @@
       return ret >>> 0;
     }
     /**
+     * Each block's start in the planned file; empty when the blocks were
+     * joined into `take_compressed` instead.
+     * @returns {Uint32Array}
+     */
+    get offsets() {
+      const ret = wasm.exrzipplanjs_offsets(this.__wbg_ptr);
+      var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+      wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+      return v1;
+    }
+    /**
      * The displayed channels as indices into `channel_names` (-1: shown as 1.0).
      * @returns {Int32Array}
      */
@@ -3381,14 +3392,14 @@
      * @returns {number}
      */
     get tile_count() {
-      const ret = wasm.tiffresult_tile_count(this.__wbg_ptr);
+      const ret = wasm.exrzipplanjs_data_y(this.__wbg_ptr);
       return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get tile_width() {
-      const ret = wasm.tiffresult_tile_width(this.__wbg_ptr);
+      const ret = wasm.exrzipplanjs_width(this.__wbg_ptr);
       return ret >>> 0;
     }
     /**
@@ -3461,7 +3472,7 @@
      * @returns {number}
      */
     get rows_per_strip() {
-      const ret = wasm.exrzipplanjs_height(this.__wbg_ptr);
+      const ret = wasm.tiffresult_rows_per_strip(this.__wbg_ptr);
       return ret >>> 0;
     }
     /**
