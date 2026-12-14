@@ -36,8 +36,17 @@ self.onmessage = (event: MessageEvent<any>) => {
 			self.postMessage({ id, ok: false, error: 'fast path unsupported', buffer }, [buffer]);
 			return;
 		}
-		self.postMessage({ id, ok: true, result }, [buffer]);
+		// A float64 NPY is narrowed in place and its buffer cut to the samples,
+		// which detaches the file buffer; every other result views the file.
+		const transfer = [result.data.buffer];
+		if (!(buffer as ArrayBuffer & { detached?: boolean }).detached && buffer !== result.data.buffer) transfer.push(buffer);
+		self.postMessage({ id, ok: true, result }, transfer);
 	} catch (error) {
-		self.postMessage({ id, ok: false, error: error instanceof Error ? error.message : String(error), buffer }, [buffer]);
+		// A float64 NPY narrowed in place cannot be decoded again from these
+		// bytes; without a buffer the page fetches the file afresh.
+		const consumed = (error as { sourceConsumed?: boolean })?.sourceConsumed || (buffer as ArrayBuffer & { detached?: boolean }).detached;
+		const message = error instanceof Error ? error.message : String(error);
+		if (consumed) self.postMessage({ id, ok: false, error: message });
+		else self.postMessage({ id, ok: false, error: message, buffer }, [buffer]);
 	}
 };

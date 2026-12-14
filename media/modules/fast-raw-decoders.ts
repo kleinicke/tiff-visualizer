@@ -146,26 +146,37 @@ export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { 
 	if (datasetMode && (shape.length !== 2 || shape.some(d => d === 0))) return null;
 	const [height, width, shapeChannels = 1] = shape;
 	if (shapeChannels !== 1 && shapeChannels !== 3 && shapeChannels !== 4) return null;
-	const Carrier = dtype === '<f4' || dtype === '=f4' ? Float32Array
+	const float64 = dtype === '<f8' || dtype === '=f8';
+	const Carrier = float64 ? Float64Array : dtype === '<f4' || dtype === '=f4' ? Float32Array
 		: datasetMode && ['|u1', '<u1', '=u1'].includes(dtype) ? Uint8Array
 		: datasetMode && (dtype === '<u2' || dtype === '=u2') ? Uint16Array : null;
 	if (!Carrier) return null;
 	const samples = width * height * shapeChannels;
 	const size = Carrier.BYTES_PER_ELEMENT;
 	if (!Number.isSafeInteger(samples) || dataOffset % size || dataOffset + samples * size > buffer.byteLength) return null;
-	const data = new Carrier(buffer, dataOffset, samples);
-	const computeStats = typeof statsMode === 'boolean' ? statsMode
-		: data instanceof Float32Array ? statsMode.float : statsMode.uint;
-	let stats: { min: number, max: number } | undefined;
-	let validCount: number | undefined, nonFiniteCount: number | undefined;
-	const scalarScan = computeStats && shapeChannels === 1 ? scan : undefined;
-	if (computeStats) {
-		const range = scalarScan ? scalarScan(data)
-			: data instanceof Float32Array ? finiteRange(data, shapeChannels, shapeChannels >= 3 ? 3 : 1)
-			: { ...integerRange(data), validCount: samples, nonFiniteCount: 0 };
-		stats = { min: range.min, max: range.max };
-		validCount = range.validCount;
-		nonFiniteCount = range.nonFiniteCount;
+	if (float64) {
+		try { return npyResult(narrowFloat64InPlace(buffer, dataOffset, samples)); }
+		catch (error) {
+			// The file bytes are no longer float64: the caller must not hand
+			// this buffer to the Rust fallback.
+			throw Object.assign(error instanceof Error ? error : new Error(String(error)), { sourceConsumed: true });
+		}
+	}
+	return npyResult(new (Carrier as Float32ArrayConstructor | Uint8ArrayConstructor | Uint16ArrayConstructor)(buffer, dataOffset, samples));
+
+	function npyResult(data: Float32Array | Uint8Array | Uint16Array) {
+		const computeStats = typeof statsMode === 'boolean' ? statsMode
+			: data instanceof Float32Array ? statsMode.float : statsMode.uint;
+		let stats: { min: number, max: number } | undefined;
+		let validCount: number | undefined, nonFiniteCount: number | undefined;
+		const scalarScan = computeStats && shapeChannels === 1 ? scan : undefined;
+		if (computeStats) {
+			const range = scalarScan ? scalarScan(data)
+				: data instanceof Float32Array ? finiteRange(data, shapeChannels, shapeChannels >= 3 ? 3 : 1)
+				: { ...integerRange(data), validCount: samples, nonFiniteCount: 0 };
+			stats = { min: range.min, max: range.max };
+			validCount = range.validCount;
+			nonFiniteCount = range.nonFiniteCount;
 	}
 	return {
 		width, height, channels: shapeChannels, data,
@@ -179,16 +190,39 @@ export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { 
 		sourceRetained: false,
 		formatLabel: 'NumPy',
 		numericDomain: {
-			bitsPerSample: size * 8, sampleFormat: size === 4 ? 3 : 1, typeMin: 0,
-			typeMax: size === 4 ? 1 : size === 2 ? 65535 : 255,
-			sourceNumericType: size === 4 ? 'float32' : size === 2 ? 'uint16' : 'uint8',
+			bitsPerSample: size * 8, sampleFormat: size >= 4 ? 3 : 1, typeMin: 0,
+			typeMax: size >= 4 ? 1 : size === 2 ? 65535 : 255,
+			sourceNumericType: float64 ? 'float64' : size === 4 ? 'float32' : size === 2 ? 'uint16' : 'uint8',
 		},
 		stats,
 		validCount,
 		nonFiniteCount,
-		decodedWith: 'javascript-zero-copy (worker)',
-		decodeTimings: [{ name: scalarScan ? 'decode-npy-wasm-range' : 'decode-npy-js-zero-copy', durationMs: performance.now() - started }],
+		decodedWith: float64 ? 'javascript-in-place (worker)' : 'javascript-zero-copy (worker)',
+		decodeTimings: [{ name: scalarScan ? 'decode-npy-wasm-range' : float64 ? 'decode-npy-js-in-place' : 'decode-npy-js-zero-copy', durationMs: performance.now() - started }],
 	};
+	}
+}
+
+/**
+ * Narrow little-endian float64 samples to the viewer's f32 carrier inside the
+ * file's own buffer, as the Rust decoder's `as f32` does (round to nearest,
+ * overflow to infinity, NaN stays NaN). Writing sample i only overwrites
+ * bytes of source sample i/2, which has already been read, so no second
+ * file-sized buffer is needed. The buffer is then cut to the narrowed samples,
+ * which detaches `buffer`: send the returned array's buffer, not the input.
+ */
+function narrowFloat64InPlace(buffer: ArrayBuffer, dataOffset: number, samples: number): Float32Array {
+	const source = new Float64Array(buffer, dataOffset, samples);
+	const target = new Float32Array(buffer, dataOffset, samples);
+	for (let i = 0; i < samples; i++) target[i] = source[i];
+	const end = dataOffset + samples * 4;
+	const transfer = (buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer }).transfer;
+	if (typeof transfer === 'function') {
+		return new Float32Array(transfer.call(buffer, end), dataOffset, samples);
+	}
+	// Older engines cannot cut a buffer: copy the narrowed samples out, so the
+	// file buffer is released once the caller drops it, unlike a view of it.
+	return target.slice();
 }
 
 function readPfmLine(bytes: Uint8Array, state: { offset: number }): string {
