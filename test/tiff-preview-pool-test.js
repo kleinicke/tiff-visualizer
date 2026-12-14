@@ -279,6 +279,90 @@ async function integerPreviews(wasm) {
  }
 }
 
+// Uncompressed tiles stored in order: one band per tile row, padding cropped,
+// extrema off the preview grid, and detail reads across tile boundaries.
+async function tiledRawPreview(wasm) {
+ const { tryFilePreview, readFileRegion } = await import('../out/media/modules/file-tiff-preview.js');
+ const { tryParallelTiffDetail } = await import('../out/media/modules/strip-parallel-decode.js');
+ for (const bits of [8, 16, 32]) {
+  const float = bits === 32;
+  const width = 32800, height = 300, tw = 256, tl = 128, size = bits / 8;
+  const across = Math.ceil(width / tw), down = Math.ceil(height / tl), n = across * down;
+  const max = float ? 1000.5 : 2 ** bits - 1;
+  const sample = (x, y) => x === 33 && y === 5 ? max : x === 1 && y === 299 ? 0
+   : float && x === 40 && y === 7 ? NaN : (x * 7 + y * 31) % (float ? 997 : max - 3) + 2;
+  const tileBytes = tw * tl * size;
+  const header = 512 + 8 * n;
+  const bytes = new Uint8Array(header + n * tileBytes);
+  const view = new DataView(bytes.buffer);
+  const tags = [
+   [256, 4, width], [257, 4, height], [258, 3, bits], [259, 3, 1], [262, 3, 1], [277, 3, 1],
+   [322, 3, tw], [323, 3, tl], [324, 4, 512, n], [325, 4, 512 + 4 * n, n], [339, 3, float ? 3 : 1],
+  ];
+  bytes.set([73, 73, 42, 0, 8, 0, 0, 0, tags.length, 0]);
+  tags.forEach(([tag, type, value, count = 1], i) => {
+   const pos = 10 + i * 12;
+   view.setUint16(pos, tag, true); view.setUint16(pos + 2, type, true);
+   view.setUint32(pos + 4, count, true);
+   (type === 3 ? view.setUint16 : view.setUint32).call(view, pos + 8, value, true);
+  });
+  for (let t = 0; t < n; t++) {
+   const base = header + t * tileBytes;
+   view.setUint32(512 + 4 * t, base, true); view.setUint32(512 + 4 * (n + t), tileBytes, true);
+   const tx = t % across, ty = Math.floor(t / across);
+   for (let r = 0; r < tl; r++) for (let c = 0; c < tw; c++) {
+    const x = tx * tw + c, y = ty * tl + r;
+    // Padding holds values outside the true range.
+    const v = x < width && y < height ? sample(x, y) : float ? ((x + y) % 2 ? 1e30 : -1e30) : (x + y) % 2 ? max : 0;
+    if (float) view.setFloat32(base + (r * tw + c) * 4, v, true);
+    else if (bits === 8) bytes[base + r * tw + c] = v;
+    else view.setUint16(base + (r * tw + c) * 2, v, true);
+   }
+  }
+  const reduction = wasm.tiff_preview_reduction(bytes);
+  assert.ok(reduction > 1);
+  const file = {
+   parallelReads: 4, size: bytes.length,
+   async read(start, length, signal) { signal?.throwIfAborted(); return bytes.subarray(start, start + length); },
+   stream(start, length) {
+    const end = start + length;
+    return new ReadableStream({ pull(controller) {
+     if (start >= end) { controller.close(); return; }
+     const next = Math.min(end, start + 70001);
+     controller.enqueue(bytes.subarray(start, next));
+     start = next;
+    } });
+   },
+  };
+  const result = await tryFilePreview(file, wasm);
+  assert.equal(result?.preview.decodedWith, 'wasm (file-backed tile preview)');
+  const reference = wasm.decode_tiff_preview(bytes);
+  assert.equal(result.preview.min, reference.min_value);
+  assert.equal(result.preview.max, reference.max_value);
+  assert.equal(result.preview.min, 0);
+  assert.equal(result.preview.max, max);
+  const expected = float ? reference.take_data_as_f32() : bits === 8 ? reference.take_data_as_u8() : new Uint16Array(reference.take_data_as_u8().buffer);
+  reference.free();
+  assert.deepEqual(new Uint8Array(result.preview.data.buffer), new Uint8Array(expected.buffer, expected.byteOffset, expected.byteLength));
+  const { layout } = result;
+  for (const [x, y, w, h] of [[250, 120, 20, 30], [0, 0, 1, 1], [width - 40, height - 50, 40, 50], [100, 2, 700, 290]]) {
+   const part = await readFileRegion(layout, { x, y, width: w, height: h });
+   assert.equal(part.data.length, w * h);
+   for (let i = 0; i < w * h; i++) {
+    assert.ok(Object.is(part.data[i], sample(x + i % w, y + Math.floor(i / w))), `${bits}-bit tile detail ${x},${y}`);
+   }
+   const pooled = await tryParallelTiffDetail(bytes.slice().buffer, wasm, { x, y, width: Math.min(w, tw - x % tw), height: Math.min(h, tl - y % tl) });
+   if (pooled) assert.ok(Object.is(pooled.data[0], part.data[0]));
+  }
+  assert.equal(await readFileRegion(layout, { x: width - 1, y: 0, width: 2, height: 1 }), null);
+  await assert.rejects(readFileRegion({ ...layout, source: { ...file, read: async () => bytes.subarray(0, 3) } },
+   { x: 0, y: 0, width: 2, height: 2 }), /Short TIFF tile/);
+  // A sparse tile keeps the ordinary decoder.
+  view.setUint32(512 + 4 * (n + 3), 0, true);
+  assert.equal(await tryFilePreview(file, wasm), null);
+ }
+}
+
 async function main() {
  global.Worker = BrowserWorker;
  global.fetch = async url => String(url).endsWith('stripDecodeWorker.bundle.js')
@@ -292,6 +376,7 @@ async function main() {
  await sparseStrips(wasm);
  await integerPreviews(wasm);
  await rawPreview(wasm, memory);
+ await tiledRawPreview(wasm);
  const file = 'test-samples/large/preview_pool_f32.tif';
  const bytes = new Uint8Array(fs.readFileSync(file));
  assert.ok(wasm.tiff_preview_reduction(bytes) > 0, `${file}: no bounded preview route`);

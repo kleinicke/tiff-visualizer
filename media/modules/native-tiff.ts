@@ -159,11 +159,11 @@ async function sampleBands(width: number, height: number, step: number, bits: nu
 		let last = i + 1;
 		let offset: number, length: number, counts: Uint32Array;
 		if (compressed) {
-			const { starts } = compressed.strips;
+			const { starts, across } = compressed.strips;
 			while (last < units && starts[last + 1] - starts[i] <= 4 * 1024 * 1024) { last++; }
 			offset = starts[i] - compressed.first;
 			length = starts[last] - starts[i];
-			counts = Uint32Array.from(compressed.counts.subarray(i, last));
+			counts = Uint32Array.from(compressed.counts.subarray(i * across, last * across));
 		} else {
 			offset = i * rows * rowBytes;
 			length = Math.min(rows, height - i * rows) * rowBytes;
@@ -190,30 +190,41 @@ export function sampleRawPreview(wasm: any, width: number, height: number, step:
 	});
 }
 
-/** Barely compressed strips can be sampled while reading sequentially.
+/** Barely compressed strips and uncompressed tiles can be sampled while
+ * reading sequentially. Each band is one strip or one complete tile row.
  * More expensive compressed rasters still use the parallel webview pool. */
 function compressedPreviewLayout(plan: any, start: number, end: number) {
-	if (!plan || ![8, 32946, 32773, 50000].includes(plan.compression) || plan.predictor !== 1
-		|| plan.tile_width || plan.channels !== 1 || plan.orientation !== 1
+	const tiled = !!plan?.tile_width;
+	if (!plan || !(tiled ? plan.compression === 1 && plan.little_endian : [8, 32946, 32773, 50000].includes(plan.compression))
+		|| plan.predictor !== 1 || plan.channels !== 1 || plan.orientation !== 1
 		|| plan.planar_configuration !== 1 || plan.photometric_interpretation !== 1) { return null; }
-	const { width, height, rows_per_strip: rows, bits_per_sample: bits, offsets, counts } = plan;
+	const { width, height, rows_per_strip: strip, bits_per_sample: bits, offsets, counts } = plan;
+	const tileWidth = tiled ? plan.tile_width : 0;
+	const rows = tiled ? plan.tile_length : strip;
+	const across = tiled ? Math.ceil(width / tileWidth) : 1;
+	const Carrier = previewCarrier(bits);
+	// Stored tiles include their padding. Sparse or short tiles keep the pool.
+	const tileBytes = tileWidth * rows * Carrier.BYTES_PER_ELEMENT;
 	if (!((plan.sample_format === 3 && bits === 32) || (plan.sample_format === 1 && (bits === 8 || bits === 16)))
-		|| !width || !height || !rows || rows * width > 8_000_000 || offsets.length !== Math.ceil(height / rows)
+		|| !width || !height || !rows || rows * (tiled ? across * tileWidth : width) > 8_000_000
+		|| offsets.length !== across * Math.ceil(height / rows)
 		|| offsets.length !== counts.length || offsets[0] < start) { return null; }
 	const first = offsets[0];
 	let cursor = first;
 	for (let i = 0; i < counts.length; i++) {
-		if (!Number.isSafeInteger(cursor) || offsets[i] !== cursor || !Number.isSafeInteger(counts[i]) || counts[i] <= 0 || counts[i] > 32 * 1024 * 1024) { return null; }
+		if (!Number.isSafeInteger(cursor) || offsets[i] !== cursor || !Number.isSafeInteger(counts[i]) || counts[i] <= 0
+			|| counts[i] > 32 * 1024 * 1024 || (tiled && counts[i] !== tileBytes)) { return null; }
 		cursor += counts[i];
 		if (!Number.isSafeInteger(cursor) || cursor > end) { return null; }
 	}
-	const Carrier = previewCarrier(bits);
 	if (cursor - first < width * height * Carrier.BYTES_PER_ELEMENT * 0.98) { return null; }
-	const starts = new Float64Array(offsets.length + 1);
-	starts.set(offsets);
-	starts[offsets.length] = cursor;
+	const units = offsets.length / across;
+	const starts = new Float64Array(units + 1);
+	for (let i = 0; i < units; i++) { starts[i] = offsets[i * across]; }
+	starts[units] = cursor;
 	return { width, height, first, bits, byteLength: cursor - first, compression: plan.compression,
-		sampleFormat: plan.sample_format, littleEndian: plan.little_endian, counts, strips: { starts, rows } };
+		sampleFormat: plan.sample_format, littleEndian: plan.little_endian, counts,
+		strips: { starts, rows, across, tileWidth } };
 }
 
 /** One eligibility check for the desktop worker and both browser hosts.

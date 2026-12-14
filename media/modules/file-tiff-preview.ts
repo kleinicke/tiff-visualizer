@@ -10,6 +10,8 @@ export interface ScalarFileLayout {
 	height: number;
 	bits: number;
 	compressed?: { head: ArrayBuffer; wasm: any };
+	/** Uncompressed, padded tiles stored in order: tile row starts. */
+	tiles?: { starts: Float64Array; width: number; length: number };
 }
 
 type PreviewLayout = NonNullable<ReturnType<typeof scalarPreviewLayout>>;
@@ -21,7 +23,7 @@ async function streamPreview(source: RangeSource, plan: any, layout: PreviewLayo
 	const compressed = 'strips' in layout;
 	const rows = compressed ? layout.strips.rows : previewRows(width);
 	const units = Math.ceil(height / rows);
-	const count = Math.min(units, source.parallelReads ?? 1, compressed ? 2 : 4);
+	const count = Math.min(units, source.parallelReads ?? 1, compressed && layout.compression !== 1 ? 2 : 4);
 	const boundary = (i: number) => i === units ? byteLength :
 		compressed ? layout.strips.starts[i] - first : i * rows * (width * bits / 8);
 	const Carrier = previewCarrier(bits);
@@ -105,7 +107,9 @@ export async function tryFilePreview(source: RangeSource, wasm: any, signal?: Ab
 		const layout = scalarPreviewLayout(plan, total, prefix);
 		if (!layout) { return null; }
 		const { first, width, height, bits } = layout;
-		const compressed = 'strips' in layout;
+		const blocks = 'strips' in layout ? layout.strips : undefined;
+		const tiles = blocks?.tileWidth ? { starts: blocks.starts, width: blocks.tileWidth, length: blocks.rows } : undefined;
+		const compressed = !!blocks && !tiles;
 		const header = wasm.tiff_preview_header(head);
 		if (!header) { return null; }
 		try {
@@ -114,10 +118,11 @@ export async function tryFilePreview(source: RangeSource, wasm: any, signal?: Ab
 			const sampled = await streamPreview(source, plan, layout, step, signal);
 			const duration = performance.now() - started;
 			return {
-				layout: { source, first, width, height, bits,
+				layout: { source, first, width, height, bits, tiles,
 					compressed: compressed ? { head: head.slice().buffer, wasm } : undefined },
-				preview: previewResult(header, sampled.data, sampled.min, sampled.max, compressed ? 'wasm (file-backed strip preview)' : 'wasm (file-backed raw preview)', [
-					{ name: compressed ? 'preview-strips' : 'preview-raw', durationMs: duration },
+				preview: previewResult(header, sampled.data, sampled.min, sampled.max,
+					`wasm (file-backed ${compressed ? 'strip' : tiles ? 'tile' : 'raw'} preview)`, [
+					{ name: compressed ? 'preview-strips' : tiles ? 'preview-tiles' : 'preview-raw', durationMs: duration },
 				]),
 				decodeMs: sampled.decodeMs,
 			};
@@ -131,7 +136,8 @@ export async function readFileRegion(layout: ScalarFileLayout,
 	const { source, first, bits } = layout;
 	const { x, y, width, height } = rect;
 	if (![x, y, width, height].every(Number.isSafeInteger) || x < 0 || y < 0 || width < 1 || height < 1
-		|| x + width > layout.width || y + height > layout.height || (height - 1) * layout.width + width > 8_000_000) { return null; }
+		|| x + width > layout.width || y + height > layout.height
+		|| (layout.tiles ? width * height : (height - 1) * layout.width + width) > 8_000_000) { return null; }
 	if (layout.compressed) {
 		const { head, wasm } = layout.compressed;
 		return tryParallelTiffDetail(head, wasm, rect, signal, {
@@ -140,6 +146,7 @@ export async function readFileRegion(layout: ScalarFileLayout,
 	}
 	const Carrier = previewCarrier(bits);
 	const size = Carrier.BYTES_PER_ELEMENT;
+	if (layout.tiles) { return readTileRegion(layout, layout.tiles, rect, signal); }
 	const stride = layout.width * size;
 	const row = width * size;
 	const start = first + y * stride + x * size;
@@ -181,6 +188,41 @@ export async function readFileRegion(layout: ScalarFileLayout,
 			}
 		} finally { void reader.cancel().catch(() => {}); }
 	}
+	signal?.throwIfAborted();
+	return { width, height, data, channels: 1, bitsPerSample: bits, sampleFormat: bits === 32 ? 3 : 1 };
+}
+
+/** Copy the visible rows of each overlapping little-endian tile. Tiles are
+ * stored in order with their padding, so each address follows from its row. */
+async function readTileRegion(layout: ScalarFileLayout, tiles: NonNullable<ScalarFileLayout['tiles']>,
+	rect: { x: number; y: number; width: number; height: number }, signal?: AbortSignal) {
+	const { source, bits } = layout;
+	const { x, y, width, height } = rect;
+	const Carrier = previewCarrier(bits);
+	const size = Carrier.BYTES_PER_ELEMENT;
+	const pitch = tiles.width * size;
+	const tileBytes = pitch * tiles.length;
+	const data = new Carrier(width * height);
+	const dst = new Uint8Array(data.buffer);
+	const reads: Promise<void>[] = [];
+	for (let ty = Math.floor(y / tiles.length); ty * tiles.length < y + height; ty++) {
+		for (let tx = Math.floor(x / tiles.width); tx * tiles.width < x + width; tx++) {
+			const x0 = Math.max(x, tx * tiles.width), x1 = Math.min(x + width, (tx + 1) * tiles.width);
+			const y0 = Math.max(y, ty * tiles.length), y1 = Math.min(y + height, (ty + 1) * tiles.length);
+			const row = (x1 - x0) * size;
+			const start = tiles.starts[ty] + tx * tileBytes + ((y0 - ty * tiles.length) * tiles.width + x0 - tx * tiles.width) * size;
+			const length = (y1 - y0 - 1) * pitch + row;
+			reads.push((async () => {
+				const band = await source.read(start, length, signal);
+				if (band.length !== length) { throw new Error('Short TIFF tile'); }
+				for (let i = 0; i < y1 - y0; i++) {
+					dst.set(band.subarray(i * pitch, i * pitch + row), ((y0 - y + i) * width + x0 - x) * size);
+				}
+			})());
+		}
+	}
+	signal?.throwIfAborted();
+	await Promise.all(reads);
 	signal?.throwIfAborted();
 	return { width, height, data, channels: 1, bitsPerSample: bits, sampleFormat: bits === 32 ? 3 : 1 };
 }

@@ -37,7 +37,8 @@ async function preview(fd: number, size: number) {
 	let layout, input;
 	try {
 		layout = scalarPreviewLayout(plan, size, prefix);
-		if (!layout) { return null; }
+		// The host's detail reader addresses strips only.
+		if (!layout || ('strips' in layout && layout.strips.tileWidth)) { return null; }
 		input = plan.preview_input();
 	} finally { plan?.free(); }
 	const { width, height, first, bits } = layout;

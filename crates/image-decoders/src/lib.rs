@@ -1540,6 +1540,20 @@ pub fn decode_tiff_preview_range(
             }
             continue;
         }
+        if !swap && inner.compression == 1 && inner.predictor == 1 && inner.is_tiled() {
+            let first_row = inner.first_row(unit);
+            if let Some((low, high)) =
+                raw_tile_row_preview_f32(&blocks, &inner, width, rows, first_row, step, &mut out)
+            {
+                if low < min {
+                    min = low;
+                }
+                if high > max {
+                    max = high;
+                }
+                continue;
+            }
+        }
         let native = if !swap
             && inner.compression == 1
             && inner.predictor == 1
@@ -1598,6 +1612,68 @@ pub fn decode_tiff_preview_range(
         min,
         max,
     })
+}
+
+/// One row of native-endian raw float tiles, read in place: the finite range
+/// of the visible samples (never the padding) and this band's preview rows.
+/// `None` when a tile is short or unaligned; the caller then assembles the band.
+#[cfg(feature = "tiff")]
+fn raw_tile_row_preview_f32(
+    blocks: &[&[u8]],
+    plan: &formats::tiff::strips::FloatStripPlan,
+    width: usize,
+    rows: usize,
+    first_row: usize,
+    step: usize,
+    out: &mut Vec<f32>,
+) -> Option<(f32, f32)> {
+    let tile_width = plan.tile_width as usize;
+    let tile_length = plan.tile_length as usize;
+    let mut tiles = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        // SAFETY: all f32 bit patterns are valid; the bytes stay immutable.
+        match unsafe { block.align_to::<f32>() } {
+            ([], values, []) if values.len() == tile_width * tile_length => tiles.push(values),
+            _ => return None,
+        }
+    }
+    if tiles.len() * tile_width < width || rows > tile_length {
+        return None;
+    }
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    for (index, tile) in tiles.iter().enumerate() {
+        let columns = tile_width.min(width.saturating_sub(index * tile_width));
+        // A full tile is one contiguous scan; the right edge skips its padding.
+        let visible = &tile[..rows * tile_width];
+        let (span, take) = if columns == tile_width {
+            (visible.len(), visible.len())
+        } else {
+            (tile_width, columns)
+        };
+        for part in visible.chunks_exact(span) {
+            let (low, high, _) = pipeline::stats::finite_range_mono_f32(&part[..take]);
+            if low < min {
+                min = low;
+            }
+            if high > max {
+                max = high;
+            }
+        }
+    }
+    for local in 0..rows {
+        if !(first_row + local).is_multiple_of(step) {
+            continue;
+        }
+        let mut x = 0;
+        while x < width {
+            let tile = tiles[x / tile_width];
+            let column = x % tile_width;
+            out.push(tile[local * tile_width + column]);
+            x += step;
+        }
+    }
+    Some((min, max))
 }
 
 /// Whether `decode_tiff_region` can serve this page at all, without decoding.
