@@ -184,6 +184,24 @@ function testDicomFrameLabels() {
 	assert.deepStrictEqual(image.metadata.frameLabels, ['Series 4', 'Series 4', 'Series 6', 'Series 6']);
 }
 
+/** Uncompressed YBR_FULL_422 stores Y0 Y1 Cb Cr per pixel pair; it expands
+ * to full-rate YBR and converts to RGB like YBR_FULL (values from pydicom). */
+function testDicomYbr422() {
+	const bytes = buildDicom({
+		explicit: true, little: true, rows: 1, columns: 4, samples: 3, planar: 0,
+		bitsAllocated: 8, bitsStored: 8, signed: 0, frames: 2,
+		photometric: 'YBR_FULL_422', pixelDataVR: 'OB',
+		pixelBytes: Buffer.from([76, 150, 85, 255, 128, 0, 128, 128, 29, 29, 255, 107, 255, 255, 255, 255]),
+	});
+	const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+	const first = parseDicom(buffer, 0);
+	assert.strictEqual(first.channels, 3);
+	assert.strictEqual(first.metadata.photometric, 'RGB');
+	assert.deepStrictEqual(Array.from(first.data), [254, 0, 0, 255, 74, 74, 128, 128, 128, 0, 0, 0]);
+	const second = parseDicom(buffer, 1);
+	assert.deepStrictEqual(Array.from(second.data), [0, 0, 254, 0, 0, 254, 255, 121, 255, 255, 121, 255]);
+}
+
 /** Compressed CZI subblocks must decode to the same pixels as the
  * uncompressed twin. Zstd-1 optionally applies "hi-lo byte packing" — every
  * sample's low byte for the whole tile, then every high byte — and only the
@@ -588,6 +606,7 @@ async function main() {
 	testFits();
 	testDicom();
 	testDicomFrameLabels();
+	testDicomYbr422();
 	testDicomTransferSyntaxes();
 	await testJpegBaselineDicom();
 	testNetCdf();
