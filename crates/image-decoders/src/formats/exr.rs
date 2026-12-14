@@ -117,7 +117,10 @@ pub(crate) fn extract_exr_tags_json(
 /// Keep this deliberately narrow. The ordinary `exr` crate decoder remains
 /// the compatibility path for multipart, tiled, deep, multi-channel, half,
 /// uint, subsampled, and non-ZIP16 images.
-pub(crate) fn zip_f32_plan(data: &[u8]) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
+pub(crate) fn zip_f32_plan(
+    data: &[u8],
+    group: u32,
+) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
     use exr::meta::attribute::{LineOrder, SampleType};
     use exr::prelude::Compression;
 
@@ -164,10 +167,9 @@ pub(crate) fn zip_f32_plan(data: &[u8]) -> Result<Option<crate::ExrZipPlan>, Dec
         .map(|channel| channel.name.to_string())
         .collect();
     // The same channels, in the same order, as `decode_exr_impl` shows.
-    let selection = select_exr_display_channels(&channel_names);
-    if selection.source_indices.is_empty() {
+    let Some((selection, metadata_json)) = exr_choose_group(&channel_names, group) else {
         return Ok(None);
-    }
+    };
 
     let width = header.layer_size.0;
     let height = header.layer_size.1;
@@ -222,6 +224,7 @@ pub(crate) fn zip_f32_plan(data: &[u8]) -> Result<Option<crate::ExrZipPlan>, Dec
         counts,
         y_coordinates,
         all_tags_json,
+        metadata_json,
     }))
 }
 
@@ -512,7 +515,13 @@ fn exr_zip_interleave_byte_blocks(bytes: &mut [u8]) {
     }
 }
 
-pub(crate) fn decode_exr_impl(data: &[u8], planar: bool) -> Result<ExrResult, DecodeError> {
+/// Decode the first part of an EXR, showing the channel group `group` of
+/// [`exr_channel_groups`] (clamped; 0 is the default display).
+pub(crate) fn decode_exr_impl(
+    data: &[u8],
+    planar: bool,
+    group: u32,
+) -> Result<ExrResult, DecodeError> {
     use exr::prelude::*;
 
     let start_time = crate::time::now_ms();
@@ -552,10 +561,9 @@ pub(crate) fn decode_exr_impl(data: &[u8], planar: bool) -> Result<ExrResult, De
         .iter()
         .map(|channel| channel.name.to_string())
         .collect();
-    let selection = select_exr_display_channels(&channel_names);
-    if selection.source_indices.is_empty() {
+    let Some((selection, metadata_json)) = exr_choose_group(&channel_names, group) else {
         return Err(DecodeError::new("EXR has no displayable channels"));
-    }
+    };
 
     for &index in selection.source_indices.iter().flatten() {
         let channel = &channels[index];
@@ -628,6 +636,7 @@ pub(crate) fn decode_exr_impl(data: &[u8], planar: bool) -> Result<ExrResult, De
             timing_pack_ms: pack_time,
             timing_total_ms: total_time,
             all_tags_json,
+            metadata_json,
             planar: Some(planar),
         });
     }
@@ -692,6 +701,7 @@ pub(crate) fn decode_exr_impl(data: &[u8], planar: bool) -> Result<ExrResult, De
         timing_pack_ms: pack_time,
         timing_total_ms: total_time,
         all_tags_json,
+        metadata_json,
         planar: None,
     })
 }
@@ -809,6 +819,208 @@ fn select_exr_display_channels(channel_names: &[String]) -> ExrChannelSelection 
 
 fn exr_base_channel_name(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
+}
+
+/// The layer a channel belongs to: everything before its last `.`, or ""
+/// for a root channel (`ViewLayer.Normal.X` is in `ViewLayer.Normal`).
+fn exr_layer_prefix(name: &str) -> &str {
+    name.rfind('.').map_or("", |dot| &name[..dot])
+}
+
+/// The name of the "Channels" selector in the plane-navigation metadata.
+pub(crate) const EXR_CHANNELS_SELECTOR: &str = "Channels";
+
+/// One choice of the "Channels" selector: the channels it shows, in display
+/// order, and its label.
+pub(crate) struct ExrChannelGroup {
+    pub(crate) label: String,
+    selection: ExrChannelSelection,
+}
+
+/// Every way of looking at a file's channels, as the viewer's "Channels"
+/// selector lists them.
+///
+/// Group 0 is always `select_exr_display_channels`, so a file opens exactly
+/// as it did before the selector existed. Then, layer by layer (channels
+/// sharing a prefix before their last `.`, in file order), each layer with a
+/// red/green/blue set (plus alpha) or exactly three one-letter channels
+/// (X/Y/Z normals and positions) is offered as one colour group, and every channel neither
+/// group 0 nor such a group covers is offered on its own: the `Z` of an
+/// RGBA+Z render, a Blender `ViewLayer.Depth.Z`, a four-channel motion
+/// vector's components, named AOVs such as `albedo`. A plain RGB(A) file has
+/// only group 0, so its viewer shows no selector.
+pub(crate) fn exr_channel_groups(channel_names: &[String]) -> Vec<ExrChannelGroup> {
+    let display = select_exr_display_channels(channel_names);
+    if display.source_indices.is_empty() {
+        return Vec::new();
+    }
+    let mut covered = vec![false; channel_names.len()];
+    for &index in display.source_indices.iter().flatten() {
+        covered[index] = true;
+    }
+    let display_set: Vec<usize> = display.source_indices.iter().flatten().copied().collect();
+    let mut groups = vec![ExrChannelGroup {
+        label: exr_group_label(channel_names, &display_set),
+        selection: display,
+    }];
+
+    let mut layers: Vec<&str> = Vec::new();
+    for name in channel_names {
+        let prefix = exr_layer_prefix(name);
+        if !layers.contains(&prefix) {
+            layers.push(prefix);
+        }
+    }
+    for layer in layers {
+        let members: Vec<usize> = (0..channel_names.len())
+            .filter(|&index| exr_layer_prefix(&channel_names[index]) == layer)
+            .collect();
+        if let Some(composite) = exr_layer_composite(channel_names, &members) {
+            let mut sorted = composite.clone();
+            sorted.sort_unstable();
+            let mut shown = display_set.clone();
+            shown.sort_unstable();
+            if sorted != shown && composite.iter().any(|&index| !covered[index]) {
+                for &index in &composite {
+                    covered[index] = true;
+                }
+                groups.push(exr_group(channel_names, composite));
+            }
+        }
+        for index in members {
+            if !covered[index] {
+                covered[index] = true;
+                groups.push(exr_group(channel_names, vec![index]));
+            }
+        }
+    }
+    groups
+}
+
+/// A layer's channels shown together, in display order: its R, G, B (and A)
+/// when it has them, else the components of a three-component vector layer.
+fn exr_layer_composite(channel_names: &[String], members: &[usize]) -> Option<Vec<usize>> {
+    let find = |base: &str| {
+        members
+            .iter()
+            .copied()
+            .find(|&index| exr_base_channel_name(&channel_names[index]) == base)
+    };
+    if let (Some(r), Some(g), Some(b)) = (find("R"), find("G"), find("B")) {
+        let mut composite = vec![r, g, b];
+        composite.extend(find("A"));
+        return Some(composite);
+    }
+    // Three one-letter components (X/Y/Z normals and positions, U/V/W): one
+    // vector, shown as colour. Three named AOVs stay separate.
+    let vector = members.len() == 3
+        && members
+            .iter()
+            .all(|&index| exr_base_channel_name(&channel_names[index]).chars().count() == 1);
+    vector.then(|| members.to_vec())
+}
+
+fn exr_group(channel_names: &[String], indices: Vec<usize>) -> ExrChannelGroup {
+    ExrChannelGroup {
+        label: exr_group_label(channel_names, &indices),
+        selection: ExrChannelSelection {
+            displayed_names: indices
+                .iter()
+                .map(|&index| channel_names[index].clone())
+                .collect(),
+            source_indices: indices.into_iter().map(Some).collect(),
+        },
+    }
+}
+
+/// A single channel by its full name; several by their shared layer and
+/// their own names (`ViewLayer.Normal.XYZ`, or `RGBA` for root channels).
+fn exr_group_label(channel_names: &[String], indices: &[usize]) -> String {
+    if let [index] = indices {
+        return channel_names[*index].clone();
+    }
+    let prefix = exr_layer_prefix(&channel_names[indices[0]]);
+    let same_layer = indices
+        .iter()
+        .all(|&index| exr_layer_prefix(&channel_names[index]) == prefix);
+    if !same_layer {
+        return indices
+            .iter()
+            .map(|&index| channel_names[index].as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+    }
+    let bases: Vec<&str> = indices
+        .iter()
+        .map(|&index| exr_base_channel_name(&channel_names[index]))
+        .collect();
+    let joined = if bases.iter().all(|base| base.chars().count() == 1) {
+        bases.concat()
+    } else {
+        bases.join(", ")
+    };
+    if prefix.is_empty() {
+        joined
+    } else {
+        format!("{prefix}.{joined}")
+    }
+}
+
+/// The requested group, clamped into range (as other plane selectors clamp an
+/// out-of-range index), and the plane-navigation metadata describing it.
+fn exr_choose_group(
+    channel_names: &[String],
+    requested: u32,
+) -> Option<(ExrChannelSelection, String)> {
+    let mut groups = exr_channel_groups(channel_names);
+    if groups.is_empty() {
+        return None;
+    }
+    let chosen = (requested as usize).min(groups.len() - 1);
+    let metadata = exr_groups_metadata_json(&groups, chosen);
+    Some((groups.swap_remove(chosen).selection, metadata))
+}
+
+/// `{"selectors":[{"name":"Channels",...}],"selectedIndices":{...},
+/// "channelGroup":label}`: the same contract the CZI/ND2/LIF/SDT decoders
+/// publish, so the viewer's plane overlay drives it unchanged.
+fn exr_groups_metadata_json(groups: &[ExrChannelGroup], chosen: usize) -> String {
+    use super::json_value::{to_json_string, JsonValue};
+    #[allow(clippy::cast_precision_loss, reason = "a handful of channel groups")]
+    let (size, value) = (groups.len() as f64, chosen as f64);
+    to_json_string(&JsonValue::Obj(vec![
+        (
+            "selectors".to_string(),
+            JsonValue::Arr(vec![JsonValue::Obj(vec![
+                (
+                    "name".to_string(),
+                    JsonValue::Str(EXR_CHANNELS_SELECTOR.to_string()),
+                ),
+                ("size".to_string(), JsonValue::Num(size)),
+                ("value".to_string(), JsonValue::Num(value)),
+                (
+                    "labels".to_string(),
+                    JsonValue::Arr(
+                        groups
+                            .iter()
+                            .map(|group| JsonValue::Str(group.label.clone()))
+                            .collect(),
+                    ),
+                ),
+            ])]),
+        ),
+        (
+            "selectedIndices".to_string(),
+            JsonValue::Obj(vec![(
+                EXR_CHANNELS_SELECTOR.to_string(),
+                JsonValue::Num(value),
+            )]),
+        ),
+        (
+            "channelGroup".to_string(),
+            JsonValue::Str(groups[chosen].label.clone()),
+        ),
+    ]))
 }
 
 /// A multi-channel EXR's displayed channels as decoded, interleaved on demand
@@ -1043,7 +1255,9 @@ mod tests {
         assert_eq!(newer_exr_compression(&header(10)), Some("HTJ2K (256-line)"));
         assert_eq!(newer_exr_compression(&header(3)), None);
         assert_eq!(newer_exr_compression(&header(13)[..30]), None);
-        let error = decode_exr_impl(&header(13), false).err().expect("refused");
+        let error = decode_exr_impl(&header(13), false, 0)
+            .err()
+            .expect("refused");
         assert!(
             error.message().contains("ZSTD compression"),
             "{}",
@@ -1073,8 +1287,8 @@ mod tests {
         ] {
             let path = format!("{}/../../test-samples/{name}", env!("CARGO_MANIFEST_DIR"));
             let data = std::fs::read(path).expect("sample");
-            let mut eager = decode_exr_impl(&data, false).expect("decodes");
-            let mut planar = decode_exr_impl(&data, true).expect("decodes");
+            let mut eager = decode_exr_impl(&data, false, 0).expect("decodes");
+            let mut planar = decode_exr_impl(&data, true, 0).expect("decodes");
             assert_eq!(
                 planar.data_min.to_bits(),
                 eager.data_min.to_bits(),
@@ -1173,7 +1387,7 @@ mod tests {
     fn alpha_only_and_named_aov_files_decode_as_grayscale() {
         let read = |name: &str| {
             let path = format!("{}/../../test-samples/{name}", env!("CARGO_MANIFEST_DIR"));
-            decode_exr_impl(&std::fs::read(path).expect("sample"), false).expect("decodes")
+            decode_exr_impl(&std::fs::read(path).expect("sample"), false, 0).expect("decodes")
         };
         let mut alpha = read("exr_alpha_only.exr");
         assert_eq!((alpha.width, alpha.height, alpha.channels), (4, 3, 1));
@@ -1311,7 +1525,7 @@ mod zip_plan_tests {
             "/../../test-samples/exr_zip_pool_f32.exr"
         );
         let file = std::fs::read(path).expect("sample");
-        let plan = zip_f32_plan(&file).expect("plan").expect("eligible");
+        let plan = zip_f32_plan(&file, 0).expect("plan").expect("eligible");
         assert_eq!(plan.offsets.len(), plan.counts.len());
         assert!(plan.compressed.is_empty());
         let in_place = decode_planned(&file, &plan);
@@ -1319,9 +1533,292 @@ mod zip_plan_tests {
         // Trailing bytes break the "blocks run to the end of the file" layout.
         let mut padded = file.clone();
         padded.extend_from_slice(&[0; 9]);
-        let joined_plan = zip_f32_plan(&padded).expect("plan").expect("eligible");
+        let joined_plan = zip_f32_plan(&padded, 0).expect("plan").expect("eligible");
         assert!(joined_plan.offsets.is_empty());
         assert_eq!(joined_plan.counts, plan.counts);
         assert_eq!(decode_planned(&padded, &joined_plan), in_place);
+    }
+
+    fn sample_bits(v: &[f32]) -> Vec<u32> {
+        v.iter().map(|x| x.to_bits()).collect()
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(ToString::to_string).collect()
+    }
+
+    fn group_summary(list: &[&str]) -> Vec<(String, Vec<String>)> {
+        exr_channel_groups(&names(list))
+            .into_iter()
+            .map(|group| (group.label, group.selection.displayed_names))
+            .collect()
+    }
+
+    /// The channels of a Blender multilayer render, as EXR stores them
+    /// (sorted by name).
+    const MULTILAYER: &[&str] = &[
+        "ViewLayer.Combined.A",
+        "ViewLayer.Combined.B",
+        "ViewLayer.Combined.G",
+        "ViewLayer.Combined.R",
+        "ViewLayer.Depth.Z",
+        "ViewLayer.Normal.X",
+        "ViewLayer.Normal.Y",
+        "ViewLayer.Normal.Z",
+        "ViewLayer.Vector.W",
+        "ViewLayer.Vector.X",
+        "ViewLayer.Vector.Y",
+        "ViewLayer.Vector.Z",
+    ];
+
+    #[test]
+    fn channel_groups_keep_the_default_display_first() {
+        // A plain colour file has nothing else to show: no selector.
+        assert_eq!(group_summary(&["A", "B", "G", "R"]).len(), 1);
+        assert_eq!(group_summary(&["B", "G", "R"])[0].0, "RGB");
+        assert_eq!(group_summary(&["Y"]).len(), 1);
+
+        // RGBA + Z: the depth is the second choice.
+        let rgbaz = group_summary(&["A", "B", "G", "R", "Z"]);
+        assert_eq!(
+            rgbaz,
+            vec![
+                ("RGBA".to_string(), names(&["R", "G", "B", "A"])),
+                ("Z".to_string(), names(&["Z"])),
+            ]
+        );
+
+        // Named AOVs: each its own choice, the first being today's display.
+        let aovs = group_summary(&["albedo", "emission", "z"]);
+        assert_eq!(aovs.len(), 3);
+        assert_eq!(aovs[0].1, names(&["z"]));
+        assert_eq!(aovs[1].1, names(&["albedo"]));
+
+        let layers = group_summary(MULTILAYER);
+        let labels: Vec<&str> = layers.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "ViewLayer.Combined.RGBA",
+                "ViewLayer.Depth.Z",
+                "ViewLayer.Normal.XYZ",
+                "ViewLayer.Vector.W",
+                "ViewLayer.Vector.X",
+                "ViewLayer.Vector.Y",
+                "ViewLayer.Vector.Z",
+            ]
+        );
+        assert_eq!(
+            layers[2].1,
+            names(&[
+                "ViewLayer.Normal.X",
+                "ViewLayer.Normal.Y",
+                "ViewLayer.Normal.Z"
+            ])
+        );
+
+        // A second colour layer is offered as colour, not as three channels.
+        let two = group_summary(&[
+            "Diffuse.B",
+            "Diffuse.G",
+            "Diffuse.R",
+            "Glossy.B",
+            "Glossy.G",
+            "Glossy.R",
+        ]);
+        assert_eq!(
+            two.iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            ["Diffuse.RGB", "Glossy.RGB"]
+        );
+        assert_eq!(two[1].1, names(&["Glossy.R", "Glossy.G", "Glossy.B"]));
+    }
+
+    #[test]
+    fn channel_group_metadata_clamps_and_lists_every_group() {
+        let (selection, metadata) =
+            exr_choose_group(&names(&["A", "B", "G", "R", "Z"]), 9).expect("groups");
+        assert_eq!(selection.displayed_names, names(&["Z"]));
+        assert_eq!(
+            metadata,
+            r#"{"selectors":[{"name":"Channels","size":2,"value":1,"labels":["RGBA","Z"]}],"selectedIndices":{"Channels":1},"channelGroup":"Z"}"#
+        );
+    }
+
+    const MULTILAYER_FIXTURE: &str = "exr_multilayer_aovs.exr";
+    const FIXTURE_SIZE: (usize, usize) = (8, 6);
+
+    /// Channel `k`'s sample at pixel `i` in the multilayer fixture. Every value
+    /// is exact in half precision; the depth (stored as f32) has a far
+    /// background value and a NaN.
+    #[allow(clippy::cast_precision_loss, reason = "small exact fixture values")]
+    fn fixture_sample(k: usize, i: usize) -> f32 {
+        if MULTILAYER[k] == "ViewLayer.Depth.Z" {
+            return match i {
+                0 => 1.0e10,
+                1 => f32::NAN,
+                _ => 2.0 + i as f32 * 0.25,
+            };
+        }
+        (k * 100 + i) as f32 / 8.0 - 20.0
+    }
+
+    fn multilayer_fixture_bytes() -> Vec<u8> {
+        use exr::prelude::*;
+        let (width, height) = FIXTURE_SIZE;
+        let channels: Vec<AnyChannel<FlatSamples>> = MULTILAYER
+            .iter()
+            .enumerate()
+            .map(|(k, name)| {
+                let values = (0..width * height).map(|i| fixture_sample(k, i));
+                let samples = if *name == "ViewLayer.Depth.Z" {
+                    FlatSamples::F32(values.collect())
+                } else {
+                    FlatSamples::F16(values.map(f16::from_f32).collect())
+                };
+                AnyChannel::new(*name, samples)
+            })
+            .collect();
+        let layer = Layer::new(
+            (width, height),
+            LayerAttributes::named(""),
+            Encoding {
+                compression: Compression::ZIP16,
+                blocks: Blocks::ScanLines,
+                line_order: LineOrder::Increasing,
+            },
+            AnyChannels::sort(SmallVec::from_vec(channels)),
+        );
+        let mut bytes = Vec::new();
+        Image::from_layer(layer)
+            .write()
+            .to_buffered(Cursor::new(&mut bytes))
+            .expect("fixture writes");
+        bytes
+    }
+
+    fn fixture_path() -> String {
+        format!(
+            "{}/../../test-samples/{MULTILAYER_FIXTURE}",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    /// Rewrites the committed fixture: `cargo test -p scientific-image-decoders
+    /// --all-features write_multilayer_fixture -- --ignored`.
+    #[test]
+    #[ignore = "rewrites test-samples/exr_multilayer_aovs.exr"]
+    fn write_multilayer_fixture() {
+        std::fs::write(fixture_path(), multilayer_fixture_bytes()).expect("fixture written");
+    }
+
+    /// Every group of the committed multilayer fixture decodes to exactly its
+    /// source channels, eagerly, planar and through the ZIP block plan.
+    #[test]
+    fn every_channel_group_decodes_its_own_channels() {
+        let file = std::fs::read(fixture_path()).expect("fixture");
+        let pixels = FIXTURE_SIZE.0 * FIXTURE_SIZE.1;
+        let groups = exr_channel_groups(&names(MULTILAYER));
+        assert_eq!(groups.len(), 7);
+        for (index, group) in groups.iter().enumerate() {
+            let group_index = u32::try_from(index).expect("small");
+            let mut eager = decode_exr_impl(&file, false, group_index).expect("decodes");
+            let mut planar = decode_exr_impl(&file, true, group_index).expect("decodes");
+            let shown = group.selection.displayed_names.len();
+            assert_eq!(eager.channels as usize, shown);
+            assert_eq!(
+                eager.displayed_channels_csv,
+                group.selection.displayed_names.join(",")
+            );
+            assert!(eager
+                .metadata_json
+                .contains(&format!(r#""selectedIndices":{{"Channels":{index}}}"#)));
+            let samples = eager.take_data_as_f32();
+            let mut expected = Vec::with_capacity(pixels * shown);
+            for i in 0..pixels {
+                for name in &group.selection.displayed_names {
+                    let k = MULTILAYER.iter().position(|n| n == name).expect("named");
+                    let value = fixture_sample(k, i);
+                    let stored = if *name == "ViewLayer.Depth.Z" {
+                        value
+                    } else {
+                        exr::prelude::f16::from_f32(value).to_f32()
+                    };
+                    expected.push(stored);
+                }
+            }
+            assert_eq!(
+                sample_bits(&samples),
+                sample_bits(&expected),
+                "group {index}"
+            );
+            assert_eq!(
+                sample_bits(&planar.take_data_as_f32()),
+                sample_bits(&expected)
+            );
+            assert_eq!(
+                (planar.data_min.to_bits(), planar.data_max.to_bits()),
+                (eager.data_min.to_bits(), eager.data_max.to_bits())
+            );
+
+            let plan = zip_f32_plan(&file, group_index)
+                .expect("plan")
+                .expect("eligible");
+            assert_eq!(plan.displayed_names, group.selection.displayed_names);
+            assert_eq!(plan.metadata_json, eager.metadata_json);
+            let blocks: Vec<u8> = if plan.offsets.is_empty() {
+                plan.compressed.clone()
+            } else {
+                plan.offsets
+                    .iter()
+                    .zip(&plan.counts)
+                    .flat_map(|(&offset, &count)| {
+                        file[offset as usize..(offset + count) as usize].to_vec()
+                    })
+                    .collect()
+            };
+            let rows: Vec<u32> = plan
+                .y_coordinates
+                .iter()
+                .map(|&y| 16.min(plan.height - (y - plan.data_y) as u32))
+                .collect();
+            let (planned, min, max) = decode_zip_f32_blocks_selected(
+                &blocks,
+                &plan.counts,
+                &rows,
+                plan.width,
+                &plan.channel_kinds,
+                &plan.selection,
+            )
+            .expect("blocks decode");
+            assert_eq!(sample_bits(&planned), sample_bits(&expected));
+            assert_eq!(
+                (min.to_bits(), max.to_bits()),
+                (eager.data_min.to_bits(), eager.data_max.to_bits())
+            );
+        }
+        // The default display is unchanged by the selector.
+        let mut default = decode_exr_impl(&file, false, 0).expect("decodes");
+        assert_eq!(
+            default.displayed_channels_csv,
+            "ViewLayer.Combined.R,ViewLayer.Combined.G,ViewLayer.Combined.B,ViewLayer.Combined.A"
+        );
+        assert_eq!(default.take_data_as_f32().len(), pixels * 4);
+    }
+
+    /// The writer still produces the committed fixture's samples.
+    #[test]
+    fn multilayer_fixture_matches_its_generator() {
+        let committed = std::fs::read(fixture_path()).expect("fixture");
+        let generated = multilayer_fixture_bytes();
+        for group in 0..7 {
+            let mut a = decode_exr_impl(&committed, false, group).expect("decodes");
+            let mut b = decode_exr_impl(&generated, false, group).expect("decodes");
+            assert_eq!(
+                sample_bits(&a.take_data_as_f32()),
+                sample_bits(&b.take_data_as_f32())
+            );
+        }
     }
 }

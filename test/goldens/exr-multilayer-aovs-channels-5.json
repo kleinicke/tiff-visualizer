@@ -1,0 +1,199 @@
+{
+  "id": "exr-multilayer-aovs-channels-5",
+  "format": "exr",
+  "width": 8,
+  "height": 6,
+  "channels": 1,
+  "metadata": {
+    "selectors": [
+      {
+        "name": "Channels",
+        "size": 7,
+        "value": 5,
+        "labels": [
+          "ViewLayer.Combined.RGBA",
+          "ViewLayer.Depth.Z",
+          "ViewLayer.Normal.XYZ",
+          "ViewLayer.Vector.W",
+          "ViewLayer.Vector.X",
+          "ViewLayer.Vector.Y",
+          "ViewLayer.Vector.Z"
+        ]
+      }
+    ],
+    "selectedIndices": {
+      "Channels": 5
+    },
+    "channelGroup": "ViewLayer.Vector.Y",
+    "channelNames": [
+      "ViewLayer.Combined.A",
+      "ViewLayer.Combined.B",
+      "ViewLayer.Combined.G",
+      "ViewLayer.Combined.R",
+      "ViewLayer.Depth.Z",
+      "ViewLayer.Normal.X",
+      "ViewLayer.Normal.Y",
+      "ViewLayer.Normal.Z",
+      "ViewLayer.Vector.W",
+      "ViewLayer.Vector.X",
+      "ViewLayer.Vector.Y",
+      "ViewLayer.Vector.Z"
+    ],
+    "displayedChannels": [
+      "ViewLayer.Vector.Y"
+    ],
+    "dataType": "float16",
+    "dataMin": 105,
+    "dataMax": 110.875
+  },
+  "dataLength": 48,
+  "dataDigest": "sha256:17b074adf6fa57d9f4b6b1554ddafccf80380bb471033d50cf749f124a0b5649",
+  "data": [
+    105,
+    105.125,
+    105.25,
+    105.375,
+    105.5,
+    105.625,
+    105.75,
+    105.875,
+    106,
+    106.125,
+    106.25,
+    106.375,
+    106.5,
+    106.625,
+    106.75,
+    106.875,
+    107,
+    107.125,
+    107.25,
+    107.375,
+    107.5,
+    107.625,
+    107.75,
+    107.875,
+    108,
+    108.125,
+    108.25,
+    108.375,
+    108.5,
+    108.625,
+    108.75,
+    108.875,
+    109,
+    109.125,
+    109.25,
+    109.375,
+    109.5,
+    109.625,
+    109.75,
+    109.875,
+    110,
+    110.125,
+    110.25,
+    110.375,
+    110.5,
+    110.625,
+    110.75,
+    110.875
+  ],
+  "samples": [
+    {
+      "i": 0,
+      "v": 105
+    },
+    {
+      "i": 2,
+      "v": 105.25
+    },
+    {
+      "i": 4,
+      "v": 105.5
+    },
+    {
+      "i": 6,
+      "v": 105.75
+    },
+    {
+      "i": 8,
+      "v": 106
+    },
+    {
+      "i": 10,
+      "v": 106.25
+    },
+    {
+      "i": 12,
+      "v": 106.5
+    },
+    {
+      "i": 14,
+      "v": 106.75
+    },
+    {
+      "i": 16,
+      "v": 107
+    },
+    {
+      "i": 18,
+      "v": 107.25
+    },
+    {
+      "i": 20,
+      "v": 107.5
+    },
+    {
+      "i": 22,
+      "v": 107.75
+    },
+    {
+      "i": 24,
+      "v": 108
+    },
+    {
+      "i": 26,
+      "v": 108.25
+    },
+    {
+      "i": 28,
+      "v": 108.5
+    },
+    {
+      "i": 30,
+      "v": 108.75
+    },
+    {
+      "i": 32,
+      "v": 109
+    },
+    {
+      "i": 34,
+      "v": 109.25
+    },
+    {
+      "i": 36,
+      "v": 109.5
+    },
+    {
+      "i": 38,
+      "v": 109.75
+    },
+    {
+      "i": 40,
+      "v": 110
+    },
+    {
+      "i": 42,
+      "v": 110.25
+    },
+    {
+      "i": 44,
+      "v": 110.5
+    },
+    {
+      "i": 47,
+      "v": 110.875
+    }
+  ]
+}

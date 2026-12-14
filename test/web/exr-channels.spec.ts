@@ -1,0 +1,49 @@
+import { expect, test } from '@playwright/test';
+
+import { automation, captureViewerMessages, collectProblems, openInViewer } from './viewer-automation';
+
+/**
+ * A Blender-style multilayer EXR offers every layer and loose channel in the
+ * "Channels" selector. The fixture's values come from its generator in
+ * crates/image-decoders/src/formats/exr.rs (`fixture_sample`): channel k at
+ * pixel i is (100k + i) / 8 - 20, and the depth is 1e10, NaN, then 2 + i/4.
+ */
+test('a multilayer EXR shows each layer and AOV from the Channels selector', async ({ page }) => {
+  test.setTimeout(90_000);
+  await captureViewerMessages(page);
+  const problems = collectProblems(page);
+  const { inspect } = await openInViewer(page, 'test-samples/exr_multilayer_aovs.exr');
+  const overlay = page.locator('.dataset-overlay');
+  const select = overlay.locator('label', { hasText: /^Channels\b/ }).locator('select');
+  await expect(select).toBeVisible();
+  await expect(select.locator('option')).toHaveText([
+    'ViewLayer.Combined.RGBA',
+    'ViewLayer.Depth.Z',
+    'ViewLayer.Normal.XYZ',
+    'ViewLayer.Vector.W',
+    'ViewLayer.Vector.X',
+    'ViewLayer.Vector.Y',
+    'ViewLayer.Vector.Z',
+  ]);
+  await expect(select).toHaveValue('0');
+
+  const regionRow = async () => {
+    const region = await automation(page, 'region', { x: 0, y: 0, width: inspect.width, height: inspect.height }).catch(() => null);
+    const row = region?.rows?.[0];
+    return row && [Math.round(row.mean * 1e4) / 1e4, row.min, row.max];
+  };
+
+  // ViewLayer.Vector.W is channel 8: 80 + i/8 over 48 pixels.
+  await select.selectOption({ label: 'ViewLayer.Vector.W' });
+  await expect.poll(regionRow, { timeout: 20_000 }).toEqual([82.9375, 80, 85.875]);
+
+  // The depth pass: finite samples from 2.5 to the far background.
+  await select.selectOption({ label: 'ViewLayer.Depth.Z' });
+  await expect.poll(async () => (await regionRow())?.slice(1), { timeout: 20_000 }).toEqual([2.5, 1e10]);
+  await expect(overlay).not.toHaveClass(/dataset-overlay--loading/);
+
+  // Back to the default display, the combined colour.
+  await select.selectOption({ index: 0 });
+  await expect.poll(async () => (await automation(page, 'inspect'))?.channels, { timeout: 20_000 }).toBe(4);
+  expect(problems).toEqual([]);
+});

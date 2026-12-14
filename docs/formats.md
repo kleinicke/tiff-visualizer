@@ -190,9 +190,16 @@ outside specialist medical data.
 
 Half and full float, grayscale, RGB and RGBA, scanline or tiled, with any of
 the classic compressions (none, RLE, ZIP, ZIPS, PIZ, PXR24, B44, B44A, DWAA,
-DWAB). Layered files show their RGB(A) group; a file with only an alpha channel
-or with custom channel names (render AOVs) shows its first channel as
-grayscale. The HTJ2K and ZSTD compressions added in OpenEXR 3.4 are reported by
+DWAB). A file opens on its RGB(A) group; a file with only an alpha channel
+or with custom channel names (render AOVs) opens on its first channel as
+grayscale. When a file holds more than that, a **Channels** selector in the
+navigation overlay lists everything else: the `Z` of an RGBA+Z render, each
+layer of a Blender multilayer file (`ViewLayer.Depth.Z`, `ViewLayer.Normal.XYZ`
+as colour, and so on), and each named AOV on its own. A layer with R, G and B
+channels, or with three one-letter components such as X/Y/Z, is shown as one
+colour image; any other channel is shown alone as grayscale. The shortcut shown
+beside the selector steps through the list. Only the first part
+of a multi-part file is read. The HTJ2K and ZSTD compressions added in OpenEXR 3.4 are reported by
 name but cannot be decoded yet. EXR stores rows bottom-up, so the
 viewer flips the Y axis on load; the pixel coordinates you see are ordinary
 top-left-origin image coordinates.

@@ -1,0 +1,100 @@
+{
+  "id": "exr-named-aovs-channels-0",
+  "format": "exr",
+  "width": 4,
+  "height": 3,
+  "channels": 1,
+  "metadata": {
+    "selectors": [
+      {
+        "name": "Channels",
+        "size": 2,
+        "value": 0,
+        "labels": [
+          "albedo",
+          "emission"
+        ]
+      }
+    ],
+    "selectedIndices": {
+      "Channels": 0
+    },
+    "channelGroup": "albedo",
+    "channelNames": [
+      "albedo",
+      "emission"
+    ],
+    "displayedChannels": [
+      "albedo"
+    ],
+    "dataType": "float32",
+    "dataMin": 0,
+    "dataMax": 11
+  },
+  "dataLength": 12,
+  "dataDigest": "sha256:29e1889124dc651e7bb488251123910767d042ae6dc47c280ec364655e24ab49",
+  "data": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+  ],
+  "samples": [
+    {
+      "i": 0,
+      "v": 0
+    },
+    {
+      "i": 1,
+      "v": 1
+    },
+    {
+      "i": 2,
+      "v": 2
+    },
+    {
+      "i": 3,
+      "v": 3
+    },
+    {
+      "i": 4,
+      "v": 4
+    },
+    {
+      "i": 5,
+      "v": 5
+    },
+    {
+      "i": 6,
+      "v": 6
+    },
+    {
+      "i": 7,
+      "v": 7
+    },
+    {
+      "i": 8,
+      "v": 8
+    },
+    {
+      "i": 9,
+      "v": 9
+    },
+    {
+      "i": 10,
+      "v": 10
+    },
+    {
+      "i": 11,
+      "v": 11
+    }
+  ]
+}
