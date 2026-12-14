@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { ImageSettingsManager } from './imageSettings';
 import { AppStateManager } from './appStateManager';
+import type { AutomationArguments, AutomationOperation } from '../../shared/viewer-protocol';
 
 export type LayerExportFormat = 'png' | 'ora' | 'xcf' | 'kra' | 'psd';
 export interface LayerExportOption {
@@ -64,6 +65,7 @@ export interface IImagePreview extends IViewerCommandTarget {
 	zoomOut(): void;
 	copyImage(): void;
 	requestDepthPlane(): Promise<Uint8Array>;
+	automate(operation: AutomationOperation, args?: AutomationArguments): Promise<unknown>;
 	resetZoom(): void;
 	getLayerExportCompatibility(): Promise<LayerExportOption[] | undefined>;
 	exportLayerDocument(format: LayerExportFormat): Promise<LayerExportResult | undefined>;

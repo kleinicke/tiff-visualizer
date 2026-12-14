@@ -696,6 +696,7 @@
     "test:xenium-cells": "node test/xenium-cells-test.js",
     "test:cell-files": "node test/cell-files-test.js",
     "test:cell-files:vscode": "node test/cell-files-vscode-test.cjs",
+    "test:vscode:formats": "node test/vscode-format-matrix.cjs",
     "test:cells-relevance": "node test/cells-relevance-test.js",
     "test:cells-tables": "node test/cells-tables-test.js",
     "test:cells-sample-name": "node test/cells-sample-name-test.js",

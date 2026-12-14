@@ -39,6 +39,10 @@ jobs:
     - name: Numerical, format and behavior suite
       run: npm run test:committed
 
+    # The website format matrix again, inside a real VS Code custom editor.
+    - name: Format matrix in VS Code
+      run: xvfb-run -a npm run test:vscode:formats
+
     - name: Check format registration parity (VS Code and JetBrains)
       run: |
         npm run test:format-registry

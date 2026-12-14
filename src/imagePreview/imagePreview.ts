@@ -1,6 +1,6 @@
 import { getCellIdColumns } from '../cells/cellIdColumns';
 import { needsDisplayRange, numpyRangeModes } from '../../shared/display-settings';
-import type { HostToViewerMessage } from '../../shared/viewer-protocol';
+import type { AutomationArguments, AutomationOperation, HostToViewerMessage } from '../../shared/viewer-protocol';
 import type { ChannelDefaults } from '../../shared/viewer-settings';
 import * as vscode from 'vscode';
 import type { NanColorName } from './imageSettings';
@@ -77,6 +77,22 @@ export class ImagePreview extends MediaPreview {
 			const timer = setTimeout(() => { this.depthRequests.delete(id); reject(new Error('The image viewer did not respond to the depth export request.')); }, 30000);
 			this.depthRequests.set(id, { resolve, reject, timer });
 			this.postViewerMessage({ type: 'requestDepthPlane', id });
+		});
+	}
+
+	private readonly automationRequests = new Map<string, { resolve: (result: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+
+	/**
+	 * Runs one viewer automation operation (the same contract the browser host,
+	 * Python and MCP use) against this preview. The viewer waits for decoding
+	 * to finish before answering.
+	 */
+	public automate(operation: AutomationOperation, args: AutomationArguments = {}): Promise<unknown> {
+		const id = getNonce();
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => { this.automationRequests.delete(id); reject(new Error(`The image viewer did not answer the ${operation} request.`)); }, 30000);
+			this.automationRequests.set(id, { resolve, reject, timer });
+			void this.postViewerMessage({ type: 'automationRequest', id, operation, args });
 		});
 	}
 
@@ -187,6 +203,14 @@ export class ImagePreview extends MediaPreview {
 				else request.resolve(message.bytes);
 				return;
 			}
+			if (message?.type === 'automationResult') {
+				const request = this.automationRequests.get(message.id);
+				if (!request) return;
+				this.automationRequests.delete(message.id); clearTimeout(request.timer);
+				if (message.error) request.reject(new Error(String(message.error)));
+				else request.resolve(message.result);
+				return;
+			}
 			if (message?.type === 'sourceRequest') {
 				void this.onSourceRequest(message);
 				return;
@@ -294,6 +318,10 @@ export class ImagePreview extends MediaPreview {
 				clearTimeout(request.timer); request.reject(new Error('The image preview was closed during depth export.'));
 			}
 			this.depthRequests.clear();
+			for (const request of this.automationRequests.values()) {
+				clearTimeout(request.timer); request.reject(new Error('The image preview was closed.'));
+			}
+			this.automationRequests.clear();
 			if (this.previewState === PreviewState.Active) {
 				this._sizeStatusBarEntry.hide(this);
 				this._zoomStatusBarEntry.hide(this);
