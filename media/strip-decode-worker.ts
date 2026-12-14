@@ -359,5 +359,15 @@ self.onmessage = async (event: MessageEvent) => {
 			transfer);
 	} catch (error) {
 		(self as any).postMessage({ id: job.id, error: String((error as Error)?.message || error) });
+	} finally {
+		// The job's compressed bytes are spent; a reply that reused them has
+		// already moved them out. Freed now, not at this worker's next collection.
+		releaseArrayBuffer(job?.blob);
 	}
 };
+
+function releaseArrayBuffer(buffer: unknown): void {
+	if (buffer instanceof ArrayBuffer && !(buffer as any).detached && buffer.byteLength > 0) {
+		(buffer as any).transfer?.(0);
+	}
+}
