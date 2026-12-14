@@ -17,7 +17,7 @@
       "action": "/",
       "name": "Open scientific images",
       "accept": {
-        "image/tiff": [".tif", ".tiff"],
+        "image/tiff": [".tif", ".tiff", ".geotiff"],
         "application/octet-stream": [".exr", ".pfm", ".npy", ".npz", ".nii", ".nii.gz", ".fits", ".fit", ".fts", ".czi", ".nd2", ".lif", ".sdt"],
         "application/dicom": [".dcm", ".dicom"]
       }

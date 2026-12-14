@@ -1293,8 +1293,8 @@ export class ImagePreview extends MediaPreview {
 		const lower = this.resource.path.toLowerCase();
 		const formatHint = this._manager.getResourceFormatHint(this.resource);
 		const isTiff = formatHint
-			? /^(?:tiff|tif|tf2|tf8|btf)$/i.test(formatHint)
-			: /\.(?:tif|tiff|tf2|tf8|btf)$/.test(lower);
+			? /^(?:tiff|tif|tf2|tf8|btf|geotiff)$/i.test(formatHint)
+			: /\.(?:tif|tiff|tf2|tf8|btf|geotiff)$/.test(lower);
 		const remoteTiffUrl = isTiff && /^(?:https?)$/.test(this.resource.scheme)
 			? this.resource.toString()
 			: undefined;
@@ -1982,8 +1982,8 @@ export class ImagePreview extends MediaPreview {
 		const lower = resource.path.toLowerCase();
 		const formatHint = this._manager.getResourceFormatHint(resource);
 		const isTiff = formatHint
-			? /^(?:tiff|tif|tf2|tf8|btf)$/i.test(formatHint)
-			: /\.(?:tif|tiff|tf2|tf8|btf)$/.test(lower);
+			? /^(?:tiff|tif|tf2|tf8|btf|geotiff)$/i.test(formatHint)
+			: /\.(?:tif|tiff|tf2|tf8|btf|geotiff)$/.test(lower);
 		if (isTiff) {
 			// Remote TIFFs are read in ranges.
 			return !/^(?:https?)$/.test(resource.scheme);

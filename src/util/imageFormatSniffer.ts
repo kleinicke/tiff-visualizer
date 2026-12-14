@@ -167,7 +167,7 @@ export async function probeRemoteImage(url: string, signal?: AbortSignal): Promi
 }
 
 const FORMAT_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
-	tiff: ['tif', 'tiff', 'tf2', 'tf8', 'btf'], png: ['png'], jpg: ['jpg', 'jpeg'],
+	tiff: ['tif', 'tiff', 'tf2', 'tf8', 'btf', 'geotiff'], png: ['png'], jpg: ['jpg', 'jpeg'],
 	exr: ['exr'], npy: ['npy'], npz: ['npz'], hdr: ['hdr'], pfm: ['pfm'],
 	ppm: ['ppm'], pgm: ['pgm'], pbm: ['pbm'], pam: ['pam'], bmp: ['bmp'], ico: ['ico'],
 	webp: ['webp'], avif: ['avif'], jxl: ['jxl'], jxr: ['jxr', 'wdp', 'hdp'],

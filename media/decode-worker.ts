@@ -835,7 +835,18 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 					numpyDataset?.decoder.free();
 					numpyDataset = { key: options.sourceCacheKey, decoder: options.niftiDataset ? new NiftiDataset(new Uint8Array(buffer)) : new NumpyDataset(new Uint8Array(buffer)) };
 				}
-				return decodeNumpySelectedWithWasm(json => numpyDataset!.decoder.decode(json), options, 'worker');
+				const decoded: any = decodeNumpySelectedWithWasm(json => numpyDataset!.decoder.decode(json), options, 'worker');
+				// The dataset keeps a copy of the file in this heap for the next
+				// slice, array, layout or component. With none of those to choose
+				// there is no next request, so release it and say so.
+				const selectors = decoded?.metadata?.selectors;
+				if (!options.niftiDataset && Array.isArray(selectors) && selectors.length === 0
+					&& (decoded.metadata.arrays?.length ?? 1) <= 1) {
+					numpyDataset.decoder.free();
+					numpyDataset = null;
+					decoded.sourceRetained = false;
+				}
+				return decoded;
 			}
 			return decodeNpy(buffer);
 		case 'pfm':
@@ -1004,7 +1015,11 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		// main thread's following WebGL upload contend with that retained heap.
 		// Ask the client to retire it after the transfer. Cached multi-plane
 		// sources (currently CZI) deliberately keep their worker and source.
-		const retireWorker = !cacheKey && transferables.some(item => item.byteLength >= 64 * 1024 * 1024);
+		// A request that left nothing cached (a NumPy array with no slices to
+		// choose) counts by the file it copied in as well as by its result.
+		const keepsSource = !!cacheKey && result?.sourceRetained !== false;
+		const retireWorker = !keepsSource && (transferables.some(item => item.byteLength >= 64 * 1024 * 1024)
+			|| (!!cacheKey && (buffer?.byteLength ?? 0) >= 64 * 1024 * 1024));
 		// `sourceCached` tells the caller it may withhold the bytes next time.
 		// Decoders that opt in must copy out of the source rather than aliasing
 		// it, since the cached buffer outlives the response.
@@ -1014,7 +1029,7 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		const returnSource = !!options?.returnSource && !cacheKey && !servedFromCache
 			&& buffer?.byteLength > 0 && (format === 'tiff' || !transferables.includes(buffer));
 		if (returnSource && !transferables.includes(buffer)) { transferables.push(buffer); }
-		self.postMessage({ id, ok: true, result, sourceCached: !!cacheKey, retireWorker, ...(returnSource ? { sourceBuffer: buffer } : {}) }, transferables);
+		self.postMessage({ id, ok: true, result, sourceCached: keepsSource, retireWorker, ...(returnSource ? { sourceBuffer: buffer } : {}) }, transferables);
 	} catch (error) {
 		const message = String((error instanceof Error ? error.message : error) || 'decode failed');
 		// A failure involving the cache invalidates it: the caller has no bytes

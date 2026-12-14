@@ -26,7 +26,7 @@
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf exr pfm npy npz nii nii.gz ppm pgm pbm pam hdr tga rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf geotiff exr pfm npy npz nii nii.gz ppm pgm pbm pam hdr tga rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc fits fit fts dcm dicom nc cdf czi nd2 lif sdt ora
 kra psd psb xcf afphoto af` open automatically, as do
 `png jpeg jpg bmp ico webp avif`. If another extension or an earlier choice
@@ -136,7 +136,7 @@ samples would produce a plausible-looking wrong picture.
 ### GeoTIFF
 
 A GeoTIFF is an ordinary TIFF carrying a few extra tags, so these files open
-like any other TIFF — what changes is what the viewer can tell you about them.
+like any other TIFF (the `.geotiff` suffix included) — what changes is what the viewer can tell you about them.
 
 The GeoKeyDirectory (34735, with values indirected through 34736 and 34737) is
 unpacked into named keys, so the metadata panel shows
