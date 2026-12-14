@@ -1132,7 +1132,7 @@ export function registerImagePreviewCommands(
 			}
 			// TIFF has a range-backed viewer path. Open the URL itself so a COG
 			// stays on the server and only its directory/visible tiles travel.
-			const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf)$/i.test(parsed.pathname);
+			const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf|geotiff)$/i.test(parsed.pathname);
 			if (supportsRanges !== false && (detected?.hint === 'tiff' || (!detected && suffixSaysTiff))) {
 				const preview = await openPreviewForResource(vscode.Uri.parse(parsed.toString()), detected?.hint || 'tiff');
 				preview?.resetZoom();

@@ -61,7 +61,7 @@ export interface FormatEntry {
  * entries cannot shadow one another the way the old `if/else` chain could.
  */
 export const FORMATS: readonly FormatEntry[] = [
-	{ kind: 'tiff', label: 'TIFF', extensions: ['tif', 'tiff', 'tf2', 'tf8', 'btf'] },
+	{ kind: 'tiff', label: 'TIFF', extensions: ['tif', 'tiff', 'tf2', 'tf8', 'btf', 'geotiff'] },
 	{ kind: 'exr', label: 'OpenEXR', extensions: ['exr'] },
 	{ kind: 'pfm', label: 'PFM', extensions: ['pfm'] },
 	{ kind: 'netpbm', label: 'NetPBM', extensions: ['ppm', 'pgm', 'pbm'] },

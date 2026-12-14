@@ -95,6 +95,7 @@ async function main() {
 		assert.strictEqual(layeredFormatOf('/x/a.afphoto'), 'affinity');
 		assert.strictEqual(layeredFormatOf('/x/a.tif'), null, 'a TIFF is not a layered document');
 		assert.ok(isTiffPath('/x/a.btf'), 'BigTIFF spellings count as TIFF');
+		assert.ok(isTiffPath('/x/dem.GeoTIFF'), 'the .geotiff suffix opens as TIFF');
 		assert.strictEqual(resolveFormat('/x/unknown.xyz'), null, 'unknown extensions resolve to null');
 		assert.strictEqual(extensionOf('/x/noextension'), '', 'a name without a dot has no extension');
 
