@@ -54,6 +54,15 @@ function blockMeans(png) {
 	return { width, height, grid: means };
 }
 
+/** Lists the differing leaf paths, so a CI log shows what changed. */
+function differences(actual, expected, at = '', out = []) {
+	if (out.length >= 12) return out;
+	if (actual && expected && typeof actual === 'object' && typeof expected === 'object') {
+		for (const key of new Set([...Object.keys(actual), ...Object.keys(expected)])) differences(actual[key], expected[key], `${at}.${key}`, out);
+	} else if (JSON.stringify(actual) !== JSON.stringify(expected)) out.push(`${at || '(root)'}: ${JSON.stringify(actual)} != golden ${JSON.stringify(expected)}`);
+	return out;
+}
+
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // Called inside a real VS Code extension host by @vscode/test-electron.
@@ -94,7 +103,8 @@ exports.run = async () => {
 				isFloat: inspect.isFloat, sourceNumericType: inspect.sourceNumericType, typeMax: inspect.typeMax, region: region.rows,
 			})));
 			const golden = goldens[file];
-			assert.deepEqual(decoded, golden.decoded, 'decoded data differs from the website golden');
+			const diff = differences(decoded, golden.decoded);
+			assert.ok(diff.length === 0, `decoded data differs from the website golden: ${diff.join('; ')}`);
 			assert.deepEqual([summary.width, summary.height], [golden.rendered.width, golden.rendered.height], 'rendered size differs');
 			const worst = summary.grid.reduce((max, value, i) => Math.max(max, Math.abs(value - golden.rendered.grid[i])), 0);
 			assert.ok(worst <= RENDER_TOLERANCE, `rendered 8x8 block means differ from the golden by ${worst} (limit ${RENDER_TOLERANCE})`);
