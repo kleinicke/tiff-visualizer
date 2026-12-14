@@ -172,7 +172,7 @@ function decode_exr_zip_f32_blocks_selected(blob, counts, rows, width, kinds, se
   if (ret[2]) {
     throw takeFromExternrefTable0(ret[1]);
   }
-  return ExrSelectedBlocks.__wrap(ret[0]);
+  return F32RangeResult.__wrap(ret[0]);
 }
 function decode_exr_zip_f32_blocks_stats(blob, counts, rows, width) {
   const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
@@ -228,18 +228,16 @@ function passArrayF64ToWasm0(arg, malloc) {
   WASM_VECTOR_LEN = arg.length;
   return ptr;
 }
-function decode_tiff_float_strip_range(blob, counts, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation) {
+function decode_tiff_float_strip_range_stats(blob, counts, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation) {
   const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
   const len0 = WASM_VECTOR_LEN;
   const ptr1 = passArray32ToWasm0(counts, wasm.__wbindgen_malloc);
   const len1 = WASM_VECTOR_LEN;
-  const ret = wasm.decode_tiff_float_strip_range(ptr0, len0, ptr1, len1, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation);
-  if (ret[3]) {
-    throw takeFromExternrefTable0(ret[2]);
+  const ret = wasm.decode_tiff_float_strip_range_stats(ptr0, len0, ptr1, len1, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation);
+  if (ret[2]) {
+    throw takeFromExternrefTable0(ret[1]);
   }
-  var v3 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-  wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-  return v3;
+  return F32RangeResult.__wrap(ret[0]);
 }
 function decode_tiff_strip_range_raw_stats(blob, counts, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation, output_channels) {
   const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
@@ -756,53 +754,6 @@ var ExrResult = class _ExrResult {
   }
 };
 if (Symbol.dispose) ExrResult.prototype[Symbol.dispose] = ExrResult.prototype.free;
-var ExrSelectedBlocksFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
-}, unregister: () => {
-} } : new FinalizationRegistry((ptr) => wasm.__wbg_exrselectedblocks_free(ptr >>> 0, 1));
-var ExrSelectedBlocks = class _ExrSelectedBlocks {
-  static __wrap(ptr) {
-    ptr = ptr >>> 0;
-    const obj = Object.create(_ExrSelectedBlocks.prototype);
-    obj.__wbg_ptr = ptr;
-    ExrSelectedBlocksFinalization.register(obj, obj.__wbg_ptr, obj);
-    return obj;
-  }
-  __destroy_into_raw() {
-    const ptr = this.__wbg_ptr;
-    this.__wbg_ptr = 0;
-    ExrSelectedBlocksFinalization.unregister(this);
-    return ptr;
-  }
-  free() {
-    const ptr = this.__destroy_into_raw();
-    wasm.__wbg_exrselectedblocks_free(ptr, 0);
-  }
-  /**
-   * @returns {number}
-   */
-  get max() {
-    const ret = wasm.decodedarray_type_max(this.__wbg_ptr);
-    return ret;
-  }
-  /**
-   * @returns {number}
-   */
-  get min() {
-    const ret = wasm.decodedarray_type_min(this.__wbg_ptr);
-    return ret;
-  }
-  /**
-   * The samples; moved out, so a second call returns an empty array.
-   * @returns {Float32Array}
-   */
-  take_data() {
-    const ret = wasm.exrselectedblocks_take_data(this.__wbg_ptr);
-    var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-    return v1;
-  }
-};
-if (Symbol.dispose) ExrSelectedBlocks.prototype[Symbol.dispose] = ExrSelectedBlocks.prototype.free;
 var ExrZipPlanJsFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
 }, unregister: () => {
 } } : new FinalizationRegistry((ptr) => wasm.__wbg_exrzipplanjs_free(ptr >>> 0, 1));
@@ -945,6 +896,53 @@ var ExrZipPlanJs = class _ExrZipPlanJs {
   }
 };
 if (Symbol.dispose) ExrZipPlanJs.prototype[Symbol.dispose] = ExrZipPlanJs.prototype.free;
+var F32RangeResultFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
+}, unregister: () => {
+} } : new FinalizationRegistry((ptr) => wasm.__wbg_f32rangeresult_free(ptr >>> 0, 1));
+var F32RangeResult = class _F32RangeResult {
+  static __wrap(ptr) {
+    ptr = ptr >>> 0;
+    const obj = Object.create(_F32RangeResult.prototype);
+    obj.__wbg_ptr = ptr;
+    F32RangeResultFinalization.register(obj, obj.__wbg_ptr, obj);
+    return obj;
+  }
+  __destroy_into_raw() {
+    const ptr = this.__wbg_ptr;
+    this.__wbg_ptr = 0;
+    F32RangeResultFinalization.unregister(this);
+    return ptr;
+  }
+  free() {
+    const ptr = this.__destroy_into_raw();
+    wasm.__wbg_f32rangeresult_free(ptr, 0);
+  }
+  /**
+   * @returns {number}
+   */
+  get max() {
+    const ret = wasm.decodedarray_type_max(this.__wbg_ptr);
+    return ret;
+  }
+  /**
+   * @returns {number}
+   */
+  get min() {
+    const ret = wasm.decodedarray_type_min(this.__wbg_ptr);
+    return ret;
+  }
+  /**
+   * The samples; moved out, so a second call returns an empty array.
+   * @returns {Float32Array}
+   */
+  take_data() {
+    const ret = wasm.f32rangeresult_take_data(this.__wbg_ptr);
+    var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v1;
+  }
+};
+if (Symbol.dispose) F32RangeResult.prototype[Symbol.dispose] = F32RangeResult.prototype.free;
 var HdrResultFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
 }, unregister: () => {
 } } : new FinalizationRegistry((ptr) => wasm.__wbg_hdrresult_free(ptr >>> 0, 1));
@@ -3792,36 +3790,48 @@ self.onmessage = async (event) => {
       );
       return;
     }
-    const samples = packed ?? decode_tiff_float_strip_range(
-      new Uint8Array(job.blob),
-      new Uint32Array(job.counts),
-      job.firstStrip,
-      job.width,
-      job.height,
-      job.channels,
-      job.bitsPerSample,
-      job.compression,
-      job.rowsPerStrip,
-      job.predictor,
-      job.sampleFormat,
-      job.littleEndian,
-      job.planarConfiguration || 1,
-      job.orientation || 1,
-      job.tileWidth || 0,
-      job.tileLength || 0,
-      job.blocksAcross || 1,
-      job.lercAdditionalCompression || 0,
-      job.photometricInterpretation || 1
-    );
+    let samples;
     let min = Infinity;
     let max = -Infinity;
-    for (let i = 0; i < samples.length; i++) {
-      const value = samples[i];
-      if (value < min && value !== -Infinity) {
-        min = value;
+    if (packed) {
+      samples = packed;
+      for (let i = 0; i < samples.length; i++) {
+        const value = samples[i];
+        if (value < min && value !== -Infinity) {
+          min = value;
+        }
+        if (value > max && value !== Infinity) {
+          max = value;
+        }
       }
-      if (value > max && value !== Infinity) {
-        max = value;
+    } else {
+      const converted = decode_tiff_float_strip_range_stats(
+        new Uint8Array(job.blob),
+        new Uint32Array(job.counts),
+        job.firstStrip,
+        job.width,
+        job.height,
+        job.channels,
+        job.bitsPerSample,
+        job.compression,
+        job.rowsPerStrip,
+        job.predictor,
+        job.sampleFormat,
+        job.littleEndian,
+        job.planarConfiguration || 1,
+        job.orientation || 1,
+        job.tileWidth || 0,
+        job.tileLength || 0,
+        job.blocksAcross || 1,
+        job.lercAdditionalCompression || 0,
+        job.photometricInterpretation || 1
+      );
+      try {
+        min = converted.min;
+        max = converted.max;
+        samples = converted.take_data();
+      } finally {
+        converted.free();
       }
     }
     const oriented = orientTiffRange(

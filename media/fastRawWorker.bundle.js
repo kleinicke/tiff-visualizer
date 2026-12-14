@@ -1220,53 +1220,6 @@
     }
   };
   if (Symbol.dispose) ExrResult.prototype[Symbol.dispose] = ExrResult.prototype.free;
-  var ExrSelectedBlocksFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
-  }, unregister: () => {
-  } } : new FinalizationRegistry((ptr) => wasm.__wbg_exrselectedblocks_free(ptr >>> 0, 1));
-  var ExrSelectedBlocks = class _ExrSelectedBlocks {
-    static __wrap(ptr) {
-      ptr = ptr >>> 0;
-      const obj = Object.create(_ExrSelectedBlocks.prototype);
-      obj.__wbg_ptr = ptr;
-      ExrSelectedBlocksFinalization.register(obj, obj.__wbg_ptr, obj);
-      return obj;
-    }
-    __destroy_into_raw() {
-      const ptr = this.__wbg_ptr;
-      this.__wbg_ptr = 0;
-      ExrSelectedBlocksFinalization.unregister(this);
-      return ptr;
-    }
-    free() {
-      const ptr = this.__destroy_into_raw();
-      wasm.__wbg_exrselectedblocks_free(ptr, 0);
-    }
-    /**
-     * @returns {number}
-     */
-    get max() {
-      const ret = wasm.decodedarray_type_max(this.__wbg_ptr);
-      return ret;
-    }
-    /**
-     * @returns {number}
-     */
-    get min() {
-      const ret = wasm.decodedarray_type_min(this.__wbg_ptr);
-      return ret;
-    }
-    /**
-     * The samples; moved out, so a second call returns an empty array.
-     * @returns {Float32Array}
-     */
-    take_data() {
-      const ret = wasm.exrselectedblocks_take_data(this.__wbg_ptr);
-      var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-      wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-      return v1;
-    }
-  };
-  if (Symbol.dispose) ExrSelectedBlocks.prototype[Symbol.dispose] = ExrSelectedBlocks.prototype.free;
   var ExrZipPlanJsFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
   }, unregister: () => {
   } } : new FinalizationRegistry((ptr) => wasm.__wbg_exrzipplanjs_free(ptr >>> 0, 1));
@@ -1409,6 +1362,53 @@
     }
   };
   if (Symbol.dispose) ExrZipPlanJs.prototype[Symbol.dispose] = ExrZipPlanJs.prototype.free;
+  var F32RangeResultFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
+  }, unregister: () => {
+  } } : new FinalizationRegistry((ptr) => wasm.__wbg_f32rangeresult_free(ptr >>> 0, 1));
+  var F32RangeResult = class _F32RangeResult {
+    static __wrap(ptr) {
+      ptr = ptr >>> 0;
+      const obj = Object.create(_F32RangeResult.prototype);
+      obj.__wbg_ptr = ptr;
+      F32RangeResultFinalization.register(obj, obj.__wbg_ptr, obj);
+      return obj;
+    }
+    __destroy_into_raw() {
+      const ptr = this.__wbg_ptr;
+      this.__wbg_ptr = 0;
+      F32RangeResultFinalization.unregister(this);
+      return ptr;
+    }
+    free() {
+      const ptr = this.__destroy_into_raw();
+      wasm.__wbg_f32rangeresult_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    get max() {
+      const ret = wasm.decodedarray_type_max(this.__wbg_ptr);
+      return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get min() {
+      const ret = wasm.decodedarray_type_min(this.__wbg_ptr);
+      return ret;
+    }
+    /**
+     * The samples; moved out, so a second call returns an empty array.
+     * @returns {Float32Array}
+     */
+    take_data() {
+      const ret = wasm.f32rangeresult_take_data(this.__wbg_ptr);
+      var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+      wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+      return v1;
+    }
+  };
+  if (Symbol.dispose) F32RangeResult.prototype[Symbol.dispose] = F32RangeResult.prototype.free;
   var HdrResultFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
   }, unregister: () => {
   } } : new FinalizationRegistry((ptr) => wasm.__wbg_hdrresult_free(ptr >>> 0, 1));

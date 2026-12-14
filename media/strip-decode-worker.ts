@@ -12,7 +12,7 @@
  * (compiled once, instantiated N times) because this runs from a blob URL and
  * cannot fetch webview-resource URLs itself.
  */
-import initTiffWasm, { decode_czi_region, decode_exr_zip_f32_blocks_selected, decode_exr_zip_f32_blocks_stats, decode_hdr_rows, decode_hdr_rgbe_rows, decode_psd_composite_rows, decode_tiff_float_strip_range, decode_tiff_preview_range, decode_tiff_strip_range_raw_stats } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_czi_region, decode_exr_zip_f32_blocks_selected, decode_exr_zip_f32_blocks_stats, decode_hdr_rows, decode_hdr_rgbe_rows, decode_psd_composite_rows, decode_tiff_float_strip_range_stats, decode_tiff_preview_range, decode_tiff_strip_range_raw_stats } from './wasm/tiff-wasm.js';
 import { cropDetailSamples } from './modules/native-tiff.js';
 import { orientTiffRange } from './modules/tiff-orientation-range.js';
 
@@ -247,35 +247,46 @@ self.onmessage = async (event: MessageEvent) => {
 				transfer);
 			return;
 		}
-		const samples = packed ?? decode_tiff_float_strip_range(
-			new Uint8Array(job.blob),
-			new Uint32Array(job.counts),
-			job.firstStrip,
-			job.width,
-			job.height,
-			job.channels,
-			job.bitsPerSample,
-			job.compression,
-			job.rowsPerStrip,
-			job.predictor,
-			job.sampleFormat,
-			job.littleEndian,
-			job.planarConfiguration || 1,
-			job.orientation || 1,
-			job.tileWidth || 0,
-			job.tileLength || 0,
-			job.blocksAcross || 1,
-			job.lercAdditionalCompression || 0,
-			job.photometricInterpretation || 1,
-		);
-		// Min/max over this range only; the orchestrator combines them. Doing it
-		// here keeps the stats pass parallel and off the main thread.
+		// Min/max over this range only; the orchestrator combines them. Converted
+		// ranges get finite extrema from Rust alongside the samples; the packed
+		// view lives outside WASM memory, so it keeps the JS scan.
+		let samples: Float32Array;
 		let min = Infinity;
 		let max = -Infinity;
-		for (let i = 0; i < samples.length; i++) {
-			const value = samples[i];
-			if (value < min && value !== -Infinity) { min = value; }
-			if (value > max && value !== Infinity) { max = value; }
+		if (packed) {
+			samples = packed;
+			for (let i = 0; i < samples.length; i++) {
+				const value = samples[i];
+				if (value < min && value !== -Infinity) { min = value; }
+				if (value > max && value !== Infinity) { max = value; }
+			}
+		} else {
+			const converted = decode_tiff_float_strip_range_stats(
+				new Uint8Array(job.blob),
+				new Uint32Array(job.counts),
+				job.firstStrip,
+				job.width,
+				job.height,
+				job.channels,
+				job.bitsPerSample,
+				job.compression,
+				job.rowsPerStrip,
+				job.predictor,
+				job.sampleFormat,
+				job.littleEndian,
+				job.planarConfiguration || 1,
+				job.orientation || 1,
+				job.tileWidth || 0,
+				job.tileLength || 0,
+				job.blocksAcross || 1,
+				job.lercAdditionalCompression || 0,
+				job.photometricInterpretation || 1,
+			);
+			try {
+				min = converted.min;
+				max = converted.max;
+				samples = converted.take_data();
+			} finally { converted.free(); }
 		}
 		const oriented = orientTiffRange(samples, job.width, job.height, job.outputChannels || job.channels,
 			job.firstStrip * job.rowsPerStrip, job.orientation || 1);

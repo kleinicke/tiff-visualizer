@@ -952,18 +952,17 @@ pub fn decode_exr_zip_f32_blocks(
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-/// `decode_exr_zip_f32_blocks` with the samples' min/max computed in Rust.
-///
-/// Displayed samples of a multi-channel ZIP16 range and their range.
+/// f32 samples and their finite min/max: displayed EXR ZIP16 channels, or a
+/// converted TIFF strip range.
 #[wasm_bindgen]
-pub struct ExrSelectedBlocks {
+pub struct F32RangeResult {
     data: Vec<f32>,
     min: f64,
     max: f64,
 }
 
 #[wasm_bindgen]
-impl ExrSelectedBlocks {
+impl F32RangeResult {
     #[wasm_bindgen(getter)]
     #[must_use]
     pub fn min(&self) -> f64 {
@@ -991,9 +990,9 @@ pub fn decode_exr_zip_f32_blocks_selected(
     width: u32,
     kinds: &[u32],
     selection: &[i32],
-) -> Result<ExrSelectedBlocks, JsValue> {
+) -> Result<F32RangeResult, JsValue> {
     core::decode_exr_zip_f32_blocks_selected(blob, counts, rows, width, kinds, selection)
-        .map(|(data, min, max)| ExrSelectedBlocks { data, min, max })
+        .map(|(data, min, max)| F32RangeResult { data, min, max })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
@@ -1690,6 +1689,64 @@ pub fn decode_tiff_float_strip_range(
         jpeg_tables: Vec::new(),
     };
     core::decode_tiff_float_strip_range(blob, counts, first_strip, &plan)
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// `decode_tiff_float_strip_range` with the finite min/max of the returned
+/// samples computed in Rust.
+///
+/// # Errors
+///
+/// A malformed or truncated strip range, as a JavaScript string.
+#[wasm_bindgen]
+// Same flat wire arguments as `decode_tiff_float_strip_range`; workers pass
+// plan fields individually rather than a JS object.
+#[allow(clippy::too_many_arguments)]
+pub fn decode_tiff_float_strip_range_stats(
+    blob: &[u8],
+    counts: &[u32],
+    first_strip: u32,
+    width: u32,
+    height: u32,
+    channels: u32,
+    bits_per_sample: u32,
+    compression: u32,
+    rows_per_strip: u32,
+    predictor: u32,
+    sample_format: u32,
+    little_endian: bool,
+    planar_configuration: u32,
+    orientation: u32,
+    tile_width: u32,
+    tile_length: u32,
+    blocks_across: u32,
+    lerc_additional_compression: u32,
+    photometric_interpretation: u32,
+) -> Result<F32RangeResult, JsValue> {
+    let plan = core::TiffFloatStripPlan {
+        width,
+        height,
+        channels,
+        bits_per_sample,
+        compression,
+        predictor,
+        sample_format,
+        planar_configuration,
+        orientation,
+        photometric_interpretation,
+        little_endian,
+        rows_per_strip,
+        tile_width,
+        tile_length,
+        blocks_across,
+        lerc_additional_compression,
+        offsets: Vec::new(),
+        counts: Vec::new(),
+        // Workers receive JPEG blocks already completed with their tables.
+        jpeg_tables: Vec::new(),
+    };
+    core::decode_tiff_float_strip_range_with_range(blob, counts, first_strip, &plan)
+        .map(|(data, min, max)| F32RangeResult { data, min, max })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 

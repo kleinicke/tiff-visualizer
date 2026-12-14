@@ -244,7 +244,7 @@ async function sweep(mod, coreBuild, extraFiles) {
 					];
 					const part = raw
 						? mod.decode_tiff_strip_range_raw(...args)
-						: mod.decode_tiff_float_strip_range(...args);
+						: decodeFloatRangeWithStats(mod, args, file);
 					const samples = !raw ? part
 						: carrier === 'u8' ? part
 							: carrier === 'f32'
@@ -268,6 +268,30 @@ async function sweep(mod, coreBuild, extraFiles) {
 	}
 
 	return { eligible, tiled, planar, oriented, codecs };
+}
+
+// The worker reads converted ranges through the stats variant: its samples must
+// equal the plain conversion and its extrema the finite JS scan it replaced.
+function decodeFloatRangeWithStats(mod, args, file) {
+	const plain = mod.decode_tiff_float_strip_range(...args);
+	const result = mod.decode_tiff_float_strip_range_stats(...args);
+	const { min, max } = result;
+	const samples = result.take_data();
+	result.free();
+	assert.strictEqual(samples.length, plain.length, `${file}: stats sample count`);
+	let jsMin = Infinity;
+	let jsMax = -Infinity;
+	for (let i = 0; i < plain.length; i++) {
+		const value = plain[i];
+		if (!Object.is(samples[i], value) && !(Number.isNaN(samples[i]) && Number.isNaN(value))) {
+			assert.fail(`${file}: stats sample ${i} is ${samples[i]}, plain conversion says ${value}`);
+		}
+		if (value < jsMin && value !== -Infinity) { jsMin = value; }
+		if (value > jsMax && value !== Infinity) { jsMax = value; }
+	}
+	// Lane-parallel reduction may pick +0 where a sequential scan keeps -0.
+	assert.ok(min === jsMin && max === jsMax, `${file}: stats range ${min}..${max}, JS scan ${jsMin}..${jsMax}`);
+	return samples;
 }
 
 main().catch(error => {

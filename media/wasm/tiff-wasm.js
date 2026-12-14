@@ -682,7 +682,7 @@ export function decode_exr_zip_f32_blocks(blob, counts, rows, width) {
  * @param {number} width
  * @param {Uint32Array} kinds
  * @param {Int32Array} selection
- * @returns {ExrSelectedBlocks}
+ * @returns {F32RangeResult}
  */
 export function decode_exr_zip_f32_blocks_selected(blob, counts, rows, width, kinds, selection) {
     const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
@@ -699,7 +699,7 @@ export function decode_exr_zip_f32_blocks_selected(blob, counts, rows, width, ki
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
-    return ExrSelectedBlocks.__wrap(ret[0]);
+    return F32RangeResult.__wrap(ret[0]);
 }
 
 /**
@@ -1179,6 +1179,46 @@ export function decode_tiff_float_strip_range(blob, counts, first_strip, width, 
 }
 
 /**
+ * `decode_tiff_float_strip_range` with the finite min/max of the returned
+ * samples computed in Rust.
+ *
+ * # Errors
+ *
+ * A malformed or truncated strip range, as a JavaScript string.
+ * @param {Uint8Array} blob
+ * @param {Uint32Array} counts
+ * @param {number} first_strip
+ * @param {number} width
+ * @param {number} height
+ * @param {number} channels
+ * @param {number} bits_per_sample
+ * @param {number} compression
+ * @param {number} rows_per_strip
+ * @param {number} predictor
+ * @param {number} sample_format
+ * @param {boolean} little_endian
+ * @param {number} planar_configuration
+ * @param {number} orientation
+ * @param {number} tile_width
+ * @param {number} tile_length
+ * @param {number} blocks_across
+ * @param {number} lerc_additional_compression
+ * @param {number} photometric_interpretation
+ * @returns {F32RangeResult}
+ */
+export function decode_tiff_float_strip_range_stats(blob, counts, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation) {
+    const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArray32ToWasm0(counts, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_tiff_float_strip_range_stats(ptr0, len0, ptr1, len1, first_strip, width, height, channels, bits_per_sample, compression, rows_per_strip, predictor, sample_format, little_endian, planar_configuration, orientation, tile_width, tile_length, blocks_across, lerc_additional_compression, photometric_interpretation);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return F32RangeResult.__wrap(ret[0]);
+}
+
+/**
  * Tags and page count for a strip-parallel decode. Parses the IFD only — the
  * pixels come from `decode_tiff_float_strip_range` on the worker pool.
  * @param {Uint8Array} data
@@ -1297,35 +1337,6 @@ export function remote_tiff_header(header) {
         return getStringFromWasm0(ptr2, len2);
     } finally {
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-    }
-}
-
-/**
- * @param {Uint8Array} header
- * @param {Uint8Array} data
- * @param {number} offset
- * @returns {string}
- */
-export function remote_tiff_ifd(header, data, offset) {
-    let deferred4_0;
-    let deferred4_1;
-    try {
-        const ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ret = wasm.remote_tiff_ifd(ptr0, len0, ptr1, len1, offset);
-        var ptr3 = ret[0];
-        var len3 = ret[1];
-        if (ret[3]) {
-            ptr3 = 0; len3 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred4_0 = ptr3;
-        deferred4_1 = len3;
-        return getStringFromWasm0(ptr3, len3);
-    } finally {
-        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
 }
 
@@ -1485,6 +1496,35 @@ export function decode_sdt_fast(data, options_json) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return DecodedArray.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array} header
+ * @param {Uint8Array} data
+ * @param {number} offset
+ * @returns {string}
+ */
+export function remote_tiff_ifd(header, data, offset) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.remote_tiff_ifd(ptr0, len0, ptr1, len1, offset);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
 }
 
 /**
@@ -2260,62 +2300,6 @@ export class ExrResult {
 }
 if (Symbol.dispose) ExrResult.prototype[Symbol.dispose] = ExrResult.prototype.free;
 
-const ExrSelectedBlocksFinalization = (typeof FinalizationRegistry === 'undefined')
-    ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_exrselectedblocks_free(ptr >>> 0, 1));
-/**
- * `decode_exr_zip_f32_blocks` with the samples' min/max computed in Rust.
- *
- * Displayed samples of a multi-channel ZIP16 range and their range.
- */
-export class ExrSelectedBlocks {
-
-    static __wrap(ptr) {
-        ptr = ptr >>> 0;
-        const obj = Object.create(ExrSelectedBlocks.prototype);
-        obj.__wbg_ptr = ptr;
-        ExrSelectedBlocksFinalization.register(obj, obj.__wbg_ptr, obj);
-        return obj;
-    }
-
-    __destroy_into_raw() {
-        const ptr = this.__wbg_ptr;
-        this.__wbg_ptr = 0;
-        ExrSelectedBlocksFinalization.unregister(this);
-        return ptr;
-    }
-
-    free() {
-        const ptr = this.__destroy_into_raw();
-        wasm.__wbg_exrselectedblocks_free(ptr, 0);
-    }
-    /**
-     * @returns {number}
-     */
-    get max() {
-        const ret = wasm.decodedarray_type_max(this.__wbg_ptr);
-        return ret;
-    }
-    /**
-     * @returns {number}
-     */
-    get min() {
-        const ret = wasm.decodedarray_type_min(this.__wbg_ptr);
-        return ret;
-    }
-    /**
-     * The samples; moved out, so a second call returns an empty array.
-     * @returns {Float32Array}
-     */
-    take_data() {
-        const ret = wasm.exrselectedblocks_take_data(this.__wbg_ptr);
-        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-        return v1;
-    }
-}
-if (Symbol.dispose) ExrSelectedBlocks.prototype[Symbol.dispose] = ExrSelectedBlocks.prototype.free;
-
 const ExrZipPlanJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_exrzipplanjs_free(ptr >>> 0, 1));
@@ -2466,6 +2450,61 @@ export class ExrZipPlanJs {
     }
 }
 if (Symbol.dispose) ExrZipPlanJs.prototype[Symbol.dispose] = ExrZipPlanJs.prototype.free;
+
+const F32RangeResultFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_f32rangeresult_free(ptr >>> 0, 1));
+/**
+ * f32 samples and their finite min/max: displayed EXR ZIP16 channels, or a
+ * converted TIFF strip range.
+ */
+export class F32RangeResult {
+
+    static __wrap(ptr) {
+        ptr = ptr >>> 0;
+        const obj = Object.create(F32RangeResult.prototype);
+        obj.__wbg_ptr = ptr;
+        F32RangeResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        F32RangeResultFinalization.unregister(this);
+        return ptr;
+    }
+
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_f32rangeresult_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    get max() {
+        const ret = wasm.decodedarray_type_max(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get min() {
+        const ret = wasm.decodedarray_type_min(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * The samples; moved out, so a second call returns an empty array.
+     * @returns {Float32Array}
+     */
+    take_data() {
+        const ret = wasm.f32rangeresult_take_data(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+}
+if (Symbol.dispose) F32RangeResult.prototype[Symbol.dispose] = F32RangeResult.prototype.free;
 
 const HdrResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }

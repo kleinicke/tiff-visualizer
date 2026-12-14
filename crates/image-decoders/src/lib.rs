@@ -2255,6 +2255,28 @@ pub fn decode_tiff_float_strip_range(
     Ok(formats::tiff::strips::strip_bytes_to_f32(&raster, &inner))
 }
 
+/// `decode_tiff_float_strip_range` plus the finite `(min, max)` of the
+/// returned f32 samples, `(inf, -inf)` when there are none.
+///
+/// Workers used to scan the returned samples in JavaScript. This scans the
+/// same converted values while they are still in cache, so the reported range
+/// is exactly the range of what the caller receives.
+///
+/// # Errors
+///
+/// As `decode_tiff_float_strip_range`.
+#[cfg(feature = "tiff")]
+pub fn decode_tiff_float_strip_range_with_range(
+    blob: &[u8],
+    counts: &[u32],
+    first_strip: u32,
+    plan: &TiffFloatStripPlan,
+) -> Result<(Vec<f32>, f64, f64), DecodeError> {
+    let samples = decode_tiff_float_strip_range(blob, counts, first_strip, plan)?;
+    let (min, max, _) = pipeline::stats::finite_range_mono_f32(&samples);
+    Ok((samples, f64::from(min), f64::from(max)))
+}
+
 /// The internal plan carries the geometry; the public one is the wire form.
 #[cfg(feature = "tiff")]
 fn inner_plan(plan: &TiffFloatStripPlan) -> formats::tiff::strips::FloatStripPlan {
