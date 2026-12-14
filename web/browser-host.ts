@@ -3,7 +3,7 @@ import { extensionOf, resolveFormat } from '../media/modules/format-registry.js'
 import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
-import { startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
+import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { installPythonHost } from './python-host';
 import { flushSync, mount } from 'svelte';
@@ -748,6 +748,8 @@ async function openSelectedFile(): Promise<void> {
   if (formatHint === 'tiff') {
     void sharedTiffModule();
     startSelectedTiff(url, size, sourceETag);
+  } else {
+    startSelectedSource(url, size, formatHint, sourceETag);
   }
   await ready;
   openEntries([{ name, size, url, resourceUri: name, ownsObjectUrl: false,

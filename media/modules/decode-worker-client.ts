@@ -1,6 +1,6 @@
 "use strict";
 
-import { readParallel, selectedFile } from './selected-file.js';
+import { readParallel, selectedFile, takeSelectedSource } from './selected-file.js';
 import { sharedTiffModule } from './shared-tiff-module.js';
 
 /**
@@ -491,6 +491,20 @@ export class DecodeWorkerClient {
 			} catch (error) {
 				if (signal?.aborted) { throw error; }
 				// The push failed or was replaced; read the resource instead.
+			}
+		}
+		// The IDE's selected file, read whole while the viewer started.
+		const early = takeSelectedSource(src, signal);
+		if (early) {
+			const earlyStart = performance.now();
+			try {
+				const buffer = await early;
+				PerfTrace.detail(`fetch-${format}-early-wait`, performance.now() - earlyStart);
+				PerfTrace.mark(`fetch(${format})`);
+				return buffer;
+			} catch (error) {
+				if (signal?.aborted) { throw error; }
+				// The early read failed; read the source as usual.
 			}
 		}
 		const selected = selectedFile(src);
