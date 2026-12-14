@@ -198,8 +198,9 @@ layer of a Blender multilayer file (`ViewLayer.Depth.Z`, `ViewLayer.Normal.XYZ`
 as colour, and so on), and each named AOV on its own. A layer with R, G and B
 channels, or with three one-letter components such as X/Y/Z, is shown as one
 colour image; any other channel is shown alone as grayscale. The shortcut shown
-beside the selector steps through the list. Only the first part
-of a multi-part file is read. The HTJ2K and ZSTD compressions added in OpenEXR 3.4 are reported by
+beside the selector steps through the list. A multi-part file lists every
+part's channels the same way, named by part (`beauty.RGBA`, `depth.Z`), and
+decodes only the part being shown; deep parts are skipped. The HTJ2K and ZSTD compressions added in OpenEXR 3.4 are reported by
 name but cannot be decoded yet. EXR stores rows bottom-up, so the
 viewer flips the Y axis on load; the pixel coordinates you see are ordinary
 top-left-origin image coordinates.

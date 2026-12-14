@@ -1,7 +1,8 @@
 /**
  * The EXR "Channels" selector (crates/image-decoders/src/formats/exr.rs,
- * `exr_channel_groups`): every group of the committed multi-channel EXR
- * fixtures, decoded through each path the viewer uses.
+ * `exr_channel_groups`, `exr_choose_part_group`): every group of the
+ * committed multi-channel and multi-part EXR fixtures, decoded through each
+ * path the viewer uses.
  *
  *   (a) The eager decode matches its golden in test/goldens/ (the selector's
  *       labels, the shown channels and their samples). Regenerate
@@ -36,6 +37,21 @@ const MULTILAYER = [
 	'ViewLayer.Vector.W', 'ViewLayer.Vector.X', 'ViewLayer.Vector.Y', 'ViewLayer.Vector.Z',
 ];
 
+/** The multi-part fixture's parts and channels, as exr.rs's generator writes them. */
+const MULTIPART = [
+	['beauty', ['A', 'B', 'G', 'R']],
+	['depth', ['Z']],
+	['normal', ['X', 'Y', 'Z']],
+	['albedo', ['albedo.B', 'albedo.G', 'albedo.R']],
+];
+
+/** `multipart_sample` in exr.rs; `part` is the shown part's name. */
+function multipartSample(part, name, pixel) {
+	const p = MULTIPART.findIndex(([partName]) => partName === part);
+	if (part === 'depth' && pixel === 3) { return NaN; }
+	return p * 100 + MULTIPART[p][1].indexOf(name) * 10 + pixel * 0.25 - 50;
+}
+
 /** `fixture_sample` in exr.rs: every value is exact in half precision. */
 function multilayerSample(name, pixel) {
 	if (name === 'ViewLayer.Depth.Z') {
@@ -65,7 +81,7 @@ async function main() {
 	await wasm.default({ module_or_path: fs.readFileSync(wasmBin) });
 
 	const cases = listCases().filter(kase => kase.format === 'exr');
-	assert.ok(cases.length >= 13, `expected the EXR channel cases, found ${cases.length}`);
+	assert.ok(cases.length >= 19, `expected the EXR channel cases, found ${cases.length}`);
 	let checked = 0;
 	for (const kase of cases) {
 		const bytes = new Uint8Array(kase.bytes);
@@ -108,6 +124,9 @@ async function main() {
 		// The parallel path decodes the same group from its block plan.
 		const plan = wasm.exr_zip_f32_plan_channels(bytes, group);
 		if (plan) {
+			if (kase.sourceFile === 'exr_multipart_aovs.exr') {
+				assert.equal(plan.offsets.length, 0, `${kase.id}: one part's blocks are joined`);
+			}
 			assert.deepEqual(Array.from(plan.displayed_names), displayed, `${kase.id}: plan channels`);
 			assert.deepEqual(JSON.parse(plan.metadata_json), metadata, `${kase.id}: plan selector`);
 			const counts = plan.counts;
@@ -120,9 +139,25 @@ async function main() {
 			part.free();
 			plan.free();
 		} else {
-			assert.ok(!kase.sourceFile.includes('zip'), `${kase.id}: a ZIP16 fixture must keep its block plan`);
+			// The PIZ-compressed albedo part is the only multi-part choice without a plan.
+			const pizPart = metadata.exrPart === 'albedo';
+			assert.ok(!kase.sourceFile.includes('zip') && (kase.sourceFile !== 'exr_multipart_aovs.exr' || pizPart),
+				`${kase.id}: a ZIP16 image must keep its block plan`);
 		}
 
+		if (kase.sourceFile === 'exr_multipart_aovs.exr') {
+			assert.deepEqual(selector.labels, ['beauty.RGBA', 'depth.Z', 'normal.XYZ', 'albedo.RGB'], `${kase.id}: every part listed`);
+			const part = metadata.exrPart;
+			assert.equal(part, MULTIPART[shown][0], `${kase.id}: shown part`);
+			const pixels = live.width * live.height;
+			for (let pixel = 0; pixel < pixels; pixel++) {
+				displayed.forEach((name, channel) => {
+					const expected = Math.fround(multipartSample(part, name, pixel));
+					const actual = data[pixel * displayed.length + channel];
+					assert.ok(Object.is(actual, expected), `${kase.id}: ${part} ${name} at ${pixel} is ${actual}, expected ${expected}`);
+				});
+			}
+		}
 		if (kase.sourceFile === 'exr_multilayer_aovs.exr') {
 			const pixels = live.width * live.height;
 			for (let pixel = 0; pixel < pixels; pixel++) {

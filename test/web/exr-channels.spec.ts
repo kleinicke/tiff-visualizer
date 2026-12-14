@@ -47,3 +47,29 @@ test('a multilayer EXR shows each layer and AOV from the Channels selector', asy
   await expect.poll(async () => (await automation(page, 'inspect'))?.channels, { timeout: 20_000 }).toBe(4);
   expect(problems).toEqual([]);
 });
+
+/**
+ * A multi-part EXR lists every part's channels, named by part. Values come
+ * from `multipart_sample` in exr.rs: part p, channel c at pixel i is
+ * 100p + 10c + i/4 - 50, and the depth part has a NaN at pixel 3.
+ */
+test('a multi-part EXR shows every part from the Channels selector', async ({ page }) => {
+  test.setTimeout(90_000);
+  await captureViewerMessages(page);
+  const problems = collectProblems(page);
+  const { inspect } = await openInViewer(page, 'test-samples/exr_multipart_aovs.exr');
+  const select = page.locator('.dataset-overlay').locator('label', { hasText: /^Channels\b/ }).locator('select');
+  await expect(select.locator('option')).toHaveText(['beauty.RGBA', 'depth.Z', 'normal.XYZ', 'albedo.RGB']);
+
+  const regionRow = async () => {
+    const region = await automation(page, 'region', { x: 0, y: 0, width: inspect.width, height: inspect.height }).catch(() => null);
+    const row = region?.rows?.[0];
+    return row && [Math.round(row.mean * 1e4) / 1e4, row.min, row.max];
+  };
+  // The depth part: 50 + i/4 over 48 pixels, without the NaN at pixel 3.
+  await select.selectOption({ label: 'depth.Z' });
+  await expect.poll(regionRow, { timeout: 20_000 }).toEqual([Math.round((50 * 47 + (47 * 48 / 2 - 3) / 4) / 47 * 1e4) / 1e4, 50, 61.75]);
+  await select.selectOption({ label: 'albedo.RGB' });
+  await expect.poll(async () => (await automation(page, 'inspect'))?.channels, { timeout: 20_000 }).toBe(4);
+  expect(problems).toEqual([]);
+});
