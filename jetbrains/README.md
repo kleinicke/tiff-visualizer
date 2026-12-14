@@ -70,6 +70,9 @@ Plugin Verifier passes PyCharm 2024.3.5 and 2026.2.3; future IDE API changes
 can still require updates. JCEF is required. Display settings and view state persist for the IDE session (`ViewerSessionState`).
 Format registration does not establish full variant support in this host.
 
+Without a local IDE, `scripts/test-host.sh` compiles and runs the tests for
+the IDE-independent host classes with a plain JDK; CI runs it on every build.
+
 After a Gradle build, run the Java-host browser smoke check:
 
 ```sh

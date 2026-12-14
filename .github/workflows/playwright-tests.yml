@@ -39,6 +39,17 @@ jobs:
         npm run test:format-registry
         node jetbrains/scripts/register-formats.mjs --check
 
+    # The IDE-independent JetBrains host classes need only a JDK.
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '21'
+
+    - name: JetBrains host unit tests
+      run: jetbrains/scripts/test-host.sh
+      env:
+        LANG: C.UTF-8
+
     - name: Test standalone website
       run: npm run test:web
 
