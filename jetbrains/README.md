@@ -88,6 +88,11 @@ export TIFF_RAW_PREVIEW_SAMPLE=/absolute/path/large.tif
 node scripts/smoke-viewers.mjs "$TIFF_RAW_PREVIEW_SAMPLE"
 ```
 
+`npm run test:jetbrains:formats` (from the repository root) opens every file of
+the website format matrix through the real `ViewerServer` and compares decoded
+data and rendering with `test/web/goldens/format-matrix.json`. It needs only a
+JDK 21; CI runs it.
+
 A clean IDE install and physical trackpad checks are still needed.
 See [release checklist](RELEASE.md) for the remaining publication gates and
 [prototype history](PROTOTYPE-HISTORY.md) for earlier development results.

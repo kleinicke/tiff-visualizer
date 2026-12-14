@@ -96,6 +96,7 @@ npm run test:committed     # the same without external datasets (what CI runs)
 npm run test:web:formats   # every supported format opened and rendered against goldens
 npm run test:web:load-time # load-time budgets, one worker on an idle machine
 npm run test:vscode:formats # the same format matrix in a real VS Code editor (xvfb-run on Linux)
+npm run test:jetbrains:formats # the same matrix through the JetBrains Java host (JDK 21)
 npm run test:web            # standalone build plus browser regressions
 npm run web:dev             # local standalone viewer
 ```
