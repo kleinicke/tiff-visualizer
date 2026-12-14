@@ -548,11 +548,14 @@ pub(crate) fn decode_exr_impl(
             },
         ));
     };
+    // Only the shown channels are kept: a 16-channel multilayer render held
+    // all 16 at full resolution to show four of them.
+    let mut shown = vec![false; headers[part].channels.list.len()];
+    for &index in selection.source_indices.iter().flatten() {
+        shown[index] = true;
+    }
     let image = ReadOnePart {
-        read_channels: read()
-            .no_deep_data()
-            .largest_resolution_level()
-            .all_channels(),
+        read_channels: ReadShownChannels { shown },
         part,
     }
     .all_attributes()
@@ -1150,6 +1153,92 @@ where
             attributes: self.attributes,
             size: self.size,
             encoding: self.encoding,
+        }
+    }
+}
+
+/// Every channel of a part, but samples only for the `shown` ones: the
+/// others come back empty, keeping the decoded list in header order.
+struct ReadShownChannels {
+    shown: Vec<bool>,
+}
+
+struct ShownChannelsReader {
+    channels: Vec<(
+        exr::meta::attribute::ChannelDescription,
+        Option<exr::image::read::samples::FlatSamplesReader>,
+    )>,
+}
+
+impl exr::image::read::layers::ReadChannels<'_> for ReadShownChannels {
+    type Reader = ShownChannelsReader;
+
+    fn create_channels_reader(
+        &self,
+        header: &exr::meta::header::Header,
+    ) -> exr::error::Result<Self::Reader> {
+        use exr::image::read::any_channels::ReadSamples;
+        let channels = header
+            .channels
+            .list
+            .iter()
+            .enumerate()
+            .map(|(index, channel)| {
+                let reader = if self.shown.get(index).copied().unwrap_or(false) {
+                    Some(
+                        exr::image::read::samples::ReadFlatSamples
+                            .create_sample_reader(header, channel)?,
+                    )
+                } else {
+                    None
+                };
+                Ok((channel.clone(), reader))
+            })
+            .collect::<exr::error::Result<_>>()?;
+        Ok(ShownChannelsReader { channels })
+    }
+}
+
+impl exr::image::read::layers::ChannelsReader for ShownChannelsReader {
+    type Channels = exr::image::AnyChannels<FlatSamples>;
+
+    fn filter_block(&self, tile: exr::block::chunk::TileCoordinates) -> bool {
+        use exr::image::read::any_channels::SamplesReader;
+        self.channels
+            .iter()
+            .filter_map(|(_, reader)| reader.as_ref())
+            .any(|reader| reader.filter_block(tile))
+    }
+
+    fn read_block(
+        &mut self,
+        header: &exr::meta::header::Header,
+        block: exr::block::UncompressedBlock,
+    ) -> exr::error::UnitResult {
+        use exr::image::read::any_channels::SamplesReader;
+        for line in block.lines(&header.channels) {
+            if let Some((_, Some(reader))) = self.channels.get_mut(line.location.channel) {
+                reader.read_line(line)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn into_channels(self) -> Self::Channels {
+        use exr::image::read::any_channels::SamplesReader;
+        exr::image::AnyChannels {
+            // Already in the header's (sorted) order.
+            list: self
+                .channels
+                .into_iter()
+                .map(|(channel, reader)| exr::image::AnyChannel {
+                    sample_data: reader
+                        .map_or(FlatSamples::F32(Vec::new()), SamplesReader::into_samples),
+                    name: channel.name,
+                    quantize_linearly: channel.quantize_linearly,
+                    sampling: channel.sampling,
+                })
+                .collect(),
         }
     }
 }
@@ -2194,5 +2283,101 @@ mod zip_plan_tests {
         let single = decode_exr_impl(&std::fs::read(fixture_path()).expect("fixture"), false, 0)
             .expect("decodes");
         assert!(!single.metadata_json.contains("exrPart"));
+    }
+
+    /// Measurement helpers (not tests): `EXR_BENCH=/tmp/x.exr cargo test
+    /// --release -p scientific-image-decoders --all-features bench_ -- --ignored
+    /// --nocapture`. `bench_write_large_multilayer` writes a 2048x2048 PIZ
+    /// file with 16 half channels; `bench_decode_group_zero` decodes its
+    /// default group and reports time and peak resident memory.
+    #[test]
+    #[ignore = "measurement helper"]
+    fn bench_write_large_multilayer() {
+        use exr::prelude::*;
+        let path = std::env::var("EXR_BENCH").expect("EXR_BENCH");
+        let (width, height) = (2048usize, 2048usize);
+        let names = [
+            "L.Combined.A",
+            "L.Combined.B",
+            "L.Combined.G",
+            "L.Combined.R",
+            "L.Depth.Z",
+            "L.Normal.X",
+            "L.Normal.Y",
+            "L.Normal.Z",
+            "L.Vector.W",
+            "L.Vector.X",
+            "L.Vector.Y",
+            "L.Vector.Z",
+            "L.Diff.B",
+            "L.Diff.G",
+            "L.Diff.R",
+            "L.Mist.Z",
+        ];
+        #[allow(clippy::cast_precision_loss, reason = "test pattern")]
+        let channels: Vec<AnyChannel<FlatSamples>> = names
+            .iter()
+            .enumerate()
+            .map(|(k, name)| {
+                AnyChannel::new(
+                    *name,
+                    FlatSamples::F16(
+                        (0..width * height)
+                            .map(|i| f16::from_f32(((i % width) as f32 * 0.01 + k as f32).sin()))
+                            .collect(),
+                    ),
+                )
+            })
+            .collect();
+        let layer = Layer::new(
+            (width, height),
+            LayerAttributes::named(""),
+            Encoding {
+                compression: Compression::PIZ,
+                blocks: Blocks::ScanLines,
+                line_order: LineOrder::Increasing,
+            },
+            AnyChannels::sort(SmallVec::from_vec(channels)),
+        );
+        Image::from_layer(layer)
+            .write()
+            .to_file(&path)
+            .expect("writes");
+    }
+
+    fn peak_rss_kib() -> u64 {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| {
+                status
+                    .lines()
+                    .find(|line| line.starts_with("VmHWM:"))
+                    .and_then(|line| line.split_whitespace().nth(1)?.parse().ok())
+            })
+            .unwrap_or(0)
+    }
+
+    #[test]
+    #[ignore = "measurement helper"]
+    fn bench_decode_group_zero() {
+        let path = std::env::var("EXR_BENCH").expect("EXR_BENCH");
+        let group: u32 = std::env::var("EXR_GROUP")
+            .ok()
+            .and_then(|g| g.parse().ok())
+            .unwrap_or(0);
+        let file = std::fs::read(path).expect("file");
+        let before = peak_rss_kib();
+        let start = std::time::Instant::now();
+        let mut result = decode_exr_impl(&file, true, group).expect("decodes");
+        let elapsed = start.elapsed();
+        let peak = peak_rss_kib();
+        let samples = result.take_data_as_f32();
+        println!(
+            "BENCH group {group}: {:.1} ms, peak RSS +{} MiB (file {} MiB, {} samples)",
+            elapsed.as_secs_f64() * 1000.0,
+            (peak - before) / 1024,
+            file.len() / (1024 * 1024),
+            samples.len()
+        );
     }
 }
