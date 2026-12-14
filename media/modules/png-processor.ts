@@ -350,6 +350,15 @@ export class PngProcessor {
                 }
             }
 
+            // A decoder that stops at a truncated or corrupt stream (the UPNG
+            // fallback does) returns fewer samples than the header promises.
+            // Report it rather than showing a blank image as if it were valid.
+            const expectedSamples = width * height * channels;
+            if (rawData.length < expectedSamples) {
+                const reason = png.wasmFallbackReason ? ` (${png.wasmFallbackReason})` : '';
+                throw new Error(`The PNG image data ends early: ${rawData.length.toLocaleString()} of ${expectedSamples.toLocaleString()} samples${reason}`);
+            }
+
             // Store raw data
             this._lastRaw = {
                 width,
