@@ -1,4 +1,4 @@
-import { build } from 'esbuild';
+import { build, transform } from 'esbuild';
 import sveltePlugin from './svelte-plugin.cjs';
 import { access, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -137,7 +137,10 @@ stylesheets.forEach((file, index) => {
     throw new Error(`${file} uses url(); merging it into media/viewer.css would break its relative paths`);
   }
 });
-await writeFile(`${mediaDirectory}/viewer.css`, css.join('\n'));
+// Minified because it is render-blocking. No targets: syntax stays as
+// written, only whitespace and comments go (about a third of the bytes).
+const viewerCss = await transform(css.join('\n'), { loader: 'css', minify: true });
+await writeFile(`${mediaDirectory}/viewer.css`, viewerCss.code);
 let merged = false;
 const finalPage = page.replace(/^\s*<link rel="stylesheet" href="\.\/[^"]+">\n/gm, line => {
   if (merged) return '';
