@@ -519,6 +519,8 @@ function planExrZip(buffer: ArrayBuffer) {
 		counts: plan.counts,
 		yCoordinates: plan.y_coordinates,
 		allTagsJson: plan.all_tags_json,
+		// Empty when `offsets` locates every block in `source` instead.
+		offsets: plan.offsets,
 		compressed: plan.take_compressed(),
 		planMs: performance.now() - started,
 	};
