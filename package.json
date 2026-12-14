@@ -11,7 +11,8 @@
     "vscode": "^1.80.0"
   },
   "activationEvents": [
-    "onStartupFinished"
+    "onWebviewPanel:tiffVisualizer.layerView",
+    "onWebviewPanel:tiffVisualizer.comparisonPanel"
   ],
   "main": "./out/extension.js",
   "browser": "./out/extension.web.js",
