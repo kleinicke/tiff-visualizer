@@ -38,6 +38,8 @@ import {
 
 /** Cap the pool: more workers than this stops helping and costs memory. */
 const MAX_WORKERS = MAX_PARALLEL_TIFF_WORKERS;
+/** Ranges per worker for a preview decoded while its file is still arriving. */
+const STREAMED_RANGES_PER_WORKER = 4;
 
 /**
  * Which typed array the decoded samples arrive in.
@@ -797,18 +799,22 @@ async function decodePreviewPlan(
 		for (let b = 0; b < blocksPerUnit; b++) { total += counts[i * blocksPerUnit + b]; }
 		return total;
 	};
+	// While the file is still arriving, the last range can start only once
+	// the read ends, so its whole decode follows the read. Smaller ranges,
+	// dealt round-robin in file order, start sooner and leave a shorter tail.
 	const workerCount = Math.min(activePool.size, stripCount);
+	const rangeCount = Math.min(stripCount, stream ? workerCount * STREAMED_RANGES_PER_WORKER : workerCount);
 	let totalCost = 0;
 	for (let i = 0; i < stripCount; i++) { totalCost += unitCost(i); }
-	const target = totalCost / workerCount;
+	const target = totalCost / rangeCount;
 	const ranges: { first: number, last: number }[] = [];
 	let cursor = 0;
-	for (let w = 0; w < workerCount && cursor < stripCount; w++) {
-		const maxEnd = stripCount - (workerCount - w - 1);
+	for (let r = 0; r < rangeCount && cursor < stripCount; r++) {
+		const maxEnd = stripCount - (rangeCount - r - 1);
 		let end = cursor;
 		let acc = 0;
 		while (end < maxEnd && (acc < target || end === cursor)) { acc += unitCost(end++); }
-		if (w === workerCount - 1) { end = stripCount; }
+		if (r === rangeCount - 1) { end = stripCount; }
 		ranges.push({ first: cursor, last: end });
 		cursor = end;
 	}
