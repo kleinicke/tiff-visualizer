@@ -738,9 +738,11 @@ test('shares the core decoder across TIFF workers and defers the layer composito
   const input = page.locator('#web-file-input');
   await expect(page.locator('#web-empty-state')).toBeVisible();
   await expect(page.locator('body > img, body > canvas:not(.measure-overlay)')).toHaveCount(0);
+  // The idle page compiles the core decoder once, before any file is chosen.
+  await expect.poll(() => modules.length, { timeout: 10_000 }).toBe(1);
   await input.setInputFiles(path.resolve('test-samples/npy_f32_gray.npy'));
   await expect(page.locator('#web-status-size')).toHaveText('12x8');
-  expect(modules).toHaveLength(0);
+  expect(modules).toHaveLength(1);
   await input.setInputFiles(path.resolve('test-samples/house.tif'));
   await expect(page.locator('#web-status-size')).toHaveText('512x512');
   await input.setInputFiles(path.resolve('test-samples/deflate_pred3_f32.tif'));

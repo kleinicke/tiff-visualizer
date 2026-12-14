@@ -1819,3 +1819,13 @@ if (!embeddedIde) document.addEventListener('DOMContentLoaded', () => installPyt
     return {...result, file:files[fileIndex]?.name, index:fileIndex, count:files.length, format:currentFormatInfo, stats:currentStats};
   },
 }));
+
+// The website: compile the shared image decoder while the visitor chooses a
+// file, so the first open does not wait for its 2 MB download. Every format
+// that decodes in a worker uses it (`sharedTiffModule`), not only TIFF.
+// Embedded IDEs start it as soon as the selected file's header is known.
+if (!embeddedIde) {
+  const warmDecoder = () => void sharedTiffModule();
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(warmDecoder, { timeout: 3000 });
+  else setTimeout(warmDecoder, 1000);
+}
