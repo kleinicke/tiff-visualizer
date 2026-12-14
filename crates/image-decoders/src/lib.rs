@@ -396,6 +396,44 @@ impl DecodedArray {
 }
 
 impl DecodedArray {
+    /// Unsigned 16-bit-carrier samples whose numeric range is `0..=type_max`
+    /// (a 12-bit source keeps 4095, not the carrier's 65535).
+    #[allow(dead_code)]
+    pub(crate) fn from_u16(
+        width: u32,
+        height: u32,
+        channels: u32,
+        bits_per_sample: u32,
+        type_max: f64,
+        format_label: String,
+        samples: Vec<u16>,
+    ) -> Self {
+        DecodedArray {
+            width,
+            height,
+            channels,
+            bits_per_sample,
+            sample_format: 1,
+            type_min: 0.0,
+            type_max,
+            source_numeric_type: "uint16".into(),
+            sample_kind: 2,
+            format_label,
+            metadata_json: "{}".into(),
+            data_f32: Vec::new(),
+            data_u8: Vec::new(),
+            data_u16: samples,
+            source_data_offset: 0,
+            can_reuse_source: false,
+            taken: false,
+            data_min: 0.0,
+            data_max: 0.0,
+            non_finite_count: 0.0,
+            valid_count: 0.0,
+        }
+        .finalize_stats()
+    }
+
     /// Enforces the one-shot contract shared by the three takers. The samples
     /// live in ONE of the three buffers, so claiming any of them consumes the
     /// result: asking for the wrong carrier is a caller bug too, and is better
@@ -1950,6 +1988,14 @@ pub fn decode_jpeg2000_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
 #[cfg(feature = "jxl")]
 pub fn decode_jxl_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     Ok(formats::jxl::decode_jxl_impl(data)?.into())
+}
+
+/// Standalone lossless JPEG (`SOF3`), which browsers cannot decode. The core
+/// build answers with an `[external-codec:lossless JPEG]` error and the
+/// webview retries in the heavy-codec module.
+#[cfg(feature = "png")]
+pub fn decode_jpeg_lossless_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
+    formats::ljpeg::decode(data)
 }
 
 #[cfg(feature = "dicom")]

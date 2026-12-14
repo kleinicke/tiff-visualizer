@@ -1011,53 +1011,6 @@ fn encapsulated_frame_bytes(
     )))
 }
 
-#[cfg(feature = "codec-jpegls")]
-/// Refuse a lossless-JPEG codestream whose predictor the decoder gets wrong.
-///
-/// `pure_jpegli` reproduces selection values 1, 2, 3, 4 and 7 exactly (checked
-/// against libjpeg-turbo's own encoder) but not 5 or 6, which come back
-/// visibly wrong rather than slightly wrong. Transfer syntax .70 mandates
-/// selection value 1 and .57 files use it in practice, so this refuses the two
-/// broken cases by name instead of returning a corrupt image.
-///
-/// The predictor is the first byte after the component specification in the
-/// SOS segment (ITU-T T.81 Annex H: Ss carries the selection value).
-fn check_lossless_jpeg_predictor(encoded: &[u8]) -> Result<(), DecodeError> {
-    let mut offset = 2usize; // past SOI
-    while offset + 4 <= encoded.len() {
-        if encoded[offset] != 0xff {
-            offset += 1;
-            continue;
-        }
-        let marker = encoded[offset + 1];
-        if marker == 0xd8 || marker == 0xd9 {
-            offset += 2;
-            continue;
-        }
-        let length = u16::from_be_bytes([encoded[offset + 2], encoded[offset + 3]]) as usize;
-        if marker == 0xda {
-            // SOS: length, component count, then two bytes per component.
-            let components = *encoded.get(offset + 4).unwrap_or(&0) as usize;
-            let predictor = encoded
-                .get(offset + 5 + 2 * components)
-                .copied()
-                .unwrap_or(1);
-            if matches!(predictor, 5 | 6) {
-                return Err(DecodeError::new(format!(
-                    "DICOM lossless JPEG: predictor {} is not supported (the decoder \
-                     reproduces selection values 1-4 and 7 exactly, 5 and 6 incorrectly)",
-                    predictor
-                )));
-            }
-            return Ok(());
-        }
-        offset = offset
-            .checked_add(2 + length)
-            .ok_or_else(|| DecodeError::new("DICOM lossless JPEG: malformed marker segment"))?;
-    }
-    Ok(())
-}
-
 /// Decode an RLE Lossless frame (transfer syntax 1.2.840.10008.1.2.5) into
 /// interleaved little-endian samples.
 ///
@@ -1274,7 +1227,7 @@ fn decode_own_codec_frame(
         #[cfg(feature = "codec-jpegls")]
         CompressedCodec::JpegLs | CompressedCodec::JpegLossless => {
             if codec == CompressedCodec::JpegLossless {
-                check_lossless_jpeg_predictor(&encoded)?;
+                super::ljpeg::check_predictor(&encoded, "DICOM lossless JPEG")?;
             }
             let (samples, _, _) = if codec == CompressedCodec::JpegLs {
                 jpegls::decode(&encoded, width, height)
