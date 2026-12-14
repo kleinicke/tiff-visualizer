@@ -195,14 +195,20 @@ function maskImageData(layer: Layer): any | undefined {
 }
 
 function psdAdjustment(value: LayerAdjustment): any {
+	if (value.type === 'levels' || value.type === 'curves') {
+		// ag-psd takes one entry per channel: the composite, then red, green, blue.
+		const { rgb, red, green, blue, ...rest } = JSON.parse(JSON.stringify(value));
+		const channels = [rgb, red, green, blue].map(channel => channel ?? (value.type === 'levels' ? { shadowInput: 0, highlightInput: 255, shadowOutput: 0, highlightOutput: 255, midtoneInput: 1 } : []));
+		return { ...rest, channels };
+	}
 	if (value.type === 'hue/saturation') {
 		const active = value.colorizeEnabled !== false && value.colorize;
 		const selected = active ? value.colorize! : (value.master || {});
 		return {
 			type: 'hue/saturation',
-			master: active
-				? { a: 256, b: selected.hue || 0, c: selected.saturation || 0, d: selected.lightness || 0, hue: 0, saturation: 0, lightness: 0 }
-				: { a: 0, b: 0, c: 0, d: 0, hue: selected.hue || 0, saturation: selected.saturation || 0, lightness: selected.lightness || 0 },
+			colorize: !!active,
+			colorization: active ? { hue: selected.hue || 0, saturation: selected.saturation || 0, lightness: selected.lightness || 0 } : { hue: 0, saturation: 100, lightness: 0 },
+			master: active ? { hue: 0, saturation: 0, lightness: 0 } : { hue: selected.hue || 0, saturation: selected.saturation || 0, lightness: selected.lightness || 0 },
 		};
 	}
 	if (value.type === 'gradient map') {
