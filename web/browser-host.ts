@@ -730,9 +730,11 @@ function openEntries(entries: BrowserFileEntry[]): void {
 /** Only the IDE server's selected file is addressable. Keep its private URL
  * out of history and use the local decoder, including for non-COG TIFFs. */
 async function openSelectedFile(): Promise<void> {
-  const ready = document.readyState === 'loading'
-    ? new Promise<void>(resolve => document.addEventListener('DOMContentLoaded', () => resolve(), { once: true }))
-    : undefined;
+  // The header and decoder can load while the viewer starts, but the selection
+  // is a window message: posted before the viewer's module graph has installed
+  // its listener, it is lost and the view stays empty. DOMContentLoaded is not
+  // enough, since the viewer's chunks are still loading then.
+  const ready = viewerListening;
   const url = new URL('../source', location.href).href;
   const [header, filename] = await Promise.all([
     fetch(url, { headers: { Range: `bytes=0-${IMAGE_HEADER_PROBE_BYTES - 1}` }, redirect: 'error' }),
@@ -1351,6 +1353,10 @@ function executeCommand(command: string): void {
   }
 }
 
+/** Settles when the viewer has installed its message listener ('get-initial-data'). */
+let markViewerListening: () => void = () => {};
+const viewerListening = new Promise<void>(resolve => { markViewerListening = resolve; });
+
 function handleViewerMessage(message: ViewerToHostMessage): void {
   switch (message.type) {
     case 'automationResult': {
@@ -1359,6 +1365,7 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       break;
     }
     case 'get-initial-data':
+      markViewerListening();
       sendToViewer({ type: 'restoreHistogramState', isVisible: false, scaleMode: 'sqrt' });
       updateCollectionOverlay();
       break;

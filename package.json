@@ -697,6 +697,7 @@
     "test:cell-files": "node test/cell-files-test.js",
     "test:cell-files:vscode": "node test/cell-files-vscode-test.cjs",
     "test:wasm-glue": "node test/wasm-glue-match-test.js",
+    "test:jetbrains:formats": "node jetbrains/scripts/format-matrix.mjs",
     "test:vscode:formats": "node test/vscode-format-matrix.cjs",
     "test:cells-relevance": "node test/cells-relevance-test.js",
     "test:cells-tables": "node test/cells-tables-test.js",
