@@ -73,6 +73,16 @@ async function main() {
  assert.deepEqual(packed.samples.range, ImageStatsCalculator.calculateFloatStats(expected, packed.width, packed.height, 3));
  assert.deepEqual(packed.samples.data, expected, 'packed RGBE expands to the very same float samples');
  assert.equal(packed.samples.data, packed.samples.data, 'reuse the materialized raster');
+ // Each worker's range split into one-row jobs, two in flight, both carriers.
+ for (const packedRows of [false, true]) {
+  const rowJobs = await decodeHdrParallel(source, wasm, packedRows, prepared, 1);
+  const whole = packedRows ? packed : decoded;
+  const got = packedRows ? rowJobs.samples.rgbe : rowJobs.samples.data;
+  const want = packedRows ? whole.samples.rgbe : whole.samples.data;
+  assert.ok(Buffer.from(got.buffer, got.byteOffset, got.byteLength).equals(Buffer.from(want.buffer, want.byteOffset, want.byteLength)),
+   `${file}: one-row jobs decode differently (${packedRows ? 'RGBE' : 'float'})`);
+  assert.deepEqual(rowJobs.samples.range, whole.samples.range, `${file}: one-row jobs range`);
+ }
  const { HdrProcessor } = await import('../out/media/modules/hdr-processor.js');
  const processor = new HdrProcessor({ settings: {} }, null);
  let accesses = 0;

@@ -64,6 +64,65 @@ function carrierFor(bitsPerSample: number, sampleFormat: number): 'u8' | 'u16' |
 const PREFAULT_MIN_BYTES = 16 * 1024 * 1024;
 /** Decoded bytes per EXR ZIP pool job; see decodeExrZipBlocks. */
 const EXR_JOB_BYTES = 8 * 1024 * 1024;
+/** Decoded bytes per HDR scanline pool job; see poolLanes. */
+const HDR_JOB_BYTES = 8 * 1024 * 1024;
+
+interface RowJob { first: number; last: number }
+
+/** Split one worker's range into jobs of about `bytes` of output each. */
+function rowJobs(range: RowJob, outputBytes: (index: number) => number, bytes: number): RowJob[] {
+	const jobs: RowJob[] = [];
+	for (let first = range.first; first < range.last;) {
+		let last = first;
+		let total = 0;
+		do { total += outputBytes(last); last++; }
+		while (last < range.last && total < bytes);
+		jobs.push({ first, last });
+		first = last;
+	}
+	return jobs;
+}
+
+/**
+ * Run each worker's range as a lane of small jobs, two in flight, landing
+ * every part as it arrives. Compared with one job per range, a worker holds a
+ * few jobs' input and samples instead of its whole share twice over, and the
+ * main thread never holds every worker's samples next to the output. Input
+ * for a job is gathered only when it is dispatched. `onGathered` runs once
+ * every lane has dispatched or stopped. Rejects with the first failure after
+ * that lane's own jobs settle; other lanes stop dispatching.
+ */
+async function poolLanes(
+	lanes: RowJob[][],
+	dispatch: (job: RowJob, workerIndex: number) => Promise<any>,
+	land: (job: RowJob, part: any) => void,
+	onGathered?: () => void,
+): Promise<void> {
+	let open = lanes.length;
+	let failed = false;
+	const lane = async (queue: RowJob[], workerIndex: number) => {
+		const inFlight: { job: RowJob; part: Promise<any> }[] = [];
+		let gathered = false;
+		const gather = () => { if (!gathered) { gathered = true; if (--open === 0) { onGathered?.(); } } };
+		try {
+			while (queue.length || inFlight.length) {
+				while (!failed && queue.length && inFlight.length < 2) {
+					const job = queue.shift()!;
+					inFlight.push({ job, part: dispatch(job, workerIndex) });
+				}
+				if (!queue.length || failed) { gather(); }
+				if (!inFlight.length) { break; }
+				const { job, part } = inFlight.shift()!;
+				land(job, await part);
+			}
+		} catch (error) {
+			failed = true;
+			await Promise.allSettled(inFlight.map(entry => entry.part));
+			throw error;
+		} finally { gather(); }
+	};
+	await Promise.all(lanes.map((queue, index) => lane(queue, index)));
+}
 
 /** Commits a fresh buffer's pages by writing zero (its current value) once per page. */
 function prefaultPages(array: Float32Array | Uint16Array | Uint8Array): void {
@@ -504,7 +563,9 @@ export interface ParallelHdrResult {
  * image is too small to be worth it or anything fails; the caller then
  * decodes the file whole.
  */
-export async function decodeHdrParallel(buffer: ArrayBuffer, wasm: any, packed = false, prepared?: HdrPlan): Promise<ParallelHdrResult | null> {
+export async function decodeHdrParallel(
+	buffer: ArrayBuffer, wasm: any, packed = false, prepared?: HdrPlan, jobBytes = HDR_JOB_BYTES,
+): Promise<ParallelHdrResult | null> {
 	const bytes = new Uint8Array(buffer);
 	const planStart = performance.now();
 	const plan = prepared ?? planHdr(bytes, wasm?.hdr_scanline_plan);
@@ -536,25 +597,28 @@ export async function decodeHdrParallel(buffer: ArrayBuffer, wasm: any, packed =
 	let min = Infinity, max = -Infinity;
 	const stride = packed ? 4 : 3;
 	const output = packed ? new Uint8Array(width * height * stride) : new Float32Array(width * height * stride);
-	const jobs = ranges.map(async (range, workerIndex) => {
-		const blob = bytes.slice(offsets[range.first], offsets[range.last]);
+	const dispatch = (job: RowJob, workerIndex: number) => {
+		const blob = bytes.slice(offsets[job.first], offsets[job.last]);
 		// Where each scanline starts within the blob, so the worker can decode
-		// a few rows per call instead of holding the whole range in WASM.
-		const rowOffsets = new Float64Array(range.last - range.first + 1);
-		for (let y = range.first; y <= range.last; y++) { rowOffsets[y - range.first] = offsets[y] - offsets[range.first]; }
-		const part = await pool.run({
-			kind: 'hdr-rows', packed, blob: blob.buffer, width, rows: range.last - range.first, rowOffsets: rowOffsets.buffer,
+		// a few rows per call instead of holding the whole job in WASM.
+		const rowOffsets = new Float64Array(job.last - job.first + 1);
+		for (let y = job.first; y <= job.last; y++) { rowOffsets[y - job.first] = offsets[y] - offsets[job.first]; }
+		return pool.run({
+			kind: 'hdr-rows', packed, blob: blob.buffer, width, rows: job.last - job.first, rowOffsets: rowOffsets.buffer,
 		}, [blob.buffer, rowOffsets.buffer], workerIndex);
-		if (part.samples.length !== (range.last - range.first) * width * stride ||
+	};
+	const rowBytes = width * stride * output.BYTES_PER_ELEMENT;
+	const running = poolLanes(ranges.map(range => rowJobs(range, () => rowBytes, jobBytes)), dispatch, (job, part) => {
+		if (part.samples.length !== (job.last - job.first) * width * stride ||
 			part.samples.constructor !== output.constructor) { throw new Error('Invalid HDR worker result'); }
 		if (packed) {
 			min = Math.min(min, part.min);
 			max = Math.max(max, part.max);
 		}
-		output.set(part.samples, range.first * width * stride);
+		output.set(part.samples, job.first * width * stride);
 		releaseBuffer(part.samples);
 	});
-	// Every range is dispatched and no result can arrive before this task
+	// The first jobs are dispatched and no part can land before this task
 	// ends, so commit the output's pages while the workers decode (see the
 	// TIFF strips' prefault).
 	if (output.byteLength >= PREFAULT_MIN_BYTES) {
@@ -563,7 +627,7 @@ export async function decodeHdrParallel(buffer: ArrayBuffer, wasm: any, packed =
 		timings.push({ name: 'hdr-prefault', durationMs: performance.now() - prefaultStart });
 	}
 	try {
-		await Promise.all(jobs);
+		await running;
 	} catch (error) {
 		console.warn('[StripPool] HDR scanline decode failed, falling back:', error);
 		return null;
@@ -1002,25 +1066,10 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 		cursor = end;
 	}
 
-	// Each worker takes its range in jobs of about EXR_JOB_BYTES of output,
-	// two in flight, instead of one job for the whole range: a worker then
-	// holds a few jobs' blocks and samples rather than a third of the image
-	// twice over, and each part is copied into the output as soon as it lands.
-	// The file stays until the last job has gathered its blocks.
+	// Each worker takes its range in jobs of about EXR_JOB_BYTES of output
+	// (see poolLanes). The file stays until the last job has gathered its blocks.
 	const jobBytes = plan.jobBytes ?? EXR_JOB_BYTES;
-	const jobsOf = (range: { first: number; last: number }) => {
-		const jobs: { first: number; last: number }[] = [];
-		for (let first = range.first; first < range.last;) {
-			let last = first;
-			let bytes = 0;
-			do { bytes += rows[last] * width * outChannels * 4; last++; }
-			while (last < range.last && bytes < jobBytes);
-			jobs.push({ first, last });
-			first = last;
-		}
-		return jobs;
-	};
-	const dispatch = (job: { first: number; last: number }, workerIndex: number) => {
+	const dispatch = (job: RowJob, workerIndex: number) => {
 		const blobStart = offsets[job.first];
 		const last = job.last - 1;
 		const blobEnd = offsets[last] + counts[last];
@@ -1051,41 +1100,23 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 
 	const started = performance.now();
 	const output = new Float32Array(width * height * outChannels);
-	// Commit output pages before the first part arrives.
-	if (output.byteLength >= PREFAULT_MIN_BYTES) { prefaultPages(output); }
 	let min = Infinity;
 	let max = -Infinity;
-	let open = ranges.length;
-	let failed = false;
-	const lane = async (range: { first: number; last: number }, workerIndex: number) => {
-		const queue = jobsOf(range);
-		const inFlight: { job: { first: number; last: number }; part: Promise<any> }[] = [];
-		try {
-			while (queue.length || inFlight.length) {
-				while (!failed && queue.length && inFlight.length < 2) {
-					const job = queue.shift()!;
-					inFlight.push({ job, part: dispatch(job, workerIndex) });
-				}
-				if (!inFlight.length) { break; }
-				const { job, part: pending } = inFlight.shift()!;
-				const part = await pending;
-				const row = yCoordinates[job.first] - dataY;
-				output.set(part.samples, row * width * outChannels);
-				releaseBuffer(part.samples);
-				if (part.min < min) { min = part.min; }
-				if (part.max > max) { max = part.max; }
-			}
-		} catch (error) {
-			failed = true;
-			await Promise.allSettled(inFlight.map(entry => entry.part));
-			throw error;
-		} finally {
-			// The last lane to have gathered everything lets the file go.
-			if (--open === 0) { compressed = plan.compressed = new Uint8Array(0); }
-		}
-	};
+	const running = poolLanes(
+		ranges.map(range => rowJobs(range, index => rows[index] * width * outChannels * 4, jobBytes)),
+		dispatch,
+		(job, part) => {
+			output.set(part.samples, (yCoordinates[job.first] - dataY) * width * outChannels);
+			releaseBuffer(part.samples);
+			if (part.min < min) { min = part.min; }
+			if (part.max > max) { max = part.max; }
+		},
+		() => { compressed = plan.compressed = new Uint8Array(0); },
+	);
+	// Commit output pages while the first jobs inflate, before any part lands.
+	if (output.byteLength >= PREFAULT_MIN_BYTES) { prefaultPages(output); }
 	try {
-		await Promise.all(ranges.map((range, index) => lane(range, index)));
+		await running;
 	} catch (error) {
 		console.warn('[StripPool] EXR ZIP range failed, falling back:', error);
 		return null;
