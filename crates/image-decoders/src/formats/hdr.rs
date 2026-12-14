@@ -30,6 +30,19 @@ struct HdrHeader {
     data_offset: usize,
 }
 
+/// A Radiance resolution line other than the standard `-Y h +X w`.
+fn is_other_orientation(line: &str) -> bool {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let axis = |token: &str| matches!(token, "-Y" | "+Y" | "-X" | "+X");
+    parts.len() == 4
+        && axis(parts[0])
+        && axis(parts[2])
+        && parts[0][1..] != parts[2][1..]
+        && parts[1].parse::<usize>().is_ok()
+        && parts[3].parse::<usize>().is_ok()
+        && !(parts[0] == "-Y" && parts[2] == "+X")
+}
+
 fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
     let mut offset = 0usize;
     let mut width = 0usize;
@@ -63,6 +76,12 @@ fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
             exposure = value.trim().parse::<f32>().unwrap_or(1.0);
         } else if let Some(value) = line.strip_prefix("GAMMA=") {
             gamma = value.trim().parse::<f32>().unwrap_or(1.0);
+        } else if is_other_orientation(line) {
+            // A valid resolution line in one of the seven rarer orientations
+            // (flipped or rotated); say so rather than hunting further.
+            return Err(DecodeError::new(format!(
+                "HDR orientation \"{line}\" is not supported (only the standard -Y height +X width)"
+            )));
         } else if line.starts_with("-Y ") && line.contains(" +X ") {
             let mut parts = line.split_whitespace();
             if parts.next() == Some("-Y") {
@@ -541,6 +560,15 @@ mod tests {
                 assert_eq!(packed, px.as_flattened());
                 assert_eq!(expand_hdr_rgbe(&packed).unwrap(), expected);
             }
+        }
+    }
+
+    #[test]
+    fn other_orientations_are_named_in_the_error() {
+        for line in ["+Y 2 +X 3", "-Y 2 -X 3", "+X 3 -Y 2"] {
+            let data = format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n{line}\n").into_bytes();
+            let error = decode_hdr_impl(&data).err().unwrap().to_string();
+            assert!(error.contains("orientation"), "{line}: {error}");
         }
     }
 
