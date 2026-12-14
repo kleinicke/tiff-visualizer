@@ -30,3 +30,24 @@ test('a transparent tRNS key keeps its stored colour', async ({ page }) => {
   await openInViewer(page, 'test-samples/png_rgb8_trns_key.png');
   expect((await automation(page, 'pixel', { x: 0, y: 0 })).values).toEqual([10, 20, 30, 0]);
 });
+
+// The browser decodes 8-bit PNG and JPEG to RGBA, which made a grey PNG
+// report four channels (75, 75, 75, 255) while the same image at 16 bits
+// reported one. Automation and the Python/MCP session report the layout the
+// file stores.
+for (const [file, channels, first, last] of [
+  ['test-samples/png_gray8_plain.png', 1, [0], [253]],
+  ['test-samples/png_gray_alpha8.png', 2, [0, 255], [253, 4]],
+  ['test-samples/png_palette8_opaque.png', 3, [10, 20, 30], [40, 50, 60]],
+  ['test-samples/png_u8_rgb.png', 3, null, null],
+] as const) {
+  test(`${file.split('/').pop()} reports the ${channels} channels it stores`, async ({ page }) => {
+    await captureViewerMessages(page);
+    const { inspect } = await openInViewer(page, file);
+    expect(inspect.channels).toBe(channels);
+    const corner = (await automation(page, 'pixel', { x: 0, y: 0 })).values;
+    expect(corner).toHaveLength(channels);
+    if (first) expect(corner).toEqual(first);
+    if (last) expect((await automation(page, 'pixel', { x: 3, y: 1 })).values).toEqual(last);
+  });
+}

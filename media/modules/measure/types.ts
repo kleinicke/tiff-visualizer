@@ -180,10 +180,29 @@ export interface MeasurementSource {
 	typeMin?: number;
 	/** GDAL no-data value: such samples are excluded from statistics. */
 	nodataValue?: number;
+	/**
+	 * Channels the file stores when `channels` is a browser's RGBA expansion
+	 * of grey (1), grey and alpha (2) or RGB (3); see `storedSamples`.
+	 */
+	storedChannels?: number;
 	/** Identifies the image for provenance columns. */
 	fileName?: string;
 	page?: number;
 	pageCount?: number;
+}
+
+/**
+ * One pixel's samples in the layout the file stores: an RGBA expansion of a
+ * grey, grey-and-alpha or RGB source reports 1, 2 or 3 values.
+ */
+export function storedSamples(source: MeasurementSource, x: number, y: number): number[] {
+	const all = Array.from({ length: source.channels }, (_, channel) => sampleAt(source, x, y, channel));
+	switch (source.channels === 4 ? source.storedChannels : undefined) {
+		case 1: return [all[0]];
+		case 2: return [all[0], all[3]];
+		case 3: return all.slice(0, 3);
+		default: return all;
+	}
 }
 
 /**

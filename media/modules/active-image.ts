@@ -22,6 +22,12 @@ export interface ActiveImage {
    * automation samples and layers see it as a fourth channel, built on demand.
    */
   impliedAlpha?: number;
+  /**
+   * The channels the file stores when `raster` expands them: a browser-decoded
+   * 8-bit PNG or JPEG is RGBA even when the file is grey (1), grey and alpha
+   * (2) or RGB (3). Automation pixel samples and `inspect` report this layout.
+   */
+  storedChannels?: number;
 }
 
 export function imageRaster(
@@ -68,7 +74,7 @@ export function imageMeasurement(image: ActiveImage | null | undefined, fileName
   const raster = image ? withImpliedAlpha(image) : null;
   if (!raster?.width || !raster.height) return null;
   return { ...raster, data: raster.data, typeMin: image.typeMin, nodataValue: image.nodataValue,
-    fileName, page: image.page, pageCount: image.pageCount };
+    storedChannels: raster.channels === 4 ? image.storedChannels : undefined, fileName, page: image.page, pageCount: image.pageCount };
 }
 
 export function imageHistogram(image: ActiveImage | null | undefined): HistogramOptions {
