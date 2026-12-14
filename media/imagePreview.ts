@@ -881,7 +881,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	function hasCompositableChannels(): boolean {
 		if (channelPlanes.length >= 2) { return true; }
 		const ome = tiffProcessor.rawTiffData?.ome || null;
-		const source = getMeasurementSource();
+		// The stored raster, not the measurement source: opening the context menu
+		// must not build a measurement copy (an RGB EXR gains its implied alpha there).
+		const source = getActiveImage()?.raster;
 		if (!source) { return false; }
 		const sourceChannels = source.channels || 1;
 		if ((ome?.sizeC || 0) > 1 && sourceChannels === 1) { return true; }
@@ -4619,7 +4621,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			formatLabel = 'EXR';
 			fileFields = {
 				'Dimensions': `${width} x ${height}`,
-				'Channels': String(channels),
+				'Channels': String(r.impliedAlpha ? 4 : channels),
 				'Channel Names': (r.channelNames || []).join(', ') || 'n/a',
 				'Precision': r.type === 1016 ? 'half (float16)' : 'float32'
 			};

@@ -16,6 +16,12 @@ export interface ActiveImage {
   sampleHistogram?: () => ImageData | null;
   readPixel: (x: number, y: number, width: number, height: number) => string;
   pixelDisplay: 'float' | 'byte' | 'tiff' | 'native';
+  /**
+   * A constant alpha the image reports but `raster` does not store (RGB EXR).
+   * Rendering, statistics and the histogram use the stored RGB; measurements,
+   * automation samples and layers see it as a fourth channel, built on demand.
+   */
+  impliedAlpha?: number;
 }
 
 export function imageRaster(
@@ -31,8 +37,23 @@ export function imageRaster(
   return { data: raw.data, width: raw.width, height: raw.height, channels: raw.channels, ...domain, sourceNumericType };
 }
 
+/** RGB samples with the image's implied alpha appended, as the source-sample consumers expect. */
+function withImpliedAlpha(image: ActiveImage): ActiveImage['raster'] {
+  const raster = image.raster;
+  const alpha = image.impliedAlpha;
+  if (!raster || alpha === undefined || raster.channels !== 3) return raster;
+  const pixels = raster.width * raster.height;
+  const rgb = raster.data;
+  const data = new Float32Array(pixels * 4);
+  for (let pixel = 0, from = 0, to = 0; pixel < pixels; pixel++, from += 3, to += 4) {
+    data[to] = rgb[from]; data[to + 1] = rgb[from + 1]; data[to + 2] = rgb[from + 2]; data[to + 3] = alpha;
+  }
+  return { ...raster, data, channels: 4 };
+}
+
 export function imageLayer(image: ActiveImage | null | undefined, name: string, uri: string): LayerInput | null {
-  return image?.raster ? { ...image.raster, name, uri } : null;
+  const raster = image ? withImpliedAlpha(image) : null;
+  return raster ? { ...raster, name, uri } : null;
 }
 
 /** Holds immutable decoded buffers and a processor-owned restore operation. */
@@ -42,9 +63,9 @@ export interface DecodedSnapshot {
   restore(): void;
 }
 
-/** Adapt source samples without allocating a second pixel buffer. */
+/** Adapt source samples without allocating a second pixel buffer (except to add an implied alpha). */
 export function imageMeasurement(image: ActiveImage | null | undefined, fileName?: string): MeasurementSource | null {
-  const raster = image?.raster;
+  const raster = image ? withImpliedAlpha(image) : null;
   if (!raster?.width || !raster.height) return null;
   return { ...raster, data: raster.data, typeMin: image.typeMin,
     fileName, page: image.page, pageCount: image.pageCount };

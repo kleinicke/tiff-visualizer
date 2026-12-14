@@ -102,6 +102,31 @@ async function main() {
   assert.equal(tiff._regionSampleCache.size, 0, 'old viewport samples cannot survive restoration');
 
   global.window = { addEventListener() {} };
+  {
+    // RGB EXR without alpha is stored as three samples; consumers that showed
+    // the padded opaque alpha still see it, and rendering keeps the carrier.
+    const { imageMeasurement, imageHistogram } = await import(moduleUrl('active-image'));
+    const exrModule = await import(moduleUrl('exr-processor'));
+    const exr = Object.create(exrModule.ExrProcessor.prototype);
+    const rgb = new Float32Array([0.25, NaN, -1, 2, Infinity, 0.5]);
+    exr.rawExrData = { width: 2, height: 1, data: rgb, channels: 3, type: 1015, format: 1023, isFloat: true, channelNames: ['B', 'G', 'R'], flipY: false, impliedAlpha: true };
+    const active = exr.activeImage;
+    assert.equal(active.raster.data, rgb, 'the stored carrier is not padded');
+    assert.equal(active.raster.channels, 3);
+    assert.equal(active.readPixel(0, 0), '0.250000 NaN -1.000000 α:1.000000');
+    assert.deepEqual(exr.getPixelValue(1, 0), [2, Infinity, 0.5, 1]);
+    const histogram = imageHistogram(active);
+    assert.equal(histogram.rawData, rgb, 'the histogram reads the carrier without a copy');
+    assert.equal(histogram.channels, 3);
+    for (const source of [imageMeasurement(active, 'rgb.exr'), imageLayer(active, 'rgb', 'file://rgb.exr')]) {
+      assert.equal(source.channels, 4);
+      assert.equal(source.data.length, 8);
+      assert.deepEqual(Array.from(source.data.subarray(4)), [2, Infinity, 0.5, 1]);
+      assert.ok(Number.isNaN(source.data[1]));
+      assert.equal(source.data[3], 1);
+    }
+  }
+
   global.document = { body: { classList: { add() {}, remove() {} } } };
   const { MouseHandler } = await import(moduleUrl('mouse-handler'));
   let image = { raster, pixelDisplay: 'float', readPixel: () => '0.25 0.5 1 α:0.3' };

@@ -32,6 +32,12 @@ interface ExrImageData {
 	isFloat: boolean;
 	channelNames: string[];
 	flipY: boolean;
+	/**
+	 * RGB without an alpha channel, stored as three samples per pixel. The
+	 * viewer still shows the opaque alpha it always reported, so the readout,
+	 * channel counts and source-sample consumers are unchanged.
+	 */
+	impliedAlpha: boolean;
 }
 
 /**
@@ -77,7 +83,7 @@ export class ExrProcessor {
           readPixel: (x, y) => {
               const values = this.getPixelValue(x, y);
               return values ? Array.from(values, (v: number, i) => `${i === 3 && values.length === 4 ? 'α:' : ''}${v.toFixed(6)}`).join(' ') : '';
-          }, pixelDisplay: 'float' };
+          }, pixelDisplay: 'float', impliedAlpha: this.rawExrData?.impliedAlpha ? 1 : undefined };
   }
 
 	settingsManager: SettingsManager;
@@ -203,6 +209,11 @@ export class ExrProcessor {
 				channels = totalValues / pixelCount;
 			}
 
+			// The Rust decoder stores RGB without alpha as three samples per pixel
+			// instead of padding a constant 1.0; RGBA output is always 1023 too.
+			const impliedAlpha = format === 1023 && channels === 3;
+			const shownChannels = impliedAlpha ? 4 : channels;
+
 			// Create canvas
 			const canvas = document.createElement('canvas');
 			canvas.width = width;
@@ -231,7 +242,8 @@ export class ExrProcessor {
 				format,
 				isFloat: true, // EXR is always floating point
 				channelNames: channelNames || [], // Original EXR channel names
-				flipY
+				flipY,
+				impliedAlpha
 			};
 
 			// Send format information to VS Code BEFORE rendering
@@ -241,8 +253,8 @@ export class ExrProcessor {
 					value: {
 						width: width,
 						height: height,
-						channels: channels,
-						samplesPerPixel: channels,
+						channels: shownChannels,
+						samplesPerPixel: shownChannels,
 						bitsPerSample: type === 1016 ? 16 : 32,
 						sampleFormat: 3,
 						dataType: type === 1016 ? 'float16' : 'float32',
@@ -292,7 +304,7 @@ export class ExrProcessor {
 			throw new Error('No EXR data loaded');
 		}
 
-		const { width, height, data, channels, flipY } = this.rawExrData;
+		const { width, height, data, channels, flipY, impliedAlpha } = this.rawExrData;
 		const isGammaMode = settings.normalization?.gammaMode || false;
 
 		// Calculate stats if needed (for auto-normalize or just to have them)
@@ -332,8 +344,10 @@ export class ExrProcessor {
 				min: (stats && Number.isFinite(stats.min)) ? stats.min : 0,
 				max: (stats && Number.isFinite(stats.max)) ? stats.max : 1,
 				typeMax: 1.0,
-				// The CPU renderer treats a fourth channel as alpha; match it.
-				alphaMax: channels === 4 ? 1.0 : undefined,
+				// The CPU renderer treats a fourth channel as alpha; match it. An
+				// implied alpha keeps the same alpha-capable canvas, which the
+				// browser scales slightly differently from an opaque one.
+				alphaMax: channels === 4 || impliedAlpha ? 1.0 : undefined,
 				settings,
 				nanColor,
 				channels,
@@ -383,6 +397,7 @@ export class ExrProcessor {
 		for (let i = 0; i < channels; i++) {
 			values.push(data[dataIndex + i]);
 		}
+		if (this.rawExrData.impliedAlpha) { values.push(1); }
 		return values;
 	}
 

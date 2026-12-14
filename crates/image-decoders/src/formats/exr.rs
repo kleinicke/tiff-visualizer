@@ -666,6 +666,9 @@ fn select_exr_display_channels(channel_names: &[String]) -> ExrChannelSelection 
     }
 
     if let (Some(r), Some(g), Some(b)) = (r, g, b) {
+        // A file without alpha stays three channels: padding it with a constant
+        // 1.0 cost a quarter more memory for every decoded RGB image. The
+        // viewer reports that implied opaque alpha where it is shown.
         let mut source_indices = vec![Some(r), Some(g), Some(b)];
         let mut displayed_names = vec![
             channel_names[r].clone(),
@@ -675,8 +678,6 @@ fn select_exr_display_channels(channel_names: &[String]) -> ExrChannelSelection 
         if let Some(a) = a {
             source_indices.push(Some(a));
             displayed_names.push(channel_names[a].clone());
-        } else {
-            source_indices.push(None);
         }
         return ExrChannelSelection {
             source_indices,
@@ -807,6 +808,20 @@ fn fill_exr_interleaved_channel(
 mod tests {
     use super::*;
     use exr::prelude::f16;
+
+    #[test]
+    fn rgb_without_alpha_selects_three_channels() {
+        let names = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let rgb = select_exr_display_channels(&names(&["B", "G", "R"]));
+        assert_eq!(rgb.source_indices, vec![Some(2), Some(1), Some(0)]);
+        assert_eq!(rgb.displayed_names, names(&["R", "G", "B"]));
+        let rgba = select_exr_display_channels(&names(&["A", "B", "G", "R"]));
+        assert_eq!(
+            rgba.source_indices,
+            vec![Some(3), Some(2), Some(1), Some(0)]
+        );
+        assert_eq!(rgba.displayed_names, names(&["R", "G", "B", "A"]));
+    }
 
     #[allow(
         clippy::cast_possible_truncation,
