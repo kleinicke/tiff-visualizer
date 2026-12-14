@@ -19,6 +19,9 @@ import { takePushedSource } from './pushed-source.js';
 import { PerfTrace } from './perf-trace.js';
 import { externalCodecName } from './external-codec.js';
 
+/** Worker errors that mean the file stops before its data does. */
+const TRUNCATED_DECODE = /reference to missing bytes|failed to fill whole buffer|unexpected end of file/i;
+
 const DECODE_TIMEOUT_MS = 30000;
 /** How long a worker whose heap grew for a large input waits for another request. */
 const IDLE_RETIRE_MS = 5000;
@@ -611,6 +614,12 @@ export class DecodeWorkerClient {
 				PerfTrace.detail(`decode-${decoder}-worker-transfer+overhead`, workerDuration - (topLevelDecodeTime || measuredWorkerTime));
 			}
 			return response.result;
+		}
+		if (response && options.skipLocalWhenTruncated && typeof response.error === 'string' && TRUNCATED_DECODE.test(response.error)) {
+			// A file that ends early stays short for every decoder, and a
+			// fallback without bounds checks can hang the page instead of
+			// failing (parse-exr did on a cut multi-layer EXR).
+			throw new Error(response.error);
 		}
 		if (response) {
 			console.warn(`[DecodeWorker] ${decoder} worker decode failed, decoding locally:`, response.error);

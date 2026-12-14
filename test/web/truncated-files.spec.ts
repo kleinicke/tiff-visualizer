@@ -16,10 +16,14 @@ import { automation, captureViewerMessages } from './viewer-automation';
 const { GOLDEN_PATH } = require('../format-matrix-common.cjs');
 const goldens = JSON.parse(fs.readFileSync(GOLDEN_PATH, 'utf8')) as Record<string, any>;
 const GOOD = 'test-samples/png_u16_gray.png';
+// Multi-layer and alpha-only EXRs, cut short, once froze the page: after the
+// Rust decoder refused them, the parse-exr fallback looped on the missing
+// chunks.
+const EXTRA = ['test-samples/exr_named_aovs.exr', 'test-samples/exr_multilayer_aovs.exr', 'test-samples/exr_alpha_only.exr'];
 
 test.describe('truncated files', () => {
   test.describe.configure({ mode: 'parallel' });
-  for (const file of Object.keys(goldens)) for (const fraction of [0.5, 0.05]) {
+  for (const file of [...Object.keys(goldens), ...EXTRA]) for (const fraction of [0.5, 0.05]) {
     test(`${path.basename(file)} cut to ${fraction * 100}%`, async ({ page }) => {
       test.setTimeout(60_000);
       const problems: string[] = [];
@@ -49,7 +53,7 @@ test.describe('truncated files', () => {
         // instead of waiting out its loading deadline.
         const asked = Date.now();
         const failure = await automation(page, 'inspect').then(() => '', error => (error as Error).message);
-        expect(failure).not.toMatch(/still loading|failed to fill whole buffer|^$/);
+        expect(failure).not.toMatch(/still loading|failed to fill whole buffer|reference to missing bytes|^$/);
         expect(Date.now() - asked).toBeLessThan(5000);
       }
 

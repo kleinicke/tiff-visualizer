@@ -2490,7 +2490,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const errorEl = container.querySelector('.image-load-error p');
 		if (errorEl) {
 			// Rust's I/O wording for a short read says nothing about the file.
-			errorEl.textContent = message.replace(/failed to fill whole buffer/g, 'the file ends early (it is truncated or damaged)')
+			errorEl.textContent = message.replace(/failed to fill whole buffer|invalid: reference to missing bytes/g, 'the file ends early (it is truncated or damaged)')
 				|| 'An error occurred while loading the image.';
 		}
 	}

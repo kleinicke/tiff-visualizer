@@ -155,7 +155,9 @@ export class ExrProcessor {
 		// Which "Channels" group to show; 0 is the file's default display.
 		const requestedGroup = Number(options.indices?.Channels ?? 0);
 		const channelGroup = Number.isInteger(requestedGroup) && requestedGroup > 0 ? requestedGroup : 0;
-		const decodeOptions = { channelGroup };
+		// The parse-exr fallback reads cut chunks without bounds checks and can
+		// loop forever, so a file the Rust decoder found truncated stops there.
+		const decodeOptions = { channelGroup, skipLocalWhenTruncated: true };
 		try {
 			this._lastDecodeInfo = null;
 			// Invalidate stats cache for new image
