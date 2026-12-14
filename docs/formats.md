@@ -185,7 +185,12 @@ outside specialist medical data.
 
 ### EXR
 
-Half and full float, grayscale, RGB and RGBA. EXR stores rows bottom-up, so the
+Half and full float, grayscale, RGB and RGBA, scanline or tiled, with any of
+the classic compressions (none, RLE, ZIP, ZIPS, PIZ, PXR24, B44, B44A, DWAA,
+DWAB). Layered files show their RGB(A) group; a file with only an alpha channel
+or with custom channel names (render AOVs) shows its first channel as
+grayscale. The HTJ2K and ZSTD compressions added in OpenEXR 3.4 are reported by
+name but cannot be decoded yet. EXR stores rows bottom-up, so the
 viewer flips the Y axis on load; the pixel coordinates you see are ordinary
 top-left-origin image coordinates.
 

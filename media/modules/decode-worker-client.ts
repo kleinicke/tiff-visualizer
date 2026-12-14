@@ -619,7 +619,18 @@ export class DecodeWorkerClient {
 			const refetched = await fetch(src, { signal });
 			localBuffer = await refetched.arrayBuffer();
 		}
-		const result = await parseLocal(localBuffer, options);
+		let result;
+		try {
+			result = await parseLocal(localBuffer, options);
+		} catch (error) {
+			// The Rust decoder usually knows why a file is unreadable (an
+			// unsupported compression, a truncated block); a fallback library
+			// that also fails tends to say something vaguer. Keep both.
+			const workerError = typeof response?.error === 'string' ? response.error : '';
+			if (!workerError || workerError === 'decode worker unavailable' || (error instanceof DOMException && error.name === 'AbortError')) { throw error; }
+			const localMessage = error instanceof Error ? error.message : String(error);
+			throw new Error(`${workerError} (the fallback decoder also failed: ${localMessage})`, { cause: error });
+		}
 		PerfTrace.mark(`decode-local(${decoder})`);
 		return result;
 	}
