@@ -63,6 +63,10 @@ jobs:
       env:
         LANG: C.UTF-8
 
+    # The website format matrix through the plugin's real Java viewer server.
+    - name: Format matrix in the JetBrains host
+      run: npm run test:jetbrains:formats
+
     - name: Test standalone website
       run: npm run test:web
 
