@@ -2573,7 +2573,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// so a failure here is about the specific file, not the codec:
 			// report what the decoder actually said instead of claiming the
 			// compression is unsupported.
-			if (msg.toLowerCase().includes('compression')) {
+			// Only the primary decoder's verdict decides: a fallback that lacks a
+			// codec says "unknown compression" about a file that is merely cut off.
+			if (msg.split(' (the geotiff.js fallback also failed')[0].toLowerCase().includes('compression')) {
 				onImageError(`Unsupported TIFF compression: ${msg}`);
 			} else {
 				onImageError(`Failed to load TIFF: ${msg}`);
