@@ -166,3 +166,24 @@ export function layeredFormatOf(path: string): FormatEntry['layeredFormat'] | nu
 	const entry = resolveFormat(path);
 	return entry?.kind === 'layered' ? entry.layeredFormat! : null;
 }
+
+/**
+ * The lazily imported webview modules a decoder kind's processor family needs.
+ * The viewer imports exactly these in `ensureProcessorFamily`; the host lists
+ * their chunks as modulepreload links so a fresh webview fetches them at once.
+ * A wrong entry only costs a wasted local fetch, never a wrong decode.
+ */
+export function processorModulesFor(kind: DecoderKind): readonly string[] {
+	switch (kind) {
+		case 'tiff': return ['tiff-processor', 'tiff-wasm-wrapper', 'strip-parallel-decode'];
+		case 'exr': return ['exr-processor', 'strip-parallel-decode'];
+		case 'npy': return ['npy-processor'];
+		case 'pfm': return ['pfm-processor'];
+		case 'netpbm': return ['ppm-processor'];
+		case 'hdr': return ['hdr-processor'];
+		case 'sgi': case 'fits': case 'dicom': case 'netcdf': case 'czi': case 'nd2':
+		case 'lif': case 'sdt': case 'jxr': case 'jp2': case 'jxl':
+			return ['scientific-array-processor', 'czi-processor', 'main-thread-decode'];
+		default: return [];
+	}
+}

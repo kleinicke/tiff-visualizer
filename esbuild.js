@@ -41,9 +41,47 @@ const appStateManagerBuildOptions = {
   format: 'cjs'
 };
 
+// A processor family is a dynamic import whose chunk statically imports
+// further chunks, so a fresh webview fetched them one level at a time. Record
+// each lazily imported module's chunk closure; the host lists the opened
+// format's closure as modulepreload links so all of it is fetched at once.
+const modulePreloadMapPlugin = {
+  name: 'module-preload-map',
+  setup(pluginBuild) {
+    pluginBuild.onEnd(result => {
+      const outputs = result.metafile?.outputs;
+      if (!outputs) { return; }
+      const closure = (file, seen = new Set()) => {
+        if (seen.has(file) || !outputs[file]) { return seen; }
+        seen.add(file);
+        for (const entry of outputs[file].imports) {
+          if (entry.kind === 'import-statement') { closure(entry.path, seen); }
+        }
+        return seen;
+      };
+      const relative = file => path.relative('media', file).split(path.sep).join('/');
+      const map = {};
+      for (const [file, output] of Object.entries(outputs)) {
+        if (!file.endsWith('.js')) { continue; }
+        if (output.entryPoint === 'media/imagePreview.ts') {
+          map[''] = [...closure(file)].filter(name => name !== file).map(relative);
+          for (const entry of output.imports) {
+            if (entry.kind !== 'dynamic-import' || !outputs[entry.path]?.entryPoint) { continue; }
+            const name = path.basename(outputs[entry.path].entryPoint).replace(/\.[^.]+$/, '');
+            map[name] = [...closure(entry.path)].map(relative);
+          }
+        }
+      }
+      fs.mkdirSync(path.join(__dirname, 'media', 'chunks'), { recursive: true });
+      fs.writeFileSync(path.join(__dirname, 'media', 'chunks', 'preload.json'), JSON.stringify(map));
+    });
+  },
+};
+
 // Build webview scripts
 const webviewBuildOptions = {
-  plugins: [sveltePlugin()],
+  plugins: [sveltePlugin(), modulePreloadMapPlugin],
+  metafile: true,
   conditions: ['browser'],
   entryPoints: ['media/imagePreview.ts'],
   bundle: true,

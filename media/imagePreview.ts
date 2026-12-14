@@ -263,6 +263,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		allProcessors.push(processor);
 		return processor;
 	};
+	// Keep the imports below in step with `processorModulesFor`, which the host
+	// uses to preload each family's chunks.
 	function ensureProcessorFamily(kind: string, uri: string): Promise<void> {
 		const family = ['sgi', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'jxr', 'jp2', 'jxl'].includes(kind) ? 'scientific' : kind;
 		const existing = processorFamilyLoads.get(family);

@@ -22,6 +22,7 @@ import type { ImageFormatType, ImageSettings } from './appStateManager';
 import type { DatasetManifest, DatasetPlane, DatasetSeries, WebviewDatasetManifest } from './datasetTypes';
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
 import { isNpyStack, NPY_RANGE_MIN_BYTES } from '../../media/modules/npy-header';
+import { processorModulesFor, resolveFormat } from '../../media/modules/format-registry';
 import { canPushSource, readLocalPrefix, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, startRawPreview, readRawRegion, type RawLayout } from './source-push';
 
 // Extended settings for webview (includes preview-local display settings).
@@ -64,6 +65,7 @@ function canUseNativeFirstPaint(settings: ImageSettings, surfaceMode: 'editor' |
 const STREAMED_TIFF_MIN_BYTES = 8 * 1024 * 1024;
 // An unsigned byte per pixel already exceeds the canvas at this size.
 const RAW_PREVIEW_MIN_BYTES = 16_384 * 16_384;
+let modulePreloadMapLoad: Promise<Record<string, string[]>> | undefined;
 
 export class ImagePreview extends MediaPreview {
 	private readonly depthRequests = new Map<string, { resolve: (bytes: Uint8Array) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
@@ -1376,6 +1378,16 @@ export class ImagePreview extends MediaPreview {
 		// and nothing fetches it until a .jxl is opened.
 		const jxlWasmUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'wasm', 'jxl-wasm.wasm'));
 		const codecWasmUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'wasm', 'codec-wasm.wasm'));
+		// The bundle's own chunks, and those of the processor family this format
+		// will import, fetched in parallel instead of one import level at a time.
+		const preloadMap = await this.modulePreloadMap();
+		const preloadChunks = new Set([
+			...(preloadMap[''] || []),
+			...processorModulesFor(resolveFormat(this.resource.path, formatHint)?.kind ?? 'png').flatMap(name => preloadMap[name] || []),
+		]);
+		const modulePreloads = [...preloadChunks].map(chunk =>
+			`<link rel="modulepreload" href="${escapeAttribute(this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', ...chunk.split('/'))).toString())}" nonce="${nonce}">`
+		).join('\n\t');
 		const geotiffUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'geotiff.min.js'));
 		const pakoUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'pako.min.js'));
 		const upngUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'upng.min.js'));
@@ -1849,6 +1861,7 @@ export class ImagePreview extends MediaPreview {
 
 	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob: ${cspSource}; script-src 'nonce-${nonce}' ${cspSource} 'wasm-unsafe-eval' 'unsafe-eval'; worker-src blob:;style-src ${cspSource} 'nonce-${nonce}'; connect-src ${cspSource} https: http:;">
 	<meta id="image-preview-settings" data-settings="${escapeAttribute(JSON.stringify(extendedSettings))}" data-resource="${escapeAttribute(uri.toString())}" data-folder="${escapeAttribute(folderUri.toString())}" data-version="${escapeAttribute(version)}">
+	${modulePreloads}
 </head>
 <body class="container image${nativeFirstPaint ? ' loading' : ''}">
 	<div class="loading-indicator" aria-label="Loading image"></div>
@@ -2006,6 +2019,12 @@ export class ImagePreview extends MediaPreview {
 		} catch {
 			return undefined;
 		}
+	}
+
+	private modulePreloadMap(): Promise<Record<string, string[]>> {
+		modulePreloadMapLoad ??= Promise.resolve(vscode.workspace.fs.readFile(this.extensionResource('media', 'chunks', 'preload.json')))
+			.then(bytes => JSON.parse(new TextDecoder().decode(bytes)), () => ({}));
+		return modulePreloadMapLoad;
 	}
 
 	private extensionResource(...parts: string[]) {
