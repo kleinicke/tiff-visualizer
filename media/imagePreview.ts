@@ -1029,11 +1029,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// `_lastRaw` is the gate rather than the metadata itself: a processor keeps
 		// the metadata of the file it decoded last, so without it a DICOM viewed
 		// earlier in the collection would go on calibrating a later TIFF in mm.
-		const dicom = dicomProcessor._lastRaw ? calibrationFromDicom(dicomProcessor.metadata) : null;
-		const czi = cziProcessor._lastRaw ? calibrationFromCzi(cziProcessor.metadata) : null;
+		// The displayed format gates each source as well: returning to a cached
+		// PNG after a TIFF, DICOM or CZI leaves that processor's state in place.
+		const dicom = dicomProcessor._lastRaw && currentLoadFormat === 'DICOM' ? calibrationFromDicom(dicomProcessor.metadata) : null;
+		const czi = cziProcessor._lastRaw && currentLoadFormat === 'CZI' ? calibrationFromCzi(cziProcessor.metadata) : null;
 		const nifti = npyProcessor._lastRaw && currentLoadFormat === 'NIfTI' ? calibrationFromNifti(npyProcessor.metadata) : null;
-		const ome = tiffProcessor.rawTiffData?.ome || null;
-		const fromTags = calibrationFromTagList(tiffProcessor._lastAllTags as TagEntry[] | null);
+		const tiff = currentLoadFormat === 'TIFF';
+		const ome = tiff ? tiffProcessor.rawTiffData?.ome || null : null;
+		const fromTags = tiff ? calibrationFromTagList(tiffProcessor._lastAllTags as TagEntry[] | null) : null;
 		measureCalibration = dicom || czi || nifti
 			|| (ome ? calibrationFromOme(ome) : null) || fromTags || { ...UNCALIBRATED };
 		roiOverlay.scheduleRedraw();
