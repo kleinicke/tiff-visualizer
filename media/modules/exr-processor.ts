@@ -155,9 +155,10 @@ export class ExrProcessor {
 		// Which "Channels" group to show; 0 is the file's default display.
 		const requestedGroup = Number(options.indices?.Channels ?? 0);
 		const channelGroup = Number.isInteger(requestedGroup) && requestedGroup > 0 ? requestedGroup : 0;
-		// The parse-exr fallback reads cut chunks without bounds checks and can
-		// loop forever, so a file the Rust decoder found truncated stops there.
-		const decodeOptions = { channelGroup, skipLocalWhenTruncated: true };
+		// The parse-exr fallback has no bounds checks and can loop forever on a
+		// cut or corrupt file, so it only runs for what the Rust decoder does
+		// not support, not for a file it found damaged.
+		const decodeOptions = { channelGroup, skipLocalWhenDamaged: true };
 		try {
 			this._lastDecodeInfo = null;
 			// Invalidate stats cache for new image
