@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [ main, 'dev-*' ]
 
+# A newer push to the same branch supersedes a running check; main keeps
+# every run so each merge there is verified on its own.
+concurrency:
+  group: playwright-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   test:
     timeout-minutes: 60
