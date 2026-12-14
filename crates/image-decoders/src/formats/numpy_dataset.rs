@@ -75,6 +75,7 @@ impl Header {
         // NPY's dictionary is Python literal syntax, not JSON. NumPy emits
         // single quotes; accept double-quoted keys and string values as well.
         let text = text.replace('"', "'");
+        super::npy::reject_structured_descr(&text)?;
         let dtype = extract_group(&text, "'descr':", '\'', '\'')
             .ok_or_else(|| error("NPY missing dtype"))?;
         let shape = extract_group(&text, "'shape':", '(', ')')
@@ -800,5 +801,34 @@ mod tests {
             }
         }
         assert!(super::super::npy::decode_npy_single(&npy("<c8", "(1, 2)", &c8), false).is_err());
+    }
+
+    #[test]
+    fn structured_arrays_are_refused_by_name_not_as_a_missing_dtype() {
+        // Splice a record dtype into the helper's quoted descr.
+        let data = npy("X", "(2,)", &[0; 24]);
+        let text = String::from_utf8_lossy(&data)
+            .replace("'X'", "[('x', '<f4'), ('y', '<f4'), ('z', '<f4')]");
+        let mut header = text[10..].trim_end().to_string();
+        while !(10 + header.len() + 1).is_multiple_of(64) {
+            header.push(' ');
+        }
+        header.push('\n');
+        let mut file = b"\x93NUMPY\x01\x00".to_vec();
+        file.extend((header.len() as u16).to_le_bytes());
+        file.extend(header.as_bytes());
+        file.extend([0u8; 24]);
+        for message in [
+            NumpyDataset::new(file.clone())
+                .and_then(|mut dataset| dataset.decode("{}"))
+                .err()
+                .map(|e| e.to_string()),
+            super::super::npy::decode_npy_single(&file, false)
+                .err()
+                .map(|e| e.to_string()),
+        ] {
+            let message = message.expect("a record array is refused");
+            assert!(message.contains("Structured NPY arrays"), "{message}");
+        }
     }
 }

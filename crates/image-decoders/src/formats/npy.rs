@@ -199,6 +199,22 @@ pub(super) fn extract_group(header: &str, key: &str, open: char, close: char) ->
     Some(after[..end].to_string())
 }
 
+/// A structured (record) dtype, `'descr': [('x', '<f4'), ...]`, names fields
+/// rather than one element type. Reading it as a quoted descr picked up the
+/// first field's name and reported "missing dtype" or "dtype x".
+pub(super) fn reject_structured_descr(header: &str) -> Result<(), DecodeError> {
+    let structured = header
+        .find("'descr':")
+        .or_else(|| header.find("\"descr\":"))
+        .is_some_and(|i| header[i + 8..].trim_start().starts_with('['));
+    if structured {
+        return Err(DecodeError::new(
+            "Structured NPY arrays (named record fields) are not images; numeric arrays only",
+        ));
+    }
+    Ok(())
+}
+
 fn oob() -> DecodeError {
     DecodeError::new("NPY: unexpected end of data while reading samples")
 }
@@ -370,6 +386,7 @@ pub(crate) fn decode_npy_single(
 
     let shape_str = extract_group(&header, "'shape':", '(', ')')
         .ok_or_else(|| DecodeError::new("NPY missing shape"))?;
+    reject_structured_descr(&header)?;
     let dtype = extract_group(&header, "'descr':", '\'', '\'')
         .ok_or_else(|| DecodeError::new("NPY missing dtype"))?;
 
