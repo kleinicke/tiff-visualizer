@@ -312,6 +312,31 @@ fn checked_pixels(width: usize, rows: usize, bytes: usize) -> Result<usize, Deco
         .ok_or_else(|| DecodeError::new("HDR dimensions overflow"))
 }
 
+/// Run-length scanlines can be tiny, so the file length alone cannot bound
+/// the raster a header claims; a corrupt width then reserved up to gigabytes
+/// that WebAssembly memory never gives back. When the output would be much
+/// larger than the bytes behind it, walk the runs first (no pixels written,
+/// a few bytes per run) so a file that does not hold its scanlines is an
+/// error before anything is allocated. Ordinary files skip the walk.
+fn ensure_scanlines_present(
+    data: &[u8],
+    offset: usize,
+    width: usize,
+    rows: usize,
+    output_bytes: usize,
+) -> Result<(), DecodeError> {
+    const WALK_ABOVE_RATIO: usize = 16;
+    let available = data.len().saturating_sub(offset);
+    if output_bytes / WALK_ABOVE_RATIO <= available {
+        return Ok(());
+    }
+    let mut cursor = offset;
+    for _ in 0..rows {
+        decode_scanline(data, &mut cursor, width, &mut [])?;
+    }
+    Ok(())
+}
+
 fn float_samples(pixels: usize) -> Result<usize, DecodeError> {
     if pixels > isize::MAX as usize / 12 {
         return Err(DecodeError::new("HDR RGB output too large"));
@@ -327,6 +352,7 @@ pub(crate) fn decode_hdr_impl(data: &[u8]) -> Result<HdrResult, DecodeError> {
     let mut offset = header.data_offset;
 
     let samples = float_samples(checked_pixels(width, height, data.len() - offset)?)?;
+    ensure_scanlines_present(data, offset, width, height, samples * 4)?;
     let mut scanline = vec![0u8; width * 4];
     // parse-hdr's historical fourth channel was always constant alpha=1.
     // Omitting it saves 100 MiB for a 5120² image at every later handoff.
@@ -410,6 +436,7 @@ pub(crate) fn decode_hdr_rows(
     rows: usize,
 ) -> Result<Vec<f32>, DecodeError> {
     let samples = float_samples(checked_pixels(width, rows, blob.len())?)?;
+    ensure_scanlines_present(blob, 0, width, rows, samples * 4)?;
     let mut scanline = vec![0u8; width * 4];
     let scales = exponent_scales();
     let mut out = vec![0f32; samples];
@@ -436,6 +463,7 @@ pub(crate) fn decode_hdr_rgbe_rows(
     rows: usize,
 ) -> Result<HdrRgbeRows, DecodeError> {
     let count = checked_pixels(width, rows, blob.len())?;
+    ensure_scanlines_present(blob, 0, width, rows, count * 4)?;
     let mut scanline = vec![0u8; width * 4];
     let mut out = vec![0u8; count * 4];
     let scales = exponent_scales();
@@ -560,6 +588,45 @@ mod tests {
                 assert_eq!(packed, px.as_flattened());
                 assert_eq!(expand_hdr_rgbe(&packed).unwrap(), expected);
             }
+        }
+    }
+
+    /// A single-colour image in per-channel runs: about 190 times smaller
+    /// than its float output, so the decoder walks it before allocating.
+    fn solid_rle_file(width: usize, height: usize, pixel: [u8; 4]) -> Vec<u8> {
+        let mut out = header(width, height);
+        for _ in 0..height {
+            out.extend_from_slice(&[2, 2, (width >> 8) as u8, width as u8]);
+            for value in pixel {
+                let mut left = width;
+                while left > 0 {
+                    let run = left.min(127);
+                    out.extend_from_slice(&[128 + run as u8, value]);
+                    left -= run;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn compressed_scanlines_are_checked_before_the_raster_is_allocated() {
+        let (width, height) = (1000, 40);
+        let file = solid_rle_file(width, height, [64, 128, 32, 129]);
+        let decoded = decode_hdr_impl(&file).unwrap().data_f32;
+        assert_eq!(decoded.len(), width * height * 3);
+        // Exponent 129 scales each mantissa by 2 / 255.
+        let expected = [64.0f32, 128.0, 32.0].map(|m| m * 2.0 / 255.0);
+        assert!(decoded.as_chunks::<3>().0.iter().all(|p| *p == expected));
+        // The same bytes under a header claiming 64x the rows, or a width the
+        // scanlines do not have: errors, from walking the runs.
+        let body = &file[header(width, height).len()..];
+        for (w, h) in [(width, height * 64), (65536, height)] {
+            let mut corrupt = header(w, h);
+            corrupt.extend_from_slice(body);
+            assert!(decode_hdr_impl(&corrupt).is_err(), "{w}x{h}");
+            assert!(decode_hdr_rows(body, w, h).is_err(), "{w}x{h} rows");
+            assert!(decode_hdr_rgbe_rows(body, w, h).is_err(), "{w}x{h} rgbe");
         }
     }
 
