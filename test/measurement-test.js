@@ -190,6 +190,19 @@ async function main() {
 		assert.strictEqual(row.max, 42);
 	});
 
+	await test('mode of whole-number samples is the most frequent value, not a bin centre', () => {
+		const data = new Float32Array([0, 5, 5, 5, 7, 7, 254, 254, 254, 254, 1, 2]);
+		const source = { width: 4, height: 3, channels: 1, isFloat: false, typeMax: 255, data };
+		const row = statistics.measureRoi({ id: 'a', name: 'a', kind: 'rect', x: 0, y: 0, width: 4, height: 3 }, source, PIXELS, 0);
+		assert.strictEqual(row.mode, 254);
+		data[9] = 3; // now 5 and 254 tie at three each: the smaller wins, as in ImageJ
+		assert.strictEqual(statistics.measureRoi({ id: 'a', name: 'a', kind: 'rect', x: 0, y: 0, width: 4, height: 3 }, source, PIXELS, 0).mode, 5);
+		data[9] = 254;
+		const fractional = { ...source, isFloat: true, data: data.map((value, i) => value + i * 0.001) };
+		const binned = statistics.measureRoi({ id: 'a', name: 'a', kind: 'rect', x: 0, y: 0, width: 4, height: 3 }, fractional, PIXELS, 0).mode;
+		assert.ok(binned > 250 && binned < 256, `fractional data keeps the binned mode, got ${binned}`);
+	});
+
 	await test('NaN pixels are excluded from statistics, not treated as zero', () => {
 		const source = discImage(10, 10, 5, 5, 100, 10, 10);
 		source.data[0] = NaN;
