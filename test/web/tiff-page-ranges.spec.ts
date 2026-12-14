@@ -2,8 +2,11 @@ import { test, expect, type Page } from '@playwright/test';
 
 const WIDTH = 256, HEIGHT = 256, PAGES = 6, ROWS_PER_STRIP = 32;
 
-/** Uncompressed u16 stack, each page's IFD followed by its strips. */
-function stack(): Uint8Array {
+/**
+ * Uncompressed u16 stack, each page's IFD followed by its strips. Page
+ * `damaged`, if given, points its strips past the end of the file.
+ */
+function stack(damaged = -1): Uint8Array {
   const strips = HEIGHT / ROWS_PER_STRIP, stripBytes = WIDTH * ROWS_PER_STRIP * 2;
   const tagCount = 10, ifdBytes = 2 + tagCount * 12 + 4, arrays = strips * 8;
   const pageBytes = ifdBytes + arrays + strips * stripBytes;
@@ -25,7 +28,7 @@ function stack(): Uint8Array {
     });
     view.setUint32(ifd + 2 + tagCount * 12, page + 1 < PAGES ? ifd + pageBytes : 0, true);
     for (let s = 0; s < strips; s++) {
-      view.setUint32(offsets + s * 4, data + s * stripBytes, true);
+      view.setUint32(offsets + s * 4, page === damaged ? 0x7fff0000 : data + s * stripBytes, true);
       view.setUint32(counts + s * 4, stripBytes, true);
     }
     for (let y = 0; y < HEIGHT; y++) for (let x = 0; x < WIDTH; x++) {
@@ -50,7 +53,7 @@ async function pixel(page: Page, x: number, y: number) {
   }), { x, y });
 }
 
-test('a released multi-page stack reads later pages by byte range', async ({ page }) => {
+async function captureMessages(page: Page) {
   await page.addInitScript(() => {
     Object.defineProperty(window, 'acquireVsCodeApi', { configurable: true, set(factory) {
       Object.defineProperty(window, 'acquireVsCodeApi', { configurable: true, value: () => {
@@ -69,6 +72,10 @@ test('a released multi-page stack reads later pages by byte range', async ({ pag
       return slice.call(this, start, end, type);
     };
   });
+}
+
+test('a released multi-page stack reads later pages by byte range', async ({ page }) => {
+  await captureMessages(page);
   await page.goto('/');
   const file = stack();
   await page.locator('#web-file-input').setInputFiles({ name: 'stack.tif', mimeType: 'image/tiff', buffer: Buffer.from(file) });
@@ -86,4 +93,23 @@ test('a released multi-page stack reads later pages by byte range', async ({ pag
   const reads: number[] = await page.evaluate(() => (window as any).__reads);
   expect(reads.length).toBeGreaterThan(0);
   expect(Math.max(...reads)).toBeLessThan(file.length / 2);
+});
+
+// A stack with one damaged page: that page shows its error, automation reports
+// that error instead of "no pixel data", and the pages around it still open.
+test('a damaged page fails alone', async ({ page }) => {
+  await captureMessages(page);
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles({ name: 'stack.tif', mimeType: 'image/tiff', buffer: Buffer.from(stack(2)) });
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  await page.keyboard.press('BracketRight');
+  await expect.poll(() => pixel(page, 5, 9)).toEqual([1000 + ((9 * 7 + 5) & 255)]);
+  await page.keyboard.press('BracketRight');
+  await expect(page.locator('body')).toHaveClass(/(^|\s)error(\s|$)/);
+  await expect(pixel(page, 5, 9)).rejects.toThrow(/data ends early/);
+  await page.keyboard.press('BracketRight');
+  await expect.poll(() => pixel(page, 5, 9).catch(() => null)).toEqual([3000 + ((9 * 7 + 5) & 255)]);
+  await page.keyboard.press('BracketLeft');
+  await page.keyboard.press('BracketLeft');
+  await expect.poll(() => pixel(page, 5, 9).catch(() => null)).toEqual([1000 + ((9 * 7 + 5) & 255)]);
 });

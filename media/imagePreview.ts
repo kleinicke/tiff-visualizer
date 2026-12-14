@@ -3819,11 +3819,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			case 'automationRequest': {
 				try {
 					const deadline=performance.now()+14000;
-					while (_imageTransitionActive || !document.body.classList.contains('ready')) {
-						// A failed open answers with the viewer's own message at once.
+					for (;;) {
+						// A failed open (or a failed page of a stack, which keeps 'ready')
+						// answers with the viewer's own message at once.
 						if (!_imageTransitionActive && document.body.classList.contains('error')) {
 							throw new Error(container.querySelector('.image-load-error p')?.textContent?.trim() || 'The image could not be opened');
 						}
+						if (!_imageTransitionActive && document.body.classList.contains('ready')) break;
 						if (performance.now()>deadline) throw new Error('Image is still loading; retry inspection after decoding completes');
 						await new Promise(resolve=>setTimeout(resolve,25));
 					}
