@@ -261,6 +261,8 @@ holds, let you pick one, then treat it as an image with extra dimensions.
   headers rather than filenames, groups by series, drops duplicate SOP
   instances, and orders slices spatially. The website offers the same as
   **More → Open DICOM folder…** or drop the folder on the page.
+  `MONOCHROME1` images are painted inverted, while the pixel picker,
+  histogram and measurements report the stored (rescaled) values.
 - **NetCDF** — classic (v3) format. Regular X/Y variables render as rasters;
   MPAS `nCells` fields render on their unstructured cell polygons in an
   equirectangular mesh view.
