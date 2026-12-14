@@ -6,7 +6,7 @@ import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySe
 import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { installPythonHost } from './python-host';
-import { flushSync, mount } from 'svelte';
+import { flushSync, hydrate, mount } from 'svelte';
 import App from './App.svelte';
 import JetBrainsApp from './JetBrainsApp.svelte';
 import DisplayForm from './DisplayForm.svelte';
@@ -71,7 +71,14 @@ if (embeddedIde) document.documentElement.classList.add('jetbrains-host');
 const comparePane = !embeddedIde && window.parent !== window
   && new URLSearchParams(location.search).get('pane') === 'compare';
 if (comparePane) document.documentElement.classList.add('web-compare-pane');
-flushSync(() => mount(embeddedIde ? JetBrainsApp : App, { target: document.body }));
+// The website build ships App's markup prerendered (scripts/build-web.mjs) so
+// it paints before this script runs; hydrate that markup instead of replacing it.
+if (embeddedIde || document.body.dataset.prerendered !== 'app') {
+  document.body.querySelectorAll(':scope > :not(script)').forEach(node => node.remove());
+  flushSync(() => mount(embeddedIde ? JetBrainsApp : App, { target: document.body }));
+} else {
+  flushSync(() => hydrate(App, { target: document.body }));
+}
 const toolbar = document.querySelector<HTMLElement>('.web-toolbar')!;
 const toolbarObserver = new ResizeObserver(() => {
   document.documentElement.style.setProperty('--web-toolbar-bottom', `${Math.max(0, toolbar.getBoundingClientRect().bottom) + 12}px`);
