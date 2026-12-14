@@ -62,7 +62,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 
 ## Multi-dimensional data
 
-- **OME-TIFF**: series, channels, Z slices and timepoints from OME-XML. A multi-file dataset behaves as one image: changing C/Z/T opens the right file and page. `BinaryOnly` members follow metadata in a master OME-TIFF or a companion `.ome`/`.ome.xml` file.
+- **OME-TIFF**: series, channels, Z slices and timepoints from OME-XML. A multi-file dataset opened from its master file behaves as one image: changing C/Z/T reads the right file from the same folder and page. Opening a `BinaryOnly` member, whose metadata lives in another file, is not yet supported in this IDE.
 - **Multi-page TIFF**: step through pages, even without dimension metadata.
 - **DICOM**: frames of multi-frame objects, including JPEG Baseline.
 - **CZI / ND2 / LIF**: arrow keys for Z, `[` and `]` for channels, or one slider per axis; channel sliders show the dye name. Mosaic tiles are assembled into the full frame. ND2 adds time and stage-position axes; LIF adds a series selector.
