@@ -71,7 +71,7 @@ export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null 
 	}
 	if (bytes[0] === 0x50 && bytes[1] >= 0x31 && bytes[1] <= 0x37 && /\s/.test(ascii(bytes, 2, 1))) {
 		const extension = bytes[1] === 0x31 || bytes[1] === 0x34 ? 'pbm'
-			: bytes[1] === 0x32 || bytes[1] === 0x35 ? 'pgm' : 'ppm';
+			: bytes[1] === 0x32 || bytes[1] === 0x35 ? 'pgm' : bytes[1] === 0x37 ? 'pam' : 'ppm';
 		return detected(extension, extension, 'NetPBM');
 	}
 	if (bytes.length >= 12 && has(bytes, 0, [0x01, 0xda]) && bytes[2] <= 1
@@ -169,7 +169,7 @@ export async function probeRemoteImage(url: string, signal?: AbortSignal): Promi
 const FORMAT_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
 	tiff: ['tif', 'tiff', 'tf2', 'tf8', 'btf'], png: ['png'], jpg: ['jpg', 'jpeg'],
 	exr: ['exr'], npy: ['npy'], npz: ['npz'], hdr: ['hdr'], pfm: ['pfm'],
-	ppm: ['ppm'], pgm: ['pgm'], pbm: ['pbm'], bmp: ['bmp'], ico: ['ico'],
+	ppm: ['ppm'], pgm: ['pgm'], pbm: ['pbm'], pam: ['pam'], bmp: ['bmp'], ico: ['ico'],
 	webp: ['webp'], avif: ['avif'], jxl: ['jxl'], jxr: ['jxr', 'wdp', 'hdp'],
 	jp2: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc'], fits: ['fits', 'fit', 'fts'],
 	dicom: ['dcm', 'dicom'], netcdf: ['nc', 'cdf'], czi: ['czi'], nd2: ['nd2'],
