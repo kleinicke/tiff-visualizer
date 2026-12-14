@@ -36,6 +36,63 @@ function splitPlanes<T extends Float32Array | Uint16Array | Uint8Array>(samples:
 	return planes;
 }
 
+/** At most this many rows, or about this much output, per WASM call in `decodeExrZipRange`. */
+const EXR_CHUNK_ROWS = 64;
+const EXR_CHUNK_BYTES = 4 * 1024 * 1024;
+
+/**
+ * One worker's EXR ZIP blocks, decoded a few at a time straight into the
+ * range's output. Each block is an independent zlib stream, so the samples
+ * equal one call over the whole range; but the WASM heap, which never
+ * shrinks, holds only a chunk's compressed bytes and samples rather than the
+ * whole range's, and no per-call JS copy is left behind as garbage.
+ * Several channels come back interleaved as displayed (`selection`).
+ */
+function decodeExrZipRange(job: any): { samples: Float32Array, min: number, max: number } {
+	const blob = new Uint8Array(job.blob);
+	const counts = new Uint32Array(job.counts);
+	const rows = new Uint32Array(job.rows);
+	const width = Number(job.width);
+	const kinds = job.selection ? new Uint32Array(job.kinds) : null;
+	const selection = job.selection ? new Int32Array(job.selection) : null;
+	const rowValues = width * (selection ? selection.length : 1);
+	let totalRows = 0;
+	for (const count of rows) { totalRows += count; }
+	const samples = new Float32Array(totalRows * rowValues);
+	let min = Infinity;
+	let max = -Infinity;
+	let first = 0;
+	let blobAt = 0;
+	let rowAt = 0;
+	while (first < counts.length) {
+		let last = first;
+		let chunkBytes = 0;
+		let chunkRows = 0;
+		do {
+			chunkBytes += counts[last];
+			chunkRows += rows[last];
+			last++;
+		} while (last < counts.length && chunkRows < EXR_CHUNK_ROWS && chunkRows * rowValues * 4 < EXR_CHUNK_BYTES);
+		const part = blob.subarray(blobAt, blobAt + chunkBytes);
+		const target = samples.subarray(rowAt * rowValues, (rowAt + chunkRows) * rowValues);
+		const decoded = selection
+			? decode_exr_zip_f32_blocks_selected(part, counts.subarray(first, last), rows.subarray(first, last), width, kinds!, selection)
+			: decode_exr_zip_f32_blocks_stats(part, counts.subarray(first, last), rows.subarray(first, last), width);
+		try {
+			const copied = selection
+				? decoded.copy_data_into(target)
+				: decoded.copy_data_into(new Uint8Array(target.buffer, target.byteOffset, target.byteLength)) / 4;
+			if (copied !== target.length) { throw new Error('EXR ZIP chunk decoded to an unexpected size'); }
+			if (decoded.min < min) { min = decoded.min; }
+			if (decoded.max > max) { max = decoded.max; }
+		} finally { decoded.free(); }
+		blobAt += chunkBytes;
+		rowAt += chunkRows;
+		first = last;
+	}
+	return { samples, min, max };
+}
+
 /** Attach channel planes when the orchestrator asked for them and they can be placed by band. */
 function withPlanes(oriented: { samples: any, transposed: boolean }, job: any): { message: Record<string, unknown>, transfer: ArrayBuffer[] } {
 	const channels = job.outputChannels || job.channels;
@@ -137,36 +194,9 @@ self.onmessage = async (event: MessageEvent) => {
 			(self as any).postMessage({ id: job.id, rgba, ms: performance.now() - started }, [rgba.buffer]);
 			return;
 		}
-		if (job.kind === 'exr-zip' && job.selection) {
-			// Several channels: the displayed ones interleaved, and their range.
-			const decoded = decode_exr_zip_f32_blocks_selected(
-				new Uint8Array(job.blob), new Uint32Array(job.counts), new Uint32Array(job.rows),
-				job.width, new Uint32Array(job.kinds), new Int32Array(job.selection),
-			);
-			const min = decoded.min;
-			const max = decoded.max;
-			const samples = decoded.take_data();
-			decoded.free();
-			(self as any).postMessage({ id: job.id, samples, min, max, ms: performance.now() - started }, [samples.buffer]);
-			return;
-		}
 		if (job.kind === 'exr-zip') {
-			// Decoded and scanned for its finite min/max in Rust, while hot.
-			const decoded = decode_exr_zip_f32_blocks_stats(
-				new Uint8Array(job.blob),
-				new Uint32Array(job.counts),
-				new Uint32Array(job.rows),
-				job.width,
-			);
-			const min = decoded.min;
-			const max = decoded.max;
-			const bytes = decoded.take_data();
-			decoded.free();
-			const samples = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
-			(self as any).postMessage(
-				{ id: job.id, samples, min, max, ms: performance.now() - started },
-				[bytes.buffer],
-			);
+			const { samples, min, max } = decodeExrZipRange(job);
+			(self as any).postMessage({ id: job.id, samples, min, max, ms: performance.now() - started }, [samples.buffer]);
 			return;
 		}
 		// `raw` asks for native little-endian sample bytes, which the caller

@@ -145,6 +145,22 @@ async function main() {
    `${multiFile}: selected samples differ from the whole-file decode`);
   assert.ok(Object.is(rangeMin, multiReference.min) && Object.is(rangeMax, multiReference.max),
    `${multiFile}: range ${rangeMin}..${rangeMax}, whole-file ${multiReference.min}..${multiReference.max}`);
+  // One pool worker given the whole image decodes it in several row chunks
+  // into one output; the result must not depend on where the chunks fall.
+  const allRows = Uint32Array.from(yCoordinates, y => Math.min(16, height - (y - dataY)));
+  const worker = new BrowserWorker();
+  await new Promise(resolve => { worker.onmessage = resolve; worker.postMessage({ type: 'init', tiffWasmModule: module }); });
+  const chunked = await new Promise((resolve, reject) => {
+   worker.onmessage = event => event.data.error ? reject(new Error(event.data.error)) : resolve(event.data);
+   const blob = compressed.slice();
+   worker.postMessage({ id: 1, kind: 'exr-zip', blob: blob.buffer, counts: counts.slice().buffer, rows: allRows.buffer, width,
+    kinds: Array.from(kinds), selection: Array.from(selection) }, [blob.buffer]);
+  });
+  assert.ok(height > 64 * 2, `${multiFile}: too short to span several chunks`);
+  assert.ok(Buffer.from(chunked.samples.buffer).equals(Buffer.from(wholeData.buffer, wholeData.byteOffset, wholeData.byteLength)),
+   `${multiFile}: a chunked worker range differs from the whole-file decode`);
+  assert.ok(Object.is(chunked.min, multiReference.min) && Object.is(chunked.max, multiReference.max),
+   `${multiFile}: chunked range ${chunked.min}..${chunked.max}`);
   multiSummaries.push(`${displayed.join('')} of ${channelNames.join('')}`);
  }
 
