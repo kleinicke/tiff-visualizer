@@ -763,8 +763,14 @@ pub(crate) fn decode_exr_labelled(
 
     let start_time = crate::time::now_ms();
     // ZSTD (OpenEXR 3.4+) chunks are decoded here; the rest of the decode
-    // reads the same file stored uncompressed.
-    let decompressed = crate::formats::exr_zstd::decompress_zstd_parts(data)?;
+    // reads the same file stored uncompressed. Only a file whose headers
+    // read cleanly and name ZSTD takes this path: any other damage keeps the
+    // `exr` crate's error, which the webview's fallback relies on.
+    let decompressed = if crate::formats::exr_zstd::uses_zstd(data) {
+        crate::formats::exr_zstd::decompress_zstd_parts(data)?
+    } else {
+        None
+    };
     let data = decompressed.as_deref().unwrap_or(data);
     if let Some(name) = newer_exr_compression(data) {
         return Err(DecodeError::new(format!(

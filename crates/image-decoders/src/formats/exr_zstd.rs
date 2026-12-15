@@ -51,7 +51,9 @@ struct Tiles {
 }
 
 fn corrupt(what: &str) -> DecodeError {
-    DecodeError::new(format!("EXR ZSTD file is damaged: {what}"))
+    // `EXR ...: invalid:` tells the webview the file is damaged, so it does
+    // not retry it with the JavaScript reader.
+    DecodeError::new(format!("EXR ZSTD file: invalid: {what}"))
 }
 
 fn le_i32(data: &[u8], at: usize) -> Result<i32, DecodeError> {
@@ -247,7 +249,8 @@ fn tile_count(part: &Part, tiles: Tiles) -> Result<usize, DecodeError> {
     Ok(total)
 }
 
-/// Sample counts per (line, channel) of one chunk, line-major.
+/// The sample count of each channel on every line of one chunk: a scanline
+/// chunk is one line, and every line of a tile holds the same counts.
 struct Grid {
     lines: usize,
     counts: Vec<usize>,
@@ -288,32 +291,29 @@ fn tile_grid(part: &Part, tiles: Tiles, coords: [i32; 4]) -> Result<Grid, Decode
     }
     let w = (u64::from(level_w) - x0).min(u64::from(tiles.width)) as usize;
     let h = (u64::from(level_h) - y0).min(u64::from(tiles.height)) as usize;
-    let mut counts = Vec::with_capacity(h * part.channels.len());
-    for _ in 0..h {
-        counts.extend(part.channels.iter().map(|_| w));
-    }
-    Ok(Grid { lines: h, counts })
+    Ok(Grid {
+        lines: h,
+        counts: part.channels.iter().map(|_| w).collect(),
+    })
 }
 
 /// The uncompressed chunk, in OpenEXR's packed layout (each line holds every
 /// channel's samples, one channel after another).
 fn decode_chunk(chunk: &[u8], channels: &[Channel], grid: &Grid) -> Result<Vec<u8>, DecodeError> {
-    let channel_count = channels.len();
-    let mut total = 0usize;
-    let mut split = 0usize;
-    for line in 0..grid.lines {
-        for (index, channel) in channels.iter().enumerate() {
-            let bytes = grid.counts[line * channel_count + index]
-                .checked_mul(channel.bytes)
-                .ok_or_else(|| corrupt("a chunk is too large"))?;
-            total = total
-                .checked_add(bytes)
-                .ok_or_else(|| corrupt("a chunk is too large"))?;
-            if channel.bytes == 2 {
-                split += bytes;
-            }
+    let too_large = || corrupt("a chunk is too large");
+    let mut line_bytes = 0usize;
+    let mut line_half = 0usize;
+    for (count, channel) in grid.counts.iter().zip(channels) {
+        let bytes = count.checked_mul(channel.bytes).ok_or_else(too_large)?;
+        line_bytes = line_bytes.checked_add(bytes).ok_or_else(too_large)?;
+        if channel.bytes == 2 {
+            line_half += bytes;
         }
     }
+    // Sizes come from the header; nothing below loops over lines until the
+    // chunk is known to hold that many bytes.
+    let total = line_bytes.checked_mul(grid.lines).ok_or_else(too_large)?;
+    let split = line_half * grid.lines;
     if chunk.len() < PREFIX || le_u64(chunk, 0)? != MAGIC {
         if chunk.len() != total {
             return Err(corrupt("a stored chunk has the wrong size"));
@@ -335,10 +335,10 @@ fn decode_chunk(chunk: &[u8], channels: &[Channel], grid: &Grid) -> Result<Vec<u
     let limit = total as u64 + 16;
     let mut inner = Vec::with_capacity((total + 16).min(1 << 24));
     ruzstd::decoding::StreamingDecoder::new(Cursor::new(&chunk[PREFIX..]))
-        .map_err(|e| DecodeError::new(format!("EXR ZSTD chunk: {e:?}")))?
+        .map_err(|e| DecodeError::new(format!("EXR ZSTD chunk: invalid: {e:?}")))?
         .take(limit + 1)
         .read_to_end(&mut inner)
-        .map_err(|e| DecodeError::new(format!("EXR ZSTD chunk: {e:?}")))?;
+        .map_err(|e| DecodeError::new(format!("EXR ZSTD chunk: invalid: {e:?}")))?;
     if inner.len() as u64 > limit {
         return Err(corrupt("a chunk decompresses to more than it should"));
     }
@@ -384,47 +384,42 @@ fn decode_chunk(chunk: &[u8], channels: &[Channel], grid: &Grid) -> Result<Vec<u
     // Each 16-bit row, then each 32-bit row, in line order: undo the
     // differences, then put the row back where the packed layout keeps it.
     let mut packed = vec![0u8; total];
-    let mut packed_rows = Vec::with_capacity(grid.counts.len());
-    let mut offset = 0usize;
-    for line in 0..grid.lines {
-        for (index, channel) in channels.iter().enumerate() {
-            let len = grid.counts[line * channel_count + index] * channel.bytes;
-            packed_rows.push(offset);
-            offset += len;
-        }
-    }
     let mut source = 0usize;
     for element in [2usize, 4] {
         for line in 0..grid.lines {
-            for (index, channel) in channels.iter().enumerate() {
-                if channel.bytes != element {
-                    continue;
-                }
-                let cell = line * channel_count + index;
-                let len = grid.counts[cell] * element;
-                let row = &mut sorted[source..source + len];
-                if delta {
-                    if element == 2 {
-                        let mut previous = 0u16;
-                        for sample in row.as_chunks_mut::<2>().0 {
-                            previous = previous.wrapping_add(u16::from_le_bytes(*sample));
-                            *sample = previous.to_le_bytes();
-                        }
-                    } else {
-                        let mut previous = 0u32;
-                        for sample in row.as_chunks_mut::<4>().0 {
-                            previous = previous.wrapping_add(u32::from_le_bytes(*sample));
-                            *sample = previous.to_le_bytes();
-                        }
+            let mut at = line * line_bytes;
+            for (count, channel) in grid.counts.iter().zip(channels) {
+                let len = count * channel.bytes;
+                if channel.bytes == element {
+                    let row = &mut sorted[source..source + len];
+                    if delta {
+                        undo_delta(row, element);
                     }
+                    packed[at..at + len].copy_from_slice(row);
+                    source += len;
                 }
-                let at = packed_rows[cell];
-                packed[at..at + len].copy_from_slice(row);
-                source += len;
+                at += len;
             }
         }
     }
     Ok(packed)
+}
+
+/// Undo the differences between neighbouring samples of one row.
+fn undo_delta(row: &mut [u8], element: usize) {
+    if element == 2 {
+        let mut previous = 0u16;
+        for sample in row.as_chunks_mut::<2>().0 {
+            previous = previous.wrapping_add(u16::from_le_bytes(*sample));
+            *sample = previous.to_le_bytes();
+        }
+    } else {
+        let mut previous = 0u32;
+        for sample in row.as_chunks_mut::<4>().0 {
+            previous = previous.wrapping_add(u32::from_le_bytes(*sample));
+            *sample = previous.to_le_bytes();
+        }
+    }
 }
 
 /// `data` rewritten without ZSTD, or `None` when no part uses it.
@@ -596,5 +591,21 @@ mod tests {
         let last = flipped.len() - 5;
         flipped[last] ^= 0x55;
         let _ = decompress_zstd_parts(&flipped);
+    }
+
+    /// A damaged file that is not ZSTD keeps the `exr` crate's own error:
+    /// the webview's fallback reads that error, and a ZSTD-specific one sent
+    /// it into a loop.
+    #[test]
+    fn damaged_headers_of_other_files_keep_the_crate_error() {
+        let mut data = sample("exr_named_aovs.exr");
+        assert!(!uses_zstd(&data));
+        let len = data.len();
+        data[60..len.min(400)].fill(0xff);
+        assert!(!uses_zstd(&data));
+        let error = crate::formats::exr::decode_exr_impl(&data, false, 0)
+            .err()
+            .expect("refused");
+        assert!(!error.message().contains("ZSTD"), "{}", error.message());
     }
 }
