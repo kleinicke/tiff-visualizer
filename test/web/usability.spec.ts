@@ -213,3 +213,25 @@ test('the scale bar and wheel zoom can be switched without a command palette', a
   await toggleScaleBar();
   await expect.poll(overlayPixels).toBeGreaterThan(0);
 });
+
+test('the legal links do not print across an open panel', async ({ page }) => {
+  await open(page, SCALAR);
+  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+  await canvas(page).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Toggle Histogram', exact: true }).click();
+  const histogram = page.locator('.histogram-overlay');
+  await expect(histogram).toBeVisible();
+  // Wherever a link overlaps the histogram, the histogram is what is on top.
+  const covered = await page.evaluate(() => {
+    const panel = document.querySelector('.histogram-overlay')!;
+    const bounds = panel.getBoundingClientRect();
+    return Array.from(document.querySelectorAll('.web-legal-nav a')).map(link => {
+      const box = link.getBoundingClientRect();
+      const x = box.left + box.width / 2, y = box.top + box.height / 2;
+      const overlaps = x > bounds.left && x < bounds.right && y > bounds.top && y < bounds.bottom;
+      return { overlaps, onTop: overlaps ? panel.contains(document.elementFromPoint(x, y)) : true };
+    });
+  });
+  expect(covered.some(link => link.overlaps), 'the fixture overlaps at this window size').toBe(true);
+  expect(covered.every(link => link.onTop)).toBe(true);
+});
