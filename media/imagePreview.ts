@@ -2347,7 +2347,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			canvas.replaceWith(replacement);
 		}
 		canvas = replacement;
-		imageElement = _pyramidScene?.element || replacement;
+		// A native <img> stand-in stays shown until swapImageElementToCanvas()
+		// puts the painted canvas in its place; pointing at the detached canvas
+		// here made that swap a no-op and hid every GPU settings render.
+		const nativeStandIn = imageElement instanceof HTMLImageElement ? imageElement : null;
+		imageElement = _pyramidScene?.element || nativeStandIn || replacement;
 		zoomController.setCanvas(canvas);
 		zoomController.setImageElement(imageElement);
 		mouseHandler.setImageElement(imageElement);
@@ -2832,8 +2836,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!hasPendingDeferred) {
 			scheduleVisiblePaintMeasurement();
 			clearCollectionLoadingState();
-			twoToneDownscale.watch(canvas, canvas.classList.contains('pyramid-base')
-				&& tiffProcessor.pageDirectory.some((entry: TiffPageEntry) => entry.lineArt));
+			// Behind a native <img> stand-in the canvas is still unpainted, and
+			// watching it would fix it as 2D: the first settings render could then
+			// not draw it with WebGL and switched the GPU renderer off for good.
+			// swapImageElementToCanvas() watches it once it is painted and shown.
+			if (!(imageElement instanceof HTMLImageElement)) {
+				twoToneDownscale.watch(canvas, canvas.classList.contains('pyramid-base')
+					&& tiffProcessor.pageDirectory.some((entry: TiffPageEntry) => entry.lineArt));
+			}
 		}
 
 		mouseHandler.addMouseListeners(imageElement);
@@ -3737,6 +3747,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		zoomController.setImageElement(imageElement);
 		mouseHandler.setImageElement(imageElement);
 		mouseHandler.addMouseListeners(imageElement);
+		twoToneDownscale.watch(canvas);
 	}
 
 	/**

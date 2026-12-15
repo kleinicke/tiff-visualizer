@@ -3,7 +3,7 @@ import { bootstrapImageFor } from './bootstrap-image.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, packRgb24, ImageStatsCalculator } from './normalization-helper.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
-import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
+import { WebGL2FloatRenderer, noteCanvas2d } from './webgl2-float-renderer.js';
 import { PerfTrace } from './perf-trace.js';
 import { findJpegExifBlob, parsePngChunks, TagEntry } from './tiff-tag-utils.js';
 import { DeferredRenderOptions } from './types.js';
@@ -551,6 +551,9 @@ export class PngProcessor {
         if (!ctx) {
             throw new Error('Could not get canvas context');
         }
+        // A settings render then offers WebGL a fresh canvas instead of failing
+        // on this one and switching the GPU renderer off for the session.
+        noteCanvas2d(canvas);
 
         // Started alongside the element's own decode; awaited only for the
         // full readback below, never by the lazy opaque path.
