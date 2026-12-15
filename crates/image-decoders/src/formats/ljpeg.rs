@@ -64,9 +64,9 @@ pub(crate) fn lossless_frame(data: &[u8]) -> Option<LosslessFrame> {
 pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     let frame = lossless_frame(data)
         .ok_or_else(|| DecodeError::new("Lossless JPEG: no SOF3 frame header"))?;
-    if frame.components != 1 {
+    if !(1..=4).contains(&frame.components) {
         return Err(DecodeError::new(format!(
-            "Lossless JPEG: {} components are not supported (greyscale only)",
+            "Lossless JPEG: {} components are not supported (1 to 4 are)",
             frame.components
         )));
     }
@@ -76,14 +76,14 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
             frame.precision
         )));
     }
-    let (samples, width, height) =
-        jpegli::decode(data, u32::from(frame.width), u32::from(frame.height))
+    let (samples, width, height, components) =
+        jpegli::decode_interleaved(data, u32::from(frame.width), u32::from(frame.height))
             .map_err(|e| DecodeError::new(format!("Lossless JPEG decode: {e:?}")))?;
     let type_max = f64::from((1u32 << frame.precision) - 1);
     Ok(DecodedArray::from_u16(
         width,
         height,
-        1,
+        u32::from(components),
         u32::from(frame.precision),
         type_max,
         format!("Lossless JPEG ({}-bit)", frame.precision),

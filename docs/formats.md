@@ -21,7 +21,7 @@
 | SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`) | Yes | Yes | No | No | Uncompressed and RLE; grayscale, grayscale-alpha, RGB and RGBA. Obsolete colormap modes are unsupported. |
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
 | JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit |
-| Lossless JPEG (`.jpg`, greyscale) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit); arithmetic-coded, hierarchical and 12-bit lossy JPEG report an error instead of a blank image |
+| Lossless JPEG (`.jpg`, grey or colour) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit); arithmetic-coded, hierarchical and 12-bit lossy JPEG report an error instead of a blank image |
 | JPEG XL (`.jxl`) | Yes | Yes | No | Yes | Decoded in Rust; 8/16-bit and float, greyscale or RGB(A) |
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 

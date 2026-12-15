@@ -45,7 +45,7 @@ mod encode;
 mod huffman;
 mod scan;
 
-pub use decode::decode;
+pub use decode::{decode, decode_interleaved};
 pub use encode::{encode, encode_with_options, EncodeOptions};
 
 /// DICOM Transfer Syntax UID for JPEG Lossless, Non-Hierarchical (Process 14, SV1).

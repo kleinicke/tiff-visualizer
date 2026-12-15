@@ -1332,8 +1332,19 @@ fn decode_own_codec_frame(
                 jpegls::decode(&encoded, width, height)
                     .map_err(|e| DecodeError::new(format!("DICOM JPEG-LS decode: {:?}", e)))?
             } else {
-                jpegli::decode(&encoded, width, height)
-                    .map_err(|e| DecodeError::new(format!("DICOM lossless JPEG decode: {:?}", e)))?
+                // Colour frames are one interleaved scan; samples come back
+                // pixel-interleaved, as the other codecs return them.
+                let (samples, w, h, components) =
+                    jpegli::decode_interleaved(&encoded, width, height).map_err(|e| {
+                        DecodeError::new(format!("DICOM lossless JPEG decode: {:?}", e))
+                    })?;
+                if u32::from(components) != info.samples {
+                    return Err(DecodeError::new(format!(
+                        "DICOM lossless JPEG: codestream has {components} components, dataset says {}",
+                        info.samples
+                    )));
+                }
+                (samples, w, h)
             };
             if bytes_per_sample == 1 {
                 samples.iter().map(|v| *v as u8).collect()
