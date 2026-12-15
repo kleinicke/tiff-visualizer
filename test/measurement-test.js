@@ -174,6 +174,31 @@ async function main() {
 		close(geometry.maskPerimeter(mask), 2 * Math.PI * 50.5, 0.06, 'disc perimeter');
 	});
 
+	await test('traced perimeter uses each step\'s own length on non-square pixels', () => {
+		// A physical circle of radius 60 µm imaged with 1 x 2 µm pixels is a
+		// 120 x 60 pixel ellipse. An averaged 1.5 µm step made it 15% long.
+		const roi = { id: 'a', name: 'a', kind: 'ellipse', x: 0, y: 0, width: 120, height: 60 };
+		const mask = geometry.rasterizeRoi(roi, 200, 200);
+		close(geometry.maskPerimeter(mask, 1, 2), 2 * Math.PI * 60, 0.04, 'circle on 1x2 pixels');
+		close(geometry.maskPerimeter(geometry.rasterizeRoi({ ...roi, width: 60, height: 120 }, 200, 200), 2, 1), 2 * Math.PI * 60, 0.04, 'circle on 2x1 pixels');
+	});
+
+	await test('a traced mask measures its hull on pixel edges, like the same shape drawn', () => {
+		const source = { width: 200, height: 200, channels: 1, data: new Float32Array(200 * 200), isFloat: true, typeMax: 1 };
+		const calibration = { pixelWidth: 1, pixelHeight: 1, unit: 'px', origin: 'none' };
+		const drawn = { id: 'r', name: 'r', kind: 'rect', x: 10, y: 20, width: 30, height: 40 };
+		const region = geometry.rasterizeRoi(drawn, 200, 200);
+		const traced = { id: 'm', name: 'm', kind: 'mask', x: region.x, y: region.y, width: region.width, height: region.height, mask: region.mask };
+		const a = statistics.measureRoi(drawn, source, calibration, 0);
+		const b = statistics.measureRoi(traced, source, calibration, 0);
+		close(b.feret, a.feret, 1e-12, 'traced Feret (was one pixel short)');
+		close(b.minFeret, 30, 1e-12, 'traced MinFeret');
+		close(b.solidity, 1, 1e-12, 'a rectangle is fully convex (solidity was above 1)');
+		const ellipse = geometry.rasterizeRoi({ id: 'e', name: 'e', kind: 'ellipse', x: 0, y: 0, width: 120, height: 40 }, 200, 200);
+		const rowE = statistics.measureRoi({ id: 'e', name: 'e', kind: 'mask', ...ellipse }, source, calibration, 0);
+		assert.ok(rowE.solidity <= 1, `solidity ${rowE.solidity} above 1`);
+	});
+
 	await test('freehand simplification keeps the shape but drops redundant points', () => {
 		const dense = [];
 		for (let i = 0; i <= 100; i++) { dense.push(i, 0); }

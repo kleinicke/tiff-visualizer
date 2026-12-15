@@ -6,6 +6,7 @@ import {
 	feretDiameters,
 	fitEllipse,
 	maskPerimeter,
+	pixelCorners,
 	polygonArea,
 	polygonPerimeter,
 	polylineLength,
@@ -498,7 +499,7 @@ function measureAreaGeometry(
 
 	// Hull-derived descriptors come from the outline for vector ROIs and from
 	// the traced contour for raster ones, so both see a real boundary.
-	const outline = roi.kind === 'mask' ? roiOutline(roi) : roiOutline(roi);
+	const outline = roi.kind === 'mask' ? pixelCorners(roiOutline(roi)) : roiOutline(roi);
 	if (outline.length >= 6) {
 		const feret = feretDiameters(outline, pixelWidth, pixelHeight);
 		geometry.feret = feret.feret;
