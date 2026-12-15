@@ -21,6 +21,8 @@ pub(crate) mod external_codec;
 pub(crate) mod half;
 #[cfg(feature = "jpeg2000")]
 pub(crate) mod jpeg2000;
+#[cfg(feature = "codec-jpeg2000")]
+pub(crate) mod jpeg2000_signed;
 #[cfg(feature = "jpegxr")]
 pub(crate) mod jpegxr;
 #[cfg(any(

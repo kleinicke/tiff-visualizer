@@ -87,6 +87,9 @@ struct DicomContext<'a> {
     pixel_tag: u32,
     pixel_offset: usize,
     pixel_length: u32,
+    /// Pixel Data written with VR OW. Explicit VR Big Endian then stores
+    /// 8-bit samples byte-swapped in 16-bit words.
+    pixel_ow: bool,
 }
 
 struct RawElement {
@@ -94,6 +97,7 @@ struct RawElement {
     tag: u32,
     length: u32,
     value_offset: usize,
+    ow: bool,
 }
 
 fn read_u16(data: &[u8], offset: usize, little: bool) -> Option<u16> {
@@ -123,6 +127,7 @@ fn dicom_element(data: &[u8], offset: usize, explicit: bool, little: bool) -> Op
     let group = read_u16(data, offset, little)?;
     let element = read_u16(data, offset + 2, little)?;
     let tag = ((group as u32) << 16) | (element as u32);
+    let ow = explicit && data.get(offset + 4..offset + 6) == Some(b"OW");
     let (length, value_offset) = if explicit {
         let vr = ascii(data, offset + 4, 2);
         if is_long_vr(&vr) {
@@ -142,6 +147,7 @@ fn dicom_element(data: &[u8], offset: usize, explicit: bool, little: bool) -> Op
         tag,
         length,
         value_offset,
+        ow,
     })
 }
 
@@ -165,6 +171,68 @@ fn find_sequence_end(data: &[u8], start: usize, little: bool) -> Result<usize, D
         i += 1;
     }
     Err(DecodeError::new("Unsupported unterminated DICOM sequence"))
+}
+
+const ITEM: u32 = 0xfffe_e000;
+const ITEM_END: u32 = 0xfffe_e00d;
+const SEQUENCE_END: u32 = 0xfffe_e0dd;
+
+/// The offset just past an undefined-length sequence whose items start at
+/// `start`, walked item by item so a nested sequence's delimiter does not end
+/// the outer one. Undefined-length UN content is implicit VR (PS3.5 6.2.2).
+/// None when the structure does not parse, for the byte-scan fallback.
+fn skip_undefined_sequence(
+    data: &[u8],
+    start: usize,
+    explicit: bool,
+    little: bool,
+    depth: usize,
+) -> Option<usize> {
+    if depth > 64 {
+        return None;
+    }
+    let tag_at = |i: usize| -> Option<(u32, u32)> {
+        let group = read_u16(data, i, little)? as u32;
+        let element = read_u16(data, i + 2, little)? as u32;
+        Some(((group << 16) | element, read_u32(data, i + 4, little)?))
+    };
+    let mut i = start;
+    loop {
+        let (tag, length) = tag_at(i)?;
+        match tag {
+            SEQUENCE_END => return Some(i + 8),
+            ITEM if length == 0xffff_ffff => {
+                // Elements until the Item Delimitation Item.
+                i += 8;
+                loop {
+                    let (tag, _) = tag_at(i)?;
+                    if tag == ITEM_END {
+                        i += 8;
+                        break;
+                    }
+                    let el = dicom_element(data, i, explicit, little)?;
+                    i = if el.length == 0xffff_ffff {
+                        let un = explicit && data.get(i + 4..i + 6) == Some(b"UN");
+                        skip_undefined_sequence(
+                            data,
+                            el.value_offset,
+                            explicit && !un,
+                            little,
+                            depth + 1,
+                        )?
+                    } else {
+                        let end = el.value_offset.checked_add(el.length as usize)?;
+                        (end <= data.len()).then_some(end)?
+                    };
+                }
+            }
+            ITEM => {
+                let end = (i + 8).checked_add(length as usize)?;
+                i = (end <= data.len()).then_some(end)?;
+            }
+            _ => return None,
+        }
+    }
 }
 
 fn trim_dicom_string(s: &str) -> &str {
@@ -201,7 +269,7 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
         }
     }
 
-    let encoding = if has_preamble {
+    let mut encoding = if has_preamble {
         match transfer_syntax.as_str() {
             "1.2.840.10008.1.2" => Encoding {
                 explicit: false,
@@ -276,11 +344,21 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
             compressed: None,
         }
     };
+    // Some writers declare an explicit VR transfer syntax and then write the
+    // dataset implicit. A VR is two upper-case letters, so when the first
+    // element has none, read the dataset as implicit VR, as pydicom does.
+    if has_preamble && encoding.explicit {
+        let vr = data.get(offset + 4..offset + 6);
+        if vr.is_some_and(|vr| !vr.iter().all(u8::is_ascii_uppercase)) {
+            encoding.explicit = false;
+        }
+    }
 
     let mut tags: HashMap<u32, TagEntry> = HashMap::new();
     let mut pixel_tag: u32 = 0;
     let mut pixel_offset: usize = 0;
     let mut pixel_length: u32 = 0;
+    let mut pixel_ow = false;
     while offset
         .checked_add(8)
         .map(|e| e <= data.len())
@@ -294,6 +372,7 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
             pixel_tag = el.tag;
             pixel_offset = el.value_offset;
             pixel_length = el.length;
+            pixel_ow = el.ow;
             if el.length != 0xffff_ffff {
                 tags.insert(
                     el.tag,
@@ -306,7 +385,16 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
             break;
         }
         if el.length == 0xffff_ffff {
-            offset = find_sequence_end(data, el.value_offset, encoding.little)?;
+            let un = encoding.explicit && data.get(offset + 4..offset + 6) == Some(b"UN");
+            offset = skip_undefined_sequence(
+                data,
+                el.value_offset,
+                encoding.explicit && !un,
+                encoding.little,
+                0,
+            )
+            .or_else(|| find_sequence_end(data, el.value_offset, encoding.little).ok())
+            .ok_or_else(|| DecodeError::new("Unsupported unterminated DICOM sequence"))?;
             continue;
         }
         let end = el
@@ -336,6 +424,7 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
         pixel_tag,
         pixel_offset,
         pixel_length,
+        pixel_ow,
     })
 }
 
@@ -430,7 +519,14 @@ fn dicom_image_info(context: &DicomContext) -> Result<DicomImageInfo, DecodeErro
             "Unsupported DICOM image dimensions or samples per pixel",
         ));
     }
-    if !(bits_allocated == 8
+    // One bit per sample, packed across pixel and frame boundaries: binary
+    // segmentations. Only native single-sample Pixel Data carries it.
+    let packed_bits = bits_allocated == 1
+        && samples == 1
+        && *pixel_tag == PIXEL_DATA
+        && encoding.compressed.is_none();
+    if !(packed_bits
+        || bits_allocated == 8
         || bits_allocated == 16
         || bits_allocated == 32
         || bits_allocated == 64)
@@ -587,7 +683,7 @@ fn dicom_image_info(context: &DicomContext) -> Result<DicomImageInfo, DecodeErro
         photometric,
         slope,
         intercept,
-        bits_per_sample: bits_stored,
+        bits_per_sample: if packed_bits { 8 } else { bits_stored },
         sample_format,
         type_min,
         type_max,
@@ -1175,15 +1271,20 @@ fn decode_own_codec_frame(
             let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
             let image = dicom_toolkit_jpeg2000::Image::new(&encoded, &settings)
                 .map_err(|e| DecodeError::new(format!("DICOM JPEG 2000 header: {:?}", e)))?;
-            let raw = image
+            let mut raw = image
                 .decode_native()
                 .map_err(|e| DecodeError::new(format!("DICOM JPEG 2000 decode: {:?}", e)))?;
+            // Signed codestream samples become two's complement, which the
+            // dataset's own Pixel Representation then reads.
+            let signed =
+                crate::formats::jpeg2000_signed::restore_signed_components(&encoded, &mut raw);
             // Already little-endian at the codestream's own width; widen to
             // Bits Allocated when the two disagree (12-bit in 16, say).
             if raw.bytes_per_sample as usize == bytes_per_sample {
                 raw.data
             } else if raw.bytes_per_sample == 1 && bytes_per_sample == 2 {
-                raw.data.iter().flat_map(|v| [*v, 0]).collect()
+                let high = |v: u8| if signed && v & 0x80 != 0 { 0xff } else { 0 };
+                raw.data.iter().flat_map(|v| [*v, high(*v)]).collect()
             } else {
                 return Err(DecodeError::new(format!(
                     "DICOM JPEG 2000: {} bytes per sample, dataset says {}",
@@ -1241,7 +1342,9 @@ fn decode_own_codec_frame(
             }
         }
         CompressedCodec::JpegBaseline => {
-            let mut decoded = crate::decode_jpeg_with_channels(&encoded, info.samples)?;
+            let marked = untransformed_rgb_jpeg(&encoded, info);
+            let stream = marked.as_deref().unwrap_or(&encoded);
+            let mut decoded = crate::decode_jpeg_with_channels(stream, info.samples)?;
             if decoded.width() != width || decoded.height() != height {
                 return Err(DecodeError::new(format!(
                     "DICOM JPEG Baseline: codestream is {}x{}, dataset says {}x{}",
@@ -1685,6 +1788,99 @@ fn native_ybr_422_frame(
     Ok(ybr)
 }
 
+/// Explicit VR Big Endian writes OW Pixel Data as 16-bit words, so 8-bit
+/// samples sit swapped in pairs (PS3.5 section 8.2). A copy of the dataset with
+/// those pairs put back in order, or None when no swap is needed.
+fn big_endian_ow_bytes(context: &DicomContext, info: &DicomImageInfo) -> Option<Vec<u8>> {
+    if context.encoding.little
+        || context.encoding.compressed.is_some()
+        || !context.pixel_ow
+        || context.pixel_tag != PIXEL_DATA
+        || info.bits_allocated > 8
+    {
+        return None;
+    }
+    let mut bytes = context.data.to_vec();
+    let end = context
+        .pixel_offset
+        .saturating_add(context.pixel_length as usize)
+        .min(bytes.len());
+    if let Some(pixels) = bytes.get_mut(context.pixel_offset..end) {
+        for pair in pixels.as_chunks_mut::<2>().0 {
+            pair.swap(0, 1);
+        }
+    }
+    Some(bytes)
+}
+
+/// One frame of 1-bit samples. Bits are packed least significant first and
+/// a frame starts wherever the previous one ended, not on a byte boundary.
+fn packed_bit_frame(
+    context: &DicomContext,
+    sample_count: usize,
+    safe_frame: u32,
+) -> Result<Vec<f64>, DecodeError> {
+    let truncated = || DecodeError::new("Truncated DICOM Pixel Data");
+    let first = sample_count
+        .checked_mul(safe_frame as usize)
+        .ok_or_else(truncated)?;
+    let end_bit = first.checked_add(sample_count).ok_or_else(truncated)?;
+    if end_bit.div_ceil(8) > context.pixel_length as usize {
+        return Err(truncated());
+    }
+    let start = context.pixel_offset + first / 8;
+    let bytes = context
+        .data
+        .get(start..context.pixel_offset + end_bit.div_ceil(8))
+        .ok_or_else(truncated)?;
+    let shift = first % 8;
+    Ok((0..sample_count)
+        .map(|i| {
+            let bit = shift + i;
+            f64::from((bytes[bit / 8] >> (bit % 8)) & 1)
+        })
+        .collect())
+}
+
+/// With Photometric Interpretation RGB and neither a JFIF APP0 nor a complete
+/// Adobe APP14 in the stream, a baseline JPEG's three components are RGB as
+/// stored: dcmtk and pydicom decode them that way, while a JPEG decoder left
+/// to itself assumes YCbCr. The stream with an Adobe segment saying "no
+/// transform" put in front, or None when the stream already says what it is.
+fn untransformed_rgb_jpeg(encoded: &[u8], info: &DicomImageInfo) -> Option<Vec<u8>> {
+    if info.samples != 3 || info.photometric != "RGB" || encoded.get(..2) != Some(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut i = 2usize;
+    while i + 4 <= encoded.len() && encoded[i] == 0xff {
+        let marker = encoded[i + 1];
+        if marker == 0xff {
+            i += 1;
+            continue;
+        }
+        if marker == 0xda || marker == 0xd9 {
+            break;
+        }
+        let length = usize::from(u16::from_be_bytes([encoded[i + 2], encoded[i + 3]]));
+        let payload = encoded.get(i + 4..(i + 2 + length).min(encoded.len()))?;
+        if (marker == 0xe0 && payload.starts_with(b"JFIF\0"))
+            || (marker == 0xee && length >= 14 && payload.starts_with(b"Adobe"))
+        {
+            return None;
+        }
+        i += 2 + length;
+    }
+    let adobe: [u8; 16] = [
+        0xff, 0xee, 0x00, 0x0e, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    ];
+    let mut marked = Vec::with_capacity(encoded.len() + adobe.len());
+    marked.extend_from_slice(&encoded[..2]);
+    marked.extend_from_slice(&adobe);
+    marked.extend_from_slice(&encoded[2..]);
+    Some(marked)
+}
+
 pub(crate) fn decode_dicom_impl(
     data: &[u8],
     frame_index: u32,
@@ -1696,6 +1892,14 @@ pub(crate) fn decode_dicom_impl(
 
     let context = parse_dicom_context(data)?;
     let info = dicom_image_info(&context)?;
+    let swapped = big_endian_ow_bytes(&context, &info);
+    let context = match &swapped {
+        Some(bytes) => DicomContext {
+            data: bytes,
+            ..context
+        },
+        None => context,
+    };
     let safe_frame = frame_index.min(info.frames.saturating_sub(1));
 
     let sample_count = (info.columns as usize)
@@ -1747,6 +1951,9 @@ pub(crate) fn decode_dicom_impl(
             native_ybr_422_frame(&context, &info, safe_frame)?,
             "YBR_FULL".to_string(),
         )
+    } else if info.bits_allocated == 1 {
+        let raw = packed_bit_frame(&context, sample_count, safe_frame)?;
+        (rescale(&raw, &info), info.photometric.clone())
     } else {
         let output = native_rescaled_samples(&context, &info, safe_frame, sample_count)
             .map_or_else(
@@ -2061,6 +2268,7 @@ mod tests {
             pixel_tag: tag,
             pixel_offset: offset,
             pixel_length: length,
+            pixel_ow: false,
         }
     }
 
@@ -2219,6 +2427,228 @@ mod tests {
         }
         element(&mut out, 0x7fe0_0010, "OB", &pixels);
         out
+    }
+
+    /// An Explicit VR Big Endian greyscale file with 8-bit samples whose
+    /// Pixel Data is written with `pixel_vr`.
+    fn big_endian_bytes_file(pixel_vr: &str, columns: u16, stored: &[u8]) -> Vec<u8> {
+        fn element(out: &mut Vec<u8>, tag: u32, vr: &str, value: &[u8], little: bool) {
+            let (group, element) = ((tag >> 16) as u16, tag as u16);
+            let short = |v: u16| {
+                if little {
+                    v.to_le_bytes()
+                } else {
+                    v.to_be_bytes()
+                }
+            };
+            out.extend_from_slice(&short(group));
+            out.extend_from_slice(&short(element));
+            out.extend_from_slice(vr.as_bytes());
+            if matches!(vr, "OB" | "OW") {
+                out.extend_from_slice(&[0, 0]);
+                let len = value.len() as u32;
+                out.extend_from_slice(&if little {
+                    len.to_le_bytes()
+                } else {
+                    len.to_be_bytes()
+                });
+            } else {
+                out.extend_from_slice(&short(value.len() as u16));
+            }
+            out.extend_from_slice(value);
+        }
+        let us = |v: u16| v.to_be_bytes().to_vec();
+        let mut out = vec![0u8; 128];
+        out.extend_from_slice(b"DICM");
+        element(&mut out, 0x0002_0010, "UI", b"1.2.840.10008.1.2.2\0", true);
+        element(&mut out, 0x0028_0002, "US", &us(1), false);
+        element(&mut out, 0x0028_0004, "CS", b"MONOCHROME2 ", false);
+        element(&mut out, 0x0028_0010, "US", &us(1), false);
+        element(&mut out, 0x0028_0011, "US", &us(columns), false);
+        element(&mut out, 0x0028_0100, "US", &us(8), false);
+        element(&mut out, 0x0028_0101, "US", &us(8), false);
+        element(&mut out, 0x0028_0102, "US", &us(7), false);
+        element(&mut out, 0x0028_0103, "US", &us(0), false);
+        element(&mut out, 0x7fe0_0010, pixel_vr, stored, false);
+        out
+    }
+
+    #[test]
+    fn an_implicit_dataset_under_an_explicit_transfer_syntax_still_reads() {
+        // Meta group explicit little endian as always, then the dataset
+        // implicit although the transfer syntax says explicit.
+        let mut out = vec![0u8; 128];
+        out.extend_from_slice(b"DICM");
+        let syntax = b"1.2.840.10008.1.2.1\0";
+        out.extend_from_slice(&[0x02, 0x00, 0x10, 0x00]);
+        out.extend_from_slice(b"UI");
+        out.extend_from_slice(&(syntax.len() as u16).to_le_bytes());
+        out.extend_from_slice(syntax);
+        let mut implicit = |tag: u32, value: &[u8]| {
+            out.extend_from_slice(&((tag >> 16) as u16).to_le_bytes());
+            out.extend_from_slice(&(tag as u16).to_le_bytes());
+            out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+            out.extend_from_slice(value);
+        };
+        implicit(0x0028_0002, &1u16.to_le_bytes());
+        implicit(0x0028_0010, &1u16.to_le_bytes());
+        implicit(0x0028_0011, &2u16.to_le_bytes());
+        implicit(0x0028_0100, &16u16.to_le_bytes());
+        implicit(0x0028_0101, &16u16.to_le_bytes());
+        implicit(0x7fe0_0010, &[1, 0, 0, 1]);
+        let parsed = decode_dicom_impl(&out, 0).unwrap();
+        assert_eq!(parsed.data, vec![1.0, 256.0]);
+    }
+
+    #[test]
+    fn a_nested_sequence_does_not_end_its_parent() {
+        // An undefined-length sequence whose item holds a nested undefined-
+        // length sequence and then a Rescale Slope that belongs to the item,
+        // not to the image.
+        fn element(out: &mut Vec<u8>, tag: u32, vr: &str, value: &[u8]) {
+            out.extend_from_slice(&((tag >> 16) as u16).to_le_bytes());
+            out.extend_from_slice(&(tag as u16).to_le_bytes());
+            out.extend_from_slice(vr.as_bytes());
+            if matches!(vr, "OB" | "OW" | "SQ") {
+                out.extend_from_slice(&[0, 0]);
+                out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+            } else {
+                out.extend_from_slice(&(value.len() as u16).to_le_bytes());
+            }
+            out.extend_from_slice(value);
+        }
+        fn marker(out: &mut Vec<u8>, tag: u32, length: u32) {
+            out.extend_from_slice(&((tag >> 16) as u16).to_le_bytes());
+            out.extend_from_slice(&(tag as u16).to_le_bytes());
+            out.extend_from_slice(&length.to_le_bytes());
+        }
+        fn undefined_sequence(out: &mut Vec<u8>, tag: u32) {
+            out.extend_from_slice(&((tag >> 16) as u16).to_le_bytes());
+            out.extend_from_slice(&(tag as u16).to_le_bytes());
+            out.extend_from_slice(b"SQ\0\0");
+            out.extend_from_slice(&u32::MAX.to_le_bytes());
+        }
+        let us = |v: u16| v.to_le_bytes().to_vec();
+        let mut out = vec![0u8; 128];
+        out.extend_from_slice(b"DICM");
+        element(&mut out, 0x0002_0010, "UI", b"1.2.840.10008.1.2.1\0");
+        undefined_sequence(&mut out, 0x5200_9230);
+        marker(&mut out, ITEM, u32::MAX);
+        undefined_sequence(&mut out, 0x0028_9110);
+        marker(&mut out, ITEM, 0);
+        marker(&mut out, SEQUENCE_END, 0);
+        element(&mut out, 0x0028_1053, "DS", b"2 ");
+        marker(&mut out, ITEM_END, 0);
+        marker(&mut out, SEQUENCE_END, 0);
+        element(&mut out, 0x0028_0002, "US", &us(1));
+        element(&mut out, 0x0028_0010, "US", &us(1));
+        element(&mut out, 0x0028_0011, "US", &us(2));
+        element(&mut out, 0x0028_0100, "US", &us(8));
+        element(&mut out, 0x0028_0101, "US", &us(8));
+        element(&mut out, 0x7fe0_0010, "OB", &[3, 4]);
+        let parsed = decode_dicom_impl(&out, 0).unwrap();
+        assert_eq!(parsed.data, vec![3.0, 4.0]);
+    }
+
+    #[test]
+    fn one_bit_frames_unpack_across_byte_boundaries() {
+        fn element(out: &mut Vec<u8>, tag: u32, vr: &str, value: &[u8]) {
+            out.extend_from_slice(&((tag >> 16) as u16).to_le_bytes());
+            out.extend_from_slice(&(tag as u16).to_le_bytes());
+            out.extend_from_slice(vr.as_bytes());
+            if matches!(vr, "OB" | "OW") {
+                out.extend_from_slice(&[0, 0]);
+                out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+            } else {
+                out.extend_from_slice(&(value.len() as u16).to_le_bytes());
+            }
+            out.extend_from_slice(value);
+        }
+        let us = |v: u16| v.to_le_bytes().to_vec();
+        let mut out = vec![0u8; 128];
+        out.extend_from_slice(b"DICM");
+        element(&mut out, 0x0002_0010, "UI", b"1.2.840.10008.1.2.1\0");
+        element(&mut out, 0x0028_0002, "US", &us(1));
+        element(&mut out, 0x0028_0008, "IS", b"2 ");
+        element(&mut out, 0x0028_0010, "US", &us(1));
+        element(&mut out, 0x0028_0011, "US", &us(3));
+        element(&mut out, 0x0028_0100, "US", &us(1));
+        element(&mut out, 0x0028_0101, "US", &us(1));
+        // Frame 0 is bits 0..3 (1, 0, 1), frame 1 bits 3..6 (1, 1, 0).
+        element(&mut out, 0x7fe0_0010, "OB", &[0b0001_1101, 0]);
+        let first = decode_dicom_impl(&out, 0).unwrap();
+        assert_eq!(first.data, vec![1.0, 0.0, 1.0]);
+        assert_eq!((first.type_min, first.type_max), (0.0, 1.0));
+        assert_eq!(
+            decode_dicom_impl(&out, 1).unwrap().data,
+            vec![1.0, 1.0, 0.0]
+        );
+    }
+
+    /// An 8x8 grey baseline JPEG (every sample 77) with an Adobe APP14 two
+    /// bytes short of its transform flag, as SC_rgb_jpeg.dcm carries.
+    #[cfg(feature = "jpeg")]
+    const SHORT_APP14_JPEG: [u8; 329] = [
+        0xff, 0xd8, 0xff, 0xee, 0x00, 0x0c, 0x41, 0x64, 0x6f, 0x62, 0x65, 0x00, 0x64, 0x00, 0x00,
+        0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x03, 0x02, 0x02, 0x03, 0x03, 0x03,
+        0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04, 0x05, 0x0a, 0x07, 0x07,
+        0x06, 0x08, 0x0c, 0x0a, 0x0c, 0x0c, 0x0b, 0x0a, 0x0b, 0x0b, 0x0d, 0x0e, 0x12, 0x10, 0x0d,
+        0x0e, 0x11, 0x0e, 0x0b, 0x0b, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14, 0x15, 0x15, 0x15, 0x0c,
+        0x0f, 0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xff, 0xc0, 0x00, 0x0b, 0x08,
+        0x00, 0x08, 0x00, 0x08, 0x01, 0x01, 0x11, 0x00, 0xff, 0xc4, 0x00, 0x1f, 0x00, 0x00, 0x01,
+        0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5,
+        0x10, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05, 0x05, 0x04, 0x04, 0x00, 0x00,
+        0x01, 0x7d, 0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13,
+        0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23, 0x42, 0xb1, 0xc1,
+        0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17, 0x18, 0x19,
+        0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43,
+        0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a,
+        0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79,
+        0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97,
+        0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4,
+        0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca,
+        0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6,
+        0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xff,
+        0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0xf9, 0xde, 0xbf, 0xff, 0xd9,
+    ];
+
+    #[cfg(feature = "jpeg")]
+    #[test]
+    fn a_jpeg_with_a_short_adobe_segment_still_decodes() {
+        let decoded = crate::decode_jpeg_with_channels(&SHORT_APP14_JPEG, 1).unwrap();
+        assert_eq!((decoded.width, decoded.height, decoded.channels), (8, 8, 1));
+        assert!(decoded.data_u8.iter().all(|&v| v == 77));
+    }
+
+    #[test]
+    fn an_rgb_jpeg_without_colour_markers_is_declared_untransformed() {
+        let mut rgb = info(8, 8, false, 3, 0);
+        rgb.photometric = "RGB".into();
+        // SOI, a quantisation table stub, SOS: no JFIF, no Adobe segment.
+        let bare = [0xff, 0xd8, 0xff, 0xdb, 0x00, 0x03, 0x00, 0xff, 0xda];
+        let marked = untransformed_rgb_jpeg(&bare, &rgb).unwrap();
+        assert_eq!(&marked[2..9], &[0xff, 0xee, 0x00, 0x0e, b'A', b'd', b'o']);
+        assert_eq!(marked[17], 0, "transform flag says RGB");
+        assert_eq!(&marked[18..], &bare[2..]);
+        // A JFIF stream is YCbCr by definition, and YBR datasets say so.
+        let jfif = [
+            0xff, 0xd8, 0xff, 0xe0, 0x00, 0x07, b'J', b'F', b'I', b'F', 0x00, 0xff, 0xda,
+        ];
+        assert!(untransformed_rgb_jpeg(&jfif, &rgb).is_none());
+        let mut ybr = rgb;
+        ybr.photometric = "YBR_FULL_422".into();
+        assert!(untransformed_rgb_jpeg(&bare, &ybr).is_none());
+    }
+
+    #[test]
+    fn big_endian_ow_bytes_are_read_in_word_order() {
+        // OW: each 16-bit word holds two samples, the first in its low byte,
+        // which big-endian order writes second. OB bytes are already in order.
+        let ow = decode_dicom_impl(&big_endian_bytes_file("OW", 3, &[20, 10, 0, 30]), 0).unwrap();
+        assert_eq!(ow.data, vec![10.0, 20.0, 30.0]);
+        let ob = decode_dicom_impl(&big_endian_bytes_file("OB", 3, &[10, 20, 30, 0]), 0).unwrap();
+        assert_eq!(ob.data, vec![10.0, 20.0, 30.0]);
     }
 
     fn words(values: &[u16]) -> Vec<u8> {
