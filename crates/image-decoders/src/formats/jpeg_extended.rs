@@ -8,8 +8,9 @@
 //!
 //! The inverse DCT is libjpeg's accurate integer one (`jpeg_idct_islow`,
 //! with `PASS1_BITS` 1 at 12 bits and 2 at 8), so samples match libjpeg-turbo
-//! exactly. Every component must share one sampling factor, which covers
-//! greyscale and unsubsampled colour; progressive, arithmetic and lossless
+//! exactly. Chroma subsampled by two across, down or both (4:2:2, 4:4:0,
+//! 4:2:0) is upsampled as libjpeg's default "fancy" upsampling does, so
+//! colour samples match too; progressive, arithmetic and lossless
 //! frames are refused (lossless JPEG has its own decoder in `ljpeg`).
 //!
 //! Like lossless JPEG it is rare outside DICOM, so it lives in the heavy-codec
@@ -38,6 +39,10 @@ struct Component {
     /// Blocks across and down the component's padded plane.
     blocks_w: usize,
     blocks_h: usize,
+    /// The component's own size: `ceil(width * h / h_max)` by
+    /// `ceil(height * v / v_max)` (T.81 A.1.1).
+    own_w: usize,
+    own_h: usize,
     /// Samples per row of the padded plane (`blocks_w * 8`).
     stride: usize,
     plane: Vec<u16>,
@@ -483,32 +488,43 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
                         quant: usize::from(spec[2]),
                         blocks_w: 0,
                         blocks_h: 0,
+                        own_w: 0,
+                        own_h: 0,
                         stride: 0,
                         plane: Vec::new(),
                     });
                 }
-                if count > 1
-                    && components
+                // One component is coded alone, whatever its factors say.
+                if count == 1 {
+                    components[0].h = 1;
+                    components[0].v = 1;
+                }
+                let h_max = components.iter().map(|c| c.h).max().unwrap_or(1);
+                let v_max = components.iter().map(|c| c.v).max().unwrap_or(1);
+                // Full size, or half across and/or down: what the upsampler
+                // below reproduces.
+                if h_max > 2
+                    || v_max > 2
+                    || components
                         .iter()
-                        .any(|c| (c.h, c.v) != (components[0].h, components[0].v))
+                        .any(|c| (c.h, c.v) != (h_max, v_max) && (c.h, c.v) != (1, 1))
                 {
                     return Err(DecodeError::new(
-                        "JPEG: subsampled components are not supported at this precision",
+                        "JPEG: this chroma subsampling is not supported at this precision",
                     ));
                 }
-                // With one sampling factor everywhere, every plane is full
-                // size, padded to whole MCUs (whole blocks for one component).
-                let (h, v) = (components[0].h, components[0].v);
-                let (blocks_w, blocks_h) = if count == 1 {
-                    (width.div_ceil(8), height.div_ceil(8))
-                } else {
-                    (width.div_ceil(8 * h) * h, height.div_ceil(8 * v) * v)
-                };
+                let (mcus_w, mcus_h) = (width.div_ceil(8 * h_max), height.div_ceil(8 * v_max));
                 for component in &mut components {
-                    component.blocks_w = blocks_w;
-                    component.blocks_h = blocks_h;
-                    component.stride = blocks_w * 8;
-                    component.plane = vec![0u16; blocks_w * 8 * blocks_h * 8];
+                    component.own_w = (width * component.h).div_ceil(h_max);
+                    component.own_h = (height * component.v).div_ceil(v_max);
+                    // Padded to whole MCUs (whole blocks for one component).
+                    (component.blocks_w, component.blocks_h) = if count == 1 {
+                        (width.div_ceil(8), height.div_ceil(8))
+                    } else {
+                        (mcus_w * component.h, mcus_h * component.v)
+                    };
+                    component.stride = component.blocks_w * 8;
+                    component.plane = vec![0u16; component.stride * component.blocks_h * 8];
                 }
             }
             0xc2 | 0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
@@ -568,12 +584,18 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
         return Err(DecodeError::new("JPEG: no scan before the end of the data"));
     }
     let count = components.len();
+    let h_max = components.iter().map(|c| c.h).max().unwrap_or(1);
+    let v_max = components.iter().map(|c| c.v).max().unwrap_or(1);
     let mut samples = vec![0u16; width * height * count];
     for (c, component) in components.iter().enumerate() {
-        let stride = component.stride;
+        let full = upsample(component, h_max / component.h, v_max / component.v);
+        let (plane, stride) = match &full {
+            Some((plane, stride)) => (plane.as_slice(), *stride),
+            None => (component.plane.as_slice(), component.stride),
+        };
         for y in 0..height {
             for x in 0..width {
-                samples[(y * width + x) * count + c] = component.plane[y * stride + x];
+                samples[(y * width + x) * count + c] = plane[y * stride + x];
             }
         }
     }
@@ -584,6 +606,85 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
         components: count as u8,
         samples,
     })
+}
+
+/// A subsampled component brought to full size the way libjpeg-turbo's
+/// `jdsample.c` does by default: triangle ("fancy") filters, with edge rows
+/// repeated, and plain replication when the component is two samples wide
+/// or less. `None` when the component is already full size.
+fn upsample(component: &Component, across: usize, down: usize) -> Option<(Vec<u16>, usize)> {
+    if across == 1 && down == 1 {
+        return None;
+    }
+    let (w, h) = (component.own_w, component.own_h);
+    let (plane, stride) = (&component.plane, component.stride);
+    let out_stride = w * across;
+    let mut out = vec![0u16; out_stride * h * down];
+    let at = |x: usize, y: usize| i32::from(plane[y.min(h - 1) * stride + x]);
+    let write = |out: &mut Vec<u16>, x: usize, y: usize, value: i32| {
+        out[y * out_stride + x] = value as u16;
+    };
+    let fancy_across = w > 2;
+    for y in 0..h {
+        for dy in 0..down {
+            let out_y = y * down + dy;
+            // The vertically nearer neighbour: the row above for the upper
+            // output row, below for the lower one (repeated at the edges).
+            let other = if dy == 0 { y.saturating_sub(1) } else { y + 1 };
+            match (across, down) {
+                (1, 2) => {
+                    let bias = if dy == 0 { 1 } else { 2 };
+                    for x in 0..w {
+                        write(
+                            &mut out,
+                            x,
+                            out_y,
+                            (at(x, y) * 3 + at(x, other) + bias) >> 2,
+                        );
+                    }
+                }
+                (2, 1) if fancy_across => {
+                    write(&mut out, 0, out_y, at(0, y));
+                    write(&mut out, 1, out_y, (at(0, y) * 3 + at(1, y) + 2) >> 2);
+                    for x in 1..w - 1 {
+                        let centre = at(x, y) * 3;
+                        write(&mut out, 2 * x, out_y, (centre + at(x - 1, y) + 1) >> 2);
+                        write(&mut out, 2 * x + 1, out_y, (centre + at(x + 1, y) + 2) >> 2);
+                    }
+                    write(
+                        &mut out,
+                        2 * w - 2,
+                        out_y,
+                        (at(w - 1, y) * 3 + at(w - 2, y) + 1) >> 2,
+                    );
+                    write(&mut out, 2 * w - 1, out_y, at(w - 1, y));
+                }
+                (2, 2) if fancy_across => {
+                    let sum = |x: usize| at(x, y) * 3 + at(x, other);
+                    write(&mut out, 0, out_y, (sum(0) * 4 + 8) >> 4);
+                    write(&mut out, 1, out_y, (sum(0) * 3 + sum(1) + 7) >> 4);
+                    for x in 1..w - 1 {
+                        let centre = sum(x) * 3;
+                        write(&mut out, 2 * x, out_y, (centre + sum(x - 1) + 8) >> 4);
+                        write(&mut out, 2 * x + 1, out_y, (centre + sum(x + 1) + 7) >> 4);
+                    }
+                    write(
+                        &mut out,
+                        2 * w - 2,
+                        out_y,
+                        (sum(w - 1) * 3 + sum(w - 2) + 8) >> 4,
+                    );
+                    write(&mut out, 2 * w - 1, out_y, (sum(w - 1) * 4 + 7) >> 4);
+                }
+                _ => {
+                    for x in 0..w * across {
+                        write(&mut out, x, out_y, at(x / across, y));
+                    }
+                }
+            }
+        }
+    }
+    Some((out, out_stride))
 }
 
 /// Decode one scan into the component planes; returns where its data ends.
@@ -602,17 +703,15 @@ fn decode_scan(
     let mut bits = Bits::new(data, start);
     let mut predictors = vec![0i32; scan.len()];
     let single = scan.len() == 1;
-    let (h, v) = if single {
-        (1, 1)
-    } else {
-        (components[0].h, components[0].v)
-    };
+    let h_max = components.iter().map(|c| c.h).max().unwrap_or(1);
+    let v_max = components.iter().map(|c| c.v).max().unwrap_or(1);
     // A non-interleaved scan covers the component's own blocks, not whole
     // MCUs (T.81 A.2.2); an interleaved one covers whole MCUs.
     let (mcus_w, mcus_h) = if single {
-        (width.div_ceil(8), height.div_ceil(8))
+        let c = &components[scan[0].0];
+        (c.own_w.div_ceil(8), c.own_h.div_ceil(8))
     } else {
-        (width.div_ceil(8 * h), height.div_ceil(8 * v))
+        (width.div_ceil(8 * h_max), height.div_ceil(8 * v_max))
     };
     let mut coef = [0i32; 64];
     let mut block = [0i64; 64];
@@ -623,6 +722,11 @@ fn decode_scan(
         }
         let (mx, my) = (mcu % mcus_w, mcu / mcus_w);
         for (j, (index, dc, ac)) in scan.iter().enumerate() {
+            let (h, v) = if single {
+                (1, 1)
+            } else {
+                (components[*index].h, components[*index].v)
+            };
             for by in 0..v {
                 for bx in 0..h {
                     coef.fill(0);
@@ -717,6 +821,32 @@ mod tests {
         assert!(three_components_are_ycc(data));
         ycc_to_rgb(&mut image.samples, image.precision);
         assert_eq!(hash(&image.samples), 0x8199_9264_428e_3990);
+    }
+
+    #[test]
+    fn subsampled_chroma_is_upsampled_as_libjpeg_does() {
+        // 4:2:0 (triangle filter both ways) and 4:2:2 (across only), both
+        // with odd sizes so the edge columns and rows are exercised.
+        for (data, size, reference) in [
+            (
+                &include_bytes!("../../../../test-samples/extended-12bit-420.jpg")[..],
+                (30, 21),
+                0x921f_aa9d_b02d_103a,
+            ),
+            (
+                &include_bytes!("../../../../test-samples/extended-12bit-422.jpg")[..],
+                (33, 17),
+                0xa155_6fe0_f2b4_6e18,
+            ),
+        ] {
+            let mut image = decode(data).unwrap();
+            assert_eq!(
+                (image.width, image.height, image.components),
+                (size.0, size.1, 3)
+            );
+            ycc_to_rgb(&mut image.samples, image.precision);
+            assert_eq!(hash(&image.samples), reference);
+        }
     }
 
     #[test]

@@ -1441,15 +1441,16 @@ fn decode_baseline_jpeg_frame(
     })
 }
 
-/// A 12-bit JPEG Extended frame. Samples come back as coded: the dataset's
-/// own photometric (MONOCHROME, or YBR_FULL for colour) still describes them.
+/// A 12-bit JPEG Extended frame. YBR colour becomes RGB, as the Baseline
+/// decoder returns it (subsampled chroma upsampled as libjpeg does); any
+/// other photometric still describes the samples as coded.
 #[cfg(feature = "codec-jpegls")]
 fn decode_extended_jpeg_frame(
     encoded: &[u8],
     info: &DicomImageInfo,
     bytes_per_sample: usize,
 ) -> Result<Vec<u8>, DecodeError> {
-    let image = crate::formats::jpeg_extended::decode(encoded)?;
+    let mut image = crate::formats::jpeg_extended::decode(encoded)?;
     if image.width != info.columns
         || image.height != info.rows
         || u32::from(image.components) != info.samples
@@ -1458,6 +1459,9 @@ fn decode_extended_jpeg_frame(
             "DICOM JPEG Extended: codestream is {}x{}x{}, dataset says {}x{}x{}",
             image.width, image.height, image.components, info.columns, info.rows, info.samples
         )));
+    }
+    if image.components == 3 && info.photometric.starts_with("YBR") {
+        crate::formats::jpeg_extended::ycc_to_rgb(&mut image.samples, image.precision);
     }
     Ok(if bytes_per_sample == 1 {
         image.samples.iter().map(|v| *v as u8).collect()
@@ -2029,9 +2033,10 @@ pub(crate) fn decode_dicom_impl(
         // codec here carries no colour transform of its own, so the dataset's
         // own photometric still describes the samples.
         let converts = match codec {
-            CompressedCodec::JpegBaseline | CompressedCodec::JpegXl => true,
-            // 8-bit Extended frames go through the Baseline decoder.
-            CompressedCodec::JpegExtended => info.bits_stored <= 8,
+            // Both Extended decoders hand back YBR colour as RGB.
+            CompressedCodec::JpegBaseline
+            | CompressedCodec::JpegXl
+            | CompressedCodec::JpegExtended => true,
             _ => false,
         };
         let photometric = if converts && info.samples == 3 && info.photometric.starts_with("YBR") {
