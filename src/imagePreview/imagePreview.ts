@@ -1379,8 +1379,14 @@ export class ImagePreview extends MediaPreview {
 		const folderUri = this._webviewEditor.webview.asWebviewUri(workspaceUri);
 
 		// Extend settings with required properties for JavaScript
+		// Only the size: a 0-byte file still goes through the normal load, and the
+		// viewer's error view uses it to say the file is empty.
+		let sourceSize: number | undefined;
+		try { sourceSize = (await vscode.workspace.fs.stat(this.resource)).size; } catch { sourceSize = undefined; }
+
 		const extendedSettings = {
 			...settings,
+			sourceSize,
 			resourceUri: this.resource.toString(),
 			src: uri.toString(),
 			remoteTiffUrl,

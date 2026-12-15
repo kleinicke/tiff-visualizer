@@ -85,7 +85,7 @@ import { LayeredPreviewProcessor } from './modules/layered-preview-processor.js'
 import { offerPrefetch, offerPushedSource, setPushedSourceChannel, startPrefetch } from './modules/pushed-source.js';
 import type { LayeredDocumentFormat } from './modules/layered-document.js';
 import { isTiffPath, layeredFormatOf, resolveFormat, undecodableImageMessage } from './modules/format-registry.js';
-import { describeLoadError } from './modules/load-error-message.js';
+import { describeLoadError, emptyFileMessage } from './modules/load-error-message.js';
 import { PyramidScene } from './modules/pyramid-scene.js';
 import { TwoToneDownscale } from './modules/two-tone-downscale.js';
 import { micronsPerPixel, parseCellsAutoOpen, shouldAutoOpenCells } from './modules/cells/cells-relevance.js';
@@ -131,6 +131,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	setPushedSourceChannel(originalVscode);
 	const settingsManager = new SettingsManager();
 	let rangedNpyUri = settingsManager.settings.rangedNpy ? settingsManager.settings.src : undefined;
+	/** Byte size of the file being loaded, when the host told us; lets the error view name an empty file. */
+	let loadingSourceBytes: number | undefined = settingsManager.settings.sourceSize;
 	const navigationKeys = new NavigationKeys(() => settingsManager.settings.navigationShortcuts, () => {
 		if (navigationView) {
 			navigationModel = { ...navigationModel, hints: navKeyHints(navControls) };
@@ -2494,7 +2496,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		container.classList.remove('loading');
 		const errorEl = container.querySelector('.image-load-error p');
 		if (errorEl) {
-			errorEl.textContent = describeLoadError(message);
+			errorEl.textContent = loadingSourceBytes === 0
+				? emptyFileMessage(currentResource())
+				: describeLoadError(message);
 		}
 	}
 
@@ -4333,6 +4337,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 			case 'switchToImage':
 				rangedNpyUri = message.rangedNpy ? message.uri : undefined;
+				loadingSourceBytes = message.sourceSize ?? message.source?.size;
 				selectFile(message.uri, message.file, message.sourceSize, message.sourceETag, message.sourceHeader);
 				fastRawWorkerClient.prepareSource(message.uri, message.resourceUri, message.sourceSize ?? message.source?.size, message.npyStats);
 				resetDatasetNavigation();
