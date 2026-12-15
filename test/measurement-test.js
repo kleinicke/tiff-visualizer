@@ -1145,6 +1145,34 @@ async function main() {
 		}
 	});
 
+	await test('a leading minus applies after ^, as in the exported pandas script', () => {
+		// pandas evaluates the exported `-a ** 2` as -(a ** 2); the panel must agree.
+		const cases = [
+			['-2 ^ 2', {}, -4],
+			['-x ^ 2', { x: 3 }, -9],
+			['2 ^ -1', {}, 0.5],
+			['2 ^ -2 ^ 2', {}, 1 / 16],
+			['(-2) ^ 2', {}, 4],
+			['3 * -2 ^ 2', {}, -12],
+			['10 - -2 ^ 2', {}, 14],
+		];
+		for (const [source, scope, expected] of cases) {
+			close(expression.compileExpression(source)(scope), expected, 1e-12, source);
+		}
+	});
+
+	await test('names never resolve to Object.prototype members', () => {
+		assert.ok(Number.isNaN(expression.compileExpression('constructor')({})), 'constructor evaluated to a non-number');
+		assert.ok(Number.isNaN(expression.compileExpression('toString + 1')({})));
+		assert.throws(() => expression.compileExpression('constructor(1)'), /Unknown function/);
+		assert.throws(() => expression.compileExpression('__proto__(1)'), /Unknown function/);
+		assert.deepStrictEqual(expression.expressionDependencies('constructor + area'), ['constructor', 'area']);
+	});
+
+	await test('a number with two decimal points is an error, not its prefix', () => {
+		assert.throws(() => expression.compileExpression('1.2.3 * area'), /decimal point/);
+	});
+
 	await test('unknown identifiers become NaN rather than throwing', () => {
 		assert.ok(Number.isNaN(expression.compileExpression('missingColumn * 2')({})));
 	});

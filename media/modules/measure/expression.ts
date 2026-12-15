@@ -11,11 +11,15 @@
  * Grammar:
  *
  *     expression := term (('+' | '-') term)*
- *     term       := factor (('*' | '/' | '%') factor)*
- *     factor     := unary ('^' factor)?          -- right associative
- *     unary      := ('-' | '+') unary | primary
+ *     term       := unary (('*' | '/' | '%') unary)*
+ *     unary      := ('-' | '+') unary | power
+ *     power      := primary ('^' unary)?         -- right associative
  *     primary    := number | identifier | call | '(' expression ')'
  *     call       := identifier '(' [expression (',' expression)*] ')'
+ *
+ * `^` binds tighter than a leading minus, so `-a^2` is `-(a^2)` as in
+ * mathematics, Python and MATLAB. The CSV export's pandas script rewrites `^`
+ * as `**`, and both must give the same column.
  */
 
 export type ExpressionScope = Record<string, number>;
@@ -26,7 +30,8 @@ interface Token {
 	position: number;
 }
 
-const FUNCTIONS: Record<string, (...args: number[]) => number> = {
+// Null prototypes: a column named "constructor" must not find Object's.
+const FUNCTIONS: Record<string, (...args: number[]) => number> = Object.assign(Object.create(null), {
 	abs: Math.abs,
 	sqrt: Math.sqrt,
 	log: Math.log,
@@ -44,12 +49,12 @@ const FUNCTIONS: Record<string, (...args: number[]) => number> = {
 	tan: Math.tan,
 	atan2: Math.atan2,
 	sign: Math.sign,
-};
+});
 
-const CONSTANTS: Record<string, number> = {
+const CONSTANTS: Record<string, number> = Object.assign(Object.create(null), {
 	pi: Math.PI,
 	e: Math.E,
-};
+});
 
 export class ExpressionError extends Error {
 	position: number;
@@ -68,7 +73,11 @@ function tokenize(input: string): Token[] {
 		if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') { i++; continue; }
 		if ((ch >= '0' && ch <= '9') || (ch === '.' && /[0-9]/.test(input[i + 1] || ''))) {
 			let j = i;
-			while (j < input.length && /[0-9.]/.test(input[j])) { j++; }
+			let dots = 0;
+			while (j < input.length && /[0-9.]/.test(input[j])) {
+				if (input[j] === '.' && ++dots > 1) { throw new ExpressionError('A number has more than one decimal point', j); }
+				j++;
+			}
 			// Scientific notation, e.g. 1e-3.
 			if (j < input.length && (input[j] === 'e' || input[j] === 'E')) {
 				let k = j + 1;
@@ -131,29 +140,18 @@ export function compileExpression(source: string): (scope: ExpressionScope) => n
 	};
 
 	const parseTerm = (): Node => {
-		let left = parseFactor();
+		let left = parseUnary();
 		for (;;) {
 			const token = peek();
 			if (!token || token.kind !== 'op' || !'*/%'.includes(token.value)) { break; }
 			cursor++;
-			const right = parseFactor();
+			const right = parseUnary();
 			const previous = left;
 			if (token.value === '*') { left = scope => previous(scope) * right(scope); }
 			else if (token.value === '/') { left = scope => previous(scope) / right(scope); }
 			else { left = scope => previous(scope) % right(scope); }
 		}
 		return left;
-	};
-
-	const parseFactor = (): Node => {
-		const base = parseUnary();
-		const token = peek();
-		if (token && token.kind === 'op' && token.value === '^') {
-			cursor++;
-			const exponent = parseFactor();
-			return scope => Math.pow(base(scope), exponent(scope));
-		}
-		return base;
 	};
 
 	const parseUnary = (): Node => {
@@ -163,7 +161,19 @@ export function compileExpression(source: string): (scope: ExpressionScope) => n
 			const operand = parseUnary();
 			return token.value === '-' ? scope => -operand(scope) : operand;
 		}
-		return parsePrimary();
+		return parsePower();
+	};
+
+	const parsePower = (): Node => {
+		const base = parsePrimary();
+		const token = peek();
+		if (token && token.kind === 'op' && token.value === '^') {
+			cursor++;
+			// The exponent may carry its own sign and chain: 2^-1, 2^3^2.
+			const exponent = parseUnary();
+			return scope => Math.pow(base(scope), exponent(scope));
+		}
+		return base;
 	};
 
 	const parsePrimary = (): Node => {
@@ -205,7 +215,7 @@ export function compileExpression(source: string): (scope: ExpressionScope) => n
 			// Unresolved identifiers evaluate to NaN rather than throwing: a
 			// column that is empty for one ROI kind must not break the whole table.
 			return scope => {
-				const value = scope[name];
+				const value = Object.prototype.hasOwnProperty.call(scope, name) ? scope[name] : undefined;
 				return typeof value === 'number' ? value : NaN;
 			};
 		}

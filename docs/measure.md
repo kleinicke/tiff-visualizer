@@ -148,7 +148,8 @@ The Results tab accepts expressions that compute new columns from existing ones
 — ratios, normalised intensities, corrections. Column names are used bare, e.g.
 `rawIntegratedDensity / area`. Available: `+ - * / % ^`, parentheses, `pi`, `e`,
 and `abs sqrt log log10 log2 exp min max pow round floor ceil sin cos tan atan2
-sign`.
+sign`. `^` is right associative and binds tighter than a leading minus, so
+`-a ^ 2` is `-(a ^ 2)`, as in Python.
 
 Identifiers that do not resolve for a given row evaluate to `NaN` rather than
 throwing, so a column that only applies to area ROIs will not break the rows for
