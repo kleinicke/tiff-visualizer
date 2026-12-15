@@ -135,7 +135,7 @@
               readout="{short(setting.min)} – {short(setting.max)}" lowTitle="Black point" highTitle="White point"
               onchange={(low, high, interactive) => $model.update(index, { min: low, max: high }, interactive)} />
             <div class="channel-controls">
-              <input type="range" min="0" max="100" value={Math.round(setting.opacity * 100)} class="channel-slider" title="Channel opacity" oninput={e => $model.update(index, { opacity: Number(e.currentTarget.value) / 100 }, true)} onchange={e => $model.update(index, { opacity: Number(e.currentTarget.value) / 100 })}>
+              <input type="range" min="0" max="100" value={Math.round(setting.opacity * 100)} class="channel-slider" data-default-value="100" title="Channel opacity · Double-click to reset to 100%" oninput={e => $model.update(index, { opacity: Number(e.currentTarget.value) / 100 }, true)} onchange={e => $model.update(index, { opacity: Number(e.currentTarget.value) / 100 })}>
               <select class="measure-select channel-colormap" title="Use a colormap instead of a flat tint" value={setting.colormap || 'none'} onchange={e => $model.update(index, { colormap: e.currentTarget.value })}>
                 {#each ['none', ...COLORMAP_NAMES] as name}<option value={name}>{name === 'none' ? 'Tint' : name}</option>{/each}
               </select>
