@@ -8,6 +8,7 @@ import { decodeBmp24 } from './bmp-fast.js';
 import { findWebpExifBlob } from './tiff-tag-utils.js';
 import { extractExifTagsFromBlob } from './tiff-wasm-wrapper.js';
 import type { Stats } from './types.js';
+import { decodeStraightAlpha } from './straight-alpha-decode.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
@@ -107,14 +108,20 @@ export class WebImageProcessor {
                     canvas.height = image.naturalHeight;
                     ctx.drawImage(image, 0, 0);
 
-                    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-                    const rawData = imageData.data;
+                    let imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                    let rawData = imageData.data;
 
                     // Determine whether this image actually uses the alpha channel.
                     // If every alpha byte is 255, the image is opaque RGB — don't show α:.
                     let hasAlpha = false;
                     for (let i = 3; i < rawData.length; i += 4) {
                         if (rawData[i] < 255) { hasAlpha = true; break; }
+                    }
+                    // The canvas readback is premultiplied, which rounds colour
+                    // under partial alpha; read the stored samples instead.
+                    if (hasAlpha && (formatType === 'webp' || formatType === 'avif')) {
+                        const straight = await this._straightAlpha(src, formatType, canvas.width, canvas.height);
+                        if (straight) { imageData = straight; rawData = straight.data; }
                     }
 
                     this._lastRaw = {
@@ -164,6 +171,18 @@ export class WebImageProcessor {
                 image.src = src;
             }
         });
+    }
+
+    /** Straight-alpha samples of the file, or null to keep the canvas readback. */
+    async _straightAlpha(src: string, formatType: string, width: number, height: number): Promise<ImageData | null> {
+        try {
+            const buffer = await DecodeWorkerClient.fetchArrayBuffer(src, this.loadSignal, formatType);
+            const decoded = await decodeStraightAlpha(buffer, `image/${formatType}`);
+            if (!decoded || decoded.width !== width || decoded.height !== height) return null;
+            return new ImageData(decoded.data, width, height);
+        } catch {
+            return null;
+        }
     }
 
     /** The Exif orientation (1-8) of a WebP file, 1 when it has none. */
