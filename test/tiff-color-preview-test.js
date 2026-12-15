@@ -10,7 +10,8 @@
  *
  * Covers interleaved 8- and 16-bit RGB and RGBA in strips and tiles, raw and
  * Deflate with and without the horizontal predictor, both byte orders, plus
- * LZW strips and JPEG tiles written by tifffile.
+ * LZW strips and JPEG tiles written by tifffile, and raw RGB strips read from
+ * a file in ranges.
  *
  * Run with: node test/tiff-color-preview-test.js (after `npm run compile:quick`)
  */
@@ -218,6 +219,62 @@ async function main() {
 					cases++;
 				}
 			}
+		}
+	}
+
+	// Raw little-endian RGB strips are sampled from ranged file reads, and
+	// detail copies the stored bytes: the file is never held whole.
+	{
+		const { tryFilePreview, readFileRegion } = await import('../out/media/modules/file-tiff-preview.js');
+		for (const bits of [8, 16]) {
+			const label = `${bits}-bit file-backed RGB`;
+			const { bytes, width, height, max, sample } = colorTiff({ bits, channels: 3 });
+			let streamed = 0;
+			const file = {
+				parallelReads: 4, size: bytes.length,
+				async read(start, length, signal) { signal?.throwIfAborted(); return bytes.subarray(start, start + length); },
+				stream(start, length) {
+					const end = start + length;
+					return new ReadableStream({ pull(controller) {
+						if (start >= end) { controller.close(); return; }
+						// Chunks end inside pixels and inside 16-bit samples.
+						const next = Math.min(end, start + 65537);
+						streamed += next - start;
+						controller.enqueue(bytes.subarray(start, next));
+						start = next;
+					} });
+				},
+			};
+			const result = await tryFilePreview(file, wasm);
+			assert.equal(result?.preview.decodedWith, 'wasm (file-backed raw preview)', label);
+			assert.equal(streamed, width * height * 3 * bits / 8, `${label}: every sample read once`);
+			const pooled = await modules.tryParallelTiffPreview(Uint8Array.from(bytes).buffer, wasm);
+			for (const key of ['min', 'max', 'width', 'height', 'channels', 'photometricInterpretation', 'allTagsJson', 'pageDirectoryJson', 'bitsPerSample']) {
+				assert.equal(result.preview[key], pooled[key], `${label}: ${key}`);
+			}
+			assert.equal(result.preview.min, 0, label);
+			assert.equal(result.preview.max, max, label);
+			assert.ok(Buffer.from(result.preview.data.buffer).equals(Buffer.from(pooled.data.buffer)), `${label}: equals the pooled preview`);
+			const rowsSource = { ...file, async readRows(start, stride, row, count) {
+				const packed = new Uint8Array(row * count);
+				for (let i = 0; i < count; i++) { packed.set(bytes.subarray(start + i * stride, start + i * stride + row), i * row); }
+				return packed.buffer;
+			} };
+			for (const layout of [result.layout, { ...result.layout, source: rowsSource }]) {
+				for (const [x, y, w, h] of [[7, 1, 1, 1], [5, 0, 9, 4], [width - 4, height - 3, 4, 3], [0, 0, width, height], [11, 20, 300, 31]]) {
+					const part = await readFileRegion(layout, { x, y, width: w, height: h });
+					assert.equal(part.channels, 3, label);
+					assert.equal(part.data.length, w * h * 3, label);
+					for (let i = 0; i < part.data.length; i++) {
+						const pixel = Math.floor(i / 3);
+						if (part.data[i] !== sample(x + pixel % w, y + Math.floor(pixel / w), i % 3)) {
+							assert.fail(`${label}: region ${x},${y} ${w}x${h} sample ${i}`);
+						}
+					}
+				}
+			}
+			assert.equal(await readFileRegion(result.layout, { x: width - 1, y: 0, width: 2, height: 1 }), null);
+			cases++;
 		}
 	}
 
