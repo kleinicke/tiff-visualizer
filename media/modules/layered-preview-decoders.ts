@@ -1456,6 +1456,70 @@ interface PreparedXcf {
 	finish(rendered: ReturnType<CompositeLayers>): DecodedLayeredPreview;
 }
 
+/** How an XCF stores each channel sample, from the header's precision field. */
+interface XcfSampleFormat { bytes: 1 | 2 | 4 | 8; float: boolean; linear: boolean; label: string }
+
+/**
+ * The precision field changed meaning across XCF versions: version 4 numbered
+ * the formats 0-4, versions 5-6 used 100-550, and version 7 on store
+ * GimpPrecision itself (perceptual is a non-linear TRC).
+ */
+function xcfSampleFormat(version: number, precision: number): XcfSampleFormat {
+	const make = (bytes: 1 | 2 | 4 | 8, float: boolean, linear: boolean): XcfSampleFormat => ({
+		bytes, float, linear,
+		label: `${float ? (bytes === 2 ? 'half-float' : bytes === 8 ? 'double' : 'float') : `${bytes * 8}-bit integer`} ${linear ? 'linear' : 'non-linear'}`,
+	});
+	if (version < 4) { return make(1, false, false); }
+	if (version === 4) {
+		const v4: Record<number, XcfSampleFormat> = { 0: make(1, false, false), 1: make(2, false, false), 2: make(4, false, true), 3: make(2, true, true), 4: make(4, true, true) };
+		if (v4[precision]) { return v4[precision]; }
+	} else if (version <= 6) {
+		const v5: Record<number, XcfSampleFormat> = {
+			100: make(1, false, true), 150: make(1, false, false), 200: make(2, false, true), 250: make(2, false, false), 300: make(4, false, true),
+			350: make(4, false, false), 400: make(2, true, true), 450: make(2, true, false), 500: make(4, true, true), 550: make(4, true, false),
+		};
+		if (v5[precision]) { return v5[precision]; }
+	} else {
+		const kinds: Record<number, [1 | 2 | 4 | 8, boolean]> = { 100: [1, false], 200: [2, false], 300: [4, false], 500: [2, true], 600: [4, true], 700: [8, true] };
+		const base = Math.floor(precision / 100) * 100, trc = precision - base;
+		if (kinds[base] && (trc === 0 || trc === 50 || trc === 75)) { return make(kinds[base][0], kinds[base][1], trc === 0); }
+	}
+	throw new Error(`Invalid XCF precision ${precision} for version ${version}`);
+}
+
+function halfBitsToFloat(bits: number): number {
+	const sign = bits & 0x8000 ? -1 : 1, exponent = (bits >> 10) & 0x1f, fraction = bits & 0x3ff;
+	if (exponent === 0) { return sign * fraction * 2 ** -24; }
+	if (exponent === 31) { return fraction ? NaN : sign * Infinity; }
+	return sign * (1 + fraction / 1024) * 2 ** (exponent - 15);
+}
+
+function linearToSrgb(value: number): number {
+	return value <= 0.0031308 ? value * 12.92 : 1.055 * value ** (1 / 2.4) - 0.055;
+}
+
+/**
+ * A high-precision tile (big-endian samples) as display bytes, one per channel.
+ * Linear colour is encoded to sRGB for display; alpha is always linear.
+ */
+function xcfTileToBytes(raw: Uint8Array, channels: number, hasAlpha: boolean, format: XcfSampleFormat): Uint8Array {
+	const count = raw.length / format.bytes, output = new Uint8Array(count);
+	const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+	for (let i = 0; i < count; i++) {
+		const at = i * format.bytes;
+		let value: number;
+		if (format.float) {
+			value = format.bytes === 2 ? halfBitsToFloat(view.getUint16(at)) : format.bytes === 4 ? view.getFloat32(at) : view.getFloat64(at);
+		} else {
+			value = format.bytes === 1 ? raw[at] / 255 : format.bytes === 2 ? view.getUint16(at) / 65535 : view.getUint32(at) / 4294967295;
+		}
+		const isAlpha = hasAlpha && i % channels === channels - 1;
+		if (format.linear && !isAlpha && value > 0) { value = linearToSrgb(value); }
+		output[i] = Number.isFinite(value) ? Math.max(0, Math.min(255, Math.round(value * 255))) : 0;
+	}
+	return output;
+}
+
 function decodeXcfPreview(buffer: ArrayBuffer): DecodedLayeredPreview {
 	const prepared = prepareXcfPreview(buffer);
 	return prepared.finish(compositeLayers(prepared.stack, prepared.width, prepared.height));
@@ -1473,10 +1537,10 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 	const precision = version >= 4 ? reader.u32(offset) : 150;
 	if (version >= 4) { offset += 4; }
 	assertDimensions(width, height, 4);
-	if (precision !== 150 && !(version === 4 && precision === 0)) {
-		throw new Error(`XCF preview currently supports 8-bit gamma integer data; file precision is ${precision}`);
-	}
+	const sampleFormat = xcfSampleFormat(version, precision);
+	const displayBytes = sampleFormat.bytes === 1 && !sampleFormat.linear;
 	const imageProps = readXcfProperties(reader, offset); offset = imageProps.next;
+	const precisionWarning = displayBytes ? [] : [`GIMP ${sampleFormat.label} layers are shown and composited as 8-bit sRGB; their original samples are not kept`];
 	const compression = imageProps.compression ?? 1;
 	const layerPointers: number[] = [];
 	for (let count = 0; count < 100_000; count++, offset += reader.pointerBytes) {
@@ -1485,7 +1549,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 	}
 	// Skip the channel pointer list for this first raster-preview implementation.
 	const layers: { node: LayerNodeSummary; pixels?: Uint8Array; effects: XcfEffect[]; type: number; opacity: number; x: number; y: number; width: number; height: number; mode: number; parentId?: string; groupPath: string[]; groupIds: string[] }[] = [];
-	const warnings: string[] = [];
+	const warnings: string[] = [...precisionWarning];
 	const groupsByPath = new Map<string, { id: string; names: string[]; ids: string[] }>();
 	for (let index = 0; index < layerPointers.length; index++) {
 		let cursor = layerPointers[index];
@@ -1518,7 +1582,8 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		let pixels: Uint8Array | undefined;
 		if (!props.group && hierarchyPointer) {
 			const hierarchyWidth = reader.u32(hierarchyPointer), hierarchyHeight = reader.u32(hierarchyPointer + 4), bpp = reader.u32(hierarchyPointer + 8);
-			if (hierarchyWidth !== layerWidth || hierarchyHeight !== layerHeight || bpp < 1 || bpp > 4) { throw new Error('Unsupported XCF layer hierarchy'); }
+			const channels = [3, 4, 1, 2, 1, 2][type] ?? 0, sampleBytes = type === 4 || type === 5 ? 1 : sampleFormat.bytes;
+			if (hierarchyWidth !== layerWidth || hierarchyHeight !== layerHeight || !channels || bpp !== channels * sampleBytes) { throw new Error('Unsupported XCF layer hierarchy'); }
 			const levelPointer = reader.pointer(hierarchyPointer + 12);
 			if (!levelPointer) { throw new Error('XCF layer has no pixel level'); }
 			const levelWidth = reader.u32(levelPointer), levelHeight = reader.u32(levelPointer + 4);
@@ -1536,9 +1601,11 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 				const tx = (tile % tilesAcross) * 64, ty = Math.floor(tile / tilesAcross) * 64;
 				const tw = Math.min(64, layerWidth - tx), th = Math.min(64, layerHeight - ty);
 				const raw = decodeXcfTile(reader, tilePointers[tile], tw * th, bpp, compression, tilePointers[tile + 1]);
-				writeXcfTileRgba(pixels, raw, tx, ty, tw, th, layerWidth, bpp, type, imageProps.colormap);
+				const bytes = displayBytes || sampleBytes === 1 && type >= 4 ? raw : xcfTileToBytes(raw, channels, type % 2 === 1, sampleFormat);
+				writeXcfTileRgba(pixels, bytes, tx, ty, tw, th, layerWidth, channels, type, imageProps.colormap);
 			}
 		}
+		if (!displayBytes && !props.group && pixels) { node.support = 'approximate'; }
 		if (mode === 5 && !props.group) {
 			node.support = 'approximate';
 			warnings.push(`Layer “${node.name}” uses GIMP's legacy Overlay, which GIMP renders as soft light; it is approximated as Overlay`);
@@ -1648,7 +1715,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 			width, height, channels: 4, bitDepth: 8, sampleFormat: 1, data: reconstructed,
 			formatLabel: 'GIMP XCF reconstructed preview', formatType: 'xcf', document, layerAssets,
 			layerOrder: 'bottom-to-top',
-			metadata: { xcfVersion: version, colorMode, precision, compression, layerCount: layers.length, previewAuthoritative: document.previewIsAuthoritative },
+			metadata: { xcfVersion: version, colorMode, precision, sampleFormat: sampleFormat.label, compression, layerCount: layers.length, previewAuthoritative: document.previewIsAuthoritative },
 		};
 	};
 	return { stack: previewStack, width, height, finish };

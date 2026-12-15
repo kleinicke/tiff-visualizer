@@ -420,6 +420,48 @@ async function main() {
 		assert.strictEqual(found, expected, `${mode} is written as GIMP mode ${expected}`);
 		assert.strictEqual(decodeLayeredPreview('xcf', asArrayBuffer(written)).layerAssets[0].blendMode, mode);
 	}
+	// High bit-depth GIMP images: one uncompressed 2x1 RGBA layer in the given
+	// precision (version 7 stores GimpPrecision), samples big-endian.
+	const highPrecisionXcf = (version, precision, bytes, encode) => {
+		const parts = [], u32 = value => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, value); return b; };
+		const tag = `gimp xcf v${String(version).padStart(3, '0')}\0`;
+		const samples = [[1, 0.5, 0.25, 1], [0, 0.2158, 1, 0.5]];
+		const tile = new Uint8Array(2 * 4 * bytes);
+		samples.flat().forEach((value, index) => encode(new DataView(tile.buffer), index * bytes, value));
+		const name = strToU8('Deep\0');
+		// Offsets: header 30, image props 17 (compression 0, end), layer list 8, channel list 4.
+		const layerAt = 30 + 17 + 8 + 4;
+		const layer = [u32(2), u32(1), u32(1), u32(name.length), name, u32(0), u32(0)];
+		const layerBytes = layer.reduce((sum, part) => sum + part.length, 0) + 8;
+		const hierarchyAt = layerAt + layerBytes, levelAt = hierarchyAt + 20, tileAt = levelAt + 16;
+		parts.push(strToU8(tag), u32(2), u32(1), u32(0), u32(precision), u32(17), u32(1), new Uint8Array([0]), u32(0), u32(0), u32(layerAt), u32(0), u32(0));
+		parts.push(...layer, u32(hierarchyAt), u32(0));
+		parts.push(u32(2), u32(1), u32(4 * bytes), u32(levelAt), u32(0));
+		parts.push(u32(2), u32(1), u32(tileAt), u32(0), tile);
+		const total = parts.reduce((sum, part) => sum + part.length, 0), out = new Uint8Array(total);
+		let at = 0; for (const part of parts) { out.set(part, at); at += part.length; }
+		assert.strictEqual(new DataView(out.buffer).getUint32(30 + 17), layerAt, 'fixture layout');
+		return out;
+	};
+	const halfBits = value => { const f = new Float32Array([value]), i = new Uint32Array(f.buffer)[0]; const e = ((i >> 23) & 0xff) - 127 + 15; return e <= 0 ? 0 : ((i >> 16) & 0x8000) | (e << 10) | ((i >> 13) & 0x3ff); };
+	for (const [label, version, precision, bytes, encode, linear] of [
+		['u16 non-linear', 7, 250, 2, (v, at, x) => v.setUint16(at, Math.round(x * 65535)), false],
+		['u32 linear', 7, 300, 4, (v, at, x) => v.setUint32(at, Math.round(x * 4294967295)), true],
+		['half linear', 7, 500, 2, (v, at, x) => v.setUint16(at, halfBits(x)), true],
+		['float perceptual', 7, 675, 4, (v, at, x) => v.setFloat32(at, x), false],
+		['double linear', 7, 700, 8, (v, at, x) => v.setFloat64(at, x), true],
+		['v4 float', 4, 4, 4, (v, at, x) => v.setFloat32(at, x), true],
+		['v6 u16 gamma', 6, 250, 2, (v, at, x) => v.setUint16(at, Math.round(x * 65535)), false],
+	]) {
+		const decoded = decodeLayeredPreview('xcf', asArrayBuffer(highPrecisionXcf(version, precision, bytes, encode)));
+		const deep = decoded.layerAssets.find(asset => asset.name === 'Deep');
+		// 0.2158 linear is sRGB 0.5; 0.5 and 0.25 linear are sRGB 188 and 137.
+		const expected = linear ? [255, 188, 137, 255, 0, 128, 255, 128] : [255, 128, 64, 255, 0, 55, 255, 128];
+		assert.deepStrictEqual(Array.from(deep.data.slice(0, 8)), expected, label);
+		assert.strictEqual(deep.support, 'approximate', `${label} is reduced to 8 bits`);
+		assert.ok(decoded.document.warnings.some(warning => warning.includes('8-bit sRGB')), `${label} warns`);
+	}
+	assert.throws(() => decodeLayeredPreview('xcf', asArrayBuffer(highPrecisionXcf(7, 999, 4, (v, at, x) => v.setFloat32(at, x)))), /Invalid XCF precision 999/);
 	// GIMP 2.10+ layer modes keep their blend; only hard-edged Normal is exact.
 	const modernXcf = (mode, alpha) => {
 		const bytes = writeLayerStackAsXcf([
