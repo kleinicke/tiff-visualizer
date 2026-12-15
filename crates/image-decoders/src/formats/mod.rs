@@ -5,6 +5,8 @@ pub(crate) mod czi;
 pub(crate) mod dicom;
 #[cfg(feature = "exr")]
 pub(crate) mod exr;
+#[cfg(feature = "exr")]
+pub(crate) mod exr_subsampled;
 #[cfg(feature = "fits")]
 pub(crate) mod fits;
 #[cfg(feature = "fits")]

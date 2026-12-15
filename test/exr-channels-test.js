@@ -139,9 +139,11 @@ async function main() {
 			part.free();
 			plan.free();
 		} else {
-			// The PIZ-compressed albedo part is the only multi-part choice without a plan.
+			// The PIZ-compressed albedo part is the only multi-part choice without a plan;
+			// subsampled channels have none either.
 			const pizPart = metadata.exrPart === 'albedo';
-			assert.ok(!kase.sourceFile.includes('zip') && (kase.sourceFile !== 'exr_multipart_aovs.exr' || pizPart),
+			const subsampled = /luminance_chroma|subsampled/.test(kase.sourceFile);
+			assert.ok(subsampled || (!kase.sourceFile.includes('zip') && (kase.sourceFile !== 'exr_multipart_aovs.exr' || pizPart)),
 				`${kase.id}: a ZIP16 image must keep its block plan`);
 		}
 
@@ -184,6 +186,19 @@ async function main() {
 	const planByLabel = wasm.exr_zip_f32_plan_channels(sample('exr_zip_rgbaz_f32.exr'), 0, 'Z');
 	assert.deepEqual(Array.from(planByLabel.displayed_names), ['Z']);
 	planByLabel.free();
+
+	// Luminance/chroma files show the colour OpenEXR's RgbaInputFile reads
+	// from them, which OpenEXR wrote beside each as plain RGB(A) halves.
+	for (const name of ['exr_luminance_chroma_zip', 'exr_luminance_chroma_b44']) {
+		for (const planar of [false, true]) {
+			const ours = wasm.decode_exr_channels(sample(`${name}.exr`), 0, '', planar);
+			const theirs = wasm.decode_exr_channels(sample(`${name}_ref.exr`), 0, '', false);
+			assert.ok(sameBits(ours.take_data_as_f32(), theirs.take_data_as_f32()), `${name}: OpenEXR's colours (planar ${planar})`);
+			assert.equal(ours.data_type, 1016, `${name}: half float`);
+			ours.free();
+			theirs.free();
+		}
+	}
 
 	// The default display of a plain RGBA file has nothing else to offer.
 	const plain = wasm.decode_exr_fast(new Uint8Array(fs.readFileSync(path.join(__dirname, '..', 'test-samples', 'exr_zip_rgbaz_f32.exr'))));

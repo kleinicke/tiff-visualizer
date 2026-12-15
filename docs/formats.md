@@ -203,7 +203,14 @@ part's channels the same way, named by part (`beauty.RGBA`, `depth.Z`), and
 decodes only the part being shown; deep parts are skipped. A picked layer
 carries over by name: the next file you open (the next frame of a render, say)
 opens on the same layer when it has one, and on its default view otherwise.
-Picking the default view again stops carrying a layer over. The HTJ2K and ZSTD compressions added in OpenEXR 3.4 are reported by
+Picking the default view again stops carrying a layer over.
+Luminance/chroma files (`Y` with `RY` and `BY` at half resolution, as
+OpenEXR's `RgbaOutputFile` writes them with `WRITE_YC`/`WRITE_YCA`) open as
+colour, converted exactly as OpenEXR's own RGBA reader converts them, with the
+luminance alone as a second choice; this works with every compression above,
+and matches OpenEXR bit for bit except for the lossy DWA methods, which can
+differ in the last bit of a half. Any other channel stored at a coarser
+sampling is shown with each sample covering the pixels it stands for. The HTJ2K and ZSTD compressions added in OpenEXR 3.4 are reported by
 name but cannot be decoded yet. EXR stores rows bottom-up, so the
 viewer flips the Y axis on load; the pixel coordinates you see are ordinary
 top-left-origin image coordinates.

@@ -1904,6 +1904,9 @@ function listExrCases() {
 		['exr_zip_rgbaz_f32.exr', 2],
 		['exr_named_aovs.exr', 2],
 		['exr_zip_rgba_half_id.exr', 2],
+		['exr_luminance_chroma_zip.exr', 2],
+		['exr_luminance_chroma_b44.exr', 2],
+		['exr_subsampled_mask.exr', 2],
 	];
 	const cases = [];
 	for (const [file, count] of groups) {
