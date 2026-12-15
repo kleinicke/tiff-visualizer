@@ -5345,10 +5345,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				() => { vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleMeasure' }); },
 			));
 
-			// Showing and hiding the bar is the Toggle Scale Bar command and the
-			// Measure panel's checkbox. The menu only offers what is specific to a
-			// bar that has been moved, and only once the image has supplied physical
-			// calibration (embedded metadata or Set Scale).
+			// The command palette exists only in VS Code; on the website and in
+			// JetBrains this entry is the one way to show or hide the bar, and the
+			// Measure panel's hint points here. An image without calibration gets
+			// the explanation the command already gives.
+			measureItems.push(createMenuItem('Toggle Scale Bar', () => {
+				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleScaleBar' });
+			}));
+
+			// Resetting applies only to a bar that has been moved, and only once
+			// the image has supplied physical calibration (embedded metadata or
+			// Set Scale).
 			if (measureCalibration.origin !== 'none' && roiOverlay.hasCustomScaleBarPosition()) {
 				measureItems.push(createMenuItem('Reset Scale Bar Position', () => roiOverlay.resetScaleBarPosition()));
 			}

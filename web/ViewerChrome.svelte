@@ -1,14 +1,14 @@
   <footer class="web-status-bar" id="web-status-bar" aria-label="Image status and display controls">
-    <span class="web-status-readout" id="web-status-size">—</span>
+    <span class="web-status-readout" id="web-status-size" title="Image size; hover over the image to read pixel coordinates and values">—</span>
     <button type="button" id="web-status-options" data-status-action="options" title="Show all image actions">Options</button>
     <span class="web-status-separator" aria-hidden="true"></span>
     <button type="button" id="web-status-layers" data-status-action="layers" title="Add images as layers">Layers</button>
     <span class="web-status-separator" aria-hidden="true"></span>
-    <button type="button" id="web-status-exposure" data-status-action="exposure">Exposure: +0.0 EV</button>
-    <button type="button" id="web-status-gamma" data-status-action="gamma">γ: 2.2→2.2</button>
-    <button type="button" id="web-status-normalization" data-status-action="normalization">Auto-Norm</button>
-    <button type="button" id="web-status-zoom" data-status-action="zoom">Whole Image</button>
-    <span class="web-status-readout web-status-bytes" id="web-status-bytes">—</span>
+    <button type="button" id="web-status-exposure" data-status-action="exposure" title="Click to set exposure compensation in stops">Exposure: +0.0 EV</button>
+    <button type="button" id="web-status-gamma" data-status-action="gamma" title="Click to set gamma correction">γ: 2.2→2.2</button>
+    <button type="button" id="web-status-normalization" data-status-action="normalization" title="Click to change how sample values map to brightness">Auto-Norm</button>
+    <button type="button" id="web-status-zoom" data-status-action="zoom" title="Click to choose a zoom level">Whole Image</button>
+    <span class="web-status-readout web-status-bytes" id="web-status-bytes" title="File size">—</span>
   </footer>
   <div class="web-control-popover" id="web-control-popover" role="dialog" aria-modal="false" aria-labelledby="web-control-title" hidden>
     <div class="web-control-heading">

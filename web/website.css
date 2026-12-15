@@ -306,6 +306,9 @@ body.web-app {
   background: var(--web-panel);
   box-shadow: 0 18px 45px rgba(0, 0, 0, 0.34);
   text-align: left;
+  /* A short window must still reach the last entry. */
+  max-height: calc(100dvh - 96px);
+  overflow-y: auto;
 }
 
 .web-more-menu button,
@@ -660,6 +663,9 @@ body.web-app {
 
 .web-app.web-has-image .web-legal-nav {
   bottom: calc(37px + env(safe-area-inset-bottom, 0px));
+  /* Beside an image the links sit where the histogram and the other panels
+     open (z-index 1000); above them they were printed across panel text. */
+  z-index: 900;
 }
 
 /* iOS may ignore programmatic clicks on file inputs removed from rendering. */
