@@ -39,6 +39,7 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/e2e/geotiff_nodata_f32.tif', note: 'GDAL no-data and NaN excluded' },
   // Other HDR/scientific rasters.
   { file: 'test-samples/exr_zip_rgba_half_id.exr' },
+  { file: 'test-samples/exr_luminance_chroma_zip.exr', note: 'luminance/chroma' },
   { file: 'test-samples/pfm_color.pfm' },
   { file: 'test-samples/pfm_gray.pfm' },
   { file: 'test-samples/hdr_pool_rgb.hdr' },

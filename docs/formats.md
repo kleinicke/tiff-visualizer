@@ -203,7 +203,14 @@ part's channels the same way, named by part (`beauty.RGBA`, `depth.Z`), and
 decodes only the part being shown; deep parts are skipped. A picked layer
 carries over by name: the next file you open (the next frame of a render, say)
 opens on the same layer when it has one, and on its default view otherwise.
-Picking the default view again stops carrying a layer over. The HTJ2K and ZSTD compressions added in OpenEXR 3.4 are reported by
+Picking the default view again stops carrying a layer over.
+Luminance/chroma files (`Y` with `RY` and `BY` at half resolution, as
+OpenEXR's `RgbaOutputFile` writes them with `WRITE_YC`/`WRITE_YCA`) open as
+colour, converted exactly as OpenEXR's own RGBA reader converts them, with the
+luminance alone as a second choice; this works with every compression above,
+and matches OpenEXR bit for bit except for the lossy DWA methods, which can
+differ in the last bit of a half. Any other channel stored at a coarser
+sampling is shown with each sample covering the pixels it stands for. The HTJ2K and ZSTD compressions added in OpenEXR 3.4 are reported by
 name but cannot be decoded yet. EXR stores rows bottom-up, so the
 viewer flips the Y axis on load; the pixel coordinates you see are ordinary
 top-left-origin image coordinates.
@@ -352,8 +359,12 @@ image.
 The browser hands 8-bit PNG and JPEG pixels over as RGBA. Pixel values from the
 Python, REST and MCP session (and `inspect`'s channel count) still follow what
 the file stores: one value for a grey PNG, grey and alpha when a `tRNS` key
-makes it transparent, RGB for JPEG and opaque RGB or palette PNG. A 16-bit PNG
-`tRNS` key is not applied; such pixels report their stored RGB.
+makes it transparent, RGB for JPEG and opaque RGB or palette PNG. Targa
+reports grey, grey and alpha, RGB or RGBA from its header. WebP, AVIF, BMP and
+ICO report RGB, or RGBA when any pixel is transparent; the browser does not say
+whether they were grey. A 16-bit PNG `tRNS` key is not applied; such pixels
+report their stored RGB. The alpha byte of a 32-bit BMP without a bitfield
+header is reserved by the format, and the browser shows those images opaque.
 
 ### How the decoder is packaged
 
