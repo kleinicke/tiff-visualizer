@@ -9,7 +9,7 @@ import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
 import { largeTiffSource, readParallel, selectedFile, smallTiffSource, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
 import { tryFilePreview, readFileRegion, type ScalarFileLayout } from './file-tiff-preview.js';
-import { readResponseAsStream, decodeTiffStream, tiffMetadataBytes } from './tiff-stream-prefix.js';
+import { readResponseAsStream, decodeTiffStream, tiffMetadataBytes, tiffDirectoriesImageFromSource } from './tiff-stream-prefix.js';
 import { prewarmStripPool, decodeCompleteTiffStrips, decodeTiffPageStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
 import { readPushedBytes, readPushedRegion } from './pushed-source.js';
 import { openRemoteTiff } from './remote-tiff-source.js';
@@ -361,6 +361,38 @@ export class TiffProcessor {
 			this._sourceBuffer = null;
 		} catch {
 			// No ranged reads: keep the file.
+		}
+	}
+
+	/**
+	 * Open a large stack the page picked from disk by reading only its
+	 * directories and the requested page, landing directly in the state
+	 * `_releaseSourceOfPagedFile` reaches after a whole read: the file was
+	 * read in full only to be let go once the first page showed (a 500 MB
+	 * stack peaked at 840 MB). Plain stacks only, as there; null otherwise.
+	 */
+	private async _openStackByRanges(src: string, pageIndex: number, signal?: AbortSignal) {
+		const selection = selectedFile(src);
+		const total = selection?.source.size ?? 0;
+		if (!src.startsWith('blob:') || !selection?.file || total < STREAMED_TIFF_MIN_BYTES) { return null; }
+		try {
+			const wasm = getWasmModuleSync() || await getWasmModule();
+			if (typeof wasm?.tiff_float_strip_plan_page !== 'function' || typeof wasm.tiff_page_directory !== 'function') { return null; }
+			const metadata = await tiffDirectoriesImageFromSource(total,
+				(offset, length) => selection.source.read(offset, length, signal));
+			if (!metadata) { return null; }
+			const directory = parsePageDirectory(wasm.tiff_page_directory(metadata));
+			const plain = directory.length > 1 && directory.every(entry =>
+				entry.kind === 'image' && entry.reduction === 1 && !entry.generated && entry.subIfdCount === 0);
+			if (!plain) { return null; }
+			this._pagedFile = { src, total, metadata };
+			const result = await this._decodePageByRanges(pageIndex, signal);
+			if (!result) { this._pagedFile = null; }
+			return result;
+		} catch (error) {
+			this._pagedFile = null;
+			if ((error as any)?.name === 'AbortError') { throw error; }
+			return null;
 		}
 	}
 
@@ -833,7 +865,13 @@ export class TiffProcessor {
 			/** The whole file, when the standalone viewer read it as a stream. */
 			let streamedSource: ArrayBuffer | null = null;
 			let streamedReadMs = 0;
-			if (pageIndex !== 0) {
+			const warmupFor = (globalThis as any).__tiffVisualizerDecoderWarmup?.imageSourceUri;
+			const openedByRanges = this._sourceBufferSrc !== src && warmupFor !== src
+				? await this._openStackByRanges(src, pageIndex, loadSignal) : null;
+			if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+			if (openedByRanges) {
+				PerfTrace.note('tiff-open', 'directories and page by range');
+			} else if (pageIndex !== 0) {
 				(globalThis as any).__tiffVisualizerDecoderWarmup?.releaseImageStream?.();
 			} else {
 				const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup;
@@ -915,7 +953,7 @@ export class TiffProcessor {
 					if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 				}
 			}
-			const speculative = pageIndex === 0
+			const speculative = pageIndex === 0 && !openedByRanges
 				? await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'tiff', streamed || streamedPreview ? streamedMs : 0)
 				: null;
 			// A desktop preview has no full source buffer. Release the bootstrap
@@ -945,7 +983,14 @@ export class TiffProcessor {
 			this._scalarLayout = scalarLayout;
 			this._rawFileToken = rawFileToken;
 			this._fileStrips = fileStrips;
-			if (rawFileToken || scalarLayout) {
+			if (openedByRanges) {
+				// Only the directories and this page were read.
+				this._sourceBuffer = null;
+				this._sourceBufferSrc = src;
+				buffer = new ArrayBuffer(0);
+				pagedResult = openedByRanges;
+				readDuration = openedByRanges.readMs;
+			} else if (rawFileToken || scalarLayout) {
 				this._sourceBuffer = null;
 				this._sourceBufferSrc = src;
 				buffer = new ArrayBuffer(0);
