@@ -609,6 +609,21 @@ async function main() {
 		{ id: 'top', kind: 'raster', name: 'Top', data: new Uint8Array([200, 10, 90, 255, 0, 0, 0, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'difference' },
 	], 2, 1, renderedExport).data;
 	assert.match(strFromU8(unzipSync(differenceKra)['maindoc.xml']), /name="Top"[^>]*compositeop="diff"/, 'Krita reads difference as "diff"');
+	// OpenRaster requires mimetype first and stored, and a thumbnail of at most 256 px.
+	const wideRendered = { width: 600, height: 30, data: new Uint8ClampedArray(600 * 30 * 4).fill(200) };
+	const wideOra = writeLayerDocument('ora', [{ id: 'w', kind: 'raster', name: 'Wide', data: new Uint8Array(600 * 30 * 4).fill(200), width: 600, height: 30, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' }], 600, 30, wideRendered).data;
+	assert.strictEqual(strFromU8(wideOra.subarray(30, 38)), 'mimetype', 'mimetype is the first entry');
+	assert.strictEqual(new DataView(wideOra.buffer, wideOra.byteOffset).getUint16(8, true), 0, 'mimetype is stored uncompressed');
+	const thumbnail = UPNG.decode(unzipSync(wideOra)['Thumbnails/thumbnail.png'].slice().buffer);
+	assert.deepStrictEqual([thumbnail.width, thumbnail.height], [256, 13]);
+	const kraPreview = UPNG.decode(unzipSync(writeLayerDocument('kra', [{ id: 'w', kind: 'raster', name: 'Wide', data: new Uint8Array(600 * 30 * 4).fill(200), width: 600, height: 30, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' }], 600, 30, wideRendered).data)['preview.png'].slice().buffer);
+	assert.deepStrictEqual([kraPreview.width, kraPreview.height], [256, 13]);
+	// What KraConverter/KisKraLoader insist on before reading any layer.
+	const kraMaindoc = strFromU8(unzipSync(differenceKra)['maindoc.xml']);
+	assert.match(kraMaindoc, /<!DOCTYPE DOC /, 'Krita rejects a maindoc without the DOC doctype');
+	assert.match(kraMaindoc, /<DOC [^>]*syntaxVersion="2\.0"/, 'a missing syntaxVersion reads as 3, "too new"');
+	assert.match(kraMaindoc, /<IMAGE mime="application\/x-kra"/, 'Krita skips an IMAGE without its mime');
+	assert.strictEqual(new Set([...kraMaindoc.matchAll(/uuid="([^"]+)"/g)].map(match => match[1])).size, 2, 'each layer has its own uuid');
 	assert.strictEqual(decodeLayeredPreview('kra', asArrayBuffer(differenceKra)).layerAssets.find(asset => asset.name === 'Top').blendMode, 'difference');
 
 	const numericLayers = [
