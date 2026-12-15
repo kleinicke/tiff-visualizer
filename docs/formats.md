@@ -311,7 +311,8 @@ holds, let you pick one, then treat it as an image with extra dimensions.
   histogram and measurements report the stored (rescaled) values.
   `PALETTE COLOR` images expand through their lookup tables (plain or
   segmented) to RGB in the palette's 8- or 16-bit entry depth. 8-bit
-  `YBR_FULL` and uncompressed `YBR_FULL_422` convert to RGB.
+  `YBR_FULL` and uncompressed `YBR_FULL_422` convert to RGB. 1-bit
+  segmentations (Bits Allocated 1) read as 0/1 masks, frame by frame.
 - **NetCDF** — classic (v3) format: CDF-1, 64-bit offset CDF-2 and 64-bit
   data CDF-5, including CDF-5's unsigned and 64-bit integer types. Regular X/Y variables render as rasters;
   MPAS `nCells` fields render on their unstructured cell polygons in an

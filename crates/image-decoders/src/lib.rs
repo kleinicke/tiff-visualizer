@@ -660,6 +660,31 @@ pub(crate) fn decode_jpeg_with_channels(
     decode_jpeg_impl(data, Some(colorspace))
 }
 
+/// A copy of a JPEG stream whose Adobe APP14 segments shorter than the 12
+/// bytes the transform flag needs are relabelled APP15, which decoders skip.
+/// None when there is no such segment.
+#[cfg(feature = "jpeg")]
+fn without_short_app14(data: &[u8]) -> Option<Vec<u8>> {
+    let mut repaired: Option<Vec<u8>> = None;
+    let mut i = 2usize;
+    while data.get(..2) == Some(&[0xff, 0xd8]) && i + 4 <= data.len() && data[i] == 0xff {
+        let marker = data[i + 1];
+        if marker == 0xff {
+            i += 1;
+            continue;
+        }
+        if marker == 0xda || marker == 0xd9 {
+            break;
+        }
+        let length = usize::from(u16::from_be_bytes([data[i + 2], data[i + 3]]));
+        if marker == 0xee && length < 14 {
+            repaired.get_or_insert_with(|| data.to_vec())[i + 1] = 0xef;
+        }
+        i += 2 + length;
+    }
+    repaired
+}
+
 #[cfg(feature = "jpeg")]
 fn decode_jpeg_impl(
     data: &[u8],
@@ -675,9 +700,15 @@ fn decode_jpeg_impl(
         ),
         None => JpegDecoder::new(Cursor::new(data)),
     };
-    let pixels = decoder
-        .decode()
-        .map_err(|e| DecodeError::new(format!("JPEG decode failed: {:?}", e)))?;
+    let pixels = match decoder.decode() {
+        Ok(pixels) => pixels,
+        // libjpeg ignores an Adobe APP14 too short to hold its transform
+        // flag, zune-jpeg refuses the stream. Retry without it.
+        Err(error) => match without_short_app14(data) {
+            Some(repaired) => return decode_jpeg_impl(&repaired, colorspace),
+            None => return Err(DecodeError::new(format!("JPEG decode failed: {:?}", error))),
+        },
+    };
     let info = decoder
         .info()
         .ok_or_else(|| DecodeError::new("JPEG: missing image info"))?;
