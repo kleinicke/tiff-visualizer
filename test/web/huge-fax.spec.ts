@@ -63,6 +63,9 @@ test('opens a fax scan too large for a canvas as an overview with exact regions'
   expect(await base.evaluate(firstPixels, 4)).toEqual([255, 0, 255, 0]);
   await expect(base).toHaveAttribute('data-smoothed', 'true');
 
+  // With scroll-to-zoom on (the website default), the first step scrolls the page
+  // sideways, which leaves the cursor over <html> rather than the body. The
+  // wheel must keep zooming there.
   await page.mouse.move(640, 360);
   await page.keyboard.down('Control');
   for (let i = 0; i < 25; i++) { await page.mouse.wheel(0, -200); }

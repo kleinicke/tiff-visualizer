@@ -5245,7 +5245,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			container.addEventListener(type, event => zoomController.handleTouch(event as TouchEvent), { passive: false });
 		}
 		// Wheel zoom handling
-		container.addEventListener('wheel', (e) => {
+		const onWheel = (e: WheelEvent) => {
 			// Prevent pinch to zoom
 			if (e.ctrlKey) {
 				e.preventDefault();
@@ -5253,6 +5253,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 			const keyState = mouseHandler.getKeyboardState();
 			zoomController.handleWheelZoom(e, keyState.ctrlPressed, keyState.altPressed);
+		};
+		container.addEventListener('wheel', onWheel, { passive: false });
+		// Once a zoomed image scrolls the page sideways, the body no longer covers the
+		// whole view and the uncovered part belongs to <html>. Zoom there as well,
+		// or the wheel stops working as soon as the cursor is off the image. The
+		// listener sits on window: on <html> itself Chromium did not reliably
+		// deliver the rest of a fast wheel sequence to it.
+		window.addEventListener('wheel', e => {
+			if (e.target === document.documentElement) { onWheel(e); }
 		}, { passive: false });
 
 		// Single clicks leave the view unchanged; dragging pans in scroll-to-zoom mode.
