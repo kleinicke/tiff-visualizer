@@ -4,11 +4,12 @@ import * as vscode from 'vscode';
  * Local image bytes reach the webview faster when the extension host reads
  * them and posts them in chunks than when the webview fetches its resource
  * URI (~1 GB/s against ~520 MB/s; 100 MB NPY, PFM and FITS open 100-150 ms
- * sooner). The webview bootstrap requests the source by its page token once
- * it listens (chunks posted earlier can be lost), assembles the chunks into
- * one buffer of the announced size, asks again from the first missing byte
- * if they stop arriving, and falls back to fetching the resource URI after
- * an error chunk or repeated stalls.
+ * sooner). The host pushes a page's first source right after writing its
+ * HTML; the page's inbox (shared/viewer-inbox.ts) keeps chunks that arrive
+ * before the bootstrap listens. The bootstrap assembles the chunks into one
+ * buffer of the announced size, requests by its page token from the first
+ * missing byte if they stop arriving, and falls back to fetching the
+ * resource URI after an error chunk or repeated stalls.
  */
 export const PUSHED_SOURCE_MIN_BYTES = 1024 * 1024;
 /** The next image of a collection is pushed ahead only up to this size. */

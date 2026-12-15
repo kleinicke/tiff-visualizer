@@ -1,6 +1,7 @@
 import { encodeDepthPlane } from './modules/depth-plane.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
+import { takeViewerInbox } from '../shared/viewer-inbox';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage, type FormatInfo, type DatasetManifest, type DatasetSeries, type DatasetAxis, type DatasetPlane } from '../shared/viewer-protocol';
 import { ImageNavigation, type CachedImage } from './modules/image-navigation';
 import { installImageLoad, type ImageLoadResult, type LoadProcessor } from './modules/image-load';
@@ -3844,6 +3845,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 			await handleVSCodeMessage(e.data);
 		});
+		// Messages the host posted before this listener existed, in order. The
+		// page's inbox kept them; the source bootstrap already took its chunks.
+		for (const message of takeViewerInbox()) {
+			void handleVSCodeMessage(message as HostToViewerMessage);
+		}
 
 		// Enable the layer move tool (drag-on-image) once.
 		setupLayerMoveDrag();

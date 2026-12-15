@@ -23,6 +23,7 @@ import type { DatasetManifest, DatasetPlane, DatasetSeries, WebviewDatasetManife
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
 import { isNpyStack, NPY_RANGE_MIN_BYTES } from '../../media/modules/npy-header';
 import { processorModulesFor, resolveFormat } from '../../media/modules/format-registry';
+import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
 import { canPushSource, readLocalPrefix, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, startRawPreview, readRawRegion, type RawLayout } from './source-push';
 
 // Extended settings for webview (includes preview-local display settings).
@@ -142,7 +143,6 @@ export class ImagePreview extends MediaPreview {
 	private readonly _pushableSources = new Map<string, { resource: vscode.Uri; size: number; warmPreview: boolean }>();
 	private _sourcePushGeneration = 0;
 	private _rawPreview: ReturnType<typeof startRawPreview> = null;
-	private _previewWarmup?: { token: string; expiry: ReturnType<typeof setTimeout> };
 	private _rawFile?: { token: string; resource: vscode.Uri; layout: RawLayout };
 	private _switchGeneration = 0;
 	/** +1 or -1: the next image in this direction is prefetched. */
@@ -356,7 +356,7 @@ export class ImagePreview extends MediaPreview {
 	}
 
 	public override dispose(): void {
-		this.takeRawPreview();
+		this.cancelRawPreview();
 		this._rawFile = undefined;
 		if (this.previewState === PreviewState.Active) {
 			this._sizeStatusBarEntry.hide(this);
@@ -1494,6 +1494,8 @@ export class ImagePreview extends MediaPreview {
 		if (pushedSourceBytes > 0) {
 			this.registerPushableSource(nonce, this.resource, pushedSourceBytes, streamSourceBytes > RAW_PREVIEW_MIN_BYTES);
 		}
+		// render() pushes this page's source as soon as it has written the page.
+		const hostPushes = pushedSourceBytes > 0;
 		// The previous editor's display mode says nothing about a new NPY.
 		// Let the worker select the correct mode once it reads the dtype.
 		const speculativeStats = speculativeDecodeFormat === 'npy'
@@ -1528,6 +1530,10 @@ export class ImagePreview extends MediaPreview {
 			// acquireVsCodeApi() works once per page; the viewer reuses this one.
 			const vscodeApi = pushedBytes > 0 ? acquireVsCodeApi() : null;
 			if (vscodeApi) window.__tiffVisualizerVsCodeApi = vscodeApi;
+			// The host starts pushing as soon as it has written this page; the
+			// page's inbox keeps chunks that arrive before this script runs.
+			const hostPushes = ${hostPushes};
+			const inbox = window.${VIEWER_INBOX_GLOBAL};
 			const createStream = total => ({
 				total,
 				received: 0,
@@ -1555,19 +1561,22 @@ export class ImagePreview extends MediaPreview {
 				let bytes = null;
 				let idle = 0;
 				let retries = 0;
+				let done = false;
 				const finish = error => {
+					done = true;
 					clearTimeout(idle);
 					window.removeEventListener('message', onChunk);
 					if (error) reject(error); else resolve(bytes.buffer);
 				};
 				// Ask from the first missing byte; a request replaces the host's
 				// previous push. Chunks that stop arriving are asked for again.
+				const stalled = () => {
+					if (++retries > 3) finish(new Error('pushed image source stalled'));
+					else request();
+				};
 				const request = () => {
 					clearTimeout(idle);
-					idle = setTimeout(() => {
-						if (++retries > 3) finish(new Error('pushed image source stalled'));
-						else request();
-					}, 5000);
+					idle = setTimeout(stalled, 5000);
 					vscodeApi.postMessage({ type: 'sourceRequest', token: pushToken, offset: stream.received,
 						allowPreview: stream === imageStream && !retries && stream.mayHaveFilePreview });
 				};
@@ -1603,7 +1612,16 @@ export class ImagePreview extends MediaPreview {
 					else { retries = 0; clearTimeout(idle); idle = setTimeout(request, 5000); }
 				}
 				window.addEventListener('message', onChunk);
-				request();
+				// Chunks that arrived before this listener, in order, in the same task.
+				const isOwnChunk = message => message?.type === 'sourceChunk' && message.token === pushToken;
+				for (const data of inbox ? inbox.claim(isOwnChunk) : []) {
+					if (done) break;
+					onChunk({ data });
+				}
+				if (done) return;
+				// Ask only if the host is not pushing already, or once it stalls.
+				if (hostPushes) { if (!idle) idle = setTimeout(stalled, 5000); }
+				else request();
 			});
 			const imageBufferPromise = (async () => {
 				if (pushedBytes > 0) {
@@ -1882,6 +1900,7 @@ export class ImagePreview extends MediaPreview {
 <html lang="en">
 <head>
 	<meta charset="UTF-8">
+	<script nonce="${nonce}">${VIEWER_INBOX_SCRIPT}</script>
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -1930,43 +1949,31 @@ export class ImagePreview extends MediaPreview {
 			this._webviewEditor.webview.html = content;
 			// The replaced page's push, if any, stops; the new page holds no prefetch.
 			this._sourcePushGeneration++;
-			this.takeRawPreview();
+			this.cancelRawPreview();
 			this._rawFile = undefined;
 			this._lastPrefetchKey = '';
 			this.updateStatusBar();
-			// Start the optional file worker in parallel with webview startup.
-			// Only the matching bootstrap can claim it. Never post before it listens.
-			const source = this._pushableSources.get(token);
-			if (source?.warmPreview) {
-				try {
-					this._rawPreview = startRawPreview(source.resource, source.size,
-						this.extensionResource('media', 'wasm', 'tiff-wasm.wasm').fsPath);
-					if (this._rawPreview) {
-						this._previewWarmup = { token, expiry: setTimeout(() => this.takeRawPreview(), 5000) };
-					}
-				} catch { /* The regular source request can still load the image. */ }
+			// Push the page's source while it boots; its inbox keeps the chunks
+			// until the bootstrap listens (shared/viewer-inbox.ts).
+			if (this._pushableSources.has(token)) {
+				void this.onSourceRequest({ token, offset: 0, allowPreview: true });
 			}
 		} catch (error) {
 			console.error('TIFF Visualizer render error:', error);
 		}
 	}
 
-	/** Hand off a speculative worker once, or stop any superseded job. */
-	private takeRawPreview(token?: string) {
-		const warm = this._previewWarmup;
-		if (warm) { clearTimeout(warm.expiry); }
-		this._previewWarmup = undefined;
-		const job = this._rawPreview;
+	/** Stop any superseded host preview job. */
+	private cancelRawPreview() {
+		this._rawPreview?.cancel();
 		this._rawPreview = null;
-		if (warm && token === warm.token) { return job; }
-		job?.cancel();
-		return null;
 	}
 
 	/**
-	 * The page's bootstrap asks for its source once it listens, and again from
-	 * where it stopped if chunks stop arriving (a reloaded page asks afresh).
-	 * Each request replaces the push before it.
+	 * Pushes a page's source: its first one right after render() writes the
+	 * page, then whenever the bootstrap asks again from where it stopped
+	 * because chunks stopped arriving (a reloaded page asks after its first
+	 * 5 s stall). Each request replaces the push before it.
 	 */
 	private async onSourceRequest(message: { token?: unknown; offset?: unknown; allowPreview?: boolean }): Promise<void> {
 		const token = typeof message.token === 'string' ? message.token : '';
@@ -1976,10 +1983,10 @@ export class ImagePreview extends MediaPreview {
 		const generation = ++this._sourcePushGeneration;
 		const current = () => generation === this._sourcePushGeneration && this.previewState !== PreviewState.Disposed;
 		const allowPreview = message.allowPreview === true && !offset && source.warmPreview;
-		const warm = this.takeRawPreview(allowPreview ? token : undefined);
+		this.cancelRawPreview();
 		if (allowPreview) {
 			try {
-				const job = warm ?? startRawPreview(source.resource, source.size, this.extensionResource('media', 'wasm', 'tiff-wasm.wasm').fsPath);
+				const job = startRawPreview(source.resource, source.size, this.extensionResource('media', 'wasm', 'tiff-wasm.wasm').fsPath);
 				this._rawPreview = job;
 				const result = await job?.result;
 				if (!current()) { return; }
