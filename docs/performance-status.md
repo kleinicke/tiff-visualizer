@@ -66,6 +66,8 @@ first paint (an earlier native preview for some formats).
 Caveats: `test.pbm` measured 1.2 s only when it followed the 90 MB PNG's close
 (98 ms otherwise, 30 ms of webview work), and `DSC_0325.JPG` (93 MB) is raw
 float data with a `.JPG` name, not a JPEG; it never produced a `[Perf]` line.
+A real 30 MP JPEG (`benchmark-photo/photo_30mp_q90.jpg`) opens in ~100 ms
+warm; see "Large JPEG" below.
 
 **JPEG 2000** was the outlier at ~320 ms/MB. 88 % of a native decode is tier-1
 (`bitplane::handle_coding_passes`), and code blocks are independent. The
@@ -135,6 +137,49 @@ and unclipped adjustments, NaN/Infinity floats, ineligible layers that must
 fall back) against JavaScript bit for bit. Left: fusing consecutive adjustment
 passes per pixel, the ~35 ms between band compute and band wall, and the
 17 ms byte conversion on the layered worker.
+
+## Large JPEG: pixels read back in a worker (2026-12-15)
+
+A JPEG over 100 k pixels is shown as the browser's `<img>` and its samples
+were read only when needed (`nativePixels` in `png-processor.ts`). The first
+range, colormap or full-image measurement therefore ran `drawImage` +
+`getImageData` on the webview thread, which makes Chromium decode the whole
+file in software there. Now, once the idle-time Exif fetch has the file's
+bytes (the standalone page already holds them), `jpeg-readback.ts` decodes
+them in a short-lived worker (`createImageBitmap` + `OffscreenCanvas`
+`getImageData`) and stores the result as the lazy readback. A settings render
+that arrives while the worker runs awaits it; anything that fails keeps the
+main-thread readback.
+
+**Identical pixels, except gain maps.** The `<img>` readback and the worker
+readback were compared byte for byte in Playwright's Chromium and in VS Code
+1.151 (Electron 43, Chrome 150): EXIF orientations 2/3/5/6/7/8, 4:2:0/4:2:2/
+4:4:4, progressive, greyscale with and without ICC, CMYK with and without ICC,
+Adobe RGB, Display P3 (macOS and iPhone profiles, also on the 30 MP photo),
+Rec. 2020 and a 1×1 image — all identical. An iPhone photo with an HDR gain
+map (`IMG_0272.jpeg`, MPF with two images) differs by one level in 341 k
+samples: Chromium applies the gain map to an `<img>` but not to
+`createImageBitmap` (the same file with MPF stripped matches). Files whose
+headers carry an MPF or ISO 21496-1 APP2 segment or `hdrgm` XMP therefore
+keep the main-thread readback. `test/web/jpeg-readback.spec.ts` checks the
+oriented samples, that no full-size main-thread readback happens, and the
+MPF exclusion.
+
+VS Code 1.151, `SCENARIO=settings ITER=4` (first step `range 0..20` 500 ms
+after the open; cold = first open; load averages 2–3):
+
+| File | First range change, before | after | Longest task after |
+| --- | ---: | ---: | ---: |
+| photo_30mp_q90.jpg (6720×4480, 10.6 MB) | 220–267 ms | 35–67 ms (warm 35–45) | 0 ms (68 ms cold) |
+| IMG_0272.jpeg (4032×3024, gain map) | 284–290 ms | 268–299 ms (unchanged, by design) | same |
+
+Opens are unchanged (warm total 92–119 ms, visible 58–92 ms before and
+after); the webview's own work is ~8 ms because the bootstrap `<img>` paints
+first. The worker takes ~180 ms for 30 MP and briefly holds the decoded
+bitmap and canvas; the main thread then keeps the 4-byte-per-pixel readback
+(120 MB for 30 MP) from first paint on rather than from the first adjustment.
+`createImageBitmap(imgElement)` was tried for gain-map files: it ignores the
+gain map too and decodes synchronously on the main thread (131 ms for 30 MP).
 
 ## NumPy dataset navigation (2026-10-11)
 

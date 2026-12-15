@@ -5209,6 +5209,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// on. Offer the GPU renderers a blank one and keep it only if they drew.
 		const gpuCanvas = canvasHolds2d(renderCanvas) ? blankCanvasLike(renderCanvas) : null;
 		try {
+			// A large JPEG's pixels may still be on their way from the worker
+			// readback; waiting for them keeps the decode off this thread.
+			if (processor === pngProcessor) {
+				await pngProcessor.nativePixelsReady();
+				if (renderGeneration !== navigation.generation || canvas !== renderCanvas) return;
+			}
 			// An automatic range may scan every sample on this thread. The WASM
 			// scan gives the same range about 6x faster than the JS loop, so load
 			// it first (once; it resolves at once afterwards, or to null).

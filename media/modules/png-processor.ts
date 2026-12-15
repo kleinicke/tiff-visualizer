@@ -11,6 +11,7 @@ import { decodePngSamples } from './wasm-decoders.js';
 import { loadUpng } from './lazy-vendor-loader.js';
 import { decodeStraightAlpha } from './straight-alpha-decode.js';
 import { JPEG_HEAD_BYTES, jpegProcess, readResourceHead, type JpegProcess } from './jpeg-process.js';
+import { jpegReadbackOffThreadExact, readJpegPixelsOffThread } from './jpeg-readback.js';
 
 interface RawImageData {
     width: number;
@@ -40,16 +41,25 @@ interface LazyNativeReadback {
     width: number;
     height: number;
     format: string;
+    /** The worker readback (jpeg-readback.ts) while it runs; it fills `raw`. */
+    prefetch?: Promise<void>;
+}
+
+function rawFromReadback(lazy: LazyNativeReadback, originalImageData: ImageData): RawImageData {
+    const { width, height, sourceChannels } = lazy;
+    return { width, height, sourceChannels, data: originalImageData.data,
+        channels: 4, bitDepth: 8, maxValue: 255, isRgbaFormat: true, hasAlpha: false, originalImageData };
 }
 
 /** Cache one readback, even if a measurement precedes the first adjustment. */
 function nativePixels(lazy: LazyNativeReadback): RawImageData {
     if (lazy.raw) return lazy.raw;
-    const { ctx, image, width, height, sourceChannels } = lazy;
+    const { ctx, image, width, height } = lazy;
+    const startedAt = performance.now();
     ctx.drawImage(image, 0, 0);
-    const originalImageData = ctx.getImageData(0, 0, width, height);
-    return lazy.raw = { width, height, sourceChannels, data: originalImageData.data,
-        channels: 4, bitDepth: 8, maxValue: 255, isRgbaFormat: true, hasAlpha: false, originalImageData };
+    const raw = lazy.raw = rawFromReadback(lazy, ctx.getImageData(0, 0, width, height));
+    PerfTrace.detail('native-readback-main', performance.now() - startedAt);
+    return raw;
 }
 
 /**
@@ -484,11 +494,13 @@ export class PngProcessor {
      */
     async _loadJpegExifTags(src: string, loadSignal: AbortSignal | undefined): Promise<void> {
         try {
+            const lazy = this._lazyNativeReadback;
             const arrayBuffer = await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'jpeg-exif');
             if (loadSignal?.aborted) { return; }
             const exifBlob = findJpegExifBlob(new Uint8Array(arrayBuffer));
-            if (!exifBlob) { return; }
-			this._scheduleEmbeddedExifTags(exifBlob.slice(), loadSignal, false);
+            if (exifBlob) { this._scheduleEmbeddedExifTags(exifBlob.slice(), loadSignal, false); }
+            // The same bytes feed the worker readback; the Exif payload is a copy.
+            if (lazy && lazy === this._lazyNativeReadback) { this._prefetchNativePixels(lazy, arrayBuffer, loadSignal); }
         } catch (error) {
             console.warn('[PngProcessor] Failed to read JPEG Exif tags:', error);
         }
@@ -558,7 +570,10 @@ export class PngProcessor {
                         this._cachedStats = undefined;
                         this._cachedStatsRgb24Mode = false;
                         const sourceChannels = encodedChannels ?? 3;
-                        this._lazyNativeReadback = { image, canvas, ctx, width: canvas.width, height: canvas.height, format, sourceChannels };
+                        const lazy: LazyNativeReadback = { image, canvas, ctx, width: canvas.width, height: canvas.height, format, sourceChannels };
+                        this._lazyNativeReadback = lazy;
+                        // The object URL's Blob holds its own copy of these bytes.
+                        if (isJpeg && encodedBytes) { this._schedulePrefetchNativePixels(lazy, encodedBytes, signal); }
                         this._postFormatInfo(canvas.width, canvas.height, sourceChannels, 8, format);
                         this._pendingRenderData = false;
                         this._isInitialLoad = false;
@@ -749,6 +764,41 @@ export class PngProcessor {
             options
         );
     }
+    /**
+     * Read a large JPEG's pixels in a worker (see jpeg-readback.ts) so that
+     * the first range, colormap or measurement does not decode it on this
+     * thread. Only for files whose worker readback is byte-identical; any
+     * failure leaves the main-thread readback in place. Takes `buffer`.
+     */
+    _prefetchNativePixels(lazy: LazyNativeReadback, buffer: ArrayBuffer, signal: AbortSignal | undefined): void {
+        if (lazy.raw || lazy.prefetch || lazy.format !== 'JPEG' || signal?.aborted) return;
+        if (!jpegReadbackOffThreadExact(new Uint8Array(buffer))) return;
+        const startedAt = performance.now();
+        lazy.prefetch = readJpegPixelsOffThread(buffer, signal).then(imageData => {
+            lazy.prefetch = undefined;
+            if (!imageData || lazy.raw || imageData.width !== lazy.width || imageData.height !== lazy.height) return;
+            lazy.raw = rawFromReadback(lazy, imageData);
+            PerfTrace.detail('native-readback-worker', performance.now() - startedAt);
+        });
+    }
+
+    /** After first paint, as the Exif read does in the extension host. */
+    _schedulePrefetchNativePixels(lazy: LazyNativeReadback, buffer: ArrayBuffer, signal: AbortSignal | undefined): void {
+        const start = () => {
+            if (lazy === this._lazyNativeReadback) this._prefetchNativePixels(lazy, buffer, signal);
+        };
+        const requestIdle = (globalThis as typeof globalThis & {
+            requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+        }).requestIdleCallback;
+        if (requestIdle) requestIdle(start, { timeout: 1000 });
+        else setTimeout(start, 250);
+    }
+
+    /** Settles once a running worker readback has delivered or given up. */
+    nativePixelsReady(): Promise<void> {
+        return this._lazyNativeReadback?.prefetch ?? Promise.resolve();
+    }
+
     hasLazyNativeReadback(): boolean {
         return !!this._lazyNativeReadback;
     }
