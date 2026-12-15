@@ -37,6 +37,14 @@ entry point the published crate does not have.
 - `Cargo.toml`: the normalized crates.io manifest without the dev-dependencies
   on the other dicom-toolkit crates (the published package has no tests
   that use them).
+- `src/j2c/bitplane.rs`: `add_reconstruction_midpoints`. A code block whose
+  coding passes stop above its last bit-plane is reconstructed at the
+  midpoint (T.800 E.1.1.2, r = 1/2), as OpenJPEG and Kakadu do; upstream
+  reconstructed at the floor. OpenJPEG 2.0 (GDCM) drops trailing passes whose
+  midpoint already gives the exact samples, so pydicom's
+  `MR_small_jp2klossless.dcm` and `693_J2KI.dcm` came out off by one or more
+  without it. Blocks with every pass are untouched. Test:
+  `midpoint_tests::truncated_blocks_reconstruct_at_the_midpoint`.
 
 `crates/image-decoders/tests/public_api.rs`
 (`jpeg2000_code_block_shares_match_whole_decode`) checks that shares finish to

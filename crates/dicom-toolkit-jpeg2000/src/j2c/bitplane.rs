@@ -142,6 +142,12 @@ fn decode_inner(
         }
     }
 
+    ctx.add_reconstruction_midpoints(
+        code_block
+            .number_of_coding_passes
+            .min(ctx.max_coding_passes),
+    );
+
     Some(())
 }
 
@@ -473,6 +479,38 @@ impl BitPlaneDecodeContext {
         }
 
         Ok(())
+    }
+
+    /// Reconstruction of a code block whose coding passes stop above its last
+    /// bit-plane (T.800 E.1.1.2, r = 1/2): each non-zero coefficient gains
+    /// half of the lowest bit-plane it was coded in, as OpenJPEG and Kakadu
+    /// reconstruct it. Encoders rely on this: OpenJPEG 2.0 drops trailing
+    /// passes whose midpoint already reproduces the samples, so a lossless
+    /// stream read without it comes out off by one. Nothing changes when
+    /// every pass is present.
+    fn add_reconstruction_midpoints(&mut self, passes: u8) {
+        if passes == 0 || passes >= self.max_coding_passes {
+            return;
+        }
+        let position = |pass: u8| self.bitplanes - 1 - pass.div_ceil(3);
+        // The lowest bit-plane whose magnitude refinement pass ran: every
+        // coefficient significant above it was coded down to it.
+        let refined_to = (1..passes).rev().find(|pass| pass % 3 == 2).map(position);
+        for coefficient in &mut self.coefficients {
+            let magnitude = coefficient.0 & !0x8000_0000;
+            if magnitude == 0 {
+                continue;
+            }
+            // Significance comes with the most significant bit.
+            let significant_at = (31 - magnitude.leading_zeros()) as u8;
+            let lowest = match refined_to {
+                Some(refined) if refined < significant_at => refined,
+                _ => significant_at,
+            };
+            if lowest > 0 {
+                coefficient.0 |= 1 << (lowest - 1);
+            }
+        }
     }
 
     pub(crate) fn coefficient_rows(&self) -> impl Iterator<Item = &[Coefficient]> {
@@ -1022,5 +1060,49 @@ impl BitDecoder for BypassDecoder<'_> {
                 None
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod midpoint_tests {
+    use super::*;
+
+    fn context(magnitudes: &[(u32, bool)]) -> BitPlaneDecodeContext {
+        let mut ctx = BitPlaneDecodeContext {
+            bitplanes: 4,
+            max_coding_passes: 10,
+            ..Default::default()
+        };
+        ctx.coefficients = magnitudes
+            .iter()
+            .map(|&(magnitude, negative)| Coefficient(magnitude | (u32::from(negative) << 31)))
+            .collect();
+        ctx
+    }
+
+    fn values(ctx: &BitPlaneDecodeContext) -> Vec<i32> {
+        ctx.coefficients.iter().map(Coefficient::get).collect()
+    }
+
+    #[test]
+    fn truncated_blocks_reconstruct_at_the_midpoint() {
+        // Four bit-planes (positions 3..0). Seven passes end with the cleanup
+        // of position 1: refinement reached position 1, so every coefficient
+        // gains half of it.
+        let mut ctx = context(&[(0b1010, false), (0b0010, true), (0, false)]);
+        ctx.add_reconstruction_midpoints(7);
+        assert_eq!(values(&ctx), vec![0b1011, -0b0011, 0]);
+
+        // Five passes end with the significance pass of position 1:
+        // refinement stopped at position 2, and a coefficient that only
+        // became significant at position 1 gains half of that plane.
+        let mut ctx = context(&[(0b1100, false), (0b0010, false)]);
+        ctx.add_reconstruction_midpoints(5);
+        assert_eq!(values(&ctx), vec![0b1110, 0b0011]);
+
+        // Every pass present: the samples are exact and stay as they are.
+        let mut ctx = context(&[(0b1011, false), (0b0001, true)]);
+        ctx.add_reconstruction_midpoints(10);
+        assert_eq!(values(&ctx), vec![0b1011, -0b0001]);
     }
 }
