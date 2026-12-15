@@ -41,6 +41,21 @@ import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
 // `dom`, so `self` is pragmatically typed as `any` instead.
 declare const self: any;
 let tiffWasmReady = false;
+/** Linear memories of the instantiated WASM modules, for growth accounting. */
+const wasmMemories = new Set<WebAssembly.Memory>();
+/** A failed decode that grew WASM memory this much retires its worker. */
+const FAILED_DECODE_RETIRE_BYTES = 64 * 1024 * 1024;
+
+function wasmMemoryBytes(): number {
+	let total = 0;
+	for (const memory of wasmMemories) { total += memory.buffer.byteLength; }
+	return total;
+}
+
+function trackMemory<T extends { memory?: WebAssembly.Memory }>(output: T): T {
+	if (output?.memory) { wasmMemories.add(output.memory); }
+	return output;
+}
 let tiffWasmInitPromise: Promise<void> | null = null;
 const TIFF_WASM_INIT_TIMEOUT_MS = 3000;
 
@@ -71,7 +86,7 @@ async function initTiffDecoder(moduleOrBuffer: WebAssembly.Module | ArrayBuffer 
 	if (moduleOrBuffer instanceof WebAssembly.Module || moduleOrBuffer?.byteLength) {
 		try {
 			await withTimeout(
-				initTiffWasm({ module_or_path: moduleOrBuffer }),
+				initTiffWasm({ module_or_path: moduleOrBuffer }).then(trackMemory),
 				TIFF_WASM_INIT_TIMEOUT_MS,
 				'TIFF WASM byte initialization timed out',
 			);
@@ -84,7 +99,7 @@ async function initTiffDecoder(moduleOrBuffer: WebAssembly.Module | ArrayBuffer 
 	for (const url of urls || []) {
 		try {
 			await withTimeout(
-				initTiffWasm({ module_or_path: url }),
+				initTiffWasm({ module_or_path: url }).then(trackMemory),
 				TIFF_WASM_INIT_TIMEOUT_MS,
 				'TIFF WASM URL initialization timed out',
 			);
@@ -110,7 +125,7 @@ async function requireJxlWasm(): Promise<void> {
 		jxlWasmInitPromise = (async (): Promise<void> => {
 			try {
 				await withTimeout(
-					initJxlWasm({ module_or_path: jxlWasmModule }),
+					initJxlWasm({ module_or_path: jxlWasmModule }).then(trackMemory),
 					JXL_WASM_INIT_TIMEOUT_MS,
 					'JPEG XL WASM initialization timed out',
 				);
@@ -749,7 +764,7 @@ const cziDirectories = new Map<string, { directory: Uint8Array, metadata: Uint8A
 async function requireCodecWasm(): Promise<void> {
 	if (!codecWasmInitPromise) {
 		if (!codecWasmCompiled) { throw new Error('The heavy-codec module was not provided to the decode worker'); }
-		codecWasmInitPromise = initCodecWasm({ module_or_path: codecWasmCompiled }).then((): void => undefined);
+		codecWasmInitPromise = initCodecWasm({ module_or_path: codecWasmCompiled }).then((output: { memory?: WebAssembly.Memory }): void => { trackMemory(output); });
 		codecWasmInitPromise.catch((): void => { codecWasmInitPromise = null; });
 	}
 	await codecWasmInitPromise;
@@ -960,6 +975,7 @@ self.onmessage = async (event: MessageEvent<any>) => {
 	const { id, format, buffer, options } = msg;
 	const cacheKey = options?.sourceCacheKey ? String(options.sourceCacheKey) : '';
 	let servedFromCache = false;
+	const memoryBefore = wasmMemoryBytes();
 	try {
 		let source: ArrayBuffer = buffer;
 		if (numpyDataset && (format !== 'npy' || !options?.numpyDataset || numpyDataset.key !== cacheKey || buffer?.byteLength)) {
@@ -1026,6 +1042,10 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		self.postMessage({ id, ok: true, result, sourceCached: keepsSource, retireWorker, retireWhenIdle, ...(returnSource ? { sourceBuffer: buffer } : {}) }, transferables);
 	} catch (error) {
 		const message = String((error instanceof Error ? error.message : error) || 'decode failed');
+		// WASM memory never shrinks. A corrupt header can make a decoder reserve
+		// hundreds of MB before it fails; keeping that heap for the life of the
+		// worker would cost it for every later file. Retire the worker instead.
+		const retireWorker = wasmMemoryBytes() - memoryBefore >= FAILED_DECODE_RETIRE_BYTES;
 		// A failure involving the cache invalidates it: the caller has no bytes
 		// of its own to fall back on and must refetch.
 		if (cacheKey) {
@@ -1041,12 +1061,12 @@ self.onmessage = async (event: MessageEvent<any>) => {
 			// Never transfer the cached buffer back — the caller did not send it,
 			// and detaching it would corrupt an entry another request may hold.
 			if (servedFromCache || !buffer?.byteLength) {
-				self.postMessage({ id, ok: false, error: message });
+				self.postMessage({ id, ok: false, error: message, retireWorker });
 			} else {
-				self.postMessage({ id, ok: false, error: message, buffer }, [buffer]);
+				self.postMessage({ id, ok: false, error: message, buffer, retireWorker }, [buffer]);
 			}
 		} catch {
-			self.postMessage({ id, ok: false, error: message });
+			self.postMessage({ id, ok: false, error: message, retireWorker });
 		}
 	}
 };

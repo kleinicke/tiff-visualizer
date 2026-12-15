@@ -134,6 +134,16 @@ pub(crate) fn zip_f32_plan_labelled(
     use exr::meta::attribute::{LineOrder, SampleType};
     use exr::prelude::Compression;
 
+    // Subsampled channels have no ZIP plan (and the crate's block reader
+    // refuses them); the eager decode shows them.
+    if exr::meta::MetaData::read_from_buffered(Cursor::new(data), false).is_ok_and(|metadata| {
+        metadata
+            .headers
+            .iter()
+            .any(crate::formats::exr_subsampled::has_subsampled_channels)
+    }) {
+        return Ok(None);
+    }
     let reader = exr::block::read(Cursor::new(data), false)
         .map_err(|e| DecodeError::new(format!("Failed to read EXR header: {e}")))?;
     let metadata = reader.meta_data();
@@ -572,6 +582,19 @@ pub(crate) fn decode_exr_labelled(
             },
         ));
     };
+    if selection.luminance_chroma
+        || crate::formats::exr_subsampled::has_subsampled_channels(&headers[part])
+    {
+        return decode_exr_sampled_part(
+            data,
+            &headers[part],
+            part,
+            &selection,
+            planar,
+            metadata_json,
+            start_time,
+        );
+    }
     // Only the shown channels are kept: a 16-channel multilayer render held
     // all 16 at full resolution to show four of them.
     let mut shown = vec![false; headers[part].channels.list.len()];
@@ -595,7 +618,7 @@ pub(crate) fn decode_exr_labelled(
         return Err(DecodeError::new("EXR has empty dimensions"));
     }
 
-    let mut channels = layer.channel_data.list;
+    let channels = layer.channel_data.list;
     if channels.is_empty() {
         return Err(DecodeError::new("EXR has no flat channels"));
     }
@@ -634,13 +657,155 @@ pub(crate) fn decode_exr_labelled(
         }
     }
 
+    let all_tags_json = extract_exr_tags_json(&image.attributes, &layer.attributes);
+    let samples = channels
+        .into_iter()
+        .map(|channel| channel.sample_data)
+        .collect();
+    pack_exr_result(
+        samples,
+        &selection,
+        planar,
+        ExrPackInfo {
+            width,
+            height,
+            channel_names,
+            all_tags_json,
+            metadata_json,
+            start_time,
+            read_time,
+            pack_start,
+        },
+    )
+}
+
+/// [`decode_exr_labelled`] for a part the `exr` crate's image reader refuses:
+/// one with subsampled channels, or a luminance/chroma image to show as
+/// colour (see `exr_subsampled`).
+fn decode_exr_sampled_part(
+    data: &[u8],
+    header: &exr::meta::header::Header,
+    part: usize,
+    selection: &ExrChannelSelection,
+    planar: bool,
+    metadata_json: String,
+    start_time: f64,
+) -> Result<ExrResult, DecodeError> {
+    use crate::formats::exr_subsampled::{
+        luminance_chroma_to_rgb, luminance_weights, read_sampled_channels, upsample,
+    };
+
+    let width = header.layer_size.0;
+    let height = header.layer_size.1;
+    if width.checked_mul(height).is_none() {
+        return Err(DecodeError::new("EXR dimensions overflow"));
+    }
+    let channel_names: Vec<String> = header
+        .channels
+        .list
+        .iter()
+        .map(|channel| channel.name.to_string())
+        .collect();
+    let mut wanted = vec![false; channel_names.len()];
+    for &index in selection.source_indices.iter().flatten() {
+        wanted[index] = true;
+    }
+    let mut decoded = read_sampled_channels(data, part, &wanted)?;
+    let read_time = crate::time::now_ms() - start_time;
+    let pack_start = crate::time::now_ms();
+    let mut take = |index: usize| {
+        decoded[index]
+            .take()
+            .ok_or_else(|| DecodeError::new("EXR channel was not decoded"))
+    };
+    let samples: Vec<FlatSamples> = if selection.luminance_chroma {
+        let indices: Vec<usize> = selection.source_indices.iter().flatten().copied().collect();
+        let (y, ry, by) = (take(indices[0])?, take(indices[1])?, take(indices[2])?);
+        let a = indices.get(3).map(|&index| take(index)).transpose()?;
+        let yw = luminance_weights(header.shared_attributes.chromaticities);
+        luminance_chroma_to_rgb(width, height, yw, y, ry, by, a)?
+    } else {
+        let mut planes = Vec::with_capacity(selection.source_indices.len());
+        for source in &selection.source_indices {
+            planes.push(match source {
+                // A channel listed twice is decoded once; repeat it.
+                Some(index) => match decoded[*index].take() {
+                    Some(channel) => upsample(channel, width, height),
+                    None => planes
+                        .iter()
+                        .zip(&selection.source_indices)
+                        .find(|(_, other)| *other == source)
+                        .map(|(plane, _): (&FlatSamples, _)| plane.clone())
+                        .ok_or_else(|| DecodeError::new("EXR channel was not decoded"))?,
+                },
+                None => FlatSamples::F32(vec![1.0; width * height]),
+            });
+        }
+        planes
+    };
+    // The planes are already in display order.
+    let shown = ExrChannelSelection {
+        source_indices: (0..samples.len()).map(Some).collect(),
+        displayed_names: selection.displayed_names.clone(),
+        luminance_chroma: false,
+    };
+    let all_tags_json = extract_exr_tags_json(&header.shared_attributes, &header.own_attributes);
+    pack_exr_result(
+        samples,
+        &shown,
+        planar,
+        ExrPackInfo {
+            width,
+            height,
+            channel_names,
+            all_tags_json,
+            metadata_json,
+            start_time,
+            read_time,
+            pack_start,
+        },
+    )
+}
+
+/// What [`pack_exr_result`] reports besides the samples.
+struct ExrPackInfo {
+    width: usize,
+    height: usize,
+    channel_names: Vec<String>,
+    all_tags_json: String,
+    metadata_json: String,
+    start_time: f64,
+    read_time: f64,
+    pack_start: f64,
+}
+
+/// The shown channels of `channels` (indexed like the part's channel list,
+/// each `width * height` samples), interleaved, or kept planar, as an
+/// [`ExrResult`] with their range.
+fn pack_exr_result(
+    mut channels: Vec<FlatSamples>,
+    selection: &ExrChannelSelection,
+    planar: bool,
+    info: ExrPackInfo,
+) -> Result<ExrResult, DecodeError> {
+    let ExrPackInfo {
+        width,
+        height,
+        channel_names,
+        all_tags_json,
+        metadata_json,
+        start_time,
+        read_time,
+        pack_start,
+    } = info;
+    let pixel_count = width * height;
     // The output is always f32; `data_type` reports the source precision so the
     // viewer can describe a half-float file as half float.
     let all_half = selection
         .source_indices
         .iter()
         .flatten()
-        .all(|&index| matches!(channels[index].sample_data, FlatSamples::F16(_)));
+        .all(|&index| matches!(channels[index], FlatSamples::F16(_)));
     let output_channels = selection.source_indices.len();
     let format = if output_channels == 1 { 1028 } else { 1023 };
     if planar && output_channels > 1 {
@@ -658,7 +823,7 @@ pub(crate) fn decode_exr_labelled(
                         slot
                     } else {
                         held.push(mem::replace(
-                            &mut channels[index].sample_data,
+                            &mut channels[index],
                             FlatSamples::F32(Vec::new()),
                         ));
                         taken.push((index, held.len() - 1));
@@ -675,7 +840,6 @@ pub(crate) fn decode_exr_labelled(
         let (range_min, range_max) = planar.range();
         let pack_time = crate::time::now_ms() - pack_start;
         let total_time = crate::time::now_ms() - start_time;
-        let all_tags_json = extract_exr_tags_json(&image.attributes, &layer.attributes);
         return Ok(ExrResult {
             width: width as u32,
             height: height as u32,
@@ -699,17 +863,14 @@ pub(crate) fn decode_exr_labelled(
         let source_index = selection.source_indices[0].ok_or_else(|| {
             DecodeError::new("EXR grayscale selection unexpectedly has no source channel")
         })?;
-        let samples = mem::replace(
-            &mut channels[source_index].sample_data,
-            FlatSamples::F32(Vec::new()),
-        );
+        let samples = mem::replace(&mut channels[source_index], FlatSamples::F32(Vec::new()));
         exr_samples_into_f32_vec(samples, pixel_count)
     } else {
         let mut interleaved = vec![0.0f32; pixel_count * output_channels];
         for (out_channel, source_index) in selection.source_indices.iter().enumerate() {
             if let Some(source_index) = source_index {
                 copy_exr_channel_to_interleaved(
-                    &channels[*source_index].sample_data,
+                    &channels[*source_index],
                     &mut interleaved,
                     out_channel,
                     output_channels,
@@ -739,7 +900,6 @@ pub(crate) fn decode_exr_labelled(
     );
     let pack_time = crate::time::now_ms() - pack_start;
     let total_time = crate::time::now_ms() - start_time;
-    let all_tags_json = extract_exr_tags_json(&image.attributes, &layer.attributes);
 
     Ok(ExrResult {
         width: width as u32,
@@ -793,6 +953,49 @@ fn newer_exr_compression(data: &[u8]) -> Option<&'static str> {
 struct ExrChannelSelection {
     source_indices: Vec<Option<usize>>,
     displayed_names: Vec<String>,
+    /// `source_indices` are a luminance/chroma image's Y, RY and BY (and A),
+    /// shown as the RGB(A) they encode.
+    luminance_chroma: bool,
+}
+
+/// A luminance/chroma image among `members` (channel indices sharing one
+/// layer prefix): its `Y`, `RY` and `BY`, and `A` when present, as OpenEXR's
+/// RGBA interface finds them.
+fn exr_luminance_chroma(channel_names: &[String], members: &[usize]) -> Option<Vec<usize>> {
+    let find = |base: &str| {
+        members
+            .iter()
+            .copied()
+            .find(|&index| exr_base_channel_name(&channel_names[index]) == base)
+    };
+    let (y, ry, by) = (find("Y")?, find("RY")?, find("BY")?);
+    let mut indices = vec![y, ry, by];
+    indices.extend(find("A"));
+    Some(indices)
+}
+
+/// The selection showing a luminance/chroma image as colour, its channels
+/// named as the red, green and blue (and alpha) they become.
+fn exr_luminance_chroma_selection(
+    channel_names: &[String],
+    indices: Vec<usize>,
+) -> ExrChannelSelection {
+    let prefix = exr_layer_prefix(&channel_names[indices[0]]);
+    let displayed_names = ["R", "G", "B", "A"][..indices.len()]
+        .iter()
+        .map(|base| {
+            if prefix.is_empty() {
+                (*base).to_string()
+            } else {
+                format!("{prefix}.{base}")
+            }
+        })
+        .collect();
+    ExrChannelSelection {
+        source_indices: indices.into_iter().map(Some).collect(),
+        displayed_names,
+        luminance_chroma: true,
+    }
 }
 
 fn select_exr_display_channels(channel_names: &[String]) -> ExrChannelSelection {
@@ -833,13 +1036,29 @@ fn select_exr_display_channels(channel_names: &[String]) -> ExrChannelSelection 
         return ExrChannelSelection {
             source_indices,
             displayed_names,
+            luminance_chroma: false,
         };
+    }
+
+    // Luminance with subsampled chroma (OpenEXR's `WRITE_YC`/`WRITE_YCA`):
+    // the colour it encodes, as every OpenEXR-based viewer shows it.
+    if let Some(index) = y {
+        let prefix = exr_layer_prefix(&channel_names[index]);
+        let members: Vec<usize> = (0..channel_names.len())
+            .filter(|&member| exr_layer_prefix(&channel_names[member]) == prefix)
+            .collect();
+        if exr_base_channel_name(&channel_names[index]) == "Y" {
+            if let Some(indices) = exr_luminance_chroma(channel_names, &members) {
+                return exr_luminance_chroma_selection(channel_names, indices);
+            }
+        }
     }
 
     if let Some(index) = y {
         return ExrChannelSelection {
             source_indices: vec![Some(index)],
             displayed_names: vec![channel_names[index].clone()],
+            luminance_chroma: false,
         };
     }
 
@@ -849,6 +1068,7 @@ fn select_exr_display_channels(channel_names: &[String]) -> ExrChannelSelection 
             return ExrChannelSelection {
                 source_indices: vec![Some(index)],
                 displayed_names: vec![channel_names[index].clone()],
+                luminance_chroma: false,
             };
         }
     }
@@ -864,10 +1084,12 @@ fn select_exr_display_channels(channel_names: &[String]) -> ExrChannelSelection 
         Some(index) => ExrChannelSelection {
             source_indices: vec![Some(index)],
             displayed_names: vec![channel_names[index].clone()],
+            luminance_chroma: false,
         },
         None => ExrChannelSelection {
             source_indices: Vec::new(),
             displayed_names: Vec::new(),
+            luminance_chroma: false,
         },
     }
 }
@@ -915,7 +1137,7 @@ pub(crate) fn exr_channel_groups(channel_names: &[String]) -> Vec<ExrChannelGrou
     }
     let display_set: Vec<usize> = display.source_indices.iter().flatten().copied().collect();
     let mut groups = vec![ExrChannelGroup {
-        label: exr_group_label(channel_names, &display_set),
+        label: exr_selection_label(channel_names, &display),
         selection: display,
     }];
 
@@ -930,7 +1152,14 @@ pub(crate) fn exr_channel_groups(channel_names: &[String]) -> Vec<ExrChannelGrou
         let members: Vec<usize> = (0..channel_names.len())
             .filter(|&index| exr_layer_prefix(&channel_names[index]) == layer)
             .collect();
-        if let Some(composite) = exr_layer_composite(channel_names, &members) {
+        let luminance_chroma = exr_layer_composite(channel_names, &members)
+            .is_none()
+            .then(|| exr_luminance_chroma(channel_names, &members))
+            .flatten();
+        let composite = exr_layer_composite(channel_names, &members)
+            .map(|composite| (composite, false))
+            .or_else(|| luminance_chroma.clone().map(|composite| (composite, true)));
+        if let Some((composite, is_luminance_chroma)) = composite {
             let mut sorted = composite.clone();
             sorted.sort_unstable();
             let mut shown = display_set.clone();
@@ -939,7 +1168,28 @@ pub(crate) fn exr_channel_groups(channel_names: &[String]) -> Vec<ExrChannelGrou
                 for &index in &composite {
                     covered[index] = true;
                 }
-                groups.push(exr_group(channel_names, composite));
+                groups.push(if is_luminance_chroma {
+                    let selection = exr_luminance_chroma_selection(channel_names, composite);
+                    ExrChannelGroup {
+                        label: exr_selection_label(channel_names, &selection),
+                        selection,
+                    }
+                } else {
+                    exr_group(channel_names, composite)
+                });
+            }
+        }
+        // The luminance of a luminance/chroma image on its own; its chroma
+        // channels, at half resolution, are only meaningful as colour.
+        if let Some(indices) = luminance_chroma {
+            let y = indices[0];
+            if !groups.iter().any(|group| {
+                !group.selection.luminance_chroma && group.selection.source_indices == [Some(y)]
+            }) {
+                groups.push(exr_group(channel_names, vec![y]));
+            }
+            for index in indices {
+                covered[index] = true;
             }
         }
         for index in members {
@@ -984,8 +1234,29 @@ fn exr_group(channel_names: &[String], indices: Vec<usize>) -> ExrChannelGroup {
                 .map(|&index| channel_names[index].clone())
                 .collect(),
             source_indices: indices.into_iter().map(Some).collect(),
+            luminance_chroma: false,
         },
     }
+}
+
+/// [`exr_group_label`], with a luminance/chroma image named by the colour it
+/// shows (`RGBA`, `layer.RGB`).
+fn exr_selection_label(channel_names: &[String], selection: &ExrChannelSelection) -> String {
+    if selection.luminance_chroma {
+        let bases: String = selection
+            .displayed_names
+            .iter()
+            .map(|name| exr_base_channel_name(name))
+            .collect();
+        let prefix = exr_layer_prefix(&selection.displayed_names[0]);
+        return if prefix.is_empty() {
+            bases
+        } else {
+            format!("{prefix}.{bases}")
+        };
+    }
+    let indices: Vec<usize> = selection.source_indices.iter().flatten().copied().collect();
+    exr_group_label(channel_names, &indices)
 }
 
 /// A single channel by its full name; several by their shared layer and
