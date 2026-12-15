@@ -16,6 +16,7 @@
 - Show large compressed TIFFs sooner in the browser viewer: decoding starts in smaller pieces while the file is still being read, so a 536 MB tiled Deflate float image appears about a quarter sooner and an 80 MB one about a tenth sooner.
 - Show very large uncompressed tiled TIFFs about twice as fast in the browser viewer: a 604 MB tiled float image now reads only what the preview and zoomed detail need.
 - Open TIFF pyramids stored in SubIFDs, such as pyramidal OME-TIFF, at the level that fits the window and load detail as you zoom, like pyramids stored as reduced-resolution pages. A 16384 × 16384 RGB pyramid that took about four seconds now appears in well under one.
+- Show images two to three times sooner on computers without a graphics card (cloud machines, VMs, remote desktops) whose browser draws WebGL in software: the viewer now uses its own CPU renderer there. A 4000 × 3000 photo appears after about 0.3 s instead of 0.8 s, and a display change takes about 0.1 s instead of 0.3 s. Computers with a graphics card are unaffected.
 - Open images a little sooner in VS Code: the viewer code an image needs is fetched at once instead of piece by piece, most noticeably on the first TIFF of a session.
 - Update the histogram of 8- and 16-bit images almost instantly when display settings change, and show the exact histogram of large images right away.
 - Keep channel sliders smooth on large multichannel images, and render 16- and 32-bit integer NumPy, FITS and DICOM images on the GPU.

@@ -12,6 +12,7 @@
  *   node scripts/benchmark-no-gpu.mjs path/to/a.tif ...  # your own files
  *   ITER=6 ONLY=5120 node scripts/benchmark-no-gpu.mjs
  *   RENDERER=default node scripts/benchmark-no-gpu.mjs   # whatever the machine has
+ *   AUTOMATED=1 node scripts/benchmark-no-gpu.mjs        # keep WebGL on the software rasterizer
  *
  * Per file it reports
  *   first pixel  the viewer's own `visible` time: file chosen -> image painted
@@ -50,6 +51,10 @@ const GESTURE_STEPS = Number(process.env.STEPS || 40);
 // `--disable-gpu` is what a machine without a usable graphics card ends up
 // with: software compositing, and WebGL through SwiftShader.
 const SOFTWARE_ARGS = ['--disable-gpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
+// The viewer keeps WebGL on a software rasterizer for automated browsers (so CI
+// still tests the shaders) and gives a person the CPU renderer. Hide the
+// automation flag to measure what a person gets; AUTOMATED=1 measures WebGL.
+const PERSON_ARGS = process.env.AUTOMATED === '1' ? [] : ['--disable-blink-features=AutomationControlled'];
 
 /** Deterministic noise, so every machine generates byte-identical fixtures. */
 function lcg(seed) {
@@ -321,7 +326,7 @@ async function main() {
   });
   await Promise.race([once(server.stdout, 'data'), once(server, 'exit').then(() => { throw new Error('Web server exited'); })]);
   const browser = await chromium.launch({
-    args: renderer === 'software' ? SOFTWARE_ARGS : [],
+    args: [...(renderer === 'software' ? SOFTWARE_ARGS : []), ...PERSON_ARGS],
     ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
     ...(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {}),
   });

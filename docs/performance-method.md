@@ -264,3 +264,9 @@ Read these numbers differently from GPU ones:
   benchmark at a time.
 - SwiftShader's largest texture is 8192, so larger images take the CPU render
   path there regardless of settings.
+- `WebGL2FloatRenderer` declines a software rasterizer (SwiftShader, llvmpipe)
+  and the image is drawn by the CPU renderer, which measured 2-3x faster. It
+  keeps WebGL when `navigator.webdriver` is set, so Playwright specs on CI
+  machines still exercise the shaders; `benchmark:no-gpu` hides that flag to
+  measure what a person gets, and `AUTOMATED=1` measures the shader path.
+  `test/web/software-webgl.spec.ts` pins both behaviours.
