@@ -1,12 +1,14 @@
 import { test, expect, type Page } from '@playwright/test';
 
 const WIDTH = 256, HEIGHT = 256, PAGES = 6, ROWS_PER_STRIP = 32;
+/** Pages of the stack that is large enough to open by ranges (over 8 MiB). */
+const BIG = 1024;
 
 /**
  * Uncompressed u16 stack, each page's IFD followed by its strips. Page
  * `damaged`, if given, points its strips past the end of the file.
  */
-function stack(damaged = -1): Uint8Array {
+function stack(damaged = -1, WIDTH = 256, HEIGHT = 256): Uint8Array {
   const strips = HEIGHT / ROWS_PER_STRIP, stripBytes = WIDTH * ROWS_PER_STRIP * 2;
   const tagCount = 10, ifdBytes = 2 + tagCount * 12 + 4, arrays = strips * 8;
   const pageBytes = ifdBytes + arrays + strips * stripBytes;
@@ -71,6 +73,26 @@ async function captureMessages(page: Page) {
       if (this instanceof File) (window as any).__reads.push((end ?? this.size) - (start ?? 0));
       return slice.call(this, start, end, type);
     };
+    // Whole-file reads, which take no slice.
+    for (const method of ['arrayBuffer', 'stream', 'bytes'] as const) {
+      const original = (Blob.prototype as any)[method];
+      if (!original) continue;
+      (Blob.prototype as any)[method] = function (this: Blob, ...args: unknown[]) {
+        if (this instanceof File) (window as any).__reads.push(this.size);
+        return original.apply(this, args);
+      };
+    }
+    // ...and the viewer fetching the picked file's blob URL whole.
+    const fetch = window.fetch;
+    window.fetch = function (input: RequestInfo | URL, init?: RequestInit) {
+      if (String(input instanceof Request ? input.url : input).startsWith('blob:')) (window as any).__reads.push(Infinity);
+      return fetch.call(this, input, init);
+    };
+    const readAsArrayBuffer = FileReader.prototype.readAsArrayBuffer;
+    FileReader.prototype.readAsArrayBuffer = function (blob: Blob) {
+      if (blob instanceof File) (window as any).__reads.push(blob.size);
+      return readAsArrayBuffer.call(this, blob);
+    };
   });
 }
 
@@ -112,4 +134,26 @@ test('a damaged page fails alone', async ({ page }) => {
   await page.keyboard.press('BracketLeft');
   await page.keyboard.press('BracketLeft');
   await expect.poll(() => pixel(page, 5, 9).catch(() => null)).toEqual([1000 + ((9 * 7 + 5) & 255)]);
+});
+
+// A large stack picked from disk opens without reading the whole file: its
+// directories and the first page come by range, and so does every later page.
+test('a large multi-page stack opens by byte range', async ({ page }) => {
+  await captureMessages(page);
+  await page.goto('/');
+  const file = stack(-1, BIG, BIG);
+  expect(file.length).toBeGreaterThan(8 * 1024 * 1024);
+  await page.locator('#web-file-input').setInputFiles({ name: 'big-stack.tif', mimeType: 'image/tiff', buffer: Buffer.from(file) });
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  await expect.poll(() => pixel(page, 3, 2)).toEqual([(2 * 7 + 3) & 255]);
+  expect(await pixel(page, BIG - 1, BIG - 1)).toEqual([((BIG - 1) * 7 + BIG - 1) & 255]);
+  for (let index = 1; index < PAGES; index++) {
+    await page.keyboard.press('BracketRight');
+    await expect.poll(() => pixel(page, 5, 9)).toEqual([index * 1000 + ((9 * 7 + 5) & 255)]);
+  }
+  await page.keyboard.press('BracketLeft');
+  await expect.poll(() => pixel(page, 5, 9)).toEqual([(PAGES - 2) * 1000 + ((9 * 7 + 5) & 255)]);
+  const reads: number[] = await page.evaluate(() => (window as any).__reads);
+  expect(reads.length).toBeGreaterThan(0);
+  expect(Math.max(...reads)).toBeLessThan(file.length / 2);
 });

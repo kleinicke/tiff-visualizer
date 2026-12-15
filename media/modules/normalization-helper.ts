@@ -3,7 +3,7 @@
 import { finiteRange } from './finite-range.js';
 import { PerfTrace } from './perf-trace.js';
 import { getColormapLut } from './colormaps.js';
-import { demosaicPlane, extractView, shouldDebayer } from './debayer.js';
+import { demosaicPlane, extractViewWithStats, shouldDebayer } from './debayer.js';
 import type { ImageSettings } from './settings-manager.js';
 import type { RenderOptions } from './types.js';
 
@@ -516,7 +516,10 @@ export class ImageRenderer {
         if (shouldDebayer(settings?.debayer, channels)) {
             const debayer = settings.debayer!;
             const demosaiced = demosaicPlane(data, width, height, debayer);
-            const view = extractView(demosaiced, debayer.view);
+            // While only display settings change, the demosaic, its sliced view
+            // and the view's stats all come from the debayer cache.
+            const view = extractViewWithStats(demosaiced, debayer.view,
+                (sliced, viewChannels) => ImageStatsCalculator.calculateFloatStats(sliced, width, height, viewChannels));
             data = view.data;
             channels = view.channels;
             // Demosaic always emits float, and black/white levelling rescales
@@ -526,7 +529,7 @@ export class ImageRenderer {
             if (debayer.whiteLevel > debayer.blackLevel) {
                 options = { ...options, typeMax: 1.0, typeMin: 0 };
             }
-            stats = ImageStatsCalculator.calculateFloatStats(view.data, width, height, view.channels);
+            stats = view.stats;
         }
 
         const result = this._renderInternal(data, width, height, channels, isFloat, stats, settings, options);

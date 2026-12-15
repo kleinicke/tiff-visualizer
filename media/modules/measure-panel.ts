@@ -5,7 +5,7 @@ import { mountView } from '../../ui/mount';
 "use strict";
 
 import { areaUnit, formatNumber } from './measure/calibration.js';
-import { maskContour } from './measure/geometry.js';
+import { maskContour, polylineLength } from './measure/geometry.js';
 import { particleToRoi } from './measure/particles.js';
 import type { RoiManager } from './measure/roi-manager.js';
 import {
@@ -16,7 +16,7 @@ import {
 	type DerivedColumn,
 } from './measure/roi-io.js';
 import type { MeasureTool, RoiOverlay } from './measure/roi-overlay.js';
-import { sampleLineProfile } from './measure/statistics.js';
+import { calibratedProfileDistances, sampleLineProfile } from './measure/statistics.js';
 import {
 	globalThresholdMask,
 	localAutoThresholdMask,
@@ -311,6 +311,7 @@ export class MeasurePanel {
 		distances: Float64Array,
 		series: { values: Float64Array; color: string }[],
 		calibration: Calibration,
+		calibratedLength = distances[distances.length - 1] * calibration.pixelWidth,
 	): void {
 		const ctx = canvas.getContext('2d');
 		if (!ctx || distances.length === 0) { return; }
@@ -345,7 +346,7 @@ export class MeasurePanel {
 		ctx.fillText(formatNumber(max, 4), padding.left - 4, padding.top + 8);
 		ctx.fillText(formatNumber(min, 4), padding.left - 4, padding.top + plotHeight);
 		ctx.textAlign = 'center';
-		const totalDistance = distances[distances.length - 1] * calibration.pixelWidth;
+		const totalDistance = calibratedLength;
 		ctx.fillText('0', padding.left, height - 6);
 		ctx.fillText(`${formatNumber(totalDistance, 4)} ${calibration.unit}`, padding.left + plotWidth, height - 6);
 
@@ -740,11 +741,14 @@ export class MeasurePanel {
 			.concat(Array.from({ length: channels }, (_, i) => `channel_${i}`));
 		const lines = [header.join(',')];
 		const samples = profiles[0]?.distance.length || 0;
+		const calibrated = samples
+			? calibratedProfileDistances(roi.points || [], profiles[0].distance, calibration.pixelWidth, calibration.pixelHeight)
+			: new Float64Array(0);
 		for (let i = 0; i < samples; i++) {
 			const distance = profiles[0].distance[i];
 			const cells = [
 				String(distance),
-				String(distance * calibration.pixelWidth),
+				String(calibrated[i]),
 				...profiles.map(profile => String(profile.value[i])),
 			];
 			lines.push(cells.join(','));
@@ -875,7 +879,8 @@ export class MeasurePanel {
 			series.push({ values: profile.value, color: channels === 1 ? '#ffd400' : colors[channel] });
 		}
 
-		this.drawProfile(canvas, distances, series, calibration);
+		this.drawProfile(canvas, distances, series, calibration,
+			polylineLength(roi.points || [], calibration.pixelWidth, calibration.pixelHeight));
 	}
 	resultColumns() {
 		const calibration = this.host.getCalibration();

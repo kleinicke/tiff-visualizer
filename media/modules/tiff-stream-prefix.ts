@@ -130,7 +130,7 @@ export async function tiffMetadataBytes(bytes: Uint8Array): Promise<Uint8Array> 
 		whenAvailable: () => Promise.resolve(),
 	});
 	if (prefix?.singleImage) { return prefix.metadata(); }
-	return (prefix && tiffDirectoriesImage(bytes)) || bytes;
+	return (prefix && await tiffDirectoriesImage(bytes)) || bytes;
 }
 
 /** Directories and values packed into a stand-in larger than this are not worth building. */
@@ -150,21 +150,52 @@ const DIRECTORIES_MAX_PAGES = 1 << 20;
  * fields, unknown types, cycles, values outside the file, or a stand-in that
  * would save little. The caller then passes the whole file as before.
  */
-export function tiffDirectoriesImage(bytes: Uint8Array): Uint8Array | null {
-	const total = bytes.length;
+export function tiffDirectoriesImage(bytes: Uint8Array): Promise<Uint8Array | null> {
+	return packDirectories(bytes.length, async (offset, length) => bytes.subarray(offset, offset + length));
+}
+
+/**
+ * `tiffDirectoriesImage` for a file read in ranges: only its directories and
+ * their values are read, in blocks around each, never its pixel data.
+ */
+export async function tiffDirectoriesImageFromSource(
+	total: number,
+	read: (offset: number, length: number) => Promise<Uint8Array>,
+): Promise<Uint8Array | null> {
+	// Directories usually sit beside their values (and often beside the next
+	// page's), so one block read answers several lookups.
+	const BLOCK = 256 * 1024;
+	let block: { start: number; bytes: Uint8Array } | null = null;
+	return packDirectories(total, async (offset, length) => {
+		if (!block || offset < block.start || offset + length > block.start + block.bytes.length) {
+			const start = offset - (offset % BLOCK);
+			const size = Math.min(total - start, Math.max(BLOCK, offset + length - start));
+			const bytes = await read(start, size);
+			if (bytes.length !== size) { throw new Error('Short TIFF directory read'); }
+			block = { start, bytes };
+		}
+		return block.bytes.subarray(offset - block.start, offset - block.start + length);
+	});
+}
+
+async function packDirectories(
+	total: number,
+	read: (offset: number, length: number) => Promise<Uint8Array>,
+): Promise<Uint8Array | null> {
 	if (total < 16) { return null; }
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	const order = view.getUint16(0);
+	const head = (await read(0, 16)).slice();
+	const headView = new DataView(head.buffer);
+	const order = headView.getUint16(0);
 	if (order !== 0x4949 && order !== 0x4d4d) { return null; }
 	const little = order === 0x4949;
-	const version = view.getUint16(2, little);
+	const version = headView.getUint16(2, little);
 	const big = version === 43;
 	if (!big && version !== 42) { return null; }
 	const header = big ? 16 : 8;
 	const countBytes = big ? 8 : 2;
 	const entryBytes = big ? 20 : 12;
 	const valueBytes = big ? 8 : 4;
-	const readOffset = (at: number): number => {
+	const readOffsetIn = (view: DataView, at: number): number => {
 		if (!big) { return view.getUint32(at, little); }
 		const value = view.getBigUint64(at, little);
 		return value > BigInt(Number.MAX_SAFE_INTEGER) ? Number.POSITIVE_INFINITY : Number(value);
@@ -172,38 +203,42 @@ export function tiffDirectoriesImage(bytes: Uint8Array): Uint8Array | null {
 	const align = (value: number) => (value + 7) & ~7;
 
 	// Walk the chain once: each directory, and each value it points at.
-	const directories: { offset: number; length: number; values: { pointer: number; start: number; length: number }[] }[] = [];
+	const directories: { bytes: Uint8Array; values: { pointer: number; bytes: Uint8Array }[] }[] = [];
 	const seen = new Set<number>();
 	let packed = header;
-	for (let offset = readOffset(big ? 8 : 4); offset !== 0;) {
+	for (let offset = readOffsetIn(headView, big ? 8 : 4); offset !== 0;) {
 		if (!Number.isFinite(offset) || offset < header || offset + countBytes > total || seen.has(offset)
 			|| directories.length >= DIRECTORIES_MAX_PAGES) { return null; }
 		seen.add(offset);
-		const entries = big ? readOffset(offset) : view.getUint16(offset, little);
+		const countView = new DataView((await read(offset, countBytes)).slice().buffer);
+		const entries = big ? readOffsetIn(countView, 0) : countView.getUint16(0, little);
 		if (!Number.isFinite(entries) || entries === 0 || entries > 4096) { return null; }
 		const length = countBytes + entries * entryBytes + valueBytes;
 		if (offset + length > total) { return null; }
+		const directory = (await read(offset, length)).slice();
+		const view = new DataView(directory.buffer);
 		const values = [];
 		for (let index = 0; index < entries; index++) {
-			const entry = offset + countBytes + index * entryBytes;
+			const entry = countBytes + index * entryBytes;
 			const tag = view.getUint16(entry, little);
 			const type = view.getUint16(entry + 2, little);
-			const count = big ? readOffset(entry + 4) : view.getUint32(entry + 4, little);
+			const count = big ? readOffsetIn(view, entry + 4) : view.getUint32(entry + 4, little);
 			const typeBytes = TYPE_BYTES[type] || 0;
 			if (!typeBytes || !Number.isFinite(count) || DIRECTORY_TAGS.has(tag) || type === 13 || type === 18) { return null; }
 			const size = count * typeBytes;
 			if (size > valueBytes) {
 				const pointer = entry + (big ? 12 : 8);
-				const start = readOffset(pointer);
+				const start = readOffsetIn(view, pointer);
 				if (!Number.isFinite(start) || start + size > total) { return null; }
-				values.push({ pointer, start, length: size });
 				packed += align(size);
+				if (packed > DIRECTORIES_IMAGE_MAX_BYTES) { return null; }
+				values.push({ pointer, bytes: (await read(start, size)).slice() });
 			}
 		}
-		directories.push({ offset, length, values });
+		directories.push({ bytes: directory, values });
 		packed += align(length);
 		if (packed > DIRECTORIES_IMAGE_MAX_BYTES) { return null; }
-		offset = readOffset(offset + length - valueBytes);
+		offset = readOffsetIn(view, length - valueBytes);
 	}
 	if (directories.length < 2 || packed > total / 2) { return null; }
 
@@ -213,23 +248,23 @@ export function tiffDirectoriesImage(bytes: Uint8Array): Uint8Array | null {
 		if (big) { out.setBigUint64(at, BigInt(value), little); }
 		else { out.setUint32(at, value, little); }
 	};
-	result.set(bytes.subarray(0, header));
+	result.set(head.subarray(0, header));
 	// Directories first, so each next-IFD link can name where the next one lands.
 	const placed: number[] = [];
 	let cursor = header;
 	for (const directory of directories) {
 		placed.push(cursor);
-		result.set(bytes.subarray(directory.offset, directory.offset + directory.length), cursor);
-		cursor += align(directory.length);
+		result.set(directory.bytes, cursor);
+		cursor += align(directory.bytes.length);
 	}
 	writeOffset(big ? 8 : 4, placed[0]);
 	directories.forEach((directory, index) => {
 		const at = placed[index];
-		writeOffset(at + directory.length - valueBytes, index + 1 < placed.length ? placed[index + 1] : 0);
+		writeOffset(at + directory.bytes.length - valueBytes, index + 1 < placed.length ? placed[index + 1] : 0);
 		for (const value of directory.values) {
-			result.set(bytes.subarray(value.start, value.start + value.length), cursor);
-			writeOffset(at + (value.pointer - directory.offset), cursor);
-			cursor += align(value.length);
+			result.set(value.bytes, cursor);
+			writeOffset(at + value.pointer, cursor);
+			cursor += align(value.bytes.length);
 		}
 	});
 	return result;
