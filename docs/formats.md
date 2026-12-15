@@ -357,7 +357,9 @@ reports grey, grey and alpha, RGB or RGBA from its header. WebP, AVIF, BMP and
 ICO report RGB, or RGBA when any pixel is transparent; the browser does not say
 whether they were grey. A 16-bit PNG `tRNS` key is not applied; such pixels
 report their stored RGB. The alpha byte of a 32-bit BMP without a bitfield
-header is reserved by the format, and the browser shows those images opaque.
+header is reserved by the format, and the browser shows those images opaque. JPEG, PNG and
+WebP are shown in the orientation their Exif data asks for (the browser turns
+JPEG and PNG; the viewer turns WebP, which the browser leaves as stored).
 
 ### How the decoder is packaged
 
