@@ -216,6 +216,32 @@ for (const entry of FIXTURES) {
   }
 }
 
+// JPEG XR headers whose declared size the file cannot back: the decoder
+// used to allocate the pixel buffer, and then four times as much again for
+// float samples, infallibly, so wasm32 trapped on "capacity overflow". The
+// first asks for 4.3 GB up front; the second fits its 1.4 GB pixel buffer
+// and must fail on the float copy instead. Only traps are judged here: the
+// second legitimately grows memory while it decodes.
+for (const [relative, at, patch] of [
+  ["standalone_f32.jxr", 146, [0x80, 0x80, 0x80, 0x80]],
+  ["standalone_rgb8.jxr", 145, [0x60, 0x72, 0x49, 0x3c]],
+]) {
+  const wasm = await loadWasm("codec");
+  const bytes = new Uint8Array(
+    fs.readFileSync(path.join(root, "test-samples", relative)),
+  );
+  bytes.set(patch, at);
+  inputs += 1;
+  try {
+    free(wasm.decode_jpegxr_fast(bytes));
+    problems.push(`${relative} with a damaged size decoded`);
+  } catch (error) {
+    if (error instanceof WebAssembly.RuntimeError) {
+      problems.push(`${relative} with a damaged size: trap (${error.message})`);
+    }
+  }
+}
+
 assert.deepStrictEqual(problems, []);
 console.log(
   `✅ Malformed inputs: ${inputs} mutated files across ${FIXTURES.length} fixtures decoded or failed cleanly`,
