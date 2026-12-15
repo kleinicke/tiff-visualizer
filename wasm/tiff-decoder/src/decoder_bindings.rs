@@ -1300,6 +1300,12 @@ impl PsdCompositePlanJs {
     pub fn grayscale(&self) -> bool {
         self.inner.grayscale
     }
+    /// Lab samples, converted to sRGB by the row decoder.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn lab(&self) -> bool {
+        self.inner.lab
+    }
     #[wasm_bindgen(getter)]
     #[must_use]
     pub fn global_alpha(&self) -> bool {
@@ -1354,6 +1360,7 @@ pub fn decode_psd_composite_rows(
     compression: u32,
     global_alpha: bool,
     grayscale: bool,
+    lab: bool,
 ) -> Result<Vec<u8>, JsValue> {
     let layout = core::PsdRowLayout {
         width: width as usize,
@@ -1361,8 +1368,23 @@ pub fn decode_psd_composite_rows(
         compression,
         global_alpha,
         grayscale,
+        lab,
     };
     core::decode_psd_composite_rows(blob, counts, rows, &layout)
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// The whole composite of an 8-bit PSD/PSB as RGBA bytes (its size from
+/// `psd_composite_plan`): the path for Lab, duotone and multichannel
+/// documents, which ag-psd refuses.
+///
+/// # Errors
+///
+/// The document is not one `psd_composite_plan` accepts, or a row is damaged.
+#[wasm_bindgen]
+pub fn decode_psd_composite(data: &[u8]) -> Result<Vec<u8>, JsValue> {
+    core::decode_psd_composite(data)
+        .map(|(_, _, rgba)| rgba)
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 

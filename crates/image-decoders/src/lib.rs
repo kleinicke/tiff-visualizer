@@ -2040,6 +2040,17 @@ pub fn decode_psd_composite_rows(
     formats::psd::decode_psd_composite_rows(blob, counts, rows as usize, layout)
 }
 
+/// The whole composite of an 8-bit PSD/PSB as RGBA (width, height, bytes),
+/// including the Lab, duotone and multichannel modes ag-psd refuses.
+///
+/// # Errors
+///
+/// What [`psd_composite_plan`] or [`decode_psd_composite_rows`] refuses.
+#[cfg(feature = "psd")]
+pub fn decode_psd_composite(data: &[u8]) -> Result<(u32, u32, Vec<u8>), DecodeError> {
+    formats::psd::decode_psd_composite(data)
+}
+
 /// Decode a Portable Float Map (PFM). `top_down` requests a vertical flip so
 /// row 0 of the output is the PFM file's last (topmost, in image space) row —
 /// the worker always passes `true` to match the existing TS parser's

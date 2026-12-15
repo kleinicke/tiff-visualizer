@@ -1805,6 +1805,14 @@ export class PsdCompositePlanJs {
         return ret >>> 0;
     }
     /**
+     * Lab samples, converted to sRGB by the row decoder.
+     * @returns {boolean}
+     */
+    get lab() {
+        const ret = wasm.psdcompositeplanjs_lab(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {Uint32Array}
      */
     get row_counts() {
@@ -4801,6 +4809,29 @@ export function decode_ppm_fast(data) {
 }
 
 /**
+ * The whole composite of an 8-bit PSD/PSB as RGBA bytes (its size from
+ * `psd_composite_plan`): the path for Lab, duotone and multichannel
+ * documents, which ag-psd refuses.
+ *
+ * # Errors
+ *
+ * The document is not one `psd_composite_plan` accepts, or a row is damaged.
+ * @param {Uint8Array | number[]} data
+ * @returns {Uint8Array}
+ */
+export function decode_psd_composite(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_psd_composite(ptr0, len0);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v2;
+}
+
+/**
  * # Errors
  *
  * Counts that do not match the blob, or a row that does not fill the width.
@@ -4812,14 +4843,16 @@ export function decode_ppm_fast(data) {
  * @param {number} compression
  * @param {boolean} global_alpha
  * @param {boolean} grayscale
+ * @param {boolean} lab
  * @returns {Uint8Array}
  */
-export function decode_psd_composite_rows(blob, counts, width, rows, targets, compression, global_alpha, grayscale) {
+export function decode_psd_composite_rows(blob, counts, width, rows, targets, compression, global_alpha, grayscale, lab) {
     const val4 = +width;
     const val5 = +rows;
     const val6 = +compression;
     const val7 = +global_alpha;
     const val8 = +grayscale;
+    const val9 = +lab;
     let ptr0, len0, ptr1, len1, ptr2, len2;
     try {
         ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
@@ -4834,13 +4867,13 @@ export function decode_psd_composite_rows(blob, counts, width, rows, targets, co
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_psd_composite_rows(ptr0, len0, ptr1, len1, val4, val5, ptr2, len2, val6, val7, val8);
+    const ret = wasm.decode_psd_composite_rows(ptr0, len0, ptr1, len1, val4, val5, ptr2, len2, val6, val7, val8, val9);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
-    var v9 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    var v10 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v9;
+    return v10;
 }
 
 /**

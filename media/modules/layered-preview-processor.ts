@@ -75,11 +75,23 @@ export class LayeredPreviewProcessor {
 			decoded = parallel.decoded;
 			buffer = parallel.buffer;
 		}
-		decoded ??= await DecodeWorkerClient.decodeWithFallback(
-			this.decodeWorker, format, buffer, src, signal,
-			(localBuffer, options) => decodeLayeredLocally(format, localBuffer, options),
-			splitLayeredDecode ? { previewOnly: true } : {},
-		);
+		let layersUnavailable = false;
+		if (!decoded) {
+			try {
+				decoded = await DecodeWorkerClient.decodeWithFallback(
+					this.decodeWorker, format, buffer.byteLength ? buffer : await DecodeWorkerClient.fetchArrayBuffer(src, signal, format), src, signal,
+					(localBuffer, options) => decodeLayeredLocally(format, localBuffer, options),
+					splitLayeredDecode ? { previewOnly: true } : {},
+				);
+			} catch (error) {
+				// ag-psd refuses Lab, duotone and multichannel documents outright;
+				// their composite still decodes in Rust, without layers.
+				const unsupportedMode = (format === 'psd' || format === 'psb') && /Color mode not supported/i.test(String((error as Error)?.message ?? error));
+				if (!unsupportedMode) { throw error; }
+				decoded = await this._decodePsdCompositeOnly(src, format, signal, String((error as Error)?.message ?? error));
+				layersUnavailable = true;
+			}
+		}
 		this._cachedStats = undefined;
 		this._lastRaw = decoded;
 		this.previewMode = 'integrated';
@@ -88,7 +100,7 @@ export class LayeredPreviewProcessor {
 		this._postFormatInfo(decoded);
 		// A buffer still attached here (the PSD path keeps it) saves reading the
 		// whole document again for its layers.
-		if (splitLayeredDecode) { this._startDeferredLayerDecode(src, format, signal, buffer.byteLength ? buffer : undefined); }
+		if (splitLayeredDecode && !layersUnavailable) { this._startDeferredLayerDecode(src, format, signal, buffer.byteLength ? buffer : undefined); }
 		const canvas = document.createElement('canvas');
 		canvas.width = decoded.width;
 		canvas.height = decoded.height;
@@ -142,6 +154,48 @@ export class LayeredPreviewProcessor {
 		// The worker took the bytes and did not hand them back.
 		if (!buffer.byteLength) { buffer = await DecodeWorkerClient.fetchArrayBuffer(src, signal, format); }
 		return { decoded: null, buffer };
+	}
+
+	/**
+	 * The composite alone of a PSD/PSB whose colour mode ag-psd refuses (Lab,
+	 * duotone, multichannel), decoded in Rust; Lab is converted to sRGB.
+	 */
+	private async _decodePsdCompositeOnly(
+		src: string,
+		format: LayeredDocumentFormat,
+		signal: AbortSignal | undefined,
+		reason: string,
+	): Promise<DecodedLayeredPreview> {
+		const wrapper = await import('./tiff-wasm-wrapper.js');
+		const wasm: any = wrapper.getWasmModuleSync() || await wrapper.getWasmModule();
+		const bytes = new Uint8Array(await DecodeWorkerClient.fetchArrayBuffer(src, signal, format));
+		if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+		if (typeof wasm?.decode_psd_composite !== 'function') { throw new Error(reason); }
+		const plan = wasm.psd_composite_plan(bytes);
+		const { width, height } = plan as { width: number; height: number };
+		const lab = plan.lab === true;
+		const gray = plan.grayscale === true;
+		plan.free?.();
+		const data = new Uint8ClampedArray(wasm.decode_psd_composite(bytes));
+		const colorMode = lab ? 'Lab' : gray ? 'Duotone / multichannel (first channel)' : 'RGB';
+		const warnings = [
+			lab
+				? 'Lab composite converted to sRGB without the embedded profile; editable layers are unavailable for this colour mode'
+				: 'Shown as the first channel in gray; editable layers are unavailable for this colour mode',
+		];
+		const psb = format === 'psb';
+		return {
+			width, height, channels: 4, bitDepth: 8, sampleFormat: 1, data,
+			formatLabel: `${psb ? 'Photoshop PSB' : 'Photoshop PSD'} composite`,
+			formatType: format,
+			document: {
+				format, width, height, bitDepth: 8, colorMode,
+				previewKind: 'integrated', previewIsAuthoritative: true,
+				previewWidth: width, previewHeight: height,
+				layerCount: 0, root: [], warnings,
+			},
+			metadata: { colorMode, bitDepth: 8, layerCount: 0, previewAuthoritative: true, decoder: 'rust-psd-composite' },
+		};
 	}
 
 	private _startDeferredLayerDecode(
