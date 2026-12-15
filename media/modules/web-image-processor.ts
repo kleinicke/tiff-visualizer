@@ -5,6 +5,8 @@ import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './norm
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { decodeBmp24 } from './bmp-fast.js';
+import { findWebpExifBlob } from './tiff-tag-utils.js';
+import { extractExifTagsFromBlob } from './tiff-wasm-wrapper.js';
 import type { Stats } from './types.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
@@ -80,6 +82,10 @@ export class WebImageProcessor {
             const direct = await this._loadBmpDirect(src);
             if (direct) return direct;
         }
+        // Chromium applies Exif orientation to JPEG and PNG but not to WebP,
+        // so a WebP photo from a rotated camera showed sideways. Read its
+        // orientation alongside the decode and draw it upright ourselves.
+        const orientation = formatType === 'webp' ? this._webpOrientation(src) : Promise.resolve(1);
         const bootstrapImage = bootstrapImageFor(src);
         const image = bootstrapImage || new Image();
         const canvas = document.createElement('canvas');
@@ -88,10 +94,15 @@ export class WebImageProcessor {
 
         return new Promise((resolve, reject) => {
             let settled = false;
-            const onLoad = () => {
+            const onLoad = async () => {
                 if (settled) return;
                 settled = true;
                 try {
+                    const turn = await orientation;
+                    if (turn > 1) {
+                        resolve(await this._loadOriented(src, turn, canvas, ctx, formatName, formatType));
+                        return;
+                    }
                     canvas.width = image.naturalWidth;
                     canvas.height = image.naturalHeight;
                     ctx.drawImage(image, 0, 0);
@@ -145,14 +156,68 @@ export class WebImageProcessor {
                 ));
             };
 
-            image.addEventListener('load', onLoad, { once: true });
+            image.addEventListener('load', () => void onLoad(), { once: true });
             image.addEventListener('error', onError, { once: true });
             if (bootstrapImage?.complete) {
-                queueMicrotask(() => bootstrapImage.naturalWidth > 0 ? onLoad() : onError());
+                queueMicrotask(() => bootstrapImage.naturalWidth > 0 ? void onLoad() : onError());
             } else if (!bootstrapImage) {
                 image.src = src;
             }
         });
+    }
+
+    /** The Exif orientation (1-8) of a WebP file, 1 when it has none. */
+    async _webpOrientation(src: string): Promise<number> {
+        try {
+            const bytes = new Uint8Array(await DecodeWorkerClient.fetchArrayBuffer(src, this.loadSignal, 'webp'));
+            const blob = findWebpExifBlob(bytes);
+            if (!blob) return 1;
+            const entry = (await extractExifTagsFromBlob(blob))
+                .find(tag => tag.tag === 274 || tag.name === 'Orientation');
+            const value = parseInt(String(entry?.value ?? '1'), 10);
+            return value >= 1 && value <= 8 ? value : 1;
+        } catch {
+            return 1;
+        }
+    }
+
+    /**
+     * Decode without the browser's own orientation handling and draw the
+     * pixels the way Exif `orientation` says the image is meant to be seen.
+     */
+    async _loadOriented(src: string, orientation: number, canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D,
+        formatName: string, formatType: string): Promise<{ canvas: HTMLCanvasElement; imageData: ImageData }> {
+        const buffer = await DecodeWorkerClient.fetchArrayBuffer(src, this.loadSignal, formatType);
+        const bitmap = await createImageBitmap(new Blob([buffer], { type: `image/${formatType}` }), { imageOrientation: 'none' });
+        const { width: w, height: h } = bitmap;
+        const swap = orientation >= 5;
+        canvas.width = swap ? h : w;
+        canvas.height = swap ? w : h;
+        // Exif orientations 2-8 as canvas transforms of the stored w x h image.
+        const transforms: Record<number, [number, number, number, number, number, number]> = {
+            2: [-1, 0, 0, 1, w, 0], 3: [-1, 0, 0, -1, w, h], 4: [1, 0, 0, -1, 0, h],
+            5: [0, 1, 1, 0, 0, 0], 6: [0, 1, -1, 0, h, 0], 7: [0, -1, -1, 0, h, w], 8: [0, -1, 1, 0, 0, w],
+        };
+        ctx.setTransform(...transforms[orientation]);
+        ctx.drawImage(bitmap, 0, 0);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        bitmap.close();
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        let hasAlpha = false;
+        for (let i = 3; i < imageData.data.length; i += 4) {
+            if (imageData.data[i] < 255) { hasAlpha = true; break; }
+        }
+        this._lastRaw = {
+            width: canvas.width,
+            height: canvas.height,
+            data: imageData.data,
+            channels: 4,
+            bitDepth: 8,
+            maxValue: 255,
+            hasAlpha,
+            originalImageData: imageData,
+        };
+        return this._finishDecoded(canvas, hasAlpha, formatName, formatType);
     }
 
     async _loadBmpDirect(src: string): Promise<{ canvas: HTMLCanvasElement; imageData: ImageData | null } | null> {

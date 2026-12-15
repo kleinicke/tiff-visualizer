@@ -224,6 +224,32 @@ export function findJpegExifBlob(bytes: Uint8Array): Uint8Array | null {
 	return null;
 }
 
+/**
+ * The Exif payload of a WebP file's `EXIF` chunk, without the optional
+ * "Exif\0\0" prefix some writers add, or null. Only extended (VP8X) files
+ * can carry one, and their header flags say whether they do.
+ */
+export function findWebpExifBlob(bytes: Uint8Array): Uint8Array | null {
+	if (!(bytes instanceof Uint8Array) || bytes.length < 30) { return null; }
+	const tag = (at: number) => String.fromCharCode(bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]);
+	if (tag(0) !== 'RIFF' || tag(8) !== 'WEBP' || tag(12) !== 'VP8X') { return null; }
+	if ((bytes[20] & 0x08) === 0) { return null; } // VP8X flags: no Exif metadata
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	let offset = 12;
+	while (offset + 8 <= bytes.length) {
+		const size = view.getUint32(offset + 4, true);
+		const start = offset + 8;
+		const end = start + size;
+		if (end > bytes.length) { break; }
+		if (tag(offset) === 'EXIF') {
+			const hasPrefix = size >= 6 && tag(start) === 'Exif' && bytes[start + 4] === 0 && bytes[start + 5] === 0;
+			return bytes.subarray(hasPrefix ? start + 6 : start, end);
+		}
+		offset = end + (size & 1); // chunks are padded to an even length
+	}
+	return null;
+}
+
 function latin1Decode(bytes: Uint8Array): string {
 	let s = '';
 	for (let i = 0; i < bytes.length; i++) { s += String.fromCharCode(bytes[i]); }
