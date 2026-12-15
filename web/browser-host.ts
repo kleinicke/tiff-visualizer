@@ -22,7 +22,7 @@ import {
   findDatasetPlane,
   type BrowserDatasetManifest,
 } from './browser-dataset.js';
-import { normalizeRemoteImageUrl } from '../src/util/remoteImageUrl.js';
+import { describeRemoteImageUrlProblem, normalizeRemoteImageUrl } from '../src/util/remoteImageUrl.js';
 import { buildDicomManifest, parseDicomImageHeader, type DicomFolderImage } from '../src/util/dicomManifest.js';
 import { normalizeUrlHistory, rememberUrl, UrlHistoryCursor } from '../src/util/urlHistory.js';
 import {
@@ -234,7 +234,15 @@ function showToast(message: string): void {
   toast.className = 'web-toast';
   toast.textContent = message;
   region.appendChild(toast);
-  window.setTimeout(() => toast.remove(), 4200);
+  // Long messages (what went wrong and what to do) need longer than a status line.
+  window.setTimeout(() => toast.remove(), Math.max(4200, message.length * 70));
+}
+
+/** A 0-byte file has nothing to decode; say which one instead of opening an error tab. */
+function emptyFilesMessage(names: string[]): string {
+  if (names.length === 1) return `${names[0]} is empty (0 bytes), so there is nothing to display.`;
+  const listed = names.slice(0, 3).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '');
+  return `${names.length} files are empty (0 bytes) and were skipped: ${listed}.`;
 }
 
 function renderLoadingLog(): void {
@@ -338,7 +346,13 @@ function syncStatusBar(): void {
     bytes.textContent = entry ? (entry.size === null ? 'Remote' : formatBytes(entry.size)) : '—';
   }
   if (zoom) zoom.textContent = currentZoom === 'fit' ? 'Whole Image' : `${Math.round(currentZoom * 100)}%`;
-  if (normalization) normalization.textContent = normalizationLabel();
+  if (normalization) {
+    normalization.textContent = normalizationLabel();
+    const mode = currentSettings.normalization.autoNormalize ? 'Auto-normalize: the image minimum and maximum fill the display range'
+      : currentSettings.normalization.gammaMode ? 'Gamma and exposure mode: the complete sample range is displayed'
+      : 'Manual display range';
+    normalization.title = `${mode}. Click to change normalization settings.`;
+  }
   if (gamma) {
     gamma.textContent = `γ: ${currentSettings.gamma.in.toFixed(1)}→${currentSettings.gamma.out.toFixed(1)}`;
     gamma.hidden = !currentSettings.normalization.gammaMode;
@@ -513,7 +527,8 @@ function openControlPopover(kind: ControlPopoverKind): void {
       closeControlPopover();
     };
   }
-  controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, submit } }));
+  controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, submit,
+    step: (direction: 'zoomIn' | 'zoomOut') => sendToViewer({ type: direction }) } }));
   popover.hidden = false;
   (content.querySelector('input, select') as HTMLElement | null)?.focus();
 }
@@ -528,6 +543,12 @@ function downloadBytes(fileName: string, bytes: Uint8Array, type = 'application/
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** "scan.tif" exports as "scan-export.png", so several exports stay tellable apart in Downloads. */
+function exportFileName(sourceName: string | undefined, format: unknown): string {
+  const stem = (sourceName || '').split(/[\\/]/).pop()!.replace(/\.[^.]+$/, '').trim();
+  return `${stem || 'scientific-image'}-export.${typeof format === 'string' && format ? format : 'bin'}`;
 }
 
 function bytesFromBase64(value: string): Uint8Array {
@@ -690,8 +711,10 @@ function updateSourceUrl(source?: string): void {
 
 async function openFiles(selected: File[], sourceUrl?: string): Promise<void> {
   const nextFiles = selected.filter(file => file.size > 0);
+  const emptyNames = selected.filter(file => file.size === 0).map(file => file.name);
+  if (emptyNames.length > 0) showToast(emptyFilesMessage(emptyNames));
   if (nextFiles.length === 0) {
-    showToast('No readable files were selected.');
+    if (emptyNames.length === 0) showToast('No files were selected.');
     return;
   }
   const detected = await Promise.all(nextFiles.map(async file => {
@@ -1032,10 +1055,11 @@ function pickDicomFolder(): void {
  */
 async function openUrl(rawUrl: string): Promise<void> {
   const trimmed = normalizeRemoteImageUrl(rawUrl);
-  if (!trimmed) return;
+  const problem = describeRemoteImageUrlProblem(trimmed);
+  if (problem) { showToast(problem); return; }
   // Accept what people actually paste: a full link, a bare host and path
   // (which every browser address bar treats as https), or a path on this host.
-  const candidate = /^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('.')
+  const candidate = /^[a-z][a-z0-9+.-]*:(?!\d)/i.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('.')
     ? trimmed
     : `https://${trimmed}`;
   let parsed: URL;
@@ -1100,9 +1124,15 @@ async function openUrl(rawUrl: string): Promise<void> {
       showToast(`${name}: the server answered ${response.status} ${response.statusText}.`);
       return;
     }
+    // A link to the page that shows an image is a common paste; its HTML would
+    // otherwise open as a tab that only says ".html is not an image format".
+    if (!detected && /^text\/html\b/i.test(response.headers.get('content-type') || '')) {
+      showToast(`${name} is a web page, not an image file. Use the direct link to the file (it usually ends in .tif, .png or similar).`);
+      return;
+    }
     const blob = await response.blob();
     if (blob.size === 0) {
-      showToast(`${name} is empty.`);
+      showToast(`${name} is empty (0 bytes), so there is nothing to display.`);
       return;
     }
     const downloadName = detected ? filenameForDetectedFormat(name, detected) : name;
@@ -1112,7 +1142,7 @@ async function openUrl(rawUrl: string): Promise<void> {
     // detail — the browser deliberately withholds the reason — so this message
     // has to cover the whole class rather than report what happened.
     console.warn('[WebHost] URL open failed', error);
-    showToast(`Could not read ${name}. The host may not allow other sites to read its files; `
+    showToast(`Could not read ${name}. The address may be wrong or unreachable, or the host may not allow other sites to read its files; `
       + 'downloading the file and opening it here always works.');
   }
 }
@@ -1236,6 +1266,20 @@ function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatI
   syncStatusBar();
 }
 
+/** The viewer's colormaps (media/modules/colormaps.ts), as the extension's picker lists them. */
+const COLORMAP_CHOICES = ['viridis', 'plasma', 'inferno', 'magma', 'jet', 'hot', 'cool', 'turbo', 'gray'];
+
+/** A typed colormap name, or null after saying why it cannot be used. An
+ *  unknown name used to be stored as the active colormap and drew nothing. */
+function chooseColormap(answer: string | null, allowNone: boolean): string | null {
+  if (answer === null) return null;
+  const name = answer.trim().toLowerCase();
+  if (!name) return null;
+  if (COLORMAP_CHOICES.includes(name) || (allowNone && name === 'none')) return name;
+  showToast(`"${answer.trim()}" is not a colormap. Choose one of: ${COLORMAP_CHOICES.join(', ')}${allowNone ? ', or none' : ''}.`);
+  return null;
+}
+
 function executeCommand(command: string): void {
   const directMessages: Record<string, HostToViewerMessage> = {
     'tiffVisualizer.copyImage': { type: 'copyImage' },
@@ -1294,13 +1338,14 @@ function executeCommand(command: string): void {
     currentSettings.rgbAs24BitGrayscale = !currentSettings.rgbAs24BitGrayscale;
     sendCurrentSettings('browser-rgb24-mode');
   } else if (command === 'tiffVisualizer.applyColormap') {
-    const colormap = window.prompt('Colormap: viridis, plasma, inferno, magma, turbo, jet, gray', currentSettings.displayColormap || 'viridis');
+    const active = currentSettings.displayColormap && currentSettings.displayColormap !== 'none' ? currentSettings.displayColormap : 'viridis';
+    const colormap = chooseColormap(window.prompt(`Colormap: ${COLORMAP_CHOICES.join(', ')}, or none to remove it`, active), true);
     if (colormap) {
-      currentSettings.displayColormap = colormap.trim();
-      sendToViewer({ type: 'setDisplayColormap', colormap: currentSettings.displayColormap });
+      currentSettings.displayColormap = colormap;
+      sendToViewer({ type: 'setDisplayColormap', colormap });
     }
   } else if (command === 'tiffVisualizer.convertColormapToFloat') {
-    const colormap = window.prompt('Colormap used by the image: viridis, plasma, inferno, magma, jet, hot, cool, turbo, gray', 'viridis');
+    const colormap = chooseColormap(window.prompt(`Colormap used by the image: ${COLORMAP_CHOICES.join(', ')}`, 'viridis'), false);
     if (!colormap) return;
     const minimum = window.prompt('Minimum decoded value', '0');
     if (minimum === null) return;
@@ -1314,7 +1359,7 @@ function executeCommand(command: string): void {
     }
     const logarithmic = window.confirm('Use logarithmic value mapping? Select Cancel for linear mapping.');
     const inverted = window.confirm('Invert the colormap direction? Select Cancel for normal direction.');
-    sendToViewer({ type: 'convertColormapToFloat', colormap: colormap.trim(), min, max, logarithmic, inverted });
+    sendToViewer({ type: 'convertColormapToFloat', colormap, min, max, logarithmic, inverted });
   } else if (command === 'tiffVisualizer.toggleScrollToZoom') {
     const enabled = !readScrollToZoom();
     try { localStorage.setItem(STORAGE_SCROLL_TO_ZOOM, String(enabled)); } catch { /* storage unavailable */ }
@@ -1449,7 +1494,7 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
     }
     case 'didExportLayerDocument':
       if (message.error) showToast(String(message.error));
-      else if (message.payload) downloadBytes(`scientific-image-export.${message.format || 'bin'}`, bytesFromBase64(message.payload));
+      else if (message.payload) downloadBytes(exportFileName(files[fileIndex]?.name, message.format), bytesFromBase64(message.payload));
       break;
     case 'measureSaveText':
       downloadBytes(String(message.fileName || 'results.csv'), new TextEncoder().encode(String(message.content || '')), 'text/plain;charset=utf-8');
@@ -1616,6 +1661,30 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
   });
+  // Options and Layers act on a displayed image. On the error view they would
+  // open a menu of entries that do nothing, so they step aside and say why.
+  const imageOnlyStatus = Array.from(document.querySelectorAll<HTMLButtonElement>('#web-status-options, #web-status-layers'));
+  const imageOnlyTitles = imageOnlyStatus.map(button => button.title);
+  const syncErrorState = () => {
+    const failed = document.body.classList.contains('error');
+    imageOnlyStatus.forEach((button, index) => {
+      if (button.disabled === failed) return;
+      button.disabled = failed;
+      button.title = failed ? 'Not available: this image could not be opened' : imageOnlyTitles[index];
+    });
+  };
+  new MutationObserver(syncErrorState).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  syncErrorState();
+  document.querySelector('[data-web-action="copy-load-error"]')?.addEventListener('click', async () => {
+    const message = document.querySelector('.image-load-error p')?.textContent?.trim() || '';
+    const name = files[fileIndex]?.name;
+    try {
+      await navigator.clipboard.writeText(name ? `${name}: ${message}` : message);
+      showToast('Error message copied.');
+    } catch {
+      showToast('The browser could not copy the message. Select the text and copy it instead.');
+    }
+  });
   document.querySelectorAll('[data-web-command]').forEach(button => {
     button.addEventListener('click', () => {
       executeCommand((button as HTMLElement).dataset.webCommand || '');
@@ -1636,6 +1705,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.querySelector('[data-web-action="theme"]')?.addEventListener('click', () => {
     applyTheme(document.documentElement.classList.contains('web-light') ? 'dark' : 'light');
     moreMenu.hidden = true;
+    moreButton.setAttribute('aria-expanded', 'false');
   });
   document.querySelector('[data-web-action="loading-log"]')?.addEventListener('click', () => {
     setLoadingLogOpen(true);
@@ -1668,6 +1738,15 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
   document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && moreMenu && !moreMenu.hidden) {
+      // Focus goes back to the button that opened the menu, or it would be
+      // left on an item that is no longer shown.
+      const focusWasInside = moreMenu.contains(document.activeElement);
+      moreMenu.hidden = true;
+      moreButton.setAttribute('aria-expanded', 'false');
+      if (focusWasInside || document.activeElement === document.body) moreButton.focus();
+      return;
+    }
     if (event.key === 'Escape' && !controlPopover.hidden) closeControlPopover();
     if (event.key === 'Escape' && logPanel && !logPanel.hidden) setLoadingLogOpen(false);
     else if (event.key === 'Escape' && closeCompare) closeCompare();

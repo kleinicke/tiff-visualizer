@@ -41,12 +41,19 @@ export function datasetAxisSignature(
 	return axes.map(axis => `${axis.key}:${axis.size}:${axis.label}`).join('|');
 }
 
+/**
+ * Double-clicking any range slider restores its default.
+ *
+ * Listens in the capture phase: every floating panel stops `dblclick` from
+ * bubbling (so it cannot reach the image's zoom gestures), which also kept a
+ * bubbling listener here from ever seeing the sliders inside those panels.
+ * Propagation is left alone so a slider's own `dblclick` handler still runs.
+ */
 export function installRangeDoubleClickReset(root: Document): void {
 	root.addEventListener('dblclick', event => {
 		const input = event.target instanceof HTMLInputElement && event.target.type === 'range' ? event.target : null;
-		if (!input) { return; }
+		if (!input || input.disabled) { return; }
 		event.preventDefault();
-		event.stopPropagation();
 		resetRangeToDefault(input);
-	});
+	}, true);
 }

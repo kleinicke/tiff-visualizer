@@ -15,7 +15,7 @@ test('home opens the overview while retaining image tabs', async ({ page }) => {
   await page.getByRole('link', { name: 'Scientific Image Visualizer home', exact: true }).click();
   await expect(page.locator('#web-empty-state')).toBeVisible();
   await expect(page.getByRole('tab')).toHaveCount(2);
-  await expect(page.locator('[role="tab"][aria-selected="true"]')).toHaveCount(0);
+  await expect(page.locator('#web-image-tabs [role="tab"][aria-selected="true"]')).toHaveCount(0);
   await expect(canvas).toHaveCount(0);
   expect(new URL(page.url()).searchParams.has('source')).toBe(false);
   await page.getByRole('tab', { name: 'house.tif', exact: true }).click();

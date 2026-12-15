@@ -9,7 +9,7 @@
   <div class="histogram-header" style:cursor="move">
     <div class="histogram-title">Histogram</div>
     <button class="histogram-button" title="Toggle Linear/Sqrt scale" onclick={e => host.toggleScaleMode(e.currentTarget)}>Sqrt Mode</button>
-    <button class="histogram-close" title="Close histogram" onclick={() => host.hide()}>×</button>
+    <button class="histogram-close" title="Close histogram" aria-label="Close histogram" onclick={() => host.hide()}>×</button>
   </div>
   <canvas class="histogram-canvas" width="300" height="150" bind:this={host.canvas} onmousemove={e => host.handleMouseMove(e)} onmouseleave={() => host.handleMouseLeave()}></canvas>
   <div class="histogram-labels">

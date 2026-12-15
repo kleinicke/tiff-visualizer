@@ -34,7 +34,7 @@
   <div class="metadata-panel-header">
     <div class="metadata-panel-title">Metadata</div>
     <button class="metadata-panel-button" title="Copy all metadata and statistics as JSON" onclick={copy}>{copyLabel}</button>
-    <button class="metadata-panel-close" title="Close metadata panel" onclick={$model.close}>×</button>
+    <button class="metadata-panel-close" title="Close metadata panel" aria-label="Close metadata panel" onclick={$model.close}>×</button>
   </div>
   <div class="metadata-panel-body">
     {#if $model.info}

@@ -526,7 +526,43 @@ function readAsciiLine(bytes: Uint8Array, state: { offset: number }): string {
 	return line;
 }
 
-function decodeKraPaintDevice(bytes: Uint8Array, width: number, height: number, expectedPixelSize: 1 | 4, defaultPixel?: Uint8Array): Uint8Array {
+/**
+ * How a Krita colour space stores a pixel. `order` lists the sample index of
+ * R, G, B and A (or gray and alpha). U8/U16 RGB is BGRA, float RGB is RGBA;
+ * samples are little-endian. Float spaces default to a linear profile.
+ */
+interface KraPixelFormat { id: string; bytes: 1 | 2 | 4; float: boolean; order: number[]; linear: boolean }
+
+const KRA_PIXEL_FORMATS: Record<string, KraPixelFormat> = {
+	RGBA: { id: 'RGBA', bytes: 1, float: false, order: [2, 1, 0, 3], linear: false },
+	RGBA16: { id: 'RGBA16', bytes: 2, float: false, order: [2, 1, 0, 3], linear: false },
+	RGBAF16: { id: 'RGBAF16', bytes: 2, float: true, order: [0, 1, 2, 3], linear: true },
+	RGBAF32: { id: 'RGBAF32', bytes: 4, float: true, order: [0, 1, 2, 3], linear: true },
+	GRAYA: { id: 'GRAYA', bytes: 1, float: false, order: [0, 1], linear: false },
+	GRAYAU16: { id: 'GRAYAU16', bytes: 2, float: false, order: [0, 1], linear: false },
+	GRAYAF16: { id: 'GRAYAF16', bytes: 2, float: true, order: [0, 1], linear: true },
+	GRAYAF32: { id: 'GRAYAF32', bytes: 4, float: true, order: [0, 1], linear: true },
+};
+/** Selections and transparency masks: one 8-bit sample. */
+const KRA_MASK_FORMAT: KraPixelFormat = { id: 'mask', bytes: 1, float: false, order: [0], linear: false };
+
+/** One stored sample as a display byte (alpha and masks stay linear). */
+function kraSampleByte(view: DataView, at: number, format: KraPixelFormat, colour: boolean): number {
+	let value: number;
+	if (format.bytes === 1) { return view.getUint8(at); }
+	if (format.float) { value = format.bytes === 2 ? halfBitsToFloat(view.getUint16(at, true)) : view.getFloat32(at, true); }
+	else { value = view.getUint16(at, true) / 65535; }
+	if (format.linear && colour && value > 0) { value = linearToSrgb(value); }
+	return Number.isFinite(value) ? Math.max(0, Math.min(255, Math.round(value * 255))) : 0;
+}
+
+/**
+ * A Krita paint device as 8-bit RGBA, or one byte per pixel for masks. Krita
+ * compresses a tile after splitting it into byte planes (every pixel's first
+ * byte, then every second byte, ...), but stores a tile it could not shrink as
+ * the plain interleaved pixels (KisTileCompressor2).
+ */
+function decodeKraPaintDevice(bytes: Uint8Array, width: number, height: number, format: KraPixelFormat, defaultPixel?: Uint8Array): Uint8Array {
 	const state = { offset: 0 };
 	const versionLine = readAsciiLine(bytes, state);
 	if (versionLine !== 'VERSION 2') { throw new Error(`Unsupported Krita tile stream: ${versionLine || 'missing version'}`); }
@@ -534,17 +570,34 @@ function decodeKraPaintDevice(bytes: Uint8Array, width: number, height: number, 
 	const tileHeight = Number(readAsciiLine(bytes, state).split(/\s+/)[1]);
 	const pixelSize = Number(readAsciiLine(bytes, state).split(/\s+/)[1]);
 	const tileCount = Number(readAsciiLine(bytes, state).split(/\s+/)[1]);
+	const expectedPixelSize = format.order.length * format.bytes;
 	if (tileWidth !== 64 || tileHeight !== 64 || pixelSize !== expectedPixelSize || !Number.isSafeInteger(tileCount) || tileCount < 0 || tileCount > 1_000_000) {
 		throw new Error(`Unsupported Krita tile geometry or pixel size (${tileWidth}x${tileHeight}, ${pixelSize} B)`);
 	}
-	const outputChannels = expectedPixelSize === 4 ? 4 : 1;
+	const mask = format.order.length === 1;
+	const outputChannels = mask ? 1 : 4;
+	const gray = format.order.length === 2;
+	const toOutput = (pixel: Uint8Array, at: number, output: Uint8Array, destination: number): void => {
+		const view = new DataView(pixel.buffer, pixel.byteOffset + at, expectedPixelSize);
+		if (mask) { output[destination] = kraSampleByte(view, 0, format, false); return; }
+		const order = format.order, size = format.bytes;
+		if (gray) {
+			const v = kraSampleByte(view, order[0] * size, format, true);
+			output[destination] = v; output[destination + 1] = v; output[destination + 2] = v;
+			output[destination + 3] = kraSampleByte(view, order[1] * size, format, false);
+			return;
+		}
+		output[destination] = kraSampleByte(view, order[0] * size, format, true);
+		output[destination + 1] = kraSampleByte(view, order[1] * size, format, true);
+		output[destination + 2] = kraSampleByte(view, order[2] * size, format, true);
+		output[destination + 3] = kraSampleByte(view, order[3] * size, format, false);
+	};
 	const output = new Uint8Array(width * height * outputChannels);
-	if (defaultPixel?.length) {
-		// Every pixel starts as the device's default (BGRA stored, RGBA out):
-		// written once, then doubled. Zero needs no writing.
-		const pixel = expectedPixelSize === 4
-			? [defaultPixel[2] || 0, defaultPixel[1] || 0, defaultPixel[0] || 0, defaultPixel[3] || 0]
-			: [defaultPixel[0] || 0];
+	if (defaultPixel && defaultPixel.length >= expectedPixelSize) {
+		// Every pixel starts as the device's default: written once, then
+		// doubled. Zero needs no writing.
+		const pixel = new Uint8Array(outputChannels);
+		toOutput(defaultPixel, 0, pixel, 0);
 		if (output.length && pixel.some(value => value)) {
 			output.set(pixel, 0);
 			for (let filled = pixel.length; filled < output.length; filled *= 2) {
@@ -552,7 +605,8 @@ function decodeKraPaintDevice(bytes: Uint8Array, width: number, height: number, 
 			}
 		}
 	}
-	const tileBytes = tileWidth * tileHeight * pixelSize;
+	const pixelCount = tileWidth * tileHeight, tileBytes = pixelCount * pixelSize;
+	const interleaved = new Uint8Array(tileBytes);
 	for (let tile = 0; tile < tileCount; tile++) {
 		const parts = readAsciiLine(bytes, state).split(',');
 		if (parts.length !== 4 || parts[2] !== 'LZF') { throw new Error('Invalid Krita tile header'); }
@@ -561,28 +615,35 @@ function decodeKraPaintDevice(bytes: Uint8Array, width: number, height: number, 
 			throw new Error('Invalid Krita tile payload size');
 		}
 		const payload = bytes.subarray(state.offset, state.offset + payloadSize); state.offset += payloadSize;
-		let planar: Uint8Array;
+		let pixels: Uint8Array;
 		if (payload[0] === 0) {
 			if (payload.length !== tileBytes + 1) { throw new Error('Invalid raw Krita tile size'); }
-			// Compression only changes how the tile bytes are encoded. Krita stores
-			// both raw and LZF tiles in channel-major planes (B, G, R, A for RGBA).
-			planar = payload.subarray(1);
+			pixels = payload.subarray(1);
 		} else if (payload[0] === 1) {
-			planar = decodeKraLzf(payload.subarray(1), tileBytes);
+			const planes = decodeKraLzf(payload.subarray(1), tileBytes);
+			if (pixelSize === 1) { pixels = planes; }
+			else {
+				for (let plane = 0; plane < pixelSize; plane++) {
+					const base = plane * pixelCount;
+					for (let pixel = 0, at = plane; pixel < pixelCount; pixel++, at += pixelSize) { interleaved[at] = planes[base + pixel]; }
+				}
+				pixels = interleaved;
+			}
 		} else { throw new Error(`Unsupported Krita tile compression flag: ${payload[0]}`); }
-		const planeSize = tileWidth * tileHeight;
 		// The tile's columns that land on the image, the same for every row.
 		const firstX = Math.max(0, -tileX), lastX = Math.min(tileWidth, width - tileX);
+		const fast = format === KRA_PIXEL_FORMATS.RGBA || format === KRA_MASK_FORMAT;
 		for (let y = 0; y < tileHeight; y++) {
 			const dy = tileY + y;
 			if (dy < 0 || dy >= height) { continue; }
 			for (let x = firstX; x < lastX; x++) {
-				const sourcePixel = y * tileWidth + x, destination = (dy * width + tileX + x) * outputChannels;
-				if (pixelSize === 4) {
-					// Krita's RGBA/U8 paint device stores pixels as BGRA on little-endian platforms.
-					output[destination] = planar[2 * planeSize + sourcePixel]; output[destination + 1] = planar[planeSize + sourcePixel];
-					output[destination + 2] = planar[sourcePixel]; output[destination + 3] = planar[3 * planeSize + sourcePixel];
-				} else { output[destination] = planar[sourcePixel]; }
+				const source = (y * tileWidth + x) * pixelSize, destination = (dy * width + tileX + x) * outputChannels;
+				if (!fast) { toOutput(pixels, source, output, destination); }
+				else if (pixelSize === 4) {
+					// RGBA/U8 is stored as BGRA.
+					output[destination] = pixels[source + 2]; output[destination + 1] = pixels[source + 1];
+					output[destination + 2] = pixels[source]; output[destination + 3] = pixels[source + 3];
+				} else { output[destination] = pixels[source]; }
 			}
 		}
 	}
@@ -609,6 +670,8 @@ function decodeKraResult(
 ): DecodedLayeredPreview {
 	const roots = parseKraTree(xml);
 	const documentName = xmlAttribute(xml, 'name') || '';
+	const imageColorSpace = xmlAttribute(xml, 'colorspacename') || 'RGBA';
+	const deepColorSpaces = new Set<string>();
 	const filenames = new Set<string>();
 	const collect = (nodes: KraXmlNode[]) => nodes.forEach(node => {
 		if (node.attrs.filename) { filenames.add(node.attrs.filename); }
@@ -653,7 +716,7 @@ function decodeKraResult(
 					const maskPath = kraEntryPath(files, documentName, groupMask.filename, '.pixelselection');
 					if (!maskPath) { throw new Error('missing pixel data'); }
 					const defaultMaskPath = kraEntryPath(files, documentName, groupMask.filename, '.pixelselection.defaultpixel');
-					groupAsset.rasterMask = { data: decodeKraPaintDevice(files[maskPath], declaredWidth, declaredHeight, 1, defaultMaskPath ? files[defaultMaskPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
+					groupAsset.rasterMask = { data: decodeKraPaintDevice(files[maskPath], declaredWidth, declaredHeight, KRA_MASK_FORMAT, defaultMaskPath ? files[defaultMaskPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
 				} catch (error) { warnings.push(`Transparency mask for group “${name}” could not be decoded: ${error instanceof Error ? error.message : String(error)}`); }
 			}
 			assets.push(groupAsset);
@@ -673,7 +736,7 @@ function decodeKraResult(
 				const selectionPath = kraEntryPath(files, documentName, attrs.filename, '.pixelselection');
 				if (selectionPath) {
 					const defaultSelectionPath = kraEntryPath(files, documentName, attrs.filename, '.pixelselection.defaultpixel');
-					asset.rasterMask = { data: decodeKraPaintDevice(files[selectionPath], declaredWidth, declaredHeight, 1, defaultSelectionPath ? files[defaultSelectionPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
+					asset.rasterMask = { data: decodeKraPaintDevice(files[selectionPath], declaredWidth, declaredHeight, KRA_MASK_FORMAT, defaultSelectionPath ? files[defaultSelectionPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
 				}
 				assets.push(asset);
 			} else {
@@ -690,7 +753,15 @@ function decodeKraResult(
 		try {
 			if (!path) { throw new Error(`Missing paint data for ${attrs.filename}`); }
 			const defaultPath = kraEntryPath(files, documentName, attrs.filename, '.defaultpixel');
-			const pixels = decodeKraPaintDevice(files[path], declaredWidth, declaredHeight, 4, defaultPath ? files[defaultPath] : undefined);
+			const colorSpace = attrs.colorspacename || imageColorSpace;
+			const pixelFormat = KRA_PIXEL_FORMATS[colorSpace];
+			if (!pixelFormat) { throw new Error(`colour space ${colorSpace} is not supported`); }
+			const pixels = decodeKraPaintDevice(files[path], declaredWidth, declaredHeight, pixelFormat, defaultPath ? files[defaultPath] : undefined);
+			if (pixelFormat.bytes > 1 || pixelFormat.order.length === 2) {
+				// High bit depth and gray layers are reduced to 8-bit RGBA here.
+				if (pixelFormat.bytes > 1) { support = 'approximate'; summary.support = 'approximate'; }
+				deepColorSpaces.add(colorSpace);
+			}
 			const asset: LayeredRasterAsset = { nodeId: id, name, sourcePath: path, kind: 'raster', parentId, data: pixels, width: declaredWidth, height: declaredHeight, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support, clipped: kraInheritsAlpha(attrs) };
 			if (asset.clipped && nodes.slice(nodeIndex + 1).filter(sibling => !kraInheritsAlpha(sibling.attrs)).length > 1) {
 				// Krita clips to everything below in the group, not to the nearest layer.
@@ -702,7 +773,7 @@ function decodeKraResult(
 				const maskPath = kraEntryPath(files, documentName, transparencyMask.filename, '.pixelselection');
 				if (maskPath) {
 					const defaultMaskPath = kraEntryPath(files, documentName, transparencyMask.filename, '.pixelselection.defaultpixel');
-					asset.rasterMask = { data: decodeKraPaintDevice(files[maskPath], declaredWidth, declaredHeight, 1, defaultMaskPath ? files[defaultMaskPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
+					asset.rasterMask = { data: decodeKraPaintDevice(files[maskPath], declaredWidth, declaredHeight, KRA_MASK_FORMAT, defaultMaskPath ? files[defaultMaskPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
 				} else { warnings.push(`Transparency mask for “${name}” has no pixel data`); }
 			}
 			const filterAssets: LayeredRasterAsset[] = [];
@@ -724,7 +795,7 @@ function decodeKraResult(
 				const selectionPath = kraEntryPath(files, documentName, filterMask.filename, '.pixelselection');
 				if (selectionPath) {
 					const defaultSelectionPath = kraEntryPath(files, documentName, filterMask.filename, '.pixelselection.defaultpixel');
-					filterAsset.rasterMask = { data: decodeKraPaintDevice(files[selectionPath], declaredWidth, declaredHeight, 1, defaultSelectionPath ? files[defaultSelectionPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
+					filterAsset.rasterMask = { data: decodeKraPaintDevice(files[selectionPath], declaredWidth, declaredHeight, KRA_MASK_FORMAT, defaultSelectionPath ? files[defaultSelectionPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
 				}
 				filterAssets.push(filterAsset);
 			}
@@ -739,6 +810,8 @@ function decodeKraResult(
 		return summary;
 	});
 	const root = build(roots);
+	const deep = [...deepColorSpaces].filter(id => KRA_PIXEL_FORMATS[id].bytes > 1);
+	if (deep.length) { warnings.push(`Krita ${deep.join(', ')} layers are shown and composited as 8-bit sRGB; their original samples are not kept`); }
 	restoreNumericLayerSidecars(files, assets, warnings);
 	const document: LayeredDocumentSummary = {
 		format: 'kra', width: declaredWidth, height: declaredHeight, bitDepth: 8, colorMode: xmlAttribute(xml, 'colorspacename') || 'RGBA',
@@ -1209,6 +1282,8 @@ interface XcfProperties {
 	group?: boolean;
 	itemPath?: number[];
 	colormap?: Uint8Array;
+	/** PROP_APPLY_MASK: whether the layer mask takes effect. */
+	applyMask?: boolean;
 }
 
 interface XcfEffect {
@@ -1233,6 +1308,7 @@ function readXcfProperties(reader: XcfReader, start: number): XcfProperties {
 		else if (type === 15 && length >= 8) { out.offsetX = reader.i32(offset); out.offsetY = reader.i32(offset + 4); }
 		else if (type === 7 && length >= 4) { out.mode = reader.u32(offset); }
 		else if (type === 29) { out.group = true; }
+		else if (type === 11 && length >= 4) { out.applyMask = reader.u32(offset) !== 0; }
 		else if (type === 30 && length % 4 === 0) {
 			out.itemPath = [];
 			for (let i = 0; i < length; i += 4) { out.itemPath.push(reader.u32(offset + i)); }
@@ -1456,6 +1532,70 @@ interface PreparedXcf {
 	finish(rendered: ReturnType<CompositeLayers>): DecodedLayeredPreview;
 }
 
+/** How an XCF stores each channel sample, from the header's precision field. */
+interface XcfSampleFormat { bytes: 1 | 2 | 4 | 8; float: boolean; linear: boolean; label: string }
+
+/**
+ * The precision field changed meaning across XCF versions: version 4 numbered
+ * the formats 0-4, versions 5-6 used 100-550, and version 7 on store
+ * GimpPrecision itself (perceptual is a non-linear TRC).
+ */
+function xcfSampleFormat(version: number, precision: number): XcfSampleFormat {
+	const make = (bytes: 1 | 2 | 4 | 8, float: boolean, linear: boolean): XcfSampleFormat => ({
+		bytes, float, linear,
+		label: `${float ? (bytes === 2 ? 'half-float' : bytes === 8 ? 'double' : 'float') : `${bytes * 8}-bit integer`} ${linear ? 'linear' : 'non-linear'}`,
+	});
+	if (version < 4) { return make(1, false, false); }
+	if (version === 4) {
+		const v4: Record<number, XcfSampleFormat> = { 0: make(1, false, false), 1: make(2, false, false), 2: make(4, false, true), 3: make(2, true, true), 4: make(4, true, true) };
+		if (v4[precision]) { return v4[precision]; }
+	} else if (version <= 6) {
+		const v5: Record<number, XcfSampleFormat> = {
+			100: make(1, false, true), 150: make(1, false, false), 200: make(2, false, true), 250: make(2, false, false), 300: make(4, false, true),
+			350: make(4, false, false), 400: make(2, true, true), 450: make(2, true, false), 500: make(4, true, true), 550: make(4, true, false),
+		};
+		if (v5[precision]) { return v5[precision]; }
+	} else {
+		const kinds: Record<number, [1 | 2 | 4 | 8, boolean]> = { 100: [1, false], 200: [2, false], 300: [4, false], 500: [2, true], 600: [4, true], 700: [8, true] };
+		const base = Math.floor(precision / 100) * 100, trc = precision - base;
+		if (kinds[base] && (trc === 0 || trc === 50 || trc === 75)) { return make(kinds[base][0], kinds[base][1], trc === 0); }
+	}
+	throw new Error(`Invalid XCF precision ${precision} for version ${version}`);
+}
+
+function halfBitsToFloat(bits: number): number {
+	const sign = bits & 0x8000 ? -1 : 1, exponent = (bits >> 10) & 0x1f, fraction = bits & 0x3ff;
+	if (exponent === 0) { return sign * fraction * 2 ** -24; }
+	if (exponent === 31) { return fraction ? NaN : sign * Infinity; }
+	return sign * (1 + fraction / 1024) * 2 ** (exponent - 15);
+}
+
+function linearToSrgb(value: number): number {
+	return value <= 0.0031308 ? value * 12.92 : 1.055 * value ** (1 / 2.4) - 0.055;
+}
+
+/**
+ * A high-precision tile (big-endian samples) as display bytes, one per channel.
+ * Linear colour is encoded to sRGB for display; alpha is always linear.
+ */
+function xcfTileToBytes(raw: Uint8Array, channels: number, hasAlpha: boolean, format: XcfSampleFormat): Uint8Array {
+	const count = raw.length / format.bytes, output = new Uint8Array(count);
+	const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+	for (let i = 0; i < count; i++) {
+		const at = i * format.bytes;
+		let value: number;
+		if (format.float) {
+			value = format.bytes === 2 ? halfBitsToFloat(view.getUint16(at)) : format.bytes === 4 ? view.getFloat32(at) : view.getFloat64(at);
+		} else {
+			value = format.bytes === 1 ? raw[at] / 255 : format.bytes === 2 ? view.getUint16(at) / 65535 : view.getUint32(at) / 4294967295;
+		}
+		const isAlpha = hasAlpha && i % channels === channels - 1;
+		if (format.linear && !isAlpha && value > 0) { value = linearToSrgb(value); }
+		output[i] = Number.isFinite(value) ? Math.max(0, Math.min(255, Math.round(value * 255))) : 0;
+	}
+	return output;
+}
+
 function decodeXcfPreview(buffer: ArrayBuffer): DecodedLayeredPreview {
 	const prepared = prepareXcfPreview(buffer);
 	return prepared.finish(compositeLayers(prepared.stack, prepared.width, prepared.height));
@@ -1473,10 +1613,39 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 	const precision = version >= 4 ? reader.u32(offset) : 150;
 	if (version >= 4) { offset += 4; }
 	assertDimensions(width, height, 4);
-	if (precision !== 150 && !(version === 4 && precision === 0)) {
-		throw new Error(`XCF preview currently supports 8-bit gamma integer data; file precision is ${precision}`);
-	}
+	const sampleFormat = xcfSampleFormat(version, precision);
+	const displayBytes = sampleFormat.bytes === 1 && !sampleFormat.linear;
 	const imageProps = readXcfProperties(reader, offset); offset = imageProps.next;
+	/**
+	 * A layer mask channel as one byte per layer pixel. Its samples use the
+	 * image precision but are coverage, so linear masks get no sRGB encoding.
+	 */
+	const readXcfMask = (pointer: number, layerWidth: number, layerHeight: number): Uint8Array => {
+		const maskWidth = reader.u32(pointer), maskHeight = reader.u32(pointer + 4);
+		if (maskWidth !== layerWidth || maskHeight !== layerHeight) { throw new Error('mask size differs from its layer'); }
+		const maskName = reader.string(pointer + 8);
+		const maskProps = readXcfProperties(reader, maskName.next);
+		const hierarchy = reader.pointer(maskProps.next);
+		if (!hierarchy || reader.u32(hierarchy) !== maskWidth || reader.u32(hierarchy + 4) !== maskHeight || reader.u32(hierarchy + 8) !== sampleFormat.bytes) { throw new Error('unsupported mask hierarchy'); }
+		const level = reader.pointer(hierarchy + 12);
+		if (!level || reader.u32(level) !== maskWidth || reader.u32(level + 4) !== maskHeight) { throw new Error('unsupported mask level'); }
+		const tilesAcross = Math.ceil(maskWidth / 64), tileCount = tilesAcross * Math.ceil(maskHeight / 64);
+		const pointers: number[] = [];
+		for (let tile = 0, cursor = level + 8; tile <= tileCount; tile++, cursor += reader.pointerBytes) {
+			const tilePointer = reader.pointer(cursor); if (!tilePointer) { break; } pointers.push(tilePointer);
+		}
+		if (pointers.length !== tileCount) { throw new Error('mask tile count does not match its size'); }
+		const output = new Uint8Array(maskWidth * maskHeight);
+		for (let tile = 0; tile < tileCount; tile++) {
+			const tx = (tile % tilesAcross) * 64, ty = Math.floor(tile / tilesAcross) * 64;
+			const tw = Math.min(64, maskWidth - tx), th = Math.min(64, maskHeight - ty);
+			const raw = decodeXcfTile(reader, pointers[tile], tw * th, sampleFormat.bytes, compression, pointers[tile + 1]);
+			const bytes = sampleFormat.bytes === 1 ? raw : xcfTileToBytes(raw, 1, true, sampleFormat);
+			for (let y = 0; y < th; y++) { output.set(bytes.subarray(y * tw, y * tw + tw), (ty + y) * maskWidth + tx); }
+		}
+		return output;
+	};
+	const precisionWarning = displayBytes ? [] : [`GIMP ${sampleFormat.label} layers are shown and composited as 8-bit sRGB; their original samples are not kept`];
 	const compression = imageProps.compression ?? 1;
 	const layerPointers: number[] = [];
 	for (let count = 0; count < 100_000; count++, offset += reader.pointerBytes) {
@@ -1484,8 +1653,8 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		layerPointers.push(pointer);
 	}
 	// Skip the channel pointer list for this first raster-preview implementation.
-	const layers: { node: LayerNodeSummary; pixels?: Uint8Array; effects: XcfEffect[]; type: number; opacity: number; x: number; y: number; width: number; height: number; mode: number; parentId?: string; groupPath: string[]; groupIds: string[] }[] = [];
-	const warnings: string[] = [];
+	const layers: { node: LayerNodeSummary; pixels?: Uint8Array; mask?: Uint8Array; effects: XcfEffect[]; type: number; opacity: number; x: number; y: number; width: number; height: number; mode: number; parentId?: string; groupPath: string[]; groupIds: string[] }[] = [];
+	const warnings: string[] = [...precisionWarning];
 	const groupsByPath = new Map<string, { id: string; names: string[]; ids: string[] }>();
 	for (let index = 0; index < layerPointers.length; index++) {
 		let cursor = layerPointers[index];
@@ -1518,7 +1687,8 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		let pixels: Uint8Array | undefined;
 		if (!props.group && hierarchyPointer) {
 			const hierarchyWidth = reader.u32(hierarchyPointer), hierarchyHeight = reader.u32(hierarchyPointer + 4), bpp = reader.u32(hierarchyPointer + 8);
-			if (hierarchyWidth !== layerWidth || hierarchyHeight !== layerHeight || bpp < 1 || bpp > 4) { throw new Error('Unsupported XCF layer hierarchy'); }
+			const channels = [3, 4, 1, 2, 1, 2][type] ?? 0, sampleBytes = type === 4 || type === 5 ? 1 : sampleFormat.bytes;
+			if (hierarchyWidth !== layerWidth || hierarchyHeight !== layerHeight || !channels || bpp !== channels * sampleBytes) { throw new Error('Unsupported XCF layer hierarchy'); }
 			const levelPointer = reader.pointer(hierarchyPointer + 12);
 			if (!levelPointer) { throw new Error('XCF layer has no pixel level'); }
 			const levelWidth = reader.u32(levelPointer), levelHeight = reader.u32(levelPointer + 4);
@@ -1536,9 +1706,11 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 				const tx = (tile % tilesAcross) * 64, ty = Math.floor(tile / tilesAcross) * 64;
 				const tw = Math.min(64, layerWidth - tx), th = Math.min(64, layerHeight - ty);
 				const raw = decodeXcfTile(reader, tilePointers[tile], tw * th, bpp, compression, tilePointers[tile + 1]);
-				writeXcfTileRgba(pixels, raw, tx, ty, tw, th, layerWidth, bpp, type, imageProps.colormap);
+				const bytes = displayBytes || sampleBytes === 1 && type >= 4 ? raw : xcfTileToBytes(raw, channels, type % 2 === 1, sampleFormat);
+				writeXcfTileRgba(pixels, bytes, tx, ty, tw, th, layerWidth, channels, type, imageProps.colormap);
 			}
 		}
+		if (!displayBytes && !props.group && pixels) { node.support = 'approximate'; }
 		if (mode === 5 && !props.group) {
 			node.support = 'approximate';
 			warnings.push(`Layer “${node.name}” uses GIMP's legacy Overlay, which GIMP renders as soft light; it is approximated as Overlay`);
@@ -1557,11 +1729,18 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 			node.support = 'approximate';
 			warnings.push(`Group “${node.name}” uses GIMP mode ${mode} (${blendMode}), approximated here`);
 		}
-		if (maskPointer) { warnings.push(`Layer mask on “${node.name}” is present but is not yet decoded by the XCF importer`); }
+		let mask: Uint8Array | undefined;
+		if (maskPointer && props.applyMask) {
+			try { mask = readXcfMask(maskPointer, layerWidth, layerHeight); }
+			catch (error) {
+				node.support = 'approximate';
+				warnings.push(`Layer mask on “${node.name}” could not be decoded: ${error instanceof Error ? error.message : String(error)}`);
+			}
+		}
 		for (const effect of effects) if (!effect.adjustment) { warnings.push(`Layer effect “${effect.name}” (${effect.operation}) on “${node.name}” is not supported by the compositor`); }
 		if (!props.group && !pixels) { warnings.push(`Layer “${node.name}” has no decodable raster payload`); }
 		const groupPath = parent?.names || [], groupIds = parent?.ids || [];
-		layers.push({ node, pixels, effects, type, opacity: props.opacity ?? 1, x: props.offsetX || 0, y: props.offsetY || 0, width: layerWidth, height: layerHeight, mode, parentId: parent?.id, groupPath, groupIds });
+		layers.push({ node, pixels, mask, effects, type, opacity: props.opacity ?? 1, x: props.offsetX || 0, y: props.offsetY || 0, width: layerWidth, height: layerHeight, mode, parentId: parent?.id, groupPath, groupIds });
 		if (props.group) { groupsByPath.set(itemPath.join('/'), { id: node.id, names: [...groupPath, node.name], ids: [...groupIds, node.id] }); }
 	}
 	const colorMode = baseType === 0 ? 'RGB' : baseType === 1 ? 'Grayscale' : 'Indexed';
@@ -1577,18 +1756,19 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 	// pointer order matches our base-to-top adjustment order.
 	for (let index = layers.length - 1; index >= 0; index--) {
 		const layer = layers[index];
+		const rasterMask = layer.mask ? { data: layer.mask, width: layer.width, height: layer.height, channels: 1, typeMax: 255, x: layer.x, y: layer.y } : undefined;
 		if (layer.node.kind === 'group') {
 			layerAssets.push({
 				nodeId: layer.node.id, name: layer.node.name, sourcePath: '', kind: 'group', parentId: layer.parentId,
 				width, height, x: 0, y: 0, opacity: layer.opacity, visible: layer.node.visible, blendMode: layer.node.blendMode || 'normal',
-				groupPath: layer.groupPath, groupIds: layer.groupIds, support: layer.node.support,
+				groupPath: layer.groupPath, groupIds: layer.groupIds, support: layer.node.support, rasterMask,
 			});
 		} else if (layer.pixels) {
 			layerAssets.push({
 				nodeId: layer.node.id, name: layer.node.name, sourcePath: `xcf-layer-${index}`, kind: 'raster', parentId: layer.parentId,
 				data: layer.pixels, width: layer.width, height: layer.height, x: layer.x, y: layer.y,
 				opacity: layer.opacity, visible: layer.node.visible, blendMode: layer.node.blendMode || 'normal',
-				groupPath: layer.groupPath, groupIds: layer.groupIds, support: layer.node.support,
+				groupPath: layer.groupPath, groupIds: layer.groupIds, support: layer.node.support, rasterMask,
 			});
 		}
 		for (let effectIndex = 0; effectIndex < layer.effects.length; effectIndex++) {
@@ -1628,6 +1808,10 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		adjustment: asset.adjustment,
 		parentId: asset.parentId,
 		clipped: asset.clipped,
+		rasterMask: asset.rasterMask ? {
+			data: asset.rasterMask.data, width: asset.rasterMask.width, height: asset.rasterMask.height,
+			channels: asset.rasterMask.channels, typeMax: asset.rasterMask.typeMax, offsetX: asset.rasterMask.x, offsetY: asset.rasterMask.y,
+		} : undefined,
 	}));
 	const finish = (rendered: ReturnType<CompositeLayers>): DecodedLayeredPreview => {
 		const reconstructed = new Uint8Array(width * height * 4);
@@ -1648,7 +1832,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 			width, height, channels: 4, bitDepth: 8, sampleFormat: 1, data: reconstructed,
 			formatLabel: 'GIMP XCF reconstructed preview', formatType: 'xcf', document, layerAssets,
 			layerOrder: 'bottom-to-top',
-			metadata: { xcfVersion: version, colorMode, precision, compression, layerCount: layers.length, previewAuthoritative: document.previewIsAuthoritative },
+			metadata: { xcfVersion: version, colorMode, precision, sampleFormat: sampleFormat.label, compression, layerCount: layers.length, previewAuthoritative: document.previewIsAuthoritative },
 		};
 	};
 	return { stack: previewStack, width, height, finish };

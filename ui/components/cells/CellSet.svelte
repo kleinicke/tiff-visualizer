@@ -37,7 +37,7 @@
       {#if view.metric}
         <label class="cells-field">
           <span>Fill opacity</span>
-          <input type="range" min="0" max="100" class="channel-slider" value={Math.round(view.opacity * 100)} oninput={e => view.setOpacity(Number(e.currentTarget.value) / 100)}>
+          <input type="range" min="0" max="100" class="channel-slider" data-default-value="55" title="Fill opacity · Double-click to reset" value={Math.round(view.opacity * 100)} oninput={e => view.setOpacity(Number(e.currentTarget.value) / 100)}>
         </label>
       {/if}
       {#if view.selection}<CellsSelection selection={view.selection} onclear={view.clearSelection} />{/if}

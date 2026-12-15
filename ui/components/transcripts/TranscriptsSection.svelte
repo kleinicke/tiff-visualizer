@@ -112,16 +112,16 @@
 
       <label class="cells-field">
         <span>Min quality (QV)</span>
-        <input type="range" min="0" max="40" class="channel-slider" value={transcripts.minQv} title="Hide transcripts below this quality value. 20 is the usual cut-off." oninput={e => transcripts.setMinQv(Number(e.currentTarget.value))}>
+        <input type="range" min="0" max="40" class="channel-slider" data-default-value="20" value={transcripts.minQv} title="Hide transcripts below this quality value. 20 is the usual cut-off. Double-click to reset." oninput={e => transcripts.setMinQv(Number(e.currentTarget.value))}>
         <span class="channel-group-count">{transcripts.minQv}</span>
       </label>
       <label class="cells-field">
         <span>Dot size</span>
-        <input type="range" min="50" max="600" class="channel-slider" value={Math.round(transcripts.size * 100)} oninput={e => transcripts.setSize(Number(e.currentTarget.value) / 100)}>
+        <input type="range" min="50" max="600" class="channel-slider" data-default-value="300" title="Dot size · Double-click to reset" value={Math.round(transcripts.size * 100)} oninput={e => transcripts.setSize(Number(e.currentTarget.value) / 100)}>
       </label>
       <label class="cells-field">
         <span>Dot opacity</span>
-        <input type="range" min="5" max="100" class="channel-slider" value={Math.round(transcripts.opacity * 100)} title="How solid a dot is, matched across zoom levels. Above 90% the dots also gain extra ink, which shows when zoomed out." oninput={e => transcripts.setOpacity(Number(e.currentTarget.value) / 100)}>
+        <input type="range" min="5" max="100" class="channel-slider" data-default-value="90" value={Math.round(transcripts.opacity * 100)} title="How solid a dot is, matched across zoom levels. Above 90% the dots also gain extra ink, which shows when zoomed out. Double-click to reset." oninput={e => transcripts.setOpacity(Number(e.currentTarget.value) / 100)}>
         <span class="channel-group-count">{Math.round(transcripts.opacity * 100)}%</span>
       </label>
     </div>

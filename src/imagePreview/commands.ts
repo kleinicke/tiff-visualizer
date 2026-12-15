@@ -21,6 +21,9 @@ import {
 	ImageHeaderHttpError,
 } from '../util/imageFormatSniffer';
 
+/** One wording for every command that needs an image tab in front. */
+const NO_ACTIVE_PREVIEW = 'No image is open in Scientific Image Visualizer. Open an image and run the command again.';
+
 const IMAGE_EXTENSIONS = ['tif', 'tiff', 'exr', 'pfm', 'npy', 'npz', 'nii', 'ppm', 'pgm', 'pbm', 'pam', 'png', 'jpg', 'jpeg', 'hdr', 'tga', 'webp', 'avif', 'bmp', 'ico', 'jxl', 'jxr', 'wdp', 'hdp', 'jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc', 'fits', 'fit', 'fts', 'fz', 'dcm', 'dicom', 'nc', 'cdf', 'czi', 'nd2', 'lif', 'sdt', 'ora', 'kra', 'psd', 'psb', 'xcf', 'afphoto', 'af'];
 const URL_HISTORY_STORAGE_KEY = 'tiffVisualizer.urlHistory';
 const URL_INPUT_CONTEXT = 'tiffVisualizer.urlInputActive';
@@ -783,7 +786,7 @@ export function registerImagePreviewCommands(
 		logCommand('toggleLayers', 'start');
 		const activePreview = previewManager.activePreview;
 		if (!activePreview) {
-			vscode.window.showErrorMessage('No active TIFF Visualizer preview found. Please open an image first.');
+			vscode.window.showErrorMessage(NO_ACTIVE_PREVIEW);
 			logCommand('toggleLayers', 'error', 'No active preview');
 			return;
 		}
@@ -822,7 +825,7 @@ export function registerImagePreviewCommands(
 		logCommand('addLayer', 'start');
 		const activePreview = previewManager.activePreview;
 		if (!activePreview) {
-			vscode.window.showErrorMessage('No active TIFF Visualizer preview found. Please open an image first.');
+			vscode.window.showErrorMessage(NO_ACTIVE_PREVIEW);
 			logCommand('addLayer', 'error', 'No active preview');
 			return;
 		}
@@ -1270,7 +1273,7 @@ export function registerImagePreviewCommands(
 					const [first, ...rest] = files;
 					activePreview = await openPreviewForResource(first);
 					if (!activePreview) {
-						vscode.window.showErrorMessage('Failed to open the image in TIFF Visualizer.');
+						vscode.window.showErrorMessage('Failed to open the image in Scientific Image Visualizer.');
 						logCommand('browseAndAddToCollection', 'error', 'Failed to open initial preview');
 						return;
 					}
@@ -1289,7 +1292,7 @@ export function registerImagePreviewCommands(
 		// Command-palette invocation needs an already-open image to anchor the picker.
 		const activePreview = previewManager.activePreview;
 		if (!activePreview) {
-			vscode.window.showErrorMessage('No active TIFF Visualizer preview found. Please open an image first.');
+			vscode.window.showErrorMessage(NO_ACTIVE_PREVIEW);
 			logCommand('browseAndAddToCollection', 'error', 'No active preview');
 			return;
 		}
@@ -1316,7 +1319,7 @@ export function registerImagePreviewCommands(
 		logCommand('selectForCompare', 'start');
 		const activePreview = previewManager.activePreview;
 		if (!activePreview) {
-			vscode.window.showErrorMessage('No active TIFF Visualizer preview found.');
+			vscode.window.showErrorMessage(NO_ACTIVE_PREVIEW);
 			logCommand('selectForCompare', 'error', 'No active preview');
 			return;
 		}
@@ -1337,7 +1340,7 @@ export function registerImagePreviewCommands(
 		logCommand('compareWithSelected', 'start');
 		const activePreview = previewManager.activePreview;
 		if (!activePreview) {
-			vscode.window.showErrorMessage('No active TIFF Visualizer preview found.');
+			vscode.window.showErrorMessage(NO_ACTIVE_PREVIEW);
 			logCommand('compareWithSelected', 'error', 'No active preview');
 			return;
 		}
@@ -1372,7 +1375,7 @@ export function registerImagePreviewCommands(
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.resetAllSettings', async () => {
 		logCommand('resetAllSettings', 'start');
 		const choice = await vscode.window.showWarningMessage(
-			'Reset all TIFF Visualizer settings to defaults? This will clear all cached normalization, gamma, and brightness settings for all image formats.',
+			'Reset all Scientific Image Visualizer display settings to defaults? This clears the normalization, gamma and brightness kept for every image format.',
 			{ modal: true },
 			'Reset All',
 			'Cancel'
@@ -1386,7 +1389,7 @@ export function registerImagePreviewCommands(
 				// Refresh all open previews to apply default settings
 				previewManager.updateAllPreviews();
 
-				vscode.window.showInformationMessage('All TIFF Visualizer settings have been reset to defaults.');
+				vscode.window.showInformationMessage('All display settings have been reset to defaults.');
 				logCommand('resetAllSettings', 'success');
 			} catch (error) {
 				logCommand('resetAllSettings', 'error', String(error));
@@ -1498,7 +1501,7 @@ export function registerImagePreviewCommands(
 		logCommand('convertColormapToFloat', 'start');
 		const activePreview = previewManager.activePreview;
 		if (!activePreview) {
-			vscode.window.showErrorMessage('No active image preview found.');
+			vscode.window.showErrorMessage(NO_ACTIVE_PREVIEW);
 			logCommand('convertColormapToFloat', 'error', 'No active preview');
 			return;
 		}
@@ -1683,7 +1686,7 @@ export function registerImagePreviewCommands(
 		logCommand('applyColormap', 'start');
 		const activePreview = previewManager.activePreview;
 		if (!activePreview) {
-			vscode.window.showErrorMessage('No active image preview found.');
+			vscode.window.showErrorMessage(NO_ACTIVE_PREVIEW);
 			logCommand('applyColormap', 'error', 'No active preview');
 			return;
 		}
@@ -1732,7 +1735,7 @@ export function registerImagePreviewCommands(
 		logCommand('toggleDebayer', 'start');
 		const activePreview = previewManager.activePreview;
 		if (!activePreview) {
-			vscode.window.showErrorMessage('No active image preview found.');
+			vscode.window.showErrorMessage(NO_ACTIVE_PREVIEW);
 			logCommand('toggleDebayer', 'error', 'No active preview');
 			return;
 		}
@@ -1750,7 +1753,7 @@ export function registerImagePreviewCommands(
 		logCommand('revertToOriginal', 'start');
 		const activePreview = previewManager.activePreview;
 		if (!activePreview) {
-			vscode.window.showErrorMessage('No active image preview found.');
+			vscode.window.showErrorMessage(NO_ACTIVE_PREVIEW);
 			logCommand('revertToOriginal', 'error', 'No active preview');
 			return;
 		}
