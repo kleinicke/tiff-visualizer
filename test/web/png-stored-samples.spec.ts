@@ -56,3 +56,29 @@ for (const [file, channels, first, last] of [
     if (last) expect((await automation(page, 'pixel', { x: 3, y: 1 })).values).toEqual(last);
   });
 }
+
+// A grey or RGB tRNS key names one stored value as transparent. The browser
+// honours it; the exact 16-bit decoder now does too, as an alpha channel.
+for (const [ctype, key, keyed, other] of [
+  [0, [0x12, 0x34], [0x1234, 0], [0x1235, 65535]],
+  [2, [0, 7, 0x80, 0, 0xff, 0xff], [7, 0x8000, 65535, 0], [7, 0x8001, 65535, 65535]],
+] as const) {
+  test(`a 16-bit ${ctype === 0 ? 'grey' : 'RGB'} tRNS key becomes alpha`, async ({ page }) => {
+    const { encodePng } = require('../lib/png-fixture.js');
+    const pixels = [keyed.slice(0, -1), other.slice(0, -1)];
+    const buffer = Buffer.from(
+      encodePng({
+        width: 2, height: 1, ctype, depth: 16, trns: Buffer.from(key),
+        sample: (x: number, _y: number, c: number) => pixels[x][c],
+      })
+    );
+    await captureViewerMessages(page);
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await page.locator('#web-file-input').setInputFiles({ name: 'keyed16.png', mimeType: 'image/png', buffer });
+    await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+    const inspect = await automation(page, 'inspect');
+    expect(inspect).toMatchObject({ channels: keyed.length, typeMax: 65535 });
+    expect((await automation(page, 'pixel', { x: 0, y: 0 })).values).toEqual(keyed);
+    expect((await automation(page, 'pixel', { x: 1, y: 0 })).values).toEqual(other);
+  });
+}
