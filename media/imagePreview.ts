@@ -3895,7 +3895,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						result = {applied:true};
 					} else if (message.operation === 'capture') {
 						const target = document.createElement('canvas');
-						const source = imageElement as HTMLCanvasElement | HTMLImageElement | null;
+						// A pyramid scene (an image wider or taller than a canvas allows)
+						// is a container; its base canvas holds the whole preview.
+						const shown = imageElement as HTMLElement | null;
+						const source = shown instanceof HTMLCanvasElement || shown instanceof HTMLImageElement
+							? shown
+							: shown?.querySelector<HTMLCanvasElement>('canvas.pyramid-base') ?? null;
 						if (!source) throw new Error('No rendered image is available');
 						target.width = source instanceof HTMLImageElement ? source.naturalWidth : source.width;
 						target.height = source instanceof HTMLImageElement ? source.naturalHeight : source.height;
