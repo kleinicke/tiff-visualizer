@@ -2321,9 +2321,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		let ctx = canvas.getContext('2d', { willReadFrequently: true });
 		if (ctx) { noteCanvas2d(canvas); return ctx; }
 
-		adoptCanvas(blankCanvasLike(canvas));
-		ctx = canvas!.getContext('2d', { willReadFrequently: true });
-		if (ctx) { noteCanvas2d(canvas!); }
+		// Create the context before adoptCanvas() starts watching the canvas:
+		// the two-tone watcher's plain getContext('2d') would otherwise create
+		// a GPU-backed context first, and every CPU render then uploaded its
+		// pixels and read a row back from the GPU (~100 ms for 25 MP in VS Code).
+		const replacement = blankCanvasLike(canvas);
+		ctx = replacement.getContext('2d', { willReadFrequently: true });
+		adoptCanvas(replacement);
+		if (ctx) { noteCanvas2d(replacement); }
 		return ctx;
 	}
 

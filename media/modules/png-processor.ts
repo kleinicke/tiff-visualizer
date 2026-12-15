@@ -740,13 +740,22 @@ export class PngProcessor {
             typeMax: rgbAs24BitMode ? 16777215 : maxValue
         };
         const typeMax = rgbAs24BitMode ? 16777215 : maxValue;
+        const alphaMax = channels === 4 && this._lastRaw.hasAlpha !== false ? maxValue : undefined;
+        // A colormap leaves a colour image's colours alone; the GPU then draws
+        // through the CPU renderer's own tables, so its bytes are the CPU's.
+        const hasColormap = !!settings.displayColormap && settings.displayColormap !== 'none';
+        const tables = hasColormap && channels >= 3 && !alphaMax
+            ? ImageRenderer.colorTables(data, width, height, channels, isFloat, stats, settings, options) : null;
+        const exactColorTable = tables ? { color: tables.color, bits: tables.bits } : undefined;
         if (renderOptions.targetCanvas && this._webglRenderer.canRender({
             data: data as Uint8Array | Uint16Array,
             width,
             height,
             channels,
             isFloat: false,
-            settings
+            settings,
+            alphaMax,
+            exactColorTable
         })) {
             const rendered = this._webglRenderer.render(renderOptions.targetCanvas, {
                 data: data as Uint16Array,
@@ -757,7 +766,8 @@ export class PngProcessor {
                 min: (stats && Number.isFinite(stats.min)) ? stats.min : 0,
                 max: (stats && Number.isFinite(stats.max)) ? stats.max : typeMax,
                 typeMax,
-                alphaMax: channels === 4 && this._lastRaw.hasAlpha !== false ? maxValue : undefined,
+                alphaMax,
+                exactColorTable,
                 settings,
                 nanColor: { r: 0, g: 0, b: 0 }
             });

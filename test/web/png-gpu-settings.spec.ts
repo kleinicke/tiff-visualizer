@@ -87,3 +87,56 @@ for (const bits of [8, 16] as const) {
     expect(pixel).toEqual([max, 0, max]);
   });
 }
+
+/** Hide WebGL and WebGPU so the page renders on the CPU only. */
+async function withoutGpu(page: Page) {
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...rest: unknown[]) {
+      return /webgl|webgpu/i.test(type) ? null : (getContext as any).call(this, type, ...rest);
+    } as typeof getContext;
+    Object.defineProperty(Navigator.prototype, 'gpu', { configurable: true, get: () => undefined });
+  });
+}
+
+/**
+ * A colormap leaves a colour image's colours alone, which the CPU does with
+ * per-sample tables. Re-rendering a 5120² RGB PNG that way blocked the page
+ * for a quarter second per colormap; the GPU now draws through the same
+ * tables and must paint exactly the CPU's bytes.
+ */
+for (const bits of [8, 16] as const) {
+  test(`a colormap on a ${bits}-bit RGB PNG draws the CPU's bytes with WebGL`, async ({ browser }) => {
+    test.setTimeout(90_000);
+    const max = bits === 16 ? 65535 : 255;
+    const steps = [
+      { name: 'viridis full range', settings: { displayColormap: 'viridis', normalization: { min: 0, max, autoNormalize: false, gammaMode: false } } },
+      { name: 'turbo narrow range', settings: { displayColormap: 'turbo', normalization: { min: Math.round(max / 7), max: Math.round(max / 1.7), autoNormalize: false, gammaMode: false } } },
+      { name: 'gamma', settings: { displayColormap: 'viridis', normalization: { min: 0, max, autoNormalize: false, gammaMode: true }, gamma: { in: 1, out: 2.2 } } },
+      { name: 'auto range', settings: { displayColormap: 'gray', normalization: { min: 0, max, autoNormalize: true, gammaMode: false } } },
+    ];
+    const captures: Record<string, string[]> = {};
+    for (const gpu of [true, false]) {
+      const page = await browser.newPage();
+      if (gpu) {
+        test.skip(!await page.evaluate(() => !!document.createElement('canvas').getContext('webgl2')), 'Requires WebGL2');
+      } else {
+        await withoutGpu(page);
+      }
+      await captureViewerMessages(page);
+      await page.goto('/', { waitUntil: 'domcontentloaded' });
+      await page.locator('#web-file-input').setInputFiles({ name: `gradient${bits}.png`, mimeType: 'image/png', buffer: rgbPng(bits) });
+      await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+      captures[String(gpu)] = [];
+      for (const step of steps) {
+        await automation(page, 'display', { settings: step.settings });
+        if (gpu) await expect.poll(() => shownCanvasUsesWebGL(page, 512), `${step.name}: drawn by WebGL`).toBe(true);
+        captures[String(gpu)].push((await automation(page, 'capture')).png);
+      }
+      await page.close();
+    }
+    steps.forEach((step, i) => {
+      expect(captures.true[i] === captures.false[i], `${step.name}: GPU bytes equal the CPU's`).toBe(true);
+    });
+  });
+}
