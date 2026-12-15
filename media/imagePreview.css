@@ -185,6 +185,13 @@ body img {
 	margin: 1em;
 }
 
+/* The message is what people paste into a search or a bug report. */
+.image-load-error p {
+	-webkit-user-select: text;
+	user-select: text;
+	cursor: text;
+}
+
 .vscode-dark .loading-indicator {
 	background-image: url('./loading-dark.svg');
 }

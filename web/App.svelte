@@ -127,4 +127,4 @@
     </div>
   </section>
 
-<ViewerChrome />
+<ViewerChrome site />

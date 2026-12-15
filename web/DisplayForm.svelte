@@ -1,8 +1,10 @@
 <script lang="ts">
-  let { kind, settings, zoom, isSingleChannelInteger, submit }: {
+  let { kind, settings, zoom, isSingleChannelInteger, submit, step = () => {} }: {
     kind: 'normalization' | 'gamma' | 'exposure' | 'zoom';
     settings: { normalization: { autoNormalize: boolean; gammaMode: boolean; min: number; max: number }; gamma: { in: number; out: number }; brightness: { offset: number }; normalizedFloatMode: boolean };
     zoom: number | 'fit'; isSingleChannelInteger: boolean; submit: (event: SubmitEvent) => void;
+    /** Zoom one step in or out; the popover stays open for the next press. */
+    step?: (direction: 'zoomIn' | 'zoomOut') => void;
   } = $props();
   function currentMode(): 'auto' | 'gamma' | 'manual' {
     return settings.normalization.autoNormalize ? 'auto' : settings.normalization.gammaMode ? 'gamma' : 'manual';
@@ -31,6 +33,10 @@
     <label>Exposure stops <input name="exposure" type="number" min="-16" max="16" step="0.1" value={settings.brightness.offset}></label>
     <p class="web-control-note">+1 EV doubles linear brightness; −1 EV halves it.</p>
   {:else}
+    <div class="web-zoom-steps" role="group" aria-label="Zoom in steps">
+      <button type="button" onclick={() => step('zoomOut')} title="Zoom out one step">− Zoom out</button>
+      <button type="button" onclick={() => step('zoomIn')} title="Zoom in one step">+ Zoom in</button>
+    </div>
     <label>Scale <select name="scale" value={zoom}><option value="fit">Whole image</option>{#each [0.1, 0.2, 0.5, 1, 2, 5, 10] as scale}<option value={scale}>{scale * 100}%</option>{/each}</select></label>
   {/if}
   <button class="web-control-submit" type="submit">Apply</button>
