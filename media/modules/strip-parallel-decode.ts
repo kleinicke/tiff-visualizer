@@ -521,6 +521,12 @@ export interface ExrZipBlockPlan {
 	channelKinds?: Uint32Array;
 	/** Displayed channels as indices into the block's channels (-1: 1.0), interleaved per pixel. */
 	selection?: Int32Array;
+	/** OpenEXR compression id; 3 (ZIP16) when absent. */
+	compression?: number;
+	/** Scanlines per block; 16 (ZIP16) when absent. */
+	linesPerBlock?: number;
+	/** The file's headers, which workers need to decode any codec but ZIP16. */
+	header?: Uint8Array;
 }
 
 export interface HdrSamples {
@@ -1025,13 +1031,18 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 	channels: number;
 } | null> {
 	const { width, height, dataY, counts, yCoordinates } = plan;
+	// ZIP16 blocks are inflated by our own Rust code; other codecs by the exr
+	// crate's block decoder, which needs the file's headers in every job.
+	const zip16 = (plan.compression ?? 3) === 3;
+	const lines = plan.linesPerBlock ?? 16;
+	if (!zip16 && !plan.header?.length) { return null; }
 	let compressed = plan.compressed;
 	const fileOffsets = plan.offsets?.length ? plan.offsets : null;
 	const kinds = plan.channelKinds ?? Uint32Array.of(2);
 	const channelCount = kinds.length;
 	// One float channel shown as it is stored keeps the plain path; anything
 	// else is selected, converted and interleaved by the workers.
-	const plain = channelCount === 1 && kinds[0] === 2 && (!plan.selection || (plan.selection.length === 1 && plan.selection[0] === 0));
+	const plain = zip16 && channelCount === 1 && kinds[0] === 2 && (!plan.selection || (plan.selection.length === 1 && plan.selection[0] === 0));
 	const selection = plain ? null : plan.selection ?? Int32Array.of(0);
 	const rowBytes = Array.from(kinds).reduce((sum, kind) => sum + (kind === 1 ? 2 : 4), 0) * width;
 	const outChannels = selection ? selection.length : 1;
@@ -1045,8 +1056,8 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 	let totalCompressed = 0;
 	for (let index = 0; index < counts.length; index++) {
 		const row = yCoordinates[index] - dataY;
-		if (row !== index * 16 || row >= height) { return null; }
-		rows[index] = Math.min(16, height - row);
+		if (row !== index * lines || row >= height) { return null; }
+		rows[index] = Math.min(lines, height - row);
 		offsets[index] = totalCompressed;
 		totalCompressed += counts[index];
 	}
@@ -1097,6 +1108,8 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 		}
 		const jobCounts = counts.slice(job.first, job.last);
 		const jobRows = rows.slice(job.first, job.last);
+		const header = zip16 ? undefined : plan.header!.slice();
+		const jobY = zip16 ? undefined : yCoordinates.slice(job.first, job.last);
 		return pool.run({
 			kind: 'exr-zip',
 			blob: blob.buffer,
@@ -1105,7 +1118,9 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 			width,
 			kinds: selection ? Array.from(kinds) : undefined,
 			selection: selection ? Array.from(selection) : undefined,
-		}, [blob.buffer, jobCounts.buffer, jobRows.buffer], workerIndex);
+			header: header?.buffer,
+			yCoordinates: jobY?.buffer,
+		}, [blob.buffer, jobCounts.buffer, jobRows.buffer, ...(header && jobY ? [header.buffer, jobY.buffer] : [])], workerIndex);
 	};
 
 	const started = performance.now();
