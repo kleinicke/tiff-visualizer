@@ -1518,6 +1518,10 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 				writeXcfTileRgba(pixels, raw, tx, ty, tw, th, layerWidth, bpp, type, imageProps.colormap);
 			}
 		}
+		if (mode === 5 && !props.group) {
+			node.support = 'approximate';
+			warnings.push(`Layer “${node.name}” uses GIMP's legacy Overlay, which GIMP renders as soft light; it is approximated as Overlay`);
+		}
 		const linearMode = !props.group && XCF_LINEAR_MODES[mode] !== undefined;
 		if (linearMode && !(mode === 28 && (props.opacity ?? 1) >= 1 && (!pixels || hasOnlyHardAlpha(pixels)))) {
 			node.support = 'approximate';
