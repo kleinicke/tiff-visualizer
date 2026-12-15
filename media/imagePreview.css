@@ -1183,10 +1183,15 @@ body img {
 }
 
 /* Light theme adjustments for histogram */
-.vscode-light .histogram-overlay {
+/* Channel statistics on a light panel; the dark defaults are in histogram-overlay.ts. */
+.vscode-light .histogram-overlay,
+.vscode-high-contrast-light .histogram-overlay {
 	--histogram-stat-red: #b3261e;
 	--histogram-stat-green: #1a6b1a;
 	--histogram-stat-blue: #2f3fc4;
+}
+
+.vscode-light .histogram-overlay {
 	background: var(--vscode-editor-background, #ffffff);
 	border: 1px solid var(--vscode-panel-border, #e5e5e5);
 	color: var(--vscode-editor-foreground, #333333);
