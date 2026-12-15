@@ -4,17 +4,23 @@
     settings: { normalization: { autoNormalize: boolean; gammaMode: boolean; min: number; max: number }; gamma: { in: number; out: number }; brightness: { offset: number }; normalizedFloatMode: boolean };
     zoom: number | 'fit'; isSingleChannelInteger: boolean; submit: (event: SubmitEvent) => void;
   } = $props();
-  const mode = $derived(settings.normalization.autoNormalize ? 'auto' : settings.normalization.gammaMode ? 'gamma' : 'manual');
+  function currentMode(): 'auto' | 'gamma' | 'manual' {
+    return settings.normalization.autoNormalize ? 'auto' : settings.normalization.gammaMode ? 'gamma' : 'manual';
+  }
+  // The form is mounted anew each time its popover opens, so this starts from
+  // the current settings. Typing a range selects Manual: in the other modes the
+  // two fields are not used, and the entry would be dropped without a word.
+  let mode = $state(currentMode());
 </script>
 <form class="web-control-form" onsubmit={submit}>
   {#if kind === 'normalization'}
     <fieldset><legend>Mode</legend>
-      <label class="web-radio"><input type="radio" name="mode" value="auto" checked={mode === 'auto'}><span>Auto-normalize to the image minimum and maximum</span></label>
-      <label class="web-radio"><input type="radio" name="mode" value="gamma" checked={mode === 'gamma'}><span>Gamma and exposure mode using the complete sample range</span></label>
-      <label class="web-radio"><input type="radio" name="mode" value="manual" checked={mode === 'manual'}><span>Manual display range</span></label>
+      <label class="web-radio"><input type="radio" name="mode" value="auto" bind:group={mode}><span>Auto-normalize to the image minimum and maximum</span></label>
+      <label class="web-radio"><input type="radio" name="mode" value="gamma" bind:group={mode}><span>Gamma and exposure mode using the complete sample range</span></label>
+      <label class="web-radio"><input type="radio" name="mode" value="manual" bind:group={mode}><span>Manual display range</span></label>
     </fieldset>
-    <label>Minimum <input name="minimum" type="number" step="any" value={settings.normalization.min}></label>
-    <label>Maximum <input name="maximum" type="number" step="any" value={settings.normalization.max}></label>
+    <label>Minimum <input name="minimum" type="number" step="any" value={settings.normalization.min} oninput={() => mode = 'manual'}></label>
+    <label>Maximum <input name="maximum" type="number" step="any" value={settings.normalization.max} oninput={() => mode = 'manual'}></label>
     {#if isSingleChannelInteger}<label class="web-radio"><input name="normalizedFloat" type="checkbox" checked={settings.normalizedFloatMode}><span>Show unsigned integer values normalized to 0–1</span></label>{/if}
     <p class="web-control-note">Raw pixel values are preserved. These settings only change how the image is displayed.</p>
   {:else if kind === 'gamma'}
