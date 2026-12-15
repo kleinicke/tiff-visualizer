@@ -185,9 +185,17 @@ function baseSettings(): ViewerSettings {
   };
 }
 
-/** The extension's `tiffVisualizer.scrollToZoom` preference, kept in this browser. */
+/**
+ * The extension's `tiffVisualizer.scrollToZoom` preference, kept in this browser.
+ * On by default on the website, where newcomers expect the wheel to zoom; the
+ * JetBrains plugin keeps the extension's default (off).
+ */
 function readScrollToZoom(): boolean {
-  try { return localStorage.getItem(STORAGE_SCROLL_TO_ZOOM) === 'true'; } catch { return false; }
+  const fallback = !embeddedIde;
+  try {
+    const stored = localStorage.getItem(STORAGE_SCROLL_TO_ZOOM);
+    return stored === null ? fallback : stored === 'true';
+  } catch { return fallback; }
 }
 
 function defaultsForFormat(format: string): ViewerSettings {

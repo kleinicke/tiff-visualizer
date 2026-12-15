@@ -38,6 +38,9 @@ do not zoom in either mode; double-click fits the image when scroll-to-zoom is
 enabled. Turning the setting off clears any drag displacement while keeping the current zoom level. Drag
 position is preserved with the viewer's zoom state when its tab is restored.
 
+On the website, scroll-to-zoom is on by default; **More → Toggle scroll to zoom**
+turns it off for that browser.
+
 Use **Scientific Image Visualizer: Toggle Scroll to Zoom** in the Command Palette
 for quick switching, or assign it a keyboard shortcut. The command updates an
 existing workspace setting if present; otherwise it saves your user preference.

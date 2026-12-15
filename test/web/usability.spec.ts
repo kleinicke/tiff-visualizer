@@ -180,17 +180,21 @@ test('the scale bar and wheel zoom can be switched without a command palette', a
   const zoom = page.locator('#web-status-zoom');
   const box = (await canvas(page).boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  // The website zooms with the plain wheel by default.
   await page.mouse.wheel(0, -200);
+  await expect(zoom).not.toHaveText('Whole Image');
+  // Double-click fits the image again while scroll-to-zoom is on.
+  await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
   await expect(zoom).toHaveText('Whole Image');
   // The menu scrolls on a short window, so its last entries stay reachable.
   await page.getByRole('button', { name: 'More', exact: true }).click();
   const toggle = page.getByRole('button', { name: 'Toggle scroll to zoom', exact: true });
   await toggle.scrollIntoViewIfNeeded();
   await toggle.click();
-  await expect(page.locator('.web-toast-region')).toContainText('Scroll to zoom on');
+  await expect(page.locator('.web-toast-region')).toContainText('Scroll to zoom off');
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.wheel(0, -200);
-  await expect(zoom).not.toHaveText('Whole Image');
+  await expect(zoom).toHaveText('Whole Image');
 
   // house.tif carries a resolution, so its scale bar is drawn on the overlay;
   // the menu entry hides it and brings it back.
