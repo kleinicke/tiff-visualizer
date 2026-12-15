@@ -67,6 +67,9 @@ enum CompressedCodec {
     /// 1.2.840.10008.1.2.4.50 — decoded by the `zune-jpeg` this crate already
     /// links for TIFF's compression 7.
     JpegBaseline,
+    /// 1.2.840.10008.1.2.4.51 (processes 2 and 4): 8-bit frames as Baseline,
+    /// 12-bit ones through `jpeg_extended` in the heavy-codec module.
+    JpegExtended,
     /// 1.2.840.10008.1.2.5 — PackBits per byte plane, decoded below.
     RleLossless,
     /// 1.2.840.10008.1.2.4.90 / .91
@@ -299,6 +302,11 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
                 explicit: true,
                 little: true,
                 compressed: Some(CompressedCodec::JpegBaseline),
+            },
+            "1.2.840.10008.1.2.4.51" => Encoding {
+                explicit: true,
+                little: true,
+                compressed: Some(CompressedCodec::JpegExtended),
             },
             "1.2.840.10008.1.2.5" => Encoding {
                 explicit: true,
@@ -1328,12 +1336,49 @@ fn decode_own_codec_frame(
         }
         #[cfg(feature = "codec-jpegls")]
         CompressedCodec::JpegLs | CompressedCodec::JpegLossless => {
-            let (samples, _, _) = if codec == CompressedCodec::JpegLs {
+            let (samples, _, _) = if codec == CompressedCodec::JpegLs && info.samples == 1 {
                 jpegls::decode(&encoded, width, height)
                     .map_err(|e| DecodeError::new(format!("DICOM JPEG-LS decode: {:?}", e)))?
+            } else if codec == CompressedCodec::JpegLs {
+                // Colour: planar (one scan per component), by line or by
+                // sample. The codec returns planes; frames are interleaved.
+                let pixels = (width as usize) * (height as usize);
+                let options = jpegls::DecodeImageOptions {
+                    max_decoded_bytes: pixels.saturating_mul(info.samples as usize) * 2,
+                };
+                let image = jpegls::decode_image_with_options(&encoded, &options)
+                    .map_err(|e| DecodeError::new(format!("DICOM JPEG-LS decode: {:?}", e)))?;
+                if image.width != width
+                    || image.height != height
+                    || u32::from(image.components) != info.samples
+                {
+                    return Err(DecodeError::new(format!(
+                        "DICOM JPEG-LS: codestream is {}x{}x{}, dataset says {width}x{height}x{}",
+                        image.width, image.height, image.components, info.samples
+                    )));
+                }
+                let components = usize::from(image.components);
+                let mut interleaved = vec![0u16; image.samples.len()];
+                for (c, plane) in image.samples.chunks_exact(pixels).enumerate() {
+                    for (i, value) in plane.iter().enumerate() {
+                        interleaved[i * components + c] = *value;
+                    }
+                }
+                (interleaved, width, height)
             } else {
-                jpegli::decode(&encoded, width, height)
-                    .map_err(|e| DecodeError::new(format!("DICOM lossless JPEG decode: {:?}", e)))?
+                // Colour frames are one interleaved scan; samples come back
+                // pixel-interleaved, as the other codecs return them.
+                let (samples, w, h, components) =
+                    jpegli::decode_interleaved(&encoded, width, height).map_err(|e| {
+                        DecodeError::new(format!("DICOM lossless JPEG decode: {:?}", e))
+                    })?;
+                if u32::from(components) != info.samples {
+                    return Err(DecodeError::new(format!(
+                        "DICOM lossless JPEG: codestream has {components} components, dataset says {}",
+                        info.samples
+                    )));
+                }
+                (samples, w, h)
             };
             if bytes_per_sample == 1 {
                 samples.iter().map(|v| *v as u8).collect()
@@ -1341,34 +1386,13 @@ fn decode_own_codec_frame(
                 samples.iter().flat_map(|v| v.to_le_bytes()).collect()
             }
         }
-        CompressedCodec::JpegBaseline => {
-            let marked = untransformed_rgb_jpeg(&encoded, info);
-            let stream = marked.as_deref().unwrap_or(&encoded);
-            let mut decoded = crate::decode_jpeg_with_channels(stream, info.samples)?;
-            if decoded.width() != width || decoded.height() != height {
-                return Err(DecodeError::new(format!(
-                    "DICOM JPEG Baseline: codestream is {}x{}, dataset says {}x{}",
-                    decoded.width(),
-                    decoded.height(),
-                    width,
-                    height
-                )));
-            }
-            if decoded.channels() != info.samples {
-                return Err(DecodeError::new(format!(
-                    "DICOM JPEG Baseline: codestream has {} channels, dataset says {}",
-                    decoded.channels(),
-                    info.samples
-                )));
-            }
-            // Baseline JPEG is 8-bit by definition; a dataset claiming 16 Bits
-            // Allocated for one still reads samples two bytes apart, so widen.
-            let samples = decoded.take_data_as_u8();
-            if bytes_per_sample == 1 {
-                samples
-            } else {
-                samples.iter().flat_map(|v| [*v, 0]).collect()
-            }
+        CompressedCodec::JpegExtended
+            if crate::formats::ljpeg::sequential_precision(&encoded) != Some(8) =>
+        {
+            decode_extended_jpeg_frame(&encoded, info, bytes_per_sample)?
+        }
+        CompressedCodec::JpegBaseline | CompressedCodec::JpegExtended => {
+            decode_baseline_jpeg_frame(&encoded, info, bytes_per_sample)?
         }
         CompressedCodec::RleLossless => decode_rle_lossless(
             &encoded,
@@ -1379,6 +1403,79 @@ fn decode_own_codec_frame(
     };
 
     Ok(bytes)
+}
+
+/// A JPEG Baseline (or 8-bit Extended) frame, through zune-jpeg.
+fn decode_baseline_jpeg_frame(
+    encoded: &[u8],
+    info: &DicomImageInfo,
+    bytes_per_sample: usize,
+) -> Result<Vec<u8>, DecodeError> {
+    let (width, height) = (info.columns, info.rows);
+    let marked = untransformed_rgb_jpeg(encoded, info);
+    let stream = marked.as_deref().unwrap_or(encoded);
+    let mut decoded = crate::decode_jpeg_with_channels(stream, info.samples)?;
+    if decoded.width() != width || decoded.height() != height {
+        return Err(DecodeError::new(format!(
+            "DICOM JPEG Baseline: codestream is {}x{}, dataset says {}x{}",
+            decoded.width(),
+            decoded.height(),
+            width,
+            height
+        )));
+    }
+    if decoded.channels() != info.samples {
+        return Err(DecodeError::new(format!(
+            "DICOM JPEG Baseline: codestream has {} channels, dataset says {}",
+            decoded.channels(),
+            info.samples
+        )));
+    }
+    // Baseline JPEG is 8-bit by definition; a dataset claiming 16 Bits
+    // Allocated for one still reads samples two bytes apart, so widen.
+    let samples = decoded.take_data_as_u8();
+    Ok(if bytes_per_sample == 1 {
+        samples
+    } else {
+        samples.iter().flat_map(|v| [*v, 0]).collect()
+    })
+}
+
+/// A 12-bit JPEG Extended frame. Samples come back as coded: the dataset's
+/// own photometric (MONOCHROME, or YBR_FULL for colour) still describes them.
+#[cfg(feature = "codec-jpegls")]
+fn decode_extended_jpeg_frame(
+    encoded: &[u8],
+    info: &DicomImageInfo,
+    bytes_per_sample: usize,
+) -> Result<Vec<u8>, DecodeError> {
+    let image = crate::formats::jpeg_extended::decode(encoded)?;
+    if image.width != info.columns
+        || image.height != info.rows
+        || u32::from(image.components) != info.samples
+    {
+        return Err(DecodeError::new(format!(
+            "DICOM JPEG Extended: codestream is {}x{}x{}, dataset says {}x{}x{}",
+            image.width, image.height, image.components, info.columns, info.rows, info.samples
+        )));
+    }
+    Ok(if bytes_per_sample == 1 {
+        image.samples.iter().map(|v| *v as u8).collect()
+    } else {
+        image.samples.iter().flat_map(|v| v.to_le_bytes()).collect()
+    })
+}
+
+#[cfg(not(feature = "codec-jpegls"))]
+fn decode_extended_jpeg_frame(
+    _encoded: &[u8],
+    _info: &DicomImageInfo,
+    _bytes_per_sample: usize,
+) -> Result<Vec<u8>, DecodeError> {
+    Err(crate::formats::external_codec::needed(
+        "12-bit JPEG",
+        "this DICOM transfer syntax",
+    ))
 }
 
 /// Pixel Data stored as words (OW): the tag every integer frame is read as.
@@ -1931,12 +2028,13 @@ pub(crate) fn decode_dicom_impl(
         // what comes back is RGB whatever the dataset declared. Every other
         // codec here carries no colour transform of its own, so the dataset's
         // own photometric still describes the samples.
-        let photometric = if matches!(
-            codec,
-            CompressedCodec::JpegBaseline | CompressedCodec::JpegXl
-        ) && info.samples == 3
-            && info.photometric.starts_with("YBR")
-        {
+        let converts = match codec {
+            CompressedCodec::JpegBaseline | CompressedCodec::JpegXl => true,
+            // 8-bit Extended frames go through the Baseline decoder.
+            CompressedCodec::JpegExtended => info.bits_stored <= 8,
+            _ => false,
+        };
+        let photometric = if converts && info.samples == 3 && info.photometric.starts_with("YBR") {
             "RGB".to_string()
         } else {
             info.photometric.clone()

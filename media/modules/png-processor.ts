@@ -394,10 +394,11 @@ export class PngProcessor {
     }
 
     /**
-     * A JPEG coding process browsers cannot decode. Lossless greyscale JPEG
-     * (process 14, as scientific cameras and DICOM use) decodes in the Rust
-     * heavy-codec module with its true precision, so a 12-bit image keeps
-     * 4095 as its type maximum; the other processes fail by name.
+     * A JPEG coding process browsers cannot decode. Lossless JPEG (process
+     * 14, as scientific cameras and DICOM use) and 12-bit sequential JPEG
+     * decode in the Rust heavy-codec module with their true precision, so a
+     * 12-bit image keeps 4095 as its type maximum; the other processes fail
+     * by name.
      */
     async _loadNonNativeJpeg(
         src: string,
@@ -418,10 +419,12 @@ export class PngProcessor {
         const startedAt = performance.now();
         const result = wasm.decode_jpeg_lossless_fast(new Uint8Array(arrayBuffer));
         let samples: Uint16Array;
-        let width: number, height: number, bits: number, typeMax: number;
+        let width: number, height: number, bits: number, typeMax: number, channels: number;
         try {
             width = result.width;
             height = result.height;
+            // Greyscale, or the components of a colour frame interleaved.
+            channels = result.channels;
             bits = result.bits_per_sample;
             typeMax = result.type_max;
             samples = result.take_data_as_u16();
@@ -430,12 +433,12 @@ export class PngProcessor {
         }
         PerfTrace.detail('jpeg-lossless-decode', performance.now() - startedAt);
         this._lastRaw = {
-            width, height, data: samples, channels: 1, bitDepth: 16, maxValue: typeMax, isRgbaFormat: false,
+            width, height, data: samples, channels, bitDepth: 16, maxValue: typeMax, isRgbaFormat: false,
         };
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
-        this._postFormatInfo(width, height, 1, bits, 'Lossless JPEG');
+        this._postFormatInfo(width, height, channels, bits, process.kind === 'lossless' ? 'Lossless JPEG' : 'JPEG');
         if (this._isInitialLoad) {
             this._pendingRenderData = true;
             return { canvas, imageData: new ImageData(1, 1) };

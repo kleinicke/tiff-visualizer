@@ -60,7 +60,8 @@ heavy-codecs = [
 ]
 codec-jpeg2000 = ["dep:dicom-toolkit-jpeg2000"]
 codec-jpegxr = ["dep:jpegxr-wasm"]
-# JPEG-LS and lossless JPEG, used only by DICOM transfer syntaxes.
+# JPEG-LS, lossless JPEG and 12-bit sequential JPEG: DICOM transfer syntaxes
+# and the rare standalone `.jpg` a browser cannot draw.
 codec-jpegls = ["dep:pure_jpegls", "dep:pure_jpegli"]
 codec-lerc = ["dep:lerc-reader"]
 codec-lzma = ["dep:xz4rust"]
