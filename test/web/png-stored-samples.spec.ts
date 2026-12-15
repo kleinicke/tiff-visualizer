@@ -25,14 +25,17 @@ test('an 8-bit PNG with alpha reports its stored colour', async ({ page }) => {
   expect((await automation(page, 'pixel', { x: 2, y: 0 })).values).toEqual([48, 47, 209, 25]);
 });
 
-// WebP and AVIF go through the browser too; a lossless WebP stores exact samples.
-test('a lossless WebP with alpha reports its stored colour', async ({ page }) => {
-  await captureViewerMessages(page);
-  await openInViewer(page, 'test-samples/webp_rgba8_partial_alpha.webp');
-  expect((await automation(page, 'pixel', { x: 0, y: 0 })).values).toEqual([81, 73, 142, 175]);
-  expect((await automation(page, 'pixel', { x: 1, y: 0 })).values).toEqual([61, 77, 133, 240]);
-  expect((await automation(page, 'pixel', { x: 2, y: 0 })).values).toEqual([48, 47, 209, 25]);
-});
+// WebP, BMP and ICO go through the browser too: a lossless WebP, a 32-bit
+// BMP and an icon's PNG entry store exact samples.
+for (const file of ['webp_rgba8_partial_alpha.webp', 'bmp_rgba32_partial_alpha.bmp', 'ico_rgba8_partial_alpha.ico']) {
+  test(`${file} reports its stored colour under partial alpha`, async ({ page }) => {
+    await captureViewerMessages(page);
+    await openInViewer(page, `test-samples/${file}`);
+    expect((await automation(page, 'pixel', { x: 0, y: 0 })).values).toEqual([81, 73, 142, 175]);
+    expect((await automation(page, 'pixel', { x: 1, y: 0 })).values).toEqual([61, 77, 133, 240]);
+    expect((await automation(page, 'pixel', { x: 2, y: 0 })).values).toEqual([48, 47, 209, 25]);
+  });
+}
 
 test('a transparent tRNS key keeps its stored colour', async ({ page }) => {
   await captureViewerMessages(page);
