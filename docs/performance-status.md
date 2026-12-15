@@ -26,7 +26,8 @@ first paint (an earlier native preview for some formats).
 | nl_01_depth_norm_u16.jp2 (after) | 8.2 | 1 | 643–678 | 1250–1374 | 762–795 | 768–809 | jp2 (main) + codec pool |
 | nl_01_depth.jxl | 24.8 | 1 | 1083 | 1766 | 1231 | 1236 | jxl (worker) |
 | eagle_af_5k.psd | 152.6 | 143 | 70 | 558 | 605 | 653 | |
-| eagle.layers_2.xcf | 29.3 | 7 | 411 | 665 | 536 | 552 | |
+| eagle.layers_2.xcf (before) | 29.3 | 7 | 411 | 665 | 536 | 552 | |
+| eagle.layers_2.xcf (after, exact Rust bands) | 29.3 | 6 | 160 | 536 | 250 | 254 | xcf (worker) |
 | 00001_01.ome.tiff | 126.1 | 75 | 136 | 737 | 477 | 489 | wasm (worker) |
 | Intro.lif | 577.4 | 0 | 0 | 442 | 418 | 418 | |
 | task4_comparison.png | 90.6 | 186 | 0 | 985 | 514 | 243 | |
@@ -85,8 +86,55 @@ concat 13 ms; finish 170 ms. Warm VS Code open 2625 → 762–795 ms, cold
 inside jxl-rs (native 790 ms, WASM ~1080 ms). Modular groups are independent
 after the global tree, so the same share approach would work, but it needs
 group-level entry points in jxl-rs, a git dependency on a fork; not attempted.
-**XCF** (411 ms decode) already composites in bands on nested workers; its
-layer decode is the next candidate.
+**XCF** (411 ms decode) already composites in bands on nested workers; see
+the next section for the Rust compositor that replaced its JavaScript bands.
+
+## XCF: exact Rust composite in the band workers (2026-12-15)
+
+`eagle.layers_2.xcf` (1600², 3 uncompressed RGBA layers, each with clipped
+Levels, Curves and colorized Hue/Saturation). A trace of the warm VS Code open
+showed that the layer decode was not the cost (37 ms, the tiles are
+uncompressed): the eight band workers spent ~300 ms each on the JavaScript
+composite, because every open starts a fresh webview and so JIT-cold workers
+(the same band takes ~140 ms in warm Node workers).
+
+`ExactRgbaComposite` (`wasm/tiff-decoder/src/compositor/exact.rs`) replays
+`compositePrepared` for its common RGBA cases: 4-channel 8-bit/float layers in
+the normal and full-canvas document fast paths, clipping bases, and
+levels/curves (LUT) and hue/saturation adjustments, clipped or not. It stores
+f32 and computes in f64 in the TypeScript operation order, with `Math.min`/
+`Math.max` NaN and signed-zero rules, so every sample is bit-identical; the
+TypeScript side still prepares LUTs and hue bands and decides eligibility
+(masks, arithmetic/mask modes, other channel counts, offset document layers
+and direct adjustments stay in JavaScript). The existing f32
+`RgbaLayerCompositor` (Layers View) is faster still but only close, so it was
+not reused. The layered worker posts the core module to its band workers
+(`band-init`), which composite through it once instantiated. Uncompressed
+RGBA tiles are now copied row by row from a view of the file.
+
+Warm VS Code open (cold = first open, warm = median of the rest; load
+averages 2–4). Phases are from a run with `DETAILED_PERF_TRACING` and extra
+timers; decode and totals from an untraced run (before ITER=7, after ITER=9):
+
+| Phase | Before | After |
+| --- | ---: | ---: |
+| layer decode (`decode-xcf-layers`) | 34–38 ms | 10–12 ms |
+| per-band composite (8 bands) | 276–337 ms | 75–86 ms |
+| band wall (slice, transfer, boot, composite) | 328–372 ms | 113–145 ms |
+| merge + byte conversion | 21–27 ms | 20–24 ms |
+| decode | 416 ms | 160 ms |
+| warm total / visible | 513 / 527 ms | 250 / 254 ms |
+| cold total | 782 ms | 536 ms |
+
+Single-threaded in Node the Rust composite takes ~400 ms (JavaScript ~1000 ms
+warm, 1500 ms cold): 6 LUT passes ~165 ms, 3 hue passes ~120 ms, statistics and
+alpha scaling ~57 ms. Pixels: the eagle composite hash and layer hashes are
+unchanged, and `test/exact-rgba-compositor-test.js` (in `test:committed`)
+compares 800 random stacks (offsets, opacities, every document mode, clipped
+and unclipped adjustments, NaN/Infinity floats, ineligible layers that must
+fall back) against JavaScript bit for bit. Left: fusing consecutive adjustment
+passes per pixel, the ~35 ms between band compute and band wall, and the
+17 ms byte conversion on the layered worker.
 
 ## NumPy dataset navigation (2026-10-11)
 
