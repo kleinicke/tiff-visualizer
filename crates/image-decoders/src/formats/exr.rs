@@ -1636,6 +1636,13 @@ where
         headers: &[exr::meta::header::Header],
         block: exr::block::UncompressedBlock,
     ) -> exr::error::UnitResult {
+        // The offset table placed this block in our part, but a damaged part
+        // number inside the chunk can still name another one.
+        if block.index.layer != self.part {
+            return Err(exr::error::Error::Invalid(
+                "block names a different part than its offset table".into(),
+            ));
+        }
         self.channels.read_block(&headers[self.part], block)
     }
 
