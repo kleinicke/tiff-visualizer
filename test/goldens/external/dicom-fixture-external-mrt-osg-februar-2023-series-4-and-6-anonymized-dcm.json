@@ -1,0 +1,194 @@
+{
+  "id": "dicom-fixture-external-mrt-osg-februar-2023-series-4-and-6-anonymized-dcm",
+  "format": "dicom",
+  "width": 640,
+  "height": 640,
+  "channels": 1,
+  "metadata": {
+    "format": "DICOM",
+    "transferSyntax": "1.2.840.10008.1.2.1",
+    "photometric": "MONOCHROME2",
+    "bitsAllocated": 16,
+    "bitsStored": 12,
+    "signed": false,
+    "frames": 62,
+    "frameLabels": [
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 4",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6",
+      "Series 6"
+    ],
+    "rescaleSlope": 1,
+    "rescaleIntercept": 0,
+    "windowCenter": null,
+    "windowWidth": null,
+    "modality": "OT",
+    "frameIndex": 0
+  },
+  "numericDomain": {
+    "bitsPerSample": 12,
+    "sampleFormat": 1,
+    "typeMin": 0,
+    "typeMax": 4095,
+    "sourceNumericType": "uint16"
+  },
+  "formatLabel": "",
+  "dataLength": 409600,
+  "dataDigest": "sha256:fb1598002255daa79703c28a182f6e5348b7ee8db3d7aa0d37580241bdb88b0c",
+  "samples": [
+    {
+      "i": 0,
+      "v": 0
+    },
+    {
+      "i": 17808,
+      "v": 3
+    },
+    {
+      "i": 35617,
+      "v": 4
+    },
+    {
+      "i": 53425,
+      "v": 2
+    },
+    {
+      "i": 71234,
+      "v": 2
+    },
+    {
+      "i": 89043,
+      "v": 2
+    },
+    {
+      "i": 106851,
+      "v": 3
+    },
+    {
+      "i": 124660,
+      "v": 3
+    },
+    {
+      "i": 142469,
+      "v": 8
+    },
+    {
+      "i": 160277,
+      "v": 3
+    },
+    {
+      "i": 178086,
+      "v": 6
+    },
+    {
+      "i": 195895,
+      "v": 3
+    },
+    {
+      "i": 213703,
+      "v": 7
+    },
+    {
+      "i": 231512,
+      "v": 3
+    },
+    {
+      "i": 249321,
+      "v": 4
+    },
+    {
+      "i": 267129,
+      "v": 5
+    },
+    {
+      "i": 284938,
+      "v": 25
+    },
+    {
+      "i": 302747,
+      "v": 126
+    },
+    {
+      "i": 320555,
+      "v": 4
+    },
+    {
+      "i": 338364,
+      "v": 2
+    },
+    {
+      "i": 356173,
+      "v": 2
+    },
+    {
+      "i": 373981,
+      "v": 4
+    },
+    {
+      "i": 391790,
+      "v": 4
+    },
+    {
+      "i": 409599,
+      "v": 0
+    }
+  ]
+}

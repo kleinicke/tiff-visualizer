@@ -477,10 +477,17 @@ function testContainerStateBelongsToTheCollectionEntry() {
 }
 
 async function testRawPreviewHandoff() {
+	// A large desktop TIFF's host preview starts with the webview, not when the
+	// page asks: render() pushes the page's source at once, and the page inbox
+	// (shared/viewer-inbox.ts) keeps the preview chunk until the bootstrap
+	// listens. One job per page; a replaced page's job stops and its result
+	// never reaches the new page.
 	const { ImagePreview } = require('../out/collection-test/src/imagePreview/imagePreview.js');
 	const source = require('../out/collection-test/src/imagePreview/source-push.js');
 	const originalStart = source.startRawPreview;
+	const originalPush = source.pushSource;
 	const jobs = [];
+	const pushes = [];
 	const messages = [];
 	const preview = Object.create(ImagePreview.prototype);
 	preview._webviewEditor = { webview: {} };
@@ -502,32 +509,37 @@ async function testRawPreviewHandoff() {
 		jobs.push(job);
 		return job;
 	};
-	const request = () => preview.onSourceRequest({
-		token: preview._webviewEditor.webview.html, offset: 0, allowPreview: true,
-	});
+	source.pushSource = (_webview, _resource, token, _size, offset) => { pushes.push({ token, offset }); };
+	const settle = () => new Promise(resolve => setImmediate(resolve));
 	try {
 		await preview.render();
+		const firstPage = preview._webviewEditor.webview.html;
+		assert.strictEqual(jobs.length, 1, 'the preview starts with the webview, before the page asks');
 		jobs[0].finish();
-		await Promise.resolve();
-		assert.strictEqual(messages.length, 0, 'wait for the page to listen');
-		await request();
-		assert.strictEqual(jobs.length, 1, 'reuse the worker started with the webview');
+		await settle();
+		assert.strictEqual(messages.length, 1, 'the preview is pushed without waiting for a page request');
+		assert.strictEqual(messages[0].type, 'sourceChunk');
+		assert.strictEqual(messages[0].token, firstPage);
+		assert.strictEqual(messages[0].offset, 0);
 		assert.deepStrictEqual(messages[0].rawPreview.pixels, Uint8Array.of(7, 42));
+		assert.deepStrictEqual(pushes, [], 'a delivered preview replaces the whole-source push');
+		// A stalled page asks again from its offset without a preview: no second job.
+		await preview.onSourceRequest({ token: firstPage, offset: 0, allowPreview: false });
+		assert.strictEqual(jobs.length, 1, 'a re-request does not start another preview');
+		assert.deepStrictEqual(pushes, [{ token: firstPage, offset: 0 }]);
 		await preview.render();
 		await preview.render();
-		assert.ok(jobs[1].cancelled, 'stop unclaimed work on replacement');
-		const pending = request();
-		await preview.render();
-		assert.ok(jobs[2].cancelled, 'stop claimed work on replacement');
-		jobs[2].finish();
-		await pending;
+		assert.strictEqual(jobs.length, 3, 'one preview per page');
+		assert.ok(jobs[1].cancelled, 'a replaced page stops its preview');
+		jobs[1].finish();
+		await settle();
 		assert.strictEqual(messages.length, 1, 'a stale result cannot reach a new page');
-		assert.strictEqual(preview.takeRawPreview('different-token'), null);
-		assert.ok(jobs[3].cancelled);
-		console.log('✅ desktop TIFF previews are claimed once and discarded on replacement');
+		assert.ok(!jobs[2].cancelled, 'the current page keeps its preview');
+		console.log('✅ desktop TIFF previews start with the webview, are pushed once and discarded on replacement');
 	} finally {
-		preview.takeRawPreview();
+		preview.cancelRawPreview();
 		source.startRawPreview = originalStart;
+		source.pushSource = originalPush;
 	}
 }
 
