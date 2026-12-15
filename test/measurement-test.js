@@ -799,6 +799,34 @@ async function main() {
 		assert.deepStrictEqual(names, ['A', 'B', 'C']);
 	});
 
+	await test('damaged ImageJ ROIs import as finite, non-negative shapes', () => {
+		// Inverted bounds: top and bottom swapped in the header.
+		const rect = imagej.encodeImageJRoi({ id: 'r', name: 'r', kind: 'rect', x: 4, y: 5, width: 10, height: 6 });
+		const view = new DataView(rect.buffer, rect.byteOffset, rect.byteLength);
+		const [top, bottom] = [view.getInt16(8, false), view.getInt16(12, false)];
+		view.setInt16(8, bottom, false);
+		view.setInt16(12, top, false);
+		const box = imagej.decodeImageJRoi(rect);
+		assert.deepStrictEqual([box.roi.x, box.roi.y, box.roi.width, box.roi.height], [4, 5, 10, 6]);
+		assert.ok(box.notes.some(note => /inverted/.test(note)), box.notes.join(' '));
+
+		// A NaN sub-pixel coordinate falls back to the whole-pixel list.
+		const points = [1.5, 2.5, 30.25, 4, 5, 60.75];
+		const polygon = imagej.encodeImageJRoi({ id: 'p', name: 'p', kind: 'polygon', points });
+		const polygonView = new DataView(polygon.buffer, polygon.byteOffset, polygon.byteLength);
+		assert.ok(polygonView.getUint16(50, false) & 128, 'written with sub-pixel coordinates');
+		polygonView.setUint32(64 + 3 * 4, 0x7fc00000, false);
+		const decoded = imagej.decodeImageJRoi(polygon);
+		assert.strictEqual(decoded.roi.points.length, points.length);
+		assert.ok(decoded.roi.points.every(Number.isFinite), decoded.roi.points.join(','));
+		assert.ok(decoded.notes.some(note => /Sub-pixel/.test(note)), decoded.notes.join(' '));
+
+		// A line has no whole-pixel copy, so a NaN end point drops it.
+		const line = imagej.encodeImageJRoi({ id: 'l', name: 'l', kind: 'line', points: [1, 2, 3, 4], lineWidth: 1 });
+		new DataView(line.buffer, line.byteOffset, line.byteLength).setUint32(18, 0x7f800000, false);
+		assert.strictEqual(imagej.decodeImageJRoi(line), null);
+	});
+
 	await test('non-ImageJ bytes are rejected rather than misread', () => {
 		assert.strictEqual(imagej.decodeImageJRoi(new Uint8Array(128)), null);
 		assert.strictEqual(imagej.importImageJRois(new Uint8Array([1, 2, 3]), 'x.roi').length, 0);

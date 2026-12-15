@@ -98,15 +98,22 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 		page: position > 0 ? position - 1 : undefined,
 	};
 
-	const width = right - left;
-	const height = bottom - top;
+	// A damaged header can put the bottom or right edge before the top or
+	// left one; the box between the two edges is still the readable shape.
+	const x = Math.min(left, right);
+	const y = Math.min(top, bottom);
+	const width = Math.abs(right - left);
+	const height = Math.abs(bottom - top);
+	if (right < left || bottom < top) {
+		notes.push('The ROI bounds were stored inverted; imported the box between them.');
+	}
 
 	switch (type) {
 		case TYPE_RECT:
-			return { roi: { ...common, kind: 'rect', x: left, y: top, width, height }, notes };
+			return { roi: { ...common, kind: 'rect', x, y, width, height }, notes };
 
 		case TYPE_OVAL:
-			return { roi: { ...common, kind: 'ellipse', x: left, y: top, width, height }, notes };
+			return { roi: { ...common, kind: 'ellipse', x, y, width, height }, notes };
 
 		case TYPE_LINE: {
 			const x1 = view.getFloat32(18, false);
@@ -114,6 +121,7 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 			const x2 = view.getFloat32(26, false);
 			const y2 = view.getFloat32(30, false);
 			const strokeWidth = view.getUint16(34, false);
+			if (![x1, y1, x2, y2].every(Number.isFinite)) { return null; }
 			return {
 				roi: { ...common, kind: 'line', points: [x1, y1, x2, y2], lineWidth: strokeWidth || 1 },
 				notes,
@@ -136,7 +144,7 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 				if (coordinateCount < 2) { return null; }
 			}
 
-			const points: number[] = [];
+			let points: number[] = [];
 			if (subPixel && HEADER_SIZE + coordinateCount * 4 + coordinateCount * 8 <= bytes.length) {
 				// Sub-pixel ROIs carry float coordinates after the integer ones.
 				const floatBase = HEADER_SIZE + coordinateCount * 4;
@@ -146,7 +154,13 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 						view.getFloat32(floatBase + coordinateCount * 4 + i * 4, false),
 					);
 				}
-			} else {
+				if (!points.every(Number.isFinite)) {
+					// The integer coordinates are always stored too.
+					points = [];
+					notes.push('Sub-pixel coordinates were unreadable; imported the whole-pixel ones.');
+				}
+			}
+			if (points.length === 0) {
 				for (let i = 0; i < coordinateCount; i++) {
 					points.push(
 						left + view.getInt16(HEADER_SIZE + i * 2, false),
