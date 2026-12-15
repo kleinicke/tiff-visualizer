@@ -123,17 +123,103 @@ fn finite_number_attr(v: Option<&AttrValue>, fallback: f64) -> f64 {
     }
 }
 
-/// `[attrs._FillValue, attrs.missing_value].flat().filter(v => typeof v === 'number')`.
-fn fill_values(attrs: &[(String, AttrValue)]) -> Vec<f64> {
-    let mut out = Vec::new();
-    for key in ["_FillValue", "missing_value"] {
-        match find_attr(attrs, key) {
-            Some(AttrValue::Num(n)) => out.push(*n),
-            Some(AttrValue::NumArr(arr)) => out.extend(arr.iter().copied()),
-            _ => {}
+/// The numbers an attribute holds, if it holds any.
+fn attr_numbers(attrs: &[(String, AttrValue)], key: &str) -> Vec<f64> {
+    match find_attr(attrs, key) {
+        Some(AttrValue::Num(n)) => vec![*n],
+        Some(AttrValue::NumArr(arr)) => arr.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// The netCDF library's default fill value of each type, which marks
+/// samples never written when a variable has no `_FillValue`.
+fn default_fill(var_type: u32) -> Option<f64> {
+    Some(match var_type {
+        3 => -32767.0,
+        4 => -2_147_483_647.0,
+        5 => f64::from(9.969_21e36_f32),
+        6 => 9.969_209_968_386_869e36,
+        8 => 65535.0,
+        9 => 4_294_967_295.0,
+        10 => -9_223_372_036_854_775_806.0,
+        11 => 18_446_744_073_709_551_614.0,
+        // Bytes have no default fill mask, as in netCDF4-python.
+        _ => return None,
+    })
+}
+
+/// Which stored samples are missing, and how signed integers are read, by
+/// the CF conventions netCDF4-python applies: `_FillValue` (or the type's
+/// default fill when there is none), `missing_value`, `valid_range` /
+/// `valid_min` / `valid_max` (in stored units), and `_Unsigned = "true"`.
+struct Masking {
+    fills: Vec<f64>,
+    low: f64,
+    high: f64,
+    /// `2^bits` for a signed integer variable marked `_Unsigned`.
+    wrap: Option<f64>,
+}
+
+impl Masking {
+    fn of(variable: &Variable) -> Self {
+        let attrs = &variable.attrs;
+        let wrap = match find_attr(attrs, "_Unsigned") {
+            Some(AttrValue::Str(text)) if text.trim().eq_ignore_ascii_case("true") => {
+                match variable.var_type {
+                    1 => Some(256.0),
+                    3 => Some(65536.0),
+                    4 => Some(4_294_967_296.0),
+                    10 => Some(18_446_744_073_709_551_616.0),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let unsigned = |v: f64| match wrap {
+            Some(wrap) if v < 0.0 => v + wrap,
+            _ => v,
+        };
+        let mut fills = attr_numbers(attrs, "_FillValue");
+        if fills.is_empty() {
+            fills.extend(default_fill(variable.var_type));
+        }
+        fills.extend(attr_numbers(attrs, "missing_value"));
+        let fills = fills.into_iter().map(unsigned).collect();
+        let range = attr_numbers(attrs, "valid_range");
+        let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
+        if range.len() == 2 && range.iter().all(|v| !v.is_nan()) {
+            (low, high) = (unsigned(range[0]), unsigned(range[1]));
+        } else {
+            if let [min] = attr_numbers(attrs, "valid_min")[..] {
+                low = unsigned(min);
+            }
+            if let [max] = attr_numbers(attrs, "valid_max")[..] {
+                high = unsigned(max);
+            }
+        }
+        Self {
+            fills,
+            low,
+            high,
+            wrap,
         }
     }
-    out
+
+    /// The stored sample as read (unsigned where marked), or `None` when it
+    /// is missing.
+    #[inline]
+    fn read(&self, stored: f64) -> Option<f64> {
+        let value = match self.wrap {
+            Some(wrap) if stored < 0.0 => stored + wrap,
+            _ => stored,
+        };
+        if value < self.low || value > self.high || self.fills.contains(&value) {
+            None
+        } else {
+            Some(value)
+        }
+    }
 }
 
 struct Variable {
@@ -372,9 +458,9 @@ fn stored_value(
         ))
     })?;
 
-    if fill_values(&variable.attrs).contains(&stored) {
+    let Some(stored) = Masking::of(variable).read(stored) else {
         return Ok(f64::NAN);
-    }
+    };
     Ok(
         stored * finite_number_attr(find_attr(&variable.attrs, "scale_factor"), 1.0)
             + finite_number_attr(find_attr(&variable.attrs, "add_offset"), 0.0),
@@ -385,11 +471,11 @@ fn stored_value(
 /// sample, exactly as `stored_value` does (the arithmetic is kept even for the
 /// identity scale/offset so `-0.0` still becomes `+0.0`).
 #[inline]
-fn finish_sample<T: Sample>(stored: f64, fills: &[f64], scale: f64, offset: f64) -> T {
-    if !fills.is_empty() && fills.contains(&stored) {
-        return T::NAN;
+fn finish_sample<T: Sample>(stored: f64, mask: &Masking, scale: f64, offset: f64) -> T {
+    match mask.read(stored) {
+        Some(value) => T::from_f64(value * scale + offset),
+        None => T::NAN,
     }
-    T::from_f64(stored * scale + offset)
 }
 
 /// The numeric type a plane is read into: `f32` for images, `f64` where the
@@ -424,21 +510,21 @@ fn fill_run<const N: usize, T: Sample>(
     col_stride: usize,
     dst: &mut [T],
     conv: impl Fn([u8; N]) -> f64,
-    fills: &[f64],
+    mask: &Masking,
     scale: f64,
     offset: f64,
 ) {
     if col_stride == N {
         let (chunks, _) = data[off..off + dst.len() * N].as_chunks::<N>();
         for (d, c) in dst.iter_mut().zip(chunks) {
-            *d = finish_sample::<T>(conv(*c), fills, scale, offset);
+            *d = finish_sample::<T>(conv(*c), mask, scale, offset);
         }
     } else {
         for (c, d) in dst.iter_mut().enumerate() {
             let start = off + c * col_stride;
             let mut raw = [0u8; N];
             raw.copy_from_slice(&data[start..start + N]);
-            *d = finish_sample::<T>(conv(raw), fills, scale, offset);
+            *d = finish_sample::<T>(conv(raw), mask, scale, offset);
         }
     }
 }
@@ -544,7 +630,7 @@ fn read_plane_rows<T: Sample>(
     let row_stride = row_axis.map_or(0.0, |a| strides[a]);
     let col_stride = strides[col_axis];
 
-    let fills = fill_values(&variable.attrs);
+    let mask = Masking::of(variable);
     let scale = finite_number_attr(find_attr(&variable.attrs, "scale_factor"), 1.0);
     let offset = finite_number_attr(find_attr(&variable.attrs, "add_offset"), 0.0);
     let truncated =
@@ -579,7 +665,7 @@ fn read_plane_rows<T: Sample>(
                 col_stride_bytes,
                 row,
                 |b| f64::from(b[0] as i8),
-                &fills,
+                &mask,
                 s,
                 o,
             ),
@@ -589,7 +675,7 @@ fn read_plane_rows<T: Sample>(
                 col_stride_bytes,
                 row,
                 |b| f64::from(i16::from_be_bytes(b)),
-                &fills,
+                &mask,
                 s,
                 o,
             ),
@@ -599,7 +685,7 @@ fn read_plane_rows<T: Sample>(
                 col_stride_bytes,
                 row,
                 |b| f64::from(i32::from_be_bytes(b)),
-                &fills,
+                &mask,
                 s,
                 o,
             ),
@@ -609,7 +695,7 @@ fn read_plane_rows<T: Sample>(
                 col_stride_bytes,
                 row,
                 |b| f64::from(f32::from_be_bytes(b)),
-                &fills,
+                &mask,
                 s,
                 o,
             ),
@@ -619,7 +705,7 @@ fn read_plane_rows<T: Sample>(
                 col_stride_bytes,
                 row,
                 |b| f64::from(b[0]),
-                &fills,
+                &mask,
                 s,
                 o,
             ),
@@ -629,7 +715,7 @@ fn read_plane_rows<T: Sample>(
                 col_stride_bytes,
                 row,
                 |b| f64::from(u16::from_be_bytes(b)),
-                &fills,
+                &mask,
                 s,
                 o,
             ),
@@ -639,7 +725,7 @@ fn read_plane_rows<T: Sample>(
                 col_stride_bytes,
                 row,
                 |b| f64::from(u32::from_be_bytes(b)),
-                &fills,
+                &mask,
                 s,
                 o,
             ),
@@ -649,7 +735,7 @@ fn read_plane_rows<T: Sample>(
                 col_stride_bytes,
                 row,
                 |b| i64::from_be_bytes(b) as f64,
-                &fills,
+                &mask,
                 s,
                 o,
             ),
@@ -659,7 +745,7 @@ fn read_plane_rows<T: Sample>(
                 col_stride_bytes,
                 row,
                 |b| u64::from_be_bytes(b) as f64,
-                &fills,
+                &mask,
                 s,
                 o,
             ),
@@ -669,7 +755,7 @@ fn read_plane_rows<T: Sample>(
                 col_stride_bytes,
                 row,
                 f64::from_be_bytes,
-                &fills,
+                &mask,
                 s,
                 o,
             ),
@@ -1084,7 +1170,9 @@ pub(crate) fn decode_netcdf_impl(
     let selected_type = variables[selected_idx].var_type;
     let selected_sample_format: u32 = if matches!(selected_type, 5 | 6) {
         3
-    } else if is_unsigned_type(selected_type) {
+    } else if is_unsigned_type(selected_type)
+        || Masking::of(&variables[selected_idx]).wrap.is_some()
+    {
         1
     } else {
         2
@@ -1621,6 +1709,49 @@ mod tests {
         }
     }
 
+    /// What netCDF4-python masks and how it reads `_Unsigned` bytes.
+    #[test]
+    fn masking_follows_netcdf4_python() {
+        let variable = |var_type: u32, attrs: Vec<(&str, AttrValue)>| Variable {
+            name: "v".into(),
+            dim_ids: Vec::new(),
+            attrs: attrs.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+            var_type,
+            vsize: 0,
+            begin: 0.0,
+        };
+        // Default fill without `_FillValue`, but not for bytes.
+        let float = Masking::of(&variable(5, vec![]));
+        assert_eq!(float.read(f64::from(9.969_21e36_f32)), None);
+        assert_eq!(float.read(1.5), Some(1.5));
+        assert_eq!(Masking::of(&variable(1, vec![])).read(-127.0), Some(-127.0));
+        // An explicit `_FillValue` replaces the default.
+        let filled = Masking::of(&variable(3, vec![("_FillValue", AttrValue::Num(0.0))]));
+        assert_eq!(filled.read(-32767.0), Some(-32767.0));
+        assert_eq!(filled.read(0.0), None);
+        // Valid range, then valid_min / valid_max alone.
+        let range = Masking::of(&variable(
+            5,
+            vec![("valid_range", AttrValue::NumArr(vec![10.0, 90.0]))],
+        ));
+        assert_eq!(
+            [9.0, 10.0, 90.0, 91.0].map(|v| range.read(v)),
+            [None, Some(10.0), Some(90.0), None]
+        );
+        let max = Masking::of(&variable(6, vec![("valid_max", AttrValue::Num(5.0))]));
+        assert_eq!((max.read(-1e9), max.read(6.0)), (Some(-1e9), None));
+        // `_Unsigned` bytes read as 0..=255, fill values too.
+        let unsigned = Masking::of(&variable(
+            1,
+            vec![
+                ("_Unsigned", AttrValue::Str("true".into())),
+                ("_FillValue", AttrValue::Num(-1.0)),
+            ],
+        ));
+        assert_eq!(unsigned.read(-53.0), Some(203.0));
+        assert_eq!(unsigned.read(-1.0), None);
+    }
+
     #[test]
     fn read_plane_matches_per_sample_oracle() {
         let attr_sets: Vec<Vec<(String, AttrValue)>> = vec![
@@ -1637,6 +1768,11 @@ mod tests {
                 ),
                 ("scale_factor".into(), AttrValue::Num(f64::NAN)),
             ],
+            vec![
+                ("valid_range".into(), AttrValue::NumArr(vec![-20.0, 90.0])),
+                ("_Unsigned".into(), AttrValue::Str("true".into())),
+            ],
+            vec![("valid_min".into(), AttrValue::Num(3.0))],
         ];
         // (dims, unlimited first?, fixed, row_axis, col_axis)
         let layouts: Vec<(Vec<Dimension>, Vec<usize>, Option<usize>, usize)> = vec![
