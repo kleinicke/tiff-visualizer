@@ -1,7 +1,7 @@
 "use strict";
 
 import { deflateRaw, inflateRaw } from 'pako';
-import { simplifyPolyline } from './geometry.js';
+import { roiOutline, simplifyPolyline } from './geometry.js';
 import { isAreaKind, type LineRoi, type PointRoi, type PolygonRoi, type Roi } from './types.js';
 
 /**
@@ -72,6 +72,13 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 
 	let name = fallbackName;
 	if (header2Offset > 0 && header2Offset + HEADER2_SIZE <= bytes.length) {
+		// Hyperstack ROIs name their plane here, not in the header's position.
+		const c = view.getInt32(header2Offset + 4, false);
+		const z = view.getInt32(header2Offset + 8, false);
+		const t = view.getInt32(header2Offset + 12, false);
+		if (c > 0 || z > 0 || t > 0) {
+			notes.push(`Hyperstack position (C ${c}, Z ${z}, T ${t}) is not applied; the ROI is on every plane.`);
+		}
 		const nameOffset = view.getInt32(header2Offset + 16, false);
 		const nameLength = view.getInt32(header2Offset + 20, false);
 		if (nameOffset > 0 && nameLength > 0 && nameOffset + nameLength * 2 <= bytes.length) {
@@ -191,14 +198,16 @@ export function encodeImageJRoi(roi: Roi, outlineForMask?: number[]): Uint8Array
 
 	switch (roi.kind) {
 		case 'rect':
-			type = TYPE_RECT;
-			bounds = {
-				left: Math.round(roi.x), top: Math.round(roi.y),
-				right: Math.round(roi.x + roi.width), bottom: Math.round(roi.y + roi.height),
-			};
-			break;
 		case 'ellipse':
-			type = TYPE_OVAL;
+			// ImageJ rectangles and ovals are axis-aligned. A rotated one was
+			// written unrotated, a different region in ImageJ; its outline keeps
+			// the shape.
+			if (roi.angle) {
+				type = TYPE_POLYGON;
+				points = roiOutline(roi);
+				break;
+			}
+			type = roi.kind === 'rect' ? TYPE_RECT : TYPE_OVAL;
 			bounds = {
 				left: Math.round(roi.x), top: Math.round(roi.y),
 				right: Math.round(roi.x + roi.width), bottom: Math.round(roi.y + roi.height),

@@ -763,6 +763,28 @@ async function main() {
 		}
 	});
 
+	await test('a rotated rectangle is exported to ImageJ as its rotated outline', () => {
+		// ImageJ rectangles are axis-aligned; it was written without its angle.
+		const roi = { id: 'r', name: 'r', kind: 'rect', x: 10, y: 10, width: 20, height: 6, angle: Math.PI / 6 };
+		const decoded = imagej.decodeImageJRoi(imagej.encodeImageJRoi(roi));
+		assert.strictEqual(decoded.roi.kind, 'polygon');
+		const corners = geometry.roiOutline(roi);
+		assert.strictEqual(decoded.roi.points.length, corners.length);
+		for (let i = 0; i < corners.length; i++) { close(decoded.roi.points[i], corners[i], 1e-5, `corner ${i}`); }
+		const ellipse = imagej.decodeImageJRoi(imagej.encodeImageJRoi({ ...roi, kind: 'ellipse' }));
+		assert.strictEqual(ellipse.roi.kind, 'polygon', 'rotated ellipse');
+	});
+
+	await test('a hyperstack ROI says its plane position is not applied', () => {
+		// Written by roifile: RECT 4,5-14,9 with c=2, z=3, t=1 in header 2.
+		const bytes = Uint8Array.from(Buffer.from(
+			'SW91dADlAQAABQAEAAkADgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAACAAAAAwAAAAEAAACAAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAcABvAHM=',
+			'base64'));
+		const decoded = imagej.decodeImageJRoi(bytes);
+		assert.deepStrictEqual([decoded.roi.kind, decoded.roi.x, decoded.roi.width], ['rect', 4, 10]);
+		assert.ok(decoded.notes.some(note => /C 2, Z 3, T 1/.test(note)), decoded.notes.join(' '));
+	});
+
 	await test('a RoiSet.zip written here reads back with every ROI', () => {
 		const rois = [
 			{ id: '1', name: 'A', kind: 'rect', x: 0, y: 0, width: 10, height: 10 },
