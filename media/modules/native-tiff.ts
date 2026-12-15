@@ -190,14 +190,16 @@ async function sampleBands(width: number, height: number, step: number, bits: nu
 	return { data, min, max };
 }
 
+/** Sample a contiguous little-endian raster: one sample per pixel, or
+ * `channels` interleaved 8- or 16-bit samples. */
 export function sampleRawPreview(wasm: any, width: number, height: number, step: number,
-	read: (offset: number, length: number) => Uint8Array | Promise<Uint8Array>, bits = 32) {
+	read: (offset: number, length: number) => Uint8Array | Promise<Uint8Array>, bits = 32, channels = 1) {
 	return sampleBands(width, height, step, bits, async (offset, length, counts, i, rows) => {
 		const band = await read(offset, length);
 		if (band.length !== length) { throw new Error('Short raw TIFF band'); }
-		return wasm.decode_tiff_preview_range(band, counts, i, width, height, 1, bits, 1, rows,
-			1, bits === 32 ? 3 : 1, true, 1, 1, 0, 0, 1, 0, 1, step);
-	});
+		return wasm.decode_tiff_preview_range(band, counts, i, width, height, channels, bits, 1, rows,
+			1, bits === 32 ? 3 : 1, true, 1, 1, 0, 0, 1, 0, channels > 1 ? 2 : 1, step);
+	}, undefined, undefined, channels);
 }
 
 /** Barely compressed strips and uncompressed tiles can be sampled while

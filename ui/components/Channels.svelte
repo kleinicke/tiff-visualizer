@@ -56,7 +56,7 @@
     return String(Math.round(value * 100) / 100);
   }
 </script>
-<div class="channels-panel" style:display={$model.visible ? 'flex' : 'none'} use:panelGestures={'channels-header'}>
+<div class="channels-panel" role="region" aria-label="Channels" style:display={$model.visible ? 'flex' : 'none'} use:panelGestures={'channels-header'}>
   <div class="channels-header" style:cursor="move">
     <button class="channel-fold" aria-expanded={open} title={open ? 'Collapse the Channels section' : 'Expand the Channels section'} onclick={() => (open = !open)} onpointerdown={e => e.stopPropagation()}>{open ? '▾' : '▸'}</button>
     <div class="channels-title">Channels</div><div class="channels-spacer"></div>
@@ -88,7 +88,7 @@
           <div class="channel-group-row" class:disabled={!$model.composite} class:soloed={group.soloed}>
             <button class="channel-fold" aria-expanded={!isFolded} title={isFolded ? 'Show this group\'s channels' : 'Hide this group\'s channels'} onclick={() => toggleGroupFold(group.id)}>{isFolded ? '▸' : '▾'}</button>
             <input type="checkbox" disabled={unusable} checked={group.state === 'all'} indeterminate={group.state === 'some'}
-              title={group.state === 'all' ? 'Switch this group off' : 'Switch every channel in this group on'} onchange={() => $model.toggleGroup(group.id)}>
+              title={group.state === 'all' ? 'Switch this group off' : 'Switch every channel in this group on'} aria-label={`Group ${group.name}`} onchange={() => $model.toggleGroup(group.id)}>
             <GroupName name={group.name} rename={next => $model.renameGroup(group.id, next)} />
             <span class="channel-group-count" title={`${group.on} of ${group.found} channels on${group.missing.length ? `. Not found: ${group.missing.join(', ')}` : ''}`}>{group.on}/{group.found}</span>
             <button class="group-filter" class:active={filterGroups.includes(group.id)} disabled={group.found === 0} aria-pressed={filterGroups.includes(group.id)}
@@ -125,8 +125,8 @@
         <div class="channel-row" class:dimmed={$model.composite && $model.solo !== null && $model.solo !== plane.index} class:current={$model.current === plane.index}>
           <div class="channel-row-top">
             <button class="channel-fold" aria-expanded={!isFolded} title={isFolded ? 'Show this channel\'s sliders' : 'Hide this channel\'s sliders'} onclick={() => toggleFold(plane.index)}>{isFolded ? '▸' : '▾'}</button>
-            <input type="checkbox" checked={setting.visible} title="Include this channel in the composite" onchange={e => $model.update(index, { visible: e.currentTarget.checked })}>
-            <input type="color" class="channel-swatch" value={setting.color} title="Channel tint" oninput={e => $model.update(index, { color: e.currentTarget.value }, true)} onchange={e => $model.update(index, { color: e.currentTarget.value })}>
+            <input type="checkbox" checked={setting.visible} title="Include this channel in the composite" aria-label={`Include ${plane.name} in the composite`} onchange={e => $model.update(index, { visible: e.currentTarget.checked })}>
+            <input type="color" class="channel-swatch" value={setting.color} title="Channel tint" aria-label={`${plane.name} tint`} oninput={e => $model.update(index, { color: e.currentTarget.value }, true)} onchange={e => $model.update(index, { color: e.currentTarget.value })}>
             <span class="channel-name" title={plane.name}>{plane.name}</span>
             <button class="measure-chip channel-solo" class:active={$model.composite ? $model.solo === plane.index : $model.current === plane.index} title={$model.composite ? 'Show only this channel, switching it on if it is off. The other channels keep their settings.' : 'Show this channel on its own. The channel selector follows.'} onclick={() => $model.setSolo(plane.index)}>{$model.composite ? 'Solo' : 'Show'}</button>
           </div>

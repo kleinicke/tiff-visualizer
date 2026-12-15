@@ -18,7 +18,7 @@
  * --enable-unsafe-swiftshader. VSCODE_ARGS passes such switches to the window
  * and VSCODE_EXECUTABLE=<path> uses an installed VS Code instead of downloading
  * one (on Linux without a display, run under `xvfb-run -a`):
- *   VSCODE_ARGS="--enable-unsafe-swiftshader" BENCH_DIR=test-results/no-gpu-fixtures \
+ *   VSCODE_ARGS="--enable-unsafe-swiftshader" BENCH_DIR="$(node scripts/benchmark-no-gpu.mjs --fixtures | tail -1)" \
  *     node scripts/benchmark-vscode.mjs
  * See scripts/benchmark-no-gpu.mjs for the standalone viewer and frame times.
  *

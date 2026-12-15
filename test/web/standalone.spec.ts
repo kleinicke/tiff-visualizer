@@ -12,7 +12,7 @@ test('home opens the overview while retaining image tabs', async ({ page }) => {
   await expect(canvas).toBeVisible();
   await page.locator('#web-file-input').setInputFiles(path.resolve('test-samples/house.tif'));
   await expect(page.getByRole('tab')).toHaveCount(2);
-  await page.getByRole('link', { name: 'Scientific Image Visualizer home', exact: true }).click();
+  await page.getByRole('link', { name: /^Scientific Image Visualizer/ }).click();
   await expect(page.locator('#web-empty-state')).toBeVisible();
   await expect(page.getByRole('tab')).toHaveCount(2);
   await expect(page.locator('#web-image-tabs [role="tab"][aria-selected="true"]')).toHaveCount(0);
@@ -21,7 +21,7 @@ test('home opens the overview while retaining image tabs', async ({ page }) => {
   await page.getByRole('tab', { name: 'house.tif', exact: true }).click();
   await expect(canvas).toBeVisible();
   await expect(page.locator('#web-empty-state')).toBeHidden();
-  await page.getByRole('link', { name: 'Scientific Image Visualizer home', exact: true }).click();
+  await page.getByRole('link', { name: /^Scientific Image Visualizer/ }).click();
   await page.getByRole('button', { name: 'Close house.tif', exact: true }).click();
   await expect(page.locator('#web-empty-state')).toBeVisible();
   await expect(page.getByRole('tab')).toHaveCount(1);

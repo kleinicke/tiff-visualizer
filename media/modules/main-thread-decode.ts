@@ -44,7 +44,7 @@ import {
  * have no other decoder, so that is a hard error with an actionable message
  * rather than a silent degradation.
  */
-async function requireWasm(format: string): Promise<any> {
+export async function requireWasm(format: string): Promise<any> {
 	const wasm = await initWasm();
 	if (!wasm) {
 		throw new Error(

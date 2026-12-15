@@ -825,10 +825,28 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
   .web-brand small { max-width: 150px; }
   .web-app.web-has-image .web-brand > span:last-child { display: none; }
   .web-image-tab { min-width: 82px; flex-basis: 125px; }
-  .web-actions button { padding: 9px; }
+  /* The three actions keep their width and one line each; the brand name gives way. */
+  .web-toolbar { gap: 8px; }
+  .web-brand { flex: 0 1 auto; }
+  .web-brand > span:last-child { min-width: 0; }
+  .web-actions { flex: none; }
+  .web-actions button { padding: 9px 8px; white-space: nowrap; }
   .web-empty-state { padding-inline: 22px; }
   .web-drop-zone { width: 100%; min-height: 55vh; padding: 28px 18px; }
   .web-log-panel { top: 58px; bottom: 8px; }
+}
+
+/* Where the start page has to scroll, its links get a strip of their own
+   instead of being printed across the examples scrolling underneath. */
+@media (max-width: 520px), (max-height: 620px) {
+  .web-app:not(.web-has-image) .web-legal-nav {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    justify-content: flex-end;
+    padding: 8px calc(16px + env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px));
+    background: var(--web-bg);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -850,6 +868,10 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 .jetbrains-host .web-app.web-has-image { padding-top: 0; }
 .jetbrains-host .web-app.web-has-image > canvas.scale-to-fit,
 .jetbrains-host .web-app.web-has-image > img.scale-to-fit { max-height: calc(100vh - 40px) !important; }
+
+/* The image menu opens over the toolbar rather than under it: on a short
+   window it is as tall as the page and its first entries must stay reachable. */
+.web-app .custom-context-menu { z-index: 5200; }
 
 /* Keep shared viewer panels clear of the browser's fixed toolbar/status strip. */
 .web-app :is(.metadata-panel, .channels-panel, .layers-panel, .measure-panel) {

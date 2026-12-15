@@ -73,6 +73,7 @@ media/xeniumViewer.bundle.js.map
 # Local VS Code and browser benchmark results
 benchmark-vscode-result.json
 benchmark-web-result.json
+benchmark-no-gpu-result.json
 
 # Compiled Svelte component styles
 media/*.bundle.css

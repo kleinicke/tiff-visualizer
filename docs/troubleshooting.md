@@ -135,7 +135,7 @@ Include:
 3. Whether it changes with `tiffVisualizer.gpuAcceleration` set to `false`
 4. A sample file if the file can be shared
 
-The **TIFF Visualizer** output channel (View → Output) logs every command with
+The **Image Visualizer Debug** output channel (View → Output) logs every command with
 its result, which is often enough to locate the failure.
 
 Issues: <https://github.com/kleinicke/tiff-visualizer/issues>
