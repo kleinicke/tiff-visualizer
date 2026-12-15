@@ -155,3 +155,61 @@ test('the light theme keeps panel text readable', async ({ page }) => {
     expect(await contrast(page, selector), selector).toBeGreaterThan(4.5);
   }
 });
+
+test('status controls explain themselves and panel controls have names', async ({ page }) => {
+  await open(page, SCALAR);
+  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+  await expect(page.locator('#web-status-normalization')).toHaveAttribute('title', /^Auto-normalize.*Click to change normalization settings\.$/);
+  await expect(page.locator('#web-status-zoom')).toHaveAttribute('title', 'Click to choose a zoom level');
+  await canvas(page).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Measure…', exact: true }).click();
+  const panel = page.locator('.measure-panel');
+  await expect(panel.getByRole('tab', { name: 'Tools', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await panel.getByRole('tab', { name: 'ROIs', exact: true }).click();
+  await expect(panel.getByRole('tab', { name: 'ROIs', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(panel.getByRole('tab', { name: 'Tools', exact: true })).toHaveAttribute('aria-selected', 'false');
+  await expect(panel.getByRole('button', { name: 'Mask', exact: true })).toHaveAttribute('aria-pressed', /true|false/);
+  await panel.getByRole('button', { name: 'Close the measure panel', exact: true }).click();
+  await expect(panel).toBeHidden();
+});
+
+test('the scale bar and wheel zoom can be switched without a command palette', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 420 });
+  await open(page, path.resolve('test-samples/house.tif'));
+  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+  const zoom = page.locator('#web-status-zoom');
+  const box = (await canvas(page).boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -200);
+  await expect(zoom).toHaveText('Whole Image');
+  // The menu scrolls on a short window, so its last entries stay reachable.
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  const toggle = page.getByRole('button', { name: 'Toggle scroll to zoom', exact: true });
+  await toggle.scrollIntoViewIfNeeded();
+  await toggle.click();
+  await expect(page.locator('.web-toast-region')).toContainText('Scroll to zoom on');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -200);
+  await expect(zoom).not.toHaveText('Whole Image');
+
+  // house.tif carries a resolution, so its scale bar is drawn on the overlay;
+  // the menu entry hides it and brings it back.
+  const overlayPixels = () => page.locator('canvas.measure-overlay').evaluate((overlay: HTMLCanvasElement) => {
+    // With nothing to draw the overlay is taken out of the page rather than cleared.
+    if (getComputedStyle(overlay).display === 'none') return 0;
+    const data = overlay.getContext('2d')!.getImageData(0, 0, overlay.width, overlay.height).data;
+    let drawn = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i] > 0) drawn++;
+    return drawn;
+  });
+  const toggleScaleBar = async () => {
+    // The zoomed image extends past the window, so click a point rather than the element.
+    await page.mouse.click(450, 200, { button: 'right' });
+    await page.getByRole('menuitem', { name: 'Toggle Scale Bar', exact: true }).click();
+  };
+  await expect.poll(overlayPixels).toBeGreaterThan(0);
+  await toggleScaleBar();
+  await expect.poll(overlayPixels).toBe(0);
+  await toggleScaleBar();
+  await expect.poll(overlayPixels).toBeGreaterThan(0);
+});

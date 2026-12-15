@@ -345,7 +345,13 @@ function syncStatusBar(): void {
     bytes.textContent = entry ? (entry.size === null ? 'Remote' : formatBytes(entry.size)) : '—';
   }
   if (zoom) zoom.textContent = currentZoom === 'fit' ? 'Whole Image' : `${Math.round(currentZoom * 100)}%`;
-  if (normalization) normalization.textContent = normalizationLabel();
+  if (normalization) {
+    normalization.textContent = normalizationLabel();
+    const mode = currentSettings.normalization.autoNormalize ? 'Auto-normalize: the image minimum and maximum fill the display range'
+      : currentSettings.normalization.gammaMode ? 'Gamma and exposure mode: the complete sample range is displayed'
+      : 'Manual display range';
+    normalization.title = `${mode}. Click to change normalization settings.`;
+  }
   if (gamma) {
     gamma.textContent = `γ: ${currentSettings.gamma.in.toFixed(1)}→${currentSettings.gamma.out.toFixed(1)}`;
     gamma.hidden = !currentSettings.normalization.gammaMode;
