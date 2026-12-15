@@ -1514,6 +1514,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let currentLoadFormat = '';
 	let currentLoadDecodeInfo: { engine: string, durationMs: number } | null = null;
 	let _deferredHistogramTimer: number | null = null;
+	/** Bumped by every histogram request; a sliced exact scan stops once it is stale. */
+	let _exactHistogramRequest = 0;
 	let _layerHistogramTimer: number | null = null;
 	let _layerHistogramCanvas: HTMLCanvasElement | null = null;
 	let _normalRenderBackend: 'webgl2' | 'cpu' = 'cpu';
@@ -4866,6 +4868,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			scheduleLayerHistogramRefresh();
 			return;
 		}
+		_exactHistogramRequest++;
 		try {
 			if (_deferredHistogramTimer !== null) {
 				clearTimeout(_deferredHistogramTimer);
@@ -4924,16 +4927,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const sampleStep = Math.max(2, Math.ceil(rawPixelCount / 1_000_000));
 				histogramOverlay.update(imageData, { ...histogramOptions, sampleStep });
 				const generation = navigation.generation;
+				const request = ++_exactHistogramRequest;
 				const runExact = () => {
 					_deferredHistogramTimer = null;
-					if (generation !== navigation.generation || !histogramOverlay.getVisibility()) { return; }
-					try {
-						const exactStart = performance.now();
-						histogramOverlay.update(imageData, histogramOptions);
-						console.log(`[Histogram] Deferred exact update took ${(performance.now() - exactStart).toFixed(1)}ms`);
-					} catch (error) {
+					const isCurrent = () => request === _exactHistogramRequest
+						&& generation === navigation.generation && histogramOverlay.getVisibility();
+					if (!isCurrent()) { return; }
+					// Sliced, so a slider drag on a big float image is not blocked by the scan.
+					histogramOverlay.updateInSlices(histogramOptions, isCurrent).catch(error => {
 						console.error('Error updating exact histogram:', error);
-					}
+					});
 				};
 				_deferredHistogramTimer = window.setTimeout(runExact, 250);
 				return;

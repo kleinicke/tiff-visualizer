@@ -30,6 +30,21 @@ export interface HistogramOptions {
 	sampleStep?: number;
 	/** Always scan the samples (reference path; skips the integer count table). */
 	forceScan?: boolean;
+	/** Scan only these pixels (end exclusive); used with `carry`. */
+	range?: { start: number, end: number };
+	/** Running bins and stats a sliced exact scan continues; see `updateInSlices`. */
+	carry?: HistogramCarry;
+}
+
+/** Bins and running [min, max, sum, count] of a sliced exact scan so far. */
+export interface HistogramCarry {
+	r: Uint32Array;
+	g: Uint32Array;
+	b: Uint32Array;
+	nanCount: number;
+	statsR: [number, number, number, number];
+	statsG: [number, number, number, number];
+	statsB: [number, number, number, number];
 }
 
 export interface OriginalStats {
