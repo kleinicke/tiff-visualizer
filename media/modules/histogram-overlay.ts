@@ -1,4 +1,4 @@
-import type { BinStats, HistogramData, HistogramOptions, OriginalStats, HistogramSnapshot } from './histogram-types';
+import type { BinStats, HistogramData, HistogramOptions, OriginalStats, HistogramSnapshot, HistogramCarry } from './histogram-types';
 import Histogram from '../../ui/components/Histogram.svelte';
 import { mountView } from '../../ui/mount.js';
 "use strict";
@@ -349,12 +349,18 @@ export class HistogramOverlay {
 		const startTime = performance.now();
 		const sampleStep = Math.max(1, Math.floor(options.sampleStep || 1));
 
+		// A sliced exact scan (`range` + `carry`) continues the bins and running
+		// stats of the slices before it, in the same order as one full scan.
+		const carry = options.carry;
+		const rangeStart = options.range?.start ?? 0;
+		const rangeEnd = options.range?.end ?? Infinity;
+
 		// Use TypedArrays for bins (much faster than regular arrays)
-		const histR = new Uint32Array(256);
-		const histG = new Uint32Array(256);
-		const histB = new Uint32Array(256);
+		const histR = carry?.r ?? new Uint32Array(256);
+		const histG = carry?.g ?? new Uint32Array(256);
+		const histB = carry?.b ?? new Uint32Array(256);
 		const histLum = new Uint32Array(256);
-		let nanCount = 0;
+		let nanCount = carry?.nanCount ?? 0;
 
 		const settings = options.settings || this.settingsManager.settings;
 		const isGammaMode = settings.normalization?.gammaMode || false;
@@ -384,6 +390,11 @@ export class HistogramOverlay {
 		let origMinR = Infinity, origMaxR = -Infinity, origSumR = 0, origCountR = 0;
 		let origMinG = Infinity, origMaxG = -Infinity, origSumG = 0, origCountG = 0;
 		let origMinB = Infinity, origMaxB = -Infinity, origSumB = 0, origCountB = 0;
+		if (carry) {
+			[origMinR, origMaxR, origSumR, origCountR] = carry.statsR;
+			[origMinG, origMaxG, origSumG, origCountG] = carry.statsG;
+			[origMinB, origMaxB, origSumB, origCountB] = carry.statsB;
+		}
 
 		const transform = isGammaMode && hasRawData && !NormalizationHelper.isIdentityTransformation(settings);
 		const useIntegerLUT = transform && !isFloat && typeMin === 0 && typeMax <= 65535;
@@ -400,8 +411,8 @@ export class HistogramOverlay {
 		// (built once per image). The counts are exact, so a sampled request
 		// is only served from them when they already exist; a cold sampled
 		// request keeps the cheap strided scan.
-		const signed = this.signedCounts(options, sampleStep === 1);
-		const countLayout = options.forceScan ? null : this.integerCountLayout(options);
+		const signed = carry ? null : this.signedCounts(options, sampleStep === 1);
+		const countLayout = options.forceScan || carry ? null : this.integerCountLayout(options);
 		const useCounts = !!countLayout
 			&& (sampleStep === 1 || hasIntegerCounts(countLayout.sources, countLayout.channels, countLayout.interleaved));
 
@@ -451,9 +462,10 @@ export class HistogramOverlay {
 			if (isGrayscale) {
 				const grayData = planarData ? planarData[0] : rawData;
 				if (grayData) {
-					const len = grayData.length;
+					const begin = rangeStart;
+					const len = Math.min(grayData.length, rangeEnd);
 					if (useIntegerLUT) {
-						for (let i = 0; i < len; i += sampleStep) {
+						for (let i = begin; i < len; i += sampleStep) {
 							const value = grayData[i];
 							if (!Number.isFinite(value) || value === nodata) { nanCount++; continue; }
 							histR[safeLut[Math.max(0, Math.min(intTypeMax, value | 0))]]++;
@@ -463,7 +475,7 @@ export class HistogramOverlay {
 							origCountR++;
 						}
 					} else if (useFloatLUT) {
-						for (let i = 0; i < len; i += sampleStep) {
+						for (let i = begin; i < len; i += sampleStep) {
 							const value = grayData[i];
 							if (!Number.isFinite(value) || value === nodata) { nanCount++; continue; }
 							const lutIdx = Math.max(0, Math.min(65535, Math.round((value - normMin) * floatToLutScale)));
@@ -474,7 +486,7 @@ export class HistogramOverlay {
 							origCountR++;
 						}
 					} else {
-						for (let i = 0; i < len; i += sampleStep) {
+						for (let i = begin; i < len; i += sampleStep) {
 							const value = grayData[i];
 							if (!Number.isFinite(value) || value === nodata) { nanCount++; continue; }
 							const bin = Math.max(0, Math.min(255, Math.round((value - normMin) * invRange * 255)));
@@ -489,14 +501,15 @@ export class HistogramOverlay {
 					histB.set(histR);
 				}
 			} else if (planarData) {
-				const len = planarData[0].length;
+				const begin = rangeStart;
+				const len = Math.min(planarData[0].length, rangeEnd);
 				const rCh = planarData[0];
 				const gCh = planarData.length > 1 ? planarData[1] : rCh;
 				const bCh = planarData.length > 2 ? planarData[2] : rCh;
 
 				if (useIntegerLUT) {
 					// Fast path: integer data with LUT - process ALL pixels
-				for (let i = 0; i < len; i += sampleStep) {
+				for (let i = begin; i < len; i += sampleStep) {
 						const rv = rCh[i], gv = gCh[i], bv = bCh[i];
 						if (!Number.isFinite(rv) || !Number.isFinite(gv) || !Number.isFinite(bv) || rv === nodata || gv === nodata || bv === nodata) { nanCount++; continue; }
 						
@@ -518,7 +531,7 @@ export class HistogramOverlay {
 					}
 				} else if (useFloatLUT) {
 					// Float data with LUT - quantize to 16-bit and lookup
-					for (let i = 0; i < len; i += sampleStep) {
+					for (let i = begin; i < len; i += sampleStep) {
 						const rv = rCh[i], gv = gCh[i], bv = bCh[i];
 						if (!Number.isFinite(rv) || !Number.isFinite(gv) || !Number.isFinite(bv) || rv === nodata || gv === nodata || bv === nodata) { nanCount++; continue; }
 						
@@ -545,7 +558,7 @@ export class HistogramOverlay {
 				}
 			} else {
 					// Non-gamma mode (no transformation needed) - process ALL pixels
-					for (let i = 0; i < len; i += sampleStep) {
+					for (let i = begin; i < len; i += sampleStep) {
 						const rv = rCh[i], gv = gCh[i], bv = bCh[i];
 						if (!Number.isFinite(rv) || !Number.isFinite(gv) || !Number.isFinite(bv) || rv === nodata || gv === nodata || bv === nodata) { nanCount++; continue; }
 						
@@ -572,11 +585,12 @@ export class HistogramOverlay {
 					}
 				}
 			} else if (rawData) {
-				const len = rawData.length;
+				const begin = rangeStart * channels;
+				const len = Math.min(rawData.length, rangeEnd * channels);
 
 				if (useIntegerLUT) {
 					// Fast path with LUT - process ALL pixels
-				for (let i = 0; i < len; i += channels * sampleStep) {
+				for (let i = begin; i < len; i += channels * sampleStep) {
 						const rv = rawData[i];
 						const gv = channels > 1 ? rawData[i + 1] : rv;
 						const bv = channels > 2 ? rawData[i + 2] : rv;
@@ -602,7 +616,7 @@ export class HistogramOverlay {
 			}
 				} else if (useFloatLUT) {
 					// Float data with LUT - quantize and lookup
-					for (let i = 0; i < len; i += channels * sampleStep) {
+					for (let i = begin; i < len; i += channels * sampleStep) {
 						const rv = rawData[i];
 						const gv = channels > 1 ? rawData[i + 1] : rv;
 						const bv = channels > 2 ? rawData[i + 2] : rv;
@@ -632,7 +646,7 @@ export class HistogramOverlay {
 					}
 				} else {
 					// Non-gamma mode - just normalize to bins
-					for (let i = 0; i < len; i += channels * sampleStep) {
+					for (let i = begin; i < len; i += channels * sampleStep) {
 						const rv = rawData[i];
 						const gv = channels > 1 ? rawData[i + 1] : rv;
 						const bv = channels > 2 ? rawData[i + 2] : rv;
@@ -694,6 +708,12 @@ export class HistogramOverlay {
 			}
 		}
 
+		if (carry) {
+			carry.nanCount = nanCount;
+			carry.statsR = [origMinR, origMaxR, origSumR, origCountR];
+			carry.statsG = [origMinG, origMaxG, origSumG, origCountG];
+			carry.statsB = [origMinB, origMaxB, origSumB, origCountB];
+		}
 		PerfTrace.mark(sampleStep > 1 ? 'histogram-sampled-scan' : 'histogram-scan');
 
 		// Calculate bin-based stats
@@ -727,7 +747,7 @@ export class HistogramOverlay {
 			}
 		}
 
-		console.log(`[Histogram] ${(performance.now() - startTime).toFixed(1)}ms (${totalPixels} pixels${sampleStep > 1 ? `, sampled every ${sampleStep}` : ''})`);
+		if (!carry) console.log(`[Histogram] ${(performance.now() - startTime).toFixed(1)}ms (${totalPixels} pixels${sampleStep > 1 ? `, sampled every ${sampleStep}` : ''})`);
 		PerfTrace.mark('histogram-stats');
 
 		return {
@@ -752,6 +772,50 @@ export class HistogramOverlay {
 		if (this.isVisible) {
 			this.render();
 		}
+	}
+
+	/**
+	 * Exact histogram of raw samples, scanned in slices that yield to the event
+	 * loop in between, so settings changes stay responsive on large float
+	 * images. Bins and stats equal one full scan: the slices run in order and
+	 * continue the same running sums. Integer data that the count tables serve
+	 * is computed in one call, since that builds the table it reuses later.
+	 * Resolves false, leaving the shown histogram untouched, once `isCurrent`
+	 * says a newer request replaced this one.
+	 */
+	async updateInSlices(options: HistogramOptions, isCurrent: () => boolean, slicePixels = 500_000): Promise<boolean> {
+		const { rawData, planarData } = options;
+		const total = planarData ? (planarData[0]?.length ?? 0) : rawData ? Math.ceil(rawData.length / (options.channels || 3)) : 0;
+		const counted = !options.forceScan && (!!this.integerCountLayout(options)
+			|| (!options.isFloat && options.channels === 1 && (options.typeMin === -32768 || options.typeMin === -128)));
+		if (counted || total <= slicePixels) {
+			this.update(null, options);
+			return true;
+		}
+		const carry: HistogramCarry = {
+			r: new Uint32Array(256), g: new Uint32Array(256), b: new Uint32Array(256), nanCount: 0,
+			statsR: [Infinity, -Infinity, 0, 0], statsG: [Infinity, -Infinity, 0, 0], statsB: [Infinity, -Infinity, 0, 0],
+		};
+		const shownStats = this.originalStats;
+		const shownRange = this.valueRange;
+		const startTime = performance.now();
+		let result: HistogramData | null = null;
+		for (let start = 0; start < total; start += slicePixels) {
+			if (start > 0) {
+				// The intermediate slices must not leak partial stats into a render.
+				this.originalStats = shownStats;
+				this.valueRange = shownRange;
+				await yieldToEventLoop();
+				if (!isCurrent()) { return false; }
+			}
+			result = this.computeHistogram(null, { ...options, range: { start, end: start + slicePixels }, carry });
+		}
+		console.log(`[Histogram] ${(performance.now() - startTime).toFixed(1)}ms in slices (${total} pixels)`);
+		this.histogramData = result;
+		if (this.isVisible) {
+			this.render();
+		}
+		return true;
 	}
 
 	/**
@@ -1246,4 +1310,13 @@ export class HistogramOverlay {
 	getScaleMode(): 'linear' | 'sqrt' {
 		return this.scaleMode;
 	}
+}
+
+/** Yield one task: a message, not a timer, so long chains are not clamped to 4 ms. */
+function yieldToEventLoop(): Promise<void> {
+	return new Promise(resolve => {
+		const channel = new MessageChannel();
+		channel.port1.onmessage = () => { channel.port1.close(); resolve(); };
+		channel.port2.postMessage(null);
+	});
 }

@@ -1191,6 +1191,12 @@ body img {
 	--histogram-stat-blue: #2f3fc4;
 }
 
+/* The NaN/Inf count is bright yellow for dark panels; dark amber keeps it readable on light ones. */
+.vscode-light .histogram-stat-nan,
+.vscode-high-contrast-light .histogram-stat-nan {
+	color: #8a6100;
+}
+
 .vscode-light .histogram-overlay {
 	background: var(--vscode-editor-background, #ffffff);
 	border: 1px solid var(--vscode-panel-border, #e5e5e5);

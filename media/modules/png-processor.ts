@@ -923,15 +923,17 @@ export class PngProcessor {
     _postFormatInfo(width: number, height: number, channels: number, bitDepth: number, formatLabel: string): void {
         if (!this.vscode) return;
 
-        // Determine format type: 'png' or 'jpg' based on format label
-        const formatType = formatLabel === 'JPEG' ? 'jpg' : 'png';
+        // Per-format settings key: a lossless JPEG is still a JPEG file and
+        // shares the JPEG settings, not the PNG ones.
+        const isJpeg = formatLabel === 'JPEG' || formatLabel === 'Lossless JPEG';
+        const formatType = isJpeg ? 'jpg' : 'png';
 
         this.vscode.postMessage({
             type: 'formatInfo',
             value: {
                 width,
                 height,
-                compression: formatLabel === 'JPEG' ? 'JPEG' : 'Deflate',
+                compression: isJpeg ? formatLabel : 'Deflate',
                 predictor: 1,
                 photometricInterpretation: channels >= 3 ? 2 : 1,
                 planarConfig: 1,
