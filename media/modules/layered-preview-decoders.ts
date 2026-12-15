@@ -142,7 +142,7 @@ function oraBlendMode(value: string | undefined): string {
 	const aliases: Record<string, string> = {
 		'multiply': 'multiply', 'screen': 'screen', 'overlay': 'overlay',
 		'darken': 'darken', 'darken-only': 'darken', 'lighten': 'lighten', 'lighten-only': 'lighten',
-		'difference': 'difference', 'exclusion': 'exclusion',
+		'difference': 'difference', 'diff': 'difference', 'exclusion': 'exclusion',
 	};
 	return aliases[normalized] || value;
 }
@@ -587,6 +587,15 @@ function decodeKraPaintDevice(bytes: Uint8Array, width: number, height: number, 
 	return output;
 }
 
+/**
+ * Krita's "inherit alpha" disables the alpha channel in `channelflags`, a
+ * '1'/'0' string per colour-space channel with alpha last (BGRA, GrayA, CMYKA).
+ */
+function kraInheritsAlpha(attrs: Record<string, string | undefined>): boolean {
+	const flags = attrs.channelflags || '';
+	return (flags.length > 1 && flags[flags.length - 1] === '0') || attrs.alphainheritance === '1' || attrs.inheritalpha === '1' || attrs.clipping === '1';
+}
+
 function decodeKraResult(
 	buffer: ArrayBuffer,
 	previewName: string,
@@ -615,7 +624,7 @@ function decodeKraResult(
 	const assets: LayeredRasterAsset[] = [], warnings: string[] = [];
 	let sequence = 0;
 	const supportedBlendModes = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion', PASS_THROUGH]);
-	const build = (nodes: KraXmlNode[], parentId?: string, groupPath: string[] = [], groupIds: string[] = []): LayerNodeSummary[] => nodes.map(node => {
+	const build = (nodes: KraXmlNode[], parentId?: string, groupPath: string[] = [], groupIds: string[] = []): LayerNodeSummary[] => nodes.map((node, nodeIndex) => {
 		const attrs = node.attrs, id = attrs.uuid || `kra-node-${sequence++}`, name = attrs.name || `Layer ${sequence}`;
 		const x = Math.trunc(oraNumber(attrs.x, 0)), y = Math.trunc(oraNumber(attrs.y, 0));
 		const nodeType = (attrs.nodetype || '').toLowerCase();
@@ -679,7 +688,12 @@ function decodeKraResult(
 			if (!path) { throw new Error(`Missing paint data for ${attrs.filename}`); }
 			const defaultPath = kraEntryPath(files, documentName, attrs.filename, '.defaultpixel');
 			const pixels = decodeKraPaintDevice(files[path], declaredWidth, declaredHeight, 4, defaultPath ? files[defaultPath] : undefined);
-			const asset: LayeredRasterAsset = { nodeId: id, name, sourcePath: path, kind: 'raster', parentId, data: pixels, width: declaredWidth, height: declaredHeight, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support, clipped: attrs.alphainheritance === '1' || attrs.inheritalpha === '1' || attrs.clipping === '1' };
+			const asset: LayeredRasterAsset = { nodeId: id, name, sourcePath: path, kind: 'raster', parentId, data: pixels, width: declaredWidth, height: declaredHeight, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support, clipped: kraInheritsAlpha(attrs) };
+			if (asset.clipped && nodes.slice(nodeIndex + 1).filter(sibling => !kraInheritsAlpha(sibling.attrs)).length > 1) {
+				// Krita clips to everything below in the group, not to the nearest layer.
+				asset.support = 'approximate'; summary.support = 'approximate';
+				warnings.push(`Krita layer “${name}” inherits alpha from several layers and is clipped to the nearest one`);
+			}
 			const transparencyMask = node.masks.find(mask => (mask.nodetype || '').toLowerCase() === 'transparencymask' && mask.visible !== '0' && mask.filename);
 			if (transparencyMask?.filename) {
 				const maskPath = kraEntryPath(files, documentName, transparencyMask.filename, '.pixelselection');
