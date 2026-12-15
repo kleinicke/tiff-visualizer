@@ -1,9 +1,9 @@
 "use strict";
 
 import { decodeLayeredPreviewAsync, setBandCompositor, setFastPngRgbaDecoder } from './modules/layered-preview-decoders.js';
-import { composite, type CompositeResult, type Layer } from './modules/layer-compositor.js';
+import { composite, setExactRgbaCompositor, type CompositeResult, type Layer } from './modules/layer-compositor.js';
 import { canComposeInBands, finiteRangeOf, mergeBands, sliceLayersForBand } from './modules/layer-compositor-bands.js';
-import initTiffWasm, { decode_png_rgba8 } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_png_rgba8, ExactRgbaComposite } from './wasm/tiff-wasm.js';
 
 declare const self: any;
 
@@ -19,11 +19,16 @@ function collectTransferables(value: any, buffers: Set<ArrayBuffer> = new Set(),
 	return [...buffers];
 }
 
-/** Embedded PNGs decode in Rust once the page hands over the core module. */
+/**
+ * Embedded PNGs decode in Rust once the page hands over the core module, and
+ * RGBA composites use its exact compositor (identical to the JavaScript one).
+ */
 let rustPng: Promise<void> = Promise.resolve();
+let coreModule: WebAssembly.Module | null = null;
 
 function useRustPng(module: WebAssembly.Module): Promise<void> {
 	return initTiffWasm({ module_or_path: module }).then(() => {
+		setExactRgbaCompositor(ExactRgbaComposite);
 		setFastPngRgbaDecoder(bytes => {
 			let decoded;
 			try { decoded = decode_png_rgba8(bytes); } catch { return null; }
@@ -47,7 +52,11 @@ let nextBandId = 1;
 function startBandWorkers(): Worker[] {
 	if (!bandWorkers) {
 		const count = Math.max(2, Math.min(8, (self.navigator?.hardwareConcurrency || 4) - 2));
-		bandWorkers = Array.from({ length: count }, () => new Worker(self.location.href, { type: 'module' }));
+		bandWorkers = Array.from({ length: count }, () => {
+			const worker = new Worker(self.location.href, { type: 'module' });
+			if (coreModule) { worker.postMessage({ type: 'band-init', module: coreModule }); }
+			return worker;
+		});
 	}
 	return bandWorkers;
 }
@@ -95,10 +104,20 @@ async function compositeInBands(stack: Layer[], width: number, height: number): 
 
 setBandCompositor(compositeInBands);
 
+/** In a band worker: the exact compositor, once its WebAssembly is ready. */
+let bandWasm: Promise<void> = Promise.resolve();
+
 self.onmessage = async (event: MessageEvent<any>) => {
 	const msg = event.data;
+	if (msg.type === 'band-init') {
+		bandWasm = initTiffWasm({ module_or_path: msg.module }).then(
+			() => setExactRgbaCompositor(ExactRgbaComposite),
+			error => console.warn('[LayeredDecodeWorker] Band composites stay in JavaScript:', error));
+		return;
+	}
 	if (msg.type === 'composite-band') {
 		// This bundle running as one of the band workers above.
+		await bandWasm;
 		try {
 			const result = composite(msg.layers, msg.width, msg.rows);
 			self.postMessage({ bandId: msg.bandId, result, range: finiteRangeOf(result) }, [result.data.buffer]);
@@ -108,7 +127,10 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		return;
 	}
 	if (msg.type === 'init') {
-		if (msg.tiffWasmModule instanceof WebAssembly.Module) { rustPng = useRustPng(msg.tiffWasmModule); }
+		if (msg.tiffWasmModule instanceof WebAssembly.Module) {
+			coreModule = msg.tiffWasmModule;
+			rustPng = useRustPng(msg.tiffWasmModule);
+		}
 		if (msg.prewarmBands && typeof Worker === 'function') {
 			try { startBandWorkers(); } catch { /* composited on this thread */ }
 		}

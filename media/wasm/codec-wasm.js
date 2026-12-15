@@ -311,6 +311,299 @@ export class DemosaicResult {
 }
 if (Symbol.dispose) DemosaicResult.prototype[Symbol.dispose] = DemosaicResult.prototype.free;
 
+/**
+ * One RGBA `compositePrepared` call: the canvas accumulates layer by layer.
+ */
+export class ExactRgbaComposite {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        ExactRgbaCompositeFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_exactrgbacomposite_free(ptr, 0);
+    }
+    /**
+     * `add_document_u8` for a float layer.
+     *
+     * # Errors
+     *
+     * Fails unless the layer is canvas-sized RGBA.
+     * @param {Float32Array | number[]} source
+     * @param {number} mode
+     * @param {number} opacity
+     * @param {number} maximum
+     * @param {number} value_scale
+     */
+    add_document_f32(source, mode, opacity, maximum, value_scale) {
+        const val2 = +mode;
+        const val3 = +opacity;
+        const val4 = +maximum;
+        const val5 = +value_scale;
+        const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.exactrgbacomposite_add_document_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Composite a canvas-sized 8-bit layer with `compositeDocumentLayerFast`.
+     * Modes: 0 normal, 1 multiply, 2 screen, 3 overlay, 4 darken, 5 lighten,
+     * 6 difference, 7 exclusion.
+     *
+     * # Errors
+     *
+     * Fails unless the layer is canvas-sized RGBA.
+     * @param {Uint8Array | number[]} source
+     * @param {number} mode
+     * @param {number} opacity
+     * @param {number} maximum
+     * @param {number} value_scale
+     */
+    add_document_u8(source, mode, opacity, maximum, value_scale) {
+        const val2 = +mode;
+        const val3 = +opacity;
+        const val4 = +maximum;
+        const val5 = +value_scale;
+        const ptr0 = passArray8ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.exactrgbacomposite_add_document_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Composite a 4-channel float layer with `compositeNormalLayerFast`.
+     *
+     * # Errors
+     *
+     * Fails when the layer's length does not match `width` × `height` × 4.
+     * @param {Float32Array | number[]} source
+     * @param {number} width
+     * @param {number} height
+     * @param {number} offset_x
+     * @param {number} offset_y
+     * @param {number} opacity
+     * @param {number} value_scale
+     * @param {number} alpha_divisor
+     */
+    add_normal_f32(source, width, height, offset_x, offset_y, opacity, value_scale, alpha_divisor) {
+        const val2 = +width;
+        const val3 = +height;
+        const val4 = +offset_x;
+        const val5 = +offset_y;
+        const val6 = +opacity;
+        const val7 = +value_scale;
+        const val8 = +alpha_divisor;
+        const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.exactrgbacomposite_add_normal_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Composite a 4-channel 8-bit layer with `compositeNormalLayerFast`.
+     *
+     * # Errors
+     *
+     * Fails when the layer's length does not match `width` × `height` × 4.
+     * @param {Uint8Array | number[]} source
+     * @param {number} width
+     * @param {number} height
+     * @param {number} offset_x
+     * @param {number} offset_y
+     * @param {number} opacity
+     * @param {number} value_scale
+     * @param {number} alpha_divisor
+     */
+    add_normal_u8(source, width, height, offset_x, offset_y, opacity, value_scale, alpha_divisor) {
+        const val2 = +width;
+        const val3 = +height;
+        const val4 = +offset_x;
+        const val5 = +offset_y;
+        const val6 = +opacity;
+        const val7 = +value_scale;
+        const val8 = +alpha_divisor;
+        const ptr0 = passArray8ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.exactrgbacomposite_add_normal_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * A hue/saturation adjustment; see `Hue::read` for the parameter layout.
+     *
+     * # Errors
+     *
+     * Fails when `parameters` is malformed.
+     * @param {Float64Array | number[]} parameters
+     * @param {number} opacity
+     * @param {boolean} clipped
+     */
+    apply_hue(parameters, opacity, clipped) {
+        const val2 = +opacity;
+        const val3 = +clipped;
+        const ptr0 = passArrayF64ToWasm0(parameters, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.exactrgbacomposite_apply_hue(this.__wbg_ptr, ptr0, len0, val2, val3);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * A levels/curves adjustment: three 256-entry tables (red, green, blue).
+     *
+     * # Errors
+     *
+     * Fails unless `tables` holds 768 values.
+     * @param {Float32Array | number[]} tables
+     * @param {number} opacity
+     * @param {boolean} clipped
+     */
+    apply_lut(tables, opacity, clipped) {
+        const val2 = +opacity;
+        const val3 = +clipped;
+        const ptr0 = passArrayF32ToWasm0(tables, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.exactrgbacomposite_apply_lut(this.__wbg_ptr, ptr0, len0, val2, val3);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * No clipping base (the next layer is not clipped).
+     */
+    clear_clip() {
+        wasm.exactrgbacomposite_clear_clip(this.__wbg_ptr);
+    }
+    /**
+     * Make a float layer's alpha the clipping base.
+     *
+     * # Errors
+     *
+     * Fails when the layer's length does not match `width` × `height` × 4.
+     * @param {Float32Array | number[]} source
+     * @param {number} width
+     * @param {number} height
+     * @param {number} offset_x
+     * @param {number} offset_y
+     * @param {number} coverage
+     * @param {number} alpha_divisor
+     */
+    clip_to_f32(source, width, height, offset_x, offset_y, coverage, alpha_divisor) {
+        const val2 = +width;
+        const val3 = +height;
+        const val4 = +offset_x;
+        const val5 = +offset_y;
+        const val6 = +coverage;
+        const val7 = +alpha_divisor;
+        const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.exactrgbacomposite_clip_to_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Make an 8-bit layer's alpha the clipping base.
+     *
+     * # Errors
+     *
+     * Fails when the layer's length does not match `width` × `height` × 4.
+     * @param {Uint8Array | number[]} source
+     * @param {number} width
+     * @param {number} height
+     * @param {number} offset_x
+     * @param {number} offset_y
+     * @param {number} coverage
+     * @param {number} alpha_divisor
+     */
+    clip_to_u8(source, width, height, offset_x, offset_y, coverage, alpha_divisor) {
+        const val2 = +width;
+        const val3 = +height;
+        const val4 = +offset_x;
+        const val5 = +offset_y;
+        const val6 = +coverage;
+        const val7 = +alpha_divisor;
+        const ptr0 = passArray8ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.exactrgbacomposite_clip_to_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @returns {number}
+     */
+    get covered_count() {
+        const ret = wasm.exactrgbacomposite_covered_count(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * The end of `compositePrepared`: alpha in the type range, and statistics.
+     */
+    finish() {
+        wasm.exactrgbacomposite_finish(this.__wbg_ptr);
+    }
+    /**
+     * Whether there is a clipping base (`clipSurface` for a clipped layer).
+     * @returns {boolean}
+     */
+    has_clip() {
+        const ret = wasm.exactrgbacomposite_has_clip(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get max() {
+        const ret = wasm.exactrgbacomposite_max(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get min() {
+        const ret = wasm.exactrgbacomposite_min(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * A transparent `width` × `height` canvas; `type_max` is the output type maximum.
+     *
+     * # Errors
+     *
+     * Fails when the canvas size overflows.
+     * @param {number} width
+     * @param {number} height
+     * @param {number} type_max
+     */
+    constructor(width, height, type_max) {
+        const ret = wasm.exactrgbacomposite_new(width, height, type_max);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        ExactRgbaCompositeFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * The composite's samples (moved out; call once, after `finish`).
+     * @returns {Float32Array}
+     */
+    take_data() {
+        const ret = wasm.exactrgbacomposite_take_data(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+}
+if (Symbol.dispose) ExactRgbaComposite.prototype[Symbol.dispose] = ExactRgbaComposite.prototype.free;
+
 export class ExrResult {
     static __wrap(ptr) {
         const obj = Object.create(ExrResult.prototype);
@@ -5808,6 +6101,9 @@ const DecodedArrayFinalization = (typeof FinalizationRegistry === 'undefined')
 const DemosaicResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_demosaicresult_free(ptr, 1));
+const ExactRgbaCompositeFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_exactrgbacomposite_free(ptr, 1));
 const ExrResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_exrresult_free(ptr, 1));

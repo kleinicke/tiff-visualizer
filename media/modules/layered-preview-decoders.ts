@@ -1491,7 +1491,8 @@ function decodeXcfRle(reader: XcfReader, start: number, pixelCount: number, bpp:
 
 function decodeXcfTile(reader: XcfReader, pointer: number, pixelCount: number, bpp: number, compression: number, nextPointer?: number): Uint8Array {
 	const byteCount = pixelCount * bpp;
-	if (compression === 0) { reader.check(pointer, byteCount); return reader.bytes.slice(pointer, pointer + byteCount); }
+	// A view: tiles are only read (copied into the layer or converted).
+	if (compression === 0) { reader.check(pointer, byteCount); return reader.bytes.subarray(pointer, pointer + byteCount); }
 	if (compression === 1) { return decodeXcfRle(reader, pointer, pixelCount, bpp); }
 	if (compression === 2) {
 		const payloadEnd = nextPointer && nextPointer > pointer ? nextPointer : reader.view.byteLength;
@@ -1510,6 +1511,11 @@ function decodeXcfTile(reader: XcfReader, pointer: number, pixelCount: number, b
  */
 function writeXcfTileRgba(pixels: Uint8Array, raw: Uint8Array, tx: number, ty: number, tw: number, th: number, layerWidth: number, bpp: number, type: number, colormap?: Uint8Array): void {
 	const hasAlpha = type === 1 || type === 3 || type === 5;
+	if (type === 1 && bpp === 4) {
+		// RGBA already: copy whole rows.
+		for (let y = 0; y < th; y++) { pixels.set(raw.subarray(y * tw * 4, (y + 1) * tw * 4), ((ty + y) * layerWidth + tx) * 4); }
+		return;
+	}
 	for (let y = 0; y < th; y++) {
 		let source = y * tw * bpp, dest = ((ty + y) * layerWidth + tx) * 4;
 		for (let x = 0; x < tw; x++, source += bpp, dest += 4) {
