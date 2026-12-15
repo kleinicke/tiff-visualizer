@@ -322,10 +322,18 @@ const detailPool = new StripDecodePool();
 const detailPlans = new WeakMap<ArrayBuffer, { job: Record<string, any>, offsets: Float64Array, counts: Float64Array, tables?: Uint8Array } | null>();
 let nextDetailWorker = 0;
 
+/** Interleaved 8/16-bit RGB(A), or JPEG YCbCr that decodes to RGB: Rust's `needs_color_preview` layouts. */
+function isColorPreviewPlan(plan: any): boolean {
+	return plan.sample_format === 1 && [8, 16].includes(plan.bits_per_sample)
+		&& ((plan.photometric_interpretation === 2 && [3, 4].includes(plan.channels))
+			|| (plan.photometric_interpretation === 6 && plan.channels === 3 && plan.compression === 7 && plan.bits_per_sample === 8));
+}
+
 function detailPlan(plan: any, offsets: Float64Array, counts: Float64Array) {
 	if (plan && plan.planar_configuration === 1 && plan.orientation === 1
-		&& plan.channels === 1 && ((plan.bits_per_sample === 32 && plan.sample_format === 3)
-			|| (plan.sample_format === 1 && [8, 16].includes(plan.bits_per_sample) && plan.photometric_interpretation === 1))
+		&& ((plan.channels === 1 && ((plan.bits_per_sample === 32 && plan.sample_format === 3)
+			|| (plan.sample_format === 1 && [8, 16].includes(plan.bits_per_sample) && plan.photometric_interpretation === 1)))
+			|| isColorPreviewPlan(plan))
 		&& (plan.tile_width || plan.width) * (plan.tile_length || Math.min(plan.rows_per_strip, plan.height)) <= 8_000_000) {
 		return {
 			offsets, counts, tables: plan.compression === 7 ? plan.jpeg_tables : undefined,
@@ -397,7 +405,7 @@ export async function tryParallelTiffDetail(
 	// into a standalone result so neither the cache nor a transfer can
 	// mutate or detach the original file. Byte copies preserve NaN payloads.
 	if (!file && blocks === 1 && job.compression === 1 && job.predictor === 1 && job.littleEndian &&
-		job.photometricInterpretation === 1 && new Uint8Array(Uint16Array.of(1).buffer)[0] === 1 &&
+		job.channels === 1 && job.photometricInterpretation === 1 && new Uint8Array(Uint16Array.of(1).buffer)[0] === 1 &&
 		count === width * (job.tileWidth ? height : Math.min(height, job.height - row * height)) * size) {
 		const bytes = new Uint8Array(buffer);
 		const data = new Carrier(rect.width * rect.height);
@@ -909,7 +917,8 @@ async function decodePreviewPlan(
 	const previewWidth: number = header.width;
 	const previewHeight: number = header.height;
 	const Carrier = previewCarrier(plan.bits_per_sample);
-	const data = new Carrier(previewWidth * previewHeight);
+	const previewChannels: number = header.channels || 1;
+	const data = new Carrier(previewWidth * previewHeight * previewChannels);
 	const tables = plan.compression === 7 ? plan.jpeg_tables : undefined;
 	let dispatched = 0;
 	let min = Infinity;
@@ -947,7 +956,7 @@ async function decodePreviewPlan(
 				...layout,
 			}, [blob.buffer, rangeCounts.buffer], index);
 			// This range's first preview row: the grid rows before its first source row.
-			data.set(part.samples, Math.ceil(range.first * rowsPerUnit / reduction) * previewWidth);
+			data.set(part.samples, Math.ceil(range.first * rowsPerUnit / reduction) * previewWidth * previewChannels);
 			releaseBuffer(part.samples);
 			if (part.min < min) { min = part.min; }
 			if (part.max > max) { max = part.max; }
@@ -975,7 +984,7 @@ export function previewResult(header: any, data: Float32Array | Uint8Array | Uin
 		pageCount: 2,
 		width: header.width,
 		height: header.height,
-		channels: 1,
+		channels: header.channels || 1,
 		bitsPerSample: header.bits_per_sample,
 		sampleFormat: header.sample_format,
 		sampleKind: data instanceof Uint8Array ? 1 : data instanceof Uint16Array ? 3 : 0,
@@ -992,7 +1001,8 @@ export function previewResult(header: any, data: Float32Array | Uint8Array | Uin
 		tileCount: header.tile_count,
 		directDecode: header.direct_decode,
 		data,
-		rasters: [data],
+		// Colour previews stay interleaved, as a packed RGB decode does.
+		...((header.channels || 1) === 1 ? { rasters: [data] } : {}),
 		min,
 		max,
 		allTagsJson: header.all_tags_json,

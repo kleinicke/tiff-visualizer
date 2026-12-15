@@ -78,3 +78,39 @@ test('autoComposite leaves an ordinary RGB image in the decoded view', async ({ 
   await expect(panel.locator('.channel-row')).toHaveCount(3);
   await expect(panel.getByRole('button', { name: 'Composite' })).not.toHaveClass(/active/);
 });
+
+test('double-clicking a channel opacity slider restores 100%', async ({ page }) => {
+  await openWithChannelDefaults(page, { name: 'hyperstack.tif', mimeType: 'image/tiff', buffer: imagejHyperstack(2) });
+  await page.evaluate(() => window.postMessage({ type: 'toggleChannels' }, '*'));
+  const panel = page.locator('.channels-panel');
+  await expect(panel.locator('.channel-row')).toHaveCount(2, { timeout: 15_000 });
+  const row = panel.locator('.channel-row').first();
+  if (await row.locator('.channel-fold').getAttribute('aria-expanded') !== 'true') await row.locator('.channel-fold').click();
+  const slider = row.locator('.channel-controls input[type="range"]');
+  await expect(slider).toHaveAttribute('title', /Double-click to reset/);
+  await slider.fill('35');
+  await expect(slider).toHaveValue('35');
+  await slider.dblclick();
+  // Without a declared default the shared reset fell back to the slider's minimum, 0.
+  await expect(slider).toHaveValue('100');
+});
+
+test('a Channels panel left open is restored on the next visit instead of blanking the viewer', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const rgb = path.resolve('test-samples', 'pred_ref_rgb8.tif');
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles(rgb);
+  await expect(page.locator('body')).toHaveClass(/ready/, { timeout: 30_000 });
+  await page.locator('body > canvas:not(.measure-overlay)').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Channels…', exact: true }).click();
+  await expect(page.locator('.channels-panel .channel-row')).toHaveCount(3);
+  // The open panel is part of the saved viewer state.
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('scientific-image-visualizer.webview-state') || '')).toContain('"isChannelsPanelVisible":true');
+
+  await page.reload();
+  await page.locator('#web-file-input').setInputFiles(rgb);
+  await expect(page.locator('body')).toHaveClass(/ready/, { timeout: 30_000 });
+  await expect(page.locator('.channels-panel .channel-row')).toHaveCount(3);
+  expect(errors).toEqual([]);
+});

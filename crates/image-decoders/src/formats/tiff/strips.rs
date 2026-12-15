@@ -1640,6 +1640,29 @@ impl FloatStripPlan {
             }
     }
 
+    /// Colour images too large for a canvas open the same way: interleaved
+    /// 8- or 16-bit RGB(A), and JPEG blocks whose YCbCr decodes to RGB.
+    pub(crate) fn needs_color_preview(&self) -> bool {
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        let oversized = pixels > crate::MAX_CANVAS_PIXELS
+            || self.width.max(self.height) > crate::MAX_CANVAS_SIDE;
+        let rgb = match self.photometric_interpretation {
+            2 => matches!(self.channels, 3 | 4),
+            6 => self.channels == 3 && self.compression == 7 && self.bits_per_sample == 8,
+            _ => false,
+        };
+        oversized
+            && rgb
+            && self.planar_configuration == 1
+            && self.sample_format == 1
+            && matches!(self.bits_per_sample, 8 | 16)
+    }
+
+    /// Whether the image opens as a generated preview with detail on demand.
+    pub(crate) fn needs_bounded_preview(&self) -> bool {
+        self.needs_scalar_preview() || self.needs_color_preview()
+    }
+
     /// A large raw scalar strip can be read in bands without decompressing
     /// preceding rows. Only repartition tightly contiguous data, after
     /// validating every physical strip (including a short last one).

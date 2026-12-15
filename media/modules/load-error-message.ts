@@ -7,8 +7,25 @@
  */
 
 const TRUNCATED = /failed to fill whole buffer|invalid: reference to missing bytes/g;
-/** How Chromium, Firefox and Safari word a fetch the browser refused or lost. */
-const FETCH_FAILED = /Failed to fetch|NetworkError when attempting to fetch resource|Load failed/;
+/**
+ * How browsers word a fetch they refused or lost. The text is not standardised
+ * (only the TypeError is), and it reaches this module as a string, so the list
+ * is deliberately wide: Chromium "Failed to fetch"; Firefox "NetworkError when
+ * attempting to fetch resource."; Safari "Load failed", or one of its system
+ * network sentences; Node-based hosts "fetch failed"; older polyfills "Network
+ * request failed".
+ */
+const FETCH_FAILED = new RegExp([
+	'Failed to fetch',
+	'NetworkError when attempting to fetch resource',
+	'Load failed',
+	'fetch failed',
+	'Network request failed',
+	'The network connection was lost',
+	'The Internet connection appears to be offline',
+	'A server with the specified hostname could not be found',
+	'Could not connect to the server',
+].join('|'), 'i');
 const NOT_A_TIFF = /TIFF signature not found/;
 
 export const GENERIC_LOAD_ERROR = 'An error occurred while loading the image.';
@@ -25,7 +42,7 @@ export function describeLoadError(message: string): string {
 	if (FETCH_FAILED.test(reworded)) {
 		// A cross-origin refusal reaches script without a reason, so the advice
 		// has to cover the whole class.
-		return `${reworded}. The host could not be reached, or it does not allow this page to read its files. `
+		return `${reworded.replace(/\.$/, '')}. The host could not be reached, or it does not allow this page to read its files. `
 			+ 'Downloading the file and opening the local copy always works.';
 	}
 	return reworded;

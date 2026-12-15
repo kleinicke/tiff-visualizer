@@ -1240,7 +1240,7 @@ pub fn tiff_preview_reduction(data: &[u8]) -> u32 {
     let Some(mut plan) = formats::tiff::float_strip_plan_for_page(data, 0) else {
         return 0;
     };
-    if !plan.needs_scalar_preview()
+    if !plan.needs_bounded_preview()
         || !formats::tiff::region::region_decode_supported(&plan)
         || tiff_page_count(data).ok() != Some(1)
     {
@@ -1271,6 +1271,9 @@ struct PreviewSource {
     width: u32,
     height: u32,
     reduction: u32,
+    /// Samples per preview pixel, and the photometric they are shown with.
+    channels: u32,
+    photometric_interpretation: u32,
     bits_per_sample: u32,
     sample_format: u32,
     compression: u32,
@@ -1299,19 +1302,19 @@ fn tiff_preview_shell(data: &[u8], source: &PreviewSource) -> Result<TiffResult,
             formats::tiff::pages::page_directory_json_with_rows(data, source.detail_rows);
     }
     let directory = format!(
-        "{},{{\"index\":1,\"width\":{},\"height\":{},\"samplesPerPixel\":1,\"kind\":\"overview\",\"parent\":0,\"reduction\":{},\"blockWidth\":{},\"blockHeight\":{},\"generated\":true{}}}]",
-        meta.page_directory_json.trim_end().trim_end_matches(']'), width, height, reduction, width, height,
+        "{},{{\"index\":1,\"width\":{},\"height\":{},\"samplesPerPixel\":{},\"kind\":\"overview\",\"parent\":0,\"reduction\":{},\"blockWidth\":{},\"blockHeight\":{},\"generated\":true{}}}]",
+        meta.page_directory_json.trim_end().trim_end_matches(']'), width, height, source.channels, reduction, width, height,
         if source.line_art { ",\"lineArt\":true" } else { "" }
     );
     Ok(TiffResult {
         width,
         height,
-        channels: 1,
+        channels: source.channels,
         bits_per_sample: source.bits_per_sample,
         sample_format: source.sample_format,
         compression: source.compression,
         predictor: source.predictor,
-        photometric_interpretation: 1,
+        photometric_interpretation: source.photometric_interpretation,
         planar_configuration: 1,
         rows_per_strip: source.rows_per_strip,
         strip_count: u32::try_from(source.block_count).unwrap_or(u32::MAX),
@@ -1353,6 +1356,9 @@ fn scalar_preview_shell(
         width: plan.width,
         height: plan.height,
         reduction,
+        channels: plan.channels,
+        // JPEG blocks stored as YCbCr decode to RGB samples.
+        photometric_interpretation: if plan.channels == 1 { 1 } else { 2 },
         bits_per_sample: plan.bits_per_sample,
         sample_format: plan.sample_format,
         compression: plan.compression,
@@ -1388,6 +1394,8 @@ fn bilevel_preview_shell(
         width: plan.width,
         height: plan.height,
         reduction,
+        channels: 1,
+        photometric_interpretation: 1,
         bits_per_sample: 8,
         sample_format: 1,
         compression: plan.compression,
@@ -1439,7 +1447,8 @@ pub fn decode_tiff_preview(data: &[u8]) -> Result<TiffResult, DecodeError> {
     }
     let (mut result, plan, reduction) = scalar_preview_shell(data)?;
     let width = result.width;
-    let mut pixels = vec![0.0f32; width as usize * result.height as usize];
+    let channels = result.channels as usize;
+    let mut pixels = vec![0.0f32; width as usize * result.height as usize * channels];
     let mut min = f32::INFINITY;
     let mut max = f32::NEG_INFINITY;
     let bw = if plan.is_tiled() {
@@ -1479,8 +1488,10 @@ pub fn decode_tiff_preview(data: &[u8]) -> Result<TiffResult, DecodeError> {
                 for sx in ((x.div_ceil(reduction) * reduction)..x + region.region.width)
                     .step_by(reduction as usize)
                 {
-                    pixels[(sy / reduction * width + sx / reduction) as usize] =
-                        region.data_f32[((sy - y) * region.region.width + sx - x) as usize];
+                    let to = (sy / reduction * width + sx / reduction) as usize * channels;
+                    let from = ((sy - y) * region.region.width + sx - x) as usize * channels;
+                    pixels[to..to + channels]
+                        .copy_from_slice(&region.data_f32[from..from + channels]);
                 }
             }
         }
@@ -1532,16 +1543,15 @@ pub fn decode_tiff_preview_range(
     if reduction == 0
         || plan.width == 0
         || plan.height == 0
-        || plan.channels != 1
         || !matches!(
-            (plan.sample_format, plan.bits_per_sample),
-            (3, 32) | (1, 8 | 16)
+            (plan.sample_format, plan.bits_per_sample, plan.channels),
+            (3, 32, 1) | (1, 8 | 16, 1 | 3 | 4)
         )
+        || (plan.channels != 1 && plan.planar_configuration != 1)
     {
-        return Err(DecodeError::new(
-            "Preview range: unsupported scalar samples",
-        ));
+        return Err(DecodeError::new("Preview range: unsupported samples"));
     }
+    let channels = plan.channels as usize;
     let inner = inner_plan(plan);
     let width = plan.width as usize;
     let step = reduction as usize;
@@ -1579,20 +1589,22 @@ pub fn decode_tiff_preview_range(
         }
         let pixels = rows
             .checked_mul(width)
-            .filter(|&n| n <= isize::MAX as usize / 4)
+            .filter(|&n| n <= isize::MAX as usize / 16)
             .ok_or_else(|| DecodeError::new("Preview range: band too large"))?;
         if plan.sample_format == 1 {
             // Scan compact samples in place. Only widen values on the preview
             // grid, keeping even a full tile row out of the float scratch.
             let size = plan.bits_per_sample as usize / 8;
+            // An interleaved pixel is `channels` samples; the grid keeps whole pixels.
+            let pixel = size * channels;
             let raw = inner.compression == 1
                 && inner.predictor == 1
                 && !inner.is_tiled()
-                && blocks[0].len() == pixels * size;
+                && blocks[0].len() == pixels * pixel;
             let values = if raw && (size == 1 || little_endian) {
                 blocks[0]
             } else {
-                integers.resize(pixels * size, 0);
+                integers.resize(pixels * pixel, 0);
                 decode_unit_into(&blocks, &inner, unit, rows, &mut integers, &mut scratch)?;
                 if size == 2 && !little_endian {
                     for pair in integers.as_chunks_mut::<2>().0 {
@@ -1609,11 +1621,25 @@ pub fn decode_tiff_preview_range(
             min = min.min(low as f32);
             max = max.max(high as f32);
             let first_row = inner.first_row(unit);
-            for (local, row) in values.chunks_exact(width * size).enumerate() {
+            for (local, row) in values.chunks_exact(width * pixel).enumerate() {
                 if !(first_row + local).is_multiple_of(step) {
                     continue;
                 }
-                if size == 1 {
+                if channels > 1 {
+                    for sampled in row.chunks_exact(pixel).step_by(step) {
+                        if size == 1 {
+                            out.extend(sampled.iter().map(|&v| f32::from(v)));
+                        } else {
+                            out.extend(
+                                sampled
+                                    .as_chunks::<2>()
+                                    .0
+                                    .iter()
+                                    .map(|&v| f32::from(u16::from_le_bytes(v))),
+                            );
+                        }
+                    }
+                } else if size == 1 {
                     out.extend(row.iter().step_by(step).map(|&v| f32::from(v)));
                 } else {
                     out.extend(

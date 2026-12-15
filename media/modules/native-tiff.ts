@@ -154,12 +154,13 @@ type BandDecoder = (offset: number, length: number, counts: Uint32Array, first: 
  * computes the finite range over every source sample, including those off
  * the preview grid. A callback may reuse its storage after each band. */
 async function sampleBands(width: number, height: number, step: number, bits: number, decode: BandDecoder,
-	compressed?: NonNullable<ReturnType<typeof compressedPreviewLayout>>, window?: BandWindow) {
-	const stride = Math.ceil(width / step);
+	compressed?: NonNullable<ReturnType<typeof compressedPreviewLayout>>, window?: BandWindow, channels = 1) {
+	// Interleaved colour keeps whole pixels: `channels` samples per grid point.
+	const stride = Math.ceil(width / step) * channels;
 	const Carrier = previewCarrier(bits);
 	const data = window?.data ?? new Carrier(stride * Math.ceil(height / step));
-	const rowBytes = width * Carrier.BYTES_PER_ELEMENT;
-	const rows = compressed?.strips.rows ?? previewRows(width);
+	const rowBytes = width * channels * Carrier.BYTES_PER_ELEMENT;
+	const rows = compressed?.strips.rows ?? previewRows(width * channels);
 	const units = window?.end ?? Math.ceil(height / rows);
 	let min = Infinity, max = -Infinity;
 	for (let i = window?.start ?? 0; i < units;) {
@@ -237,17 +238,19 @@ function compressedPreviewLayout(plan: any, start: number, end: number) {
 }
 
 /** One eligibility check for the desktop worker and both browser hosts.
- * Only accept a single contiguous raster disjoint from the metadata. */
+ * Only accept a single contiguous raster disjoint from the metadata.
+ * `color` also accepts interleaved RGB strips, for hosts whose detail reads
+ * handle more than one sample per pixel. */
 export function scalarPreviewLayout(plan: any, size: number, prefix: {
 	tailOffset: number; headerBytes: number; needed: number;
-}) {
+}, color = false) {
 	const start = prefix.tailOffset ? prefix.headerBytes : prefix.needed;
 	const end = prefix.tailOffset || size;
 	const raw = nativeTiffLayout(plan, size);
 	if (!raw) { return compressedPreviewLayout(plan, start, end); }
-	if (raw.channels !== 1 || raw.first < start || raw.first + raw.byteLength > end) { return null; }
-	const { first, width, height, bits, byteLength } = raw;
-	return { first, width, height, bits, byteLength };
+	if ((raw.channels !== 1 && !color) || raw.first < start || raw.first + raw.byteLength > end) { return null; }
+	const { first, width, height, bits, byteLength, channels } = raw;
+	return { first, width, height, bits, byteLength, channels };
 }
 
 interface FilePreviewInput {
@@ -267,23 +270,25 @@ export async function sampleFilePreview(input: FilePreviewInput, layout: NonNull
 			const address = input.input_ptr(length);
 			await fill(offset, length, () => new Uint8Array(memory.buffer, address, length));
 			return input.sample(counts, i, rows, step);
-		}, 'strips' in layout ? layout : undefined, window);
+		}, 'strips' in layout ? layout : undefined, window, 'channels' in layout ? layout.channels : 1);
 	} finally { input.free(); }
 }
 
 /** Match the exact picker carrier both with and without a worker. */
 export function cropDetailSamples(samples: Float32Array | Uint8Array | Uint16Array, stride: number,
-	crop: { x: number; y: number; width: number; height: number }) {
+	crop: { x: number; y: number; width: number; height: number }, channels = 1) {
 	const { x, y, width, height } = crop;
-	if (x + width > stride || (y + height) * stride > samples.length) {
+	if (x + width > stride || (y + height) * stride * channels > samples.length) {
 		throw new Error('TIFF detail crop exceeds decoded block');
 	}
 	let result = samples;
-	if (!(samples instanceof Float32Array) || width !== stride || width * height !== samples.length) {
-		result = new Float32Array(width * height);
+	if (!(samples instanceof Float32Array) || width !== stride || width * height * channels !== samples.length) {
+		// Interleaved pixels are cropped whole: `channels` samples each.
+		const rowSamples = width * channels;
+		result = new Float32Array(rowSamples * height);
 		for (let row = 0; row < height; row++) {
-			const start = (y + row) * stride + x;
-			result.set(samples.subarray(start, start + width), row * width);
+			const start = ((y + row) * stride + x) * channels;
+			result.set(samples.subarray(start, start + rowSamples), row * rowSamples);
 		}
 	}
 	return result;

@@ -151,6 +151,32 @@ function encodePng(image: ImageData): Uint8Array {
 	return encodePngPixels(image.data, image.width, image.height);
 }
 
+/**
+ * The image fitted inside `limit` pixels, averaging each covered block, as a
+ * PNG. OpenRaster requires Thumbnails/thumbnail.png at most 256 pixels wide
+ * and high; Krita's preview.png follows the same limit.
+ */
+function thumbnailPng(image: ImageData, limit = 256): Uint8Array {
+	const scale = Math.min(1, limit / Math.max(image.width, image.height, 1));
+	if (scale === 1) { return encodePng(image); }
+	const width = Math.max(1, Math.round(image.width * scale)), height = Math.max(1, Math.round(image.height * scale));
+	const output = new Uint8Array(width * height * 4);
+	for (let y = 0; y < height; y++) {
+		const y0 = Math.floor(y * image.height / height), y1 = Math.max(y0 + 1, Math.floor((y + 1) * image.height / height));
+		for (let x = 0; x < width; x++) {
+			const x0 = Math.floor(x * image.width / width), x1 = Math.max(x0 + 1, Math.floor((x + 1) * image.width / width));
+			const sums = [0, 0, 0, 0];
+			for (let sy = y0; sy < y1; sy++) for (let sx = x0; sx < x1; sx++) {
+				const at = (sy * image.width + sx) * 4;
+				for (let c = 0; c < 4; c++) { sums[c] += image.data[at + c]; }
+			}
+			const count = (y1 - y0) * (x1 - x0), at = (y * width + x) * 4;
+			for (let c = 0; c < 4; c++) { output[at + c] = Math.round(sums[c] / count); }
+		}
+	}
+	return encodePngPixels(output, width, height);
+}
+
 function layerRgba(layer: Layer, warnings: string[], bakeMask: boolean): Uint8ClampedArray {
 	const output = new Uint8ClampedArray(layer.width * layer.height * 4);
 	const max = layer.typeMax || (layer.isFloat ? 1 : 255);
@@ -280,6 +306,7 @@ function writeOra(layers: Layer[], width: number, height: number, rendered: Imag
 	const files: any = {
 		mimetype: [strToU8('image/openraster'), { level: 0 }],
 		'mergedimage.png': encodePng(rendered),
+		'Thumbnails/thumbnail.png': thumbnailPng(rendered),
 	};
 	let imageIndex = 0;
 	const build = (parentId?: string): string => {
@@ -385,7 +412,7 @@ function writeKra(layers: Layer[], width: number, height: number, rendered: Imag
 	const files: any = {
 		mimetype: [strToU8('application/x-krita'), { level: 0 }],
 		'mergedimage.png': encodePng(rendered),
-		'preview.png': encodePng(rendered),
+		'preview.png': thumbnailPng(rendered),
 		'documentinfo.xml': strToU8(`<?xml version="1.0"?><document-info><about><title>${xml(documentName)}</title></about></document-info>`),
 	};
 	let index = 0;
@@ -394,7 +421,8 @@ function writeKra(layers: Layer[], width: number, height: number, rendered: Imag
 		for (const layer of layers.filter(item => (item.parentId || undefined) === parentId).reverse()) {
 			if (layer.kind === 'adjustment' && clippedTarget(layers, layer)) { continue; }
 			const filename = `layer${++index}`;
-			const common = `name="${xml(layer.name || 'Layer')}" filename="${filename}" visible="${layer.visible === false ? 0 : 1}" opacity="${Math.round((layer.opacity ?? 1) * 255)}" compositeop="${xml(kraCompositeOp(layer.blendMode))}"`;
+			const uuid = `{00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}}`;
+			const common = `name="${xml(layer.name || 'Layer')}" uuid="${uuid}" filename="${filename}" visible="${layer.visible === false ? 0 : 1}" opacity="${Math.round((layer.opacity ?? 1) * 255)}" compositeop="${xml(kraCompositeOp(layer.blendMode))}"`;
 			if (layer.kind === 'group') {
 				output.push(`<layer ${common} nodetype="grouplayer" passthrough="${exportsPassThrough(layer) ? 1 : 0}"><layers>${build(layer.id as string)}</layers></layer>`);
 			} else if (layer.kind === 'adjustment' && layer.adjustment) {
@@ -426,7 +454,10 @@ function writeKra(layers: Layer[], width: number, height: number, rendered: Imag
 		}
 		return output.join('');
 	};
-	files['maindoc.xml'] = strToU8(`<?xml version="1.0"?><DOC><IMAGE name="${xml(documentName)}" colorspacename="RGBA" width="${width}" height="${height}"><layers>${build()}</layers></IMAGE></DOC>`);
+	// Krita refuses a maindoc without the DOC doctype or with a syntaxVersion
+	// above 2 (the default when absent), and skips an IMAGE whose mime is not
+	// application/x-kra (KraConverter::loadXML, KisKraLoader::loadXML).
+	files['maindoc.xml'] = strToU8(`<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE DOC PUBLIC '-//KDE//DTD krita 2.0//EN' 'http://www.calligra.org/DTD/krita-2.0.dtd'>\n<DOC xmlns="http://www.calligra.org/DTD/krita" syntaxVersion="2.0" editor="TIFF Visualizer"><IMAGE mime="application/x-kra" name="${xml(documentName)}" colorspacename="RGBA" width="${width}" height="${height}" x-res="72" y-res="72"><layers>${build()}</layers></IMAGE></DOC>`);
 	finishNumericLayerSidecars(files, numericManifest, warnings);
 	return { data: zipSync(files, { level: 6 }), warnings: unique(warnings) };
 }
