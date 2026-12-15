@@ -139,7 +139,7 @@ async function main() {
 	global.__tiffVisualizerDecoderWarmup = { wasmModulePromise: Promise.resolve(module) };
 	const wasm = await import('../media/wasm/tiff-wasm.js');
 	await wasm.default({ module_or_path: module });
-	const { tiffFirstIfdPrefix, tiffMetadataBytes, readResponseAsStream, readSourceStream, decodeTiffStream } = await import('../out/media/modules/tiff-stream-prefix.js');
+	const { tiffFirstIfdPrefix, tiffMetadataBytes, tiffDirectoriesImageFromSource, readResponseAsStream, readSourceStream, decodeTiffStream } = await import('../out/media/modules/tiff-stream-prefix.js');
 	const { decodeCompleteTiffStrips, decodeTiffPageStrips, tryStripParallelDecode, tryParallelTiffPreview, tryParallelTiffDetail, tryStreamingStripParallelDecode } = await import('../out/media/modules/strip-parallel-decode.js');
 
 	// 1. Prefix equivalence on every TIFF fixture.
@@ -159,6 +159,10 @@ async function main() {
 			// Each directory-only call must answer exactly as from the file.
 			multi++;
 			assert.ok(metadataBytes.length * 2 <= file.length, `${name}: directory stand-in saves little`);
+			// Built from ranged reads alone, the stand-in is the same.
+			const ranged = await tiffDirectoriesImageFromSource(file.length,
+				async (offset, length) => file.slice(offset, offset + length));
+			assert.deepEqual(ranged, metadataBytes, `${name}: directory stand-in from ranged reads`);
 			const answer = (call, bytes) => { try { return JSON.stringify(call(bytes), (key, value) => ArrayBuffer.isView(value) ? Array.from(value) : typeof value === 'bigint' ? String(value) : value); } catch (error) { return `error ${error}`; } };
 			const fields = result => result && typeof result === 'object'
 				? Object.fromEntries(Object.getOwnPropertyNames(Object.getPrototypeOf(result))

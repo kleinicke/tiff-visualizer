@@ -268,6 +268,13 @@ async function main() {
 		close(profile.value[profile.value.length - 1], width - 1, 1e-6, 'profile end');
 	});
 
+	await test('profile distances follow non-square pixels', () => {
+		// 2 units wide, 5 units tall: a vertical 10 px line is 50 units, a
+		// horizontal 10 px leg 20, whatever the pixel distance says.
+		const d = statistics.calibratedProfileDistances([0, 0, 0, 10, 10, 10], [0, 5, 10, 15, 20], 2, 5);
+		assert.deepStrictEqual(Array.from(d), [0, 25, 50, 60, 70]);
+	});
+
 	await test('line length is calibrated', () => {
 		const source = discImage(50, 50, 25, 25, 10);
 		const roi = { id: 'a', name: 'a', kind: 'line', points: [0, 0, 30, 40] };
