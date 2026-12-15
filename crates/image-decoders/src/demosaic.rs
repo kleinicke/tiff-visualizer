@@ -673,22 +673,21 @@ fn fill_nearest(
 #[inline]
 fn tap(plane: &[f32], width: usize, height: usize, x: isize, y: isize) -> f32 {
     // Mirror at the border so the 5x5 kernels stay well-defined on edges.
-    let cx = if x < 0 {
-        (-x) as usize
-    } else if x >= width as isize {
-        2 * width - 2 - x as usize
-    } else {
-        x as usize
+    // Signed arithmetic: on a one-pixel-wide plane the mirror of x = 1 is
+    // -1, which unsigned subtraction overflowed (a panic in debug builds).
+    let mirror = |v: isize, size: usize| -> usize {
+        let last = size as isize - 1;
+        let m = if v < 0 {
+            -v
+        } else if v > last {
+            2 * last - v
+        } else {
+            v
+        };
+        m.clamp(0, last) as usize
     };
-    let cy = if y < 0 {
-        (-y) as usize
-    } else if y >= height as isize {
-        2 * height - 2 - y as usize
-    } else {
-        y as usize
-    };
-    let cx = cx.min(width - 1);
-    let cy = cy.min(height - 1);
+    let cx = mirror(x, width);
+    let cy = mirror(y, height);
     plane[cy * width + cx]
 }
 

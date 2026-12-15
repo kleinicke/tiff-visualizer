@@ -394,3 +394,37 @@ test('large C-order NPY reads one plane per step and retains only its header', a
   });
   await expect.poll(() => pixel(page)).toEqual([100]);
 });
+
+test('the JetBrains host leaves a large NPY stack to its ranged reads', async ({ page }) => {
+  const { buildNpyRaw } = require('../lib/decoder-cases');
+  const bytesPerPlane = 512 * 512 * 2;
+  const samples = Buffer.alloc(40 * bytesPerPlane);
+  for (let z = 0; z < 40; z++) samples.writeUInt16BE(60000 + z, z * bytesPerPlane);
+  const file: Buffer = buildNpyRaw("{'descr': '>u2', 'fortran_order': False, 'shape': (40, 512, 512), }", 1, samples);
+  expect(file.length).toBeGreaterThan(8 * 1024 * 1024);
+  // The IDE server's selected file, as ViewerServer serves it: ranges with an ETag.
+  const served: number[] = [];
+  await page.route('**/filename', route => route.fulfill({ body: 'stack.npy', contentType: 'text/plain' }));
+  await page.route('**/source', route => {
+    const range = /^bytes=(\d+)-(\d+)$/.exec(route.request().headers().range || '');
+    if (!range) {
+      served.push(file.length);
+      return route.fulfill({ body: file, headers: { ETag: '"stack"', 'Content-Length': String(file.length) } });
+    }
+    const start = Number(range[1]), end = Math.min(Number(range[2]), file.length - 1);
+    served.push(end - start + 1);
+    return route.fulfill({
+      status: 206, body: file.subarray(start, end + 1),
+      headers: { ETag: '"stack"', 'Content-Range': `bytes ${start}-${end}/${file.length}`, 'Content-Length': String(end - start + 1) },
+    });
+  });
+  await page.goto('/?host=jetbrains');
+  await page.waitForFunction(() => (window as any).scientificImageHost);
+  await page.evaluate(() => (window as any).scientificImageHost.openSelectedFile());
+  await expect.poll(() => pixel(page)).toEqual([60000]);
+  const slider = page.locator('.dataset-overlay input[type=range]').last();
+  await slider.fill('39');
+  await slider.dispatchEvent('input');
+  await expect.poll(() => pixel(page)).toEqual([60039]);
+  expect(Math.max(...served)).toBeLessThan(file.length / 4);
+});

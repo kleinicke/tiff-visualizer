@@ -1,7 +1,7 @@
 "use strict";
 
 import { deflateRaw, inflateRaw } from 'pako';
-import { simplifyPolyline } from './geometry.js';
+import { roiOutline, simplifyPolyline } from './geometry.js';
 import { isAreaKind, type LineRoi, type PointRoi, type PolygonRoi, type Roi } from './types.js';
 
 /**
@@ -72,6 +72,13 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 
 	let name = fallbackName;
 	if (header2Offset > 0 && header2Offset + HEADER2_SIZE <= bytes.length) {
+		// Hyperstack ROIs name their plane here, not in the header's position.
+		const c = view.getInt32(header2Offset + 4, false);
+		const z = view.getInt32(header2Offset + 8, false);
+		const t = view.getInt32(header2Offset + 12, false);
+		if (c > 0 || z > 0 || t > 0) {
+			notes.push(`Hyperstack position (C ${c}, Z ${z}, T ${t}) is not applied; the ROI is on every plane.`);
+		}
 		const nameOffset = view.getInt32(header2Offset + 16, false);
 		const nameLength = view.getInt32(header2Offset + 20, false);
 		if (nameOffset > 0 && nameLength > 0 && nameOffset + nameLength * 2 <= bytes.length) {
@@ -91,15 +98,22 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 		page: position > 0 ? position - 1 : undefined,
 	};
 
-	const width = right - left;
-	const height = bottom - top;
+	// A damaged header can put the bottom or right edge before the top or
+	// left one; the box between the two edges is still the readable shape.
+	const x = Math.min(left, right);
+	const y = Math.min(top, bottom);
+	const width = Math.abs(right - left);
+	const height = Math.abs(bottom - top);
+	if (right < left || bottom < top) {
+		notes.push('The ROI bounds were stored inverted; imported the box between them.');
+	}
 
 	switch (type) {
 		case TYPE_RECT:
-			return { roi: { ...common, kind: 'rect', x: left, y: top, width, height }, notes };
+			return { roi: { ...common, kind: 'rect', x, y, width, height }, notes };
 
 		case TYPE_OVAL:
-			return { roi: { ...common, kind: 'ellipse', x: left, y: top, width, height }, notes };
+			return { roi: { ...common, kind: 'ellipse', x, y, width, height }, notes };
 
 		case TYPE_LINE: {
 			const x1 = view.getFloat32(18, false);
@@ -107,6 +121,7 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 			const x2 = view.getFloat32(26, false);
 			const y2 = view.getFloat32(30, false);
 			const strokeWidth = view.getUint16(34, false);
+			if (![x1, y1, x2, y2].every(Number.isFinite)) { return null; }
 			return {
 				roi: { ...common, kind: 'line', points: [x1, y1, x2, y2], lineWidth: strokeWidth || 1 },
 				notes,
@@ -129,7 +144,7 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 				if (coordinateCount < 2) { return null; }
 			}
 
-			const points: number[] = [];
+			let points: number[] = [];
 			if (subPixel && HEADER_SIZE + coordinateCount * 4 + coordinateCount * 8 <= bytes.length) {
 				// Sub-pixel ROIs carry float coordinates after the integer ones.
 				const floatBase = HEADER_SIZE + coordinateCount * 4;
@@ -139,7 +154,13 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 						view.getFloat32(floatBase + coordinateCount * 4 + i * 4, false),
 					);
 				}
-			} else {
+				if (!points.every(Number.isFinite)) {
+					// The integer coordinates are always stored too.
+					points = [];
+					notes.push('Sub-pixel coordinates were unreadable; imported the whole-pixel ones.');
+				}
+			}
+			if (points.length === 0) {
 				for (let i = 0; i < coordinateCount; i++) {
 					points.push(
 						left + view.getInt16(HEADER_SIZE + i * 2, false),
@@ -191,14 +212,16 @@ export function encodeImageJRoi(roi: Roi, outlineForMask?: number[]): Uint8Array
 
 	switch (roi.kind) {
 		case 'rect':
-			type = TYPE_RECT;
-			bounds = {
-				left: Math.round(roi.x), top: Math.round(roi.y),
-				right: Math.round(roi.x + roi.width), bottom: Math.round(roi.y + roi.height),
-			};
-			break;
 		case 'ellipse':
-			type = TYPE_OVAL;
+			// ImageJ rectangles and ovals are axis-aligned. A rotated one was
+			// written unrotated, a different region in ImageJ; its outline keeps
+			// the shape.
+			if (roi.angle) {
+				type = TYPE_POLYGON;
+				points = roiOutline(roi);
+				break;
+			}
+			type = roi.kind === 'rect' ? TYPE_RECT : TYPE_OVAL;
 			bounds = {
 				left: Math.round(roi.x), top: Math.round(roi.y),
 				right: Math.round(roi.x + roi.width), bottom: Math.round(roi.y + roi.height),

@@ -763,6 +763,28 @@ async function main() {
 		}
 	});
 
+	await test('a rotated rectangle is exported to ImageJ as its rotated outline', () => {
+		// ImageJ rectangles are axis-aligned; it was written without its angle.
+		const roi = { id: 'r', name: 'r', kind: 'rect', x: 10, y: 10, width: 20, height: 6, angle: Math.PI / 6 };
+		const decoded = imagej.decodeImageJRoi(imagej.encodeImageJRoi(roi));
+		assert.strictEqual(decoded.roi.kind, 'polygon');
+		const corners = geometry.roiOutline(roi);
+		assert.strictEqual(decoded.roi.points.length, corners.length);
+		for (let i = 0; i < corners.length; i++) { close(decoded.roi.points[i], corners[i], 1e-5, `corner ${i}`); }
+		const ellipse = imagej.decodeImageJRoi(imagej.encodeImageJRoi({ ...roi, kind: 'ellipse' }));
+		assert.strictEqual(ellipse.roi.kind, 'polygon', 'rotated ellipse');
+	});
+
+	await test('a hyperstack ROI says its plane position is not applied', () => {
+		// Written by roifile: RECT 4,5-14,9 with c=2, z=3, t=1 in header 2.
+		const bytes = Uint8Array.from(Buffer.from(
+			'SW91dADlAQAABQAEAAkADgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAACAAAAAwAAAAEAAACAAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAcABvAHM=',
+			'base64'));
+		const decoded = imagej.decodeImageJRoi(bytes);
+		assert.deepStrictEqual([decoded.roi.kind, decoded.roi.x, decoded.roi.width], ['rect', 4, 10]);
+		assert.ok(decoded.notes.some(note => /C 2, Z 3, T 1/.test(note)), decoded.notes.join(' '));
+	});
+
 	await test('a RoiSet.zip written here reads back with every ROI', () => {
 		const rois = [
 			{ id: '1', name: 'A', kind: 'rect', x: 0, y: 0, width: 10, height: 10 },
@@ -775,6 +797,34 @@ async function main() {
 		assert.strictEqual(imported.length, 3);
 		const names = imported.map(entry => entry.roi.name).sort();
 		assert.deepStrictEqual(names, ['A', 'B', 'C']);
+	});
+
+	await test('damaged ImageJ ROIs import as finite, non-negative shapes', () => {
+		// Inverted bounds: top and bottom swapped in the header.
+		const rect = imagej.encodeImageJRoi({ id: 'r', name: 'r', kind: 'rect', x: 4, y: 5, width: 10, height: 6 });
+		const view = new DataView(rect.buffer, rect.byteOffset, rect.byteLength);
+		const [top, bottom] = [view.getInt16(8, false), view.getInt16(12, false)];
+		view.setInt16(8, bottom, false);
+		view.setInt16(12, top, false);
+		const box = imagej.decodeImageJRoi(rect);
+		assert.deepStrictEqual([box.roi.x, box.roi.y, box.roi.width, box.roi.height], [4, 5, 10, 6]);
+		assert.ok(box.notes.some(note => /inverted/.test(note)), box.notes.join(' '));
+
+		// A NaN sub-pixel coordinate falls back to the whole-pixel list.
+		const points = [1.5, 2.5, 30.25, 4, 5, 60.75];
+		const polygon = imagej.encodeImageJRoi({ id: 'p', name: 'p', kind: 'polygon', points });
+		const polygonView = new DataView(polygon.buffer, polygon.byteOffset, polygon.byteLength);
+		assert.ok(polygonView.getUint16(50, false) & 128, 'written with sub-pixel coordinates');
+		polygonView.setUint32(64 + 3 * 4, 0x7fc00000, false);
+		const decoded = imagej.decodeImageJRoi(polygon);
+		assert.strictEqual(decoded.roi.points.length, points.length);
+		assert.ok(decoded.roi.points.every(Number.isFinite), decoded.roi.points.join(','));
+		assert.ok(decoded.notes.some(note => /Sub-pixel/.test(note)), decoded.notes.join(' '));
+
+		// A line has no whole-pixel copy, so a NaN end point drops it.
+		const line = imagej.encodeImageJRoi({ id: 'l', name: 'l', kind: 'line', points: [1, 2, 3, 4], lineWidth: 1 });
+		new DataView(line.buffer, line.byteOffset, line.byteLength).setUint32(18, 0x7f800000, false);
+		assert.strictEqual(imagej.decodeImageJRoi(line), null);
 	});
 
 	await test('non-ImageJ bytes are rejected rather than misread', () => {
@@ -809,6 +859,43 @@ async function main() {
 		const parsed = roiIo.parseSidecar('{ not json');
 		assert.strictEqual(parsed.rois.length, 0);
 		assert.ok(parsed.warnings.length > 0);
+	});
+
+	await test('sidecar entries that cannot be measured are skipped with a warning', () => {
+		// Hand-edited or script-written entries measured as NaN or nothing at all.
+		const rois = [
+			{ id: '1', name: 'ok', kind: 'rect', x: 1, y: 2, width: 3, height: 4, angle: 0.2 },
+			{ id: '2', name: 'unknown kind', kind: 'banana', x: 1 },
+			{ id: '3', name: 'no box', kind: 'rect' },
+			{ id: '4', name: 'string x', kind: 'ellipse', x: 'NaN', y: 2, width: 3, height: 4 },
+			{ id: '5', name: 'negative', kind: 'ellipse', x: 2, y: 2, width: -5, height: 4 },
+			{ id: '6', name: 'no points', kind: 'polygon' },
+			{ id: '7', name: 'one end', kind: 'line', points: [0, 0] },
+			{ id: '8', name: 'bad runs', kind: 'mask', x: 0, y: 0, width: 4, height: 4, maskRuns: 'x' },
+			{ id: '9', name: 'line', kind: 'line', points: [0, 0, 5, 5] },
+		];
+		const parsed = roiIo.parseSidecar(JSON.stringify({ version: 1, rois }));
+		assert.deepStrictEqual(parsed.rois.map(roi => roi.name), ['ok', 'line']);
+		assert.strictEqual(parsed.warnings.length, 7);
+	});
+
+	await test('a sidecar cannot declare a giant mask or an unusable calibration', () => {
+		// 1e6 x 1e6 was a RangeError that lost the whole file; 30000 x 30000
+		// reserved 900 MB for a mistyped width.
+		const rois = [
+			{ id: '1', name: 'huge', kind: 'mask', x: 0, y: 0, width: 1e6, height: 1e6, maskRuns: [0, 4] },
+			{ id: '2', name: 'large', kind: 'mask', x: 0, y: 0, width: 30000, height: 30000, maskRuns: [0, 4] },
+			{ id: '3', name: 'small', kind: 'mask', x: 0, y: 0, width: 2, height: 2, maskRuns: [0, 4] },
+		];
+		const parsed = roiIo.parseSidecar(JSON.stringify({
+			version: 1, rois, calibration: { pixelWidth: 0, pixelHeight: 'x', unit: 'µm', origin: 'manual' },
+		}));
+		assert.deepStrictEqual(parsed.rois.map(roi => roi.name), ['small']);
+		assert.strictEqual(parsed.calibration, undefined);
+		assert.ok(parsed.warnings.some(warning => /calibration/.test(warning)), parsed.warnings.join(' '));
+		const calibration = { pixelWidth: 0.5, pixelHeight: 0.25, unit: 'µm', origin: 'manual' };
+		assert.deepStrictEqual(
+			roiIo.parseSidecar(JSON.stringify({ version: 1, rois: [], calibration })).calibration, calibration);
 	});
 
 	console.log('\n📤 Export');
