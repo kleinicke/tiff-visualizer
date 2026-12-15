@@ -40,6 +40,11 @@ pub(crate) struct NpyParsed {
 /// order, so the derived numeric domain agrees with which bytes were
 /// actually read.
 pub(super) fn numeric_info_from_dtype(dtype: &str) -> (u32, u32, String, f64, f64) {
+    // A boolean mask is one byte per sample like `i1`, but its values are
+    // 0 and 1; the dataset decoder reports it so, and this path must agree.
+    if dtype.ends_with("b1") {
+        return (1, 8, "uint8".to_string(), 0.0, 1.0);
+    }
     if dtype == "<f4" || dtype == "=f4" || dtype == ">f4" {
         return (3, 32, "float32".to_string(), 0.0, 1.0);
     }
@@ -683,6 +688,14 @@ mod tests {
         let f = "{'descr': '|u1', 'fortran_order': True, 'shape': (2, 3), }\n";
         let error = decode_npy_single(&npy(1, f, &body), false).err().unwrap();
         assert!(error.to_string().contains("Fortran"), "{error}");
+    }
+
+    #[test]
+    fn a_boolean_mask_has_a_zero_to_one_domain() {
+        let header = "{'descr': '|b1', 'fortran_order': False, 'shape': (1, 3), }\n";
+        let decoded = decode_npy_single(&npy(1, header, &[0, 1, 1]), false).unwrap();
+        assert_eq!(decoded.source_numeric_type, "uint8");
+        assert_eq!((decoded.type_min, decoded.type_max), (0.0, 1.0));
     }
 
     #[test]
