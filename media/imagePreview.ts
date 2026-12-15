@@ -3907,7 +3907,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				_cancelLevelRefinement?.();
 				_cancelLevelRefinement = null;
 				_levelRefineRequestedAt = 0;
-				for (const processor of allProcessors) { processor._pendingRenderData = null; }
+				// Closing the last image must also drop what the processors
+				// retain of it (decoded samples, native <img>, canvases); the
+				// next open would reset them, but until then they pinned it.
+				for (const processor of allProcessors) { processor.resetForNewFile(); }
 				_pyramidScene?.dispose();
 				_pyramidScene = null;
 				removeDetailPatch();
