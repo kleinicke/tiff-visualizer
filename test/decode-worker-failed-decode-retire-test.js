@@ -6,12 +6,13 @@
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const zlib = require('node:zlib');
 const { Worker } = require('node:worker_threads');
 
-function startWorker() {
+function startWorker(bundle = 'media/decodeWorker.bundle.js') {
 	const source = `import { parentPort } from 'node:worker_threads';
 		globalThis.self = { postMessage: (data, transfer) => parentPort.postMessage(data, transfer) };
-		${fs.readFileSync('media/decodeWorker.bundle.js', 'utf8')}
+		${fs.readFileSync(bundle, 'utf8')}
 		parentPort.on('message', data => self.onmessage({ data }));`;
 	return new Worker(new URL('data:text/javascript;base64,' + Buffer.from(source).toString('base64')));
 }
@@ -45,6 +46,40 @@ function truncatedTiff(width, height) {
 	return bytes;
 }
 
+function pngChunk(type, data) {
+	const length = Buffer.alloc(4); length.writeUInt32BE(data.length);
+	const body = Buffer.concat([Buffer.from(type), data]);
+	const crc = Buffer.alloc(4); crc.writeUInt32BE(zlib.crc32(body));
+	return Buffer.concat([length, body, crc]);
+}
+
+/** A 16-bit grey PNG whose image data holds two rows of the declared height. */
+function truncatedPng(width, height) {
+	const header = Buffer.alloc(13);
+	header.writeUInt32BE(width); header.writeUInt32BE(height, 4); header[8] = 16;
+	const row = Buffer.alloc(1 + width * 2);
+	return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk('IHDR', header),
+		pngChunk('IDAT', zlib.deflateSync(Buffer.concat([row, row]))), pngChunk('IEND', Buffer.alloc(0))]);
+}
+
+async function checkPngWorker(module) {
+	const worker = startWorker('media/pngDecodeWorker.bundle.js');
+	try {
+		await request(worker, { type: 'init', tiffWasmModule: module });
+		let id = 1;
+		const decode = async bytes => {
+			const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length);
+			return request(worker, { id: id++, format: 'png16', buffer }, [buffer]);
+		};
+		assert.equal((await decode(truncatedPng(64, 64))).retireWorker, false, 'a small failed PNG keeps its worker');
+		const large = await decode(truncatedPng(8192, 8192));
+		assert.equal(large.ok, false);
+		assert.equal(large.retireWorker, true, 'a failed PNG that grew WASM memory retires its worker');
+	} finally {
+		await worker.terminate();
+	}
+}
+
 async function main() {
 	const worker = startWorker();
 	try {
@@ -66,7 +101,8 @@ async function main() {
 		// Memory that is already there does not count again.
 		const again = await decode(truncatedTiff(8192, 8192));
 		assert.equal(again.retireWorker, false, 'only growth during the failed decode counts');
-		console.log('Failed-decode retirement: large WASM growth retires the decode worker; small failures do not.');
+		await checkPngWorker(module);
+		console.log('Failed-decode retirement: large WASM growth retires the decode and PNG workers; small failures do not.');
 	} finally {
 		await worker.terminate();
 	}
