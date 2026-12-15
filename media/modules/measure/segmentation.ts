@@ -417,11 +417,16 @@ export function brushStroke(
 	erase: boolean,
 	imageWidth: number,
 	imageHeight: number,
+	fromX = centerX,
+	fromY = centerY,
 ): { x: number; y: number; width: number; height: number; mask: Uint8Array; count: number } {
-	const strokeMinX = Math.max(0, Math.floor(centerX - radius));
-	const strokeMinY = Math.max(0, Math.floor(centerY - radius));
-	const strokeMaxX = Math.min(imageWidth - 1, Math.ceil(centerX + radius));
-	const strokeMaxY = Math.min(imageHeight - 1, Math.ceil(centerY + radius));
+	// The stroke covers every pixel within `radius` of the segment from the
+	// previous pointer position, so a fast drag paints a line rather than a
+	// trail of separate dots.
+	const strokeMinX = Math.max(0, Math.floor(Math.min(fromX, centerX) - radius));
+	const strokeMinY = Math.max(0, Math.floor(Math.min(fromY, centerY) - radius));
+	const strokeMaxX = Math.min(imageWidth - 1, Math.ceil(Math.max(fromX, centerX) + radius));
+	const strokeMaxY = Math.min(imageHeight - 1, Math.ceil(Math.max(fromY, centerY) + radius));
 
 	// Erasing never needs to grow the box; painting does.
 	const newX = erase ? region.x : Math.min(region.x, strokeMinX);
@@ -446,14 +451,21 @@ export function brushStroke(
 	}
 
 	const radiusSquared = radius * radius;
+	const segmentX = centerX - fromX;
+	const segmentY = centerY - fromY;
+	const segmentLengthSquared = segmentX * segmentX + segmentY * segmentY;
 	for (let y = strokeMinY; y <= strokeMaxY; y++) {
 		const ly = y - newY;
 		if (ly < 0 || ly >= newHeight) { continue; }
 		for (let x = strokeMinX; x <= strokeMaxX; x++) {
 			const lx = x - newX;
 			if (lx < 0 || lx >= newWidth) { continue; }
-			const dx = x - centerX;
-			const dy = y - centerY;
+			// Nearest point of the segment (the centre itself for a single stamp).
+			const along = segmentLengthSquared > 0
+				? Math.max(0, Math.min(1, ((x - fromX) * segmentX + (y - fromY) * segmentY) / segmentLengthSquared))
+				: 1;
+			const dx = x - (fromX + along * segmentX);
+			const dy = y - (fromY + along * segmentY);
 			if (dx * dx + dy * dy > radiusSquared) { continue; }
 			mask[ly * newWidth + lx] = erase ? 0 : 1;
 		}

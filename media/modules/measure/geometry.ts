@@ -272,24 +272,29 @@ function traceMaskContour(m: { x: number; y: number; width: number; height: numb
 	// its western neighbour is background. Pretending we arrived travelling east
 	// puts the backtrack there and makes the first probe start just past it.
 	let dir = 4;
+	// Jacob's stopping criterion: the trace ends when it is back on the start
+	// pixel *and* about to leave it the way it first did. Stopping on the first
+	// return cut off everything past a start pixel the outline passes twice,
+	// such as the second leg of a thin "Λ".
+	let firstDir = -2;
 	const maxSteps = width * height * 8 + 16;
 	for (let step = 0; step < maxSteps; step++) {
-		contour.push(m.x + cx, m.y + cy);
-		let found = false;
 		// The pixel we came from lies at (dir + 4); resume the sweep at the very
 		// next neighbour. Starting any later skips candidates and lets the trace
 		// cut back across the interior instead of following the boundary.
+		let next = -1;
 		for (let k = 0; k < 8; k++) {
 			const probe = (dir + 5 + k) % 8;
-			const nx = cx + dx[probe];
-			const ny = cy + dy[probe];
-			if (inside(nx, ny)) {
-				cx = nx; cy = ny; dir = probe; found = true;
-				break;
-			}
+			if (inside(cx + dx[probe], cy + dy[probe])) { next = probe; break; }
 		}
-		if (!found) { break; }
-		if (cx === startX && cy === startY) { break; }
+		if (cx === startX && cy === startY) {
+			if (firstDir === -2) { firstDir = next; } else if (next === firstDir) { break; }
+		}
+		contour.push(m.x + cx, m.y + cy);
+		if (next < 0) { break; }
+		cx += dx[next];
+		cy += dy[next];
+		dir = next;
 	}
 	return contour;
 }
@@ -349,18 +354,39 @@ export function maskPerimeter(
 	const contour = maskContour(m);
 	const n = Math.floor(contour.length / 2);
 	if (n < 2) { return 0; }
-	let straight = 0;
+	let horizontal = 0;
+	let vertical = 0;
 	let diagonal = 0;
 	for (let i = 0; i < n; i++) {
 		const j = (i + 1) % n;
 		const dx = Math.abs(contour[j * 2] - contour[i * 2]);
 		const dy = Math.abs(contour[j * 2 + 1] - contour[i * 2 + 1]);
-		if (dx && dy) { diagonal++; } else if (dx || dy) { straight++; }
+		if (dx && dy) { diagonal++; } else if (dx) { horizontal++; } else if (dy) { vertical++; }
 	}
-	const scale = (pixelWidth + pixelHeight) / 2;
 	// Weights from the standard corrected-perimeter estimator for 8-connected
-	// chain codes (Vossepoel & Smeulders): straight 0.948, diagonal 1.340.
-	return (straight * 0.948 + diagonal * 1.340) * scale;
+	// chain codes (Vossepoel & Smeulders): straight 0.948, diagonal 1.340,
+	// i.e. 0.948 of each step's length. Each step keeps its own calibrated
+	// length, so pixels that are not square measure correctly: an average
+	// pixel size made a horizontal outline of 1 x 2 µm pixels 50% too long.
+	const diagonalLength = Math.hypot(pixelWidth, pixelHeight) / Math.SQRT2;
+	return 0.948 * (horizontal * pixelWidth + vertical * pixelHeight) + 1.340 * diagonal * diagonalLength;
+}
+
+/**
+ * The four corners of each pixel in a traced contour. A contour vertex is a
+ * pixel index, the pixel covering [x, x + 1) x [y, y + 1), so a hull through
+ * the vertices themselves cuts half of every boundary pixel off: solidity came
+ * out above 1 and Feret one pixel short of the same shape drawn as a vector.
+ * ImageJ measures traced selections on the pixel edges, which this matches.
+ */
+export function pixelCorners(contour: ArrayLike<number>): number[] {
+	const corners: number[] = [];
+	for (let i = 0; i + 1 < contour.length; i += 2) {
+		const x = contour[i];
+		const y = contour[i + 1];
+		corners.push(x, y, x + 1, y, x + 1, y + 1, x, y + 1);
+	}
+	return corners;
 }
 
 /** Monotone-chain convex hull. Returns a flat CCW point list. */

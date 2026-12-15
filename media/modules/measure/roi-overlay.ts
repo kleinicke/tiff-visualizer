@@ -986,6 +986,7 @@ export class RoiOverlay {
 		if (!point) { return; }
 
 		if (this.drag) {
+			const previous = { x: this.drag.currentX, y: this.drag.currentY };
 			this.drag.currentX = point.x;
 			this.drag.currentY = point.y;
 
@@ -999,7 +1000,7 @@ export class RoiOverlay {
 					points.push(point.x, point.y);
 				}
 			} else if (this.drag.tool === 'brush') {
-				this.applyBrush(point, this.drag.erase === true);
+				this.applyBrush(point, this.drag.erase === true, previous);
 			} else if (this.drag.tool === 'select') {
 				this.updateSelectDrag(point);
 			}
@@ -1562,7 +1563,7 @@ export class RoiOverlay {
 		this.applyBrush(point, erase);
 	}
 
-	private applyBrush(point: { x: number; y: number }, erase: boolean): void {
+	private applyBrush(point: { x: number; y: number }, erase: boolean, from: { x: number; y: number } = point): void {
 		const drag = this.drag;
 		const source = this.host.getSource();
 		if (!drag || !drag.roiId || !source) { return; }
@@ -1570,7 +1571,7 @@ export class RoiOverlay {
 			if (roi.kind !== 'mask') { return roi; }
 			const mask = roi as MaskRoi;
 			const stroked = brushStroke(
-				mask, point.x, point.y, this.brushRadius, erase, source.width, source.height,
+				mask, point.x, point.y, this.brushRadius, erase, source.width, source.height, from.x, from.y,
 			);
 			return {
 				...mask,

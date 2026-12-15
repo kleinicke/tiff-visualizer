@@ -159,6 +159,9 @@ pub(crate) fn zip_f32_plan_labelled(
     }
     let single_part = metadata.headers.len() == 1;
     let header = &metadata.headers[part];
+    // The plan's caller allocates the whole output before any block is
+    // inflated, so a damaged data window must fail here, as the full decode does.
+    check_exr_part_size(header, data.len())?;
     // ZIP16 blocks are inflated by our own code; the other scanline codecs by
     // the `exr` crate's block decoder in each worker, which needs the file's
     // headers and so the plain single-part layout below.
@@ -2639,6 +2642,28 @@ mod zip_plan_tests {
             + key.len();
         data[at + 8..at + 12].copy_from_slice(&999_999i32.to_le_bytes());
         let error = decode_exr_impl(&data, false, 0).err().expect("refused");
+        assert!(error.message().contains("too large"), "{}", error.message());
+    }
+
+    /// The block planner's caller allocates the whole output before inflating
+    /// anything, so the planner refuses a widened data window too. It used to
+    /// plan a 30 KB ZIP EXR claiming 100000 x 1250 floats, and the page
+    /// reserved 500 MB before the blocks failed.
+    #[test]
+    fn the_block_planner_refuses_damaged_data_windows() {
+        let path = format!(
+            "{}/../../test-samples/exr_zip_pool_f32.exr",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut data = std::fs::read(path).expect("fixture");
+        let key = b"dataWindow\0box2i\0\x10\0\0\0";
+        let at = data
+            .windows(key.len())
+            .position(|window| window == key)
+            .expect("dataWindow")
+            + key.len();
+        data[at + 8..at + 12].copy_from_slice(&99_999i32.to_le_bytes());
+        let error = zip_f32_plan(&data, 0).err().expect("refused");
         assert!(error.message().contains("too large"), "{}", error.message());
     }
 

@@ -1,6 +1,6 @@
 "use strict";
 
-import { compileExpression, type ExpressionScope } from './expression.js';
+import { compileExpression, expressionToNumpy, type ExpressionScope } from './expression.js';
 import type {
 	Calibration,
 	MeasurementColumn,
@@ -343,7 +343,7 @@ export function rowsToDelimitedText(
 	};
 
 	const quote = (text: string): string => {
-		if (text.includes(delimiter) || text.includes('"') || text.includes('\n')) {
+		if (text.includes(delimiter) || text.includes('"') || text.includes('\n') || text.includes('\r')) {
 			return `"${text.replace(/"/g, '""')}"`;
 		}
 		return text;
@@ -385,13 +385,18 @@ export function rowsToDelimitedText(
 	return options.bom ? `﻿${text}` : text;
 }
 
-/** Fixed significant digits without trailing zeros or exponent surprises. */
+/**
+ * At least `precision` significant digits (and decimals, above 1), without
+ * trailing zeros or exponent surprises.
+ */
 function trimFloat(value: number, precision: number): string {
 	const magnitude = Math.abs(value);
 	if (magnitude !== 0 && (magnitude < 1e-4 || magnitude >= 1e10)) {
 		return value.toExponential(Math.max(1, precision - 1));
 	}
-	const text = value.toFixed(precision);
+	// Below 1, decimal places alone kept 0.000123456 to 0.000123: three digits.
+	const leadingZeros = magnitude > 0 && magnitude < 1 ? -Math.floor(Math.log10(magnitude)) - 1 : 0;
+	const text = value.toFixed(Math.min(100, precision + leadingZeros));
 	return text.replace(/\.?0+$/, '') || '0';
 }
 
@@ -558,18 +563,6 @@ export interface PandasScriptContext {
 }
 
 /**
- * Translate a measurement expression into something `DataFrame.eval` accepts.
- *
- * The syntaxes are nearly identical — both are infix arithmetic over bare
- * column names — with one incompatibility that matters: `^` is exponentiation
- * here and bitwise XOR in pandas, so leaving it alone would produce a wrong
- * answer silently rather than an error.
- */
-function expressionToPandas(expression: string): string {
-	return expression.replace(/\^/g, '**');
-}
-
-/**
  * Emit a pandas script alongside a CSV export.
  *
  * Many users would rather do the statistics in Python and are only avoiding the
@@ -601,10 +594,32 @@ export function buildPandasScript(context: PandasScriptContext): string {
 		? `Objects came from the "${context.thresholdMethod}" threshold; the exact cut is in the\nthresholdLow/thresholdHigh columns.`
 		: 'ROIs were drawn or imported rather than thresholded.';
 
-	const derivedLines = context.derivedColumns.length > 0
-		? '\n# Derived columns, carried over from the measurement panel.\n'
-		+ context.derivedColumns
-			.map(column => `df[${JSON.stringify(column.name)}] = df.eval(${JSON.stringify(expressionToPandas(column.expression))})`)
+	// Written from the parsed expression so every row gets the value the panel
+	// showed; a column the panel could not parse is left out, as in the CSV.
+	const derivedColumns = context.derivedColumns.flatMap(column => {
+		try { return [{ name: column.name, python: expressionToNumpy(column.expression), source: column.expression }]; } catch { return []; }
+	});
+	const derivedLines = derivedColumns.length > 0
+		? `
+# Derived columns, carried over from the measurement panel and computed as it
+# computes them: % keeps the dividend's sign, round() rounds halves up, ^ is
+# JavaScript's Math.pow, and non-numeric or missing columns read as NaN.
+np.seterr(divide="ignore", invalid="ignore", over="ignore")  # NaN and Inf, as in the panel
+num = df.apply(pd.to_numeric, errors="coerce").astype(float)
+
+
+def col(name):
+    return num[name] if name in num else pd.Series(np.nan, index=num.index)
+
+
+def js_pow(base, exponent):
+    undefined = np.isnan(exponent) | ((np.abs(base) == 1) & np.isinf(exponent))
+    return np.where(undefined, np.nan, np.float_power(base, exponent))
+
+
+`
+		+ derivedColumns
+			.map(column => `# ${column.source.replace(/[\r\n]+/g, ' ')}\ndf[${JSON.stringify(column.name)}] = ${column.python}`)
 			.join('\n') + '\n'
 		: '';
 
@@ -633,7 +648,7 @@ every row — so several exports concatenate with pd.concat and no bookkeeping.
 Available columns: ${context.columns.join(', ')}
 """
 
-import pandas as pd
+${derivedColumns.length > 0 ? 'import numpy as np\n' : ''}import pandas as pd
 
 df = pd.read_csv(${JSON.stringify(context.csvName)})
 ${channelLines}${derivedLines}

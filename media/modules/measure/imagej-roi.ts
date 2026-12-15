@@ -108,6 +108,19 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 		notes.push('The ROI bounds were stored inverted; imported the box between them.');
 	}
 
+	// ImageJ 1.52+ writes fractional rectangles and ovals as floats over the
+	// line endpoints' slots, next to the rounded integer bounds.
+	if ((type === TYPE_RECT || type === TYPE_OVAL) && subPixel && version >= 223) {
+		const box = [18, 22, 26, 30].map(offset => view.getFloat32(offset, false));
+		if (box.every(Number.isFinite) && box[2] >= 0 && box[3] >= 0) {
+			const [boxX, boxY, boxWidth, boxHeight] = box;
+			return {
+				roi: { ...common, kind: type === TYPE_RECT ? 'rect' : 'ellipse', x: boxX, y: boxY, width: boxWidth, height: boxHeight },
+				notes: [],
+			};
+		}
+	}
+
 	switch (type) {
 		case TYPE_RECT:
 			return { roi: { ...common, kind: 'rect', x, y, width, height }, notes };
@@ -209,6 +222,7 @@ export function encodeImageJRoi(roi: Roi, outlineForMask?: number[]): Uint8Array
 	let points: number[] | null = null;
 	let bounds = { left: 0, top: 0, right: 0, bottom: 0 };
 	let lineEndpoints: [number, number, number, number] | null = null;
+	let subPixelBox: [number, number, number, number] | null = null;
 
 	switch (roi.kind) {
 		case 'rect':
@@ -226,6 +240,11 @@ export function encodeImageJRoi(roi: Roi, outlineForMask?: number[]): Uint8Array
 				left: Math.round(roi.x), top: Math.round(roi.y),
 				right: Math.round(roi.x + roi.width), bottom: Math.round(roi.y + roi.height),
 			};
+			if (![roi.x, roi.y, roi.width, roi.height].every(Number.isInteger)) {
+				// Sub-pixel box in the line slots, as ImageJ's RoiEncoder writes it;
+				// readers that ignore it still get the rounded integer bounds.
+				subPixelBox = [roi.x, roi.y, roi.width, roi.height];
+			}
 			break;
 		case 'line': {
 			type = TYPE_LINE;
@@ -267,10 +286,17 @@ export function encodeImageJRoi(roi: Roi, outlineForMask?: number[]): Uint8Array
 	}
 
 	const coordinateCount = points ? Math.floor(points.length / 2) : 0;
+	// The count is 16 bits; ImageJ itself saves longer outlines only as Java
+	// Shape ROIs, which this encoder does not write. Wrapping it would make a
+	// file ImageJ reads as a few stray vertices.
+	if (coordinateCount > 0xffff) { return null; }
 	// int16 coordinates plus float32 duplicates, so ImageJ reads sub-pixel
 	// positions back at full precision instead of snapping our geometry.
 	const coordinateBytes = points ? coordinateCount * 4 + coordinateCount * 8 : 0;
-	const nameChars = roi.name ? Array.from(roi.name).slice(0, 512) : [];
+	// UTF-16 code units, as ImageJ reads them; never split a surrogate pair.
+	let nameUnits = roi.name ? roi.name.slice(0, 512) : '';
+	if (/[\uD800-\uDBFF]$/.test(nameUnits)) { nameUnits = nameUnits.slice(0, -1); }
+	const nameChars = nameUnits.split('');
 	const header2Offset = HEADER_SIZE + coordinateBytes;
 	const nameOffset = header2Offset + HEADER2_SIZE;
 	const totalSize = nameOffset + nameChars.length * 2;
@@ -287,6 +313,9 @@ export function encodeImageJRoi(roi: Roi, outlineForMask?: number[]): Uint8Array
 	view.setInt16(14, clampInt16(bounds.right), false);
 	view.setUint16(16, coordinateCount, false);
 
+	if (subPixelBox) {
+		subPixelBox.forEach((value, index) => view.setFloat32(18 + index * 4, value, false));
+	}
 	if (lineEndpoints) {
 		view.setFloat32(18, lineEndpoints[0], false);
 		view.setFloat32(22, lineEndpoints[1], false);
@@ -296,7 +325,7 @@ export function encodeImageJRoi(roi: Roi, outlineForMask?: number[]): Uint8Array
 
 	const strokeWidth = (roi as { lineWidth?: number }).lineWidth || 0;
 	view.setUint16(34, Math.min(255, Math.max(0, Math.round(strokeWidth))), false);
-	view.setUint16(50, points ? OPTION_SUB_PIXEL_RESOLUTION : 0, false);
+	view.setUint16(50, points || subPixelBox ? OPTION_SUB_PIXEL_RESOLUTION : 0, false);
 	view.setInt32(56, (roi.page !== undefined ? roi.page + 1 : 0), false);
 	view.setInt32(60, header2Offset, false);
 

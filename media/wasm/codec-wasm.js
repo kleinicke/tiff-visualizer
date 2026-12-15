@@ -5151,20 +5151,22 @@ export function extract_exif_tags(data) {
  * @param {Uint8Array | number[]} mask
  * @param {number} width
  * @param {number} height
+ * @param {number | null} [object_connectivity]
  * @returns {Uint8Array}
  */
-export function fill_mask_holes_fast(mask, width, height) {
+export function fill_mask_holes_fast(mask, width, height, object_connectivity) {
     const val2 = +width;
     const val3 = +height;
+    const val4 = +(isLikeNone(object_connectivity) ? 0xFFFFFF : object_connectivity);
     const ptr0 = passArray8ToWasm0(mask, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.fill_mask_holes_fast(ptr0, len0, val2, val3);
+    const ret = wasm.fill_mask_holes_fast(ptr0, len0, val2, val3, val4);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
-    var v4 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    var v5 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v4;
+    return v5;
 }
 
 /**
@@ -5932,6 +5934,10 @@ function getUint8ArrayMemory0() {
         cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
     }
     return cachedUint8ArrayMemory0;
+}
+
+function isLikeNone(x) {
+    return x === undefined || x === null;
 }
 
 function passArray16ToWasm0(arg, malloc) {

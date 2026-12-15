@@ -517,7 +517,12 @@ pub fn compute_stability_curve_fast(
 
 /// Fills enclosed holes in a binary mask. Returns a mask of the same size.
 #[wasm_bindgen]
-pub fn fill_mask_holes_fast(mask: &[u8], width: u32, height: u32) -> Result<Vec<u8>, JsValue> {
+pub fn fill_mask_holes_fast(
+    mask: &[u8],
+    width: u32,
+    height: u32,
+    object_connectivity: Option<u8>,
+) -> Result<Vec<u8>, JsValue> {
     let (w, h) = (width as usize, height as usize);
     let expected = w
         .checked_mul(h)
@@ -531,7 +536,14 @@ pub fn fill_mask_holes_fast(mask: &[u8], width: u32, height: u32) -> Result<Vec<
             expected
         )));
     }
-    Ok(measure::morphology::fill_mask_holes(mask, w, h))
+    // A four-connected object's background is eight-connected.
+    let diagonal_background = object_connectivity == Some(4);
+    Ok(measure::morphology::fill_mask_holes(
+        mask,
+        w,
+        h,
+        diagonal_background,
+    ))
 }
 
 /// SQUARED Euclidean distance from each set pixel to the nearest background

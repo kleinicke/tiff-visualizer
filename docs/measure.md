@@ -148,13 +148,15 @@ The Results tab accepts expressions that compute new columns from existing ones
 — ratios, normalised intensities, corrections. Column names are used bare, e.g.
 `rawIntegratedDensity / area`. Available: `+ - * / % ^`, parentheses, `pi`, `e`,
 and `abs sqrt log log10 log2 exp min max pow round floor ceil sin cos tan atan2
-sign`.
+sign`. `^` is right associative and binds tighter than a leading minus, so
+`-a ^ 2` is `-(a ^ 2)`, as in Python.
 
 Identifiers that do not resolve for a given row evaluate to `NaN` rather than
 throwing, so a column that only applies to area ROIs will not break the rows for
 your line ROIs. Expressions are stored with the ROIs and travel into exports —
-including the generated pandas script, where `^` is rewritten to `**` because
-pandas reads `^` as bitwise XOR.
+including the generated pandas script, which writes each one as NumPy code with
+the panel's meaning: `%` keeps the dividend's sign (Python's would not),
+`round` rounds halves up, and `^` is never Python's bitwise XOR.
 
 ### Summary
 
@@ -394,7 +396,7 @@ nothing to keep in sync.
 
 The remaining filters:
 
-- **Fill holes** — close interior gaps
+- **Fill holes**: close interior gaps; an object lying inside another's hole is then part of that object and not counted again, as with ImageJ's "Include holes"
 - **Exclude objects touching the edge** — objects clipped by the frame have
   meaningless area and shape, so this is usually the correct choice
 - **Min area (px)** / **Max area (px)** — drop debris below and merged clumps

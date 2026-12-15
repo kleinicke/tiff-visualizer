@@ -69,7 +69,9 @@ async function main() {
 	const wasmJs = path.join(__dirname, '..', 'out', 'media', 'wasm', 'tiff-wasm.js');
 	const wasmBin = path.join(__dirname, '..', 'out', 'media', 'wasm', 'tiff-wasm.wasm');
 	if (!fs.existsSync(wasmBin)) {
-		console.log('⚠️  out/media/wasm/tiff-wasm.wasm not found — run `npm run compile` first. Skipping.');
+		// A missing build artifact must fail the run, not pass it unexercised.
+		console.log('❌ out/media/wasm/tiff-wasm.wasm not found — run `npm run compile` first.');
+		process.exitCode = 1;
 		return;
 	}
 	const wasmModule = await import(wasmJs.replace(/\\/g, '/'));
@@ -170,6 +172,31 @@ async function main() {
 		// The corrected chain-code estimator should land within a few percent;
 		// an uncorrected staircase count would be ~27% high.
 		close(geometry.maskPerimeter(mask), 2 * Math.PI * 50.5, 0.06, 'disc perimeter');
+	});
+
+	await test('traced perimeter uses each step\'s own length on non-square pixels', () => {
+		// A physical circle of radius 60 µm imaged with 1 x 2 µm pixels is a
+		// 120 x 60 pixel ellipse. An averaged 1.5 µm step made it 15% long.
+		const roi = { id: 'a', name: 'a', kind: 'ellipse', x: 0, y: 0, width: 120, height: 60 };
+		const mask = geometry.rasterizeRoi(roi, 200, 200);
+		close(geometry.maskPerimeter(mask, 1, 2), 2 * Math.PI * 60, 0.04, 'circle on 1x2 pixels');
+		close(geometry.maskPerimeter(geometry.rasterizeRoi({ ...roi, width: 60, height: 120 }, 200, 200), 2, 1), 2 * Math.PI * 60, 0.04, 'circle on 2x1 pixels');
+	});
+
+	await test('a traced mask measures its hull on pixel edges, like the same shape drawn', () => {
+		const source = { width: 200, height: 200, channels: 1, data: new Float32Array(200 * 200), isFloat: true, typeMax: 1 };
+		const calibration = { pixelWidth: 1, pixelHeight: 1, unit: 'px', origin: 'none' };
+		const drawn = { id: 'r', name: 'r', kind: 'rect', x: 10, y: 20, width: 30, height: 40 };
+		const region = geometry.rasterizeRoi(drawn, 200, 200);
+		const traced = { id: 'm', name: 'm', kind: 'mask', x: region.x, y: region.y, width: region.width, height: region.height, mask: region.mask };
+		const a = statistics.measureRoi(drawn, source, calibration, 0);
+		const b = statistics.measureRoi(traced, source, calibration, 0);
+		close(b.feret, a.feret, 1e-12, 'traced Feret (was one pixel short)');
+		close(b.minFeret, 30, 1e-12, 'traced MinFeret');
+		close(b.solidity, 1, 1e-12, 'a rectangle is fully convex (solidity was above 1)');
+		const ellipse = geometry.rasterizeRoi({ id: 'e', name: 'e', kind: 'ellipse', x: 0, y: 0, width: 120, height: 40 }, 200, 200);
+		const rowE = statistics.measureRoi({ id: 'e', name: 'e', kind: 'mask', ...ellipse }, source, calibration, 0);
+		assert.ok(rowE.solidity <= 1, `solidity ${rowE.solidity} above 1`);
 	});
 
 	await test('freehand simplification keeps the shape but drops redundant points', () => {
@@ -541,6 +568,27 @@ async function main() {
 		assert.strictEqual(count, 400, 'the 6x6 hole should be filled back in');
 	});
 
+	await test('with holes filled, an object inside another\'s hole is not counted twice', async () => {
+		// A ring with a dot in its hole: ImageJ's "Include holes" measures the
+		// ring's filled area, which already holds the dot, and not the dot.
+		const width = 20;
+		const height = 20;
+		const mask = new Uint8Array(width * height);
+		for (let y = 3; y < 16; y++) { for (let x = 3; x < 16; x++) { mask[y * width + x] = 1; } }
+		for (let y = 5; y < 14; y++) { for (let x = 5; x < 14; x++) { mask[y * width + x] = 0; } }
+		mask[9 * width + 9] = 1;
+		const plain = await particles.analyzeParticles(mask, width, height, {});
+		assert.strictEqual(plain.particles.length, 2, 'ring and dot are separate objects');
+		const filled = await particles.analyzeParticles(mask, width, height, { fillHoles: true });
+		assert.deepStrictEqual(filled.particles.map(p => p.area), [169], 'the dot was counted inside and beside the ring');
+		assert.strictEqual(filled.rejected.enclosed, 1);
+		// A four-connected diamond of corner-touching pixels encloses nothing.
+		const diamond = new Uint8Array(9);
+		[1, 3, 5, 7].forEach(i => { diamond[i] = 1; });
+		assert.strictEqual((await particles.fillMaskHoles(diamond, 3, 3, 4))[4], 0, 'a 4-connected object left open at its corners');
+		assert.strictEqual((await particles.fillMaskHoles(diamond, 3, 3, 8))[4], 1);
+	});
+
 	await test('distance transform peaks at the centre of a disc', async () => {
 		const width = 64;
 		const height = 64;
@@ -677,6 +725,20 @@ async function main() {
 		close(area.max, 30, 1e-9, 'summary max');
 	});
 
+	await test('the mask outline does not stop the first time it passes its start pixel', () => {
+		// A thin "Λ": the trace leaves the apex down one leg, comes back over the
+		// apex and must still walk the other leg.
+		const rows = ['..#..', '.#.#.', '#...#'];
+		const width = 5;
+		const mask = new Uint8Array(15);
+		rows.forEach((row, y) => [...row].forEach((c, x) => { if (c === '#') { mask[y * width + x] = 1; } }));
+		const contour = geometry.maskContour({ x: 0, y: 0, width, height: 3, mask });
+		const visited = new Set();
+		for (let i = 0; i < contour.length; i += 2) { visited.add(`${contour[i]},${contour[i + 1]}`); }
+		for (const pixel of ['2,0', '1,1', '0,2', '3,1', '4,2']) { assert.ok(visited.has(pixel), `outline misses ${pixel}`); }
+		assert.strictEqual(contour.length / 2, 8);
+	});
+
 	console.log('\n🪄 Interactive segmentation');
 
 	await test('region growing selects the planted disc and nothing else', () => {
@@ -754,6 +816,19 @@ async function main() {
 		assert.strictEqual(erased.count, 0);
 	});
 
+	await test('a fast brush drag paints a continuous stroke', () => {
+		// One pointer event at each end of a 50 px drag with a radius-3 brush:
+		// the stroke must cover the whole segment, not two dots.
+		const start = segmentation.brushStroke({ x: 10, y: 10, width: 1, height: 1, mask: new Uint8Array([0]) }, 10, 10, 3, false, 100, 100);
+		const stroke = segmentation.brushStroke(start, 60, 10, 3, false, 100, 100, 10, 10);
+		for (let x = 10; x <= 60; x++) {
+			assert.strictEqual(stroke.mask[(10 - stroke.y) * stroke.width + (x - stroke.x)], 1, `gap at x=${x}`);
+		}
+		close(stroke.count, 51 * 7 + Math.PI * 9 - 7, 0.08, 'capsule area');
+		const erased = segmentation.brushStroke(stroke, 60, 10, 3.5, true, 100, 100, 10, 10);
+		assert.strictEqual(erased.count, 0, 'an erase drag along the same line clears it');
+	});
+
 	await test('Gaussian blur ignores NaN instead of spreading it', async () => {
 		const width = 16;
 		const data = new Float32Array(width * width).fill(10);
@@ -801,6 +876,25 @@ async function main() {
 				assert.strictEqual(decoded.roi.points.length, roi.points.length, `${roi.kind} point count`);
 			}
 		}
+	});
+
+	await test('ImageJ .roi keeps fractional boxes, astral names, and refuses 16-bit overflow', () => {
+		// ImageJ's RoiEncoder writes sub-pixel rectangles and ovals as floats in
+		// the line slots; rounding them moved a 0.5 px box by half a pixel.
+		for (const kind of ['rect', 'ellipse']) {
+			const roi = { id: kind, name: 'cell 🧫 µm', kind, x: 10.25, y: 3.5, width: 7.75, height: 12.125 };
+			const bytes = imagej.encodeImageJRoi(roi);
+			const decoded = imagej.decodeImageJRoi(bytes).roi;
+			assert.deepStrictEqual([decoded.x, decoded.y, decoded.width, decoded.height], [10.25, 3.5, 7.75, 12.125], `${kind} box`);
+			assert.strictEqual(decoded.name, 'cell 🧫 µm', `${kind} name: a code point above U+FFFF lost its low surrogate`);
+			// Readers without sub-pixel support still find the rounded bounds.
+			const view = new DataView(bytes.buffer);
+			assert.deepStrictEqual([view.getInt16(10), view.getInt16(8), view.getInt16(14), view.getInt16(12)], [10, 4, 18, 16]);
+		}
+		const points = [];
+		for (let i = 0; i < 70000; i++) { points.push(i % 1000, Math.floor(i / 1000)); }
+		assert.strictEqual(imagej.encodeImageJRoi({ id: 'big', name: 'big', kind: 'polygon', points }), null,
+			'a 70000-vertex count wrapped to 4464 in the 16-bit field');
 	});
 
 	await test('a rotated rectangle is exported to ImageJ as its rotated outline', () => {
@@ -965,6 +1059,19 @@ async function main() {
 		assert.ok(!text.includes('412.7'), 'a dot decimal survived, which German Excel reads as a date');
 	});
 
+	await test('small values keep their significant digits and CR-bearing names are quoted', () => {
+		const rows = [
+			{ roiId: '1', roiName: 'a\rb', roiKind: 'rect', channel: 0, mean: 0.000123456789 },
+			{ roiId: '2', roiName: 'c', roiKind: 'rect', channel: 0, mean: 0.0512345678 },
+		];
+		const text = roiIo.rowsToDelimitedText(rows, {
+			unit: 'px', pixelWidth: 1, pixelHeight: 1, calibrationOrigin: 'none',
+		}, { precision: 6 });
+		assert.ok(text.includes('0.000123457'), `six decimals kept three digits of 0.000123456789:\n${text}`);
+		assert.ok(text.includes('0.0512346'), 'six decimals kept five digits of 0.0512345678');
+		assert.ok(text.includes('"a\rb"'), 'a bare carriage return splits the record in RFC 4180 readers');
+	});
+
 	await test('non-finite values export as text, never as zero', () => {
 		const rows = [{ roiId: '1', roiName: 'A', roiKind: 'rect', channel: 0, mean: NaN, max: Infinity }];
 		const text = roiIo.rowsToDelimitedText(rows, {
@@ -1075,8 +1182,10 @@ async function main() {
 		assert.ok(script.includes('area, channel, mean, roiName'), 'the column list is missing');
 		// ^ is exponentiation in our expressions and XOR in pandas; translating it
 		// is the difference between a right answer and a silently wrong one.
-		assert.ok(script.includes('mean / area ** 2'), 'the derived expression was not translated for pandas');
-		assert.ok(!script.includes('area ^ 2'), 'a raw ^ survived into the pandas expression');
+		assert.ok(script.includes('df["density"] = np.divide(col("mean"), js_pow(col("area"), 2.0))'),
+			'the derived expression was not translated for pandas');
+		assert.ok(script.includes('import numpy as np'), 'the derived column needs numpy');
+		assert.ok(!/=.*area \^ 2/.test(script), 'a raw ^ survived into the pandas expression');
 		assert.ok(script.includes('df["channel"] == 0'), 'multi-channel handling is missing');
 
 		// A different session must produce a different script.
@@ -1118,6 +1227,50 @@ async function main() {
 		}
 	});
 
+	await test('a leading minus applies after ^, as in the exported pandas script', () => {
+		// pandas evaluates the exported `-a ** 2` as -(a ** 2); the panel must agree.
+		const cases = [
+			['-2 ^ 2', {}, -4],
+			['-x ^ 2', { x: 3 }, -9],
+			['2 ^ -1', {}, 0.5],
+			['2 ^ -2 ^ 2', {}, 1 / 16],
+			['(-2) ^ 2', {}, 4],
+			['3 * -2 ^ 2', {}, -12],
+			['10 - -2 ^ 2', {}, 14],
+		];
+		for (const [source, scope, expected] of cases) {
+			close(expression.compileExpression(source)(scope), expected, 1e-12, source);
+		}
+	});
+
+	await test('names never resolve to Object.prototype members', () => {
+		assert.ok(Number.isNaN(expression.compileExpression('constructor')({})), 'constructor evaluated to a non-number');
+		assert.ok(Number.isNaN(expression.compileExpression('toString + 1')({})));
+		assert.throws(() => expression.compileExpression('constructor(1)'), /Unknown function/);
+		assert.throws(() => expression.compileExpression('__proto__(1)'), /Unknown function/);
+		assert.deepStrictEqual(expression.expressionDependencies('constructor + area'), ['constructor', 'area']);
+	});
+
+	await test('the pandas translation keeps the panel\'s meaning where Python differs', () => {
+		// Checked against pandas 3.1 / NumPy over 9000 random expressions: the
+		// Python column equals compileExpression row by row.
+		const py = source => expression.expressionToNumpy(source);
+		assert.strictEqual(py('a % b'), 'np.fmod(col("a"), col("b"))', 'Python % is a floored modulo; -7 % 3 must stay -1');
+		assert.strictEqual(py('round(a)'), 'np.floor(col("a") + 0.5)', 'Python rounds halves to even; Math.round rounds them up');
+		assert.strictEqual(py('-a ^ 2'), '(-js_pow(col("a"), 2.0))');
+		assert.strictEqual(py('1 / 0'), 'np.divide(1.0, 0.0)', 'a constant over zero must be Infinity, not ZeroDivisionError');
+		assert.strictEqual(py('-0'), '(-0.0)', 'an integer literal would lose the sign of zero');
+		assert.strictEqual(py('max(a, b, 2)'), 'np.maximum(np.maximum((col("a") + 0.0), col("b")), 2.0)');
+		assert.strictEqual(py('min()'), 'np.inf');
+		assert.strictEqual(py('atan2(a, pi) * e'), '(np.arctan2(col("a"), np.pi) * np.e)');
+		assert.strictEqual(py('LOG2(a)'), 'np.log2(col("a"))');
+		assert.throws(() => py('nope(a)'), /Unknown function/);
+	});
+
+	await test('a number with two decimal points is an error, not its prefix', () => {
+		assert.throws(() => expression.compileExpression('1.2.3 * area'), /decimal point/);
+	});
+
 	await test('unknown identifiers become NaN rather than throwing', () => {
 		assert.ok(Number.isNaN(expression.compileExpression('missingColumn * 2')({})));
 	});
@@ -1155,7 +1308,12 @@ async function main() {
 		assert.strictEqual(calibration.imageJUnit('ImageJ=1.54f\nunit=pixel\n'), null);
 		assert.strictEqual(calibration.imageJUnit('unit=\\u00B5m'), null, 'only ImageJ descriptions are read');
 		assert.strictEqual(calibration.calibrationFromTiffTags({ t282: 4, t283: 4, t296: 1, t270: 'ImageJ=1.54f\n' }), null);
-		assert.strictEqual(calibration.calibrationFromTiffTags({ t282: 1, t283: 1, t296: 1, t270: description }), null, 'a 1x1 resolution says nothing');
+		assert.strictEqual(calibration.calibrationFromTiffTags({ t282: 1, t283: 1, t296: 2 }), null, 'a 1x1 inch resolution says nothing');
+		// ImageJ writes unit= only for a calibrated image: 1 pixel per µm is a scale.
+		assert.strictEqual(calibration.calibrationFromTiffTags({ t282: 1, t283: 1, t296: 1, t270: description }).pixelWidth, 1);
+		assert.strictEqual(calibration.calibrationFromTiffTags({ t282: 4, t283: 2, t296: 1, t270: `${description}yunit=nm\n` }), null,
+			'a different vertical unit cannot share one unit field');
+		assert.strictEqual(calibration.calibrationFromTiffTags({ t282: 4, t283: 2, t296: 1, t270: `${description}yunit=\\u00B5m\n` }).pixelHeight, 0.5);
 		close(calibration.calibrationFromTiffTags({ t282: 4, t283: 4, t296: 3, t270: description }).pixelWidth, 0.25, 1e-12, 'cm still wins when declared');
 		assert.strictEqual(calibration.calibrationFromTiffTags({ t282: 4, t283: 4, t296: 3, t270: description }).unit, 'cm');
 		const fromList = calibration.calibrationFromTagList([
@@ -1196,6 +1354,13 @@ async function main() {
 			physicalSizeX: 1, physicalSizeY: 1, physicalSizeXUnit: 'µm', physicalSizeYUnit: 'nm',
 		});
 		assert.strictEqual(result, null);
+		const zInNm = calibration.calibrationFromOme({
+			physicalSizeX: 0.1, physicalSizeY: 0.1, physicalSizeZ: 300, physicalSizeXUnit: 'µm', physicalSizeZUnit: 'nm',
+		});
+		assert.strictEqual(zInNm.pixelDepth, undefined, 'a 300 nm step was reported as 300 µm');
+		assert.strictEqual(calibration.calibrationFromOme({
+			physicalSizeX: 0.1, physicalSizeY: 0.1, physicalSizeZ: 0.3, physicalSizeXUnit: 'µm',
+		}).pixelDepth, 0.3);
 	});
 
 	await test('a known distance sets the scale', () => {

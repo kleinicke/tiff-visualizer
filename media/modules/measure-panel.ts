@@ -578,7 +578,7 @@ export class MeasurePanel {
 		const result = this.analysis.ensureParticles();
 		if (!result) { return 'Analyzing objects…'; }
 		const rejected = result.rejected;
-		const dropped = rejected.tooSmall + rejected.tooLarge + rejected.shape + rejected.edge;
+		const dropped = rejected.tooSmall + rejected.tooLarge + rejected.shape + rejected.edge + rejected.enclosed;
 		const parts = [`${result.particles.length} objects`];
 		if (dropped > 0) {
 			const reasons: string[] = [];
@@ -586,6 +586,7 @@ export class MeasurePanel {
 			if (rejected.tooLarge) { reasons.push(`${rejected.tooLarge} too large`); }
 			if (rejected.shape) { reasons.push(`${rejected.shape} by shape`); }
 			if (rejected.edge) { reasons.push(`${rejected.edge} on the edge`); }
+			if (rejected.enclosed) { reasons.push(`${rejected.enclosed} inside a filled hole`); }
 			parts.push(`${dropped} filtered out (${reasons.join(', ')})`);
 		}
 		return parts.join(' · ');
