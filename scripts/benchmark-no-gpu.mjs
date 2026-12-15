@@ -47,7 +47,7 @@ const only = String(process.env.ONLY || '').split(',').map(v => v.trim()).filter
 const port = Number(process.env.PORT || 4375);
 // Not under test-results/: Playwright empties that folder on every test run.
 const fixtureDir = process.env.NO_GPU_FIXTURES || path.join(os.tmpdir(), 'tiff-no-gpu-fixtures');
-const resultFile = process.env.RESULT || path.join(root, 'test-results', 'benchmark-no-gpu-result.json');
+const resultFile = process.env.RESULT || path.join(root, 'benchmark-no-gpu-result.json');
 const GESTURE_STEPS = Number(process.env.STEPS || 40);
 
 // `--disable-gpu` is what a machine without a usable graphics card ends up
