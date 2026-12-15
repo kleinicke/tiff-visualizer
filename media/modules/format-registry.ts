@@ -156,6 +156,21 @@ export function resolveFormat(path: string, formatHint?: string): FormatEntry | 
 	return BY_EXTENSION.get(extension) || null;
 }
 
+/**
+ * What to tell the user when a file reached the browser's own image decoder
+ * and that refused it too. A name no decoder claims is the usual reason, and
+ * saying so is more useful than "an error occurred".
+ */
+export function undecodableImageMessage(path: string, formatHint?: string): string {
+	if (resolveFormat(path, formatHint)) {
+		return 'This file could not be decoded as an image. It may be damaged or empty.';
+	}
+	const extension = extensionOf(path);
+	return extension
+		? `".${extension}" files are not an image format this viewer can open, and the file's contents were not recognised as one either.`
+		: 'This file was not recognised as an image format this viewer can open.';
+}
+
 /** True for the TIFF family, including the BigTIFF spellings. */
 export function isTiffPath(path: string): boolean {
 	return resolveFormat(path)?.kind === 'tiff';

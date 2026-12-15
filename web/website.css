@@ -6,6 +6,7 @@
   --context-menu-bottom-inset: 28px;
   --web-accent: #a7f36b;
   --web-accent-strong: #c4ff91;
+  --web-on-accent: #10200b;
   --web-bg: #111612;
   --web-panel: rgba(24, 32, 25, 0.94);
   --web-border: rgba(206, 244, 188, 0.18);
@@ -36,6 +37,7 @@ html.web-light {
   color-scheme: light;
   --web-accent: #356d1c;
   --web-accent-strong: #244f11;
+  --web-on-accent: #ffffff;
   --web-bg: #eef3eb;
   --web-panel: rgba(250, 252, 248, 0.96);
   --web-border: rgba(38, 70, 28, 0.2);
@@ -52,6 +54,50 @@ html.web-light {
   --vscode-focusBorder: #39751f;
   --vscode-descriptionForeground: #596657;
   --vscode-imagePreview-border: rgba(20, 40, 15, 0.16);
+  /* The shared panels fall back to dark colours for every variable the page
+     leaves unset, which is right for the dark page and unreadable here. */
+  --vscode-foreground: #152013;
+  --vscode-icon-foreground: #3b4a38;
+  --vscode-sideBarSectionHeader-background: #e2e9de;
+  --vscode-toolbar-hoverBackground: rgba(20, 40, 15, 0.1);
+  --vscode-button-secondaryBackground: #dde5d9;
+  --vscode-button-secondaryForeground: #152013;
+  --vscode-button-secondaryHoverBackground: #ced9c9;
+  --vscode-dropdown-background: #ffffff;
+  --vscode-dropdown-foreground: #152013;
+  --vscode-dropdown-border: #9eab9a;
+  --vscode-editorWidget-background: #f6f9f4;
+  --vscode-editorWidget-foreground: #152013;
+  --vscode-editorWidget-border: #bdc8ba;
+  --vscode-editorHoverWidget-background: #f6f9f4;
+  --vscode-editorHoverWidget-foreground: #152013;
+  --vscode-editorHoverWidget-border: #bdc8ba;
+  --vscode-widget-border: rgba(20, 40, 15, 0.2);
+  --vscode-list-hoverBackground: rgba(20, 40, 15, 0.07);
+  --vscode-list-inactiveSelectionBackground: rgba(57, 117, 31, 0.14);
+  --vscode-list-activeSelectionBackground: #39751f;
+  --vscode-list-activeSelectionForeground: #ffffff;
+  --vscode-menu-background: #fafcf8;
+  --vscode-menu-foreground: #152013;
+  --vscode-menu-border: #bdc8ba;
+  --vscode-menu-separatorBackground: #d3dcd0;
+  --vscode-menu-selectionBackground: #dde5d9;
+  --vscode-menu-selectionForeground: #152013;
+  --vscode-notifications-background: #fafcf8;
+  --vscode-notifications-foreground: #152013;
+  --vscode-notifications-border: #bdc8ba;
+  --vscode-notificationsInfoIcon-foreground: #1a66b3;
+  --vscode-notificationsErrorIcon-foreground: #b3261e;
+  --vscode-textLink-foreground: #1a5fa8;
+  --vscode-badge-background: #c9d4c5;
+  --vscode-badge-foreground: #152013;
+  --vscode-errorForeground: #b3261e;
+  --vscode-editorError-foreground: #b3261e;
+  --vscode-editorWarning-foreground: #7a5600;
+  --vscode-inputValidation-errorBorder: #be1100;
+  --vscode-charts-red: #b3261e;
+  --vscode-editorRuler-foreground: #b5c0b1;
+  --vscode-symbolIcon-functionForeground: #652d90;
 }
 
 body.web-app {
@@ -102,7 +148,7 @@ body.web-app {
   place-items: center;
   border-radius: 9px;
   background: var(--web-accent);
-  color: #10200b;
+  color: var(--web-on-accent);
   font-weight: 850;
   letter-spacing: -0.04em;
 }
@@ -245,7 +291,7 @@ body.web-app {
 
 .web-actions button:first-child {
   background: var(--web-accent);
-  color: #10200b;
+  color: var(--web-on-accent);
 }
 
 .web-more-menu {
@@ -456,7 +502,7 @@ body.web-app {
   margin-bottom: 8px;
   border-radius: 50%;
   background: var(--web-accent);
-  color: #10200b;
+  color: var(--web-on-accent);
   font-size: 31px;
   font-weight: 500;
   line-height: 1;
@@ -520,7 +566,7 @@ body.web-app {
   border: 1px solid var(--web-border);
   border-radius: 8px;
   background: var(--web-accent);
-  color: #10200b;
+  color: var(--web-on-accent);
   font: inherit;
   font-weight: 650;
   cursor: pointer;

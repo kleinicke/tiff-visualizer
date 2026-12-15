@@ -84,7 +84,8 @@ import type { LayerExportFormat } from './modules/layer-document-writers.js';
 import { LayeredPreviewProcessor } from './modules/layered-preview-processor.js';
 import { offerPrefetch, offerPushedSource, setPushedSourceChannel, startPrefetch } from './modules/pushed-source.js';
 import type { LayeredDocumentFormat } from './modules/layered-document.js';
-import { isTiffPath, layeredFormatOf, resolveFormat } from './modules/format-registry.js';
+import { isTiffPath, layeredFormatOf, resolveFormat, undecodableImageMessage } from './modules/format-registry.js';
+import { describeLoadError } from './modules/load-error-message.js';
 import { PyramidScene } from './modules/pyramid-scene.js';
 import { TwoToneDownscale } from './modules/two-tone-downscale.js';
 import { micronsPerPixel, parseCellsAutoOpen, shouldAutoOpenCells } from './modules/cells/cells-relevance.js';
@@ -2489,9 +2490,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		container.classList.remove('loading');
 		const errorEl = container.querySelector('.image-load-error p');
 		if (errorEl) {
-			// Rust's I/O wording for a short read says nothing about the file.
-			errorEl.textContent = message.replace(/failed to fill whole buffer|invalid: reference to missing bytes/g, 'the file ends early (it is truncated or damaged)')
-				|| 'An error occurred while loading the image.';
+			errorEl.textContent = describeLoadError(message);
 		}
 	}
 
@@ -7708,7 +7707,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 			newImage.addEventListener('error', () => {
 				if (gen !== navigation.generation) return;
-				onImageError();
+				onImageError(undecodableImageMessage(resourceUri, formatHint));
 			});
 		}
 	}

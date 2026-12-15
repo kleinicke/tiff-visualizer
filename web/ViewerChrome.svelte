@@ -18,6 +18,7 @@
   </div>
   <div class="loading-indicator" aria-label="Loading image"></div>
   <div class="image-load-error"><p>The image could not be displayed.</p></div>
-  <input id="web-file-input" class="web-file-input" type="file" multiple>
-  <input id="web-import-input" class="web-file-input" type="file">
+  <!-- Opened by the buttons above; as invisible tab stops they would only lose the focus ring. -->
+  <input id="web-file-input" class="web-file-input" type="file" multiple tabindex="-1" aria-hidden="true">
+  <input id="web-import-input" class="web-file-input" type="file" tabindex="-1" aria-hidden="true">
 

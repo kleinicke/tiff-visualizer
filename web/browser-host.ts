@@ -237,6 +237,13 @@ function showToast(message: string): void {
   window.setTimeout(() => toast.remove(), 4200);
 }
 
+/** A 0-byte file has nothing to decode; say which one instead of opening an error tab. */
+function emptyFilesMessage(names: string[]): string {
+  if (names.length === 1) return `${names[0]} is empty (0 bytes), so there is nothing to display.`;
+  const listed = names.slice(0, 3).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '');
+  return `${names.length} files are empty (0 bytes) and were skipped: ${listed}.`;
+}
+
 function renderLoadingLog(): void {
   const output = document.getElementById('web-log-output');
   if (!output) return;
@@ -690,8 +697,10 @@ function updateSourceUrl(source?: string): void {
 
 async function openFiles(selected: File[], sourceUrl?: string): Promise<void> {
   const nextFiles = selected.filter(file => file.size > 0);
+  const emptyNames = selected.filter(file => file.size === 0).map(file => file.name);
+  if (emptyNames.length > 0) showToast(emptyFilesMessage(emptyNames));
   if (nextFiles.length === 0) {
-    showToast('No readable files were selected.');
+    if (emptyNames.length === 0) showToast('No files were selected.');
     return;
   }
   const detected = await Promise.all(nextFiles.map(async file => {
@@ -1236,6 +1245,20 @@ function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatI
   syncStatusBar();
 }
 
+/** The viewer's colormaps (media/modules/colormaps.ts), as the extension's picker lists them. */
+const COLORMAP_CHOICES = ['viridis', 'plasma', 'inferno', 'magma', 'jet', 'hot', 'cool', 'turbo', 'gray'];
+
+/** A typed colormap name, or null after saying why it cannot be used. An
+ *  unknown name used to be stored as the active colormap and drew nothing. */
+function chooseColormap(answer: string | null, allowNone: boolean): string | null {
+  if (answer === null) return null;
+  const name = answer.trim().toLowerCase();
+  if (!name) return null;
+  if (COLORMAP_CHOICES.includes(name) || (allowNone && name === 'none')) return name;
+  showToast(`"${answer.trim()}" is not a colormap. Choose one of: ${COLORMAP_CHOICES.join(', ')}${allowNone ? ', or none' : ''}.`);
+  return null;
+}
+
 function executeCommand(command: string): void {
   const directMessages: Record<string, HostToViewerMessage> = {
     'tiffVisualizer.copyImage': { type: 'copyImage' },
@@ -1294,13 +1317,14 @@ function executeCommand(command: string): void {
     currentSettings.rgbAs24BitGrayscale = !currentSettings.rgbAs24BitGrayscale;
     sendCurrentSettings('browser-rgb24-mode');
   } else if (command === 'tiffVisualizer.applyColormap') {
-    const colormap = window.prompt('Colormap: viridis, plasma, inferno, magma, turbo, jet, gray', currentSettings.displayColormap || 'viridis');
+    const active = currentSettings.displayColormap && currentSettings.displayColormap !== 'none' ? currentSettings.displayColormap : 'viridis';
+    const colormap = chooseColormap(window.prompt(`Colormap: ${COLORMAP_CHOICES.join(', ')}, or none to remove it`, active), true);
     if (colormap) {
-      currentSettings.displayColormap = colormap.trim();
-      sendToViewer({ type: 'setDisplayColormap', colormap: currentSettings.displayColormap });
+      currentSettings.displayColormap = colormap;
+      sendToViewer({ type: 'setDisplayColormap', colormap });
     }
   } else if (command === 'tiffVisualizer.convertColormapToFloat') {
-    const colormap = window.prompt('Colormap used by the image: viridis, plasma, inferno, magma, jet, hot, cool, turbo, gray', 'viridis');
+    const colormap = chooseColormap(window.prompt(`Colormap used by the image: ${COLORMAP_CHOICES.join(', ')}`, 'viridis'), false);
     if (!colormap) return;
     const minimum = window.prompt('Minimum decoded value', '0');
     if (minimum === null) return;
@@ -1314,7 +1338,7 @@ function executeCommand(command: string): void {
     }
     const logarithmic = window.confirm('Use logarithmic value mapping? Select Cancel for linear mapping.');
     const inverted = window.confirm('Invert the colormap direction? Select Cancel for normal direction.');
-    sendToViewer({ type: 'convertColormapToFloat', colormap: colormap.trim(), min, max, logarithmic, inverted });
+    sendToViewer({ type: 'convertColormapToFloat', colormap, min, max, logarithmic, inverted });
   } else if (command === 'tiffVisualizer.toggleScrollToZoom') {
     const enabled = !readScrollToZoom();
     try { localStorage.setItem(STORAGE_SCROLL_TO_ZOOM, String(enabled)); } catch { /* storage unavailable */ }
@@ -1636,6 +1660,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.querySelector('[data-web-action="theme"]')?.addEventListener('click', () => {
     applyTheme(document.documentElement.classList.contains('web-light') ? 'dark' : 'light');
     moreMenu.hidden = true;
+    moreButton.setAttribute('aria-expanded', 'false');
   });
   document.querySelector('[data-web-action="loading-log"]')?.addEventListener('click', () => {
     setLoadingLogOpen(true);
@@ -1668,6 +1693,15 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
   document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && moreMenu && !moreMenu.hidden) {
+      // Focus goes back to the button that opened the menu, or it would be
+      // left on an item that is no longer shown.
+      const focusWasInside = moreMenu.contains(document.activeElement);
+      moreMenu.hidden = true;
+      moreButton.setAttribute('aria-expanded', 'false');
+      if (focusWasInside || document.activeElement === document.body) moreButton.focus();
+      return;
+    }
     if (event.key === 'Escape' && !controlPopover.hidden) closeControlPopover();
     if (event.key === 'Escape' && logPanel && !logPanel.hidden) setLoadingLogOpen(false);
     else if (event.key === 'Escape' && closeCompare) closeCompare();
