@@ -30,6 +30,14 @@ const NOT_A_TIFF = /TIFF signature not found/;
 
 export const GENERIC_LOAD_ERROR = 'An error occurred while loading the image.';
 
+/** Shown instead of a decoder error when the file has no bytes at all. */
+export function emptyFileMessage(resource: string): string {
+	const raw = resource.split(/[?#]/)[0].split(/[\\/]/).pop() || '';
+	let name = raw;
+	try { name = decodeURIComponent(raw); } catch { /* keep the encoded name */ }
+	return `${name || 'This file'} is empty (0 bytes), so there is nothing to display.`;
+}
+
 export function describeLoadError(message: string): string {
 	if (!message) { return GENERIC_LOAD_ERROR; }
 	if (NOT_A_TIFF.test(message)) {

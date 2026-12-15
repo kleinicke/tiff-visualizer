@@ -5,9 +5,14 @@
  * Run with: node test/load-error-message-test.mjs (after `npm run compile:quick`)
  */
 import assert from 'node:assert/strict';
-import { describeLoadError, GENERIC_LOAD_ERROR } from '../out/media/modules/load-error-message.js';
+import { describeLoadError, emptyFileMessage, GENERIC_LOAD_ERROR } from '../out/media/modules/load-error-message.js';
 
 assert.equal(describeLoadError(''), GENERIC_LOAD_ERROR, 'no message falls back to the generic line');
+
+// VS Code opens a 0-byte file through the normal decoder; the view names it instead of a TIFF signature error.
+assert.equal(emptyFileMessage('file:///Users/me/data/my%20scan.tif'), 'my scan.tif is empty (0 bytes), so there is nothing to display.');
+assert.equal(emptyFileMessage('vscode-resource://x/a/b.png?version=3'), 'b.png is empty (0 bytes), so there is nothing to display.');
+assert.equal(emptyFileMessage(''), 'This file is empty (0 bytes), so there is nothing to display.');
 
 const notTiff = describeLoadError('Failed to load TIFF: Failed to create decoder: format error: TIFF signature not found (the geotiff.js fallback also failed: Invalid byte order value.)');
 assert.match(notTiff, /not a TIFF file/);
