@@ -5651,13 +5651,11 @@ export function local_threshold_mask_fast(plane, width, height, method, radius, 
  *
  * Not an 8-bit RGB or grayscale PSD/PSB with a raw or `PackBits` composite,
  * or truncated.
- * @param {Uint8Array | number[]} data
+ * @param {Uint8Array} data
  * @returns {PsdCompositePlanJs}
  */
 export function psd_composite_plan(data) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.psd_composite_plan(ptr0, len0);
+    const ret = wasm.psd_composite_plan(data);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -6005,6 +6003,9 @@ function __wbg_get_imports() {
         __wbg_now_463ac581d2fc7ea3: function() {
             const ret = Date.now();
             return ret;
+        },
+        __wbg_prototypesetcall_13162965d1fe7aa3: function(arg0, arg1, arg2) {
+            Uint8Array.prototype.set.call(getArrayU8FromWasm0(arg0, arg1), arg2);
         },
         __wbg_set_669b50d3c3710b6b: function(arg0, arg1, arg2) {
             arg0.set(getArrayU16FromWasm0(arg1, arg2));

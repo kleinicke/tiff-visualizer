@@ -174,13 +174,18 @@ class StripDecodePool {
 
 	get size(): number { return this._workers.length; }
 
-	/** Spawn or grow the pool to the useful size; safe to call repeatedly. */
-	async ensure(compiledModule?: WebAssembly.Module, desiredWorkers = MAX_WORKERS): Promise<boolean> {
-		if (compiledModule) { this._module = compiledModule; }
+	/** How many workers `ensure(undefined, desiredWorkers)` boots. */
+	targetSize(desiredWorkers = MAX_WORKERS): number {
 		const cores = (globalThis.navigator as any)?.hardwareConcurrency || 4;
 		// Leave a core for the UI thread and the ordinary decode worker. Two is
 		// still worthwhile for two sufficiently expensive independent strips.
-		const target = Math.max(2, Math.min(MAX_WORKERS, desiredWorkers, cores - 1));
+		return Math.max(2, Math.min(MAX_WORKERS, desiredWorkers, cores - 1));
+	}
+
+	/** Spawn or grow the pool to the useful size; safe to call repeatedly. */
+	async ensure(compiledModule?: WebAssembly.Module, desiredWorkers = MAX_WORKERS): Promise<boolean> {
+		if (compiledModule) { this._module = compiledModule; }
+		const target = this.targetSize(desiredWorkers);
 		if (this._workers.length >= target) { return true; }
 		// Concurrent opens can request different sizes. Only one caller
 		// grows the pool at a time, even if several awaited the same boot.
@@ -667,9 +672,10 @@ export interface ParallelPsdResult {
 /**
  * The composite of an 8-bit RGB or grayscale PSD/PSB, its rows split across
  * the pool (see `psd_composite_plan`). Every range's bytes are copied out of
- * `buffer` before this first awaits a worker, so `onSourceCopied` may hand the
- * buffer to another thread. Null when the document is not eligible, the pool
- * is unavailable, or any row fails (ag-psd then decodes it, as before).
+ * `buffer` before this first awaits anything, the pool's boot included, so
+ * `onSourceCopied` may hand the buffer to another thread while the pool
+ * starts. Null when the document is not eligible, the pool is unavailable, or
+ * any row fails (ag-psd then decodes it, as before).
  */
 export async function decodePsdCompositeParallel(
 	buffer: ArrayBuffer,
@@ -692,10 +698,11 @@ export async function decodePsdCompositeParallel(
 	plan.free?.();
 	const timings = [{ name: 'psd-plan', durationMs: performance.now() - planStart }];
 	if (height < MIN_PARALLEL_TIFF_STRIPS || width * height < MIN_PARALLEL_TIFF_PIXELS) { return null; }
-	if (!await pool.ensure() || pool.size < 2) { return null; }
 
+	// The ranges are cut and copied (and the source handed on) while the pool
+	// may still be booting; a smaller pool runs several ranges per worker.
 	const channels = targets.length;
-	const workerCount = Math.min(pool.size, height);
+	const workerCount = Math.min(pool.size || pool.targetSize(), height);
 	const rowCost = (y: number) => {
 		let cost = 0.5 * width * 4;
 		for (let c = 0; c < channels; c++) { cost += counts[c * height + y]; }
@@ -741,6 +748,9 @@ export async function decodePsdCompositeParallel(
 	});
 	timings.push({ name: 'psd-copy-ranges', durationMs: performance.now() - started });
 	onSourceCopied?.();
+	const ensureStart = performance.now();
+	if (!await pool.ensure() || pool.size < 2) { return null; }
+	timings.push({ name: 'psd-await-pool', durationMs: performance.now() - ensureStart });
 	const output = new Uint8ClampedArray(width * height * 4);
 	let slowest = 0;
 	try {

@@ -1251,6 +1251,25 @@ pub fn decode_png_rgba8(data: &[u8]) -> Result<PngRgba8Js, JsValue> {
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
+/// A document left in JavaScript memory: the plan copies only the few ranges
+/// it reads, instead of the whole file into this module's memory (152 MB for
+/// a 5000² document, which the main-thread instance would then keep).
+struct JsPsdBytes<'a>(&'a js_sys::Uint8Array);
+
+impl core::PsdBytes for JsPsdBytes<'_> {
+    fn len(&self) -> usize {
+        self.0.length() as usize
+    }
+    #[allow(clippy::cast_possible_truncation)] // within `len()`, which is a u32
+    fn read(&self, offset: usize, length: usize) -> std::borrow::Cow<'_, [u8]> {
+        std::borrow::Cow::Owned(
+            self.0
+                .subarray(offset as u32, (offset + length) as u32)
+                .to_vec(),
+        )
+    }
+}
+
 /// Composite row offsets of an 8-bit RGB or grayscale Photoshop document, for the
 /// parallel decode.
 #[wasm_bindgen]
@@ -1315,8 +1334,8 @@ impl PsdCompositePlanJs {
 /// Not an 8-bit RGB or grayscale PSD/PSB with a raw or `PackBits` composite,
 /// or truncated.
 #[wasm_bindgen]
-pub fn psd_composite_plan(data: &[u8]) -> Result<PsdCompositePlanJs, JsValue> {
-    core::psd_composite_plan(data)
+pub fn psd_composite_plan(data: &js_sys::Uint8Array) -> Result<PsdCompositePlanJs, JsValue> {
+    core::psd_composite_plan(&JsPsdBytes(data))
         .map(|inner| PsdCompositePlanJs { inner })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }

@@ -26,6 +26,7 @@ first paint (an earlier native preview for some formats).
 | nl_01_depth_norm_u16.jp2 (after) | 8.2 | 1 | 643–678 | 1250–1374 | 762–795 | 768–809 | jp2 (main) + codec pool |
 | nl_01_depth.jxl | 24.8 | 1 | 1083 | 1766 | 1231 | 1236 | jxl (worker) |
 | eagle_af_5k.psd | 152.6 | 143 | 70 | 558 | 605 | 653 | |
+| eagle_af_5k.psd (alone, before / after) | 152.6 | 25–28 / 32–35 | 60–61 / 32–44 | 825–849 / 740–848 | 358–370 / 325–364 | | psd (worker) |
 | eagle.layers_2.xcf (before) | 29.3 | 7 | 411 | 665 | 536 | 552 | |
 | eagle.layers_2.xcf (after, exact Rust bands) | 29.3 | 6 | 160 | 536 | 250 | 254 | xcf (worker) |
 | 00001_01.ome.tiff | 126.1 | 75 | 136 | 737 | 477 | 489 | wasm (worker) |
@@ -137,6 +138,46 @@ and unclipped adjustments, NaN/Infinity floats, ineligible layers that must
 fall back) against JavaScript bit for bit. Left: fusing consecutive adjustment
 passes per pixel, the ~35 ms between band compute and band wall, and the
 17 ms byte conversion on the layered worker.
+
+## PSD: plan without copying the file into WASM (2026-12-15)
+
+The survey's 605 ms (read 143) for `eagle_af_5k.psd` was the batch: opened
+alone it takes ~350 ms warm with ~30 ms read, and ~180 ms of that is the
+webview floor every 150 MB file pays (PPM: 259 ms). A traced open
+(`DETAILED_PERF_TRACING` plus timers) showed the composite path's real costs:
+
+- `psd_composite_plan` took 18–24 ms on the main thread (38 ms first call in
+  Node), because wasm-bindgen copies a `&[u8]` argument: the whole 152 MB went
+  into the main-thread instance's memory (growing it, and keeping it) to read a
+  header and a 100 kB row-length table. The plan now reads through `PsdBytes`;
+  the binding implements it on the `Uint8Array` and copies only the ranges it
+  reads. Plan 0–1 ms, and 152 MB less retained memory.
+- The rows were cut only after `pool.ensure()` resolved, so the hand-off of
+  the source to the structure parse waited for the strip-pool boot. Ranges are
+  now cut for the pool's target size first; the pool wait (12–17 ms) overlaps.
+- The 8 bands (625 rows) take 40–49 ms each in cold workers. PackBits on a
+  photo is mostly runs of a few bytes, bound by their unpredictable lengths:
+  `unpack_bits` now writes a run of up to 16 bytes as one 16-byte block into a
+  per-channel plane with slack (exact path for longer runs and near the end),
+  then interleaves. Native band 20.5 → 9.6 ms; WASM first call 43 → 20 ms,
+  warm 22 → 12 ms.
+
+VS Code 1.151, alone, ITER=9, two alternating pairs (load 2–9): decode
+60–61 → 32–44 ms, warm total 358–370 → 325–364 ms (the totals overlap under
+load; decode does not). Pixels: hashes of the pool output equal ag-psd's for
+`eagle.psd`, `eagle_af.psd` and `eagle_af_5k.psd`, and equal the previous
+decoder's for the three `eagle.layers*.psd` that ag-psd rejects; a unit test
+compares 3000 random rows (raw/PackBits, runs to 128, short, overlong and
+truncated rows, 128 headers) with the old strided decoder.
+
+Not applicable or not worth it: the XCF exact compositor does not touch the PSD
+open (the stored composite is shown; layer compositing in the layered worker
+already uses it). Streaming decode during the read cannot start early: the
+composite is the file's last 27 % and its channel planes are sequential, and
+the read finishes ~30 ms after the webview starts. No large PSB exists in the
+corpus (`nl_01_depth_preview.psb` is 57 kB). Left: the cold strip-pool boot
+(~60 ms from load start), ~10 ms of main-thread WASM wrapper import before the
+plan, and the 20 ms canvas upload.
 
 ## Large JPEG: pixels read back in a worker (2026-12-15)
 

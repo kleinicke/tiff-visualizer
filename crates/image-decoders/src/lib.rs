@@ -2008,17 +2008,18 @@ pub fn hdr_exponent_scales() -> [f32; 256] {
 }
 
 #[cfg(feature = "psd")]
-pub use formats::psd::{PsdCompositePlan, PsdRowLayout};
+pub use formats::psd::{PsdBytes, PsdCompositePlan, PsdRowLayout};
 
 /// Where each row of an 8-bit RGB or grayscale Photoshop composite starts, for decoding
-/// row ranges in parallel with `decode_psd_composite_rows`.
+/// row ranges in parallel with `decode_psd_composite_rows`. Only the header,
+/// section lengths and row-length table are read from `data`.
 ///
 /// # Errors
 ///
 /// Not an 8-bit RGB or grayscale PSD/PSB with a raw or `PackBits` composite,
 /// or truncated.
 #[cfg(feature = "psd")]
-pub fn psd_composite_plan(data: &[u8]) -> Result<PsdCompositePlan, DecodeError> {
+pub fn psd_composite_plan<S: PsdBytes + ?Sized>(data: &S) -> Result<PsdCompositePlan, DecodeError> {
     formats::psd::psd_composite_plan(data)
 }
 
