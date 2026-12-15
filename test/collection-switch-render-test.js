@@ -505,28 +505,34 @@ async function testRawPreviewHandoff() {
 	const request = () => preview.onSourceRequest({
 		token: preview._webviewEditor.webview.html, offset: 0, allowPreview: true,
 	});
+	const settle = () => new Promise(resolve => setImmediate(resolve));
 	try {
+		// The host starts the preview as it writes the page and posts it at
+		// once; the page's inbox keeps it until the bootstrap listens.
 		await preview.render();
+		assert.strictEqual(jobs.length, 1, 'start the preview with the page');
 		jobs[0].finish();
-		await Promise.resolve();
-		assert.strictEqual(messages.length, 0, 'wait for the page to listen');
-		await request();
-		assert.strictEqual(jobs.length, 1, 'reuse the worker started with the webview');
+		await settle();
+		assert.strictEqual(messages.length, 1, 'post the preview without waiting for a request');
 		assert.deepStrictEqual(messages[0].rawPreview.pixels, Uint8Array.of(7, 42));
+		assert.strictEqual(messages[0].token, preview._webviewEditor.webview.html);
 		await preview.render();
 		await preview.render();
-		assert.ok(jobs[1].cancelled, 'stop unclaimed work on replacement');
-		const pending = request();
-		await preview.render();
-		assert.ok(jobs[2].cancelled, 'stop claimed work on replacement');
-		jobs[2].finish();
-		await pending;
+		assert.ok(jobs[1].cancelled, 'stop superseded work on replacement');
+		jobs[1].finish();
+		await settle();
 		assert.strictEqual(messages.length, 1, 'a stale result cannot reach a new page');
-		assert.strictEqual(preview.takeRawPreview('different-token'), null);
-		assert.ok(jobs[3].cancelled);
-		console.log('✅ desktop TIFF previews are claimed once and discarded on replacement');
+		// A stalled bootstrap asks again from byte 0: that request replaces the push.
+		const pending = request();
+		assert.ok(jobs[2].cancelled, 'a repeated request replaces the running preview');
+		jobs[3].finish();
+		await pending;
+		await settle();
+		assert.strictEqual(messages.length, 2);
+		assert.strictEqual(messages[1].token, preview._webviewEditor.webview.html);
+		console.log('✅ desktop TIFF previews are pushed with the page and discarded on replacement');
 	} finally {
-		preview.takeRawPreview();
+		preview.cancelRawPreview();
 		source.startRawPreview = originalStart;
 	}
 }
