@@ -40,7 +40,7 @@ async function main() {
 		console.log('⚠️  out/media/modules/format-registry.js not found — run `npm run compile` first. Skipping.');
 		return;
 	}
-	const { FORMATS, allExtensions, resolveFormat, extensionOf, isTiffPath, layeredFormatOf } =
+	const { FORMATS, allExtensions, resolveFormat, extensionOf, isTiffPath, layeredFormatOf, undecodableImageMessage } =
 		await import(registryPath.replace(/\\/g, '/'));
 	const packageJson = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
 
@@ -109,6 +109,20 @@ async function main() {
 		assert.strictEqual(resolveFormat('/x/download', 'psd').layeredFormat, 'psd',
 			'a concrete signature hint retains the correct layered-document parser');
 		console.log('✅ resolution handles case, compound names, hints and the extensionless-DICOM rule');
+		count++;
+	}
+
+	// --- the message for a file the browser's decoder refused too -------------
+	{
+		assert.match(undecodableImageMessage('/x/notes.txt'), /"\.txt" files are not an image format/,
+			'an unclaimed extension is named in the message');
+		assert.match(undecodableImageMessage('vscode-resource://host/x/archive.ZIP?version=1'), /"\.zip"/,
+			'the extension is read from URIs, lower-cased');
+		assert.match(undecodableImageMessage('/x/photo.bmp'), /could not be decoded as an image/,
+			'a claimed extension is reported as an unreadable image, not as an unknown format');
+		assert.match(undecodableImageMessage('/x/notes.txt', 'png'), /could not be decoded as an image/,
+			'a format hint counts as recognised');
+		console.log('✅ undecodable files get a message that names the problem');
 		count++;
 	}
 
