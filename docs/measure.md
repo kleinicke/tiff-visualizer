@@ -154,8 +154,9 @@ sign`. `^` is right associative and binds tighter than a leading minus, so
 Identifiers that do not resolve for a given row evaluate to `NaN` rather than
 throwing, so a column that only applies to area ROIs will not break the rows for
 your line ROIs. Expressions are stored with the ROIs and travel into exports —
-including the generated pandas script, where `^` is rewritten to `**` because
-pandas reads `^` as bitwise XOR.
+including the generated pandas script, which writes each one as NumPy code with
+the panel's meaning: `%` keeps the dividend's sign (Python's would not),
+`round` rounds halves up, and `^` is never Python's bitwise XOR.
 
 ### Summary
 
