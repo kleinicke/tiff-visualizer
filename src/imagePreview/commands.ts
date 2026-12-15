@@ -12,6 +12,7 @@ import { getOutputChannel } from '../extension';
 import { scanDicomFolder } from './dicomDataset';
 import type { DatasetManifest } from './datasetTypes';
 import { normalizeRemoteImageUrl } from '../util/remoteImageUrl';
+import { parseUserNumber, userNumberError } from './userNumber';
 import { normalizeUrlHistory, rememberUrl, UrlHistoryCursor } from '../util/urlHistory';
 import {
 	filenameForDetectedFormat,
@@ -513,9 +514,7 @@ export function registerImagePreviewCommands(
 			const minValue = await vscode.window.showInputBox({
 				prompt: '↓ Enter the minimum value for normalization',
 				value: currentConfig.min.toString(),
-				validateInput: text => {
-					return isNaN(parseFloat(text)) ? 'Please enter a valid number.' : null;
-				}
+				validateInput: text => userNumberError(text)
 			});
 
 			if (minValue === undefined) {
@@ -526,11 +525,8 @@ export function registerImagePreviewCommands(
 			const maxValue = await vscode.window.showInputBox({
 				prompt: '↑ Enter the maximum value for normalization',
 				value: currentConfig.max.toString(),
-				validateInput: text => {
-					const num = parseFloat(text);
-					return isNaN(num) ? 'Please enter a valid number.' :
-						num <= parseFloat(minValue) ? 'Maximum must be greater than minimum.' : null;
-				}
+				validateInput: text => userNumberError(text, num =>
+					num <= parseUserNumber(minValue) ? 'Maximum must be greater than minimum.' : null)
 			});
 
 			if (maxValue === undefined) {
@@ -542,8 +538,8 @@ export function registerImagePreviewCommands(
 			previewManager.setAutoNormalize(false);
 			previewManager.setGammaMode(false);
 
-			const min = parseFloat(minValue);
-			const max = parseFloat(maxValue);
+			const min = parseUserNumber(minValue);
+			const max = parseUserNumber(maxValue);
 
 			previewManager.setTempNormalization(min, max);
 			if (activePreview) {
@@ -630,9 +626,7 @@ export function registerImagePreviewCommands(
 		const gammaIn = await vscode.window.showInputBox({
 			prompt: '← Enter the source gamma value. (Default: 2.2, Linear: 1.0)',
 			value: currentConfig.in.toString(),
-			validateInput: text => {
-				return isNaN(parseFloat(text)) ? 'Please enter a valid number.' : null;
-			}
+			validateInput: text => userNumberError(text, value => value > 0 ? null : 'Gamma must be greater than 0.')
 		});
 
 		if (gammaIn === undefined) {
@@ -643,9 +637,7 @@ export function registerImagePreviewCommands(
 		const gammaOut = await vscode.window.showInputBox({
 			prompt: '→ Enter the target gamma value. (Default: 2.2, Linear: 1.0)',
 			value: currentConfig.out.toString(),
-			validateInput: text => {
-				return isNaN(parseFloat(text)) ? 'Please enter a valid number.' : null;
-			}
+			validateInput: text => userNumberError(text, value => value > 0 ? null : 'Gamma must be greater than 0.')
 		});
 
 		if (gammaOut === undefined) {
@@ -653,8 +645,8 @@ export function registerImagePreviewCommands(
 			return;
 		}
 
-		const gammaInValue = parseFloat(gammaIn);
-		const gammaOutValue = parseFloat(gammaOut);
+		const gammaInValue = parseUserNumber(gammaIn);
+		const gammaOutValue = parseUserNumber(gammaOut);
 
 		previewManager.setTempGamma(gammaInValue, gammaOutValue);
 		if (currentPreview) {
@@ -672,9 +664,7 @@ export function registerImagePreviewCommands(
 			prompt: 'Enter brightness offset in exposure stops (applied in linear space (2^Exposure) after removing gamma, afterwards gamma is reapplied)',
 			placeHolder: '0 = no change, +1 = 2× brighter, -1 = 2× darker in linear space',
 			value: currentConfig.offset.toString(),
-			validateInput: text => {
-				return isNaN(parseFloat(text)) ? 'Please enter a valid number.' : null;
-			}
+			validateInput: text => userNumberError(text)
 		});
 
 		if (brightness === undefined) {
@@ -682,7 +672,7 @@ export function registerImagePreviewCommands(
 			return;
 		}
 
-		const brightnessValue = parseFloat(brightness);
+		const brightnessValue = parseUserNumber(brightness);
 		previewManager.setTempBrightness(brightnessValue);
 		if (currentPreview) {
 			currentPreview.updateStatusBar();
@@ -1622,9 +1612,7 @@ export function registerImagePreviewCommands(
 			prompt: minPrompt,
 			value: '0',
 			placeHolder: '0',
-			validateInput: text => {
-				return isNaN(parseFloat(text)) ? 'Please enter a valid number.' : null;
-			}
+			validateInput: text => userNumberError(text)
 		});
 
 		if (minValue === undefined) {
@@ -1641,11 +1629,8 @@ export function registerImagePreviewCommands(
 			prompt: maxPrompt,
 			value: '1',
 			placeHolder: '1',
-			validateInput: text => {
-				const num = parseFloat(text);
-				return isNaN(num) ? 'Please enter a valid number.' :
-					num <= parseFloat(minValue) ? 'Maximum must be greater than minimum.' : null;
-			}
+			validateInput: text => userNumberError(text, num =>
+				num <= parseUserNumber(minValue) ? 'Maximum must be greater than minimum.' : null)
 		});
 
 		if (maxValue === undefined) {
@@ -1653,8 +1638,8 @@ export function registerImagePreviewCommands(
 			return;
 		}
 
-		const min = parseFloat(minValue);
-		const max = parseFloat(maxValue);
+		const min = parseUserNumber(minValue);
+		const max = parseUserNumber(maxValue);
 
 		// Send conversion request to webview
 		// Cast to ImagePreview to access getWebview method

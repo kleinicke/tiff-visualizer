@@ -679,7 +679,7 @@
     "test:tiff-parallel-routing": "node test/tiff-parallel-routing-test.js",
     "test:decode-worker-return-source": "node test/decode-worker-return-source-test.js",
     "test:decode-worker-failed-retire": "node test/decode-worker-failed-decode-retire-test.js",
-    "test:web-host": "node test/browser-dataset-test.js",
+    "test:web-host": "node test/browser-dataset-test.js && node test/user-number-test.js",
     "test:behavior": "node test/simple-behavior-test.js",
     "test:scientific-formats": "node test/scientific-formats-test.js",
     "test:scientific-deferred-render": "node test/scientific-deferred-render-test.js",
