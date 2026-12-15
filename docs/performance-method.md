@@ -235,3 +235,32 @@ For JetBrains, build the plugin and follow the smoke checks in
 measuring startup. Record whether the IDE shell and native tab creation are
 included. Keep comparisons within each host because the VS Code performance
 log, file-input benchmark and JCEF navigation have different timing boundaries.
+
+## Machines without a GPU
+
+Cloud machines, many VMs and remote desktops have no graphics card. Chromium
+then either has no WebGL at all (VS Code 1.150 on Linux: "WebGL2 blocklisted",
+the viewer draws on the CPU) or draws WebGL with SwiftShader, a CPU rasterizer
+(`--enable-unsafe-swiftshader`, older Chromium builds, Playwright's Chromium).
+
+```sh
+npm run web:build && npm run benchmark:no-gpu
+VSCODE_ARGS="--enable-unsafe-swiftshader" BENCH_DIR=test-results/no-gpu-fixtures npm run benchmark:vscode
+```
+
+`benchmark:no-gpu` forces software rendering, so it measures the same
+configuration on a workstation with a GPU. It generates a fixed corpus (an RGB
+photo, uint16 and float32 images up to 10240x10240) and reports first pixel,
+full load, zoom and pan frame intervals, and the time for one display change
+to reach the screen. `RENDERER=default` uses whatever the machine has.
+
+Read these numbers differently from GPU ones:
+
+- The viewer's `total` ends when JavaScript has submitted the draw. A software
+  rasterizer is still working then; `visible` and the script's `full` column
+  wait for it. A large gap between `total` and `visible` is rasterizer time.
+- Software rendering uses every core. A second busy process changes the
+  result far more than it would with a GPU, so check `uptime` and run one
+  benchmark at a time.
+- SwiftShader's largest texture is 8192, so larger images take the CPU render
+  path there regardless of settings.
