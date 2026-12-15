@@ -92,7 +92,7 @@ within one window. That message means a layers window is active.
 **Formats**
 
 - NetCDF-4 / HDF5 is not supported; classic NetCDF only
-- DICOM compression other than JPEG Baseline is not supported
+- DICOM JPEG XR and video (MPEG/HEVC) transfer syntaxes are not supported
 - No format is written back — this is a viewer. Export targets are listed in
   [export](./export.md)
 

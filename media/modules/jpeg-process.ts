@@ -12,6 +12,7 @@
 export type JpegProcess =
 	| { kind: 'native' }
 	| { kind: 'lossless'; precision: number; components: number }
+	| { kind: 'extended'; precision: number; components: number }
 	| { kind: 'unsupported'; description: string };
 
 /** Enough for the frame header after a maximal APP1 (Exif) segment. */
@@ -40,6 +41,10 @@ export function jpegProcess(bytes: Uint8Array): JpegProcess {
 				return { kind: 'unsupported', description: marker === 0xcb ? 'lossless arithmetic coding' : 'arithmetic coding' };
 			}
 			if (marker >= 0xc5) { return { kind: 'unsupported', description: 'hierarchical coding' }; }
+			// 12-bit sequential Huffman DCT (processes 2 and 4).
+			if ((marker === 0xc0 || marker === 0xc1) && precision === 12) {
+				return { kind: 'extended', precision, components };
+			}
 			if (precision !== 8) { return { kind: 'unsupported', description: `${precision}-bit samples` }; }
 			return { kind: 'native' };
 		}

@@ -394,10 +394,11 @@ export class PngProcessor {
     }
 
     /**
-     * A JPEG coding process browsers cannot decode. Lossless greyscale JPEG
-     * (process 14, as scientific cameras and DICOM use) decodes in the Rust
-     * heavy-codec module with its true precision, so a 12-bit image keeps
-     * 4095 as its type maximum; the other processes fail by name.
+     * A JPEG coding process browsers cannot decode. Lossless JPEG (process
+     * 14, as scientific cameras and DICOM use) and 12-bit sequential JPEG
+     * decode in the Rust heavy-codec module with their true precision, so a
+     * 12-bit image keeps 4095 as its type maximum; the other processes fail
+     * by name.
      */
     async _loadNonNativeJpeg(
         src: string,
@@ -437,7 +438,7 @@ export class PngProcessor {
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
-        this._postFormatInfo(width, height, channels, bits, 'Lossless JPEG');
+        this._postFormatInfo(width, height, channels, bits, process.kind === 'lossless' ? 'Lossless JPEG' : 'JPEG');
         if (this._isInitialLoad) {
             this._pendingRenderData = true;
             return { canvas, imageData: new ImageData(1, 1) };

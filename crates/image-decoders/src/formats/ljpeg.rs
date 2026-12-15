@@ -1,4 +1,5 @@
-//! Standalone lossless JPEG (ITU-T T.81 process 14, `SOF3`).
+//! Standalone lossless JPEG (ITU-T T.81 process 14, `SOF3`), and 12-bit
+//! sequential JPEG (`SOF0`/`SOF1`, decoded by `jpeg_extended`).
 //!
 //! Browsers decode baseline and progressive JPEG only; given a lossless
 //! codestream Chromium reports the image size and then draws nothing, so a
@@ -60,10 +61,49 @@ pub(crate) fn lossless_frame(data: &[u8]) -> Option<LosslessFrame> {
     })
 }
 
+/// The sample precision of a sequential Huffman DCT frame (`SOF0`/`SOF1`);
+/// `None` for any other process, or when no frame header precedes the scan.
+pub(crate) fn sequential_precision(data: &[u8]) -> Option<u8> {
+    if !data.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    segments(data)
+        .find_map(|(marker, body)| match marker {
+            0xc0 | 0xc1 => Some(body.first().copied()),
+            0xc2 | 0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf | 0xda => Some(None),
+            _ => None,
+        })
+        .flatten()
+}
+
+/// A 12-bit sequential JPEG, which neither browsers nor zune-jpeg decode.
+#[cfg(feature = "codec-jpegls")]
+fn decode_extended(data: &[u8]) -> Result<DecodedArray, DecodeError> {
+    use super::jpeg_extended;
+    let mut image = jpeg_extended::decode(data)?;
+    // As libjpeg does: three components are YCbCr unless marked RGB.
+    if image.components == 3 && jpeg_extended::three_components_are_ycc(data) {
+        jpeg_extended::ycc_to_rgb(&mut image.samples, image.precision);
+    }
+    Ok(DecodedArray::from_u16(
+        image.width,
+        image.height,
+        u32::from(image.components),
+        u32::from(image.precision),
+        f64::from((1u32 << image.precision) - 1),
+        format!("JPEG ({}-bit)", image.precision),
+        image.samples,
+    ))
+}
+
 #[cfg(feature = "codec-jpegls")]
 pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
-    let frame = lossless_frame(data)
-        .ok_or_else(|| DecodeError::new("Lossless JPEG: no SOF3 frame header"))?;
+    let Some(frame) = lossless_frame(data) else {
+        if sequential_precision(data).is_some() {
+            return decode_extended(data);
+        }
+        return Err(DecodeError::new("Lossless JPEG: no SOF3 frame header"));
+    };
     if !(1..=4).contains(&frame.components) {
         return Err(DecodeError::new(format!(
             "Lossless JPEG: {} components are not supported (1 to 4 are)",
@@ -94,6 +134,12 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
 #[cfg(not(feature = "codec-jpegls"))]
 pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     if lossless_frame(data).is_none() {
+        if sequential_precision(data).is_some_and(|p| p != 8) {
+            return Err(super::external_codec::needed(
+                "12-bit JPEG",
+                "this 12-bit JPEG",
+            ));
+        }
         return Err(DecodeError::new("Lossless JPEG: no SOF3 frame header"));
     }
     Err(super::external_codec::needed(
@@ -124,6 +170,23 @@ mod tests {
             let _ = lossless_frame(&data[..cut]);
         }
         assert!(lossless_frame(&[0xff, 0xd8, 0xff, 0xc0, 0, 0x11]).is_none());
+        assert_eq!(sequential_precision(&data), None);
+        data[11] = 0xc1;
+        assert_eq!(sequential_precision(&data), Some(12));
+    }
+
+    #[cfg(feature = "codec-jpegls")]
+    #[test]
+    fn twelve_bit_sequential_jpeg_decodes_with_its_own_range() {
+        let data = include_bytes!("../../../../test-samples/extended-12bit.jpg");
+        let mut decoded = decode(data).unwrap();
+        assert_eq!(
+            (decoded.width(), decoded.height(), decoded.channels()),
+            (64, 48, 1)
+        );
+        assert_eq!(decoded.bits_per_sample(), 12);
+        assert!((decoded.type_max() - 4095.0).abs() < f64::EPSILON);
+        assert_eq!(decoded.take_data_as_u16().unwrap()[24 * 64 + 32], 1753);
     }
 
     #[cfg(feature = "codec-jpegls")]
