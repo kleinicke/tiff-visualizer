@@ -108,12 +108,23 @@ function tokenize(input: string): Token[] {
 	return tokens;
 }
 
-/** Compile once, evaluate per row. */
-export function compileExpression(source: string): (scope: ExpressionScope) => number {
+
+type Ast =
+	| { type: 'number'; value: number }
+	| { type: 'constant'; value: number; name: string }
+	| { type: 'column'; name: string }
+	| { type: 'negate'; operand: Ast }
+	| { type: 'binary'; op: '+' | '-' | '*' | '/' | '%' | '^'; left: Ast; right: Ast }
+	| { type: 'call'; name: string; args: Ast[] };
+
+function parse(source: string): Ast {
 	const tokens = tokenize(source);
 	let cursor = 0;
 
 	const peek = (): Token | undefined => tokens[cursor];
+	// The operator token itself, or undefined.
+	const op = (token: Token | undefined, ops: string): Token | undefined =>
+		token && token.kind === 'op' && ops.includes(token.value) ? token : undefined;
 	const expect = (value: string): void => {
 		const token = tokens[cursor];
 		if (!token || token.value !== value) {
@@ -122,61 +133,45 @@ export function compileExpression(source: string): (scope: ExpressionScope) => n
 		cursor++;
 	};
 
-	type Node = (scope: ExpressionScope) => number;
-
-	const parseExpression = (): Node => {
+	const parseExpression = (): Ast => {
 		let left = parseTerm();
-		for (;;) {
-			const token = peek();
-			if (!token || token.kind !== 'op' || (token.value !== '+' && token.value !== '-')) { break; }
+		for (let token = op(peek(), '+-'); token; token = op(peek(), '+-')) {
 			cursor++;
-			const right = parseTerm();
-			const previous = left;
-			left = token.value === '+'
-				? scope => previous(scope) + right(scope)
-				: scope => previous(scope) - right(scope);
+			left = { type: 'binary', op: token.value as '+' | '-', left, right: parseTerm() };
 		}
 		return left;
 	};
 
-	const parseTerm = (): Node => {
+	const parseTerm = (): Ast => {
 		let left = parseUnary();
-		for (;;) {
-			const token = peek();
-			if (!token || token.kind !== 'op' || !'*/%'.includes(token.value)) { break; }
+		for (let token = op(peek(), '*/%'); token; token = op(peek(), '*/%')) {
 			cursor++;
-			const right = parseUnary();
-			const previous = left;
-			if (token.value === '*') { left = scope => previous(scope) * right(scope); }
-			else if (token.value === '/') { left = scope => previous(scope) / right(scope); }
-			else { left = scope => previous(scope) % right(scope); }
+			left = { type: 'binary', op: token.value as '*' | '/' | '%', left, right: parseUnary() };
 		}
 		return left;
 	};
 
-	const parseUnary = (): Node => {
-		const token = peek();
-		if (token && token.kind === 'op' && (token.value === '-' || token.value === '+')) {
+	const parseUnary = (): Ast => {
+		const token = op(peek(), '+-');
+		if (token) {
 			cursor++;
 			const operand = parseUnary();
-			return token.value === '-' ? scope => -operand(scope) : operand;
+			return token.value === '-' ? { type: 'negate', operand } : operand;
 		}
 		return parsePower();
 	};
 
-	const parsePower = (): Node => {
+	const parsePower = (): Ast => {
 		const base = parsePrimary();
-		const token = peek();
-		if (token && token.kind === 'op' && token.value === '^') {
+		if (op(peek(), '^')) {
 			cursor++;
 			// The exponent may carry its own sign and chain: 2^-1, 2^3^2.
-			const exponent = parseUnary();
-			return scope => Math.pow(base(scope), exponent(scope));
+			return { type: 'binary', op: '^', left: base, right: parseUnary() };
 		}
 		return base;
 	};
 
-	const parsePrimary = (): Node => {
+	const parsePrimary = (): Ast => {
 		const token = peek();
 		if (!token) { throw new ExpressionError('Unexpected end of expression', source.length); }
 
@@ -184,10 +179,10 @@ export function compileExpression(source: string): (scope: ExpressionScope) => n
 			cursor++;
 			const value = parseFloat(token.value);
 			if (!Number.isFinite(value)) { throw new ExpressionError(`Invalid number "${token.value}"`, token.position); }
-			return () => value;
+			return { type: 'number', value };
 		}
 
-		if (token.kind === 'op' && token.value === '(') {
+		if (op(token, '(')) {
 			cursor++;
 			const inner = parseExpression();
 			expect(')');
@@ -197,27 +192,20 @@ export function compileExpression(source: string): (scope: ExpressionScope) => n
 		if (token.kind === 'name') {
 			cursor++;
 			const name = token.value;
-			const next = peek();
-			if (next && next.kind === 'op' && next.value === '(') {
+			if (op(peek(), '(')) {
 				cursor++;
-				const args: Node[] = [];
+				const args: Ast[] = [];
 				if (peek() && peek()!.value !== ')') {
 					args.push(parseExpression());
-					while (peek() && peek()!.value === ',') { cursor++; args.push(parseExpression()); }
+					while (op(peek(), ',')) { cursor++; args.push(parseExpression()); }
 				}
 				expect(')');
-				const fn = FUNCTIONS[name.toLowerCase()];
-				if (!fn) { throw new ExpressionError(`Unknown function "${name}"`, token.position); }
-				return scope => fn(...args.map(arg => arg(scope)));
+				if (!FUNCTIONS[name.toLowerCase()]) { throw new ExpressionError(`Unknown function "${name}"`, token.position); }
+				return { type: 'call', name: name.toLowerCase(), args };
 			}
 			const constant = CONSTANTS[name.toLowerCase()];
-			if (constant !== undefined) { return () => constant; }
-			// Unresolved identifiers evaluate to NaN rather than throwing: a
-			// column that is empty for one ROI kind must not break the whole table.
-			return scope => {
-				const value = Object.prototype.hasOwnProperty.call(scope, name) ? scope[name] : undefined;
-				return typeof value === 'number' ? value : NaN;
-			};
+			if (constant !== undefined) { return { type: 'constant', value: constant, name: name.toLowerCase() }; }
+			return { type: 'column', name };
 		}
 
 		throw new ExpressionError(`Unexpected token "${token.value}"`, token.position);
@@ -228,6 +216,114 @@ export function compileExpression(source: string): (scope: ExpressionScope) => n
 		throw new ExpressionError(`Unexpected token "${tokens[cursor].value}"`, tokens[cursor].position);
 	}
 	return root;
+}
+
+type Evaluator = (scope: ExpressionScope) => number;
+
+function compileAst(node: Ast): Evaluator {
+	switch (node.type) {
+		case 'number':
+		case 'constant': {
+			const value = node.value;
+			return () => value;
+		}
+		case 'column': {
+			const name = node.name;
+			// Unresolved identifiers evaluate to NaN rather than throwing: a
+			// column that is empty for one ROI kind must not break the whole table.
+			return scope => {
+				const value = Object.prototype.hasOwnProperty.call(scope, name) ? scope[name] : undefined;
+				return typeof value === 'number' ? value : NaN;
+			};
+		}
+		case 'negate': {
+			const operand = compileAst(node.operand);
+			return scope => -operand(scope);
+		}
+		case 'binary': {
+			const left = compileAst(node.left);
+			const right = compileAst(node.right);
+			switch (node.op) {
+				case '+': return scope => left(scope) + right(scope);
+				case '-': return scope => left(scope) - right(scope);
+				case '*': return scope => left(scope) * right(scope);
+				case '/': return scope => left(scope) / right(scope);
+				// JavaScript's remainder keeps the dividend's sign (-7 % 3 is -1).
+				case '%': return scope => left(scope) % right(scope);
+				case '^': return scope => Math.pow(left(scope), right(scope));
+			}
+			break;
+		}
+		case 'call': {
+			const fn = FUNCTIONS[node.name];
+			const args = node.args.map(compileAst);
+			return scope => fn(...args.map(arg => arg(scope)));
+		}
+	}
+	throw new Error('unreachable');
+}
+
+/** Compile once, evaluate per row. */
+export function compileExpression(source: string): (scope: ExpressionScope) => number {
+	return compileAst(parse(source));
+}
+
+/** NumPy spellings of FUNCTIONS whose one-argument meaning matches. */
+const NUMPY_UNARY: Record<string, string> = Object.assign(Object.create(null), {
+	abs: 'np.abs', sqrt: 'np.sqrt', log: 'np.log', log10: 'np.log10', log2: 'np.log2',
+	exp: 'np.exp', floor: 'np.floor', ceil: 'np.ceil', sin: 'np.sin', cos: 'np.cos',
+	tan: 'np.tan', sign: 'np.sign',
+});
+
+/**
+ * The same expression as Python, giving the column the panel shows. `column`
+ * names a function returning a float Series for a column name, NaN where the
+ * column is absent, as unresolved names are in the panel. `power` names
+ * Math.pow over arrays: NaN for a NaN exponent and for 1 or -1 raised to an
+ * infinite one, where C's pow, and NumPy's, give 1. Written from the parse tree, not by
+ * rewriting text: pandas' `%` is a floored modulo (-7 % 3 is 2), `round`
+ * rounds halves to even, integer columns refuse negative powers, and
+ * `DataFrame.eval` knows neither `pi`, `max` nor `pow`. Division goes through
+ * np.divide so a constant divided by zero is Infinity, not ZeroDivisionError.
+ */
+export function expressionToNumpy(source: string, column = 'col', power = 'js_pow'): string {
+	const emit = (node: Ast): string => {
+		switch (node.type) {
+			// Floats, so that -0 stays negative as it does in JavaScript.
+			case 'number': return Number.isInteger(node.value) && Math.abs(node.value) < 1e21 ? node.value.toFixed(1) : String(node.value);
+			case 'constant': return node.name === 'pi' ? 'np.pi' : 'np.e';
+			case 'column': return `${column}(${JSON.stringify(node.name)})`;
+			case 'negate': return `(-${emit(node.operand)})`;
+			case 'binary': {
+				const left = emit(node.left);
+				const right = emit(node.right);
+				switch (node.op) {
+					case '%': return `np.fmod(${left}, ${right})`;
+					case '^': return `${power}(${left}, ${right})`;
+					case '/': return `np.divide(${left}, ${right})`;
+					default: return `(${left} ${node.op} ${right})`;
+				}
+			}
+			case 'call': {
+				const args = node.args.map(emit);
+				const arg = (index: number) => args[index] ?? 'np.nan';
+				switch (node.name) {
+					case 'min':
+					case 'max': {
+						if (args.length === 0) { return node.name === 'min' ? 'np.inf' : '-np.inf'; }
+						const pair = node.name === 'min' ? 'np.minimum' : 'np.maximum';
+						return args.slice(1).reduce((acc, next) => `${pair}(${acc}, ${next})`, `(${args[0]} + 0.0)`);
+					}
+					case 'pow': return `${power}(${arg(0)}, ${arg(1)})`;
+					case 'atan2': return `np.arctan2(${arg(0)}, ${arg(1)})`;
+					// Math.round rounds halves up, -2.5 to -2.
+					case 'round': return `np.floor(${arg(0)} + 0.5)`;
+					default: return `${NUMPY_UNARY[node.name]}(${arg(0)})`;
+				}
+			}
+		}
+	};
+	return emit(parse(source));
 }
 
 /** Names an expression references, for showing which columns it depends on. */

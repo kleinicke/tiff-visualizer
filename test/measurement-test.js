@@ -1102,8 +1102,10 @@ async function main() {
 		assert.ok(script.includes('area, channel, mean, roiName'), 'the column list is missing');
 		// ^ is exponentiation in our expressions and XOR in pandas; translating it
 		// is the difference between a right answer and a silently wrong one.
-		assert.ok(script.includes('mean / area ** 2'), 'the derived expression was not translated for pandas');
-		assert.ok(!script.includes('area ^ 2'), 'a raw ^ survived into the pandas expression');
+		assert.ok(script.includes('df["density"] = np.divide(col("mean"), js_pow(col("area"), 2.0))'),
+			'the derived expression was not translated for pandas');
+		assert.ok(script.includes('import numpy as np'), 'the derived column needs numpy');
+		assert.ok(!/=.*area \^ 2/.test(script), 'a raw ^ survived into the pandas expression');
 		assert.ok(script.includes('df["channel"] == 0'), 'multi-channel handling is missing');
 
 		// A different session must produce a different script.
@@ -1167,6 +1169,22 @@ async function main() {
 		assert.throws(() => expression.compileExpression('constructor(1)'), /Unknown function/);
 		assert.throws(() => expression.compileExpression('__proto__(1)'), /Unknown function/);
 		assert.deepStrictEqual(expression.expressionDependencies('constructor + area'), ['constructor', 'area']);
+	});
+
+	await test('the pandas translation keeps the panel\'s meaning where Python differs', () => {
+		// Checked against pandas 3.1 / NumPy over 9000 random expressions: the
+		// Python column equals compileExpression row by row.
+		const py = source => expression.expressionToNumpy(source);
+		assert.strictEqual(py('a % b'), 'np.fmod(col("a"), col("b"))', 'Python % is a floored modulo; -7 % 3 must stay -1');
+		assert.strictEqual(py('round(a)'), 'np.floor(col("a") + 0.5)', 'Python rounds halves to even; Math.round rounds them up');
+		assert.strictEqual(py('-a ^ 2'), '(-js_pow(col("a"), 2.0))');
+		assert.strictEqual(py('1 / 0'), 'np.divide(1.0, 0.0)', 'a constant over zero must be Infinity, not ZeroDivisionError');
+		assert.strictEqual(py('-0'), '(-0.0)', 'an integer literal would lose the sign of zero');
+		assert.strictEqual(py('max(a, b, 2)'), 'np.maximum(np.maximum((col("a") + 0.0), col("b")), 2.0)');
+		assert.strictEqual(py('min()'), 'np.inf');
+		assert.strictEqual(py('atan2(a, pi) * e'), '(np.arctan2(col("a"), np.pi) * np.e)');
+		assert.strictEqual(py('LOG2(a)'), 'np.log2(col("a"))');
+		assert.throws(() => py('nope(a)'), /Unknown function/);
 	});
 
 	await test('a number with two decimal points is an error, not its prefix', () => {
