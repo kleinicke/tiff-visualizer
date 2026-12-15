@@ -52,13 +52,43 @@ function decodePngRgba(bytes: Uint8Array): { width: number; height: number; data
 		assertDimensions(fast.width, fast.height, 4);
 		return fast;
 	}
+	// Check the declared size before upng-js sizes its buffers and loops from
+	// it: a damaged IHDR claiming 2^31 columns kept it busy for minutes.
+	if (bytes.length < 24 || bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) {
+		throw new Error('Embedded PNG has no IHDR header');
+	}
+	const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const pngWidth = header.getUint32(16), pngHeight = header.getUint32(20);
+	assertDimensions(pngWidth, pngHeight, 4);
+	if (bytes.length >= 29) {
+		const depth = bytes[24], colorType = bytes[25], interlace = bytes[28];
+		const channels = ({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 } as Record<number, number>)[colorType];
+		if (!channels || ![1, 2, 4, 8, 16].includes(depth) || interlace > 1) { throw new Error('Embedded PNG has an invalid IHDR header'); }
+		// Deflate expands at most ~1032:1, so image data far larger than that
+		// many times its IDAT bytes cannot be there; refuse before inflating.
+		let idat = 0;
+		for (let offset = 8; offset + 8 <= bytes.length;) {
+			const length = header.getUint32(offset);
+			if (offset + 12 + length > bytes.length) { throw new Error('Embedded PNG is truncated or damaged: a chunk runs past its end'); }
+			if (bytes[offset + 4] === 0x49 && bytes[offset + 5] === 0x44 && bytes[offset + 6] === 0x41 && bytes[offset + 7] === 0x54) { idat += length; }
+			offset += 12 + length;
+		}
+		const rowBytes = Math.ceil(pngWidth * channels * depth / 8) + 1;
+		if (rowBytes * pngHeight > idat * 1032 + 1024) { throw new Error('Embedded PNG is truncated or damaged: its image data is too short for its size'); }
+	}
 	const encoded = new Uint8Array(bytes.byteLength);
 	encoded.set(bytes);
-	const png = UPNG.decode(encoded.buffer);
-	assertDimensions(png.width, png.height, 4);
-	const frames = UPNG.toRGBA8(png);
-	if (!frames?.[0]) { throw new Error('Embedded PNG contains no decodable frame'); }
-	return { width: png.width, height: png.height, data: new Uint8Array(frames[0]) };
+	let png: ReturnType<typeof UPNG.decode>, frames: ArrayBuffer[];
+	try {
+		png = UPNG.decode(encoded.buffer);
+		assertDimensions(png.width, png.height, 4);
+		frames = UPNG.toRGBA8(png);
+	} catch (error) {
+		// upng-js and pako throw strings, or fail inside on damaged data.
+		throw new Error(`Embedded PNG could not be decoded: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	if (!frames?.[0] || frames[0].byteLength < png.width * png.height * 4) { throw new Error('Embedded PNG contains no decodable frame'); }
+	return { width: png.width, height: png.height, data: new Uint8Array(frames[0], 0, png.width * png.height * 4) };
 }
 
 function xmlAttribute(source: string, name: string): string | undefined {
