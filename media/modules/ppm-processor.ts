@@ -192,13 +192,23 @@ export class PpmProcessor {
             typeMax: rgbAs24BitMode ? 16777215 : maxval
         };
         const typeMax = rgbAs24BitMode ? 16777215 : maxval;
+        // PAM RGB_ALPHA: the fourth sample is coverage.
+        const alphaMax = channels === 4 ? maxval : undefined;
+        // A colormap leaves colour samples alone; the GPU then draws through
+        // the CPU renderer's own tables, so its bytes are the CPU's.
+        const hasColormap = !!settings.displayColormap && settings.displayColormap !== 'none';
+        const tables = hasColormap && channels === 3
+            ? ImageRenderer.colorTables(data, width, height, channels, false, stats, settings, options) : null;
+        const exactColorTable = tables ? { color: tables.color, bits: tables.bits } : undefined;
         if (renderOptions.targetCanvas && this._webglRenderer.canRender({
 			data,
             width,
             height,
             channels,
             isFloat: false,
-            settings
+            settings,
+            alphaMax,
+            exactColorTable
         })) {
             const rendered = this._webglRenderer.render(renderOptions.targetCanvas, {
                 data,
@@ -209,8 +219,8 @@ export class PpmProcessor {
 				min: (stats && Number.isFinite(stats.min)) ? stats.min : 0,
 				max: (stats && Number.isFinite(stats.max)) ? stats.max : typeMax,
 				typeMax,
-                // PAM RGB_ALPHA: the fourth sample is coverage.
-                alphaMax: channels === 4 ? maxval : undefined,
+                alphaMax,
+                exactColorTable,
                 settings,
                 nanColor: { r: 0, g: 0, b: 0 }
             });
