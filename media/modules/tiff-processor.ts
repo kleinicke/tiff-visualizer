@@ -17,6 +17,7 @@ import { readFileRange } from './ranged-source.js';
 import { PerfTrace } from './perf-trace.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
 import { parseAllTagsJson, buildTagsFromGeotiffImage, parseGdalNodata, nodataForSamples, parseBitsPerSample, parseExtraSamplesAreAlpha, TagEntry } from './tiff-tag-utils.js';
+import { linkSubIfdOverviews } from './scene/tiff-subifd.js';
 import { chooseOpenLevel, chooseRemoteOpenLevel, levelsForPage, pageOwningIfd, parsePageDirectory, TiffPageEntry } from './tiff-pages.js';
 import type { TiffLevelHint } from './tiff-pages.js';
 import { applyBandScaling, bandDescription, hasBandScaling, parseGdalMetadata, GdalMetadata } from './gdal-metadata.js';
@@ -978,6 +979,13 @@ export class TiffProcessor {
 				this._sourceBuffer = sourceBuffer;
 				this._sourceBufferSrc = src;
 				buffer = sourceBuffer;
+			}
+			// Overviews stored as SubIFDs (OME-TIFF pyramids, tifffile's
+			// `subifds=`) join the IFD chain of this in-memory source, so the
+			// open level, zoom refinement and region reads treat them exactly
+			// like a pyramid stored as reduced-resolution pages.
+			if (buffer.byteLength && linkSubIfdOverviews(new Uint8Array(buffer))) {
+				PerfTrace.note('tiff-subifd-levels', 'linked');
 			}
 			const megabytes = (rawFileSize || buffer.byteLength) / (1024 * 1024);
 			PerfTrace.note('fetch-tiff-bytes', `${megabytes.toFixed(1)}MB`);

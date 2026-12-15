@@ -256,6 +256,9 @@ async function main() {
 	const kritaDeepInherit = kraKritaIds('<layer name="Top" nodetype="paintlayer" filename="top" opacity="255" visible="1" compositeop="normal" channelflags="1110"/><layer name="Mid" nodetype="paintlayer" filename="mid" opacity="255" visible="1" compositeop="normal"/><layer name="Base" nodetype="paintlayer" filename="base" opacity="255" visible="1" compositeop="normal"/>');
 	assert.strictEqual(kritaDeepInherit.layerAssets[0].support, 'approximate', 'inherit alpha over two layers is not a PSD clip');
 	assert.ok(kritaDeepInherit.document.warnings.some(warning => /inherits alpha/.test(warning)));
+	const kritaDodge = kraKritaIds('<layer name="Top" nodetype="paintlayer" filename="top" opacity="255" visible="1" compositeop="dodge"/><layer name="Base" nodetype="paintlayer" filename="base" opacity="255" visible="1" compositeop="normal"/>');
+	assert.strictEqual(kritaDodge.layerAssets[0].support, 'approximate');
+	assert.ok(kritaDodge.document.warnings.some(warning => warning.includes("Krita's dodge")), 'unsupported Krita modes warn');
 	const kraPreviewOnly = decodeLayeredPreview('kra', asArrayBuffer(kraWithPaint), { previewOnly: true });
 	assert.deepStrictEqual(Array.from(kraPreviewOnly.data), Array.from(paintedKra.data));
 	assert.strictEqual(kraPreviewOnly.layerAssets.length, 0);
@@ -303,6 +306,18 @@ async function main() {
 	assert.strictEqual(psdLayersOnly.layerAssets.length, 1);
 	assert.deepStrictEqual(Array.from(psdLayersOnly.layerAssets[0].data), Array.from(imageData.data));
 	assert.strictEqual(psdLayersOnly.metadata.layersOnly, true);
+	// Photoshop modes the compositors lack must not be badged exact, and
+	// "subtract"/"divide" must not become the viewer's raw arithmetic modes.
+	for (const mode of ['color dodge', 'soft light', 'subtract', 'divide', 'hue']) {
+		const decoded = decodeLayeredPreview('psd', asArrayBuffer(new Uint8Array(writePsd({ width: 2, height: 1, imageData, children: [
+			{ name: 'Base', left: 0, top: 0, imageData },
+			{ name: 'Top', left: 0, top: 0, imageData, blendMode: mode },
+			{ name: 'Group', blendMode: mode, children: [{ name: 'Inner', left: 0, top: 0, imageData }] },
+		] }))));
+		assert.deepStrictEqual(decoded.layerAssets.filter(asset => asset.name !== 'Base' && asset.name !== 'Inner').map(asset => [asset.name, asset.blendMode, asset.support]), [['Top', mode, 'approximate'], ['Group', mode, 'approximate']], mode);
+		assert.deepStrictEqual(decoded.document.root.filter(node => node.name !== 'Base').map(node => node.support), ['approximate', 'approximate'], `${mode} summary`);
+		assert.ok(decoded.document.warnings.some(warning => warning.includes(`uses ${mode}`)), `${mode} warns`);
+	}
 	const adjustedPsdBytes = new Uint8Array(writePsd({
 		width: 2, height: 1, imageData,
 		children: [
@@ -405,6 +420,87 @@ async function main() {
 		assert.strictEqual(found, expected, `${mode} is written as GIMP mode ${expected}`);
 		assert.strictEqual(decodeLayeredPreview('xcf', asArrayBuffer(written)).layerAssets[0].blendMode, mode);
 	}
+	// High bit-depth GIMP images: one uncompressed 2x1 RGBA layer in the given
+	// precision (version 7 stores GimpPrecision), samples big-endian.
+	const highPrecisionXcf = (version, precision, bytes, encode) => {
+		const parts = [], u32 = value => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, value); return b; };
+		const tag = `gimp xcf v${String(version).padStart(3, '0')}\0`;
+		const samples = [[1, 0.5, 0.25, 1], [0, 0.2158, 1, 0.5]];
+		const tile = new Uint8Array(2 * 4 * bytes);
+		samples.flat().forEach((value, index) => encode(new DataView(tile.buffer), index * bytes, value));
+		const name = strToU8('Deep\0');
+		// Offsets: header 30, image props 17 (compression 0, end), layer list 8, channel list 4.
+		const layerAt = 30 + 17 + 8 + 4;
+		const layer = [u32(2), u32(1), u32(1), u32(name.length), name, u32(0), u32(0)];
+		const layerBytes = layer.reduce((sum, part) => sum + part.length, 0) + 8;
+		const hierarchyAt = layerAt + layerBytes, levelAt = hierarchyAt + 20, tileAt = levelAt + 16;
+		parts.push(strToU8(tag), u32(2), u32(1), u32(0), u32(precision), u32(17), u32(1), new Uint8Array([0]), u32(0), u32(0), u32(layerAt), u32(0), u32(0));
+		parts.push(...layer, u32(hierarchyAt), u32(0));
+		parts.push(u32(2), u32(1), u32(4 * bytes), u32(levelAt), u32(0));
+		parts.push(u32(2), u32(1), u32(tileAt), u32(0), tile);
+		const total = parts.reduce((sum, part) => sum + part.length, 0), out = new Uint8Array(total);
+		let at = 0; for (const part of parts) { out.set(part, at); at += part.length; }
+		assert.strictEqual(new DataView(out.buffer).getUint32(30 + 17), layerAt, 'fixture layout');
+		return out;
+	};
+	const halfBits = value => { const f = new Float32Array([value]), i = new Uint32Array(f.buffer)[0]; const e = ((i >> 23) & 0xff) - 127 + 15; return e <= 0 ? 0 : ((i >> 16) & 0x8000) | (e << 10) | ((i >> 13) & 0x3ff); };
+	for (const [label, version, precision, bytes, encode, linear] of [
+		['u16 non-linear', 7, 250, 2, (v, at, x) => v.setUint16(at, Math.round(x * 65535)), false],
+		['u32 linear', 7, 300, 4, (v, at, x) => v.setUint32(at, Math.round(x * 4294967295)), true],
+		['half linear', 7, 500, 2, (v, at, x) => v.setUint16(at, halfBits(x)), true],
+		['float perceptual', 7, 675, 4, (v, at, x) => v.setFloat32(at, x), false],
+		['double linear', 7, 700, 8, (v, at, x) => v.setFloat64(at, x), true],
+		['v4 float', 4, 4, 4, (v, at, x) => v.setFloat32(at, x), true],
+		['v6 u16 gamma', 6, 250, 2, (v, at, x) => v.setUint16(at, Math.round(x * 65535)), false],
+	]) {
+		const decoded = decodeLayeredPreview('xcf', asArrayBuffer(highPrecisionXcf(version, precision, bytes, encode)));
+		const deep = decoded.layerAssets.find(asset => asset.name === 'Deep');
+		// 0.2158 linear is sRGB 0.5; 0.5 and 0.25 linear are sRGB 188 and 137.
+		const expected = linear ? [255, 188, 137, 255, 0, 128, 255, 128] : [255, 128, 64, 255, 0, 55, 255, 128];
+		assert.deepStrictEqual(Array.from(deep.data.slice(0, 8)), expected, label);
+		assert.strictEqual(deep.support, 'approximate', `${label} is reduced to 8 bits`);
+		assert.ok(decoded.document.warnings.some(warning => warning.includes('8-bit sRGB')), `${label} warns`);
+	}
+	assert.throws(() => decodeLayeredPreview('xcf', asArrayBuffer(highPrecisionXcf(7, 999, 4, (v, at, x) => v.setFloat32(at, x)))), /Invalid XCF precision 999/);
+	// Layer masks: decoded when PROP_APPLY_MASK is set, in the image precision.
+	const maskedXcf = (apply, precision = 150, bytes = 1, encode = (v, at, x) => v.setUint8(at, Math.round(x * 255))) => {
+		const chunks = [], u32 = value => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, value); return b; };
+		let size = 0; const patches = [];
+		const push = (...parts) => { const at = size; for (const part of parts) { chunks.push(part); size += part.length; } return at; };
+		const pointer = () => { const slot = push(u32(0)); return target => patches.push([slot, target]); };
+		const samples = (values) => { const tile = new Uint8Array(values.length * bytes); values.forEach((value, index) => encode(new DataView(tile.buffer), index * bytes, value)); return tile; };
+		push(strToU8('gimp xcf v007\0'), u32(2), u32(1), u32(0), u32(precision), u32(17), u32(1), new Uint8Array([0]), u32(0), u32(0));
+		const layerPointer = pointer(); push(u32(0), u32(0));
+		const name = strToU8('Masked\0');
+		layerPointer(push(u32(2), u32(1), u32(1), u32(name.length), name, u32(11), u32(4), u32(apply ? 1 : 0), u32(0), u32(0)));
+		const hierarchyPointer = pointer(), maskPointer = pointer(); push(u32(0));
+		hierarchyPointer(push(u32(2), u32(1), u32(4 * bytes)));
+		const levelPointer = pointer(); push(u32(0));
+		levelPointer(push(u32(2), u32(1)));
+		const tilePointer = pointer(); push(u32(0));
+		tilePointer(push(samples([1, 0, 0, 1, 0, 0, 1, 1])));
+		const maskName = strToU8('Mask\0');
+		maskPointer(push(u32(2), u32(1), u32(maskName.length), maskName, u32(0), u32(0)));
+		const maskHierarchy = pointer(); maskHierarchy(push(u32(2), u32(1), u32(bytes)));
+		const maskLevel = pointer(); push(u32(0)); maskLevel(push(u32(2), u32(1)));
+		const maskTile = pointer(); push(u32(0)); maskTile(push(samples([0.5, 1])));
+		const out = new Uint8Array(size); let at = 0; for (const chunk of chunks) { out.set(chunk, at); at += chunk.length; }
+		const view = new DataView(out.buffer); for (const [slot, target] of patches) { view.setUint32(slot, target); }
+		return out;
+	};
+	const appliedMask = decodeLayeredPreview('xcf', asArrayBuffer(maskedXcf(true)));
+	const masked = appliedMask.layerAssets.find(asset => asset.name === 'Masked');
+	assert.deepStrictEqual(Array.from(masked.rasterMask.data), [128, 255], 'mask samples per layer pixel');
+	assert.deepStrictEqual([masked.rasterMask.x, masked.rasterMask.y, masked.rasterMask.width, masked.rasterMask.height], [0, 0, 2, 1]);
+	assert.strictEqual(masked.support, 'native');
+	assert.deepStrictEqual(Array.from(appliedMask.data.slice(0, 8)), [255, 0, 0, 128, 0, 0, 255, 255], 'the preview applies the mask');
+	assert.ok(!appliedMask.document.warnings.some(warning => /mask/i.test(warning)));
+	const unappliedMask = decodeLayeredPreview('xcf', asArrayBuffer(maskedXcf(false)));
+	assert.strictEqual(unappliedMask.layerAssets.find(asset => asset.name === 'Masked').rasterMask, undefined, 'a disabled mask has no effect');
+	assert.deepStrictEqual(Array.from(unappliedMask.data.slice(0, 4)), [255, 0, 0, 255]);
+	// A linear float mask is coverage: 0.5 stays 0.5 rather than being sRGB-encoded.
+	const floatMask = decodeLayeredPreview('xcf', asArrayBuffer(maskedXcf(true, 600, 4, (v, at, x) => v.setFloat32(at, x))));
+	assert.deepStrictEqual(Array.from(floatMask.layerAssets.find(asset => asset.name === 'Masked').rasterMask.data), [128, 255]);
 	// GIMP 2.10+ layer modes keep their blend; only hard-edged Normal is exact.
 	const modernXcf = (mode, alpha) => {
 		const bytes = writeLayerStackAsXcf([
@@ -418,6 +514,27 @@ async function main() {
 		}
 		throw new Error('PROP_MODE not found');
 	};
+	// A group's own GIMP mode is badged like a layer's: unknown modes render as
+	// normal and 2.10 modes composite in linear light.
+	const groupModeXcf = (mode) => {
+		const bytes = writeLayerStackAsXcf([
+			{ id: 'base', kind: 'raster', name: 'Base', data: new Uint8Array([200, 100, 50, 255, 20, 40, 60, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' },
+			{ id: 'g', kind: 'group', name: 'Group', width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'multiply' },
+			{ id: 'inner', kind: 'raster', name: 'Inner', parentId: 'g', data: new Uint8Array([128, 128, 128, 255, 255, 0, 0, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' },
+		], 2, 1).data.slice();
+		const view = new DataView(bytes.buffer);
+		for (let offset = 0; offset + 12 <= bytes.length; offset++) {
+			if (view.getUint32(offset) === 7 && view.getUint32(offset + 4) === 4 && view.getUint32(offset + 8) === 3) { view.setUint32(offset + 8, mode); return bytes; }
+		}
+		throw new Error('group PROP_MODE not found');
+	};
+	assert.strictEqual(decodeLayeredPreview('xcf', asArrayBuffer(groupModeXcf(3))).document.root.find(node => node.name === 'Group').support, 'native', 'legacy multiply group is exact');
+	for (const mode of [45, 30]) {
+		const decoded = decodeLayeredPreview('xcf', asArrayBuffer(groupModeXcf(mode)));
+		assert.strictEqual(decoded.document.root.find(node => node.name === 'Group').support, 'approximate', `group mode ${mode}`);
+		assert.strictEqual(decoded.layerAssets.find(asset => asset.name === 'Group').support, 'approximate', `group asset mode ${mode}`);
+		assert.ok(decoded.document.warnings.some(warning => warning.includes(`GIMP mode ${mode}`)));
+	}
 	const linearMultiply = decodeLayeredPreview('xcf', asArrayBuffer(modernXcf(30, 255)));
 	const top = linearMultiply.layerAssets.find(asset => asset.name === 'Top');
 	assert.strictEqual(top.blendMode, 'multiply', 'GIMP 2.10 Multiply (30) is a multiply layer, not normal');

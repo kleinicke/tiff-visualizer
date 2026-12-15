@@ -84,7 +84,8 @@ import type { LayerExportFormat } from './modules/layer-document-writers.js';
 import { LayeredPreviewProcessor } from './modules/layered-preview-processor.js';
 import { offerPrefetch, offerPushedSource, setPushedSourceChannel, startPrefetch } from './modules/pushed-source.js';
 import type { LayeredDocumentFormat } from './modules/layered-document.js';
-import { isTiffPath, layeredFormatOf, resolveFormat } from './modules/format-registry.js';
+import { isTiffPath, layeredFormatOf, resolveFormat, undecodableImageMessage } from './modules/format-registry.js';
+import { describeLoadError } from './modules/load-error-message.js';
 import { PyramidScene } from './modules/pyramid-scene.js';
 import { TwoToneDownscale } from './modules/two-tone-downscale.js';
 import { micronsPerPixel, parseCellsAutoOpen, shouldAutoOpenCells } from './modules/cells/cells-relevance.js';
@@ -2489,9 +2490,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		container.classList.remove('loading');
 		const errorEl = container.querySelector('.image-load-error p');
 		if (errorEl) {
-			// Rust's I/O wording for a short read says nothing about the file.
-			errorEl.textContent = message.replace(/failed to fill whole buffer|invalid: reference to missing bytes/g, 'the file ends early (it is truncated or damaged)')
-				|| 'An error occurred while loading the image.';
+			errorEl.textContent = describeLoadError(message);
 		}
 	}
 
@@ -2990,7 +2989,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const uri = settingsManager.settings.resourceUri || '';
 		if (!raw?.layerAssets?.length) { return false; }
 		if (_expandedLayerDocumentUri === uri && layerManager.layers.length === raw.layerAssets.length) { return true; }
-		const supportedModes = new Set(BLEND_MODES.map(mode => mode.id));
+		// Document modes only: a PSD "subtract" or "divide" is Photoshop's
+		// blend, not the viewer's raw arithmetic mode of the same id.
+		const supportedModes = new Set(BLEND_MODES.filter(mode => !mode.arithmetic && !mode.mask).map(mode => mode.id));
 		const orderedAssets = raw.layerOrder === 'bottom-to-top' ? raw.layerAssets : [...raw.layerAssets].reverse();
 		const layers = orderedAssets.map(asset => layerManager.createLayer({
 			data: asset.data, width: asset.width, height: asset.height, channels: asset.channels ?? 4,
@@ -3905,7 +3906,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				_cancelLevelRefinement?.();
 				_cancelLevelRefinement = null;
 				_levelRefineRequestedAt = 0;
-				for (const processor of allProcessors) { processor._pendingRenderData = null; }
+				// Closing the last image must also drop what the processors
+				// retain of it (decoded samples, native <img>, canvases); the
+				// next open would reset them, but until then they pinned it.
+				for (const processor of allProcessors) { processor.resetForNewFile(); }
 				_pyramidScene?.dispose();
 				_pyramidScene = null;
 				removeDetailPatch();
@@ -5341,10 +5345,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				() => { vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleMeasure' }); },
 			));
 
-			// Showing and hiding the bar is the Toggle Scale Bar command and the
-			// Measure panel's checkbox. The menu only offers what is specific to a
-			// bar that has been moved, and only once the image has supplied physical
-			// calibration (embedded metadata or Set Scale).
+			// The command palette exists only in VS Code; on the website and in
+			// JetBrains this entry is the one way to show or hide the bar, and the
+			// Measure panel's hint points here. An image without calibration gets
+			// the explanation the command already gives.
+			measureItems.push(createMenuItem('Toggle Scale Bar', () => {
+				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleScaleBar' });
+			}));
+
+			// Resetting applies only to a bar that has been moved, and only once
+			// the image has supplied physical calibration (embedded metadata or
+			// Set Scale).
 			if (measureCalibration.origin !== 'none' && roiOverlay.hasCustomScaleBarPosition()) {
 				measureItems.push(createMenuItem('Reset Scale Bar Position', () => roiOverlay.resetScaleBarPosition()));
 			}
@@ -7703,7 +7714,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 			newImage.addEventListener('error', () => {
 				if (gen !== navigation.generation) return;
-				onImageError();
+				onImageError(undecodableImageMessage(resourceUri, formatHint));
 			});
 		}
 	}

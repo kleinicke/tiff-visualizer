@@ -96,6 +96,12 @@ TIFF resolution tags and OME-XML physical pixel sizes are read automatically and
 used to pre-fill the measurement scale, so an ROI area can come out in µm²
 without you typing anything.
 
+TIFFs with stored overviews (Cloud-Optimized GeoTIFF, whole-slide images) open
+at the level that fits the window once the full image exceeds 40 megapixels,
+and load detail as you zoom. This covers overviews stored as reduced-resolution
+pages and, for a file with a single page, overviews stored in SubIFDs, as
+pyramidal OME-TIFF and tifffile's `subifds` do.
+
 Large single-page grayscale TIFFs can open without stored overviews. The
 viewer generates a preview for supported unsigned 8-bit, unsigned 16-bit and
 float32 images when either side exceeds 32,767 pixels or the image exceeds

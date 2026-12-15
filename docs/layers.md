@@ -74,6 +74,11 @@ filter layers, and GIMP 3 XCF layer effects are approximated. PSD cached raster
 and group layers, ORA layers, Krita paint layers and common XCF rasters compose
 properly.
 
+Layers keep their blend mode when it is Normal, Multiply, Screen, Overlay,
+Darken, Lighten, Difference or Exclusion. Any other document mode (dodge, burn,
+the light modes, Divide, Subtract, Hue/Color and the like) renders as Normal and
+is badged approximated, with the mode named in the warnings.
+
 Pass-through groups (Photoshop's and GIMP's default group mode, Krita's
 pass-through toggle, and OpenRaster stacks without `isolation="isolate"`) let
 their layers' blend modes and adjustments act on everything below the group, as
@@ -86,6 +91,10 @@ Darken only, Lighten only, Exclusion) keep their blend. GIMP composites them in
 linear light, which this viewer does not reproduce, so they are badged
 **approximated**, except Normal layers with hard-edged opaque pixels, which
 match exactly. Legacy modes match GIMP.
+
+GIMP images in 16-bit, 32-bit, half-float, float or double precision, linear
+or not, open too. Their layers are shown and composited as 8-bit sRGB and are
+badged approximated, since the original samples are not kept.
 
 If you are checking whether a composite matches what Photoshop shows, read the
 badges first. Broader layer reconstruction is tracked in the
