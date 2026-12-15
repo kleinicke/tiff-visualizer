@@ -722,6 +722,30 @@ async function main() {
 		assert.ok(region.count <= 64 * 64 * 0.25 + 1, `region grew to ${region.count}, past the cap`);
 	});
 
+	await test('livewire follows an edge from the first click to the second', () => {
+		// A U-shaped edge: the straight line between the arms crosses flat
+		// ground, so the cheapest path runs down one arm, along the bottom and
+		// up the other.
+		const width = 80;
+		const height = 60;
+		const onU = (x, y) => (x === 20 && y <= 40) || (x === 60 && y <= 40) || (y === 40 && x >= 20 && x <= 60);
+		const gradient = new Float32Array(width * height);
+		for (let y = 0; y < height; y++) {
+			for (let x = 0; x < width; x++) { gradient[y * width + x] = onU(x, y) ? 10 : 0.1; }
+		}
+		gradient[3 * width + 70] = NaN;
+		const path = segmentation.traceBoundary(gradient, width, height, 20, 5, 60, 5);
+		assert.deepStrictEqual(path.slice(0, 2), [20, 5], 'path starts at the first click as (x, y)');
+		assert.deepStrictEqual(path.slice(-2), [60, 5], 'path ends at the second click');
+		for (let i = 0; i < path.length; i += 2) {
+			assert.ok(onU(path[i], path[i + 1]), `point ${path[i]},${path[i + 1]} leaves the edge`);
+			if (i > 0) {
+				assert.ok(Math.max(Math.abs(path[i] - path[i - 2]), Math.abs(path[i + 1] - path[i - 1])) === 1, 'path steps one pixel');
+			}
+		}
+		assert.strictEqual(path.length / 2, 35 + 40 + 35 - 1);
+	});
+
 	await test('the brush paints and erases', () => {
 		const start = { x: 10, y: 10, width: 1, height: 1, mask: new Uint8Array([0]) };
 		const painted = segmentation.brushStroke(start, 20, 20, 5, false, 100, 100);
