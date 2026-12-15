@@ -618,6 +618,21 @@ async function main() {
 	assert.deepStrictEqual([thumbnail.width, thumbnail.height], [256, 13]);
 	const kraPreview = UPNG.decode(unzipSync(writeLayerDocument('kra', [{ id: 'w', kind: 'raster', name: 'Wide', data: new Uint8Array(600 * 30 * 4).fill(200), width: 600, height: 30, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' }], 600, 30, wideRendered).data)['preview.png'].slice().buffer);
 	assert.deepStrictEqual([kraPreview.width, kraPreview.height], [256, 13]);
+	// A damaged layer PNG fails that layer quickly: a huge declared width or a
+	// chunk length past the end used to keep upng-js busy for minutes.
+	const goodLayerPng = unzipSync(wideOra)['data/layer-0.png'];
+	for (const [label, damage] of [
+		['2^31 columns', bytes => new DataView(bytes.buffer).setUint32(16, 0x8000001e)],
+		['IDAT past the end', bytes => { const view = new DataView(bytes.buffer); for (let at = 8; at + 8 <= bytes.length; at += 12 + view.getUint32(at)) { if (String.fromCharCode(...bytes.subarray(at + 4, at + 8)) === 'IDAT') { view.setUint32(at, 0x9a000000); return; } } }],
+		['invalid interlace', bytes => { bytes[28] = 7; }],
+	]) {
+		const damaged = goodLayerPng.slice(); damage(damaged);
+		const files = unzipSync(wideOra); files['data/layer-0.png'] = damaged;
+		const started = Date.now();
+		const decoded = decodeLayeredPreview('ora', asArrayBuffer(zipSync(files)));
+		assert.ok(Date.now() - started < 2000, `${label} is rejected quickly`);
+		assert.ok(decoded.document.warnings.some(warning => warning.includes('could not be decoded')), `${label} warns`);
+	}
 	// What KraConverter/KisKraLoader insist on before reading any layer.
 	const kraMaindoc = strFromU8(unzipSync(differenceKra)['maindoc.xml']);
 	assert.match(kraMaindoc, /<!DOCTYPE DOC /, 'Krita rejects a maindoc without the DOC doctype');
