@@ -396,7 +396,7 @@ nothing to keep in sync.
 
 The remaining filters:
 
-- **Fill holes** — close interior gaps
+- **Fill holes**: close interior gaps; an object lying inside another's hole is then part of that object and not counted again, as with ImageJ's "Include holes"
 - **Exclude objects touching the edge** — objects clipped by the frame have
   meaningless area and shape, so this is usually the correct choice
 - **Min area (px)** / **Max area (px)** — drop debris below and merged clumps

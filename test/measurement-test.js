@@ -543,6 +543,27 @@ async function main() {
 		assert.strictEqual(count, 400, 'the 6x6 hole should be filled back in');
 	});
 
+	await test('with holes filled, an object inside another\'s hole is not counted twice', async () => {
+		// A ring with a dot in its hole: ImageJ's "Include holes" measures the
+		// ring's filled area, which already holds the dot, and not the dot.
+		const width = 20;
+		const height = 20;
+		const mask = new Uint8Array(width * height);
+		for (let y = 3; y < 16; y++) { for (let x = 3; x < 16; x++) { mask[y * width + x] = 1; } }
+		for (let y = 5; y < 14; y++) { for (let x = 5; x < 14; x++) { mask[y * width + x] = 0; } }
+		mask[9 * width + 9] = 1;
+		const plain = await particles.analyzeParticles(mask, width, height, {});
+		assert.strictEqual(plain.particles.length, 2, 'ring and dot are separate objects');
+		const filled = await particles.analyzeParticles(mask, width, height, { fillHoles: true });
+		assert.deepStrictEqual(filled.particles.map(p => p.area), [169], 'the dot was counted inside and beside the ring');
+		assert.strictEqual(filled.rejected.enclosed, 1);
+		// A four-connected diamond of corner-touching pixels encloses nothing.
+		const diamond = new Uint8Array(9);
+		[1, 3, 5, 7].forEach(i => { diamond[i] = 1; });
+		assert.strictEqual((await particles.fillMaskHoles(diamond, 3, 3, 4))[4], 0, 'a 4-connected object left open at its corners');
+		assert.strictEqual((await particles.fillMaskHoles(diamond, 3, 3, 8))[4], 1);
+	});
+
 	await test('distance transform peaks at the centre of a disc', async () => {
 		const width = 64;
 		const height = 64;

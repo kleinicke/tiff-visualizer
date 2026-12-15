@@ -136,12 +136,18 @@ export function extractParticles(labelResult: LabelResult): Particle[] {
  * around the object: anything the fill cannot reach is enclosed, and therefore
  * a hole. Padding is what makes objects that touch their own bounding box work.
  */
-export async function fillMaskHoles(mask: Uint8Array, width: number, height: number): Promise<Uint8Array> {
+export async function fillMaskHoles(
+	mask: Uint8Array,
+	width: number,
+	height: number,
+	/** The object's connectivity; a four-connected one leaves corner gaps open. */
+	connectivity: 4 | 8 = 8,
+): Promise<Uint8Array> {
 	const wasm = await initWasm();
 	if (!wasm || typeof wasm.fill_mask_holes_fast !== 'function') {
 		throw new Error('Hole filling requires the Rust/WASM module, which failed to load.');
 	}
-	return wasm.fill_mask_holes_fast(mask, width, height);
+	return wasm.fill_mask_holes_fast(mask, width, height, connectivity);
 }
 
 /**
@@ -357,7 +363,7 @@ export function countIntensityMaxima(
 export interface AnalyzeParticlesResult {
 	particles: Particle[];
 	/** Objects dropped by each filter, for the "why did my count change" line. */
-	rejected: { tooSmall: number; tooLarge: number; shape: number; edge: number };
+	rejected: { tooSmall: number; tooLarge: number; shape: number; edge: number; enclosed: number };
 	totalBeforeFilters: number;
 }
 
@@ -405,16 +411,35 @@ export async function analyzeParticles(
 	let particles = extractParticles(labelResult);
 	const totalBeforeFilters = particles.length;
 
+	const rejected = { tooSmall: 0, tooLarge: 0, shape: 0, edge: 0, enclosed: 0 };
 	if (filter.fillHoles) {
+		// Pixels that became part of an object by filling its holes. An object
+		// lying in one is already counted in the filled area, so it is not
+		// measured again, as ImageJ's "Include holes" leaves it out.
+		const filledHoles = new Uint8Array(width * height);
 		for (const particle of particles) {
-					particle.mask = await fillMaskHoles(particle.mask, particle.width, particle.height);
+			const original = particle.mask;
+			particle.mask = await fillMaskHoles(original, particle.width, particle.height, filter.connectivity ?? 8);
 			let area = 0;
-			for (let i = 0; i < particle.mask.length; i++) { if (particle.mask[i]) { area++; } }
+			for (let row = 0; row < particle.height; row++) {
+				for (let col = 0; col < particle.width; col++) {
+					const i = row * particle.width + col;
+					if (!particle.mask[i]) { continue; }
+					area++;
+					if (!original[i]) { filledHoles[(particle.y + row) * width + particle.x + col] = 1; }
+				}
+			}
 			particle.area = area;
 		}
+		particles = particles.filter(particle => {
+			const first = particle.mask.indexOf(1);
+			const row = Math.floor(first / particle.width);
+			const enclosed = filledHoles[(particle.y + row) * width + particle.x + (first - row * particle.width)] === 1;
+			if (enclosed) { rejected.enclosed++; }
+			return !enclosed;
+		});
 	}
 
-	const rejected = { tooSmall: 0, tooLarge: 0, shape: 0, edge: 0 };
 	particles = particles.filter(particle => {
 		if (filter.excludeEdges && particle.touchesEdge) { rejected.edge++; return false; }
 		if (filter.minArea !== undefined && particle.area < filter.minArea) { rejected.tooSmall++; return false; }
