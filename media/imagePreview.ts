@@ -58,7 +58,8 @@ import { deserializeRoi, parseSidecar, serializeRoi } from './modules/measure/ro
 import { toScalarPlane, UNCALIBRATED, type Calibration, type MeasurementSource } from './modules/measure/types.js';
 import type { TagEntry } from './modules/tiff-tag-utils.js';
 import { ColormapConverter } from './modules/colormap-converter.js';
-import { ImageRenderer, ImageStatsCalculator } from './modules/normalization-helper.js';
+import { ImageRenderer, ImageStatsCalculator, NormalizationHelper } from './modules/normalization-helper.js';
+import { getWasmModule } from './modules/tiff-wasm-wrapper.js';
 import { largeTiffSource, smallTiffSource, selectFile } from './modules/selected-file.js';
 import { DecodeWorkerClient } from './modules/decode-worker-client.js';
 import { FastRawWorkerClient } from './modules/fast-raw-worker-client.js';
@@ -74,7 +75,7 @@ import type {
 import { WebGL2LayerCompositor } from './modules/webgl2-layer-compositor.js';
 import { WebGPULayerCompositor } from './modules/webgpu-layer-compositor.js';
 import { PerfTrace } from './modules/perf-trace.js';
-import { setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
+import { canvasHolds2d, noteCanvas2d, setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
 import { LayerManager, BLEND_MODES } from './modules/layer-manager.js';
 import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
@@ -2317,13 +2318,26 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	function ensure2dCanvasContext(): CanvasRenderingContext2D | null {
 		if (!canvas) { return null; }
 		let ctx = canvas.getContext('2d', { willReadFrequently: true });
-		if (ctx) { return ctx; }
+		if (ctx) { noteCanvas2d(canvas); return ctx; }
 
+		adoptCanvas(blankCanvasLike(canvas));
+		ctx = canvas!.getContext('2d', { willReadFrequently: true });
+		if (ctx) { noteCanvas2d(canvas!); }
+		return ctx;
+	}
+
+	function blankCanvasLike(source: HTMLCanvasElement): HTMLCanvasElement {
+		const replacement = document.createElement('canvas');
+		replacement.width = source.width;
+		replacement.height = source.height;
+		return replacement;
+	}
+
+	/** Put `replacement` where the displayed canvas is and point the viewer at it. */
+	function adoptCanvas(replacement: HTMLCanvasElement): void {
+		if (!canvas) { return; }
 		// Before its styles are copied to the replacement.
 		twoToneDownscale.release(canvas);
-		const replacement = document.createElement('canvas');
-		replacement.width = canvas.width;
-		replacement.height = canvas.height;
 		replacement.className = canvas.className;
 		replacement.style.cssText = canvas.style.cssText;
 		if (_pyramidScene && canvas.parentElement === _pyramidScene.element) {
@@ -2338,9 +2352,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		zoomController.setImageElement(imageElement);
 		mouseHandler.setImageElement(imageElement);
 		mouseHandler.addMouseListeners(imageElement);
-		ctx = canvas.getContext('2d', { willReadFrequently: true });
 		twoToneDownscale.watch(canvas);
-		return ctx;
 	}
 
 	/**
@@ -5166,7 +5178,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!processor) return;
 		const renderGeneration = navigation.generation;
 		const renderCanvas = canvas;
+		// A CPU render (a colormap on RGB) left a 2D canvas that WebGL cannot draw
+		// on. Offer the GPU renderers a blank one and keep it only if they drew.
+		const gpuCanvas = canvasHolds2d(renderCanvas) ? blankCanvasLike(renderCanvas) : null;
 		try {
+			// An automatic range may scan every sample on this thread. The WASM
+			// scan gives the same range about 6x faster than the JS loop, so load
+			// it first (once; it resolves at once afterwards, or to null).
+			if (NormalizationHelper.needsStats(settingsManager.settings)) {
+				await getWasmModule();
+				if (renderGeneration !== navigation.generation || canvas !== renderCanvas) return;
+			}
 			if (processor === tiffProcessor) {
 				if (tiffProcessor.isProgressiveRemoteBase && _pyramidScene) {
 					_pyramidScene.clearTiles();
@@ -5187,11 +5209,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}
 			const newImageData = await processor.renderWithSettings({
 				collectHistogram: histogramOverlay.getVisibility(),
-				targetCanvas: renderCanvas,
+				targetCanvas: gpuCanvas || renderCanvas,
 				placeholderImageData: primaryImageData,
 			});
 			if (!newImageData || renderGeneration !== navigation.generation || canvas !== renderCanvas) return;
 			if (processor._lastRenderUsedWebGL) {
+				if (gpuCanvas) { adoptCanvas(gpuCanvas); }
 				PerfTrace.mark('canvas-upload-skipped');
 			} else {
 				const ctx = ensure2dCanvasContext();

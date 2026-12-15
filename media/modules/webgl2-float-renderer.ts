@@ -49,6 +49,14 @@ const validatedColormapUploads = new Set<string>();
 
 let lateFailureHandler: (() => void) | null = null;
 
+/** Canvases the page drew on through a 2D context. WebGL cannot draw on such a
+ * canvas, but that says nothing about WebGL itself. */
+const canvasesWith2d = new WeakSet<HTMLCanvasElement>();
+export function noteCanvas2d(canvas: HTMLCanvasElement): void { canvasesWith2d.add(canvas); }
+export function canvasHolds2d(canvas: HTMLCanvasElement | null | undefined): boolean {
+	return !!canvas && canvasesWith2d.has(canvas);
+}
+
 /**
  * WebGL drawn by a CPU rasterizer: Chromium's SwiftShader and Mesa's llvmpipe,
  * which stand in for a graphics card on cloud machines, VMs and remote desktops.
@@ -316,7 +324,9 @@ export class WebGL2FloatRenderer {
 			premultipliedAlpha: false
 		});
 		if (!gl) {
-			this.failed = true;
+			// A colormap on RGB draws on the CPU and leaves a 2D canvas behind;
+			// switching WebGL off for good then kept every later image on the CPU.
+			if (!canvasesWith2d.has(canvas)) { this.failed = true; }
 			return false;
 		}
 

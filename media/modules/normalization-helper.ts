@@ -5,7 +5,12 @@ import { PerfTrace } from './perf-trace.js';
 import { getColormapLut } from './colormaps.js';
 import { demosaicPlane, extractViewWithStats, shouldDebayer } from './debayer.js';
 import type { ImageSettings } from './settings-manager.js';
+import { getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import type { RenderOptions } from './types.js';
+
+/** Below this many samples the JS loop costs less than the calls into WASM. */
+const WASM_RANGE_MIN_SAMPLES = 1 << 20;
+const WASM_RANGE_CHUNK = 1 << 17;
 
 /** Convert unsigned RGB samples into the depth code used by the RGB24 shader. */
 export function packRgb24(r: number, g: number, b: number, sixteenBit: boolean): number {
@@ -308,7 +313,20 @@ export class ImageStatsCalculator {
         let maxVal = -Infinity;
 
         const len = width * height;
-        if (channels === 1 || channels === 3) {
+        const wasmRange = (channels === 1 || channels === 3) && len * channels >= WASM_RANGE_MIN_SAMPLES
+            ? getWasmModuleSync()?.scalar_range_f32 : undefined;
+        if (wasmRange) {
+            // Same result as the loop below, including the sign of the first
+            // zero (rust-stats-conformance-test), about 6x faster. Chunks keep
+            // the copy into WASM memory bounded; strict comparisons across
+            // chunks keep the first of equal extremes, as the loop does.
+            const end = len * channels;
+            for (let i = 0; i < end; i += WASM_RANGE_CHUNK) {
+                const [lo, hi] = wasmRange(data.subarray(i, Math.min(end, i + WASM_RANGE_CHUNK)));
+                if (lo < minVal) minVal = lo;
+                if (hi > maxVal) maxVal = hi;
+            }
+        } else if (channels === 1 || channels === 3) {
             // Ordered comparisons ignore NaN. Only a new extreme can be
             // infinite, so ordinary samples need no separate finite check.
             const end = len * channels;
