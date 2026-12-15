@@ -754,6 +754,19 @@ async function main() {
 		assert.strictEqual(erased.count, 0);
 	});
 
+	await test('a fast brush drag paints a continuous stroke', () => {
+		// One pointer event at each end of a 50 px drag with a radius-3 brush:
+		// the stroke must cover the whole segment, not two dots.
+		const start = segmentation.brushStroke({ x: 10, y: 10, width: 1, height: 1, mask: new Uint8Array([0]) }, 10, 10, 3, false, 100, 100);
+		const stroke = segmentation.brushStroke(start, 60, 10, 3, false, 100, 100, 10, 10);
+		for (let x = 10; x <= 60; x++) {
+			assert.strictEqual(stroke.mask[(10 - stroke.y) * stroke.width + (x - stroke.x)], 1, `gap at x=${x}`);
+		}
+		close(stroke.count, 51 * 7 + Math.PI * 9 - 7, 0.08, 'capsule area');
+		const erased = segmentation.brushStroke(stroke, 60, 10, 3.5, true, 100, 100, 10, 10);
+		assert.strictEqual(erased.count, 0, 'an erase drag along the same line clears it');
+	});
+
 	await test('Gaussian blur ignores NaN instead of spreading it', async () => {
 		const width = 16;
 		const data = new Float32Array(width * width).fill(10);
