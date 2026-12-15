@@ -1,7 +1,7 @@
 "use strict";
 
 import { deflateRaw, inflateRaw } from 'pako';
-import { simplifyPolyline } from './geometry.js';
+import { roiOutline, simplifyPolyline } from './geometry.js';
 import { isAreaKind, type LineRoi, type PointRoi, type PolygonRoi, type Roi } from './types.js';
 
 /**
@@ -191,14 +191,16 @@ export function encodeImageJRoi(roi: Roi, outlineForMask?: number[]): Uint8Array
 
 	switch (roi.kind) {
 		case 'rect':
-			type = TYPE_RECT;
-			bounds = {
-				left: Math.round(roi.x), top: Math.round(roi.y),
-				right: Math.round(roi.x + roi.width), bottom: Math.round(roi.y + roi.height),
-			};
-			break;
 		case 'ellipse':
-			type = TYPE_OVAL;
+			// ImageJ rectangles and ovals are axis-aligned. A rotated one was
+			// written unrotated, a different region in ImageJ; its outline keeps
+			// the shape.
+			if (roi.angle) {
+				type = TYPE_POLYGON;
+				points = roiOutline(roi);
+				break;
+			}
+			type = roi.kind === 'rect' ? TYPE_RECT : TYPE_OVAL;
 			bounds = {
 				left: Math.round(roi.x), top: Math.round(roi.y),
 				right: Math.round(roi.x + roi.width), bottom: Math.round(roi.y + roi.height),
