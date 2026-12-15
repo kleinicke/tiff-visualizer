@@ -1209,6 +1209,8 @@ interface XcfProperties {
 	group?: boolean;
 	itemPath?: number[];
 	colormap?: Uint8Array;
+	/** PROP_APPLY_MASK: whether the layer mask takes effect. */
+	applyMask?: boolean;
 }
 
 interface XcfEffect {
@@ -1233,6 +1235,7 @@ function readXcfProperties(reader: XcfReader, start: number): XcfProperties {
 		else if (type === 15 && length >= 8) { out.offsetX = reader.i32(offset); out.offsetY = reader.i32(offset + 4); }
 		else if (type === 7 && length >= 4) { out.mode = reader.u32(offset); }
 		else if (type === 29) { out.group = true; }
+		else if (type === 11 && length >= 4) { out.applyMask = reader.u32(offset) !== 0; }
 		else if (type === 30 && length % 4 === 0) {
 			out.itemPath = [];
 			for (let i = 0; i < length; i += 4) { out.itemPath.push(reader.u32(offset + i)); }
@@ -1540,6 +1543,35 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 	const sampleFormat = xcfSampleFormat(version, precision);
 	const displayBytes = sampleFormat.bytes === 1 && !sampleFormat.linear;
 	const imageProps = readXcfProperties(reader, offset); offset = imageProps.next;
+	/**
+	 * A layer mask channel as one byte per layer pixel. Its samples use the
+	 * image precision but are coverage, so linear masks get no sRGB encoding.
+	 */
+	const readXcfMask = (pointer: number, layerWidth: number, layerHeight: number): Uint8Array => {
+		const maskWidth = reader.u32(pointer), maskHeight = reader.u32(pointer + 4);
+		if (maskWidth !== layerWidth || maskHeight !== layerHeight) { throw new Error('mask size differs from its layer'); }
+		const maskName = reader.string(pointer + 8);
+		const maskProps = readXcfProperties(reader, maskName.next);
+		const hierarchy = reader.pointer(maskProps.next);
+		if (!hierarchy || reader.u32(hierarchy) !== maskWidth || reader.u32(hierarchy + 4) !== maskHeight || reader.u32(hierarchy + 8) !== sampleFormat.bytes) { throw new Error('unsupported mask hierarchy'); }
+		const level = reader.pointer(hierarchy + 12);
+		if (!level || reader.u32(level) !== maskWidth || reader.u32(level + 4) !== maskHeight) { throw new Error('unsupported mask level'); }
+		const tilesAcross = Math.ceil(maskWidth / 64), tileCount = tilesAcross * Math.ceil(maskHeight / 64);
+		const pointers: number[] = [];
+		for (let tile = 0, cursor = level + 8; tile <= tileCount; tile++, cursor += reader.pointerBytes) {
+			const tilePointer = reader.pointer(cursor); if (!tilePointer) { break; } pointers.push(tilePointer);
+		}
+		if (pointers.length !== tileCount) { throw new Error('mask tile count does not match its size'); }
+		const output = new Uint8Array(maskWidth * maskHeight);
+		for (let tile = 0; tile < tileCount; tile++) {
+			const tx = (tile % tilesAcross) * 64, ty = Math.floor(tile / tilesAcross) * 64;
+			const tw = Math.min(64, maskWidth - tx), th = Math.min(64, maskHeight - ty);
+			const raw = decodeXcfTile(reader, pointers[tile], tw * th, sampleFormat.bytes, compression, pointers[tile + 1]);
+			const bytes = sampleFormat.bytes === 1 ? raw : xcfTileToBytes(raw, 1, true, sampleFormat);
+			for (let y = 0; y < th; y++) { output.set(bytes.subarray(y * tw, y * tw + tw), (ty + y) * maskWidth + tx); }
+		}
+		return output;
+	};
 	const precisionWarning = displayBytes ? [] : [`GIMP ${sampleFormat.label} layers are shown and composited as 8-bit sRGB; their original samples are not kept`];
 	const compression = imageProps.compression ?? 1;
 	const layerPointers: number[] = [];
@@ -1548,7 +1580,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		layerPointers.push(pointer);
 	}
 	// Skip the channel pointer list for this first raster-preview implementation.
-	const layers: { node: LayerNodeSummary; pixels?: Uint8Array; effects: XcfEffect[]; type: number; opacity: number; x: number; y: number; width: number; height: number; mode: number; parentId?: string; groupPath: string[]; groupIds: string[] }[] = [];
+	const layers: { node: LayerNodeSummary; pixels?: Uint8Array; mask?: Uint8Array; effects: XcfEffect[]; type: number; opacity: number; x: number; y: number; width: number; height: number; mode: number; parentId?: string; groupPath: string[]; groupIds: string[] }[] = [];
 	const warnings: string[] = [...precisionWarning];
 	const groupsByPath = new Map<string, { id: string; names: string[]; ids: string[] }>();
 	for (let index = 0; index < layerPointers.length; index++) {
@@ -1624,11 +1656,18 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 			node.support = 'approximate';
 			warnings.push(`Group “${node.name}” uses GIMP mode ${mode} (${blendMode}), approximated here`);
 		}
-		if (maskPointer) { warnings.push(`Layer mask on “${node.name}” is present but is not yet decoded by the XCF importer`); }
+		let mask: Uint8Array | undefined;
+		if (maskPointer && props.applyMask) {
+			try { mask = readXcfMask(maskPointer, layerWidth, layerHeight); }
+			catch (error) {
+				node.support = 'approximate';
+				warnings.push(`Layer mask on “${node.name}” could not be decoded: ${error instanceof Error ? error.message : String(error)}`);
+			}
+		}
 		for (const effect of effects) if (!effect.adjustment) { warnings.push(`Layer effect “${effect.name}” (${effect.operation}) on “${node.name}” is not supported by the compositor`); }
 		if (!props.group && !pixels) { warnings.push(`Layer “${node.name}” has no decodable raster payload`); }
 		const groupPath = parent?.names || [], groupIds = parent?.ids || [];
-		layers.push({ node, pixels, effects, type, opacity: props.opacity ?? 1, x: props.offsetX || 0, y: props.offsetY || 0, width: layerWidth, height: layerHeight, mode, parentId: parent?.id, groupPath, groupIds });
+		layers.push({ node, pixels, mask, effects, type, opacity: props.opacity ?? 1, x: props.offsetX || 0, y: props.offsetY || 0, width: layerWidth, height: layerHeight, mode, parentId: parent?.id, groupPath, groupIds });
 		if (props.group) { groupsByPath.set(itemPath.join('/'), { id: node.id, names: [...groupPath, node.name], ids: [...groupIds, node.id] }); }
 	}
 	const colorMode = baseType === 0 ? 'RGB' : baseType === 1 ? 'Grayscale' : 'Indexed';
@@ -1644,18 +1683,19 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 	// pointer order matches our base-to-top adjustment order.
 	for (let index = layers.length - 1; index >= 0; index--) {
 		const layer = layers[index];
+		const rasterMask = layer.mask ? { data: layer.mask, width: layer.width, height: layer.height, channels: 1, typeMax: 255, x: layer.x, y: layer.y } : undefined;
 		if (layer.node.kind === 'group') {
 			layerAssets.push({
 				nodeId: layer.node.id, name: layer.node.name, sourcePath: '', kind: 'group', parentId: layer.parentId,
 				width, height, x: 0, y: 0, opacity: layer.opacity, visible: layer.node.visible, blendMode: layer.node.blendMode || 'normal',
-				groupPath: layer.groupPath, groupIds: layer.groupIds, support: layer.node.support,
+				groupPath: layer.groupPath, groupIds: layer.groupIds, support: layer.node.support, rasterMask,
 			});
 		} else if (layer.pixels) {
 			layerAssets.push({
 				nodeId: layer.node.id, name: layer.node.name, sourcePath: `xcf-layer-${index}`, kind: 'raster', parentId: layer.parentId,
 				data: layer.pixels, width: layer.width, height: layer.height, x: layer.x, y: layer.y,
 				opacity: layer.opacity, visible: layer.node.visible, blendMode: layer.node.blendMode || 'normal',
-				groupPath: layer.groupPath, groupIds: layer.groupIds, support: layer.node.support,
+				groupPath: layer.groupPath, groupIds: layer.groupIds, support: layer.node.support, rasterMask,
 			});
 		}
 		for (let effectIndex = 0; effectIndex < layer.effects.length; effectIndex++) {
@@ -1695,6 +1735,10 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		adjustment: asset.adjustment,
 		parentId: asset.parentId,
 		clipped: asset.clipped,
+		rasterMask: asset.rasterMask ? {
+			data: asset.rasterMask.data, width: asset.rasterMask.width, height: asset.rasterMask.height,
+			channels: asset.rasterMask.channels, typeMax: asset.rasterMask.typeMax, offsetX: asset.rasterMask.x, offsetY: asset.rasterMask.y,
+		} : undefined,
 	}));
 	const finish = (rendered: ReturnType<CompositeLayers>): DecodedLayeredPreview => {
 		const reconstructed = new Uint8Array(width * height * 4);

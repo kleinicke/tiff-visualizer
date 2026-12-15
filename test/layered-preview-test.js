@@ -462,6 +462,45 @@ async function main() {
 		assert.ok(decoded.document.warnings.some(warning => warning.includes('8-bit sRGB')), `${label} warns`);
 	}
 	assert.throws(() => decodeLayeredPreview('xcf', asArrayBuffer(highPrecisionXcf(7, 999, 4, (v, at, x) => v.setFloat32(at, x)))), /Invalid XCF precision 999/);
+	// Layer masks: decoded when PROP_APPLY_MASK is set, in the image precision.
+	const maskedXcf = (apply, precision = 150, bytes = 1, encode = (v, at, x) => v.setUint8(at, Math.round(x * 255))) => {
+		const chunks = [], u32 = value => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, value); return b; };
+		let size = 0; const patches = [];
+		const push = (...parts) => { const at = size; for (const part of parts) { chunks.push(part); size += part.length; } return at; };
+		const pointer = () => { const slot = push(u32(0)); return target => patches.push([slot, target]); };
+		const samples = (values) => { const tile = new Uint8Array(values.length * bytes); values.forEach((value, index) => encode(new DataView(tile.buffer), index * bytes, value)); return tile; };
+		push(strToU8('gimp xcf v007\0'), u32(2), u32(1), u32(0), u32(precision), u32(17), u32(1), new Uint8Array([0]), u32(0), u32(0));
+		const layerPointer = pointer(); push(u32(0), u32(0));
+		const name = strToU8('Masked\0');
+		layerPointer(push(u32(2), u32(1), u32(1), u32(name.length), name, u32(11), u32(4), u32(apply ? 1 : 0), u32(0), u32(0)));
+		const hierarchyPointer = pointer(), maskPointer = pointer(); push(u32(0));
+		hierarchyPointer(push(u32(2), u32(1), u32(4 * bytes)));
+		const levelPointer = pointer(); push(u32(0));
+		levelPointer(push(u32(2), u32(1)));
+		const tilePointer = pointer(); push(u32(0));
+		tilePointer(push(samples([1, 0, 0, 1, 0, 0, 1, 1])));
+		const maskName = strToU8('Mask\0');
+		maskPointer(push(u32(2), u32(1), u32(maskName.length), maskName, u32(0), u32(0)));
+		const maskHierarchy = pointer(); maskHierarchy(push(u32(2), u32(1), u32(bytes)));
+		const maskLevel = pointer(); push(u32(0)); maskLevel(push(u32(2), u32(1)));
+		const maskTile = pointer(); push(u32(0)); maskTile(push(samples([0.5, 1])));
+		const out = new Uint8Array(size); let at = 0; for (const chunk of chunks) { out.set(chunk, at); at += chunk.length; }
+		const view = new DataView(out.buffer); for (const [slot, target] of patches) { view.setUint32(slot, target); }
+		return out;
+	};
+	const appliedMask = decodeLayeredPreview('xcf', asArrayBuffer(maskedXcf(true)));
+	const masked = appliedMask.layerAssets.find(asset => asset.name === 'Masked');
+	assert.deepStrictEqual(Array.from(masked.rasterMask.data), [128, 255], 'mask samples per layer pixel');
+	assert.deepStrictEqual([masked.rasterMask.x, masked.rasterMask.y, masked.rasterMask.width, masked.rasterMask.height], [0, 0, 2, 1]);
+	assert.strictEqual(masked.support, 'native');
+	assert.deepStrictEqual(Array.from(appliedMask.data.slice(0, 8)), [255, 0, 0, 128, 0, 0, 255, 255], 'the preview applies the mask');
+	assert.ok(!appliedMask.document.warnings.some(warning => /mask/i.test(warning)));
+	const unappliedMask = decodeLayeredPreview('xcf', asArrayBuffer(maskedXcf(false)));
+	assert.strictEqual(unappliedMask.layerAssets.find(asset => asset.name === 'Masked').rasterMask, undefined, 'a disabled mask has no effect');
+	assert.deepStrictEqual(Array.from(unappliedMask.data.slice(0, 4)), [255, 0, 0, 255]);
+	// A linear float mask is coverage: 0.5 stays 0.5 rather than being sRGB-encoded.
+	const floatMask = decodeLayeredPreview('xcf', asArrayBuffer(maskedXcf(true, 600, 4, (v, at, x) => v.setFloat32(at, x))));
+	assert.deepStrictEqual(Array.from(floatMask.layerAssets.find(asset => asset.name === 'Masked').rasterMask.data), [128, 255]);
 	// GIMP 2.10+ layer modes keep their blend; only hard-edged Normal is exact.
 	const modernXcf = (mode, alpha) => {
 		const bytes = writeLayerStackAsXcf([
