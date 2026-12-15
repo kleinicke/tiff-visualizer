@@ -192,50 +192,45 @@ fn otsu(counts: &[i32; HISTOGRAM_BINS]) -> i32 {
     best
 }
 
-/// Ridler-Calvard iterative isodata, as used by ImageJ's "Default".
+/// Ridler-Calvard iterative isodata in ImageJ's "Default" variant
+/// (Auto_Threshold's IJDefault): move the split up from the first occupied
+/// bin until it passes the midpoint of the two class means.
 fn iso_data(counts: &[i32; HISTOGRAM_BINS]) -> i32 {
-    let mut t: i32 = 0;
-    for (i, &count) in counts.iter().enumerate() {
-        if count > 0 {
-            t = i as i32;
+    let last_bin = HISTOGRAM_BINS - 1;
+    let mut min = 0usize;
+    while counts[min] == 0 && min < last_bin {
+        min += 1;
+    }
+    let mut max = last_bin;
+    while counts[max] == 0 && max > 0 {
+        max -= 1;
+    }
+    if counts[min] == 0 {
+        return -1;
+    }
+    if min >= max {
+        return (HISTOGRAM_BINS / 2) as i32;
+    }
+    let mut moving = min;
+    let mut result;
+    loop {
+        let (mut sum1, mut sum2, mut sum3, mut sum4) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for (i, &count) in counts.iter().enumerate().take(moving + 1).skip(min) {
+            sum1 += i as f64 * count as f64;
+            sum2 += count as f64;
+        }
+        for (i, &count) in counts.iter().enumerate().take(max + 1).skip(moving + 1) {
+            sum3 += i as f64 * count as f64;
+            sum4 += count as f64;
+        }
+        result = (sum1 / sum2 + sum3 / sum4) / 2.0;
+        moving += 1;
+        if !((moving + 1) as f64 <= result && moving < max - 1) {
             break;
         }
     }
-    let mut previous: i32 = -1;
-    let mut guard = 0;
-    let mut threshold: i32 = (HISTOGRAM_BINS / 2) as i32;
-    while threshold != previous && guard < 1000 {
-        guard += 1;
-        previous = threshold;
-        let mut sum_below: f64 = 0.0;
-        let mut count_below: i64 = 0;
-        let mut sum_above: f64 = 0.0;
-        let mut count_above: i64 = 0;
-        for (i, &count) in counts
-            .iter()
-            .enumerate()
-            .take((threshold.max(0) as usize).min(HISTOGRAM_BINS - 1) + 1)
-        {
-            sum_below += (i as f64) * count as f64;
-            count_below += count as i64;
-        }
-        let start = (threshold + 1).max(0) as usize;
-        for (i, &count) in counts.iter().enumerate().skip(start) {
-            sum_above += (i as f64) * count as f64;
-            count_above += count as i64;
-        }
-        if count_below == 0 || count_above == 0 {
-            break;
-        }
-        let mean_below = sum_below / count_below as f64;
-        let mean_above = sum_above / count_above as f64;
-        threshold = ((mean_below + mean_above) / 2.0).round() as i32;
-    }
-    if threshold < t {
-        t
-    } else {
-        threshold
-    }
+    // Java's Math.round.
+    (result + 0.5).floor() as i32
 }
 
 /// Li & Tam: iterative minimum cross-entropy.
@@ -252,6 +247,7 @@ fn li(counts: &[i32; HISTOGRAM_BINS]) -> i32 {
 
     let mut new_threshold = mean;
     let mut old_threshold: f64;
+    let mut last_split: i32;
     let mut guard = 0;
     loop {
         old_threshold = new_threshold;
@@ -264,6 +260,7 @@ fn li(counts: &[i32; HISTOGRAM_BINS]) -> i32 {
             t as i64
         };
         let t_idx = t_idx as usize;
+        last_split = t_idx as i32;
 
         let mut sum_back: f64 = 0.0;
         let mut count_back: i64 = 0;
@@ -288,18 +285,23 @@ fn li(counts: &[i32; HISTOGRAM_BINS]) -> i32 {
         } else {
             0.0
         };
-        let a = if mean_back > 0.0 { mean_back } else { 1e-9 };
-        let b = if mean_fore > 0.0 { mean_fore } else { 1e-9 };
-        new_threshold = (b - a) / (b.ln() - a.ln());
-        if !new_threshold.is_finite() {
-            break;
-        }
+        // An empty or all-zero class has ln(0) = -inf, which ImageJ lets
+        // through: the estimate goes to 0, or NaN, which its int cast reads as 0.
+        let estimate = (mean_back - mean_fore) / (mean_back.ln() - mean_fore.ln());
+        let estimate = if estimate.is_nan() { 0.0 } else { estimate };
+        // ImageJ keeps the estimate as a whole number, rounded half away from zero.
+        new_threshold = if estimate < -f64::EPSILON {
+            (estimate - 0.5).trunc()
+        } else {
+            (estimate + 0.5).trunc()
+        };
         guard += 1;
         if (new_threshold - old_threshold).abs() <= 0.5 || guard >= 1000 {
             break;
         }
     }
-    new_threshold.floor() as i32
+    // ImageJ returns the split the last pass measured, not the next estimate.
+    last_split
 }
 
 /// Zack's triangle method: farthest point from the peak-to-tail chord.
@@ -402,71 +404,58 @@ fn yen(counts: &[i32; HISTOGRAM_BINS]) -> i32 {
     best
 }
 
-/// Huang & Wang fuzzy-membership minimisation.
+/// Huang & Wang fuzzy-membership minimisation (Shannon entropy), as in
+/// ImageJ's Auto_Threshold.
 fn huang(counts: &[i32; HISTOGRAM_BINS]) -> i32 {
-    let mut first = 0usize;
-    while first < HISTOGRAM_BINS && counts[first] == 0 {
-        first += 1;
-    }
-    let mut last = HISTOGRAM_BINS - 1;
-    while last > first && counts[last] == 0 {
-        last -= 1;
-    }
+    let Some(first) = counts.iter().position(|&count| count != 0) else {
+        return -1;
+    };
+    let last = counts
+        .iter()
+        .rposition(|&count| count != 0)
+        .unwrap_or(first);
     if first == last {
         return first as i32;
     }
-    if first >= HISTOGRAM_BINS {
-        return -1;
+    let term = 1.0 / (last - first) as f64;
+    // Mean of each class for every split: below-or-at and above.
+    let mut mu_0 = [0f64; HISTOGRAM_BINS];
+    let (mut sum, mut num) = (0.0f64, 0.0f64);
+    for i in first..HISTOGRAM_BINS {
+        sum += i as f64 * counts[i] as f64;
+        num += counts[i] as f64;
+        mu_0[i] = sum / num;
     }
-
-    let mut cumulative = [0f64; HISTOGRAM_BINS];
-    let mut weighted = [0f64; HISTOGRAM_BINS];
-    cumulative[first] = counts[first] as f64;
-    weighted[first] = first as f64 * counts[first] as f64;
-    for i in first.max(1)..=last {
-        cumulative[i] = cumulative[i - 1] + counts[i] as f64;
-        weighted[i] = weighted[i - 1] + i as f64 * counts[i] as f64;
+    let mut mu_1 = [0f64; HISTOGRAM_BINS];
+    let (mut sum, mut num) = (0.0f64, 0.0f64);
+    for i in (1..=last).rev() {
+        sum += i as f64 * counts[i] as f64;
+        num += counts[i] as f64;
+        mu_1[i - 1] = sum / num;
     }
-
-    let c = (last - first) as f64;
-    let c = if c == 0.0 { 1.0 } else { c };
-    let mut membership_cost = [0f64; HISTOGRAM_BINS];
-    for (i, cost) in membership_cost.iter_mut().enumerate() {
-        let membership = 1.0 / (1.0 + (i as f64).abs() / c);
-        *cost = -membership * membership.ln() - (1.0 - membership) * (1.0 - membership).ln();
-    }
-
-    let mut best = first;
-    let mut best_entropy = f64::INFINITY;
-    for t in first..=last {
+    let cost = |i: usize, mean: f64| -> f64 {
+        let mu = 1.0 / (1.0 + term * (i as f64 - mean).abs());
+        if !(1e-6..=0.999999).contains(&mu) {
+            0.0
+        } else {
+            -mu * mu.ln() - (1.0 - mu) * (1.0 - mu).ln()
+        }
+    };
+    let mut threshold = -1;
+    let mut min_entropy = f64::MAX;
+    for t in 0..HISTOGRAM_BINS {
         let mut entropy = 0.0;
-        let mean_low = if cumulative[t] > 0.0 {
-            (weighted[t] / cumulative[t]).round()
-        } else {
-            0.0
-        };
-        for (i, &count) in counts.iter().enumerate().take(t + 1).skip(first) {
-            let idx = ((i as f64 - mean_low).abs()) as usize;
-            let idx = idx.min(HISTOGRAM_BINS - 1);
-            entropy += membership_cost[idx] * count as f64;
+        for (i, &count) in counts.iter().enumerate() {
+            if count != 0 {
+                entropy += count as f64 * cost(i, if i <= t { mu_0[t] } else { mu_1[t] });
+            }
         }
-        let high_count = cumulative[last] - cumulative[t];
-        let mean_high = if high_count > 0.0 {
-            ((weighted[last] - weighted[t]) / high_count).round()
-        } else {
-            0.0
-        };
-        for (i, &count) in counts.iter().enumerate().take(last + 1).skip(t + 1) {
-            let idx = ((i as f64 - mean_high).abs()) as usize;
-            let idx = idx.min(HISTOGRAM_BINS - 1);
-            entropy += membership_cost[idx] * count as f64;
-        }
-        if entropy < best_entropy {
-            best_entropy = entropy;
-            best = t;
+        if entropy < min_entropy {
+            min_entropy = entropy;
+            threshold = t as i32;
         }
     }
-    best as i32
+    threshold
 }
 
 /// Kapur, Sahoo & Wong maximum entropy.
@@ -591,65 +580,51 @@ fn percentile(counts: &[i32; HISTOGRAM_BINS]) -> i32 {
     best
 }
 
-/// Shanbhag's information-measure threshold.
+/// Shanbhag's information-measure threshold, as in ImageJ's Auto_Threshold.
 fn shanbhag(counts: &[i32; HISTOGRAM_BINS]) -> i32 {
     let n = total_of(counts);
     if n == 0 {
         return -1;
     }
-    let mut p = [0f64; HISTOGRAM_BINS];
-    for i in 0..HISTOGRAM_BINS {
-        p[i] = counts[i] as f64 / n as f64;
-    }
-    let mut cumulative = [0f64; HISTOGRAM_BINS];
-    cumulative[0] = p[0];
+    let p: [f64; HISTOGRAM_BINS] = std::array::from_fn(|i| counts[i] as f64 / n as f64);
+    let mut p1 = [0f64; HISTOGRAM_BINS];
+    let mut p2 = [0f64; HISTOGRAM_BINS];
+    p1[0] = p[0];
+    p2[0] = 1.0 - p1[0];
     for i in 1..HISTOGRAM_BINS {
-        cumulative[i] = cumulative[i - 1] + p[i];
+        p1[i] = p1[i - 1] + p[i];
+        p2[i] = 1.0 - p1[i];
     }
+    let first = (0..HISTOGRAM_BINS)
+        .find(|&i| p1[i].abs() >= f64::EPSILON)
+        .unwrap_or(0);
+    let last = (first..HISTOGRAM_BINS)
+        .rev()
+        .find(|&i| p2[i].abs() >= f64::EPSILON)
+        .unwrap_or(HISTOGRAM_BINS - 1);
 
-    let mut best: i32 = -1;
-    let mut best_distance = f64::INFINITY;
-    for t in 0..HISTOGRAM_BINS {
-        let p_background = cumulative[t];
-        let p_foreground = 1.0 - p_background;
-        if p_background <= 0.0 || p_foreground <= 0.0 {
-            continue;
+    let mut threshold = -1;
+    let mut min_entropy = f64::MAX;
+    for t in first..=last {
+        let term = 0.5 / p1[t];
+        let mut background = 0.0;
+        for i in 1..=t {
+            background -= p[i] * (1.0 - term * p1[i - 1]).ln();
         }
-
-        let mut background_term = 0.0;
-        let mut running = 1.0;
-        let mut i = 1usize;
-        while i <= t {
-            let idx = t - i + 1;
-            running *= (p_background - p[idx]) / p_background;
-            if running <= 0.0 || running.is_nan() {
-                break;
-            }
-            background_term -= p[i] * running.ln();
-            i += 1;
+        background *= term;
+        let term = 0.5 / p2[t];
+        let mut object = 0.0;
+        for i in t + 1..HISTOGRAM_BINS {
+            object -= p[i] * (1.0 - term * p2[i]).ln();
         }
-        background_term /= p_background;
-
-        let mut foreground_term = 0.0;
-        running = 1.0;
-        let mut j = 1usize;
-        while t + j < HISTOGRAM_BINS {
-            running *= (p_foreground - p[t + j]) / p_foreground;
-            if running <= 0.0 || running.is_nan() {
-                break;
-            }
-            foreground_term -= p[t + j] * running.ln();
-            j += 1;
-        }
-        foreground_term /= p_foreground;
-
-        let distance = (background_term - foreground_term).abs();
-        if distance < best_distance {
-            best_distance = distance;
-            best = t as i32;
+        object *= term;
+        let entropy = (background - object).abs();
+        if entropy < min_entropy {
+            min_entropy = entropy;
+            threshold = t as i32;
         }
     }
-    best
+    threshold
 }
 
 /// Smooth the histogram until it has exactly two local maxima.
@@ -665,19 +640,56 @@ fn smooth_to_bimodal(counts: &[i32; HISTOGRAM_BINS]) -> Option<[f64; HISTOGRAM_B
                 peaks += 1;
             }
         }
-        if peaks <= 2 {
-            return if peaks == 2 { Some(smoothed) } else { None };
+        if peaks == 2 {
+            return Some(smoothed);
         }
+        // ImageJ keeps smoothing whatever the count, and a flat-topped
+        // histogram has no strict peak until it is smoothed. Smoothing never
+        // adds a mode, though, so stop once one remains, counting plateaus
+        // and the zeros outside the histogram.
+        if peaks < 2 && plateau_modes(&smoothed) < 2 {
+            return None;
+        }
+        // Three-point running mean, zero outside the histogram, as ImageJ.
         let mut next = [0f64; HISTOGRAM_BINS];
         for i in 0..HISTOGRAM_BINS {
-            let a = smoothed[if i == 0 { 0 } else { i - 1 }];
+            let a = if i == 0 { 0.0 } else { smoothed[i - 1] };
             let b = smoothed[i];
-            let c = smoothed[(i + 1).min(HISTOGRAM_BINS - 1)];
+            let c = if i + 1 < HISTOGRAM_BINS {
+                smoothed[i + 1]
+            } else {
+                0.0
+            };
             next[i] = (a + b + c) / 3.0;
         }
         smoothed = next;
     }
     None
+}
+
+/// Local maxima of the histogram padded with zeros, a run of equal values
+/// counting once.
+fn plateau_modes(values: &[f64; HISTOGRAM_BINS]) -> usize {
+    let mut modes = 0;
+    let mut left = 0.0;
+    let mut i = 0;
+    while i < HISTOGRAM_BINS {
+        let mut end = i;
+        while end + 1 < HISTOGRAM_BINS && values[end + 1] == values[i] {
+            end += 1;
+        }
+        let right = if end + 1 < HISTOGRAM_BINS {
+            values[end + 1]
+        } else {
+            0.0
+        };
+        if values[i] > left && values[i] > right {
+            modes += 1;
+        }
+        left = values[i];
+        i = end + 1;
+    }
+    modes
 }
 
 /// Prewitt & Mendelsohn minimum: the valley between the two smoothed peaks.
@@ -686,7 +698,9 @@ fn minimum(counts: &[i32; HISTOGRAM_BINS]) -> i32 {
         Some(s) => s,
         None => return -1,
     };
-    for i in 1..HISTOGRAM_BINS - 1 {
+    // ImageJ looks for the valley only below the last occupied bin.
+    let last = counts.iter().rposition(|&count| count > 0).unwrap_or(0);
+    for i in 1..last {
         if smoothed[i - 1] > smoothed[i] && smoothed[i + 1] >= smoothed[i] {
             return i as i32;
         }
@@ -1329,6 +1343,42 @@ mod tests {
             *count = 10;
         }
         counts
+    }
+
+    /// Expected bins come from a line-by-line port of ImageJ's
+    /// Auto_Threshold, which every method here is documented to follow.
+    #[test]
+    fn methods_match_imagej_auto_threshold() {
+        let bimodal = bimodal_counts();
+        let mut expo = [0i32; HISTOGRAM_BINS];
+        for (i, count) in expo.iter_mut().enumerate().skip(5) {
+            *count = (10000.0 * (-((i as f64) - 5.0) / 30.0).exp()) as i32;
+        }
+        let cases: [(&str, i32, i32); 10] = [
+            ("huang", 49, 31),
+            ("shanbhag", 202, 71),
+            ("isodata", 126, 50),
+            ("li", 91, 37),
+            ("minimum", 79, -1),
+            ("intermodes", 126, -1),
+            ("maxEntropy", 202, 127),
+            ("moments", 200, 60),
+            ("percentile", 202, 25),
+            ("mean", 131, 34),
+        ];
+        for (method, on_bimodal, on_expo) in cases {
+            assert_eq!(
+                auto_threshold_bin(&bimodal, method),
+                on_bimodal,
+                "{method} on two flat plateaus"
+            );
+            assert_eq!(
+                auto_threshold_bin(&expo, method),
+                on_expo,
+                "{method} on an exponential tail"
+            );
+        }
+        assert_eq!(auto_threshold_bin(&[0; HISTOGRAM_BINS], "isodata"), -1);
     }
 
     #[test]

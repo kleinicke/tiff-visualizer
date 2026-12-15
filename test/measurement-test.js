@@ -1262,7 +1262,12 @@ async function main() {
 		assert.strictEqual(calibration.imageJUnit('ImageJ=1.54f\nunit=pixel\n'), null);
 		assert.strictEqual(calibration.imageJUnit('unit=\\u00B5m'), null, 'only ImageJ descriptions are read');
 		assert.strictEqual(calibration.calibrationFromTiffTags({ t282: 4, t283: 4, t296: 1, t270: 'ImageJ=1.54f\n' }), null);
-		assert.strictEqual(calibration.calibrationFromTiffTags({ t282: 1, t283: 1, t296: 1, t270: description }), null, 'a 1x1 resolution says nothing');
+		assert.strictEqual(calibration.calibrationFromTiffTags({ t282: 1, t283: 1, t296: 2 }), null, 'a 1x1 inch resolution says nothing');
+		// ImageJ writes unit= only for a calibrated image: 1 pixel per µm is a scale.
+		assert.strictEqual(calibration.calibrationFromTiffTags({ t282: 1, t283: 1, t296: 1, t270: description }).pixelWidth, 1);
+		assert.strictEqual(calibration.calibrationFromTiffTags({ t282: 4, t283: 2, t296: 1, t270: `${description}yunit=nm\n` }), null,
+			'a different vertical unit cannot share one unit field');
+		assert.strictEqual(calibration.calibrationFromTiffTags({ t282: 4, t283: 2, t296: 1, t270: `${description}yunit=\\u00B5m\n` }).pixelHeight, 0.5);
 		close(calibration.calibrationFromTiffTags({ t282: 4, t283: 4, t296: 3, t270: description }).pixelWidth, 0.25, 1e-12, 'cm still wins when declared');
 		assert.strictEqual(calibration.calibrationFromTiffTags({ t282: 4, t283: 4, t296: 3, t270: description }).unit, 'cm');
 		const fromList = calibration.calibrationFromTagList([
@@ -1303,6 +1308,13 @@ async function main() {
 			physicalSizeX: 1, physicalSizeY: 1, physicalSizeXUnit: 'µm', physicalSizeYUnit: 'nm',
 		});
 		assert.strictEqual(result, null);
+		const zInNm = calibration.calibrationFromOme({
+			physicalSizeX: 0.1, physicalSizeY: 0.1, physicalSizeZ: 300, physicalSizeXUnit: 'µm', physicalSizeZUnit: 'nm',
+		});
+		assert.strictEqual(zInNm.pixelDepth, undefined, 'a 300 nm step was reported as 300 µm');
+		assert.strictEqual(calibration.calibrationFromOme({
+			physicalSizeX: 0.1, physicalSizeY: 0.1, physicalSizeZ: 0.3, physicalSizeXUnit: 'µm',
+		}).pixelDepth, 0.3);
 	});
 
 	await test('a known distance sets the scale', () => {
