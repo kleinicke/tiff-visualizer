@@ -13,6 +13,7 @@
  *   ITER=6 ONLY=5120 node scripts/benchmark-no-gpu.mjs
  *   RENDERER=default node scripts/benchmark-no-gpu.mjs   # whatever the machine has
  *   AUTOMATED=1 node scripts/benchmark-no-gpu.mjs        # keep WebGL on the software rasterizer
+ *   node scripts/benchmark-no-gpu.mjs --fixtures         # only generate the corpus, print its folder
  *
  * Per file it reports
  *   first pixel  the viewer's own `visible` time: file chosen -> image painted
@@ -44,7 +45,8 @@ const iterations = Math.max(2, Number(process.env.ITER || 4));
 const renderer = process.env.RENDERER || 'software';
 const only = String(process.env.ONLY || '').split(',').map(v => v.trim()).filter(Boolean);
 const port = Number(process.env.PORT || 4375);
-const fixtureDir = process.env.NO_GPU_FIXTURES || path.join(root, 'test-results', 'no-gpu-fixtures');
+// Not under test-results/: Playwright empties that folder on every test run.
+const fixtureDir = process.env.NO_GPU_FIXTURES || path.join(os.tmpdir(), 'tiff-no-gpu-fixtures');
 const resultFile = process.env.RESULT || path.join(root, 'test-results', 'benchmark-no-gpu-result.json');
 const GESTURE_STEPS = Number(process.env.STEPS || 40);
 
@@ -305,10 +307,16 @@ function summarize(entry, runs) {
 }
 
 async function main() {
+  if (process.argv.includes('--fixtures')) {
+    // Generate the corpus and print where it is, for benchmark-vscode.mjs.
+    corpusFiles();
+    console.log(fixtureDir);
+    return;
+  }
   if (!fs.existsSync(path.join(root, 'web-dist', 'index.html'))) {
     throw new Error('No web-dist/. Run `npm run web:build` first.');
   }
-  const requested = process.argv.slice(2);
+  const requested = process.argv.slice(2).filter(argument => !argument.startsWith('--'));
   let entries = requested.length
     ? requested.map(file => ({ name: path.basename(file), group: 'custom', file: path.resolve(file) }))
     : corpusFiles();

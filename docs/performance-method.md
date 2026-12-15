@@ -245,7 +245,7 @@ the viewer draws on the CPU) or draws WebGL with SwiftShader, a CPU rasterizer
 
 ```sh
 npm run web:build && npm run benchmark:no-gpu
-VSCODE_ARGS="--enable-unsafe-swiftshader" BENCH_DIR=test-results/no-gpu-fixtures npm run benchmark:vscode
+VSCODE_ARGS="--enable-unsafe-swiftshader" BENCH_DIR="$(node scripts/benchmark-no-gpu.mjs --fixtures | tail -1)" npm run benchmark:vscode
 ```
 
 `benchmark:no-gpu` forces software rendering, so it measures the same
