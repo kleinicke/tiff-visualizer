@@ -749,6 +749,7 @@
     "benchmark:accelerators:software": "npm run compile:quick && playwright test test/playwright/accelerator-speed.spec.ts --workers=1",
     "benchmark:decoders:ab": "node scripts/benchmark-decoders-head-to-head.mjs",
     "benchmark:vscode": "node scripts/benchmark-vscode.mjs",
+    "benchmark:no-gpu": "node scripts/benchmark-no-gpu.mjs",
     "benchmark:vscode:ab": "node scripts/benchmark-vscode-head-to-head.mjs",
     "benchmark:corpus": "node scripts/benchmark-corpus.mjs",
     "compare:wasm": "node scripts/compare-wasm-builds.mjs",

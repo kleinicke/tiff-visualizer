@@ -27,16 +27,28 @@ function asArrayBuffer(bytes) {
 	return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 }
 
-function kraPaintDevice(pixelSize, pixels) {
+/**
+ * A one-tile Krita paint device. Like KisTileCompressor2: an uncompressed tile
+ * (flag 0) is the interleaved pixels, an LZF tile (flag 1) compresses the
+ * byte planes (here as LZF literal runs).
+ */
+function kraPaintDevice(pixelSize, pixels, lzf = false) {
 	const pixelCount = 64 * 64;
 	const tile = new Uint8Array(pixelCount * pixelSize);
-	// Krita's raw and compressed tile payloads are both channel-major.
-	for (let source = 0; source < pixels.length; source++) {
-		const pixel = Math.floor(source / pixelSize), channel = source % pixelSize;
-		tile[channel * pixelCount + pixel] = pixels[source];
+	if (!lzf) {
+		tile.set(pixels);
+		const header = Buffer.from(`VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE ${pixelSize}\nDATA 1\n0,0,LZF,${tile.length + 1}\n`);
+		return Buffer.concat([header, Buffer.from([0]), Buffer.from(tile)]);
 	}
-	const header = Buffer.from(`VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE ${pixelSize}\nDATA 1\n0,0,LZF,${tile.length + 1}\n`);
-	return Buffer.concat([header, Buffer.from([0]), Buffer.from(tile)]);
+	for (let source = 0; source < pixels.length; source++) {
+		const pixel = Math.floor(source / pixelSize), byte = source % pixelSize;
+		tile[byte * pixelCount + pixel] = pixels[source];
+	}
+	const runs = [];
+	for (let at = 0; at < tile.length; at += 32) { const run = tile.subarray(at, Math.min(tile.length, at + 32)); runs.push(Buffer.from([run.length - 1]), Buffer.from(run)); }
+	const body = Buffer.concat(runs);
+	const header = Buffer.from(`VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE ${pixelSize}\nDATA 1\n0,0,LZF,${body.length + 1}\n`);
+	return Buffer.concat([header, Buffer.from([1]), body]);
 }
 
 function buildMinimalXcf(compression = 0) {
@@ -256,6 +268,32 @@ async function main() {
 	const kritaDeepInherit = kraKritaIds('<layer name="Top" nodetype="paintlayer" filename="top" opacity="255" visible="1" compositeop="normal" channelflags="1110"/><layer name="Mid" nodetype="paintlayer" filename="mid" opacity="255" visible="1" compositeop="normal"/><layer name="Base" nodetype="paintlayer" filename="base" opacity="255" visible="1" compositeop="normal"/>');
 	assert.strictEqual(kritaDeepInherit.layerAssets[0].support, 'approximate', 'inherit alpha over two layers is not a PSD clip');
 	assert.ok(kritaDeepInherit.document.warnings.some(warning => /inherits alpha/.test(warning)));
+	// Pixel layouts from Krita's sources: LZF tiles hold byte planes, raw tiles
+	// interleaved pixels; U8/U16 RGB is BGRA, float RGB is RGBA, little-endian.
+	const kraDeep = (colorSpace, pixelSize, pixel, lzf) => decodeLayeredPreview('kra', asArrayBuffer(zipSync({
+		'mimetype': strToU8('application/x-krita'),
+		'mergedimage.png': png,
+		'maindoc.xml': strToU8(`<DOC><IMAGE name="Deep" colorspacename="RGBA" width="2" height="1"><layers><layer name="Top" nodetype="paintlayer" filename="top" opacity="255" visible="1" compositeop="normal" colorspacename="${colorSpace}"/></layers></IMAGE></DOC>`),
+		'Deep/layers/top': kraPaintDevice(pixelSize, pixel, lzf),
+	})));
+	const le = (type, values) => { const out = new Uint8Array(values.length * (type === 'u16' ? 2 : 4)), view = new DataView(out.buffer); values.forEach((v, i) => type === 'u16' ? view.setUint16(i * 2, v, true) : view.setFloat32(i * 4, v, true)); return Array.from(out); };
+	for (const lzf of [false, true]) {
+		const u8 = kraDeep('RGBA', 4, [30, 20, 10, 255, 1, 2, 3, 4], lzf).layerAssets[0];
+		assert.deepStrictEqual(Array.from(u8.data.slice(0, 8)), [10, 20, 30, 255, 3, 2, 1, 4], `RGBA ${lzf ? 'LZF' : 'raw'}`);
+		assert.strictEqual(u8.support, 'native');
+		const u16 = kraDeep('RGBA16', 8, le('u16', [0, 32896, 65535, 65535, 65535, 0, 0, 32896]), lzf);
+		assert.deepStrictEqual(Array.from(u16.layerAssets[0].data.slice(0, 8)), [255, 128, 0, 255, 0, 0, 255, 128], `RGBA16 ${lzf ? 'LZF' : 'raw'}`);
+		assert.strictEqual(u16.layerAssets[0].support, 'approximate');
+		assert.ok(u16.document.warnings.some(warning => warning.includes('RGBA16 layers are shown')));
+		const f32 = kraDeep('RGBAF32', 16, le('f32', [1, 0.5, 0, 0.5, 0, 0, 1, 1]), lzf).layerAssets[0];
+		assert.deepStrictEqual(Array.from(f32.data.slice(0, 8)), [255, 188, 0, 128, 0, 0, 255, 255], `RGBAF32 ${lzf ? 'LZF' : 'raw'}`);
+		const grayA = kraDeep('GRAYA', 2, [100, 200, 7, 255], lzf).layerAssets[0];
+		assert.deepStrictEqual(Array.from(grayA.data.slice(0, 8)), [100, 100, 100, 200, 7, 7, 7, 255], `GRAYA ${lzf ? 'LZF' : 'raw'}`);
+		assert.strictEqual(grayA.support, 'native');
+	}
+	const cmyk = kraDeep('CMYKA', 5, [0, 0, 0, 0, 255], false);
+	assert.strictEqual(cmyk.layerAssets.length, 0);
+	assert.ok(cmyk.document.warnings.some(warning => warning.includes('CMYKA is not supported')));
 	const kritaDodge = kraKritaIds('<layer name="Top" nodetype="paintlayer" filename="top" opacity="255" visible="1" compositeop="dodge"/><layer name="Base" nodetype="paintlayer" filename="base" opacity="255" visible="1" compositeop="normal"/>');
 	assert.strictEqual(kritaDodge.layerAssets[0].support, 'approximate');
 	assert.ok(kritaDodge.document.warnings.some(warning => warning.includes("Krita's dodge")), 'unsupported Krita modes warn');

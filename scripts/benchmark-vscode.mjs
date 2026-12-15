@@ -13,6 +13,15 @@
  *   BENCH_DIR=/path/to/files node scripts/benchmark-vscode.mjs
  *   BATCH=7 node scripts/benchmark-vscode.mjs             # whole corpus, 7 files per window
  *
+ * Without a GPU (cloud machine, VM, remote desktop) Electron has no WebGL at
+ * all, or draws it with a software rasterizer when started with
+ * --enable-unsafe-swiftshader. VSCODE_ARGS passes such switches to the window
+ * and VSCODE_EXECUTABLE=<path> uses an installed VS Code instead of downloading
+ * one (on Linux without a display, run under `xvfb-run -a`):
+ *   VSCODE_ARGS="--enable-unsafe-swiftshader" BENCH_DIR=test-results/no-gpu-fixtures \
+ *     node scripts/benchmark-vscode.mjs
+ * See scripts/benchmark-no-gpu.mjs for the standalone viewer and frame times.
+ *
  * Use BATCH for anything longer than a few minutes: a window that has been
  * open that long gets throttled (every file then reports ~0.7 s, small WebPs
  * ~1.7 s), and its numbers are worthless. Each batch is a fresh window. Keep
@@ -38,6 +47,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const benchDir = process.env.BENCH_DIR
 	|| path.join(process.env.TIFF_TEST_DATA || '/Users/florian/Projects/cursor/test_data', 'benchmark');
 const iterations = Math.max(1, Number(process.env.ITER || 3));
+// Read before main() clears the parent VS Code's `VSCODE_*` variables.
+const installedExecutable = process.env.VSCODE_EXECUTABLE || '';
+const extraArgs = String(process.env.VSCODE_ARGS || '').split(/\s+/).filter(Boolean);
 const only = String(process.env.ONLY || '').split(',').map(v => v.trim()).filter(Boolean);
 
 function median(values) {
@@ -86,7 +98,7 @@ async function main() {
 	);
 	for (const key of Object.keys(parentVsCode)) delete process.env[key];
 
-	let executable = await downloadAndUnzipVSCode();
+	let executable = installedExecutable || await downloadAndUnzipVSCode();
 	if (!fs.existsSync(executable)) {
 		// @vscode/test-electron expects an `Electron` binary; current VS Code
 		// builds ship it as `Code`.
@@ -122,7 +134,7 @@ async function main() {
 				vscodeExecutablePath: executable,
 				extensionDevelopmentPath: root,
 				extensionTestsPath: path.join(root, 'test/vscode-performance/runner.cjs'),
-				launchArgs: [stage, `--user-data-dir=${userData}`, '--disable-workspace-trust', '--skip-welcome'],
+				launchArgs: [stage, `--user-data-dir=${userData}`, '--disable-workspace-trust', '--skip-welcome', ...extraArgs],
 			});
 			results.push(...JSON.parse(fs.readFileSync(resultFile, 'utf8')).results);
 		}

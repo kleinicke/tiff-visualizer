@@ -526,7 +526,43 @@ function readAsciiLine(bytes: Uint8Array, state: { offset: number }): string {
 	return line;
 }
 
-function decodeKraPaintDevice(bytes: Uint8Array, width: number, height: number, expectedPixelSize: 1 | 4, defaultPixel?: Uint8Array): Uint8Array {
+/**
+ * How a Krita colour space stores a pixel. `order` lists the sample index of
+ * R, G, B and A (or gray and alpha). U8/U16 RGB is BGRA, float RGB is RGBA;
+ * samples are little-endian. Float spaces default to a linear profile.
+ */
+interface KraPixelFormat { id: string; bytes: 1 | 2 | 4; float: boolean; order: number[]; linear: boolean }
+
+const KRA_PIXEL_FORMATS: Record<string, KraPixelFormat> = {
+	RGBA: { id: 'RGBA', bytes: 1, float: false, order: [2, 1, 0, 3], linear: false },
+	RGBA16: { id: 'RGBA16', bytes: 2, float: false, order: [2, 1, 0, 3], linear: false },
+	RGBAF16: { id: 'RGBAF16', bytes: 2, float: true, order: [0, 1, 2, 3], linear: true },
+	RGBAF32: { id: 'RGBAF32', bytes: 4, float: true, order: [0, 1, 2, 3], linear: true },
+	GRAYA: { id: 'GRAYA', bytes: 1, float: false, order: [0, 1], linear: false },
+	GRAYAU16: { id: 'GRAYAU16', bytes: 2, float: false, order: [0, 1], linear: false },
+	GRAYAF16: { id: 'GRAYAF16', bytes: 2, float: true, order: [0, 1], linear: true },
+	GRAYAF32: { id: 'GRAYAF32', bytes: 4, float: true, order: [0, 1], linear: true },
+};
+/** Selections and transparency masks: one 8-bit sample. */
+const KRA_MASK_FORMAT: KraPixelFormat = { id: 'mask', bytes: 1, float: false, order: [0], linear: false };
+
+/** One stored sample as a display byte (alpha and masks stay linear). */
+function kraSampleByte(view: DataView, at: number, format: KraPixelFormat, colour: boolean): number {
+	let value: number;
+	if (format.bytes === 1) { return view.getUint8(at); }
+	if (format.float) { value = format.bytes === 2 ? halfBitsToFloat(view.getUint16(at, true)) : view.getFloat32(at, true); }
+	else { value = view.getUint16(at, true) / 65535; }
+	if (format.linear && colour && value > 0) { value = linearToSrgb(value); }
+	return Number.isFinite(value) ? Math.max(0, Math.min(255, Math.round(value * 255))) : 0;
+}
+
+/**
+ * A Krita paint device as 8-bit RGBA, or one byte per pixel for masks. Krita
+ * compresses a tile after splitting it into byte planes (every pixel's first
+ * byte, then every second byte, ...), but stores a tile it could not shrink as
+ * the plain interleaved pixels (KisTileCompressor2).
+ */
+function decodeKraPaintDevice(bytes: Uint8Array, width: number, height: number, format: KraPixelFormat, defaultPixel?: Uint8Array): Uint8Array {
 	const state = { offset: 0 };
 	const versionLine = readAsciiLine(bytes, state);
 	if (versionLine !== 'VERSION 2') { throw new Error(`Unsupported Krita tile stream: ${versionLine || 'missing version'}`); }
@@ -534,17 +570,34 @@ function decodeKraPaintDevice(bytes: Uint8Array, width: number, height: number, 
 	const tileHeight = Number(readAsciiLine(bytes, state).split(/\s+/)[1]);
 	const pixelSize = Number(readAsciiLine(bytes, state).split(/\s+/)[1]);
 	const tileCount = Number(readAsciiLine(bytes, state).split(/\s+/)[1]);
+	const expectedPixelSize = format.order.length * format.bytes;
 	if (tileWidth !== 64 || tileHeight !== 64 || pixelSize !== expectedPixelSize || !Number.isSafeInteger(tileCount) || tileCount < 0 || tileCount > 1_000_000) {
 		throw new Error(`Unsupported Krita tile geometry or pixel size (${tileWidth}x${tileHeight}, ${pixelSize} B)`);
 	}
-	const outputChannels = expectedPixelSize === 4 ? 4 : 1;
+	const mask = format.order.length === 1;
+	const outputChannels = mask ? 1 : 4;
+	const gray = format.order.length === 2;
+	const toOutput = (pixel: Uint8Array, at: number, output: Uint8Array, destination: number): void => {
+		const view = new DataView(pixel.buffer, pixel.byteOffset + at, expectedPixelSize);
+		if (mask) { output[destination] = kraSampleByte(view, 0, format, false); return; }
+		const order = format.order, size = format.bytes;
+		if (gray) {
+			const v = kraSampleByte(view, order[0] * size, format, true);
+			output[destination] = v; output[destination + 1] = v; output[destination + 2] = v;
+			output[destination + 3] = kraSampleByte(view, order[1] * size, format, false);
+			return;
+		}
+		output[destination] = kraSampleByte(view, order[0] * size, format, true);
+		output[destination + 1] = kraSampleByte(view, order[1] * size, format, true);
+		output[destination + 2] = kraSampleByte(view, order[2] * size, format, true);
+		output[destination + 3] = kraSampleByte(view, order[3] * size, format, false);
+	};
 	const output = new Uint8Array(width * height * outputChannels);
-	if (defaultPixel?.length) {
-		// Every pixel starts as the device's default (BGRA stored, RGBA out):
-		// written once, then doubled. Zero needs no writing.
-		const pixel = expectedPixelSize === 4
-			? [defaultPixel[2] || 0, defaultPixel[1] || 0, defaultPixel[0] || 0, defaultPixel[3] || 0]
-			: [defaultPixel[0] || 0];
+	if (defaultPixel && defaultPixel.length >= expectedPixelSize) {
+		// Every pixel starts as the device's default: written once, then
+		// doubled. Zero needs no writing.
+		const pixel = new Uint8Array(outputChannels);
+		toOutput(defaultPixel, 0, pixel, 0);
 		if (output.length && pixel.some(value => value)) {
 			output.set(pixel, 0);
 			for (let filled = pixel.length; filled < output.length; filled *= 2) {
@@ -552,7 +605,8 @@ function decodeKraPaintDevice(bytes: Uint8Array, width: number, height: number, 
 			}
 		}
 	}
-	const tileBytes = tileWidth * tileHeight * pixelSize;
+	const pixelCount = tileWidth * tileHeight, tileBytes = pixelCount * pixelSize;
+	const interleaved = new Uint8Array(tileBytes);
 	for (let tile = 0; tile < tileCount; tile++) {
 		const parts = readAsciiLine(bytes, state).split(',');
 		if (parts.length !== 4 || parts[2] !== 'LZF') { throw new Error('Invalid Krita tile header'); }
@@ -561,28 +615,35 @@ function decodeKraPaintDevice(bytes: Uint8Array, width: number, height: number, 
 			throw new Error('Invalid Krita tile payload size');
 		}
 		const payload = bytes.subarray(state.offset, state.offset + payloadSize); state.offset += payloadSize;
-		let planar: Uint8Array;
+		let pixels: Uint8Array;
 		if (payload[0] === 0) {
 			if (payload.length !== tileBytes + 1) { throw new Error('Invalid raw Krita tile size'); }
-			// Compression only changes how the tile bytes are encoded. Krita stores
-			// both raw and LZF tiles in channel-major planes (B, G, R, A for RGBA).
-			planar = payload.subarray(1);
+			pixels = payload.subarray(1);
 		} else if (payload[0] === 1) {
-			planar = decodeKraLzf(payload.subarray(1), tileBytes);
+			const planes = decodeKraLzf(payload.subarray(1), tileBytes);
+			if (pixelSize === 1) { pixels = planes; }
+			else {
+				for (let plane = 0; plane < pixelSize; plane++) {
+					const base = plane * pixelCount;
+					for (let pixel = 0, at = plane; pixel < pixelCount; pixel++, at += pixelSize) { interleaved[at] = planes[base + pixel]; }
+				}
+				pixels = interleaved;
+			}
 		} else { throw new Error(`Unsupported Krita tile compression flag: ${payload[0]}`); }
-		const planeSize = tileWidth * tileHeight;
 		// The tile's columns that land on the image, the same for every row.
 		const firstX = Math.max(0, -tileX), lastX = Math.min(tileWidth, width - tileX);
+		const fast = format === KRA_PIXEL_FORMATS.RGBA || format === KRA_MASK_FORMAT;
 		for (let y = 0; y < tileHeight; y++) {
 			const dy = tileY + y;
 			if (dy < 0 || dy >= height) { continue; }
 			for (let x = firstX; x < lastX; x++) {
-				const sourcePixel = y * tileWidth + x, destination = (dy * width + tileX + x) * outputChannels;
-				if (pixelSize === 4) {
-					// Krita's RGBA/U8 paint device stores pixels as BGRA on little-endian platforms.
-					output[destination] = planar[2 * planeSize + sourcePixel]; output[destination + 1] = planar[planeSize + sourcePixel];
-					output[destination + 2] = planar[sourcePixel]; output[destination + 3] = planar[3 * planeSize + sourcePixel];
-				} else { output[destination] = planar[sourcePixel]; }
+				const source = (y * tileWidth + x) * pixelSize, destination = (dy * width + tileX + x) * outputChannels;
+				if (!fast) { toOutput(pixels, source, output, destination); }
+				else if (pixelSize === 4) {
+					// RGBA/U8 is stored as BGRA.
+					output[destination] = pixels[source + 2]; output[destination + 1] = pixels[source + 1];
+					output[destination + 2] = pixels[source]; output[destination + 3] = pixels[source + 3];
+				} else { output[destination] = pixels[source]; }
 			}
 		}
 	}
@@ -609,6 +670,8 @@ function decodeKraResult(
 ): DecodedLayeredPreview {
 	const roots = parseKraTree(xml);
 	const documentName = xmlAttribute(xml, 'name') || '';
+	const imageColorSpace = xmlAttribute(xml, 'colorspacename') || 'RGBA';
+	const deepColorSpaces = new Set<string>();
 	const filenames = new Set<string>();
 	const collect = (nodes: KraXmlNode[]) => nodes.forEach(node => {
 		if (node.attrs.filename) { filenames.add(node.attrs.filename); }
@@ -653,7 +716,7 @@ function decodeKraResult(
 					const maskPath = kraEntryPath(files, documentName, groupMask.filename, '.pixelselection');
 					if (!maskPath) { throw new Error('missing pixel data'); }
 					const defaultMaskPath = kraEntryPath(files, documentName, groupMask.filename, '.pixelselection.defaultpixel');
-					groupAsset.rasterMask = { data: decodeKraPaintDevice(files[maskPath], declaredWidth, declaredHeight, 1, defaultMaskPath ? files[defaultMaskPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
+					groupAsset.rasterMask = { data: decodeKraPaintDevice(files[maskPath], declaredWidth, declaredHeight, KRA_MASK_FORMAT, defaultMaskPath ? files[defaultMaskPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
 				} catch (error) { warnings.push(`Transparency mask for group “${name}” could not be decoded: ${error instanceof Error ? error.message : String(error)}`); }
 			}
 			assets.push(groupAsset);
@@ -673,7 +736,7 @@ function decodeKraResult(
 				const selectionPath = kraEntryPath(files, documentName, attrs.filename, '.pixelselection');
 				if (selectionPath) {
 					const defaultSelectionPath = kraEntryPath(files, documentName, attrs.filename, '.pixelselection.defaultpixel');
-					asset.rasterMask = { data: decodeKraPaintDevice(files[selectionPath], declaredWidth, declaredHeight, 1, defaultSelectionPath ? files[defaultSelectionPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
+					asset.rasterMask = { data: decodeKraPaintDevice(files[selectionPath], declaredWidth, declaredHeight, KRA_MASK_FORMAT, defaultSelectionPath ? files[defaultSelectionPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
 				}
 				assets.push(asset);
 			} else {
@@ -690,7 +753,15 @@ function decodeKraResult(
 		try {
 			if (!path) { throw new Error(`Missing paint data for ${attrs.filename}`); }
 			const defaultPath = kraEntryPath(files, documentName, attrs.filename, '.defaultpixel');
-			const pixels = decodeKraPaintDevice(files[path], declaredWidth, declaredHeight, 4, defaultPath ? files[defaultPath] : undefined);
+			const colorSpace = attrs.colorspacename || imageColorSpace;
+			const pixelFormat = KRA_PIXEL_FORMATS[colorSpace];
+			if (!pixelFormat) { throw new Error(`colour space ${colorSpace} is not supported`); }
+			const pixels = decodeKraPaintDevice(files[path], declaredWidth, declaredHeight, pixelFormat, defaultPath ? files[defaultPath] : undefined);
+			if (pixelFormat.bytes > 1 || pixelFormat.order.length === 2) {
+				// High bit depth and gray layers are reduced to 8-bit RGBA here.
+				if (pixelFormat.bytes > 1) { support = 'approximate'; summary.support = 'approximate'; }
+				deepColorSpaces.add(colorSpace);
+			}
 			const asset: LayeredRasterAsset = { nodeId: id, name, sourcePath: path, kind: 'raster', parentId, data: pixels, width: declaredWidth, height: declaredHeight, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support, clipped: kraInheritsAlpha(attrs) };
 			if (asset.clipped && nodes.slice(nodeIndex + 1).filter(sibling => !kraInheritsAlpha(sibling.attrs)).length > 1) {
 				// Krita clips to everything below in the group, not to the nearest layer.
@@ -702,7 +773,7 @@ function decodeKraResult(
 				const maskPath = kraEntryPath(files, documentName, transparencyMask.filename, '.pixelselection');
 				if (maskPath) {
 					const defaultMaskPath = kraEntryPath(files, documentName, transparencyMask.filename, '.pixelselection.defaultpixel');
-					asset.rasterMask = { data: decodeKraPaintDevice(files[maskPath], declaredWidth, declaredHeight, 1, defaultMaskPath ? files[defaultMaskPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
+					asset.rasterMask = { data: decodeKraPaintDevice(files[maskPath], declaredWidth, declaredHeight, KRA_MASK_FORMAT, defaultMaskPath ? files[defaultMaskPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
 				} else { warnings.push(`Transparency mask for “${name}” has no pixel data`); }
 			}
 			const filterAssets: LayeredRasterAsset[] = [];
@@ -724,7 +795,7 @@ function decodeKraResult(
 				const selectionPath = kraEntryPath(files, documentName, filterMask.filename, '.pixelselection');
 				if (selectionPath) {
 					const defaultSelectionPath = kraEntryPath(files, documentName, filterMask.filename, '.pixelselection.defaultpixel');
-					filterAsset.rasterMask = { data: decodeKraPaintDevice(files[selectionPath], declaredWidth, declaredHeight, 1, defaultSelectionPath ? files[defaultSelectionPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
+					filterAsset.rasterMask = { data: decodeKraPaintDevice(files[selectionPath], declaredWidth, declaredHeight, KRA_MASK_FORMAT, defaultSelectionPath ? files[defaultSelectionPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
 				}
 				filterAssets.push(filterAsset);
 			}
@@ -739,6 +810,8 @@ function decodeKraResult(
 		return summary;
 	});
 	const root = build(roots);
+	const deep = [...deepColorSpaces].filter(id => KRA_PIXEL_FORMATS[id].bytes > 1);
+	if (deep.length) { warnings.push(`Krita ${deep.join(', ')} layers are shown and composited as 8-bit sRGB; their original samples are not kept`); }
 	restoreNumericLayerSidecars(files, assets, warnings);
 	const document: LayeredDocumentSummary = {
 		format: 'kra', width: declaredWidth, height: declaredHeight, bitDepth: 8, colorMode: xmlAttribute(xml, 'colorspacename') || 'RGBA',

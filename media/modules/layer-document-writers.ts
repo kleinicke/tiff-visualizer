@@ -310,15 +310,16 @@ function kraPaintDevice(rgba: Uint8ClampedArray, width: number, height: number):
 	const tilesAcross = Math.ceil(width / 64), tilesDown = Math.ceil(height / 64);
 	chunks.push(strToU8(`VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE 4\nDATA ${tilesAcross * tilesDown}\n`));
 	for (let tileY = 0; tileY < tilesDown; tileY++) for (let tileX = 0; tileX < tilesAcross; tileX++) {
-		const plane = new Uint8Array(64 * 64 * 4), planeSize = 64 * 64;
+		// An uncompressed tile (flag 0) holds the pixels interleaved, BGRA for
+		// RGBA/U8; only LZF tiles are split into byte planes.
+		const payload = new Uint8Array(1 + 64 * 64 * 4);
 		for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
-			const sx = tileX * 64 + x, sy = tileY * 64 + y, target = y * 64 + x;
+			const sx = tileX * 64 + x, sy = tileY * 64 + y, target = 1 + (y * 64 + x) * 4;
 			if (sx >= width || sy >= height) { continue; }
 			const source = (sy * width + sx) * 4;
-			plane[target] = rgba[source + 2]; plane[planeSize + target] = rgba[source + 1];
-			plane[planeSize * 2 + target] = rgba[source]; plane[planeSize * 3 + target] = rgba[source + 3];
+			payload[target] = rgba[source + 2]; payload[target + 1] = rgba[source + 1];
+			payload[target + 2] = rgba[source]; payload[target + 3] = rgba[source + 3];
 		}
-		const payload = new Uint8Array(1 + plane.length); payload.set(plane, 1);
 		chunks.push(strToU8(`${tileX * 64},${tileY * 64},LZF,${payload.length}\n`), payload);
 	}
 	const length = chunks.reduce((sum, chunk) => sum + chunk.length, 0), output = new Uint8Array(length);

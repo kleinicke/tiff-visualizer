@@ -93,7 +93,8 @@ linear light, which this viewer does not reproduce, so they are badged
 match exactly. Legacy modes match GIMP.
 
 GIMP images in 16-bit, 32-bit, half-float, float or double precision, linear
-or not, open too. Their layers are shown and composited as 8-bit sRGB and are
+or not, open too, as do Krita layers in 16-bit integer and half or full float
+RGBA and grayscale. Their layers are shown and composited as 8-bit sRGB and are
 badged approximated, since the original samples are not kept.
 
 If you are checking whether a composite matches what Photoshop shows, read the
