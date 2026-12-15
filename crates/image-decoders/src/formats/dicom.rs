@@ -1271,15 +1271,20 @@ fn decode_own_codec_frame(
             let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
             let image = dicom_toolkit_jpeg2000::Image::new(&encoded, &settings)
                 .map_err(|e| DecodeError::new(format!("DICOM JPEG 2000 header: {:?}", e)))?;
-            let raw = image
+            let mut raw = image
                 .decode_native()
                 .map_err(|e| DecodeError::new(format!("DICOM JPEG 2000 decode: {:?}", e)))?;
+            // Signed codestream samples become two's complement, which the
+            // dataset's own Pixel Representation then reads.
+            let signed =
+                crate::formats::jpeg2000_signed::restore_signed_components(&encoded, &mut raw);
             // Already little-endian at the codestream's own width; widen to
             // Bits Allocated when the two disagree (12-bit in 16, say).
             if raw.bytes_per_sample as usize == bytes_per_sample {
                 raw.data
             } else if raw.bytes_per_sample == 1 && bytes_per_sample == 2 {
-                raw.data.iter().flat_map(|v| [*v, 0]).collect()
+                let high = |v: u8| if signed && v & 0x80 != 0 { 0xff } else { 0 };
+                raw.data.iter().flat_map(|v| [*v, high(*v)]).collect()
             } else {
                 return Err(DecodeError::new(format!(
                     "DICOM JPEG 2000: {} bytes per sample, dataset says {}",

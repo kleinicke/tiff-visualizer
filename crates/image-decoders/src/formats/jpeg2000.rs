@@ -34,10 +34,10 @@ pub(crate) fn is_jpeg2000(data: &[u8]) -> bool {
 pub(crate) fn decode_jpeg2000_impl(data: &[u8]) -> Result<ScientificParsed, DecodeError> {
     let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
     let image = open_image(data, &settings)?;
-    let raw = image
+    let mut raw = image
         .decode_native()
         .map_err(|e| DecodeError::new(format!("JPEG 2000 decode failed: {e:?}")))?;
-    finish(data, &image, &raw)
+    finish(data, &image, &mut raw)
 }
 
 /// Entropy-decode one share of the code blocks: those at positions congruent
@@ -65,10 +65,10 @@ pub(crate) fn decode_jpeg2000_from_parts_impl(
 ) -> Result<ScientificParsed, DecodeError> {
     let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
     let image = open_image(data, &settings)?;
-    let raw = image
+    let mut raw = image
         .decode_native_from_parts(coefficients, part_lengths)
         .map_err(|e| DecodeError::new(format!("JPEG 2000 decode failed: {e:?}")))?;
-    finish(data, &image, &raw)
+    finish(data, &image, &mut raw)
 }
 
 fn open_image<'a>(
@@ -87,7 +87,7 @@ fn open_image<'a>(
 fn finish(
     data: &[u8],
     image: &dicom_toolkit_jpeg2000::Image<'_>,
-    raw: &dicom_toolkit_jpeg2000::RawBitmap,
+    raw: &mut dicom_toolkit_jpeg2000::RawBitmap,
 ) -> Result<ScientificParsed, DecodeError> {
     let color_space = format!("{:?}", image.color_space());
 
@@ -124,27 +124,43 @@ fn finish(
         )));
     }
 
+    let signed = super::jpeg2000_signed::restore_signed_components(data, raw);
     // `decode_native` emits native-endian samples, and every target this runs
     // on is little-endian.
-    let out: Vec<f32> = if raw.bytes_per_sample == 1 {
-        raw.data[..expected].iter().map(|v| *v as f32).collect()
-    } else {
-        raw.data[..expected]
+    let out: Vec<f32> = match (raw.bytes_per_sample, signed) {
+        (1, false) => raw.data[..expected].iter().map(|v| *v as f32).collect(),
+        (1, true) => raw.data[..expected]
+            .iter()
+            .map(|v| *v as i8 as f32)
+            .collect(),
+        (_, false) => raw.data[..expected]
             .as_chunks::<2>()
             .0
             .iter()
             .map(|b| u16::from_le_bytes([b[0], b[1]]) as f32)
-            .collect()
+            .collect(),
+        (_, true) => raw.data[..expected]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32)
+            .collect(),
     };
 
     // A 12-bit Sentinel-2 band normalizes against 4095, not 65535: the stored
     // width is 16 bits but only `bit_depth` of them carry signal, and using the
     // storage width would render every such image at a sixteenth brightness.
-    let type_max = 2f64.powi(bit_depth as i32) - 1.0;
-    let source_numeric_type = if raw.bytes_per_sample == 1 {
-        "uint8"
+    let (type_min, type_max) = if signed {
+        let half = 2f64.powi(bit_depth as i32 - 1);
+        (-half, half - 1.0)
     } else {
-        "uint16"
+        (0.0, 2f64.powi(bit_depth as i32) - 1.0)
+    };
+    let source_numeric_type = match (raw.bytes_per_sample, signed) {
+        (1, false) => "uint8",
+        (1, true) => "int8",
+        (_, false) => "uint16",
+        (_, true) => "int16",
     };
 
     let metadata = vec![
@@ -181,11 +197,9 @@ fn finish(
         // uses this to size samples, and `type_max` above already carries the
         // real precision.
         bits_per_sample: (raw.bytes_per_sample as u32) * 8,
-        // Unsigned integer. `decode_native` clamps negatives to zero, so a
-        // signed codestream would already have lost them by here; signed JPEG
-        // 2000 is vanishingly rare outside of specialist medical data.
-        sample_format: 1,
-        type_min: 0.0,
+        // Signed components (Ssiz bit 7) come back as two's complement.
+        sample_format: if signed { 2 } else { 1 },
+        type_min,
         type_max,
         source_numeric_type: source_numeric_type.to_string(),
         metadata_json: to_json_string(&JsonValue::Obj(metadata)),
