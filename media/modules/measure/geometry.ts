@@ -537,8 +537,10 @@ export function fitEllipse(m: RoiMask, pixelWidth = 1, pixelHeight = 1): Ellipse
 		major,
 		minor,
 		angle,
-		centroidX: m.x + meanX,
-		centroidY: m.y + meanY,
+		// A mask pixel covers [x, x + 1), the convention its raster uses, so its
+		// centre is half a pixel in: a symmetric ROI's centroid is its centre.
+		centroidX: m.x + meanX + 0.5,
+		centroidY: m.y + meanY + 0.5,
 	};
 }
 

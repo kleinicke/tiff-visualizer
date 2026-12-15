@@ -125,6 +125,10 @@ CSV/xlsx:
 Geometry is calibrated; intensities are not, because a pixel value in µm-space
 is still a pixel value.
 
+Coordinates follow ImageJ: pixel (0, 0) covers the square from 0 to 1, so its
+centre is at 0.5. Centroids and centres of mass use pixel centres, and a line
+drawn along the middle of a row samples that row alone.
+
 **Columns** in the Results tab chooses what the table shows, grouped the way
 ImageJ's "Set Measurements" is — "Area" and "Mean and StdDev" are one decision
 each, not five. It governs the table only: exports always contain every measured
