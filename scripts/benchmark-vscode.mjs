@@ -140,10 +140,10 @@ async function main() {
 		}
 	} finally {
 		Object.assign(process.env, parentVsCode);
+		// Each run leaves a VS Code profile of 20-140 MB; keep it only on request,
+		// and remove it after failed runs too so the disk does not fill up.
+		if (process.env.KEEP_TEMP !== '1') fs.rmSync(tempRoot, { recursive: true, force: true });
 	}
-
-	// Each run leaves a VS Code profile of 20-140 MB; keep it only on request.
-	if (process.env.KEEP_TEMP !== '1') fs.rmSync(tempRoot, { recursive: true, force: true });
 	const grouped = new Map();
 	for (const row of results) {
 		if (!grouped.has(row.id)) grouped.set(row.id, []);
