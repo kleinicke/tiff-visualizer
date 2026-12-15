@@ -20,7 +20,7 @@ export interface LayerDocumentWriteResult {
 }
 
 const DOCUMENT_BLEND_MODES = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion']);
-const XCF_BLEND_MODES = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference']);
+const XCF_BLEND_MODES = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion']);
 const KRA_FILTERS = new Set(['levels', 'hue/saturation', 'brightness/contrast', 'invert', 'color balance', 'threshold', 'posterize']);
 const XCF_FILTERS = new Set(['levels', 'curves', 'hue/saturation', 'brightness/contrast', 'exposure', 'invert', 'channel mixer', 'color balance', 'black & white', 'threshold', 'posterize']);
 

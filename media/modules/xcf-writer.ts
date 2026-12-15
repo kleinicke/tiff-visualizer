@@ -33,7 +33,10 @@ class Writer {
 	finish(): Uint8Array { return this.buffer.slice(0, this.length); }
 }
 
-const XCF_MODE: Record<string, number> = { normal: 0, multiply: 3, screen: 4, overlay: 5, difference: 6, darken: 9, lighten: 10 };
+// GimpLayerMode values. Legacy modes match this compositor exactly; GIMP's
+// legacy 5 is its "old broken Overlay" (a soft light), so Overlay and
+// Exclusion use the GIMP 2.10 modes 23 and 52, which blend the same way.
+const XCF_MODE: Record<string, number> = { normal: 0, multiply: 3, screen: 4, overlay: 23, difference: 6, darken: 9, lighten: 10, exclusion: 52 };
 
 function propU32(writer: Writer, type: number, value: number) { writer.u32(type); writer.u32(4); writer.u32(value); }
 function propOffsets(writer: Writer, x: number, y: number) { writer.u32(15); writer.u32(8); writer.i32(x); writer.i32(y); }
