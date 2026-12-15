@@ -142,13 +142,15 @@ function oraBlendMode(value: string | undefined): string {
 	const aliases: Record<string, string> = {
 		'multiply': 'multiply', 'screen': 'screen', 'overlay': 'overlay',
 		'darken': 'darken', 'darken-only': 'darken', 'lighten': 'lighten', 'lighten-only': 'lighten',
-		'difference': 'difference', 'exclusion': 'exclusion',
+		'difference': 'difference', 'diff': 'difference', 'exclusion': 'exclusion',
 	};
 	return aliases[normalized] || value;
 }
 
 /** Source blend mode of a group whose children composite onto the stack below it. */
 const PASS_THROUGH = 'pass through';
+/** Blend modes the layer compositors reproduce for imported documents. */
+const DOCUMENT_BLEND_MODE_SET = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion', PASS_THROUGH]);
 
 /** Pass-through is exact at full opacity without a group mask; otherwise an isolated surface approximates it. */
 function psdPassThroughApproximated(layer: any): boolean {
@@ -302,7 +304,7 @@ function decodeOraResult(
 	const warnings: string[] = [];
 	if (!xml.trim()) { warnings.push('OpenRaster stack.xml is missing; only the integrated preview is available'); }
 	let nodeSequence = 0;
-	const supportedBlendModes = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion', PASS_THROUGH]);
+	const supportedBlendModes = DOCUMENT_BLEND_MODE_SET;
 	const buildNodes = (nodes: OraXmlNode[], groupPath: string[] = [], groupIds: string[] = [], parentId: string | undefined = undefined, inheritedX = 0, inheritedY = 0): LayerNodeSummary[] => nodes.map(node => {
 		const id = `ora-node-${nodeSequence++}`;
 		const name = node.attrs.name || (node.tag === 'stack' ? 'Group' : `Layer ${nodeSequence}`);
@@ -587,6 +589,15 @@ function decodeKraPaintDevice(bytes: Uint8Array, width: number, height: number, 
 	return output;
 }
 
+/**
+ * Krita's "inherit alpha" disables the alpha channel in `channelflags`, a
+ * '1'/'0' string per colour-space channel with alpha last (BGRA, GrayA, CMYKA).
+ */
+function kraInheritsAlpha(attrs: Record<string, string | undefined>): boolean {
+	const flags = attrs.channelflags || '';
+	return (flags.length > 1 && flags[flags.length - 1] === '0') || attrs.alphainheritance === '1' || attrs.inheritalpha === '1' || attrs.clipping === '1';
+}
+
 function decodeKraResult(
 	buffer: ArrayBuffer,
 	previewName: string,
@@ -614,8 +625,8 @@ function decodeKraResult(
 	}));
 	const assets: LayeredRasterAsset[] = [], warnings: string[] = [];
 	let sequence = 0;
-	const supportedBlendModes = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion', PASS_THROUGH]);
-	const build = (nodes: KraXmlNode[], parentId?: string, groupPath: string[] = [], groupIds: string[] = []): LayerNodeSummary[] => nodes.map(node => {
+	const supportedBlendModes = DOCUMENT_BLEND_MODE_SET;
+	const build = (nodes: KraXmlNode[], parentId?: string, groupPath: string[] = [], groupIds: string[] = []): LayerNodeSummary[] => nodes.map((node, nodeIndex) => {
 		const attrs = node.attrs, id = attrs.uuid || `kra-node-${sequence++}`, name = attrs.name || `Layer ${sequence}`;
 		const x = Math.trunc(oraNumber(attrs.x, 0)), y = Math.trunc(oraNumber(attrs.y, 0));
 		const nodeType = (attrs.nodetype || '').toLowerCase();
@@ -626,6 +637,7 @@ function decodeKraResult(
 		const blendMode = passThrough ? PASS_THROUGH : editableBlendMode(attrs.compositeop);
 		let support: LayerNodeSummary['support'] = kind === 'group' || kind === 'raster' ? (supportedBlendModes.has(blendMode) ? 'native' : 'approximate') : 'unsupported';
 		const summary: LayerNodeSummary = { id, name, kind, support, visible, opacity, blendMode, left: x, top: y };
+		if ((kind === 'group' || kind === 'raster') && !supportedBlendModes.has(blendMode)) { warnings.push(`“${name}” uses Krita's ${blendMode}; reconstruction currently approximates it as normal`); }
 		if (kind === 'group') {
 			if (passThrough && (opacity < 1 || node.masks.some(mask => (mask.nodetype || '').toLowerCase() === 'transparencymask' && mask.visible !== '0'))) {
 				support = 'approximate'; summary.support = support;
@@ -679,7 +691,12 @@ function decodeKraResult(
 			if (!path) { throw new Error(`Missing paint data for ${attrs.filename}`); }
 			const defaultPath = kraEntryPath(files, documentName, attrs.filename, '.defaultpixel');
 			const pixels = decodeKraPaintDevice(files[path], declaredWidth, declaredHeight, 4, defaultPath ? files[defaultPath] : undefined);
-			const asset: LayeredRasterAsset = { nodeId: id, name, sourcePath: path, kind: 'raster', parentId, data: pixels, width: declaredWidth, height: declaredHeight, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support, clipped: attrs.alphainheritance === '1' || attrs.inheritalpha === '1' || attrs.clipping === '1' };
+			const asset: LayeredRasterAsset = { nodeId: id, name, sourcePath: path, kind: 'raster', parentId, data: pixels, width: declaredWidth, height: declaredHeight, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support, clipped: kraInheritsAlpha(attrs) };
+			if (asset.clipped && nodes.slice(nodeIndex + 1).filter(sibling => !kraInheritsAlpha(sibling.attrs)).length > 1) {
+				// Krita clips to everything below in the group, not to the nearest layer.
+				asset.support = 'approximate'; summary.support = 'approximate';
+				warnings.push(`Krita layer “${name}” inherits alpha from several layers and is clipped to the nearest one`);
+			}
 			const transparencyMask = node.masks.find(mask => (mask.nodetype || '').toLowerCase() === 'transparencymask' && mask.visible !== '0' && mask.filename);
 			if (transparencyMask?.filename) {
 				const maskPath = kraEntryPath(files, documentName, transparencyMask.filename, '.pixelselection');
@@ -875,7 +892,7 @@ function summarizePsdLayers(layers: any[] | undefined, path = 'layer'): LayerNod
 			id: `${path}-${index}`,
 			name: String(layer.name || `Layer ${index + 1}`),
 			kind,
-			support: kind === 'group' ? (psdPassThroughApproximated(layer) ? 'approximate' : 'native') : kind === 'adjustment' ? (adjustmentSupported ? 'approximate' : 'unsupported') : layer.imageData?.data ? (kind === 'raster' ? 'native' : 'cached-raster') : 'unsupported',
+			support: !DOCUMENT_BLEND_MODE_SET.has(editableBlendMode(layer.blendMode)) && (kind === 'group' || kind === 'raster') ? 'approximate' : kind === 'group' ? (psdPassThroughApproximated(layer) ? 'approximate' : 'native') : kind === 'adjustment' ? (adjustmentSupported ? 'approximate' : 'unsupported') : layer.imageData?.data ? (kind === 'raster' ? 'native' : 'cached-raster') : 'unsupported',
 			visible: !layer.hidden,
 			opacity: Number.isFinite(layer.opacity) ? Math.max(0, Math.min(1, layer.opacity)) : 1,
 			blendMode: layer.blendMode || 'normal',
@@ -988,8 +1005,12 @@ function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth:
 		const name = String(layer.name || `Layer ${index + 1}`), kind = psdLayerKind(layer);
 		const opacity = Number.isFinite(layer.opacity) ? Math.max(0, Math.min(1, Number(layer.opacity))) : 1;
 		const visible = !layer.hidden, blendMode = editableBlendMode(layer.blendMode);
+		// Photoshop modes the compositors lack (dodge, burn, light, HSL, ...)
+		// render as normal; say so instead of badging the layer exact.
+		const modeExact = DOCUMENT_BLEND_MODE_SET.has(blendMode);
+		if (!modeExact) { warnings.push(`“${name}” uses ${blendMode}; reconstruction currently approximates it as normal`); }
 		if (kind === 'group') {
-			assets.push({ nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: psdPassThroughApproximated(layer) ? 'approximate' : 'native', clipped: !!layer.clipping });
+			assets.push({ nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: !modeExact || psdPassThroughApproximated(layer) ? 'approximate' : 'native', clipped: !!layer.clipping });
 			assets.push(...buildPsdAssets(layer.children, warnings, bitDepth, canvas, id, [...groupPath, name], [...groupIds, id], id));
 			continue;
 		}
@@ -1014,7 +1035,7 @@ function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth:
 			isFloat: bitDepth === 32, typeMax: bitDepth === 32 ? 1 : bitDepth === 16 ? 65535 : 255,
 			sourceNumericType: bitDepth === 32 ? 'float32' : bitDepth === 16 ? 'uint16' : 'uint8',
 			x: left, y: top, opacity, visible, blendMode, groupPath, groupIds,
-			support: kind === 'raster' ? 'native' : 'cached-raster', clipped: !!layer.clipping,
+			support: !modeExact ? 'approximate' : kind === 'raster' ? 'native' : 'cached-raster', clipped: !!layer.clipping,
 			rasterMask: psdMaskAsset(layer.realMask || layer.mask, left, top, bitDepth, { x: left, y: top, width: layer.imageData.width, height: layer.imageData.height }),
 		});
 	}

@@ -373,6 +373,11 @@ function kraFilterConfig(adjustment: LayerAdjustment): { name: string; xml: stri
 	return { name, xml: `<params version="1">${Object.entries(params).map(([key, value]) => `<param name="${xml(key)}">${xml(value)}</param>`).join('')}</params>` };
 }
 
+/** Krita names difference "diff"; the other supported ids match ours. */
+function kraCompositeOp(mode: string | undefined): string {
+	return mode === 'difference' ? 'diff' : mode || 'normal';
+}
+
 function writeKra(layers: Layer[], width: number, height: number, rendered: ImageData): LayerDocumentWriteResult {
 	const warnings: string[] = [], documentName = 'TIFF Visualizer export';
 	const numericManifest: NumericLayerSidecar[] = [];
@@ -388,7 +393,7 @@ function writeKra(layers: Layer[], width: number, height: number, rendered: Imag
 		for (const layer of layers.filter(item => (item.parentId || undefined) === parentId).reverse()) {
 			if (layer.kind === 'adjustment' && clippedTarget(layers, layer)) { continue; }
 			const filename = `layer${++index}`;
-			const common = `name="${xml(layer.name || 'Layer')}" filename="${filename}" visible="${layer.visible === false ? 0 : 1}" opacity="${Math.round((layer.opacity ?? 1) * 255)}" compositeop="${xml(layer.blendMode || 'normal')}"`;
+			const common = `name="${xml(layer.name || 'Layer')}" filename="${filename}" visible="${layer.visible === false ? 0 : 1}" opacity="${Math.round((layer.opacity ?? 1) * 255)}" compositeop="${xml(kraCompositeOp(layer.blendMode))}"`;
 			if (layer.kind === 'group') {
 				output.push(`<layer ${common} nodetype="grouplayer" passthrough="${exportsPassThrough(layer) ? 1 : 0}"><layers>${build(layer.id as string)}</layers></layer>`);
 			} else if (layer.kind === 'adjustment' && layer.adjustment) {

@@ -13,12 +13,13 @@ import { decodePngSamples } from './modules/wasm-decoders.js';
 import initTiffWasm, { decode_png16_fast, decode_png_low, decode_png_samples_fast } from './wasm/tiff-wasm.js';
 
 let wasmReady = false;
+let wasmMemory: WebAssembly.Memory | null = null;
 
 (self as any).onmessage = async (event: MessageEvent<any>) => {
 	const msg = event.data;
 	if (msg.type === 'init') {
 		try {
-			await initTiffWasm({ module_or_path: msg.tiffWasmModule || msg.tiffWasmBuffer });
+			wasmMemory = (await initTiffWasm({ module_or_path: msg.tiffWasmModule || msg.tiffWasmBuffer })).memory;
 			wasmReady = true;
 		} catch (error) {
 			console.warn('[PngDecodeWorker] WASM unavailable; the webview will load its fallback on demand:', error);
@@ -32,6 +33,7 @@ let wasmReady = false;
 		(self as any).postMessage({ id, ok: false, error: `Unsupported PNG worker format: ${format}`, buffer }, [buffer]);
 		return;
 	}
+	const memoryBefore = wasmMemory?.buffer.byteLength ?? 0;
 	try {
 		if (!wasmReady) throw new Error('PNG WASM decoder not initialized');
 		const packed = format === 'png-low';
@@ -45,6 +47,8 @@ let wasmReady = false;
 		const retireWorker = transferables.some(item => item.byteLength >= 64 * 1024 * 1024);
 		(self as any).postMessage({ id, ok: true, result, retireWorker }, transferables);
 	} catch (error) {
-		(self as any).postMessage({ id, ok: false, error: String((error as Error)?.message || error), buffer }, [buffer]);
+		// A corrupt file can grow the heap before failing; retire it then too.
+		const retireWorker = (wasmMemory?.buffer.byteLength ?? 0) - memoryBefore >= 64 * 1024 * 1024;
+		(self as any).postMessage({ id, ok: false, error: String((error as Error)?.message || error), buffer, retireWorker }, [buffer]);
 	}
 };

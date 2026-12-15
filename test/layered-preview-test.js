@@ -2,7 +2,7 @@
 
 const assert = require('assert');
 const path = require('path');
-const { zipSync, strToU8 } = require('fflate');
+const { zipSync, unzipSync, strToU8, strFromU8 } = require('fflate');
 const UPNG = require('upng-js');
 const { writePsd } = require('ag-psd');
 const pako = require('pako');
@@ -240,6 +240,25 @@ async function main() {
 	assert.deepStrictEqual(Array.from(paintedKra.layerAssets[0].data.slice(0, 8)), [255, 0, 0, 255, 0, 255, 0, 255]);
 	assert.deepStrictEqual([paintedKra.layerAssets[0].rasterMask.x, paintedKra.layerAssets[0].rasterMask.y], [0, 0]);
 	assert.deepStrictEqual(Array.from(paintedKra.layerAssets[0].rasterMask.data.slice(0, 2)), [255, 0]);
+	// Krita names difference "diff" and stores inherit alpha as a disabled alpha
+	// flag in channelflags (BGRA order, alpha last).
+	const kraKritaIds = (xmlLayers) => decodeLayeredPreview('kra', asArrayBuffer(zipSync({
+		'mimetype': strToU8('application/x-krita'),
+		'mergedimage.png': png,
+		'maindoc.xml': strToU8(`<DOC><IMAGE name="Ids" colorspacename="RGBA" width="2" height="1"><layers>${xmlLayers}</layers></IMAGE></DOC>`),
+		'Ids/layers/top': kraPaintDevice(4, [0, 0, 255, 255, 0, 255, 0, 255]),
+		'Ids/layers/mid': kraPaintDevice(4, [255, 0, 0, 255, 0, 0, 0, 0]),
+		'Ids/layers/base': kraPaintDevice(4, [0, 255, 0, 255, 0, 0, 0, 0]),
+	})));
+	const kritaIds = kraKritaIds('<layer name="Top" nodetype="paintlayer" filename="top" opacity="255" visible="1" compositeop="diff" channelflags="1110"/><layer name="Base" nodetype="paintlayer" filename="base" opacity="255" visible="1" compositeop="normal" channelflags=""/>');
+	assert.deepStrictEqual(kritaIds.layerAssets.map(asset => [asset.name, asset.blendMode, asset.support, !!asset.clipped]), [['Top', 'difference', 'native', true], ['Base', 'normal', 'native', false]]);
+	assert.deepStrictEqual(kritaIds.document.warnings, []);
+	const kritaDeepInherit = kraKritaIds('<layer name="Top" nodetype="paintlayer" filename="top" opacity="255" visible="1" compositeop="normal" channelflags="1110"/><layer name="Mid" nodetype="paintlayer" filename="mid" opacity="255" visible="1" compositeop="normal"/><layer name="Base" nodetype="paintlayer" filename="base" opacity="255" visible="1" compositeop="normal"/>');
+	assert.strictEqual(kritaDeepInherit.layerAssets[0].support, 'approximate', 'inherit alpha over two layers is not a PSD clip');
+	assert.ok(kritaDeepInherit.document.warnings.some(warning => /inherits alpha/.test(warning)));
+	const kritaDodge = kraKritaIds('<layer name="Top" nodetype="paintlayer" filename="top" opacity="255" visible="1" compositeop="dodge"/><layer name="Base" nodetype="paintlayer" filename="base" opacity="255" visible="1" compositeop="normal"/>');
+	assert.strictEqual(kritaDodge.layerAssets[0].support, 'approximate');
+	assert.ok(kritaDodge.document.warnings.some(warning => warning.includes("Krita's dodge")), 'unsupported Krita modes warn');
 	const kraPreviewOnly = decodeLayeredPreview('kra', asArrayBuffer(kraWithPaint), { previewOnly: true });
 	assert.deepStrictEqual(Array.from(kraPreviewOnly.data), Array.from(paintedKra.data));
 	assert.strictEqual(kraPreviewOnly.layerAssets.length, 0);
@@ -287,6 +306,18 @@ async function main() {
 	assert.strictEqual(psdLayersOnly.layerAssets.length, 1);
 	assert.deepStrictEqual(Array.from(psdLayersOnly.layerAssets[0].data), Array.from(imageData.data));
 	assert.strictEqual(psdLayersOnly.metadata.layersOnly, true);
+	// Photoshop modes the compositors lack must not be badged exact, and
+	// "subtract"/"divide" must not become the viewer's raw arithmetic modes.
+	for (const mode of ['color dodge', 'soft light', 'subtract', 'divide', 'hue']) {
+		const decoded = decodeLayeredPreview('psd', asArrayBuffer(new Uint8Array(writePsd({ width: 2, height: 1, imageData, children: [
+			{ name: 'Base', left: 0, top: 0, imageData },
+			{ name: 'Top', left: 0, top: 0, imageData, blendMode: mode },
+			{ name: 'Group', blendMode: mode, children: [{ name: 'Inner', left: 0, top: 0, imageData }] },
+		] }))));
+		assert.deepStrictEqual(decoded.layerAssets.filter(asset => asset.name !== 'Base' && asset.name !== 'Inner').map(asset => [asset.name, asset.blendMode, asset.support]), [['Top', mode, 'approximate'], ['Group', mode, 'approximate']], mode);
+		assert.deepStrictEqual(decoded.document.root.filter(node => node.name !== 'Base').map(node => node.support), ['approximate', 'approximate'], `${mode} summary`);
+		assert.ok(decoded.document.warnings.some(warning => warning.includes(`uses ${mode}`)), `${mode} warns`);
+	}
 	const adjustedPsdBytes = new Uint8Array(writePsd({
 		width: 2, height: 1, imageData,
 		children: [
@@ -433,6 +464,12 @@ async function main() {
 	const exportedKraDocument = decodeLayeredPreview('kra', asArrayBuffer(writeLayerDocument('kra', exportLayers, 2, 1, renderedExport).data));
 	assert.deepStrictEqual(Array.from(exportedKraDocument.data.slice(0, 4)), [22, 55, 88, 255]);
 	assert.ok(exportedKraDocument.layerAssets.some(asset => asset.kind === 'adjustment' && asset.adjustment.type === 'levels'), 'KRA keeps compatible clipped filter masks editable');
+	const differenceKra = writeLayerDocument('kra', [
+		{ id: 'base', kind: 'raster', name: 'Base', data: new Uint8Array([30, 60, 90, 255, 100, 120, 140, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' },
+		{ id: 'top', kind: 'raster', name: 'Top', data: new Uint8Array([200, 10, 90, 255, 0, 0, 0, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'difference' },
+	], 2, 1, renderedExport).data;
+	assert.match(strFromU8(unzipSync(differenceKra)['maindoc.xml']), /name="Top"[^>]*compositeop="diff"/, 'Krita reads difference as "diff"');
+	assert.strictEqual(decodeLayeredPreview('kra', asArrayBuffer(differenceKra)).layerAssets.find(asset => asset.name === 'Top').blendMode, 'difference');
 
 	const numericLayers = [
 		{ id: 'numeric-base', kind: 'raster', name: 'PSD base', data: new Uint8Array([10, 20, 30, 255]), width: 1, height: 1, channels: 4, typeMax: 255, sourceNumericType: 'uint8', visible: true, opacity: 1, blendMode: 'normal' },
