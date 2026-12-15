@@ -1085,27 +1085,11 @@ fn local_median_mask(
     if out.is_empty() {
         return out;
     }
-    let mut min = f64::INFINITY;
-    let mut max = f64::NEG_INFINITY;
-    for &v in plane.iter() {
-        let v = v as f64;
-        if !v.is_finite() {
-            continue;
-        }
-        if v < min {
-            min = v;
-        }
-        if v > max {
-            max = v;
-        }
-    }
-    if !min.is_finite() || max <= min {
-        return out;
-    }
-    let bins = 64usize;
-    let scale = bins as f64 / (max - min);
-
-    let mut counts = vec![0i32; bins];
+    // The exact median of the finite samples in the window (the upper middle
+    // one for an even count, as scipy's median filter). A 64-bin histogram
+    // put it up to 1/128 of the image range away, so one bright speckle
+    // moved every cut by more than the local contrast.
+    let mut window: Vec<f32> = Vec::with_capacity((2 * radius + 1) * (2 * radius + 1));
     for y in 0..height {
         let y0 = y.saturating_sub(radius);
         let y1 = (y + radius).min(height - 1);
@@ -1116,39 +1100,13 @@ fn local_median_mask(
             }
             let x0 = x.saturating_sub(radius);
             let x1 = (x + radius).min(width - 1);
-            counts.iter_mut().for_each(|c| *c = 0);
-            let mut n: i64 = 0;
-            for wy in y0..=y1 {
-                for wx in x0..=x1 {
-                    let v = plane[wy * width + wx] as f64;
-                    if !v.is_finite() {
-                        continue;
-                    }
-                    let mut bin = ((v - min) * scale).floor() as i64;
-                    if bin >= bins as i64 {
-                        bin = bins as i64 - 1;
-                    }
-                    if bin < 0 {
-                        bin = 0;
-                    }
-                    counts[bin as usize] += 1;
-                    n += 1;
-                }
+            window.clear();
+            for row in plane[y0 * width..(y1 + 1) * width].chunks_exact(width) {
+                window.extend(row[x0..=x1].iter().copied().filter(|v| v.is_finite()));
             }
-            if n == 0 {
-                continue;
-            }
-            let mut cumulative: i64 = 0;
-            let mut median_bin = 0usize;
-            for (b, &count) in counts.iter().enumerate().take(bins) {
-                cumulative += count as i64;
-                if cumulative * 2 >= n {
-                    median_bin = b;
-                    break;
-                }
-            }
-            let median = min + (median_bin as f64 + 0.5) / scale;
-            if value <= median - offset {
+            let middle = window.len() / 2;
+            let (_, median, _) = window.select_nth_unstable_by(middle, f32::total_cmp);
+            if value <= *median as f64 - offset {
                 out[y * width + x] = 1;
             }
         }
@@ -1379,6 +1337,31 @@ mod tests {
             );
         }
         assert_eq!(auto_threshold_bin(&[0; HISTOGRAM_BINS], "isodata"), -1);
+    }
+
+    #[test]
+    fn local_median_is_exact_beside_a_bright_speckle() {
+        // A flat field with one slightly brighter pixel and, elsewhere, one
+        // saturated speckle. Binned into 64 levels of the full range, the
+        // median sat ~500 above the field and the bright pixel was foreground.
+        let (width, height) = (9usize, 9usize);
+        let mut plane = vec![1000.0f32; width * height];
+        plane[0] = 65535.0;
+        plane[4 * width + 4] = 1010.0;
+        plane[6 * width + 6] = f32::NAN;
+        let options = LocalThresholdOptions {
+            method: "median".into(),
+            radius: 1.0,
+            k: 0.0,
+            r: None,
+            offset: Some(0.0),
+            dark_background: false,
+        };
+        let mask = local_threshold_mask(&plane, width, height, &options);
+        assert_eq!(mask[4 * width + 4], 0, "above its window's median of 1000");
+        assert_eq!(mask[4 * width + 3], 1, "on its window's median");
+        assert_eq!(mask[6 * width + 6], 0, "NaN is never foreground");
+        assert_eq!(mask[0], 0, "the speckle is above its window's median");
     }
 
     #[test]
