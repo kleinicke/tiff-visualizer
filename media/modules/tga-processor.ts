@@ -24,7 +24,11 @@ export class TgaProcessor {
   }
 
   get activeImage(): ActiveImage {
-      return { raster: imageRaster(this._lastRaw, { isFloat: false, typeMax: 255 }),
+      const raw = this._lastRaw;
+      return { raster: imageRaster(raw, { isFloat: false, typeMax: 255 }),
+          // The RGBA expansion hides how many channels the file stores; report
+          // those so a grey or RGB Targa inspects as 1 or 3 samples, not 4.
+          storedChannels: raw ? (raw.originalIsGrey ? 1 : 3) + (raw.hasAlpha ? 1 : 0) : undefined,
           readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'byte' };
   }
 

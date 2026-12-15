@@ -40,6 +40,11 @@ for (const [file, channels, first, last] of [
   ['test-samples/png_gray_alpha8.png', 2, [0, 255], [253, 4]],
   ['test-samples/png_palette8_opaque.png', 3, [10, 20, 30], [40, 50, 60]],
   ['test-samples/png_u8_rgb.png', 3, null, null],
+  // Targa and the browser formats expand to RGBA the same way.
+  ['test-samples/tga_gray8.tga', 1, [3], [139]],
+  ['test-samples/tga_rgb24_rle.tga', 3, [3, 252, 21], [139, 116, 205]],
+  ['test-samples/e2e/pattern_rgba.tga', 4, null, null],
+  ['test-samples/e2e/pattern.bmp', 3, [255, 255, 255], null],
 ] as const) {
   test(`${file.split('/').pop()} reports the ${channels} channels it stores`, async ({ page }) => {
     await captureViewerMessages(page);
