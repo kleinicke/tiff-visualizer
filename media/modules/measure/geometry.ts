@@ -272,24 +272,29 @@ function traceMaskContour(m: { x: number; y: number; width: number; height: numb
 	// its western neighbour is background. Pretending we arrived travelling east
 	// puts the backtrack there and makes the first probe start just past it.
 	let dir = 4;
+	// Jacob's stopping criterion: the trace ends when it is back on the start
+	// pixel *and* about to leave it the way it first did. Stopping on the first
+	// return cut off everything past a start pixel the outline passes twice,
+	// such as the second leg of a thin "Λ".
+	let firstDir = -2;
 	const maxSteps = width * height * 8 + 16;
 	for (let step = 0; step < maxSteps; step++) {
-		contour.push(m.x + cx, m.y + cy);
-		let found = false;
 		// The pixel we came from lies at (dir + 4); resume the sweep at the very
 		// next neighbour. Starting any later skips candidates and lets the trace
 		// cut back across the interior instead of following the boundary.
+		let next = -1;
 		for (let k = 0; k < 8; k++) {
 			const probe = (dir + 5 + k) % 8;
-			const nx = cx + dx[probe];
-			const ny = cy + dy[probe];
-			if (inside(nx, ny)) {
-				cx = nx; cy = ny; dir = probe; found = true;
-				break;
-			}
+			if (inside(cx + dx[probe], cy + dy[probe])) { next = probe; break; }
 		}
-		if (!found) { break; }
-		if (cx === startX && cy === startY) { break; }
+		if (cx === startX && cy === startY) {
+			if (firstDir === -2) { firstDir = next; } else if (next === firstDir) { break; }
+		}
+		contour.push(m.x + cx, m.y + cy);
+		if (next < 0) { break; }
+		cx += dx[next];
+		cy += dy[next];
+		dir = next;
 	}
 	return contour;
 }

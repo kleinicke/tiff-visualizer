@@ -677,6 +677,20 @@ async function main() {
 		close(area.max, 30, 1e-9, 'summary max');
 	});
 
+	await test('the mask outline does not stop the first time it passes its start pixel', () => {
+		// A thin "Λ": the trace leaves the apex down one leg, comes back over the
+		// apex and must still walk the other leg.
+		const rows = ['..#..', '.#.#.', '#...#'];
+		const width = 5;
+		const mask = new Uint8Array(15);
+		rows.forEach((row, y) => [...row].forEach((c, x) => { if (c === '#') { mask[y * width + x] = 1; } }));
+		const contour = geometry.maskContour({ x: 0, y: 0, width, height: 3, mask });
+		const visited = new Set();
+		for (let i = 0; i < contour.length; i += 2) { visited.add(`${contour[i]},${contour[i + 1]}`); }
+		for (const pixel of ['2,0', '1,1', '0,2', '3,1', '4,2']) { assert.ok(visited.has(pixel), `outline misses ${pixel}`); }
+		assert.strictEqual(contour.length / 2, 8);
+	});
+
 	console.log('\n🪄 Interactive segmentation');
 
 	await test('region growing selects the planted disc and nothing else', () => {
