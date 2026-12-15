@@ -36,6 +36,23 @@ fn skip_ws_and_comments(bytes: &[u8], offset: &mut usize) {
     }
 }
 
+/// Steps over the single whitespace that ends a binary header. A comment
+/// may sit between the last header number and that whitespace (Netpbm
+/// allows comments anywhere before it), and CRLF counts as one separator,
+/// as the TypeScript fast path reads it.
+fn skip_raster_separator(bytes: &[u8], offset: &mut usize) {
+    if bytes.get(*offset) == Some(&b'#') {
+        while *offset < bytes.len() && bytes[*offset] != b'\n' && bytes[*offset] != b'\r' {
+            *offset += 1;
+        }
+    }
+    if bytes.get(*offset..*offset + 2) == Some(b"\r\n") {
+        *offset += 2;
+    } else if bytes.get(*offset).copied().is_some_and(is_ws) {
+        *offset += 1;
+    }
+}
+
 /// Whitespace/comment-skipping token reader used for the magic number and
 /// ASCII raster values.
 fn read_token(bytes: &[u8], offset: &mut usize) -> String {
@@ -186,9 +203,7 @@ pub(crate) fn decode_ppm_impl(
         pixel_data = PixelData::U8(out);
     } else if is_pbm && !is_ascii {
         // PBM binary (P4): packed bits, MSB-first, rows padded to byte boundary.
-        if offset < data.len() && is_ws(data[offset]) {
-            offset += 1;
-        }
+        skip_raster_separator(data, &mut offset);
 
         let expected_bytes = width.div_ceil(8).checked_mul(height);
         let bytes_per_row = width.div_ceil(8);
@@ -240,9 +255,7 @@ pub(crate) fn decode_ppm_impl(
     } else {
         // Binary PGM/PPM (P5/P6): single optional whitespace separator, then
         // raw samples (16-bit values are big-endian).
-        if offset < data.len() && is_ws(data[offset]) {
-            offset += 1;
-        }
+        skip_raster_separator(data, &mut offset);
 
         let bytes_per_value = if use16bit { 2 } else { 1 };
         let expected_bytes = total_values
@@ -466,9 +479,7 @@ pub(crate) fn decode_ppm_display_owned_impl(
     if width <= 0 || height <= 0 || maxval <= 255 || maxval > 65535 {
         return decode_ppm_impl(&data, false);
     }
-    if offset < data.len() && is_ws(data[offset]) {
-        offset += 1;
-    }
+    skip_raster_separator(&data, &mut offset);
     let (Ok(width), Ok(height)) = (usize::try_from(width), usize::try_from(height)) else {
         return Err(DecodeError::new("PPM/PGM dimensions overflow"));
     };
@@ -618,6 +629,29 @@ mod tests {
         assert_eq!(packed.type_max, 255.0);
         assert!(decode_ppm_impl(b"P1\n2 1\n02\n", false).is_err());
         assert!(decode_ppm_impl(b"P1\n3 1\n01", false).is_err());
+    }
+
+    #[test]
+    fn a_comment_or_crlf_may_end_a_binary_header() {
+        let commented = decode_ppm_impl(b"P5\n2 1\n255# written by hand\n\x07\x09", false).unwrap();
+        assert_eq!(commented.data_u8, vec![7, 9]);
+        let packed = decode_ppm_impl(b"P4\n3 1#c\n\xa0", false).unwrap();
+        assert_eq!(packed.data_u8, vec![0, 255, 0]);
+        let windows = decode_ppm_impl(b"P5\r\n2 1\r\n255\r\n\x0a\x0b", false).unwrap();
+        assert_eq!(windows.data_u8, vec![10, 11]);
+
+        let wide = b"P5\n1 2\n1023#c\n\x03\xff\x00\x01".to_vec();
+        let borrowed = decode_ppm_impl(&wide, false).unwrap();
+        assert_eq!(borrowed.data_u16, vec![1023, 1]);
+        let mut owned = decode_ppm_display_owned_impl(wide).unwrap();
+        let bytes = owned.data_u8.split_off(0);
+        let samples: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_ne_bytes(pair))
+            .collect();
+        assert_eq!(samples, vec![1023, 1]);
     }
 
     #[test]
