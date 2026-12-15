@@ -312,7 +312,8 @@ fn gray_world_gains(
 /// Normalised-convolution fill: blur the known samples and the known-mask with
 /// the same kernel, then divide. Reduces to bilinear on a regular lattice and,
 /// unlike a hand-rolled bilinear, works unchanged for 4x4 and 6x6 layouts.
-fn fill_generic(
+#[cfg(test)]
+fn fill_generic_reference(
     plane: &[f32],
     width: usize,
     height: usize,
@@ -365,7 +366,8 @@ fn fill_generic(
 
 /// Nearest-neighbour fill: copy the closest site of each channel, no averaging.
 /// Preferred for measurement work, where an interpolated value is an invention.
-fn fill_nearest(
+#[cfg(test)]
+fn fill_nearest_reference(
     plane: &[f32],
     width: usize,
     height: usize,
@@ -414,6 +416,260 @@ fn fill_nearest(
     }
 }
 
+/// Per phase and channel, the taps of a fill window in scan order (dy outer,
+/// dx inner) that land on that channel: (dy, dx, weight).
+#[allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "image sides and CFA windows are far below 2^31, and a tap offset is only added to a pixel index whose whole window lies inside the image"
+)]
+fn phase_taps(
+    pat: &CfaPattern,
+    ox: usize,
+    oy: usize,
+    radius: isize,
+    weight: impl Fn(isize) -> f32,
+) -> Vec<Vec<Vec<(isize, isize, f32)>>> {
+    let p = pat.period;
+    let mut phases = Vec::with_capacity(p * p);
+    for py in 0..p {
+        for px in 0..p {
+            // A pixel at (px, py) + k*period has this phase; offsets wrap per period.
+            let mut per_channel = vec![Vec::new(); pat.channels];
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    let sx = (px as isize + dx).rem_euclid(p as isize) as usize;
+                    let sy = (py as isize + dy).rem_euclid(p as isize) as usize;
+                    let c = pat.at(sx, sy, ox, oy) as usize;
+                    per_channel[c].push((dy, dx, weight(dx) * weight(dy)));
+                }
+            }
+            phases.push(per_channel);
+        }
+    }
+    phases
+}
+
+/// Calls `border(x, y)` for every pixel within `radius` of an edge and
+/// `interior(x, y)` for the rest, row by row. Interior pixels read their whole
+/// window without bounds checks.
+fn split_border(
+    width: usize,
+    height: usize,
+    radius: usize,
+    out: &mut [f32],
+    border: impl Fn(usize, usize, &mut [f32]),
+    interior: impl Fn(usize, usize, &mut [f32]),
+) {
+    let inner = width > 2 * radius && height > 2 * radius;
+    for y in 0..height {
+        if !inner || y < radius || y >= height - radius {
+            for x in 0..width {
+                border(x, y, out);
+            }
+            continue;
+        }
+        for x in 0..radius {
+            border(x, y, out);
+        }
+        for x in radius..width - radius {
+            interior(x, y, out);
+        }
+        for x in width - radius..width {
+            border(x, y, out);
+        }
+    }
+}
+
+/// Normalised-convolution fill: blur the known samples and the known-mask with
+/// the same kernel, then divide. Reduces to bilinear on a regular lattice and,
+/// unlike a hand-rolled bilinear, works unchanged for 4x4 and 6x6 layouts.
+///
+/// Interior pixels use per-phase tap lists in the same scan order as the
+/// windowed loop on the border, so every sum is accumulated identically.
+#[allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "image sides and CFA windows are far below 2^31, and a tap offset is only added to a pixel index whose whole window lies inside the image"
+)]
+fn fill_generic(
+    plane: &[f32],
+    width: usize,
+    height: usize,
+    pat: &CfaPattern,
+    ox: usize,
+    oy: usize,
+    out: &mut [f32],
+) {
+    let nch = pat.channels;
+    let p = pat.period;
+    let radius = fill_radius(p);
+    let weight = |d: isize| -> f32 { (radius + 1 - d.abs()) as f32 };
+    let phases = phase_taps(pat, ox, oy, radius, weight);
+    // Each tap list's weight sum, added in the same order as the loop adds it.
+    let dens: Vec<Vec<f32>> = phases
+        .iter()
+        .map(|chans| {
+            chans
+                .iter()
+                .map(|taps| {
+                    let mut den = 0f32;
+                    for &(_, _, w) in taps {
+                        den += w;
+                    }
+                    den
+                })
+                .collect()
+        })
+        .collect();
+    let border = |x: usize, y: usize, out: &mut [f32]| {
+        let own = pat.at(x, y, ox, oy) as usize;
+        let own_value = plane[y * width + x];
+        let base = (y * width + x) * nch;
+        for c in 0..nch {
+            if c == own {
+                out[base + c] = own_value;
+                continue;
+            }
+            let mut num = 0f32;
+            let mut den = 0f32;
+            for dy in -radius..=radius {
+                let sy = y as isize + dy;
+                if sy < 0 || sy >= height as isize {
+                    continue;
+                }
+                for dx in -radius..=radius {
+                    let sx = x as isize + dx;
+                    if sx < 0 || sx >= width as isize {
+                        continue;
+                    }
+                    if pat.at(sx as usize, sy as usize, ox, oy) as usize != c {
+                        continue;
+                    }
+                    let w = weight(dx) * weight(dy);
+                    num += w * plane[sy as usize * width + sx as usize];
+                    den += w;
+                }
+            }
+            out[base + c] = if den > 0.0 { num / den } else { own_value };
+        }
+    };
+    split_border(width, height, radius as usize, out, border, |x, y, out| {
+        let phase = (y % p) * p + (x % p);
+        let own = pat.at(x, y, ox, oy) as usize;
+        let centre = y * width + x;
+        let own_value = plane[centre];
+        let base = centre * nch;
+        for c in 0..nch {
+            if c == own {
+                out[base + c] = own_value;
+                continue;
+            }
+            let mut num = 0f32;
+            for &(dy, dx, w) in &phases[phase][c] {
+                let index = (centre as isize + dy * width as isize + dx) as usize;
+                num += w * plane[index];
+            }
+            let den = dens[phase][c];
+            out[base + c] = if den > 0.0 { num / den } else { own_value };
+        }
+    });
+}
+
+/// Nearest-neighbour fill: copy the closest site of each channel, no averaging.
+/// Preferred for measurement work, where an interpolated value is an invention.
+#[allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "image sides and CFA windows are far below 2^31, and a tap offset is only added to a pixel index whose whole window lies inside the image"
+)]
+fn fill_nearest(
+    plane: &[f32],
+    width: usize,
+    height: usize,
+    pat: &CfaPattern,
+    ox: usize,
+    oy: usize,
+    out: &mut [f32],
+) {
+    let nch = pat.channels;
+    let p = pat.period;
+    let radius = fill_radius(p);
+    // The first tap at the smallest distance in scan order, as the loop picks it.
+    let nearest: Vec<Vec<Option<isize>>> = phase_taps(pat, ox, oy, radius, |_| 1.0)
+        .iter()
+        .map(|chans| {
+            chans
+                .iter()
+                .map(|taps| {
+                    let mut best: Option<(isize, isize)> = None;
+                    for &(dy, dx, _) in taps {
+                        let d = dx.abs() + dy.abs();
+                        if best.is_none_or(|(best_d, _)| d < best_d) {
+                            best = Some((d, dy * width as isize + dx));
+                        }
+                    }
+                    best.map(|(_, offset)| offset)
+                })
+                .collect()
+        })
+        .collect();
+    let border = |x: usize, y: usize, out: &mut [f32]| {
+        let own = pat.at(x, y, ox, oy) as usize;
+        let own_value = plane[y * width + x];
+        let base = (y * width + x) * nch;
+        for c in 0..nch {
+            if c == own {
+                out[base + c] = own_value;
+                continue;
+            }
+            let mut best = own_value;
+            let mut best_d = isize::MAX;
+            for dy in -radius..=radius {
+                let sy = y as isize + dy;
+                if sy < 0 || sy >= height as isize {
+                    continue;
+                }
+                for dx in -radius..=radius {
+                    let sx = x as isize + dx;
+                    if sx < 0 || sx >= width as isize {
+                        continue;
+                    }
+                    if pat.at(sx as usize, sy as usize, ox, oy) as usize != c {
+                        continue;
+                    }
+                    let d = dx.abs() + dy.abs();
+                    if d < best_d {
+                        best_d = d;
+                        best = plane[sy as usize * width + sx as usize];
+                    }
+                }
+            }
+            out[base + c] = best;
+        }
+    };
+    split_border(width, height, radius as usize, out, border, |x, y, out| {
+        let phase = (y % p) * p + (x % p);
+        let own = pat.at(x, y, ox, oy) as usize;
+        let centre = y * width + x;
+        let own_value = plane[centre];
+        let base = centre * nch;
+        for c in 0..nch {
+            out[base + c] = if c == own {
+                own_value
+            } else {
+                match nearest[phase][c] {
+                    Some(offset) => plane[(centre as isize + offset) as usize],
+                    None => own_value,
+                }
+            };
+        }
+    });
+}
+
 #[inline]
 fn tap(plane: &[f32], width: usize, height: usize, x: isize, y: isize) -> f32 {
     // Mirror at the border so the 5x5 kernels stay well-defined on edges.
@@ -441,7 +697,8 @@ fn tap(plane: &[f32], width: usize, height: usize, x: isize, y: isize) -> f32 {
 /// Substantially better than bilinear on high-frequency detail for ~the same
 /// cost: it corrects each interpolated value by the local gradient of the
 /// channel that *is* sampled at that site.
-fn fill_malvar(
+#[cfg(test)]
+fn fill_malvar_reference(
     plane: &[f32],
     width: usize,
     height: usize,
@@ -511,6 +768,127 @@ fn fill_malvar(
             }
         }
     }
+}
+
+/// Malvar-He-Cutler gradient-corrected linear interpolation (2x2 Bayer only).
+///
+/// Substantially better than bilinear on high-frequency detail for ~the same
+/// cost: it corrects each interpolated value by the local gradient of the
+/// channel that *is* sampled at that site. Pixels two or more away from every
+/// edge read their 5x5 window directly; the border mirrors through `tap`. Both
+/// evaluate the same expressions, so the values are identical.
+#[allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "image sides and CFA windows are far below 2^31, and a tap offset is only added to a pixel index whose whole window lies inside the image"
+)]
+fn fill_malvar(
+    plane: &[f32],
+    width: usize,
+    height: usize,
+    pat: &CfaPattern,
+    ox: usize,
+    oy: usize,
+    out: &mut [f32],
+) {
+    /// The shared per-pixel body. `own` is the site's channel and
+    /// `left_is_red` whether its left neighbour (wrapping) is a red site.
+    #[inline]
+    fn pixel(
+        base: usize,
+        own: usize,
+        left_is_red: bool,
+        t: impl Fn(isize, isize) -> f32,
+        out: &mut [f32],
+    ) {
+        let centre = t(0, 0);
+
+        // Shared neighbourhood sums.
+        let cross4 = t(-1, 0) + t(1, 0) + t(0, -1) + t(0, 1);
+        let diag4 = t(-1, -1) + t(1, -1) + t(-1, 1) + t(1, 1);
+        let far_h = t(-2, 0) + t(2, 0);
+        let far_v = t(0, -2) + t(0, 2);
+        let h2 = t(-1, 0) + t(1, 0);
+        let v2 = t(0, -1) + t(0, 1);
+
+        // G at an R or B site.
+        let g_at_rb = (4.0 * centre + 2.0 * cross4 - far_h - far_v) / 8.0;
+        // R (or B) at a G site, with the sampled pair running horizontally.
+        let rb_at_g_h = (5.0 * centre + 4.0 * h2 - diag4 - far_h + 0.5 * far_v) / 8.0;
+        // Same, sampled pair running vertically.
+        let rb_at_g_v = (5.0 * centre + 4.0 * v2 - diag4 - far_v + 0.5 * far_h) / 8.0;
+        // R at a B site (and B at an R site).
+        let rb_at_br = (6.0 * centre + 2.0 * diag4 - 1.5 * (far_h + far_v)) / 8.0;
+
+        match own {
+            o if o == R as usize => {
+                out[base + R as usize] = centre;
+                out[base + G as usize] = g_at_rb;
+                out[base + B as usize] = rb_at_br;
+            }
+            o if o == B as usize => {
+                out[base + B as usize] = centre;
+                out[base + G as usize] = g_at_rb;
+                out[base + R as usize] = rb_at_br;
+            }
+            _ => {
+                // Green site. Which of R/B lies horizontally depends on the
+                // colour of the left neighbour.
+                out[base + G as usize] = centre;
+                if left_is_red {
+                    out[base + R as usize] = rb_at_g_h;
+                    out[base + B as usize] = rb_at_g_v;
+                } else {
+                    out[base + B as usize] = rb_at_g_h;
+                    out[base + R as usize] = rb_at_g_v;
+                }
+            }
+        }
+    }
+    let nch = pat.channels;
+    let p = pat.period;
+    let site = |x: usize, y: usize| {
+        let own = pat.at(x, y, ox, oy) as usize;
+        (own, pat.at((x + width - 1) % width, y, ox, oy) == R)
+    };
+    // Inside the border the left neighbour is x - 1, so both depend on the phase only.
+    let phases: Vec<(usize, bool)> = (0..p * p)
+        .map(|i| {
+            let (py, px) = (i / p, i % p);
+            let own = pat.at(px, py, ox, oy) as usize;
+            (own, pat.at(px + p - 1, py, ox, oy) == R)
+        })
+        .collect();
+    split_border(
+        width,
+        height,
+        2,
+        out,
+        |x, y, out| {
+            let (xi, yi) = (x as isize, y as isize);
+            let (own, left_is_red) = site(x, y);
+            pixel(
+                (y * width + x) * nch,
+                own,
+                left_is_red,
+                |dx, dy| tap(plane, width, height, xi + dx, yi + dy),
+                out,
+            );
+        },
+        |x, y, out| {
+            let centre = (y * width + x) as isize;
+            let w = width as isize;
+            let (own, left_is_red) = phases[(y % p) * p + x % p];
+            pixel(
+                centre as usize * nch,
+                own,
+                left_is_red,
+                |dx, dy| plane[(centre + dy * w + dx) as usize],
+                out,
+            );
+        },
+    );
 }
 
 /// Demosaic a single-channel plane.
@@ -611,6 +989,70 @@ pub fn demosaic(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The interior fast paths must reproduce the windowed reference loops bit
+    /// for bit: every pattern, phase, algorithm and size, including images too
+    /// small to have an interior and planes with non-finite values.
+    #[test]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a 24-bit test value converts to f32 exactly"
+    )]
+    fn fast_fills_equal_the_reference_loops() {
+        let mut seed = 7u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / 16_777_216.0
+        };
+        let names = [
+            "rggb",
+            "bggr",
+            "grbg",
+            "gbrg",
+            "rgbi_4x4",
+            "xtrans",
+            "rccb",
+            "rccc",
+            "rgbw",
+            "quad_rggb",
+        ];
+        for &(w, h) in &[(1, 1), (2, 3), (4, 4), (5, 7), (13, 11), (31, 26)] {
+            let mut plane: Vec<f32> = (0..w * h).map(|_| next() * 3.0 - 1.0).collect();
+            if w * h > 6 {
+                plane[3] = f32::NAN;
+                plane[5] = f32::INFINITY;
+            }
+            for name in names {
+                let pat = pattern_from_name(name);
+                for oy in 0..pat.period {
+                    for ox in 0..pat.period {
+                        let n = w * h * pat.channels;
+                        let check = |fast: &[f32], reference: &[f32], what: &str| {
+                            for i in 0..n {
+                                assert_eq!(
+                                    fast[i].to_bits(),
+                                    reference[i].to_bits(),
+                                    "{what} {name} {w}x{h} offset ({ox},{oy}) at {i}"
+                                );
+                            }
+                        };
+                        let (mut fast, mut reference) = (vec![0f32; n], vec![0f32; n]);
+                        fill_generic(&plane, w, h, &pat, ox, oy, &mut fast);
+                        fill_generic_reference(&plane, w, h, &pat, ox, oy, &mut reference);
+                        check(&fast, &reference, "generic");
+                        fill_nearest(&plane, w, h, &pat, ox, oy, &mut fast);
+                        fill_nearest_reference(&plane, w, h, &pat, ox, oy, &mut reference);
+                        check(&fast, &reference, "nearest");
+                        if pat.period == 2 && pat.channels == 3 && w >= 2 && h >= 2 {
+                            fill_malvar(&plane, w, h, &pat, ox, oy, &mut fast);
+                            fill_malvar_reference(&plane, w, h, &pat, ox, oy, &mut reference);
+                            check(&fast, &reference, "malvar");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn cfa_scan_ignores_offsets_past_the_end() {
