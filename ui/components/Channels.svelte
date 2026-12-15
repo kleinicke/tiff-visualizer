@@ -61,7 +61,7 @@
     <button class="channel-fold" aria-expanded={open} title={open ? 'Collapse the Channels section' : 'Expand the Channels section'} onclick={() => (open = !open)} onpointerdown={e => e.stopPropagation()}>{open ? '▾' : '▸'}</button>
     <div class="channels-title">Channels</div><div class="channels-spacer"></div>
     <button class="measure-chip" class:active={$model.composite} title="Show all visible channels at once, additively blended (C)" onclick={$model.toggleComposite}>Composite</button>
-    <button class="measure-close" title="Close the channels panel" onclick={$model.close}>×</button>
+    <button class="measure-close" title="Close the channels panel" aria-label="Close the channels panel" onclick={$model.close}>×</button>
   </div>
   {#if open && $model.planes.length >= 2}
     <details class="channels-global" bind:open={globalOpen}>

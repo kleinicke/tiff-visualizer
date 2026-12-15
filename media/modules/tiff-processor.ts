@@ -16,7 +16,8 @@ import { openRemoteTiff } from './remote-tiff-source.js';
 import { readFileRange } from './ranged-source.js';
 import { PerfTrace } from './perf-trace.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
-import { parseAllTagsJson, buildTagsFromGeotiffImage, parseGdalNodata, parseBitsPerSample, parseExtraSamplesAreAlpha, TagEntry } from './tiff-tag-utils.js';
+import { parseAllTagsJson, buildTagsFromGeotiffImage, parseGdalNodata, nodataForSamples, parseBitsPerSample, parseExtraSamplesAreAlpha, TagEntry } from './tiff-tag-utils.js';
+import { linkSubIfdOverviews } from './scene/tiff-subifd.js';
 import { chooseOpenLevel, chooseRemoteOpenLevel, levelsForPage, pageOwningIfd, parsePageDirectory, TiffPageEntry } from './tiff-pages.js';
 import type { TiffLevelHint } from './tiff-pages.js';
 import { applyBandScaling, bandDescription, hasBandScaling, parseGdalMetadata, GdalMetadata } from './gdal-metadata.js';
@@ -979,6 +980,13 @@ export class TiffProcessor {
 				this._sourceBufferSrc = src;
 				buffer = sourceBuffer;
 			}
+			// Overviews stored as SubIFDs (OME-TIFF pyramids, tifffile's
+			// `subifds=`) join the IFD chain of this in-memory source, so the
+			// open level, zoom refinement and region reads treat them exactly
+			// like a pyramid stored as reduced-resolution pages.
+			if (buffer.byteLength && linkSubIfdOverviews(new Uint8Array(buffer))) {
+				PerfTrace.note('tiff-subifd-levels', 'linked');
+			}
 			const megabytes = (rawFileSize || buffer.byteLength) / (1024 * 1024);
 			PerfTrace.note('fetch-tiff-bytes', `${megabytes.toFixed(1)}MB`);
 			if (readDuration > 0) {
@@ -1401,7 +1409,7 @@ export class TiffProcessor {
 					this._setOmeXml(wasmResult.omeXml || findOmeXmlInTags(this._lastAllTags));
 					this.geoReference = parseGeoReference((wasmResult as any).geoJson);
 					this.rawTiffData.ome = this.omeMetadata;
-					this._gdalNodata = parseGdalNodata(this._lastAllTags);
+					this._gdalNodata = nodataForSamples(parseGdalNodata(this._lastAllTags), this.rawTiffData?.data);
 					this._extraSamplesAreAlpha = parseExtraSamplesAreAlpha(this._lastAllTags);
 					this.pageDirectory = parsePageDirectory((wasmResult as any).pageDirectoryJson);
 					this._releaseSourceOfSingleImage();
@@ -1575,7 +1583,7 @@ export class TiffProcessor {
 			this._lastAllTags = buildTagsFromGeotiffImage(image);
 			this._setOmeXml(findOmeXmlInTags(this._lastAllTags));
 			this.rawTiffData.ome = this.omeMetadata;
-			this._gdalNodata = parseGdalNodata(this._lastAllTags);
+			this._gdalNodata = nodataForSamples(parseGdalNodata(this._lastAllTags), this.rawTiffData?.data);
 			this._extraSamplesAreAlpha = parseExtraSamplesAreAlpha(this._lastAllTags);
 			// geotiff.js exposes no NewSubfileType walk, so it cannot BUILD a page
 			// directory — but a directory describes the FILE, not the decode
@@ -1760,7 +1768,7 @@ export class TiffProcessor {
 		this._lastAllTags = buildTagsFromGeotiffImage(image);
 		this._setOmeXml(findOmeXmlInTags(this._lastAllTags));
 		this.rawTiffData.ome = this.omeMetadata;
-		this._gdalNodata = parseGdalNodata(this._lastAllTags);
+		this._gdalNodata = nodataForSamples(parseGdalNodata(this._lastAllTags), this.rawTiffData?.data);
 		this._extraSamplesAreAlpha = parseExtraSamplesAreAlpha(this._lastAllTags);
 		this.gdalMetadata = parseGdalMetadata(this._lastAllTags);
 		if (this.selectableBandCount > 1) { this._lastStatistics = null; }
