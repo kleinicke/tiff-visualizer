@@ -343,7 +343,7 @@ export function rowsToDelimitedText(
 	};
 
 	const quote = (text: string): string => {
-		if (text.includes(delimiter) || text.includes('"') || text.includes('\n')) {
+		if (text.includes(delimiter) || text.includes('"') || text.includes('\n') || text.includes('\r')) {
 			return `"${text.replace(/"/g, '""')}"`;
 		}
 		return text;
@@ -385,13 +385,18 @@ export function rowsToDelimitedText(
 	return options.bom ? `﻿${text}` : text;
 }
 
-/** Fixed significant digits without trailing zeros or exponent surprises. */
+/**
+ * At least `precision` significant digits (and decimals, above 1), without
+ * trailing zeros or exponent surprises.
+ */
 function trimFloat(value: number, precision: number): string {
 	const magnitude = Math.abs(value);
 	if (magnitude !== 0 && (magnitude < 1e-4 || magnitude >= 1e10)) {
 		return value.toExponential(Math.max(1, precision - 1));
 	}
-	const text = value.toFixed(precision);
+	// Below 1, decimal places alone kept 0.000123456 to 0.000123: three digits.
+	const leadingZeros = magnitude > 0 && magnitude < 1 ? -Math.floor(Math.log10(magnitude)) - 1 : 0;
+	const text = value.toFixed(Math.min(100, precision + leadingZeros));
 	return text.replace(/\.?0+$/, '') || '0';
 }
 

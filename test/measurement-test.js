@@ -830,6 +830,25 @@ async function main() {
 		}
 	});
 
+	await test('ImageJ .roi keeps fractional boxes, astral names, and refuses 16-bit overflow', () => {
+		// ImageJ's RoiEncoder writes sub-pixel rectangles and ovals as floats in
+		// the line slots; rounding them moved a 0.5 px box by half a pixel.
+		for (const kind of ['rect', 'ellipse']) {
+			const roi = { id: kind, name: 'cell 🧫 µm', kind, x: 10.25, y: 3.5, width: 7.75, height: 12.125 };
+			const bytes = imagej.encodeImageJRoi(roi);
+			const decoded = imagej.decodeImageJRoi(bytes).roi;
+			assert.deepStrictEqual([decoded.x, decoded.y, decoded.width, decoded.height], [10.25, 3.5, 7.75, 12.125], `${kind} box`);
+			assert.strictEqual(decoded.name, 'cell 🧫 µm', `${kind} name: a code point above U+FFFF lost its low surrogate`);
+			// Readers without sub-pixel support still find the rounded bounds.
+			const view = new DataView(bytes.buffer);
+			assert.deepStrictEqual([view.getInt16(10), view.getInt16(8), view.getInt16(14), view.getInt16(12)], [10, 4, 18, 16]);
+		}
+		const points = [];
+		for (let i = 0; i < 70000; i++) { points.push(i % 1000, Math.floor(i / 1000)); }
+		assert.strictEqual(imagej.encodeImageJRoi({ id: 'big', name: 'big', kind: 'polygon', points }), null,
+			'a 70000-vertex count wrapped to 4464 in the 16-bit field');
+	});
+
 	await test('a rotated rectangle is exported to ImageJ as its rotated outline', () => {
 		// ImageJ rectangles are axis-aligned; it was written without its angle.
 		const roi = { id: 'r', name: 'r', kind: 'rect', x: 10, y: 10, width: 20, height: 6, angle: Math.PI / 6 };
@@ -990,6 +1009,19 @@ async function main() {
 		}, { delimiter: ';', decimal: ',' });
 		assert.ok(text.includes('412,7'), 'the decimal mark was not converted');
 		assert.ok(!text.includes('412.7'), 'a dot decimal survived, which German Excel reads as a date');
+	});
+
+	await test('small values keep their significant digits and CR-bearing names are quoted', () => {
+		const rows = [
+			{ roiId: '1', roiName: 'a\rb', roiKind: 'rect', channel: 0, mean: 0.000123456789 },
+			{ roiId: '2', roiName: 'c', roiKind: 'rect', channel: 0, mean: 0.0512345678 },
+		];
+		const text = roiIo.rowsToDelimitedText(rows, {
+			unit: 'px', pixelWidth: 1, pixelHeight: 1, calibrationOrigin: 'none',
+		}, { precision: 6 });
+		assert.ok(text.includes('0.000123457'), `six decimals kept three digits of 0.000123456789:\n${text}`);
+		assert.ok(text.includes('0.0512346'), 'six decimals kept five digits of 0.0512345678');
+		assert.ok(text.includes('"a\rb"'), 'a bare carriage return splits the record in RFC 4180 readers');
 	});
 
 	await test('non-finite values export as text, never as zero', () => {
