@@ -273,17 +273,19 @@ export async function sampleFilePreview(input: FilePreviewInput, layout: NonNull
 
 /** Match the exact picker carrier both with and without a worker. */
 export function cropDetailSamples(samples: Float32Array | Uint8Array | Uint16Array, stride: number,
-	crop: { x: number; y: number; width: number; height: number }) {
+	crop: { x: number; y: number; width: number; height: number }, channels = 1) {
 	const { x, y, width, height } = crop;
-	if (x + width > stride || (y + height) * stride > samples.length) {
+	if (x + width > stride || (y + height) * stride * channels > samples.length) {
 		throw new Error('TIFF detail crop exceeds decoded block');
 	}
 	let result = samples;
-	if (!(samples instanceof Float32Array) || width !== stride || width * height !== samples.length) {
-		result = new Float32Array(width * height);
+	if (!(samples instanceof Float32Array) || width !== stride || width * height * channels !== samples.length) {
+		// Interleaved pixels are cropped whole: `channels` samples each.
+		const rowSamples = width * channels;
+		result = new Float32Array(rowSamples * height);
 		for (let row = 0; row < height; row++) {
-			const start = (y + row) * stride + x;
-			result.set(samples.subarray(start, start + width), row * width);
+			const start = ((y + row) * stride + x) * channels;
+			result.set(samples.subarray(start, start + rowSamples), row * rowSamples);
 		}
 	}
 	return result;

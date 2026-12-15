@@ -155,7 +155,7 @@ function packedFloatStripView(job: any): Float32Array | null {
 
 /** Render regions use a float carrier, exact for unsigned 8/16-bit samples. */
 function sendDetail(job: any, samples: Float32Array | Uint8Array | Uint16Array, started: number) {
-	const result = cropDetailSamples(samples, job.width, job.crop);
+	const result = cropDetailSamples(samples, job.width, job.crop, job.outputChannels || job.channels || 1);
 	(self as any).postMessage({ id: job.id, samples: result, ms: performance.now() - started }, [result.buffer]);
 }
 

@@ -110,6 +110,11 @@ This requires upright, black-is-zero data with independently decodable strips
 or tiles of at most 8 million pixels. Contiguous uncompressed strips can be
 split into smaller bands, even when the file contains only one strip.
 
+Colour TIFFs too large for a canvas open the same way: interleaved 8- or 16-bit
+RGB and RGBA, and JPEG-compressed tiles or strips stored as YCbCr. The preview
+and the zoomed detail hold the file's own pixels. These files are read into
+memory whole.
+
 The preview samples a regular grid and scans the full image for finite minimum
 and maximum values. As you zoom, the detail label replaces the preview label.
 The picker reads the original pixel on demand and labels approximate values
