@@ -51,6 +51,33 @@ const validatedColormapUploads = new Set<string>();
 let lateFailureHandler: (() => void) | null = null;
 
 /**
+ * WebGL drawn by a CPU rasterizer: Chromium's SwiftShader and Mesa's llvmpipe,
+ * which stand in for a graphics card on cloud machines, VMs and remote desktops.
+ */
+const SOFTWARE_RASTERIZER = /swiftshader|llvmpipe|softpipe/i;
+/** Null until the first context has been asked; the answer holds for the page. */
+let softwareRasterizer: boolean | null = null;
+
+/** True when this context's shaders run on the CPU instead of a GPU. */
+export function isSoftwareRasterizer(gl: WebGL2RenderingContext): boolean {
+	const info = gl.getExtension('WEBGL_debug_renderer_info');
+	return SOFTWARE_RASTERIZER.test(String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)));
+}
+
+/**
+ * Whether to draw through a software rasterizer anyway.
+ *
+ * Pushing every pixel through SwiftShader measured 2-3x slower than the CPU
+ * renderer (a 4000x3000 RGB image became visible after 816 ms instead of
+ * 307 ms, a display change took 308 ms instead of 94 ms), so a person gets the
+ * CPU renderer there. Automated browsers keep WebGL: CI machines have no GPU
+ * either, and the shader path must stay under test on them.
+ */
+function softwareWebGLAllowed(): boolean {
+	return (globalThis as { navigator?: { webdriver?: boolean } }).navigator?.webdriver === true;
+}
+
+/**
  * Called when the deferred upload check finds that the GPU rejected an image
  * already reported as rendered. The renderer has disabled the failing path by
  * then, so rendering again takes the CPU path.
@@ -136,6 +163,7 @@ export class WebGL2FloatRenderer {
 
 	canRender(params: CanRenderParams): boolean {
 		if (params.settings?.gpuAcceleration === false) { return false; }
+		if (softwareRasterizer && !softwareWebGLAllowed()) { return false; }
 		if (this.failed) { return false; }
 		if (!ArrayBuffer.isView(params.data)) { return false; }
 		// A buffer shorter than the image cannot be uploaded; trying would fail
@@ -288,6 +316,18 @@ export class WebGL2FloatRenderer {
 		});
 		if (!gl) {
 			this.failed = true;
+			return false;
+		}
+
+		if (softwareRasterizer === null) {
+			softwareRasterizer = isSoftwareRasterizer(gl);
+			if (softwareRasterizer && !softwareWebGLAllowed()) {
+				console.info('[WebGL2FloatRenderer] WebGL is drawn by a software rasterizer here; using the CPU renderer');
+			}
+		}
+		if (softwareRasterizer && !softwareWebGLAllowed()) {
+			// The caller draws on the CPU instead; give the rasterizer's memory back.
+			gl.getExtension('WEBGL_lose_context')?.loseContext();
 			return false;
 		}
 

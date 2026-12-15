@@ -16,6 +16,9 @@ interface VsCodeApi {
  * Histogram Overlay Module
  * Provides interactive histogram visualization for images
  */
+/** Channel statistics take their colour from the theme, so they stay readable on light panels. */
+const HISTOGRAM_STAT_COLORS = ['var(--histogram-stat-red, #ff6666)', 'var(--histogram-stat-green, #66ff66)', 'var(--histogram-stat-blue, #6666ff)'];
+
 export interface HistogramUi {
   host: HistogramOverlay;
   tooltipTitle: string;
@@ -1119,7 +1122,7 @@ export class HistogramOverlay {
 				`R: ${formatStat(origStats.r.min)}-${formatStat(origStats.r.max)} μ=${formatStat(origStats.r.mean)}`,
 				`G: ${formatStat(origStats.g.min)}-${formatStat(origStats.g.max)} μ=${formatStat(origStats.g.mean)}`,
 				`B: ${formatStat(origStats.b.min)}-${formatStat(origStats.b.max)} μ=${formatStat(origStats.b.mean)}`
-			], ['#ff6666', '#66ff66', '#6666ff']);
+			], HISTOGRAM_STAT_COLORS);
 		} else {
 			// Fallback to bin-based stats (when no raw data available)
 			const stats = this.histogramData.stats;
@@ -1127,7 +1130,7 @@ export class HistogramOverlay {
 				`R: ${stats.r.minBin}-${stats.r.maxBin} μ=${formatStat(stats.r.meanBin)}`,
 				`G: ${stats.g.minBin}-${stats.g.maxBin} μ=${formatStat(stats.g.meanBin)}`,
 				`B: ${stats.b.minBin}-${stats.b.maxBin} μ=${formatStat(stats.b.meanBin)}`
-			], ['#ff6666', '#66ff66', '#6666ff']);
+			], HISTOGRAM_STAT_COLORS);
 		}
 		this.ui = { ...this.ui, statsRows, nanCount: this.histogramData.nanCount };
     this.view.update(this.ui);

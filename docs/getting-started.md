@@ -18,7 +18,7 @@ identifier.
 
 ## Opening an image from a URL
 
-**Scientific Image Visualizer: Open Image from URL...** takes an `https://`
+**Scientific Image Visualizer: Open Image from URL…** takes an `https://`
 link and opens the image behind it. Scientific imagery increasingly lives at a
 URL — a STAC catalogue hands out `https://` hrefs to Sentinel-2 bands, for
 instance — and this saves downloading a file by hand before you can look at it.
@@ -51,11 +51,18 @@ a panel you open explicitly. Nothing overlays your image until you ask for it.
 | Status bar (bottom) | Size, pixel position, zoom, normalization range, gamma, brightness, histogram toggle, layers toggle, file size |
 | Right-click in the image | The full command menu for the current image |
 | Command Palette | Every command, prefixed **Scientific Image Visualizer:** |
-| Panels | Histogram, Metadata, Measure, Debayer, Layers — each opened by command or status bar click |
+| Panels | Histogram, Metadata, Measure, Channels, Debayer, Layers — each opened by command, right-click menu or status bar click |
 
 Most status bar entries are clickable. Clicking the zoom entry resets zoom;
 clicking the normalization entry prompts for a range; clicking gamma or
 brightness prompts for values.
+
+On the [website](https://images.f-kleinicke.de) the same entries sit in a strip
+along the bottom of the page. **Options** there opens the right-click menu, so
+every image action can be reached from the keyboard, and the zoom entry opens a
+list of zoom levels with **Zoom in** and **Zoom out** buttons; **Whole image** in
+that list is the reset. `Esc` closes a menu or a settings popover and returns
+to the entry that opened it.
 
 ## Moving around
 
@@ -115,5 +122,8 @@ you open in it. They are not written to your workspace or user settings, and
 they reset when the window closes. Per-format defaults mean a float TIFF and a
 uint8 PNG start from sensible but different places.
 
-The one real VS Code setting is `tiffVisualizer.gpuAcceleration` (default on).
-See [troubleshooting](./troubleshooting.md) for when to turn it off.
+A few preferences are real VS Code settings and do persist: scroll-to-zoom,
+fit behaviour, the scale bar anchor, navigation keys, channel colours and
+groups, the cell-table paths and `tiffVisualizer.gpuAcceleration` (default on).
+The [command reference](./commands.md#settings) lists them all; see
+[troubleshooting](./troubleshooting.md) for when to turn GPU acceleration off.

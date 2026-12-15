@@ -451,11 +451,15 @@ function sendCurrentSettings(reason: string): void {
 }
 
 let controlForm: ReturnType<typeof mount> | null = null;
-function closeControlPopover(): void {
-  if (controlForm) { void unmount(controlForm); controlForm = null; }
+/** `returnFocus` is for closes made from the keyboard or the form, so the next Tab continues from the status entry. */
+function closeControlPopover(returnFocus = false): void {
   const popover = document.getElementById('web-control-popover');
+  const opener = returnFocus && activeControlPopover && popover?.contains(document.activeElement)
+    ? document.querySelector<HTMLElement>(`[data-status-action="${activeControlPopover}"]`) : null;
+  if (controlForm) { void unmount(controlForm); controlForm = null; }
   if (popover) popover.hidden = true;
   activeControlPopover = null;
+  opener?.focus({ preventScroll: true });
 }
 
 function openControlPopover(kind: ControlPopoverKind): void {
@@ -492,7 +496,7 @@ function openControlPopover(kind: ControlPopoverKind): void {
       };
       if (isSingleChannelInteger) currentSettings.normalizedFloatMode = data.get('normalizedFloat') === 'on';
       sendCurrentSettings('browser-normalization');
-      closeControlPopover();
+      closeControlPopover(true);
     };
   } else if (kind === 'gamma') {
     title.textContent = 'Gamma correction';
@@ -505,7 +509,7 @@ function openControlPopover(kind: ControlPopoverKind): void {
       currentSettings.gamma = { in: gammaIn, out: gammaOut };
       setDisplayMode(currentSettings, 'gamma');
       sendCurrentSettings('browser-gamma');
-      closeControlPopover();
+      closeControlPopover(true);
     };
   } else if (kind === 'exposure') {
     title.textContent = 'Exposure';
@@ -516,7 +520,7 @@ function openControlPopover(kind: ControlPopoverKind): void {
       currentSettings.brightness = { offset: exposure };
       setDisplayMode(currentSettings, 'gamma');
       sendCurrentSettings('browser-exposure');
-      closeControlPopover();
+      closeControlPopover(true);
     };
   } else {
     title.textContent = 'Zoom';
@@ -524,7 +528,7 @@ function openControlPopover(kind: ControlPopoverKind): void {
       event.preventDefault();
       const raw = String(new FormData(event.currentTarget as HTMLFormElement).get('scale') || 'fit');
       sendToViewer({ type: 'setScale', scale: raw === 'fit' ? 'fit' : Number(raw) });
-      closeControlPopover();
+      closeControlPopover(true);
     };
   }
   controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, submit,
@@ -1747,7 +1751,17 @@ document.addEventListener('DOMContentLoaded', () => {
       if (focusWasInside || document.activeElement === document.body) moreButton.focus();
       return;
     }
-    if (event.key === 'Escape' && !controlPopover.hidden) closeControlPopover();
+    if (event.key === 'Escape' && !controlPopover.hidden) closeControlPopover(true);
+    // Up/Down walk the More menu like any menu; Tab keeps working.
+    if (moreMenu && !moreMenu.hidden && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)
+      && (document.activeElement === moreButton || moreMenu.contains(document.activeElement))) {
+      const entries = Array.from(moreMenu.querySelectorAll<HTMLElement>('button, a')).filter(entry => !entry.hidden);
+      const current = entries.indexOf(document.activeElement as HTMLElement);
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? entries.length - 1
+        : event.key === 'ArrowDown' ? (current + 1) % entries.length : (current <= 0 ? entries.length - 1 : current - 1);
+      event.preventDefault();
+      entries[next]?.focus();
+    }
     if (event.key === 'Escape' && logPanel && !logPanel.hidden) setLoadingLogOpen(false);
     else if (event.key === 'Escape' && closeCompare) closeCompare();
   });
