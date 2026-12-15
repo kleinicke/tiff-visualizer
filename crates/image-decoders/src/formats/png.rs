@@ -69,6 +69,13 @@ pub(crate) fn decode_png16_impl(data: &[u8]) -> Result<PngResult, DecodeError> {
     for value in &mut values {
         *value = u16::from_be(*value);
     }
+    let (values, channels, color_type) = apply_transparency_key(
+        values,
+        channels,
+        info.color_type,
+        reader.info().trns.as_deref(),
+        u16::MAX,
+    );
     let convert_time = crate::time::now_ms() - convert_start;
     let total_time = crate::time::now_ms() - start_time;
 
@@ -77,7 +84,7 @@ pub(crate) fn decode_png16_impl(data: &[u8]) -> Result<PngResult, DecodeError> {
         height: info.height,
         channels,
         bit_depth: 16,
-        color_type: png_color_type_to_u32(info.color_type),
+        color_type: png_color_type_to_u32(color_type),
         data_u16: values,
         timing_read_info_ms: read_info_time,
         timing_decode_ms: decode_time,
@@ -128,19 +135,71 @@ pub(crate) fn decode_png_samples_impl(data: &[u8]) -> Result<PngResult, DecodeEr
         .ok_or_else(|| DecodeError::new("PNG decoded byte count is smaller than expected"))?;
     let convert_start = crate::time::now_ms();
     let values: Vec<u16> = samples.iter().map(|&v| u16::from(v)).collect();
+    let (values, channels, color_type) = apply_transparency_key(
+        values,
+        channels,
+        info.color_type,
+        reader.info().trns.as_deref(),
+        255,
+    );
     let convert_time = crate::time::now_ms() - convert_start;
     Ok(PngResult {
         width: info.width,
         height: info.height,
         channels,
         bit_depth: 8,
-        color_type: png_color_type_to_u32(info.color_type),
+        color_type: png_color_type_to_u32(color_type),
         data_u16: values,
         timing_read_info_ms: read_info_time,
         timing_decode_ms: decode_time,
         timing_convert_ms: convert_time,
         timing_total_ms: crate::time::now_ms() - start_time,
     })
+}
+
+/// A greyscale or RGB PNG's `tRNS` chunk names one sample value (one per
+/// channel) that is fully transparent. Browsers honour it, so
+/// the stored samples gain the alpha channel it implies: 0 for the keyed
+/// value, `opaque` elsewhere. Other colour types pass through unchanged.
+fn apply_transparency_key(
+    values: Vec<u16>,
+    channels: u32,
+    color_type: png::ColorType,
+    trns: Option<&[u8]>,
+    opaque: u16,
+) -> (Vec<u16>, u32, png::ColorType) {
+    let (Some(trns), Some(expanded)) = (
+        trns,
+        match color_type {
+            png::ColorType::Grayscale => Some(png::ColorType::GrayscaleAlpha),
+            png::ColorType::Rgb => Some(png::ColorType::Rgba),
+            _ => None,
+        },
+    ) else {
+        return (values, channels, color_type);
+    };
+    let width = channels as usize;
+    // The png crate keeps two big-endian bytes per channel for 16-bit
+    // images and narrows the key to one byte per channel below that.
+    let key: Vec<u16> = if opaque == u16::MAX {
+        trns.as_chunks::<2>()
+            .0
+            .iter()
+            .take(width)
+            .map(|&pair| u16::from_be_bytes(pair))
+            .collect()
+    } else {
+        trns.iter().take(width).map(|&v| u16::from(v)).collect()
+    };
+    if key.len() != width {
+        return (values, channels, color_type);
+    }
+    let mut out = Vec::with_capacity(values.len() / width * (width + 1));
+    for pixel in values.chunks_exact(width) {
+        out.extend_from_slice(pixel);
+        out.push(if pixel == key.as_slice() { 0 } else { opaque });
+    }
+    (out, channels + 1, expanded)
 }
 
 fn png_color_type_to_u32(color_type: png::ColorType) -> u32 {
@@ -328,5 +387,67 @@ mod sample_tests {
         let mut result = decode_png_samples_impl(&wide).unwrap();
         assert_eq!(result.bit_depth, 16);
         assert_eq!(result.take_data_as_u16(), vec![1, 256, 65535, 2]);
+    }
+
+    fn encode_keyed(
+        color: png::ColorType,
+        depth: png::BitDepth,
+        key: &[u8],
+        data: &[u8],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, 2, 2);
+            encoder.set_color(color);
+            encoder.set_depth(depth);
+            encoder.set_source_gamma(png::ScaledFloat::new(1.0));
+            encoder.set_trns(key.to_vec());
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(data)
+                .unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn a_transparency_key_becomes_an_alpha_channel() {
+        let gray16 = encode_keyed(
+            png::ColorType::Grayscale,
+            png::BitDepth::Sixteen,
+            &[1, 0],
+            &[0, 1, 1, 0, 255, 255, 1, 0],
+        );
+        let mut result = decode_png_samples_impl(&gray16).unwrap();
+        assert_eq!((result.channels, result.color_type), (2, 4));
+        assert_eq!(
+            result.take_data_as_u16(),
+            vec![1, 65535, 256, 0, 65535, 65535, 256, 0]
+        );
+
+        let rgb8 = encode_keyed(
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            &[0, 1, 0, 2, 0, 3],
+            &[1, 2, 3, 1, 2, 4, 9, 9, 9, 1, 2, 3],
+        );
+        let mut result = decode_png_samples_impl(&rgb8).unwrap();
+        assert_eq!(
+            (result.channels, result.color_type, result.bit_depth),
+            (4, 6, 8)
+        );
+        assert_eq!(
+            result.take_data_as_u16(),
+            vec![1, 2, 3, 0, 1, 2, 4, 255, 9, 9, 9, 255, 1, 2, 3, 0]
+        );
+
+        // Without a key the samples and colour type are as stored.
+        let plain = encode(
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            &[1, 2, 3, 1, 2, 4, 9, 9, 9, 1, 2, 3],
+        );
+        assert_eq!(decode_png_samples_impl(&plain).unwrap().channels, 3);
     }
 }
