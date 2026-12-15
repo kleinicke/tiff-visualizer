@@ -587,6 +587,11 @@ function planExrZip(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 		// Empty when `offsets` locates every block in `source` instead.
 		offsets: plan.offsets,
 		compressed: plan.take_compressed(),
+		// 3 (ZIP16) or another scanline codec the workers decode with the
+		// file's headers (PIZ, RLE, ZIP1, PXR24, B44).
+		compression: plan.compression ?? 3,
+		linesPerBlock: plan.lines_per_block ?? 16,
+		header: typeof plan.take_header === 'function' ? plan.take_header() : new Uint8Array(0),
 		planMs: performance.now() - started,
 	};
 }
