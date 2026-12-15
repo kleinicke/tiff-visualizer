@@ -304,76 +304,62 @@ fn li(counts: &[i32; HISTOGRAM_BINS]) -> i32 {
 
 /// Zack's triangle method: farthest point from the peak-to-tail chord.
 fn triangle(counts: &[i32; HISTOGRAM_BINS]) -> i32 {
-    let mut peak = 0usize;
-    for i in 1..HISTOGRAM_BINS {
-        if counts[i] > counts[peak] {
-            peak = i;
-        }
-    }
-
-    let mut first = 0usize;
-    while first < HISTOGRAM_BINS && counts[first] == 0 {
-        first += 1;
-    }
-    let mut last = HISTOGRAM_BINS - 1;
-    while last > 0 && counts[last] == 0 {
-        last -= 1;
-    }
-    if first >= last {
+    // ImageJ Auto_Threshold's formulation: the chord runs from the peak to
+    // the empty bin just past the data on the side of the longer tail, and
+    // the split is the bin before the one farthest below that chord.
+    let last_bin = HISTOGRAM_BINS - 1;
+    let Some(first) = counts.iter().position(|&count| count > 0) else {
         return -1;
-    }
-
-    if peak - first < last - peak {
-        let mut reversed = [0i32; HISTOGRAM_BINS];
-        for i in 0..HISTOGRAM_BINS {
-            reversed[i] = counts[HISTOGRAM_BINS - 1 - i];
-        }
-        let result = triangle_one_sided(&reversed);
-        return if result < 0 {
-            result
-        } else {
-            HISTOGRAM_BINS as i32 - 1 - result
-        };
-    }
-    triangle_one_sided(counts)
-}
-
-fn triangle_one_sided(counts: &[i32; HISTOGRAM_BINS]) -> i32 {
+    };
+    let last = counts.iter().rposition(|&count| count > 0).unwrap_or(first);
     let mut peak = 0usize;
     for i in 1..HISTOGRAM_BINS {
         if counts[i] > counts[peak] {
             peak = i;
         }
     }
-    let mut last = HISTOGRAM_BINS - 1;
-    while last > peak && counts[last] == 0 {
-        last -= 1;
-    }
-    if last <= peak {
+    let low_end = first.saturating_sub(1);
+    let high_end = (last + 1).min(last_bin);
+
+    // Mirror a right-hand tail onto the left, where the search runs.
+    let inverted = peak - low_end < high_end - peak;
+    let data: [i32; HISTOGRAM_BINS] = if inverted {
+        std::array::from_fn(|i| counts[last_bin - i])
+    } else {
+        *counts
+    };
+    let (end, peak) = if inverted {
+        (last_bin - high_end, last_bin - peak)
+    } else {
+        (low_end, peak)
+    };
+    if end == peak {
         return peak as i32;
     }
 
-    let dx = (last - peak) as f64;
-    let dy = (counts[last] - counts[peak]) as f64;
-    let norm = {
-        let n = dx.hypot(dy);
-        if n == 0.0 {
-            1.0
-        } else {
-            n
-        }
-    };
-    let mut best = peak;
-    let mut best_distance: f64 = -1.0;
-    for i in peak..=last {
-        let distance =
-            (dy * (i - peak) as f64 - dx * (counts[i] - counts[peak]) as f64).abs() / norm;
-        if distance > best_distance {
-            best_distance = distance;
-            best = i;
+    // Line n·(x, y) = d through (end, data[end]) and (peak, data[peak]).
+    let mut nx = data[peak] as f64;
+    let mut ny = end as f64 - peak as f64;
+    let norm = nx.hypot(ny);
+    nx /= norm;
+    ny /= norm;
+    let d = nx * end as f64 + ny * data[end] as f64;
+    let mut split = end as i32;
+    let mut split_distance = 0.0;
+    for (i, &count) in data.iter().enumerate().take(peak + 1).skip(end + 1) {
+        let distance = nx * i as f64 + ny * count as f64 - d;
+        if distance > split_distance {
+            split = i as i32;
+            split_distance = distance;
         }
     }
-    best as i32
+    split -= 1;
+    let split = if inverted {
+        last_bin as i32 - split
+    } else {
+        split
+    };
+    split.clamp(0, last_bin as i32)
 }
 
 /// Yen, Chang & Chang maximum-correlation criterion.
@@ -1343,6 +1329,26 @@ mod tests {
             *count = 10;
         }
         counts
+    }
+
+    #[test]
+    fn triangle_cuts_the_long_tail_side_as_imagej_does() {
+        // A peak near the dark end with a long bright tail: the cut belongs on
+        // the tail, far from the peak. It used to search the short side and
+        // return a bin next to the peak.
+        let mut counts = [0i32; HISTOGRAM_BINS];
+        for (i, count) in counts.iter_mut().enumerate().skip(5) {
+            *count = (10000.0 * (-((i as f64) - 5.0) / 30.0).exp()) as i32;
+        }
+        let bin = triangle(&counts);
+        assert!(
+            (40..160).contains(&bin),
+            "expected a cut on the tail, got {bin}"
+        );
+        // The mirrored histogram is cut at the mirrored bin.
+        let mirrored: [i32; HISTOGRAM_BINS] =
+            std::array::from_fn(|i| counts[HISTOGRAM_BINS - 1 - i]);
+        assert_eq!(triangle(&mirrored), HISTOGRAM_BINS as i32 - 1 - bin);
     }
 
     #[test]

@@ -69,7 +69,9 @@ async function main() {
 	const wasmJs = path.join(__dirname, '..', 'out', 'media', 'wasm', 'tiff-wasm.js');
 	const wasmBin = path.join(__dirname, '..', 'out', 'media', 'wasm', 'tiff-wasm.wasm');
 	if (!fs.existsSync(wasmBin)) {
-		console.log('⚠️  out/media/wasm/tiff-wasm.wasm not found — run `npm run compile` first. Skipping.');
+		// A missing build artifact must fail the run, not pass it unexercised.
+		console.log('❌ out/media/wasm/tiff-wasm.wasm not found — run `npm run compile` first.');
+		process.exitCode = 1;
 		return;
 	}
 	const wasmModule = await import(wasmJs.replace(/\\/g, '/'));
