@@ -1784,7 +1784,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		autoCellsResource = typeof persistedState.autoCellsResource === 'string' ? persistedState.autoCellsResource : null;
 		cellsSectionResource = typeof persistedState.cellsSectionResource === 'string' ? persistedState.cellsSectionResource : null;
 		compositeAuto = persistedState.compositeAuto === true;
-		if (persistedState.isChannelsPanelVisible) { channelsPanel.show(); }
+		// Showing the panel asks for the active image's planes, which reaches
+		// processor tables declared further down this function. Run synchronously
+		// here, that threw before they existed and left a restored tab (or every
+		// later visit to the website) blank. Show it once setup has finished.
+		if (persistedState.isChannelsPanelVisible) { queueMicrotask(() => channelsPanel.show()); }
 		if (Array.isArray(persistedState.layerGroupCollapsed)) {
 			layersPanel.collapsedGroups = new Set(persistedState.layerGroupCollapsed.map(String));
 		}
@@ -5333,6 +5337,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleHistogram' });
 			}));
 
+			// Size, type and the current display settings as text, for notes and
+			// bug reports; outside VS Code there is no command palette to find it in.
+			inspectItems.push(createMenuItem('Copy Image Information', () => {
+				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.copyImageInfo' });
+			}));
+
 			if (hasCompositableChannels()) {
 				// Opens the panel at the Channels section, or unfolds it when the panel is already open.
 				displayItems.push(createMenuItem('Channels…', () => { channelsPanel.reveal('channels'); scheduleSaveState(); }));
@@ -5410,7 +5420,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 
 			// Layers compositing view
-			fileItems.push(createMenuItem('Open Layers View', () => {
+			// VS Code opens a Layers window from this image. The website and
+			// JetBrains have no second window: the same command asks for the
+			// images to stack on this one, so the entry says that.
+			fileItems.push(createMenuItem(container.classList.contains('web-app') ? 'Add Images as Layers…' : 'Open Layers View', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleLayers' });
 			}));
 

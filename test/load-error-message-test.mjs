@@ -18,9 +18,13 @@ assert.equal(
 	'Failed to load TIFF: Failed to create decoder: the file ends early (it is truncated or damaged)');
 assert.match(describeLoadError('Failed to decode EXR: invalid: reference to missing bytes'), /ends early/);
 
-for (const browserWording of ['Failed to fetch', 'NetworkError when attempting to fetch resource', 'Load failed']) {
+for (const browserWording of [
+	'Failed to fetch', 'NetworkError when attempting to fetch resource.', 'Load failed', 'fetch failed', 'TypeError: failed to fetch',
+	'Network request failed', 'The network connection was lost.', 'The Internet connection appears to be offline.',
+	'A server with the specified hostname could not be found.', 'Could not connect to the server.',
+]) {
 	const message = describeLoadError(`Failed to load TIFF: ${browserWording}`);
-	assert.ok(message.startsWith(`Failed to load TIFF: ${browserWording}.`), 'the original failure stays visible');
+	assert.ok(message.startsWith(`Failed to load TIFF: ${browserWording.replace(/\.$/, '')}. The host`), 'the original failure stays visible, with one full stop');
 	assert.match(message, /opening the local copy always works/, `${browserWording} gets the next step`);
 }
 

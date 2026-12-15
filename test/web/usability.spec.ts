@@ -235,3 +235,115 @@ test('the legal links do not print across an open panel', async ({ page }) => {
   expect(covered.some(link => link.overlaps), 'the fixture overlaps at this window size').toBe(true);
   expect(covered.every(link => link.onTop)).toBe(true);
 });
+
+test('the link field says what is wrong with what was typed', async ({ page }) => {
+  await page.route('https://pages.example/**', route => route.fulfill({
+    status: 200, contentType: 'text/html; charset=utf-8', body: '<!doctype html><title>Gallery</title>',
+    headers: { 'access-control-allow-origin': '*' },
+  }));
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  const toasts = page.locator('.web-toast-region');
+  const submit = async (text: string) => {
+    await page.locator('#web-url-input').fill(text);
+    await page.locator('.web-url-submit').click();
+  };
+  await submit('');
+  await expect(toasts).toContainText('Enter a link to an image first');
+  await submit('not a url');
+  await expect(toasts).toContainText('A link cannot contain spaces');
+  await submit('file:///tmp/scene.tif');
+  await expect(toasts).toContainText('Use “Open files” or drop the file here instead');
+  await submit('scene');
+  await expect(toasts).toContainText('“scene” does not look like a link');
+  // None of these started a request or opened a tab.
+  await expect(toasts).not.toContainText('Downloading');
+  await submit('https://pages.example/gallery/view?id=7');
+  await expect(toasts).toContainText('is a web page, not an image file', { timeout: 15_000 });
+  await expect(page.getByRole('tab')).toHaveCount(0);
+  await expect(page.locator('#web-empty-state')).toBeVisible();
+});
+
+test('the error view offers the next steps and retires image-only controls', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, { name: 'renamed.tif', mimeType: 'image/tiff', buffer: Buffer.from('hello\n') });
+  const error = page.locator('.image-load-error');
+  await expect(error).toContainText('This is not a TIFF file');
+  await expect(error.getByRole('link', { name: 'Supported formats' })).toHaveAttribute('href', /docs\/formats\.md$/);
+  await expect(error.locator('p')).toHaveCSS('user-select', 'text');
+  for (const id of ['#web-status-options', '#web-status-layers']) {
+    await expect(page.locator(id)).toBeDisabled();
+    await expect(page.locator(id)).toHaveAttribute('title', 'Not available: this image could not be opened');
+  }
+  await error.getByRole('button', { name: 'Copy message' }).click();
+  await expect(page.locator('.web-toast-region')).toContainText('Error message copied');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^renamed\.tif: This is not a TIFF file/);
+
+  // "Open another file" is the page's ordinary picker; a good file clears the error state.
+  const chooser = page.waitForEvent('filechooser');
+  await error.getByRole('button', { name: 'Open another file' }).click();
+  await (await chooser).setFiles(SCALAR);
+  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+  await expect(error).toBeHidden();
+  await expect(page.locator('#web-status-options')).toBeEnabled();
+  await expect(page.locator('#web-status-options')).toHaveAttribute('title', 'Show all image actions');
+});
+
+test('an export is named after the image it came from', async ({ page }) => {
+  await open(page, SCALAR);
+  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('button', { name: 'Export current view', exact: true }).click();
+  expect((await download).suggestedFilename()).toBe('codec_ref_u16-export.png');
+});
+
+test('the image menu names what its entries do on the website', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, SCALAR);
+  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+  await canvas(page).click({ button: 'right' });
+  // The website has no Layers window: the entry asks for the images to stack.
+  await expect(page.getByRole('menuitem', { name: 'Add Images as Layers…', exact: true })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Open Layers View', exact: true })).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'Copy Image Information', exact: true }).click();
+  await expect(page.locator('.web-toast-region')).toContainText('Image information copied');
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toContain('File: codec_ref_u16.tif');
+  expect(copied).toMatch(/Size: \d+ × \d+/);
+});
+
+test('the zoom popover steps in and out without leaving the keyboard', async ({ page }) => {
+  await open(page, SCALAR);
+  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+  const zoom = page.locator('#web-status-zoom');
+  await expect(zoom).toHaveText('Whole Image');
+  await zoom.click();
+  const popover = page.locator('#web-control-popover');
+  await popover.getByRole('button', { name: '+ Zoom in' }).click();
+  await expect(zoom).not.toHaveText('Whole Image');
+  const zoomedIn = await zoom.textContent();
+  await expect(popover).toBeVisible();
+  await popover.getByRole('button', { name: '− Zoom out' }).click();
+  await expect(zoom).not.toHaveText(zoomedIn!);
+  // "Whole image" in the list is the reset.
+  await popover.locator('select[name="scale"]').selectOption('fit');
+  await popover.locator('.web-control-submit').click();
+  await expect(zoom).toHaveText('Whole Image');
+});
+
+test('keyboard focus is ringed on the toolbar and the status bar', async ({ page }) => {
+  await open(page, SCALAR);
+  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+  const ring = (selector: string) => page.locator(selector).evaluate(element => {
+    const style = getComputedStyle(element);
+    return `${style.outlineStyle} ${style.outlineWidth}`;
+  });
+  // Arriving by keyboard draws the 2px ring; a pointer click does not.
+  await page.keyboard.press('Tab');
+  for (const selector of ['.web-actions button:first-child', '.web-more-button', '#web-status-zoom', '#web-status-normalization']) {
+    await page.locator(selector).focus();
+    expect(await ring(selector), selector).toBe('solid 2px');
+  }
+  await page.locator('.web-more-button').click();
+  expect(await ring('.web-more-button')).not.toBe('solid 2px');
+});

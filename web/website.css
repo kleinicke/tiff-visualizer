@@ -909,3 +909,50 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 .web-compare-pane [data-web-action="install"],
 .web-compare-pane [data-web-command="tiffVisualizer.selectForCompare"],
 .web-compare-pane [data-web-command="tiffVisualizer.compareWithSelected"] { display: none !important; }
+
+/* Keyboard focus: one ring for the page's own buttons, strong enough to find
+   on the accent button and in the status bar. Pointer clicks do not show it. */
+.web-actions button:focus-visible,
+.web-more-menu button:focus-visible,
+.web-more-menu a:focus-visible,
+.web-drop-zone:focus-visible,
+.web-url-submit:focus-visible,
+.web-url-dialog button:focus-visible,
+.web-log-close:focus-visible,
+.web-log-actions button:focus-visible,
+.web-image-tabs-scroll:focus-visible,
+.image-load-error-actions button:focus-visible,
+.image-load-error-actions a:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
+}
+.web-status-bar button:focus-visible,
+.web-image-tab-select:focus-visible,
+.web-image-tab-close:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: -2px;
+}
+
+/* What to do next when an image could not be opened. */
+.image-load-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 14px;
+  margin-top: 14px;
+}
+.image-load-error-actions button {
+  padding: 7px 12px;
+  border: 1px solid var(--web-border);
+  border-radius: 8px;
+  background: var(--vscode-editor-background);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.image-load-error-actions button:hover { border-color: var(--web-accent); }
+.image-load-error-actions a { color: inherit; }
+.web-status-bar button:disabled { opacity: 0.5; cursor: default; background: transparent; }
+.web-zoom-steps { display: flex; gap: 8px; }
+.web-zoom-steps button { flex: 1; }

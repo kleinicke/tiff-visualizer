@@ -1,3 +1,8 @@
+<script lang="ts">
+  // The website offers its own next steps on the error view; an IDE owns
+  // opening files and stays free of external links.
+  let { site = false }: { site?: boolean } = $props();
+</script>
   <footer class="web-status-bar" id="web-status-bar" aria-label="Image status and display controls">
     <span class="web-status-readout" id="web-status-size" title="Image size; hover over the image to read pixel coordinates and values">—</span>
     <button type="button" id="web-status-options" data-status-action="options" title="Show all image actions">Options</button>
@@ -17,7 +22,14 @@
     <div id="web-control-content"></div>
   </div>
   <div class="loading-indicator" aria-label="Loading image"></div>
-  <div class="image-load-error"><p>The image could not be displayed.</p></div>
+  <div class="image-load-error" role="alert">
+    <p>The image could not be displayed.</p>
+    <div class="image-load-error-actions">
+      {#if site}<button type="button" data-web-action="open">Open another file</button>{/if}
+      <button type="button" data-web-action="copy-load-error">Copy message</button>
+      {#if site}<a href="https://github.com/kleinicke/tiff-visualizer/blob/main/docs/formats.md" target="_blank" rel="noreferrer">Supported formats</a>{/if}
+    </div>
+  </div>
   <!-- Opened by the buttons above; as invisible tab stops they would only lose the focus ring. -->
   <input id="web-file-input" class="web-file-input" type="file" multiple tabindex="-1" aria-hidden="true">
   <input id="web-import-input" class="web-file-input" type="file" tabindex="-1" aria-hidden="true">
