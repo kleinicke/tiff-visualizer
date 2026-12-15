@@ -267,6 +267,22 @@ export function decodeJpeg2000WithWasm(
 }
 
 /**
+ * JPEG 2000 finished from the code-block shares pool workers entropy-decoded
+ * (`decodeJpeg2000BlocksParallel`); the samples equal `decodeJpeg2000WithWasm`'s.
+ */
+export function decodeJpeg2000FromPartsWithWasm(
+	decodeFromParts: (bytes: Uint8Array, coefficients: Float32Array, lengths: Uint32Array) => any,
+	buffer: ArrayBuffer,
+	coefficients: Float32Array,
+	lengths: Uint32Array,
+	context: DecodeContext,
+	startedAt: number,
+) {
+	const result = decodeFromParts(new Uint8Array(buffer), coefficients, lengths);
+	return assembleDecoded<Float32Array>(result, 'jp2', context, startedAt);
+}
+
+/**
  * FITS: the first image HDU, at the cube plane `options.indices` selects
  * (`{"Axis 3": k}`) when the module has `decode_fits_plane`.
  */

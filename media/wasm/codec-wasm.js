@@ -4044,6 +4044,36 @@ export function decode_jpeg2000_fast(data) {
 }
 
 /**
+ * Finish a JPEG 2000 decode from every worker's share, concatenated in
+ * `part` order; the result equals `decode_jpeg2000_fast`'s.
+ * @param {Uint8Array | number[]} data
+ * @param {Float32Array | number[]} coefficients
+ * @param {Uint32Array | number[]} part_lengths
+ * @returns {DecodedArray}
+ */
+export function decode_jpeg2000_from_parts(data, coefficients, part_lengths) {
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF32ToWasm0(coefficients, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray32ToWasm0(part_lengths, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.decode_jpeg2000_from_parts(ptr0, len0, ptr1, len1, ptr2, len2);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return DecodedArray.__wrap(ret[0]);
+}
+
+/**
  * @param {Uint8Array | number[]} data
  * @returns {JpegResult}
  */
@@ -5236,6 +5266,29 @@ export function hdr_scanline_plan(data) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return HdrScanlinePlanJs.__wrap(ret[0]);
+}
+
+/**
+ * One share of a JPEG 2000 file's code blocks, entropy-decoded, for a strip
+ * worker; see `core::jpeg2000_code_block_part`. In both builds so the core
+ * glue the workers load exports it; only the codec module implements it.
+ * @param {Uint8Array | number[]} data
+ * @param {number} part
+ * @param {number} parts
+ * @returns {Float32Array}
+ */
+export function jpeg2000_code_block_part(data, part, parts) {
+    const val2 = +part;
+    const val3 = +parts;
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.jpeg2000_code_block_part(ptr0, len0, val2, val3);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v4 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v4;
 }
 
 /**

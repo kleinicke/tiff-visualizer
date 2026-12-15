@@ -38,3 +38,42 @@ fn decode_error_is_a_normal_rust_error() {
     let as_error: &dyn std::error::Error = &error;
     assert_eq!(as_error.to_string(), "bad bytes");
 }
+
+/// Code-block shares decoded separately finish to exactly the whole decode's
+/// samples, however many shares there are.
+#[cfg(feature = "jpeg2000")]
+#[test]
+fn jpeg2000_code_block_shares_match_whole_decode() {
+    use scientific_image_decoders::{
+        decode_jpeg2000_fast, decode_jpeg2000_from_parts, jpeg2000_code_block_part,
+    };
+
+    let samples: [&[u8]; 3] = [
+        include_bytes!("../../../test-samples/standalone_rgb8.jp2"),
+        include_bytes!("../../../test-samples/standalone_gray12.jp2"),
+        include_bytes!("../../../test-samples/standalone_gray8.j2k"),
+    ];
+    for data in samples {
+        let mut whole = decode_jpeg2000_fast(data).expect("whole decode");
+        let expected = whole.take_data_as_f32().unwrap();
+        for parts in [1_u32, 2, 5] {
+            let shares: Vec<Vec<f32>> = (0..parts)
+                .map(|part| jpeg2000_code_block_part(data, part, parts).expect("share"))
+                .collect();
+            let lengths: Vec<usize> = shares.iter().map(Vec::len).collect();
+            let mut joined = decode_jpeg2000_from_parts(data, shares.concat(), &lengths)
+                .expect("decode from shares");
+            assert_eq!(
+                joined.take_data_as_f32().unwrap(),
+                expected,
+                "{parts} shares"
+            );
+        }
+        // A share missing its last coefficient does not fit the codestream.
+        let mut short = jpeg2000_code_block_part(data, 0, 1).unwrap();
+        short.pop();
+        let length = short.len();
+        assert!(decode_jpeg2000_from_parts(data, short, &[length]).is_err());
+        assert!(jpeg2000_code_block_part(data, 2, 2).is_err());
+    }
+}

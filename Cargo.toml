@@ -3,15 +3,18 @@ members = [
     "crates/image-decoders",
     "crates/jpegxr",
     "crates/pure-jpegli",
+    "crates/dicom-toolkit-jpeg2000",
     "wasm/tiff-decoder",
     "wasm/jxl-decoder",
     "wasm/transcripts-decoder",
 ]
 resolver = "2"
 
-# Vendored with a predictor fix; see crates/pure-jpegli/VENDORING.md.
+# pure_jpegli: vendored with a predictor fix; see crates/pure-jpegli/VENDORING.md.
 [patch.crates-io]
 pure_jpegli = { path = "crates/pure-jpegli" }
+# Vendored for code-block-parallel decoding; see crates/dicom-toolkit-jpeg2000/VENDORING.md.
+dicom-toolkit-jpeg2000 = { path = "crates/dicom-toolkit-jpeg2000" }
 
 [profile.release]
 opt-level = 3

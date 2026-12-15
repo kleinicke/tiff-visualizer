@@ -13,6 +13,81 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Format survey and JPEG 2000 code-block shares (2026-12-15)
+
+One large file per format, opened in VS Code 1.151 (`benchmark-vscode.mjs`,
+BATCH=7, ITER=6: cold = first open, warm = median of the other five; load
+averages 5–7). Totals are first open to full-resolution image; `vis` is the
+first paint (an earlier native preview for some formats).
+
+| File | MB | read | decode | cold | warm | warm vis | engine |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| nl_01_depth_norm_u16.jp2 (before) | 8.2 | 1 | 2452 | 2924 | 2625 | 2626 | jp2 (main) |
+| nl_01_depth_norm_u16.jp2 (after) | 8.2 | 1 | 643–678 | 1250–1374 | 762–795 | 768–809 | jp2 (main) + codec pool |
+| nl_01_depth.jxl | 24.8 | 1 | 1083 | 1766 | 1231 | 1236 | jxl (worker) |
+| eagle_af_5k.psd | 152.6 | 143 | 70 | 558 | 605 | 653 | |
+| eagle.layers_2.xcf | 29.3 | 7 | 411 | 665 | 536 | 552 | |
+| 00001_01.ome.tiff | 126.1 | 75 | 136 | 737 | 477 | 489 | wasm (worker) |
+| Intro.lif | 577.4 | 0 | 0 | 442 | 418 | 418 | |
+| task4_comparison.png | 90.6 | 186 | 0 | 985 | 514 | 243 | |
+| nl_01_depth_x2.tif | 76.6 | 1 | 152 | 803 | 387 | 398 | |
+| nl_01_depth_norm.bmp | 75.0 | 170 | 0 | 450 | 485 | 209 | |
+| nl_01_depth_norm_u16.png | 14.9 | 29 | 229 | 379 | 369 | 79 | png16 (worker) |
+| nl_01_depth_norm_rgb_u16.ppm | 150.0 | 36 | 23 | 473 | 259 | 264 | |
+| nl_01_depth.fits | 100.0 | 0 | 62 | 257 | 252 | 256 | |
+| nl_01_depth.npz | 100.0 | 1 | 52 | 249 | 249 | 252 | |
+| VL5_RLE.dcm | 23.4 | 1 | 108 | 260 | 246 | 249 | |
+| nl_01_depth.exr | 43.9 | 1 | 83 | 219 | 232 | 237 | |
+| pred1_f32_deflate.tif | 37.5 | 1 | 74 | 192 | 221 | 222 | |
+| nl_01_depth.hdr | 21.4 | 0 | 68 | 246 | 215 | 224 | |
+| nl_01_depth.npy | 100.0 | 19 | 14 | 206 | 201 | 207 | |
+| nl_01_depth.pfm | 100.0 | 5 | 22 | 188 | 200 | 204 | |
+| nl_01_depth_norm.tga | 75.0 | 17 | 38 | 444 | 198 | 209 | |
+| nl_01_depth_norm_u16.pgm | 50.0 | 0 | 17 | 215 | 174 | 176 | |
+| eagle.ora | 6.4 | 1 | 72 | 147 | 148 | 156 | |
+| eagle_af.webp | 0.7 | 5 | 0 | 147 | 147 | 57 | |
+| 190821_L1_IRS-Akt_CS2003.nd2 | 376.3 | 0 | 0 | 140 | 144 | 147 | |
+| storage_rgb_uint16.avif | 0.6 | 0 | 0 | 386 | 140 | 54 | |
+| 2026-06-22_Article…kra | 7.4 | 1 | 56 | 144 | 136 | 142 | kra |
+| 2-capzbHi1858….czi | 87.2 | 0 | 0 | 197 | 125 | 129 | |
+| standalone_gray16.jxr | 0.0 | 1 | 31 | 122 | 119 | 125 | jxr (main) |
+| nl_01_depth_flim.sdt | 8.0 | 1 | 15 | 341 | 110 | 111 | |
+| channel.nc | 5.3 | 1 | 8 | 104 | 100 | 109 | |
+| nl_01_depth_preview.pam | 1.0 | 1 | 13 | 113 | 100 | 102 | |
+| eagle_af.afphoto | 3.6 | 1 | 18 | 451 | 93 | 99 | |
+| pattern_i16.nii | 0.0 | 12 | 3 | 92 | 94 | 101 | |
+| nifti-example4d.nii.gz | 0.3 | 1 | 4 | 89 | 93 | 96 | |
+| nl_01_depth_preview.ico | 0.3 | 0 | 0 | 82 | 91 | 56 | |
+| nl_01_depth_preview.psb | 0.1 | 1 | 18 | 177 | 89 | 99 | |
+| gradient-rgb-u16-none.rgb | 0.2 | 0 | 1 | 101 | 87 | 99 | |
+| synthetic-float-gzip2.fits.fz | 0.0 | 1 | 4 | 101 | 86 | 95 | |
+
+Caveats: `test.pbm` measured 1.2 s only when it followed the 90 MB PNG's close
+(98 ms otherwise, 30 ms of webview work), and `DSC_0325.JPG` (93 MB) is raw
+float data with a `.JPG` name, not a JPEG; it never produced a `[Perf]` line.
+
+**JPEG 2000** was the outlier at ~320 ms/MB. 88 % of a native decode is tier-1
+(`bitplane::handle_coding_passes`), and code blocks are independent. The
+decoder (`dicom-toolkit-jpeg2000`, now vendored, see its VENDORING.md) gained
+a split: each codec-pool worker (`jp2-blocks` job) entropy-decodes every
+`n`-th code block and returns the dequantized coefficients; the main thread's
+`decode_jpeg2000_from_parts` copies them back into place and runs the
+unchanged IDWT/colour/store/output code. Files under 1 MiB, HTJ2K (OpenJPH)
+and any failing share take the single-call path. Output is bit-identical: the
+5120×5120 file's samples match in WASM (Node) and natively, as do 18 other
+`.jp2`/`.j2k` files and 18 OpenJPEG-encoded variants (tiles, precincts, four
+progression orders, lossy 9/7, layers, SOP/EPH, 2–8 levels, 16-bit,
+subsampled). WASM for the big file: whole 2.25 s; one share of seven ~300 ms;
+concat 13 ms; finish 170 ms. Warm VS Code open 2625 → 762–795 ms, cold
+2924 → 1250–1374 ms (the cold open also boots and instantiates the codec pool).
+
+**JPEG XL** (second, ~50 ms/MB) is 80 % `ModularChannelDecoder::decode_row`
+inside jxl-rs (native 790 ms, WASM ~1080 ms). Modular groups are independent
+after the global tree, so the same share approach would work, but it needs
+group-level entry points in jxl-rs, a git dependency on a fork; not attempted.
+**XCF** (411 ms decode) already composites in bands on nested workers; its
+layer decode is the next candidate.
+
 ## NumPy dataset navigation (2026-10-11)
 
 NPY/NPZ now feeds the shared dataset selectors. An indexed Rust session retains

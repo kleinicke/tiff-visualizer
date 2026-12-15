@@ -1,0 +1,50 @@
+# dicom-toolkit-jpeg2000 (vendored)
+
+The pure-Rust JPEG 2000 decoder published as
+[`dicom-toolkit-jpeg2000`](https://crates.io/crates/dicom-toolkit-jpeg2000)
+0.5.0, from [knopkem/dicom-toolkit-rs](https://github.com/knopkem/dicom-toolkit-rs).
+Licensed MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`). The root
+`Cargo.toml` replaces the crates.io package with this copy through
+`[patch.crates-io]`, so the dependency in `crates/image-decoders/Cargo.toml`
+is unchanged.
+
+## Why it is vendored
+
+Tier-1 (EBCOT) entropy decoding of the code blocks is about 90% of a JPEG 2000
+decode, and the code blocks are independent of each other, but the crate
+decodes them one after the other on one thread. A 5120x5120 16-bit lossless
+`.jp2` took 2.4 s in the webview. The viewer now decodes the code blocks in
+shares across its worker pool and finishes the image once, and that needs an
+entry point the published crate does not have.
+
+## Changes from upstream
+
+- `src/j2c/decode.rs`: a `CodeBlockSplit` on `TileDecodeContext`. `Whole` is
+  the unchanged path. `Collect` decodes only the code blocks whose position in
+  decoding order is congruent to `part` modulo `parts`, writes their
+  dequantized coefficients into one contiguous buffer, block after block, and
+  stops after tier 1. `Fill` copies every block back from the collected shares
+  in place of decoding it, then runs the unchanged IDWT, colour transform and
+  store. The arithmetic that produces each coefficient is the same in all
+  three modes, so `Fill` yields exactly the samples of `Whole`; any mismatch
+  between the shares and the codestream fails with `CodeBlockPartMismatch`.
+- `src/lib.rs`: `Image::decode_code_block_part` and
+  `Image::decode_native_from_parts`; `decode_native` shares its conversion
+  code with the latter. HTJ2K streams that go to OpenJPH are refused (the
+  caller decodes those whole).
+- `src/error.rs`: the `CodeBlockPartMismatch` variant; `src/j2c/mod.rs`
+  re-exports `CodeBlockSplit` within the crate.
+- `Cargo.toml`: the normalized crates.io manifest without the dev-dependencies
+  on the other dicom-toolkit crates (the published package has no tests
+  that use them).
+
+`crates/image-decoders/tests/public_api.rs`
+(`jpeg2000_code_block_shares_match_whole_decode`) checks that shares finish to
+the whole decode's samples for the committed samples.
+
+## Updating
+
+Apply an upstream update here and keep the changes above. If upstream gains a
+parallel or split tier-1 API, switch to it and delete this directory, the
+`[patch.crates-io]` entry and the `dicom-toolkit-jpeg2000` exclusions in the
+`lint:rust` scripts, then rerun `npm run test:committed`.

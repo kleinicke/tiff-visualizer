@@ -25,6 +25,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export const decode_lif_ranged: any;
     export const czi_region_plan: any;
     export const decode_czi_region: any;
+    export const jpeg2000_code_block_part: any;
     export const decode_nd2_fast: any;
     export const decode_lif_fast: any;
     export const decode_sgi_fast: any;
@@ -151,6 +152,8 @@ declare module '*/wasm/codec-wasm.js' {
 	export const remote_tiff_index_values: any;
     export const decode_dicom_fast: any;
     export const decode_jpeg2000_fast: any;
+    export const decode_jpeg2000_from_parts: any;
+    export const jpeg2000_code_block_part: any;
     export const decode_jpeg_lossless_fast: any;
     export const decode_czi_fast: any;
     export const czi_layout: any;
