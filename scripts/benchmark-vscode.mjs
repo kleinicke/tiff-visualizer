@@ -50,6 +50,11 @@ const iterations = Math.max(1, Number(process.env.ITER || 3));
 // Read before main() clears the parent VS Code's `VSCODE_*` variables.
 const installedExecutable = process.env.VSCODE_EXECUTABLE || '';
 const extraArgs = String(process.env.VSCODE_ARGS || '').split(/\s+/).filter(Boolean);
+// SCENARIO=settings,pages,memory or SCENARIO=collection runs
+// test/vscode-performance/interaction-runner.cjs instead: stalls while
+// switching images or display settings, and process memory after closing.
+const scenario = String(process.env.SCENARIO || '');
+const cdpPort = Number(process.env.CDP_PORT || 9338);
 const only = String(process.env.ONLY || '').split(',').map(v => v.trim()).filter(Boolean);
 
 function median(values) {
@@ -128,13 +133,15 @@ async function main() {
 				TIFF_PERF_LOG_ROOT: userData,
 				TIFF_PERF_RESULT: resultFile,
 				TIFF_PERF_VARIANT: 'current',
+				...(scenario ? { SCENARIO: scenario, TIFF_PERF_CDP_PORT: String(cdpPort) } : {}),
 			});
 			if (batches.length > 1) console.log(`Batch ${index + 1}/${batches.length}: ${batch.length} file(s)`);
 			await runTests({
 				vscodeExecutablePath: executable,
 				extensionDevelopmentPath: root,
-				extensionTestsPath: path.join(root, 'test/vscode-performance/runner.cjs'),
-				launchArgs: [stage, `--user-data-dir=${userData}`, '--disable-workspace-trust', '--skip-welcome', ...extraArgs],
+				extensionTestsPath: path.join(root, `test/vscode-performance/${scenario ? 'interaction-runner' : 'runner'}.cjs`),
+				launchArgs: [stage, `--user-data-dir=${userData}`, '--disable-workspace-trust', '--skip-welcome',
+					...(scenario ? [`--remote-debugging-port=${cdpPort}`] : []), ...extraArgs],
 			});
 			results.push(...JSON.parse(fs.readFileSync(resultFile, 'utf8')).results);
 		}
@@ -143,6 +150,23 @@ async function main() {
 		// Each run leaves a VS Code profile of 20-140 MB; keep it only on request,
 		// and remove it after failed runs too so the disk does not fill up.
 		if (process.env.KEEP_TEMP !== '1') fs.rmSync(tempRoot, { recursive: true, force: true });
+	}
+	if (scenario) {
+		const out = path.join(root, 'benchmark-vscode-result.json');
+		fs.writeFileSync(out, JSON.stringify({ benchDir, iterations, scenario, results }, null, 2));
+		for (const row of results) {
+			if (row.memory) { console.log(`${row.id.padEnd(34)} memory ${JSON.stringify(row.memory)}`); continue; }
+			console.log(`\n${row.id}: ${row.open || '(no [Perf] line)'}`);
+			for (const step of row.steps) {
+				console.log(`  ${step.step.slice(0, 30).padEnd(31)} longest task ${String(step.longestTaskMs).padStart(6)}ms | worst frame ${String(step.worstFrameMs).padStart(6)}ms | step ${String(step.wallMs).padStart(5)}ms | gpu ${step.gpuMb} MB | ${step.line.replace(/^\[Perf\] /, '')}`);
+				for (const text of step.console || []) console.log(`      console: ${text}`);
+				if (step.capture) console.log(`      capture: ${step.capture}`);
+			}
+			if (row.memoryOpen) console.log(`  memory open   ${JSON.stringify(row.memoryOpen)} webview heap ${row.webviewHeapMb ?? '-'} MB`);
+			if (row.memoryClosed) console.log(`  memory closed ${JSON.stringify(row.memoryClosed)}`);
+		}
+		console.log(`\nFull detail: ${out}`);
+		return;
 	}
 	const grouped = new Map();
 	for (const row of results) {
