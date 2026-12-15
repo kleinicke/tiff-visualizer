@@ -16,7 +16,7 @@ import { openRemoteTiff } from './remote-tiff-source.js';
 import { readFileRange } from './ranged-source.js';
 import { PerfTrace } from './perf-trace.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
-import { parseAllTagsJson, buildTagsFromGeotiffImage, parseGdalNodata, parseBitsPerSample, parseExtraSamplesAreAlpha, TagEntry } from './tiff-tag-utils.js';
+import { parseAllTagsJson, buildTagsFromGeotiffImage, parseGdalNodata, nodataForSamples, parseBitsPerSample, parseExtraSamplesAreAlpha, TagEntry } from './tiff-tag-utils.js';
 import { chooseOpenLevel, chooseRemoteOpenLevel, levelsForPage, pageOwningIfd, parsePageDirectory, TiffPageEntry } from './tiff-pages.js';
 import type { TiffLevelHint } from './tiff-pages.js';
 import { applyBandScaling, bandDescription, hasBandScaling, parseGdalMetadata, GdalMetadata } from './gdal-metadata.js';
@@ -1401,7 +1401,7 @@ export class TiffProcessor {
 					this._setOmeXml(wasmResult.omeXml || findOmeXmlInTags(this._lastAllTags));
 					this.geoReference = parseGeoReference((wasmResult as any).geoJson);
 					this.rawTiffData.ome = this.omeMetadata;
-					this._gdalNodata = parseGdalNodata(this._lastAllTags);
+					this._gdalNodata = nodataForSamples(parseGdalNodata(this._lastAllTags), this.rawTiffData?.data);
 					this._extraSamplesAreAlpha = parseExtraSamplesAreAlpha(this._lastAllTags);
 					this.pageDirectory = parsePageDirectory((wasmResult as any).pageDirectoryJson);
 					this._releaseSourceOfSingleImage();
@@ -1575,7 +1575,7 @@ export class TiffProcessor {
 			this._lastAllTags = buildTagsFromGeotiffImage(image);
 			this._setOmeXml(findOmeXmlInTags(this._lastAllTags));
 			this.rawTiffData.ome = this.omeMetadata;
-			this._gdalNodata = parseGdalNodata(this._lastAllTags);
+			this._gdalNodata = nodataForSamples(parseGdalNodata(this._lastAllTags), this.rawTiffData?.data);
 			this._extraSamplesAreAlpha = parseExtraSamplesAreAlpha(this._lastAllTags);
 			// geotiff.js exposes no NewSubfileType walk, so it cannot BUILD a page
 			// directory — but a directory describes the FILE, not the decode
@@ -1760,7 +1760,7 @@ export class TiffProcessor {
 		this._lastAllTags = buildTagsFromGeotiffImage(image);
 		this._setOmeXml(findOmeXmlInTags(this._lastAllTags));
 		this.rawTiffData.ome = this.omeMetadata;
-		this._gdalNodata = parseGdalNodata(this._lastAllTags);
+		this._gdalNodata = nodataForSamples(parseGdalNodata(this._lastAllTags), this.rawTiffData?.data);
 		this._extraSamplesAreAlpha = parseExtraSamplesAreAlpha(this._lastAllTags);
 		this.gdalMetadata = parseGdalMetadata(this._lastAllTags);
 		if (this.selectableBandCount > 1) { this._lastStatistics = null; }

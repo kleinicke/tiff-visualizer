@@ -74,6 +74,18 @@ export function parseGdalNodata(tags: TagEntry[]): number | undefined {
 }
 
 /**
+ * The GDAL_NODATA sentinel as it appears among `data`'s samples. GDAL compares
+ * a Float32 band with the sentinel cast to float, and GDAL_NODATA is text such
+ * as "-3.4e+38" whose double never equals a 32-bit sample: the value is
+ * rounded to float32 whenever the samples are held as float32.
+ */
+export function nodataForSamples(nodata: number | undefined, data: unknown): number | undefined {
+	if (nodata === undefined) { return undefined; }
+	const first = Array.isArray(data) ? data[0] : data;
+	return first instanceof Float32Array ? Math.fround(nodata) : nodata;
+}
+
+/**
  * Whether the samples beyond the colour samples are alpha, from ExtraSamples
  * (TIFF tag 338). Values 1 (associated) and 2 (unassociated) are alpha; 0 is
  * "unspecified", which is what GDAL writes for an ordinary multi-band raster.
