@@ -18,6 +18,10 @@
  *
  * Deliberately narrow: only a file whose main chain holds a single directory
  * is rewritten. A multi-page file with per-page SubIFDs needs the real fix.
+ *
+ * The Xenium tile worker links its own copy with `chainSubIfds`; an ordinary
+ * TIFF open uses `linkSubIfdOverviews`, which first checks that the SubIFDs
+ * really are overviews.
  */
 
 export interface TiffRootInfo {
@@ -135,4 +139,50 @@ export function chainSubIfds(bytes: Uint8Array): number {
 		writeOffset(layout, subs[index]!.nextAt, index + 1 < offsets.length ? offsets[index + 1] : 0);
 	}
 	return offsets.length;
+}
+
+const TAG_NEW_SUBFILE_TYPE = 254;
+const TAG_IMAGE_WIDTH = 256;
+
+/** Inline unsigned value of one tag of a directory, or null when absent or out of line. */
+function inlineTag(layout: Layout, at: { entries: number; entriesAt: number }, wanted: number): number | null {
+	const entrySize = layout.big ? 20 : 12;
+	const valueOffset = layout.big ? 12 : 8;
+	for (let index = 0; index < at.entries; index++) {
+		const entry = at.entriesAt + index * entrySize;
+		if (layout.view.getUint16(entry, layout.little) !== wanted) { continue; }
+		const type = layout.view.getUint16(entry + 2, layout.little);
+		const count = layout.big ? Number(layout.view.getBigUint64(entry + 4, layout.little)) : layout.view.getUint32(entry + 4, layout.little);
+		if (count !== 1) { return null; }
+		if (type === 3) { return layout.view.getUint16(entry + valueOffset, layout.little); }
+		if (type === 4) { return layout.view.getUint32(entry + valueOffset, layout.little); }
+		if (type === 16 && layout.big) { return Number(layout.view.getBigUint64(entry + valueOffset, layout.little)); }
+		return null;
+	}
+	return null;
+}
+
+/**
+ * `chainSubIfds` for a TIFF opened as an ordinary image, where the SubIFDs
+ * might not be a pyramid at all: a DNG keeps its full-resolution raw image in
+ * a SubIFD of a thumbnail. Links only when every SubIFD says it is a
+ * reduced-resolution image (NewSubfileType bit 0) narrower than the first
+ * directory, so the page classifier reports each as an overview of it and
+ * never as a page. Safe to call again on the same bytes: a chained file has
+ * further pages and is left alone.
+ */
+export function linkSubIfdOverviews(bytes: Uint8Array): number {
+	const layout = layoutOf(bytes);
+	const info = layout && inspectTiffRoot(bytes);
+	if (!layout || !info || info.hasFurtherPages || info.subIfdOffsets.length === 0) { return 0; }
+	const root = directory(layout, layout.first);
+	const rootWidth = root && inlineTag(layout, root, TAG_IMAGE_WIDTH);
+	if (!rootWidth) { return 0; }
+	for (const offset of info.subIfdOffsets) {
+		const sub = directory(layout, offset);
+		const width = sub && inlineTag(layout, sub, TAG_IMAGE_WIDTH);
+		const subfileType = sub && inlineTag(layout, sub, TAG_NEW_SUBFILE_TYPE);
+		if (!width || width >= rootWidth || ((subfileType ?? 0) & 1) === 0) { return 0; }
+	}
+	return chainSubIfds(bytes);
 }
