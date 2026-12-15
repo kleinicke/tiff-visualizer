@@ -790,7 +790,9 @@ async function openSelectedFile(): Promise<void> {
     if (size < STREAMED_TIFF_MIN_BYTES || !tiffPrefixLinksSecondPage(new Uint8Array(bytes))) {
       startSelectedTiff(url, size, sourceETag);
     }
-  } else {
+  } else if (!(formatHint === 'npy' && isNpyStack(new Uint8Array(bytes), size))) {
+    // An NPY stack opens one plane at a time by range (`rangedNpy`), so
+    // reading it whole here would only hold the file for nothing.
     startSelectedSource(url, size, formatHint, sourceETag);
   }
   await ready;
