@@ -102,6 +102,13 @@ export function serializeRoi(roi: Roi): SerializedRoi {
 	return { ...roi } as SerializedRoi;
 }
 
+/**
+ * The largest mask a sidecar may declare, 2^28 pixels (16384 x 16384). The
+ * mask is allocated from its declared size, so a mistyped width in a
+ * hand-edited file would otherwise reserve gigabytes or fail the whole load.
+ */
+const MAX_MASK_PIXELS = 1 << 28;
+
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
 /** At least `min` finite x,y pairs. */
@@ -122,7 +129,8 @@ export function deserializeRoi(stored: SerializedRoi): Roi | null {
 	switch (stored.kind) {
 		case 'mask': {
 			const { maskRuns, ...rest } = stored as SerializedRoi & { width: number; height: number };
-			if (!box || !Number.isInteger(rest.width) || !Number.isInteger(rest.height)) { return null; }
+			if (!box || !Number.isInteger(rest.width) || !Number.isInteger(rest.height)
+				|| rest.width * rest.height > MAX_MASK_PIXELS) { return null; }
 			if (!Array.isArray(maskRuns) || !maskRuns.every(run => Number.isInteger(run) && run >= 0)) { return null; }
 			return { ...rest, mask: decodeMaskRuns(maskRuns, rest.width * rest.height) } as Roi;
 		}
@@ -176,6 +184,15 @@ export interface ParsedSidecar {
 	warnings: string[];
 }
 
+function validCalibration(value: unknown): value is Calibration {
+	if (!value || typeof value !== 'object') { return false; }
+	const c = value as Record<string, unknown>;
+	const positive = (n: unknown) => finite(n) && n > 0;
+	return positive(c.pixelWidth) && positive(c.pixelHeight)
+		&& (c.pixelDepth === undefined || positive(c.pixelDepth))
+		&& typeof c.unit === 'string';
+}
+
 export function parseSidecar(text: string): ParsedSidecar {
 	const warnings: string[] = [];
 	let parsed: RoiSidecar;
@@ -197,9 +214,20 @@ export function parseSidecar(text: string): ParsedSidecar {
 		if (roi) { rois.push(roi); } else { warnings.push('Skipped an ROI entry that could not be read.'); }
 	}
 
+	// The calibration is adopted as authoritative for these ROIs, so one that
+	// would turn every area into NaN, zero or a negative number is left out.
+	let calibration: Calibration | undefined;
+	if (parsed.calibration !== undefined) {
+		if (validCalibration(parsed.calibration)) {
+			calibration = parsed.calibration;
+		} else {
+			warnings.push('Ignored the stored calibration: pixel sizes must be positive numbers with a unit.');
+		}
+	}
+
 	return {
 		rois,
-		calibration: parsed.calibration,
+		calibration,
 		columns: parsed.columns,
 		derivedColumns: parsed.derivedColumns,
 		warnings,

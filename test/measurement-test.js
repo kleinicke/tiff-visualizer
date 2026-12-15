@@ -879,6 +879,25 @@ async function main() {
 		assert.strictEqual(parsed.warnings.length, 7);
 	});
 
+	await test('a sidecar cannot declare a giant mask or an unusable calibration', () => {
+		// 1e6 x 1e6 was a RangeError that lost the whole file; 30000 x 30000
+		// reserved 900 MB for a mistyped width.
+		const rois = [
+			{ id: '1', name: 'huge', kind: 'mask', x: 0, y: 0, width: 1e6, height: 1e6, maskRuns: [0, 4] },
+			{ id: '2', name: 'large', kind: 'mask', x: 0, y: 0, width: 30000, height: 30000, maskRuns: [0, 4] },
+			{ id: '3', name: 'small', kind: 'mask', x: 0, y: 0, width: 2, height: 2, maskRuns: [0, 4] },
+		];
+		const parsed = roiIo.parseSidecar(JSON.stringify({
+			version: 1, rois, calibration: { pixelWidth: 0, pixelHeight: 'x', unit: 'µm', origin: 'manual' },
+		}));
+		assert.deepStrictEqual(parsed.rois.map(roi => roi.name), ['small']);
+		assert.strictEqual(parsed.calibration, undefined);
+		assert.ok(parsed.warnings.some(warning => /calibration/.test(warning)), parsed.warnings.join(' '));
+		const calibration = { pixelWidth: 0.5, pixelHeight: 0.25, unit: 'µm', origin: 'manual' };
+		assert.deepStrictEqual(
+			roiIo.parseSidecar(JSON.stringify({ version: 1, rois: [], calibration })).calibration, calibration);
+	});
+
 	console.log('\n📤 Export');
 
 	await test('CSV export is long-form with provenance on every row', () => {
