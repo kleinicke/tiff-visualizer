@@ -9,6 +9,8 @@ export interface ScalarFileLayout {
 	width: number;
 	height: number;
 	bits: number;
+	/** Interleaved samples per pixel of a raw raster; 1 when absent. */
+	channels?: number;
 	compressed?: { head: ArrayBuffer; wasm: any };
 	/** Uncompressed, padded tiles stored in order: tile row starts. */
 	tiles?: { starts: Float64Array; width: number; length: number };
@@ -21,13 +23,14 @@ type PreviewLayout = NonNullable<ReturnType<typeof scalarPreviewLayout>>;
 async function streamPreview(source: RangeSource, plan: any, layout: PreviewLayout, step: number, signal?: AbortSignal) {
 	const { width, height, first, byteLength, bits } = layout;
 	const compressed = 'strips' in layout;
-	const rows = compressed ? layout.strips.rows : previewRows(width);
+	const channels = 'channels' in layout ? layout.channels : 1;
+	const rows = compressed ? layout.strips.rows : previewRows(width * channels);
 	const units = Math.ceil(height / rows);
 	const count = Math.min(units, source.parallelReads ?? 1, compressed && layout.compression !== 1 ? 2 : 4);
 	const boundary = (i: number) => i === units ? byteLength :
-		compressed ? layout.strips.starts[i] - first : i * rows * (width * bits / 8);
+		compressed ? layout.strips.starts[i] - first : i * rows * (width * channels * bits / 8);
 	const Carrier = previewCarrier(bits);
-	const data = new Carrier(Math.ceil(width / step) * Math.ceil(height / step));
+	const data = new Carrier(Math.ceil(width / step) * Math.ceil(height / step) * channels);
 	const controller = new AbortController();
 	const abort = () => controller.abort();
 	signal?.throwIfAborted();
@@ -104,9 +107,10 @@ export async function tryFilePreview(source: RangeSource, wasm: any, signal?: Ab
 	if (!step) { return null; }
 	const plan = wasm.tiff_float_strip_plan(head);
 	try {
-		const layout = scalarPreviewLayout(plan, total, prefix);
+		const layout = scalarPreviewLayout(plan, total, prefix, true);
 		if (!layout) { return null; }
 		const { first, width, height, bits } = layout;
+		const channels = 'channels' in layout ? layout.channels : 1;
 		const blocks = 'strips' in layout ? layout.strips : undefined;
 		const tiles = blocks?.tileWidth ? { starts: blocks.starts, width: blocks.tileWidth, length: blocks.rows } : undefined;
 		const compressed = !!blocks && !tiles;
@@ -118,7 +122,7 @@ export async function tryFilePreview(source: RangeSource, wasm: any, signal?: Ab
 			const sampled = await streamPreview(source, plan, layout, step, signal);
 			const duration = performance.now() - started;
 			return {
-				layout: { source, first, width, height, bits, tiles,
+				layout: { source, first, width, height, bits, channels, tiles,
 					compressed: compressed ? { head: head.slice().buffer, wasm } : undefined },
 				preview: previewResult(header, sampled.data, sampled.min, sampled.max,
 					`wasm (file-backed ${compressed ? 'strip' : tiles ? 'tile' : 'raw'} preview)`, [
@@ -145,8 +149,10 @@ export async function readFileRegion(layout: ScalarFileLayout,
 		});
 	}
 	const Carrier = previewCarrier(bits);
-	const size = Carrier.BYTES_PER_ELEMENT;
 	if (layout.tiles) { return readTileRegion(layout, layout.tiles, rect, signal); }
+	// Bytes of one pixel: every interleaved sample of it.
+	const channels = layout.channels ?? 1;
+	const size = Carrier.BYTES_PER_ELEMENT * channels;
 	const stride = layout.width * size;
 	const row = width * size;
 	const start = first + y * stride + x * size;
@@ -158,9 +164,9 @@ export async function readFileRegion(layout: ScalarFileLayout,
 		const packed = await source.readRows(start, stride, row, height, signal);
 		signal?.throwIfAborted();
 		if (packed.byteLength !== row * height) { throw new Error('Short TIFF rows'); }
-		return { width, height, data: new Carrier(packed), channels: 1, bitsPerSample: bits, sampleFormat: bits === 32 ? 3 : 1 };
+		return { width, height, data: new Carrier(packed), channels, bitsPerSample: bits, sampleFormat: bits === 32 ? 3 : 1 };
 	}
-	const data = new Carrier(width * height);
+	const data = new Carrier(width * height * channels);
 	const dst = new Uint8Array(data.buffer);
 	if (length <= 4 * 1024 * 1024) {
 		const band = await source.read(start, length, signal);
@@ -189,7 +195,7 @@ export async function readFileRegion(layout: ScalarFileLayout,
 		} finally { void reader.cancel().catch(() => {}); }
 	}
 	signal?.throwIfAborted();
-	return { width, height, data, channels: 1, bitsPerSample: bits, sampleFormat: bits === 32 ? 3 : 1 };
+	return { width, height, data, channels, bitsPerSample: bits, sampleFormat: bits === 32 ? 3 : 1 };
 }
 
 /** Copy the visible rows of each overlapping little-endian tile. Tiles are
