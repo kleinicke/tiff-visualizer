@@ -111,17 +111,20 @@ export function growRegion(
 	const connectivity = options.connectivity ?? 8;
 	const adaptive = options.adaptive === true;
 
-	const visited = new Uint8Array(width * height);
+	// One state byte per pixel: 1 = queued, 2 = in the region. The neighbour
+	// pushes are inlined; a closure per popped pixel cost more than the test.
+	const state = new Uint8Array(width * height);
 	const stack = new Int32Array(width * height);
 	let top = 0;
 	const seedIndex = seedY * width + seedX;
 	stack[top++] = seedIndex;
-	visited[seedIndex] = 1;
+	state[seedIndex] = 1;
 
 	let count = 0;
 	let sum = 0;
 	let minX = seedX, maxX = seedX, minY = seedY, maxY = seedY;
-	const member = new Uint8Array(width * height);
+	const right = width - 1;
+	const bottom = height - 1;
 
 	while (top > 0 && count < maxArea) {
 		const index = stack[--top];
@@ -129,7 +132,7 @@ export function growRegion(
 		const reference = adaptive && count > 0 ? sum / count : seedValue;
 		if (!Number.isFinite(value) || Math.abs(value - reference) > tolerance) { continue; }
 
-		member[index] = 1;
+		state[index] = 2;
 		count++;
 		sum += value;
 		const x = index % width;
@@ -139,16 +142,18 @@ export function growRegion(
 		if (y < minY) { minY = y; }
 		if (y > maxY) { maxY = y; }
 
-		const push = (nx: number, ny: number) => {
-			if (nx < 0 || ny < 0 || nx >= width || ny >= height) { return; }
-			const neighbour = ny * width + nx;
-			if (visited[neighbour]) { return; }
-			visited[neighbour] = 1;
-			stack[top++] = neighbour;
-		};
-		push(x - 1, y); push(x + 1, y); push(x, y - 1); push(x, y + 1);
+		// Same push order as before (left, right, up, down, then diagonals), so
+		// a capped or adaptive region visits pixels in the same order.
+		let n: number;
+		if (x > 0 && state[n = index - 1] === 0) { state[n] = 1; stack[top++] = n; }
+		if (x < right && state[n = index + 1] === 0) { state[n] = 1; stack[top++] = n; }
+		if (y > 0 && state[n = index - width] === 0) { state[n] = 1; stack[top++] = n; }
+		if (y < bottom && state[n = index + width] === 0) { state[n] = 1; stack[top++] = n; }
 		if (connectivity === 8) {
-			push(x - 1, y - 1); push(x + 1, y - 1); push(x - 1, y + 1); push(x + 1, y + 1);
+			if (x > 0 && y > 0 && state[n = index - width - 1] === 0) { state[n] = 1; stack[top++] = n; }
+			if (x < right && y > 0 && state[n = index - width + 1] === 0) { state[n] = 1; stack[top++] = n; }
+			if (x > 0 && y < bottom && state[n = index + width - 1] === 0) { state[n] = 1; stack[top++] = n; }
+			if (x < right && y < bottom && state[n = index + width + 1] === 0) { state[n] = 1; stack[top++] = n; }
 		}
 	}
 
@@ -158,8 +163,10 @@ export function growRegion(
 	const bh = maxY - minY + 1;
 	const mask = new Uint8Array(bw * bh);
 	for (let y = minY; y <= maxY; y++) {
+		const row = y * width;
+		const out = (y - minY) * bw - minX;
 		for (let x = minX; x <= maxX; x++) {
-			if (member[y * width + x]) { mask[(y - minY) * bw + (x - minX)] = 1; }
+			if (state[row + x] === 2) { mask[out + x] = 1; }
 		}
 	}
 
@@ -188,6 +195,7 @@ export function growRegionAuto(
 ): RegionResult {
 	const noise = Math.max(localNoise(plane, width, height, seedX, seedY), 1e-9);
 	const steps = options.steps ?? 14;
+	const maxArea = Math.floor(width * height * (options.maxAreaFraction ?? 0.5));
 	const candidates: RegionResult[] = [];
 
 	for (let i = 0; i < steps; i++) {
@@ -196,8 +204,10 @@ export function growRegionAuto(
 		const tolerance = noise * Math.pow(1.5, i);
 		const region = growRegion(plane, width, height, seedX, seedY, { ...options, tolerance });
 		if (region.count === 0) { continue; }
-		const fraction = region.count / (width * height);
-		if (fraction > (options.maxAreaFraction ?? 0.5)) { break; }
+		// growRegion stops at the cap, so a region that reaches it has leaked:
+		// testing for "more than the cap" never fired, and the leaked candidates'
+		// equal areas then scored as the flattest step.
+		if (region.count >= maxArea) { break; }
 		candidates.push(region);
 	}
 
@@ -283,7 +293,9 @@ export function traceBoundary(
 	const cost = new Uint16Array(w * h);
 	for (let y = 0; y < h; y++) {
 		for (let x = 0; x < w; x++) {
-			const g = gradient[(y + y0) * width + (x + x0)] / maxGradient;
+			const raw = gradient[(y + y0) * width + (x + x0)];
+			// A non-finite gradient is no edge (NaN used to cast to a free step).
+			const g = Number.isFinite(raw) ? raw / maxGradient : 0;
 			cost[y * w + x] = 1 + Math.round((1 - g) * 1023);
 		}
 	}
@@ -296,30 +308,61 @@ export function traceBoundary(
 	const endIndex = (toY - y0) * w + (toX - x0);
 	total[startIndex] = 0;
 
-	// Bucket queue: costs are small integers, so this beats a binary heap and
-	// never allocates during the search.
-	const maxCost = 1024 * 2;
-	const buckets: number[][] = [];
-	const bucketFor = (value: number) => Math.min(buckets.length - 1, Math.floor(value));
-	const capacity = maxCost * (w + h) + 4;
-	void capacity;
-	for (let i = 0; i <= maxCost; i++) { buckets.push([]); }
-	let rotation = 0;
-	buckets[0].push(startIndex);
+	// Dijkstra with a binary heap over (distance, index) and lazy deletion.
+	// Diagonal steps make the distances non-integers, so a bucket queue keyed
+	// on whole costs cannot order them; the old one popped pixels out of
+	// order and returned paths many times the minimal cost.
+	let heapSize = 0;
+	let heapDistance = new Float64Array(1024);
+	let heapIndex = new Int32Array(1024);
+	const heapPush = (distance: number, index: number) => {
+		if (heapSize === heapDistance.length) {
+			const grownDistance = new Float64Array(heapSize * 2);
+			grownDistance.set(heapDistance);
+			heapDistance = grownDistance;
+			const grownIndex = new Int32Array(heapSize * 2);
+			grownIndex.set(heapIndex);
+			heapIndex = grownIndex;
+		}
+		let i = heapSize++;
+		while (i > 0) {
+			const parent = (i - 1) >> 1;
+			if (heapDistance[parent] <= distance) { break; }
+			heapDistance[i] = heapDistance[parent];
+			heapIndex[i] = heapIndex[parent];
+			i = parent;
+		}
+		heapDistance[i] = distance;
+		heapIndex[i] = index;
+	};
+	const heapPop = (): number => {
+		const top = heapIndex[0];
+		const lastDistance = heapDistance[--heapSize];
+		const lastIndex = heapIndex[heapSize];
+		let i = 0;
+		for (;;) {
+			let child = 2 * i + 1;
+			if (child >= heapSize) { break; }
+			if (child + 1 < heapSize && heapDistance[child + 1] < heapDistance[child]) { child++; }
+			if (heapDistance[child] >= lastDistance) { break; }
+			heapDistance[i] = heapDistance[child];
+			heapIndex[i] = heapIndex[child];
+			i = child;
+		}
+		heapDistance[i] = lastDistance;
+		heapIndex[i] = lastIndex;
+		return top;
+	};
+	heapPush(0, startIndex);
 
 	const dx = [-1, 0, 1, -1, 1, -1, 0, 1];
 	const dy = [-1, -1, -1, 0, 0, 1, 1, 1];
 	const stepScale = [Math.SQRT2, 1, Math.SQRT2, 1, 1, Math.SQRT2, 1, Math.SQRT2];
 
-	let remaining = w * h;
-	let scanned = 0;
-	while (remaining > 0 && scanned <= maxCost * 4) {
-		const bucket = buckets[rotation % buckets.length];
-		if (bucket.length === 0) { rotation++; scanned++; continue; }
-		const index = bucket.pop()!;
+	while (heapSize > 0) {
+		const index = heapPop();
 		if (done[index]) { continue; }
 		done[index] = 1;
-		remaining--;
 		if (index === endIndex) { break; }
 
 		const cx = index % w;
@@ -334,8 +377,7 @@ export function traceBoundary(
 			if (candidate < total[neighbour]) {
 				total[neighbour] = candidate;
 				previous[neighbour] = index;
-				const target = bucketFor(candidate - total[index] + rotation);
-				buckets[Math.max(rotation % buckets.length, target)].push(neighbour);
+				heapPush(candidate, neighbour);
 			}
 		}
 	}
@@ -352,9 +394,9 @@ export function traceBoundary(
 		if (cursor === startIndex) { break; }
 		cursor = previous[cursor];
 	}
-	path.reverse();
-	// `path` was built end-to-start in pairs; reversing the flat array swaps x
-	// and y, so rebuild it in point order instead.
+	// `path` holds (x, y) pairs from the end back to the start: walk the pairs
+	// backwards. (Reversing the flat array first swapped every x and y and
+	// left the path running from the end.)
 	const ordered: number[] = [];
 	for (let i = path.length - 2; i >= 0; i -= 2) { ordered.push(path[i], path[i + 1]); }
 	return ordered.length >= 4 ? ordered : [fromX, fromY, toX, toY];

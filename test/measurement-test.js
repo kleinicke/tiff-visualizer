@@ -698,12 +698,52 @@ async function main() {
 		);
 	});
 
+	await test('automatic tolerance never picks a region that leaked to the cap', () => {
+		// A cone with no edge: every tolerance grows the region a little until
+		// it spills into the background. The capped, leaked candidates all have
+		// the same area and used to win the flatness score as half the image.
+		const width = 128;
+		const data = new Float32Array(width * width);
+		for (let y = 0; y < width; y++) {
+			for (let x = 0; x < width; x++) {
+				const i = y * width + x;
+				data[i] = Math.max(20, 200 - Math.hypot(x - 64, y - 64) * 4) + (Math.sin(i * 12.9898) * 43758.5453 % 1) * 3;
+			}
+		}
+		const region = segmentation.growRegionAuto(data, width, width, 64, 64);
+		assert.ok(region.count > 0 && region.count < width * width / 2, `auto region ${region.count} px reached the cap`);
+	});
+
 	await test('region growing cannot run away across the whole image', () => {
 		const source = discImage(64, 64, 32, 32, 100, 50, 50);
 		const region = segmentation.growRegion(source.data, 64, 64, 10, 10, {
 			tolerance: 1e6, maxAreaFraction: 0.25,
 		});
 		assert.ok(region.count <= 64 * 64 * 0.25 + 1, `region grew to ${region.count}, past the cap`);
+	});
+
+	await test('livewire follows an edge from the first click to the second', () => {
+		// A U-shaped edge: the straight line between the arms crosses flat
+		// ground, so the cheapest path runs down one arm, along the bottom and
+		// up the other.
+		const width = 80;
+		const height = 60;
+		const onU = (x, y) => (x === 20 && y <= 40) || (x === 60 && y <= 40) || (y === 40 && x >= 20 && x <= 60);
+		const gradient = new Float32Array(width * height);
+		for (let y = 0; y < height; y++) {
+			for (let x = 0; x < width; x++) { gradient[y * width + x] = onU(x, y) ? 10 : 0.1; }
+		}
+		gradient[3 * width + 70] = NaN;
+		const path = segmentation.traceBoundary(gradient, width, height, 20, 5, 60, 5);
+		assert.deepStrictEqual(path.slice(0, 2), [20, 5], 'path starts at the first click as (x, y)');
+		assert.deepStrictEqual(path.slice(-2), [60, 5], 'path ends at the second click');
+		for (let i = 0; i < path.length; i += 2) {
+			assert.ok(onU(path[i], path[i + 1]), `point ${path[i]},${path[i + 1]} leaves the edge`);
+			if (i > 0) {
+				assert.ok(Math.max(Math.abs(path[i] - path[i - 2]), Math.abs(path[i + 1] - path[i - 1])) === 1, 'path steps one pixel');
+			}
+		}
+		assert.strictEqual(path.length / 2, 35 + 40 + 35 - 1);
 	});
 
 	await test('the brush paints and erases', () => {

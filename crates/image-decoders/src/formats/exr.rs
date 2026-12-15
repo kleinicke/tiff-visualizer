@@ -692,20 +692,38 @@ fn check_exr_part_size(
     header: &exr::meta::header::Header,
     file_len: usize,
 ) -> Result<(), DecodeError> {
+    use exr::compression::Compression;
     const FLOOR_BYTES: u64 = 256 << 20;
-    const MAX_RATIO: u64 = 1 << 17;
-    let pixels = (header.layer_size.0 as u64).saturating_mul(header.layer_size.1 as u64);
-    let bytes_per_pixel: u64 = header
+    // The most each codec can expand its input. Deflate stops near 1032:1;
+    // RLE spends two bytes on a run of at most 128; PIZ's Huffman run code
+    // spends at least nine bits on 255 repeated 16-bit values; B44 stores a
+    // flat 4x4 half block in three bytes. DWA keeps one DC value per 8x8
+    // block before deflating it, and newer codecs get the same allowance.
+    let max_ratio: u64 = match header.compression {
+        Compression::Uncompressed => 1,
+        Compression::RLE => 64,
+        Compression::B44 | Compression::B44A => 16,
+        Compression::ZIP1 | Compression::ZIP16 | Compression::PXR24 => 1 << 11,
+        Compression::PIZ => 1 << 10,
+        _ => 1 << 17,
+    };
+    // Stored bytes: a subsampled channel keeps one sample per sampling cell.
+    let (width, height) = (header.layer_size.0 as u64, header.layer_size.1 as u64);
+    let decoded: u64 = header
         .channels
         .list
         .iter()
-        .map(|channel| match channel.sample_type {
-            exr::meta::attribute::SampleType::F16 => 2,
-            _ => 4,
+        .map(|channel| {
+            let bytes = match channel.sample_type {
+                exr::meta::attribute::SampleType::F16 => 2,
+                _ => 4,
+            };
+            let columns = width.div_ceil(channel.sampling.0.max(1) as u64);
+            let rows = height.div_ceil(channel.sampling.1.max(1) as u64);
+            columns.saturating_mul(rows).saturating_mul(bytes)
         })
-        .sum();
-    let decoded = pixels.saturating_mul(bytes_per_pixel);
-    let limit = (file_len as u64).saturating_mul(MAX_RATIO).max(FLOOR_BYTES);
+        .fold(0u64, u64::saturating_add);
+    let limit = (file_len as u64).saturating_mul(max_ratio).max(FLOOR_BYTES);
     if decoded > limit {
         return Err(DecodeError::new(format!(
             "EXR data window {}x{} is too large for a {} byte file; the header is likely damaged",
@@ -1618,6 +1636,13 @@ where
         headers: &[exr::meta::header::Header],
         block: exr::block::UncompressedBlock,
     ) -> exr::error::UnitResult {
+        // The offset table placed this block in our part, but a damaged part
+        // number inside the chunk can still name another one.
+        if block.index.layer != self.part {
+            return Err(exr::error::Error::Invalid(
+                "block names a different part than its offset table".into(),
+            ));
+        }
         self.channels.read_block(&headers[self.part], block)
     }
 
@@ -1690,6 +1715,18 @@ impl exr::image::read::layers::ChannelsReader for ShownChannelsReader {
         block: exr::block::UncompressedBlock,
     ) -> exr::error::UnitResult {
         use exr::image::read::any_channels::SamplesReader;
+        // The crate slices each line out of the block without checking its
+        // length, so a damaged header that disagrees with the stored block
+        // would panic (an unrecoverable trap in WebAssembly).
+        let needed = exr::block::lines::LineIndex::lines_in_block(block.index, &header.channels)
+            .map(|(bytes, _)| bytes.end)
+            .max()
+            .unwrap_or(0);
+        if needed > block.data.len() {
+            return Err(exr::error::Error::Invalid(
+                "block decompressed to fewer bytes than its header describes".into(),
+            ));
+        }
         for line in block.lines(&header.channels) {
             if let Some((_, Some(reader))) = self.channels.get_mut(line.location.channel) {
                 reader.read_line(line)?;
@@ -2582,6 +2619,44 @@ mod zip_plan_tests {
         let error = decode_exr_impl(&data, false, 0).err().expect("refused");
         assert!(error.message().contains("too large"), "{}", error.message());
         assert!(started.elapsed().as_secs() < 2);
+    }
+
+    /// A ZIP file cannot expand past deflate's ratio, so a widened data window
+    /// that would still pass the generic allowance is refused before the
+    /// crate allocates 4.8 GB for it.
+    #[test]
+    fn damaged_data_windows_respect_the_codec_ratio() {
+        let path = format!(
+            "{}/../../test-samples/exr_zip_rgbaz_f32.exr",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut data = std::fs::read(path).expect("fixture");
+        let key = b"dataWindow\0box2i\0\x10\0\0\0";
+        let at = data
+            .windows(key.len())
+            .position(|window| window == key)
+            .expect("dataWindow")
+            + key.len();
+        data[at + 8..at + 12].copy_from_slice(&999_999i32.to_le_bytes());
+        let error = decode_exr_impl(&data, false, 0).err().expect("refused");
+        assert!(error.message().contains("too large"), "{}", error.message());
+    }
+
+    /// A damaged attribute name in the last part leaves its blocks shorter
+    /// than the header describes; reading them reports an error where the
+    /// crate's line slicing used to panic.
+    #[test]
+    fn blocks_shorter_than_their_header_are_errors() {
+        let mut data = std::fs::read(multipart_path()).expect("fixture");
+        let key = b"name\0string\0";
+        let at = data
+            .windows(key.len())
+            .rposition(|window| window == key)
+            .expect("name attribute");
+        data[at + 9..at + 13].copy_from_slice(&[0, 0x10, 0, 0]);
+        for group in 0..8 {
+            let _ = decode_exr_impl(&data, false, group);
+        }
     }
 
     /// The writer still produces the committed fixture's samples.
