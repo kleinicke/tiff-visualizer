@@ -775,6 +775,16 @@ async function main() {
 		assert.strictEqual(ellipse.roi.kind, 'polygon', 'rotated ellipse');
 	});
 
+	await test('a hyperstack ROI says its plane position is not applied', () => {
+		// Written by roifile: RECT 4,5-14,9 with c=2, z=3, t=1 in header 2.
+		const bytes = Uint8Array.from(Buffer.from(
+			'SW91dADlAQAABQAEAAkADgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAACAAAAAwAAAAEAAACAAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAcABvAHM=',
+			'base64'));
+		const decoded = imagej.decodeImageJRoi(bytes);
+		assert.deepStrictEqual([decoded.roi.kind, decoded.roi.x, decoded.roi.width], ['rect', 4, 10]);
+		assert.ok(decoded.notes.some(note => /C 2, Z 3, T 1/.test(note)), decoded.notes.join(' '));
+	});
+
 	await test('a RoiSet.zip written here reads back with every ROI', () => {
 		const rois = [
 			{ id: '1', name: 'A', kind: 'rect', x: 0, y: 0, width: 10, height: 10 },

@@ -72,6 +72,13 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 
 	let name = fallbackName;
 	if (header2Offset > 0 && header2Offset + HEADER2_SIZE <= bytes.length) {
+		// Hyperstack ROIs name their plane here, not in the header's position.
+		const c = view.getInt32(header2Offset + 4, false);
+		const z = view.getInt32(header2Offset + 8, false);
+		const t = view.getInt32(header2Offset + 12, false);
+		if (c > 0 || z > 0 || t > 0) {
+			notes.push(`Hyperstack position (C ${c}, Z ${z}, T ${t}) is not applied; the ROI is on every plane.`);
+		}
 		const nameOffset = view.getInt32(header2Offset + 16, false);
 		const nameLength = view.getInt32(header2Offset + 20, false);
 		if (nameOffset > 0 && nameLength > 0 && nameOffset + nameLength * 2 <= bytes.length) {
