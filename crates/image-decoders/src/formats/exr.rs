@@ -153,11 +153,29 @@ pub(crate) fn zip_f32_plan_labelled(
     else {
         return Ok(None);
     };
+    // Luminance/chroma images are converted to RGB by the full decoder.
+    if selection.luminance_chroma {
+        return Ok(None);
+    }
     let single_part = metadata.headers.len() == 1;
     let header = &metadata.headers[part];
+    // ZIP16 blocks are inflated by our own code; the other scanline codecs by
+    // the `exr` crate's block decoder in each worker, which needs the file's
+    // headers and so the plain single-part layout below.
+    let compression = match header.compression {
+        Compression::ZIP16 => 3,
+        Compression::RLE => 1,
+        Compression::ZIP1 => 2,
+        Compression::PIZ => 4,
+        Compression::PXR24 => 5,
+        Compression::B44 => 6,
+        Compression::B44A => 7,
+        _ => return Ok(None),
+    };
+    let lines_per_block = header.compression.scan_lines_per_block() as u32;
     if header.deep
         || metadata.requirements.is_single_layer_and_tiled
-        || header.compression != Compression::ZIP16
+        || (compression != 3 && !single_part)
         || header.line_order != LineOrder::Increasing
         || header.channels.list.is_empty()
     {
@@ -219,6 +237,21 @@ pub(crate) fn zip_f32_plan_labelled(
     } else {
         Vec::new()
     };
+    // Everything before the offset table: magic, version and headers.
+    let header_bytes = if compression == 3 {
+        Vec::new()
+    } else {
+        match offsets.first() {
+            Some(&first) => {
+                let table = (first as usize - 8).checked_sub(counts.len() * 8);
+                match table {
+                    Some(table) => data[..table].to_vec(),
+                    None => return Ok(None),
+                }
+            }
+            None => return Ok(None),
+        }
+    };
     let compressed = if !single_part {
         joined
     } else if offsets.is_empty() {
@@ -251,6 +284,9 @@ pub(crate) fn zip_f32_plan_labelled(
         y_coordinates,
         all_tags_json,
         metadata_json,
+        compression,
+        lines_per_block,
+        header: header_bytes,
     }))
 }
 
@@ -447,6 +483,29 @@ pub(crate) fn decode_zip_f32_blocks_selected(
     kinds: &[u32],
     selection: &[i32],
 ) -> Result<(Vec<f32>, f64, f64), DecodeError> {
+    check_exr_selection(kinds, selection)?;
+    let width = width as usize;
+    let (plane_starts, row_bytes) = exr_row_layout(width, kinds)?;
+    let bytes = decode_zip_blocks(blob, counts, rows, row_bytes)?;
+    select_rows(&bytes, row_bytes, &plane_starts, width, kinds, selection)
+}
+
+/// Where each channel's run of `width` samples starts within a decoded row,
+/// and the row's size: channels one after another, as EXR stores them.
+fn exr_row_layout(width: usize, kinds: &[u32]) -> Result<(Vec<usize>, usize), DecodeError> {
+    let mut plane_starts = Vec::with_capacity(kinds.len());
+    let mut row_bytes = 0usize;
+    for &kind in kinds {
+        plane_starts.push(row_bytes);
+        row_bytes = width
+            .checked_mul(exr_sample_bytes(kind))
+            .and_then(|bytes| row_bytes.checked_add(bytes))
+            .ok_or_else(|| DecodeError::new("EXR block output size overflow"))?;
+    }
+    Ok((plane_starts, row_bytes))
+}
+
+fn check_exr_selection(kinds: &[u32], selection: &[i32]) -> Result<(), DecodeError> {
     if selection.is_empty()
         || kinds.iter().any(|&kind| kind > EXR_F32)
         || selection
@@ -455,18 +514,99 @@ pub(crate) fn decode_zip_f32_blocks_selected(
     {
         return Err(DecodeError::new("Invalid EXR channel selection"));
     }
-    let width = width as usize;
-    // Where each channel's run of `width` samples starts within a row.
-    let mut plane_starts = Vec::with_capacity(kinds.len());
-    let mut row_bytes = 0usize;
-    for &kind in kinds {
-        plane_starts.push(row_bytes);
-        row_bytes = width
-            .checked_mul(exr_sample_bytes(kind))
-            .and_then(|bytes| row_bytes.checked_add(bytes))
-            .ok_or_else(|| DecodeError::new("EXR ZIP output size overflow"))?;
+    Ok(())
+}
+
+/// Blocks of any scanline codec the `exr` crate reads, decompressed by its
+/// own block decoder (as its image reader does for `decode_exr_impl`), then
+/// selected and converted as [`decode_zip_f32_blocks_selected`] does. The
+/// blocks are the consecutive ones starting at `y_coordinates[0]`.
+pub(crate) fn decode_blocks_selected(
+    header: &[u8],
+    blob: &[u8],
+    counts: &[u32],
+    y_coordinates: &[i32],
+    width: u32,
+    kinds: &[u32],
+    selection: &[i32],
+) -> Result<(Vec<f32>, f64, f64), DecodeError> {
+    use exr::block::chunk::{Chunk, CompressedBlock, CompressedScanLineBlock};
+    use exr::block::UncompressedBlock;
+
+    check_exr_selection(kinds, selection)?;
+    // The block decoder returns native-endian samples; `select_rows` reads
+    // little-endian ones, which is what every supported target stores.
+    if cfg!(target_endian = "big") {
+        return Err(DecodeError::new(
+            "EXR block plan needs a little-endian host",
+        ));
     }
-    let bytes = decode_zip_blocks(blob, counts, rows, row_bytes)?;
+    if counts.len() != y_coordinates.len() || counts.is_empty() {
+        return Err(DecodeError::new("Invalid EXR block range"));
+    }
+    let meta = exr::meta::MetaData::read_from_buffered(Cursor::new(header), false)
+        .map_err(|e| DecodeError::new(format!("Failed to read EXR header: {e}")))?;
+    let part = match meta.headers.as_slice() {
+        [part] => part,
+        _ => return Err(DecodeError::new("EXR block plan needs a single-part file")),
+    };
+    let width = width as usize;
+    if part.layer_size.0 != width || part.channels.list.len() != kinds.len() {
+        return Err(DecodeError::new("EXR blocks do not match their header"));
+    }
+    let (plane_starts, row_bytes) = exr_row_layout(width, kinds)?;
+    let lines = part.compression.scan_lines_per_block();
+    let mut bytes = Vec::new();
+    let mut input_offset = 0usize;
+    for (index, (&count, &y)) in counts.iter().zip(y_coordinates).enumerate() {
+        // Consecutive blocks only: the rows are concatenated in this order.
+        let expected_y = i64::from(y_coordinates[0]) + (index * lines) as i64;
+        if i64::from(y) != expected_y {
+            return Err(DecodeError::new("EXR blocks are not consecutive"));
+        }
+        let input_end = input_offset
+            .checked_add(count as usize)
+            .filter(|&end| end <= blob.len())
+            .ok_or_else(|| DecodeError::new("EXR block exceeds its compressed range"))?;
+        let chunk = Chunk {
+            layer_index: 0,
+            compressed_block: CompressedBlock::ScanLine(CompressedScanLineBlock {
+                y_coordinate: y,
+                compressed_pixels_le: blob[input_offset..input_end].to_vec(),
+            }),
+        };
+        let block = UncompressedBlock::decompress_chunk(chunk, &meta, false)
+            .map_err(|e| DecodeError::new(format!("Malformed EXR block: {e}")))?;
+        let rows = block.index.pixel_size.1;
+        if block.index.pixel_size.0 != width || block.data.len() != rows * row_bytes {
+            return Err(DecodeError::new("EXR block decompressed to the wrong size"));
+        }
+        if bytes.is_empty() {
+            bytes = block.data;
+        } else {
+            bytes.extend_from_slice(&block.data);
+        }
+        input_offset = input_end;
+    }
+    if input_offset != blob.len() {
+        return Err(DecodeError::new(
+            "EXR range contains trailing compressed bytes",
+        ));
+    }
+    select_rows(&bytes, row_bytes, &plane_starts, width, kinds, selection)
+}
+
+/// Decoded rows (`row_bytes` each, channel runs at `plane_starts`) shown as
+/// `decode_exr_impl` shows them: the `selection` interleaved per pixel as f32,
+/// with `compute_min_max_f32`'s range over them.
+fn select_rows(
+    bytes: &[u8],
+    row_bytes: usize,
+    plane_starts: &[usize],
+    width: usize,
+    kinds: &[u32],
+    selection: &[i32],
+) -> Result<(Vec<f32>, f64, f64), DecodeError> {
     let total_rows = bytes.len() / row_bytes;
     let out_channels = selection.len();
     let mut output = vec![0.0f32; total_rows * width * out_channels];
@@ -2652,6 +2792,151 @@ mod zip_plan_tests {
         let single = decode_exr_impl(&std::fs::read(fixture_path()).expect("fixture"), false, 0)
             .expect("decodes");
         assert!(!single.metadata_json.contains("exrPart"));
+    }
+
+    /// Every scanline codec the block plan takes decodes, block range by block
+    /// range, to exactly the samples and range of the whole-image decoder.
+    #[test]
+    fn block_plan_matches_the_full_decode_for_every_codec() {
+        use exr::prelude::*;
+        let (width, height) = (301usize, 77usize);
+        #[allow(clippy::cast_precision_loss, reason = "test pattern")]
+        let value = |k: usize, i: usize| -> f32 {
+            match i % 997 {
+                5 => f32::NAN,
+                7 => f32::INFINITY,
+                11 => f32::NEG_INFINITY,
+                _ => {
+                    ((i % width) as f32 * 0.013 + (i / width) as f32 * 0.07 + k as f32).sin() * 40.0
+                }
+            }
+        };
+        for compression in [
+            Compression::PIZ,
+            Compression::RLE,
+            Compression::ZIP1,
+            Compression::PXR24,
+            Compression::B44,
+            Compression::B44A,
+        ] {
+            let half = |k: usize| {
+                FlatSamples::F16(
+                    (0..width * height)
+                        .map(|i| f16::from_f32(value(k, i)))
+                        .collect(),
+                )
+            };
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "test pattern"
+            )]
+            let channels = vec![
+                AnyChannel::new("R", half(0)),
+                AnyChannel::new("G", half(1)),
+                AnyChannel::new("B", half(2)),
+                AnyChannel::new(
+                    "Z",
+                    FlatSamples::F32((0..width * height).map(|i| value(3, i)).collect()),
+                ),
+                AnyChannel::new(
+                    "id",
+                    FlatSamples::U32(
+                        (0..width * height)
+                            .map(|i| (i * 2_654_435_761) as u32)
+                            .collect(),
+                    ),
+                ),
+            ];
+            let layer = Layer::new(
+                (width, height),
+                LayerAttributes::named(""),
+                Encoding {
+                    compression,
+                    blocks: Blocks::ScanLines,
+                    line_order: LineOrder::Increasing,
+                },
+                AnyChannels::sort(SmallVec::from_vec(channels)),
+            );
+            let mut file = Vec::new();
+            Image::from_layer(layer)
+                .write()
+                .to_buffered(Cursor::new(&mut file))
+                .expect("writes");
+            let groups = exr_channel_groups(&["B", "G", "R", "Z", "id"].map(String::from));
+            for group in 0..u32::try_from(groups.len()).expect("small") {
+                let label = format!("{compression:?} group {group}");
+                let mut eager = decode_exr_impl(&file, false, group).expect("decodes");
+                let expected = eager.take_data_as_f32();
+                let plan = zip_f32_plan(&file, group).expect("plan").expect(&label);
+                assert_ne!(plan.compression, 3, "{label}");
+                assert!(
+                    !plan.header.is_empty() && !plan.offsets.is_empty(),
+                    "{label}"
+                );
+                assert_eq!(
+                    plan.lines_per_block as usize,
+                    compression.scan_lines_per_block()
+                );
+                let block = |index: usize| {
+                    let offset = plan.offsets[index] as usize;
+                    &file[offset..offset + plan.counts[index] as usize]
+                };
+                // The whole image in one call, and split across three ranges.
+                let n = plan.counts.len();
+                for cuts in [vec![0, n], vec![0, 1, n / 2, n]] {
+                    let mut samples = Vec::new();
+                    let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
+                    for range in cuts.windows(2).filter(|range| range[0] < range[1]) {
+                        let blob: Vec<u8> = (range[0]..range[1])
+                            .flat_map(|i| block(i).to_vec())
+                            .collect();
+                        let (part, part_min, part_max) = decode_blocks_selected(
+                            &plan.header,
+                            &blob,
+                            &plan.counts[range[0]..range[1]],
+                            &plan.y_coordinates[range[0]..range[1]],
+                            plan.width,
+                            &plan.channel_kinds,
+                            &plan.selection,
+                        )
+                        .expect(&label);
+                        samples.extend(part);
+                        min = min.min(part_min);
+                        max = max.max(part_max);
+                    }
+                    assert_eq!(sample_bits(&samples), sample_bits(&expected), "{label}");
+                    assert_eq!(
+                        (min.to_bits(), max.to_bits()),
+                        (eager.data_min.to_bits(), eager.data_max.to_bits()),
+                        "{label}"
+                    );
+                }
+                // Blocks out of order or cut short are refused.
+                let blob: Vec<u8> = [1, 0].iter().flat_map(|&i| block(i).to_vec()).collect();
+                assert!(decode_blocks_selected(
+                    &plan.header,
+                    &blob,
+                    &[plan.counts[1], plan.counts[0]],
+                    &[plan.y_coordinates[1], plan.y_coordinates[0]],
+                    plan.width,
+                    &plan.channel_kinds,
+                    &plan.selection,
+                )
+                .is_err());
+                let short = &block(0)[..block(0).len() / 2];
+                assert!(decode_blocks_selected(
+                    &plan.header,
+                    short,
+                    &[u32::try_from(short.len()).expect("small")],
+                    &plan.y_coordinates[..1],
+                    plan.width,
+                    &plan.channel_kinds,
+                    &plan.selection,
+                )
+                .is_err());
+            }
+        }
     }
 
     /// Measurement helpers (not tests): `EXR_BENCH=/tmp/x.exr cargo test

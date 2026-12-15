@@ -12,7 +12,7 @@
  * (compiled once, instantiated N times) because this runs from a blob URL and
  * cannot fetch webview-resource URLs itself.
  */
-import initTiffWasm, { decode_czi_region, decode_exr_zip_f32_blocks_selected, decode_exr_zip_f32_blocks_stats, decode_hdr_rows, decode_hdr_rgbe_rows, decode_psd_composite_rows, decode_tiff_float_strip_range_stats, decode_tiff_preview_range, decode_tiff_strip_range_raw_stats } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_czi_region, decode_exr_blocks_selected, decode_exr_zip_f32_blocks_selected, decode_exr_zip_f32_blocks_stats, decode_hdr_rows, decode_hdr_rgbe_rows, decode_psd_composite_rows, decode_tiff_float_strip_range_stats, decode_tiff_preview_range, decode_tiff_strip_range_raw_stats } from './wasm/tiff-wasm.js';
 import { cropDetailSamples } from './modules/native-tiff.js';
 import { orientTiffRange } from './modules/tiff-orientation-range.js';
 
@@ -55,6 +55,10 @@ function decodeExrZipRange(job: any): { samples: Float32Array, min: number, max:
 	const width = Number(job.width);
 	const kinds = job.selection ? new Uint32Array(job.kinds) : null;
 	const selection = job.selection ? new Int32Array(job.selection) : null;
+	// Codecs other than ZIP16 decode with the file's headers and block rows.
+	const header = job.header ? new Uint8Array(job.header) : null;
+	const yCoordinates = job.yCoordinates ? new Int32Array(job.yCoordinates) : null;
+	if (header && (!selection || !yCoordinates || yCoordinates.length !== counts.length)) { throw new Error('EXR block job without its headers'); }
 	const rowValues = width * (selection ? selection.length : 1);
 	let totalRows = 0;
 	for (const count of rows) { totalRows += count; }
@@ -75,7 +79,9 @@ function decodeExrZipRange(job: any): { samples: Float32Array, min: number, max:
 		} while (last < counts.length && chunkRows < EXR_CHUNK_ROWS && chunkRows * rowValues * 4 < EXR_CHUNK_BYTES);
 		const part = blob.subarray(blobAt, blobAt + chunkBytes);
 		const target = samples.subarray(rowAt * rowValues, (rowAt + chunkRows) * rowValues);
-		const decoded = selection
+		const decoded = header
+			? decode_exr_blocks_selected(header, part, counts.subarray(first, last), yCoordinates!.subarray(first, last), width, kinds!, selection!)
+			: selection
 			? decode_exr_zip_f32_blocks_selected(part, counts.subarray(first, last), rows.subarray(first, last), width, kinds!, selection)
 			: decode_exr_zip_f32_blocks_stats(part, counts.subarray(first, last), rows.subarray(first, last), width);
 		try {

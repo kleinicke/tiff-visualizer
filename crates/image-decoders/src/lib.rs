@@ -207,6 +207,14 @@ pub struct ExrZipPlan {
     pub all_tags_json: String,
     /// As [`ExrResult::metadata_json`].
     pub metadata_json: String,
+    /// The OpenEXR compression id of the blocks (3 ZIP16, 4 PIZ, ...).
+    pub compression: u32,
+    /// Scanlines per block (the last block may hold fewer).
+    pub lines_per_block: u32,
+    /// The file's headers, for codecs other than ZIP16, whose blocks
+    /// [`decode_exr_blocks_selected`] decompresses with the `exr` crate's own
+    /// block decoder. Empty for ZIP16.
+    pub header: Vec<u8>,
 }
 
 pub struct PngResult {
@@ -2365,6 +2373,36 @@ pub fn decode_exr_zip_f32_blocks_selected(
     selection: &[i32],
 ) -> Result<(Vec<f32>, f64, f64), DecodeError> {
     formats::exr::decode_zip_f32_blocks_selected(blob, counts, rows, width, kinds, selection)
+}
+
+/// Rows of independently compressed EXR scanline blocks of any codec the
+/// `exr` crate reads (PIZ, RLE, ZIP1, PXR24, B44), decompressed by its own
+/// block decoder and shown as `decode_zip_f32_blocks_selected` shows ZIP16:
+/// the samples are those `decode_exr_fast` returns. `header` is the planned
+/// file's header bytes ([`ExrZipPlan::header`]).
+///
+/// # Errors
+///
+/// Malformed blocks, blocks out of order, or a selection outside the channels.
+#[cfg(feature = "exr")]
+pub fn decode_exr_blocks_selected(
+    header: &[u8],
+    blob: &[u8],
+    counts: &[u32],
+    y_coordinates: &[i32],
+    width: u32,
+    kinds: &[u32],
+    selection: &[i32],
+) -> Result<(Vec<f32>, f64, f64), DecodeError> {
+    formats::exr::decode_blocks_selected(
+        header,
+        blob,
+        counts,
+        y_coordinates,
+        width,
+        kinds,
+        selection,
+    )
 }
 
 /// `decode_exr_zip_f32_blocks` plus the finite min/max of the samples, the
