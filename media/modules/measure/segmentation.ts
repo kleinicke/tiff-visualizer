@@ -111,17 +111,20 @@ export function growRegion(
 	const connectivity = options.connectivity ?? 8;
 	const adaptive = options.adaptive === true;
 
-	const visited = new Uint8Array(width * height);
+	// One state byte per pixel: 1 = queued, 2 = in the region. The neighbour
+	// pushes are inlined; a closure per popped pixel cost more than the test.
+	const state = new Uint8Array(width * height);
 	const stack = new Int32Array(width * height);
 	let top = 0;
 	const seedIndex = seedY * width + seedX;
 	stack[top++] = seedIndex;
-	visited[seedIndex] = 1;
+	state[seedIndex] = 1;
 
 	let count = 0;
 	let sum = 0;
 	let minX = seedX, maxX = seedX, minY = seedY, maxY = seedY;
-	const member = new Uint8Array(width * height);
+	const right = width - 1;
+	const bottom = height - 1;
 
 	while (top > 0 && count < maxArea) {
 		const index = stack[--top];
@@ -129,7 +132,7 @@ export function growRegion(
 		const reference = adaptive && count > 0 ? sum / count : seedValue;
 		if (!Number.isFinite(value) || Math.abs(value - reference) > tolerance) { continue; }
 
-		member[index] = 1;
+		state[index] = 2;
 		count++;
 		sum += value;
 		const x = index % width;
@@ -139,16 +142,18 @@ export function growRegion(
 		if (y < minY) { minY = y; }
 		if (y > maxY) { maxY = y; }
 
-		const push = (nx: number, ny: number) => {
-			if (nx < 0 || ny < 0 || nx >= width || ny >= height) { return; }
-			const neighbour = ny * width + nx;
-			if (visited[neighbour]) { return; }
-			visited[neighbour] = 1;
-			stack[top++] = neighbour;
-		};
-		push(x - 1, y); push(x + 1, y); push(x, y - 1); push(x, y + 1);
+		// Same push order as before (left, right, up, down, then diagonals), so
+		// a capped or adaptive region visits pixels in the same order.
+		let n: number;
+		if (x > 0 && state[n = index - 1] === 0) { state[n] = 1; stack[top++] = n; }
+		if (x < right && state[n = index + 1] === 0) { state[n] = 1; stack[top++] = n; }
+		if (y > 0 && state[n = index - width] === 0) { state[n] = 1; stack[top++] = n; }
+		if (y < bottom && state[n = index + width] === 0) { state[n] = 1; stack[top++] = n; }
 		if (connectivity === 8) {
-			push(x - 1, y - 1); push(x + 1, y - 1); push(x - 1, y + 1); push(x + 1, y + 1);
+			if (x > 0 && y > 0 && state[n = index - width - 1] === 0) { state[n] = 1; stack[top++] = n; }
+			if (x < right && y > 0 && state[n = index - width + 1] === 0) { state[n] = 1; stack[top++] = n; }
+			if (x > 0 && y < bottom && state[n = index + width - 1] === 0) { state[n] = 1; stack[top++] = n; }
+			if (x < right && y < bottom && state[n = index + width + 1] === 0) { state[n] = 1; stack[top++] = n; }
 		}
 	}
 
@@ -158,8 +163,10 @@ export function growRegion(
 	const bh = maxY - minY + 1;
 	const mask = new Uint8Array(bw * bh);
 	for (let y = minY; y <= maxY; y++) {
+		const row = y * width;
+		const out = (y - minY) * bw - minX;
 		for (let x = minX; x <= maxX; x++) {
-			if (member[y * width + x]) { mask[(y - minY) * bw + (x - minX)] = 1; }
+			if (state[row + x] === 2) { mask[out + x] = 1; }
 		}
 	}
 
@@ -188,6 +195,7 @@ export function growRegionAuto(
 ): RegionResult {
 	const noise = Math.max(localNoise(plane, width, height, seedX, seedY), 1e-9);
 	const steps = options.steps ?? 14;
+	const maxArea = Math.floor(width * height * (options.maxAreaFraction ?? 0.5));
 	const candidates: RegionResult[] = [];
 
 	for (let i = 0; i < steps; i++) {
@@ -196,8 +204,10 @@ export function growRegionAuto(
 		const tolerance = noise * Math.pow(1.5, i);
 		const region = growRegion(plane, width, height, seedX, seedY, { ...options, tolerance });
 		if (region.count === 0) { continue; }
-		const fraction = region.count / (width * height);
-		if (fraction > (options.maxAreaFraction ?? 0.5)) { break; }
+		// growRegion stops at the cap, so a region that reaches it has leaked:
+		// testing for "more than the cap" never fired, and the leaked candidates'
+		// equal areas then scored as the flattest step.
+		if (region.count >= maxArea) { break; }
 		candidates.push(region);
 	}
 
