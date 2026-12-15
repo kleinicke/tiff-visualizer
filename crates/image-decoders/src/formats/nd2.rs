@@ -1182,6 +1182,19 @@ pub(crate) fn decode_nd2_sparse(
         is_rgb,
         requested_channel,
     };
+    // Frames are uncompressed, so a frame shorter than its rows fails in
+    // `fill_rows` anyway; checking first keeps a damaged size from
+    // allocating gigabytes before that.
+    let last_row_end = mul(mul(width, channels)?, kind.bytes_per_sample)?;
+    let needed = mul(height.saturating_sub(1), row_stride)?.saturating_add(last_row_end);
+    if height > 0 && needed > pixels.len() {
+        return Err(DecodeError::new(format!(
+            "ND2 frame holds {} bytes, fewer than its {}x{} pixels need",
+            pixels.len(),
+            width,
+            height
+        )));
+    }
     let mut out = vec![0f32; mul(mul(width, height)?, output_channels)?];
     fill_rows(pixels, &kind, &layout, &mut out)?;
 
@@ -1383,6 +1396,33 @@ mod tests {
             )?;
         }
         Ok(())
+    }
+
+    /// A damaged height fails before the frame buffer is allocated.
+    #[test]
+    fn frames_shorter_than_their_size_fail_without_allocating() {
+        let path = format!(
+            "{}/../../test-samples/scientific/synthetic-stack.nd2",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut file = std::fs::read(path).expect("fixture");
+        assert!(decode_nd2_impl(&file, "{}").is_ok());
+        let key: Vec<u8> = "uiHeight\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let at = file
+            .windows(key.len())
+            .position(|window| window == key.as_slice())
+            .expect("uiHeight")
+            + key.len();
+        file[at..at + 4].copy_from_slice(&0x4130_e8d7u32.to_le_bytes());
+        let error = decode_nd2_impl(&file, "{}").err().expect("refused");
+        assert!(
+            error.message().contains("fewer than"),
+            "{}",
+            error.message()
+        );
     }
 
     #[test]
