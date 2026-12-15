@@ -1,6 +1,5 @@
 "use strict";
 import { afterGpuWork } from './webgl-sync.js';
-import { nanIsTransparent } from './nan-color.js';
 
 import { NormalizationHelper } from './normalization-helper.js';
 import { PerfTrace } from './perf-trace.js';
@@ -37,7 +36,7 @@ export interface RenderParams extends PixelEncoding {
 	typeMin?: number;
 	typeMax: number;
 	settings: any;
-	nanColor: { r: number; g: number; b: number };
+	nanColor: { r: number; g: number; b: number; a?: number };
 	/** GDAL_NODATA sentinel; drawn in nanColor, as the CPU path does. */
 	nodataValue?: number;
 	flipY?: boolean;
@@ -169,9 +168,6 @@ export class WebGL2FloatRenderer {
 		// A buffer shorter than the image cannot be uploaded; trying would fail
 		// and switch this texture path off for every later image too.
 		if (!params.rgbeScales && params.data.length < params.width * params.height * Math.max(1, params.channels ?? 1)) { return false; }
-		// Drawing pixels with no value as HOLES needs a canvas that can be
-		// transparent. The CPU path supplies the selected missing-value alpha.
-		if (nanIsTransparent(params.settings)) { return false; }
 		// RGB24 on RGBA ignores the fourth channel, as in the CPU renderer.
 		// The RGBA shader would draw ordinary colour instead.
 		if (params.settings?.rgbAs24BitGrayscale && params.channels === 4) { return false; }
@@ -212,7 +208,9 @@ export class WebGL2FloatRenderer {
 	render(canvas: HTMLCanvasElement, params: RenderParams): boolean {
 		try {
 			const setupStart = performance.now();
-			if (!this._ensureContext(canvas, !!params.alphaMax)) { return false; }
+			// Coverage alpha and holes for pixels with no value both need a
+			// canvas that can be transparent.
+			if (!this._ensureContext(canvas, !!params.alphaMax || nanAlpha(params.nanColor) < 255)) { return false; }
 			PerfTrace.mark('webgl-context-setup');
 			PerfTrace.detail('webgl-context-setup-detail', performance.now() - setupStart);
 			const gl = this.gl as WebGL2RenderingContext;
@@ -306,8 +304,11 @@ export class WebGL2FloatRenderer {
 			return !alpha || !!this.gl.getContextAttributes()?.alpha;
 		}
 		this.dispose();
+		// Always with alpha: every opaque draw writes alpha 1, which displays and
+		// reads back exactly as an opaque canvas, and a later switch to the
+		// transparent no-value colour can stay on this context.
 		const gl = canvas.getContext('webgl2', {
-			alpha,
+			alpha: true,
 			antialias: false,
 			depth: false,
 			stencil: false,
@@ -625,11 +626,12 @@ export class WebGL2FloatRenderer {
 		const nodata = Number(params.nodataValue);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_hasNodata'), Number.isFinite(nodata) ? 1 : 0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_nodata'), Number.isFinite(nodata) ? nodata : 0);
-		gl.uniform3f(
+		gl.uniform4f(
 			gl.getUniformLocation(program, 'u_nanColor'),
 			params.nanColor.r / 255,
 			params.nanColor.g / 255,
-			params.nanColor.b / 255
+			params.nanColor.b / 255,
+			nanAlpha(params.nanColor) / 255
 		);
 		PerfTrace.detail('webgl-draw-state', performance.now() - stateStart);
 		const drawStart = performance.now();
@@ -664,7 +666,7 @@ uniform float u_alphaMax;
 uniform bool u_flipY;
 uniform int u_renderMode;
 uniform bool u_useColormap;
-uniform vec3 u_nanColor;
+uniform vec4 u_nanColor;
 // The file's "no measurement here" sentinel (GDAL_NODATA), or NaN when the
 // file declares none — a NaN uniform never equals a sample, so the test below
 // costs one comparison and changes nothing for files without one.
@@ -740,7 +742,7 @@ void main() {
 			: sampleUintRgb(texCoord);
 		if (isnan(sampleRgb.r) || isinf(sampleRgb.r) || isnan(sampleRgb.g) || isinf(sampleRgb.g) || isnan(sampleRgb.b) || isinf(sampleRgb.b)
 			|| (u_hasNodata && (sampleRgb.r == u_nodata || sampleRgb.g == u_nodata || sampleRgb.b == u_nodata))) {
-			outColor = vec4(u_nanColor, 1.0);
+			outColor = u_nanColor;
 			return;
 		}
 		float r8 = floor(clamp(sampleRgb.r / u_rgb24ChannelDivisor, 0.0, 255.0) + 0.5);
@@ -757,7 +759,7 @@ void main() {
 			: sampleUintRgb(texCoord);
 		if (isnan(sampleRgb.r) || isinf(sampleRgb.r) || isnan(sampleRgb.g) || isinf(sampleRgb.g) || isnan(sampleRgb.b) || isinf(sampleRgb.b)
 			|| (u_hasNodata && (sampleRgb.r == u_nodata || sampleRgb.g == u_nodata || sampleRgb.b == u_nodata))) {
-			outColor = vec4(u_nanColor, 1.0);
+			outColor = u_nanColor;
 			return;
 		}
 		float alpha = 1.0;
@@ -779,12 +781,12 @@ void main() {
 	if (u_renderMode == 0) {
 		vec4 sampleValue = texture(u_dataFloat, texCoord);
 		if (isnan(sampleValue.r) || isinf(sampleValue.r) || isnan(sampleValue.g) || isinf(sampleValue.g) || isnan(sampleValue.b) || isinf(sampleValue.b)) {
-			outColor = vec4(u_nanColor, 1.0);
+			outColor = u_nanColor;
 			return;
 		}
 	}
 	if (u_hasNodata && value == u_nodata) {
-		outColor = vec4(u_nanColor, 1.0);
+		outColor = u_nanColor;
 		return;
 	}
 	float normalized = applyGamma(value);
@@ -825,4 +827,9 @@ void main() {
 		}
 		return shader;
 	}
+}
+
+/** Alpha of the colour for pixels with no value: 0 for 'transparent', else opaque. */
+function nanAlpha(color: { r: number; g: number; b: number; a?: number }): number {
+	return color.a ?? 255;
 }

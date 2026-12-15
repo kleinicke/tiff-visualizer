@@ -3,7 +3,7 @@
 import { finiteRange } from './finite-range.js';
 import { PerfTrace } from './perf-trace.js';
 import { getColormapLut } from './colormaps.js';
-import { demosaicPlane, extractView, shouldDebayer } from './debayer.js';
+import { demosaicPlane, extractViewWithStats, shouldDebayer } from './debayer.js';
 import type { ImageSettings } from './settings-manager.js';
 import type { RenderOptions } from './types.js';
 
@@ -516,7 +516,10 @@ export class ImageRenderer {
         if (shouldDebayer(settings?.debayer, channels)) {
             const debayer = settings.debayer!;
             const demosaiced = demosaicPlane(data, width, height, debayer);
-            const view = extractView(demosaiced, debayer.view);
+            // While only display settings change, the demosaic, its sliced view
+            // and the view's stats all come from the debayer cache.
+            const view = extractViewWithStats(demosaiced, debayer.view,
+                (sliced, viewChannels) => ImageStatsCalculator.calculateFloatStats(sliced, width, height, viewChannels));
             data = view.data;
             channels = view.channels;
             // Demosaic always emits float, and black/white levelling rescales
@@ -526,7 +529,7 @@ export class ImageRenderer {
             if (debayer.whiteLevel > debayer.blackLevel) {
                 options = { ...options, typeMax: 1.0, typeMin: 0 };
             }
-            stats = ImageStatsCalculator.calculateFloatStats(view.data, width, height, view.channels);
+            stats = view.stats;
         }
 
         const result = this._renderInternal(data, width, height, channels, isFloat, stats, settings, options);
@@ -541,7 +544,7 @@ export class ImageRenderer {
         // flipping only reorders rows. Works for every format and for layers,
         // because they all funnel through this method.
         if (channels === 1 && settings && settings.displayColormap && settings.displayColormap !== 'none') {
-            this._applyDisplayColormap(result, data, isFloat, settings.displayColormap);
+            this._applyDisplayColormap(result, data, isFloat, settings.displayColormap, options.nodataValue);
         }
 
         if (options.flipY) {
@@ -720,7 +723,7 @@ export class ImageRenderer {
      * @param isFloat - whether source can contain NaN/Inf
      * @param colormapName
      */
-    static _applyDisplayColormap(imageData: ImageData, data: ArrayLike<number>, isFloat: boolean, colormapName: string): void {
+    static _applyDisplayColormap(imageData: ImageData, data: ArrayLike<number>, isFloat: boolean, colormapName: string, nodataValue?: number): void {
         const lut = getColormapLut(colormapName);
         if (!lut) { return; }
         const out = imageData.data;
@@ -728,6 +731,9 @@ export class ImageRenderer {
         for (let i = 0; i < n; i++) {
             // Only float sources can hold NaN/Inf; integer sources never do.
             if (isFloat && !Number.isFinite(data[i])) { continue; }
+            // A no-data sentinel was drawn in the no-value colour, like NaN, and
+            // keeps it, as on the GPU.
+            if (data[i] === nodataValue) { continue; }
             const p = i * 4;
             const ci = out[p] * 3; // grayscale intensity (r === g === b) as index
             out[p] = lut[ci];

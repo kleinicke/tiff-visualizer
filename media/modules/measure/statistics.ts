@@ -327,6 +327,43 @@ function exactIntegerMode(sorted: Float64Array, n: number): number | null {
 }
 
 /**
+ * Calibrated arc length at each profile sample. `distance` is in pixels along
+ * the polyline; with pixels that are not square a segment's calibrated length
+ * depends on its direction, so it cannot be one factor times the pixel distance.
+ */
+export function calibratedProfileDistances(
+	points: number[],
+	distance: ArrayLike<number>,
+	pixelWidth: number,
+	pixelHeight: number,
+): Float64Array {
+	const n = Math.floor(points.length / 2);
+	const result = new Float64Array(distance.length);
+	let segment = 0;
+	let pixelStart = 0;
+	let calibratedStart = 0;
+	for (let s = 0; s < distance.length; s++) {
+		for (;;) {
+			if (segment + 1 >= n) { break; }
+			const dx = points[(segment + 1) * 2] - points[segment * 2];
+			const dy = points[(segment + 1) * 2 + 1] - points[segment * 2 + 1];
+			const pixelLength = Math.hypot(dx, dy);
+			const calibratedLength = Math.hypot(dx * pixelWidth, dy * pixelHeight);
+			const last = segment + 2 >= n;
+			if (distance[s] <= pixelStart + pixelLength || last) {
+				const t = pixelLength > 0 ? (distance[s] - pixelStart) / pixelLength : 0;
+				result[s] = calibratedStart + t * calibratedLength;
+				break;
+			}
+			pixelStart += pixelLength;
+			calibratedStart += calibratedLength;
+			segment++;
+		}
+	}
+	return result;
+}
+
+/**
  * Sample values along a line ROI.
  *
  * A `lineWidth` above 1 averages a perpendicular band, which is the standard
@@ -368,8 +405,11 @@ export function sampleLineProfile(
 		const t = segEnd > segStart ? (target - segStart) / (segEnd - segStart) : 0;
 		const ax = points[segment * 2], ay = points[segment * 2 + 1];
 		const bx = points[(segment + 1) * 2], by = points[(segment + 1) * 2 + 1];
-		const px = ax + t * (bx - ax);
-		const py = ay + t * (by - ay);
+		// ROI coordinates put pixel i over [i, i + 1); the sampler puts its
+		// centre at i. Without the shift a line through the middle of a row
+		// read half of the next row as well.
+		const px = ax + t * (bx - ax) - 0.5;
+		const py = ay + t * (by - ay) - 0.5;
 
 		let accumulated = 0;
 		let used = 0;
@@ -536,8 +576,9 @@ export function measureRoi(
 					nonFinite++;
 				}
 			}
-			row.centroidX = (sumX / count) * pixelWidth;
-			row.centroidY = (sumY / count) * pixelHeight;
+			// Pixel centres, as for area ROIs.
+			row.centroidX = (sumX / count + 0.5) * pixelWidth;
+			row.centroidY = (sumY / count + 0.5) * pixelHeight;
 			row.mean = finite > 0 ? intensitySum / finite : NaN;
 			row.min = finite > 0 ? min : NaN;
 			row.max = finite > 0 ? max : NaN;
@@ -601,8 +642,9 @@ export function measureRoi(
 	row.nonFiniteCount = intensity.nonFiniteCount;
 	row.rawIntegratedDensity = intensity.sum;
 	row.integratedDensity = (row.area as number) * intensity.mean;
-	row.centerOfMassX = intensity.centerOfMassX * pixelWidth;
-	row.centerOfMassY = intensity.centerOfMassY * pixelHeight;
+	// Weighted pixel indices; their centres are half a pixel in.
+	row.centerOfMassX = (intensity.centerOfMassX + 0.5) * pixelWidth;
+	row.centerOfMassY = (intensity.centerOfMassY + 0.5) * pixelHeight;
 
 	return row;
 }

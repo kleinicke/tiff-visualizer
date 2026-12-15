@@ -262,10 +262,41 @@ async function main() {
 		const width = 20;
 		const source = { width, height: 3, channels: 1, isFloat: true, typeMax: 255, data: new Float32Array(width * 3) };
 		for (let x = 0; x < width; x++) { source.data[width + x] = x; }
-		const roi = { id: 'a', name: 'a', kind: 'line', points: [0, 1, width - 1, 1], lineWidth: 1 };
+		// Pixel i covers [i, i + 1), so the centres of row 1 lie at y = 1.5.
+		const roi = { id: 'a', name: 'a', kind: 'line', points: [0.5, 1.5, width - 0.5, 1.5], lineWidth: 1 };
 		const profile = statistics.sampleLineProfile(source, roi, 0);
 		close(profile.value[0], 0, 1e-6, 'profile start');
 		close(profile.value[profile.value.length - 1], width - 1, 1e-6, 'profile end');
+	});
+
+	await test('a line through the middle of a row reads only that row', () => {
+		// A line drawn along the visible middle of row 2 averaged rows 2 and 3.
+		const width = 10;
+		const source = { width, height: 5, channels: 1, isFloat: true, typeMax: 255, data: new Float32Array(width * 5) };
+		for (let x = 0; x < width; x++) { source.data[2 * width + x] = 100; }
+		const roi = { id: 'a', name: 'a', kind: 'line', points: [0, 2.5, width, 2.5], lineWidth: 1 };
+		const row = statistics.measureRoi(roi, source, PIXELS, 0);
+		close(row.mean, 100, 1e-9, 'row mean');
+		close(row.min, 100, 1e-9, 'row min');
+	});
+
+	await test('centroid of a symmetric ROI is its centre', () => {
+		const source = discImage(40, 40, 20, 20, 5);
+		const cal = { pixelWidth: 2, pixelHeight: 3, unit: 'µm', origin: 'manual' };
+		const ellipse = statistics.measureRoi({ id: 'e', name: 'e', kind: 'ellipse', x: 10, y: 5, width: 16, height: 12 }, source, cal, 0);
+		close(ellipse.centroidX, 18 * 2, 1e-9, 'ellipse centroid x');
+		close(ellipse.centroidY, 11 * 3, 1e-9, 'ellipse centroid y');
+		const pixel = statistics.measureRoi({ id: 'p', name: 'p', kind: 'rect', x: 7, y: 4, width: 1, height: 1 }, source, cal, 0);
+		const point = statistics.measureRoi({ id: 'q', name: 'q', kind: 'point', points: [7, 4] }, source, cal, 0);
+		assert.deepStrictEqual([point.centroidX, point.centroidY], [pixel.centroidX, pixel.centroidY]);
+		close(pixel.centerOfMassX, 7.5 * 2, 1e-9, 'one-pixel centre of mass');
+	});
+
+	await test('profile distances follow non-square pixels', () => {
+		// 2 units wide, 5 units tall: a vertical 10 px line is 50 units, a
+		// horizontal 10 px leg 20, whatever the pixel distance says.
+		const d = statistics.calibratedProfileDistances([0, 0, 0, 10, 10, 10], [0, 5, 10, 15, 20], 2, 5);
+		assert.deepStrictEqual(Array.from(d), [0, 25, 50, 60, 70]);
 	});
 
 	await test('line length is calibrated', () => {
