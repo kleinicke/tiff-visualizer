@@ -2293,9 +2293,10 @@ export class TiffProcessor {
 				return token === this._rawFileToken && !signal?.aborted ? part : null;
 			}
 			const bitsPerSample = this.rawTiffData?.ifd?.t258 ?? 32;
-			const data = await readPushedRegion(token, rect, signal, bitsPerSample);
+			const channels = this.rawTiffData?.ifd?.t277 ?? 1;
+			const data = await readPushedRegion(token, rect, signal, bitsPerSample, channels);
 			if (!data || signal?.aborted || token !== this._rawFileToken) { return null; }
-			return { width: rect.width, height: rect.height, data, channels: 1, bitsPerSample, sampleFormat: bitsPerSample === 32 ? 3 : 1 };
+			return { width: rect.width, height: rect.height, data, channels, bitsPerSample, sampleFormat: bitsPerSample === 32 ? 3 : 1 };
 		}
 		const requestedBuffer = this._sourceBuffer;
 		const requestedGeneration = this._regionSourceGeneration;

@@ -195,9 +195,9 @@ export function readPushedBytes(token: string, rect: Region, signal?: AbortSigna
 }
 
 /** Match the region decoder’s float carrier, including exact u8/u16 values. */
-export async function readPushedRegion(token: string, rect: Region, signal?: AbortSignal, bits = 32) {
+export async function readPushedRegion(token: string, rect: Region, signal?: AbortSignal, bits = 32, channels = 1) {
 	const bytes = await readPushedBytes(token, rect, signal);
-	const count = rect.width * rect.height;
+	const count = rect.width * rect.height * channels;
 	if (!bytes || bytes.byteLength !== count * bits / 8) { return null; }
 	if (bits === 8) { return new Float32Array(bytes); }
 	if (bits !== 16 && bits !== 32) { return null; }

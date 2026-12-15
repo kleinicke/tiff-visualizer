@@ -101,6 +101,8 @@ export async function pushSource(
 
 export interface RawLayout {
 	first: number; width: number; height: number; size: number; bits: number;
+	/** Interleaved samples per pixel; absent for single-sample rasters. */
+	channels?: number;
 	strips?: { starts: Float64Array; rows: number };
 	mtimeMs: number; ctimeMs: number; ino: number; dev: number;
 }
@@ -159,7 +161,7 @@ export async function readRawRegion(resource: vscode.Uri, layout: RawLayout,
 			}
 			return await unchanged() ? bytes : undefined;
 		}
-		const sampleBytes = layout.bits / 8;
+		const sampleBytes = layout.bits / 8 * (layout.channels ?? 1);
 		const stride = layout.width * sampleBytes;
 		const row = width * sampleBytes;
 		const start = layout.first + y * stride + x * sampleBytes;

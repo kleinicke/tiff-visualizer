@@ -1228,7 +1228,7 @@ export async function tryStreamingStripParallelDecode(
 				if (header.compression !== 1) { warmDetailPool(); }
 				const Carrier = previewCarrier(header.bits_per_sample);
 				const size = Carrier.BYTES_PER_ELEMENT;
-				if (pixels.byteLength !== header.width * header.height * size) { return null; }
+				if (pixels.byteLength !== header.width * header.height * (header.channels || 1) * size) { return null; }
 				const data = pixels.byteOffset % size || !(pixels.buffer instanceof ArrayBuffer) ? new Carrier(pixels.slice().buffer)
 					: new Carrier(pixels.buffer, pixels.byteOffset, pixels.byteLength / size);
 				return { preview: previewResult(header, data, min ?? Infinity, max ?? -Infinity, 'wasm (local file preview)', []) };
