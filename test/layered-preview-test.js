@@ -433,6 +433,27 @@ async function main() {
 		}
 		throw new Error('PROP_MODE not found');
 	};
+	// A group's own GIMP mode is badged like a layer's: unknown modes render as
+	// normal and 2.10 modes composite in linear light.
+	const groupModeXcf = (mode) => {
+		const bytes = writeLayerStackAsXcf([
+			{ id: 'base', kind: 'raster', name: 'Base', data: new Uint8Array([200, 100, 50, 255, 20, 40, 60, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' },
+			{ id: 'g', kind: 'group', name: 'Group', width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'multiply' },
+			{ id: 'inner', kind: 'raster', name: 'Inner', parentId: 'g', data: new Uint8Array([128, 128, 128, 255, 255, 0, 0, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' },
+		], 2, 1).data.slice();
+		const view = new DataView(bytes.buffer);
+		for (let offset = 0; offset + 12 <= bytes.length; offset++) {
+			if (view.getUint32(offset) === 7 && view.getUint32(offset + 4) === 4 && view.getUint32(offset + 8) === 3) { view.setUint32(offset + 8, mode); return bytes; }
+		}
+		throw new Error('group PROP_MODE not found');
+	};
+	assert.strictEqual(decodeLayeredPreview('xcf', asArrayBuffer(groupModeXcf(3))).document.root.find(node => node.name === 'Group').support, 'native', 'legacy multiply group is exact');
+	for (const mode of [45, 30]) {
+		const decoded = decodeLayeredPreview('xcf', asArrayBuffer(groupModeXcf(mode)));
+		assert.strictEqual(decoded.document.root.find(node => node.name === 'Group').support, 'approximate', `group mode ${mode}`);
+		assert.strictEqual(decoded.layerAssets.find(asset => asset.name === 'Group').support, 'approximate', `group asset mode ${mode}`);
+		assert.ok(decoded.document.warnings.some(warning => warning.includes(`GIMP mode ${mode}`)));
+	}
 	const linearMultiply = decodeLayeredPreview('xcf', asArrayBuffer(modernXcf(30, 255)));
 	const top = linearMultiply.layerAssets.find(asset => asset.name === 'Top');
 	assert.strictEqual(top.blendMode, 'multiply', 'GIMP 2.10 Multiply (30) is a multiply layer, not normal');

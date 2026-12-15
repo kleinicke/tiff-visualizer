@@ -1551,6 +1551,12 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		if (blendMode.startsWith('gimp-') && !props.group) { warnings.push(`Layer “${node.name}” blend mode ${mode} is approximated as normal`); }
 		else if (mode !== 0 && !props.group && !linearMode) { warnings.push(`Layer “${node.name}” uses ${blendMode}; the quick preview is flattened normally, while Layers View preserves the blend mode`); }
 		if (props.group && (blendMode !== PASS_THROUGH || (props.opacity ?? 1) < 1)) { warnings.push(`Group “${node.name}” is composited as an isolated editable surface after opening Layers View`); }
+		// A group's own mode blends its isolated result like a layer's would:
+		// unknown modes fall back to normal and GIMP 2.10 modes run in linear light.
+		if (props.group && (blendMode.startsWith('gimp-') || mode === 5 || (XCF_LINEAR_MODES[mode] !== undefined && (mode !== 28 || (props.opacity ?? 1) < 1)))) {
+			node.support = 'approximate';
+			warnings.push(`Group “${node.name}” uses GIMP mode ${mode} (${blendMode}), approximated here`);
+		}
 		if (maskPointer) { warnings.push(`Layer mask on “${node.name}” is present but is not yet decoded by the XCF importer`); }
 		for (const effect of effects) if (!effect.adjustment) { warnings.push(`Layer effect “${effect.name}” (${effect.operation}) on “${node.name}” is not supported by the compositor`); }
 		if (!props.group && !pixels) { warnings.push(`Layer “${node.name}” has no decodable raster payload`); }
