@@ -359,8 +359,12 @@ image.
 The browser hands 8-bit PNG and JPEG pixels over as RGBA. Pixel values from the
 Python, REST and MCP session (and `inspect`'s channel count) still follow what
 the file stores: one value for a grey PNG, grey and alpha when a `tRNS` key
-makes it transparent, RGB for JPEG and opaque RGB or palette PNG. A 16-bit PNG
-`tRNS` key is not applied; such pixels report their stored RGB.
+makes it transparent, RGB for JPEG and opaque RGB or palette PNG. Targa
+reports grey, grey and alpha, RGB or RGBA from its header. WebP, AVIF, BMP and
+ICO report RGB, or RGBA when any pixel is transparent; the browser does not say
+whether they were grey. A 16-bit PNG `tRNS` key is not applied; such pixels
+report their stored RGB. The alpha byte of a 32-bit BMP without a bitfield
+header is reserved by the format, and the browser shows those images opaque.
 
 ### How the decoder is packaged
 

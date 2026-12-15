@@ -7887,7 +7887,7 @@
   "decoded": {
    "width": 64,
    "height": 40,
-   "channels": 4,
+   "channels": 3,
    "isFloat": false,
    "sourceNumericType": "uint8",
    "typeMax": 255,
@@ -8202,7 +8202,7 @@
   "decoded": {
    "width": 64,
    "height": 40,
-   "channels": 4,
+   "channels": 3,
    "isFloat": false,
    "sourceNumericType": "uint8",
    "typeMax": 255,
@@ -8517,7 +8517,7 @@
   "decoded": {
    "width": 64,
    "height": 40,
-   "channels": 4,
+   "channels": 3,
    "isFloat": false,
    "sourceNumericType": "uint8",
    "typeMax": 255,
@@ -8832,7 +8832,7 @@
   "decoded": {
    "width": 64,
    "height": 40,
-   "channels": 4,
+   "channels": 3,
    "isFloat": false,
    "sourceNumericType": "uint8",
    "typeMax": 255,

@@ -309,6 +309,11 @@ async function main() {
 		const coverage = [0, 1, 2, 3].map(x => x >= mask.x && x < mask.x + mask.width ? mask.data[x - mask.x] : 0);
 		assert.deepStrictEqual(coverage, expected, `PSD mask with default colour ${defaultColor}`);
 	}
+	const clippedGroupPsd = decodeLayeredPreview('psd', asArrayBuffer(new Uint8Array(writePsd({
+		width: 2, height: 1, imageData,
+		children: [{ name: 'Base', left: 0, top: 0, imageData }, { name: 'Clipped group', clipping: true, children: [{ name: 'Inside', left: 0, top: 0, imageData }] }],
+	}))));
+	assert.strictEqual(clippedGroupPsd.layerAssets.find(asset => asset.kind === 'group').clipped, true, 'a PSD group clipped to the layer below stays clipped');
 	const adjustmentMask = maskedPsd(255, { type: 'invert' }).layerAssets[0].rasterMask;
 	assert.deepStrictEqual([adjustmentMask.x, adjustmentMask.width, Array.from(adjustmentMask.data)], [0, 4, [255, 0, 255, 255]], 'an adjustment mask widens to the canvas');
 	assert.strictEqual(adjustmentAsset.adjustment.type, 'levels');
@@ -372,6 +377,18 @@ async function main() {
 	assert.deepStrictEqual(Array.from(exportedPaint.data.slice(3, 8)), [255, 0, 255, 0, 0], 'raster mask is baked into exported XCF alpha');
 	assert.ok(exported.warnings.some(warning => warning.includes('baked into alpha')));
 
+	// Overlay and Exclusion export as GIMP 2.10 modes: legacy 5 is GIMP's old
+	// soft-light "Overlay" and there is no legacy Exclusion.
+	for (const [mode, expected] of [['overlay', 23], ['exclusion', 52]]) {
+		const written = writeLayerStackAsXcf([{ id: 'only', kind: 'raster', name: 'Only', data: new Uint8Array([1, 2, 3, 255]), width: 1, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: mode }], 1, 1).data;
+		const view = new DataView(written.buffer, written.byteOffset, written.byteLength);
+		let found;
+		for (let offset = 0; offset + 12 <= written.length && found === undefined; offset++) {
+			if (view.getUint32(offset) === 7 && view.getUint32(offset + 4) === 4) { found = view.getUint32(offset + 8); }
+		}
+		assert.strictEqual(found, expected, `${mode} is written as GIMP mode ${expected}`);
+		assert.strictEqual(decodeLayeredPreview('xcf', asArrayBuffer(written)).layerAssets[0].blendMode, mode);
+	}
 	// GIMP 2.10+ layer modes keep their blend; only hard-edged Normal is exact.
 	const modernXcf = (mode, alpha) => {
 		const bytes = writeLayerStackAsXcf([

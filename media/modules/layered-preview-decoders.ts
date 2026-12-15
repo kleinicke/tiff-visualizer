@@ -989,7 +989,7 @@ function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth:
 		const opacity = Number.isFinite(layer.opacity) ? Math.max(0, Math.min(1, Number(layer.opacity))) : 1;
 		const visible = !layer.hidden, blendMode = editableBlendMode(layer.blendMode);
 		if (kind === 'group') {
-			assets.push({ nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: psdPassThroughApproximated(layer) ? 'approximate' : 'native' });
+			assets.push({ nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: psdPassThroughApproximated(layer) ? 'approximate' : 'native', clipped: !!layer.clipping });
 			assets.push(...buildPsdAssets(layer.children, warnings, bitDepth, canvas, id, [...groupPath, name], [...groupIds, id], id));
 			continue;
 		}
@@ -1517,6 +1517,10 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 				const raw = decodeXcfTile(reader, tilePointers[tile], tw * th, bpp, compression, tilePointers[tile + 1]);
 				writeXcfTileRgba(pixels, raw, tx, ty, tw, th, layerWidth, bpp, type, imageProps.colormap);
 			}
+		}
+		if (mode === 5 && !props.group) {
+			node.support = 'approximate';
+			warnings.push(`Layer “${node.name}” uses GIMP's legacy Overlay, which GIMP renders as soft light; it is approximated as Overlay`);
 		}
 		const linearMode = !props.group && XCF_LINEAR_MODES[mode] !== undefined;
 		if (linearMode && !(mode === 28 && (props.opacity ?? 1) >= 1 && (!pixels || hasOnlyHardAlpha(pixels)))) {
