@@ -2675,7 +2675,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (!await installLoadedImage(processor, result, gen)) return;
 			// A CZI mosaic too large to hold whole shows a stored level inside the
 			// pyramid scene large TIFFs use; finer levels stream in on zoom.
-			const cziScene = processor === cziProcessor && cziProcessor.isScene;
+			// A NumPy matrix too large to open whole does the same with halvings.
+			const cziScene = !!arrayScene(processor);
 			if (cziScene && !processor._pendingRenderData) {
 				installPyramidSceneIfNeeded();
 				configureTiffMouseReadout();
@@ -4204,7 +4205,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						}
 
 						// Canvas now has real pixels — swap out old canvas and finalize
-						const cziScene = currentLoadFormat === 'CZI' && cziProcessor?.isScene;
+						const cziScene = !!arrayScene();
 						if (currentLoadFormat === 'TIFF' || cziScene) {
 							installPyramidSceneIfNeeded();
 							configureTiffMouseReadout();
@@ -6694,7 +6695,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * processor otherwise. Both answer the same members (see czi-processor.ts).
 	 */
 	function sceneSource(): any {
-		return currentLoadFormat === 'CZI' && cziProcessor?.isScene ? cziProcessor : tiffProcessor;
+		return arrayScene() ?? tiffProcessor;
+	}
+
+	/** The array processor showing the current image as a scene, if one is. */
+	function arrayScene(processor?: any): any {
+		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' ? npyProcessor : null;
+		return current?.isScene && (!processor || processor === current) ? current : null;
 	}
 
 	/** How many stored pixels each displayed pixel stands for. 1 at full size. */

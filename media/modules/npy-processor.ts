@@ -4,9 +4,14 @@ import type { LayerInput } from './layer-manager';
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator, packFloatRgb24, packRgb24 } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
 import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
-import { RangedFile, RangeUnavailable } from './ranged-source.js';
+import { RangedFile, RangeUnavailable, readFileRange, readRange } from './ranged-source.js';
+import { selectedFile } from './selected-file.js';
+import { npyScenePlane, type NpyPlane } from './npy-header.js';
+import { npySceneFactors, readNpyRegion, scanNpyPlane, type NpyReader, type NpyRect } from './npy-scene.js';
+import type { TiffPageEntry } from './tiff-pages.js';
 import { PerfTrace } from './perf-trace.js';
-import { decodeNumpySelectedLocal } from './main-thread-decode.js';
+import { decodeNumpySelectedLocal, requireWasm } from './main-thread-decode.js';
+import { sampleRawPreview } from './native-tiff.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import type { DeferredRenderOptions, RenderOptions } from './types.js';
@@ -33,6 +38,11 @@ interface RawImageData {
     channels: number;
 }
 
+/** Readout blocks and tiles of a matrix shown as a scene, newest last. */
+interface SceneRegion { level: number, x: number, y: number, width: number, height: number, data: Float32Array | Uint8Array | Uint16Array, bytes: number }
+const SCENE_CACHE_MAX_BYTES = 96 * 1024 * 1024;
+const READOUT_BLOCK = 256;
+
 interface PendingRenderData {
     data: Float32Array | Uint8Array | Uint16Array;
     width: number;
@@ -49,9 +59,221 @@ export class NpyProcessor {
     private _rangedFile?: RangedFile;
     private _workerCachedSource = '';
 
+    /**
+     * A matrix too large to decode whole opens as a scene (the contract
+     * CziProcessor documents): `pageDirectory` lists halvings of the plane,
+     * `pageIndex` is the one shown as the base canvas, and finer levels are
+     * read from the file rectangle by rectangle (npy-scene.ts).
+     */
+    pageDirectory: TiffPageEntry[] = [];
+    pageIndex = 0;
+    readonly isRemoteSource = false;
+    readonly isProgressiveRemoteBase = false;
+    readonly hasGeneratedPreview = false;
+    readonly hasLocalFilePreview = false;
+    _lastStatistics: { min: number, max: number } | null = null;
+    private _scene: { plane: NpyPlane, reader: NpyReader } | null = null;
+    private _sceneRegions = new Map<string, SceneRegion>();
+    private _sceneRegionBytes = 0;
+    private _sceneGeneration = 0;
+
+    get isScene(): boolean { return this.pageDirectory.length > 1; }
+
+    private _clearScene(): void {
+        this.pageDirectory = [];
+        this.pageIndex = 0;
+        this._lastStatistics = null;
+        this._scene = null;
+        this._sceneRegions.clear();
+        this._sceneRegionBytes = 0;
+        this._sceneGeneration++;
+    }
+
+    /** Decode a small NPY built from stored bytes with the ordinary decoder. */
+    private async _decodePiece(buffer: ArrayBuffer, signal?: AbortSignal): Promise<any> {
+        const worker = this.decodeWorker;
+        const booting = worker && !worker.canDecode('npy') ? worker.whenBooting?.() : null;
+        if (booting) { await booting; }
+        const response = worker?.canDecode('npy') ? await worker.decode('npy', buffer, {}) : null;
+        if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+        if (response?.ok) { return response.result; }
+        if (response) { throw new Error(String(response.error || 'NPY decode failed')); }
+        return decodeNumpySelectedLocal(buffer, {});
+    }
+
+    /** The overview of `src` when it is a matrix too large to open whole. */
+    private async _openScene(src: string, signal?: AbortSignal) {
+        const selected = selectedFile(src);
+        const source = selected?.source;
+        try {
+            const started = performance.now();
+            const { bytes, total } = selected?.header && selected.header.length >= 10 && source
+                ? { bytes: selected.header, total: source.size }
+                : await readFileRange(src, 0, 4096, signal);
+            const plane = npyScenePlane(bytes, total);
+            if (!plane) { return null; }
+            const reader: NpyReader = source
+                ? { read: (offset, length, s) => source.read(offset, length, s), readRows: source.readRows?.bind(source) }
+                : { read: async (offset, length, s) => (await readRange(src, offset, length, s)).bytes };
+            const factors = npySceneFactors(plane.width, plane.height);
+            const overview = factors[factors.length - 1];
+            const width = Math.ceil(plane.width / overview);
+            const height = Math.ceil(plane.height / overview);
+            void this.decodeWorker?.start();
+            // Read every sample once where Rust's sampler takes the dtype as
+            // stored, so the range covers the whole array; otherwise read only
+            // the overview's rows and use their range.
+            const scan = await scanNpyPlane(await requireWasm('NumPy'), sampleRawPreview, reader, plane, overview, signal);
+            const piece = await readNpyRegion(reader, plane, overview, scan ? { x: 0, y: 0, width: 1, height: 1 } : { x: 0, y: 0, width, height }, signal);
+            const bytesRead = (scan?.bytesRead ?? 0) + piece.bytesRead;
+            PerfTrace.detail('npy-scene-read', performance.now() - started);
+            PerfTrace.note('npy-scene-bytes', `${(bytesRead / 1048576).toFixed(1)}MB of ${(total / 1048576).toFixed(0)}MB`);
+            const parsed = await this._decodePiece(piece.buffer, signal);
+            PerfTrace.mark('decode-worker(npy)');
+            if (scan) {
+                // The decoder supplied the numeric domain and metadata of the
+                // dtype; the samples and range are the scan's.
+                Object.assign(parsed, { width, height, data: scan.data,
+                    stats: scan.min <= scan.max ? { min: scan.min, max: scan.max } : undefined });
+            }
+            PerfTrace.note('npy-scene-range', scan ? 'all samples' : 'overview samples');
+            return { parsed, plane, reader, factors };
+        } catch (error) {
+            if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) { throw error; }
+            if (!(error instanceof RangeUnavailable)) { console.warn('[NPY] reading the matrix in pieces failed:', error); }
+            return null;
+        }
+    }
+
+    private _installScene(scene: { plane: NpyPlane, reader: NpyReader, factors: number[] }, parsed: any): void {
+        const { plane, factors } = scene;
+        this._scene = { plane, reader: scene.reader };
+        this.pageDirectory = factors.map((factor, index) => ({
+            index,
+            width: Math.ceil(plane.width / factor),
+            height: Math.ceil(plane.height / factor),
+            samplesPerPixel: plane.channels,
+            subfileType: index === 0 ? 0 : 1,
+            kind: index === 0 ? 'image' : 'overview',
+            parent: index === 0 ? null : 0,
+            reduction: factor,
+            subIfdCount: 0,
+            blockWidth: 512,
+            blockHeight: 512,
+        }));
+        this.pageIndex = factors.length - 1;
+        this._lastStatistics = parsed.stats ? { ...parsed.stats } : null;
+        this.metadata = { ...this.metadata, pyramidLevels: factors.length, displayedLevelReduction: factors[factors.length - 1] };
+        this._keepSceneRegion(this.pageIndex, 0, 0, parsed.width, parsed.height, parsed.data);
+    }
+
+    private _keepSceneRegion(level: number, x: number, y: number, width: number, height: number, data: SceneRegion['data']): void {
+        const bytes = data.byteLength;
+        if (!(bytes > 0) || bytes > SCENE_CACHE_MAX_BYTES) { return; }
+        const key = `${level}:${x}:${y}:${width}:${height}`;
+        const previous = this._sceneRegions.get(key);
+        if (previous) { this._sceneRegionBytes -= previous.bytes; }
+        this._sceneRegions.delete(key);
+        this._sceneRegions.set(key, { level, x, y, width, height, data, bytes });
+        this._sceneRegionBytes += bytes;
+        while (this._sceneRegionBytes > SCENE_CACHE_MAX_BYTES) {
+            // The overview stays: it is visible under every detail tile.
+            const oldest = [...this._sceneRegions.entries()].find(([, region]) => region.level !== this.pageIndex);
+            if (!oldest) { break; }
+            this._sceneRegions.delete(oldest[0]);
+            this._sceneRegionBytes -= oldest[1].bytes;
+        }
+    }
+
+    private _readKept(level: number, x: number, y: number): string | null {
+        for (const [key, region] of this._sceneRegions) {
+            if (region.level !== level || x < region.x || y < region.y || x >= region.x + region.width || y >= region.y + region.height) { continue; }
+            this._sceneRegions.delete(key);
+            this._sceneRegions.set(key, region);
+            return this._formatPixel(region.data, (y - region.y) * region.width + (x - region.x));
+        }
+        return null;
+    }
+
+    private async _decodeSceneRegion(levelIndex: number, rect: NpyRect, signal?: AbortSignal) {
+        const level = this.pageDirectory[levelIndex];
+        const scene = this._scene;
+        if (!scene || !level) { return null; }
+        const generation = this._sceneGeneration;
+        const piece = await readNpyRegion(scene.reader, scene.plane, Math.max(1, level.reduction), rect, signal);
+        if (generation !== this._sceneGeneration) { return null; }
+        const decoded = await this._decodePiece(piece.buffer, signal);
+        if (generation !== this._sceneGeneration || !decoded?.data?.length) { return null; }
+        this._keepSceneRegion(levelIndex, rect.x, rect.y, decoded.width, decoded.height, decoded.data);
+        return decoded as { width: number, height: number, data: SceneRegion['data'] };
+    }
+
+    /** Best value already read at a full-resolution coordinate, finest level first. Never reads. */
+    readCachedScenePixel(x: number, y: number): { value: string, exact: boolean } | null {
+        for (const level of this.pageDirectory) {
+            const reduction = Math.max(1, level.reduction);
+            // A coarser level holds the stored element at its grid points only.
+            const value = this._readKept(level.index, Math.floor(x / reduction), Math.floor(y / reduction));
+            if (value !== null) { return { value, exact: reduction === 1 || (Math.floor(x) % reduction === 0 && Math.floor(y) % reduction === 0) }; }
+        }
+        return null;
+    }
+
+    /** The stored value at a full-resolution coordinate; reads and keeps the block around it. */
+    async readFullResolutionPixel(x: number, y: number): Promise<string | null> {
+        const storedX = Math.floor(x);
+        const storedY = Math.floor(y);
+        const kept = this._readKept(0, storedX, storedY);
+        if (kept !== null) { return kept; }
+        const full = this.pageDirectory[0];
+        if (!full || storedX < 0 || storedY < 0 || storedX >= full.width || storedY >= full.height) { return null; }
+        const rect = { x: Math.floor(storedX / READOUT_BLOCK) * READOUT_BLOCK, y: Math.floor(storedY / READOUT_BLOCK) * READOUT_BLOCK, width: 0, height: 0 };
+        rect.width = Math.min(READOUT_BLOCK, full.width - rect.x);
+        rect.height = Math.min(READOUT_BLOCK, full.height - rect.y);
+        try {
+            return await this._decodeSceneRegion(0, rect) ? this._readKept(0, storedX, storedY) : null;
+        } catch (error) {
+            console.warn('[NPY] region read failed:', error);
+            return null;
+        }
+    }
+
+    async readStoredPixel(x: number, y: number): Promise<string | null> {
+        const reduction = this.pageDirectory[this.pageIndex]?.reduction ?? 1;
+        return this.isScene ? this.readFullResolutionPixel(x * reduction, y * reduction) : null;
+    }
+
+    /** A level rectangle rendered with the statistics of the overview, as the scene paints it. */
+    async renderRegion(levelIndex: number, rect: NpyRect, signal?: AbortSignal): Promise<ImageData | null> {
+        try {
+            const region = await this._decodeSceneRegion(levelIndex, rect, signal);
+            if (!region || signal?.aborted || !this._lastRaw) { return null; }
+            const settings = this.settingsManager.settings;
+            const channels = this._lastRaw.channels || 1;
+            const numericDomain = this._lastRaw.numericDomain;
+            const isFloat = (numericDomain?.sampleFormat ?? 3) === 3;
+            const rgbAs24BitMode = (settings.rgbAs24BitGrayscale ?? false) && channels === 3;
+            const stats = this._cachedStats || this._decodedStats || this._lastStatistics || { min: 0, max: 1 };
+            return ImageRenderer.render(region.data, region.width, region.height, channels, isFloat, stats, settings, {
+                nanColor: this._getNanColor(settings),
+                rgbAs24BitGrayscale: rgbAs24BitMode,
+                flipY: false,
+                typeMin: rgbAs24BitMode || isFloat ? 0 : numericDomain?.typeMin ?? 0,
+                typeMax: rgbAs24BitMode ? 0xffffff : isFloat ? undefined : numericDomain?.typeMax,
+            } as RenderOptions);
+        } catch (error) {
+            if (!signal?.aborted) { console.warn('[NPY] region read failed:', error); }
+            return null;
+        }
+    }
+
+    async renderRegionCanvas(levelIndex: number, rect: NpyRect, signal?: AbortSignal): Promise<ImageData | null> {
+        return this.renderRegion(levelIndex, rect, signal);
+    }
+
   captureDecoded(): DecodedSnapshot | null {
       const raw = this._lastRaw;
-      if (!raw || this.metadata?.selectors?.length) { return null; }
+      if (!raw || this.isScene || this.metadata?.selectors?.length) { return null; }
       const metadata = this.metadata || {};
       const decodedStats = this._decodedStats;
       return { width: raw.width, height: raw.height, restore: () => {
@@ -68,6 +290,7 @@ export class NpyProcessor {
   resetForNewFile(): void {
     this._rangedFile = undefined;
     this._workerCachedSource = '';
+    this._clearScene();
     this.metadata = {};
     this._isInitialLoad = true;
     this._pendingRenderData = null;
@@ -166,8 +389,10 @@ export class NpyProcessor {
         const loadSignal = this.loadSignal;
         this._cachedStats = undefined;
         this._cachedStatsRgb24Mode = false;
-        const parsed = await this._decode(src, decodeOptions, loadSignal);
+        const scene = decodeOptions.rangedNpy && !decodeOptions.rawNifti ? await this._openScene(src, loadSignal) : null;
+        const parsed = scene ? scene.parsed : await this._decode(src, decodeOptions, loadSignal);
         loadSignal?.throwIfAborted();
+        this._clearScene();
         this.metadata = parsed.metadata || {};
         const { data, width, height, metadata, numericDomain, channels, stats } = parsed;
         // The numpy dtype string (e.g. "<f4") is user-visible display info,
@@ -181,13 +406,14 @@ export class NpyProcessor {
         // Only valid for the plain (non-rgbAs24BitGrayscale) render — see
         // _toImageDataFloat, which recomputes in JS when that mode is on.
         this._decodedStats = stats;
+        if (scene) { this._installScene(scene, parsed); }
 
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
 
         // Send format info BEFORE rendering (for deferred rendering)
-        this._postFormatInfo(width, height, decodeOptions.niftiDataset ? 'NIfTI' : 'NPY/NPZ');
+        this._postFormatInfo(scene ? scene.plane.width : width, scene ? scene.plane.height : height, decodeOptions.niftiDataset ? 'NIfTI' : 'NPY/NPZ');
         if (this._isInitialLoad) {
             this._pendingRenderData = { data, width, height };
             // Return placeholder
@@ -312,10 +538,15 @@ export class NpyProcessor {
 
     getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
         if (!this._lastRaw) return '';
-        const { width, height, data, channels, numericDomain } = this._lastRaw;
+        const { width, height, data } = this._lastRaw;
         if (width !== naturalWidth || height !== naturalHeight) return '';
+        return this._formatPixel(data, y * width + x);
+    }
 
-        const pixelIdx = y * width + x;
+    /** The readout text of pixel `pixelIdx` of `data`, a raster with this array's channels and dtype. */
+    private _formatPixel(data: Float32Array | Uint8Array | Uint16Array, pixelIdx: number): string {
+        if (!this._lastRaw) return '';
+        const { channels, numericDomain } = this._lastRaw;
         const settings = this.settingsManager.settings;
         const rgbAs24BitMode = (settings.rgbAs24BitGrayscale ?? false) && channels === 3;
         const normalizedFloatMode = settings.normalizedFloatMode;
@@ -361,7 +592,6 @@ export class NpyProcessor {
             }
             return formatNumber(value);
         }
-        return '';
     }
 
     /**

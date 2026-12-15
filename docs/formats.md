@@ -280,6 +280,15 @@ Ordinary C-order 2D float32 NPY files retain the zero-copy loading path. Uint8
 and uint16 planes retain their integer storage; other types use the existing
 float32 display carrier, so float64 and large integers can lose precision.
 
+A C-order 2D `.npy` matrix too large to open whole (more than 268 megapixels,
+a side above 32,767 pixels, or more than 130 million samples) opens on an
+overview and reads the stored elements for each view from the file as you
+zoom; the sample readout always shows the stored value. This works for files
+of any size, including above 4 GB. For uint8, uint16 and float32 the overview
+is read in one pass over the file, so auto-normalization uses the range of
+every sample. Other dtypes read only the overview's rows and normalize to
+their range. Stacks keep plane navigation and still read one plane at a time.
+
 See [multi-dimensional datasets](./datasets.md#numpy-npy--npz) for an example.
 
 ### FITS, DICOM, NetCDF, CZI, ND2, LIF and SDT
