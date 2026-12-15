@@ -405,8 +405,11 @@ export function sampleLineProfile(
 		const t = segEnd > segStart ? (target - segStart) / (segEnd - segStart) : 0;
 		const ax = points[segment * 2], ay = points[segment * 2 + 1];
 		const bx = points[(segment + 1) * 2], by = points[(segment + 1) * 2 + 1];
-		const px = ax + t * (bx - ax);
-		const py = ay + t * (by - ay);
+		// ROI coordinates put pixel i over [i, i + 1); the sampler puts its
+		// centre at i. Without the shift a line through the middle of a row
+		// read half of the next row as well.
+		const px = ax + t * (bx - ax) - 0.5;
+		const py = ay + t * (by - ay) - 0.5;
 
 		let accumulated = 0;
 		let used = 0;
@@ -573,8 +576,9 @@ export function measureRoi(
 					nonFinite++;
 				}
 			}
-			row.centroidX = (sumX / count) * pixelWidth;
-			row.centroidY = (sumY / count) * pixelHeight;
+			// Pixel centres, as for area ROIs.
+			row.centroidX = (sumX / count + 0.5) * pixelWidth;
+			row.centroidY = (sumY / count + 0.5) * pixelHeight;
 			row.mean = finite > 0 ? intensitySum / finite : NaN;
 			row.min = finite > 0 ? min : NaN;
 			row.max = finite > 0 ? max : NaN;
@@ -638,8 +642,9 @@ export function measureRoi(
 	row.nonFiniteCount = intensity.nonFiniteCount;
 	row.rawIntegratedDensity = intensity.sum;
 	row.integratedDensity = (row.area as number) * intensity.mean;
-	row.centerOfMassX = intensity.centerOfMassX * pixelWidth;
-	row.centerOfMassY = intensity.centerOfMassY * pixelHeight;
+	// Weighted pixel indices; their centres are half a pixel in.
+	row.centerOfMassX = (intensity.centerOfMassX + 0.5) * pixelWidth;
+	row.centerOfMassY = (intensity.centerOfMassY + 0.5) * pixelHeight;
 
 	return row;
 }
