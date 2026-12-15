@@ -32,19 +32,64 @@ pub(crate) fn is_jpeg2000(data: &[u8]) -> bool {
 }
 
 pub(crate) fn decode_jpeg2000_impl(data: &[u8]) -> Result<ScientificParsed, DecodeError> {
+    let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
+    let image = open_image(data, &settings)?;
+    let raw = image
+        .decode_native()
+        .map_err(|e| DecodeError::new(format!("JPEG 2000 decode failed: {e:?}")))?;
+    finish(data, &image, &raw)
+}
+
+/// Entropy-decode one share of the code blocks: those at positions congruent
+/// to `part` modulo `parts` in decoding order. Nearly all of a JPEG 2000
+/// decode is this step, and the shares are independent, so separate workers
+/// can each take one; [`decode_jpeg2000_from_parts_impl`] then finishes the
+/// image with exactly the samples [`decode_jpeg2000_impl`] returns.
+pub(crate) fn jpeg2000_code_block_part_impl(
+    data: &[u8],
+    part: u32,
+    parts: u32,
+) -> Result<Vec<f32>, DecodeError> {
+    let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
+    open_image(data, &settings)?
+        .decode_code_block_part(part, parts)
+        .map_err(|e| DecodeError::new(format!("JPEG 2000 code-block share failed: {e:?}")))
+}
+
+/// Finish a decode from the shares of [`jpeg2000_code_block_part_impl`],
+/// concatenated in `part` order, `part_lengths` giving each one's length.
+pub(crate) fn decode_jpeg2000_from_parts_impl(
+    data: &[u8],
+    coefficients: Vec<f32>,
+    part_lengths: &[usize],
+) -> Result<ScientificParsed, DecodeError> {
+    let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
+    let image = open_image(data, &settings)?;
+    let raw = image
+        .decode_native_from_parts(coefficients, part_lengths)
+        .map_err(|e| DecodeError::new(format!("JPEG 2000 decode failed: {e:?}")))?;
+    finish(data, &image, &raw)
+}
+
+fn open_image<'a>(
+    data: &'a [u8],
+    settings: &dicom_toolkit_jpeg2000::DecodeSettings,
+) -> Result<dicom_toolkit_jpeg2000::Image<'a>, DecodeError> {
     if !is_jpeg2000(data) {
         return Err(DecodeError::new(
             "Not a JPEG 2000 file (expected the JP2 signature box or an SOC/SIZ codestream)",
         ));
     }
+    dicom_toolkit_jpeg2000::Image::new(data, settings)
+        .map_err(|e| DecodeError::new(format!("JPEG 2000 header: {e:?}")))
+}
 
-    let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
-    let image = dicom_toolkit_jpeg2000::Image::new(data, &settings)
-        .map_err(|e| DecodeError::new(format!("JPEG 2000 header: {:?}", e)))?;
+fn finish(
+    data: &[u8],
+    image: &dicom_toolkit_jpeg2000::Image<'_>,
+    raw: &dicom_toolkit_jpeg2000::RawBitmap,
+) -> Result<ScientificParsed, DecodeError> {
     let color_space = format!("{:?}", image.color_space());
-    let raw = image
-        .decode_native()
-        .map_err(|e| DecodeError::new(format!("JPEG 2000 decode failed: {:?}", e)))?;
 
     let width = raw.width;
     let height = raw.height;

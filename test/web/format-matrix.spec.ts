@@ -24,7 +24,7 @@ import { automation, captureViewerMessages, collectProblems, openInViewer } from
  *   UPDATE_FORMAT_GOLDENS=1 npx playwright test --config web/playwright.config.ts format-matrix
  */
 
-type Case = { file: string; note?: string };
+type Case = { file: string; note?: string; jp2Shares?: boolean };
 
 const FORMAT_CASES: Case[] = [
   // TIFF family: core decoder, float, palette, BigTIFF, and the heavy codec module.
@@ -68,6 +68,10 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/standalone_gray16.jxr' },
   { file: 'test-samples/standalone_rgb8.jp2' },
   { file: 'test-samples/standalone_gray8.j2k' },
+  // Large JPEG 2000s decode their code blocks in shares across the codec
+  // pool; forced here for the small samples, against the same goldens.
+  { file: 'test-samples/standalone_rgb8.jp2', note: 'code-block shares', jp2Shares: true },
+  { file: 'test-samples/standalone_gray8.j2k', note: 'code-block shares', jp2Shares: true },
   // Scientific containers.
   { file: 'test-samples/scientific/synthetic-gradient.fits' },
   { file: 'test-samples/scientific/synthetic-gradient-rice.fits.fz' },
@@ -151,7 +155,7 @@ test.describe('format matrix', () => {
     if (!UPDATE) return;
     // Workers each hold a subset; merge into the file rather than replacing it.
     const merged = { ...readGoldens(), ...collected };
-    const ordered = Object.fromEntries(FORMAT_CASES.filter(c => merged[c.file]).map(c => [c.file, merged[c.file]]));
+    const ordered = Object.fromEntries(FORMAT_CASES.filter(c => merged[c.file] && !c.jp2Shares).map(c => [c.file, merged[c.file]]));
     fs.mkdirSync(path.dirname(GOLDEN_PATH), { recursive: true });
     fs.writeFileSync(GOLDEN_PATH, JSON.stringify(ordered, null, 1) + '\n');
   });
@@ -162,7 +166,13 @@ test.describe('format matrix', () => {
       expect(fs.existsSync(testCase.file), `${testCase.file} is missing; see the fixture scripts`).toBe(true);
       await captureViewerMessages(page);
       const problems = collectProblems(page);
+      const shareLogs: string[] = [];
+      if (testCase.jp2Shares) {
+        await page.addInitScript(() => { (globalThis as any).__tiffVisualizerJp2SharesMinBytes = 0; });
+        page.on('console', message => { if (message.text().includes('JPEG 2000 code blocks decoded')) shareLogs.push(message.text()); });
+      }
       const { inspect } = await openInViewer(page, testCase.file);
+      if (testCase.jp2Shares) expect(shareLogs, 'the code-block share path ran').toHaveLength(1);
       const region = await automation(page, 'region', { x: 0, y: 0, width: inspect.width, height: inspect.height });
       // A capture taken while a second render pass is pending can differ; take
       // it until two in a row agree.
@@ -188,7 +198,7 @@ test.describe('format matrix', () => {
       for (let i = 0; i < actual.rendered.grid.length; i += 4) distinct.add(actual.rendered.grid.slice(i, i + 3).join(','));
       expect(distinct.size, 'the rendered image is not a single flat colour').toBeGreaterThan(1);
 
-      if (UPDATE) { collected[testCase.file] = actual; return; }
+      if (UPDATE) { if (!testCase.jp2Shares) collected[testCase.file] = actual; return; }
       const golden = readGoldens()[testCase.file];
       expect(golden, `no golden for ${testCase.file}; run with UPDATE_FORMAT_GOLDENS=1 after checking the output`).toBeTruthy();
       expect(actual.decoded).toEqual(golden.decoded);

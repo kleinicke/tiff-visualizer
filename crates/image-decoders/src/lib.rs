@@ -2118,6 +2118,70 @@ pub fn decode_jpeg2000_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     Ok(formats::jpeg2000::decode_jpeg2000_impl(data)?.into())
 }
 
+/// One share of a standalone JPEG 2000 file's code blocks, entropy-decoded:
+/// those at positions congruent to `part` modulo `parts` in decoding order.
+/// Workers decode the shares concurrently and
+/// [`decode_jpeg2000_from_parts`] finishes the image, with exactly the
+/// samples of [`decode_jpeg2000_fast`].
+///
+/// Present without the decoder too, as an `[external-codec:JPEG 2000]` error,
+/// so the core glue the strip workers load carries the export the codec
+/// module they instantiate implements.
+///
+/// # Errors
+///
+/// When the file is not JPEG 2000, `part` is not below `parts`, the
+/// codestream is damaged or HTJ2K (decoded whole), or this build has no
+/// JPEG 2000 decoder.
+pub fn jpeg2000_code_block_part(
+    data: &[u8],
+    part: u32,
+    parts: u32,
+) -> Result<Vec<f32>, DecodeError> {
+    #[cfg(feature = "jpeg2000")]
+    {
+        formats::jpeg2000::jpeg2000_code_block_part_impl(data, part, parts)
+    }
+    #[cfg(not(feature = "jpeg2000"))]
+    {
+        let _ = (data, part, parts);
+        Err(formats::external_codec::needed(
+            "JPEG 2000",
+            "A JPEG 2000 file",
+        ))
+    }
+}
+
+/// Finish a standalone JPEG 2000 decode from every share of
+/// [`jpeg2000_code_block_part`], concatenated in `part` order into
+/// `coefficients`, `part_lengths` giving each share's length.
+///
+/// # Errors
+///
+/// As [`decode_jpeg2000_fast`], and when the shares do not fit the
+/// codestream's code blocks.
+pub fn decode_jpeg2000_from_parts(
+    data: &[u8],
+    coefficients: Vec<f32>,
+    part_lengths: &[usize],
+) -> Result<DecodedArray, DecodeError> {
+    #[cfg(feature = "jpeg2000")]
+    {
+        Ok(
+            formats::jpeg2000::decode_jpeg2000_from_parts_impl(data, coefficients, part_lengths)?
+                .into(),
+        )
+    }
+    #[cfg(not(feature = "jpeg2000"))]
+    {
+        let _ = (data, coefficients, part_lengths);
+        Err(formats::external_codec::needed(
+            "JPEG 2000",
+            "A JPEG 2000 file",
+        ))
+    }
+}
+
 /// Standalone JPEG XL (`.jxl`). Built only into the separate `jxl-decoder`
 /// WebAssembly module — see `formats::jxl` for why it is not part of
 /// `all-formats`.

@@ -31,6 +31,7 @@ import {
 	decodeFitsWithWasm,
 	decodeJpegxrWithWasm,
 	decodeJpeg2000WithWasm,
+	decodeJpeg2000FromPartsWithWasm,
 	decodeJxlWithWasm,
 	decodeNetcdfWithWasm,
 	decodeNpyWithWasm,
@@ -143,7 +144,20 @@ export async function decodeJxrLocal(buffer: ArrayBuffer) {
  */
 export async function decodeJp2Local(buffer: ArrayBuffer) {
 	const { initCodecDecoder } = await import('./codec-wasm-wrapper.js');
-	const wasm = await initCodecDecoder();
+	const { decodeJpeg2000BlocksParallel } = await import('./strip-parallel-decode.js');
+	const startedAt = performance.now();
+	// The module instantiates while the pool decodes the code blocks.
+	const [wasm, shares] = await Promise.all([initCodecDecoder(), decodeJpeg2000BlocksParallel(buffer)]);
+	if (shares) {
+		const sharesMs = performance.now() - startedAt;
+		const decoded = decodeJpeg2000FromPartsWithWasm(
+			wasm.decode_jpeg2000_from_parts, buffer, shares.coefficients, shares.lengths, 'main', startedAt);
+		decoded.decodeTimings.push(
+			{ name: `decode-jp2-blocks-${shares.workers}-workers`, durationMs: sharesMs },
+			{ name: 'decode-jp2-slowest-worker', durationMs: shares.slowestWorkerMs },
+		);
+		return decoded;
+	}
 	return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, buffer, 'main');
 }
 

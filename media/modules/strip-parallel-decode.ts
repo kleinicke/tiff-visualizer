@@ -1213,6 +1213,64 @@ export async function decodeCziTilesParallel(request: {
 	return output ? { data: output, channels, workers: Math.min(activePool.size, tiles.length) } : null;
 }
 
+/** Below this a JPEG 2000 decodes faster in one go than the pool boots. */
+const MIN_PARALLEL_JPEG2000_BYTES = 1024 * 1024;
+
+/**
+ * Entropy-decode a standalone JPEG 2000's code blocks across the codec pool.
+ *
+ * Tier-1 decoding is nearly all of the time and every code block is
+ * independent, so worker `k` of `n` decodes the blocks at positions `k`, `k +
+ * n`, ... in decoding order and returns their dequantized coefficients. The
+ * main thread's `decode_jpeg2000_from_parts` then puts every block back and
+ * runs the unchanged wavelet, colour and output stages, so the samples are
+ * exactly the single-call decode's. Null when the file is small, the pool is
+ * unavailable, or a share fails (HTJ2K, a damaged stream): the caller then
+ * decodes in one call, which also reports any error.
+ */
+export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer): Promise<{
+	coefficients: Float32Array;
+	lengths: Uint32Array;
+	workers: number;
+	slowestWorkerMs: number;
+} | null> {
+	// Tests lower the threshold to run the committed (small) samples this way.
+	const minBytes = (globalThis as any).__tiffVisualizerJp2SharesMinBytes ?? MIN_PARALLEL_JPEG2000_BYTES;
+	if (buffer.byteLength < minBytes) { return null; }
+	try {
+		const { codecWasmModule } = await import('./codec-wasm-wrapper.js');
+		if (!await codecPool.ensure(await codecWasmModule())) { return null; }
+	} catch { return null; }
+	const parts = codecPool.size;
+	if (parts < 2) { return null; }
+	let shares: { coefficients: Float32Array; ms: number }[];
+	try {
+		// Every worker reads the whole codestream; each gets its own copy.
+		shares = await Promise.all(Array.from({ length: parts }, (_, part) => {
+			const blob = buffer.slice(0);
+			return codecPool.run({ kind: 'jp2-blocks', blob, part, parts }, [blob], part);
+		}));
+	} catch (error) {
+		console.warn('[StripPool] JPEG 2000 code-block share failed, decoding in one call:', error);
+		return null;
+	}
+	const lengths = Uint32Array.from(shares, share => share.coefficients.length);
+	let total = 0;
+	for (const length of lengths) { total += length; }
+	const coefficients = new Float32Array(total);
+	let offset = 0;
+	let slowestWorkerMs = 0;
+	for (const share of shares) {
+		coefficients.set(share.coefficients, offset);
+		offset += share.coefficients.length;
+		slowestWorkerMs = Math.max(slowestWorkerMs, share.ms);
+	}
+	// Release the expanded worker heaps before the large upload, as for TIFF.
+	if (total * 4 >= 64 * 1024 * 1024) { codecPool.retire(); }
+	console.log(`[StripPool] JPEG 2000 code blocks decoded in ${parts} shares`);
+	return { coefficients, lengths, workers: parts, slowestWorkerMs };
+}
+
 /**
  * Decode a TIFF that is still being read, dispatching each worker's range as
  * soon as its bytes have arrived, so the decode overlaps the read instead of

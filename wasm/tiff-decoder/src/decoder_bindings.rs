@@ -1524,6 +1524,30 @@ pub fn decode_jpeg2000_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
         .map_err(js_error)
 }
 
+/// One share of a JPEG 2000 file's code blocks, entropy-decoded, for a strip
+/// worker; see `core::jpeg2000_code_block_part`. In both builds so the core
+/// glue the workers load exports it; only the codec module implements it.
+#[wasm_bindgen]
+pub fn jpeg2000_code_block_part(data: &[u8], part: u32, parts: u32) -> Result<Vec<f32>, JsValue> {
+    prepare();
+    core::jpeg2000_code_block_part(data, part, parts).map_err(js_error)
+}
+
+/// Finish a JPEG 2000 decode from every worker's share, concatenated in
+/// `part` order; the result equals `decode_jpeg2000_fast`'s.
+#[wasm_bindgen]
+pub fn decode_jpeg2000_from_parts(
+    data: &[u8],
+    coefficients: Vec<f32>,
+    part_lengths: &[u32],
+) -> Result<DecodedArray, JsValue> {
+    prepare();
+    let lengths: Vec<usize> = part_lengths.iter().map(|&length| length as usize).collect();
+    core::decode_jpeg2000_from_parts(data, coefficients, &lengths)
+        .map(Into::into)
+        .map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn decode_fits_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
     prepare();

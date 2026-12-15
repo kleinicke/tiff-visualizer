@@ -12,7 +12,7 @@
  * (compiled once, instantiated N times) because this runs from a blob URL and
  * cannot fetch webview-resource URLs itself.
  */
-import initTiffWasm, { decode_czi_region, decode_exr_blocks_selected, decode_exr_zip_f32_blocks_selected, decode_exr_zip_f32_blocks_stats, decode_hdr_rows, decode_hdr_rgbe_rows, decode_psd_composite_rows, decode_tiff_float_strip_range_stats, decode_tiff_preview_range, decode_tiff_strip_range_raw_stats } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_czi_region, decode_exr_blocks_selected, decode_exr_zip_f32_blocks_selected, decode_exr_zip_f32_blocks_stats, decode_hdr_rows, decode_hdr_rgbe_rows, decode_psd_composite_rows, decode_tiff_float_strip_range_stats, decode_tiff_preview_range, decode_tiff_strip_range_raw_stats, jpeg2000_code_block_part } from './wasm/tiff-wasm.js';
 import { cropDetailSamples } from './modules/native-tiff.js';
 import { orientTiffRange } from './modules/tiff-orientation-range.js';
 
@@ -196,6 +196,12 @@ self.onmessage = async (event: MessageEvent) => {
 			const samples = decoded.take_data();
 			decoded.free();
 			(self as any).postMessage({ id: job.id, samples, min, max, ms: performance.now() - started }, [samples.buffer]);
+			return;
+		}
+		if (job.kind === 'jp2-blocks') {
+			// This worker's share of a JPEG 2000's code blocks (codec module only).
+			const coefficients = jpeg2000_code_block_part(new Uint8Array(job.blob), job.part, job.parts);
+			(self as any).postMessage({ id: job.id, coefficients, ms: performance.now() - started }, [coefficients.buffer]);
 			return;
 		}
 		if (job.kind === 'czi-tile') {
