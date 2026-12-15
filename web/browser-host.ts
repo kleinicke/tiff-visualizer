@@ -5,6 +5,7 @@ import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMess
 import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
 import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
+import { tiffPrefixLinksSecondPage } from '../media/modules/tiff-stream-prefix.js';
 import { installPythonHost } from './python-host';
 import { flushSync, hydrate, mount } from 'svelte';
 import App from './App.svelte';
@@ -783,7 +784,12 @@ async function openSelectedFile(): Promise<void> {
   const sourceETag = header.headers.get('ETag') ?? undefined;
   if (formatHint === 'tiff') {
     void sharedTiffModule();
-    startSelectedTiff(url, size, sourceETag);
+    // A large stack of several pages may open from its directories and the
+    // first page alone (`TiffProcessor._openStackByRanges`): reading it whole
+    // here would hold the file anyway.
+    if (size < STREAMED_TIFF_MIN_BYTES || !tiffPrefixLinksSecondPage(new Uint8Array(bytes))) {
+      startSelectedTiff(url, size, sourceETag);
+    }
   } else {
     startSelectedSource(url, size, formatHint, sourceETag);
   }

@@ -7,7 +7,7 @@ import { resolveNanColor } from './nan-color.js';
 import { takeTiffRegion } from './wasm-decoders.js';
 import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
-import { largeTiffSource, readParallel, selectedFile, smallTiffSource, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
+import { largeTiffSource, readParallel, selectedFile, selectedTiffReadStarted, smallTiffSource, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
 import { tryFilePreview, readFileRegion, type ScalarFileLayout } from './file-tiff-preview.js';
 import { readResponseAsStream, decodeTiffStream, tiffMetadataBytes, tiffDirectoriesImageFromSource } from './tiff-stream-prefix.js';
 import { prewarmStripPool, decodeCompleteTiffStrips, decodeTiffPageStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
@@ -365,16 +365,17 @@ export class TiffProcessor {
 	}
 
 	/**
-	 * Open a large stack the page picked from disk by reading only its
-	 * directories and the requested page, landing directly in the state
-	 * `_releaseSourceOfPagedFile` reaches after a whole read: the file was
-	 * read in full only to be let go once the first page showed (a 500 MB
-	 * stack peaked at 840 MB). Plain stacks only, as there; null otherwise.
+	 * Open a large stack picked from disk (a browser File, or the JetBrains
+	 * editor's file) by reading only its directories and the requested page,
+	 * landing directly in the state `_releaseSourceOfPagedFile` reaches after
+	 * a whole read: the file was read in full only to be let go once the
+	 * first page showed (a 500 MB stack peaked at 840 MB). Plain stacks only,
+	 * as there; null otherwise, and when the host already reads it whole.
 	 */
 	private async _openStackByRanges(src: string, pageIndex: number, signal?: AbortSignal) {
 		const selection = selectedFile(src);
 		const total = selection?.source.size ?? 0;
-		if (!src.startsWith('blob:') || !selection?.file || total < STREAMED_TIFF_MIN_BYTES) { return null; }
+		if (!selection || total < STREAMED_TIFF_MIN_BYTES || selectedTiffReadStarted(src)) { return null; }
 		try {
 			const wasm = getWasmModuleSync() || await getWasmModule();
 			if (typeof wasm?.tiff_float_strip_plan_page !== 'function' || typeof wasm.tiff_page_directory !== 'function') { return null; }

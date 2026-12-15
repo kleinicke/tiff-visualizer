@@ -157,3 +157,38 @@ test('a large multi-page stack opens by byte range', async ({ page }) => {
   expect(reads.length).toBeGreaterThan(0);
   expect(Math.max(...reads)).toBeLessThan(file.length / 2);
 });
+
+test('a large multi-page stack opens by byte range in the JetBrains host', async ({ page }) => {
+  await captureMessages(page);
+  const file = Buffer.from(stack(-1, BIG, BIG));
+  expect(file.length).toBeGreaterThan(8 * 1024 * 1024);
+  // The IDE server's selected file, as ViewerServer serves it: ranges with an ETag.
+  const served: number[] = [];
+  await page.route('**/filename', route => route.fulfill({ body: 'big-stack.tif', contentType: 'text/plain' }));
+  await page.route('**/source', route => {
+    const range = /^bytes=(\d+)-(\d+)$/.exec(route.request().headers().range || '');
+    if (!range) {
+      served.push(file.length);
+      return route.fulfill({ body: file, headers: { ETag: '"stack"', 'Content-Length': String(file.length) } });
+    }
+    const start = Number(range[1]), end = Math.min(Number(range[2]), file.length - 1);
+    served.push(end - start + 1);
+    return route.fulfill({
+      status: 206, body: file.subarray(start, end + 1),
+      headers: { ETag: '"stack"', 'Content-Range': `bytes ${start}-${end}/${file.length}`, 'Content-Length': String(end - start + 1) },
+    });
+  });
+  await page.goto('/?host=jetbrains');
+  await page.waitForFunction(() => (window as any).scientificImageHost);
+  await page.evaluate(() => (window as any).scientificImageHost.openSelectedFile());
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  await expect.poll(() => pixel(page, 3, 2)).toEqual([(2 * 7 + 3) & 255]);
+  expect(await pixel(page, BIG - 1, BIG - 1)).toEqual([((BIG - 1) * 7 + BIG - 1) & 255]);
+  // The first page showed after reading its own strips and the directories.
+  expect(served.reduce((sum, bytes) => sum + bytes, 0)).toBeLessThan(file.length / 2);
+  for (let index = 1; index < PAGES; index++) {
+    await page.keyboard.press('BracketRight');
+    await expect.poll(() => pixel(page, 5, 9)).toEqual([index * 1000 + ((9 * 7 + 5) & 255)]);
+  }
+  expect(Math.max(...served)).toBeLessThan(file.length / 2);
+});

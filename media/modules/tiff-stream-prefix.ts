@@ -178,6 +178,29 @@ export async function tiffDirectoriesImageFromSource(
 	});
 }
 
+/**
+ * Whether the first directory of a TIFF, found within `prefix`, links to a
+ * second page. False when it does not, or when it lies beyond the prefix
+ * (the caller then treats the file as it would a single image).
+ */
+export function tiffPrefixLinksSecondPage(prefix: Uint8Array): boolean {
+	if (prefix.length < 16) { return false; }
+	const view = new DataView(prefix.buffer, prefix.byteOffset, prefix.byteLength);
+	const order = view.getUint16(0);
+	if (order !== 0x4949 && order !== 0x4d4d) { return false; }
+	const little = order === 0x4949;
+	const version = view.getUint16(2, little);
+	if (version !== 42 && version !== 43) { return false; }
+	const big = version === 43;
+	const offset = big ? Number(view.getBigUint64(8, little)) : view.getUint32(4, little);
+	const countBytes = big ? 8 : 2;
+	if (!Number.isSafeInteger(offset) || offset < 8 || offset + countBytes > prefix.length) { return false; }
+	const entries = big ? Number(view.getBigUint64(offset, little)) : view.getUint16(offset, little);
+	const next = offset + countBytes + entries * (big ? 20 : 12);
+	if (!Number.isSafeInteger(next) || next + (big ? 8 : 4) > prefix.length) { return false; }
+	return big ? view.getBigUint64(next, little) !== 0n : view.getUint32(next, little) !== 0;
+}
+
 async function packDirectories(
 	total: number,
 	read: (offset: number, length: number) => Promise<Uint8Array>,
