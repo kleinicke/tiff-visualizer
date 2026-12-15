@@ -218,6 +218,17 @@ async function main() {
 
 	testFilesetIfdMapping(parseOmeXml, omeIfdToCoordinates);
 
+	// A damaged SizeT with a bare TiffData declared ten million planes, and
+	// mapping each one never finished. Planes past the budget keep the
+	// positional mapping.
+	const started = Date.now();
+	const damaged = parseOmeXml('<OME><Image ID="Image:0"><Pixels ID="P" DimensionOrder="XYZCT" Type="uint8" SizeX="4" SizeY="4" SizeC="1" SizeZ="1" SizeT="10000000"><TiffData/></Pixels></Image></OME>');
+	assert.ok(Object.keys(damaged.coordinateToPlane).length <= 1 << 18);
+	assert.strictEqual(omeCoordinatesToIfd(damaged, { c: 0, z: 0, t: 9999999 }), 9999999);
+	assert.strictEqual(omeIfdToCoordinates(damaged, 5000000).t, 5000000);
+	assert.ok(Date.now() - started < 5000);
+	console.log('✅ A damaged OME plane count does not stall the open');
+
 	console.log('✅ OME metadata, namespace handling, entities, objective, channel colors, voxel sizes, and TiffData mappings');
 }
 
