@@ -925,7 +925,7 @@ body img {
 	display: flex;
 	justify-content: space-between;
 	font-size: 10px;
-	color: #cccccc;
+	color: var(--vscode-descriptionForeground, #cccccc);
 	width: 300px;
 	margin: 0 12px 8px;
 	box-sizing: border-box;

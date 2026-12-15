@@ -61,7 +61,7 @@ brightness prompts for values.
 
 | Action | Input |
 | --- | --- |
-| Zoom | Mouse wheel, trackpad or touch-screen pinch, or **Zoom In** / **Zoom Out** |
+| Zoom | `Ctrl` (`Option` on macOS) + mouse wheel, trackpad or touch-screen pinch, or **Zoom In** / **Zoom Out**. With **Toggle Scroll to Zoom** on, the wheel zooms without a modifier |
 | Reset zoom to fit | Click the zoom status bar entry, or **Reset Zoom** |
 | Pan | Click and drag |
 | Inspect a pixel | Hover — the value appears in the status bar |
