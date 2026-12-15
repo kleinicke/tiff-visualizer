@@ -14,6 +14,9 @@ fn field(k: &str, v: J) -> (String, J) {
     (k.into(), v)
 }
 
+/// Selector names of the dimensions after x and y.
+const PLANE_AXES: [&str; 5] = ["Z", "T", "U", "V", "W"];
+
 /// `dtype` markers for the colour datatypes, which have no NumPy code.
 const RGB: &str = "rgb";
 const RGBA: &str = "rgba";
@@ -25,7 +28,6 @@ struct Header {
     header_size: usize,
     dim: [i64; 8],
     datatype: i16,
-    bitpix: i16,
     pixdim: [f64; 8],
     vox_offset: f64,
     slope: f64,
@@ -84,7 +86,6 @@ impl Header {
                 header_size,
                 dim: std::array::from_fn(|i| i64::from(i16at(40 + i * 2))),
                 datatype: i16at(70),
-                bitpix: i16at(72),
                 pixdim: std::array::from_fn(|i| f32at(76 + i * 4)),
                 vox_offset: f32at(108),
                 slope: f32at(112),
@@ -105,7 +106,6 @@ impl Header {
                 header_size,
                 dim: std::array::from_fn(|i| i64at(16 + i * 8)),
                 datatype: i16at(12),
-                bitpix: i16at(14),
                 pixdim: std::array::from_fn(|i| f64at(104 + i * 8)),
                 vox_offset: i64at(168) as f64,
                 slope: f64at(176),
@@ -181,7 +181,7 @@ impl NiftiDataset {
         let le = h.le;
         let rank = h.dim[0];
         if !(2..=7).contains(&rank) {
-            return Err(err("Only scalar 2D, 3D and 4D NIfTI volumes are supported"));
+            return Err(err("Only NIfTI images of 2 to 7 dimensions are supported"));
         }
         let mut dims = Vec::new();
         for i in 0..rank as usize {
@@ -189,13 +189,13 @@ impl NiftiDataset {
             if n <= 0 || n > i64::from(i32::MAX) {
                 return Err(err("Invalid NIfTI dimensions"));
             }
-            if i >= 4 {
-                if n != 1 {
-                    return Err(err("NIfTI dimensions beyond time are not supported"));
-                }
-            } else {
-                dims.push(n as usize);
-            }
+            dims.push(n as usize);
+        }
+        // Dimensions past time (u, v, w: vector and tensor components, as
+        // nibabel reads them) are planes to step through; trailing singleton
+        // ones are dropped.
+        while dims.len() > 4 && dims.last() == Some(&1) {
+            dims.pop();
         }
         let (kind, size): (&str, usize) = match h.datatype {
             2 => ("u1", 1),
@@ -216,9 +216,8 @@ impl NiftiDataset {
             }
             _ => return Err(err("Unsupported NIfTI datatype")),
         };
-        if h.bitpix != (size * 8) as i16 {
-            return Err(err("NIfTI datatype and bit depth disagree"));
-        }
+        // `datatype` decides the voxel layout; a wrong `bitpix` is ignored,
+        // as nibabel ignores it.
         let dtype = format!(
             "{}{}",
             if size == 1 || kind == RGB || kind == RGBA {
@@ -247,15 +246,17 @@ impl NiftiDataset {
             return Err(err("Truncated NIfTI voxel data"));
         }
         let (slope, intercept) = (h.slope as f32, h.intercept as f32);
-        let (slope, intercept) = if slope == 0.0 || slope.is_nan() || kind == RGB || kind == RGBA {
-            (1.0, 0.0)
-        } else if slope.is_finite() && intercept.is_nan() {
-            (slope, 0.0)
-        } else if slope.is_finite() && intercept.is_finite() {
-            (slope, intercept)
-        } else {
-            return Err(err("Invalid NIfTI intensity scaling"));
-        };
+        // As nibabel: a zero or non-finite slope means unscaled samples.
+        let (slope, intercept) =
+            if slope == 0.0 || !slope.is_finite() || kind == RGB || kind == RGBA {
+                (1.0, 0.0)
+            } else if slope.is_finite() && intercept.is_nan() {
+                (slope, 0.0)
+            } else if slope.is_finite() && intercept.is_finite() {
+                (slope, intercept)
+            } else {
+                return Err(err("Invalid NIfTI intensity scaling"));
+            };
         let spacing = (0..dims.len()).map(|i| h.pixdim[i + 1] as f32).collect();
         let spatial_unit = match h.xyzt_units & 7 {
             1 => "m",
@@ -340,21 +341,28 @@ impl NiftiDataset {
                 .unwrap_or(0)
                 .min(size - 1)
         };
-        let zsize = *dims.get(2).unwrap_or(&1);
-        let tsize = *dims.get(3).unwrap_or(&1);
-        let z = coordinate("Z", zsize);
-        let t = coordinate("T", tsize);
         let count = dims[0]
             .checked_mul(dims[1])
             .ok_or_else(|| err("NIfTI plane overflow"))?;
+        // Every dimension after x and y picks a plane: z, t, then u, v, w.
+        let mut plane_index = 0usize;
+        let mut stride = 1usize;
+        let mut coordinates = Vec::new();
+        for (axis, &size) in dims.iter().enumerate().skip(2) {
+            let name = PLANE_AXES[axis - 2];
+            let value = coordinate(name, size);
+            plane_index += value * stride;
+            stride *= size;
+            coordinates.push((name, size, value));
+        }
         let size = self.voxel_bytes;
-        let start = self.offset + (t * zsize + z) * count * size;
+        let start = self.offset + plane_index * count * size;
         let plane = file.slice(start, count * size, "NIfTI plane")?;
         let colour = self.dtype.ends_with(RGB) || self.dtype.ends_with(RGBA);
         let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) =
             numeric_info_from_dtype(if colour { "|u1" } else { &self.dtype });
         let mut selectors = Vec::new();
-        for (name, size, value) in [("Z", zsize, z), ("T", tsize, t)] {
+        for &(name, size, value) in &coordinates {
             if size > 1 {
                 selectors.push(J::Obj(vec![
                     field("name", J::Str(name.into())),
@@ -372,10 +380,12 @@ impl NiftiDataset {
             field("selectors", J::Arr(selectors)),
             field(
                 "selectedIndices",
-                J::Obj(vec![
-                    field("Z", J::Num(z as f64)),
-                    field("T", J::Num(t as f64)),
-                ]),
+                J::Obj(
+                    coordinates
+                        .iter()
+                        .map(|&(name, _, value)| field(name, J::Num(value as f64)))
+                        .collect(),
+                ),
             ),
             field(
                 "spacing",
@@ -542,8 +552,29 @@ mod tests {
         b[254..256].copy_from_slice(&1i16.to_le_bytes());
         b[280..284].copy_from_slice(&3.0f32.to_le_bytes());
         assert_eq!(NiftiDataset::new(b.clone()).unwrap().affine[0], 3.0);
+        // A second vector component needs a second volume of voxels.
         b[50..52].copy_from_slice(&2i16.to_le_bytes());
-        assert!(NiftiDataset::new(b).is_err());
+        assert!(NiftiDataset::new(b.clone()).is_err());
+        b.extend((16..32i16).flat_map(i16::to_le_bytes));
+        let mut dataset = NiftiDataset::new(b).unwrap();
+        assert_eq!(dataset.dims, vec![2, 2, 2, 2, 2]);
+        let result = dataset
+            .decode(r#"{"indices":{"Z":1,"T":0,"U":1}}"#)
+            .unwrap();
+        assert_eq!(result.data_f32, vec![39.0, 41.0, 43.0, 45.0]);
+        assert!(result.metadata_json.contains(r#""name":"U""#));
+    }
+
+    /// As nibabel reads them: `datatype` wins over a wrong `bitpix`, and an
+    /// infinite slope means the samples are unscaled.
+    #[test]
+    fn wrong_bitpix_and_infinite_slope_still_read() {
+        let mut b = volume(false);
+        b[72..74].copy_from_slice(&0i16.to_le_bytes());
+        b[112..116].copy_from_slice(&f32::INFINITY.to_le_bytes());
+        let mut dataset = NiftiDataset::new(b).unwrap();
+        let result = dataset.decode("{}").unwrap();
+        assert_eq!(result.data_f32, vec![0.0, 1.0, 2.0, 3.0]);
     }
 
     /// The NIfTI-2 layout of `volume`: 64-bit fields, magic at byte 4.

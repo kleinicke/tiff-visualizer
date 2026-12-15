@@ -248,9 +248,11 @@ or resample them. Measurements use the spatial units and voxel spacing when the
 displayed axes are orthogonal; unknown units or sheared axes remain uncalibrated.
 Wide integers and float64 samples use a float32 display carrier and
 can lose precision; scaled values also use float32. RGB24 and RGBA32 voxels
-open as colour images and are never intensity-scaled. Paired `.hdr` / `.img`
-files, complex voxels, and non-singleton dimensions beyond time are not
-supported.
+open as colour images and are never intensity-scaled. Dimensions beyond time
+(vector and tensor components, such as displacement fields) get their own U, V
+and W sliders. As in nibabel, the datatype decides the voxel layout when
+`bitpix` disagrees, and a non-finite slope leaves samples unscaled. Paired
+`.hdr` / `.img` files and complex voxels are not supported.
 
 ### NPY / NPZ
 
