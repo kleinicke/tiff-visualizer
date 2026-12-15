@@ -102,15 +102,44 @@ export function serializeRoi(roi: Roi): SerializedRoi {
 	return { ...roi } as SerializedRoi;
 }
 
+const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+
+/** At least `min` finite x,y pairs. */
+function validPoints(points: unknown, min: number): boolean {
+	return Array.isArray(points) && points.length % 2 === 0 && points.length >= min * 2 && points.every(finite);
+}
+
+/**
+ * Sidecars are JSON people edit by hand or write from scripts. An entry with
+ * an unknown kind, missing coordinates or a mask without runs measured as NaN
+ * or nothing at all, so it is skipped with a warning instead.
+ */
 export function deserializeRoi(stored: SerializedRoi): Roi | null {
 	if (!stored || typeof stored !== 'object' || !stored.kind) { return null; }
-	if (stored.kind === 'mask') {
-		const { maskRuns, ...rest } = stored as SerializedRoi & { width: number; height: number };
-		const expected = (rest.width || 0) * (rest.height || 0);
-		if (!maskRuns || expected <= 0) { return null; }
-		return { ...rest, mask: decodeMaskRuns(maskRuns, expected) } as Roi;
+	const value = stored as unknown as Record<string, unknown>;
+	const box = finite(value.x) && finite(value.y) && finite(value.width) && finite(value.height)
+		&& (value.width as number) > 0 && (value.height as number) > 0;
+	switch (stored.kind) {
+		case 'mask': {
+			const { maskRuns, ...rest } = stored as SerializedRoi & { width: number; height: number };
+			if (!box || !Number.isInteger(rest.width) || !Number.isInteger(rest.height)) { return null; }
+			if (!Array.isArray(maskRuns) || !maskRuns.every(run => Number.isInteger(run) && run >= 0)) { return null; }
+			return { ...rest, mask: decodeMaskRuns(maskRuns, rest.width * rest.height) } as Roi;
+		}
+		case 'rect':
+		case 'ellipse':
+			return box && (value.angle === undefined || finite(value.angle)) ? stored as unknown as Roi : null;
+		case 'polygon':
+		case 'freehand':
+			return validPoints(value.points, 3) ? stored as unknown as Roi : null;
+		case 'line':
+		case 'polyline':
+			return validPoints(value.points, 2) ? stored as unknown as Roi : null;
+		case 'point':
+			return validPoints(value.points, 1) ? stored as unknown as Roi : null;
+		default:
+			return null;
 	}
-	return stored as unknown as Roi;
 }
 
 export function buildSidecar(

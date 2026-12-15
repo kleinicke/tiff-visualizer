@@ -833,6 +833,24 @@ async function main() {
 		assert.ok(parsed.warnings.length > 0);
 	});
 
+	await test('sidecar entries that cannot be measured are skipped with a warning', () => {
+		// Hand-edited or script-written entries measured as NaN or nothing at all.
+		const rois = [
+			{ id: '1', name: 'ok', kind: 'rect', x: 1, y: 2, width: 3, height: 4, angle: 0.2 },
+			{ id: '2', name: 'unknown kind', kind: 'banana', x: 1 },
+			{ id: '3', name: 'no box', kind: 'rect' },
+			{ id: '4', name: 'string x', kind: 'ellipse', x: 'NaN', y: 2, width: 3, height: 4 },
+			{ id: '5', name: 'negative', kind: 'ellipse', x: 2, y: 2, width: -5, height: 4 },
+			{ id: '6', name: 'no points', kind: 'polygon' },
+			{ id: '7', name: 'one end', kind: 'line', points: [0, 0] },
+			{ id: '8', name: 'bad runs', kind: 'mask', x: 0, y: 0, width: 4, height: 4, maskRuns: 'x' },
+			{ id: '9', name: 'line', kind: 'line', points: [0, 0, 5, 5] },
+		];
+		const parsed = roiIo.parseSidecar(JSON.stringify({ version: 1, rois }));
+		assert.deepStrictEqual(parsed.rois.map(roi => roi.name), ['ok', 'line']);
+		assert.strictEqual(parsed.warnings.length, 7);
+	});
+
 	console.log('\n📤 Export');
 
 	await test('CSV export is long-form with provenance on every row', () => {
