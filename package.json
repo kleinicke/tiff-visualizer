@@ -763,7 +763,7 @@
     "test:ui": "npm run compile && extest setup-and-run out/test/ui/**/*.js",
     "test:ui-setup": "extest setup-tests",
     "test:ui-run": "extest run-tests out/test/ui/**/*.js",
-    "test:playwright": "playwright test test/playwright/extension-core.spec.ts test/playwright/layer-compositor-worker.spec.ts test/playwright/gpu-layer-compositor.spec.ts test/playwright/webgl2-float-renderer-packed.spec.ts test/playwright/webgpu-layer-compositor.spec.ts test/playwright/measure-overlay.spec.ts",
+    "test:playwright": "playwright test test/playwright/extension-core.spec.ts test/playwright/layer-compositor-worker.spec.ts test/playwright/gpu-layer-compositor.spec.ts test/playwright/webgl2-float-renderer-packed.spec.ts test/playwright/webgl2-nan-transparent.spec.ts test/playwright/webgpu-layer-compositor.spec.ts test/playwright/measure-overlay.spec.ts",
     "build": "webpack",
     "test:session-settings": "node test/session-settings-test.js",
     "test:source-push": "node test/source-push-test.js",

@@ -544,7 +544,7 @@ export class ImageRenderer {
         // flipping only reorders rows. Works for every format and for layers,
         // because they all funnel through this method.
         if (channels === 1 && settings && settings.displayColormap && settings.displayColormap !== 'none') {
-            this._applyDisplayColormap(result, data, isFloat, settings.displayColormap);
+            this._applyDisplayColormap(result, data, isFloat, settings.displayColormap, options.nodataValue);
         }
 
         if (options.flipY) {
@@ -723,7 +723,7 @@ export class ImageRenderer {
      * @param isFloat - whether source can contain NaN/Inf
      * @param colormapName
      */
-    static _applyDisplayColormap(imageData: ImageData, data: ArrayLike<number>, isFloat: boolean, colormapName: string): void {
+    static _applyDisplayColormap(imageData: ImageData, data: ArrayLike<number>, isFloat: boolean, colormapName: string, nodataValue?: number): void {
         const lut = getColormapLut(colormapName);
         if (!lut) { return; }
         const out = imageData.data;
@@ -731,6 +731,9 @@ export class ImageRenderer {
         for (let i = 0; i < n; i++) {
             // Only float sources can hold NaN/Inf; integer sources never do.
             if (isFloat && !Number.isFinite(data[i])) { continue; }
+            // A no-data sentinel was drawn in the no-value colour, like NaN, and
+            // keeps it, as on the GPU.
+            if (data[i] === nodataValue) { continue; }
             const p = i * 4;
             const ci = out[p] * 3; // grayscale intensity (r === g === b) as index
             out[p] = lut[ci];
