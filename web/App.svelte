@@ -2,10 +2,10 @@
   import ViewerChrome from "./ViewerChrome.svelte";
 </script>
   <header class="web-toolbar" aria-label="Viewer toolbar">
-    <a class="web-brand" href="./" aria-label="Scientific Image Visualizer home">
+    <a class="web-brand" href="./" title="Scientific Image Visualizer home">
       <span class="web-brand-mark" aria-hidden="true">SI</span>
       <span>
-        <strong>Scientific Image Visualizer</strong>
+        <strong role="heading" aria-level="1">Scientific Image Visualizer</strong>
         <small>Local browser viewer</small>
       </span>
     </a>

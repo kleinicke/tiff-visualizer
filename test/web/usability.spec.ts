@@ -347,3 +347,174 @@ test('keyboard focus is ringed on the toolbar and the status bar', async ({ page
   await page.locator('.web-more-button').click();
   expect(await ring('.web-more-button')).not.toBe('solid 2px');
 });
+
+const RGB = path.resolve('test-samples/codec_ref_rgb8.tif');
+const ready = (page: Page) => expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+const imageMenu = async (page: Page, entry: string) => {
+  // Options opens the image menu wherever the panels happen to sit.
+  await page.locator('#web-status-options').click();
+  await page.getByRole('menuitem', { name: entry, exact: true }).click();
+};
+
+test('panels are named regions and their unlabeled controls have names', async ({ page }) => {
+  await open(page, RGB);
+  await ready(page);
+  // The brand link is named by the text it shows, and that text is the page heading.
+  await expect(page.locator('.web-brand')).not.toHaveAttribute('aria-label');
+  await expect(page.getByRole('heading', { level: 1, name: 'Scientific Image Visualizer' })).toBeVisible();
+  await imageMenu(page, 'Toggle Histogram');
+  await expect(page.getByRole('region', { name: 'Histogram', exact: true })).toBeVisible();
+  await imageMenu(page, 'Toggle Metadata Panel');
+  await expect(page.getByRole('region', { name: 'Metadata', exact: true })).toBeVisible();
+  await imageMenu(page, 'Channels…');
+  const channels = page.getByRole('region', { name: 'Channels', exact: true });
+  await expect(channels).toBeVisible();
+  await expect(channels.getByRole('checkbox', { name: 'Include Red in the composite', exact: true })).toBeVisible();
+  await expect(channels.locator('input[type="color"][aria-label="Red tint"]')).toBeVisible();
+  await imageMenu(page, 'Measure…');
+  await expect(page.getByRole('region', { name: 'Measure', exact: true })).toBeVisible();
+});
+
+test('layer rows name their controls and keep their small print readable', async ({ page }) => {
+  await open(page, RGB);
+  await ready(page);
+  const chooser = page.waitForEvent('filechooser');
+  await page.locator('#web-status-layers').click();
+  await (await chooser).setFiles(path.resolve('test-samples/codec_ref_rgb16.tif'));
+  const layers = page.getByRole('region', { name: 'Layers', exact: true });
+  await expect(layers).toBeVisible({ timeout: 30_000 });
+  await expect(layers.locator('.layer-row')).toHaveCount(2, { timeout: 30_000 });
+  for (const selector of ['.layer-visible', '.layer-blend', '.layer-opacity']) {
+    for (const control of await layers.locator(`.layer-row ${selector}`).all()) {
+      await expect(control, selector).toHaveAttribute('aria-label', /\S/);
+    }
+  }
+  // The text is dimmed by opacity, which the colour-only helper cannot see.
+  const dimmed = (selector: string) => layers.locator(selector).first().evaluate(element => Number(getComputedStyle(element).opacity));
+  expect(await dimmed('.layer-dimensions')).toBeGreaterThanOrEqual(0.8);
+  expect(await dimmed('.layer-base-tag')).toBeGreaterThanOrEqual(0.8);
+});
+
+test('the light theme keeps the per-channel histogram statistics readable', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('scientific-image-visualizer.theme', 'light'));
+  await open(page, RGB);
+  await ready(page);
+  await imageMenu(page, 'Toggle Histogram');
+  const items = page.locator('.histogram-stat-line:not(.histogram-stat-nan) .histogram-stat-item');
+  await expect(items).toHaveCount(3);
+  for (let index = 1; index <= 3; index++) {
+    const selector = `.histogram-stat-line:not(.histogram-stat-nan) .histogram-stat-item:nth-child(${index})`;
+    expect(await contrast(page, selector), selector).toBeGreaterThan(4.5);
+  }
+});
+
+test('a keyboard user keeps their place when menus, popovers and panels close', async ({ page }) => {
+  await open(page, SCALAR);
+  await ready(page);
+  const options = page.locator('#web-status-options');
+
+  // Options → Toggle Histogram, with the keyboard only.
+  await options.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('menu')).toBeVisible();
+  for (let step = 0; step < 30 && !(await page.getByRole('menuitem', { name: 'Toggle Histogram', exact: true }).evaluate(item => item === document.activeElement)); step++) {
+    await page.keyboard.press('ArrowDown');
+  }
+  await page.keyboard.press('Enter');
+  const histogram = page.locator('.histogram-overlay');
+  await expect(histogram).toBeVisible();
+  await expect(options).toBeFocused();
+
+  // Tab reaches the panel from there, and closing it hands focus back.
+  let before = '';
+  for (let step = 0; step < 20; step++) {
+    before = await page.evaluate(() => document.activeElement?.id || '');
+    await page.keyboard.press('Tab');
+    if (await histogram.evaluate(panel => panel.contains(document.activeElement))) break;
+  }
+  expect(await histogram.evaluate(panel => panel.contains(document.activeElement)), 'Tab reaches the histogram').toBe(true);
+  await histogram.locator('.histogram-close').focus();
+  await page.keyboard.press('Enter');
+  await expect(histogram).toBeHidden();
+  await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe(before);
+
+  // Escape in a settings popover returns to the status entry that opened it.
+  const normalization = page.locator('#web-status-normalization');
+  await normalization.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#web-control-popover')).toBeVisible();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#web-control-popover')).toBeHidden();
+  await expect(normalization).toBeFocused();
+  // Applying the form does the same.
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#web-control-popover')).toBeHidden();
+  await expect(normalization).toBeFocused();
+});
+
+test('arrow keys walk the Measure sections and the More menu', async ({ page }) => {
+  await open(page, SCALAR);
+  await ready(page);
+  await imageMenu(page, 'Measure…');
+  const panel = page.locator('.measure-panel');
+  const tab = (name: string) => panel.getByRole('tab', { name, exact: true });
+  await tab('Tools').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(tab('ROIs')).toBeFocused();
+  await expect(tab('ROIs')).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await expect(tab('Scale')).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Home');
+  await expect(tab('Tools')).toBeFocused();
+  await expect(tab('Tools')).toHaveAttribute('aria-selected', 'true');
+
+  const more = page.getByRole('button', { name: 'More', exact: true });
+  await more.focus();
+  await page.keyboard.press('Enter');
+  const entries = page.locator('#web-more-menu > :not([hidden])');
+  await page.keyboard.press('ArrowDown');
+  await expect(entries.first()).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(entries.last()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(more).toBeFocused();
+});
+
+test('a phone-sized start page shows every toolbar action and keeps its links off the content', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  for (const name of ['Open URL', 'More']) {
+    const box = (await page.getByRole('button', { name, exact: true }).boundingBox())!;
+    expect(box.x + box.width, name).toBeLessThanOrEqual(390);
+    expect(box.height, `${name} stays on one line`).toBeLessThan(48);
+  }
+  // The links sit on an opaque strip across the bottom, not on the examples.
+  const strip = await page.locator('.web-legal-nav').evaluate(nav => {
+    const style = getComputedStyle(nav);
+    const box = nav.getBoundingClientRect();
+    return { background: style.backgroundColor, width: box.width, bottom: innerHeight - box.bottom };
+  });
+  expect(strip.background).not.toMatch(/rgba\(.*, 0\)|transparent/);
+  expect(strip.width).toBe(390);
+  expect(strip.bottom).toBe(0);
+});
+
+test('on a short window the image menu opens over the toolbar with every entry reachable', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 400 });
+  await open(page, RGB);
+  await ready(page);
+  await page.locator('#web-status-options').click();
+  const menu = page.getByRole('menu');
+  await expect(menu).toBeVisible();
+  const first = menu.getByRole('menuitem').first();
+  const onTop = await first.evaluate(item => {
+    const box = item.getBoundingClientRect();
+    return item === document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  });
+  expect(onTop, 'the first entry is not hidden behind the toolbar').toBe(true);
+  await first.click();
+  await expect(page.getByRole('region', { name: 'Channels', exact: true })).toBeVisible();
+});

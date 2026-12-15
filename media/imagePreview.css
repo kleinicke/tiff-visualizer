@@ -1184,6 +1184,9 @@ body img {
 
 /* Light theme adjustments for histogram */
 .vscode-light .histogram-overlay {
+	--histogram-stat-red: #b3261e;
+	--histogram-stat-green: #1a6b1a;
+	--histogram-stat-blue: #2f3fc4;
 	background: var(--vscode-editor-background, #ffffff);
 	border: 1px solid var(--vscode-panel-border, #e5e5e5);
 	color: var(--vscode-editor-foreground, #333333);
@@ -1520,7 +1523,7 @@ body img {
 
 .layer-dimensions {
 	flex: none;
-	opacity: 0.58;
+	opacity: 0.8;
 	font-size: 10px;
 	font-variant-numeric: tabular-nums;
 }
@@ -1871,7 +1874,7 @@ body img {
 	grid-column: 2;
 	justify-self: start;
 	font-size: 10px;
-	opacity: 0.6;
+	opacity: 0.8;
 	text-transform: uppercase;
 }
 

@@ -5,7 +5,7 @@
   let { model }: { model: Writable<HistogramUi> } = $props();
   const host = $derived($model.host);
 </script>
-<div class="histogram-overlay" style:display="none" bind:this={host.overlay} use:panelGestures={{ headerClass: 'histogram-header', onDragEnd: () => { const position = host.getPosition(); if (position) host.vscode.postMessage({ type: 'histogramPositionChanged', position }); } }}>
+<div class="histogram-overlay" role="region" aria-label="Histogram" style:display="none" bind:this={host.overlay} use:panelGestures={{ headerClass: 'histogram-header', onDragEnd: () => { const position = host.getPosition(); if (position) host.vscode.postMessage({ type: 'histogramPositionChanged', position }); } }}>
   <div class="histogram-header" style:cursor="move">
     <div class="histogram-title">Histogram</div>
     <button class="histogram-button" title="Toggle Linear/Sqrt scale" onclick={e => host.toggleScaleMode(e.currentTarget)}>Sqrt Mode</button>
