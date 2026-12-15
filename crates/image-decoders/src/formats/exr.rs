@@ -682,6 +682,39 @@ fn exr_zip_interleave_byte_blocks(bytes: &mut [u8]) {
     }
 }
 
+/// Refuse a part whose decoded channels the file could not plausibly hold.
+/// The `exr` reader allocates every channel's samples from the header's data
+/// window before it reads a block, so a damaged 2 KB file declaring a
+/// 738-million-pixel row aborted the process instead of failing. Real files
+/// stay far below the bound: even DWA, which stores one DC value per 8x8
+/// block before zlib, compresses a flat image by well under 2^17.
+fn check_exr_part_size(
+    header: &exr::meta::header::Header,
+    file_len: usize,
+) -> Result<(), DecodeError> {
+    const FLOOR_BYTES: u64 = 256 << 20;
+    const MAX_RATIO: u64 = 1 << 17;
+    let pixels = (header.layer_size.0 as u64).saturating_mul(header.layer_size.1 as u64);
+    let bytes_per_pixel: u64 = header
+        .channels
+        .list
+        .iter()
+        .map(|channel| match channel.sample_type {
+            exr::meta::attribute::SampleType::F16 => 2,
+            _ => 4,
+        })
+        .sum();
+    let decoded = pixels.saturating_mul(bytes_per_pixel);
+    let limit = (file_len as u64).saturating_mul(MAX_RATIO).max(FLOOR_BYTES);
+    if decoded > limit {
+        return Err(DecodeError::new(format!(
+            "EXR data window {}x{} is too large for a {} byte file; the header is likely damaged",
+            header.layer_size.0, header.layer_size.1, file_len
+        )));
+    }
+    Ok(())
+}
+
 /// Decode an EXR, showing the channel group `group` of
 /// [`exr_choose_part_group`] (clamped; 0 is the default display).
 pub(crate) fn decode_exr_impl(
@@ -722,6 +755,7 @@ pub(crate) fn decode_exr_labelled(
             },
         ));
     };
+    check_exr_part_size(&headers[part], data.len())?;
     if selection.luminance_chroma
         || crate::formats::exr_subsampled::has_subsampled_channels(&headers[part])
     {
@@ -2531,6 +2565,23 @@ mod zip_plan_tests {
             "ViewLayer.Combined.R,ViewLayer.Combined.G,ViewLayer.Combined.B,ViewLayer.Combined.A"
         );
         assert_eq!(default.take_data_as_f32().len(), pixels * 4);
+    }
+
+    #[test]
+    fn damaged_data_windows_fail_instead_of_allocating() {
+        let mut data = std::fs::read(multipart_path()).expect("fixture");
+        let key = b"dataWindow\0box2i\0\x10\0\0\0";
+        let at = data
+            .windows(key.len())
+            .position(|window| window == key)
+            .expect("dataWindow")
+            + key.len();
+        // xMax of the first part: 738 million pixels per row.
+        data[at + 8..at + 12].copy_from_slice(&738_197_511i32.to_le_bytes());
+        let started = std::time::Instant::now();
+        let error = decode_exr_impl(&data, false, 0).err().expect("refused");
+        assert!(error.message().contains("too large"), "{}", error.message());
+        assert!(started.elapsed().as_secs() < 2);
     }
 
     /// The writer still produces the committed fixture's samples.
