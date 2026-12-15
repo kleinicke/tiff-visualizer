@@ -1,0 +1,600 @@
+//! OpenEXR ZSTD compression (method 13, OpenEXR 3.4 and newer).
+//!
+//! The `exr` crate predates this method, so a file that uses it is rewritten
+//! as the same file stored uncompressed: every chunk is decoded here and the
+//! headers, chunk order and offset tables are rebuilt around the raw bytes.
+//! ZSTD stores one scanline per chunk, as uncompressed files do, so the chunk
+//! table keeps its length and everything else in the file stays as it was.
+//!
+//! A chunk follows OpenEXR's `internal_zstd.c`: a 24-byte prefix (the magic
+//! `zstd-exr`, wire format 1 or 2, flags, payload size), then one zstd frame
+//! holding one or two segments of `u64` length plus byte-plane shuffled data.
+//! The unshuffled bytes are every 16-bit channel row of the chunk followed by
+//! every 32-bit one; wire format 2 with flag 1 also stores each row as
+//! differences between neighbouring samples. A chunk without the magic was
+//! stored raw because compression would not have made it smaller.
+//!
+//! Deep images keep the clear "cannot decode yet" error.
+
+use crate::DecodeError;
+use std::io::{Cursor, Read};
+
+const ZSTD: u8 = 13;
+const MAGIC: u64 = 8_248_453_963_162_350_458;
+const PREFIX: usize = 24;
+
+struct Channel {
+    /// 2 for half, 4 for float and uint.
+    bytes: usize,
+    x_sampling: i32,
+    y_sampling: i32,
+}
+
+struct Part {
+    /// Where this header's `compression` value lies in the file.
+    compression_at: usize,
+    zstd: bool,
+    channels: Vec<Channel>,
+    window: [i32; 4],
+    tiles: Option<Tiles>,
+    deep: bool,
+    chunk_count: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct Tiles {
+    width: u32,
+    height: u32,
+    /// 0 one level, 1 mipmap, 2 ripmap.
+    mode: u8,
+    round_up: bool,
+}
+
+fn corrupt(what: &str) -> DecodeError {
+    DecodeError::new(format!("EXR ZSTD file is damaged: {what}"))
+}
+
+fn le_i32(data: &[u8], at: usize) -> Result<i32, DecodeError> {
+    data.get(at..at + 4)
+        .map(|b| i32::from_le_bytes(b.try_into().unwrap_or([0; 4])))
+        .ok_or_else(|| corrupt("it ends early"))
+}
+
+fn le_u64(data: &[u8], at: usize) -> Result<u64, DecodeError> {
+    data.get(at..at + 8)
+        .map(|b| u64::from_le_bytes(b.try_into().unwrap_or([0; 8])))
+        .ok_or_else(|| corrupt("it ends early"))
+}
+
+fn c_string_end(data: &[u8], at: usize) -> Result<usize, DecodeError> {
+    data.get(at..)
+        .and_then(|rest| rest.iter().position(|&b| b == 0))
+        .map(|len| at + len)
+        .ok_or_else(|| corrupt("a header name is not terminated"))
+}
+
+fn parse_channels(value: &[u8]) -> Result<Vec<Channel>, DecodeError> {
+    let mut channels = Vec::new();
+    let mut pos = 0;
+    while value.get(pos).is_some_and(|&b| b != 0) {
+        let name_end = c_string_end(value, pos)?;
+        let kind = le_i32(value, name_end + 1)?;
+        let x_sampling = le_i32(value, name_end + 9)?;
+        let y_sampling = le_i32(value, name_end + 13)?;
+        let bytes = match kind {
+            1 => 2,
+            0 | 2 => 4,
+            _ => return Err(corrupt("a channel has an unknown sample type")),
+        };
+        if x_sampling < 1 || y_sampling < 1 {
+            return Err(corrupt("a channel has a sampling rate below 1"));
+        }
+        channels.push(Channel {
+            bytes,
+            x_sampling,
+            y_sampling,
+        });
+        pos = name_end + 17;
+    }
+    Ok(channels)
+}
+
+/// Every header, and the offset where the offset tables start.
+fn parse_headers(data: &[u8]) -> Result<(Vec<Part>, usize, bool), DecodeError> {
+    if data.len() < 8 || data[..4] != [0x76, 0x2f, 0x31, 0x01] {
+        return Err(corrupt("the EXR magic number is missing"));
+    }
+    let flags = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+    let single_tiled = flags & 0x200 != 0;
+    let deep_file = flags & 0x800 != 0;
+    let multipart = flags & 0x1000 != 0;
+    let mut parts = Vec::new();
+    let mut pos = 8;
+    loop {
+        let mut part = Part {
+            compression_at: 0,
+            zstd: false,
+            channels: Vec::new(),
+            window: [0; 4],
+            tiles: None,
+            deep: deep_file,
+            chunk_count: None,
+        };
+        let mut found_compression = false;
+        while data.get(pos).is_some_and(|&b| b != 0) {
+            let name_end = c_string_end(data, pos)?;
+            let type_end = c_string_end(data, name_end + 1)?;
+            let size = usize::try_from(le_i32(data, type_end + 1)?)
+                .map_err(|_| corrupt("an attribute has a negative size"))?;
+            let start = type_end + 5;
+            let value = data
+                .get(
+                    start
+                        ..start
+                            .checked_add(size)
+                            .ok_or_else(|| corrupt("size overflow"))?,
+                )
+                .ok_or_else(|| corrupt("an attribute runs past the end"))?;
+            match &data[pos..name_end] {
+                b"channels" => part.channels = parse_channels(value)?,
+                b"compression" if size == 1 => {
+                    part.compression_at = start;
+                    part.zstd = value[0] == ZSTD;
+                    found_compression = true;
+                }
+                b"dataWindow" if size == 16 => {
+                    for (index, slot) in part.window.iter_mut().enumerate() {
+                        *slot = le_i32(value, index * 4)?;
+                    }
+                }
+                b"tiles" if size == 9 => {
+                    part.tiles = Some(Tiles {
+                        width: le_i32(value, 0)? as u32,
+                        height: le_i32(value, 4)? as u32,
+                        mode: value[8] & 0x0f,
+                        round_up: value[8] & 0x10 != 0,
+                    });
+                }
+                b"type" => {
+                    if value.starts_with(b"deep") {
+                        part.deep = true;
+                    }
+                }
+                b"chunkCount" if size == 4 => {
+                    part.chunk_count = usize::try_from(le_i32(value, 0)?).ok();
+                }
+                _ => {}
+            }
+            pos = start + size;
+        }
+        if !found_compression {
+            return Err(corrupt("a header has no compression attribute"));
+        }
+        if !multipart && !single_tiled && part.tiles.is_some() {
+            // A single-part scanline file ignores a stray `tiles` attribute.
+            part.tiles = None;
+        }
+        parts.push(part);
+        pos += 1;
+        if !multipart {
+            break;
+        }
+        if data.get(pos) == Some(&0) {
+            pos += 1;
+            break;
+        }
+        if pos >= data.len() {
+            return Err(corrupt("the header list is not terminated"));
+        }
+    }
+    Ok((parts, pos, multipart))
+}
+
+/// Whether the file's first part, or any part, uses ZSTD.
+pub(crate) fn uses_zstd(data: &[u8]) -> bool {
+    parse_headers(data).is_ok_and(|(parts, _, _)| parts.iter().any(|part| part.zstd))
+}
+
+fn level_size(full: i64, level: i32, round_up: bool) -> Result<u32, DecodeError> {
+    if !(0..31).contains(&level) {
+        return Err(corrupt("a tile names an impossible level"));
+    }
+    let divisor = 1i64 << level;
+    let size = if round_up {
+        (full + divisor - 1) / divisor
+    } else {
+        full / divisor
+    };
+    u32::try_from(size.max(1)).map_err(|_| corrupt("the data window is too large"))
+}
+
+/// How many tiles a single-part tiled file holds, over all its levels.
+fn tile_count(part: &Part, tiles: Tiles) -> Result<usize, DecodeError> {
+    let full_w = i64::from(part.window[2]) - i64::from(part.window[0]) + 1;
+    let full_h = i64::from(part.window[3]) - i64::from(part.window[1]) + 1;
+    if full_w <= 0 || full_h <= 0 || tiles.width == 0 || tiles.height == 0 {
+        return Err(corrupt("the tiled data window is empty"));
+    }
+    let levels = |full: i64| -> Result<i32, DecodeError> {
+        let mut count = 1;
+        while level_size(full, count - 1, tiles.round_up)? > 1 {
+            count += 1;
+        }
+        Ok(count)
+    };
+    let per_level = |lx: i32, ly: i32| -> Result<usize, DecodeError> {
+        let w = level_size(full_w, lx, tiles.round_up)?;
+        let h = level_size(full_h, ly, tiles.round_up)?;
+        Ok(w.div_ceil(tiles.width) as usize * h.div_ceil(tiles.height) as usize)
+    };
+    let mut total = 0usize;
+    match tiles.mode {
+        0 => total = per_level(0, 0)?,
+        1 => {
+            for level in 0..levels(full_w.max(full_h))? {
+                total += per_level(level, level)?;
+            }
+        }
+        2 => {
+            for ly in 0..levels(full_h)? {
+                for lx in 0..levels(full_w)? {
+                    total += per_level(lx, ly)?;
+                }
+            }
+        }
+        _ => return Err(corrupt("the tiles use an unknown level mode")),
+    }
+    Ok(total)
+}
+
+/// Sample counts per (line, channel) of one chunk, line-major.
+struct Grid {
+    lines: usize,
+    counts: Vec<usize>,
+}
+
+fn scanline_grid(part: &Part, y: i32) -> Result<Grid, DecodeError> {
+    let width = i64::from(part.window[2]) - i64::from(part.window[0]) + 1;
+    if width <= 0 || y < part.window[1] || y > part.window[3] {
+        return Err(corrupt("a scanline lies outside the data window"));
+    }
+    let counts = part
+        .channels
+        .iter()
+        .map(|channel| {
+            if y % channel.y_sampling == 0 {
+                (width / i64::from(channel.x_sampling)) as usize
+            } else {
+                0
+            }
+        })
+        .collect();
+    Ok(Grid { lines: 1, counts })
+}
+
+fn tile_grid(part: &Part, tiles: Tiles, coords: [i32; 4]) -> Result<Grid, DecodeError> {
+    let [tx, ty, lx, ly] = coords;
+    let full_w = i64::from(part.window[2]) - i64::from(part.window[0]) + 1;
+    let full_h = i64::from(part.window[3]) - i64::from(part.window[1]) + 1;
+    if full_w <= 0 || full_h <= 0 || tiles.width == 0 || tiles.height == 0 || tx < 0 || ty < 0 {
+        return Err(corrupt("a tile has an impossible position"));
+    }
+    let level_w = level_size(full_w, lx, tiles.round_up)?;
+    let level_h = level_size(full_h, ly, tiles.round_up)?;
+    let x0 = u64::from(tx as u32) * u64::from(tiles.width);
+    let y0 = u64::from(ty as u32) * u64::from(tiles.height);
+    if x0 >= u64::from(level_w) || y0 >= u64::from(level_h) {
+        return Err(corrupt("a tile lies outside its level"));
+    }
+    let w = (u64::from(level_w) - x0).min(u64::from(tiles.width)) as usize;
+    let h = (u64::from(level_h) - y0).min(u64::from(tiles.height)) as usize;
+    let mut counts = Vec::with_capacity(h * part.channels.len());
+    for _ in 0..h {
+        counts.extend(part.channels.iter().map(|_| w));
+    }
+    Ok(Grid { lines: h, counts })
+}
+
+/// The uncompressed chunk, in OpenEXR's packed layout (each line holds every
+/// channel's samples, one channel after another).
+fn decode_chunk(chunk: &[u8], channels: &[Channel], grid: &Grid) -> Result<Vec<u8>, DecodeError> {
+    let channel_count = channels.len();
+    let mut total = 0usize;
+    let mut split = 0usize;
+    for line in 0..grid.lines {
+        for (index, channel) in channels.iter().enumerate() {
+            let bytes = grid.counts[line * channel_count + index]
+                .checked_mul(channel.bytes)
+                .ok_or_else(|| corrupt("a chunk is too large"))?;
+            total = total
+                .checked_add(bytes)
+                .ok_or_else(|| corrupt("a chunk is too large"))?;
+            if channel.bytes == 2 {
+                split += bytes;
+            }
+        }
+    }
+    if chunk.len() < PREFIX || le_u64(chunk, 0)? != MAGIC {
+        if chunk.len() != total {
+            return Err(corrupt("a stored chunk has the wrong size"));
+        }
+        return Ok(chunk.to_vec());
+    }
+    let format = u32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]);
+    let flags = u32::from_le_bytes([chunk[12], chunk[13], chunk[14], chunk[15]]);
+    let delta = match (format, flags) {
+        (1, 0) => false,
+        (2, flags) if flags & !1 == 0 => flags == 1,
+        _ => return Err(corrupt("a chunk uses an unknown ZSTD wire format")),
+    };
+    let payload = le_u64(chunk, 16)?;
+    if payload != (chunk.len() - PREFIX) as u64 {
+        return Err(corrupt("a chunk's ZSTD payload has the wrong size"));
+    }
+    // The inner stream is the chunk plus at most two 8-byte segment lengths.
+    let limit = total as u64 + 16;
+    let mut inner = Vec::with_capacity((total + 16).min(1 << 24));
+    ruzstd::decoding::StreamingDecoder::new(Cursor::new(&chunk[PREFIX..]))
+        .map_err(|e| DecodeError::new(format!("EXR ZSTD chunk: {e:?}")))?
+        .take(limit + 1)
+        .read_to_end(&mut inner)
+        .map_err(|e| DecodeError::new(format!("EXR ZSTD chunk: {e:?}")))?;
+    if inner.len() as u64 > limit {
+        return Err(corrupt("a chunk decompresses to more than it should"));
+    }
+
+    // Unshuffle the segments into the sorted layout.
+    let rest = total - split;
+    let segments: &[(usize, usize)] = if split > 0 && rest > 0 {
+        &[(split, 2), (rest, 4)]
+    } else if split == 0 {
+        &[(total, 4)]
+    } else {
+        &[(total, 2)]
+    };
+    if inner.len() != total + 8 * segments.len() {
+        return Err(corrupt("a chunk decompresses to the wrong size"));
+    }
+    let mut sorted = vec![0u8; total];
+    let mut read = 0usize;
+    let mut write = 0usize;
+    for &(len, element) in segments {
+        if le_u64(&inner, read)? != len as u64 {
+            return Err(corrupt("a chunk segment has the wrong length"));
+        }
+        read += 8;
+        let planes = inner
+            .get(read..read + len)
+            .ok_or_else(|| corrupt("a chunk segment is cut short"))?;
+        let elements = len / element;
+        let target = &mut sorted[write..write + len];
+        for (plane, bytes) in planes
+            .chunks_exact(elements.max(1))
+            .enumerate()
+            .take(element)
+        {
+            for (index, &byte) in bytes.iter().enumerate() {
+                target[index * element + plane] = byte;
+            }
+        }
+        read += len;
+        write += len;
+    }
+
+    // Each 16-bit row, then each 32-bit row, in line order: undo the
+    // differences, then put the row back where the packed layout keeps it.
+    let mut packed = vec![0u8; total];
+    let mut packed_rows = Vec::with_capacity(grid.counts.len());
+    let mut offset = 0usize;
+    for line in 0..grid.lines {
+        for (index, channel) in channels.iter().enumerate() {
+            let len = grid.counts[line * channel_count + index] * channel.bytes;
+            packed_rows.push(offset);
+            offset += len;
+        }
+    }
+    let mut source = 0usize;
+    for element in [2usize, 4] {
+        for line in 0..grid.lines {
+            for (index, channel) in channels.iter().enumerate() {
+                if channel.bytes != element {
+                    continue;
+                }
+                let cell = line * channel_count + index;
+                let len = grid.counts[cell] * element;
+                let row = &mut sorted[source..source + len];
+                if delta {
+                    if element == 2 {
+                        let mut previous = 0u16;
+                        for sample in row.as_chunks_mut::<2>().0 {
+                            previous = previous.wrapping_add(u16::from_le_bytes(*sample));
+                            *sample = previous.to_le_bytes();
+                        }
+                    } else {
+                        let mut previous = 0u32;
+                        for sample in row.as_chunks_mut::<4>().0 {
+                            previous = previous.wrapping_add(u32::from_le_bytes(*sample));
+                            *sample = previous.to_le_bytes();
+                        }
+                    }
+                }
+                let at = packed_rows[cell];
+                packed[at..at + len].copy_from_slice(row);
+                source += len;
+            }
+        }
+    }
+    Ok(packed)
+}
+
+/// `data` rewritten without ZSTD, or `None` when no part uses it.
+pub(crate) fn decompress_zstd_parts(data: &[u8]) -> Result<Option<Vec<u8>>, DecodeError> {
+    let (parts, tables_at, multipart) = parse_headers(data)?;
+    if !parts.iter().any(|part| part.zstd) {
+        return Ok(None);
+    }
+    if parts.iter().any(|part| part.zstd && part.deep) {
+        return Err(DecodeError::new(
+            "EXR uses ZSTD compression for deep data, which this viewer cannot decode yet",
+        ));
+    }
+
+    // Offset table lengths.
+    let mut tables = Vec::with_capacity(parts.len());
+    let mut pos = tables_at;
+    for part in &parts {
+        let count = match (part.chunk_count, part.tiles) {
+            (Some(count), _) => count,
+            (None, None) if !multipart => {
+                let height = i64::from(part.window[3]) - i64::from(part.window[1]) + 1;
+                usize::try_from(height).map_err(|_| corrupt("the data window is empty"))?
+            }
+            (None, Some(tiles)) if !multipart => tile_count(part, tiles)?,
+            _ => return Err(corrupt("a part has no chunk count")),
+        };
+        if count > data.len() / 8 {
+            return Err(corrupt("the offset table is larger than the file"));
+        }
+        let mut offsets = Vec::with_capacity(count);
+        for index in 0..count {
+            offsets.push(le_u64(data, pos + index * 8)?);
+        }
+        pos += count * 8;
+        tables.push(offsets);
+    }
+    let body_at = pos;
+
+    // Every chunk, in the order the file stores them.
+    let mut order: Vec<(u64, usize, usize)> = tables
+        .iter()
+        .enumerate()
+        .flat_map(|(part, offsets)| {
+            offsets
+                .iter()
+                .enumerate()
+                .map(move |(index, &offset)| (offset, part, index))
+        })
+        .collect();
+    order.sort_unstable();
+
+    let mut out = Vec::with_capacity(data.len() * 2);
+    out.extend_from_slice(&data[..body_at]);
+    for part in &parts {
+        if part.zstd {
+            out[part.compression_at] = 0;
+        }
+    }
+    let mut new_tables: Vec<Vec<u64>> = tables.iter().map(|t| vec![0; t.len()]).collect();
+    for (offset, part_index, index) in order {
+        // OpenEXR marks a chunk that was never written with offset 0.
+        if offset == 0 {
+            continue;
+        }
+        let part = &parts[part_index];
+        let mut at = usize::try_from(offset).map_err(|_| corrupt("an offset is too large"))?;
+        if at < body_at {
+            return Err(corrupt("a chunk offset points into the headers"));
+        }
+        new_tables[part_index][index] = out.len() as u64;
+        let chunk_start = at;
+        if multipart {
+            if le_i32(data, at)? as usize != part_index {
+                return Err(corrupt("a chunk names the wrong part"));
+            }
+            at += 4;
+        }
+        let coordinate_bytes = if part.tiles.is_some() { 16 } else { 4 };
+        let size = usize::try_from(le_i32(data, at + coordinate_bytes)?)
+            .map_err(|_| corrupt("a chunk has a negative size"))?;
+        let payload_at = at + coordinate_bytes + 4;
+        let payload = data
+            .get(payload_at..payload_at.saturating_add(size))
+            .ok_or_else(|| corrupt("a chunk runs past the end of the file"))?;
+        if !part.zstd {
+            out.extend_from_slice(&data[chunk_start..payload_at + size]);
+            continue;
+        }
+        let grid = match part.tiles {
+            Some(tiles) => {
+                let coords = [
+                    le_i32(data, at)?,
+                    le_i32(data, at + 4)?,
+                    le_i32(data, at + 8)?,
+                    le_i32(data, at + 12)?,
+                ];
+                tile_grid(part, tiles, coords)?
+            }
+            None => scanline_grid(part, le_i32(data, at)?)?,
+        };
+        let raw = decode_chunk(payload, &part.channels, &grid)?;
+        out.extend_from_slice(&data[chunk_start..at + coordinate_bytes]);
+        let raw_size = i32::try_from(raw.len()).map_err(|_| corrupt("a chunk is too large"))?;
+        out.extend_from_slice(&raw_size.to_le_bytes());
+        out.extend_from_slice(&raw);
+    }
+    let mut table_pos = tables_at;
+    for table in &new_tables {
+        for &offset in table {
+            out[table_pos..table_pos + 8].copy_from_slice(&offset.to_le_bytes());
+            table_pos += 8;
+        }
+    }
+    Ok(Some(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(name: &str) -> Vec<u8> {
+        std::fs::read(format!(
+            "{}/../../test-samples/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("fixture")
+    }
+
+    /// Files written by OpenEXR 3.5 with ZSTD and again uncompressed: the
+    /// rewrite must give back the uncompressed file byte for byte. The
+    /// scanline file mixes half, float and uint channels (two segments, the
+    /// delta wire format, and noisy rows OpenEXR stores raw); the tiled one
+    /// has edge tiles narrower than the tile size; the stored one has rows so
+    /// short that OpenEXR keeps them without compression.
+    #[test]
+    fn zstd_chunks_rewrite_to_the_uncompressed_file() {
+        for name in ["exr_zstd_mixed", "exr_zstd_tiled", "exr_zstd_stored"] {
+            let zstd = sample(&format!("{name}_zstd.exr"));
+            let none = sample(&format!("{name}_none.exr"));
+            assert!(uses_zstd(&zstd) && !uses_zstd(&none), "{name}");
+            let rewritten = decompress_zstd_parts(&zstd).unwrap().expect("rewritten");
+            assert!(
+                rewritten == none,
+                "{name} differs from the uncompressed file"
+            );
+            assert!(decompress_zstd_parts(&none).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn zstd_images_decode_like_their_uncompressed_twins() {
+        use crate::formats::exr::decode_exr_impl;
+        for name in ["exr_zstd_mixed", "exr_zstd_tiled", "exr_zstd_stored"] {
+            let zstd = decode_exr_impl(&sample(&format!("{name}_zstd.exr")), false, 0).unwrap();
+            let none = decode_exr_impl(&sample(&format!("{name}_none.exr")), false, 0).unwrap();
+            assert_eq!((zstd.width, zstd.height), (none.width, none.height));
+            assert_eq!(zstd.data_f32, none.data_f32, "{name}");
+        }
+    }
+
+    #[test]
+    fn damaged_zstd_chunks_fail_cleanly() {
+        let zstd = sample("exr_zstd_mixed_zstd.exr");
+        for cut in [zstd.len() - 1, zstd.len() / 2, 400] {
+            assert!(decompress_zstd_parts(&zstd[..cut]).is_err(), "cut at {cut}");
+        }
+        let mut flipped = zstd.clone();
+        let last = flipped.len() - 5;
+        flipped[last] ^= 0x55;
+        let _ = decompress_zstd_parts(&flipped);
+    }
+}

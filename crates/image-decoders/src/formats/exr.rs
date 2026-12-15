@@ -134,6 +134,10 @@ pub(crate) fn zip_f32_plan_labelled(
     use exr::meta::attribute::{LineOrder, SampleType};
     use exr::prelude::Compression;
 
+    // ZSTD files take the full decode, which rewrites them first.
+    if crate::formats::exr_zstd::uses_zstd(data) {
+        return Ok(None);
+    }
     // Subsampled channels have no ZIP plan (and the crate's block reader
     // refuses them); the eager decode shows them.
     if exr::meta::MetaData::read_from_buffered(Cursor::new(data), false).is_ok_and(|metadata| {
@@ -758,6 +762,10 @@ pub(crate) fn decode_exr_labelled(
     use exr::prelude::*;
 
     let start_time = crate::time::now_ms();
+    // ZSTD (OpenEXR 3.4+) chunks are decoded here; the rest of the decode
+    // reads the same file stored uncompressed.
+    let decompressed = crate::formats::exr_zstd::decompress_zstd_parts(data)?;
+    let data = decompressed.as_deref().unwrap_or(data);
     if let Some(name) = newer_exr_compression(data) {
         return Err(DecodeError::new(format!(
             "EXR uses {name} compression (OpenEXR 3.4 or newer), which this viewer cannot decode yet"
@@ -1132,7 +1140,6 @@ fn newer_exr_compression(data: &[u8]) -> Option<&'static str> {
                 10 => Some("HTJ2K (256-line)"),
                 11 => Some("HTJ2K (32-line)"),
                 12 => Some("lossless JPEG 2000"),
-                13 => Some("ZSTD"),
                 _ => None,
             };
         }
@@ -2051,15 +2058,18 @@ mod tests {
             file.push(0);
             file
         };
-        assert_eq!(newer_exr_compression(&header(13)), Some("ZSTD"));
+        assert_eq!(
+            newer_exr_compression(&header(12)),
+            Some("lossless JPEG 2000")
+        );
         assert_eq!(newer_exr_compression(&header(10)), Some("HTJ2K (256-line)"));
         assert_eq!(newer_exr_compression(&header(3)), None);
-        assert_eq!(newer_exr_compression(&header(13)[..30]), None);
-        let error = decode_exr_impl(&header(13), false, 0)
+        assert_eq!(newer_exr_compression(&header(11)[..30]), None);
+        let error = decode_exr_impl(&header(11), false, 0)
             .err()
             .expect("refused");
         assert!(
-            error.message().contains("ZSTD compression"),
+            error.message().contains("HTJ2K (32-line) compression"),
             "{}",
             error.message()
         );

@@ -68,7 +68,7 @@ codec-lzma = ["dep:xz4rust"]
 codec-webp = ["tiff?/webp"]
 
 tiff = ["demosaic", "dep:tiff", "dep:ruzstd", "dep:weezl", "dep:flate2", "dep:zune-inflate", "dep:zune-jpeg", "dep:hayro-ccitt", "dep:png"]
-exr = ["dep:exr", "dep:zune-inflate"]
+exr = ["dep:exr", "dep:ruzstd", "dep:zune-inflate"]
 png = ["dep:png"]
 hdr = []
 # Standalone `.jxr`/`.wdp`/`.hdp` files. The decoder itself is `codec-jpegxr`,
