@@ -77,16 +77,16 @@ export class NpyProcessor {
     private _sceneRegionBytes = 0;
     private _sceneGeneration = 0;
 
-    get isScene(): boolean { return this.pageDirectory.length > 1; }
+    get isScene(): boolean { return (this.pageDirectory?.length ?? 0) > 1; }
 
     private _clearScene(): void {
         this.pageDirectory = [];
         this.pageIndex = 0;
         this._lastStatistics = null;
         this._scene = null;
-        this._sceneRegions.clear();
+        this._sceneRegions = new Map();
         this._sceneRegionBytes = 0;
-        this._sceneGeneration++;
+        this._sceneGeneration = (this._sceneGeneration ?? 0) + 1;
     }
 
     /** Decode a small NPY built from stored bytes with the ordinary decoder. */
@@ -277,6 +277,7 @@ export class NpyProcessor {
       const metadata = this.metadata || {};
       const decodedStats = this._decodedStats;
       return { width: raw.width, height: raw.height, restore: () => {
+          this._clearScene();
           this._lastRaw = raw;
           this.metadata = metadata;
           this._decodedStats = decodedStats;
