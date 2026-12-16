@@ -201,12 +201,19 @@ fn plan_composite<S: PsdBytes + ?Sized>(
     }
     let listed = list.len();
     let height_rows = height as usize;
-    let mut lengths = Vec::with_capacity(listed * height_rows);
+    // Every listed row takes at least one stored byte (a raw row holds the
+    // width, a PackBits row its table entry), so a header claiming more rows
+    // than bytes remain is damaged: refuse before allocating for them.
+    let row_entries = listed
+        .checked_mul(height_rows)
+        .filter(|&entries| entries <= data.len().saturating_sub(reader.offset))
+        .ok_or_else(|| DecodeError::new("PSD: composite rows extend past the file"))?;
+    let mut lengths = Vec::with_capacity(row_entries);
     if compression == 1 {
         // One read for the whole table: each read may be a copy across the
         // JavaScript boundary.
         let entry = if large { 4 } else { 2 };
-        let table_bytes = (listed * height_rows)
+        let table_bytes = row_entries
             .checked_mul(entry)
             .ok_or_else(|| DecodeError::new("PSD: truncated file"))?;
         let table = reader.bytes(table_bytes)?;
@@ -218,7 +225,10 @@ fn plan_composite<S: PsdBytes + ?Sized>(
             lengths.extend(entries.iter().map(|b| u32::from(u16::from_be_bytes(*b))));
         }
     } else {
-        lengths.resize(listed * height_rows, width * u32::from(depth / 8));
+        let row_bytes = width
+            .checked_mul(u32::from(depth / 8))
+            .ok_or_else(|| DecodeError::new("PSD: composite rows extend past the file"))?;
+        lengths.resize(row_entries, row_bytes);
     }
     // Only list entries 0-3 aimed at bytes 0-3 are decoded, and those form a
     // prefix of the list (targets rise by at least one per entry).
@@ -493,13 +503,30 @@ pub(crate) fn decode_psd_composite_rows(
                 .ok_or_else(|| DecodeError::new("PSD rows: blob is shorter than its counts"))?;
         }
     }
+    // A raw row holds exactly the width and each stored PackBits byte
+    // writes at most 128 (a run cut off by the row's end reads zeros), so a
+    // row too short to fill the width is damaged: refuse before allocating
+    // for the image.
+    let shortest = if compression == 1 {
+        width.div_ceil(128)
+    } else {
+        width
+    };
+    let image_bytes = width
+        .checked_mul(rows)
+        .and_then(|pixels| pixels.checked_mul(4));
+    if counts.iter().any(|&count| (count as usize) < shortest) || image_bytes.is_none() {
+        return Err(DecodeError::new(
+            "PSD rows: a row does not fill the image width",
+        ));
+    }
     // Planes no channel lands in keep ag-psd's starting value: opaque black.
     // Each plane has `BLOCK` bytes of slack after the row for `unpack_bits`'
     // whole-block writes.
     let stride = width + BLOCK;
     let mut planes = vec![0u8; stride * 4];
     planes[3 * stride..].fill(255);
-    let mut out = vec![0u8; width * rows * 4];
+    let mut out = vec![0u8; image_bytes.unwrap_or_default()];
     for (y, row) in out.chunks_exact_mut(width * 4).enumerate() {
         for (channel, cursor) in cursors.iter_mut().enumerate().take(channels) {
             let count = counts[channel * rows + y] as usize;
@@ -797,6 +824,37 @@ mod tests {
         let mut short = deep_document(9, &[plane(0), plane(1), plane(2)], true);
         short.truncate(short.len() - 1);
         assert!(decode_psd_composite(&short).is_err());
+    }
+
+    /// Damaged headers claiming far more rows or a far wider image than the
+    /// file holds are refused before anything is allocated for them.
+    #[test]
+    fn oversized_headers_fail_without_allocating() {
+        let header = |channels: u16, height: u32, width: u32, compression: u16| {
+            let mut file = b"8BPS".to_vec();
+            file.extend(1u16.to_be_bytes());
+            file.extend([0; 6]);
+            file.extend(channels.to_be_bytes());
+            file.extend(height.to_be_bytes());
+            file.extend(width.to_be_bytes());
+            file.extend(8u16.to_be_bytes());
+            file.extend(3u16.to_be_bytes());
+            file.extend([0; 12]);
+            file.extend(compression.to_be_bytes());
+            // One PackBits table entry of 2 bytes per row, then the rows.
+            file.extend([0, 2, 0, 2, 0, 2, 129, 7, 129, 7, 129, 7]);
+            file
+        };
+        for compression in [0, 1] {
+            let error = decode_psd_composite(&header(u16::MAX, u32::MAX, 3, compression));
+            assert!(error.is_err());
+        }
+        let Err(error) = decode_psd_composite(&header(3, 1, u32::MAX, 1)) else {
+            panic!("a 2-byte row cannot fill 4 billion pixels");
+        };
+        assert!(error.to_string().contains("does not fill"), "{error}");
+        let error = decode_psd_composite(&header(3, 1, u32::MAX, 0));
+        assert!(error.is_err());
     }
 
     #[test]
