@@ -72,7 +72,7 @@ enum CompressedCodec {
     JpegExtended,
     /// 1.2.840.10008.1.2.5 — PackBits per byte plane, decoded below.
     RleLossless,
-    /// 1.2.840.10008.1.2.4.90 / .91
+    /// 1.2.840.10008.1.2.4.90 / .91, and HTJ2K .201 / .202 / .203
     Jpeg2000,
     /// 1.2.840.10008.1.2.4.80 / .81
     JpegLs,
@@ -323,7 +323,13 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
                 little: true,
                 compressed: Some(CompressedCodec::JpegLs),
             },
-            "1.2.840.10008.1.2.4.90" | "1.2.840.10008.1.2.4.91" => Encoding {
+            // JPEG 2000, and High-Throughput JPEG 2000 (lossless, lossless
+            // RPCL and lossy): the same codestream with HT code blocks.
+            "1.2.840.10008.1.2.4.90"
+            | "1.2.840.10008.1.2.4.91"
+            | "1.2.840.10008.1.2.4.201"
+            | "1.2.840.10008.1.2.4.202"
+            | "1.2.840.10008.1.2.4.203" => Encoding {
                 explicit: true,
                 little: true,
                 compressed: Some(CompressedCodec::Jpeg2000),
