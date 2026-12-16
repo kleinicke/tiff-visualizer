@@ -136,6 +136,9 @@ struct Entry {
     unlimited_first: bool,
     dtype: DType,
     attrs: HashMap<String, H5Attr>,
+    /// No fill value is defined on the dataset: netCDF-C's "no fill" mode,
+    /// in which bytes have no default fill.
+    no_fill: bool,
 }
 
 impl Entry {
@@ -183,6 +186,7 @@ fn walk(file: &File, group: &str, out: &mut Vec<Entry>, depth: usize) -> Result<
             unlimited_first,
             dtype,
             attrs: dataset.attrs().unwrap_or_default(),
+            no_fill: !matches!(dataset.fill_value::<f64>(), Ok(Some(_))),
         });
     }
     for name in handle.groups().map_err(h5_error)? {
@@ -312,6 +316,7 @@ pub(super) fn open(data: &[u8]) -> Result<(Vec<Dimension>, Vec<Variable>, Source
             var_type,
             vsize: 0,
             begin: 0.0,
+            no_fill: entry.no_fill,
         });
         paths.push(entry.path.clone());
         shapes.push(

@@ -136,6 +136,7 @@ fn attr_numbers(attrs: &[(String, AttrValue)], key: &str) -> Vec<f64> {
 /// samples never written when a variable has no `_FillValue`.
 fn default_fill(var_type: u32) -> Option<f64> {
     Some(match var_type {
+        1 => -127.0,
         3 => -32767.0,
         4 => -2_147_483_647.0,
         5 => f64::from(9.969_21e36_f32),
@@ -143,8 +144,8 @@ fn default_fill(var_type: u32) -> Option<f64> {
         8 => 65535.0,
         9 => 4_294_967_295.0,
         10 => -9_223_372_036_854_775_806.0,
+        7 => 255.0,
         11 => 18_446_744_073_709_551_614.0,
-        // Bytes have no default fill mask, as in netCDF4-python.
         _ => return None,
     })
 }
@@ -181,7 +182,10 @@ impl Masking {
             _ => v,
         };
         let mut fills = attr_numbers(attrs, "_FillValue");
-        if fills.is_empty() {
+        // netCDF4-python masks the default fill unless the variable is in
+        // "no fill" mode and holds bytes, which then have no default fill.
+        let byte = matches!(variable.var_type, 1 | 7);
+        if fills.is_empty() && !(variable.no_fill && byte) {
             fills.extend(default_fill(variable.var_type));
         }
         fills.extend(attr_numbers(attrs, "missing_value"));
@@ -230,6 +234,9 @@ struct Variable {
     #[allow(dead_code)]
     vsize: u32,
     begin: f64,
+    /// netCDF-C's "no fill" mode: a NetCDF-4 variable without a fill value.
+    /// Classic files keep no such flag, so theirs is always `false`.
+    no_fill: bool,
 }
 
 struct Reader<'a> {
@@ -1065,6 +1072,7 @@ pub(crate) fn decode_netcdf_impl(
             var_type,
             vsize,
             begin,
+            no_fill: false,
         });
     }
 
@@ -1817,12 +1825,24 @@ mod tests {
             var_type,
             vsize: 0,
             begin: 0.0,
+            no_fill: false,
         };
-        // Default fill without `_FillValue`, but not for bytes.
+        // Default fill without `_FillValue`.
         let float = Masking::of(&variable(5, vec![]));
         assert_eq!(float.read(f64::from(9.969_21e36_f32)), None);
         assert_eq!(float.read(1.5), Some(1.5));
-        assert_eq!(Masking::of(&variable(1, vec![])).read(-127.0), Some(-127.0));
+        // Bytes too, unless the variable is in "no fill" mode (a NetCDF-4
+        // variable without a fill value); other types keep theirs there.
+        assert_eq!(Masking::of(&variable(1, vec![])).read(-127.0), None);
+        assert_eq!(Masking::of(&variable(7, vec![])).read(255.0), None);
+        let no_fill = |var_type: u32| {
+            let mut v = variable(var_type, vec![]);
+            v.no_fill = true;
+            Masking::of(&v)
+        };
+        assert_eq!(no_fill(1).read(-127.0), Some(-127.0));
+        assert_eq!(no_fill(7).read(255.0), Some(255.0));
+        assert_eq!(no_fill(3).read(-32767.0), None);
         // An explicit `_FillValue` replaces the default.
         let filled = Masking::of(&variable(3, vec![("_FillValue", AttrValue::Num(0.0))]));
         assert_eq!(filled.read(-32767.0), Some(-32767.0));
@@ -1945,6 +1965,7 @@ mod tests {
                         var_type,
                         vsize: per_record as u32,
                         begin: 16.0,
+                        no_fill: false,
                     };
                     let rs = record_size_for(&variable, dims);
                     let refs: Vec<&Dimension> = dims.iter().collect();
@@ -2158,6 +2179,7 @@ mod tests {
                             var_type,
                             vsize: (5 * sz) as u32,
                             begin: 16.0,
+                            no_fill: false,
                         };
                         let full = data.len();
                         for len in [full, full - total / 2 - 3] {
@@ -2170,6 +2192,7 @@ mod tests {
                                 var_type,
                                 vsize: (5 * sz) as u32,
                                 begin: 16.0,
+                                no_fill: false,
                             };
                             let one_dims = &dims[..1];
                             if let Some(column) =
