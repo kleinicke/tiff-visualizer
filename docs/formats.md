@@ -142,8 +142,10 @@ applies to the stored values. 1-bit pages are the exception and read as 0 (black
 Standalone `.jxr`, `.wdp` and `.hdp` files, decoded by the same Rust codec that
 handles JPEG XR inside TIFF ([crates/jpegxr](../crates/jpegxr), a vendored
 translation of Microsoft's JXRLib). Grey and RGB(A) at 8, 16 and 32 bits are
-supported, unsigned or IEEE float, so a scene-referred float JPEG XR keeps its
-range and normalizes like an EXR rather than being flattened to 8-bit.
+supported, unsigned or IEEE float (half or single precision), so a
+scene-referred float JPEG XR keeps its range and normalizes like an EXR rather
+than being flattened to 8-bit. Alpha stored as a separate plane in the
+container is decoded with the colour samples.
 
 JPEG XR's packed pixel formats — 5:6:5, 10:10:10, RGBE, the fixed-point layouts
 — are reported by name rather than guessed at; reading one as if it were plain
