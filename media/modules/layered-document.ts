@@ -35,6 +35,11 @@ export interface LayeredDocumentSummary {
 	previewWidth: number;
 	previewHeight: number;
 	layerCount: number;
+	/**
+	 * Layers that will carry pixels once the editable layers are decoded,
+	 * known from the structure alone (PSD/PSB, before their layer decode).
+	 */
+	rasterLayerCount?: number;
 	root: LayerNodeSummary[];
 	warnings: string[];
 	reconstruction?: {

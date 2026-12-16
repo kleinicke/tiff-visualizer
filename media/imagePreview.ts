@@ -1361,6 +1361,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				if (_layerCompositorSelection === 'auto') {
 					void selectAutomaticLayerBackend(true);
 				}
+				// A PSD's layers decode only now; onLayersReady installs them.
+				layeredPreviewProcessor.requestDeferredLayers();
 				if (!installLayeredDocumentLayers()) { syncBaseLayer(); }
 				const stateRevision = ++_layerStateRevision;
 				schedulePreviewThenNative(stateRevision, 60);
@@ -1372,6 +1374,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			scheduleSaveState();
 		},
 	}, { closable: settingsManager.settings.surfaceMode !== 'layers' });
+	layeredPreviewProcessor.layersWanted = () => settingsManager.settings.surfaceMode === 'layers' ||
+		!!_pendingLayerRestore || layerManager.active || layersPanel.isVisible();
 	layeredPreviewProcessor.onLayersReady = () => {
 		if (currentLoadFormat !== 'Layered Document') { return; }
 		updateLayeredPreviewOverlay();
@@ -3564,6 +3568,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 		const metas = _pendingLayerRestore.layers || [];
 		const restoresSourceDocument = metas.some(meta => !!meta.sourceNodeId);
+		if (restoresSourceDocument) { layeredPreviewProcessor.requestDeferredLayers(); }
 		if (restoresSourceDocument && layeredPreviewProcessor.hasDeferredLayersPending() &&
 			!layeredPreviewProcessor._lastRaw?.layerAssets?.length) {
 			return;
@@ -6125,7 +6130,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const label = layeredPreviewOverlay.querySelector<HTMLElement>('.layered-preview-label');
 		if (label) { label.textContent = `${formatNames[raw.formatType]} · ${kindNames[raw.document.previewKind] || raw.document.previewKind} preview`; }
 		const layersButton = layeredPreviewOverlay.querySelector<HTMLButtonElement>('button[data-layer-action]');
-		const editableRasterCount = raw.layerAssets?.filter(asset => asset.kind !== 'group' && !!asset.data).length || 0;
+		// Until a PSD's layers are decoded (on opening Layers), its structure
+		// says how many will carry pixels.
+		const editableRasterCount = raw.layerAssets?.filter(asset => asset.kind !== 'group' && !!asset.data).length ||
+			(layeredPreviewProcessor.hasDeferredLayersPending() ? raw.document.rasterLayerCount ?? 0 : 0);
 		if (layersButton) { layersButton.hidden = editableRasterCount === 0; }
 		const fidelity = layeredPreviewOverlay.querySelector<HTMLElement>('.layered-preview-fidelity');
 		const difference = raw.document.reconstruction?.differentPixelRatio;

@@ -785,8 +785,10 @@ export async function decodePsdCompositeParallel(
 	}
 	timings.push({ name: 'psd-workers', durationMs: performance.now() - started });
 	timings.push({ name: 'psd-slowest-worker', durationMs: slowest });
-	// Each worker held only its own band (an eighth of the image), so unlike
-	// the HDR and TIFF paths the pool is kept rather than retired.
+	// Each worker's heap grew by its band's source copy and RGBA output and
+	// never shrinks; after a large composite, retiring the pool returns that
+	// (the next decode boots it again, which costs less than the decode).
+	if (output.byteLength >= 64 * 1024 * 1024 && pool.retire()) { timings.push({ name: 'strip-pool-retired', durationMs: 0 }); }
 	return { width, height, data: output, workers: ranges.length, timings };
 }
 

@@ -1145,6 +1145,22 @@ function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth:
 	return assets;
 }
 
+/**
+ * The layers `buildPsdAssets` will return with pixels, from a structure read
+ * with `skipLayerImageData`: ag-psd decodes a layer's image only for
+ * non-empty bounds, and adjustments carry none.
+ */
+function countPsdRasterLayers(layers: any[] | undefined): number {
+	if (!Array.isArray(layers)) { return 0; }
+	let count = 0;
+	for (const layer of layers) {
+		if (Array.isArray(layer.children)) { count += countPsdRasterLayers(layer.children); continue; }
+		if (layer.adjustment) { continue; }
+		if (Number(layer.right || 0) > Number(layer.left || 0) && Number(layer.bottom || 0) > Number(layer.top || 0)) { count++; }
+	}
+	return count;
+}
+
 function flattenNodeCount(nodes: LayerNodeSummary[]): number {
 	let count = 0;
 	for (const node of nodes) { count += 1 + flattenNodeCount(node.children || []); }
@@ -1196,6 +1212,7 @@ function decodePsdPreview(
 		previewKind: 'integrated', previewIsAuthoritative: true,
 		previewWidth: psd.width, previewHeight: psd.height,
 		layerCount, root, warnings,
+		...(previewOnly ? { rasterLayerCount: countPsdRasterLayers(psd.children) } : {}),
 	};
 	return {
 		width: psd.width, height: psd.height, channels: 4, bitDepth,

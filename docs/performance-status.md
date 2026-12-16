@@ -31,7 +31,8 @@ after the editor closed and a forced GC. MB, second round:
 | photo_30mp_q90.jpg | 11 | 88 → 88 | 513 → 683 / 542 / 359 | 229 / 218 / 166 |
 | nl_01_depth.exr / .pfm / .npy / .fits | 46–100 | 89 → 165–190 | +80–360 | ~900 / 650 / 160 |
 | nl_01_depth.npz | 100 | 89 → 178 | 352 → 811 / 388 / 357 | 877 / 643 / 157 |
-| eagle_af_5k.psd | 153 | 88 → 215 | 356 → 1217 / 1104 / 654 | 306 / 297 / 159 |
+| eagle_af_5k.psd (before) | 153 | 88 → 215 | 356 → 1217 / 1104 / 654 | 306 / 297 / 159 |
+| eagle_af_5k.psd (after) | 153 | 134 → 312 | 187 → 554–626 / 282–291 / 185–190 | |
 | nl_01_depth_norm_u16.jp2 (before) | 8.6 | 100 → 110 | 317 → **2517** / 890 / 860 | 883 / 643 / 162 |
 | nl_01_depth_norm_u16.jp2 (after) | 8.6 | 140 → 157 | 173 → **838** / 203 / 179 | 883 / 635 / 149 |
 | depth_u16_5120.dcm | 52 | 88 → 190 | 860 → 927 / 607 / 374 | 902 / 646 / 165 |
@@ -63,8 +64,33 @@ VS Code 1.151, ITER=7, A/B/A/B (load 10–12): JPEG 2000 warm 1159 / 1155 →
 916 / 931 ms (decode 1017–1026 → 790–801), cold 1705 → 1264; the TIFF
 controls unchanged (238–240 and 158–168 ms).
 
-Left, by size: the PSD open (+860 MB webview peak, ~300 MB kept after close),
-the GPU float overhead above, and NPZ/PNG16 webview peaks of ~+450 MB.
+The PSD open was next: ~+950 MB webview peak and ~+860 MB settled for a
+5000² 8-bit RGB document. A heap snapshot at settled showed the composite
+(95 MB) and three canvas-sized RGBA layer rasters (3 × 95 MB) in
+`_lastRaw.layerAssets`: after the composite, a deferred `layersOnly` ag-psd
+decode ran over every layer even when the Layers view was never opened. A
+PSD/PSB now parks that decode until Layers opens or a saved layer stack
+restores (`layersWanted` / `requestDeferredLayers`), and reads the file again
+then, since holding the 153 MB source would cost as much. The overlay still
+offers "Open Layers" with the raster-layer count, which the structure parse
+predicts (`rasterLayerCount`, checked against the full decode by
+`test:layered-formats`). The strip pool also retires after a composite of
+64 MB or more, giving back its eight WASM heaps. Same-session VS Code 1.151
+measurement, webview renderer, three opens each (closed = 2 s after closing
+and a forced GC; the rest is freed 10–15 s later in both): peak
+1014–1027 → 554–626 MB, settled 916–921 → 282–291, closed 474–481 → 185–190.
+Pool output hashes are unchanged for `eagle.psd`, `eagle_af_5k.psd` and
+`eagle.layers.psd`; the PSD format-matrix goldens (Playwright and VS Code),
+`psd-color-modes` and `test:psd-composite-pool` pass, and
+`psd-layers-on-demand` checks that no layer decode starts before Layers
+opens. Speed, ITER=9, A/B/A/B/A/B (load 6–9): warm total medians
+458 / 383 / 325 → 349 / 353 / 333 ms, decode 32 / 43 / 40 → 26 / 37 / 36.
+Opening Layers on a large PSD now pays the file read before the layer
+decode (~0.6 s of ag-psd for this file, as before, just later).
+
+Left, by size: the PSD peak itself (source 153 MB, composite 95 MB, the
+pool's per-worker band copies and the 95 MB 2D canvas), the GPU float
+overhead above, and NPZ/PNG16 webview peaks of ~+450 MB.
 
 ## Format survey and JPEG 2000 code-block shares (2026-12-15)
 

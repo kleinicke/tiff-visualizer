@@ -52,8 +52,15 @@ export class LayeredPreviewProcessor {
 	previewMode: 'integrated' | 'reconstructed' = 'integrated';
 	decodeEditableLayers = true;
 	onLayersReady: ((decoded: DecodedLayeredPreview) => void) | null = null;
+	/**
+	 * Whether the viewer shows (or is about to restore) the Layers view. A
+	 * PSD/PSB's layer rasters are decoded only then: each is canvas-sized
+	 * RGBA, three of them for a 5000² document hold 300 MB.
+	 */
+	layersWanted: () => boolean = () => true;
 	private _deferredDecodeToken = 0;
 	private _deferredLayersPromise: Promise<void> | null = null;
+	private _parkedLayerDecode: (() => void) | null = null;
 
 	constructor(settingsManager: any, vscode: VsCodeApi) {
 		this.settingsManager = settingsManager;
@@ -62,6 +69,7 @@ export class LayeredPreviewProcessor {
 
 	async load(src: string, format: LayeredDocumentFormat) {
 		const signal = this.loadSignal;
+		this._parkedLayerDecode = null;
 		const splitLayeredDecode = this.decodeEditableLayers &&
 			(format === 'psd' || format === 'psb' || format === 'ora' || format === 'kra');
 		// The composite of a PSD/PSB decodes on the strip pool; boot it (and the
@@ -100,7 +108,15 @@ export class LayeredPreviewProcessor {
 		this._postFormatInfo(decoded);
 		// A buffer still attached here (the PSD path keeps it) saves reading the
 		// whole document again for its layers.
-		if (splitLayeredDecode && !layersUnavailable) { this._startDeferredLayerDecode(src, format, signal, buffer.byteLength ? buffer : undefined); }
+		if (splitLayeredDecode && !layersUnavailable) {
+			if ((format === 'psd' || format === 'psb') && !this.layersWanted()) {
+				// Read the file again if the Layers view opens; holding the source
+				// until then would cost as much as decoding.
+				this._parkedLayerDecode = () => this._startDeferredLayerDecode(src, format, signal);
+			} else {
+				this._startDeferredLayerDecode(src, format, signal, buffer.byteLength ? buffer : undefined);
+			}
+		}
 		const canvas = document.createElement('canvas');
 		canvas.width = decoded.width;
 		canvas.height = decoded.height;
@@ -300,7 +316,17 @@ export class LayeredPreviewProcessor {
 
 	hasReconstruction(): boolean { return !!this._lastRaw?.reconstructedData; }
 
-	hasDeferredLayersPending(): boolean { return this._deferredLayersPromise !== null; }
+	/** Parked or running: the document's editable layers are still to come. */
+	hasDeferredLayersPending(): boolean { return this._deferredLayersPromise !== null || this._parkedLayerDecode !== null; }
+
+	/** Start the layer decode parked by `load`; false if none is parked. */
+	requestDeferredLayers(): boolean {
+		const start = this._parkedLayerDecode;
+		if (!start) { return false; }
+		this._parkedLayerDecode = null;
+		start();
+		return true;
+	}
 
 	activeData(): LayeredPixelArray {
 		if (!this._lastRaw) { return new Uint8Array(); }
@@ -341,6 +367,7 @@ export class LayeredPreviewProcessor {
 	reset(): void {
 		this._deferredDecodeToken++;
 		this._deferredLayersPromise = null;
+		this._parkedLayerDecode = null;
 		this._lastRaw = null;
 		this.document = null;
 		this.metadata = {};
