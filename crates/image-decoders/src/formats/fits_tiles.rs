@@ -316,8 +316,12 @@ pub(crate) fn rice_decode(
                     nbits += 8;
                     b = next()?;
                 }
-                // A valid stream never holds more zero bits than a value has.
-                if nbits > 31 {
+                // The unary prefix holds `diff >> fs` zero bits, so an outlier
+                // in a low-entropy block runs far past 32 (a ramp's row
+                // start: fs 0 and a jump of 60 takes 119). `b` keeps only the
+                // last byte, so a long run costs nothing; bound it only by
+                // the largest difference a 32-bit pixel can have.
+                if nbits > (1 << 30) {
                     return Err(DecodeError::new("FITS: corrupt Rice tile"));
                 }
                 let nzero = nbits - significant_bits(b);
@@ -628,8 +632,21 @@ pub(crate) fn decode_plane(image: &TiledImage<'_>, plane: &[usize]) -> Result<Pl
             }
             if !quantized {
                 for (i, &v) in ints[skip..].iter().take(plane).enumerate() {
-                    let be = v.to_be_bytes();
-                    place(&mut bytes, i, &be[8 - value_bytes..]);
+                    if float {
+                        // A floating-point image whose tiles hold integers
+                        // without ZSCALE (RICE, HCOMPRESS or PLIO, as astropy
+                        // writes integer-valued data): the integers are the
+                        // values, as cfitsio converts them with scale 1.
+                        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+                        if value_bytes == 4 {
+                            place(&mut bytes, i, &(v as f32).to_be_bytes());
+                        } else {
+                            place(&mut bytes, i, &(v as f64).to_be_bytes());
+                        }
+                    } else {
+                        let be = v.to_be_bytes();
+                        place(&mut bytes, i, &be[8 - value_bytes..]);
+                    }
                 }
                 continue;
             }
