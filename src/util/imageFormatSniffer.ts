@@ -172,7 +172,7 @@ const FORMAT_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
 	ppm: ['ppm'], pgm: ['pgm'], pbm: ['pbm'], pam: ['pam'], bmp: ['bmp'], ico: ['ico'],
 	webp: ['webp'], avif: ['avif'], jxl: ['jxl'], jxr: ['jxr', 'wdp', 'hdp'],
 	jp2: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc'], fits: ['fits', 'fit', 'fts', 'fz'],
-	dicom: ['dcm', 'dicom'], netcdf: ['nc', 'cdf'], czi: ['czi'], nd2: ['nd2'],
+	dicom: ['dcm', 'dicom'], netcdf: ['nc', 'nc4', 'cdf'], czi: ['czi'], nd2: ['nd2'],
 	rgb: ['rgb', 'rgba', 'sgi', 'bw'], lif: ['lif'], ora: ['ora'], kra: ['kra'], psd: ['psd'], psb: ['psb'], xcf: ['xcf'],
 };
 

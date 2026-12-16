@@ -152,6 +152,7 @@ declare module '*/wasm/codec-wasm.js' {
 	export const remote_tiff_ifd: any;
 	export const remote_tiff_index_values: any;
     export const decode_dicom_fast: any;
+    export const decode_netcdf_fast: any;
     export const decode_jpeg2000_fast: any;
     export const decode_jpeg2000_from_parts: any;
     export const jpeg2000_code_block_part: any;

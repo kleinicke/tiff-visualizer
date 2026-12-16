@@ -165,9 +165,12 @@ export async function decodeFitsLocal(buffer: ArrayBuffer, options: Record<strin
 	return decodeFitsWithWasm(wasm.decode_fits_plane, buffer, options, 'main');
 }
 
+/** Classic CDF in the core module; NetCDF-4 (HDF5) retries in the codec module. */
 export async function decodeNetcdfLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
-	const wasm = await requireWasm('NetCDF');
-	return decodeNetcdfWithWasm(wasm.decode_netcdf_fast, buffer, options, 'main');
+	return withCodecFallback('netcdf', buffer, options, async () => {
+		const wasm = await requireWasm('NetCDF');
+		return decodeNetcdfWithWasm(wasm.decode_netcdf_fast, buffer, options, 'main');
+	});
 }
 
 export async function decodeDicomLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {

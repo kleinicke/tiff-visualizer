@@ -57,6 +57,7 @@ heavy-codecs = [
     "codec-lerc",
     "codec-lzma",
     "codec-webp",
+    "codec-hdf5",
 ]
 codec-jpeg2000 = ["dep:dicom-toolkit-jpeg2000"]
 codec-jpegxr = ["dep:jpegxr-wasm"]
@@ -66,6 +67,9 @@ codec-jpegls = ["dep:pure_jpegls", "dep:pure_jpegli"]
 codec-lerc = ["dep:lerc-reader"]
 codec-lzma = ["dep:xz4rust"]
 codec-webp = ["tiff?/webp"]
+# NetCDF-4, which is HDF5 underneath. About 400 KiB gzipped, so it rides in the
+# codec module; a classic CDF file never loads it.
+codec-hdf5 = ["netcdf", "dep:hdf5-pure"]
 
 tiff = ["demosaic", "dep:tiff", "dep:ruzstd", "dep:weezl", "dep:flate2", "dep:zune-inflate", "dep:zune-jpeg", "dep:hayro-ccitt", "dep:png"]
 exr = ["dep:exr", "dep:ruzstd", "dep:zune-inflate"]
@@ -131,6 +135,9 @@ weezl = { version = "0.1.12", optional = true }
 flate2 = { version = "1.1", optional = true }
 zune-jpeg = { version = "0.5", optional = true }
 hayro-ccitt = { version = "0.3", optional = true }
+# Pure-Rust HDF5 reader (no libhdf5), for NetCDF-4. `deflate` uses the same
+# flate2/miniz_oxide the other codecs already link.
+hdf5-pure = { version = "0.48", default-features = false, features = ["std", "deflate"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"

@@ -20,6 +20,10 @@ checks plus parser regression tests:
   no patient, study, institution, or device identifiers.
 - `synthetic-temperature.nc`: classic NetCDF CDF-1 with a 24 x 32 float
   `temperature(latitude, longitude)` variable.
+- `synthetic-temperature-nc4.nc`: NetCDF-4/HDF5 with a deflated, shuffled,
+  chunked `temperature(time, latitude, longitude)` (unlimited `time`, a
+  `_FillValue` hole), a scaled `int16` `pressure`, and `surface/elevation` in
+  a subgroup. Written by `scripts/make-netcdf4-testdata.py` (netCDF4).
 - `synthetic-ct-codec-ref.dcm` and its compressed twins
   (`-deflated`, `-jpeg2000`, `-jpegls`, `-jpeglossless`, `-rle`): the same
   64 x 48 12-bit pixels under six transfer syntaxes, so a decode can be
@@ -54,9 +58,8 @@ Current decoder scope:
   Big Endian Pixel Data, Deflated Explicit VR, and the RLE Lossless, JPEG
   Baseline, JPEG-LS, JPEG 2000, JPEG XL and lossless JPEG encapsulated syntaxes; the
   first frame is displayed for multi-frame files.
-- NetCDF: classic CDF-1/CDF-2; the first numeric variable with at least two
-  dimensions and its first 2D slice are displayed.
+- NetCDF: classic CDF-1/CDF-2/CDF-5 and NetCDF-4/HDF5; the first numeric
+  variable with at least two dimensions and its first 2D slice are displayed.
 
-The remaining DICOM transfer syntaxes (JPEG XR and the video ones) and
-NetCDF-4/HDF5 are deliberately reported as unsupported rather than being
-decoded incorrectly.
+The remaining DICOM transfer syntaxes (JPEG XR and the video ones) are
+deliberately reported as unsupported rather than being decoded incorrectly.

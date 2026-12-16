@@ -1455,7 +1455,7 @@ function listScientificCases() {
 		options: {},
 		external: false,
 		expectError: true,
-		label: 'NetCDF HDF5 signature reported as unsupported',
+		label: 'NetCDF-4/HDF5 signature asks for the codec module',
 	});
 
 	cases.push({

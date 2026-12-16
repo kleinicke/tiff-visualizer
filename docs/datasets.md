@@ -146,7 +146,7 @@ so only the first plane of a file pays the read cost.
 
 ## NetCDF
 
-Classic (v3) NetCDF. Select a numeric **variable**, then move through its
+Classic (v3) NetCDF and NetCDF-4 (HDF5). Select a numeric **variable**, then move through its
 non-spatial dimensions.
 
 - Regular X/Y arrays render as rasters.
@@ -154,7 +154,8 @@ non-spatial dimensions.
   equirectangular mesh view — unstructured climate model output does not fit a
   raster grid, so it is drawn as the polygons it actually is.
 
-NetCDF-4 / HDF5 containers are not supported.
+NetCDF-4 files open through a pure-Rust HDF5 reader in the codec module,
+which loads only for them. Variables in groups appear as `group/name`.
 
 ## FITS
 

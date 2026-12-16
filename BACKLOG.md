@@ -146,6 +146,10 @@ stored in a different member file.
       remaining DICOM transfer syntaxes (JPEG Lossless, JPEG-LS, JPEG 2000, and
       video) remain part of the heavier codec/container follow-up described
       below.
+- [x] NetCDF-4/HDF5 through the pure-Rust `hdf5-pure` reader in the codec
+      module (core opens report `[external-codec:HDF5]`). Groups flatten to
+      `group/name`; plain HDF5 gets `phony_dim_N`. Open: HDF5 2.0 layout v5,
+      compound/string/enum variables, an `.h5` editor association.
 - [x] DICOM folder datasets: an **Open Folder as DICOM Dataset** command detects
       extensionless objects by content, ignores non-image objects, deduplicates SOP
       instances, groups Series Instance UIDs, spatially orders slices from image
