@@ -76,6 +76,42 @@ half-transparent no-value colours (192 of 192 equal). Warm medians, four
 opens each in alternating sessions: open total 250/234 → 226/219 ms, render
 32/31 → 29/30 ms; range/colormap steps unchanged (4–9 ms, auto range 54–57).
 
+The WebGL2 layer compositor had the same waste. In VS Code 1.151 on this Mac
+the Layers view picks WebGPU, so the WebGL2 compositor runs only where WebGPU
+is unavailable (measured by hiding `navigator.gpu`, which is the real fallback)
+or when chosen under Rendering diagnostics. With eagle_af_5k.psd (5000², three
+layers) it allocated 23 RGBA8 textures, 1263 MB before mip chains: ten
+5000² composite surfaces, three 4999² layer textures and ten 768² preview
+surfaces, all through `texImage2D(null)`, plus the `premultipliedAlpha: false`
+back buffer. Textures now use `texStorage2D` with one level. The context is
+premultiplied: the display pass draws into the spare surface of the
+final composite's ping-pong pair (a dedicated RGBA8 frame only for float
+compositions) and a second pass premultiplies it onto the canvas. `vmmap`:
+IOAccelerator (graphics) 2.0 → 1.5 GB. GPU process over its base, nine opens
+each in alternating sessions, MB (median):
+
+| eagle_af_5k.psd, WebGL2 compositor | before | after |
+| --- | ---: | ---: |
+| Peak while the Layers view opens | 2848 | 1890 |
+| Peak during layer toggles | 2606 | 2051 |
+| Settled | 2372 | 1810 |
+| After nine layer toggles | 2365 | 1803 |
+| Closed | 99 | 98 |
+
+Identical output: the visible canvas hash after opening and each of nine
+steps (hide/show, opacity 50 and 30, multiply, screen, back to normal) was
+the same in all 18 sessions, and in Chromium (ANGLE Metal and SwiftShader,
+each version in its own browser) 53 of 53 cases matched for every byte
+alpha/colour pair, opacity, all 16 blend modes over translucent and opaque
+bases, masks, groups and clipping, float, uint16 and colormapped layers, and
+preview scales, read through the 2D canvas, the histogram downscale and
+`createImageBitmap`. Export uses the CPU compositor and is not affected.
+Warm medians (wall / compositor total, ms): opening Layers 319/107 → 299/90,
+hide/show 111/96 → 110/92, opacity 67/44 → 45/35, blend modes 115/95 →
+115/91. With WebGPU, which VS Code picks by default, the same file takes the
+GPU process from ~220 MB to 2.3 GB while the Layers view is open; that
+compositor (`webgpu-layer-compositor.ts`) has not been examined yet.
+
 JPEG 2000 was the worst peak by far: 2.2 GB over base for an 8.6 MB file,
 and ~550 MB kept after closing. Both came from WASM heaps, which never shrink:
 

@@ -63,6 +63,7 @@ export class WebGL2LayerCompositor {
 	private adjustmentProgram: WebGLProgram | null = null;
 	private displayProgram: WebGLProgram | null = null;
 	private reductionProgram: WebGLProgram | null = null;
+	private premultiplyProgram: WebGLProgram | null = null;
 	private vao: WebGLVertexArrayObject | null = null;
 	private outputTextures: WebGLTexture[] | null = null;
 	private framebuffers: WebGLFramebuffer[] | null = null;
@@ -87,6 +88,8 @@ export class WebGL2LayerCompositor {
 	private reductionTextures: WebGLTexture[] = [];
 	private reductionFramebuffers: WebGLFramebuffer[] = [];
 	private reductionSize = '';
+	/** Unpremultiplied RGBA8 display output of a float composition (see `drawDisplay`). */
+	private displayFrame: { texture: WebGLTexture; framebuffer: WebGLFramebuffer; width: number; height: number } | null = null;
 	private failed = false;
 	private logger: (message: string) => void = message => console.warn(message);
 
@@ -382,6 +385,7 @@ export class WebGL2LayerCompositor {
 			if (this.adjustmentProgram) { gl.deleteProgram(this.adjustmentProgram); }
 			if (this.displayProgram) { gl.deleteProgram(this.displayProgram); }
 			if (this.reductionProgram) { gl.deleteProgram(this.reductionProgram); }
+			if (this.premultiplyProgram) { gl.deleteProgram(this.premultiplyProgram); }
 			if (this.vao) { gl.deleteVertexArray(this.vao); }
 		}
 		this.canvas = null;
@@ -390,6 +394,7 @@ export class WebGL2LayerCompositor {
 		this.adjustmentProgram = null;
 		this.displayProgram = null;
 		this.reductionProgram = null;
+		this.premultiplyProgram = null;
 		this.vao = null;
 		this.outputTextures = null;
 		this.framebuffers = null;
@@ -414,6 +419,7 @@ export class WebGL2LayerCompositor {
 		this.reductionTextures = [];
 		this.reductionFramebuffers = [];
 		this.reductionSize = '';
+		this.displayFrame = null;
 	}
 
 	private isSupportedPixels(data: ArrayLike<number>): data is SupportedPixels {
@@ -428,20 +434,26 @@ export class WebGL2LayerCompositor {
 	}
 
 	private ensureContext(width: number, height: number): boolean {
-		if (this.gl && this.canvas && this.blendProgram && this.adjustmentProgram && this.displayProgram && this.reductionProgram && this.vao) {
+		if (this.gl && this.canvas && this.blendProgram && this.adjustmentProgram && this.displayProgram && this.reductionProgram
+			&& this.premultiplyProgram && this.vao) {
 			if (this.canvas.width !== width) { this.canvas.width = width; }
 			if (this.canvas.height !== height) { this.canvas.height = height; }
 			return true;
 		}
 		const canvas = document.createElement('canvas');
 		canvas.width = width; canvas.height = height;
+		// Premultiplied: with unpremultiplied alpha Chromium keeps the drawing
+		// buffer in a texture of its own besides the shared buffers it copies
+		// from, one more document-sized texture (100 MB at 5000x5000) for as long
+		// as the compositor lives. `drawDisplay` premultiplies the colours
+		// exactly as Chromium did, so copies of the canvas hold the same bytes.
 		const gl = canvas.getContext('webgl2', {
 			alpha: true,
 			antialias: false,
 			depth: false,
 			stencil: false,
 			preserveDrawingBuffer: true,
-			premultipliedAlpha: false,
+			premultipliedAlpha: true,
 		});
 		if (!gl || !gl.getExtension('EXT_color_buffer_float')) {
 			this.failed = true;
@@ -451,9 +463,10 @@ export class WebGL2LayerCompositor {
 		const adjustmentProgram = this.createProgram(gl, ADJUSTMENT_FRAGMENT_SHADER);
 		const displayProgram = this.createProgram(gl, DISPLAY_FRAGMENT_SHADER);
 		const reductionProgram = this.createProgram(gl, REDUCTION_FRAGMENT_SHADER);
+		const premultiplyProgram = this.createProgram(gl, PREMULTIPLY_FRAGMENT_SHADER);
 		const vao = gl.createVertexArray();
 		const vertexBuffer = gl.createBuffer();
-		if (!blendProgram || !adjustmentProgram || !displayProgram || !reductionProgram || !vao || !vertexBuffer) {
+		if (!blendProgram || !adjustmentProgram || !displayProgram || !reductionProgram || !premultiplyProgram || !vao || !vertexBuffer) {
 			this.failed = true;
 			return false;
 		}
@@ -472,6 +485,7 @@ export class WebGL2LayerCompositor {
 		this.adjustmentProgram = adjustmentProgram;
 		this.displayProgram = displayProgram;
 		this.reductionProgram = reductionProgram;
+		this.premultiplyProgram = premultiplyProgram;
 		this.vao = vao;
 		this.dummyFloat = this.createDummyTexture(gl, gl.R8, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array([0]));
 		this.dummyUint = this.createDummyTexture(gl, gl.R8UI, gl.RED_INTEGER, gl.UNSIGNED_BYTE, new Uint8Array([0]));
@@ -513,17 +527,10 @@ export class WebGL2LayerCompositor {
 			this.configureTexture();
 			// Half-float intermediates round scientific arithmetic before display.
 			// Keep full float precision through compositing and parity validation.
-			gl.texImage2D(
-				gl.TEXTURE_2D,
-				0,
-				usesFloat ? gl.RGBA32F : gl.RGBA8,
-				width,
-				height,
-				0,
-				gl.RGBA,
-				usesFloat ? gl.FLOAT : gl.UNSIGNED_BYTE,
-				null,
-			);
+			// One-level immutable storage: a texImage2D(null) texture may later
+			// get more levels, so ANGLE on Metal allocated (and zero-filled) the
+			// whole mip chain for it, a third more than the surface.
+			gl.texStorage2D(gl.TEXTURE_2D, 1, usesFloat ? gl.RGBA32F : gl.RGBA8, width, height);
 			gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
 			gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
 			if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
@@ -582,8 +589,9 @@ export class WebGL2LayerCompositor {
 		}
 		const upload = data instanceof Float64Array ? Float32Array.from(data) : data;
 		// Allocate, then fill: 2-2.6x faster than texImage2D with data (see
-		// WebGL2FloatRenderer._uploadTextureIfNeeded).
-		gl.texImage2D(gl.TEXTURE_2D, 0, internal, width, height, 0, format, type, null);
+		// WebGL2FloatRenderer._uploadTextureIfNeeded). Immutable single-level
+		// storage, like the composite surfaces: no mip chain.
+		gl.texStorage2D(gl.TEXTURE_2D, 1, internal, width, height);
 		gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, format, type, upload as any);
 		const error = gl.getError();
 		if (error !== gl.NO_ERROR) { throw new Error(`Layer texture upload failed (${error})`); }
@@ -738,11 +746,7 @@ export class WebGL2LayerCompositor {
 			if (!texture || !framebuffer) { throw new Error('Could not allocate retained GPU layer surface'); }
 			this.ownedTextures.add(texture); this.cachedFramebuffers.add(framebuffer);
 			gl.bindTexture(gl.TEXTURE_2D, texture); this.configureTexture();
-			gl.texImage2D(
-				gl.TEXTURE_2D, 0, this.outputUsesFloat ? gl.RGBA32F : gl.RGBA8,
-				this.outputWidth, this.outputHeight, 0, gl.RGBA,
-				this.outputUsesFloat ? gl.FLOAT : gl.UNSIGNED_BYTE, null,
-			);
+			gl.texStorage2D(gl.TEXTURE_2D, 1, this.outputUsesFloat ? gl.RGBA32F : gl.RGBA8, this.outputWidth, this.outputHeight);
 			gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
 			gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
 			if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
@@ -1158,7 +1162,7 @@ export class WebGL2LayerCompositor {
 			if (!texture || !framebuffer) { throw new Error('Could not allocate auto-normalization reduction surface'); }
 			this.ownedTextures.add(texture); this.cachedFramebuffers.add(framebuffer);
 			gl.bindTexture(gl.TEXTURE_2D, texture); this.configureTexture();
-			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, currentWidth, currentHeight, 0, gl.RG, gl.FLOAT, null);
+			gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32F, currentWidth, currentHeight);
 			gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
 			gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
 			if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
@@ -1215,7 +1219,13 @@ export class WebGL2LayerCompositor {
 		this.uploadColormap(colormapName);
 		const rgb24 = settings.rgbAs24BitGrayscale === true &&
 			layers.some(layer => layer.visible !== false && (layer.opacity ?? 1) > 0 && !!layer.data && layer.channels >= 3);
-		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+		// The display colours are unpremultiplied. They go to an RGBA8 frame
+		// first, so they are rounded to bytes as the canvas rounded them, and a
+		// second pass premultiplies them into the premultiplied canvas the way
+		// Chromium premultiplied an unpremultiplied one: round(c * a / 255) is
+		// never a .5 tie, so the copied bytes are the same.
+		const frame = this.ensureDisplayFrame(surface);
+		gl.bindFramebuffer(gl.FRAMEBUFFER, frame.framebuffer);
 		gl.viewport(0, 0, this.outputWidth, this.outputHeight);
 		gl.useProgram(program);
 		gl.bindVertexArray(this.vao);
@@ -1237,6 +1247,50 @@ export class WebGL2LayerCompositor {
 		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24InverseRange'), rgb24Max > (settings.normalization?.min ?? 0)
 			? 1 / (rgb24Max - (settings.normalization?.min ?? 0)) : 0);
 		gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+		const premultiply = this.premultiplyProgram as WebGLProgram;
+		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+		gl.useProgram(premultiply);
+		this.bindTexture(premultiply, 'u_frame', 0, frame.texture);
+		gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+	}
+
+	/**
+	 * Where the display pass writes its unpremultiplied bytes. A byte
+	 * composition uses the other surface of its ping-pong pair, which holds
+	 * nothing once the composite is final (the next composition clears or
+	 * overwrites every surface it reads). A float composition needs bytes, so
+	 * it gets a frame of its own.
+	 */
+	private ensureDisplayFrame(surface: number): { texture: WebGLTexture; framebuffer: WebGLFramebuffer } {
+		const gl = this.gl as WebGL2RenderingContext;
+		if (!this.outputUsesFloat) {
+			this.releaseDisplayFrame();
+			const spare = surface ^ 1;
+			return { texture: (this.outputTextures as WebGLTexture[])[spare], framebuffer: (this.framebuffers as WebGLFramebuffer[])[spare] };
+		}
+		const width = this.outputWidth, height = this.outputHeight;
+		if (this.displayFrame && this.displayFrame.width === width && this.displayFrame.height === height) { return this.displayFrame; }
+		this.releaseDisplayFrame();
+		const texture = gl.createTexture(), framebuffer = gl.createFramebuffer();
+		if (!texture || !framebuffer) { throw new Error('Could not allocate the GPU display frame'); }
+		this.ownedTextures.add(texture); this.cachedFramebuffers.add(framebuffer);
+		gl.bindTexture(gl.TEXTURE_2D, texture); this.configureTexture();
+		gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
+		gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+		gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+		if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+			throw new Error('GPU display frame framebuffer is incomplete');
+		}
+		this.displayFrame = { texture, framebuffer, width, height };
+		return this.displayFrame;
+	}
+
+	private releaseDisplayFrame(): void {
+		if (!this.displayFrame) { return; }
+		const gl = this.gl as WebGL2RenderingContext;
+		gl.deleteTexture(this.displayFrame.texture); this.ownedTextures.delete(this.displayFrame.texture);
+		gl.deleteFramebuffer(this.displayFrame.framebuffer); this.cachedFramebuffers.delete(this.displayFrame.framebuffer);
+		this.displayFrame = null;
 	}
 
 	private bindTexture(program: WebGLProgram, uniform: string, unit: number, texture: WebGLTexture): void {
@@ -1678,6 +1732,15 @@ void main() {
 		return;
 	}
 	outColor = vec4(clamp(normalized, 0.0, 1.0), value.a);
+}`;
+
+const PREMULTIPLY_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+uniform sampler2D u_frame;
+out vec4 outColor;
+void main() {
+	vec4 color = texelFetch(u_frame, ivec2(gl_FragCoord.xy), 0);
+	outColor = vec4(color.rgb * color.a, color.a);
 }`;
 
 const REDUCTION_FRAGMENT_SHADER = `#version 300 es
