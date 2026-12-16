@@ -158,7 +158,9 @@ test('an HTJ2K EXR reads exactly as its uncompressed twin', async ({ page, brows
     const select = viewer.locator('.dataset-overlay').locator('label', { hasText: /^Channels\b/ }).locator('select');
     await expect(select.locator('option')).toHaveText(['RGBA', 'N', 'depth.Z']);
     const rows = [];
-    for (const label of ['N', 'depth.Z', 'RGBA']) {
+    // Every switch changes the channel count (1, 4, 1), so the poll below
+    // waits for the new group; two 1-channel groups in a row could read the old one.
+    for (const label of ['N', 'RGBA', 'depth.Z']) {
       await select.selectOption({ label });
       await expect.poll(async () => (await automation(viewer, 'inspect'))?.channels, { timeout: 20_000 })
         .toBe(label === 'RGBA' ? 4 : 1);
