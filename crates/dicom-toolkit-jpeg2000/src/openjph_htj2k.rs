@@ -4,14 +4,12 @@ use alloc::vec::Vec;
 #[cfg(feature = "openjph-htj2k")]
 use openjph_core::codestream::Codestream;
 #[cfg(feature = "openjph-htj2k")]
-use openjph_core::file::{MemInfile, MemOutfile};
+use openjph_core::file::MemOutfile;
 #[cfg(feature = "openjph-htj2k")]
 use openjph_core::types::{Point, Size};
 
 #[cfg(feature = "openjph-htj2k")]
 use crate::j2c::encode::EncodeOptions;
-#[cfg(feature = "openjph-htj2k")]
-use crate::RawBitmap;
 
 #[cfg(feature = "openjph-htj2k")]
 pub(crate) fn encode(
@@ -85,70 +83,6 @@ pub(crate) fn encode(
 }
 
 #[cfg(feature = "openjph-htj2k")]
-pub(crate) fn decode_native(
-    codestream: &[u8],
-    width: u32,
-    height: u32,
-    bit_depth: u8,
-    num_components: u8,
-    skipped_resolution_levels: u8,
-) -> Result<RawBitmap, &'static str> {
-    let mut infile = MemInfile::new(codestream);
-    let mut cs = Codestream::new();
-    cs.read_headers(&mut infile)
-        .map_err(|_| "OpenJPH HTJ2K header read failed")?;
-
-    let signed = cs.access_siz().is_signed(0);
-    let actual_components = cs.access_siz().get_num_components() as u8;
-    let actual_bit_depth = cs.access_siz().get_bit_depth(0) as u8;
-    if actual_components != num_components || actual_bit_depth != bit_depth {
-        return Err("OpenJPH HTJ2K metadata mismatch");
-    }
-
-    if skipped_resolution_levels != 0 {
-        cs.restrict_input_resolution(
-            u32::from(skipped_resolution_levels),
-            u32::from(skipped_resolution_levels),
-        );
-    }
-    cs.create(&mut infile)
-        .map_err(|_| "OpenJPH HTJ2K codestream decode failed")?;
-
-    let width_usize = width as usize;
-    let height_usize = height as usize;
-    let num_components_usize = usize::from(num_components);
-    let bytes_per_sample = if bit_depth <= 8 { 1 } else { 2 };
-    let mut data =
-        Vec::with_capacity(width_usize * height_usize * num_components_usize * bytes_per_sample);
-
-    for _ in 0..height_usize {
-        let mut component_lines = Vec::with_capacity(num_components_usize);
-        for comp_idx in 0..u32::from(num_components) {
-            let line = cs.pull(comp_idx).ok_or("OpenJPH HTJ2K line pull failed")?;
-            if line.len() != width_usize {
-                return Err("OpenJPH HTJ2K decoded line width mismatch");
-            }
-            component_lines.push(line);
-        }
-
-        for x in 0..width_usize {
-            for line in &component_lines {
-                append_output_sample(&mut data, line[x], bit_depth, signed);
-            }
-        }
-    }
-
-    Ok(RawBitmap {
-        data,
-        width,
-        height,
-        bit_depth,
-        num_components,
-        bytes_per_sample: bytes_per_sample as u8,
-    })
-}
-
-#[cfg(feature = "openjph-htj2k")]
 fn decode_input_sample(
     pixels: &[u8],
     sample_index: usize,
@@ -182,28 +116,6 @@ fn decode_input_sample(
         } else {
             masked as i32
         })
-    }
-}
-
-#[cfg(feature = "openjph-htj2k")]
-fn append_output_sample(out: &mut Vec<u8>, sample: i32, bit_depth: u8, signed: bool) {
-    if signed {
-        let min = -(1i32 << (u32::from(bit_depth) - 1));
-        let max = (1i32 << (u32::from(bit_depth) - 1)) - 1;
-        let sample = sample.clamp(min, max);
-        if bit_depth <= 8 {
-            out.push(sample as i8 as u8);
-        } else {
-            out.extend_from_slice(&(sample as i16).to_le_bytes());
-        }
-    } else {
-        let max = bit_mask(bit_depth) as i32;
-        let sample = sample.clamp(0, max);
-        if bit_depth <= 8 {
-            out.push(sample as u8);
-        } else {
-            out.extend_from_slice(&(sample as u16).to_le_bytes());
-        }
     }
 }
 
