@@ -100,6 +100,8 @@ export class WebGPULayerCompositor {
 	private objectIds = new WeakMap<object, number>();
 	private nextObjectId = 1;
 	private generation = 0;
+	/** The current device's first uncaptured error: the cause of later follow-on errors. */
+	private firstDeviceError: string | null = null;
 	private logger: (message: string) => void = message => console.warn(message);
 
 	setLogger(logger: (message: string) => void): void { this.logger = logger; }
@@ -383,7 +385,12 @@ export class WebGPULayerCompositor {
 			const memoryError = await this.device.popErrorScope();
 			const gpuError = validationError || memoryError;
 			if (gpuError) {
-				throw new Error(`WebGPU render failed: ${gpuError.message || gpuError}`);
+				// A scope holds its first error, which is often a follow-on such
+				// as "[Invalid Texture] is invalid due to a previous error". An
+				// earlier device error or loss names the cause; report it first.
+				const scoped = String(gpuError.message || gpuError);
+				throw new Error(`WebGPU render failed: ${this.firstDeviceError && this.firstDeviceError !== scoped
+					? `${this.firstDeviceError} (then: ${scoped})` : scoped}`);
 			}
 			const validationStarted = performance.now();
 			if (validation) { await this.validateSamples(validation, layers, documentWidth, documentHeight); }
@@ -431,6 +438,7 @@ export class WebGPULayerCompositor {
 		this.colormapName = 'none';
 		try { this.device?.destroy(); } catch { /* optional */ }
 		this.device = null;
+		this.firstDeviceError = null;
 		this.adapter = null;
 		this.context = null;
 		this.canvas = null;
@@ -481,12 +489,16 @@ export class WebGPULayerCompositor {
 				// callback may arrive after a replacement device was created and
 				// must never dispose that new backend instance.
 				if (this.device !== device) { return; }
-				this.logger(`[LayerCompositor] WebGPU device lost: ${info?.message || info?.reason || 'unknown reason'}`);
+				const reason = info?.message || info?.reason || 'unknown reason';
+				this.logger(`[LayerCompositor] WebGPU device lost: ${reason}`);
 				this.dispose();
-				this.initializationFailure = new Error('WebGPU device was lost');
+				this.initializationFailure = new Error(`WebGPU device was lost: ${reason}`);
 			});
-			device.addEventListener?.('uncapturederror', (event: any) =>
-				this.logger(`[LayerCompositor] WebGPU validation error: ${event.error?.message || event.error}`));
+			device.addEventListener?.('uncapturederror', (event: any) => {
+				const message = String(event.error?.message || event.error);
+				this.firstDeviceError ??= message;
+				this.logger(`[LayerCompositor] WebGPU validation error: ${message}`);
+			});
 			this.adapter = adapter;
 			this.device = device;
 			this.canvas = canvas;
@@ -519,6 +531,20 @@ export class WebGPULayerCompositor {
 				device.queue.submit([encoder.finish()]);
 				await device.queue.onSubmittedWorkDone();
 			} finally { probe.destroy(); }
+			// The canvas texture comes from the browser's shared-image backing,
+			// not from the device. When the browser cannot create it (Chromium's
+			// headless shell with SwiftShader logs an incompatible backing to
+			// stderr) getCurrentTexture hands out an invalid texture and WebGPU
+			// reports nothing until the first view of it, which then reads as a
+			// generic "[Invalid Texture]" render failure. Check it once here, so
+			// the backend is declared unavailable with the real cause.
+			device.pushErrorScope('validation');
+			context.getCurrentTexture().createView();
+			const canvasError = await device.popErrorScope();
+			if (canvasError) {
+				throw new Error(`WebGPU canvas texture is unavailable (the browser could not back the canvas): ${
+					this.firstDeviceError ?? canvasError.message}`);
+			}
 			checkGeneration();
 		})();
 		this.initPromise = initialization;

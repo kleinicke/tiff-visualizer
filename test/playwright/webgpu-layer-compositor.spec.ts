@@ -39,7 +39,9 @@ async function hasWebGpuAdapter(page: import('@playwright/test').Page): Promise<
 
 // A runner can also lose its GPU mid-test, after the probe passed. The same
 // Dawn/adapter failures then surface as the compositor's error string.
-const GPU_UNAVAILABLE = /valid external Instance|device (is |was )?lost|no adapter|adapter is unavailable|navigator\.gpu is unavailable|requestDevice/i;
+// Chromium's headless shell gives a SwiftShader adapter whose canvas has no
+// shared-image backing; the compositor reports that as an unavailable canvas.
+const GPU_UNAVAILABLE = /valid external Instance|device (is |was )?lost|no adapter|adapter is unavailable|navigator\.gpu is unavailable|requestDevice|canvas texture is unavailable/i;
 
 function skipWhenGpuDied(error: string | undefined): void {
 	test.skip(!!error && GPU_UNAVAILABLE.test(error), `WebGPU became unusable on this runner: ${error}`);
@@ -349,6 +351,7 @@ test('WebGPU availability waits for pipelines and completed work, and reset rele
 		const devices: any[] = [];
 		const makeDevice = () => {
 			const device = { destroyed: false, destroy() { this.destroyed = true; }, lost: new Promise(() => {}), addEventListener() {},
+				pushErrorScope() {}, popErrorScope: async () => null,
 				queue: { writeTexture() {}, submit() {}, async onSubmittedWorkDone() { if (failSubmission) { throw new Error('submission failed'); } } },
 				createTexture: () => ({ destroy() {}, createView: () => ({}) }), createCommandEncoder: () => ({ finish: () => ({}), beginRenderPass: () => ({ end() {} }) }) };
 			devices.push(device); return device;
@@ -360,7 +363,7 @@ test('WebGPU availability waits for pipelines and completed work, and reset rele
 		} });
 		const original = HTMLCanvasElement.prototype.getContext;
 		HTMLCanvasElement.prototype.getContext = function (type: string, ...args: any[]) {
-			return type === 'webgpu' ? { configure() {} } : original.call(this, type as any, ...args);
+			return type === 'webgpu' ? { configure() {}, getCurrentTexture: () => ({ createView: () => ({}) }) } : original.call(this, type as any, ...args);
 		} as any;
 		const C = (window as any).LifecycleTest.WebGPULayerCompositor;
 		const compositor = new C();
