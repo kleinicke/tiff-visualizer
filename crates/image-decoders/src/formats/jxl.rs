@@ -282,6 +282,7 @@ fn decode_jxl_with(
         source_numeric_type: output.source_numeric_type.to_string(),
         metadata_json: to_json_string(&JsonValue::Obj(metadata)),
         data: out,
+        exact: Vec::new(),
     })
 }
 

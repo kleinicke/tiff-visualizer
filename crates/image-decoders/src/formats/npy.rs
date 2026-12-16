@@ -154,6 +154,7 @@ fn decode_npy_impl_with_source_reuse(
         data_f32: parsed.data,
         data_u8: Vec::new(),
         data_u16: Vec::new(),
+        data_exact: Vec::new(),
         source_data_offset: parsed.source_data_offset.unwrap_or(0),
         can_reuse_source: parsed.source_data_offset.is_some(),
         data_min: 0.0,

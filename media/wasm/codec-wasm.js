@@ -109,6 +109,14 @@ export class DecodedArray {
         }
     }
     /**
+     * Whether `take_exact_f64` holds samples float32 would round.
+     * @returns {boolean}
+     */
+    get has_exact() {
+        const ret = wasm.decodedarray_has_exact(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {number}
      */
     get height() {
@@ -207,6 +215,17 @@ export class DecodedArray {
         }
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * The full-precision samples, laid out as the carrier; empty when the
+     * carrier is exact or once taken.
+     * @returns {Float64Array}
+     */
+    take_exact_f64() {
+        const ret = wasm.decodedarray_take_exact_f64(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
         return v1;
     }
     /**

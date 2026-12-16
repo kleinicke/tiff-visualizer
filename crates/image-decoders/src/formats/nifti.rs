@@ -413,6 +413,7 @@ impl NiftiDataset {
             data_f32: Vec::new(),
             data_u8: Vec::new(),
             data_u16: Vec::new(),
+            data_exact: Vec::new(),
             source_data_offset: 0,
             can_reuse_source: false,
             taken: false,

@@ -1495,6 +1495,7 @@ pub(crate) fn decode_netcdf_impl(
             source_numeric_type: selected_source_numeric_type.to_string(),
             metadata_json,
             data: out,
+            exact: Vec::new(),
         });
     }
 
@@ -1586,6 +1587,7 @@ pub(crate) fn decode_netcdf_impl(
         source_numeric_type: selected_source_numeric_type.to_string(),
         metadata_json,
         data: out,
+        exact: Vec::new(),
     })
 }
 

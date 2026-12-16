@@ -156,11 +156,15 @@ function assembleDecoded<
 ) {
 	const data = takeDecodedData(result, reusableBuffer) as T;
 	const metadata = JSON.parse(result.metadata_json);
+	// Full-precision samples for readouts, present only when the float32
+	// carrier rounds some value (float64, 64-bit and large 32-bit integers).
+	const exactData: Float64Array | undefined = result.has_exact === true ? result.take_exact_f64() : undefined;
 	return {
 		width: result.width as number,
 		height: result.height as number,
 		channels: result.channels as number,
 		data,
+		...(exactData ? { exactData } : {}),
 		metadata,
 		numericDomain: {
 			bitsPerSample: result.bits_per_sample as number,

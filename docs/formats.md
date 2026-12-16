@@ -304,7 +304,9 @@ holds, let you pick one, then treat it as an image with extra dimensions.
   or scaled, with or without smoothing), PLIO or no compression and dithered
   or plain float quantization. Data cubes (NAXIS3 and beyond, such as
   spectral or time axes), tile-compressed ones too, step through their planes
-  with the plane control.
+  with the plane control. Values float32 cannot hold (doubles, 64-bit and
+  large 32-bit integers, scaled samples) keep a full-precision copy, so the
+  pixel readout and measurements report them exactly.
 - **DICOM** — series, slices, frames, echoes and time points. Use
   **Open Folder as DICOM Dataset** for extensionless studies; the viewer reads
   headers rather than filenames, groups by series, drops duplicate SOP

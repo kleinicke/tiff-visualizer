@@ -227,5 +227,6 @@ pub(crate) fn decode_jpegxr_impl(data: &[u8]) -> Result<ScientificParsed, Decode
         source_numeric_type: source_numeric_type.to_string(),
         metadata_json: to_json_string(&JsonValue::Obj(metadata)),
         data: out,
+        exact: Vec::new(),
     })
 }

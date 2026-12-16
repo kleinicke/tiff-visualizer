@@ -204,5 +204,6 @@ fn finish(
         source_numeric_type: source_numeric_type.to_string(),
         metadata_json: to_json_string(&JsonValue::Obj(metadata)),
         data: out,
+        exact: Vec::new(),
     })
 }
