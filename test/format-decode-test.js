@@ -86,6 +86,22 @@ async function testJpegXr() {
 		console.log(`✅ ${file} decodes to ${channels}-channel ${numericType} (worst error ${worst})`);
 	}
 
+	// Alpha lives in a separate plane of the container and half floats are
+	// their own pixel formats; both decode to jxrlib's (imagecodecs') values.
+	for (const [file, bits, sampleFormat, numericType, last] of [
+		['standalone_rgba8.jxr', 8, 1, 'uint8', [200, 180, 95, 238]],
+		['standalone_rgba_f16.jxr', 16, 3, 'float16', [Infinity, 0.75, 65504, 1]],
+	]) {
+		const bytes = new Uint8Array(fs.readFileSync(path.join(samplesDir, file)));
+		const result = wasm.decode_jpegxr_fast(bytes);
+		assert.deepStrictEqual(
+			[result.width, result.height, result.channels, result.bits_per_sample, result.sample_format, result.source_numeric_type],
+			[5, 4, 4, bits, sampleFormat, numericType], `${file} layout`);
+		const data = result.take_data_as_f32();
+		assert.deepStrictEqual([...data.slice(-4)], last, `${file} last pixel`);
+		console.log(`✅ ${file} keeps its alpha plane as ${numericType}`);
+	}
+
 	// A file that is not JPEG XR at all must be refused by signature rather
 	// than handed to the codec.
 	assert.throws(() => wasm.decode_jpegxr_fast(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])),

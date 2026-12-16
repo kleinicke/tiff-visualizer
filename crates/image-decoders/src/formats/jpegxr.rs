@@ -12,6 +12,7 @@
 //! HDR format would look plausible and be wrong, which is the failure mode
 //! worth avoiding.
 
+use super::half::f16_to_f32;
 use super::json_value::{to_json_string, JsonValue};
 use super::scientific_common::ScientificParsed;
 use crate::DecodeError;
@@ -138,10 +139,11 @@ pub(crate) fn decode_jpegxr_impl(data: &[u8]) -> Result<ScientificParsed, Decode
             decoded.color_format, channels, bits_per_sample
         )));
     }
-    if sample_format == 3 && bits_per_sample != 32 {
-        return Err(DecodeError::new(
-            "JPEG XR half-float pixel formats are not supported",
-        ));
+    if sample_format == 3 && bits_per_sample == 8 {
+        return Err(DecodeError::new(format!(
+            "JPEG XR pixel format {:?} (8-bit float) is not supported",
+            decoded.color_format
+        )));
     }
 
     let bytes_per_sample = (bits_per_sample / 8) as usize;
@@ -170,6 +172,12 @@ pub(crate) fn decode_jpegxr_impl(data: &[u8]) -> Result<ScientificParsed, Decode
                     .iter()
                     .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
             ),
+            (3, 2) => out.extend(
+                row.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| f16_to_f32(u16::from_le_bytes([b[0], b[1]]))),
+            ),
             (_, 1) => out.extend(row.iter().map(|v| *v as f32)),
             (_, 2) => out.extend(
                 row.as_chunks::<2>()
@@ -191,6 +199,7 @@ pub(crate) fn decode_jpegxr_impl(data: &[u8]) -> Result<ScientificParsed, Decode
         _ => (0.0, 2f64.powi(bits_per_sample as i32) - 1.0),
     };
     let source_numeric_type = match (sample_format, bits_per_sample) {
+        (3, 16) => "float16",
         (3, _) => "float32",
         (_, 8) => "uint8",
         (_, 16) => "uint16",
