@@ -8,6 +8,7 @@ import { PerfTrace } from './perf-trace.js';
 import type { SettingsManager } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
 import type { ScientificDecodedImage } from './types.js';
+import type { TagEntry } from './tiff-tag-utils.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
@@ -36,6 +37,11 @@ export interface ScientificArrayProcessorConfig {
 	 */
 	formatTypeFor?: (numericDomain: ScientificDecodedImage['numericDomain']) => string;
 	parse: (buffer: ArrayBuffer, options?: Record<string, any>) => ScientificDecodedImage | Promise<ScientificDecodedImage>;
+	/**
+	 * Read the file's complete tag listing for the Metadata panel. Called only
+	 * while the panel is open, once per file; DICOM is the user.
+	 */
+	metadataTags?: (src: string) => Promise<{ tags: TagEntry[], note?: string }>;
 }
 
 /**
@@ -96,6 +102,32 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		this.config = config;
 	}
 
+	/** The file the current plane was decoded from. */
+	_loadedSrc = '';
+	_metadataTags: { src: string, header?: { tags: TagEntry[], note?: string }, error?: string } | null = null;
+
+	/**
+	 * The file's full tag listing for the Metadata panel, if this format has
+	 * one. The first call for a file starts the read and answers with a note;
+	 * `onReady` runs when the listing (or its failure) arrives.
+	 */
+	metadataTags(onReady: () => void): { tags: TagEntry[], note?: string } {
+		const read = this.config.metadataTags;
+		const src = this._loadedSrc;
+		if (!read || !src) { return { tags: [] }; }
+		if (this._metadataTags?.src !== src) {
+			const entry: NonNullable<ScientificArrayProcessor['_metadataTags']> = { src };
+			this._metadataTags = entry;
+			read(src)
+				.then(header => { entry.header = header; }, error => { entry.error = String(error?.message || error); })
+				.finally(() => { if (this._metadataTags === entry) { onReady(); } });
+		}
+		const entry = this._metadataTags!;
+		if (entry.header) { return entry.header; }
+		if (entry.error) { return { tags: [], note: `Could not read the full header: ${entry.error}` }; }
+		return { tags: [], note: 'Reading the full header…' };
+	}
+
 	_rangedFile: RangedFile | null = null;
 	_rangedTried = '';
 
@@ -103,7 +135,10 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		const signal = this.loadSignal;
 		if (this.config.ranged && this.decodeWorker) {
 			const decoded = await this._loadRanged(src, decodeOptions);
-			if (decoded) { return this._adoptDecoded(decoded); }
+			if (decoded) {
+				this._loadedSrc = src;
+				return this._adoptDecoded(decoded);
+			}
 		}
 		// When the worker still holds this file, send no bytes at all: refetching
 		// a large stack per plane costs far more than the decode does. On a miss
@@ -134,6 +169,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			throw error;
 		}
 		this._workerCachedSource = cacheKey;
+		this._loadedSrc = src;
 		return this._adoptDecoded(decoded);
 	}
 

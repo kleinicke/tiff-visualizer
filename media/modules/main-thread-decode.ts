@@ -177,6 +177,12 @@ export async function decodeDicomLocal(buffer: ArrayBuffer, options: Record<stri
 	return withCodecFallback('dicom', buffer, options, () => decodeDicomCore(buffer, options));
 }
 
+/** Every DICOM data element as JSON (`formats/dicom_tags.rs`). */
+export async function dicomTagsLocal(bytes: Uint8Array): Promise<string> {
+	const wasm = await requireWasm('DICOM');
+	return wasm.dicom_tags(bytes);
+}
+
 async function decodeDicomCore(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	const wasm = await requireWasm('DICOM');
 	return decodeDicomWithWasm(wasm.decode_dicom_fast, buffer, Number(options.frameIndex || 0), 'main');
