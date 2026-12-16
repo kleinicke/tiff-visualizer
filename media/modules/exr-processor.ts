@@ -107,6 +107,16 @@ export class ExrProcessor {
 	 * by name in the next file that has it. It lives as long as the viewer.
 	 */
 	preferredChannelLabel = '';
+	/**
+	 * Remember a "Channels" pick when it is made, not when its decode finishes:
+	 * a file switch already on its way aborts that decode, and the next file
+	 * should still open on the layer the user picked last.
+	 */
+	notePlanePick(selector: string, index: number, labels?: readonly string[]): void {
+		if (selector !== 'Channels') return;
+		if (index <= 0) this.preferredChannelLabel = '';
+		else if (typeof labels?.[index] === 'string') this.preferredChannelLabel = labels[index];
+	}
 	_lastRaw: any;
 	/** EXR header attributes, for the Metadata panel (Rust decode path only) */
 	_lastAllTags: TagEntry[];

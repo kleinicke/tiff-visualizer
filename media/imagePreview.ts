@@ -6220,6 +6220,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const retained = { ...planeSelection.indices };
 			if (Array.isArray(resets)) { for (const name of resets) { delete retained[String(name)]; } }
 			planeSelection.indices = { ...retained, [selector.name]: index };
+			planeNavProcessor?.notePlanePick?.(selector.name, index, selector.labels);
 			requestPlaneReload();
 		});
 	}
