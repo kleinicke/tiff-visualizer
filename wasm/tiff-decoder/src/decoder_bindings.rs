@@ -1185,6 +1185,60 @@ pub fn decode_png16_fast(data: &[u8]) -> Result<PngResult, JsValue> {
         .map_err(js_error)
 }
 
+/// [`decode_png16_fast`] written straight into JavaScript memory: after the
+/// header, `allocate(width, height, channels, colorType)` returns a
+/// `Uint16Array` of `width * height * channels` samples, which is filled a
+/// band of rows at a time. The image is never held in this heap as a whole,
+/// nor copied out of it afterwards. Returns `false`, without calling
+/// `allocate`, for a PNG this cannot stream; decode that with
+/// [`decode_png16_fast`].
+///
+/// # Errors
+///
+/// As [`decode_png16_fast`], or when `allocate` throws or returns no
+/// large enough `Uint16Array`.
+#[wasm_bindgen]
+pub fn decode_png16_into(data: &[u8], allocate: &js_sys::Function) -> Result<bool, JsValue> {
+    use wasm_bindgen::JsCast;
+    prepare();
+    let target = std::cell::OnceCell::<(js_sys::Uint16Array, usize)>::new();
+    core::decode_png16_bands(
+        data,
+        1 << 20,
+        |shape| {
+            let line = shape.width as usize * shape.channels as usize;
+            let samples = line * shape.height as usize;
+            let array = allocate
+                .call4(
+                    &JsValue::NULL,
+                    &shape.width.into(),
+                    &shape.height.into(),
+                    &shape.channels.into(),
+                    &shape.color_type.into(),
+                )
+                .ok()
+                .and_then(|value| value.dyn_into::<js_sys::Uint16Array>().ok())
+                .filter(|array| array.length() as usize >= samples)
+                .ok_or_else(|| core::DecodeError::new("PNG sample target unavailable"))?;
+            // `start` runs once, so the cell is always empty here.
+            let _ = target.set((array, line));
+            Ok(())
+        },
+        |first, samples| {
+            let (array, line) = target
+                .get()
+                .ok_or_else(|| core::DecodeError::new("PNG sample target unavailable"))?;
+            let start = u32::try_from(first * line)
+                .map_err(|_| core::DecodeError::new("PNG too large for a Uint16Array"))?;
+            let end = u32::try_from(first * line + samples.len())
+                .map_err(|_| core::DecodeError::new("PNG too large for a Uint16Array"))?;
+            array.subarray(start, end).copy_from(samples);
+            Ok(())
+        },
+    )
+    .map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub struct LowBitPngJs {
     pub width: u32,

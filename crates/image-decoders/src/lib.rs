@@ -1920,7 +1920,7 @@ pub fn decode_exr_planar_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
 }
 
 #[cfg(feature = "png")]
-pub use formats::png::{decode_png_low, LowBitPng, PngRgba8};
+pub use formats::png::{decode_png16_bands, decode_png_low, LowBitPng, Png16Shape, PngRgba8};
 
 /// A PNG as 8-bit RGBA, identical to UPNG's `toRGBA8` for every PNG it
 /// accepts (see the format module).

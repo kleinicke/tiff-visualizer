@@ -264,6 +264,39 @@ for (let trial = 0; trial < 2000; trial++) {
     const malformed = npy([5, 6]);
     malformed.write('Other', malformed.indexOf('False'));
     assert.equal(decodeNativeNpyFast(bufferToArrayBuffer(malformed), true, true), null);
+
+    // One stored array in an NPZ is viewed in place, whatever the ZIP headers
+    // do to the samples' alignment, with the dataset decoder's exact result.
+    const { npz } = require('./lib/numpy-dataset-fixtures.cjs');
+    for (const dtype of ['<f4', '<u2', '|u1', '<f8']) {
+        for (const key of ['d', 'de', 'dep', 'dept', 'depth', 'depth_m', 'x'.repeat(13)]) {
+            for (const descriptor of [false, true]) {
+                const fixture = () => bufferToArrayBuffer(npz([[key, npy([5, 6], { dtype, value: i => (i - 7) * 2089.123 })]], { descriptor }));
+                const source = fixture();
+                const dataset = new wasm.NumpyDataset(new Uint8Array(source));
+                const reference = decodeNumpySelectedWithWasm(json => dataset.decode(json), { numpyDataset: true }, 'worker');
+                dataset.free();
+                const input = fixture();
+                const image = decodeNativeNpyFast(input, true, true);
+                assert.ok(image, `${dtype} ${key}: a single stored NPZ array takes the fast path`);
+                if (dtype !== '<f8') assert.equal(image.data.buffer, input, `${dtype} ${key}: a view of the archive`);
+                assert.equal(image.sourceRetained, reference.sourceRetained ?? false);
+                for (const field of ['data', 'width', 'height', 'channels', 'metadata', 'stats',
+                    'numericDomain', 'formatLabel', 'validCount', 'nonFiniteCount']) {
+                    assert.deepEqual(image[field], reference[field], `${dtype} ${key} ${field}`);
+                }
+            }
+        }
+    }
+    // Everything else stays with the Rust dataset, its bytes untouched.
+    const two = [['a', npy([5, 6])], ['b', npy([5, 6])]];
+    for (const archive of [npz(two), npz([['a', npy([5, 6])]], { compressed: true }), npz([['a', npy([5, 6])]], { zip64: true }),
+        npz([['a', npy([2, 5, 6])]]), npz([['a', npy([5, 6], { dtype: '>f4' })]]), npz([['a', npy([5, 6], { fortran: true })]])]) {
+        const input = bufferToArrayBuffer(archive);
+        assert.equal(decodeNativeNpyFast(input, true, true), null);
+        assert.deepEqual(Buffer.from(input), archive);
+        assert.equal(decodeNativeNpyFast(bufferToArrayBuffer(archive), true, false), null, 'only the dataset path reads archives');
+    }
 }
 
 

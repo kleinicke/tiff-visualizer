@@ -134,14 +134,51 @@ function finiteRange(data: Float32Array, stride: number, scanned: number) {
 
 type ScalarScan = (data: Float32Array | Uint16Array | Uint8Array) => ReturnType<typeof finiteRange>;
 
+/**
+ * The one stored `.npy` member of an NPZ archive (`np.savez`): where its bytes
+ * start, how many there are, and its array name, read from the ZIP directory
+ * as `NumpyDataset`'s `directory()` reads it. Null for every archive the Rust
+ * dataset must open instead: several members, compression, ZIP64 or
+ * encryption, or a name that is not valid UTF-8.
+ */
+export function storedNpzMember(buffer: ArrayBuffer): { offset: number, size: number, name: string } | null {
+	const n = buffer.byteLength;
+	if (n < 52) return null;
+	const view = new DataView(buffer);
+	if (view.getUint32(0, true) !== 0x04034b50) return null;
+	let end = -1;
+	for (let i = n - 22; i >= Math.max(0, n - 65557); i--) {
+		if (view.getUint32(i, true) === 0x06054b50 && i + 22 + view.getUint16(i + 20, true) === n) { end = i; break; }
+	}
+	if (end < 0 || view.getUint16(end + 4, true) || view.getUint16(end + 6, true) || view.getUint16(end + 10, true) !== 1) return null;
+	const cursor = view.getUint32(end + 16, true);
+	if (cursor + 46 > end || view.getUint32(cursor, true) !== 0x02014b50) return null;
+	const flags = view.getUint16(cursor + 8, true), method = view.getUint16(cursor + 10, true);
+	const compressed = view.getUint32(cursor + 20, true), size = view.getUint32(cursor + 24, true);
+	const nameLength = view.getUint16(cursor + 28, true), local = view.getUint32(cursor + 42, true);
+	if ((flags & 1) || method !== 0 || compressed !== size || size === 0xffffffff || local === 0xffffffff
+		|| cursor + 46 + nameLength > end || local + 30 > n || view.getUint32(local, true) !== 0x04034b50) return null;
+	const name = new TextDecoder().decode(new Uint8Array(buffer, cursor + 46, nameLength));
+	if (name.includes('\ufffd') || !/\.npy$/i.test(name)) return null;
+	const offset = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+	if (offset + size > n) return null;
+	return { offset, size, name: name.slice(0, -4) };
+}
+
 export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { float: boolean, uint: boolean } = true, datasetMode = false, scan?: ScalarScan) {
 	if (!IS_LITTLE_ENDIAN) return null;
 	const started = performance.now();
-	if (buffer.byteLength < 6 || new Uint8Array(buffer, 0, 6)[0] !== 0x93) return null;
-	const parsed = parseNpyHeader(buffer);
+	// A single stored array in an NPZ is a .npy file inside the archive; it
+	// takes the same zero-copy path from its offset.
+	const member = datasetMode && buffer.byteLength >= 4 && new Uint8Array(buffer, 0, 1)[0] === 0x50 ? storedNpzMember(buffer) : null;
+	const base = member?.offset ?? 0;
+	const end = member ? base + member.size : buffer.byteLength;
+	if (end - base < 6 || new Uint8Array(buffer, base, 1)[0] !== 0x93) return null;
+	const parsed = parseNpyHeader(buffer, base, end - base);
 	if (!parsed || (parsed.shape.length !== 2 && parsed.shape.length !== 3)) return null;
-	const { shape, dtype, dataOffset } = parsed;
-	// Stacks, layout selectors, empty axes and NPZ archives stay in the
+	const { shape, dtype } = parsed;
+	let dataOffset = base + parsed.dataOffset;
+	// Stacks, layout selectors, empty axes and other NPZ archives stay in the
 	// persistent Rust dataset. A standalone 2D matrix needs no navigation.
 	if (datasetMode && (shape.length !== 2 || shape.some(d => d === 0))) return null;
 	const [height, width, shapeChannels = 1] = shape;
@@ -153,7 +190,16 @@ export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { 
 	if (!Carrier) return null;
 	const samples = width * height * shapeChannels;
 	const size = Carrier.BYTES_PER_ELEMENT;
-	if (!Number.isSafeInteger(samples) || dataOffset % size || dataOffset + samples * size > buffer.byteLength) return null;
+	if (!Number.isSafeInteger(samples) || dataOffset + samples * size > end) return null;
+	if (dataOffset % size) {
+		// A .npy pads its header to align the samples, but the ZIP headers
+		// before a member do not. Move the samples back over the already
+		// parsed header instead of copying them into a second buffer.
+		if (!member) return null;
+		const aligned = dataOffset - dataOffset % size;
+		new Uint8Array(buffer).copyWithin(aligned, dataOffset, dataOffset + samples * size);
+		dataOffset = aligned;
+	}
 	if (float64) {
 		try { return npyResult(narrowFloat64InPlace(buffer, dataOffset, samples)); }
 		catch (error) {
@@ -183,8 +229,8 @@ export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { 
 		// Keep the same metadata as NumpyDataset, even when the source
 		// returns with the samples and no worker retains a dataset handle.
 		metadata: datasetMode ? {
-			dtype, shape, array: 'array', fortranOrder: false,
-			arrays: [{ name: 'array', shape, dtype }], selectors: [] as never[],
+			dtype, shape, array: member?.name ?? 'array', fortranOrder: false,
+			arrays: [{ name: member?.name ?? 'array', shape, dtype }], selectors: [] as never[],
 			selectorResets: { Array: ['Layout'] }, selectedIndices: { Array: 0, Layout: 0 },
 		} : { dtype },
 		sourceRetained: false,

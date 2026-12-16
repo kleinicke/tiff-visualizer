@@ -58,6 +58,32 @@ export function decodePngSamples(
 	} finally { result.free(); }
 }
 
+/**
+ * `decodePngSamples` for a 16-bit PNG, with the samples written by Rust into
+ * a Uint16Array allocated here a band of rows at a time: the image is never
+ * held in the WebAssembly heap, which cannot shrink, nor copied out of it.
+ * Returns null, having decoded nothing, for a PNG Rust streams only whole
+ * (tRNS, interlaced, indexed): pass that to `decodePngSamples`.
+ */
+export function decodePng16Into(
+	buffer: ArrayBuffer,
+	decodeInto: (bytes: Uint8Array, allocate: (width: number, height: number, channels: number, colorType: number) => Uint16Array) => boolean,
+	context: DecodeContext,
+) {
+	const started = performance.now();
+	let shape: { width: number, height: number, ctype: number, decodedData: Uint16Array } | undefined;
+	const streamed = decodeInto(new Uint8Array(buffer), (width, height, channels, ctype) => {
+		shape = { width, height, ctype, decodedData: new Uint16Array(width * height * channels) };
+		return shape.decodedData;
+	});
+	if (!streamed || !shape) return null;
+	return {
+		width: shape.width, height: shape.height, depth: 16, ctype: shape.ctype,
+		decodedData: shape.decodedData,
+		decodedWith: tag('png', context),
+		decodeTimings: [{ name: 'decode-png16-rust', durationMs: performance.now() - started }],
+	};
+}
 
 function timing(format: string, startedAt: number): DecodeTiming[] {
 	// The name matters: `DecodeWorkerClient` recognizes `decode-${format}-rust`

@@ -88,9 +88,50 @@ opens. Speed, ITER=9, A/B/A/B/A/B (load 6–9): warm total medians
 Opening Layers on a large PSD now pays the file read before the layer
 decode (~0.6 s of ag-psd for this file, as before, just later).
 
+NPZ and 16-bit PNG came next, both about +450 MB over base. Timestamped
+marks from the page and workers against the 10 ms footprint samples showed
+where it went:
+
+- NPZ (one stored `<f4` array, 100 MB): the pushed source (~+125 MB with its
+  chunks), then the decode worker's `NumpyDataset` copied the archive into
+  its WASM heap (100 MB), decoded the samples there (100 MB) and copied them
+  out to JS (100 MB). A single stored, unencrypted, non-ZIP64 `.npy` member
+  is now viewed in place by the fast raw worker (`storedNpzMember`), as a
+  plain `.npy` already was; misaligned samples are moved back within the
+  buffer. Every other archive still goes to the Rust dataset. The bootstrap
+  warms the fast raw worker and starts the speculative decode for `.npz`.
+- PNG16 (5120² RGB, 15.6 MB file, 150 MB of samples): `decode_png16_fast`
+  decoded the whole image into the WASM heap and `take_data_as_u16` copied
+  it to JS. `decode_png16_into` now writes 1 MB row bands straight into a
+  `Uint16Array` the worker allocates, so the heap holds only the file; PNGs
+  with tRNS, Adam7 or a palette still decode whole. The worker retires only
+  when its heap actually grew by 64 MB.
+
+Same harness, VS Code 1.151, three rounds, webview renderer base → peak
+(over base) / settled / closed, MB:
+
+| File | before | after |
+| --- | --- | --- |
+| nl_01_depth.npz | +361 / +444 / +391, settled 240–304, closed ≈ base | +147 / +202 / +128, settled 240–314, closed ≈ base |
+| nl_01_depth_norm_u16.png, cold renderer | 0 → 548 | 0 → 429 |
+| nl_01_depth_norm_u16.png, warm | +322 / +202, settled 275–378 | +173 / +149, settled 280–401 |
+
+The PNG16 "closed" value after the first round (~+85) is collection timing:
+the next round closes at its base again, before and after. Output: the
+real files' samples, stats and metadata hash identical to the Rust decoders
+(Node), the displayed pixels of 3000² crops of both files hash identical
+through six range/colormap/auto-range steps in VS Code
+(`TIFF_PERF_CAPTURE=1`, old build vs new), the web format matrix passes,
+and `band_tests` compare every colour type and band size with the whole
+decode. Speed, ITER=5, A/B/A/B/A/B (load 10–28), warm totals: NPZ
+313 / 301 / 288 → 246 / 202 ms (decode 72–85 → 14–16), PNG16
+438 / 438 / 384 → 346 / 353 ms (decode 233–276 → 199–211).
+
 Left, by size: the PSD peak itself (source 153 MB, composite 95 MB, the
 pool's per-worker band copies and the 95 MB 2D canvas), the GPU float
-overhead above, and NPZ/PNG16 webview peaks of ~+450 MB.
+overhead above, the pushed-source chunks (~+125 MB in the webview for a
+100 MB file, plus ~+140 MB in the workbench renderer that relays them), and
+PNG16's bootstrap `<img>` decode for the first paint (~+165 MB transient).
 
 ## Format survey and JPEG 2000 code-block shares (2026-12-15)
 

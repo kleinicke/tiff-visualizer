@@ -7732,6 +7732,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Boot alongside the format's file fetch. PNG starts this itself only
 			// after its IHDR confirms that the 16-bit worker path is necessary.
 			void decodeWorkerClient.start();
+			// A single stored NPZ array decodes on the fast raw worker; any
+			// other archive falls back to the Rust worker started above.
+			if (format.kind === 'npy' && lower.endsWith('.npz')) void fastRawWorkerClient.start();
 		}
 		if (format?.kind === 'layered' && layeredFormat) {
 			handleLayeredPreview(layeredFormat, uri, gen);
