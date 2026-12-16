@@ -1400,6 +1400,66 @@ mod tests {
     }
 
     #[test]
+    fn packbits_planes_decode_like_contiguous_ones() {
+        // 2x1 with five samples (multispectral), PlanarConfiguration 2: one
+        // PackBits strip per plane. The tiff crate refuses five samples, so
+        // this goes through the planar block path.
+        let planes: [[u8; 2]; 5] = [[10, 20], [30, 40], [50, 60], [70, 80], [90, 100]];
+        let strips: Vec<Vec<u8>> = planes
+            .iter()
+            .map(|plane| [&[1u8][..], &plane[..]].concat())
+            .collect();
+        const TAGS: u16 = 11;
+        let extra = 8 + 2 + u32::from(TAGS) * 12 + 4;
+        let (bits_at, offsets_at, counts_at) = (extra, extra + 10, extra + 30);
+        let mut data_at = extra + 50;
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        tiff.extend_from_slice(&TAGS.to_le_bytes());
+        let put = |out: &mut Vec<u8>, tag: u16, kind: u16, count: u32, value: u32| {
+            out.extend_from_slice(&tag.to_le_bytes());
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&count.to_le_bytes());
+            if kind == 3 && count == 1 {
+                out.extend_from_slice(&(value as u16).to_le_bytes());
+                out.extend_from_slice(&[0, 0]);
+            } else {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        };
+        put(&mut tiff, 256, 4, 1, 2); // ImageWidth
+        put(&mut tiff, 257, 4, 1, 1); // ImageLength
+        put(&mut tiff, 258, 3, 5, bits_at); // BitsPerSample 8 x5
+        put(&mut tiff, 259, 3, 1, 32773); // PackBits
+        put(&mut tiff, 262, 3, 1, 1); // BlackIsZero
+        put(&mut tiff, 273, 4, 5, offsets_at); // StripOffsets
+        put(&mut tiff, 277, 3, 1, 5); // SamplesPerPixel
+        put(&mut tiff, 278, 4, 1, 1); // RowsPerStrip
+        put(&mut tiff, 279, 4, 5, counts_at); // StripByteCounts
+        put(&mut tiff, 284, 3, 1, 2); // PlanarConfiguration = separate
+        put(&mut tiff, 339, 3, 1, 1); // SampleFormat = unsigned
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        for _ in 0..5 {
+            tiff.extend_from_slice(&8u16.to_le_bytes());
+        }
+        for strip in &strips {
+            tiff.extend_from_slice(&data_at.to_le_bytes());
+            data_at += strip.len() as u32;
+        }
+        for strip in &strips {
+            tiff.extend_from_slice(&(strip.len() as u32).to_le_bytes());
+        }
+        for strip in &strips {
+            tiff.extend_from_slice(strip);
+        }
+        let decoded = decode_tiff_impl(&tiff, true, 0).unwrap();
+        assert_eq!(decoded.channels, 5);
+        assert_eq!(decoded.data, [10, 30, 50, 70, 90, 20, 40, 60, 80, 100]);
+    }
+
+    #[test]
     fn packbits_fill_order_two_reverses_encoded_bytes_before_decode() {
         let pixels = [75u8, 58, 42, 77, 60, 44];
         let mut encoded = vec![5u8]; // PackBits literal run of six bytes.

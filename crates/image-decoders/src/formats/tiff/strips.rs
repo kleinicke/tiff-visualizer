@@ -268,6 +268,12 @@ pub(crate) fn decompress_block(
         5 => crate::formats::compression::decode_tiff_lzw(block, expected_len, context),
         7 => decode_jpeg_block(block, expected_len, context, info),
         8 | 32946 => crate::formats::compression::inflate_zlib(block, expected_len, context),
+        32773 => {
+            let mut out = vec![0u8; expected_len];
+            crate::formats::compression::unpack_bits(block, &mut out)
+                .map_err(|why| DecodeError::new(format!("{context}: PackBits: {why}")))?;
+            Ok(out)
+        }
         // ZSTD, via the pure-Rust ruzstd crate so the WASM build needs no C
         // toolchain. A single strip or tile is one complete zstd frame; GDAL
         // writes exactly one frame per block, but concatenated frames are legal
@@ -1166,7 +1172,7 @@ pub(crate) fn try_decode_general_strips_tiles(
             CTX, bits_per_sample
         )));
     }
-    if !matches!(compression, 1 | 5 | 8 | 32946 | 50000) && !block_only_codec {
+    if !matches!(compression, 1 | 5 | 8 | 32773 | 32946 | 50000) && !block_only_codec {
         return Err(DecodeError::new(format!(
             "{}: compression {} is not supported",
             CTX, compression
