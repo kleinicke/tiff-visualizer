@@ -4,6 +4,7 @@ import { inflate } from 'pako';
 import UPNG from 'upng-js';
 import type { DecodedLayeredPreview, LayeredRasterAsset, LayerNodeKind, LayerNodeSummary, LayeredDocumentSummary, LayeredPixelArray } from './layered-document.js';
 import { composite as compositeLayers, type Layer, type LayerAdjustment } from './layer-compositor.js';
+import { releaseBuffer } from './release-buffer.js';
 
 const MAX_PREVIEW_PIXELS = 150_000_000;
 const MAX_PREVIEW_BYTES = 600 * 1024 * 1024;
@@ -1294,9 +1295,125 @@ function decodePsdLayerRows(plan: RowPlan, buffer: ArrayBuffer, decoder: PsdRows
 				at += count;
 			}
 		}
-		data.set(decoder(blob, counts, width, rows, targets, compression, grayscale), first * width * 4);
+		const band = decoder(blob, counts, width, rows, targets, compression, grayscale);
+		data.set(band, first * width * 4);
+		// Garbage once copied; free it now rather than at the next collection.
+		releaseBuffer(band);
 	}
 	return data;
+}
+
+/** Layer rasters decoded while the document arrived, by their first row's offset. */
+export type PsdPrefetchedRows = Map<number, { plan: RowPlan; data: Uint8ClampedArray }>;
+
+function samePlan(a: RowPlan, b: RowPlan): boolean {
+	const same = (x: ArrayLike<number>, y: ArrayLike<number>) => {
+		if (x.length !== y.length) { return false; }
+		for (let i = 0; i < x.length; i++) { if (x[i] !== y[i]) { return false; } }
+		return true;
+	};
+	return a.width === b.width && a.height === b.height && a.grayscale === b.grayscale && a.compression === b.compression
+		&& same(a.targets, b.targets) && same(a.offsets, b.offsets) && same(a.counts, b.counts);
+}
+
+interface PrefetchLayer { top: number; left: number; bottom: number; right: number; channels: { id: number; start: number; length: number }[]; end: number }
+
+/**
+ * Decodes the plain layers of a PSD/PSB while its layer and mask section
+ * arrives in order: each layer's rows as soon as its channel data is in,
+ * planned from the layer records parsed here. The document read afterwards
+ * (`layersOnly`, `prefetchedRows`) takes a raster only where ag-psd's own
+ * plan for the layer is the same, so a record this parser misreads costs
+ * time, never pixels: the rows decode from the same bytes either way.
+ */
+export class PsdLayerPrefetch {
+	readonly rows: PsdPrefetchedRows = new Map();
+	private layers: PrefetchLayer[] | null | undefined;
+	private next = 0;
+	private readonly view: DataView;
+
+	constructor(private readonly bytes: Uint8Array, private readonly decoder: PsdRowsDecoder) {
+		this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	}
+
+	/** Bytes before `received` are final. */
+	advance(received: number): void {
+		if (this.layers === undefined) { this.layers = this.parse(received); }
+		const layers = this.layers;
+		if (!layers) { return; }
+		while (this.next < layers.length && layers[this.next].end <= received) { this.decode(layers[this.next++]); }
+	}
+
+	/** The layer records, undefined while they have not all arrived, null if unusable. */
+	private parse(received: number): PrefetchLayer[] | null | undefined {
+		const view = this.view;
+		const has = (end: number) => end <= received;
+		if (!has(34)) { return undefined; }
+		const version = view.getUint16(4);
+		if (view.getUint32(0) !== 0x38425053 || (version !== 1 && version !== 2)
+			|| view.getUint16(22) !== 8 || (view.getUint16(24) !== 3 && view.getUint16(24) !== 1)) { return null; }
+		const large = version === 2;
+		const lengthAt = (at: number) => large ? view.getUint32(at) * 0x100000000 + view.getUint32(at + 4) : view.getUint32(at);
+		let at = 30 + view.getUint32(26);
+		if (!has(at + 4)) { return undefined; }
+		at += 4 + view.getUint32(at);
+		const lengthSize = large ? 8 : 4;
+		// Layer and mask section length, layer info length, layer count.
+		if (!has(at + 2 * lengthSize + 2)) { return undefined; }
+		at += 2 * lengthSize;
+		const count = Math.abs(view.getInt16(at));
+		at += 2;
+		const layers: PrefetchLayer[] = [];
+		for (let i = 0; i < count; i++) {
+			if (!has(at + 18)) { return undefined; }
+			const layer: PrefetchLayer = {
+				top: view.getInt32(at), left: view.getInt32(at + 4), bottom: view.getInt32(at + 8), right: view.getInt32(at + 12),
+				channels: [], end: 0,
+			};
+			const channels = view.getUint16(at + 16);
+			at += 18;
+			if (!has(at + channels * (2 + lengthSize) + 16)) { return undefined; }
+			for (let c = 0; c < channels; c++) {
+				layer.channels.push({ id: view.getInt16(at), start: 0, length: lengthAt(at + 2) });
+				at += 2 + lengthSize;
+			}
+			// Blend signature and key, opacity, clipping, flags, filler, extra data.
+			at += 12;
+			at += 4 + view.getUint32(at);
+			layers.push(layer);
+		}
+		for (const layer of layers) {
+			for (const channel of layer.channels) {
+				channel.start = at;
+				at += channel.length;
+			}
+			layer.end = at;
+		}
+		return at <= this.bytes.length ? layers : null;
+	}
+
+	private decode(layer: PrefetchLayer): void {
+		const channels = [];
+		for (const { id, start, length } of layer.channels) {
+			let compression = 0;
+			let data: Uint8Array | undefined;
+			if (length >= 2) {
+				compression = this.view.getUint16(start);
+				// ag-psd re-reads a shifted compression; leave such a layer to it.
+				if (compression > 3) { return; }
+				if (length > 2) { data = this.bytes.subarray(start + 2, start + length); }
+			}
+			channels.push({ id, compression, data });
+		}
+		const { top, left, bottom, right } = layer;
+		const plan = psdLayerRowPlan({ top, left, bottom, right, rawData: { bitsPerChannel: 8, colorMode: this.view.getUint16(24), channels, large: this.view.getUint16(4) === 2 } }, this.bytes.buffer as ArrayBuffer);
+		if (!plan) { return; }
+		try {
+			this.rows.set(plan.offsets[0], { plan, data: decodePsdLayerRows(plan, this.bytes.buffer as ArrayBuffer, this.decoder) });
+		} catch {
+			// The document read decodes it again and decides.
+		}
+	}
 }
 
 /** At least the bytes ag-psd allocates for a layer's raster and masks. */
@@ -1324,7 +1441,7 @@ function forEachPsdLayer(layers: any[] | undefined, visit: (layer: any) => void)
  * or a planned layer has a short row: the caller then reads the document
  * the ordinary way.
  */
-function decodePsdLayersFromRaw(psd: any, buffer: ArrayBuffer, decoder: PsdRowsDecoder): boolean {
+function decodePsdLayersFromRaw(psd: any, buffer: ArrayBuffer, decoder: PsdRowsDecoder, prefetched?: PsdPrefetchedRows): boolean {
 	let total = 0;
 	forEachPsdLayer(psd.children, layer => { total += psdLayerPixelBytes(layer); });
 	if (total > MAX_PSD_MEMORY_BYTES - 128 * 1024 * 1024) { return false; }
@@ -1338,7 +1455,10 @@ function decodePsdLayersFromRaw(psd: any, buffer: ArrayBuffer, decoder: PsdRowsD
 				return;
 			}
 			try {
-				layer.imageData = { width: plan.width, height: plan.height, data: decodePsdLayerRows(plan, buffer, decoder) };
+				const ready = prefetched?.get(plan.offsets[0]);
+				prefetched?.delete(plan.offsets[0]);
+				const data = ready && samePlan(ready.plan, plan) ? ready.data : decodePsdLayerRows(plan, buffer, decoder);
+				layer.imageData = { width: plan.width, height: plan.height, data };
 			} catch {
 				failed = true;
 				return;
@@ -1362,10 +1482,44 @@ function decodePsdLayersFromRaw(psd: any, buffer: ArrayBuffer, decoder: PsdRowsD
 	return !failed;
 }
 
+/**
+ * Messages ag-psd logs (with `debug`) when it reads past the bytes it was
+ * given, or past the end of a section: in a document read only up to its
+ * layer and mask section (`layerSectionOnly`), either may mean it wanted
+ * bytes the whole file would have had.
+ */
+const PSD_READ_PAST_SECTION = /exceed\w* (buffer|section)/i;
+
+/** Thrown for a section-only read the whole file must decode instead. */
+export const PSD_LAYER_SECTION_INCOMPLETE = 'PSD layer section read is incomplete: unexpected end of file';
+
 function decodePsdPreview(
 	buffer: ArrayBuffer,
 	psb: boolean,
-	options: { previewOnly?: boolean; layersOnly?: boolean; skipComposite?: boolean } = {},
+	options: { previewOnly?: boolean; layersOnly?: boolean; skipComposite?: boolean; layerSectionOnly?: boolean; prefetchedRows?: PsdPrefetchedRows } = {},
+): DecodedLayeredPreview {
+	if (options.layersOnly !== true || options.layerSectionOnly !== true) { return decodePsdDocument(buffer, psb, options); }
+	// `buffer` ends shortly after the layer and mask section, which holds
+	// everything a layers-only read uses. It decodes as the whole file
+	// would unless ag-psd reads past that section (malformed lengths) or the
+	// document has no layers (then ag-psd reads the composite after it).
+	let readPastSection = false;
+	const watch = { debug: true, log: (message: unknown) => { if (PSD_READ_PAST_SECTION.test(String(message))) { readPastSection = true; } } };
+	let decoded: DecodedLayeredPreview;
+	try {
+		decoded = decodePsdDocument(buffer, psb, options, watch);
+	} catch {
+		readPastSection = true;
+	}
+	if (readPastSection || !decoded!.document.root.length) { throw new Error(PSD_LAYER_SECTION_INCOMPLETE); }
+	return decoded!;
+}
+
+function decodePsdDocument(
+	buffer: ArrayBuffer,
+	psb: boolean,
+	options: { previewOnly?: boolean; layersOnly?: boolean; skipComposite?: boolean; prefetchedRows?: PsdPrefetchedRows } = {},
+	readerOptions: Record<string, unknown> = {},
 ): DecodedLayeredPreview {
 	ensurePsdImageDataFactory();
 	let layerDecodeWarning = '';
@@ -1378,14 +1532,14 @@ function decodePsdPreview(
 	if (layersOnly && psdRowsDecoder) {
 		const rawPsd = readPsd(buffer, {
 			useImageData: true, useRawData: true, skipCompositeImageData: true, skipThumbnail: true,
-			skipLinkedFilesData: true, logMissingFeatures: false, totalMemoryLimit: MAX_PSD_MEMORY_BYTES,
+			skipLinkedFilesData: true, logMissingFeatures: false, totalMemoryLimit: MAX_PSD_MEMORY_BYTES, ...readerOptions,
 		});
-		if (decodePsdLayersFromRaw(rawPsd, buffer, psdRowsDecoder)) { psd = rawPsd; }
+		if (decodePsdLayersFromRaw(rawPsd, buffer, psdRowsDecoder, options.prefetchedRows)) { psd = rawPsd; }
 	}
 	try {
 		psd ??= readPsd(buffer, {
 			useImageData: true, skipLayerImageData: previewOnly, skipCompositeImageData: skipComposite, skipThumbnail: true,
-			skipLinkedFilesData: true, logMissingFeatures: false, totalMemoryLimit: MAX_PSD_MEMORY_BYTES,
+			skipLinkedFilesData: true, logMissingFeatures: false, totalMemoryLimit: MAX_PSD_MEMORY_BYTES, ...readerOptions,
 		});
 	} catch (error) {
 		if (previewOnly || layersOnly) { throw error; }
@@ -2110,7 +2264,7 @@ export function setBandCompositor(compositor: BandCompositor | null): void {
 export async function decodeLayeredPreviewAsync(
 	format: string,
 	buffer: ArrayBuffer,
-	options: { previewOnly?: boolean; layersOnly?: boolean; skipComposite?: boolean } = {},
+	options: { previewOnly?: boolean; layersOnly?: boolean; skipComposite?: boolean; layerSectionOnly?: boolean; prefetchedRows?: PsdPrefetchedRows } = {},
 ): Promise<DecodedLayeredPreview> {
 	if (format !== 'xcf' || !bandCompositor) { return decodeLayeredPreview(format, buffer, options); }
 	const started = performance.now();
@@ -2129,7 +2283,7 @@ export async function decodeLayeredPreviewAsync(
 export function decodeLayeredPreview(
 	format: string,
 	buffer: ArrayBuffer,
-	options: { previewOnly?: boolean; layersOnly?: boolean; skipComposite?: boolean } = {},
+	options: { previewOnly?: boolean; layersOnly?: boolean; skipComposite?: boolean; layerSectionOnly?: boolean; prefetchedRows?: PsdPrefetchedRows } = {},
 ): DecodedLayeredPreview {
 	const started = performance.now();
 	let result: DecodedLayeredPreview;

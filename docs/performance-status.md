@@ -60,6 +60,63 @@ and the panel text hash the same in 30/30 VS Code opens and in Chromium
 (~400 ms), the row decode (~300 ms) and the final composite's uploads
 (~170 ms of ~225 ms).
 
+### Reading only the layer section, decoding while it arrives
+
+ag-psd with `skipCompositeImageData` never reads past the layer and mask
+section, yet the Layers view read the whole file again: 160 MB for
+`eagle_af_5k.psd`, whose section ends at 116.6 MB (73 %). In VS Code the
+read took ~300 ms for those 116 MB (~390 MB/s), and the decode waited for
+all of it.
+
+`psd-layer-section.ts` now reads the first 256 KB, finds the section's end
+(4-byte lengths in PSD, 8-byte in PSB) and reads up to it plus 64 KB with a
+ranged read: a `Range` request to the webview resource URI (VS Code answers
+206; the `Content-Range` must name exactly the requested bytes and the file
+size) or the browser/JetBrains `RangeSource`. Files that would save less
+than 8 MB, sections that do not fit the file, and any failure read the whole
+file as before. The shortened buffer decodes with `layerSectionOnly`:
+ag-psd runs with `debug`/`log`, and a read past the buffer or the section,
+any exception, or a document without layers throws
+`PSD_LAYER_SECTION_INCOMPLETE`, so the processor reads the whole file
+instead.
+
+The chunks go to the layered worker as they arrive
+(`DecodeWorkerClient.decodeStreamed`, `stream-chunk`/`stream-end`; the
+30 s timeout starts at the end of the input). There `PsdLayerPrefetch`
+parses the layer records and decodes each plain layer's rows in Rust as
+soon as its channel data is in. The ag-psd read at the end takes a
+prefetched raster only where its own row plan for that layer is identical,
+so a misread record costs time, not pixels. The worker frees each chunk and
+each decoded row band once it is copied (`releaseBuffer`). A worker trace of
+a warm open: the first layer's bytes arrive ~170 ms into the read, each layer
+decodes in 100–120 ms while later bytes arrive, and the layers are posted
+~500 ms after the read starts. Before, the read alone took ~300–420 ms
+before any decoding started.
+
+Four interleaved A/B sessions (ITER=6, cold run discarded, load 5–20 because
+of system daemons). Warm click-to-composite medians were
+962/1111/1089/1123 → 893/902/854/960 ms, and layer names
+706/783/762/793 → 590/599/559/647 ms. The webview renderer's peak
+`phys_footprint` medians were 1073/1078/1060 → 1064/1088/1096 MB, within
+the per-run spread of ±80 MB. The GPU process stayed at 1828 MB.
+Identity: the composite, every layer's pixels, masks and metadata, the
+document summary, the thumbnails, the panel text and a screenshot hash the
+same in 12/12 VS Code opens and in Chromium (web build).
+`test:psd-layer-rows` checks section-only decodes (with the margin, and
+ending exactly at the section) against whole-file decodes for the generated
+PSD/PSB, the repository samples and the benchmark PSDs. It also checks that
+an overlong channel and a layerless document read the whole file, and it
+feeds `PsdLayerPrefetch` in 37 steps.
+
+Rejected: decoding the rows on 1–3 extra band workers while the section
+streams in (in row bands or whole layers, the workers ending with the
+stream, outputs freed after copying). Click-to-composite fell to
+~620–740 ms, but the renderer peak rose by 100–170 MB in every
+configuration. Workers that were started but did no decoding did not raise
+it. The next lever is the transport: the extension host's source push
+reaches ~1 GB/s against ~390 MB/s for the resource fetch, so pushing the
+section would deliver the first layer ~100 ms sooner.
+
 ## Peak memory while large files open (2026-12-16)
 
 One file per format, 26–30 MP (XCF only 1600², the largest available), opened
