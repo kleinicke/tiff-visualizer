@@ -1536,6 +1536,7 @@ fn parsed(
         source_numeric_type: pixel_type.source_numeric_type.to_string(),
         metadata_json,
         data,
+        exact: Vec::new(),
     })
 }
 

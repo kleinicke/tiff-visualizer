@@ -1320,6 +1320,7 @@ pub(crate) fn decode_nd2_sparse(
         source_numeric_type: kind.source_numeric_type.to_string(),
         metadata_json,
         data: out,
+        exact: Vec::new(),
     })
 }
 

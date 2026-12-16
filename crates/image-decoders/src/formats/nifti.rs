@@ -2,7 +2,7 @@
 //! navigating planes does not inflate a compressed volume or copy its samples
 //! again.
 use super::json_value::{self, JsonValue as J};
-use super::npy::{numeric_info_from_dtype, read_npy_samples};
+use super::npy::{numeric_info_from_dtype, read_npy_exact, read_npy_samples};
 use super::scientific_common::{scaled_domain, SparseFile};
 use crate::{DecodeError, DecodedArray};
 use std::io::Read;
@@ -413,6 +413,7 @@ impl NiftiDataset {
             data_f32: Vec::new(),
             data_u8: Vec::new(),
             data_u16: Vec::new(),
+            data_exact: Vec::new(),
             source_data_offset: 0,
             can_reuse_source: false,
             taken: false,
@@ -441,7 +442,18 @@ impl NiftiDataset {
                 .collect();
         } else {
             result.data_f32 = read_npy_samples(plane, 0, count, &self.dtype)?;
+            // Full precision for readouts where float32 rounds: doubles,
+            // 32- and 64-bit integers, and scaled values (scaled in f64, as
+            // nibabel's get_fdata does).
+            let mut exact = read_npy_exact(plane, 0, count, &self.dtype)?;
             if scaled {
+                if exact.is_empty() {
+                    exact = result.data_f32.iter().map(|v| f64::from(*v)).collect();
+                }
+                let (slope, intercept) = (f64::from(self.slope), f64::from(self.intercept));
+                for v in &mut exact {
+                    *v = *v * slope + intercept;
+                }
                 for v in &mut result.data_f32 {
                     *v = *v * self.slope + self.intercept;
                 }
@@ -463,6 +475,7 @@ impl NiftiDataset {
                     result.type_max = f64::from(f32::MAX);
                 }
             }
+            result.data_exact = crate::exact_if_rounded(exact, &result.data_f32);
         }
         Ok(result.finalize_stats())
     }
@@ -525,6 +538,21 @@ mod tests {
                 assert_eq!(result.height, 2);
             }
         }
+    }
+    /// A slope float32 cannot apply exactly keeps the values nibabel's
+    /// get_fdata reports (scaled in f64); one it can needs no copy.
+    #[test]
+    fn scaled_voxels_keep_an_exact_copy() {
+        let mut dataset = NiftiDataset::new(volume(false)).unwrap();
+        assert!(dataset.decode("{}").unwrap().data_exact.is_empty());
+        let mut raw = volume(false);
+        raw[112..116].copy_from_slice(&0.1f32.to_le_bytes());
+        let mut dataset = NiftiDataset::new(raw).unwrap();
+        let result = dataset.decode("{}").unwrap();
+        let want: Vec<f64> = (0..4)
+            .map(|v| f64::from(v) * f64::from(0.1f32) - 1.0)
+            .collect();
+        assert_eq!(result.data_exact, want);
     }
     #[test]
     fn rejects_truncated_voxels() {

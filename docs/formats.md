@@ -142,8 +142,10 @@ applies to the stored values. 1-bit pages are the exception and read as 0 (black
 Standalone `.jxr`, `.wdp` and `.hdp` files, decoded by the same Rust codec that
 handles JPEG XR inside TIFF ([crates/jpegxr](../crates/jpegxr), a vendored
 translation of Microsoft's JXRLib). Grey and RGB(A) at 8, 16 and 32 bits are
-supported, unsigned or IEEE float, so a scene-referred float JPEG XR keeps its
-range and normalizes like an EXR rather than being flattened to 8-bit.
+supported, unsigned or IEEE float (half or single precision), so a
+scene-referred float JPEG XR keeps its range and normalizes like an EXR rather
+than being flattened to 8-bit. Alpha stored as a separate plane in the
+container is decoded with the colour samples.
 
 JPEG XR's packed pixel formats — 5:6:5, 10:10:10, RGBE, the fixed-point layouts
 — are reported by name rather than guessed at; reading one as if it were plain
@@ -246,8 +248,9 @@ Voxel spacing, spatial units, and the sform or qform transform are retained as
 metadata. Slices are shown in stored voxel order: the viewer does not reorient
 or resample them. Measurements use the spatial units and voxel spacing when the
 displayed axes are orthogonal; unknown units or sheared axes remain uncalibrated.
-Wide integers and float64 samples use a float32 display carrier and
-can lose precision; scaled values also use float32. RGB24 and RGBA32 voxels
+Wide integers, float64 and scaled samples are drawn from a float32 carrier,
+while the pixel readout and measurements report them exactly (scaled in
+float64, as nibabel's `get_fdata` does). RGB24 and RGBA32 voxels
 open as colour images and are never intensity-scaled. Dimensions beyond time
 (vector and tensor components, such as displacement fields) get their own U, V
 and W sliders. As in nibabel, the datatype decides the voxel layout when
@@ -281,7 +284,8 @@ Only the selected plane is converted and scanned for display statistics. The
 worker retains the source and the active inflated NPZ member for slice changes.
 Ordinary C-order 2D float32 NPY files retain the zero-copy loading path. Uint8
 and uint16 planes retain their integer storage; other types use the existing
-float32 display carrier, so float64 and large integers can lose precision.
+float32 display carrier, with full-precision values kept for the readout
+wherever float32 would round them.
 
 A C-order 2D `.npy` matrix too large to open whole (more than 268 megapixels,
 a side above 32,767 pixels, or more than 130 million samples) opens on an
@@ -298,6 +302,12 @@ See [multi-dimensional datasets](./datasets.md#numpy-npy--npz) for an example.
 
 These share a lifecycle: parse the container, list the numeric arrays it
 holds, let you pick one, then treat it as an image with extra dimensions.
+
+Their samples are drawn from a float32 carrier. Where float32 would round a
+value (doubles, 64-bit and large 32-bit integers, scaled samples), FITS and
+NetCDF, like NIfTI and NumPy arrays, also keep the full-precision values, so
+the pixel readout and measurements report them exactly. Images float32 holds
+exactly carry no second copy.
 
 - **FITS** — numeric HDUs from astronomy pipelines, including tile-compressed
   images (`.fits.fz` from fpack/CFITSIO) with RICE, GZIP, HCOMPRESS (lossless

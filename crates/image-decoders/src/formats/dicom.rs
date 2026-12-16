@@ -2110,6 +2110,7 @@ pub(crate) fn decode_dicom_impl(
             source_numeric_type: format!("uint{depth}"),
             metadata_json: to_json_string(&JsonValue::Obj(fields)),
             data: apply_palette(&output, &palette),
+            exact: Vec::new(),
         });
     }
     let metadata_json = to_json_string(&JsonValue::Obj(fields));
@@ -2125,6 +2126,7 @@ pub(crate) fn decode_dicom_impl(
         source_numeric_type: info.source_numeric_type,
         metadata_json,
         data: output,
+        exact: Vec::new(),
     })
 }
 

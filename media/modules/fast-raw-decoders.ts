@@ -201,6 +201,10 @@ export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { 
 		dataOffset = aligned;
 	}
 	if (float64) {
+		// Samples float32 would round keep the file's own float64 view for
+		// readouts beside a narrowed copy; otherwise narrow in place.
+		const source = new Float64Array(buffer, dataOffset, samples);
+		if (float64Rounds(source)) { return npyResult(Float32Array.from(source), source); }
 		try { return npyResult(narrowFloat64InPlace(buffer, dataOffset, samples)); }
 		catch (error) {
 			// The file bytes are no longer float64: the caller must not hand
@@ -210,7 +214,7 @@ export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { 
 	}
 	return npyResult(new (Carrier as Float32ArrayConstructor | Uint8ArrayConstructor | Uint16ArrayConstructor)(buffer, dataOffset, samples));
 
-	function npyResult(data: Float32Array | Uint8Array | Uint16Array) {
+	function npyResult(data: Float32Array | Uint8Array | Uint16Array, exactData?: Float64Array) {
 		const computeStats = typeof statsMode === 'boolean' ? statsMode
 			: data instanceof Float32Array ? statsMode.float : statsMode.uint;
 		let stats: { min: number, max: number } | undefined;
@@ -226,6 +230,7 @@ export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { 
 	}
 	return {
 		width, height, channels: shapeChannels, data,
+		...(exactData ? { exactData } : {}),
 		// Keep the same metadata as NumpyDataset, even when the source
 		// returns with the samples and no worker retains a dataset handle.
 		metadata: datasetMode ? {
@@ -247,6 +252,15 @@ export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { 
 		decodeTimings: [{ name: scalarScan ? 'decode-npy-wasm-range' : float64 ? 'decode-npy-js-in-place' : 'decode-npy-js-zero-copy', durationMs: performance.now() - started }],
 	};
 	}
+}
+
+/** Whether any sample changes when narrowed to float32 (NaN aside). */
+function float64Rounds(samples: Float64Array): boolean {
+	for (let i = 0; i < samples.length; i++) {
+		const value = samples[i];
+		if (Math.fround(value) !== value && value === value) return true;
+	}
+	return false;
 }
 
 /**

@@ -271,6 +271,10 @@ pub struct DecodedArray {
     data_f32: Vec<f32>,
     data_u8: Vec<u8>,
     data_u16: Vec<u16>,
+    /// Each sample at full precision, for readouts, when the float32
+    /// carrier would round some of them (float64, 64-bit and large 32-bit
+    /// integers); empty otherwise. Same layout as `data_f32`.
+    data_exact: Vec<f64>,
     source_data_offset: usize,
     can_reuse_source: bool,
     /// Guards the one-shot `take_data_as_*` contract below.
@@ -397,6 +401,17 @@ impl DecodedArray {
         Ok(mem::take(&mut self.data_f32))
     }
 
+    /// Whether [`DecodedArray::take_exact_f64`] holds full-precision samples.
+    pub fn has_exact(&self) -> bool {
+        !self.data_exact.is_empty()
+    }
+
+    /// Moves the full-precision samples out: empty when the float32 carrier
+    /// already holds every value exactly, or once taken.
+    pub fn take_exact_f64(&mut self) -> Vec<f64> {
+        mem::take(&mut self.data_exact)
+    }
+
     /// Moves the raster out as `Vec<u8>` (valid when `sample_kind == 1`).
     /// One-shot; see [`DecodedArray::take_data_as_f32`].
     pub fn take_data_as_u8(&mut self) -> Result<Vec<u8>, DecodeError> {
@@ -440,6 +455,7 @@ impl DecodedArray {
             data_f32: Vec::new(),
             data_u8: Vec::new(),
             data_u16: samples,
+            data_exact: Vec::new(),
             source_data_offset: 0,
             can_reuse_source: false,
             taken: false,
@@ -561,6 +577,7 @@ impl From<formats::scientific_common::ScientificParsed> for DecodedArray {
             sample_kind: 0,
             format_label: String::new(),
             metadata_json: p.metadata_json,
+            data_exact: exact_if_rounded(p.exact, &p.data),
             data_f32: p.data,
             data_u8: Vec::new(),
             data_u16: Vec::new(),
@@ -572,6 +589,23 @@ impl From<formats::scientific_common::ScientificParsed> for DecodedArray {
             valid_count: 0.0,
         }
         .finalize_stats()
+    }
+}
+
+/// `exact` when it matches `carrier` in length and float32 rounds at least
+/// one of its samples; otherwise nothing, so exact copies cost memory only
+/// where a readout would differ.
+#[allow(clippy::cast_possible_truncation, dead_code)] // the comparison is the rounding
+pub(crate) fn exact_if_rounded(exact: Vec<f64>, carrier: &[f32]) -> Vec<f64> {
+    let rounded = exact.len() == carrier.len()
+        && exact
+            .iter()
+            .zip(carrier)
+            .any(|(&e, &c)| !(e.is_nan() && c.is_nan()) && f64::from(c) != e);
+    if rounded {
+        exact
+    } else {
+        Vec::new()
     }
 }
 

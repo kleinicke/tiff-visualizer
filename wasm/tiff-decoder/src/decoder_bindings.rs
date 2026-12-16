@@ -65,6 +65,16 @@ impl DecodedArray {
     pub fn sample_kind(&self) -> u32 {
         self.inner.sample_kind()
     }
+    /// Whether `take_exact_f64` holds samples float32 would round.
+    #[wasm_bindgen(getter)]
+    pub fn has_exact(&self) -> bool {
+        self.inner.has_exact()
+    }
+    /// The full-precision samples, laid out as the carrier; empty when the
+    /// carrier is exact or once taken.
+    pub fn take_exact_f64(&mut self) -> Vec<f64> {
+        self.inner.take_exact_f64()
+    }
     #[wasm_bindgen(getter)]
     pub fn format_label(&self) -> String {
         self.inner.format_label()

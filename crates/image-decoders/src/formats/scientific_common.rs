@@ -34,6 +34,9 @@ pub(crate) struct ScientificParsed {
     pub source_numeric_type: String,
     pub metadata_json: String,
     pub data: Vec<f32>,
+    /// `data` at full precision when float32 rounds some samples; see
+    /// `DecodedArray::data_exact`. Empty otherwise.
+    pub exact: Vec<f64>,
 }
 
 /// `Math.min(first, last)` / `max` of `offset + scale * storedMin/Max` —

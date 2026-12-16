@@ -1495,6 +1495,7 @@ pub(crate) fn decode_netcdf_impl(
             source_numeric_type: selected_source_numeric_type.to_string(),
             metadata_json,
             data: out,
+            exact: Vec::new(),
         });
     }
 
@@ -1542,6 +1543,28 @@ pub(crate) fn decode_netcdf_impl(
         height,
         width,
     )?;
+    // Samples float32 cannot hold (doubles, 32- and 64-bit integers, scaled
+    // values) are read again at full precision for readouts; the conversion
+    // to DecodedArray drops the copy when nothing was rounded.
+    #[allow(clippy::float_cmp)] // exact attribute values, not computed ones
+    let unscaled = finite_number_attr(find_attr(&selected.attrs, "scale_factor"), 1.0) == 1.0
+        && finite_number_attr(find_attr(&selected.attrs, "add_offset"), 0.0) == 0.0;
+    let exact = if unscaled && matches!(selected.var_type, 1 | 3 | 5 | 7 | 8) {
+        Vec::new()
+    } else {
+        read_plane_rows::<f64>(
+            data,
+            selected,
+            &selected_dimensions,
+            record_size,
+            &fixed,
+            Some(n - 2),
+            n - 1,
+            0,
+            height,
+            width,
+        )?
+    };
 
     let mut fields = vec![
         ("format".to_string(), JsonValue::Str(format_str)),
@@ -1586,6 +1609,7 @@ pub(crate) fn decode_netcdf_impl(
         source_numeric_type: selected_source_numeric_type.to_string(),
         metadata_json,
         data: out,
+        exact,
     })
 }
 
@@ -1950,6 +1974,56 @@ mod tests {
             h.extend(be_f32(v));
         }
         (h, raw)
+    }
+
+    /// CDF-1 file with one unattributed `v(y, x)` of `var_type` (4 int or
+    /// 6 double), 2 x 2, holding `values`.
+    fn build_plain(var_type: u32, values: [f64; 4]) -> Vec<u8> {
+        let size: u32 = if var_type == 6 { 8 } else { 4 };
+        let mut h = b"CDF\x01".to_vec();
+        h.extend(0u32.to_be_bytes());
+        h.extend(10u32.to_be_bytes());
+        h.extend(2u32.to_be_bytes());
+        for n in ["y", "x"] {
+            name(&mut h, n);
+            h.extend(2u32.to_be_bytes());
+        }
+        h.extend([0u8; 8]);
+        h.extend(11u32.to_be_bytes());
+        h.extend(1u32.to_be_bytes());
+        name(&mut h, "v");
+        h.extend(2u32.to_be_bytes());
+        h.extend(0u32.to_be_bytes());
+        h.extend(1u32.to_be_bytes());
+        h.extend([0u8; 8]);
+        h.extend(var_type.to_be_bytes());
+        h.extend((4 * size).to_be_bytes());
+        let begin = h.len() + 4;
+        h.extend(u32::try_from(begin).unwrap().to_be_bytes());
+        for v in values {
+            if var_type == 6 {
+                h.extend(v.to_be_bytes());
+            } else {
+                h.extend((v as i32).to_be_bytes());
+            }
+        }
+        h
+    }
+
+    /// Samples float32 rounds keep a full-precision copy; others none.
+    #[test]
+    fn rounded_samples_keep_an_exact_copy() {
+        let doubles = [0.1, 2.0, 123_456.789_012, -7.0];
+        let parsed = decode_netcdf_impl(&build_plain(6, doubles), "{}").unwrap();
+        assert_eq!(parsed.exact, doubles);
+        let ints = [16_777_217.0, 1.0, -2_000_000_001.0, 0.0];
+        let parsed = decode_netcdf_impl(&build_plain(4, ints), "{}").unwrap();
+        assert_eq!(parsed.exact, ints);
+        assert_eq!(parsed.data[0], 16_777_216.0);
+        let small = crate::DecodedArray::from(
+            decode_netcdf_impl(&build_plain(4, [1.0, 2.0, 3.0, 4.0]), "{}").unwrap(),
+        );
+        assert!(!small.has_exact());
     }
 
     #[test]

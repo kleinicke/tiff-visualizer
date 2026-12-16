@@ -1,7 +1,9 @@
 //! Indexed NPY/NPZ datasets. Headers are inspected without decoding samples;
 //! only the selected member is inflated, and only the selected plane converted.
 use super::json_value::{self, to_json_string, JsonValue as J};
-use super::npy::{extract_group, numeric_info_from_dtype, read_header, read_npy_samples};
+use super::npy::{
+    extract_group, numeric_info_from_dtype, read_header, read_npy_exact, read_npy_samples,
+};
 use super::scientific_common::SparseFile;
 use crate::{DecodeError, DecodedArray};
 use std::io::Read;
@@ -545,6 +547,7 @@ impl NumpyDataset {
             data_f32: Vec::new(),
             data_u8: Vec::new(),
             data_u16: Vec::new(),
+            data_exact: Vec::new(),
             source_data_offset: 0,
             can_reuse_source: false,
             taken: false,
@@ -580,6 +583,10 @@ impl NumpyDataset {
             );
         } else {
             result.data_f32 = read_npy_samples(samples, offset, count, &header.dtype)?;
+            result.data_exact = crate::exact_if_rounded(
+                read_npy_exact(samples, offset, count, &header.dtype)?,
+                &result.data_f32,
+            );
         }
         Ok(result.finalize_stats())
     }

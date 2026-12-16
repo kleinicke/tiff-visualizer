@@ -1,6 +1,6 @@
 use crate::common::include::guiddef::GUID;
 use crate::image::sys::strcodec::{create_ws_file_owned, create_ws_memory_read_owned, WsFileMode};
-use crate::image::sys::windowsmediaphoto::{tagCWMIStrCodecParam, tagCWMTranscodingParam};
+use crate::image::sys::windowsmediaphoto::{AlphaMode, tagCWMIStrCodecParam, tagCWMTranscodingParam};
 use crate::jxrgluelib::jxrglue::{
     pixel_format_lookup, pk_codec_factory_create_decoder_from_file, tagPKImageDecode,
     tagPKPixelInfo, tagPKRect, BitDepth as JxrBitDepth, ColorFormat as JxrColorFormat,
@@ -409,6 +409,14 @@ impl Decoder {
             Width: width as i32,
             Height: height as i32,
         };
+        // A container with a separate alpha plane decodes it only when asked:
+        // JXRLib's decoder app sets planar alpha mode whenever the file has
+        // one (JxrDecApp.c), and without it the alpha samples stay zero.
+        if self.decoder.WMP.bHasAlpha
+            && AlphaMode::from_u8(self.decoder.WMP.wmiSCP.uAlphaMode) == Some(AlphaMode::None)
+        {
+            self.decoder.WMP.wmiSCP.uAlphaMode = AlphaMode::Planar as u8;
+        }
         unsafe {
             let copy = self.decoder.Copy.ok_or(WmpError::AbstractMethod)?;
             copy(&mut *self.decoder, Some(&rect), pixels, stride as u32)?;
