@@ -108,9 +108,53 @@ preview scales, read through the 2D canvas, the histogram downscale and
 `createImageBitmap`. Export uses the CPU compositor and is not affected.
 Warm medians (wall / compositor total, ms): opening Layers 319/107 → 299/90,
 hide/show 111/96 → 110/92, opacity 67/44 → 45/35, blend modes 115/95 →
-115/91. With WebGPU, which VS Code picks by default, the same file takes the
-GPU process from ~220 MB to 2.3 GB while the Layers view is open; that
-compositor (`webgpu-layer-compositor.ts`) has not been examined yet.
+115/91.
+
+The WebGPU layer compositor (`webgpu-layer-compositor.ts`), which VS Code
+picks by default, already used single-level RGBA8 textures for byte
+documents. With eagle_af_5k.psd it held five 5000² RGBA8 surfaces (two
+ping-pong, three isolation scratch for the clipping layer; 477 MB), three
+4999² RGBA8 layer textures (286 MB) and the 5000² canvas. `vmmap` of the GPU
+process showed where the rest went: 382 MB of shared memory, which is
+Chromium's writeTexture staging. Each whole-layer write got its own 95 MB
+block, and the blocks stayed for reuse. Three changes:
+
+- Layer pixels are written in 8 MB bands with at most four in flight
+  (`flushUploads`, before the render's submit). Expansion of RGB, grey and
+  float data also waits until then, so only one expanded copy exists.
+  Shared memory 382 → 123 MB.
+- The clip base of an isolated group or clipping stack lives in the level's
+  free ping-pong surface, which the isolated result is blended into only
+  afterwards. Two scratch surfaces instead of three: −95 MB, or −190 MB for
+  float compositions.
+- `releaseDisplay` unconfigures the canvas once imagePreview has drawn it
+  into the 2D canvas. Before, the 5000² presentation texture stayed until the
+  next render (−95 MB IOSurface in a Chromium probe).
+
+Not changed, because they did not help: reconfiguring only on size changes
+(the canvas kept more), a separate preview canvas, dropping `COPY_SRC` from
+the canvas, and mapped staging buffers (same footprint as writeTexture).
+GPU process over its base, seven alternating sessions each, MB (median):
+
+| eagle_af_5k.psd, WebGPU compositor | before | after |
+| --- | ---: | ---: |
+| Peak while the Layers view opens | 1907 | 1553 |
+| Settled | 1730 | 1277 |
+| Peak during layer toggles | 1890 | 1531 |
+| After nine layer toggles | 1740 | 1286 |
+| Closed | 221 | 219 |
+
+Identical output: the visible canvas hash after opening and each of nine
+steps matched in VS Code, and in Chromium on Metal 108 of 108 cases
+matched, read through the 2D canvas and `createImageBitmap`, including the 8
+existing parity errors with the same messages. The cases cover byte, RGB,
+grey, two-channel, uint16, float32/64 and NaN layers, all 17 blend modes,
+masks, nested groups, clipping, 11 adjustments, auto range, colormap, gamma
+and preview scales, plus layers of 2600×1700 that take several bands in
+every texture format. Warm medians (wall / compositor total, ms): opening
+Layers 2735/741 → 2701/721, hide/show 111/107 → 110/107, opacity 62/59 →
+60/58, blend modes 113/107 → 112/107. The open's GPU wait falls from ~270 to
+~120 ms, because the uploads are done before the submit.
 
 JPEG 2000 was the worst peak by far: 2.2 GB over base for an 8.6 MB file,
 and ~550 MB kept after closing. Both came from WASM heaps, which never shrink:
