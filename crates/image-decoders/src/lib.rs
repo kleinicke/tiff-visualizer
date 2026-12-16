@@ -2008,7 +2008,7 @@ pub fn hdr_exponent_scales() -> [f32; 256] {
 }
 
 #[cfg(feature = "psd")]
-pub use formats::psd::{PsdBytes, PsdCompositePlan, PsdRowLayout};
+pub use formats::psd::{PsdBytes, PsdComposite, PsdCompositePlan, PsdRowLayout};
 
 /// Where each row of an 8-bit RGB or grayscale Photoshop composite starts, for decoding
 /// row ranges in parallel with `decode_psd_composite_rows`. Only the header,
@@ -2047,7 +2047,7 @@ pub fn decode_psd_composite_rows(
 ///
 /// What [`psd_composite_plan`] or [`decode_psd_composite_rows`] refuses.
 #[cfg(feature = "psd")]
-pub fn decode_psd_composite(data: &[u8]) -> Result<(u32, u32, Vec<u8>), DecodeError> {
+pub fn decode_psd_composite(data: &[u8]) -> Result<PsdComposite, DecodeError> {
     formats::psd::decode_psd_composite(data)
 }
 

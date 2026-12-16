@@ -1374,17 +1374,57 @@ pub fn decode_psd_composite_rows(
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-/// The whole composite of an 8-bit PSD/PSB as RGBA bytes (its size from
-/// `psd_composite_plan`): the path for Lab, duotone and multichannel
-/// documents, which ag-psd refuses.
+/// A whole PSD/PSB composite from `decode_psd_composite`.
+#[wasm_bindgen]
+pub struct PsdCompositeJs {
+    inner: core::PsdComposite,
+}
+
+#[wasm_bindgen]
+impl PsdCompositeJs {
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.inner.width
+    }
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.inner.height
+    }
+    /// 8, or 16 when `take_data` holds little-endian `u16` samples.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn depth(&self) -> u16 {
+        self.inner.depth
+    }
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn lab(&self) -> bool {
+        self.inner.lab
+    }
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn grayscale(&self) -> bool {
+        self.inner.grayscale
+    }
+    /// The RGBA samples; empty once taken.
+    pub fn take_data(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.data)
+    }
+}
+
+/// The whole composite of an 8- or 16-bit RGB, grayscale, duotone,
+/// multichannel or Lab PSD/PSB as RGBA: the path for the colour modes
+/// ag-psd refuses.
 ///
 /// # Errors
 ///
-/// The document is not one `psd_composite_plan` accepts, or a row is damaged.
+/// Another mode or depth, an unknown compression, or a damaged row.
 #[wasm_bindgen]
-pub fn decode_psd_composite(data: &[u8]) -> Result<Vec<u8>, JsValue> {
+pub fn decode_psd_composite(data: &[u8]) -> Result<PsdCompositeJs, JsValue> {
     core::decode_psd_composite(data)
-        .map(|(_, _, rgba)| rgba)
+        .map(|inner| PsdCompositeJs { inner })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
