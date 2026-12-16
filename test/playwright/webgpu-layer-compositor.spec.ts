@@ -340,6 +340,71 @@ test('WebGPU renders a native 5000×5000 byte document within the interactive ba
 	}
 });
 
+test('WebGPU uploads large layers in bands and keeps every row', async ({ page }) => {
+	const server = http.createServer((_request, response) => response.end('<!doctype html>'));
+	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+	try {
+		const address = server.address();
+		if (!address || typeof address === 'string') { throw new Error('Could not start WebGPU test origin'); }
+		await page.goto(`http://127.0.0.1:${address.port}`);
+		const bundle = buildSync({
+			entryPoints: [path.join(__dirname, '..', '..', 'media', 'modules', 'webgpu-layer-compositor.ts')],
+			bundle: true, write: false, format: 'iife', globalName: 'WebGpuLayerTest',
+			platform: 'browser', target: 'chrome120',
+		}).outputFiles[0].text;
+		await page.addScriptTag({ content: bundle });
+		test.skip(!(await hasWebGpuAdapter(page)), 'This runner exposes no WebGPU adapter');
+		const result = await page.evaluate(async () => {
+			const Compositor = (window as any).WebGpuLayerTest.WebGPULayerCompositor;
+			const compositor = new Compositor();
+			// 17.6 MB of RGBA bytes and a 3-channel copy expanded to the same
+			// size: three 8 MB bands each, so band seams fall at rows 1906 and 3812.
+			const width = 1100, height = 4000;
+			const rgba = new Uint8Array(width * height * 4), rgb = new Uint8Array(width * height * 3);
+			for (let row = 0; row < height; row++) {
+				for (let column = 0; column < width; column++) {
+					const pixel = row * width + column, value = (row * 7 + column) & 255;
+					rgba.set([value, 255 - value, row & 255, 255], pixel * 4);
+					rgb.set([row & 255, value, 255 - value], pixel * 3);
+				}
+			}
+			const settings = {
+				gpuAcceleration: true,
+				normalization: { min: 0, max: 255, autoNormalize: false, gammaMode: true },
+				gamma: { in: 1, out: 1 }, brightness: { offset: 0 }, displayColormap: 'none',
+			};
+			const rows = [0, 1905, 1906, 3811, 3812, height - 1];
+			const read = async (layers: unknown[]): Promise<number[][]> => {
+				const { canvas, display } = await compositor.renderWithMetrics(
+					layers, width, height, 1, settings, { r: 255, g: 0, b: 255 }, true,
+				);
+				const copy = document.createElement('canvas');
+				copy.width = width; copy.height = height;
+				const context = copy.getContext('2d') as CanvasRenderingContext2D;
+				context.drawImage(canvas, 0, 0);
+				compositor.releaseDisplay(display);
+				return rows.map(row => Array.from(context.getImageData(5, row, 1, 1).data));
+			};
+			try {
+				const base = { width, height, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' };
+				const four = await read([{ ...base, id: 'rgba', kind: 'raster', data: rgba, channels: 4 }]);
+				const three = await read([{ ...base, id: 'rgb', kind: 'raster', data: rgb, channels: 3 }]);
+				const expected = (row: number) => { const value = (row * 7 + 5) & 255; return [value, 255 - value, row & 255, 255]; };
+				const expectedRgb = (row: number) => { const value = (row * 7 + 5) & 255; return [row & 255, value, 255 - value, 255]; };
+				return { ok: true, four, three, expectedFour: rows.map(expected), expectedThree: rows.map(expectedRgb) };
+			} catch (error) {
+				return { ok: false, error: error instanceof Error ? error.message : String(error) };
+			} finally { compositor.dispose(); }
+		});
+		skipWhenGpuDied(result.error);
+		expect(result.ok, result.error).toBe(true);
+		expect(result.four).toEqual(result.expectedFour);
+		expect(result.three).toEqual(result.expectedThree);
+	} finally {
+		await new Promise<void>(resolve => server.close(() => resolve()));
+	}
+});
+
 test('WebGPU availability waits for pipelines and completed work, and reset releases stale devices', async ({ page }) => {
 	const bundle = buildSync({ entryPoints: [path.join(__dirname, '../../media/modules/webgpu-layer-compositor.ts')], bundle: true,
 		write: false, format: 'iife', globalName: 'LifecycleTest', platform: 'browser' }).outputFiles[0].text;

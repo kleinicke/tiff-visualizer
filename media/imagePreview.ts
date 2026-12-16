@@ -3148,7 +3148,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			void layerWebGpuCompositor.renderWithMetrics(
 				layerManager.layers, fullWidth, fullHeight, scale,
 				settingsManager.settings, getNanColorObj(), true,
-			).then(({ canvas: gpuSurface, timing }) => {
+			).then(({ canvas: gpuSurface, timing, display }) => {
 				if (!gpuSurface || stateRevision !== _layerStateRevision || !layerManager.active || !canvas) { return; }
 				const ctx = ensure2dCanvasContext();
 				if (!ctx) { return; }
@@ -3161,6 +3161,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				ctx.imageSmoothingEnabled = true;
 				ctx.drawImage(gpuSurface, 0, 0, fullWidth, fullHeight);
 				ctx.restore();
+				layerWebGpuCompositor.releaseDisplay(display);
 				scheduleLayerHistogramRefresh(stateRevision, interactive);
 				const displayedAt = performance.now();
 				if (interactive) {
