@@ -25,8 +25,10 @@ pub(crate) const HTJ2K256: u8 = 10;
 pub(crate) const HTJ2K32: u8 = 11;
 
 /// The big-endian chunk magic `HT`.
+#[cfg(feature = "codec-jpeg2000")]
 const MAGIC: [u8; 2] = *b"HT";
 
+#[cfg(feature = "codec-jpeg2000")]
 fn invalid(what: &str) -> DecodeError {
     // `EXR ...: invalid:` tells the webview the file is damaged, so it does
     // not retry it with the JavaScript reader.
