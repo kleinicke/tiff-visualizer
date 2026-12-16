@@ -39,9 +39,42 @@ after the editor closed and a forced GC. MB, second round:
 | photo_25mp.webp / .avif | 7 / 4 | 88 → 90 | +300–400 | 287 / 263 / 187 |
 
 The extension host's pushed-source chunks cost about the file size and fall
-back afterwards. The GPU process holds ~520 MB over its base for a 105 MB
-R32F texture while a float image is open (peak ~+790 MB during the upload)
-and returns it on close; not investigated further.
+back afterwards. The GPU process held ~470 MB over its base for a 105 MB R32F
+texture while a float image was open (peak ~+700–760 MB) and returned it on
+close. `vmmap` of the GPU process with pred1_f32_none.tif (5120², ANGLE Metal)
+listed what it was:
+
+| Resource | MB | Status |
+| --- | ---: | --- |
+| R32F image texture, allocated with `texImage2D(null)` | 133.5 | ANGLE gave the mutable texture its whole mip chain (+33 MB, zero-filled). `texStorage2D` with one level: 100 MB |
+| Unpremultiplied back buffer (`premultipliedAlpha: false`) | 100 | Chromium kept the drawing buffer in its own texture and premultiplied it into the shared buffers. Gone with a premultiplied context |
+| Two `WebGLDrawingBuffer` IOSurfaces, BGRA8 at canvas size | 2 × 100 | Inherent to a full-size `preserveDrawingBuffer` canvas; `preserveDrawingBuffer: false` measured worse (+110 MB, another shared image) |
+| Transfer buffer, small textures | ~20 | |
+
+Upload staging is not part of it: uploading in 8 MB bands only lowered the
+peak by ~40 MB. Opaque draws (alpha 1) are the same bytes on a premultiplied
+canvas. Translucent draws (RGBA coverage, transparent no-value colour) draw
+the unpremultiplied colours into an RGBA8 frame and premultiply them in a
+second pass, which matches Chromium's own premultiplication exactly (a
+`round(c·a/255)` result never lies on a .5 tie); `readWebGLCanvasPixels`
+reads that frame, so export and histogram readbacks are unchanged. The frame
+exists only while a translucent image is shown, so its memory equals the old
+back buffer there.
+
+GPU process over its base, VS Code 1.151, three opens each, MB:
+
+| File | peak before → after | settled before → after | closed |
+| --- | --- | --- | --- |
+| pred1_f32_none.tif | 690–740 → 475–495 | 465–477 → 330–345 | ±12 |
+| nl_01_depth.exr | 755–757 → 460–482 | 466–477 → 332–350 | ±10 |
+
+Identical output: capture hashes in VS Code for 3000² float32, uint16, RGB8
+and RGB float32 crops and 1000² RGBA8/RGBA16/RGBA float32 and NaN crops
+across the six settings steps (48 of 48 equal), and in Chromium capture,
+export and page-screenshot hashes for those files, including transparent and
+half-transparent no-value colours (192 of 192 equal). Warm medians, four
+opens each in alternating sessions: open total 250/234 → 226/219 ms, render
+32/31 → 29/30 ms; range/colormap steps unchanged (4–9 ms, auto range 54–57).
 
 JPEG 2000 was the worst peak by far: 2.2 GB over base for an 8.6 MB file,
 and ~550 MB kept after closing. Both came from WASM heaps, which never shrink:

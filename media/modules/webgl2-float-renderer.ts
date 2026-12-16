@@ -56,6 +56,24 @@ const validatedColormapUploads = new Set<string>();
 
 let lateFailureHandler: (() => void) | null = null;
 
+interface TranslucentFrame { texture: WebGLTexture; framebuffer: WebGLFramebuffer; width: number; height: number }
+
+/** The renderer that drew a canvas last, for `readWebGLCanvasPixels`. */
+const renderersByCanvas = new WeakMap<HTMLCanvasElement, WebGL2FloatRenderer>();
+
+/**
+ * readPixels of a WebGL canvas as RGBA bytes, unpremultiplied. The renderer's
+ * canvas is premultiplied; after a translucent draw this reads the colours it
+ * drew before premultiplying them, which an unpremultiplied canvas returned.
+ */
+export function readWebGLCanvasPixels(canvas: HTMLCanvasElement, gl: WebGL2RenderingContext,
+	x: number, y: number, width: number, height: number, out: Uint8Array): void {
+	const frame = renderersByCanvas.get(canvas)?.frame;
+	if (frame) { gl.bindFramebuffer(gl.READ_FRAMEBUFFER, frame.framebuffer); }
+	gl.readPixels(x, y, width, height, gl.RGBA, gl.UNSIGNED_BYTE, out);
+	if (frame) { gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null); }
+}
+
 /** Canvases the page drew on through a 2D context. WebGL cannot draw on such a
  * canvas, but that says nothing about WebGL itself. */
 const canvasesWith2d = new WeakSet<HTMLCanvasElement>();
@@ -154,6 +172,12 @@ export class WebGL2FloatRenderer {
 	uintTextureFailed: boolean;
 	/** Upload whose error check waits until after the frame (see `_scheduleUploadCheck`). */
 	pendingUploadCheck: { validationKey: string; pixels: number } | null;
+	/**
+	 * The last translucent draw before premultiplication, canvas-sized RGBA8:
+	 * the bytes an unpremultiplied canvas would hold, kept for readback.
+	 */
+	frame: TranslucentFrame | null;
+	premultiplyProgram: WebGLProgram | null;
 
 	constructor() {
 		this.canvas = null;
@@ -178,6 +202,8 @@ export class WebGL2FloatRenderer {
 		this.rgb32fFailed = false;
 		this.uintTextureFailed = false;
 		this.pendingUploadCheck = null;
+		this.frame = null;
+		this.premultiplyProgram = null;
 	}
 
 	canRender(params: CanRenderParams): boolean {
@@ -306,11 +332,15 @@ export class WebGL2FloatRenderer {
 			if (this.colormapTexture) { gl.deleteTexture(this.colormapTexture); }
 			if (this.tableTexture) { gl.deleteTexture(this.tableTexture); }
 			if (this.program) { gl.deleteProgram(this.program); }
+			if (this.premultiplyProgram) { gl.deleteProgram(this.premultiplyProgram); }
 			if (this.vao) { gl.deleteVertexArray(this.vao); }
+			this._releaseFrame();
 		}
+		if (this.canvas && renderersByCanvas.get(this.canvas) === this) { renderersByCanvas.delete(this.canvas); }
 		this.canvas = null;
 		this.gl = null;
 		this.program = null;
+		this.premultiplyProgram = null;
 		this.texture = null;
 		this.dummyFloatTexture = null;
 		this.dummyUintTexture = null;
@@ -335,13 +365,18 @@ export class WebGL2FloatRenderer {
 		// Always with alpha: every opaque draw writes alpha 1, which displays and
 		// reads back exactly as an opaque canvas, and a later switch to the
 		// transparent no-value colour can stay on this context.
+		// Premultiplied: with unpremultiplied alpha Chromium keeps the drawing
+		// buffer in a texture of its own and premultiplies it into the shared
+		// buffers it displays, one more canvas-sized texture (100 MB at 5120x5120)
+		// for as long as the image is shown. Opaque draws are the same bytes
+		// either way; translucent ones go through `frame` (see `_draw`).
 		const gl = canvas.getContext('webgl2', {
 			alpha: true,
 			antialias: false,
 			depth: false,
 			stencil: false,
 			preserveDrawingBuffer: true,
-			premultipliedAlpha: false
+			premultipliedAlpha: true
 		});
 		if (!gl) {
 			// A colormap on RGB draws on the CPU and leaves a 2D canvas behind;
@@ -396,36 +431,21 @@ export class WebGL2FloatRenderer {
 		gl.vertexAttribPointer(texLoc, 2, gl.FLOAT, false, stride, 2 * 4);
 
 		gl.bindTexture(gl.TEXTURE_2D, texture);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+		setNearestClamp(gl);
 
 		gl.bindTexture(gl.TEXTURE_2D, dummyFloatTexture);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+		setNearestClamp(gl);
 		gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, 1, 1, 0, gl.RED, gl.FLOAT, new Float32Array([0]));
 
 		gl.bindTexture(gl.TEXTURE_2D, dummyUintTexture);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+		setNearestClamp(gl);
 		gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, 1, 1, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, new Uint16Array([0]));
 
 		gl.bindTexture(gl.TEXTURE_2D, colormapTexture);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+		setNearestClamp(gl);
 
 		gl.bindTexture(gl.TEXTURE_2D, tableTexture);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+		setNearestClamp(gl);
 		gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8UI, 1, 1, 0, gl.RED_INTEGER, gl.UNSIGNED_BYTE, new Uint8Array([0]));
 
 		this.canvas = canvas;
@@ -448,7 +468,15 @@ export class WebGL2FloatRenderer {
 		}
 		const start = performance.now();
 		const setupStart = performance.now();
+		// Immutable storage with one level. A texture specified by texImage2D
+		// may later get more levels, so ANGLE on Metal allocated the whole mip
+		// chain for it (133 MB instead of 100 for a 5120x5120 R32F image) and
+		// zero-filled it before the upload. Immutable storage cannot be
+		// respecified, so every upload starts from a new texture object.
+		if (this.texture) { gl.deleteTexture(this.texture); }
+		this.texture = gl.createTexture();
 		gl.bindTexture(gl.TEXTURE_2D, this.texture);
+		setNearestClamp(gl);
 		gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 		PerfTrace.detail('webgl-texture-upload-setup', performance.now() - setupStart);
 		const uploadStart = performance.now();
@@ -469,7 +497,7 @@ export class WebGL2FloatRenderer {
 		// one texImage2D with data (Chromium/ANGLE, Vulkan and SwiftShader): 400 MB
 		// of R32F took 127 ms instead of 335 ms, and the GPU caught up sooner.
 		const specifyAndUpload = (internal: number, w: number, h: number, format: number, type: number, pixels: TypedPixelData) => {
-			gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, format, type, null);
+			gl.texStorage2D(gl.TEXTURE_2D, 1, internal, w, h);
 			gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, format, type, pixels);
 		};
 		if (packed) {
@@ -487,7 +515,7 @@ export class WebGL2FloatRenderer {
 			} else {
 				// No exact shape: whole rows straight from the samples, then the
 				// last partial row from a small zero-padded copy.
-				gl.texImage2D(gl.TEXTURE_2D, 0, internal, linear.width, linear.height, 0, format, type, null);
+				gl.texStorage2D(gl.TEXTURE_2D, 1, internal, linear.width, linear.height);
 				const fullRows = Math.floor(data.length / rowSamples);
 				if (fullRows > 0) {
 					gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, linear.width, fullRows, format, type, data.subarray(0, fullRows * rowSamples));
@@ -649,6 +677,10 @@ export class WebGL2FloatRenderer {
 		const range = displayMax - displayMin;
 
 		const stateStart = performance.now();
+		// Before the draw's texture bindings: making the frame binds a texture.
+		const translucent = ((params.channels || 1) === 4 && (params.alphaMax ?? 0) > 0) || nanAlpha(params.nanColor) < 255;
+		const frame = translucent ? this._ensureFrame() : null;
+		if (!frame) { this._releaseFrame(); }
 		gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
 		gl.useProgram(program);
 		gl.bindVertexArray(this.vao);
@@ -698,23 +730,81 @@ export class WebGL2FloatRenderer {
 		);
 		PerfTrace.detail('webgl-draw-state', performance.now() - stateStart);
 		const drawStart = performance.now();
+		if (frame) {
+			// The canvas is premultiplied. Draw the unpremultiplied colours as
+			// before, then premultiply them as Chromium did when it displayed an
+			// unpremultiplied canvas, so the shown and copied pixels match.
+			gl.bindFramebuffer(gl.FRAMEBUFFER, frame.framebuffer);
+			gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+			gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+			gl.useProgram(this.premultiplyProgram);
+			gl.activeTexture(gl.TEXTURE0);
+			gl.bindTexture(gl.TEXTURE_2D, frame.texture);
+			gl.uniform1i(gl.getUniformLocation(this.premultiplyProgram as WebGLProgram, 'u_frame'), 0);
+		}
 		gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+		const canvas = gl.canvas as HTMLCanvasElement;
+		const previous = renderersByCanvas.get(canvas);
+		if (previous && previous !== this) { previous._releaseFrame(); }
+		renderersByCanvas.set(canvas, this);
 		PerfTrace.detail('webgl-draw-submit', performance.now() - drawStart);
 		const flushStart = performance.now();
 		gl.flush();
 		PerfTrace.detail('webgl-flush', performance.now() - flushStart);
 	}
 
+	_ensureFrame(): TranslucentFrame {
+		const gl = this.gl as WebGL2RenderingContext;
+		const width = gl.canvas.width;
+		const height = gl.canvas.height;
+		if (this.frame && this.frame.width === width && this.frame.height === height) { return this.frame; }
+		this._releaseFrame();
+		// The strip's four corners from the vertex index, so no attribute.
+		this.premultiplyProgram ||= this._linkProgram(gl, `#version 300 es
+void main() {
+	gl_Position = vec4(float((gl_VertexID & 1) * 2 - 1), float((gl_VertexID >> 1) * 2 - 1), 0.0, 1.0);
+}`, `#version 300 es
+precision highp float;
+uniform sampler2D u_frame;
+out vec4 outColor;
+void main() {
+	vec4 color = texelFetch(u_frame, ivec2(gl_FragCoord.xy), 0);
+	outColor = vec4(color.rgb * color.a, color.a);
+}`);
+		const texture = gl.createTexture();
+		const framebuffer = gl.createFramebuffer();
+		if (!this.premultiplyProgram || !texture || !framebuffer) {
+			if (texture) { gl.deleteTexture(texture); }
+			if (framebuffer) { gl.deleteFramebuffer(framebuffer); }
+			throw new Error('Could not create the translucent frame');
+		}
+		gl.bindTexture(gl.TEXTURE_2D, texture);
+		setNearestClamp(gl);
+		gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
+		gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+		gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+		this.frame = { texture, framebuffer, width, height };
+		return this.frame;
+	}
+
+	_releaseFrame(): void {
+		if (this.frame && this.gl) {
+			this.gl.deleteFramebuffer(this.frame.framebuffer);
+			this.gl.deleteTexture(this.frame.texture);
+		}
+		this.frame = null;
+	}
+
 	_createProgram(gl: WebGL2RenderingContext): WebGLProgram | null {
-		const vertex = this._compileShader(gl, gl.VERTEX_SHADER, `#version 300 es
+		return this._linkProgram(gl, `#version 300 es
 in vec2 a_position;
 in vec2 a_texCoord;
 out vec2 v_texCoord;
 void main() {
 	v_texCoord = a_texCoord;
 	gl_Position = vec4(a_position, 0.0, 1.0);
-}`);
-		const fragment = this._compileShader(gl, gl.FRAGMENT_SHADER, `#version 300 es
+}`, `#version 300 es
 precision highp float;
 precision highp sampler2D;
 precision highp usampler2D;
@@ -875,6 +965,11 @@ void main() {
 	float byteValue = floor(normalized * 255.0 + 0.5);
 	outColor = vec4(vec3(byteValue / 255.0), 1.0);
 }`);
+	}
+
+	_linkProgram(gl: WebGL2RenderingContext, vertexSource: string, fragmentSource: string): WebGLProgram | null {
+		const vertex = this._compileShader(gl, gl.VERTEX_SHADER, vertexSource);
+		const fragment = this._compileShader(gl, gl.FRAGMENT_SHADER, fragmentSource);
 		if (!vertex || !fragment) { return null; }
 		const program = gl.createProgram();
 		if (!program) { return null; }
@@ -905,7 +1000,15 @@ void main() {
 	}
 }
 
+function setNearestClamp(gl: WebGL2RenderingContext): void {
+	gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+	gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+	gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+	gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+}
+
 /** Alpha of the colour for pixels with no value: 0 for 'transparent', else opaque. */
+
 function nanAlpha(color: { r: number; g: number; b: number; a?: number }): number {
 	return color.a ?? 255;
 }
