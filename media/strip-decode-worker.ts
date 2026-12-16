@@ -15,6 +15,7 @@
 import initTiffWasm, { decode_czi_region, decode_exr_blocks_selected, decode_exr_zip_f32_blocks_selected, decode_exr_zip_f32_blocks_stats, decode_hdr_rows, decode_hdr_rgbe_rows, decode_psd_composite_rows, decode_tiff_float_strip_range_stats, decode_tiff_preview_range, decode_tiff_strip_range_raw_stats, decode_jpeg2000_from_parts, jpeg2000_code_block_part } from './wasm/tiff-wasm.js';
 import { cropDetailSamples } from './modules/native-tiff.js';
 import { orientTiffRange } from './modules/tiff-orientation-range.js';
+import { takeTiffExactSamples, type TiffExactSamples } from './modules/tiff-format-utils.js';
 import { decodeJpeg2000FromPartsWithWasm } from './modules/wasm-decoders.js';
 
 let ready: Promise<unknown> | null = null;
@@ -342,6 +343,7 @@ self.onmessage = async (event: MessageEvent) => {
 		// ranges get finite extrema from Rust alongside the samples; the packed
 		// view lives outside WASM memory, so it keeps the JS scan.
 		let samples: Float32Array;
+		let exact: TiffExactSamples | undefined;
 		let min = Infinity;
 		let max = -Infinity;
 		if (packed) {
@@ -377,11 +379,19 @@ self.onmessage = async (event: MessageEvent) => {
 				min = converted.min;
 				max = converted.max;
 				samples = converted.take_data();
+				// int32/uint32/float64 samples f32 rounds, kept for readouts.
+				exact = takeTiffExactSamples(converted, job.sampleFormat);
 			} finally { converted.free(); }
 		}
 		const oriented = orientTiffRange(samples, job.width, job.height, job.outputChannels || job.channels,
 			job.firstStrip * job.rowsPerStrip, job.orientation || 1);
 		const { message, transfer } = withPlanes(oriented, job);
+		if (exact) {
+			const orientedExact = orientTiffRange(exact, job.width, job.height, job.outputChannels || job.channels,
+				job.firstStrip * job.rowsPerStrip, job.orientation || 1).samples;
+			message.exact = orientedExact;
+			transfer.push(orientedExact.buffer as ArrayBuffer);
+		}
 		(self as any).postMessage({ id: job.id, ...message, min, max, ms: performance.now() - started },
 			transfer);
 	} catch (error) {

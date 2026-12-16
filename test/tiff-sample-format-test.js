@@ -142,9 +142,9 @@ function makeInt16Tiff() {
  * because it has 8 trailing zero bits and so is one of the still-exactly-
  * representable-in-float32 values above 2^24; float32 only carries 24
  * mantissa bits, so an odd value like 4294967295 itself would round to
- * 4294967296 on the Float32Array carrier - an accepted display-only
- * approximation documented in tiffNeedsFloatCarrier, not something this
- * "survives exactly" test should exercise).
+ * 4294967296 on the Float32Array carrier; the readout then shows the stored
+ * value kept beside the carrier, which test/tiff-exact-readout-test.js covers,
+ * not something this "survives exactly" test should exercise).
  * @returns {{buffer: ArrayBuffer, pixels: number[], width: number, height: number}}
  */
 function makeUint32Tiff() {

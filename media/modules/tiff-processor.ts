@@ -200,7 +200,10 @@ export class TiffProcessor {
       const sourceNumericType: LayerInput['sourceNumericType'] = sampleFormat === 3
           ? bits <= 16 ? 'float16' : bits <= 32 ? 'float32' : 'float64'
           : `${sampleFormat === 2 ? 'int' : 'uint'}${bits <= 8 ? 8 : bits <= 16 ? 16 : 32}` as LayerInput['sourceNumericType'];
-      return imageRaster({ data: raw.data, width: ifd.width, height: ifd.height, channels: ifd.t277 }, { isFloat, typeMax, sourceNumericType });
+      // Measurements, automation samples, layers and the histogram read the
+      // stored values, as the readout does and as NPY's exactData is used;
+      // the renderer keeps the Float32 carrier in rawTiffData.data.
+      return imageRaster({ data: raw.exactData ?? raw.data, width: ifd.width, height: ifd.height, channels: ifd.t277 }, { isFloat, typeMax, sourceNumericType });
   }
 
 	settingsManager: SettingsManager;
@@ -1130,6 +1133,7 @@ export class TiffProcessor {
 				tileCount: parallel.tileCount,
 				directDecode: true,
 				data: parallel.data,
+				...(parallel.exactData ? { exactData: parallel.exactData } : {}),
 				rasters: parallel.planes,
 				min: parallel.min,
 				max: parallel.max,
@@ -1445,7 +1449,9 @@ export class TiffProcessor {
 							pageIndex: this.pageIndex,
 							pageCount: this.pageCount
 						},
-						data: data
+						data: data,
+						// Stored samples the Float32 carrier rounds; see _storedSamplesAt.
+						...(wasmResult.exactData ? { exactData: wasmResult.exactData } : {}),
 					};
 					if (Number.isFinite(wasmResult.min) && Number.isFinite(wasmResult.max)) {
 						this._lastStatistics = { min: wasmResult.min, max: wasmResult.max };
@@ -2619,7 +2625,6 @@ export class TiffProcessor {
 		const pixelIndex = y * naturalWidth + x;
 		const format = ifd.t339; // SampleFormat
 		const samples = ifd.t277;
-		const planarConfig = ifd.t284;
 		const bitsPerSample = ifd.t258;
 		const settings = this.settingsManager.settings;
 
@@ -2627,34 +2632,23 @@ export class TiffProcessor {
 		// mean 1.234. Reporting the raw number here would put this viewer at
 		// odds with every other reader of the same file, so the readout — and
 		// only the readout — is in the file's declared units.
-		const rawSamples: number[] = [];
-		if (planarConfig === 2) {
-			const planeSize = naturalWidth * naturalHeight;
-			for (let i = 0; i < samples; i++) { rawSamples.push(data[pixelIndex + i * planeSize]); }
-		} else {
-			for (let i = 0; i < samples; i++) { rawSamples.push(data[pixelIndex * samples + i]); }
-		}
-		if (rawSamples.some(value => value === undefined)) { return ''; }
+		const rawSamples = this._storedSamplesAt(pixelIndex, naturalWidth * naturalHeight);
+		if (!rawSamples) { return ''; }
 		const declared = this._formatDeclaredSamples(rawSamples, format, bitsPerSample);
 		if (declared !== null) { return declared; }
 
+		// A float64 sample needs up to 17 digits; four would hide what the
+		// file stores. Float32 keeps the established four.
+		const formatFloat = (value: number) => bitsPerSample === 64 ? String(value) : value.toPrecision(4);
 		if (samples === 1) { // Grayscale
-			const value = data[pixelIndex];
+			const value = rawSamples[0];
 
-			return format === 3 ? value.toPrecision(4) : value.toString();
+			return format === 3 ? formatFloat(value) : value.toString();
 		} else if (samples === 2) { // Gray plus alpha or an unspecified extra sample
 			const formatSample = (value: number) =>
-				format === 3 ? value.toPrecision(4) : value.toString();
+				format === 3 ? formatFloat(value) : value.toString();
 			const extraLabel = this._extraSamplesAreAlpha === true ? "α" : "C2";
-			let gray, alpha;
-			if (planarConfig === 2) { // Planar data
-				const planeSize = naturalWidth * naturalHeight;
-				gray = data[pixelIndex];
-				alpha = data[pixelIndex + planeSize];
-			} else { // Interleaved data
-				gray = data[pixelIndex * 2];
-				alpha = data[pixelIndex * 2 + 1];
-			}
+			const [gray, alpha] = rawSamples;
 
 			if (settings.normalizedFloatMode && format !== 3) {
 				const min = tiffTypeMin(format, bitsPerSample);
@@ -2665,7 +2659,7 @@ export class TiffProcessor {
 			return `${formatSample(gray)} ${extraLabel}:${formatSample(alpha)}`;
 		} else if (samples >= 3) {
 			const values = rawSamples.map(value =>
-				format === 3 ? value.toPrecision(4) : (format === 2 ? value.toString() : value.toString().padStart(3, '0')));
+				format === 3 ? formatFloat(value) : (format === 2 ? value.toString() : value.toString().padStart(3, '0')));
 
 			if (format === 3) {
 				return values.join(' ');
@@ -2675,6 +2669,31 @@ export class TiffProcessor {
 		}
 
 		return '';
+	}
+
+	/**
+	 * One pixel's stored samples, in the file's values. int32, uint32 and
+	 * float64 samples ride in a Float32Array carrier, which rounds integers
+	 * above 2^24 and every float64 beyond seven digits; where it does, the
+	 * decoder's exact copy (`exactData`, same layout) or geotiff.js's native
+	 * rasters supply the value instead.
+	 */
+	private _storedSamplesAt(pixelIndex: number, planeSize: number): number[] | null {
+		const raw = this.rawTiffData;
+		const samples = Number(raw.ifd.t277) || 1;
+		const planar = raw.ifd.t284 === 2;
+		const exact: ArrayLike<number> | undefined = raw.exactData;
+		const rasters: ArrayLike<number>[] | undefined = raw.rasters;
+		const nativeRasters = Array.isArray(rasters) && rasters.length === samples
+			&& rasters.every(plane => plane instanceof Int32Array || plane instanceof Uint32Array || plane instanceof Float64Array);
+		const values: number[] = [];
+		for (let i = 0; i < samples; i++) {
+			const index = planar ? pixelIndex + i * planeSize : pixelIndex * samples + i;
+			const value = exact ? exact[index] : nativeRasters ? rasters![i][pixelIndex] : raw.data[index];
+			if (value === undefined) { return null; }
+			values.push(value);
+		}
+		return values;
 	}
 
 	/**

@@ -18,7 +18,7 @@
 
 import './modules/worker-shims.js';
 import { scalarRange } from './modules/scalar-range.js';
-import { tiffFormatTypeFor } from './modules/tiff-format-utils.js';
+import { takeTiffExactSamples, tiffFormatTypeFor } from './modules/tiff-format-utils.js';
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import { planHdr } from './modules/hdr-plan.js';
@@ -265,6 +265,7 @@ function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLeve
 			? result.take_data_as_f32()
 			: result.get_data_as_f32();
 	}
+	const exactData = takeTiffExactSamples(result);
 	now = performance.now();
 	timings.push({ name: `decode-wasm-take-${sampleKind === 1 ? 'u8' : sampleKind === 3 ? 'u16' : 'f32'}`, durationMs: now - phaseStart });
 
@@ -315,6 +316,7 @@ function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLeve
 		tileCount: result.tile_count,
 		directDecode: result.direct_decode,
 		data,
+		...(exactData ? { exactData } : {}),
 		rasters,
 		min: result.min_value,
 		max: result.max_value,

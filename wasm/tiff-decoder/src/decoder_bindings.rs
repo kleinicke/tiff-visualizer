@@ -67,6 +67,7 @@ impl DecodedArray {
     }
     /// Whether `take_exact_f64` holds samples float32 would round.
     #[wasm_bindgen(getter)]
+    #[must_use]
     pub fn has_exact(&self) -> bool {
         self.inner.has_exact()
     }
@@ -507,6 +508,17 @@ impl TiffResult {
     }
     pub fn take_data_as_u8(&mut self) -> Vec<u8> {
         self.inner.take_data_as_u8()
+    }
+    /// Whether `take_exact_bytes` holds the stored int32/uint32/float64
+    /// samples the f32 carrier rounds. Read after `take_data_as_f32`.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn has_exact(&self) -> bool {
+        self.inner.has_exact()
+    }
+    /// The stored samples as little-endian bytes; empty when not kept.
+    pub fn take_exact_bytes(&mut self) -> Vec<u8> {
+        self.inner.take_exact_bytes()
     }
 
     /// Channel planes of a u8/u16 result as bytes (empty when not applicable).
@@ -1082,6 +1094,8 @@ pub struct F32RangeResult {
     data: Vec<f32>,
     min: f64,
     max: f64,
+    // Stored int32/uint32/float64 samples when f32 rounds one (TIFF ranges).
+    exact: Vec<u8>,
 }
 
 #[wasm_bindgen]
@@ -1099,6 +1113,17 @@ impl F32RangeResult {
     /// The samples; moved out, so a second call returns an empty array.
     pub fn take_data(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.data)
+    }
+    /// Whether `take_exact_bytes` holds the range's stored samples.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn has_exact(&self) -> bool {
+        !self.exact.is_empty()
+    }
+    /// The stored little-endian int32, uint32 or float64 samples, in the
+    /// layout of `take_data`, when f32 rounds one of them; empty otherwise.
+    pub fn take_exact_bytes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.exact)
     }
     /// Moves the samples into the start of a JavaScript-owned array instead
     /// of allocating a new one, so a worker can assemble its range in place.
@@ -1132,7 +1157,12 @@ pub fn decode_exr_zip_f32_blocks_selected(
     selection: &[i32],
 ) -> Result<F32RangeResult, JsValue> {
     core::decode_exr_zip_f32_blocks_selected(blob, counts, rows, width, kinds, selection)
-        .map(|(data, min, max)| F32RangeResult { data, min, max })
+        .map(|(data, min, max)| F32RangeResult {
+            data,
+            min,
+            max,
+            exact: Vec::new(),
+        })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
@@ -1154,7 +1184,12 @@ pub fn decode_exr_blocks_selected(
     selection: &[i32],
 ) -> Result<F32RangeResult, JsValue> {
     core::decode_exr_blocks_selected(header, blob, counts, y_coordinates, width, kinds, selection)
-        .map(|(data, min, max)| F32RangeResult { data, min, max })
+        .map(|(data, min, max)| F32RangeResult {
+            data,
+            min,
+            max,
+            exact: Vec::new(),
+        })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
@@ -2092,7 +2127,12 @@ pub fn decode_tiff_float_strip_range_stats(
         jpeg_tables: Vec::new(),
     };
     core::decode_tiff_float_strip_range_with_range(blob, counts, first_strip, &plan)
-        .map(|(data, min, max)| F32RangeResult { data, min, max })
+        .map(|range| F32RangeResult {
+            data: range.samples,
+            min: range.min,
+            max: range.max,
+            exact: range.exact,
+        })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 

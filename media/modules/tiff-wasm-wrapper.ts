@@ -3,6 +3,7 @@
 import { sharedTiffModule } from './shared-tiff-module.js';
 
 import { parseAllTagsJson, TagEntry } from './tiff-tag-utils.js';
+import { takeTiffExactSamples, type TiffExactSamples } from './tiff-format-utils.js';
 // Imported STATICALLY, exactly as media/decode-worker.ts does it, so esbuild
 // inlines the wasm-pack glue into the bundle. That matters for how the glue
 // finds its .wasm payload: it contains
@@ -149,6 +150,8 @@ export interface TiffDecodeResult {
     directDecode?: boolean;
     /** Pixel data in the narrowest carrier that preserves its semantics. */
     data: Float32Array | Uint16Array | Uint8Array;
+    /** The stored int32/uint32/float64 samples, present only where `data` rounds one. */
+    exactData?: TiffExactSamples;
     /** Minimum value */
     min: number;
     /** Maximum value */
@@ -253,6 +256,7 @@ export class TiffWasmProcessor {
 				? result.take_data_as_f32()
 				: new Float32Array(result.get_data_as_f32());
 		}
+		const exactData = takeTiffExactSamples(result);
 
         const decodeResult: TiffDecodeResult = {
 			pageIndex,
@@ -276,6 +280,7 @@ export class TiffWasmProcessor {
             tileCount: result.tile_count,
             directDecode: result.direct_decode,
 			data,
+			...(exactData ? { exactData } : {}),
             min: result.min_value,
             max: result.max_value,
             allTagsJson: result.all_tags_json,
