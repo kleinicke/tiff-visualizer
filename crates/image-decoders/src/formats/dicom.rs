@@ -710,10 +710,10 @@ fn stored_mask(bits_stored: u32) -> u32 {
     ((1u64 << shift) - 1) as u32
 }
 
-/// Read one raw (pre-slope/intercept) sample. Mirrors the TS `readSample`
-/// closure in `parseDicom` exactly, including the sub-byte/sub-word signed
-/// quirks (computed in f64 to match JS `2 ** x` behavior even for the
-/// degenerate `bitsStored <= 0` case).
+/// Read one raw (pre-slope/intercept) sample. Integer samples keep only
+/// their Bits Stored and are sign-extended from the top one, as pydicom reads
+/// them; 16-bit samples compute that in f64 as the TS `readSample` closure
+/// did (matching JS `2 ** x` even for a degenerate `bitsStored <= 0`).
 fn read_sample(
     data: &[u8],
     pixel_tag: u32,
@@ -743,13 +743,7 @@ fn read_sample(
     }
     if bits_allocated == 8 {
         let b = get_slice(data, p, 1, "DICOM")?;
-        let mut value = b[0] as f64;
-        if signed && bits_stored < 8 && value >= pow2(bits_stored as f64 - 1.0) {
-            value -= pow2(bits_stored as f64);
-        } else if signed && bits_stored == 8 {
-            value = (b[0] as i8) as f64;
-        }
-        return Ok(value);
+        return Ok(stored_value(u32::from(b[0]), bits_stored, 8, signed));
     }
     if bits_allocated == 16 {
         let b = get_slice(data, p, 2, "DICOM")?;
@@ -769,19 +763,30 @@ fn read_sample(
     }
     // bits_allocated == 32 (validated by the caller's Bits Allocated check)
     let b = get_slice(data, p, 4, "DICOM")?;
-    Ok(if signed {
-        (if little {
-            i32::from_le_bytes([b[0], b[1], b[2], b[3]])
-        } else {
-            i32::from_be_bytes([b[0], b[1], b[2], b[3]])
-        }) as f64
+    let word = if little {
+        u32::from_le_bytes([b[0], b[1], b[2], b[3]])
     } else {
-        (if little {
-            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
-        } else {
-            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
-        }) as f64
-    })
+        u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+    };
+    Ok(stored_value(word, bits_stored, 32, signed))
+}
+
+/// A stored integer sample as pydicom reads it: the bits above Bits Stored
+/// (overlay or padding bits) are dropped, then a signed sample is extended
+/// from its top stored bit. A Bits Stored of 0 or above the `width`
+/// allocated reads the whole word.
+fn stored_value(word: u32, bits_stored: u32, width: u32, signed: bool) -> f64 {
+    let bits = if bits_stored == 0 || bits_stored > width {
+        width
+    } else {
+        bits_stored
+    };
+    let value = word & stored_mask(bits);
+    if signed && value >= 1 << (bits - 1) {
+        f64::from(value) - pow2(f64::from(bits))
+    } else {
+        f64::from(value)
+    }
 }
 
 /// Decode one native (uncompressed) frame's raw (pre Rescale Slope/
@@ -872,22 +877,14 @@ fn decode_wide_native_frame(
                     *slot = f64::from_bits(bits);
                 }
             }
-            WideKind::I32 => {
+            WideKind::I32 | WideKind::U32 => {
                 for (slot, c) in slots.zip(bytes.as_chunks::<4>().0) {
-                    *slot = f64::from(if little {
-                        i32::from_le_bytes(*c)
-                    } else {
-                        i32::from_be_bytes(*c)
-                    });
-                }
-            }
-            WideKind::U32 => {
-                for (slot, c) in slots.zip(bytes.as_chunks::<4>().0) {
-                    *slot = f64::from(if little {
+                    let word = if little {
                         u32::from_le_bytes(*c)
                     } else {
                         u32::from_be_bytes(*c)
-                    });
+                    };
+                    *slot = stored_value(word, info.bits_stored, 32, info.signed);
                 }
             }
         }
@@ -2007,6 +2004,9 @@ pub(crate) fn decode_dicom_impl(
         .checked_mul(info.rows as usize)
         .and_then(|v| v.checked_mul(info.samples as usize))
         .ok_or_else(|| DecodeError::new("DICOM: dimensions overflow"))?;
+    // Full-precision samples where the f32 output rounds them: 32-bit
+    // integers and doubles of uncompressed frames, and their rescaled values.
+    let mut exact = Vec::new();
     let (output, photometric) = if let Some(codec) = context.encoding.compressed {
         let bytes = decode_own_codec_frame(&context, &info, safe_frame, codec)?;
         let output =
@@ -2058,11 +2058,19 @@ pub(crate) fn decode_dicom_impl(
         let raw = packed_bit_frame(&context, sample_count, safe_frame)?;
         (rescale(&raw, &info), info.photometric.clone())
     } else {
-        let output = native_rescaled_samples(&context, &info, safe_frame, sample_count)
-            .map_or_else(
-                || decode_native_frame(&context, &info, safe_frame).map(|raw| rescale(&raw, &info)),
-                Ok,
-            )?;
+        let output = match native_rescaled_samples(&context, &info, safe_frame, sample_count) {
+            Some(output) => output,
+            None => {
+                let raw = decode_native_frame(&context, &info, safe_frame)?;
+                let output = rescale(&raw, &info);
+                let full = raw
+                    .iter()
+                    .map(|&r| r * info.slope + info.intercept)
+                    .collect();
+                exact = crate::exact_if_rounded(full, &output);
+                output
+            }
+        };
         (output, info.photometric.clone())
     };
 
@@ -2126,7 +2134,7 @@ pub(crate) fn decode_dicom_impl(
         source_numeric_type: info.source_numeric_type,
         metadata_json,
         data: output,
-        exact: Vec::new(),
+        exact,
     })
 }
 
@@ -2409,6 +2417,37 @@ mod tests {
                     // Short data declines the fast path.
                     assert!(native_rescaled_samples(&ctx, &info, 1, count).is_none());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn bits_above_bits_stored_are_dropped_at_every_width() {
+        // pydicom's reading: mask to Bits Stored, then sign-extend.
+        assert_eq!(stored_value(0xfd, 4, 8, true), -3.0);
+        assert_eq!(stored_value(0xfd, 4, 8, false), 13.0);
+        assert_eq!(stored_value(0xf5, 4, 8, true), 5.0);
+        assert_eq!(stored_value(0xff, 8, 8, true), -1.0);
+        assert_eq!(stored_value(0xe000_0001, 29, 32, false), 1.0);
+        assert_eq!(stored_value(0xf000_0000, 29, 32, true), -268_435_456.0);
+        assert_eq!(stored_value(0xffff_ffff, 32, 32, true), -1.0);
+        assert_eq!(stored_value(0xffff_ffff, 32, 32, false), 4_294_967_295.0);
+        // A Bits Stored of 0 or wider than allocated reads the whole word.
+        assert_eq!(stored_value(0xfd, 0, 8, false), 253.0);
+        assert_eq!(stored_value(0xfd, 12, 8, true), -3.0);
+
+        // The 32-bit frame path and the per-sample path agree on it.
+        let mut rng = Rng(5);
+        for signed in [false, true] {
+            for little in [true, false] {
+                let info = info(32, 29, signed, 1, 0);
+                let data = rng.bytes(3 + 35 * 4);
+                let ctx = context(&data, PIXEL_DATA, little, 3, 35 * 4);
+                let wide = decode_native_frame(&ctx, &info, 0).unwrap();
+                let slow = decode_native_frame_per_sample(&ctx, &info, 0).unwrap();
+                assert_eq!(wide, slow);
+                let limit = if signed { 1 << 28 } else { 1 << 29 };
+                assert!(wide.iter().all(|v| v.abs() <= f64::from(limit)));
             }
         }
     }
