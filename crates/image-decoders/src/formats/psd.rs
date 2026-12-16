@@ -30,6 +30,8 @@ pub struct PsdCompositePlan {
     pub targets: Vec<u8>,
     /// Gray in byte 0, copied into green and blue after decoding.
     pub grayscale: bool,
+    /// CIE L*a*b* in bytes 0-2, converted to sRGB after decoding.
+    pub lab: bool,
     /// The document's layer count is negative; see the module comment.
     pub global_alpha: bool,
     /// 0 raw, 1 `PackBits`.
@@ -50,6 +52,8 @@ pub struct PsdRowLayout<'a> {
     pub compression: u32,
     pub global_alpha: bool,
     pub grayscale: bool,
+    /// See [`PsdCompositePlan::lab`].
+    pub lab: bool,
 }
 
 /// Random access to a document's bytes. The plan reads only the header,
@@ -142,10 +146,13 @@ pub(crate) fn psd_composite_plan<S: PsdBytes + ?Sized>(
     let width = reader.u32()?;
     let depth = reader.u16()?;
     let color_mode = reader.u16()?;
-    let grayscale = color_mode == 1;
-    if (color_mode != 3 && !grayscale) || depth != 8 || width == 0 || height == 0 {
+    // Duotone composites hold the gray ink density; multichannel documents
+    // show their first channel. ag-psd reads neither, nor Lab.
+    let grayscale = matches!(color_mode, 1 | 7 | 8);
+    let lab = color_mode == 9;
+    if !(color_mode == 3 || grayscale || lab) || depth != 8 || width == 0 || height == 0 {
         return Err(DecodeError::new(
-            "PSD: only 8-bit RGB and grayscale composites are planned",
+            "PSD: only 8-bit RGB, grayscale, duotone, multichannel and Lab composites are planned",
         ));
     }
 
@@ -172,7 +179,11 @@ pub(crate) fn psd_composite_plan<S: PsdBytes + ?Sized>(
         return Err(DecodeError::new("PSD: unsupported composite compression"));
     }
     let mut list: Vec<u16> = if grayscale { vec![0] } else { vec![0, 1, 2] };
-    if header_channels > 3 {
+    if color_mode == 7 {
+        // A multichannel document's other channels are not shown, but their
+        // rows still lie between the planned ones and the end.
+        list.extend((1..header_channels).map(|index| 3 + index));
+    } else if header_channels > 3 {
         list.extend(3..header_channels);
     } else if global_alpha {
         list.push(3);
@@ -227,10 +238,81 @@ pub(crate) fn psd_composite_plan<S: PsdBytes + ?Sized>(
         height,
         targets,
         grayscale,
+        lab,
         global_alpha,
         compression,
         row_offsets,
         row_counts,
+    })
+}
+
+/// The whole composite of a document [`psd_composite_plan`] accepts, as
+/// RGBA, in one call: the viewer's path for colour modes ag-psd refuses.
+///
+/// # Errors
+///
+/// What the plan or [`decode_psd_composite_rows`] refuses.
+pub(crate) fn decode_psd_composite(data: &[u8]) -> Result<(u32, u32, Vec<u8>), DecodeError> {
+    let plan = psd_composite_plan(data)?;
+    let mut blob = Vec::new();
+    for (&offset, &count) in plan.row_offsets.iter().zip(&plan.row_counts) {
+        let start = usize::try_from(offset).map_err(|_| DecodeError::new("PSD: truncated file"))?;
+        let row = data
+            .get(start..start + count as usize)
+            .ok_or_else(|| DecodeError::new("PSD: truncated file"))?;
+        blob.extend_from_slice(row);
+    }
+    let layout = PsdRowLayout {
+        width: plan.width as usize,
+        targets: &plan.targets,
+        compression: plan.compression,
+        global_alpha: plan.global_alpha,
+        grayscale: plan.grayscale,
+        lab: plan.lab,
+    };
+    let rgba = decode_psd_composite_rows(&blob, &plan.row_counts, plan.height as usize, &layout)?;
+    Ok((plan.width, plan.height, rgba))
+}
+
+/// One 8-bit Photoshop Lab pixel (L 0-255 for 0-100, a and b offset by 128)
+/// as sRGB bytes: D50 Lab to XYZ, then the Bradford-adapted D50 sRGB matrix
+/// and the sRGB curve, as an ICC colour-managed conversion does.
+fn lab_to_srgb(l: u8, a: u8, b: u8) -> [u8; 3] {
+    const EPSILON: f64 = 216.0 / 24389.0;
+    const KAPPA: f64 = 24389.0 / 27.0;
+    let l = f64::from(l) * 100.0 / 255.0;
+    let fy = (l + 16.0) / 116.0;
+    let fx = fy + (f64::from(a) - 128.0) / 500.0;
+    let fz = fy - (f64::from(b) - 128.0) / 200.0;
+    let inverse = |f: f64| {
+        let cube = f * f * f;
+        if cube > EPSILON {
+            cube
+        } else {
+            (116.0 * f - 16.0) / KAPPA
+        }
+    };
+    let x = inverse(fx) * 0.964_22;
+    let y = if l > KAPPA * EPSILON {
+        fy * fy * fy
+    } else {
+        l / KAPPA
+    };
+    let z = inverse(fz) * 0.825_21;
+    let linear = [
+        3.133_856_1 * x - 1.616_866_7 * y - 0.490_614_6 * z,
+        -0.978_768_4 * x + 1.916_141_5 * y + 0.033_454_0 * z,
+        0.071_945_3 * x - 0.228_991_4 * y + 1.405_242_7 * z,
+    ];
+    linear.map(|v| {
+        let v = v.clamp(0.0, 1.0);
+        let encoded = if v <= 0.003_130_8 {
+            12.92 * v
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        };
+        // In 0..=255 after the clamp above.
+        (encoded * 255.0).round() as u8
     })
 }
 
@@ -254,6 +336,7 @@ pub(crate) fn decode_psd_composite_rows(
         compression,
         global_alpha,
         grayscale,
+        lab,
     } = *layout;
     let channels = targets.len();
     if channels == 0
@@ -317,6 +400,12 @@ pub(crate) fn decode_psd_composite_rows(
             .zip(alpha)
         {
             *pixel = [r, g, b, a];
+        }
+        if lab {
+            for pixel in row.as_chunks_mut::<4>().0 {
+                let [r, g, b] = lab_to_srgb(pixel[0], pixel[1], pixel[2]);
+                pixel[..3].copy_from_slice(&[r, g, b]);
+            }
         }
         if global_alpha {
             remove_white_matte(row);
@@ -413,6 +502,73 @@ fn clamp_u8(value: f64) -> u8 {
 mod tests {
     use super::*;
 
+    /// Within 2 of littleCMS's Lab (D50) to sRGB transform (Pillow's
+    /// `ImageCms`), whose quantised profile matrices leave neutrals a step
+    /// off (white is 254, 255, 254 there). Far out of gamut the two clip
+    /// differently (Lab 200, 60, 200: red 50 here, 38 there), so no such
+    /// colour is listed.
+    #[test]
+    fn lab_converts_like_an_icc_transform() {
+        let cases: [([u8; 3], [u8; 3]); 11] = [
+            ([0, 128, 128], [1, 0, 1]),
+            ([255, 128, 128], [254, 255, 254]),
+            ([128, 128, 128], [119, 119, 119]),
+            ([136, 180, 60], [162, 91, 247]),
+            ([50, 200, 90], [118, 0, 105]),
+            ([230, 140, 100], [229, 221, 255]),
+            ([10, 90, 170], [0, 30, 0]),
+            ([170, 255, 0], [255, 0, 255]),
+            ([85, 0, 255], [0, 105, 0]),
+            ([3, 128, 128], [5, 4, 5]),
+            ([20, 140, 120], [35, 17, 34]),
+        ];
+        for ([l, a, b], expected) in cases {
+            let got = lab_to_srgb(l, a, b);
+            for (g, e) in got.iter().zip(expected) {
+                assert!(
+                    g.abs_diff(e) <= 2,
+                    "Lab {l},{a},{b}: {got:?} vs {expected:?}"
+                );
+            }
+        }
+        assert_eq!(lab_to_srgb(255, 128, 128), [255, 255, 255]);
+        assert_eq!(lab_to_srgb(0, 128, 128), [0, 0, 0]);
+    }
+
+    /// A Lab, a duotone and a multichannel document, which ag-psd refuses,
+    /// decode through the plan: Lab as sRGB, the others as their first
+    /// channel in gray.
+    #[test]
+    fn modes_ag_psd_refuses_decode_whole() {
+        let document = |mode: u16, channels: u16, color_data: usize| {
+            let (width, height) = (3u32, 2u32);
+            let mut file = b"8BPS".to_vec();
+            file.extend(1u16.to_be_bytes());
+            file.extend([0; 6]);
+            file.extend(channels.to_be_bytes());
+            file.extend(height.to_be_bytes());
+            file.extend(width.to_be_bytes());
+            file.extend(8u16.to_be_bytes());
+            file.extend(mode.to_be_bytes());
+            file.extend(u32::try_from(color_data).unwrap().to_be_bytes());
+            file.extend(vec![0; color_data]);
+            file.extend([0; 8]);
+            file.extend(0u16.to_be_bytes());
+            for channel in 0..channels {
+                let base = [255u8, 128, 128][usize::from(channel.min(2))];
+                file.extend((0..6).map(|i| base.wrapping_add(u8::from(channel == 0) * i)));
+            }
+            file
+        };
+        let (w, h, lab) = decode_psd_composite(&document(9, 3, 0)).unwrap();
+        assert_eq!((w, h), (3, 2));
+        assert_eq!(lab[..4], [255, 255, 255, 255]);
+        let (_, _, duotone) = decode_psd_composite(&document(8, 1, 524)).unwrap();
+        assert_eq!(duotone[4..8], [0, 0, 0, 255]);
+        let (_, _, multichannel) = decode_psd_composite(&document(7, 4, 0)).unwrap();
+        assert_eq!(multichannel[..8], [255, 255, 255, 255, 0, 0, 0, 255]);
+    }
+
     #[test]
     fn literal_and_repeat_runs_fill_a_row() {
         // 2 literals (header 1), then 3 repeats of 9 (header 254 = -2).
@@ -437,6 +593,7 @@ mod tests {
             compression: 1,
             global_alpha: false,
             grayscale: false,
+            lab: false,
         };
         let error = decode_psd_composite_rows(&[0, 5, 0, 5, 0, 5], &[2, 2, 2], 1, &layout);
         assert!(error.is_err());
@@ -546,6 +703,7 @@ mod tests {
                 compression,
                 global_alpha: next(2) == 0,
                 grayscale: next(3) == 0,
+                lab: false,
             };
             let mut blob = Vec::new();
             let mut counts = Vec::new();

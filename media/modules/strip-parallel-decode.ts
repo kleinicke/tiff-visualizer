@@ -706,6 +706,7 @@ export async function decodePsdCompositeParallel(
 	const height: number = plan.height;
 	const targets: Uint8Array = plan.targets;
 	const grayscale: boolean = plan.grayscale;
+	const lab: boolean = plan.lab === true;
 	const globalAlpha: boolean = plan.global_alpha;
 	const compression: number = plan.compression;
 	const offsets: Float64Array = plan.row_offsets;
@@ -772,7 +773,7 @@ export async function decodePsdCompositeParallel(
 		await Promise.all(jobs.map(async (job, workerIndex) => {
 			const part = await pool.run({
 				kind: 'psd-rows', blob: job.blob.buffer, counts: job.rangeCounts, width, rows: job.rows,
-				targets, compression, globalAlpha, grayscale,
+				targets, compression, globalAlpha, grayscale, lab,
 			}, [job.blob.buffer, job.rangeCounts.buffer], workerIndex);
 			slowest = Math.max(slowest, Number(part.ms) || 0);
 			output.set(part.rgba, job.range.first * width * 4);

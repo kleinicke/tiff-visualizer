@@ -250,7 +250,7 @@ self.onmessage = async (event: MessageEvent) => {
 		if (job.kind === 'psd-rows') {
 			const rgba = decode_psd_composite_rows(
 				new Uint8Array(job.blob), new Uint32Array(job.counts), job.width, job.rows,
-				new Uint8Array(job.targets), job.compression, job.globalAlpha, job.grayscale,
+				new Uint8Array(job.targets), job.compression, job.globalAlpha, job.grayscale, job.lab === true,
 			);
 			(self as any).postMessage({ id: job.id, rgba, ms: performance.now() - started }, [rgba.buffer]);
 			return;

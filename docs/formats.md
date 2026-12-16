@@ -435,6 +435,10 @@ module, preserving page, metadata, sample-type, and Bits Stored handling.
 OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity Photo files open
 through their saved or embedded preview, and — where the format's layer data is
 readable — can be composed layer by layer in the [layers view](./layers.md).
+8-bit Lab, duotone and multichannel PSD/PSB documents, whose layers the PSD
+reader cannot parse, open as their composite only: Lab converted to sRGB
+(without the embedded profile), duotone and multichannel as their first
+channel in gray.
 
 The rule this follows: an operation that cannot be reproduced exactly is
 reported as approximated or unsupported rather than silently skipped. A
