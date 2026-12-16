@@ -6,6 +6,8 @@ pub(crate) mod dicom;
 #[cfg(feature = "exr")]
 pub(crate) mod exr;
 #[cfg(feature = "exr")]
+pub(crate) mod exr_htj2k;
+#[cfg(feature = "exr")]
 pub(crate) mod exr_subsampled;
 #[cfg(feature = "exr")]
 pub(crate) mod exr_zstd;

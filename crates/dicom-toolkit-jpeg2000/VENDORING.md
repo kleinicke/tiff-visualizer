@@ -52,6 +52,13 @@ entry point the published crate does not have.
   The feature now only selects OpenJPH for encoding, which the viewer does
   not use. Test: `htj2k_colour_codestreams_decode_exactly` in
   `crates/image-decoders/tests/public_api.rs`.
+- `src/j2c/mod.rs`: a bare codestream with five or more components gets no
+  assumed colour space (`ColorSpace::Unknown`, one channel per component).
+  Upstream assumed sRGB for every bare codestream of three or more
+  components and then refused five or more with `TooManyChannels`, which
+  failed OpenEXR HTJ2K chunks of five or more channels. Test:
+  `htj2k_chunks_decode_like_their_uncompressed_twins` in
+  `crates/image-decoders/src/formats/exr_zstd.rs`.
 - `src/j2c/bitplane.rs`: `add_reconstruction_midpoints`. A code block whose
   coding passes stop above its last bit-plane is reconstructed at the
   midpoint (T.800 E.1.1.2, r = 1/2), as OpenJPEG and Kakadu do; upstream

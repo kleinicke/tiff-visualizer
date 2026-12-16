@@ -54,14 +54,16 @@ pub(crate) fn parse<'a>(stream: &'a [u8], settings: &DecodeSettings) -> Result<I
     let mut boxes = ImageBoxes::default();
 
     // If we are just decoding a raw codestream, we assume greyscale or
-    // RGB.
-    let cs = if header.component_infos.len() < 3 {
-        ColorSpace::Enumerated(EnumeratedColorspace::Greyscale)
-    } else {
-        ColorSpace::Enumerated(EnumeratedColorspace::Srgb)
+    // RGB. Five or more components (an EXR chunk's channels, a multispectral
+    // TIFF tile) have no colour space: they stay `Unknown`, one channel per
+    // component, instead of failing the RGB channel-count check.
+    let cs = match header.component_infos.len() {
+        0..3 => Some(ColorSpace::Enumerated(EnumeratedColorspace::Greyscale)),
+        3 | 4 => Some(ColorSpace::Enumerated(EnumeratedColorspace::Srgb)),
+        _ => None,
     };
 
-    boxes.color_specification = Some(ColorSpecificationBox { color_space: cs });
+    boxes.color_specification = cs.map(|color_space| ColorSpecificationBox { color_space });
 
     let (color_space, has_alpha) =
         resolve_alpha_and_color_space(&boxes, &parsed_codestream.header, settings)?;

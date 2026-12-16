@@ -29,8 +29,9 @@
  *   JXR    the standalone file, which IS a JPEG XR codestream
  *   JP2    the standalone file, which IS a JPEG 2000 codestream
  *   NetCDF NetCDF-4, which is HDF5 underneath (classic CDF files never need it)
+ *   EXR    HTJ2K chunks (OpenEXR 3.4+), retried by `ExrProcessor` itself
  *
- * Everything else — EXR, PNG, HDR, NumPy, NetPBM, PFM, FITS, ND2, LIF
+ * Everything else — PNG, HDR, NumPy, NetPBM, PFM, FITS, ND2, LIF
  * — has no codec outside the core, so a failure there is never retried.
  */
 
@@ -38,6 +39,7 @@ import type { CodecModule } from './codec-wasm-wrapper.js';
 import {
 	decodeCziWithWasm,
 	decodeDicomWithWasm,
+	decodeExrWithWasm,
 	decodeJpeg2000WithWasm,
 	decodeJpegxrWithWasm,
 	decodeNetcdfWithWasm,
@@ -46,7 +48,7 @@ import type { DecodeContext } from './wasm-decoders.js';
 
 /** Formats whose decode can be retried in the codec module. */
 export const CODEC_FALLBACK_FORMATS: ReadonlySet<string> =
-	new Set(['tiff', 'dicom', 'czi', 'jxr', 'jp2', 'netcdf']);
+	new Set(['tiff', 'dicom', 'czi', 'jxr', 'jp2', 'netcdf', 'exr']);
 
 /**
  * Decode `format` with the already-initialized codec module.
@@ -74,6 +76,8 @@ export function decodeNonTiffWithCodecModule(
 			return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, buffer, context);
 		case 'netcdf':
 			return decodeNetcdfWithWasm(wasm.decode_netcdf_fast, buffer, options || {}, context);
+		case 'exr':
+			return decodeExrWithWasm(wasm.decode_exr_channels, buffer, options || {}, context);
 		default:
 			throw new Error(`${format} has no codec-module decoder`);
 	}

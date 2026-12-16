@@ -228,8 +228,11 @@ luminance alone as a second choice; this works with every compression above,
 and matches OpenEXR bit for bit except for the lossy DWA methods, which can
 differ in the last bit of a half. Any other channel stored at a coarser
 sampling is shown with each sample covering the pixels it stands for. ZSTD compression (OpenEXR 3.4 and newer) opens for
-scanline and tiled images; HTJ2K, and ZSTD on deep data, are reported by
-name but cannot be decoded yet. EXR stores rows bottom-up, so the
+scanline and tiled images. HTJ2K (both chunk heights) opens for half
+channels, bit for bit as OpenEXR decodes them; its decoder lives in the
+separately loaded codec module, fetched only for such a file. HTJ2K on 32-bit
+or subsampled channels, and ZSTD or HTJ2K on deep data, are reported by name
+but cannot be decoded yet. EXR stores rows bottom-up, so the
 viewer flips the Y axis on load; the pixel coordinates you see are ordinary
 top-left-origin image coordinates.
 

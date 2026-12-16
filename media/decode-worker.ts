@@ -22,14 +22,14 @@ import { tiffFormatTypeFor } from './modules/tiff-format-utils.js';
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import { planHdr } from './modules/hdr-plan.js';
-import initTiffWasm, { decode_tga_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_fast, decode_exr_planar_fast, decode_exr_channels, exr_zip_f32_plan, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_tga_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_channels, exr_zip_f32_plan, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
 // few KB of bundle; the ~2.2 MB payload is fetched by `initJxlWasm` below only
 // for standalone JXL worker jobs. Embedded JXL takes the main-thread module
 // retry path after the core container parser identifies it.
 import initJxlWasm, { decode_jxl_fast } from './wasm/jxl-wasm.js';
 import initCodecWasm, { czi_layout as codec_czi_layout, czi_region_plan as codec_czi_region_plan, decode_czi_region as codec_decode_czi_region } from './wasm/codec-wasm.js';
-import { takeTiffRegion, decodeHdrWithWasm, decodeTgaWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeFitsWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm } from './modules/wasm-decoders.js';
+import { takeTiffRegion, decodeHdrWithWasm, decodeTgaWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm } from './modules/wasm-decoders.js';
 import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTiffPlan } from './modules/tiff-parallel-policy.js';
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
 import { linkSubIfdOverviews } from './modules/scene/tiff-subifd.js';
@@ -451,97 +451,11 @@ async function decodeTiffSpeculatively(buffer: ArrayBuffer, pageIndex = 0, range
 	return decodeTiff(buffer, pageIndex, undefined, metadata);
 }
 
-/**
- * Decode an EXR with the Rust/WASM decoder, returning a parse-exr-compatible
- * shape for the existing EXR processor.
- */
-/** The "Channels" selector choice a load asks for; 0 is the default display. */
-function exrChannelGroup(options: Record<string, any>): number {
-	const group = Number(options?.channelGroup ?? 0);
-	return Number.isInteger(group) && group > 0 ? group : 0;
-}
-
-/** A "Channels" label to show when the file has it, such as `ViewLayer.Depth.Z`. */
-function exrChannelLabel(options: Record<string, any>): string {
-	return typeof options?.channelLabel === 'string' ? options.channelLabel : '';
-}
-
 function decodeExrWasm(buffer: ArrayBuffer, options: Record<string, any> = {}) {
-	if (!tiffWasmReady || typeof decode_exr_fast !== 'function') {
+	if (!tiffWasmReady || typeof decode_exr_channels !== 'function') {
 		throw new Error('EXR WASM decoder not initialized');
 	}
-	const timings = [];
-	let phaseStart = performance.now();
-	const result = typeof decode_exr_channels === 'function'
-		? decode_exr_channels(new Uint8Array(buffer), exrChannelGroup(options), exrChannelLabel(options), true)
-		: typeof decode_exr_planar_fast === 'function'
-			? decode_exr_planar_fast(new Uint8Array(buffer))
-			: decode_exr_fast(new Uint8Array(buffer));
-	let now = performance.now();
-	timings.push({ name: 'decode-exr-rust', durationMs: now - phaseStart });
-	if (Number.isFinite(result.timing_read_ms)) {
-		timings.push({ name: 'decode-exr-read-image', durationMs: result.timing_read_ms });
-	}
-	if (Number.isFinite(result.timing_pack_ms)) {
-		timings.push({ name: 'decode-exr-pack', durationMs: result.timing_pack_ms });
-	}
-
-	phaseStart = now;
-	const data = result.planar ? interleaveExrInBands(result) : result.take_data_as_f32();
-	now = performance.now();
-	timings.push({ name: 'decode-exr-to-f32', durationMs: now - phaseStart });
-
-	const channelNames = String(result.channel_names_csv || '').split(',').filter(Boolean);
-	const displayedChannels = String(result.displayed_channels_csv || '').split(',').filter(Boolean);
-	const decoded = {
-		width: result.width,
-		height: result.height,
-		data,
-		format: result.format,
-		type: result.data_type,
-		channelNames,
-		displayedChannels,
-		shape: [result.width, result.height],
-		flipY: false,
-		allTagsJson: result.all_tags_json,
-		metadata: parseExrChannelMetadata(result.metadata_json),
-		// Range computed by the Rust pack pass; the processor uses it instead of
-		// re-scanning every sample in JavaScript.
-		stats: { min: result.data_min, max: result.data_max },
-		channels: result.channels,
-		decodedWith: 'rust-exr-wasm (worker)',
-		decodeTimings: timings,
-	};
-	// The decoded channels a planar result still holds go back to WASM now.
-	result.free?.();
-	return decoded;
-}
-
-/** The "Channels" selector a Rust EXR result or plan describes, if any. */
-function parseExrChannelMetadata(json: unknown): Record<string, any> | undefined {
-	if (typeof json !== 'string' || !json) { return undefined; }
-	try { return JSON.parse(json); } catch { return undefined; }
-}
-
-/** Pixels interleaved per `pack_pixels` call. */
-const EXR_BAND_PIXELS = 256 * 1024;
-
-/**
- * A planar EXR result interleaved band by band straight out of WASM memory.
- * WASM memory never shrinks, so interleaving the whole image there (and then
- * copying it out) held the image twice beside its decoded channels: 200 MB
- * more at the peak of a 4096x4096 RGB file.
- */
-function interleaveExrInBands(result: any): Float32Array {
-	const channels = result.channels;
-	const pixels = result.width * result.height;
-	const data = new Float32Array(pixels * channels);
-	for (let first = 0; first < pixels; first += EXR_BAND_PIXELS) {
-		const count = Math.min(EXR_BAND_PIXELS, pixels - first);
-		const at = result.pack_pixels(first, count);
-		data.set(new Float32Array(result.memory.buffer, at, count * channels), first * channels);
-	}
-	return data;
+	return decodeExrWithWasm(decode_exr_channels, buffer, options, 'worker');
 }
 
 async function decodeExr(buffer: ArrayBuffer, options: Record<string, any> = {}) {

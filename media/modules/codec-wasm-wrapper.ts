@@ -5,8 +5,8 @@
  *
  * `wasm/tiff-decoder` is built twice from one source: the core module every
  * image open downloads, and this one, which adds JPEG 2000, JPEG XR, LERC,
- * LZMA, WebP, the DICOM JPEG-LS/lossless codecs and the NetCDF-4 (HDF5)
- * reader. It is a strict SUPERSET of the core — same adapter, same container parsers, more codecs — so a file the
+ * LZMA, WebP, the DICOM JPEG-LS/lossless codecs, the NetCDF-4 (HDF5)
+ * reader and EXR's HTJ2K chunks. It is a strict SUPERSET of the core — same adapter, same container parsers, more codecs — so a file the
  * core cannot finish is re-decoded here through the very same code rather than
  * through a second implementation that could drift.
  *
@@ -21,7 +21,7 @@
  * is what fetches the payload.
  */
 import initCodecWasm, {
-    decode_czi_fast, decode_dicom_fast, decode_jpeg2000_fast, decode_netcdf_fast, decode_jpeg2000_from_parts, decode_jpeg_lossless_fast, decode_jpegxr_fast, decode_tiff,
+    decode_czi_fast, decode_dicom_fast, decode_exr_channels, decode_jpeg2000_fast, decode_netcdf_fast, decode_jpeg2000_from_parts, decode_jpeg_lossless_fast, decode_jpegxr_fast, decode_tiff,
     decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, tiff_page_count,
 } from '../wasm/codec-wasm.js';
 
@@ -41,6 +41,7 @@ export interface CodecModule {
     decode_jpeg2000_from_parts: any;
     decode_jpeg_lossless_fast: any;
     decode_netcdf_fast: any;
+    decode_exr_channels: any;
 }
 
 
@@ -97,7 +98,7 @@ export async function initCodecDecoder(): Promise<CodecModule> {
             decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast,
             tiff_page_count, decode_dicom_fast, decode_czi_fast, decode_jpegxr_fast,
             decode_jpeg2000_fast, decode_jpeg2000_from_parts, decode_jpeg_lossless_fast,
-            decode_netcdf_fast,
+            decode_netcdf_fast, decode_exr_channels,
         };
         return codecModule;
     })();
@@ -130,7 +131,7 @@ export async function initCodecDecoderFrom(compiled: WebAssembly.Module): Promis
                 decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast,
                 tiff_page_count, decode_dicom_fast, decode_czi_fast, decode_jpegxr_fast,
                 decode_jpeg2000_fast, decode_jpeg2000_from_parts, decode_jpeg_lossless_fast,
-                decode_netcdf_fast,
+                decode_netcdf_fast, decode_exr_channels,
             };
             return codecModule;
         })().catch((error: unknown): never => {

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -139,4 +139,43 @@ test('the picked EXR layer carries over to the next frame', async ({ page }) => 
   await expect.poll(selected, { timeout: 20_000 }).toBe('ViewLayer.Vector.W');
   await expect.poll(vectorW, { timeout: 20_000 }).toEqual([82.9375, 80, 85.875]);
   expect(problems).toEqual([]);
+});
+
+/**
+ * HTJ2K (OpenEXR 3.4+) needs the separately loaded codec module: the core
+ * names the codec, and the file decodes on the main thread with the same Rust
+ * reader. Every channel group must read exactly as the uncompressed twin that
+ * OpenEXR wrote from its own decode (scripts/make-exr-htj2k-testdata.py).
+ */
+test('an HTJ2K EXR reads exactly as its uncompressed twin', async ({ page, browser, baseURL }) => {
+  test.setTimeout(90_000);
+  // Each file opens in a fresh context: the web host restores the previous
+  // page's files into a new page of the same context.
+  const readGroups = async (viewer: Page, file: string) => {
+    await captureViewerMessages(viewer);
+    const problems = collectProblems(viewer);
+    const { inspect } = await openInViewer(viewer, file);
+    const select = viewer.locator('.dataset-overlay').locator('label', { hasText: /^Channels\b/ }).locator('select');
+    await expect(select.locator('option')).toHaveText(['RGBA', 'N', 'depth.Z']);
+    const rows = [];
+    for (const label of ['N', 'depth.Z', 'RGBA']) {
+      await select.selectOption({ label });
+      await expect.poll(async () => (await automation(viewer, 'inspect'))?.channels, { timeout: 20_000 })
+        .toBe(label === 'RGBA' ? 4 : 1);
+      const region = await automation(viewer, 'region', { x: 0, y: 0, width: inspect.width, height: inspect.height });
+      // The statistics only: ROI ids and file names differ by design.
+      const numbers = (row: Record<string, unknown>) =>
+        Object.fromEntries(Object.entries(row).filter(([, value]) => typeof value === 'number'));
+      rows.push({ label, rows: (region?.rows ?? []).map(numbers) });
+    }
+    expect(problems).toEqual([]);
+    return { size: [inspect.width, inspect.height], rows };
+  };
+  const ht = await readGroups(page, 'test-samples/exr_htj2k_scanline_ht.exr');
+  const twin = await browser.newContext({ baseURL });
+  const none = await readGroups(await twin.newPage(), 'test-samples/exr_htj2k_scanline_none.exr');
+  await twin.close();
+  expect(ht.size).toEqual([23, 40]);
+  expect(ht.rows[0].rows[0]?.max).toBeGreaterThan(0);
+  expect(ht).toEqual(none);
 });

@@ -1,7 +1,7 @@
 "use strict";
 /**
  * Shared Rust/WASM decode entry points for PFM, NetPBM (PBM/PGM/PPM), NPY/NPZ,
- * FITS, classic NetCDF, DICOM and CZI.
+ * FITS, classic NetCDF, DICOM, CZI, EXR and more.
  *
  * The Rust crate in `wasm/tiff-decoder` is the complete, authoritative decoder
  * for every variant. Common binary NetPBM, native float32 NPY, and native-endian
@@ -461,6 +461,98 @@ export function decodeSdtWithWasm(
  * Radiance HDR to packed RGB float32. Shared by the decode worker and the
  * main-thread fallback, so both report the same shape, metadata and timings.
  */
+/** The "Channels" selector choice a load asks for; 0 is the default display. */
+export function exrChannelGroup(options: Record<string, any>): number {
+	const group = Number(options?.channelGroup ?? 0);
+	return Number.isInteger(group) && group > 0 ? group : 0;
+}
+
+/** A "Channels" label to show when the file has it, such as `ViewLayer.Depth.Z`. */
+export function exrChannelLabel(options: Record<string, any>): string {
+	return typeof options?.channelLabel === 'string' ? options.channelLabel : '';
+}
+
+/** The "Channels" selector a Rust EXR result or plan describes, if any. */
+export function parseExrChannelMetadata(json: unknown): Record<string, any> | undefined {
+	if (typeof json !== 'string' || !json) { return undefined; }
+	try { return JSON.parse(json); } catch { return undefined; }
+}
+
+/** Pixels interleaved per `pack_pixels` call. */
+const EXR_BAND_PIXELS = 256 * 1024;
+
+/**
+ * A planar EXR result interleaved band by band straight out of WASM memory.
+ * WASM memory never shrinks, so interleaving the whole image there (and then
+ * copying it out) held the image twice beside its decoded channels: 200 MB
+ * more at the peak of a 4096x4096 RGB file.
+ */
+function interleaveExrInBands(result: any): Float32Array {
+	const channels = result.channels;
+	const pixels = result.width * result.height;
+	const data = new Float32Array(pixels * channels);
+	for (let first = 0; first < pixels; first += EXR_BAND_PIXELS) {
+		const count = Math.min(EXR_BAND_PIXELS, pixels - first);
+		const at = result.pack_pixels(first, count);
+		data.set(new Float32Array(result.memory.buffer, at, count * channels), first * channels);
+	}
+	return data;
+}
+
+/**
+ * Decode an EXR with `decode_exr_channels` of the core module (in the decode
+ * worker) or of the codec module (HTJ2K files, on the main thread), returning
+ * a parse-exr-compatible shape for the EXR processor.
+ */
+export function decodeExrWithWasm(
+	decodeExrChannels: (bytes: Uint8Array, group: number, label: string, planar: boolean) => any,
+	buffer: ArrayBuffer,
+	options: Record<string, any>,
+	context: DecodeContext,
+) {
+	const timings = [];
+	let phaseStart = performance.now();
+	const result = decodeExrChannels(new Uint8Array(buffer), exrChannelGroup(options), exrChannelLabel(options), true);
+	let now = performance.now();
+	timings.push({ name: 'decode-exr-rust', durationMs: now - phaseStart });
+	if (Number.isFinite(result.timing_read_ms)) {
+		timings.push({ name: 'decode-exr-read-image', durationMs: result.timing_read_ms });
+	}
+	if (Number.isFinite(result.timing_pack_ms)) {
+		timings.push({ name: 'decode-exr-pack', durationMs: result.timing_pack_ms });
+	}
+
+	phaseStart = now;
+	const data = result.planar ? interleaveExrInBands(result) : result.take_data_as_f32();
+	now = performance.now();
+	timings.push({ name: 'decode-exr-to-f32', durationMs: now - phaseStart });
+
+	const channelNames = String(result.channel_names_csv || '').split(',').filter(Boolean);
+	const displayedChannels = String(result.displayed_channels_csv || '').split(',').filter(Boolean);
+	const decoded = {
+		width: result.width,
+		height: result.height,
+		data,
+		format: result.format,
+		type: result.data_type,
+		channelNames,
+		displayedChannels,
+		shape: [result.width, result.height],
+		flipY: false,
+		allTagsJson: result.all_tags_json,
+		metadata: parseExrChannelMetadata(result.metadata_json),
+		// Range computed by the Rust pack pass; the processor uses it instead of
+		// re-scanning every sample in JavaScript.
+		stats: { min: result.data_min, max: result.data_max },
+		channels: result.channels,
+		decodedWith: tag('exr', context),
+		decodeTimings: timings,
+	};
+	// The decoded channels a planar result still holds go back to WASM now.
+	result.free?.();
+	return decoded;
+}
+
 export function decodeHdrWithWasm(
 	decodeHdrFast: (bytes: Uint8Array) => any, buffer: ArrayBuffer, context: DecodeContext,
 ) {

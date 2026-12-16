@@ -634,9 +634,12 @@ export class DecodeWorkerClient {
 			const refetched = await fetch(src, { signal });
 			localBuffer = await refetched.arrayBuffer();
 		}
+		// A processor whose local path can reach the codec module learns that
+		// the worker only lacked a codec, rather than falling back blindly.
+		const externalCodec = typeof response?.error === 'string' ? externalCodecName(response.error) : null;
 		let result;
 		try {
-			result = await parseLocal(localBuffer, options);
+			result = await parseLocal(localBuffer, externalCodec ? { ...options, externalCodec } : options);
 		} catch (error) {
 			// The Rust decoder usually knows why a file is unreadable (an
 			// unsupported compression, a truncated block); a fallback library

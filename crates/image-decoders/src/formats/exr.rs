@@ -134,8 +134,8 @@ pub(crate) fn zip_f32_plan_labelled(
     use exr::meta::attribute::{LineOrder, SampleType};
     use exr::prelude::Compression;
 
-    // ZSTD files take the full decode, which rewrites them first.
-    if crate::formats::exr_zstd::uses_zstd(data) {
+    // ZSTD and HTJ2K files take the full decode, which rewrites them first.
+    if crate::formats::exr_zstd::needs_rewrite(data) {
         return Ok(None);
     }
     // Subsampled channels have no ZIP plan (and the crate's block reader
@@ -762,17 +762,19 @@ pub(crate) fn decode_exr_labelled(
     use exr::prelude::*;
 
     let start_time = crate::time::now_ms();
-    // ZSTD (OpenEXR 3.4+) chunks are decoded here; the rest of the decode
-    // reads the same file stored uncompressed. Only a file whose headers
-    // read cleanly and name ZSTD takes this path: any other damage keeps the
-    // `exr` crate's error, which the webview's fallback relies on.
-    let decompressed = if crate::formats::exr_zstd::uses_zstd(data) {
+    // ZSTD and HTJ2K (OpenEXR 3.4+) chunks are decoded here; the rest of the
+    // decode reads the same file with raw chunks. Only a file whose headers
+    // read cleanly and name one of them takes this path: any other damage
+    // keeps the `exr` crate's error, which the webview's fallback relies on.
+    let decompressed = if crate::formats::exr_zstd::needs_rewrite(data) {
         crate::formats::exr_zstd::decompress_zstd_parts(data)?
     } else {
         None
     };
+    let rewritten = decompressed.is_some();
     let data = decompressed.as_deref().unwrap_or(data);
-    if let Some(name) = newer_exr_compression(data) {
+    // A rewritten HTJ2K part keeps its compression code over raw chunks.
+    if let Some(name) = newer_exr_compression(data).filter(|_| !rewritten) {
         return Err(DecodeError::new(format!(
             "EXR uses {name} compression (OpenEXR 3.4 or newer), which this viewer cannot decode yet"
         )));
@@ -2071,11 +2073,12 @@ mod tests {
         assert_eq!(newer_exr_compression(&header(10)), Some("HTJ2K (256-line)"));
         assert_eq!(newer_exr_compression(&header(3)), None);
         assert_eq!(newer_exr_compression(&header(11)[..30]), None);
-        let error = decode_exr_impl(&header(11), false, 0)
+        // HTJ2K now decodes (see `exr_htj2k`); lossless JPEG 2000 is named.
+        let error = decode_exr_impl(&header(12), false, 0)
             .err()
             .expect("refused");
         assert!(
-            error.message().contains("HTJ2K (32-line) compression"),
+            error.message().contains("lossless JPEG 2000 compression"),
             "{}",
             error.message()
         );
