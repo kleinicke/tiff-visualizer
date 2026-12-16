@@ -250,3 +250,31 @@ test('opening an opaque PNG after an auto-normalized array still defers pixel re
   await expect(page.locator('img.scale-to-fit:visible')).toHaveCount(1);
   expect((await request(page, 'pixel', { x: 7, y: 12 })).result.values).toEqual([43]);
 });
+
+test('a first-paint PNG is not painted before it has loaded', async ({ page }) => {
+  // Each progressive paint of a PNG that is still arriving decodes a
+  // full-size bitmap beside the final one (two 256 MB decodes for an 8K
+  // gray PNG16). The VS Code bootstrap keeps `loading` on the body until the
+  // image's load event; only other formats may paint progressively.
+  await page.goto('/');
+  const visibility = await page.evaluate(() => {
+    const body = document.createElement('div');
+    body.className = 'container image loading';
+    const images = ['png', 'jpg'].map(format => {
+      const image = document.createElement('img');
+      image.id = 'native-fast-preview';
+      image.className = 'scale-to-fit';
+      image.dataset.format = format;
+      body.appendChild(image);
+      return image;
+    });
+    document.body.appendChild(body);
+    const read = () => images.map(image => getComputedStyle(image).visibility);
+    const loading = read();
+    body.classList.remove('loading');
+    const loaded = read();
+    body.remove();
+    return { loading, loaded };
+  });
+  expect(visibility).toEqual({ loading: ['hidden', 'visible'], loaded: ['visible', 'visible'] });
+});

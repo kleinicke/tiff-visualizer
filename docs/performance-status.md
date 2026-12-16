@@ -293,6 +293,49 @@ overhead above, the pushed-source chunks (~+125 MB in the webview for a
 100 MB file, plus ~+140 MB in the workbench renderer that relays them), and
 PNG16's bootstrap `<img>` decode for the first paint (~+165 MB transient).
 
+## PNG first paint: no progressive decodes (2026-12-16)
+
+The bootstrap `<img>` (native first paint) is what a default-settings PNG16
+shows; the precise samples only back the picker and statistics. Footprint
+sampling (`proc_pid_rusage` every ~14 ms, webview renderer + GPU process) and
+a CDP trace attribute the cost:
+
+- 5120² RGB16 (15 MB): one Chromium decode, ~+110 MB in the webview renderer
+  at ~100 ms, freed when the GPU process takes the image (~260 ms); the GPU
+  then holds ~+95 MB while the image is shown (hiding it frees 80–90 MB).
+  No ImageBitmap or canvas is involved. The peak is set afterwards by the
+  samples plus that texture, not by the transient. Without the native first
+  paint the WebGL path holds +400 MB in the GPU process instead (+690 MB for
+  8K), so the `<img>` is the cheapest display and stays.
+- 8192² gray16 (121 MB, generated): the file is still arriving at the first
+  paint, so Chromium painted it progressively: a partial decode (a full
+  256 MB RGBA bitmap) at 253 ms, then a second full decode after `load`
+  (456 ms), both alive together and competing with the Rust decode.
+
+`media/imagePreview.css` now keeps a PNG `#native-fast-preview` hidden
+while the body has `loading`, which the bootstrap removes on the image's
+`load` event, so a PNG gets exactly one browser decode. JPEG and the other
+native formats may still paint progressively. The visible change: a PNG too
+large to arrive before the first frame shows the spinner instead of its top
+rows until it has loaded (the complete image appeared slightly earlier,
+~905 vs ~970 ms, in the traced 8K open).
+
+VS Code 1.151, A/B/A/B (load 5–11), webview renderer + GPU process, MB:
+
+| File | sum peak over pre-open, warm median | cold renderer peak | warm total | warm visible |
+| --- | --- | --- | --- | --- |
+| big8k_gray16.png, before | 893 (769–1076) | 1225 / 1231 | 1418 ms | 447 ms |
+| big8k_gray16.png, after | 626 (558–753) | 963 / 974 | 1377 ms | 346 ms |
+| nl_01_depth_norm_u16.png, before | 202 | 422 / 422 | 368 ms | 91 ms |
+| nl_01_depth_norm_u16.png, after | 199 | 429 / 424 | 369 ms | 87 ms |
+
+The 15 MB file is unchanged: it arrives before the first paint, so it never
+had a partial decode. Its one decode cannot go without giving up the native
+first paint (~80 ms visible vs ~360 ms from the samples). The displayed
+`<img>` pixels (drawn to a canvas, SHA-256) and the samples (full-image
+statistics plus four pixel readouts) are identical before and after for both
+files.
+
 ## Format survey and JPEG 2000 code-block shares (2026-12-15)
 
 One large file per format, opened in VS Code 1.151 (`benchmark-vscode.mjs`,

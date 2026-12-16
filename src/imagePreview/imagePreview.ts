@@ -1923,7 +1923,7 @@ export class ImagePreview extends MediaPreview {
 	<div class="image-load-error">
 		<p>${vscode.l10n.t("An error occurred while loading the image.")}</p>
 	</div>
-	${nativeFirstPaint ? `<img id="native-fast-preview" class="scale-to-fit" src="${escapeAttribute(uri.toString())}" alt="">` : ''}
+	${nativeFirstPaint ? `<img id="native-fast-preview" class="scale-to-fit" data-format="${nativeFormat}" src="${escapeAttribute(uri.toString())}" alt="">` : ''}
 
 	<script nonce="${nonce}">
 		// Add error handler for module loading

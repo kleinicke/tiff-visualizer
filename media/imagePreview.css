@@ -171,6 +171,14 @@ body img {
 	display: none;
 }
 
+/* A native first-paint PNG stays unpainted until it has loaded. While a large
+   file is still arriving, Chromium paints it progressively, and every such
+   paint decodes a full-size bitmap that coexists with the final decode at load
+   and with the precise decode, and competes with both for CPU. */
+.container.loading > #native-fast-preview[data-format="png"] {
+	visibility: hidden;
+}
+
 .loading .loading-indicator,
 .error .image-load-error {
 	display: block;
