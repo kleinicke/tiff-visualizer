@@ -13,6 +13,59 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Peak memory while large files open (2026-12-16)
+
+One file per format, 26–30 MP (XCF only 1600², the largest available), opened
+one after another in VS Code 1.151, two rounds. A sampler read
+`phys_footprint` (`proc_pid_rusage`) every 10 ms for the extension host, the
+webview renderer (all webviews share one, so its base drifts upward through a
+run) and the GPU process; "settled" is 4 s after the `[Perf]` line, "closed"
+after the editor closed and a forced GC. MB, second round:
+
+| File | MB | ext host base → peak | webview base → peak / settled / closed | GPU peak / settled / closed |
+| --- | ---: | --- | --- | --- |
+| pred1_f32_none.tif | 100 | 89 → 193 | 363 → 567 / 520 / 469 | 875 / 646 / 156 |
+| pred1_u16_deflate.tif | 15 | 88 → 118 | 466 → 692 / 426 / 343 | 733 / 577 / 162 |
+| photo_25mp.png | 43 | 88 → 90 | 332 → 571 / 428 / 303 | 341 / 304 / 196 |
+| nl_01_depth_norm_u16.png | 16 | 88 → 88 | 302 → 754 / 543 / 526 | 342 / 309 / 198 |
+| photo_30mp_q90.jpg | 11 | 88 → 88 | 513 → 683 / 542 / 359 | 229 / 218 / 166 |
+| nl_01_depth.exr / .pfm / .npy / .fits | 46–100 | 89 → 165–190 | +80–360 | ~900 / 650 / 160 |
+| nl_01_depth.npz | 100 | 89 → 178 | 352 → 811 / 388 / 357 | 877 / 643 / 157 |
+| eagle_af_5k.psd | 153 | 88 → 215 | 356 → 1217 / 1104 / 654 | 306 / 297 / 159 |
+| nl_01_depth_norm_u16.jp2 (before) | 8.6 | 100 → 110 | 317 → **2517** / 890 / 860 | 883 / 643 / 162 |
+| nl_01_depth_norm_u16.jp2 (after) | 8.6 | 140 → 157 | 173 → **838** / 203 / 179 | 883 / 635 / 149 |
+| depth_u16_5120.dcm | 52 | 88 → 190 | 860 → 927 / 607 / 374 | 902 / 646 / 165 |
+| photo_25mp.webp / .avif | 7 / 4 | 88 → 90 | +300–400 | 287 / 263 / 187 |
+
+The extension host's pushed-source chunks cost about the file size and fall
+back afterwards. The GPU process holds ~520 MB over its base for a 105 MB
+R32F texture while a float image is open (peak ~+790 MB during the upload)
+and returns it on close; not investigated further.
+
+JPEG 2000 was the worst peak by far: 2.2 GB over base for an 8.6 MB file,
+and ~550 MB kept after closing. Both came from WASM heaps, which never shrink:
+
+- Each of the eight code-block share workers grew to 243 MB to return 12 MB:
+  a `Collect` share still allocated the image-sized sample plane (105 MB) and
+  the sub-band coefficient storage (105 MB) it never touches. It now skips
+  both; a share peaks at 43 MB (Node probe of the codec module).
+- The finish (`decode_jpeg2000_from_parts`: fill, IDWT, output) ran in the
+  page's codec instance, whose heap grew to 487 MB and stayed for the
+  webview's life. It now runs in the first pool worker after the other
+  workers are terminated, and `Fill` frees the collected shares before the
+  IDWT (heap 412 MB); the pool retires afterwards, so the memory goes back
+  with the worker. The shares move to it by transfer, without a page copy.
+
+Samples: hash identical to the single-call decode for the 26 MP file (Node);
+the format-matrix goldens (Playwright, including the forced share cases, and
+VS Code) and `jpeg2000_code_block_shares_match_whole_decode` pass. Speed,
+VS Code 1.151, ITER=7, A/B/A/B (load 10–12): JPEG 2000 warm 1159 / 1155 →
+916 / 931 ms (decode 1017–1026 → 790–801), cold 1705 → 1264; the TIFF
+controls unchanged (238–240 and 158–168 ms).
+
+Left, by size: the PSD open (+860 MB webview peak, ~300 MB kept after close),
+the GPU float overhead above, and NPZ/PNG16 webview peaks of ~+450 MB.
+
 ## Format survey and JPEG 2000 code-block shares (2026-12-15)
 
 One large file per format, opened in VS Code 1.151 (`benchmark-vscode.mjs`,

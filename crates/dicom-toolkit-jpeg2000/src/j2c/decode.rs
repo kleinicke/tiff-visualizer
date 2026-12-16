@@ -121,13 +121,17 @@ fn decode_tile<'a, 'b>(
     // This is the method that orchestrates all steps.
 
     // First, we build the decompositions, including their sub-bands, precincts
-    // and code blocks.
-    build::build(tile, storage)?;
+    // and code blocks. A share being collected writes its blocks into its own
+    // buffer, so it needs no sub-band coefficient storage.
+    build::build(tile, storage, !tile_ctx.split.collects())?;
     // Next, we parse the layers/segments for each code block.
     segment::parse(tile, progression_iterator, header, storage)?;
     // We then decode the bitplanes of each code block, yielding the
     // (possibly dequantized) coefficients of each code block.
     decode_component_tile_bit_planes(tile, tile_ctx, storage, header)?;
+    // Once the last block has been filled, the shares are in the sub-bands;
+    // release them before the IDWT allocates its buffers.
+    tile_ctx.split.release_filled_shares();
     // A share of the code blocks cannot be transformed on its own; whoever
     // assembles every share runs the IDWT (`CodeBlockSplit`).
     if tile_ctx.split.collects() {
@@ -283,13 +287,17 @@ impl TileDecodeContext {
         self.channel_data.clear();
         self.split.restart();
 
+        // A share being collected stops after tier 1 and never stores samples,
+        // so it does not allocate the image-sized planes (one per component).
+        let samples = if self.split.collects() {
+            0
+        } else {
+            header.size_data.image_width() as usize * header.size_data.image_height() as usize
+        };
         // TODO: SIMD Buffers should be reused across runs!
         for info in &initial_tile.component_infos {
             self.channel_data.push(ComponentData {
-                container: SimdBuffer::zeros(
-                    header.size_data.image_width() as usize
-                        * header.size_data.image_height() as usize,
-                ),
+                container: SimdBuffer::zeros(samples),
                 bit_depth: info.size_info.precision,
             });
         }
@@ -577,6 +585,21 @@ impl CodeBlockSplit {
                 cursors.clear();
                 cursors.push(0);
                 cursors.extend_from_slice(&ends[..ends.len() - 1]);
+            }
+        }
+    }
+
+    /// Free the collected shares once a fill has consumed all of them.
+    fn release_filled_shares(&mut self) {
+        if let Self::Fill {
+            coefficients,
+            ends,
+            cursors,
+            ..
+        } = self
+        {
+            if ends == cursors {
+                *coefficients = Vec::new();
             }
         }
     }

@@ -28,6 +28,11 @@ entry point the published crate does not have.
   store. The arithmetic that produces each coefficient is the same in all
   three modes, so `Fill` yields exactly the samples of `Whole`; any mismatch
   between the shares and the codestream fails with `CodeBlockPartMismatch`.
+  A `Collect` share allocates neither the image-sized sample planes nor the
+  sub-band coefficient storage (`build::build`'s `allocate_coefficients`),
+  since it writes only its own buffer; and `Fill` frees the collected shares
+  once every block is back, before the IDWT allocates. A share of a
+  26-megapixel image peaked at 243 MB of WASM heap before, 43 MB after.
 - `src/lib.rs`: `Image::decode_code_block_part` and
   `Image::decode_native_from_parts`; `decode_native` shares its conversion
   code with the latter. HTJ2K streams that go to OpenJPH are refused (the

@@ -31,7 +31,6 @@ import {
 	decodeFitsWithWasm,
 	decodeJpegxrWithWasm,
 	decodeJpeg2000WithWasm,
-	decodeJpeg2000FromPartsWithWasm,
 	decodeJxlWithWasm,
 	decodeNetcdfWithWasm,
 	decodeNpyWithWasm,
@@ -146,17 +145,17 @@ export async function decodeJp2Local(buffer: ArrayBuffer) {
 	const { initCodecDecoder } = await import('./codec-wasm-wrapper.js');
 	const { decodeJpeg2000BlocksParallel } = await import('./strip-parallel-decode.js');
 	const startedAt = performance.now();
-	// The module instantiates while the pool decodes the code blocks.
-	const [wasm, shares] = await Promise.all([initCodecDecoder(), decodeJpeg2000BlocksParallel(buffer)]);
-	if (shares) {
-		const sharesMs = performance.now() - startedAt;
-		const decoded = decodeJpeg2000FromPartsWithWasm(
-			wasm.decode_jpeg2000_from_parts, buffer, shares.coefficients, shares.lengths, 'main', startedAt);
-		decoded.decodeTimings.push(
-			{ name: `decode-jp2-blocks-${shares.workers}-workers`, durationMs: sharesMs },
-			{ name: 'decode-jp2-slowest-worker', durationMs: shares.slowestWorkerMs },
-		);
-		return decoded;
+	// The module instantiates for the single-call fallback while the pool decodes.
+	const [wasm, parallel] = await Promise.all([initCodecDecoder(), decodeJpeg2000BlocksParallel(buffer)]);
+	if (parallel) {
+		const { decoded } = parallel;
+		decoded.decodeTimings = [
+			{ name: 'decode-jp2-rust', durationMs: performance.now() - startedAt },
+			{ name: `decode-jp2-blocks-${parallel.workers}-workers`, durationMs: performance.now() - startedAt - parallel.finishMs },
+			{ name: 'decode-jp2-slowest-worker', durationMs: parallel.slowestWorkerMs },
+			{ name: 'decode-jp2-finish-worker', durationMs: parallel.finishMs },
+		];
+		return decoded as ReturnType<typeof decodeJpeg2000WithWasm>;
 	}
 	return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, buffer, 'main');
 }

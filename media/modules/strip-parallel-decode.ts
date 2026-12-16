@@ -299,6 +299,21 @@ class StripDecodePool {
 	}
 
 	/**
+	 * Terminate the idle workers other than the one at `keep`, which stays at
+	 * index 0 for the work that follows; `ensure` grows the pool again later.
+	 */
+	trimTo(keep: number) {
+		if (this._bootPromise || !this._workers.length) { return; }
+		const kept = this._workers[keep % this._workers.length];
+		this._workers = [kept, ...this._workers.filter(entry => {
+			if (entry === kept) { return false; }
+			if (entry.pending.size) { return true; }
+			entry.worker.terminate();
+			return false;
+		})];
+	}
+
+	/**
 	 * Terminate every pool worker and allow a fresh pool to boot later.
 	 *
 	 * WebAssembly linear memory grows but never shrinks, so N workers whose
@@ -1227,22 +1242,25 @@ export async function decodeCziTilesParallel(request: {
 const MIN_PARALLEL_JPEG2000_BYTES = 1024 * 1024;
 
 /**
- * Entropy-decode a standalone JPEG 2000's code blocks across the codec pool.
+ * Decode a standalone JPEG 2000 on the codec pool.
  *
  * Tier-1 decoding is nearly all of the time and every code block is
  * independent, so worker `k` of `n` decodes the blocks at positions `k`, `k +
- * n`, ... in decoding order and returns their dequantized coefficients. The
- * main thread's `decode_jpeg2000_from_parts` then puts every block back and
- * runs the unchanged wavelet, colour and output stages, so the samples are
- * exactly the single-call decode's. Null when the file is small, the pool is
- * unavailable, or a share fails (HTJ2K, a damaged stream): the caller then
- * decodes in one call, which also reports any error.
+ * n`, ... in decoding order and returns their dequantized coefficients. One
+ * worker's `decode_jpeg2000_from_parts` then puts every block back and runs
+ * the unchanged wavelet, colour and output stages, so the samples are exactly
+ * the single-call decode's. That last step needs ~19 bytes of WASM heap per
+ * sample, which never shrinks: in a pool worker it is released when the pool
+ * retires, where on the page it stayed until the viewer closed. Null when the
+ * file is small, the pool is unavailable, or a share or the finish fails
+ * (HTJ2K, a damaged stream): the caller then decodes in one call, which also
+ * reports any error.
  */
 export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer): Promise<{
-	coefficients: Float32Array;
-	lengths: Uint32Array;
+	decoded: any;
 	workers: number;
 	slowestWorkerMs: number;
+	finishMs: number;
 } | null> {
 	// Tests lower the threshold to run the committed (small) samples this way.
 	const minBytes = (globalThis as any).__tiffVisualizerJp2SharesMinBytes ?? MIN_PARALLEL_JPEG2000_BYTES;
@@ -1264,21 +1282,31 @@ export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer): Promise
 		console.warn('[StripPool] JPEG 2000 code-block share failed, decoding in one call:', error);
 		return null;
 	}
-	const lengths = Uint32Array.from(shares, share => share.coefficients.length);
 	let total = 0;
-	for (const length of lengths) { total += length; }
-	const coefficients = new Float32Array(total);
-	let offset = 0;
 	let slowestWorkerMs = 0;
 	for (const share of shares) {
-		coefficients.set(share.coefficients, offset);
-		offset += share.coefficients.length;
+		total += share.coefficients.length;
 		slowestWorkerMs = Math.max(slowestWorkerMs, share.ms);
 	}
-	// Release the expanded worker heaps before the large upload, as for TIFF.
-	if (total * 4 >= 64 * 1024 * 1024) { codecPool.retire(); }
+	// A large image's finish needs far more heap than a share; the other
+	// workers' heaps are released first rather than with the pool.
+	const large = total * 4 >= 64 * 1024 * 1024;
+	if (large) { codecPool.trimTo(0); }
+	let finished: { decoded: any; ms: number };
+	try {
+		// The shares move on to the finishing worker without a copy here.
+		const blob = buffer.slice(0);
+		const shareBuffers = shares.map(share => share.coefficients.buffer);
+		finished = await codecPool.run({ kind: 'jp2-finish', blob, parts: shareBuffers }, [blob, ...shareBuffers], 0);
+	} catch (error) {
+		console.warn('[StripPool] JPEG 2000 finish failed, decoding in one call:', error);
+		return null;
+	} finally {
+		// Release the expanded worker heaps before the large upload, as for TIFF.
+		if (large) { codecPool.retire(); }
+	}
 	console.log(`[StripPool] JPEG 2000 code blocks decoded in ${parts} shares`);
-	return { coefficients, lengths, workers: parts, slowestWorkerMs };
+	return { decoded: finished.decoded, workers: parts, slowestWorkerMs, finishMs: finished.ms };
 }
 
 /**

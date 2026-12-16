@@ -11,11 +11,23 @@ use core::ops::Range;
 
 /// Build and allocate all necessary structures to process the code-blocks
 /// for a specific tile. Also parses the segments for each code-block.
-pub(crate) fn build(tile: &Tile<'_>, storage: &mut DecompositionStorage<'_>) -> Result<()> {
-    build_decompositions(tile, storage)
+///
+/// Without `allocate_coefficients` the sub-bands still get their coefficient
+/// ranges, but `storage.coefficients` stays empty: for a decode that never
+/// writes into the sub-bands (a collected share of the code blocks).
+pub(crate) fn build(
+    tile: &Tile<'_>,
+    storage: &mut DecompositionStorage<'_>,
+    allocate_coefficients: bool,
+) -> Result<()> {
+    build_decompositions(tile, storage, allocate_coefficients)
 }
 
-fn build_decompositions(tile: &Tile<'_>, storage: &mut DecompositionStorage<'_>) -> Result<()> {
+fn build_decompositions(
+    tile: &Tile<'_>,
+    storage: &mut DecompositionStorage<'_>,
+    allocate_coefficients: bool,
+) -> Result<()> {
     let mut total_coefficients = 0;
 
     for component_tile in tile.component_tiles() {
@@ -23,7 +35,9 @@ fn build_decompositions(tile: &Tile<'_>, storage: &mut DecompositionStorage<'_>)
             component_tile.rect.width() as usize * component_tile.rect.height() as usize;
     }
 
-    if storage.coefficients.is_empty() {
+    if !allocate_coefficients {
+        storage.coefficients.clear();
+    } else if storage.coefficients.is_empty() {
         // Fast path that requests pre-zeroed memory from the OS where available.
         storage.coefficients = vec![0.0; total_coefficients];
     } else {
@@ -101,7 +115,8 @@ fn build_decompositions(tile: &Tile<'_>, storage: &mut DecompositionStorage<'_>)
         });
     }
 
-    assert_eq!(coefficient_counter, storage.coefficients.len());
+    assert_eq!(coefficient_counter, total_coefficients);
+    assert!(!allocate_coefficients || coefficient_counter == storage.coefficients.len());
 
     Ok(())
 }
