@@ -1,4 +1,4 @@
-import { imageRaster, type ActiveImage, type DecodedSnapshot } from './active-image.js';
+import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
 import type { HdrPlan } from './hdr-plan.js';
@@ -40,7 +40,7 @@ export class HdrProcessor {
         const raw = this._lastRaw;
         if (!raw) return null;
         const tags = this._lastAllTags;
-        return { width: raw.width, height: raw.height, restore: () => {
+        return { width: raw.width, height: raw.height, bytes: retainedBytes(raw, tags), restore: () => {
             this.resetForNewFile();
             this._lastRaw = raw;
             this._lastAllTags = tags;

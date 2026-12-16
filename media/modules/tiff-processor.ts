@@ -1,4 +1,4 @@
-import { imageRaster, type ActiveImage, type DecodedSnapshot } from './active-image.js';
+import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 import type { LayerInput } from './layer-manager';
 import { mirrorWhiteIsZero } from './white-is-zero.js';
 "use strict";
@@ -149,7 +149,7 @@ export class TiffProcessor {
       _scalarLayout: this._scalarLayout, _rawFileToken: this._rawFileToken, _fileStrips: this._fileStrips, _sourceBuffer: this._sourceBuffer, _sourceBufferSrc: this._sourceBufferSrc, _pagedFile: this._pagedFile,
       _remoteTiff: this._remoteTiff, _remoteTiffUrl: this._remoteTiffUrl, _remoteDecodePool: this._remoteDecodePool,
     };
-    return { width: raw.image.getWidth(), height: raw.image.getHeight(), restore: () => {
+    return { width: raw.image.getWidth(), height: raw.image.getHeight(), bytes: retainedBytes(retained), restore: () => {
       Object.assign(this, retained);
       this._regionSourceGeneration++;
       this._regionWorkerPrimed = false;

@@ -27,6 +27,7 @@ async function main() {
     processor._decodedStats = { min: -2, max: 0.5 };
     const snapshot = processor.captureDecoded();
     assert.ok(snapshot, `${file}: supports decoded snapshots`);
+    assert.equal(snapshot.bytes, data.byteLength, `${file}: reports the samples it retains`);
     processor._lastRaw = null;
     processor._decodedStats = { min: 100, max: 200 };
     snapshot.restore();
@@ -92,6 +93,7 @@ async function main() {
   assert.equal(tiff._retainedRenderRegion(0, tile), null, 'an evicted tile decodes again');
 
   const tiffSnapshot = tiff.captureDecoded();
+  assert.equal(tiffSnapshot.bytes, data.byteLength + 12, 'a TIFF snapshot counts its samples once and its source buffer');
   tiff._gdalNodata = 99; tiff._lastAllTags = []; tiff._sourceBufferSrc = 'second.tif';
   tiff.rawTiffData = null; tiff._regionSampleCache.set('stale', {});
   tiffSnapshot.restore();
@@ -100,6 +102,19 @@ async function main() {
   assert.equal(tiff._lastAllTags[0].tag, 42113);
   assert.equal(tiff._sourceBufferSrc, 'first.tif', 'region reads must not use the next file');
   assert.equal(tiff._regionSampleCache.size, 0, 'old viewport samples cannot survive restoration');
+
+  {
+    const { retainedBytes } = await import(moduleUrl('active-image'));
+    const shared = new ArrayBuffer(64);
+    const planes = [new Float32Array(shared, 0, 8), new Float32Array(shared, 32, 8)];
+    assert.equal(retainedBytes({ planes, data: new Uint16Array(shared) }, shared), 64, 'views of one buffer count it once');
+    assert.equal(retainedBytes({ data: new Uint8Array(new ArrayBuffer(100), 10, 5) }), 100, 'a view keeps its whole buffer alive');
+    assert.equal(retainedBytes(null, undefined, { width: 3, tags: [{ value: 'x' }] }), 0);
+    let expanded = 0;
+    const lazy = { rgbe: new Uint8Array(8), get data() { expanded++; return new Float32Array(64); } };
+    assert.equal(retainedBytes(lazy), 8, 'only stored fields count');
+    assert.equal(expanded, 0, 'measuring must not build lazily expanded data');
+  }
 
   global.window = { addEventListener() {} };
   {

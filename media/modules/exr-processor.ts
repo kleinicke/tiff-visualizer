@@ -1,4 +1,4 @@
-import { imageRaster, type ActiveImage, type DecodedSnapshot } from './active-image.js';
+import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
@@ -55,7 +55,7 @@ export class ExrProcessor {
       const metadata = this.metadata;
       const preferred = this.preferredChannelLabel;
       // Picking another layer since makes a decode show that layer instead.
-      return { width, height, stillCurrent: () => this.preferredChannelLabel === preferred, restore: () => {
+      return { width, height, bytes: retainedBytes(raw, tags, metadata), stillCurrent: () => this.preferredChannelLabel === preferred, restore: () => {
               this.rawExrData = raw;
               this._lastAllTags = tags;
               this.metadata = metadata;

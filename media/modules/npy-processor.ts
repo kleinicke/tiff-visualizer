@@ -1,4 +1,4 @@
-import { imageRaster, type ActiveImage, type DecodedSnapshot } from './active-image.js';
+import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 import type { LayerInput } from './layer-manager';
 "use strict";
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator, packFloatRgb24, packRgb24 } from './normalization-helper.js';
@@ -285,7 +285,7 @@ export class NpyProcessor {
       if (!raw || this.isScene || this.metadata?.selectors?.length) { return null; }
       const metadata = this.metadata || {};
       const decodedStats = this._decodedStats;
-      return { width: raw.width, height: raw.height, restore: () => {
+      return { width: raw.width, height: raw.height, bytes: retainedBytes(raw, metadata, decodedStats), restore: () => {
           this._clearScene();
           this._lastRaw = raw;
           this.metadata = metadata;

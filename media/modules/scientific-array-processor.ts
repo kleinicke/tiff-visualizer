@@ -1,4 +1,4 @@
-import { imageRaster, type ActiveImage, type DecodedSnapshot } from './active-image.js';
+import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
 
 import { PfmProcessor } from './pfm-processor.js';
@@ -53,7 +53,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
       const raw = { image: this._lastRaw, metadata: { ...this.metadata }, numericDomain: { ...this.numericDomain } };
       const { width, height } = raw.image;
       const decodedStats = this._decodedStats;
-      return { width, height, restore: () => {
+      return { width, height, bytes: retainedBytes(raw, decodedStats), restore: () => {
               const image = raw.image;
               if (!image?.data) {
                   return;

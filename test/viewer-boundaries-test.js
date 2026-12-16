@@ -32,6 +32,29 @@ async function main() {
     misses.openFile(cache('z'));
     assert.equal(misses.restore('y').cacheKey, 'y', 'switching back still restores the previous file');
   }
+  {
+    // Byte budget. openFile(x) leaves image x; restore(key) is the next open's lookup.
+    const sized = (key, bytes) => ({ cacheKey: key, snapshot: { bytes, restore() {} } });
+    const budget = new ImageNavigation({ cancelWorkers() {}, resetFile() {}, setSignal() {} }, 100);
+    budget.openFile(sized('small', 60));
+    assert.equal(budget.restore('large'), null);
+    assert.equal(budget.previous.cacheKey, 'small');
+    budget.openFile(sized('large', 101));
+    assert.equal(budget.previous, null, 'an image over the budget is not kept');
+    assert.equal(budget.restore('small').cacheKey, 'small', 'the candidate of this open survives the eviction');
+    budget.openFile(sized('small', 60));
+    assert.equal(budget.restore('large'), null, 'returning to the evicted image decodes it again');
+    budget.openFile(sized('large', 101));
+    assert.equal(budget.restore('small').cacheKey, 'small');
+    budget.openFile(sized('small', 60));
+    assert.equal(budget.restore('exact'), null);
+    budget.openFile(sized('exact', 100));
+    assert.equal(budget.previous.cacheKey, 'exact', 'an image at the budget is kept');
+    assert.equal(budget.restore('small').cacheKey, 'small',
+      'candidate and outgoing image may exceed the budget together for the length of one open');
+    budget.openFile(sized('small', 60));
+    assert.equal(budget.restore('exact').cacheKey, 'exact');
+  }
   const cancelledBeforePlane = cancellations;
   const resetBeforePlane = resets;
   nav.changePlane();
