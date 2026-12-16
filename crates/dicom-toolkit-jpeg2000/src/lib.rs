@@ -148,6 +148,7 @@ pub struct Image<'a> {
     /// The tile-part payload used by the legacy JPEG 2000 decoder.
     pub(crate) codestream: &'a [u8],
     /// The complete raw codestream (SOC..EOC), used by the OpenJPH HTJ2K backend.
+    #[cfg_attr(not(feature = "openjph-htj2k"), allow(dead_code))]
     pub(crate) encoded_codestream: &'a [u8],
     /// The header of the J2C codestream.
     pub(crate) header: Header<'a>,
@@ -157,6 +158,7 @@ pub struct Image<'a> {
     /// Settings that should be applied during decoding.
     pub(crate) settings: DecodeSettings,
     /// Whether the codestream uses HT block coding and should be decoded by OpenJPH.
+    #[cfg_attr(not(feature = "openjph-htj2k"), allow(dead_code))]
     pub(crate) uses_openjph_htj2k: bool,
     /// Whether the image has an alpha channel.
     pub(crate) has_alpha: bool,
@@ -459,6 +461,7 @@ impl<'a> Image<'a> {
     }
 }
 
+#[cfg_attr(not(feature = "openjph-htj2k"), allow(dead_code))]
 fn copy_raw_bitmap_to_u8(raw: &RawBitmap, buf: &mut [u8]) {
     let expected_len = raw.width as usize * raw.height as usize * raw.num_components as usize;
     debug_assert_eq!(buf.len(), expected_len);

@@ -183,7 +183,9 @@ geographic do read out as lon/lat, because no projection is involved.
 Standalone `.jp2`, `.jpf`, `.jpx`, `.j2k`, `.j2c` and `.jpc` files, decoded by
 the same Rust codec that handles JPEG 2000 inside TIFF (compression 34712 and
 Aperio's 33003/33004/33005). Both spellings open: the boxed JP2/JPX container
-and the bare SOC/SIZ codestream a `.j2k` holds.
+and the bare SOC/SIZ codestream a `.j2k` holds. High-throughput JPEG 2000
+(HTJ2K, Part 15) codestreams decode through the same path; lossless ones,
+colour included, match the encoder's samples exactly.
 
 This exists mostly for remote sensing. Every Sentinel-2 L1C/L2A band inside a
 `.SAFE` product is a standalone `.jp2`, and those files carry no wrapper to
