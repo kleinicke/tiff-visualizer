@@ -1,9 +1,10 @@
 "use strict";
 
-import { decodeLayeredPreviewAsync, setBandCompositor, setFastPngRgbaDecoder } from './modules/layered-preview-decoders.js';
+import { decodeLayeredPreviewAsync, setBandCompositor, setFastPngRgbaDecoder, setPsdRowsDecoder } from './modules/layered-preview-decoders.js';
 import { composite, setExactRgbaCompositor, type CompositeResult, type Layer } from './modules/layer-compositor.js';
 import { canComposeInBands, finiteRangeOf, mergeBands, sliceLayersForBand } from './modules/layer-compositor-bands.js';
-import initTiffWasm, { decode_png_rgba8, ExactRgbaComposite } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_png_rgba8, decode_psd_composite_rows, ExactRgbaComposite } from './wasm/tiff-wasm.js';
+import { releaseBuffer } from './modules/release-buffer.js';
 
 declare const self: any;
 
@@ -29,6 +30,8 @@ let coreModule: WebAssembly.Module | null = null;
 function useRustPng(module: WebAssembly.Module): Promise<void> {
 	return initTiffWasm({ module_or_path: module }).then(() => {
 		setExactRgbaCompositor(ExactRgbaComposite);
+		setPsdRowsDecoder((blob, counts, width, rows, targets, compression, grayscale) =>
+			decode_psd_composite_rows(blob, counts, width, rows, targets, compression, false, grayscale, false));
 		setFastPngRgbaDecoder(bytes => {
 			let decoded;
 			try { decoded = decode_png_rgba8(bytes); } catch { return null; }
@@ -149,6 +152,9 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		// same document, so the caller need not read the file again.
 		if (options?.returnSource) { result.sourceBuffer = buffer; }
 		self.postMessage({ id, ok: true, result }, collectTransferables(result));
+		// A Layers view's document is read again for it alone: free those
+		// bytes now rather than at this worker's next collection.
+		if (options?.layersOnly && !buffer.detached) { releaseBuffer(new Uint8Array(buffer)); }
 	} catch (error) {
 		self.postMessage({ id, ok: false, error: String((error as Error)?.message || error), buffer }, [buffer]);
 	}

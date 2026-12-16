@@ -7,6 +7,11 @@ import {
 } from './layer-compositor.js';
 import { getColormapLut } from './colormaps.js';
 
+/** The first `length` bytes of a Uint8ClampedArray as a Uint8Array, without copying. */
+function bytesOf(data: Uint8ClampedArray, length: number): Uint8Array {
+	return new Uint8Array(data.buffer, data.byteOffset, length);
+}
+
 type Pixels =
 	| Uint8Array | Uint8ClampedArray | Uint16Array | Uint32Array
 	| Int8Array | Int16Array | Int32Array | Float32Array | Float64Array;
@@ -1142,9 +1147,13 @@ export class WebGPULayerCompositor {
 		// Expansion waits until then too, so only one expanded copy is alive.
 		this.pendingUploads.push({
 			entry, bytesPerRow: width * bytesPerPixel,
+			// RGBA bytes are written as they are; a Uint8ClampedArray (ag-psd's
+			// layers) is viewed as bytes rather than copied value by value.
 			samples: isByte
-				? () => channels === 4 && data instanceof Uint8Array
-					? data : this.expandBytes(data, width, height, channels)
+				? () => channels === 4 && data instanceof Uint8Array ? data
+					: channels === 4 && data instanceof Uint8ClampedArray && data.length >= width * height * 4
+						? bytesOf(data, width * height * 4)
+						: this.expandBytes(data, width, height, channels)
 				: () => shaderChannels === 0
 					? this.expandFloats(data, width, height, channels, typeMax)
 					: this.narrowFloats(data, width, height, channels, shaderChannels, typeMax),

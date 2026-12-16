@@ -13,6 +13,53 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Opening Layers on a large PSD (2026-12-16)
+
+`eagle_af_5k.psd` (5000², three raster layers, 153 MB), VS Code 1.151, "Open
+Layers" clicked in an open viewer, timed from the click to the final WebGPU
+composite. Before: ~2.7 s warm. Marks and a webview CPU profile split it:
+
+- ~175 ms in the click handler, mostly the thumbnail's alpha scan over every
+  pixel of the 25 MP placeholder layer, then ~190 ms placeholder composite,
+  both before the deferred read even started (it waited for `setTimeout 0`);
+- ~420 ms to read the file again (plain `fetch`, no Content-Length from the
+  webview resource server, so no preallocated read);
+- ~650 ms ag-psd `layersOnly` decode in the layered worker;
+- ~400 ms panel refresh: three more full alpha scans for thumbnails;
+- ~1.1 s final composite, of which ~1.0 s was `expandBytes` copying each
+  `Uint8ClampedArray` layer value by value (GPU time 60–100 ms).
+
+Changes: the WebGPU compositor uploads a clamped RGBA layer as a byte view of
+the same buffer (`bytesOf`); thumbnail bounds come from `opaqueBounds`, which
+stops scanning a row at the columns already known to be inside (one pixel per
+row for an opaque layer; randomized against the full scan in
+`test:layers-panel`); the parked read starts in the click itself; and in the
+layered worker, where the core WASM is loaded, ag-psd reads the document with
+`useRawData` and the pixels of plain 8-bit RGB/grayscale layers decode in
+Rust (`decode_psd_composite_rows`, 4 MB bands, `setPsdRowsDecoder`). Other
+layers, masks and anything unusual stay with ag-psd; a row Rust cannot
+reproduce sends the whole document back to the ordinary ag-psd read.
+`test:psd-layer-rows` checks the result against ag-psd byte for byte (pixels,
+masks, metadata) on ag-psd-written PSD/PSB, the repository samples and the
+benchmark PSDs, plus a short and an empty row. The worker frees the source
+right after posting the layers.
+
+Decoding the layers on the strip pool instead was faster (~700 ms total) but
+raised the webview peak by ~100–250 MB: the main thread held the source and
+all layer outputs while the workers ran. The single-worker decode costs
+~300 ms and keeps the shape of the old ag-psd path.
+
+A/B/A/B/A/B, ITER=5, cold run discarded, load 5–7: warm click-to-composite
+median 2662 → 939 ms (layer names 1641 → 713 ms; cold 2.8–3.2 s → 1.3–1.4 s).
+Peak `phys_footprint` per open (no hashing in these runs): webview renderer
+median 1269 → 1016 MB (cold open 1840 → 1634), GPU process 1809 → 1828
+(within A's 1709–1828 spread), all processes 3815 → 3795. Identity: the
+composite canvas, every layer's pixels, masks and metadata, the thumbnails
+and the panel text hash the same in 30/30 VS Code opens and in Chromium
+(web build, WebGPU on Metal). The remaining time is the second file read
+(~400 ms), the row decode (~300 ms) and the final composite's uploads
+(~170 ms of ~225 ms).
+
 ## Peak memory while large files open (2026-12-16)
 
 One file per format, 26–30 MP (XCF only 1600², the largest available), opened

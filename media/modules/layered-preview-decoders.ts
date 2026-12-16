@@ -1,5 +1,5 @@
 import { unzipSync } from 'fflate';
-import { initializeCanvas, readPsd } from 'ag-psd';
+import { decodeLayerPixels, getLayerMaskImageData, getLayerRealMaskImageData, initializeCanvas, readPsd } from 'ag-psd';
 import { inflate } from 'pako';
 import UPNG from 'upng-js';
 import type { DecodedLayeredPreview, LayeredRasterAsset, LayerNodeKind, LayerNodeSummary, LayeredDocumentSummary, LayeredPixelArray } from './layered-document.js';
@@ -44,6 +44,28 @@ let fastPngRgba: PngRgbaDecoder | null = null;
  */
 export function setFastPngRgbaDecoder(decoder: PngRgbaDecoder | null): void {
 	fastPngRgba = decoder;
+}
+
+/**
+ * Decodes `rows` rows of one 8-bit PSD layer to RGBA (the Rust
+ * `decode_psd_composite_rows`): `blob` holds each channel's rows in turn,
+ * row `y` of channel `c` being `counts[c * rows + y]` bytes, and channel `c`
+ * lands in RGBA byte `targets[c]`. Throws when a row does not fill the width.
+ */
+export type PsdRowsDecoder = (
+	blob: Uint8Array, counts: Uint32Array, width: number, rows: number,
+	targets: Uint8Array, compression: number, grayscale: boolean,
+) => Uint8Array;
+
+let psdRowsDecoder: PsdRowsDecoder | null = null;
+
+/**
+ * Where the core WebAssembly is loaded (the layered decode worker), the
+ * pixels of plain 8-bit RGB and grayscale PSD layers decode in Rust, byte for
+ * byte ag-psd's (`psdLayerRowPlan`), about ten times faster.
+ */
+export function setPsdRowsDecoder(decoder: PsdRowsDecoder | null): void {
+	psdRowsDecoder = decoder;
 }
 
 function decodePngRgba(bytes: Uint8Array): { width: number; height: number; data: Uint8Array } {
@@ -1167,6 +1189,179 @@ function flattenNodeCount(nodes: LayerNodeSummary[]): number {
 	return count;
 }
 
+/**
+ * Where the rows of one PSD layer's RGBA raster lie in the document.
+ * Channel-major, like a composite plan: row `y` of channel `c` is
+ * `counts[c * height + y]` bytes at `offsets[c * height + y]`.
+ */
+interface RowPlan {
+	width: number;
+	height: number;
+	/** RGBA byte each channel lands in. */
+	targets: Uint8Array;
+	grayscale: boolean;
+	/** 0 raw, 1 PackBits. */
+	compression: number;
+	offsets: Float64Array;
+	counts: Uint32Array;
+}
+
+/**
+ * The row plan of a layer read with `useRawData` whose pixels the Rust row
+ * decoder reproduces exactly, or null for ag-psd to decode it: 8-bit RGB or
+ * grayscale, non-empty bounds, every pixel channel a colour or transparency
+ * channel at most once, stored raw at exactly the layer's size or as PackBits
+ * whose row-length table and rows lie inside the channel. In those cases
+ * ag-psd can neither fail nor warn; channels without data are skipped by
+ * both, and the planes they would fill keep ag-psd's values (colour 0, alpha
+ * 255 without a transparency channel). A row that does not fill the width
+ * fails the Rust decode, and the viewer then decodes with ag-psd after all.
+ */
+function psdLayerRowPlan(layer: any, buffer: ArrayBuffer): RowPlan | null {
+	const raw = layer.rawData;
+	if (!raw || raw.bitsPerChannel !== 8 || (raw.colorMode !== 3 && raw.colorMode !== 1)) { return null; }
+	const width = Math.max(0, (layer.right || 0) - (layer.left || 0));
+	const height = Math.max(0, (layer.bottom || 0) - (layer.top || 0));
+	if (!width || !height) { return null; }
+	const grayscale = raw.colorMode === 1;
+	const allowed = grayscale ? [0, -1] : [0, 1, 2, -1];
+	const pixelChannels = (raw.channels as { id: number; compression: number; data?: Uint8Array }[])
+		.filter(channel => channel.id !== -2 && channel.id !== -3 && channel.data);
+	if (!pixelChannels.length) { return null; }
+	const compression = pixelChannels[0].compression;
+	if (compression !== 0 && compression !== 1) { return null; }
+	const seen = new Set<number>();
+	for (const channel of pixelChannels) {
+		if (!allowed.includes(channel.id) || seen.has(channel.id) || channel.compression !== compression
+			|| channel.data!.buffer !== buffer) { return null; }
+		seen.add(channel.id);
+	}
+	const targets = new Uint8Array(pixelChannels.map(channel => channel.id === -1 ? 3 : channel.id));
+	const offsets = new Float64Array(pixelChannels.length * height);
+	const counts = new Uint32Array(pixelChannels.length * height);
+	const lengthSize = raw.large ? 4 : 2;
+	for (let c = 0; c < pixelChannels.length; c++) {
+		const data = pixelChannels[c].data!;
+		if (compression === 0) {
+			if (data.byteLength !== width * height) { return null; }
+			for (let y = 0; y < height; y++) {
+				offsets[c * height + y] = data.byteOffset + y * width;
+				counts[c * height + y] = width;
+			}
+			continue;
+		}
+		const table = height * lengthSize;
+		if (table > data.byteLength) { return null; }
+		const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+		let position = table;
+		for (let y = 0; y < height; y++) {
+			const length = lengthSize === 4 ? view.getUint32(y * 4, false) : view.getUint16(y * 2, false);
+			offsets[c * height + y] = data.byteOffset + position;
+			counts[c * height + y] = length;
+			position += length;
+		}
+		if (position > data.byteLength) { return null; }
+	}
+	return { width, height, targets, grayscale, compression, offsets, counts };
+}
+
+/** Output rows per call of the row decoder: a few MB, so its heap stays small. */
+const PSD_ROW_BAND_BYTES = 4 * 1024 * 1024;
+
+/**
+ * A planned layer's RGBA pixels, decoded band by band from `buffer` by the
+ * row decoder. Throws where ag-psd would have decoded a short row.
+ */
+function decodePsdLayerRows(plan: RowPlan, buffer: ArrayBuffer, decoder: PsdRowsDecoder): Uint8ClampedArray {
+	const { width, height, targets, offsets, compression, grayscale } = plan;
+	const bytes = new Uint8Array(buffer);
+	const data = new Uint8ClampedArray(width * height * 4);
+	const channels = targets.length;
+	const rowsPerBand = Math.max(1, Math.floor(PSD_ROW_BAND_BYTES / (width * 4)));
+	for (let first = 0; first < height; first += rowsPerBand) {
+		const rows = Math.min(rowsPerBand, height - first);
+		const counts = new Uint32Array(channels * rows);
+		let total = 0;
+		for (let c = 0; c < channels; c++) {
+			for (let y = 0; y < rows; y++) { total += counts[c * rows + y] = plan.counts[c * height + first + y]; }
+		}
+		const blob = new Uint8Array(total);
+		for (let c = 0, at = 0; c < channels; c++) {
+			for (let y = 0; y < rows; y++) {
+				const offset = offsets[c * height + first + y];
+				const count = counts[c * rows + y];
+				blob.set(bytes.subarray(offset, offset + count), at);
+				at += count;
+			}
+		}
+		data.set(decoder(blob, counts, width, rows, targets, compression, grayscale), first * width * 4);
+	}
+	return data;
+}
+
+/** At least the bytes ag-psd allocates for a layer's raster and masks. */
+function psdLayerPixelBytes(layer: any): number {
+	const raw = layer.rawData;
+	if (!raw) { return 0; }
+	const bytes = Math.max(1, Number(raw.bitsPerChannel) / 8);
+	const area = (node: any) => Math.max(0, (node?.right || 0) - (node?.left || 0)) * Math.max(0, (node?.bottom || 0) - (node?.top || 0));
+	return area(layer) * bytes * (raw.colorMode === 4 ? 9 : 4) + (area(layer.mask) + area(layer.realMask)) * bytes * 4;
+}
+
+function forEachPsdLayer(layers: any[] | undefined, visit: (layer: any) => void): void {
+	if (!Array.isArray(layers)) { return; }
+	for (const layer of layers) {
+		if (Array.isArray(layer.children)) { forEachPsdLayer(layer.children, visit); }
+		visit(layer);
+	}
+}
+
+/**
+ * Decodes the layers of a document read with `useRawData` as reading it
+ * without would have, the pixels of the layers `psdLayerRowPlan` accepts with
+ * the row decoder and the rest with ag-psd. False when the rasters come near
+ * ag-psd's memory limit, where only its own accounting decides what fails,
+ * or a planned layer has a short row: the caller then reads the document
+ * the ordinary way.
+ */
+function decodePsdLayersFromRaw(psd: any, buffer: ArrayBuffer, decoder: PsdRowsDecoder): boolean {
+	let total = 0;
+	forEachPsdLayer(psd.children, layer => { total += psdLayerPixelBytes(layer); });
+	if (total > MAX_PSD_MEMORY_BYTES - 128 * 1024 * 1024) { return false; }
+	let failed = false;
+	forEachPsdLayer(psd.children, layer => {
+		if (failed || !layer.rawData) { return; }
+		const plan = psdLayerRowPlan(layer, buffer);
+		try {
+			if (!plan) {
+				decodeLayerPixels(layer, true);
+				return;
+			}
+			try {
+				layer.imageData = { width: plan.width, height: plan.height, data: decodePsdLayerRows(plan, buffer, decoder) };
+			} catch {
+				failed = true;
+				return;
+			}
+			// ag-psd decodes the masks after the pixels; a failing mask leaves
+			// the one after it undecoded.
+			if (layer.mask) {
+				const mask = getLayerMaskImageData(layer);
+				if (mask) { layer.mask.imageData = mask; }
+			}
+			if (layer.realMask) {
+				const mask = getLayerRealMaskImageData(layer);
+				if (mask) { layer.realMask.imageData = mask; }
+			}
+		} catch {
+			// As ag-psd: a broken layer keeps what decoded before the failure.
+		} finally {
+			delete layer.rawData;
+		}
+	});
+	return !failed;
+}
+
 function decodePsdPreview(
 	buffer: ArrayBuffer,
 	psb: boolean,
@@ -1179,8 +1374,16 @@ function decodePsdPreview(
 	const layersOnly = options.layersOnly === true;
 	// The document structure alone: the viewer decodes the composite itself.
 	const skipComposite = layersOnly || (previewOnly && options.skipComposite === true);
+	// Layer pixels decode in Rust where it is loaded (`setPsdRowsDecoder`).
+	if (layersOnly && psdRowsDecoder) {
+		const rawPsd = readPsd(buffer, {
+			useImageData: true, useRawData: true, skipCompositeImageData: true, skipThumbnail: true,
+			skipLinkedFilesData: true, logMissingFeatures: false, totalMemoryLimit: MAX_PSD_MEMORY_BYTES,
+		});
+		if (decodePsdLayersFromRaw(rawPsd, buffer, psdRowsDecoder)) { psd = rawPsd; }
+	}
 	try {
-		psd = readPsd(buffer, {
+		psd ??= readPsd(buffer, {
 			useImageData: true, skipLayerImageData: previewOnly, skipCompositeImageData: skipComposite, skipThumbnail: true,
 			skipLinkedFilesData: true, logMissingFeatures: false, totalMemoryLimit: MAX_PSD_MEMORY_BYTES,
 		});
