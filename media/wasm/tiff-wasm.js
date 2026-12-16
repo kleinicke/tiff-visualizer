@@ -1755,6 +1755,75 @@ export class PngRgba8Js {
 if (Symbol.dispose) PngRgba8Js.prototype[Symbol.dispose] = PngRgba8Js.prototype.free;
 
 /**
+ * A whole PSD/PSB composite from `decode_psd_composite`.
+ */
+export class PsdCompositeJs {
+    static __wrap(ptr) {
+        const obj = Object.create(PsdCompositeJs.prototype);
+        obj.__wbg_ptr = ptr;
+        PsdCompositeJsFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        PsdCompositeJsFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_psdcompositejs_free(ptr, 0);
+    }
+    /**
+     * 8, or 16 when `take_data` holds little-endian `u16` samples.
+     * @returns {number}
+     */
+    get depth() {
+        const ret = wasm.psdcompositejs_depth(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {boolean}
+     */
+    get grayscale() {
+        const ret = wasm.psdcompositejs_grayscale(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get height() {
+        const ret = wasm.psdcompositejs_height(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    get lab() {
+        const ret = wasm.psdcompositejs_lab(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * The RGBA samples; empty once taken.
+     * @returns {Uint8Array}
+     */
+    take_data() {
+        const ret = wasm.psdcompositejs_take_data(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @returns {number}
+     */
+    get width() {
+        const ret = wasm.psdcompositejs_width(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) PsdCompositeJs.prototype[Symbol.dispose] = PsdCompositeJs.prototype.free;
+
+/**
  * Composite row offsets of an 8-bit RGB or grayscale Photoshop document, for the
  * parallel decode.
  */
@@ -4768,26 +4837,24 @@ export function decode_ppm_fast(data) {
 }
 
 /**
- * The whole composite of an 8-bit PSD/PSB as RGBA bytes (its size from
- * `psd_composite_plan`): the path for Lab, duotone and multichannel
- * documents, which ag-psd refuses.
+ * The whole composite of an 8- or 16-bit RGB, grayscale, duotone,
+ * multichannel or Lab PSD/PSB as RGBA: the path for the colour modes
+ * ag-psd refuses.
  *
  * # Errors
  *
- * The document is not one `psd_composite_plan` accepts, or a row is damaged.
+ * Another mode or depth, an unknown compression, or a damaged row.
  * @param {Uint8Array | number[]} data
- * @returns {Uint8Array}
+ * @returns {PsdCompositeJs}
  */
 export function decode_psd_composite(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.decode_psd_composite(ptr0, len0);
-    if (ret[3]) {
-        throw takeFromExternrefTable0(ret[2]);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
     }
-    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v2;
+    return PsdCompositeJs.__wrap(ret[0]);
 }
 
 /**
@@ -6139,6 +6206,9 @@ const PngResultFinalization = (typeof FinalizationRegistry === 'undefined')
 const PngRgba8JsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_pngrgba8js_free(ptr, 1));
+const PsdCompositeJsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_psdcompositejs_free(ptr, 1));
 const PsdCompositePlanJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_psdcompositeplanjs_free(ptr, 1));

@@ -171,12 +171,17 @@ export class LayeredPreviewProcessor {
 		const bytes = new Uint8Array(await DecodeWorkerClient.fetchArrayBuffer(src, signal, format));
 		if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 		if (typeof wasm?.decode_psd_composite !== 'function') { throw new Error(reason); }
-		const plan = wasm.psd_composite_plan(bytes);
-		const { width, height } = plan as { width: number; height: number };
-		const lab = plan.lab === true;
-		const gray = plan.grayscale === true;
-		plan.free?.();
-		const data = new Uint8ClampedArray(wasm.decode_psd_composite(bytes));
+		const composite = wasm.decode_psd_composite(bytes);
+		const { width, height } = composite as { width: number; height: number };
+		const bitDepth = composite.depth === 16 ? 16 : 8;
+		const lab = composite.lab === true;
+		const gray = composite.grayscale === true;
+		const samples: Uint8Array = composite.take_data();
+		composite.free?.();
+		// 16-bit documents keep their samples: little-endian u16 RGBA.
+		const data = bitDepth === 16
+			? new Uint16Array(samples.buffer, samples.byteOffset, samples.byteLength / 2)
+			: new Uint8ClampedArray(samples.buffer, samples.byteOffset, samples.byteLength);
 		const colorMode = lab ? 'Lab' : gray ? 'Duotone / multichannel (first channel)' : 'RGB';
 		const warnings = [
 			lab
@@ -185,16 +190,16 @@ export class LayeredPreviewProcessor {
 		];
 		const psb = format === 'psb';
 		return {
-			width, height, channels: 4, bitDepth: 8, sampleFormat: 1, data,
+			width, height, channels: 4, bitDepth, sampleFormat: 1, data,
 			formatLabel: `${psb ? 'Photoshop PSB' : 'Photoshop PSD'} composite`,
 			formatType: format,
 			document: {
-				format, width, height, bitDepth: 8, colorMode,
+				format, width, height, bitDepth, colorMode,
 				previewKind: 'integrated', previewIsAuthoritative: true,
 				previewWidth: width, previewHeight: height,
 				layerCount: 0, root: [], warnings,
 			},
-			metadata: { colorMode, bitDepth: 8, layerCount: 0, previewAuthoritative: true, decoder: 'rust-psd-composite' },
+			metadata: { colorMode, bitDepth, layerCount: 0, previewAuthoritative: true, decoder: 'rust-psd-composite' },
 		};
 	}
 
