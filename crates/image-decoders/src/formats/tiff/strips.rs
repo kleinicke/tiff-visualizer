@@ -1302,6 +1302,19 @@ pub(crate) fn try_decode_general_strips_tiles(
         )));
     }
 
+    // A block past the end of the file fails the decode anyway; find it
+    // before allocating (and zeroing) the output for the declared size.
+    if offsets
+        .iter()
+        .zip(&counts)
+        .any(|(&offset, &count)| count != 0 && offset.saturating_add(count) > data.len() as u64)
+    {
+        return Err(DecodeError::new(format!(
+            "{}: strip/tile byte range out of bounds",
+            CTX
+        )));
+    }
+
     let samples_per_row = (block_width as usize) * (channels_per_block as usize);
     #[allow(clippy::manual_div_ceil)] // Packed-row multiplication and addition may overflow usize.
     let row_bytes = (samples_per_row * bits_per_sample as usize + 7) / 8;
@@ -3051,6 +3064,29 @@ pub(crate) fn try_decode_planned_blocks(
 #[cfg(all(test, feature = "codec-lzma"))]
 mod tests {
     use super::decompress_block;
+
+    /// A damaged header declaring a huge image whose only strip lies past
+    /// the end of the file fails before the output is allocated: zeroing
+    /// gigabytes first took seconds, and in WebAssembly the grown memory
+    /// stays with the worker.
+    #[test]
+    fn strip_past_the_file_fails_before_allocating() {
+        let mut bytes = std::fs::read("../../test-samples/lerc_u16.tif").expect("fixture");
+        // IFD at 8: ImageLength (entry 1), StripOffsets (6), RowsPerStrip (8).
+        let mut set = |entry: usize, value: u32| {
+            let at = 10 + 12 * entry + 8;
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        };
+        set(1, 0x0094_0030);
+        set(8, 0x0094_0030);
+        set(6, 0x7fff_ffff);
+        let start = std::time::Instant::now();
+        let Err(error) = crate::decode_tiff_fast(&bytes) else {
+            panic!("the strip lies past the file");
+        };
+        assert!(error.to_string().contains("out of bounds"), "{error}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
 
     #[test]
     fn lzma_decodes_standard_xz_delta_filter_chain() {
