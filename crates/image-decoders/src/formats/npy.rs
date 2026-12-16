@@ -29,6 +29,8 @@ pub(crate) struct NpyParsed {
     pub type_min: f64,
     pub type_max: f64,
     pub data: Vec<f32>,
+    /// `data` at full precision where float32 rounds; see `DecodedArray`.
+    pub exact: Vec<f64>,
     pub source_data_offset: Option<usize>,
     pub source_stats: Option<crate::pipeline::stats::ImageRange>,
 }
@@ -151,10 +153,10 @@ fn decode_npy_impl_with_source_reuse(
         sample_kind: 0,
         format_label: String::new(),
         metadata_json,
+        data_exact: crate::exact_if_rounded(parsed.exact, &parsed.data),
         data_f32: parsed.data,
         data_u8: Vec::new(),
         data_u16: Vec::new(),
-        data_exact: Vec::new(),
         source_data_offset: parsed.source_data_offset.unwrap_or(0),
         can_reuse_source: parsed.source_data_offset.is_some(),
         data_min: 0.0,
@@ -346,6 +348,70 @@ pub(super) fn read_npy_samples(
     }
 }
 
+/// The samples of `dtype` that float32 can round (doubles, 32- and 64-bit
+/// integers) at full precision, read as [`read_npy_samples`] reads them;
+/// empty for every dtype float32 holds exactly.
+// 64-bit integers beyond 2^53 round in f64 too, as the readout shows them.
+#[allow(clippy::cast_precision_loss)]
+pub(super) fn read_npy_exact(
+    data: &[u8],
+    off: usize,
+    elems: usize,
+    dtype: &str,
+) -> Result<Vec<f64>, DecodeError> {
+    fn widen<const N: usize>(
+        data: &[u8],
+        off: usize,
+        elems: usize,
+        step: usize,
+        conv: impl Fn([u8; N]) -> f64,
+    ) -> Result<Vec<f64>, DecodeError> {
+        if elems == 0 {
+            return Ok(Vec::new());
+        }
+        let total = (elems - 1)
+            .checked_mul(step)
+            .and_then(|v| v.checked_add(N))
+            .ok_or_else(oob)?;
+        let src = get_slice(data, off, total)?;
+        Ok((0..elems)
+            .map(|i| {
+                let mut raw = [0u8; N];
+                raw.copy_from_slice(&src[i * step..i * step + N]);
+                conv(raw)
+            })
+            .collect())
+    }
+    let little = !dtype.starts_with('>');
+    if dtype.ends_with("f8") {
+        return if little {
+            widen::<8>(data, off, elems, 8, f64::from_le_bytes)
+        } else {
+            widen::<8>(data, off, elems, 8, f64::from_be_bytes)
+        };
+    }
+    if dtype.contains('f') || dtype.contains('b') {
+        return Ok(Vec::new());
+    }
+    let width = dtype
+        .chars()
+        .last()
+        .and_then(|c| c.to_digit(10))
+        .unwrap_or(0) as usize;
+    let unsigned = dtype.contains('u');
+    match (width, unsigned, little) {
+        (0..=2, _, _) => Ok(Vec::new()),
+        (4, true, true) => widen::<4>(data, off, elems, 4, |b| f64::from(u32::from_le_bytes(b))),
+        (4, true, false) => widen::<4>(data, off, elems, 4, |b| f64::from(u32::from_be_bytes(b))),
+        (4, false, true) => widen::<4>(data, off, elems, 4, |b| f64::from(i32::from_le_bytes(b))),
+        (4, false, false) => widen::<4>(data, off, elems, 4, |b| f64::from(i32::from_be_bytes(b))),
+        (_, true, true) => widen::<8>(data, off, elems, width, |b| u64::from_le_bytes(b) as f64),
+        (_, true, false) => widen::<8>(data, off, elems, width, |b| u64::from_be_bytes(b) as f64),
+        (_, false, true) => widen::<8>(data, off, elems, width, |b| i64::from_le_bytes(b) as f64),
+        (_, false, false) => widen::<8>(data, off, elems, width, |b| i64::from_be_bytes(b) as f64),
+    }
+}
+
 /// Convert `elems` fixed-size records (`N` bytes read at a stride of `step`
 /// bytes) with `conv`. The whole range is bounds-checked once; a short buffer
 /// fails exactly as the per-element reads did.
@@ -455,6 +521,12 @@ pub(crate) fn decode_npy_single(
         && off % std::mem::align_of::<f32>() == 0
         && (data.as_ptr() as usize + off).is_multiple_of(std::mem::align_of::<f32>());
 
+    // Only the layouts kept whole (1, 3 or 4 channels) carry an exact copy.
+    let exact = if !reusable_native_f32 && matches!(channels, 1 | 3 | 4) {
+        read_npy_exact(data, off, elems, &dtype)?
+    } else {
+        Vec::new()
+    };
     let (out, source_data_offset, source_stats) = if reusable_native_f32 {
         let byte_len = elems.checked_mul(4).ok_or_else(oob)?;
         let bytes = get_slice(data, off, byte_len)?;
@@ -498,6 +570,7 @@ pub(crate) fn decode_npy_single(
         source_numeric_type,
         type_min,
         type_max,
+        exact,
         data: out,
         source_data_offset,
         source_stats,
@@ -689,6 +762,41 @@ mod tests {
         let f = "{'descr': '|u1', 'fortran_order': True, 'shape': (2, 3), }\n";
         let error = decode_npy_single(&npy(1, f, &body), false).err().unwrap();
         assert!(error.to_string().contains("Fortran"), "{error}");
+    }
+
+    /// Doubles and wide integers keep their full-precision values beside the
+    /// float32 carrier; float32 and narrow integers need no copy.
+    #[test]
+    fn rounded_samples_keep_an_exact_copy() {
+        let header = |descr: &str| {
+            format!("{{'descr': '{descr}', 'fortran_order': False, 'shape': (1, 2), }}\n")
+        };
+        let doubles: Vec<u8> = [0.1f64, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let parsed = decode_npy_single(&npy(1, &header("<f8"), &doubles), false).unwrap();
+        assert_eq!(parsed.exact, [0.1, 2.0]);
+        let wide: Vec<u8> = [16_777_217u32, 3]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        let parsed = decode_npy_single(&npy(1, &header(">u4"), &wide), false).unwrap();
+        assert_eq!(parsed.exact, [16_777_217.0, 3.0]);
+        let big: Vec<u8> = [-(1i64 << 40) - 1, 5]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let parsed = decode_npy_single(&npy(1, &header("<i8"), &big), false).unwrap();
+        assert_eq!(parsed.exact, [-1_099_511_627_777.0, 5.0]);
+        let floats: Vec<u8> = [0.1f32, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert!(decode_npy_single(&npy(1, &header("<f4"), &floats), false)
+            .unwrap()
+            .exact
+            .is_empty());
+        assert!(
+            decode_npy_single(&npy(1, &header("<i2"), &[1, 0, 2, 0]), false)
+                .unwrap()
+                .exact
+                .is_empty()
+        );
     }
 
     #[test]

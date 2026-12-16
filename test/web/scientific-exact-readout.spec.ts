@@ -6,8 +6,22 @@ import { automation, captureViewerMessages } from './viewer-automation';
  * Scientific arrays render from a float32 carrier, which rounded what the
  * pixel readout and measurements reported: 16777217 read 16777216 and a
  * float64 0.1 read 0.10000000149. Samples float32 cannot hold now keep a
- * full-precision copy, and readouts use it.
+ * full-precision copy, and readouts use it. FITS, NetCDF, NIfTI and NPY share
+ * it; FITS and NPY (the JavaScript float64 path and the Rust one) are checked
+ * here, the others in the Rust tests.
  */
+
+/** A 1x2 NPY array of `descr` holding `values`, written little-endian. */
+function npy(descr: '<f8' | '<u4', values: number[]): Buffer {
+  let header = `{'descr': '${descr}', 'fortran_order': False, 'shape': (1, ${values.length}), }`;
+  header = header.padEnd(Math.ceil((header.length + 11) / 64) * 64 - 11) + '\n';
+  const prefix = Buffer.alloc(10);
+  Buffer.from('\x93NUMPY', 'latin1').copy(prefix);
+  prefix[6] = 1; prefix.writeUInt16LE(header.length, 8);
+  const data = Buffer.alloc(values.length * 8);
+  values.forEach((value, i) => descr === '<f8' ? data.writeDoubleLE(value, i * 8) : data.writeUInt32LE(value, i * 4));
+  return Buffer.concat([prefix, Buffer.from(header, 'latin1'), data.subarray(0, values.length * (descr === '<f8' ? 8 : 4))]);
+}
 
 /** A 2x1 FITS image of `bitpix` holding `values`, written big-endian. */
 function fits(bitpix: 32 | -64, values: number[]): Buffer {
@@ -58,4 +72,13 @@ test('float64 FITS samples read back exactly', async ({ page }) => {
   expect((await automation(page, 'pixel', { x: 1, y: 0 })).values).toEqual([123456.789012]);
   const inspect = await automation(page, 'inspect');
   expect(inspect.sourceNumericType).toBe('float64');
+});
+
+test('float64 and uint32 NPY samples read back exactly', async ({ page }) => {
+  await open(page, 'double.npy', npy('<f8', [0.1, 123456.789012]));
+  expect((await automation(page, 'pixel', { x: 0, y: 0 })).values).toEqual([0.1]);
+  expect((await automation(page, 'pixel', { x: 1, y: 0 })).values).toEqual([123456.789012]);
+  await page.locator('#web-file-input').setInputFiles({ name: 'wide.npy', mimeType: 'application/octet-stream', buffer: npy('<u4', [4000000001, 16777217]) });
+  await expect.poll(async () => (await automation(page, 'pixel', { x: 0, y: 0 })).values).toEqual([4000000001]);
+  expect((await automation(page, 'pixel', { x: 1, y: 0 })).values).toEqual([16777217]);
 });
