@@ -570,7 +570,11 @@ export class WebGPULayerCompositor {
 			// the backend is declared unavailable with the real cause.
 			device.pushErrorScope('validation');
 			context.getCurrentTexture().createView();
-			const canvasError = await device.popErrorScope();
+			// Headless Chromium can also reject the scope itself ("Instance
+			// dropped in popErrorScope") when the canvas backing fails; that is
+			// the same unavailable canvas, not a render error.
+			const canvasError = await device.popErrorScope().catch((error: unknown) =>
+				({ message: error instanceof Error ? error.message : String(error) }));
 			if (canvasError) {
 				throw new Error(`WebGPU canvas texture is unavailable (the browser could not back the canvas): ${
 					this.firstDeviceError ?? canvasError.message}`);
