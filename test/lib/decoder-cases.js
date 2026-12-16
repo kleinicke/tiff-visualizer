@@ -1758,13 +1758,12 @@ function listScientificCases() {
 			options: { frameIndex: 0 },
 			external: false,
 			expectError: false,
-			// NOTE: 4x4 is smaller than one 8x8 MCU, so the chroma upsampling at
-			// the edge is a place decoders legitimately disagree — this golden
-			// tracks THIS decoder's output, and libjpeg differs from it (and from
-			// the decoder used before) by up to 30. The real correctness check
-			// for this path is the `synthetic-ct-jpegbaseline*.dcm` pair in
-			// test/scientific-formats-test.js, which compares against libjpeg's
-			// own decode on a full-MCU image.
+			// NOTE: 4x4 is smaller than one 16x16 MCU, so every chroma sample
+			// is upsampled at an edge. zune-jpeg before 0.5.17 read padding
+			// there and differed from libjpeg by up to 30; since 0.5.17 this
+			// golden equals libjpeg-turbo's decode exactly. The full-MCU check
+			// is the `synthetic-ct-jpegbaseline*.dcm` pair in
+			// test/scientific-formats-test.js.
 			label: 'DICOM JPEG Baseline decodes from the encapsulated fragments',
 		});
 	}
