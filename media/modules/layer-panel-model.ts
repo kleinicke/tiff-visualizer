@@ -139,3 +139,26 @@ export function buildLayerDisplayTree(layers: Layer[]): DisplayItem[] {
 	return attachClippedAdjustments(rootItems, layers);
 }
 
+export type PixelBounds = { left: number; top: number; right: number; bottom: number };
+
+/**
+ * The bounding box of the pixels whose alpha (the last channel) is above 0;
+ * the whole layer when there are none. Rows are searched from the top and
+ * bottom, then each row in between only outside the columns already known
+ * to be inside, so an opaque layer costs one pixel per row, not every pixel.
+ */
+export function opaqueBounds(data: ArrayLike<number>, width: number, height: number, channels: number): PixelBounds {
+	const visible = (x: number, y: number) => Number(data[(y * width + x) * channels + channels - 1]) > 0;
+	const rowHasVisible = (y: number) => { for (let x = 0; x < width; x++) { if (visible(x, y)) { return true; } } return false; };
+	let top = 0;
+	while (top < height && !rowHasVisible(top)) { top++; }
+	if (top === height) { return { left: 0, top: 0, right: width, bottom: height }; }
+	let bottom = height;
+	while (!rowHasVisible(bottom - 1)) { bottom--; }
+	let left = width, right = 0;
+	for (let y = top; y < bottom; y++) {
+		for (let x = 0; x < left; x++) { if (visible(x, y)) { left = x; break; } }
+		for (let x = width - 1; x >= right; x--) { if (visible(x, y)) { right = x + 1; break; } }
+	}
+	return { left, top, right, bottom };
+}
