@@ -6,11 +6,14 @@
 //! preview, so these rows must equal ag-psd's output byte for byte:
 //!
 //! - The output is RGBA, starting from opaque black.
-//! - The channel list is R, G, B (grayscale: gray alone), then channels 3 and
-//!   up when the header names more than three, or else channel 3 (alpha)
-//!   when the layer count is negative ("global alpha"). List entry `i` goes to
-//!   output byte `list[i]` of each pixel; entries past the fourth, or aimed
-//!   past alpha, are skipped. Grayscale then copies gray into green and blue.
+//! - The stored channels are the header's count: R, G, B (grayscale: gray
+//!   alone), then extra channels. The first extra channel is alpha when the
+//!   layer count is negative ("global alpha") or when there are more extra
+//!   channels than alpha channel names (image resource 1045, else 1006);
+//!   every other extra channel, such as a saved selection, is read past.
+//!   Grayscale then copies gray into green and blue. (ag-psd's
+//!   `compositeChannelOffsets`; a first name "Transparency" that ag-psd may
+//!   also take as alpha is left to ag-psd.)
 //! - `PackBits` rows stop writing at `width`; a source byte read past the row's
 //!   end is 0, header 128 is skipped. ag-psd's write position runs on across
 //!   rows, so a row that fills fewer than `width` pixels shifts every later
@@ -21,6 +24,76 @@
 use std::borrow::Cow;
 
 use crate::DecodeError;
+
+/// The number of alpha channel names in an image resources section, and the
+/// first one: resource 1045 (Unicode) when present, else 1006 (Pascal
+/// strings), as ag-psd reads them.
+fn alpha_channel_names(resources: &[u8]) -> (usize, Option<String>) {
+    let mut pascal: Option<(usize, Option<String>)> = None;
+    let mut unicode: Option<(usize, Option<String>)> = None;
+    let mut at = 0usize;
+    while at + 12 <= resources.len() && resources[at..at + 4] == *b"8BIM" {
+        let id = u16::from_be_bytes([resources[at + 4], resources[at + 5]]);
+        let name_len = usize::from(resources[at + 6]);
+        let mut cursor = at + 6 + ((name_len + 2) & !1);
+        let Some(size_bytes) = resources.get(cursor..cursor + 4) else {
+            break;
+        };
+        let size = u32::from_be_bytes([size_bytes[0], size_bytes[1], size_bytes[2], size_bytes[3]])
+            as usize;
+        cursor += 4;
+        let Some(block) = cursor
+            .checked_add(size)
+            .and_then(|end| resources.get(cursor..end))
+        else {
+            break;
+        };
+        match id {
+            1006 if unicode.is_none() => {
+                let (mut count, mut first, mut i) = (0, None, 0);
+                while i < block.len() {
+                    let len = usize::from(block[i]);
+                    let text = block
+                        .get(i + 1..(i + 1 + len).min(block.len()))
+                        .unwrap_or(&[]);
+                    if count == 0 {
+                        first = Some(String::from_utf8_lossy(text).into_owned());
+                    }
+                    count += 1;
+                    i += 1 + len;
+                }
+                pascal = Some((count, first));
+            }
+            1045 => {
+                let (mut count, mut first, mut i) = (0, None, 0);
+                while i + 4 <= block.len() {
+                    let len =
+                        u32::from_be_bytes([block[i], block[i + 1], block[i + 2], block[i + 3]])
+                            as usize;
+                    let end = (i + 4)
+                        .saturating_add(len.saturating_mul(2))
+                        .min(block.len());
+                    if count == 0 {
+                        let units: Vec<u16> = block[i + 4..end]
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|u| u16::from_be_bytes(*u))
+                            .take_while(|&u| u != 0)
+                            .collect();
+                        first = Some(String::from_utf16_lossy(&units));
+                    }
+                    count += 1;
+                    i = end;
+                }
+                unicode = Some((count, first));
+            }
+            _ => {}
+        }
+        at = cursor + ((size + 1) & !1);
+    }
+    unicode.or(pascal).unwrap_or((0, None))
+}
 
 /// Where each composite row of each channel starts.
 pub struct PsdCompositePlan {
@@ -167,11 +240,12 @@ fn plan_composite<S: PsdBytes + ?Sized>(
         ));
     }
 
-    // Color mode data, then image resources.
-    for _ in 0..2 {
-        let length = reader.u32()? as usize;
-        reader.skip(length)?;
-    }
+    // Color mode data, then image resources, where the alpha channel names
+    // decide whether the first extra channel is transparency.
+    let length = reader.u32()? as usize;
+    reader.skip(length)?;
+    let length = reader.u32()? as usize;
+    let alpha_names = alpha_channel_names(&reader.bytes(length)?);
     // Layer and mask information: only the sign of the layer count matters.
     let layer_and_mask = reader.section_length(large)?;
     let section_end = reader
@@ -189,16 +263,29 @@ fn plan_composite<S: PsdBytes + ?Sized>(
     if compression > 1 {
         return Err(DecodeError::new("PSD: unsupported composite compression"));
     }
-    let mut list: Vec<u16> = if grayscale { vec![0] } else { vec![0, 1, 2] };
-    if color_mode == 7 {
-        // A multichannel document's other channels are not shown, but their
-        // rows still lie between the planned ones and the end.
-        list.extend((1..header_channels).map(|index| 3 + index));
-    } else if header_channels > 3 {
-        list.extend(3..header_channels);
-    } else if global_alpha {
-        list.push(3);
+    // Each stored channel's output byte, as ag-psd's `compositeChannelOffsets`
+    // assigns them; SKIP marks a channel whose rows are read past.
+    const SKIP: u16 = 4;
+    let colour_channels: u16 = if grayscale { 1 } else { 3 };
+    if header_channels < colour_channels {
+        return Err(DecodeError::new(
+            "PSD: fewer channels than the colour mode needs",
+        ));
     }
+    let extra = usize::from(header_channels - colour_channels);
+    let (named, first_name) = alpha_names;
+    // ag-psd also takes a first channel named "Transparency" as alpha when the
+    // layers sit in the global layer info; that structure is not read here,
+    // so leave such a document to ag-psd.
+    if !global_alpha && extra > 0 && named == extra && first_name.as_deref() == Some("Transparency")
+    {
+        return Err(DecodeError::new(
+            "PSD: named transparency channel is left to ag-psd",
+        ));
+    }
+    let transparency = color_mode != 7 && (global_alpha || extra > named);
+    let mut list: Vec<u16> = (0..colour_channels).collect();
+    list.extend((0..extra).map(|index| if index == 0 && transparency { 3 } else { SKIP }));
     let listed = list.len();
     let height_rows = height as usize;
     // Every listed row takes at least one stored byte (a raw row holds the
@@ -728,6 +815,67 @@ mod tests {
         assert_eq!(duotone.data[4..8], [0, 0, 0, 255]);
         let multichannel = decode_psd_composite(&document(7, 4, 0)).unwrap();
         assert_eq!(multichannel.data[..8], [255, 255, 255, 255, 0, 0, 0, 255]);
+    }
+
+    /// An extra channel is alpha only while some extra channel has no alpha
+    /// channel name, as in ag-psd: a saved selection (named in resource
+    /// 1006 or 1045) is read past, and a grayscale document's unnamed extra
+    /// channel is its transparency, raw and `PackBits` alike.
+    #[test]
+    fn extra_channels_follow_their_alpha_names() {
+        let document = |mode: u16, planes: &[[u8; 2]], names: &[u8], packed: bool| {
+            let mut file = b"8BPS".to_vec();
+            file.extend(1u16.to_be_bytes());
+            file.extend([0; 6]);
+            file.extend(u16::try_from(planes.len()).unwrap().to_be_bytes());
+            file.extend(1u32.to_be_bytes());
+            file.extend(2u32.to_be_bytes());
+            file.extend(8u16.to_be_bytes());
+            file.extend(mode.to_be_bytes());
+            file.extend(0u32.to_be_bytes());
+            file.extend(u32::try_from(names.len()).unwrap().to_be_bytes());
+            file.extend(names);
+            file.extend(0u32.to_be_bytes());
+            file.extend(u16::from(packed).to_be_bytes());
+            if packed {
+                file.extend(planes.iter().flat_map(|_| 3u16.to_be_bytes()));
+                file.extend(planes.iter().flat_map(|plane| [1, plane[0], plane[1]]));
+            } else {
+                file.extend(planes.concat());
+            }
+            file
+        };
+        let resource = |id: u16, data: &[u8]| {
+            let mut block = b"8BIM".to_vec();
+            block.extend(id.to_be_bytes());
+            block.extend([0, 0]);
+            block.extend(u32::try_from(data.len()).unwrap().to_be_bytes());
+            block.extend(data);
+            if data.len() % 2 == 1 {
+                block.push(0);
+            }
+            block
+        };
+        let pascal = resource(1006, b"\x07Alpha 1");
+        let mut utf16 = 8u32.to_be_bytes().to_vec();
+        utf16.extend("Alpha 1\0".encode_utf16().flat_map(u16::to_be_bytes));
+        let unicode = resource(1045, &utf16);
+        let rgb_selection = [[10, 20], [30, 40], [50, 60], [0, 255]];
+        for packed in [false, true] {
+            for names in [&pascal, &unicode] {
+                let saved =
+                    decode_psd_composite(&document(3, &rgb_selection, names, packed)).unwrap();
+                assert_eq!(saved.data, [10, 30, 50, 255, 20, 40, 60, 255], "{packed}");
+            }
+            let unnamed = decode_psd_composite(&document(3, &rgb_selection, &[], packed)).unwrap();
+            assert_eq!(unnamed.data, [10, 30, 50, 0, 20, 40, 60, 255]);
+            let gray =
+                decode_psd_composite(&document(1, &[[7, 9], [0, 255]], &[], packed)).unwrap();
+            assert_eq!(gray.data, [7, 7, 7, 0, 9, 9, 9, 255]);
+            let named =
+                decode_psd_composite(&document(1, &[[7, 9], [0, 255]], &pascal, packed)).unwrap();
+            assert_eq!(named.data, [7, 7, 7, 255, 9, 9, 9, 255]);
+        }
     }
 
     /// A 16-bit document of `mode` with `planes` big-endian sample planes
