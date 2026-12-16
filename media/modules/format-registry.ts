@@ -78,7 +78,7 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'jp2', label: 'JPEG 2000', extensions: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc'] },
 	{ kind: 'fits', label: 'FITS', extensions: ['fits', 'fit', 'fts', 'fz'] },
 	{ kind: 'dicom', label: 'DICOM', extensions: ['dcm', 'dicom'] },
-	{ kind: 'netcdf', label: 'NetCDF', extensions: ['nc', 'cdf'] },
+	{ kind: 'netcdf', label: 'NetCDF', extensions: ['nc', 'nc4', 'cdf'] },
 	{ kind: 'czi', label: 'Zeiss CZI', extensions: ['czi'] },
 	{ kind: 'nd2', label: 'Nikon ND2', extensions: ['nd2'] },
 	{ kind: 'lif', label: 'Leica LIF', extensions: ['lif'] },

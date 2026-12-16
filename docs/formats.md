@@ -10,7 +10,7 @@
 | EXR | No | No | Yes | Yes | HDR floating-point |
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
 | NIfTI-1/2 | Yes | Yes | No | Yes | Scalar and RGB(A) `.nii` and `.nii.gz`; Z and time navigation |
-| FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic NetCDF variables, MPAS meshes |
+| FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed frames, T/P/Z/C plane selection |
 | LIF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
@@ -333,6 +333,16 @@ exactly carry no second copy.
   `scale_factor` / `add_offset`, and `_Unsigned` bytes and shorts. Regular X/Y variables render as rasters;
   MPAS `nCells` fields render on their unstructured cell polygons in an
   equirectangular mesh view.
+- **NetCDF-4** (`.nc`, `.nc4`) — NetCDF-4 files are HDF5 underneath and are
+  read by a pure-Rust HDF5 reader (deflate, shuffle, Fletcher-32, LZF and
+  scale-offset filters; contiguous, compact and chunked storage). Variables,
+  dimensions and attributes map onto the classic model, so selection,
+  masking, scaling and planes behave the same; variables in groups are listed
+  as `group/name`. Plain HDF5 files without NetCDF conventions open too, with
+  `phony_dim_N` dimensions as netCDF-C names them. Only the variable shown is
+  decompressed. The reader ships in the separately loaded codec module, so a
+  classic file never downloads it. HDF5 2.0's new chunk layout (version 5),
+  compound, string and enum variables are not read.
 - **ND2** — Nikon microscopy. Pixels live in one chunk per acquired frame,
   addressed by a flat sequence index; the multi-dimensional shape is
   reconstructed from the experiment loop descriptors, so a time series over
@@ -457,7 +467,7 @@ one that looks plausible and is wrong.
 
 ## Not supported
 
-- NetCDF-4 / HDF5 containers (classic NetCDF only)
+- HDF5 2.0 chunk layouts and compound, string or enum variables in NetCDF-4 files
 - Legacy (pre-2012) ND2 files, which use a different container entirely, and
   ND2 files written with Nikon's lossless or lossy compression
 - Multi-file CZI sets. CZI subblocks decode when uncompressed or compressed

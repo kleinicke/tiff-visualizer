@@ -2,7 +2,7 @@
 
 Rust-based image decoding and GPU accelerated rendering for high-bit-depth, floating-point, scientific, and standard image files inside Visual Studio Code.
 
-Supports TIFF/OME-TIFF (including embedded multi-file filesets), EXR, NPY/NPZ, NIfTI-1/2, PNG, JPEG, WebP, AVIF, HDR, JXL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM, PFM, PBM, PGM, PAM, FITS (including fpack .fz), DICOM, classic NetCDF, Zeiss CZI, Nikon ND2, Leica LIF, and Becker & Hickl SDT.
+Supports TIFF/OME-TIFF (including embedded multi-file filesets), EXR, NPY/NPZ, NIfTI-1/2, PNG, JPEG, WebP, AVIF, HDR, JXL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM, PFM, PBM, PGM, PAM, FITS (including fpack .fz), DICOM, NetCDF (classic and NetCDF-4), Zeiss CZI, Nikon ND2, Leica LIF, and Becker & Hickl SDT.
 Layered creative documents
 are previewed from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF, and Affinity Photo files.
 
@@ -17,7 +17,7 @@ The viewer supports 8-bit and 16-bit integer images as well as 16-bit and 32-bit
 | TIFF / OME-TIFF                                            |   Yes |     Yes |     Yes |     Yes | Rust/WASM decoding; multi-page and multi-file OME C/Z/T navigation                                                                                                                                                                  |
 | EXR                                                        |    No |      No |     Yes |     Yes | HDR floating-point format                                                                                                                                                                                                           |
 | NPY / NPZ                                                  |   Yes |     Yes |     Yes |     Yes | Also supports float64 and signed/unsigned integers up to 64 bit                                                                                                                                                                     |
-| FITS / DICOM / NetCDF / CZI / ND2 / LIF / SDT              |   Yes |     Yes |      No |     Yes | Numeric and tile-compressed HDUs, DICOM series/frames, classic NetCDF variables, microscopy stacks, and FLIM/TCSPC histograms                                                                                                                           |
+| FITS / DICOM / NetCDF / CZI / ND2 / LIF / SDT              |   Yes |     Yes |      No |     Yes | Numeric and tile-compressed HDUs, DICOM series/frames, classic and NetCDF-4 variables, microscopy stacks, and FLIM/TCSPC histograms                                                                                                                           |
 | HDR                                                        |    No |      No |      No |     Yes | Radiance RGBE, decoded to float32                                                                                                                                                                                                   |
 | PFM                                                        |    No |      No |      No |     Yes | Portable Float Map                                                                                                                                                                                                                  |
 | PPM / PGM / PBM / PAM                                      |   Yes |     Yes |      No |      No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha                                                                                                                                                           |
@@ -34,7 +34,7 @@ The viewer supports 8-bit and 16-bit integer images as well as 16-bit and 32-bit
 
 Layered-document support reports approximated or unsupported operations instead of silently hiding them. Broader layer reconstruction and professional-tool compatibility are tracked in the [backlog](BACKLOG.md#5-layered-creative-document-formats-and-professional-layer-view).
 
-NetCDF-4/HDF5, multi-file CZI sets, compressed ND2 frames and legacy (pre-2012) ND2 files are not yet supported. CZI decodes uncompressed, JPEG, LZW, JPEG XR, Zstd-0/Zstd-1, and experimental CHUNKED (zstd/LZ4) subblocks. DICOM decodes native, Deflated Explicit VR, RLE Lossless, JPEG Baseline, JPEG Extended (8- and 12-bit), JPEG-LS, JPEG 2000, JPEG XL, and lossless JPEG pixel data; JPEG XR and video transfer syntaxes are not yet supported.
+Multi-file CZI sets, compressed ND2 frames and legacy (pre-2012) ND2 files are not yet supported. CZI decodes uncompressed, JPEG, LZW, JPEG XR, Zstd-0/Zstd-1, and experimental CHUNKED (zstd/LZ4) subblocks. DICOM decodes native, Deflated Explicit VR, RLE Lossless, JPEG Baseline, JPEG Extended (8- and 12-bit), JPEG-LS, JPEG 2000, JPEG XL, and lossless JPEG pixel data; JPEG XR and video transfer syntaxes are not yet supported.
 
 Images above roughly 268 megapixels (for example 20480x20480) decode correctly and their pixel values, metadata and statistics remain fully available, but cannot be displayed: a browser canvas cannot exceed 2^28 pixels. Tiled rendering for images that large is planned.
 Small synthetic files for manual checks live in `test-samples/scientific/`.

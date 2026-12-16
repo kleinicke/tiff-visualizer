@@ -988,12 +988,10 @@ pub(crate) fn decode_netcdf_impl(
     data: &[u8],
     options_json: &str,
 ) -> Result<ScientificParsed, DecodeError> {
+    if data.len() >= 8 && data[0] == 0x89 && ascii(data, 1, 3) == "HDF" {
+        return decode_netcdf4(data, options_json);
+    }
     if data.len() < 8 || ascii(data, 0, 3) != "CDF" {
-        if data.len() >= 8 && data[0] == 0x89 && ascii(data, 1, 3) == "HDF" {
-            return Err(DecodeError::new(
-                "NetCDF-4/HDF5 is not supported yet; use classic NetCDF (CDF-1, CDF-2 or CDF-5)",
-            ));
-        }
         return Err(DecodeError::new("Invalid NetCDF signature"));
     }
     let version = data[3];
@@ -1003,8 +1001,6 @@ pub(crate) fn decode_netcdf_impl(
             version
         )));
     }
-    let options = parse_options(options_json);
-
     let mut reader = Reader {
         data,
         offset: 4,
@@ -1083,6 +1079,66 @@ pub(crate) fn decode_netcdf_impl(
         })
         .map(|v| (v.vsize as f64 / 4.0).ceil() * 4.0)
         .sum();
+    decode_parsed(
+        Storage::Classic { data, record_size },
+        &format!("NetCDF CDF-{version}"),
+        dimensions,
+        variables,
+        options_json,
+    )
+}
+
+/// Where the selected variable's samples come from.
+enum Storage<'a> {
+    /// A classic file: every variable's `begin` already points into `data`.
+    Classic { data: &'a [u8], record_size: f64 },
+    /// A NetCDF-4/HDF5 file: only the variables a decode reads are
+    /// decompressed, into a classic-layout buffer (see `netcdf4`).
+    #[cfg(feature = "codec-hdf5")]
+    Hdf5(netcdf4::Source),
+}
+
+#[cfg(feature = "codec-hdf5")]
+#[path = "netcdf4.rs"]
+mod netcdf4;
+
+/// NetCDF-4 is HDF5 underneath. Its reader lives in the heavy-codec module,
+/// so the core build names it as an external codec and the webview retries
+/// the open there.
+#[cfg(feature = "codec-hdf5")]
+fn decode_netcdf4(data: &[u8], options_json: &str) -> Result<ScientificParsed, DecodeError> {
+    let (dimensions, variables, source) = netcdf4::open(data)?;
+    decode_parsed(
+        Storage::Hdf5(source),
+        "NetCDF-4/HDF5",
+        dimensions,
+        variables,
+        options_json,
+    )
+}
+
+#[cfg(not(feature = "codec-hdf5"))]
+fn decode_netcdf4(_data: &[u8], _options_json: &str) -> Result<ScientificParsed, DecodeError> {
+    Err(super::external_codec::needed(
+        "HDF5",
+        "A NetCDF-4/HDF5 file",
+    ))
+}
+
+/// Everything after the header: pick the variable, read it, describe it.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::too_many_lines,
+    reason = "mesh indices are far below 2^53"
+)]
+fn decode_parsed(
+    storage: Storage<'_>,
+    format_label: &str,
+    #[cfg_attr(not(feature = "codec-hdf5"), allow(unused_mut))] mut dimensions: Vec<Dimension>,
+    #[cfg_attr(not(feature = "codec-hdf5"), allow(unused_mut))] mut variables: Vec<Variable>,
+    options_json: &str,
+) -> Result<ScientificParsed, DecodeError> {
+    let options = parse_options(options_json);
 
     let mut variable_by_name: HashMap<String, usize> = HashMap::new();
     for (i, v) in variables.iter().enumerate() {
@@ -1165,6 +1221,24 @@ pub(crate) fn decode_netcdf_impl(
                 .or_else(|| candidates.iter().find(is_field).copied())
         })
         .unwrap_or(candidates[0]);
+
+    let mut needed = vec![selected_idx];
+    if mesh_indices.contains(&selected_idx) {
+        for name in ["latVertex", "lonVertex", "verticesOnCell", "nEdgesOnCell"] {
+            needed.extend(variable_by_name.get(name).copied());
+        }
+    }
+    let (loaded, record_size) = match storage {
+        Storage::Classic { data, record_size } => (std::borrow::Cow::Borrowed(data), record_size),
+        #[cfg(feature = "codec-hdf5")]
+        Storage::Hdf5(source) => {
+            let buffer = source.load(&mut variables, &mut dimensions, &needed)?;
+            (std::borrow::Cow::Owned(buffer), 0.0)
+        }
+    };
+    let data: &[u8] = &loaded;
+    let dimensions = dimensions;
+    let variables = variables;
 
     let selected_bits = (type_size(variables[selected_idx].var_type).unwrap_or(0) * 8) as u32;
     let selected_type = variables[selected_idx].var_type;
@@ -1254,7 +1328,7 @@ pub(crate) fn decode_netcdf_impl(
         })
         .collect();
 
-    let format_str = format!("NetCDF CDF-{}", version);
+    let format_str = format_label.to_string();
 
     if mesh_indices.contains(&selected_idx) {
         let cd = cell_dimension.unwrap();
@@ -2226,5 +2300,68 @@ mod tests {
         assert!(parsed.data.iter().any(|v| v.is_nan()));
         // Truncating the data fails instead of painting from missing samples.
         assert!(decode_netcdf_impl(&file[..file.len() - 12], "{}").is_err());
+    }
+
+    const NC4: &[u8] =
+        include_bytes!("../../../../test-samples/scientific/synthetic-temperature-nc4.nc");
+
+    /// Without the HDF5 reader the core build names the codec, so the
+    /// webview retries the file in the codec module.
+    #[cfg(not(feature = "codec-hdf5"))]
+    #[test]
+    fn netcdf4_asks_for_the_codec_module() {
+        let message = decode_netcdf_impl(NC4, "{}")
+            .err()
+            .unwrap()
+            .message()
+            .to_string();
+        assert!(message.starts_with("[external-codec:HDF5]"), "{message}");
+    }
+
+    /// `scripts/make-netcdf4-testdata.py`: chunked, deflated and shuffled
+    /// float records with a `_FillValue` hole, a scaled int16 field, and a
+    /// variable in a subgroup, against the values netCDF4-python writes.
+    #[cfg(feature = "codec-hdf5")]
+    #[test]
+    fn netcdf4_variables_decode_like_netcdf4_python() {
+        for t in 0..2usize {
+            let parsed =
+                decode_netcdf_impl(NC4, &format!("{{\"indices\":{{\"time\":{t}}}}}")).unwrap();
+            assert_eq!((parsed.width, parsed.height), (32, 24));
+            assert!(parsed
+                .metadata_json
+                .contains("\"format\":\"NetCDF-4/HDF5\""));
+            assert!(parsed
+                .metadata_json
+                .contains("\"variable\":\"temperature\""));
+            for (i, &got) in parsed.data.iter().enumerate() {
+                let (y, x) = ((i / 32) as f32, (i % 32) as f32);
+                let hole = t == 0 && (4.0..6.0).contains(&y) && (4.0..7.0).contains(&x);
+                if hole {
+                    assert!(got.is_nan(), "t{t} i{i}: {got}");
+                } else {
+                    assert_eq!(got, 250.0 + y + 0.5 * x + 10.0 * t as f32, "t{t} i{i}");
+                }
+            }
+        }
+        let pressure = decode_netcdf_impl(NC4, "{\"variableName\":\"pressure\"}").unwrap();
+        for (i, &got) in pressure.data.iter().enumerate() {
+            let (y, x) = ((i / 32) as f32, (i % 32) as f32);
+            assert_eq!(got, 1000.0 + (y - x) * 0.5, "pressure i{i}");
+        }
+        let elevation =
+            decode_netcdf_impl(NC4, "{\"variableName\":\"surface/elevation\"}").unwrap();
+        assert_eq!((elevation.width, elevation.height), (4, 3));
+        let values: Vec<f64> = if elevation.exact.is_empty() {
+            elevation.data.iter().map(|&v| f64::from(v)).collect()
+        } else {
+            elevation.exact.clone()
+        };
+        assert_eq!(
+            values,
+            (0..12).map(|v| f64::from(v) * 1.25).collect::<Vec<_>>()
+        );
+        // A truncated file is an error, not a picture.
+        assert!(decode_netcdf_impl(&NC4[..NC4.len() / 2], "{}").is_err());
     }
 }
