@@ -3980,6 +3980,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				canvas = null;
 				imageElement = null;
 				primaryImageData = null;
+				// The measurement view and channel planes reference the decoded
+				// samples; the generation check only stops them being served.
+				measurementSourceCache = null;
+				scalarPlaneCache = null;
+				channelPlanes = [];
+				channelGeneration = -1;
+				channelPlanesKey = null;
 				_pendingZoomState = null;
 				_pendingZoomStateExplicit = false;
 				for (const element of Array.from(container.children)) {
