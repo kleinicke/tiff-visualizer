@@ -13,6 +13,43 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Uploading the texture while the strips decode (2026-12-17, rejected)
+
+Where a 10240² f32 deflate TIFF's first paint goes in VS Code 1.151
+(`DETAILED_PERF_TRACING`, warm, quiet moments): streamed strip-pool decode
+~155 ms (the range copies, `strip-assemble` ~48 ms, already hide behind the
+workers), then render ~90–135 ms, of which the banded `texSubImage2D` is
+80–125 ms and the WebGL context setup ~10 ms (13–46 ms on a session's first
+open, whose upload took 160–470 ms). About 125 ms before the webview starts
+are webview creation and host work.
+
+Tried: the strip pool told the TIFF processor its output array before the
+first range arrived; on the initial load the processor created the canvas,
+its context and an immutable texture right away, uploaded each one-channel
+range's rows as its samples were copied in, and the load returned that
+canvas, so the render found the texture filled for the same array and
+skipped its upload (render 135 → 1 ms). Two variants: uploading as each
+range arrived, and holding the bands until every range was dispatched (a
+streamed read dispatches from the main thread as bytes arrive).
+
+It does not pay. Uploads and range copies share the main thread, so the
+decode phase grew by about the upload time (median 158–198 → 276–366 ms;
+`strip-assemble`, which then included the uploads, 47 → 160–300 ms). Five
+interleaved fresh sessions per build, 4 opens each, load averages 26–31
+throughout (another session benchmarking):
+
+| | first open total | warm total, median (range) |
+| --- | --- | --- |
+| before | 834–1389 ms (median 920) | 445 / 676 / 515 ms per batch (400–1006) |
+| upload as ranges arrive | 741–1879 ms (median 932) | 449 / 622 ms (402–974) |
+| bands held until dispatched | 830 / 959 ms | 465 ms (394–642) |
+
+Differences are within the noise of this load; nothing reliably faster, so
+neither shipped (no identity or memory runs were made). It would also move
+the 400 MB texture into the decode's webview peak. Worth retrying only with
+the copies or the upload off the main thread (e.g. workers writing into a
+shared output), which this experiment did not attempt.
+
 ## Per-process peaks of large opens; flushed upload bands (2026-12-17)
 
 `phys_footprint` of every VS Code 1.151 process sampled every 10 ms
