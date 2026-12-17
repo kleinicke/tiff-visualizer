@@ -13,6 +13,73 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Per-process peaks of large opens; flushed upload bands (2026-12-17)
+
+`phys_footprint` of every VS Code 1.151 process sampled every 10 ms
+(`proc_pid_rusage`) during `SCENARIO=memory` opens, settled 4 s after the
+`[Perf]` line, warm rounds. MB over the process's level before the open:
+
+| File | GPU peak / settled | webview peak / settled | workbench peak | ext host peak | sum of peaks |
+| --- | --- | --- | --- | --- | --- |
+| 5120² u16 DICOM (52 MB) | 443 / 348 | 228 / 198 | 170 | 40 | 759 |
+| eagle_af_5k.psd (160 MB) | 165 / 121 | 411 / 70 | 204 | 97 | 623 |
+| 10240² f32 TIFF, deflate (80 MB file) | 1593 / 1250 | 1049 / 409 | 134 | 81 | 2113 |
+| 8192² f32 TIFF, uncompressed (268 MB, host raw preview) | 1165 / 826 | 267 / – | 234 | 79 | 981 |
+| 8192² gray16 PNG (47 MB) | 148 / 110 | 412 / 36 | 13 | 2 | 481 |
+| nl_01_depth.exr (5120² f32) | 508 / 336 | 251 / – | 139 | 71 | 615 |
+| nl_01_depth.npy (5120² f32) | 510 / 357 | 126 / 18 | 146 | 24 | 596 |
+| 30 MP JPEG q90 | 99 / 67 | 160 / 40 | 18 | 1 | 269 |
+
+The GPU process dominates whenever the image is drawn with WebGL. Settled is
+the texture plus the canvas's two image-sized RGBA8 buffers (10240²: 419 +
+2 × 419 MB). The peak adds the upload: one `texSubImage2D` for the whole image
+made ANGLE (Metal) stage all of it, ~500 MB above the 400 MB texture for
+10240² R32F in a standalone page. The webview peak of the 10K TIFF is the
+strip-pool decode (output, worker heaps, results in flight); it lasts ~150 ms
+and the pool retires afterwards. (–: the webview ended below its level
+before the open, after collecting the previous file's garbage.)
+
+Changed: textures of 16 MB and more are uploaded in 2 MiB row bands with a
+`gl.flush()` after each (`uploadRows` in `webgl2-float-renderer.ts`). The
+same texels arrive; the GPU process recycles its staging between bands.
+Standalone (10240² R32F, four runs each): peak over base 903–930 MB in one
+call, 659–676 with 2 MiB bands (1 MiB: ~595, 4 MiB: ~780), and the upload
+finished sooner (80 against 117–157 ms). Bands without flushes changed
+nothing, which is what the 8 MB experiment of 2026-12-16 measured.
+
+VS Code 1.151, GPU process peak (absolute MB), before → after:
+
+| File | before | after |
+| --- | --- | --- |
+| 10240² f32 deflate TIFF (6 + 4 warm opens) | 1756–1971 | 1684–1710 |
+| 8192² f32 uncompressed TIFF (4 opens) | 1368–1499 | 1249–1283 |
+| 5120² NPY / EXR / DICOM | 601–697 | 615–632 |
+
+Settled memory is unchanged. Warm 10K opens took 388–435 ms before and
+410–493 after (render 87–91 → 88–94 ms, one 140); 8K render 55–63 → 55–57 ms.
+The first (cold) 10K open of a session rendered slower in every after run
+(~300 against ~190–250 ms); cold runs are discarded per the method, but that
+is the cost to watch. Identity: canvas hashes (full resolution, in bands),
+page screenshots at fit, 1:1 and 3× zoom, after four display changes, and
+five pixel readouts per file were identical for the eight files above plus
+an RGBA half EXR, a PAM and a translucent BMP.
+
+Tried and rejected:
+
+- **Presenting through an OffscreenCanvas into a `bitmaprenderer` canvas**,
+  shrinking the WebGL drawing buffer to 1×1 after each frame, so one of the
+  two image-sized buffers goes (−W×H×4 bytes settled, e.g. 268 MB at 8K).
+  Two blockers: Chromium caps a *resized* WebGL drawing buffer at 5760²
+  pixels (`Reshape`'s area limit; only a context created at full size is
+  exempt), so 8K images drew into a 5760² buffer and came out wrong; and at
+  fit-to-window the compositor resamples an ImageBitmap slightly differently
+  from a WebGL canvas (±1, a few up to 14, on ~1.5 % of screen pixels),
+  while 1:1 and zoomed views matched. Not identical, so dropped.
+- **Webview memory after closing**: in a quick open-close-open run the next
+  editor reuses the webview renderer, which still holds the closed image's
+  garbage (~400 MB for 10K) until V8 collects; with 30 s between editors
+  each webview got its own process and it exited on close. Not a leak.
+
 ## Memory-leak sweep (2026-12-17)
 
 Ordinary actions repeated 7–20 times in the standalone page (Chromium 1259,
