@@ -1000,21 +1000,22 @@ void main() {
 	}
 }
 
-/** Rows per `texSubImage2D` call: about 2 MiB of samples. */
-const UPLOAD_BAND_BYTES = 2 * 1024 * 1024;
+/** Rows per `texSubImage2D` call: about 8 MiB of samples. */
+const UPLOAD_BAND_BYTES = 8 * 1024 * 1024;
 /** Below this a texture is uploaded in one call. */
 const BANDED_UPLOAD_MIN_BYTES = 16 * 1024 * 1024;
 
 /**
  * Uploads `h` rows of `pixels` (tightly packed, `UNPACK_ALIGNMENT` 1) to the
- * bound texture from row `y`, in bands of about 2 MiB with a flush after
+ * bound texture from row `y`, in bands of about 8 MiB with a flush after
  * each. One call for the whole image made the GPU process stage all of it
  * before the copy into the texture: a 10240x10240 R32F upload peaked ~500 MB
  * above the 400 MB texture (Chromium/ANGLE Metal). Flushed bands let it
  * recycle the staging as it goes: the GPU process peak of that open in VS Code
- * fell ~230 MB (~110 MB at 8192x8192), with the same warm open time. Unflushed
- * bands did not help; 1 MiB bands saved more but slowed the upload call. The
- * texels are the same either way.
+ * fell ~250 MB (~110 MB at 8192x8192). Warm opens took as long as before; the
+ * first large open of a session renders ~50 ms slower (2 MiB bands: ~90 ms,
+ * for the same saving in VS Code). Unflushed bands did not help. The texels
+ * are the same either way.
  */
 function uploadRows(gl: WebGL2RenderingContext, y: number, w: number, h: number,
 	format: number, type: number, pixels: TypedPixelData): void {

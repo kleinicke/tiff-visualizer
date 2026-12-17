@@ -39,30 +39,35 @@ strip-pool decode (output, worker heaps, results in flight); it lasts ~150 ms
 and the pool retires afterwards. (–: the webview ended below its level
 before the open, after collecting the previous file's garbage.)
 
-Changed: textures of 16 MB and more are uploaded in 2 MiB row bands with a
+Changed: textures of 16 MB and more are uploaded in 8 MiB row bands with a
 `gl.flush()` after each (`uploadRows` in `webgl2-float-renderer.ts`). The
 same texels arrive; the GPU process recycles its staging between bands.
 Standalone (10240² R32F, four runs each): peak over base 903–930 MB in one
-call, 659–676 with 2 MiB bands (1 MiB: ~595, 4 MiB: ~780), and the upload
-finished sooner (80 against 117–157 ms). Bands without flushes changed
-nothing, which is what the 8 MB experiment of 2026-12-16 measured.
+call, ~595 with 1 MiB bands, 659–676 with 2 MiB and 754–794 with 4 MiB, and
+each finished the upload sooner (69–97 against 117–157 ms). Bands without
+flushes changed nothing, which is what the 8 MB experiment of 2026-12-16
+measured. In VS Code every band size from 1 to 16 MiB gave the same saving,
+so the size was picked by the cold-open cost below.
 
 VS Code 1.151, GPU process peak (absolute MB), before → after:
 
 | File | before | after |
 | --- | --- | --- |
-| 10240² f32 deflate TIFF (6 + 4 warm opens) | 1756–1971 | 1684–1710 |
-| 8192² f32 uncompressed TIFF (4 opens) | 1368–1499 | 1249–1283 |
-| 5120² NPY / EXR / DICOM | 601–697 | 615–632 |
+| 10240² f32 deflate TIFF (warm, 13 opens / 7 opens) | 1756–1971 | 1662–1685 |
+| 10240² f32 deflate TIFF, first open of a session (interleaved, 10 / 6) | 1863–1933 (one 1651) | 1655–1676 |
+| 8192² f32 uncompressed TIFF (7 / 3 opens) | 1247–1499 | 1219–1226 |
+| 5120² NPY / EXR, fresh session (interleaved) | 590–640 | 590–598 |
 
-Settled memory is unchanged. Warm 10K opens took 388–435 ms before and
-410–493 after (render 87–91 → 88–94 ms, one 140); 8K render 55–63 → 55–57 ms.
-The first (cold) 10K open of a session rendered slower in every after run
-(~300 against ~190–250 ms); cold runs are discarded per the method, but that
-is the cost to watch. Identity: canvas hashes (full resolution, in bands),
-page screenshots at fit, 1:1 and 3× zoom, after four display changes, and
-five pixel readouts per file were identical for the eight files above plus
-an RGBA half EXR, a PAM and a translucent BMP.
+Settled memory is unchanged; after closing the 10K file the GPU process
+stays ~10 MB higher. Warm opens take as long as before (10K total 384–475
+against 388–435 ms, 8K render 63–80 against 55–63 ms, NPY/EXR unchanged).
+The cost is the first large open of a session: interleaved fresh sessions
+rendered the 10K file in 98–228 ms (median ~130) before, 145–242 (~170)
+with 8 MiB bands and 153–309 (~220) with 2 MiB bands. Identity: canvas
+hashes (full resolution, in bands), page screenshots at fit, 1:1 and 3×
+zoom, after four display changes, and five pixel readouts per file were
+identical for the eight files above plus an RGBA half EXR, a PAM and a
+translucent BMP.
 
 Tried and rejected:
 
