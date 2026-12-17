@@ -233,7 +233,7 @@ async function rawFilePreview(directory) {
 }
 
 async function main() {
-	const { canPushSource, pushSource, PUSHED_SOURCE_MIN_BYTES } = loadSourcePush();
+	const { canPushSource, pushSource, pushSourceRange, PUSHED_SOURCE_MIN_BYTES } = loadSourcePush();
 	const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'source-push-'));
 	try {
 		await rawFilePreview(directory);
@@ -303,6 +303,43 @@ async function main() {
 			assert.ok(tail.equals(Buffer.from(bytes.subarray(start))), 'a resumed push carries exactly the rest of the file');
 		}
 		{
+			// A byte range (a PSD's layer section): 1 MB pieces in order, at most
+			// four awaiting delivery, each freed once VS Code has taken it.
+			const posted = [];
+			const copies = [];
+			let pending = 0, maxPending = 0;
+			const webview = { postMessage: message => {
+				posted.push(message);
+				copies.push(message.bytes ? message.bytes.slice() : undefined);
+				maxPending = Math.max(maxPending, ++pending);
+				return new Promise(resolve => setTimeout(() => { pending--; resolve(true); }, 1));
+			} };
+			const start = 3 * 1024 * 1024 + 7, length = 9 * 1024 * 1024 + 11;
+			await pushSourceRange(webview, resource, bytes.length, 'range', 4, start, length, () => true);
+			let offset = start;
+			posted.forEach((message, i) => {
+				assert.deepEqual([message.type, message.token, message.id, message.offset, message.error],
+					['sourceRangeChunk', 'range', 4, offset, undefined]);
+				assert.ok(copies[i].length <= 1024 * 1024);
+				assert.ok(Buffer.from(copies[i]).equals(Buffer.from(bytes.subarray(offset, offset + copies[i].length))));
+				assert.equal(message.bytes.buffer.byteLength, 0, 'the host keeps no posted piece');
+				offset += copies[i].length;
+			});
+			assert.equal(offset, start + length);
+			assert.equal(posted.length, 10);
+			assert.ok(maxPending <= 4, 'at most four pieces await delivery');
+			// A file of another size than the page was offered is not pushed.
+			const changed = recordingWebview();
+			await pushSourceRange(changed, resource, bytes.length + 1, 'range', 5, 0, 10, () => true);
+			assert.equal(changed.messages.length, 1);
+			assert.match(changed.messages[0].error, /changed/);
+			// A replaced request stops without an error.
+			const stopped = recordingWebview();
+			await pushSourceRange(stopped, resource, bytes.length, 'range', 6, 0, length, () => stopped.messages.length < 2);
+			assert.equal(stopped.messages.length, 2);
+			assert.ok(stopped.messages.every(message => !message.error));
+		}
+		{
 			// Resume across several smaller chunks without allocating a second
 			// large fixture. The unaligned start must not be rounded to a boundary.
 			const start = 96 * 1024 * 1024 + 19;
@@ -339,7 +376,7 @@ async function main() {
 	} finally {
 		fs.rmSync(directory, { recursive: true, force: true });
 	}
-	console.log('Source push: chunks reassemble to the file in order; resumes from an offset; short and missing files post an error; stale pages get nothing more');
+	console.log('Source push: chunks reassemble to the file in order; resumes from an offset; byte ranges arrive in paced, freed pieces; short, changed and missing files post an error; stale pages get nothing more');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

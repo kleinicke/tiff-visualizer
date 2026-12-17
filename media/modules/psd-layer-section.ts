@@ -5,11 +5,14 @@
  * already decoded. `planPsdLayerSection` finds that section's end, and
  * `readPsdLayerSection` reads the file up to it, plus a small margin so
  * ag-psd's look-ahead near the end sees the file's own bytes, as a ranged
- * read whose chunks the layered worker can decode from as they arrive.
+ * read whose chunks the layered worker can decode from as they arrive. In
+ * VS Code the extension host pushes that range; elsewhere it is a `Range`
+ * fetch or the browser/JetBrains source.
  *
  * The decoder checks that ag-psd stayed inside those bytes
  * (`layerSectionOnly`); a document that needs more is read whole instead.
  */
+import { pushSourceRange } from './pushed-source.js';
 import { readFileRange } from './ranged-source.js';
 import { selectedFile } from './selected-file.js';
 
@@ -106,6 +109,10 @@ export async function readPsdLayerSection(src: string, plan: PsdLayerSectionPlan
 	if (start >= plan.length) { return; }
 	const last = plan.length - 1;
 	const source = selectedFile(src)?.source;
+	// In VS Code the extension host pushes the range (~1 GB/s against ~390 MB/s
+	// for the resource fetch). Its failure fails the read: the whole file then.
+	const pushed = source ? null : pushSourceRange(src, plan.size, start, plan.length - start, take, signal);
+	if (pushed) { return pushed; }
 	let body: ReadableStream<Uint8Array>;
 	if (source) {
 		if (source.size !== plan.size) { throw new Error('PSD changed while reading'); }

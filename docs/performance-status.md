@@ -155,7 +155,39 @@ stream, outputs freed after copying). Click-to-composite fell to
 configuration. Workers that were started but did no decoding did not raise
 it. The next lever is the transport: the extension host's source push
 reaches ~1 GB/s against ~390 MB/s for the resource fetch, so pushing the
-section would deliver the first layer ~100 ms sooner.
+section would deliver the first layer ~100 ms sooner (done, below).
+
+### The extension host pushes the layer section (2026-12-17)
+
+In VS Code, `readPsdLayerSection` now asks the extension host for the
+section (`sourceRangeRequest` with the source's push token: the page
+bootstrap's `pushToken`, or the latest switch offer). `pushSourceRange` in
+`src/imagePreview/source-push.ts` checks that the file still has the
+offered size and posts `sourceRangeChunk` messages of 1 MB, at most four
+awaiting delivery, and detaches each piece's buffer once its post settles
+(the 3D viewer's `webviewTransport` pattern). The chunks go to the layered
+worker as before. A host error, an out-of-order chunk, a 5 s stall or an
+unknown token fails the read, so the whole file is read instead; the
+256 KB head stays a `Range` fetch, and the browser and JetBrains keep their
+range sources. A range push runs beside the whole-file pushes; a newer
+range request, a matching `sourceRangeCancel` or a new page stops it.
+
+`eagle_af_5k.psd` in VS Code 1.151, four interleaved A/B sessions of
+seven opens each (cold open discarded, load 4–10, memory 77–83 % free).
+The A sessions ran the same build with the bootstrap's push token hidden,
+so they used the `Range` fetch (~250–300 ms for 116.6 MB). Medians per
+session, click → layer names: 518/519/525/518 → 420/420/431/426 ms;
+click → final native composite: 738/738/733/735 → 634/634/641/654 ms.
+Peak `phys_footprint` (interval maximum, reset just before the click),
+medians over 24 opens: webview renderer 1132 (1049–1211) → 979
+(924–1071) MB; GPU process 1863 → 1863 MB; extension host +0 → +37 MB
+over its pre-click footprint (at most +65), back below that afterwards.
+Identity: the layered worker's posted results (all three layers' pixels
+and the document metadata with any masks, timing fields excluded), the preview
+plane, the thumbnails, the panel text, layer names, full-image region
+statistics of the composite and a screenshot of the webview hash the same
+in 12 opens (6 A, 6 B). `test:source-push` and `test:pushed-source` cover
+the host and viewer sides.
 
 ## Peak memory while large files open (2026-12-16)
 

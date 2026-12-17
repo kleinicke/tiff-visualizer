@@ -4616,6 +4616,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 			case 'rawRegion':
 			case 'sourceChunk':
+			case 'sourceRangeChunk':
 				// Read by the bootstrap script in the webview HTML, or pushed-source.ts.
 				break;
 
