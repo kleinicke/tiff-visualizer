@@ -49,7 +49,7 @@ assert(functions.length > 0, 'main-thread-decode must export decode functions');
 let checked = 0;
 for (const body of functions) {
 	const name = body.match(/export async function (\w+)/)[1];
-	const used = [...body.matchAll(/wasm\.(decode_[a-z0-9_]+)/g)].map(m => m[1]);
+	const used = [...body.matchAll(/wasm\.((?:decode|dicom)_[a-z0-9_]+)/g)].map(m => m[1]);
 	if (used.length === 0) { continue; }
 	const which = /initJxlDecoder\(/.test(body) ? modules.jxl
 		: /initCodecDecoder\(/.test(body) ? modules.codec

@@ -85,6 +85,21 @@ Three collapsible sections:
   GPS. Tags are listed generically rather than filtered to a known list, so
   vendor-specific and unusual tags show up instead of being hidden.
 
+For DICOM the tags are the whole header, read when the panel opens: a
+**File Meta** section for the File Meta Information group (0002) after the
+preamble, and a **Dataset** section for everything else. Each row shows the tag
+number, name, VR and value. Sequences and their items form a tree; click a row,
+or use **Expand all** / **Collapse all**, to open them. Private elements are
+labelled with their Private Creator and their tag numbers are highlighted.
+Binary values show their length and first bytes. Large headers, such as
+enhanced multi-frame files with thousands of per-frame items, scroll without
+slowing the panel down.
+
+The filter box above the sections narrows every section at once. It matches
+names, tag numbers such as `(0028,0030)` or `0028,0030`, VRs and values; the
+sequences and items that contain a match stay visible around it. `Escape`
+clears the filter. Hover a row to copy that one tag.
+
 The copy button in the panel header copies all metadata and statistics as JSON.
 
 ## Debayer (demosaic)

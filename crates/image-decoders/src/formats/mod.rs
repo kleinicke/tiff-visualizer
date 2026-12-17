@@ -3,6 +3,10 @@ pub(crate) mod compression;
 pub(crate) mod czi;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom;
+#[cfg(feature = "dicom")]
+pub(crate) mod dicom_dictionary;
+#[cfg(feature = "dicom")]
+pub(crate) mod dicom_tags;
 #[cfg(feature = "exr")]
 pub(crate) mod exr;
 #[cfg(feature = "exr")]
