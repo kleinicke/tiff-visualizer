@@ -3584,3 +3584,48 @@ body img {
 }
 
 
+
+/* Design experiments (shared/experiments.ts, media/modules/experiments-view.ts). */
+.experiment-visually-hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0 0 0 0);
+	white-space: nowrap;
+}
+.experiment-shortcut-list {
+	max-width: min(520px, calc(100vw - 32px));
+	max-height: calc(100vh - 48px);
+	padding: 16px 18px;
+	border: 1px solid var(--vscode-panel-border, #3c3c3c);
+	border-radius: 8px;
+	background: var(--vscode-editor-background, #1e1e1e);
+	color: var(--vscode-editor-foreground, #cccccc);
+	font-family: var(--vscode-font-family, system-ui, sans-serif);
+	font-size: 13px;
+	z-index: 10000;
+}
+.experiment-shortcut-list::backdrop { background: rgba(0, 0, 0, 0.4); }
+.experiment-shortcut-list h2 { margin: 0 0 10px; font-size: 15px; }
+.experiment-shortcut-list table { border-collapse: collapse; }
+.experiment-shortcut-list td { padding: 3px 14px 3px 0; vertical-align: top; }
+.experiment-shortcut-list kbd {
+	padding: 1px 5px;
+	border: 1px solid var(--vscode-panel-border, #555555);
+	border-radius: 4px;
+	font-family: inherit;
+	white-space: nowrap;
+}
+.experiment-shortcut-list button {
+	margin-top: 12px;
+	float: right;
+	padding: 5px 14px;
+	border: 0;
+	border-radius: 4px;
+	background: var(--vscode-button-background, #0e639c);
+	color: var(--vscode-button-foreground, #ffffff);
+	font: inherit;
+	cursor: pointer;
+}
