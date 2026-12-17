@@ -498,7 +498,7 @@ export class WebGL2FloatRenderer {
 		// of R32F took 127 ms instead of 335 ms, and the GPU caught up sooner.
 		const specifyAndUpload = (internal: number, w: number, h: number, format: number, type: number, pixels: TypedPixelData) => {
 			gl.texStorage2D(gl.TEXTURE_2D, 1, internal, w, h);
-			gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, format, type, pixels);
+			uploadRows(gl, 0, w, h, format, type, pixels);
 		};
 		if (packed) {
 			const packedFormat = textureFormat === 'rgb8ui' ? [gl.R8UI, gl.RED_INTEGER, gl.UNSIGNED_BYTE]
@@ -518,7 +518,7 @@ export class WebGL2FloatRenderer {
 				gl.texStorage2D(gl.TEXTURE_2D, 1, internal, linear.width, linear.height);
 				const fullRows = Math.floor(data.length / rowSamples);
 				if (fullRows > 0) {
-					gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, linear.width, fullRows, format, type, data.subarray(0, fullRows * rowSamples));
+					uploadRows(gl, 0, linear.width, fullRows, format, type, data.subarray(0, fullRows * rowSamples));
 				}
 				if (fullRows < linear.height) {
 					const Carrier = data.constructor as { new(length: number): TypedPixelData };
@@ -997,6 +997,38 @@ void main() {
 			return null;
 		}
 		return shader;
+	}
+}
+
+/** Rows per `texSubImage2D` call: about 2 MiB of samples. */
+const UPLOAD_BAND_BYTES = 2 * 1024 * 1024;
+/** Below this a texture is uploaded in one call. */
+const BANDED_UPLOAD_MIN_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Uploads `h` rows of `pixels` (tightly packed, `UNPACK_ALIGNMENT` 1) to the
+ * bound texture from row `y`, in bands of about 2 MiB with a flush after
+ * each. One call for the whole image made the GPU process stage all of it
+ * before the copy into the texture: a 10240x10240 R32F upload peaked ~500 MB
+ * above the 400 MB texture (Chromium/ANGLE Metal). Flushed bands let it
+ * recycle the staging as it goes: the GPU process peak of that open in VS Code
+ * fell ~230 MB (~110 MB at 8192x8192), with the same warm open time. Unflushed
+ * bands did not help; 1 MiB bands saved more but slowed the upload call. The
+ * texels are the same either way.
+ */
+function uploadRows(gl: WebGL2RenderingContext, y: number, w: number, h: number,
+	format: number, type: number, pixels: TypedPixelData): void {
+	if (pixels.byteLength < BANDED_UPLOAD_MIN_BYTES || h < 2) {
+		gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, w, h, format, type, pixels);
+		return;
+	}
+	const rowElements = pixels.length / h;
+	const rows = Math.max(1, Math.floor(UPLOAD_BAND_BYTES / (rowElements * pixels.BYTES_PER_ELEMENT)));
+	for (let row = 0; row < h; row += rows) {
+		const band = Math.min(rows, h - row);
+		gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y + row, w, band, format, type,
+			pixels.subarray(row * rowElements, (row + band) * rowElements));
+		gl.flush();
 	}
 }
 
