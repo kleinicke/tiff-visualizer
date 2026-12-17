@@ -395,6 +395,57 @@
         }
       ]
     },
+    "walkthroughs": [
+      {
+        "id": "tiffVisualizer.getStarted",
+        "title": "Get started with Scientific Image Visualizer",
+        "description": "Open an image, read its histogram, choose how values become brightness, and measure. (Design experiment: tiffVisualizer.experiments.walkthrough.)",
+        "when": "config.tiffVisualizer.experiments.walkthrough",
+        "steps": [
+          {
+            "id": "open",
+            "title": "Open an image",
+            "description": "Scientific formats open straight from the Explorer.\n[Open File…](command:workbench.action.files.openFile)",
+            "media": {
+              "markdown": "docs/walkthrough/open.md"
+            }
+          },
+          {
+            "id": "histogram",
+            "title": "Read the histogram",
+            "description": "See how the values are distributed, per channel.\n[Toggle Histogram](command:tiffVisualizer.toggleHistogram)",
+            "media": {
+              "markdown": "docs/walkthrough/histogram.md"
+            },
+            "completionEvents": [
+              "onCommand:tiffVisualizer.toggleHistogram"
+            ]
+          },
+          {
+            "id": "normalization",
+            "title": "Choose how values become brightness",
+            "description": "Auto-normalize, gamma or a manual range; the samples stay unchanged.\n[Set Normalization Range](command:tiffVisualizer.setNormalizationRange)",
+            "media": {
+              "markdown": "docs/walkthrough/normalization.md"
+            },
+            "completionEvents": [
+              "onCommand:tiffVisualizer.setNormalizationRange"
+            ]
+          },
+          {
+            "id": "measure",
+            "title": "Measure",
+            "description": "Draw regions and read area, length and statistics.\n[Toggle Measure Panel](command:tiffVisualizer.toggleMeasure)",
+            "media": {
+              "markdown": "docs/walkthrough/measure.md"
+            },
+            "completionEvents": [
+              "onCommand:tiffVisualizer.toggleMeasure"
+            ]
+          }
+        ]
+      }
+    ],
     "configuration": {
       "title": "Scientific Image Visualizer",
       "properties": {
@@ -629,6 +680,42 @@
           "type": "boolean",
           "default": false,
           "description": "Experimental: use rectangle reads for images that have NO resolution pyramid, so the cost of a view follows the window rather than the file. Pyramidal images (Cloud-Optimized GeoTIFF, whole-slide) do this already whenever their level is set to Auto, and are unaffected by this setting. Nothing uses it yet for images without a pyramid: drawing those a region at a time needs the canvas to become a window onto the image, which is not implemented."
+        },
+        "tiffVisualizer.experiments.shortcutHints": {
+          "type": "boolean",
+          "default": false,
+          "order": 900,
+          "description": "Design experiment: Keyboard shortcut hints. Menus show each entry's key, and \"Keyboard Shortcuts\" (also the ? key) lists them all. Off keeps the current design. See docs/experiments.md."
+        },
+        "tiffVisualizer.experiments.pageLandmarks": {
+          "type": "boolean",
+          "default": false,
+          "order": 901,
+          "description": "Design experiment: Page heading and landmarks. Adds a screen-reader heading naming the image and labels the image as one region. Nothing changes visually. Off keeps the current design. See docs/experiments.md."
+        },
+        "tiffVisualizer.experiments.panelTiling": {
+          "type": "boolean",
+          "default": false,
+          "order": 902,
+          "description": "Design experiment: Panels do not cover each other. The Metadata panel stops above the Histogram instead of lying over it. Off keeps the current design. See docs/experiments.md."
+        },
+        "tiffVisualizer.experiments.lightHistogramColors": {
+          "type": "boolean",
+          "default": false,
+          "order": 903,
+          "description": "Design experiment: Light-theme histogram colours. In light themes the R, G and B histograms overlap as translucent tints instead of turning black where they meet. Off keeps the current design. See docs/experiments.md."
+        },
+        "tiffVisualizer.experiments.currentNameInExports": {
+          "type": "boolean",
+          "default": false,
+          "order": 904,
+          "description": "Design experiment: Current name in exports. Export warnings and written ORA/KRA documents say \"Scientific Image Visualizer\" instead of \"TIFF Visualizer\". Off keeps the current design. See docs/experiments.md."
+        },
+        "tiffVisualizer.experiments.walkthrough": {
+          "type": "boolean",
+          "default": false,
+          "order": 905,
+          "description": "Design experiment: Getting-started walkthrough. Adds a \"Get started with Scientific Image Visualizer\" walkthrough to VS Code's Welcome page. Off keeps the current design. See docs/experiments.md."
         }
       }
     }
@@ -666,7 +753,7 @@
     "typecheck:media": "tsc -p media/tsconfig.json --noEmit",
     "typecheck:web": "tsc -p web/tsconfig.json --noEmit",
     "test": "npm run test:committed && npm run test:xenium-cells",
-    "test:committed": "npm run test:wasm-glue && npm run test:extension-web && npm run test:malformed-inputs && npm run test:sgi && npm run test:decoded-buffer-reuse && npm run test:format-registry && npm run test:load-error-message && npm run test:format-sniffer && npm run test:geotiff && npm run test:main-thread-wasm-wiring && npm run test:tiff-parallel-routing && npm run test:decode-worker-return-source && npm run test:decode-worker-failed-retire && npm run test:format-defaults && npm run test:session-settings && npm run test:source-push && npm run test:viewer-inbox && npm run test:pushed-source && npm run test:decode-worker-boot-race && npm run test:web-host && npm run test:behavior && npm run test:visualization && npm run test:compositor && npm run test:layer-compositor-bands && npm run test:exact-rgba-compositor && npm run test:layers-panel && npm run test:control-behavior && npm run test:touch-pinch && npm run test:scroll-zoom && npm run test:fit-scale && npm run test:wasm && npm run test:strip-parallel && npm run test:tiff-detail-workers && npm run test:strip-pool-planes && npm run test:tiff-stream-decode && npm run test:tiff-result-planes && npm run test:exr-zip-pool && npm run test:exr-channels && npm run test:hdr-pool && npm run test:psd-composite-pool && npm run test:psd-layer-rows && npm run test:tiff-preview-pool && npm run test:tiff-color-preview && npm run test:npy-scene && npm run test:exr-worker-restart && npm run test:tiff-jpeg-tiled && npm run test:tiff-layout && npm run test:rust-netpbm && npm run test:rust-npy && npm run test:nifti && npm run test:fast-raw && npm run test:tga-fast && npm run test:bootstrap-image && npm run test:wasm-buffer-reuse && npm run test:rust-scientific && npm run test:rust-stats && npm run test:formats && npm run test:layered-formats && npm run test:png-rgba8 && npm run test:scientific-formats && npm run test:scientific-deferred-render && npm run test:microscopy-matrix && npm run test:czi-ranged && npm run test:ranged-microscopy && npm run test:dicom-dataset && npm run test:tiff-sample-formats && npm run test:tiff-exact-readout && npm run test:ome-tiff && npm run test:tiff-pages && npm run test:tiff-subifd-pyramid && npm run test:region-decode && npm run test:tiff-preview && npm run test:viewport-tiles && npm run test:pyramid-scene && npm run test:pyramid-picker && npm run test:remote-cog-range && npm run test:remote-tiff-source && npm run test:request-scheduler && npm run test:gdal-metadata && npm run test:nan-color && npm run test:image-renderer-channels && npm run test:image-renderer-bytes && npm run test:active-image && npm run test:viewer-boundaries && npm run test:collection-switch && npm run test:debayer && npm run test:measurement && npm run test:scale-bar && npm run test:rust-measure && npm run test:channels && npm run test:histogram-counts && npm run test:histogram-slices && npm run test:channel-fixtures && npm run test:xenium-scene && npm run test:cell-files && npm run test:cells-relevance && npm run test:cells-tables && npm run test:cells-sample-name && npm run test:xenium-transcripts",
+    "test:committed": "npm run test:wasm-glue && npm run test:extension-web && npm run test:malformed-inputs && npm run test:sgi && npm run test:decoded-buffer-reuse && npm run test:format-registry && npm run test:load-error-message && npm run test:format-sniffer && npm run test:geotiff && npm run test:main-thread-wasm-wiring && npm run test:tiff-parallel-routing && npm run test:decode-worker-return-source && npm run test:decode-worker-failed-retire && npm run test:format-defaults && npm run test:session-settings && npm run test:source-push && npm run test:viewer-inbox && npm run test:pushed-source && npm run test:decode-worker-boot-race && npm run test:web-host && npm run test:behavior && npm run test:visualization && npm run test:compositor && npm run test:layer-compositor-bands && npm run test:exact-rgba-compositor && npm run test:layers-panel && npm run test:control-behavior && npm run test:touch-pinch && npm run test:scroll-zoom && npm run test:fit-scale && npm run test:wasm && npm run test:strip-parallel && npm run test:tiff-detail-workers && npm run test:strip-pool-planes && npm run test:tiff-stream-decode && npm run test:tiff-result-planes && npm run test:exr-zip-pool && npm run test:exr-channels && npm run test:hdr-pool && npm run test:psd-composite-pool && npm run test:psd-layer-rows && npm run test:tiff-preview-pool && npm run test:tiff-color-preview && npm run test:npy-scene && npm run test:exr-worker-restart && npm run test:tiff-jpeg-tiled && npm run test:tiff-layout && npm run test:rust-netpbm && npm run test:rust-npy && npm run test:nifti && npm run test:fast-raw && npm run test:tga-fast && npm run test:bootstrap-image && npm run test:wasm-buffer-reuse && npm run test:rust-scientific && npm run test:rust-stats && npm run test:formats && npm run test:layered-formats && npm run test:png-rgba8 && npm run test:scientific-formats && npm run test:scientific-deferred-render && npm run test:microscopy-matrix && npm run test:czi-ranged && npm run test:ranged-microscopy && npm run test:dicom-dataset && npm run test:tiff-sample-formats && npm run test:tiff-exact-readout && npm run test:ome-tiff && npm run test:tiff-pages && npm run test:tiff-subifd-pyramid && npm run test:region-decode && npm run test:tiff-preview && npm run test:viewport-tiles && npm run test:pyramid-scene && npm run test:pyramid-picker && npm run test:remote-cog-range && npm run test:remote-tiff-source && npm run test:request-scheduler && npm run test:gdal-metadata && npm run test:nan-color && npm run test:image-renderer-channels && npm run test:image-renderer-bytes && npm run test:active-image && npm run test:viewer-boundaries && npm run test:collection-switch && npm run test:debayer && npm run test:measurement && npm run test:scale-bar && npm run test:experiments && npm run test:rust-measure && npm run test:channels && npm run test:histogram-counts && npm run test:histogram-slices && npm run test:channel-fixtures && npm run test:xenium-scene && npm run test:cell-files && npm run test:cells-relevance && npm run test:cells-tables && npm run test:cells-sample-name && npm run test:xenium-transcripts",
     "test:unit": "npm run test:compositor && npm run test:layer-compositor-bands && npm run test:layers-panel && npm run test:control-behavior",
     "test:integration": "npm run test:playwright",
     "test:malformed-inputs": "node test/malformed-inputs-test.mjs",
@@ -691,6 +778,7 @@
     "test:debayer": "node test/debayer-test.js",
     "test:measurement": "node test/measurement-test.js",
     "test:scale-bar": "node test/scale-bar-test.js",
+    "test:experiments": "node test/experiments-test.js",
     "test:rust-measure": "node test/rust-measure-conformance-test.js",
     "test:channels": "node test/channel-composite-test.js",
     "test:histogram-counts": "node test/histogram-counts-test.js",

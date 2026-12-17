@@ -20,6 +20,7 @@
       <button type="button" class="web-more-button" data-web-action="more" aria-expanded="false" aria-controls="web-more-menu">More</button>
     </nav>
     <div class="web-more-menu" id="web-more-menu" hidden>
+      <!-- Entries marked data-experiment-only belong to a design experiment (shared/experiments.ts) and stay hidden while it is off. -->
       <button type="button" data-web-action="install">Install app…</button>
       <button type="button" data-web-command="tiffVisualizer.openDicomFolder">Open DICOM folder…</button>
       <button type="button" data-web-command="tiffVisualizer.selectForCompare">Select for compare</button>
@@ -27,11 +28,15 @@
       <button type="button" data-web-command="tiffVisualizer.copyImage">Copy image</button>
       <button type="button" data-web-command="tiffVisualizer.exportLayers">Export current view</button>
       <button type="button" data-web-command="tiffVisualizer.openAsPointCloud" data-web-point-cloud hidden>Open as point cloud</button>
+      <button type="button" data-web-command="tiffVisualizer.toggleDebayer" data-experiment-only="groupedMoreMenu" hidden>Debayer…</button>
+      <button type="button" data-web-command="tiffVisualizer.toggleCells" data-experiment-only="groupedMoreMenu" hidden>Cells…</button>
       <button type="button" data-web-command="tiffVisualizer.toggleNanColor">Cycle no-value colour</button>
       <button type="button" data-web-command="tiffVisualizer.toggleScrollToZoom">Toggle scroll to zoom</button>
       <button type="button" data-web-command="tiffVisualizer.resetAllSettings">Reset display settings…</button>
       <button type="button" data-web-action="theme">Toggle light theme</button>
       <button type="button" data-web-action="loading-log">Loading log</button>
+      <button type="button" data-web-action="shortcuts" data-experiment-only="shortcutHints" hidden>Keyboard shortcuts <kbd>?</kbd></button>
+      <button type="button" data-web-action="experiments">Experiments…</button>
       <a href="https://github.com/kleinicke/tiff-visualizer" target="_blank" rel="noreferrer">Source and documentation</a>
     </div>
   </header>

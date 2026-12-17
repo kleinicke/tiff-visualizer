@@ -24,6 +24,7 @@ import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
 import { isNpyStack, NPY_RANGE_MIN_BYTES } from '../../media/modules/npy-header';
 import { processorModulesFor, resolveFormat } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
+import { normalizeExperiments, type Experiments } from '../../shared/experiments';
 import { canPushSource, readLocalPrefix, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, startRawPreview, readRawRegion, type RawLayout } from './source-push';
 
 // Extended settings for webview (includes preview-local display settings).
@@ -282,7 +283,8 @@ export class ImagePreview extends MediaPreview {
 				channelDefaults: this.getChannelDefaults(),
 				cellsAutoOpenPanel: this.getCellsAutoOpenPanel(),
 				cellIdCols: getCellIdColumns(),
-				experimentalRegionDecode: this.getRegionDecodeEnabled()
+				experimentalRegionDecode: this.getRegionDecodeEnabled(),
+				experiments: this.getExperiments()
 			};
 
 			// Send to webview once
@@ -303,6 +305,7 @@ export class ImagePreview extends MediaPreview {
 			if (e.affectsConfiguration('tiffVisualizer.navigationShortcuts')
 				|| e.affectsConfiguration('tiffVisualizer.gpuAcceleration')
 				|| e.affectsConfiguration('tiffVisualizer.experimentalRegionDecode')
+				|| e.affectsConfiguration('tiffVisualizer.experiments')
 				|| e.affectsConfiguration('tiffVisualizer.scrollToZoom')
 				|| e.affectsConfiguration('tiffVisualizer.fitUpscale')
 				|| e.affectsConfiguration('tiffVisualizer.scaleBar.anchorToImage')
@@ -479,7 +482,8 @@ export class ImagePreview extends MediaPreview {
 			channelDefaults: this.getChannelDefaults(),
 			cellsAutoOpenPanel: this.getCellsAutoOpenPanel(),
 			cellIdCols: getCellIdColumns(),
-			experimentalRegionDecode: this.getRegionDecodeEnabled()
+			experimentalRegionDecode: this.getRegionDecodeEnabled(),
+			experiments: this.getExperiments()
 		};
 
 		// Send to webview
@@ -498,6 +502,11 @@ export class ImagePreview extends MediaPreview {
 
 	private getFitUpscale(): boolean {
 		return vscode.workspace.getConfiguration('tiffVisualizer').get<boolean>('fitUpscale', true);
+	}
+
+	/** `tiffVisualizer.experiments.*`: design experiments, all off by default (see shared/experiments.ts). */
+	private getExperiments(): Experiments {
+		return normalizeExperiments(vscode.workspace.getConfiguration('tiffVisualizer').get('experiments', {}));
 	}
 
 	private getScrollToZoom(): boolean {
@@ -1369,7 +1378,8 @@ export class ImagePreview extends MediaPreview {
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 			channelDefaults: this.getChannelDefaults(),
 			cellsAutoOpenPanel: this.getCellsAutoOpenPanel(),
-			cellIdCols: getCellIdColumns()
+			cellIdCols: getCellIdColumns(),
+			experiments: this.getExperiments()
 		};
 
 		const cspSource = this._webviewEditor.webview.cspSource;
