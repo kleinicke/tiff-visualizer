@@ -13,6 +13,46 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Memory-leak sweep (2026-12-17)
+
+Ordinary actions repeated 7–20 times in the standalone page (Chromium 1259,
+Playwright + CDP: forced GC, then `Runtime.getHeapUsage`, DOM counters and
+`footprint` of every Chromium process) and in VS Code 1.151
+(`SCENARIO=memory`). Growth per repetition after the first (cold) one:
+
+| Scenario | JS heap / ArrayBuffers | Processes |
+| --- | --- | --- |
+| Tabs: 5120² f32 TIFF, RGB PNG16, EXR, 5k PSD, u16 TIFF | +0.1 MB / 0 | flat |
+| Tabs: 25 MP PNG, 30 MP JPEG, NPZ, JP2, FITS | +0.1 MB / 0 | renderer +30–50 MB for three rounds, then a 830–1070 MB sawtooth (bounded) |
+| Colour maps, manual and auto range | 0 / 0 | flat (GPU +97 MB once) |
+| Open and close Layers (5k PSD) | +0.1 MB / 0 | flat |
+| Compare, open and exit | +0.1 MB / 0 | renderer +10–12 MB, linear |
+| Open, close the tab, reopen (100 MB f32 TIFF) | +0.1 MB / 0 | flat |
+| VS Code: open and close the editor, 28 times | 0 after GC | flat |
+
+Fixed: closing the last tab kept the decoded image (100 MB for 5120² f32)
+whenever anything had read pixels, because the measurement view
+(`measurementSourceCache`, plus `scalarPlaneCache` and the channel planes)
+was only invalidated by the next open. `clearImage` now drops them
+(renderer after closing 242 → 144 MB, ArrayBuffers 102 → 2 MB);
+`close-last-image-memory.spec.ts` covers it with a pixel readout.
+
+Not leaks of the viewer, left alone:
+
+- Compare: each pane is a new document, and compiling the 2.8 MB TIFF wasm
+  module in it keeps ~3–4 MB in Blink's buffer partition after the frame is
+  gone. A one-line page that only calls `WebAssembly.compileStreaming` on the
+  same file reproduces it; blocking the wasm leaves ~1.7 MB per pane load.
+  JS heap, documents and workers return to baseline.
+- Large PNG/JPEG: Chromium's decoded-image cache (`cc/image_memory`,
+  discardable) and the encoded bytes of the bootstrap `<img>` loads. It
+  plateaus and is purgeable.
+- Closing the Layers panel keeps the decoded layers (~290 MB) and the
+  compositor surfaces (~1 GB in the GPU process for 5k) so reopening is
+  instant; they go with the image. Bounded, but large.
+- VS Code: after closing a PNG16 editor the GPU process stays ~95 MB higher
+  until the next editor closes.
+
 ## Opening Layers on a large PSD (2026-12-16)
 
 `eagle_af_5k.psd` (5000², three raster layers, 153 MB), VS Code 1.151, "Open
