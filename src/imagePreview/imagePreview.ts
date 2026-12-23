@@ -24,7 +24,7 @@ import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
 import { isNpyStack, NPY_RANGE_MIN_BYTES } from '../../media/modules/npy-header';
 import { processorModulesFor, resolveFormat } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
-import { canPushSource, readLocalPrefix, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, startRawPreview, readRawRegion, type RawLayout } from './source-push';
+import { canPushSource, readLocalPrefix, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
 
 // Extended settings for webview (includes preview-local display settings).
 interface WebviewImageSettings extends ImageSettings {
@@ -142,6 +142,9 @@ export class ImagePreview extends MediaPreview {
 	/** The sources the page may still request (its first image, recent switches), by token. */
 	private readonly _pushableSources = new Map<string, { resource: vscode.Uri; size: number; warmPreview: boolean }>();
 	private _sourcePushGeneration = 0;
+	/** The byte-range push in progress (a PSD's layer section); a newer request or page stops it. */
+	private _rangePushGeneration = 0;
+	private _rangePush: { token: string; id: number } = { token: '', id: NaN };
 	private _rawPreview: ReturnType<typeof startRawPreview> = null;
 	private _rawFile?: { token: string; resource: vscode.Uri; layout: RawLayout };
 	private _switchGeneration = 0;
@@ -213,6 +216,10 @@ export class ImagePreview extends MediaPreview {
 			}
 			if (message?.type === 'sourceRequest') {
 				void this.onSourceRequest(message);
+				return;
+			}
+			if (message?.type === 'sourceRangeRequest' || message?.type === 'sourceRangeCancel') {
+				this.onSourceRangeRequest(message);
 				return;
 			}
 			if (message?.type === 'rawRegionRequest') {
@@ -356,6 +363,7 @@ export class ImagePreview extends MediaPreview {
 	}
 
 	public override dispose(): void {
+		this._rangePushGeneration++;
 		this.cancelRawPreview();
 		this._rawFile = undefined;
 		if (this.previewState === PreviewState.Active) {
@@ -1814,6 +1822,9 @@ export class ImagePreview extends MediaPreview {
 			window.__tiffVisualizerDecoderWarmup = {
 				bundleName: ${JSON.stringify(warmDecoderBundleName)},
 				imageSourceUri,
+				// The host also pushes byte ranges of this source on request (pushed-source.ts).
+				pushToken,
+				pushedBytes,
 				imageBufferPromise,
 				imageStream,
 				releaseImageStream,
@@ -1951,6 +1962,7 @@ export class ImagePreview extends MediaPreview {
 			this._webviewEditor.webview.html = content;
 			// The replaced page's push, if any, stops; the new page holds no prefetch.
 			this._sourcePushGeneration++;
+			this._rangePushGeneration++;
 			this.cancelRawPreview();
 			this._rawFile = undefined;
 			this._lastPrefetchKey = '';
@@ -2003,6 +2015,37 @@ export class ImagePreview extends MediaPreview {
 			finally { if (current()) { this._rawPreview = null; } }
 		}
 		if (current()) { void pushSource(this._webviewEditor.webview, source.resource, token, source.size, offset, current); }
+	}
+
+	/**
+	 * Pushes part of a source the page may request (`sourceRangeRequest`): a
+	 * PSD's layer and mask section, which Layers decodes from. It runs beside
+	 * the whole-file pushes; each range request or `sourceRangeCancel`
+	 * replaces the range push before it. A request the host cannot serve is
+	 * answered with an error, so the viewer reads the whole file at once.
+	 */
+	private onSourceRangeRequest(message: { type?: unknown; token?: unknown; id?: unknown; offset?: unknown; length?: unknown }): void {
+		const token = typeof message.token === 'string' ? message.token : '';
+		const id = Number(message.id);
+		if (message.type !== 'sourceRangeRequest') {
+			// Only the push it names; an older request's cancel must not stop a newer one.
+			if (token === this._rangePush.token && id === this._rangePush.id) { this._rangePushGeneration++; }
+			return;
+		}
+		const generation = ++this._rangePushGeneration;
+		this._rangePush = { token, id };
+		const offset = Number(message.offset);
+		const length = Number(message.length);
+		if (!Number.isSafeInteger(id)) { return; }
+		const source = this._pushableSources.get(token);
+		const webview = this._webviewEditor.webview;
+		if (!source || !Number.isSafeInteger(offset) || !Number.isSafeInteger(length)
+			|| offset < 0 || length < 1 || offset + length > source.size) {
+			void webview.postMessage({ type: 'sourceRangeChunk', token, id, offset, error: 'no such source range' });
+			return;
+		}
+		const current = () => generation === this._rangePushGeneration && this.previewState !== PreviewState.Disposed;
+		void pushSourceRange(webview, source.resource, source.size, token, id, offset, length, current);
 	}
 
 	private registerPushableSource(token: string, resource: vscode.Uri, size: number, warmPreview = false): void {

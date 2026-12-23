@@ -13,6 +13,155 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Uploading the texture while the strips decode (2026-12-17, rejected)
+
+Where a 10240² f32 deflate TIFF's first paint goes in VS Code 1.151
+(`DETAILED_PERF_TRACING`, warm, quiet moments): streamed strip-pool decode
+~155 ms (the range copies, `strip-assemble` ~48 ms, already hide behind the
+workers), then render ~90–135 ms, of which the banded `texSubImage2D` is
+80–125 ms and the WebGL context setup ~10 ms (13–46 ms on a session's first
+open, whose upload took 160–470 ms). About 125 ms before the webview starts
+are webview creation and host work.
+
+Tried: the strip pool told the TIFF processor its output array before the
+first range arrived; on the initial load the processor created the canvas,
+its context and an immutable texture right away, uploaded each one-channel
+range's rows as its samples were copied in, and the load returned that
+canvas, so the render found the texture filled for the same array and
+skipped its upload (render 135 → 1 ms). Two variants: uploading as each
+range arrived, and holding the bands until every range was dispatched (a
+streamed read dispatches from the main thread as bytes arrive).
+
+It does not pay. Uploads and range copies share the main thread, so the
+decode phase grew by about the upload time (median 158–198 → 276–366 ms;
+`strip-assemble`, which then included the uploads, 47 → 160–300 ms). Five
+interleaved fresh sessions per build, 4 opens each, load averages 26–31
+throughout (another session benchmarking):
+
+| | first open total | warm total, median (range) |
+| --- | --- | --- |
+| before | 834–1389 ms (median 920) | 445 / 676 / 515 ms per batch (400–1006) |
+| upload as ranges arrive | 741–1879 ms (median 932) | 449 / 622 ms (402–974) |
+| bands held until dispatched | 830 / 959 ms | 465 ms (394–642) |
+
+Differences are within the noise of this load; nothing reliably faster, so
+neither shipped (no identity or memory runs were made). It would also move
+the 400 MB texture into the decode's webview peak. Worth retrying only with
+the copies or the upload off the main thread (e.g. workers writing into a
+shared output), which this experiment did not attempt.
+
+## Per-process peaks of large opens; flushed upload bands (2026-12-17)
+
+`phys_footprint` of every VS Code 1.151 process sampled every 10 ms
+(`proc_pid_rusage`) during `SCENARIO=memory` opens, settled 4 s after the
+`[Perf]` line, warm rounds. MB over the process's level before the open:
+
+| File | GPU peak / settled | webview peak / settled | workbench peak | ext host peak | sum of peaks |
+| --- | --- | --- | --- | --- | --- |
+| 5120² u16 DICOM (52 MB) | 443 / 348 | 228 / 198 | 170 | 40 | 759 |
+| eagle_af_5k.psd (160 MB) | 165 / 121 | 411 / 70 | 204 | 97 | 623 |
+| 10240² f32 TIFF, deflate (80 MB file) | 1593 / 1250 | 1049 / 409 | 134 | 81 | 2113 |
+| 8192² f32 TIFF, uncompressed (268 MB, host raw preview) | 1165 / 826 | 267 / – | 234 | 79 | 981 |
+| 8192² gray16 PNG (47 MB) | 148 / 110 | 412 / 36 | 13 | 2 | 481 |
+| nl_01_depth.exr (5120² f32) | 508 / 336 | 251 / – | 139 | 71 | 615 |
+| nl_01_depth.npy (5120² f32) | 510 / 357 | 126 / 18 | 146 | 24 | 596 |
+| 30 MP JPEG q90 | 99 / 67 | 160 / 40 | 18 | 1 | 269 |
+
+The GPU process dominates whenever the image is drawn with WebGL. Settled is
+the texture plus the canvas's two image-sized RGBA8 buffers (10240²: 419 +
+2 × 419 MB). The peak adds the upload: one `texSubImage2D` for the whole image
+made ANGLE (Metal) stage all of it, ~500 MB above the 400 MB texture for
+10240² R32F in a standalone page. The webview peak of the 10K TIFF is the
+strip-pool decode (output, worker heaps, results in flight); it lasts ~150 ms
+and the pool retires afterwards. (–: the webview ended below its level
+before the open, after collecting the previous file's garbage.)
+
+Changed: textures of 16 MB and more are uploaded in 8 MiB row bands with a
+`gl.flush()` after each (`uploadRows` in `webgl2-float-renderer.ts`). The
+same texels arrive; the GPU process recycles its staging between bands.
+Standalone (10240² R32F, four runs each): peak over base 903–930 MB in one
+call, ~595 with 1 MiB bands, 659–676 with 2 MiB and 754–794 with 4 MiB, and
+each finished the upload sooner (69–97 against 117–157 ms). Bands without
+flushes changed nothing, which is what the 8 MB experiment of 2026-12-16
+measured. In VS Code every band size from 1 to 16 MiB gave the same saving,
+so the size was picked by the cold-open cost below.
+
+VS Code 1.151, GPU process peak (absolute MB), before → after:
+
+| File | before | after |
+| --- | --- | --- |
+| 10240² f32 deflate TIFF (warm, 13 opens / 7 opens) | 1756–1971 | 1662–1685 |
+| 10240² f32 deflate TIFF, first open of a session (interleaved, 10 / 6) | 1863–1933 (one 1651) | 1655–1676 |
+| 8192² f32 uncompressed TIFF (7 / 3 opens) | 1247–1499 | 1219–1226 |
+| 5120² NPY / EXR, fresh session (interleaved) | 590–640 | 590–598 |
+
+Settled memory is unchanged; after closing the 10K file the GPU process
+stays ~10 MB higher. Warm opens take as long as before (10K total 384–475
+against 388–435 ms, 8K render 63–80 against 55–63 ms, NPY/EXR unchanged).
+The cost is the first large open of a session: interleaved fresh sessions
+rendered the 10K file in 98–228 ms (median ~130) before, 145–242 (~170)
+with 8 MiB bands and 153–309 (~220) with 2 MiB bands. Identity: canvas
+hashes (full resolution, in bands), page screenshots at fit, 1:1 and 3×
+zoom, after four display changes, and five pixel readouts per file were
+identical for the eight files above plus an RGBA half EXR, a PAM and a
+translucent BMP.
+
+Tried and rejected:
+
+- **Presenting through an OffscreenCanvas into a `bitmaprenderer` canvas**,
+  shrinking the WebGL drawing buffer to 1×1 after each frame, so one of the
+  two image-sized buffers goes (−W×H×4 bytes settled, e.g. 268 MB at 8K).
+  Two blockers: Chromium caps a *resized* WebGL drawing buffer at 5760²
+  pixels (`Reshape`'s area limit; only a context created at full size is
+  exempt), so 8K images drew into a 5760² buffer and came out wrong; and at
+  fit-to-window the compositor resamples an ImageBitmap slightly differently
+  from a WebGL canvas (±1, a few up to 14, on ~1.5 % of screen pixels),
+  while 1:1 and zoomed views matched. Not identical, so dropped.
+- **Webview memory after closing**: in a quick open-close-open run the next
+  editor reuses the webview renderer, which still holds the closed image's
+  garbage (~400 MB for 10K) until V8 collects; with 30 s between editors
+  each webview got its own process and it exited on close. Not a leak.
+
+## Memory-leak sweep (2026-12-17)
+
+Ordinary actions repeated 7–20 times in the standalone page (Chromium 1259,
+Playwright + CDP: forced GC, then `Runtime.getHeapUsage`, DOM counters and
+`footprint` of every Chromium process) and in VS Code 1.151
+(`SCENARIO=memory`). Growth per repetition after the first (cold) one:
+
+| Scenario | JS heap / ArrayBuffers | Processes |
+| --- | --- | --- |
+| Tabs: 5120² f32 TIFF, RGB PNG16, EXR, 5k PSD, u16 TIFF | +0.1 MB / 0 | flat |
+| Tabs: 25 MP PNG, 30 MP JPEG, NPZ, JP2, FITS | +0.1 MB / 0 | renderer +30–50 MB for three rounds, then a 830–1070 MB sawtooth (bounded) |
+| Colour maps, manual and auto range | 0 / 0 | flat (GPU +97 MB once) |
+| Open and close Layers (5k PSD) | +0.1 MB / 0 | flat |
+| Compare, open and exit | +0.1 MB / 0 | renderer +10–12 MB, linear |
+| Open, close the tab, reopen (100 MB f32 TIFF) | +0.1 MB / 0 | flat |
+| VS Code: open and close the editor, 28 times | 0 after GC | flat |
+
+Fixed: closing the last tab kept the decoded image (100 MB for 5120² f32)
+whenever anything had read pixels, because the measurement view
+(`measurementSourceCache`, plus `scalarPlaneCache` and the channel planes)
+was only invalidated by the next open. `clearImage` now drops them
+(renderer after closing 242 → 144 MB, ArrayBuffers 102 → 2 MB);
+`close-last-image-memory.spec.ts` covers it with a pixel readout.
+
+Not leaks of the viewer, left alone:
+
+- Compare: each pane is a new document, and compiling the 2.8 MB TIFF wasm
+  module in it keeps ~3–4 MB in Blink's buffer partition after the frame is
+  gone. A one-line page that only calls `WebAssembly.compileStreaming` on the
+  same file reproduces it; blocking the wasm leaves ~1.7 MB per pane load.
+  JS heap, documents and workers return to baseline.
+- Large PNG/JPEG: Chromium's decoded-image cache (`cc/image_memory`,
+  discardable) and the encoded bytes of the bootstrap `<img>` loads. It
+  plateaus and is purgeable.
+- Closing the Layers panel keeps the decoded layers (~290 MB) and the
+  compositor surfaces (~1 GB in the GPU process for 5k) so reopening is
+  instant; they go with the image. Bounded, but large.
+- VS Code: after closing a PNG16 editor the GPU process stays ~95 MB higher
+  until the next editor closes.
+
 ## Opening Layers on a large PSD (2026-12-16)
 
 `eagle_af_5k.psd` (5000², three raster layers, 153 MB), VS Code 1.151, "Open
@@ -115,7 +264,39 @@ stream, outputs freed after copying). Click-to-composite fell to
 configuration. Workers that were started but did no decoding did not raise
 it. The next lever is the transport: the extension host's source push
 reaches ~1 GB/s against ~390 MB/s for the resource fetch, so pushing the
-section would deliver the first layer ~100 ms sooner.
+section would deliver the first layer ~100 ms sooner (done, below).
+
+### The extension host pushes the layer section (2026-12-17)
+
+In VS Code, `readPsdLayerSection` now asks the extension host for the
+section (`sourceRangeRequest` with the source's push token: the page
+bootstrap's `pushToken`, or the latest switch offer). `pushSourceRange` in
+`src/imagePreview/source-push.ts` checks that the file still has the
+offered size and posts `sourceRangeChunk` messages of 1 MB, at most four
+awaiting delivery, and detaches each piece's buffer once its post settles
+(the 3D viewer's `webviewTransport` pattern). The chunks go to the layered
+worker as before. A host error, an out-of-order chunk, a 5 s stall or an
+unknown token fails the read, so the whole file is read instead; the
+256 KB head stays a `Range` fetch, and the browser and JetBrains keep their
+range sources. A range push runs beside the whole-file pushes; a newer
+range request, a matching `sourceRangeCancel` or a new page stops it.
+
+`eagle_af_5k.psd` in VS Code 1.151, four interleaved A/B sessions of
+seven opens each (cold open discarded, load 4–10, memory 77–83 % free).
+The A sessions ran the same build with the bootstrap's push token hidden,
+so they used the `Range` fetch (~250–300 ms for 116.6 MB). Medians per
+session, click → layer names: 518/519/525/518 → 420/420/431/426 ms;
+click → final native composite: 738/738/733/735 → 634/634/641/654 ms.
+Peak `phys_footprint` (interval maximum, reset just before the click),
+medians over 24 opens: webview renderer 1132 (1049–1211) → 979
+(924–1071) MB; GPU process 1863 → 1863 MB; extension host +0 → +37 MB
+over its pre-click footprint (at most +65), back below that afterwards.
+Identity: the layered worker's posted results (all three layers' pixels
+and the document metadata with any masks, timing fields excluded), the preview
+plane, the thumbnails, the panel text, layer names, full-image region
+statistics of the composite and a screenshot of the webview hash the same
+in 12 opens (6 A, 6 B). `test:source-push` and `test:pushed-source` cover
+the host and viewer sides.
 
 ## Peak memory while large files open (2026-12-16)
 
