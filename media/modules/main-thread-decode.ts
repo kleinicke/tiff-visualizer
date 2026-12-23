@@ -183,6 +183,12 @@ export async function dicomTagsLocal(bytes: Uint8Array): Promise<string> {
 	return wasm.dicom_tags(bytes);
 }
 
+/** One row of `dicomTagsLocal`'s listing with its value in full. */
+export async function dicomTagValueLocal(bytes: Uint8Array, index: number): Promise<string> {
+	const wasm = await requireWasm('DICOM');
+	return wasm.dicom_tag_value(bytes, index);
+}
+
 async function decodeDicomCore(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	const wasm = await requireWasm('DICOM');
 	return decodeDicomWithWasm(wasm.decode_dicom_fast, buffer, Number(options.frameIndex || 0), 'main');

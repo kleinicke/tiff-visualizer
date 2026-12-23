@@ -1768,6 +1768,12 @@ pub fn dicom_tags(data: &[u8]) -> String {
     core::dicom_tags_json(data)
 }
 
+/// One value of the `dicom_tags` listing in full, by row index.
+#[wasm_bindgen]
+pub fn dicom_tag_value(data: &[u8], index: u32) -> String {
+    core::dicom_tag_value(data, index as usize)
+}
+
 #[wasm_bindgen]
 pub fn decode_czi_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
     prepare();

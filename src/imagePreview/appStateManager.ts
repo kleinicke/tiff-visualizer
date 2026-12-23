@@ -107,6 +107,21 @@ export class AppStateManager {
 		return this._histogramState;
 	}
 
+	/**
+	 * Whether the Metadata panel is open. Session-scoped like the histogram:
+	 * a file opened in a new tab, or a tab whose webview reloads, shows the
+	 * panel when it was last left open.
+	 */
+	private _metadataVisible = false;
+
+	public get metadataVisible(): boolean {
+		return this._metadataVisible;
+	}
+
+	public setMetadataVisible(isVisible: boolean): void {
+		this._metadataVisible = isVisible;
+	}
+
 	// Histogram State Management
 	public setHistogramVisible(isVisible: boolean): void {
 		if (this._histogramState.isVisible !== isVisible) {

@@ -26,6 +26,7 @@
   const wide = $derived(($model.info?.tags ?? []).some(tag => tag.id));
   const matches = (text: string) => !needle || text.toLowerCase().includes(needle);
   const fileRows = $derived(Object.entries($model.info?.fileFields ?? {}).filter(([name, value]) => matches(`${name} ${value}`)));
+  const fileTags = $derived(fileRows.map(([name, value]): TagEntry => ({ tag: null, name, group: 'File', value })));
   function groupMatches(tags: TagEntry[]): number {
     if (!needle) return tags.length;
     let count = 0;
@@ -70,7 +71,7 @@
       {@const info = $model.info}
       {#if fileRows.length || !needle}
         <details class="metadata-panel-section" open><summary>File ({info.formatLabel})</summary><div class="metadata-panel-section-content">
-          {#each fileRows as [name, value]}{@render row(name, value)}{/each}
+          <TagTree tags={fileTags} />
         </div></details>
       {/if}
       {#if info.stats && !needle}

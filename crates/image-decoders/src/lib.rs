@@ -2348,6 +2348,13 @@ pub fn dicom_tags_json(data: &[u8]) -> String {
     formats::dicom_tags::dicom_tags_json(data)
 }
 
+/// The full value of row `index` of [`dicom_tags_json`], whose listing
+/// shortens long text, number lists and binary values.
+#[cfg(feature = "dicom")]
+pub fn dicom_tag_value(data: &[u8], index: usize) -> String {
+    formats::dicom_tags::dicom_tag_value(data, index)
+}
+
 #[cfg(feature = "dicom")]
 pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, DecodeError> {
     Ok(decode_dicom_impl(data, frame_index)?.into())

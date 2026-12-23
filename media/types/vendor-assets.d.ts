@@ -33,6 +33,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export const decode_sdt_fast: any;
     export const decode_dicom_fast: any;
     export const dicom_tags: any;
+    export const dicom_tag_value: any;
     export const label_components_fast: any;
     export const subtract_background_fast: any;
     export const gaussian_blur_fast: any;

@@ -33,6 +33,10 @@ const MAX_TEXT: usize = 2048;
 const MAX_NUMBERS: usize = 32;
 /// Leading bytes of a binary value shown as hex.
 const HEX_PREVIEW: usize = 16;
+/// Limits for one value requested in full (`dicom_tag_value`): all of its
+/// text, numbers up to this count, and this many bytes of hex.
+const FULL_NUMBERS: usize = 1_000_000;
+const FULL_HEX: usize = 4096;
 const UNDEFINED: u32 = 0xffff_ffff;
 
 struct Row {
@@ -44,6 +48,8 @@ struct Row {
     depth: usize,
     kind: &'static str,
     private: bool,
+    /// The value was shortened for display; `dicom_tag_value` has it whole.
+    cut: bool,
 }
 
 struct Walker<'a> {
@@ -53,6 +59,11 @@ struct Walker<'a> {
     rows: Vec<Row>,
     truncated: bool,
     warning: Option<String>,
+    /// Row whose value is formatted without display limits; the walk stops
+    /// once it is read.
+    full_row: Option<usize>,
+    /// Set by a formatter that shortened the value it returned.
+    shortened: std::cell::Cell<bool>,
 }
 
 struct Header {
@@ -122,12 +133,24 @@ impl<'a> Walker<'a> {
     }
 
     fn push(&mut self, row: Row) -> bool {
+        if self.full_row.is_some_and(|full| self.rows.len() > full) {
+            return false;
+        }
         if self.rows.len() >= MAX_ROWS {
             self.truncated = true;
             return false;
         }
         self.rows.push(row);
         true
+    }
+
+    /// `(text characters, numbers, hex bytes)` for the value being formatted.
+    fn limits(&self) -> (usize, usize, usize) {
+        if self.full_row == Some(self.rows.len()) {
+            (usize::MAX, FULL_NUMBERS, FULL_HEX)
+        } else {
+            (MAX_TEXT, MAX_NUMBERS, HEX_PREVIEW)
+        }
     }
 
     fn stop(&mut self, message: String) {
@@ -145,8 +168,10 @@ impl<'a> Walker<'a> {
             bytes.iter().map(|&b| b as char).collect()
         };
         let trimmed = trim_dicom_string(&decoded).trim_start_matches(' ');
-        if trimmed.chars().count() > MAX_TEXT {
-            let cut: String = trimmed.chars().take(MAX_TEXT).collect();
+        let (max_text, _, _) = self.limits();
+        if trimmed.chars().count() > max_text {
+            self.shortened.set(true);
+            let cut: String = trimmed.chars().take(max_text).collect();
             format!("{cut}… ({} bytes)", bytes.len())
         } else {
             trimmed.to_string()
@@ -160,14 +185,16 @@ impl<'a> Walker<'a> {
         read: impl Fn(&[u8]) -> T,
     ) -> String {
         let count = bytes.len() / size;
+        let (_, max_numbers, _) = self.limits();
         let mut out = String::new();
-        for (index, chunk) in bytes.chunks_exact(size).take(MAX_NUMBERS).enumerate() {
+        for (index, chunk) in bytes.chunks_exact(size).take(max_numbers).enumerate() {
             if index > 0 {
                 out.push_str(" \\ ");
             }
             let _ = write!(out, "{}", read(chunk));
         }
-        if count > MAX_NUMBERS {
+        if count > max_numbers {
+            self.shortened.set(true);
             let _ = write!(out, " … ({count} values)");
         }
         out
@@ -241,12 +268,14 @@ impl<'a> Walker<'a> {
 
     fn binary(&self, bytes: &[u8]) -> String {
         let mut out = format!("{} bytes", bytes.len());
+        let (_, _, max_hex) = self.limits();
         if !bytes.is_empty() {
             out.push(':');
-            for byte in bytes.iter().take(HEX_PREVIEW) {
+            for byte in bytes.iter().take(max_hex) {
                 let _ = write!(out, " {byte:02X}");
             }
-            if bytes.len() > HEX_PREVIEW {
+            if bytes.len() > max_hex {
+                self.shortened.set(true);
                 out.push_str(" …");
             }
         }
@@ -337,6 +366,7 @@ impl<'a> Walker<'a> {
                     depth,
                     kind: "element",
                     private,
+                    cut: false,
                 }) {
                     return None;
                 }
@@ -361,6 +391,7 @@ impl<'a> Walker<'a> {
                     depth,
                     kind: "sequence",
                     private,
+                    cut: false,
                 }) {
                     return None;
                 }
@@ -408,6 +439,7 @@ impl<'a> Walker<'a> {
                     depth,
                     kind: "element",
                     private,
+                    cut: false,
                 });
                 return Some(end);
             }
@@ -422,7 +454,9 @@ impl<'a> Walker<'a> {
             if header.tag == 0x0008_0005 {
                 self.utf8 = self.text(bytes).contains("ISO_IR 192");
             }
+            self.shortened.set(false);
             let value = self.format_value(header.tag, &vr, bytes);
+            let cut = self.shortened.replace(false);
             if !self.push(Row {
                 section,
                 tag: header.tag,
@@ -432,6 +466,7 @@ impl<'a> Walker<'a> {
                 depth,
                 kind: "element",
                 private,
+                cut,
             }) {
                 return None;
             }
@@ -475,6 +510,7 @@ impl<'a> Walker<'a> {
                 depth,
                 kind: "item",
                 private: false,
+                cut: false,
             }) {
                 return None;
             }
@@ -555,10 +591,9 @@ fn encoding_for(transfer_syntax: &str) -> (bool, bool) {
     }
 }
 
-/// List every element of a DICOM file as JSON (see the module note).
-pub(crate) fn dicom_tags_json(data: &[u8]) -> String {
-    let inflated = inflate_deflated_dataset(data);
-    let data = inflated.as_deref().unwrap_or(data);
+/// Walk a whole file (already inflated if deflated), formatting `full_row`
+/// without display limits and stopping after it.
+fn walk(data: &[u8], full_row: Option<usize>) -> Walker<'_> {
     let has_preamble = data.len() >= 132 && &data[128..132] == b"DICM";
     let mut walker = Walker {
         data,
@@ -567,6 +602,8 @@ pub(crate) fn dicom_tags_json(data: &[u8]) -> String {
         rows: Vec::new(),
         truncated: false,
         warning: None,
+        full_row,
+        shortened: std::cell::Cell::new(false),
     };
     let mut offset = 0usize;
     let mut explicit;
@@ -609,6 +646,28 @@ pub(crate) fn dicom_tags_json(data: &[u8]) -> String {
             }
         }
     }
+    walker
+}
+
+/// The value of row `index` of `dicom_tags_json`, without the display
+/// limits: all text, up to a million numbers, the first 4 KiB of binary as
+/// hex. Empty when there is no such row.
+pub(crate) fn dicom_tag_value(data: &[u8], index: usize) -> String {
+    let inflated = inflate_deflated_dataset(data);
+    let data = inflated.as_deref().unwrap_or(data);
+    walk(data, Some(index))
+        .rows
+        .into_iter()
+        .nth(index)
+        .map(|row| row.value)
+        .unwrap_or_default()
+}
+
+/// List every element of a DICOM file as JSON (see the module note).
+pub(crate) fn dicom_tags_json(data: &[u8]) -> String {
+    let inflated = inflate_deflated_dataset(data);
+    let data = inflated.as_deref().unwrap_or(data);
+    let walker = walk(data, None);
 
     let mut out = String::with_capacity(walker.rows.len() * 96 + 64);
     out.push_str("{\"rows\":[");
@@ -618,7 +677,7 @@ pub(crate) fn dicom_tags_json(data: &[u8]) -> String {
         }
         let _ = write!(
             out,
-            "{{\"section\":\"{}\",\"tag\":\"{}\",\"vr\":\"{}\",\"name\":\"{}\",\"value\":\"{}\",\"depth\":{},\"kind\":\"{}\",\"private\":{}}}",
+            "{{\"section\":\"{}\",\"tag\":\"{}\",\"vr\":\"{}\",\"name\":\"{}\",\"value\":\"{}\",\"depth\":{},\"kind\":\"{}\",\"private\":{},\"cut\":{}}}",
             row.section,
             if row.kind == "item" { "(FFFE,E000)".to_string() } else { tag_string(row.tag) },
             json_escape(&row.vr),
@@ -626,7 +685,8 @@ pub(crate) fn dicom_tags_json(data: &[u8]) -> String {
             json_escape(&row.value),
             row.depth,
             row.kind,
-            row.private
+            row.private,
+            row.cut
         );
     }
     let _ = write!(out, "],\"truncated\":{}", walker.truncated);
@@ -800,6 +860,35 @@ mod tests {
         let json = parse(&dicom_tags_json(&bytes));
         assert_eq!(field(find(&json, "(7FE0,0010)"), "value"), "64 bytes");
         assert_eq!(field(&json.root, "warning"), "null");
+    }
+
+    #[test]
+    fn shortened_values_are_marked_and_available_in_full() {
+        let mut body = Vec::new();
+        let text: String = (0..3000)
+            .map(|i| char::from(b'a' + (i % 26) as u8))
+            .collect();
+        element(&mut body, 0x0020_4000, b"LT", text.as_bytes());
+        let numbers: Vec<u8> = (0..100u16).flat_map(|n| n.to_le_bytes()).collect();
+        element(&mut body, 0x0028_3006, b"US", &numbers);
+        element(&mut body, 0x0008_0060, b"CS", b"CT");
+        let bytes = file(&body);
+        let json = parse(&dicom_tags_json(&bytes));
+        let comment = find(&json, "(0020,4000)");
+        assert_eq!(field(comment, "cut"), "true");
+        assert!(field(comment, "value").ends_with("… (3000 bytes)"));
+        assert_eq!(field(find(&json, "(0008,0060)"), "cut"), "false");
+        let index = |tag: &str| {
+            json.rows
+                .iter()
+                .position(|r| field(r, "tag") == tag)
+                .unwrap()
+        };
+        assert_eq!(dicom_tag_value(&bytes, index("(0020,4000)")), text);
+        let lut = dicom_tag_value(&bytes, index("(0028,3006)"));
+        assert_eq!(lut.split(" \\ ").count(), 100);
+        assert!(lut.ends_with("99"));
+        assert_eq!(dicom_tag_value(&bytes, 10_000), "");
     }
 
     #[test]

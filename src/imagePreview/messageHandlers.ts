@@ -42,6 +42,7 @@ export class MessageRouter {
 		this.handlers.set('registerDicomFrames', new RegisterDicomFramesMessageHandler());
 		this.handlers.set('restorePeerImage', new RestorePeerImageMessageHandler());
 		this.handlers.set('histogramVisibilityChanged', new HistogramVisibilityChangedMessageHandler());
+		this.handlers.set('metadataVisibilityChanged', new MetadataVisibilityChangedMessageHandler());
 		this.handlers.set('histogramPositionChanged', new HistogramPositionChangedMessageHandler());
 		this.handlers.set('histogramScaleModeChanged', new HistogramScaleModeChangedMessageHandler());
 		this.handlers.set('executeCommand', new ExecuteCommandMessageHandler());
@@ -243,6 +244,10 @@ class InitialDataMessageHandler implements MessageHandler {
 			position: histogramState.position,
 			scaleMode: histogramState.scaleMode
 		});
+		preview.getWebview().postMessage({
+			type: 'restoreMetadataState',
+			isVisible: preview.getManager().appStateManager.metadataVisible,
+		});
 		// Sync status bar to reflect current global histogram visibility
 		preview.syncHistogramStatusBar(histogramState.isVisible);
 		preview.sendDatasetManifest();
@@ -340,6 +345,12 @@ class HistogramVisibilityChangedMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
 		const isVisible = message.isVisible;
 		preview.updateHistogramVisibility(isVisible);
+	}
+}
+
+class MetadataVisibilityChangedMessageHandler implements MessageHandler {
+	handle(message: any, preview: ImagePreview): void {
+		preview.getManager().appStateManager.setMetadataVisible(!!message.isVisible);
 	}
 }
 

@@ -9,6 +9,8 @@ import { test, expect, type Page } from '@playwright/test';
  */
 
 const FRAMES = 3000;
+/** Longer than the 2,048 characters the header listing keeps per value. */
+const LONG_COMMENT = `${'Long image comment. '.repeat(150)}END-OF-COMMENT`;
 
 function element(group: number, tag: number, vr: string, value: Buffer): Buffer {
   const long = ['OB', 'OW', 'OF', 'SQ', 'UT', 'UN'].includes(vr);
@@ -30,7 +32,7 @@ const text = (value: string) => Buffer.from(value.length % 2 ? `${value} ` : val
 const uid = (value: string) => Buffer.from(value.length % 2 ? `${value}\0` : value, 'latin1');
 const us = (value: number) => { const b = Buffer.alloc(2); b.writeUInt16LE(value); return b; };
 
-function enhancedDicom(): Buffer {
+function enhancedDicom(patient = 'Synthetic^Patient'): Buffer {
   const meta = Buffer.concat([
     element(0x0002, 0x0001, 'OB', Buffer.from([0, 1])),
     element(0x0002, 0x0010, 'UI', uid('1.2.840.10008.1.2.1')),
@@ -51,7 +53,8 @@ function enhancedDicom(): Buffer {
     Buffer.alloc(128), Buffer.from('DICM', 'latin1'),
     element(0x0002, 0x0000, 'UL', groupLength), meta,
     element(0x0008, 0x0060, 'CS', text('MR')),
-    element(0x0010, 0x0010, 'PN', text('Synthetic^Patient')),
+    element(0x0010, 0x0010, 'PN', text(patient)),
+    element(0x0020, 0x4000, 'LT', text(LONG_COMMENT)),
     element(0x0028, 0x0002, 'US', us(1)),
     element(0x0028, 0x0004, 'CS', text('MONOCHROME2')),
     element(0x0028, 0x0010, 'US', us(4)),
@@ -133,4 +136,37 @@ test('filters every section by name, tag number or value', async ({ page }) => {
   await search.press('Escape');
   await expect(search).toHaveValue('');
   await expect(panel.locator('summary', { hasText: /^File Meta/ })).toHaveText('File Meta (4)');
+});
+
+test('opens a shortened value in full, wrapped and selectable', async ({ page }) => {
+  const panel = await openPanel(page);
+  await panel.getByRole('searchbox', { name: 'Filter metadata' }).fill('(0020,4000)');
+  const row = panel.locator('.tag-tree-row').filter({ hasText: '(0020,4000)' });
+  await expect(row).toContainText(`… (${LONG_COMMENT.length} bytes)`);
+  await expect(row).toHaveAttribute('aria-expanded', 'false');
+  await row.click();
+  await expect(row).toHaveAttribute('aria-expanded', 'true');
+  const detail = panel.locator('.tag-tree-detail-value');
+  await expect(detail).toHaveText(LONG_COMMENT);
+  expect(await detail.evaluate(element => getComputedStyle(element).whiteSpace)).toBe('pre-wrap');
+  await row.press('Enter');
+  await expect(detail).toHaveCount(0);
+});
+
+test('opens long File values in place too', async ({ page }) => {
+  const panel = await openPanel(page);
+  const row = panel.locator('details', { has: page.locator('summary', { hasText: /^File \(/ }) })
+    .locator('.metadata-panel-row').filter({ hasText: 'transfer Syntax' });
+  await row.click();
+  await expect(panel.locator('.tag-tree-detail-value')).toHaveText('1.2.840.10008.1.2.1');
+});
+
+test('keeps the panel open for the next image', async ({ page }) => {
+  const panel = await openPanel(page);
+  await expect(panel.locator('.tag-tree-row').filter({ hasText: '(0010,0010)' })).toContainText('Synthetic^Patient');
+  await page.locator('#web-file-input').setInputFiles({ name: 'second.dcm', mimeType: 'application/dicom', buffer: enhancedDicom('Second^Patient') });
+  await expect(page.getByRole('tab', { name: 'second.dcm' })).toHaveAttribute('aria-selected', 'true');
+  await expect(panel).toBeVisible();
+  await expect(panel.locator('summary', { hasText: /^File Meta/ })).toHaveText('File Meta (4)');
+  await expect(panel.locator('.tag-tree-row').filter({ hasText: '(0010,0010)' })).toContainText('Second^Patient');
 });

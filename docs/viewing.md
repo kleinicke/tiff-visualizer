@@ -100,6 +100,17 @@ names, tag numbers such as `(0028,0030)` or `0028,0030`, VRs and values; the
 sequences and items that contain a match stay visible around it. `Escape`
 clears the filter. Hover a row to copy that one tag.
 
+A value too long for its row ends in "…". Click the row (or focus it and press
+`Enter`) to open the whole value below it, wrapped and selectable; click again
+to close it. DICOM values that the header listing shortens (text over 2,048
+characters, more than 32 numbers, binary data) are read in full when opened,
+and copying such a row copies the full value too. Binary values show their
+first 4 KiB as hex.
+
+The panel stays open as you move to the next image. In VS Code it also opens
+with the next file you open in a new tab, for the rest of the session, like the
+histogram.
+
 The copy button in the panel header copies all metadata and statistics as JSON.
 
 ## Debayer (demosaic)
