@@ -43,6 +43,7 @@
 - Keep thin lines and small text visible when a black-and-white scan or mask is zoomed far out.
 - Open very large fax scans, such as A0 drawings at 600 dpi, as a preview that loads full detail when you zoom in.
 - Improve NumPy dataset loading and navigation.
+- Add an intensity color bar for single-channel images, with value labels that follow the display range, gamma and colormap. Turn it on with **Toggle Color Bar** or the right-click menu, and include it in PNG exports and copied images.
 
 ## 1.11.0 (2026-09-06)
 
