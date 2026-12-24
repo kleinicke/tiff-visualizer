@@ -143,7 +143,7 @@ closes. See [rendering](./rendering.md).
 
 | Editor | Opens |
 | --- | --- |
-| Scientific Image Visualizer (`tiffVisualizer.previewEditor`) | `*.nii.gz`, `*.{tif,tiff,tf2,tf8,btf,geotiff,exr,pfm,npy,npz,nii,ppm,pgm,pbm,pam,hdr,tga,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,fits,fit,fts,fz,dcm,dicom,DCM,DICOM,nc,cdf,czi,nd2,lif,sdt,ora,kra,psd,psb,xcf,afphoto,af}`, `*.{png,jpeg,jpg,bmp,ico,webp,avif}` |
+| Scientific Image Visualizer (`tiffVisualizer.previewEditor`) | `*.nii.gz`, `*.{tif,tiff,tf2,tf8,btf,geotiff,exr,pfm,npy,npz,nii,ppm,pgm,pbm,pam,hdr,tga,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,fits,fit,fts,fz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,czi,nd2,lif,sdt,ora,kra,psd,psb,xcf,afphoto,af}`, `*.{png,jpeg,jpg,bmp,ico,webp,avif}` |
 | Xenium Viewer (`tiffVisualizer.xeniumViewer`) | `*.xenium` |
 
 All supported formats use Scientific Image Visualizer by default, including

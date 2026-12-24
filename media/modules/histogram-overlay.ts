@@ -230,8 +230,6 @@ export class HistogramOverlay {
 	show(skipNotification = false): void {
 		this.isVisible = true;
 		if (this.overlay) this.overlay.style.display = 'flex';
-		// Trigger computation if we have image data
-		this.vscode.postMessage({ type: 'requestHistogram' });
 		if (!skipNotification) {
 			this.vscode.postMessage({ type: 'histogramVisibilityChanged', isVisible: true });
 		}
