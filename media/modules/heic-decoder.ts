@@ -193,7 +193,7 @@ export async function decodeHeic(file: Uint8Array, plan: HeicPlan, signal?: Abor
 export function hevcUnavailableMessage(userAgent: string, systemError?: string): string {
     // VS Code's Electron lacks HEVC even where Chrome on the same computer has it.
     const advice = /Electron|\bCode\//.test(userAgent)
-        ? 'VS Code itself has no HEVC support. The website, images.f-kleinicke.de, may open the photo in Chrome or Edge on this computer.'
+        ? 'The browser engine inside VS Code offers none. The website, images.f-kleinicke.de, may open the photo in Chrome or Edge on this computer.'
         : /Windows/.test(userAgent)
         ? 'On Windows, installing "HEVC Video Extensions" from the Microsoft Store usually adds one.'
         : /Mac OS X/.test(userAgent)
