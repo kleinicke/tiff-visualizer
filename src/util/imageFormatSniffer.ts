@@ -86,6 +86,7 @@ export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null 
 	if (ascii(bytes, 4, 4) === 'ftyp') {
 		const brands = ascii(bytes, 8, Math.min(48, bytes.length - 8));
 		if (/(?:avif|avis)/.test(brands)) { return detected('avif', 'avif', 'AVIF'); }
+		if (/heic|heix|heim|heis|mif1/.test(brands)) { return detected('heic', 'heic', 'HEIC'); }
 	}
 	if (has(bytes, 0, [0xff, 0x0a]) || has(bytes, 0, [0x00, 0x00, 0x00, 0x0c, 0x4a, 0x58, 0x4c, 0x20, 0x0d, 0x0a, 0x87, 0x0a])) {
 		return detected('jxl', 'jxl', 'JPEG XL');
@@ -170,7 +171,7 @@ const FORMAT_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
 	tiff: ['tif', 'tiff', 'tf2', 'tf8', 'btf', 'geotiff'], png: ['png'], jpg: ['jpg', 'jpeg'],
 	exr: ['exr'], npy: ['npy'], npz: ['npz'], hdr: ['hdr'], pfm: ['pfm'],
 	ppm: ['ppm'], pgm: ['pgm'], pbm: ['pbm'], pam: ['pam'], bmp: ['bmp'], ico: ['ico'],
-	webp: ['webp'], avif: ['avif'], jxl: ['jxl'], jxr: ['jxr', 'wdp', 'hdp'],
+	webp: ['webp'], avif: ['avif'], heic: ['heic', 'heif', 'hif'], jxl: ['jxl'], jxr: ['jxr', 'wdp', 'hdp'],
 	jp2: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc'], fits: ['fits', 'fit', 'fts', 'fz'],
 	dicom: ['dcm', 'dicom'], netcdf: ['nc', 'nc4', 'cdf'], czi: ['czi'], nd2: ['nd2'],
 	rgb: ['rgb', 'rgba', 'sgi', 'bw'], lif: ['lif'], ora: ['ora'], kra: ['kra'], psd: ['psd'], psb: ['psb'], xcf: ['xcf'],

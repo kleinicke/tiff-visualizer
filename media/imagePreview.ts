@@ -29,6 +29,8 @@ import type { TiffPageEntry } from './modules/tiff-pages.js';
 import { PngProcessor } from './modules/png-processor.js';
 import { TgaProcessor } from './modules/tga-processor.js';
 import { WebImageProcessor } from './modules/web-image-processor.js';
+import { HeicProcessor } from './modules/heic-processor.js';
+import { setSystemDecodeChannel } from './modules/system-decode.js';
 import { ZoomController } from './modules/zoom-controller.js';
 import { MouseHandler } from './modules/mouse-handler.js';
 import { HistogramOverlay } from './modules/histogram-overlay.js';
@@ -237,6 +239,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let hdrProcessor: any = dormantProcessor();
 	const tgaProcessor = new TgaProcessor(settingsManager, vscode);
 	const webImageProcessor = new WebImageProcessor(settingsManager, vscode);
+	const heicProcessor = new HeicProcessor(settingsManager, vscode);
+	setSystemDecodeChannel(settingsManager.settings.systemImageDecoder ? originalVscode : null);
 	let fitsProcessor: any = dormantProcessor();
 	let jxlProcessor: any = dormantProcessor();
 	let jxrProcessor: any = dormantProcessor();
@@ -251,7 +255,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let scientificProcessors: any[] = [];
 	const layeredPreviewProcessor = new LayeredPreviewProcessor(settingsManager, vscode);
 	// All format processors, for bulk per-switch state resets and load cancellation.
-	const allProcessors: any[] = [pngProcessor, tgaProcessor, webImageProcessor, layeredPreviewProcessor];
+	const allProcessors: any[] = [pngProcessor, tgaProcessor, webImageProcessor, heicProcessor, layeredPreviewProcessor];
 	// Off-thread decoder. It is started by loadImageByType only for formats that
 	// need it; eagerly compiling the full WASM module made native JPEG/PNG/WebP
 	// loads compete with a decoder they never use.
@@ -2842,6 +2846,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			hdrProcessor._pendingRenderData ||
 			tgaProcessor._pendingRenderData ||
 			webImageProcessor._pendingRenderData ||
+			heicProcessor._pendingRenderData ||
 			scientificProcessors.some(processor => !!processor._pendingRenderData);
 		if (!hasPendingDeferred) {
 			scheduleVisiblePaintMeasurement();
@@ -2936,7 +2941,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		get npy() { return npyProcessor; }, get pfm() { return pfmProcessor; },
 		get netpbm() { return ppmProcessor; }, get png() { return pngProcessor; },
 		get hdr() { return hdrProcessor; }, get tga() { return tgaProcessor; },
-		get 'web-image'() { return webImageProcessor; }, get layered() { return layeredPreviewProcessor; },
+		get 'web-image'() { return webImageProcessor; }, get heic() { return heicProcessor; }, get layered() { return layeredPreviewProcessor; },
 	};
 	function activeProcessor(kind = resolveFormat(settingsManager.settings.resourceUri || '', settingsManager.settings.formatHint)?.kind): ActiveImageProcessor | undefined {
 		return processorSources[kind as keyof typeof processorSources]
@@ -4236,6 +4241,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						deferredImageData = tgaProcessor.performDeferredRender();
 					} else if (webImageProcessor._pendingRenderData) {
 						deferredImageData = webImageProcessor.performDeferredRender();
+					} else if (heicProcessor._pendingRenderData) {
+						deferredImageData = heicProcessor.performDeferredRender();
 					}
 
 					if (renderGeneration !== navigation.generation) { break; }
@@ -4323,6 +4330,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						(hdrProcessor && hdrProcessor._pendingRenderData) ||
 						(tgaProcessor && tgaProcessor._pendingRenderData) ||
 						(webImageProcessor && webImageProcessor._pendingRenderData) ||
+						heicProcessor._pendingRenderData ||
 						scientificProcessors.some(processor => !!processor._pendingRenderData);
 
 					if (hasLoadedImage && !hasPendingRender && changes.changed) {
@@ -5016,6 +5024,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (hdrProcessor) hdrProcessor._lastRaw = null;
 		if (tgaProcessor) tgaProcessor._lastRaw = null;
 		if (webImageProcessor) webImageProcessor._lastRaw = null;
+		heicProcessor._lastRaw = null;
 		layeredPreviewProcessor.reset();
 		updateLayeredPreviewOverlay();
 		for (const processor of scientificProcessors) { processor._lastRaw = null; }
@@ -7737,7 +7746,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// all editable layers, which froze the view for seconds after the
 			// preview appeared and delayed the next editor until it finished.
 			void layeredDecodeWorkerClient.start();
-		} else if (format && !localBinaryPgm && !['png', 'tga', 'web-image'].includes(format.kind)
+		} else if (format && !localBinaryPgm && !['png', 'tga', 'web-image', 'heic'].includes(format.kind)
 			&& !(format.kind === 'tiff' && (largeTiffSource(uri) || smallTiffSource(uri)))) {
 			// Boot alongside the format's file fetch. PNG starts this itself only
 			// after its IHDR confirms that the 16-bit worker path is necessary.
@@ -7771,6 +7780,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			handleImageLoad(tgaProcessor, 'TGA', uri, gen);
 		} else if (format?.kind === 'web-image') {
 			handleImageLoad(webImageProcessor, 'Web Image', uri, gen);
+		} else if (format?.kind === 'heic') {
+			handleImageLoad(heicProcessor, 'HEIC', uri, gen);
 		} else if (format?.kind === 'jxl') {
 			handleScientificArray(jxlProcessor, uri, gen);
 		} else if (format?.kind === 'jxr') {

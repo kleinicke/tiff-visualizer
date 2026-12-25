@@ -20,6 +20,8 @@ export type AutomationRequest = { type: 'automationRequest'; id: string; operati
 
 export type HostToViewerMessage = AutomationRequest | MessageMap<{
   requestDepthPlane: { id: string };
+  /** PNG bytes for a `systemDecodeRequest`, or why there are none; consumed by system-decode.ts. */
+  systemDecodeResult: { id: string; bytes?: Uint8Array; error?: string };
   clearImage: Empty; setScale: { scale: number | string };
   addLayerImages: { images: { src: string; resourceUri: string }[] };
   layerUrisResolved: { map: Record<string, string> };
@@ -66,6 +68,8 @@ export type ViewerToHostMessage = MessageMap<{
   depthPlaneResult: { id: string; bytes?: Uint8Array; error?: string };
   automationResult: { id: string; result?: unknown; error?: string };
   'get-initial-data': Empty; ready: Empty;
+  /** Decode this file with a tool of the host's operating system; sent only when it offers one. */
+  systemDecodeRequest: { id: string; bytes: Uint8Array };
   /** From the webview bootstrap: push the page's source from `offset` on. */
   sourceRequest: { token: string; offset: number; allowPreview?: boolean };
   rawRegionRequest: { token: string; id: number; x: number; y: number; width: number; height: number };

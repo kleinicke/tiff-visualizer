@@ -5705,6 +5705,31 @@ export function hdr_scanline_plan(data) {
 }
 
 /**
+ * @param {Uint8Array | number[]} data
+ * @returns {string}
+ */
+export function heic_plan(data) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.heic_plan(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * One share of a JPEG 2000 file's code blocks, entropy-decoded, for a strip
  * worker; see `core::jpeg2000_code_block_part`. In both builds so the core
  * glue the workers load exports it; only the codec module implements it.

@@ -96,7 +96,7 @@ const POINT_CLOUD_FORMATS = new Set([
   'tiff-float', 'tiff-int', 'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
   'pfm', 'npy', 'npy-float', 'npy-uint', 'png',
 ]);
-const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, NIfTI-1, PNG, JPEG, WebP, AVIF, HDR, JPEG XL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM/PGM/PBM, FITS, DICOM, classic NetCDF, CZI, ND2, LIF, SDT, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
+const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, NIfTI-1, PNG, JPEG, WebP, AVIF, HEIC (needs an HEVC decoder on the computer), HDR, JPEG XL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM/PGM/PBM, FITS, DICOM, classic NetCDF, CZI, ND2, LIF, SDT, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
 // The JetBrains host injects its session state into the page: each editor runs
 // on its own loopback origin, so localStorage would start empty every time.
 const ideInitialState: { document?: any; formats?: Record<string, ViewerSettings> } | null =
@@ -654,7 +654,7 @@ function showOverview(): void {
 // Native PNG/JPEG and browser image paths decide whether to defer pixel
 // readback before sending formatInfo. Use this file's policy at that point.
 function nativeDisplaySettings(hint?: string) {
-  if (!hint || !['png', 'jpg', 'webp', 'avif', 'bmp', 'ico'].includes(hint)) return undefined;
+  if (!hint || !['png', 'jpg', 'webp', 'avif', 'heic', 'bmp', 'ico'].includes(hint)) return undefined;
   const { normalization, gamma, brightness, rgbAs24BitGrayscale, scale24BitFactor, normalizedFloatMode, displayColormap } =
     formatSettings.get(hint) || defaultsForFormat(hint);
   return { normalization, gamma, brightness, rgbAs24BitGrayscale, scale24BitFactor, normalizedFloatMode,

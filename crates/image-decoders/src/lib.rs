@@ -2518,6 +2518,13 @@ pub fn decode_sdt_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, 
     Ok(decode_sdt_impl(data, options_json)?.into())
 }
 
+/// Where the HEVC data of a HEIC photo is and how to put its tiles together,
+/// as JSON. The pixels are decoded elsewhere: this crate has no HEVC decoder.
+#[cfg(feature = "heif")]
+pub fn heic_plan(data: &[u8]) -> Result<String, DecodeError> {
+    formats::heif::heif_plan_json(data)
+}
+
 // Canonical Rust names. The `*_fast` spellings above are retained because the
 // WASM adapter's public JavaScript API has used them for years.
 #[cfg(feature = "czi")]
