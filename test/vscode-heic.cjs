@@ -7,6 +7,7 @@
 // converter that stands in when the browser engine cannot decode.
 //
 //   npm run compile:quick && node test/vscode-heic.cjs
+//   HEIC_VSCODE_EXECUTABLE=<path> uses an installed VS Code instead of a downloaded one.
 
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
@@ -102,6 +103,7 @@ if (require.main === module) {
 		for (const key of Object.keys(process.env)) if (key === 'ELECTRON_RUN_AS_NODE' || key.startsWith('VSCODE_')) delete process.env[key];
 		try {
 			await runTests({
+				...(process.env.HEIC_VSCODE_EXECUTABLE ? { vscodeExecutablePath: process.env.HEIC_VSCODE_EXECUTABLE } : {}),
 				extensionDevelopmentPath: root, extensionTestsPath: __filename,
 				extensionTestsEnv: { HEIC_TEMP: temp },
 				launchArgs: [root, `--user-data-dir=${path.join(temp, 'profile')}`, '--disable-workspace-trust', '--skip-welcome', '--disable-extensions'],
