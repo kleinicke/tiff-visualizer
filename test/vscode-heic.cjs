@@ -64,7 +64,7 @@ exports.run = async () => {
 			}
 			const wanted = alpha === undefined ? corners : corners.map(corner => [...corner, alpha]);
 			const off = Math.max(...wanted.flatMap((corner, i) => corner.map((value, c) => Math.abs(actual[i][c] - value))));
-			console.log(`${off <= tolerance ? 'PASS' : 'FAIL'} ${path.basename(file)} ${width}x${height} in ${elapsed} ms, corners off by at most ${off}: ${JSON.stringify(actual)}`);
+			console.log(`${off <= tolerance ? 'PASS' : 'FAIL'} ${path.basename(file)} ${width}x${height} in ${elapsed} ms with ${inspect.decodedWith}, corners off by at most ${off}: ${JSON.stringify(actual)}`);
 			if (!(off <= tolerance)) failures.push(path.basename(file));
 		} catch (error) {
 			failures.push(path.basename(file));

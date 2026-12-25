@@ -91,7 +91,7 @@ test('without an HEVC decoder the error says so and what to do', async ({ page }
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await page.locator('#web-file-input').setInputFiles('test-samples/heic_grid.heic');
   const message = page.locator('.image-load-error p');
-  await expect(message).toContainText('no HEVC decoder was found on this computer');
+  await expect(message).toContainText('no usable HEVC decoder was found');
   await expect(message).toContainText('Converting the photo to JPEG or PNG always works.');
 });
 

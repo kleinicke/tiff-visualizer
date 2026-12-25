@@ -61,10 +61,13 @@ rotation, mirroring, colour, transparency) and gives the compressed tiles to a
 decoder the computer already has:
 
 1. The browser engine's, through WebCodecs. It uses the operating system or the
-   graphics card, so whether one exists depends on the computer: Macs have one,
-   Windows may need "HEVC Video Extensions" from the Microsoft Store, and Linux
-   needs a graphics card and driver with HEVC support.
+   graphics card. Chrome reports HEVC support on Macs; Windows may need "HEVC
+   Video Extensions" from the Microsoft Store, and Linux needs a graphics card
+   and driver with HEVC support. VS Code's own engine reported none on macOS
+   (VS Code 1.151), although the same Mac's Chrome did.
 2. In VS Code with the extension running on a Mac, the `sips` tool of macOS.
+   This is what opens HEIC there today. On Windows and Linux there is no such
+   fallback yet.
 
 If neither works, the viewer says so. Pictures are shown as 8-bit sRGB, like a
 JPEG in the browser; 10-bit photos lose their extra precision. HEIF files with
