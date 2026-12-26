@@ -277,24 +277,52 @@ fn fill_rows_scaled<const N: usize>(
     Ok(())
 }
 
-/// The physical values `fill_rows_scaled` narrows to float32, kept in f64:
-/// the same order, scaling and BLANK test.
+/// The physical values `carrier` (from `fill_rows_scaled`) holds narrowed to
+/// float32, kept in f64: the same order, scaling and BLANK test. Empty when
+/// float32 rounded none of them, which is found before anything is allocated:
+/// the copy takes twice the memory of the image, in a heap that never shrinks.
 fn exact_rows<const N: usize>(
     p: &RowParams,
+    carrier: &[f32],
     conv: impl Fn([u8; N]) -> f64,
 ) -> Result<Vec<f64>, DecodeError> {
+    let physical = |b: &[u8; N]| {
+        let stored = conv(*b);
+        if p.blank == Some(stored) {
+            f64::NAN
+        } else {
+            p.zero + p.scale * stored
+        }
+    };
+    let mut rounded = false;
+    for y in 0..p.height {
+        let row = source_row::<N>(p, y)?;
+        let narrowed = &carrier[y * p.width..(y + 1) * p.width];
+        // Whole rows without an early exit, so the comparison vectorizes.
+        rounded = row.iter().zip(narrowed).fold(false, |any, (b, &c)| {
+            let exact = physical(b);
+            any | ((f64::from(c) != exact) & !(exact.is_nan() & c.is_nan()))
+        });
+        if rounded {
+            break;
+        }
+    }
+    if !rounded {
+        return Ok(Vec::new());
+    }
     let mut out = Vec::with_capacity(p.width * p.height);
     for y in 0..p.height {
-        out.extend(source_row::<N>(p, y)?.iter().map(|b| {
-            let stored = conv(*b);
-            if p.blank == Some(stored) {
-                f64::NAN
-            } else {
-                p.zero + p.scale * stored
-            }
-        }));
+        out.extend(source_row::<N>(p, y)?.iter().map(physical));
     }
     Ok(out)
+}
+
+/// `zero` as an integer when BSCALE is 1 and BZERO an integer small enough
+/// that every 8- or 16-bit sample plus BZERO is exact in float32: the
+/// unsigned convention of FITS (BZERO 32768, or -128 for signed bytes).
+#[allow(clippy::float_cmp, clippy::cast_possible_truncation)]
+fn small_integer_offset(scale: f64, zero: f64) -> Option<i32> {
+    (scale == 1.0 && zero.abs() <= f64::from(1 << 23) && zero.fract() == 0.0).then_some(zero as i32)
 }
 
 /// Decode the first primary/IMAGE FITS HDU with at least two axes.
@@ -776,7 +804,17 @@ fn decode_image_hdu(image: &ImageHdu<'_>) -> Result<ScientificParsed, DecodeErro
         // single-rounded either way; i64 keeps its f64 hop).
         #[allow(clippy::float_cmp)] // exact header values, not computed ones
         let identity = scale == 1.0 && zero == 0.0 && blank.is_none();
+        // No BLANK and an integer offset: one integer addition per sample.
+        let offset = small_integer_offset(scale, zero).filter(|_| blank.is_none());
         match (bitpix_i, identity) {
+            (8, false) if let Some(offset) = offset => {
+                fill_rows::<1>(&params, &mut out, |b| (i32::from(b[0]) + offset) as f32)?;
+            }
+            (16, false) if let Some(offset) = offset => {
+                fill_rows::<2>(&params, &mut out, |b| {
+                    (i32::from(i16::from_be_bytes(b)) + offset) as f32
+                })?;
+            }
             (8, true) => fill_rows::<1>(&params, &mut out, |b| f32::from(b[0]))?,
             (16, true) => {
                 fill_rows::<2>(&params, &mut out, |b| f32::from(i16::from_be_bytes(b)))?;
@@ -803,8 +841,7 @@ fn decode_image_hdu(image: &ImageHdu<'_>) -> Result<ScientificParsed, DecodeErro
         }
     }
     // Samples float32 cannot hold exactly (64-bit and large 32-bit integers,
-    // doubles, scaled values) are kept at full precision for readouts; the
-    // conversion to DecodedArray drops the copy when nothing was rounded.
+    // doubles, scaled values) are kept at full precision for readouts.
     #[allow(clippy::float_cmp)] // exact header values, not computed ones
     let identity = scale == 1.0 && zero == 0.0;
     let params = RowParams {
@@ -818,12 +855,13 @@ fn decode_image_hdu(image: &ImageHdu<'_>) -> Result<ScientificParsed, DecodeErro
     };
     let exact = match bitpix_i {
         8 | 16 | -32 if identity => Vec::new(),
-        8 => exact_rows::<1>(&params, |b| f64::from(b[0]))?,
-        16 => exact_rows::<2>(&params, |b| f64::from(i16::from_be_bytes(b)))?,
-        32 => exact_rows::<4>(&params, |b| f64::from(i32::from_be_bytes(b)))?,
-        64 => exact_rows::<8>(&params, |b| i64::from_be_bytes(b) as f64)?,
-        -32 => exact_rows::<4>(&params, |b| f64::from(f32::from_be_bytes(b)))?,
-        _ => exact_rows::<8>(&params, f64::from_be_bytes)?,
+        8 | 16 if small_integer_offset(scale, zero).is_some() => Vec::new(),
+        8 => exact_rows::<1>(&params, &out, |b| f64::from(b[0]))?,
+        16 => exact_rows::<2>(&params, &out, |b| f64::from(i16::from_be_bytes(b)))?,
+        32 => exact_rows::<4>(&params, &out, |b| f64::from(i32::from_be_bytes(b)))?,
+        64 => exact_rows::<8>(&params, &out, |b| i64::from_be_bytes(b) as f64)?,
+        -32 => exact_rows::<4>(&params, &out, |b| f64::from(f32::from_be_bytes(b)))?,
+        _ => exact_rows::<8>(&params, &out, f64::from_be_bytes)?,
     };
 
     let cube = axes.iter().skip(2).any(|&s| s > 1.0);
@@ -993,6 +1031,78 @@ mod tests {
             }
         }
         out
+    }
+
+    // The f64 copy exists exactly when float32 rounds a sample, and holds the
+    // physical values; the unsigned convention never needs it.
+    #[test]
+    fn exact_copy_only_when_float32_rounds() {
+        let (w, h) = (37, 11);
+        for bitpix in [8i32, 16, 32, 64, -32, -64] {
+            let bpv = (bitpix.unsigned_abs() / 8) as usize;
+            let random = noise(w * h * bpv);
+            // Small integers in the wide types, so some files need no copy.
+            let small: Vec<u8> = (0..w * h)
+                .flat_map(|i| {
+                    let v = i as i64 * 7 - 900;
+                    match bitpix {
+                        8 => vec![v as u8],
+                        16 => (v as i16).to_be_bytes().to_vec(),
+                        32 => (v as i32).to_be_bytes().to_vec(),
+                        64 => v.to_be_bytes().to_vec(),
+                        -32 => (v as f32).to_be_bytes().to_vec(),
+                        _ => (v as f64).to_be_bytes().to_vec(),
+                    }
+                })
+                .collect();
+            for payload in [&random, &small] {
+                for (scale, zero, blank) in [
+                    (1.0, 0.0, None),
+                    (1.0, 32768.0, None),
+                    (1.0, -128.0, None),
+                    (1.0, 2147483648.0, None),
+                    (1.0, 8388608.0, None),
+                    (1.0, 8388609.0, None),
+                    (1.0, 0.5, None),
+                    (0.1, 3.0, None),
+                    (1.0, 32768.0, Some(-900.0)),
+                    (0.1, 3.0, Some(124.0)),
+                ] {
+                    let mut cards = vec![
+                        format!("BSCALE  = {scale:>20}"),
+                        format!("BZERO   = {zero:>20}"),
+                    ];
+                    if let Some(b) = blank {
+                        cards.push(format!("BLANK   = {b:>20}"));
+                    }
+                    let cards: Vec<&str> = cards.iter().map(String::as_str).collect();
+                    let file = build(bitpix, w, h, &cards, payload);
+                    let parsed = decode_fits_impl(&file).unwrap();
+                    let context = format!("bitpix {bitpix} scale {scale} zero {zero} {blank:?}");
+                    let expected = oracle(&file, i64::from(bitpix), w, h, scale, zero, blank);
+                    assert!(same_samples(&parsed.data, &expected), "{context}");
+                    let full: Vec<f64> = (0..w * h)
+                        .map(|i| {
+                            let at = 2880 + ((h - 1 - i / w) * w + i % w) * bpv;
+                            let stored = read_stored(&file, at, i64::from(bitpix)).unwrap();
+                            if blank == Some(stored) {
+                                f64::NAN
+                            } else {
+                                zero + scale * stored
+                            }
+                        })
+                        .collect();
+                    let kept = crate::exact_if_rounded(full, &parsed.data);
+                    assert_eq!(kept.len(), parsed.exact.len(), "{context}");
+                    assert!(
+                        kept.iter()
+                            .zip(&parsed.exact)
+                            .all(|(a, b)| a == b || (a.is_nan() && b.is_nan())),
+                        "{context}"
+                    );
+                }
+            }
+        }
     }
 
     fn scientific_sample(name: &str) -> Vec<u8> {
