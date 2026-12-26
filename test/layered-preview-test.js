@@ -32,12 +32,12 @@ function asArrayBuffer(bytes) {
  * (flag 0) is the interleaved pixels, an LZF tile (flag 1) compresses the
  * byte planes (here as LZF literal runs).
  */
-function kraPaintDevice(pixelSize, pixels, lzf = false) {
+function kraPaintDevice(pixelSize, pixels, lzf = false, tileX = 0) {
 	const pixelCount = 64 * 64;
 	const tile = new Uint8Array(pixelCount * pixelSize);
 	if (!lzf) {
 		tile.set(pixels);
-		const header = Buffer.from(`VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE ${pixelSize}\nDATA 1\n0,0,LZF,${tile.length + 1}\n`);
+		const header = Buffer.from(`VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE ${pixelSize}\nDATA 1\n${tileX},0,LZF,${tile.length + 1}\n`);
 		return Buffer.concat([header, Buffer.from([0]), Buffer.from(tile)]);
 	}
 	for (let source = 0; source < pixels.length; source++) {
@@ -47,7 +47,7 @@ function kraPaintDevice(pixelSize, pixels, lzf = false) {
 	const runs = [];
 	for (let at = 0; at < tile.length; at += 32) { const run = tile.subarray(at, Math.min(tile.length, at + 32)); runs.push(Buffer.from([run.length - 1]), Buffer.from(run)); }
 	const body = Buffer.concat(runs);
-	const header = Buffer.from(`VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE ${pixelSize}\nDATA 1\n0,0,LZF,${body.length + 1}\n`);
+	const header = Buffer.from(`VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE ${pixelSize}\nDATA 1\n${tileX},0,LZF,${body.length + 1}\n`);
 	return Buffer.concat([header, Buffer.from([1]), body]);
 }
 
@@ -238,20 +238,34 @@ async function main() {
 	const kraWithPaint = zipSync({
 		'mimetype': strToU8('application/x-krita'),
 		'mergedimage.png': png,
-		'maindoc.xml': strToU8('<DOC><IMAGE name="Paint Test" colorspacename="RGBA" width="2" height="1"><layers><layer name="Pixels" nodetype="paintlayer" filename="layer2" x="3" y="-2" opacity="255" visible="1" compositeop="multiply"><masks><mask name="Mask" nodetype="transparencymask" filename="mask3" x="1" y="2" visible="1"/></masks></layer></layers></IMAGE></DOC>'),
+		'maindoc.xml': strToU8('<DOC><IMAGE name="Paint Test" colorspacename="RGBA" width="2" height="1"><layers><layer name="Pixels" nodetype="paintlayer" filename="layer2" x="1" y="0" opacity="255" visible="1" compositeop="multiply"><masks><mask name="Mask" nodetype="transparencymask" filename="mask3" x="-1" y="0" visible="1"/></masks></layer></layers></IMAGE></DOC>'),
 		'Paint Test/layers/layer2': kraPaintDevice(4, [0, 0, 255, 255, 0, 255, 0, 255]),
 		'Paint Test/layers/layer2.defaultpixel': Uint8Array.from([0, 0, 0, 0]),
-		'Paint Test/layers/mask3.pixelselection': kraPaintDevice(1, [255, 0]),
+		'Paint Test/layers/mask3.pixelselection': kraPaintDevice(1, [0, 255]),
 		'Paint Test/layers/mask3.pixelselection.defaultpixel': Uint8Array.from([0]),
 	});
 	const paintedKra = decodeLayeredPreview('kra', asArrayBuffer(kraWithPaint));
 	assert.strictEqual(paintedKra.layerAssets.length, 1);
 	assert.strictEqual(paintedKra.layerAssets[0].blendMode, 'multiply');
-	assert.deepStrictEqual([paintedKra.document.root[0].left, paintedKra.document.root[0].top], [3, -2]);
+	assert.deepStrictEqual([paintedKra.document.root[0].left, paintedKra.document.root[0].top], [1, 0]);
 	assert.deepStrictEqual([paintedKra.layerAssets[0].x, paintedKra.layerAssets[0].y], [0, 0]);
-	assert.deepStrictEqual(Array.from(paintedKra.layerAssets[0].data.slice(0, 8)), [255, 0, 0, 255, 0, 255, 0, 255]);
+	// Tiles count from the layer's and the mask's own position (KisPaintDevice
+	// x/y): one pixel to the right for the layer, one to the left for the mask.
+	assert.deepStrictEqual(Array.from(paintedKra.layerAssets[0].data.slice(0, 8)), [0, 0, 0, 0, 255, 0, 0, 255]);
 	assert.deepStrictEqual([paintedKra.layerAssets[0].rasterMask.x, paintedKra.layerAssets[0].rasterMask.y], [0, 0]);
 	assert.deepStrictEqual(Array.from(paintedKra.layerAssets[0].rasterMask.data.slice(0, 2)), [255, 0]);
+	const kraMoved = (x, tileX) => decodeLayeredPreview('kra', asArrayBuffer(zipSync({
+		'mimetype': strToU8('application/x-krita'),
+		'mergedimage.png': png,
+		'maindoc.xml': strToU8(`<DOC><IMAGE name="Moved" colorspacename="RGBA" width="2" height="1"><layers><layer name="Group" nodetype="grouplayer" opacity="255" visible="1"><layers><layer name="Hue" nodetype="adjustmentlayer" filename="hue" filtername="hsvadjustment" x="${x}" y="0" visible="1" opacity="255"/><layer name="Pixels" nodetype="paintlayer" filename="paint" x="${x}" y="0" opacity="255" visible="1"><masks><mask name="Mask" nodetype="transparencymask" filename="mask" x="${x}" y="0" visible="1"/><mask name="Levels" nodetype="filtermask" filename="levels" filtername="levels" x="${x}" y="0" visible="1"/></masks></layer></layers><masks><mask name="Group mask" nodetype="transparencymask" filename="mask" x="${x}" y="0" visible="1"/></masks></layer></layers></IMAGE></DOC>`),
+		'Moved/layers/paint': kraPaintDevice(4, [0, 0, 255, 255, 0, 255, 0, 255], false, tileX),
+		'Moved/layers/hue.filterconfig': strToU8('<params version="1"><param name="h">45</param></params>'),
+		'Moved/layers/levels.filterconfig': strToU8('<params version="2"><param name="lightness">0.1;0.9;1.2;0;1</param></params>'),
+		...Object.fromEntries(['mask', 'hue', 'levels'].map(name => [`Moved/layers/${name}.pixelselection`, kraPaintDevice(1, [255, 7], false, tileX)])),
+	}))).layerAssets;
+	const inPlace = kraMoved(0, 0);
+	assert.deepStrictEqual(inPlace.map(asset => [asset.name, Array.from(asset.rasterMask.data)]), ['Group', 'Hue', 'Levels', 'Pixels'].map(name => [name, [255, 7]]));
+	assert.deepStrictEqual(kraMoved(64, -64), inPlace, 'moving every device and its tiles in opposite directions changes nothing');
 	// Krita names difference "diff" and stores inherit alpha as a disabled alpha
 	// flag in channelflags (BGRA order, alpha last).
 	const kraKritaIds = (xmlLayers) => decodeLayeredPreview('kra', asArrayBuffer(zipSync({
