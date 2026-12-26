@@ -1427,9 +1427,9 @@ export async function decodeCompleteTiffStrips(buffer: ArrayBuffer, metadata: Ui
  * straight out of the file when it is stored contiguous and uncompressed, or
  * packed into ranges for the strip pool. The ordinary page decode hands the
  * decode worker a copy of the whole file, which WebAssembly copies again into
- * memory that never shrinks, for every page the viewer steps to. Null when the
- * page has no strip plan or the pool would not pay; the caller then decodes it
- * the ordinary way.
+ * memory that never shrinks, for every page the viewer steps to. A page too
+ * small to split goes to one pool worker whole. Null when the page has no strip
+ * plan; the caller then decodes it the ordinary way.
  */
 export async function decodeTiffPageStrips(buffer: ArrayBuffer, metadata: Uint8Array, wasm: any, pageIndex: number) {
 	if (typeof wasm?.tiff_float_strip_plan_page !== 'function' || typeof wasm.tiff_strip_metadata_page !== 'function') { return null; }
@@ -1443,8 +1443,17 @@ export async function decodeTiffPageStrips(buffer: ArrayBuffer, metadata: Uint8A
 		if (native) { return native; }
 		let encoded = 0;
 		for (const count of plan.counts as Float64Array) { encoded += count; }
-		if (!shouldUseParallelTiffPlan(plan, encoded)) { return null; }
-		return await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started, undefined, undefined, pageIndex);
+		if (shouldUseParallelTiffPlan(plan, encoded)) {
+			return await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started, undefined, undefined, pageIndex);
+		}
+		// A strip outside the file would be decoded from zeros; the ordinary
+		// decode reports it.
+		const { offsets, counts }: { offsets: Float64Array, counts: Float64Array } = plan;
+		if (offsets.some((offset, i) => offset + counts[i] > buffer.byteLength)) { return null; }
+		const decoded = await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started, undefined, undefined, pageIndex, 1);
+		// Such a page has always had its range computed by the viewer, which
+		// leaves alpha out; the workers' range covers every channel.
+		return decoded && { ...decoded, min: NaN, max: NaN };
 	} finally { plan.free(); }
 }
 
@@ -1474,11 +1483,11 @@ export async function tryStripParallelDecode(
 async function decodeStripPlan(
 	bytes: Uint8Array, metadata: Uint8Array, wasm: any, plan: any, planStart: number,
 	stream?: TiffImageStream, onDispatched?: () => void, pageIndex = 0,
+	desiredWorkers = parallelTiffWorkerCount(plan),
 ): Promise<StripParallelResult | null> {
 	const stripCount: number = plan.strip_count;
 	const width: number = plan.width;
 	const height: number = plan.height;
-	const desiredWorkers = parallelTiffWorkerCount(plan);
 
 	const activePool = await tiffPool(plan.compression, desiredWorkers);
 	if (!activePool) { return null; }

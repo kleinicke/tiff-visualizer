@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { deflateSync } from 'node:zlib';
 
 const WIDTH = 256, HEIGHT = 256, PAGES = 6, ROWS_PER_STRIP = 32;
 /** Pages of the stack that is large enough to open by ranges (over 8 MiB). */
@@ -38,6 +39,35 @@ function stack(damaged = -1, WIDTH = 256, HEIGHT = 256): Uint8Array {
     }
   }
   return bytes;
+}
+
+/** The first `stack()` with every strip Deflate-compressed, packed page by page. */
+function deflateStack(): Uint8Array {
+  const raw = Buffer.from(stack());
+  const strips = HEIGHT / ROWS_PER_STRIP, ifdBytes = 2 + 10 * 12 + 4;
+  const parts: Buffer[] = [raw.subarray(0, 8)];
+  let at = 8;
+  for (let page = 0, ifd = 8; page < PAGES; page++) {
+    const head = Buffer.from(raw.subarray(ifd, ifd + ifdBytes + strips * 8));
+    const next = raw.readUInt32LE(ifd + ifdBytes - 4);
+    const data = Array.from({ length: strips }, (_, s) => {
+      const offset = raw.readUInt32LE(ifd + ifdBytes + s * 4);
+      return deflateSync(raw.subarray(offset, offset + WIDTH * ROWS_PER_STRIP * 2));
+    });
+    head.writeUInt16LE(8, 2 + 3 * 12 + 8); // Compression: Deflate
+    head.writeUInt32LE(at + ifdBytes, 2 + 5 * 12 + 8);
+    head.writeUInt32LE(at + ifdBytes + strips * 4, 2 + 8 * 12 + 8);
+    let offset = at + head.length;
+    data.forEach((strip, s) => {
+      head.writeUInt32LE(offset, ifdBytes + s * 4);
+      head.writeUInt32LE(strip.length, ifdBytes + strips * 4 + s * 4);
+      offset += strip.length;
+    });
+    head.writeUInt32LE(next ? offset : 0, ifdBytes - 4);
+    parts.push(head, ...data);
+    at = offset; ifd = next;
+  }
+  return Buffer.concat(parts);
 }
 
 async function pixel(page: Page, x: number, y: number) {
@@ -112,6 +142,28 @@ test('a released multi-page stack reads later pages by byte range', async ({ pag
   await page.keyboard.press('BracketLeft');
   await expect.poll(() => pixel(page, 5, 9)).toEqual([(PAGES - 2) * 1000 + ((9 * 7 + 5) & 255)]);
   // After the first page the stack keeps only its directory: no step reads the whole file.
+  const reads: number[] = await page.evaluate(() => (window as any).__reads);
+  expect(reads.length).toBeGreaterThan(0);
+  expect(Math.max(...reads)).toBeLessThan(file.length / 2);
+});
+
+// Pages too small for the parallel decoder used to fetch the whole file again
+// and send a copy of it to the decode worker, on every step.
+test('a released stack of small compressed pages reads later pages by byte range', async ({ page }) => {
+  await captureMessages(page);
+  await page.goto('/');
+  const file = deflateStack();
+  await page.locator('#web-file-input').setInputFiles({ name: 'stack.tif', mimeType: 'image/tiff', buffer: Buffer.from(file) });
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  await expect.poll(() => pixel(page, 3, 2)).toEqual([(2 * 7 + 3) & 255]);
+  await page.evaluate(() => { (window as any).__reads = []; });
+  for (let index = 1; index < PAGES; index++) {
+    await page.keyboard.press('BracketRight');
+    await expect.poll(() => pixel(page, 5, 9)).toEqual([index * 1000 + ((9 * 7 + 5) & 255)]);
+    expect(await pixel(page, WIDTH - 1, HEIGHT - 1)).toEqual([index * 1000 + (((HEIGHT - 1) * 7 + WIDTH - 1) & 255)]);
+  }
+  await page.keyboard.press('BracketLeft');
+  await expect.poll(() => pixel(page, 5, 9)).toEqual([(PAGES - 2) * 1000 + ((9 * 7 + 5) & 255)]);
   const reads: number[] = await page.evaluate(() => (window as any).__reads);
   expect(reads.length).toBeGreaterThan(0);
   expect(Math.max(...reads)).toBeLessThan(file.length / 2);

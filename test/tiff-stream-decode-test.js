@@ -182,6 +182,8 @@ async function main() {
 				const decoded = await decodeTiffPageStrips(file.slice().buffer, metadataBytes, wasm, page);
 				if (!decoded) continue;
 				pagesFromStrips++;
+				// A page decoded by one worker leaves its range to the viewer.
+				if (decoded.workers === 1) { assert.ok(Number.isNaN(decoded.min) && Number.isNaN(decoded.max), `${name}: page ${page} range`); }
 				const whole = wasm.decode_tiff_page(file, page);
 				assert.equal(decoded.pageIndex ?? page, page, `${name}: page ${page} index`);
 				assert.equal(decoded.pageCount, wasm.tiff_page_count(file), `${name}: page ${page} count`);
