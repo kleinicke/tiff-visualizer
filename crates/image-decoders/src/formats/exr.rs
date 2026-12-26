@@ -2120,13 +2120,12 @@ mod tests {
             assert_eq!(shown, expected.split_whitespace().collect::<Vec<_>>());
             // The rest stays in the selector: every channel is in some group.
             let groups = exr_channel_groups(&names);
-            for index in 0..names.len() {
+            for (index, name) in names.iter().enumerate() {
                 assert!(
                     groups
                         .iter()
                         .any(|group| group.selection.source_indices.contains(&Some(index))),
-                    "{} is offered",
-                    names[index]
+                    "{name} is offered"
                 );
             }
         }
