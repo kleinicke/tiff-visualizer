@@ -1,12 +1,6 @@
 import * as vscode from 'vscode';
+import { nextNanColor, type NanColorName } from '../../media/modules/nan-color';
 import type { ImageStats } from './appStateManager';
-
-/**
- * How a pixel with no value is drawn. The webview's `nan-color.ts` resolves
- * these names to actual colours; this side only cycles between them.
- */
-export type NanColorName = 'black' | 'fuchsia' | 'transparent';
-const NAN_COLOR_CYCLE: readonly NanColorName[] = ['black', 'fuchsia', 'transparent'];
 
 export class ImageSettingsManager {
 	private readonly _onDidChangeSettings = new vscode.EventEmitter<void>();
@@ -45,7 +39,7 @@ export class ImageSettingsManager {
 	 * and exports as a hole, which is what GDAL and QGIS do with nodata.
 	 */
 	public toggleNanColor(): void {
-		this._nanColor = NAN_COLOR_CYCLE[(NAN_COLOR_CYCLE.indexOf(this._nanColor) + 1) % NAN_COLOR_CYCLE.length];
+		this._nanColor = nextNanColor(this._nanColor);
 		this._fireSettingsChanged();
 	}
 

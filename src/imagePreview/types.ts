@@ -62,7 +62,6 @@ export interface IImagePreview extends IViewerCommandTarget {
 	setImageSize(size: string): void;
 	getImageSize(): string | undefined;
 	setImageZoom(zoom: any): void;
-	readonly isTiff: boolean;
 	zoomIn(): void;
 	zoomOut(): void;
 	copyImage(): void;

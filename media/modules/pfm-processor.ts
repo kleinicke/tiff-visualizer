@@ -325,22 +325,6 @@ export class PfmProcessor {
         return this._toImageDataFloat(data, width, height, channels, renderOptions);
     }
 
-    /**
-     * Update settings and trigger re-render
-     * @param settings - New settings
-     */
-    updateSettings(settings: ImageSettings): void {
-        this.settingsManager.updateSettings(settings);
-        // Invalidate cached stats when settings change (especially for auto-normalize)
-        if (settings.normalization?.autoNormalize !== this.settingsManager.settings.normalization?.autoNormalize) {
-            this._cachedStats = undefined;
-        }
-        // Post message to trigger re-render in main code
-        if (this.vscode) {
-            this.vscode.postMessage({ type: 'settings-updated' });
-        }
-    }
-
     _flipImageVertically(data: Float32Array, width: number, height: number, channels: number = 1): Float32Array {
         const flipped = new Float32Array(data.length);
         for (let y = 0; y < height; y++) {

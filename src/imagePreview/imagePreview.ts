@@ -3,7 +3,7 @@ import { needsDisplayRange, numpyRangeModes } from '../../shared/display-setting
 import type { AutomationArguments, AutomationOperation, HostToViewerMessage } from '../../shared/viewer-protocol';
 import type { ChannelDefaults } from '../../shared/viewer-settings';
 import * as vscode from 'vscode';
-import type { NanColorName } from './imageSettings';
+import type { NanColorName } from '../../media/modules/nan-color';
 import { Utils } from 'vscode-uri';
 import { BinarySizeStatusBarEntry } from '../binarySizeStatusBarEntry';
 import { MediaPreview, PreviewState } from '../mediaPreview';
@@ -19,7 +19,7 @@ import { ColorPickerModeStatusBarEntry } from './colorPickerModeStatusBarEntry';
 import { MessageRouter } from './messageHandlers';
 import type { IImagePreviewManager, LayerExportFormat, LayerExportOption, LayerExportResult } from './types';
 import type { ImageFormatType, ImageSettings } from './appStateManager';
-import type { DatasetManifest, DatasetPlane, DatasetSeries, WebviewDatasetManifest } from './datasetTypes';
+import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfPage, withPlaneSources, type DatasetManifest, type DatasetPlane } from '../../shared/dataset';
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
 import { isNpyStack, NPY_RANGE_MIN_BYTES } from '../../media/modules/npy-header';
 import { processorModulesFor, resolveFormat } from '../../media/modules/format-registry';
@@ -103,7 +103,6 @@ export class ImagePreview extends MediaPreview {
 
 	private _imageSize: string | undefined;
 	private _imageZoom: Scale | undefined;
-	private _isTiff: boolean = false;
 	private _currentFormat: import('./appStateManager').ImageFormatType | undefined;
 
 	// Image collection management
@@ -556,10 +555,6 @@ export class ImagePreview extends MediaPreview {
 		return this._currentFormat;
 	}
 
-	public get isTiff(): boolean {
-		return this._isTiff;
-	}
-
 	public getNormalizationStatusBarEntry(): NormalizationStatusBarEntry {
 		return this._normalizationStatusBarEntry;
 	}
@@ -707,16 +702,8 @@ export class ImagePreview extends MediaPreview {
 
 	public sendDatasetManifest(): void {
 		if (!this._datasetManifest) { return; }
-		const manifest: WebviewDatasetManifest = {
-			...this._datasetManifest,
-			series: this._datasetManifest.series.map(series => ({
-				...series,
-				planes: series.planes.map(plane => {
-					const resource = vscode.Uri.parse(plane.resourceUri);
-					return { ...plane, src: this._webviewEditor.webview.asWebviewUri(resource).toString() };
-				}),
-			})),
-		};
+		const manifest = withPlaneSources(this._datasetManifest, resourceUri =>
+			this._webviewEditor.webview.asWebviewUri(vscode.Uri.parse(resourceUri)).toString());
 		this.postViewerMessage({
 			type: 'setDataset',
 			manifest,
@@ -727,45 +714,10 @@ export class ImagePreview extends MediaPreview {
 
 	/** Promote a directly opened multi-frame DICOM object to the shared dataset UI. */
 	public registerDicomFrames(frameCount: number, frameLabelsValue?: unknown): void {
-		const frames = Math.max(1, Math.trunc(frameCount));
-		if (this._datasetManifest || frames <= 1) { return; }
+		if (this._datasetManifest) { return; }
 		const resource = this.getCurrentImage();
-		const frameLabels = Array.isArray(frameLabelsValue) && frameLabelsValue.length === frames
-			? frameLabelsValue.map(value => String(value || '').trim())
-			: [];
-		const groupedFrames = new Map<string, number[]>();
-		for (let frameIndex = 0; frameIndex < frames; frameIndex++) {
-			const label = frameLabels[frameIndex] || '';
-			if (!label) { continue; }
-			const group = groupedFrames.get(label) || [];
-			group.push(frameIndex);
-			groupedFrames.set(label, group);
-		}
-		const hasFrameGroups = groupedFrames.size > 1
-			&& [...groupedFrames.values()].reduce((sum, group) => sum + group.length, 0) === frames;
-		const series: DatasetSeries[] = hasFrameGroups
-			? [...groupedFrames.entries()].map(([label, indices], seriesIndex) => ({
-				id: `dicom-frame-group-${seriesIndex}`,
-				label,
-				axes: [{ key: 'frame', label: 'Frame', size: indices.length }],
-				planes: indices.map((frameIndex, localFrameIndex) => ({
-					coordinates: { frame: localFrameIndex },
-					resourceUri: resource.toString(),
-					format: 'dicom' as const,
-					frameIndex,
-				})),
-			}))
-			: [{
-				id: 'dicom-multiframe',
-				label: 'Multi-frame image',
-				axes: [{ key: 'frame', label: 'Frame', size: frames }],
-				planes: Array.from({ length: frames }, (_, frameIndex) => ({
-					coordinates: { frame: frameIndex },
-					resourceUri: resource.toString(),
-					format: 'dicom' as const,
-					frameIndex,
-				})),
-			}];
+		const series = dicomFrameSeries(resource.toString(), frameCount, frameLabelsValue);
+		if (!series) { return; }
 		this.setDatasetManifest({
 			id: `dicom-frames-${resource.toString()}`,
 			kind: 'dicom',
@@ -779,18 +731,12 @@ export class ImagePreview extends MediaPreview {
 	public navigateDataset(seriesIndex: number, coordinates: Record<string, number>): void {
 		const manifest = this._datasetManifest;
 		if (!manifest) { return; }
-		const safeSeriesIndex = Math.max(0, Math.min(manifest.series.length - 1, Math.trunc(seriesIndex)));
-		const series = manifest.series[safeSeriesIndex];
-		const safeCoordinates: Record<string, number> = {};
-		for (const axis of series.axes) {
-			safeCoordinates[axis.key] = Math.max(0, Math.min(axis.size - 1, Math.trunc(coordinates[axis.key] || 0)));
-		}
-		const plane = series.planes.find(candidate =>
-			series.axes.every(axis => (candidate.coordinates[axis.key] || 0) === safeCoordinates[axis.key]));
-		if (!plane) {
+		const found = findDatasetPlane(manifest, seriesIndex, coordinates);
+		if (!found) {
 			vscode.window.showWarningMessage('No image plane is available at that dataset position.');
 			return;
 		}
+		const { plane, series, seriesIndex: safeSeriesIndex, coordinates: safeCoordinates } = found;
 		const previous = safeSeriesIndex === this._datasetSeriesIndex ? this._datasetCoordinates : undefined;
 		this._datasetSeriesIndex = safeSeriesIndex;
 		this._datasetCoordinates = safeCoordinates;
@@ -802,8 +748,7 @@ export class ImagePreview extends MediaPreview {
 		if (axis && previous) {
 			const step = Math.sign(safeCoordinates[axis.key] - (previous[axis.key] ?? 0));
 			const wanted = { ...safeCoordinates, [axis.key]: safeCoordinates[axis.key] + step };
-			const next = series.planes.find(candidate =>
-				series.axes.every(a => (candidate.coordinates[a.key] || 0) === wanted[a.key]));
+			const next = planeAt(series, wanted);
 			if (next && next.resourceUri !== plane.resourceUri) {
 				const resource = vscode.Uri.parse(next.resourceUri);
 				this.offerPrefetchOf(resource, this._webviewEditor.webview.asWebviewUri(resource).toString(), this._switchGeneration);
@@ -857,56 +802,32 @@ export class ImagePreview extends MediaPreview {
 			? description.series
 			: Array.isArray(description.planes) ? [description] : [];
 		if (seriesDescriptions.length === 0) { return; }
-		const candidates: Array<{ series: any; seriesIndex: number; plane: any; resource: vscode.Uri | undefined }> = seriesDescriptions.flatMap((series: any, seriesIndex: number) =>
-			(series.planes || []).map((plane: any) => ({ series, seriesIndex, plane, resource: resolveFile(plane.fileName) })));
+		const planes: any[] = seriesDescriptions.flatMap((series: any) => series.planes || []);
+		const resources = new Map<any, vscode.Uri | undefined>(planes.map(plane => [plane, resolveFile(plane.fileName)]));
 		const availability = new Map<string, boolean>();
 		const uniqueResources = new Map<string, vscode.Uri>();
-		for (const candidate of candidates) {
-			if (candidate.resource) { uniqueResources.set(candidate.resource.toString(), candidate.resource); }
+		for (const resource of resources.values()) {
+			if (resource) { uniqueResources.set(resource.toString(), resource); }
 		}
 		await Promise.all([...uniqueResources.values()].map(async resource => {
 			try { await vscode.workspace.fs.stat(resource); availability.set(resource.toString(), true); }
 			catch { availability.set(resource.toString(), false); }
 		}));
-		const datasetSeries: DatasetSeries[] = seriesDescriptions.map((series: any, seriesIndex: number): DatasetSeries => {
-			const planes: DatasetPlane[] = candidates
-				.filter(candidate => candidate.seriesIndex === seriesIndex)
-				.flatMap(({ plane, resource }: any) => {
-					if (!resource || !availability.get(resource.toString())) { return []; }
-					return [{
-						coordinates: { c: Number(plane.c || 0), z: Number(plane.z || 0), t: Number(plane.t || 0) },
-						resourceUri: resource.toString(),
-						format: 'tiff' as const,
-						pageIndex: Number(plane.ifd || 0),
-					}];
-				});
-			return {
-				id: String(series.imageId || `Image:${seriesIndex}`),
-				label: String(series.imageName || `OME Image ${seriesIndex + 1}`),
-				axes: [
-					{ key: 'c', label: 'C', size: Math.max(1, Number(series.sizeC || 1)), valueLabels: Array.isArray(series.channelNames) ? series.channelNames : undefined },
-					{ key: 'z', label: 'Z', size: Math.max(1, Number(series.sizeZ || 1)) },
-					{ key: 't', label: 'T', size: Math.max(1, Number(series.sizeT || 1)) },
-				],
-				planes,
-			};
-		}).filter(series => series.planes.length > 0);
+		const datasetSeries = omeSeries(seriesDescriptions, plane => {
+			const resourceUri = resources.get(plane)?.toString();
+			return resourceUri && availability.get(resourceUri) ? resourceUri : undefined;
+		});
 		if (datasetSeries.length === 0) { return; }
 		const availablePlaneCount = datasetSeries.reduce((sum, series) => sum + series.planes.length, 0);
-		const missing = candidates.length - availablePlaneCount;
-		const currentPage = Number(description.currentPageIndex || 0);
-		let initialSeriesIndex = datasetSeries.findIndex(series => series.planes.some(plane =>
-			plane.resourceUri === currentResource.toString() && plane.pageIndex === currentPage));
-		if (initialSeriesIndex < 0) { initialSeriesIndex = 0; }
-		const currentPlane = datasetSeries[initialSeriesIndex].planes.find(plane =>
-			plane.resourceUri === currentResource.toString() && plane.pageIndex === currentPage) || datasetSeries[initialSeriesIndex].planes[0];
+		const missing = planes.length - availablePlaneCount;
+		const initial = positionOfPage(datasetSeries, currentResource.toString(), description.currentPageIndex);
 		const manifest: DatasetManifest = {
 			id: `ome-${description.uuid || seriesDescriptions[0]?.imageId || currentResource.toString()}`,
 			kind: 'ome-tiff',
 			label: description.imageName || seriesDescriptions[0]?.imageName || Utils.basename(baseDirectory),
 			series: datasetSeries,
-			initialSeriesIndex,
-			initialCoordinates: { ...currentPlane.coordinates },
+			initialSeriesIndex: initial.seriesIndex,
+			initialCoordinates: initial.coordinates,
 		};
 		if (generation !== this._switchGeneration) { return; }
 		this.setDatasetManifest(manifest);
@@ -1343,18 +1264,12 @@ export class ImagePreview extends MediaPreview {
 		const remoteTiffUrl = isTiff && /^(?:https?)$/.test(this.resource.scheme)
 			? this.resource.toString()
 			: undefined;
-		const isPpm = lower.endsWith('.ppm') || lower.endsWith('.pgm') || lower.endsWith('.pbm') || lower.endsWith('.pam');
-		const isPng = lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg');
 		const isPfm = lower.endsWith('.pfm');
 		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower);
 		const isExr = lower.endsWith('.exr');
 		const isHdr = lower.endsWith('.hdr');
-		const isTga = lower.endsWith('.tga');
-		const isWebImage = lower.endsWith('.webp') || lower.endsWith('.avif') || lower.endsWith('.bmp') || lower.endsWith('.ico');
-		const isJxl = lower.endsWith('.jxl');
 		const isScientificArray = /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|fz|dcm|dicom|nc|cdf|czi)$/.test(lower);
 		const isLayeredDocument = /\.(?:ora|kra|psd|psb|xcf|afphoto|af)$/.test(lower);
-		this._isTiff = isTiff || isPpm || isPng || isPfm || isNpy || isExr || isHdr || isTga || isWebImage || isJxl || isScientificArray || isLayeredDocument;
 		// A content-identified TIFF whose URL happens to end in .jpg must never
 		// take the browser's native-JPEG bootstrap. The TIFF hint has higher
 		// authority than the path throughout the complete startup pipeline.

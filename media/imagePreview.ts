@@ -2,7 +2,8 @@ import { encodeDepthPlane } from './modules/depth-plane.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
 import { takeViewerInbox } from '../shared/viewer-inbox';
-import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage, type FormatInfo, type DatasetManifest, type DatasetSeries, type DatasetAxis, type DatasetPlane } from '../shared/viewer-protocol';
+import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage, type FormatInfo } from '../shared/viewer-protocol';
+import type { DatasetManifest, ViewerDatasetPlane } from '../shared/dataset';
 import { ImageNavigation, type CachedImage } from './modules/image-navigation';
 import { installImageLoad, type ImageLoadResult, type LoadProcessor } from './modules/image-load';
 import { imageMeasurement, imageHistogram, imageLayer, type ActiveImage, type DecodedSnapshot } from './modules/active-image';
@@ -87,7 +88,7 @@ import type { LayerExportFormat } from './modules/layer-document-writers.js';
 import { LayeredPreviewProcessor } from './modules/layered-preview-processor.js';
 import { offerPrefetch, offerPushedSource, setPushedSourceChannel, startPrefetch } from './modules/pushed-source.js';
 import type { LayeredDocumentFormat } from './modules/layered-document.js';
-import { isTiffPath, layeredFormatOf, resolveFormat, undecodableImageMessage } from './modules/format-registry.js';
+import { isTiffPath, layeredFormatOf, POINT_CLOUD_FORMATS, resolveFormat, undecodableImageMessage } from './modules/format-registry.js';
 import { describeLoadError, emptyFileMessage } from './modules/load-error-message.js';
 import { PyramidScene } from './modules/pyramid-scene.js';
 import { TwoToneDownscale } from './modules/two-tone-downscale.js';
@@ -1895,7 +1896,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** The same for NetCDF's variable and dimension controls. */
 	let netcdfLoadInFlight = false;
 	let netcdfLoadPending = false;
-	let datasetManifest: DatasetManifest | null = null;
+	let datasetManifest: DatasetManifest<ViewerDatasetPlane> | null = null;
 	let datasetSeriesIndex = 0;
 	let datasetCoordinates: Record<string, number> = {};
 	let datasetLoading = false;
@@ -5607,8 +5608,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}));
 
 			// Open as Point Cloud — only when ply-visualizer is installed and format is supported
-			const plyFormats = ['tiff-float', 'tiff-int', 'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16', 'pfm', 'npy', 'npy-float', 'npy-uint', 'png'];
-			if (settingsManager.settings.plyVisualizerInstalled && currentFormatInfo && plyFormats.includes(currentFormatInfo.formatType ?? '')) {
+			if (settingsManager.settings.plyVisualizerInstalled && currentFormatInfo && POINT_CLOUD_FORMATS.includes(currentFormatInfo.formatType ?? '')) {
 				fileItems.push(createMenuItem('Open as Point Cloud', () => {
 					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.openAsPointCloud' });
 				}));

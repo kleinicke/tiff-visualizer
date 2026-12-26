@@ -1,6 +1,8 @@
 import { expandGlobPatternAsync as expandFilePattern, hasGlob, pathModuleFor, pathToUri, readDirPath, resolveWildcardDirsAsync, segmentToRegex, statPath } from '../util/globPaths';
 import { openSelectedDepth } from './pointCloud';
 import type { AutomationArguments, AutomationOperation } from '../../shared/viewer-protocol';
+import { COLORMAPS } from '../../media/modules/colormap-choices';
+import { allExtensions, isImageFileName } from '../../media/modules/format-registry';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { Utils } from 'vscode-uri';
@@ -10,7 +12,7 @@ import { SizeStatusBarEntry } from './sizeStatusBarEntry';
 import { ImagePreviewManager } from './imagePreviewManager';
 import { getOutputChannel } from '../extension';
 import { scanDicomFolder } from './dicomDataset';
-import type { DatasetManifest } from './datasetTypes';
+import type { DatasetManifest } from '../../shared/dataset';
 import { normalizeRemoteImageUrl } from '../util/remoteImageUrl';
 import { parseUserNumber, userNumberError } from './userNumber';
 import { normalizeUrlHistory, rememberUrl, UrlHistoryCursor } from '../util/urlHistory';
@@ -25,7 +27,6 @@ import {
 /** One wording for every command that needs an image tab in front. */
 const NO_ACTIVE_PREVIEW = 'No image is open in Scientific Image Visualizer. Open an image and run the command again.';
 
-const IMAGE_EXTENSIONS = ['tif', 'tiff', 'exr', 'pfm', 'npy', 'npz', 'nii', 'ppm', 'pgm', 'pbm', 'pam', 'png', 'jpg', 'jpeg', 'hdr', 'tga', 'webp', 'avif', 'bmp', 'ico', 'jxl', 'jxr', 'wdp', 'hdp', 'jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc', 'fits', 'fit', 'fts', 'fz', 'dcm', 'dicom', 'nc', 'nc4', 'cdf', 'czi', 'nd2', 'lif', 'sdt', 'ora', 'kra', 'psd', 'psb', 'xcf', 'afphoto', 'af'];
 const URL_HISTORY_STORAGE_KEY = 'tiffVisualizer.urlHistory';
 const URL_INPUT_CONTEXT = 'tiffVisualizer.urlInputActive';
 const URL_HISTORY_PREVIOUS_COMMAND = 'tiffVisualizer.urlHistoryPrevious';
@@ -120,10 +121,7 @@ function uriBasename(uri: vscode.Uri): string {
 
 /** True if the URI's extension is one of the supported image formats. */
 function isImageUri(uri: vscode.Uri): boolean {
-	const name = uriBasename(uri).toLowerCase();
-	if (name.endsWith('.nii.gz')) { return true; }
-	const ext = name.split('.').pop() ?? '';
-	return IMAGE_EXTENSIONS.includes(ext);
+	return isImageFileName(uriBasename(uri));
 }
 
 /**
@@ -835,7 +833,7 @@ export function registerImagePreviewCommands(
 				canSelectFolders: false,
 				canSelectMany: true,
 				openLabel: 'Add as layer(s)',
-				filters: { 'Images': [...IMAGE_EXTENSIONS, 'nii.gz'] },
+				filters: { 'Images': [...allExtensions(), 'nii.gz'] },
 			});
 			if (!picked || picked.length === 0) {
 				logCommand('addLayer', 'error', 'User cancelled');
@@ -1510,17 +1508,7 @@ export function registerImagePreviewCommands(
 		}
 
 		// Step 1: Select colormap
-		const colormapOptions = [
-			{ label: 'Viridis', description: 'Purple-blue-green-yellow perceptually uniform colormap', value: 'viridis' },
-			{ label: 'Plasma', description: 'Purple-pink-orange perceptually uniform colormap', value: 'plasma' },
-			{ label: 'Inferno', description: 'Black-purple-orange-yellow perceptually uniform colormap', value: 'inferno' },
-			{ label: 'Magma', description: 'Black-purple-pink-yellow perceptually uniform colormap', value: 'magma' },
-			{ label: 'Jet', description: 'Rainbow colormap (blue-cyan-green-yellow-red)', value: 'jet' },
-			{ label: 'Hot', description: 'Black-red-orange-yellow-white colormap', value: 'hot' },
-			{ label: 'Cool', description: 'Cyan-magenta colormap', value: 'cool' },
-			{ label: 'Turbo', description: 'Improved rainbow colormap', value: 'turbo' },
-			{ label: 'Gray', description: 'Grayscale colormap', value: 'gray' }
-		];
+		const colormapOptions = [...COLORMAPS];
 
 		const colormapPick = vscode.window.createQuickPick();
 		colormapPick.items = colormapOptions;
@@ -1692,15 +1680,7 @@ export function registerImagePreviewCommands(
 		// Pseudocolor a single-channel image: pick a colormap (or None to clear).
 		const colormapOptions = [
 			{ label: 'None', description: 'Show as grayscale (remove colormap)', value: 'none' },
-			{ label: 'Viridis', description: 'Purple-blue-green-yellow perceptually uniform colormap', value: 'viridis' },
-			{ label: 'Plasma', description: 'Purple-pink-orange perceptually uniform colormap', value: 'plasma' },
-			{ label: 'Inferno', description: 'Black-purple-orange-yellow perceptually uniform colormap', value: 'inferno' },
-			{ label: 'Magma', description: 'Black-purple-pink-yellow perceptually uniform colormap', value: 'magma' },
-			{ label: 'Jet', description: 'Rainbow colormap (blue-cyan-green-yellow-red)', value: 'jet' },
-			{ label: 'Hot', description: 'Black-red-orange-yellow-white colormap', value: 'hot' },
-			{ label: 'Cool', description: 'Cyan-magenta colormap', value: 'cool' },
-			{ label: 'Turbo', description: 'Improved rainbow colormap', value: 'turbo' },
-			{ label: 'Gray', description: 'Grayscale colormap', value: 'gray' }
+			...COLORMAPS
 		];
 
 		const selected = await vscode.window.showQuickPick(colormapOptions, {

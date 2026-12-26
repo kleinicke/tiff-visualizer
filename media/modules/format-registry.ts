@@ -112,6 +112,11 @@ export function allExtensions(): string[] {
 	return [...BY_EXTENSION.keys()].sort();
 }
 
+/** True for a file name some decoder claims. Extensionless names are not: they could be anything. */
+export function isImageFileName(name: string): boolean {
+	return name.toLowerCase().endsWith('.nii.gz') || BY_EXTENSION.has(extensionOf(name));
+}
+
 /** Extension of `path` without the dot, lower-cased; '' when there is none. */
 export function extensionOf(path: string): string {
 	// URI queries carry Git revisions (or URL tokens), never file extensions.
@@ -155,6 +160,12 @@ export function resolveFormat(path: string, formatHint?: string): FormatEntry | 
 	}
 	return BY_EXTENSION.get(extension) || null;
 }
+
+/** Formats whose decoded data can be opened as a point cloud, by settings key. */
+export const POINT_CLOUD_FORMATS: readonly string[] = [
+	'tiff-float', 'tiff-int', 'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
+	'pfm', 'npy', 'npy-float', 'npy-uint', 'png',
+];
 
 /**
  * What to tell the user when a file reached the browser's own image decoder

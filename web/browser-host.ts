@@ -1,5 +1,8 @@
 import { isNpyStack } from '../media/modules/npy-header.js';
-import { extensionOf, resolveFormat } from '../media/modules/format-registry.js';
+import { extensionOf, POINT_CLOUD_FORMATS, resolveFormat } from '../media/modules/format-registry.js';
+import { nextNanColor } from '../media/modules/nan-color.js';
+import { COLORMAPS } from '../media/modules/colormap-choices.js';
+import { withPlaneSources } from '../shared/dataset';
 import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
@@ -93,11 +96,7 @@ const STORAGE_SCROLL_TO_ZOOM = 'scientific-image-visualizer.scroll-to-zoom';
 const STORAGE_URL_HISTORY = 'scientific-image-visualizer.url-history';
 const POINT_CLOUD_URL = 'https://3d.f-kleinicke.de/';
 const POINT_CLOUD_ORIGIN = new URL(POINT_CLOUD_URL).origin;
-const POINT_CLOUD_FORMATS = new Set([
-  'tiff-float', 'tiff-int', 'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
-  'pfm', 'npy', 'npy-float', 'npy-uint', 'png',
-]);
-const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, NIfTI-1, PNG, JPEG, WebP, AVIF, HDR, JPEG XL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM/PGM/PBM, FITS, DICOM, classic NetCDF, CZI, ND2, LIF, SDT, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
+const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, NIfTI-1, PNG, JPEG, WebP, AVIF, HDR, JPEG XL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM/PGM/PBM/PAM, FITS, DICOM, NetCDF, CZI, ND2, LIF, SDT, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
 // The JetBrains host injects its session state into the page: each editor runs
 // on its own loopback origin, so localStorage would start empty every time.
 const ideInitialState: { document?: any; formats?: Record<string, ViewerSettings> } | null =
@@ -368,7 +367,7 @@ function syncStatusBar(): void {
   }
   if (layers) layers.setAttribute('aria-pressed', String(layersActive));
   if (pointCloud) {
-    pointCloud.hidden = !files[fileIndex] || !POINT_CLOUD_FORMATS.has(currentFormatInfo?.formatType || '');
+    pointCloud.hidden = !files[fileIndex] || !POINT_CLOUD_FORMATS.includes(currentFormatInfo?.formatType || '');
   }
   document.body.classList.toggle('web-image-zoomed', currentZoom !== 'fit');
   notifyEmbeddedImageHost();
@@ -376,7 +375,7 @@ function syncStatusBar(): void {
 
 async function openCurrentAsPointCloud(): Promise<void> {
   const entry = files[fileIndex];
-  if (!entry || !POINT_CLOUD_FORMATS.has(currentFormatInfo?.formatType || '')) {
+  if (!entry || !POINT_CLOUD_FORMATS.includes(currentFormatInfo?.formatType || '')) {
     showToast('This image format cannot be opened as a point cloud.');
     return;
   }
@@ -846,15 +845,7 @@ async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promis
     return true;
   }
   const urls = new Map(images.map(image => [image.resourceUri, URL.createObjectURL(image.file)]));
-  const dataset: BrowserDatasetManifest = {
-    id: manifest.id,
-    kind: 'dicom',
-    label: manifest.label,
-    series: manifest.series.map(series => ({
-      ...series,
-      planes: series.planes.map(plane => ({ ...plane, src: urls.get(plane.resourceUri)! })),
-    })),
-  };
+  const dataset = withPlaneSources(manifest, resourceUri => urls.get(resourceUri)!);
   const firstPlane = dataset.series[0].planes[0];
   const firstFile = images.find(image => image.resourceUri === firstPlane.resourceUri)!.file;
   files.push({
@@ -1281,8 +1272,7 @@ function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatI
   syncStatusBar();
 }
 
-/** The viewer's colormaps (media/modules/colormaps.ts), as the extension's picker lists them. */
-const COLORMAP_CHOICES = ['viridis', 'plasma', 'inferno', 'magma', 'jet', 'hot', 'cool', 'turbo', 'gray'];
+const COLORMAP_CHOICES = COLORMAPS.map(colormap => colormap.value);
 
 /** A typed colormap name, or null after saying why it cannot be used. An
  *  unknown name used to be stored as the active colormap and drew nothing. */
@@ -1341,12 +1331,7 @@ function executeCommand(command: string): void {
   } else if (command === 'tiffVisualizer.exportLayers') {
     sendToViewer({ type: 'getLayerExportCompatibility' });
   } else if (command === 'tiffVisualizer.toggleNanColor') {
-    // Same cycle as the extension: black, fuchsia, transparent. Kept as a
-    // literal list rather than importing the viewer's, since this host talks to
-    // the viewer only through settings messages.
-    const cycle = ['black', 'fuchsia', 'transparent'];
-    const index = cycle.indexOf(String(currentSettings.nanColor));
-    currentSettings.nanColor = cycle[(index + 1) % cycle.length];
+    currentSettings.nanColor = nextNanColor(currentSettings.nanColor);
     sendCurrentSettings('browser-nan-color');
   } else if (command === 'tiffVisualizer.toggleBarcodeScanning') {
     currentSettings.scanBarcodes = !currentSettings.scanBarcodes;
@@ -1552,6 +1537,32 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
         if (loadingLogArmed) appendLoadingLog(message.value);
       }
       break;
+    // Nothing to do here. Listed rather than defaulted, so that a message added
+    // to the protocol does not compile until this host has decided about it.
+    case 'ready':
+    case 'comparisonStateResponse':
+    case 'restorePeerImage':
+    case 'requestInitialLayers':
+    case 'measureCheckSidecar':
+    case 'depthPlaneResult':
+    case 'sourceRequest':
+    case 'rawRegionRequest':
+    case 'sourceRangeRequest':
+    case 'sourceRangeCancel':
+    case 'error':
+    case 'notifyRevert':
+    case 'reopen-as-text':
+    case 'show-loading':
+    case 'comparison-ready':
+    case 'histogramVisibilityChanged':
+    case 'histogramPositionChanged':
+    case 'histogramScaleModeChanged':
+    case 'measureVisibilityChanged':
+    case 'metadataVisibilityChanged':
+    case 'channelsVisibilityChanged':
+      break;
+    default:
+      message satisfies never;
   }
 }
 

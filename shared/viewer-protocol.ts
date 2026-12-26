@@ -1,13 +1,10 @@
+import type { DatasetManifest, ViewerDatasetPlane } from './dataset';
 import type { ImageSettings } from './viewer-settings';
 
 export type ZoomState = { scale: number | string; x?: number; y?: number; offsetX?: number; offsetY?: number };
 export type CopiedPosition = { relativeX: number; relativeY: number; sourceWidth: number; sourceHeight: number; scale: number | string };
 export type CollectionState = { totalImages: number; currentIndex: number; show: boolean; [key: string]: unknown };
 export type FormatInfo = { width?: number; height?: number; samplesPerPixel?: number; bitsPerSample?: number; sampleFormat?: number; formatType?: string; isInitialLoad?: boolean; [key: string]: unknown };
-export type DatasetPlane = { coordinates: Record<string, number>; resourceUri: string; src: string; format: 'dicom' | 'tiff'; pageIndex?: number; frameIndex?: number };
-export type DatasetAxis = { key: string; label: string; size: number; valueLabels?: string[] };
-export type DatasetSeries = { id: string; label: string; axes: DatasetAxis[]; planes: DatasetPlane[] };
-export type DatasetManifest = { id: string; kind: 'dicom' | 'ome-tiff'; label: string; series: DatasetSeries[] };
 
 type MessageMap<M> = { [K in keyof M]: { type: K } & M[K] }[keyof M];
 type Empty = Record<never, never>;
@@ -29,7 +26,7 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   pastePosition: { state?: CopiedPosition | null };
   updateSettings: { settings: ImageSettings; reason?: string; isInitialRender?: boolean };
   updateLoadStartTime: { timestamp: number }; updateImageCollectionOverlay: { data: CollectionState };
-  setDataset: { manifest: DatasetManifest | null; seriesIndex?: number; coordinates?: Record<string, number> };
+  setDataset: { manifest: DatasetManifest<ViewerDatasetPlane> | null; seriesIndex?: number; coordinates?: Record<string, number> };
   getComparisonState: Empty;
   restoreComparisonState: { state: { peerUris: string[]; isShowingPeer: boolean } };
   switchToImage: { uri: string; resourceUri: string; formatHint?: string; loadStartTime?: number; zoomState?: ZoomState; collection?: CollectionState;
@@ -93,6 +90,7 @@ export type ViewerToHostMessage = MessageMap<{
   log: { value: string };
   comparisonStateResponse: { state: { peerUris: string[]; isShowingPeer: boolean } };
   measureVisibilityChanged: { isVisible: boolean }; histogramVisibilityChanged: { isVisible: boolean };
+  histogramPositionChanged: { position: { left: number; top: number } }; histogramScaleModeChanged: { mode: 'linear' | 'sqrt' };
   metadataVisibilityChanged: { isVisible: boolean }; channelsVisibilityChanged: { isVisible: boolean };
   resolveCell: { requestId: number; text: string }; browseCell: { requestId: number };
   configuredCells: { resource: string };
