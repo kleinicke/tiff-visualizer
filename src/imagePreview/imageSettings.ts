@@ -27,6 +27,8 @@ export class ImageSettingsManager {
 	 * belongs beside the other session preferences here.
 	 */
 	private _showScaleBar: boolean = true;
+	/** Whether the intensity color bar is drawn, for the whole session. */
+	private _showColorBar: boolean = false;
 
 	public get imageStats(): Readonly<ImageStats> | undefined {
 		return this._imageStats;
@@ -78,6 +80,16 @@ export class ImageSettingsManager {
 
 	public getShowScaleBar(): boolean {
 		return this._showScaleBar;
+	}
+
+	public toggleColorBar(): boolean {
+		this._showColorBar = !this._showColorBar;
+		this._fireSettingsChanged();
+		return this._showColorBar;
+	}
+
+	public getShowColorBar(): boolean {
+		return this._showColorBar;
 	}
 
 	public updateImageStats(min: number, max: number): void {

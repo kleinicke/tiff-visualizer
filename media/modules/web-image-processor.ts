@@ -52,7 +52,7 @@ export class WebImageProcessor {
 
   get activeImage(): ActiveImage {
       const raw = this._lastRaw;
-      return { raster: imageRaster(raw, { isFloat: false, typeMax: 255 }),
+      return { stats: this._cachedStats, raster: imageRaster(raw, { isFloat: false, typeMax: 255 }),
           // The browser hands back RGBA; an image without transparency stores
           // (and inspects as) three samples, as the format info reports.
           storedChannels: raw ? (raw.hasAlpha ? 4 : 3) : undefined,

@@ -280,6 +280,7 @@ export class ImagePreview extends MediaPreview {
 				colorPickerShowModified: this._manager.settingsManager.getColorPickerShowModified(),
 				nanColor: this._manager.settingsManager.getNanColor(),
 				showScaleBar: this._manager.settingsManager.getShowScaleBar(),
+				showColorBar: this._manager.settingsManager.getShowColorBar(),
 				scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 				navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 				gpuAcceleration: this.getGpuAccelerationEnabled(),
@@ -435,14 +436,14 @@ export class ImagePreview extends MediaPreview {
 		});
 	}
 
-	public async exportLayerDocument(format: LayerExportFormat): Promise<LayerExportResult | undefined> {
+	public async exportLayerDocument(format: LayerExportFormat, colorBar = false): Promise<LayerExportResult | undefined> {
 		if (this.previewState !== PreviewState.Active) { return undefined; }
 		return new Promise(resolve => {
 			const subscription = this.onDidExportLayerDocument(result => {
 				if (result.format !== format) { return; }
 				subscription.dispose(); resolve(result);
 			});
-			this.postViewerMessage({ type: 'exportLayerDocument', format });
+			this.postViewerMessage({ type: 'exportLayerDocument', format, colorBar });
 		});
 	}
 
@@ -478,6 +479,7 @@ export class ImagePreview extends MediaPreview {
 			nanColor: this._manager.settingsManager.getNanColor(),
 			colorPickerShowModified: this._manager.settingsManager.getColorPickerShowModified(),
 			showScaleBar: this._manager.settingsManager.getShowScaleBar(),
+			showColorBar: this._manager.settingsManager.getShowColorBar(),
 			scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 			navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 			gpuAcceleration: this.getGpuAccelerationEnabled(),
@@ -639,6 +641,13 @@ export class ImagePreview extends MediaPreview {
 		const shown = this._manager.settingsManager.toggleScaleBar();
 		if (this.previewState === PreviewState.Active) {
 			this.postViewerMessage({ type: 'toggleScaleBar', shown });
+		}
+	}
+
+	public toggleColorBar(): void {
+		const shown = this._manager.settingsManager.toggleColorBar();
+		if (this.previewState === PreviewState.Active) {
+			this.postViewerMessage({ type: 'toggleColorBar', shown });
 		}
 	}
 
@@ -1368,6 +1377,7 @@ export class ImagePreview extends MediaPreview {
 			nanColor: this._manager.settingsManager.getNanColor(),
 			colorPickerShowModified: this._manager.settingsManager.getColorPickerShowModified(),
 			showScaleBar: this._manager.settingsManager.getShowScaleBar(),
+			showColorBar: this._manager.settingsManager.getShowColorBar(),
 			scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 			plyVisualizerInstalled: !!vscode.extensions.getExtension('kleinicke.ply-visualizer'),
 			navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
