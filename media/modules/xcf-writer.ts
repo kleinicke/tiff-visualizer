@@ -1,3 +1,7 @@
+import { experimentOn } from './experiment-flag.js';
+
+/** Design experiment `currentNameInExports`: the product's current name in warnings and written documents. */
+const productName = (): string => experimentOn('currentNameInExports') ? 'Scientific Image Visualizer' : 'TIFF Visualizer';
 import { isPassThroughGroup, type Layer, type LayerAdjustment } from './layer-compositor.js';
 
 export interface XcfWriteResult { data: Uint8Array; warnings: string[]; }
@@ -171,7 +175,7 @@ function xcfEffect(layer: Layer, warnings: string[]): XcfEffect | undefined {
 	if (adjustment.type === 'hue/saturation') {
 		const active = adjustment.colorizeEnabled !== false && adjustment.colorize;
 		const values = adjustment.master || {};
-		if (active) { warnings.push(`“${name}” colorize is preserved for TIFF Visualizer round trips; GIMP receives the non-colorize Hue/Chroma approximation`); }
+		if (active) { warnings.push(`“${name}” colorize is preserved for ${productName()} round trips; GIMP receives the non-colorize Hue/Chroma approximation`); }
 		return {
 			name, operation: 'gegl:hue-chroma', args: [
 				effectArgument('hue', values.hue || 0), effectArgument('chroma', values.saturation || 0),
@@ -183,7 +187,7 @@ function xcfEffect(layer: Layer, warnings: string[]): XcfEffect | undefined {
 		// GEGL expects an object-valued GeglCurve here. Keep an identity curve
 		// for GIMP and preserve our complete curve model in a namespaced string
 		// argument so TIFF Visualizer can round-trip every channel and point.
-		warnings.push(`“${name}” curve points are preserved for TIFF Visualizer round trips; GIMP receives an identity Contrast Curve`);
+		warnings.push(`“${name}” curve points are preserved for ${productName()} round trips; GIMP receives an identity Contrast Curve`);
 		return {
 			name, operation: 'gegl:contrast-curve',
 			args: [effectArgument('sampling-points', 0, 1), preservedAdjustment(adjustment)],

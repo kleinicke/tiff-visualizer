@@ -1,10 +1,13 @@
 <script lang="ts">
-  let { kind, settings, zoom, isSingleChannelInteger, submit, step = () => {} }: {
-    kind: 'normalization' | 'gamma' | 'exposure' | 'zoom';
+  let { kind, settings, zoom, isSingleChannelInteger, submit, step = () => {}, colormaps = [], activeColormap = 'viridis', exportOptions = [] }: {
+    kind: 'normalization' | 'gamma' | 'exposure' | 'zoom' | 'colormap' | 'decodeColormap' | 'export';
     settings: { normalization: { autoNormalize: boolean; gammaMode: boolean; min: number; max: number }; gamma: { in: number; out: number }; brightness: { offset: number }; normalizedFloatMode: boolean };
     zoom: number | 'fit'; isSingleChannelInteger: boolean; submit: (event: SubmitEvent) => void;
     /** Zoom one step in or out; the popover stays open for the next press. */
     step?: (direction: 'zoomIn' | 'zoomOut') => void;
+    /** Design experiments `colormapPopover` and `exportFormatChoice`. */
+    colormaps?: string[]; activeColormap?: string;
+    exportOptions?: { format: string; compatible: boolean; label?: string; description?: string; detail?: string }[];
   } = $props();
   function currentMode(): 'auto' | 'gamma' | 'manual' {
     return settings.normalization.autoNormalize ? 'auto' : settings.normalization.gammaMode ? 'gamma' : 'manual';
@@ -32,6 +35,25 @@
   {:else if kind === 'exposure'}
     <label>Exposure stops <input name="exposure" type="number" min="-16" max="16" step="0.1" value={settings.brightness.offset}></label>
     <p class="web-control-note">+1 EV doubles linear brightness; −1 EV halves it.</p>
+  {:else if kind === 'colormap'}
+    <label>Colormap <select name="colormap" value={activeColormap}>{#each colormaps as name}<option value={name}>{name}</option>{/each}<option value="none">none (remove)</option></select></label>
+    <p class="web-control-note">Maps the single channel to colours for display. The samples are unchanged.</p>
+  {:else if kind === 'decodeColormap'}
+    <label>Colormap used by the image <select name="colormap" value="viridis">{#each colormaps as name}<option value={name}>{name}</option>{/each}</select></label>
+    <label>Minimum decoded value <input name="minimum" type="number" step="any" value="0"></label>
+    <label>Maximum decoded value <input name="maximum" type="number" step="any" value="1"></label>
+    <label class="web-radio"><input name="logarithmic" type="checkbox"><span>Logarithmic value mapping</span></label>
+    <label class="web-radio"><input name="inverted" type="checkbox"><span>Colormap runs in the opposite direction</span></label>
+    <p class="web-control-note">Recovers one float value per pixel from a colour-mapped RGB image.</p>
+  {:else if kind === 'export'}
+    <fieldset><legend>Format</legend>
+      {#each exportOptions as option, index}
+        <label class="web-radio" title={option.detail || ''}><input type="radio" name="format" value={option.format} disabled={!option.compatible}
+          checked={option.format === (exportOptions.find(entry => entry.format === 'png' && entry.compatible) || exportOptions.find(entry => entry.compatible))?.format}>
+          <span>{option.label || option.format.toUpperCase()}{#if option.description} <small>{option.description}</small>{/if}</span></label>
+      {/each}
+    </fieldset>
+    {#if exportOptions.length <= 1}<p class="web-control-note">Images stacked with Layers can also be written as OpenRaster, GIMP, Krita or Photoshop documents.</p>{/if}
   {:else}
     <div class="web-zoom-steps" role="group" aria-label="Zoom in steps">
       <button type="button" onclick={() => step('zoomOut')} title="Zoom out one step">− Zoom out</button>

@@ -978,3 +978,64 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 .web-status-bar button:disabled { opacity: 0.5; cursor: default; background: transparent; }
 .web-zoom-steps { display: flex; gap: 8px; }
 .web-zoom-steps button { flex: 1; }
+
+/* Design experiments (shared/experiments.ts). Nothing below applies while
+   every switch is off, except the Experiments dialog itself. */
+.web-more-menu [data-experiment-only][hidden] { display: none; }
+.web-more-menu .web-more-compact-url { display: none; }
+.web-more-menu kbd { float: right; opacity: 0.6; font: inherit; }
+.web-more-heading {
+  padding: 8px 10px 3px;
+  color: var(--web-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.web-more-heading:first-child { padding-top: 3px; }
+@media (max-width: 520px) {
+  :root[data-experiment-compact-phone-toolbar] .web-app.web-has-image .web-actions [data-web-action="open-url"] { display: none; }
+  :root[data-experiment-compact-phone-toolbar] .web-app.web-has-image .web-more-menu .web-more-compact-url { display: block; }
+}
+.web-image-tab-with-close { display: flex; align-items: center; gap: 4px; padding-right: 4px; }
+.web-image-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.web-image-tab-close-mark {
+  flex: none;
+  width: 21px;
+  border-radius: 5px;
+  font-size: 16px;
+  line-height: 21px;
+  text-align: center;
+}
+.web-image-tab-close-mark:hover { background: rgba(127, 171, 104, 0.18); }
+.web-experiments-dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 64px);
+  padding: 18px;
+  border: 1px solid var(--web-border);
+  border-radius: 12px;
+  background: var(--vscode-editor-background);
+  color: var(--vscode-editor-foreground);
+  font: inherit;
+}
+.web-experiments-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+.web-experiments-dialog > p { margin: 6px 0 12px; color: var(--web-muted); font-size: 12px; }
+.web-experiments-list { display: grid; gap: 4px; }
+.web-experiments-list label { display: flex; gap: 10px; align-items: flex-start; padding: 7px 6px; border-radius: 7px; cursor: pointer; }
+.web-experiments-list label:hover { background: rgba(127, 171, 104, 0.1); }
+.web-experiments-list input { margin-top: 3px; }
+.web-experiments-list span { display: grid; gap: 2px; }
+.web-experiments-list small { color: var(--web-muted); line-height: 1.4; }
+.web-experiments-dialog > button {
+  margin-top: 12px;
+  float: right;
+  padding: 7px 16px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+:root[data-experiment-grouped-more-menu] .web-more-menu { max-height: calc(100vh - var(--web-toolbar-bottom, 80px) - 12px); overflow-y: auto; }

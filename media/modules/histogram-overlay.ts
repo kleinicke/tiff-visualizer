@@ -1,3 +1,4 @@
+import { experimentOn } from './experiment-flag.js';
 import type { BinStats, HistogramData, HistogramOptions, OriginalStats, HistogramSnapshot, HistogramCarry } from './histogram-types';
 import Histogram from '../../ui/components/Histogram.svelte';
 import { mountView } from '../../ui/mount.js';
@@ -1039,7 +1040,11 @@ export class HistogramOverlay {
 		this.ctx.shadowBlur = 0;
 		// Use screen for dark theme (additive -> white/grey overlap)
 		// Use multiply for light theme (subtractive -> black/grey overlap)
-		this.ctx.globalCompositeOperation = isDarkTheme ? 'screen' : 'multiply';
+		// Design experiment `lightHistogramColors`: pure RGB multiplied on a
+		// light panel turns every overlap black; translucent tints drawn over
+		// each other keep each channel's outline readable instead.
+		const lightTints = !isDarkTheme && experimentOn('lightHistogramColors');
+		this.ctx.globalCompositeOperation = lightTints ? 'source-over' : isDarkTheme ? 'screen' : 'multiply';
 
 		const binWidth = graphWidth / this.numBins;
 
@@ -1053,6 +1058,7 @@ export class HistogramOverlay {
 			else if (h === 1) color = '#00ff00'; // Green
 			else if (h === 2) color = '#0000ff'; // Blue
 			else color = '#888888'; // Luminance
+			if (lightTints) color = ['rgba(214, 39, 40, 0.35)', 'rgba(44, 160, 44, 0.35)', 'rgba(31, 119, 180, 0.35)'][h] ?? color;
 
 			this.ctx.fillStyle = color;
 			this.ctx.strokeStyle = color;
@@ -1107,6 +1113,7 @@ export class HistogramOverlay {
 
 			// Smooth mode (normal blending)
 			this.ctx.fill();
+			if (lightTints) { this.ctx.strokeStyle = color.replace(/0\.35\)$/, '0.9)'); this.ctx.lineWidth = 1.5; }
 			this.ctx.stroke();
 		}
 

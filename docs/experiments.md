@@ -1,0 +1,54 @@
+# Design experiments
+
+Some design changes are built but switched off, so they can be compared in the
+real viewer before one is kept or dropped. Every switch is off by default, and
+with all of them off the viewer behaves exactly as before. The list lives in
+`shared/experiments.ts`; `npm run test:experiments` checks that the VS Code
+settings, the registry and this page agree.
+
+## Turning them on
+
+- **VS Code:** Settings, search for `tiffVisualizer.experiments`. Only the
+  switches that change something in VS Code are listed there.
+- **Website:** More › Experiments…, or open the page with
+  `?experiments=all` (or a comma-separated list such as
+  `?experiments=panelTiling,groupedMoreMenu`). The choice is kept in the
+  browser's local storage.
+- **JetBrains:** right-click the image › Experiments…. The choice is stored with
+  the per-format settings.
+
+Changes apply immediately; nothing needs a reload except the VS Code
+walkthrough, which appears on the Welcome page once its setting is on.
+
+## The switches
+
+| Switch | Hosts | What changes | Where to look |
+| --- | --- | --- | --- |
+| `shortcutHints` | all | Context-menu entries show their key (G, I, A, Ctrl+C…); a new "Keyboard Shortcuts" entry and the `?` key open a list of every shortcut. | Right-click the image. Press `?`. |
+| `pageLandmarks` | all | A hidden heading names the open image and the canvas becomes one labelled image for screen readers. Nothing visible. | Screen reader or the accessibility tree. |
+| `websiteWheelZoom` | website | Plain scrolling zooms by default. Turning "Toggle scroll to zoom" off once is still remembered. | Scroll over an image on the website. |
+| `jetbrainsWheelZoom` | JetBrains | The same default in JetBrains IDEs. | Scroll over an image in a JetBrains editor. |
+| `browserShortcuts` | website, JetBrains | G toggles the Histogram, I the Metadata panel and A the Measure panel, because browsers take Ctrl/Cmd+H and M. Keys follow the physical key position. | Press G, I, A with an image open. |
+| `colormapPopover` | website, JetBrains | "Apply Colormap" and "Decode Colormap to Float" open one small form with a colormap list instead of typed prompts. | More › Apply Colormap. |
+| `exportFormatChoice` | website, JetBrains | "Export current view" asks for the format (PNG, plus OpenRaster, GIMP, Krita or Photoshop when images are stacked with Layers) instead of choosing silently. | More › Export. |
+| `panelTiling` | all | The Metadata panel stops above the Histogram instead of covering it (it keeps at least 160 px). | Open Histogram, then Metadata. |
+| `compactPhoneToolbar` | website | Below 520 px wide with an image open, "Open URL" moves into More, so the image tabs keep readable names. | Narrow the window or use a phone. |
+| `accessibleImageTabs` | website | Each image tab is one button; its × is part of the tab. Click × to close, middle-click or Delete also close. Fixes the nested-buttons accessibility finding. | Open two images on the website. |
+| `groupedMoreMenu` | website | More gets File, Compare, Analyze, View and Help headings and gains Debayer… and Cells…. The menu scrolls if the window is short. | Open More. |
+| `lightHistogramColors` | all | In light themes the R, G and B curves are translucent tints, so where they overlap they mix instead of turning black. | Light theme, colour image, Histogram. |
+| `currentNameInExports` | all | Export warnings and written ORA/KRA/XCF documents say "Scientific Image Visualizer" instead of "TIFF Visualizer". Reading files back is unaffected. | Export a layered image as ORA or KRA. |
+| `walkthrough` | VS Code | Adds a "Get started with Scientific Image Visualizer" walkthrough (open, histogram, normalization, measure). | Help › Welcome › Walkthroughs. |
+
+## Decisions that are not switches
+
+- **README text** (proposal 3): wording only; decide when the kept switches are known.
+- **Command titles** ("Toggle Measure Panel", "Toggle Channels Panel"): static
+  `package.json` titles, so keep or revert directly.
+- **Settings UI** (hide `experimentalRegionDecode`, shorten the `cells.*`
+  descriptions): static `package.json` text, so change directly.
+
+## Removing an experiment
+
+Keep it: make the behaviour unconditional, delete its `experimentOn` checks and
+its entry in `shared/experiments.ts` and `package.json`, and update this page.
+Drop it: delete the same entries and the code behind them.
