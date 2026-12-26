@@ -29,6 +29,17 @@ async function main() {
 	assert.equal(sniffImageFormat(text('SIMPLE  =                    T')).hint, 'fits');
 	const dicom = new Uint8Array(132); dicom.set(text('DICM'), 128);
 	assert.equal(sniffImageFormat(dicom).hint, 'dicom');
+	// PS3.10 lets the preamble hold a TIFF header ("dual personality" files).
+	// The DICM marker must win, or the TIFF decoder gets a DICOM dataset.
+	for (const tiffMagic of [[0x49, 0x49, 0x2a, 0x00, 8, 0, 0, 0], [0x4d, 0x4d, 0x00, 0x2a, 0, 0, 0, 8]]) {
+		const dualPersonality = new Uint8Array(132);
+		dualPersonality.set(tiffMagic, 0);
+		dualPersonality.set(text('DICM'), 128);
+		assert.equal(sniffImageFormat(dualPersonality).hint, 'dicom', 'a TIFF header in the DICOM preamble stays DICOM');
+	}
+	const tiffWithoutDicm = new Uint8Array(132);
+	tiffWithoutDicm.set([0x49, 0x49, 0x2a, 0x00, 8, 0, 0, 0], 0);
+	assert.equal(sniffImageFormat(tiffWithoutDicm).hint, 'tiff', 'an ordinary TIFF longer than 132 bytes stays TIFF');
 	assert.equal(sniffImageFormat(text('CDF\x01')).hint, 'netcdf');
 	assert.equal(sniffImageFormat(text('ZISRAWFILE')).hint, 'czi');
 	assert.equal(sniffImageFormat(text('not an image')), null, 'unknown content is never guessed');

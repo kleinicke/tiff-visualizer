@@ -184,6 +184,21 @@ function testDicomFrameLabels() {
 	assert.deepStrictEqual(image.metadata.frameLabels, ['Series 4', 'Series 4', 'Series 6', 'Series 6']);
 }
 
+/** PS3.10 allows a TIFF header in the 128-byte preamble. The decoder must
+ * read the dataset after `DICM` and ignore whatever the preamble holds. */
+function testDicomTiffPreamble() {
+	const bytes = buildDicom({
+		explicit: true, little: true, rows: 1, columns: 3,
+		bitsAllocated: 16, bitsStored: 16, signed: 0,
+		photometric: 'MONOCHROME2', pixelDataVR: 'OW',
+		pixelBytes: dcmPixelSamples([7, 300, 65535], 16, true),
+	});
+	Buffer.from([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00]).copy(bytes, 0);
+	const image = parseDicom(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+	assert.deepStrictEqual([image.width, image.height, image.channels], [3, 1, 1]);
+	assert.deepStrictEqual(Array.from(image.data), [7, 300, 65535]);
+}
+
 /** Uncompressed YBR_FULL_422 stores Y0 Y1 Cb Cr per pixel pair; it expands
  * to full-rate YBR and converts to RGB like YBR_FULL (values from pydicom). */
 function testDicomYbr422() {
@@ -608,6 +623,7 @@ async function main() {
 	testDicom();
 	testDicomFrameLabels();
 	testDicomYbr422();
+	testDicomTiffPreamble();
 	testDicomTransferSyntaxes();
 	await testJpegBaselineDicom();
 	testNetCdf();

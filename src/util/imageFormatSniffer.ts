@@ -53,6 +53,11 @@ function sniffZip(bytes: Uint8Array): DetectedImageFormat | null {
 }
 
 export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null {
+	// DICOM's 128-byte preamble is application-defined, and PS3.10 7.1 names a
+	// TIFF header there as a use: such "dual personality" files start with
+	// `II*\0`/`MM\0*`. The `DICM` marker after the preamble is the stronger
+	// signature, so it is checked before any magic at offset 0.
+	if (ascii(bytes, 128, 4) === 'DICM') { return detected('dicom', 'dcm', 'DICOM'); }
 	if (has(bytes, 0, [0x49, 0x49, 0x2a, 0x00]) || has(bytes, 0, [0x4d, 0x4d, 0x00, 0x2a])
 		|| has(bytes, 0, [0x49, 0x49, 0x2b, 0x00]) || has(bytes, 0, [0x4d, 0x4d, 0x00, 0x2b])) {
 		return detected('tiff', 'tif', 'TIFF');
@@ -98,7 +103,6 @@ export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null 
 	if (ascii(bytes, 0, 9) === 'SIMPLE  =' || ascii(bytes, 0, 9) === 'XTENSION=') {
 		return detected('fits', 'fits', 'FITS');
 	}
-	if (ascii(bytes, 128, 4) === 'DICM') { return detected('dicom', 'dcm', 'DICOM'); }
 	if (ascii(bytes, 0, 3) === 'CDF' && [1, 2, 5].includes(bytes[3])) {
 		return detected('netcdf', 'nc', 'NetCDF');
 	}
