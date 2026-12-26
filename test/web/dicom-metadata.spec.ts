@@ -73,7 +73,7 @@ async function openPanel(page: Page) {
   await page.locator('#web-file-input').setInputFiles({ name: 'enhanced.dcm', mimeType: 'application/dicom', buffer: enhancedDicom() });
   await expect(page.locator('body')).toHaveClass(/ready/, { timeout: 30_000 });
   await page.locator('body > canvas:not(.measure-overlay)').click({ button: 'right' });
-  await page.getByText('Toggle Metadata Panel', { exact: true }).click();
+  await page.getByText('Show Metadata Panel', { exact: true }).click();
   const panel = page.locator('.metadata-panel');
   await expect(panel).toBeVisible();
   return panel;
@@ -200,7 +200,7 @@ test('keeps the panel header clear of the frame slider in a narrow window', asyn
   const slider = page.locator('.nav-overlay');
   await expect(slider).toBeVisible();
   await page.locator('body > canvas:not(.measure-overlay)').click({ button: 'right', position: { x: 5, y: 5 } });
-  await page.getByText('Toggle Metadata Panel', { exact: true }).click();
+  await page.getByText('Show Metadata Panel', { exact: true }).click();
   const header = page.locator('.metadata-panel-header');
   await expect(header).toBeVisible();
   await expect.poll(async () => {
