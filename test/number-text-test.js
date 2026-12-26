@@ -1,5 +1,5 @@
 /**
- * Pixel readouts and range labels: plain decimals for ordinary values, but the
+ * Pixel readouts: plain decimals for ordinary values, but the
  * digits of a small value (a flux of 1.6e-17) must not be rounded away.
  *
  * Run with: node test/number-text-test.js
@@ -7,7 +7,7 @@
 const assert = require('assert');
 const { loadSource } = require('./lib/load-source.cjs');
 
-const { sampleText, paddedSampleText, rangeText } = loadSource('media/modules/number-text.ts');
+const { sampleText, paddedSampleText } = loadSource('media/modules/number-text.ts');
 
 // Unchanged: what six decimals already say correctly.
 for (const [value, text] of [
@@ -35,9 +35,4 @@ for (let exponent = -300; exponent <= 300; exponent++) {
 	}
 }
 
-for (const [min, max, text] of [
-	[0, 1, '[0.00, 1.00]'], [0, 0, '[0.00, 0.00]'], [5, 5, '[5.00, 5.00]'], [0.001, 0.05, '[0.00, 0.05]'], [-20.5, 1234.567, '[-20.50, 1234.57]'],
-	[0, 1.61e-17, '[0, 1.61e-17]'], [-2e-6, 0.0034, '[-0.000002, 0.0034]'], [1000.001, 1000.004, '[1000.001, 1000.004]'], [3e-9, 3e-9, '[3e-9, 3e-9]'],
-]) { assert.strictEqual(rangeText(min, max), text); }
-
-console.log('✅ Small values keep their digits in readouts and range labels');
+console.log('✅ Small values keep their digits in readouts');

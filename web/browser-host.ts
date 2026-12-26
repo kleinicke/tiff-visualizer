@@ -6,6 +6,7 @@ import { withPlaneSources } from '../shared/dataset';
 import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
+import { formatNumber, formatRange } from '../shared/number-format';
 import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { tiffPrefixLinksSecondPage } from '../media/modules/tiff-stream-prefix.js';
@@ -294,13 +295,6 @@ function formatOpenedImageLine(value: any): string | null {
   return `📂 Opened 1: ${entry.name} (${dimensions}, ${bitDepth}, ${sourceSize})`;
 }
 
-function formatNumber(value: number): string {
-  if (!Number.isFinite(value)) return String(value);
-  const absolute = Math.abs(value);
-  if ((absolute !== 0 && absolute < 0.001) || absolute >= 1_000_000) return value.toExponential(3);
-  return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(4)));
-}
-
 function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 ** 2) return `${(size / 1024).toFixed(1)} KB`;
@@ -314,19 +308,13 @@ function formatLogBytes(size: number): string {
   return `${(size / 1024 ** 2).toFixed(2)} MB`;
 }
 
-function rangeLabel(mode: string, { min, max }: { min: number; max: number }): string {
-  const low = formatNumber(min), high = formatNumber(max);
-  // Keep distinct endpoints distinguishable even for a very narrow range.
-  return min !== max && low === high ? `${mode}: [${min}, ${max}]` : `${mode}: [${low}, ${high}]`;
-}
-
 function normalizationLabel(): string {
   const normalization = currentSettings.normalization;
   if (normalization.autoNormalize) {
-    return currentStats ? rangeLabel('Auto-Norm', currentStats) : 'Auto-Norm';
+    return currentStats ? `Auto-Norm: ${formatRange(currentStats.min, currentStats.max)}` : 'Auto-Norm';
   }
   if (normalization.gammaMode) return 'Gamma-Norm';
-  return rangeLabel('Norm', normalization);
+  return `Norm: ${formatRange(normalization.min, normalization.max)}`;
 }
 
 function syncReadout(): void {

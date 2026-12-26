@@ -1,5 +1,4 @@
 import { expandGlobPatternAsync as expandFilePattern, hasGlob, pathModuleFor, pathToUri, readDirPath, resolveWildcardDirsAsync, segmentToRegex, statPath } from '../util/globPaths';
-import { rangeText } from '../../media/modules/number-text';
 import { openSelectedDepth } from './pointCloud';
 import type { AutomationArguments, AutomationOperation } from '../../shared/viewer-protocol';
 import { COLORMAPS } from '../../media/modules/colormap-choices';
@@ -9,6 +8,7 @@ import * as path from 'path';
 import { Utils } from 'vscode-uri';
 import { BinarySizeStatusBarEntry } from '../binarySizeStatusBarEntry';
 import { sampleBounds } from './normalizationStatusBarEntry';
+import { formatRange } from '../../shared/number-format';
 import { SizeStatusBarEntry } from './sizeStatusBarEntry';
 import { ImagePreviewManager } from './imagePreviewManager';
 import { getOutputChannel } from '../extension';
@@ -419,7 +419,7 @@ export function registerImagePreviewCommands(
 			{
 				label: (!currentConfig.autoNormalize && !currentConfig.gammaMode) ? '$(check) Manual Range' : '$(square) Manual Range',
 				description: 'Set custom min/max values',
-				detail: `Current: ${rangeText(currentConfig.min, currentConfig.max)}`,
+				detail: `Current: ${formatRange(currentConfig.min, currentConfig.max)}`,
 				action: 'manual'
 			},
 			{

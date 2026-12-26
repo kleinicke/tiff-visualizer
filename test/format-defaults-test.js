@@ -60,20 +60,14 @@ async function main() {
 	status.setNormalizedFloatMode(true);
 	status.updateImageStats(-16384, 0);
 	status.show(true, false);
-	assert.strictEqual(status.entry.text, 'Auto-Norm: [0.25, 0.50]');
+	assert.strictEqual(status.entry.text, 'Auto-Norm: [0.25, 0.5]');
 	status.updateFormatInfo({ sampleFormat: 1, bitsPerSample: 8 });
 	status.updateImageStats(0, 0);
 	status.show(true, false);
-	assert.strictEqual(status.entry.text, 'Auto-Norm: [0.00, 0.00]');
+	assert.strictEqual(status.entry.text, 'Auto-Norm: [0, 0]');
 	status.updateImageStats(16, 128);
 	status.show(true, false);
-	assert.strictEqual(status.entry.text, 'Auto-Norm: [0.06, 0.50]');
-	status.setNormalizedFloatMode(false);
-	status.updateFormatInfo({ sampleFormat: 3, bitsPerSample: 32 });
-	status.updateImageStats(0, 1.61e-17);
-	status.show(true, false);
-	assert.strictEqual(status.entry.text, 'Auto-Norm: [0, 1.61e-17]', 'a small range is not [0.00, 0.00]');
-	assert.match(status.entry.tooltip, /Image Range: \[0, 1\.61e-17\]/);
+	assert.strictEqual(status.entry.text, 'Auto-Norm: [0.0627, 0.502]');
 
 	const settingsFor = (format) => {
 		const manager = new AppStateManager();

@@ -1,10 +1,10 @@
 "use strict";
 
 /**
- * How stored samples and value ranges are written out. Readouts use plain
- * decimal notation with six decimals on purpose; the rules here only step in
- * where that would drop the digits of a small value: a flux of 1.6e-17 is not
- * "0", and a range up to 0.0004 is not "0.00".
+ * How stored float samples are written out. Readouts use plain decimal notation
+ * with six decimals on purpose; the rule here only steps in where that would
+ * drop the digits of a small value: a flux of 1.6e-17 is not "0". Display
+ * ranges have their own text, see `shared/number-format.ts`.
  */
 
 /** Values from here on keep at least three significant digits in six decimals. */
@@ -28,16 +28,4 @@ export function sampleText(value: number): string {
 /** The same with all six decimals, for readouts that keep a steady width. */
 export function paddedSampleText(value: number): string {
 	return smallValueText(value) ?? value.toFixed(6);
-}
-
-/** "[0.00, 1.00]", with more digits where two decimals make distinct ends equal. */
-export function rangeText(min: number, max: number): string {
-	const fixed = `[${min.toFixed(2)}, ${max.toFixed(2)}]`;
-	if (min === max) { return min !== 0 && Number(min.toFixed(2)) === 0 ? `[${sampleText(min)}, ${sampleText(max)}]` : fixed; }
-	if (Number(min.toFixed(2)) !== Number(max.toFixed(2))) { return fixed; }
-	for (let digits = 3; digits <= 17; digits++) {
-		const low = Number(min.toPrecision(digits)), high = Number(max.toPrecision(digits));
-		if (low !== high) { return `[${low}, ${high}]`; }
-	}
-	return `[${min}, ${max}]`;
 }

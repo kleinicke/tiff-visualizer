@@ -245,9 +245,9 @@ but cannot be decoded yet. EXR stores rows bottom-up, so the
 viewer flips the Y axis on load; the pixel coordinates you see are ordinary
 top-left-origin image coordinates.
 
-Because EXR is scene-referred, the default is gamma mode with a 0–1 range rather
-than auto-normalization. Values above 1 are real, not errors — use the histogram
-and the normalization range to explore them.
+EXR opens auto-normalized: the image's own minimum and maximum fill the display
+range. Values above 1 are real, not errors. For a fixed 0–1 range with gamma and
+exposure, click the range in the status bar and choose **Gamma/Brightness Mode**.
 
 ### NIfTI-1 and NIfTI-2
 
