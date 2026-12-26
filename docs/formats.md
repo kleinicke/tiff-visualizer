@@ -353,9 +353,13 @@ exactly carry no second copy.
   with the plane control.
 - **DICOM** — series, slices, frames, echoes and time points. Use
   **Open Folder as DICOM Dataset** for extensionless studies; the viewer reads
-  headers rather than filenames, groups by series, drops duplicate SOP
-  instances, and orders slices spatially. The website offers the same as
-  **More → Open DICOM folder…** or drop the folder on the page.
+  headers rather than filenames, searches subfolders (up to 10,000 files),
+  groups by series, drops duplicate SOP instances, and orders slices
+  spatially. Series list their description. Images that share a slice
+  position, such as fMRI volumes, diffusion weightings or cardiac phases, get
+  a control of their own. Every compression the viewer decodes works in
+  folders too. The website offers the same as **More → Open DICOM folder…**
+  or drop the folder on the page.
   `MONOCHROME1` images are painted inverted, while the pixel picker,
   histogram and measurements report the stored (rescaled) values.
   `PALETTE COLOR` images expand through their lookup tables (plain or

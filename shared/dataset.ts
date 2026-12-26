@@ -25,6 +25,8 @@ export interface DatasetManifest<Plane = DatasetPlane> {
   series: DatasetSeries<Plane>[];
   initialSeriesIndex?: number;
   initialCoordinates?: Record<string, number>;
+  /** Files of the folder that belong to the dataset but cannot be decoded. */
+  skippedFiles?: number;
 }
 
 /** A plane as the viewer receives it, with a URL it can load. */
@@ -118,5 +120,18 @@ export function findDatasetPlane<Plane extends DatasetPlane>(
   const coordinates: Record<string, number> = {};
   for (const axis of series.axes) coordinates[axis.key] = clamp((requested as Record<string, unknown>)[axis.key], axis.size);
   const plane = planeAt(series, coordinates);
-  return plane ? { plane, series, seriesIndex, coordinates } : null;
+  if (plane) return { plane, series, seriesIndex, coordinates };
+  if (manifest.kind !== 'dicom') return null;
+  // DICOM series need not be complete: one slice repeated, or a time point cut
+  // short. Keep the leading axes (the slice first) and take the nearest rest.
+  let candidates = series.planes;
+  for (const axis of series.axes) {
+    const distance = (entry: Plane) => Math.abs(Number(entry.coordinates[axis.key] || 0) - coordinates[axis.key]);
+    const nearest = candidates.reduce((least, entry) => Math.min(least, distance(entry)), Infinity);
+    candidates = candidates.filter(entry => distance(entry) === nearest);
+  }
+  const fallback = candidates[0];
+  if (!fallback) return null;
+  for (const axis of series.axes) coordinates[axis.key] = Number(fallback.coordinates[axis.key] || 0);
+  return { plane: fallback, series, seriesIndex, coordinates };
 }
