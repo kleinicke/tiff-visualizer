@@ -170,3 +170,47 @@ test('keeps the panel open for the next image', async ({ page }) => {
   await expect(panel.locator('summary', { hasText: /^File Meta/ })).toHaveText('File Meta (4)');
   await expect(panel.locator('.tag-tree-row').filter({ hasText: '(0010,0010)' })).toContainText('Second^Patient');
 });
+
+test('keeps the panel header clear of the frame slider in a narrow window', async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 700 });
+  const frames = 3;
+  const meta = Buffer.concat([
+    element(0x0002, 0x0001, 'OB', Buffer.from([0, 1])),
+    element(0x0002, 0x0010, 'UI', uid('1.2.840.10008.1.2.1')),
+  ]);
+  const groupLength = Buffer.alloc(4);
+  groupLength.writeUInt32LE(meta.length);
+  const multiFrame = Buffer.concat([
+    Buffer.alloc(128), Buffer.from('DICM', 'latin1'),
+    element(0x0002, 0x0000, 'UL', groupLength), meta,
+    element(0x0028, 0x0002, 'US', us(1)),
+    element(0x0028, 0x0004, 'CS', text('MONOCHROME2')),
+    element(0x0028, 0x0008, 'IS', text(String(frames))),
+    element(0x0028, 0x0010, 'US', us(16)),
+    element(0x0028, 0x0011, 'US', us(16)),
+    element(0x0028, 0x0100, 'US', us(16)),
+    element(0x0028, 0x0101, 'US', us(16)),
+    element(0x0028, 0x0102, 'US', us(15)),
+    element(0x0028, 0x0103, 'US', us(0)),
+    element(0x7fe0, 0x0010, 'OW', Buffer.alloc(16 * 16 * 2 * frames)),
+  ]);
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles({ name: 'frames.dcm', mimeType: 'application/dicom', buffer: multiFrame });
+  await expect(page.locator('body')).toHaveClass(/ready/, { timeout: 30_000 });
+  const slider = page.locator('.nav-overlay');
+  await expect(slider).toBeVisible();
+  await page.locator('body > canvas:not(.measure-overlay)').click({ button: 'right', position: { x: 5, y: 5 } });
+  await page.getByText('Toggle Metadata Panel', { exact: true }).click();
+  const header = page.locator('.metadata-panel-header');
+  await expect(header).toBeVisible();
+  await expect.poll(async () => {
+    const [a, b] = [await header.boundingBox(), await slider.boundingBox()];
+    if (!a || !b) return -1;
+    const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+    const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+    return Math.max(0, width) * Math.max(0, height);
+  }).toBe(0);
+  // The panel still fits on screen below the slider.
+  const panel = await page.locator('.metadata-panel').boundingBox();
+  expect(panel!.y + panel!.height).toBeLessThanOrEqual(700);
+});

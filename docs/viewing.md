@@ -107,6 +107,9 @@ characters, more than 32 numbers, binary data) are read in full when opened,
 and copying such a row copies the full value too. Binary values show their
 first 4 KiB as hex.
 
+If the frame or plane slider would cover the panel's header in a narrow
+window, the panel moves down below it until you drag it elsewhere.
+
 The panel stays open as you move to the next image. In VS Code it also opens
 with the next file you open in a new tab, for the rest of the session, like the
 histogram.

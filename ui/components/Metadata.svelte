@@ -4,6 +4,7 @@
   import type { MetadataModel } from '../../media/modules/metadata-panel';
   import type { TagEntry } from '../../media/modules/tiff-tag-utils';
   import { panelGestures } from '../panel-gestures';
+  import { clearOfOverlay } from '../clear-of-overlay';
   import TagTree from './TagTree.svelte';
   let { model }: { model: Writable<MetadataModel> } = $props();
   let copyLabel = $state('Copy as JSON');
@@ -47,7 +48,7 @@
 {#snippet row(name: string, value: string)}
   <div class="metadata-panel-row"><span class="metadata-panel-row-name">{name}</span><span class="metadata-panel-row-value" title={value}>{value}</span></div>
 {/snippet}
-<div class="metadata-panel" class:metadata-panel-wide={wide} role="region" aria-label="Metadata" style:display={$model.visible ? 'flex' : 'none'} use:panelGestures={'metadata-panel-header'}>
+<div class="metadata-panel" class:metadata-panel-wide={wide} role="region" aria-label="Metadata" style:display={$model.visible ? 'flex' : 'none'} use:panelGestures={'metadata-panel-header'} use:clearOfOverlay={'.nav-overlay'}>
   <div class="metadata-panel-header">
     <div class="metadata-panel-title">Metadata</div>
     <button class="metadata-panel-button" title="Copy all metadata and statistics as JSON" onclick={copy}>{copyLabel}</button>
