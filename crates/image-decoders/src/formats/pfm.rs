@@ -258,6 +258,7 @@ pub(crate) fn decode_pfm_impl(
         data_u8: Vec::new(),
         data_u16: Vec::new(),
         data_exact: Vec::new(),
+        packed_len: None,
         source_data_offset: 0,
         can_reuse_source: false,
         data_min: 0.0,
