@@ -4,6 +4,8 @@ export interface NavigationControl {
   readonly size: number;
   readonly value: number;
   readonly labels?: readonly string[];
+  /** False for a position without a plane; absent when every position has one. */
+  readonly available?: (value: number) => boolean;
   readonly go: (value: number) => void;
 }
 export interface NavigationModel {

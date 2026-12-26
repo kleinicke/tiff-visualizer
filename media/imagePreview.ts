@@ -81,7 +81,7 @@ import { canvasHolds2d, noteCanvas2d, readWebGLCanvasPixels, setWebGLLateFailure
 import { LayerManager, BLEND_MODES } from './modules/layer-manager.js';
 import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
-import { OmeAxis, omeCoordinatesToIfd, omeIfdToCoordinates } from './modules/ome-tiff.js';
+import { OmeAxis, omeCoordinatesToIfd, omeIfdToCoordinates, omeMissingPlaneMessage } from './modules/ome-tiff.js';
 import { installRangeDoubleClickReset, datasetAxisSignature } from './modules/range-controls.js';
 import { ColorBarOverlay, colorBarModel, withColorBar, type ColorBarModel } from './modules/color-bar.js';
 import type { LayerExportFormat } from './modules/layer-document-writers.js';
@@ -513,6 +513,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const planesKey = omePlaneKey();
 		const planes: ChannelPlane[] = [];
 		const failed: number[] = [];
+		const missing: string[] = [];
 		const setStatus = (text: string | null) => {
 			if (generation !== navigation.generation) { return; }
 			channelStatus = text;
@@ -525,7 +526,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 		for (let c = 0; c < channelCount; c++) {
 			if (generation !== navigation.generation) { return; }
-			const ifd = omeCoordinatesToIfd(ome, { ...current, c });
+			const ifd = omeCoordinatesToIfd(ome, { ...current, c }, tiffProcessor.pageCount);
+			if (ifd === null) { missing.push(omeMissingPlaneMessage(ome, 'C', { ...current, c })); continue; }
 			setStatus(`Loading channel ${c + 1} of ${channelCount}…`);
 
 			let decoded: { data?: ArrayLike<number>; width?: number; height?: number; channels?: number } | null = null;
@@ -574,11 +576,19 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 
 		if (generation !== navigation.generation) { return; }
+		const missingNote = missing.length > 3
+			? `${missing.length} of ${channelCount} channels are not in this file.`
+			: missing.map(message => `${message}.`).join(' ');
 		if (planes.length < 2) {
-			setStatus(`Could not load the channels of this image (${failed.length} of ${channelCount} pages failed to decode).`);
+			setStatus(failed.length || !missing.length
+				? `Could not load the channels of this image (${failed.length} of ${channelCount} pages failed to decode).`
+				: missingNote);
 			return;
 		}
-		channelStatus = failed.length ? `${failed.length} of ${channelCount} channels could not be decoded and are omitted.` : null;
+		channelStatus = [
+			failed.length ? `${failed.length} of ${channelCount} channels could not be decoded and are omitted.` : '',
+			missingNote,
+		].filter(Boolean).join(' ') || null;
 		channelPlanes = planes;
 		channelPlanesKey = planesKey;
 		channelSettings = adoptChannelSettings(planes, channelSettings, {
@@ -5921,6 +5931,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		readonly value: number;
 		/** True when this control renders as a dropdown rather than a slider. */
 		readonly isChoice?: boolean;
+		/** False for a position without a plane in the open file or dataset. */
+		readonly available?: (index: number) => boolean;
 		/** Move to an absolute index; the overlay owns what that means. */
 		readonly go: (index: number) => void;
 	}
@@ -5941,7 +5953,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** Step a control by `delta`, wrapping, like every overlay already did. */
 	function stepNavControl(control: NavControl | undefined, delta: number) {
 		if (!control || control.size <= 1) { return; }
-		const next = (control.value + delta + control.size) % control.size;
+		const advance = (from: number) => (from + delta + control.size) % control.size;
+		let next = advance(control.value);
+		// Step over positions the file does not hold.
+		while (control.available && next !== control.value && !control.available(next)) { next = advance(next); }
 		control.go(next);
 	}
 
@@ -6259,6 +6274,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		readonly size: number;
 		readonly value: number;
 		readonly labels?: readonly string[];
+		/** False for a position without a plane in the open file or dataset. */
+		readonly available?: (index: number) => boolean;
 	}
 
 	/** The one and only selector -> control conversion. */
@@ -6275,6 +6292,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			labels: selector.labels && selector.labels.length === selector.size
 				? selector.labels
 				: undefined,
+			available: selector.available,
 			go: (index: number) => go(selector, index),
 		}));
 	}
@@ -6332,11 +6350,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const complete = Array.isArray(axis.valueLabels)
 				&& axis.valueLabels.length === size
 				&& axis.valueLabels.every((entry: any) => !!entry);
+			const present = new Set(series.planes.map((plane: any) => plane.coordinates[axis.key] || 0));
 			selectors.push({
 				name: axis.label,
 				size,
 				value: datasetCoordinates[axis.key] || 0,
 				labels: complete ? axis.valueLabels.map((entry: any) => String(entry)) : undefined,
+				available: index => present.has(index),
 			});
 		}
 		return controlsFromSelectors('dicom', selectors, (selector, index) => {
@@ -6476,6 +6496,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			value: axis === 'C' && selectorSolosChannels() && compositeSelectorChannel !== null
 				? compositeSelectorChannel : current[axis],
 			labels: axis === 'C' && named ? channelNames : undefined,
+			available: index => omeCoordinatesToIfd(ome, { ...coordinates, [axis.toLowerCase()]: index }, tiffProcessor.pageCount) !== null,
 		}));
 		return [...controlsFromSelectors('ome', selectors, (selector, index) => {
 			if (selector.name === 'C' && selectorSolosChannels()) { soloFromSelector(index); return; }
@@ -6507,6 +6528,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		readonly value: number;
 		/** Present => render a dropdown; absent => render a slider. */
 		readonly labels?: readonly string[];
+		/** False for a position without a plane in the open file or dataset. */
+		readonly available?: (index: number) => boolean;
 		readonly go: (index: number) => void;
 	}
 
@@ -6546,6 +6569,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 */
 	type NavOwner = 'plane' | 'dataset' | 'netcdf' | 'tiff';
 	let navOwner: NavOwner | null = null;
+	/** The OME plane last asked for that the file does not hold; '' for none. */
+	let omeMissingPlane = '';
 
 	/** True while a pointer is held on a control, so re-renders leave it alone. */
 	let navControlHeld = false;
@@ -6610,6 +6635,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			size: spec.size,
 			value: spec.value,
 			isChoice: !!spec.labels && spec.size > 1,
+			available: spec.available,
 			go: spec.go,
 		}));
     const focusedKey = (document.activeElement instanceof HTMLElement)
@@ -6627,6 +6653,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** Release the overlay without hiding it, so it survives the next decode. */
 	function releaseNavOverlay() {
 		navOwner = null;
+		omeMissingPlane = '';
 	}
 
 	function hideNavOverlay(owner?: NavOwner) {
@@ -6707,6 +6734,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			owner: 'tiff',
 			title: 'TIFF',
 			controls: tiffControls(),
+			note: omeMissingPlane,
 			loading: loading || _levelSwitchPending || _tiffViewportLoadCount > 0,
 			resolution: tiffResolutionStatus(),
 		});
@@ -6824,7 +6852,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (axis === 'C') { coordinates.c = value; }
 		else if (axis === 'Z') { coordinates.z = value; }
 		else { coordinates.t = value; }
-		await navigateTiffToPage(omeCoordinatesToIfd(ome, coordinates));
+		const ifd = omeCoordinatesToIfd(ome, coordinates, tiffProcessor.pageCount);
+		if (ifd === null) {
+			// Stay on the plane that is shown and say why.
+			omeMissingPlane = `${omeMissingPlaneMessage(ome, axis, coordinates)}.`;
+			updateTiffPageOverlay();
+			return;
+		}
+		if (omeMissingPlane) { omeMissingPlane = ''; updateTiffPageOverlay(); }
+		await navigateTiffToPage(ifd);
 	}
 
 	// --- Pyramid level selection ------------------------------------------

@@ -83,6 +83,8 @@ report the codec by name rather than failing silently.
 
 Multi-page files are navigable with `[` and `]`. OME-TIFF adds semantic
 dimensions and multi-file datasets — see [datasets](./datasets.md).
+A plane that the file set does not hold is marked as not available, and the
+channel composite leaves it out and says so.
 ImageJ TIFF hyperstacks also expose separate channel (C), slice (Z), and time
 (T) controls when their declared dimensions match the stored pages.
 

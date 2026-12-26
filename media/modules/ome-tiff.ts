@@ -479,13 +479,34 @@ export function parseOmeBinaryOnly(xml: string | undefined | null): OmeBinaryOnl
 	return { metadataFile: binaryOnly.MetadataFile, uuid: binaryOnly.UUID };
 }
 
-export function omeCoordinatesToIfd(metadata: OmeMetadata, coordinates: OmeCoordinates): number {
+/**
+ * The page of the open file holding a plane, or null when the file does not
+ * hold it. A plane the XML gives no page for is looked up by position, but not
+ * when the XML says otherwise: that it is in another file of a set, or that the
+ * page at that position is a different plane (an interrupted acquisition).
+ */
+export function omeCoordinatesToIfd(metadata: OmeMetadata, coordinates: OmeCoordinates, pageCount = Infinity): number | null {
 	const safe: OmeCoordinates = {
 		c: Math.max(0, Math.min(metadata.planeSizeC - 1, Math.trunc(coordinates.c))),
 		z: Math.max(0, Math.min(metadata.sizeZ - 1, Math.trunc(coordinates.z))),
 		t: Math.max(0, Math.min(metadata.sizeT - 1, Math.trunc(coordinates.t))),
 	};
-	return metadata.coordinateToIfd[coordinateKey(safe)] ?? linearIndex(metadata, safe);
+	const mapped = metadata.coordinateToIfd[coordinateKey(safe)];
+	if (mapped !== undefined) { return mapped; }
+	const positional = linearIndex(metadata, safe);
+	if (positional >= pageCount || metadata.ifdToCoordinate[String(positional)]) { return null; }
+	// Without any plane of its own, the open file cannot be told from the
+	// others of its set, so position is all there is to go by.
+	const knowsOwnPlanes = Object.keys(metadata.ifdToCoordinate).length > 0;
+	return knowsOwnPlanes && metadata.coordinateToPlane[coordinateKey(safe)] ? null : positional;
+}
+
+/** "GFP is not in this file (it is in b.ome.tif)", for a plane without a page. */
+export function omeMissingPlaneMessage(metadata: OmeMetadata, axis: OmeAxis, coordinates: OmeCoordinates): string {
+	const index = coordinates[axis.toLowerCase() as keyof OmeCoordinates];
+	const name = axis === 'C' ? metadata.channels[index]?.name || `Channel ${index + 1}` : `${axis} ${index + 1}`;
+	const fileName = metadata.coordinateToPlane[coordinateKey(coordinates)]?.fileName;
+	return `${name} is not in this file${fileName ? ` (it is in ${fileName})` : ''}`;
 }
 
 export function omeIfdToCoordinates(metadata: OmeMetadata, ifd: number): OmeCoordinates {

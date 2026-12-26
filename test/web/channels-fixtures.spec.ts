@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 /**
@@ -105,4 +106,34 @@ test('the channels of an RGB image are tinted red, green and blue', async ({ pag
   await expect(swatch.nth(0)).toHaveValue('#ff0000');
   await expect(swatch.nth(1)).toHaveValue('#00ff00');
   await expect(swatch.nth(2)).toHaveValue('#0000ff');
+});
+
+/** The same file with GFP moved to another file of the set, as its OME-XML would say it. */
+function withoutGfp(): Buffer {
+  const bytes = fs.readFileSync(path.resolve('test-samples', 'ome_3ch_z.ome.tif'));
+  const start = bytes.indexOf('<?xml'), end = bytes.indexOf('</OME>') + 6;
+  const plane = (c: number, z: number, ifd: number) => `<TiffData FirstC="${c}" FirstZ="${z}" IFD="${ifd}"/>`;
+  const xml = bytes.toString('utf8', start, end)
+    .replace(/ xmlns:xsi="[^"]*"| xsi:schemaLocation="[^"]*"| Creator="[^"]*"/g, '')
+    .replace(/<LightPath\/>/g, '')
+    .replace(/<TiffData [^>]*>/, plane(0, 0, 0) + plane(0, 1, 1) + plane(2, 0, 2) + plane(2, 1, 3)
+      + '<TiffData FirstC="1" IFD="0"><UUID FileName="gfp.ome.tif">urn:uuid:2</UUID></TiffData>');
+  expect(Buffer.byteLength(xml)).toBeLessThanOrEqual(end - start);
+  bytes.write(xml.padEnd(end - start), start, 'utf8');
+  return bytes;
+}
+
+test('a channel stored in another file is left out and named', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(settings => window.postMessage({ type: 'updateSettings', settings }, '*'), { channelDefaults: CHANNELS });
+  await page.locator('#web-file-input').setInputFiles({ name: 'dapi.ome.tif', mimeType: 'image/tiff', buffer: withoutGfp() });
+  await expect(page.locator('body')).toHaveClass(/ready/, { timeout: 30_000 });
+  const panel = page.locator('.channels-panel');
+  // Page 1 holds DAPI's second slice; it used to be drawn as GFP.
+  await expect(panel.locator('.channel-row .channel-name')).toHaveText(['DAPI', 'CD3e'], { timeout: 15_000 });
+  await expect(panel.getByText('GFP is not in this file (it is in gfp.ome.tif).')).toBeVisible();
+  const options = page.locator('.dataset-overlay [data-axis="C"] option');
+  await expect(options).toHaveText(['DAPI', 'GFP (not available)', 'CD3e']);
+  await expect(options.nth(1)).toBeDisabled();
+  await expect(options.nth(2)).toBeEnabled();
 });
