@@ -36,7 +36,8 @@ fixed as you step through a collection.
 
 **Gamma mode (type range)** maps the type's nominal range: 0–255 for uint8,
 0–65535 for uint16, 0–1 for floats. This is the "show me what a normal viewer
-would show" mode, and the default for integer formats.
+would show" mode, and the default for ordinary pictures; see
+[per-format defaults](#per-format-defaults-and-session-scope).
 
 For integer images there is also **RGB as 24-bit grayscale**
 (`toggleRgb24Mode`), which reinterprets an RGB triple as one 24-bit integer.
@@ -144,10 +145,17 @@ same.
 
 ## Per-format defaults and session scope
 
-Each format starts from defaults that suit it: float TIFF and EXR open in gamma
-mode with a 0–1 range, integer formats open mapped to their type range. After
-that, your changes stick for every image in the window until you run **Reset All
-Settings to Defaults**.
+Each format starts from defaults that suit it:
+
+- **Gamma mode**: ordinary pictures (PNG, JPEG, WebP, BMP, 8-bit TIFF and
+  similar), layered documents, float TIFF, PFM and Radiance HDR. Integer samples
+  map their type range, float samples map 0–1.
+- **Auto-normalize**: EXR, TIFF with signed or 16-bit and wider integers, NumPy, FITS,
+  DICOM, NetCDF, microscopy formats, JPEG 2000, JPEG XR and float JPEG XL. These
+  open on the image's own minimum and maximum.
+
+After that, your changes stick for every image in the window until you run
+**Reset All Settings to Defaults**.
 
 That session-wide scope is deliberate. Stepping through a collection with a
 fixed manual range is the only way brightness comparisons between frames mean
