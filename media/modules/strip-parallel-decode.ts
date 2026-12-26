@@ -1422,6 +1422,18 @@ export async function decodeCompleteTiffStrips(buffer: ArrayBuffer, metadata: Ui
 	} finally { plan.free(); }
 }
 
+/** The smallest and largest finite sample; the workers' own range is of float32 samples. */
+function finiteRange(samples: TiffExactSamples): { min: number, max: number } {
+	let min = Infinity;
+	let max = -Infinity;
+	for (const value of samples) {
+		if (!Number.isFinite(value)) { continue; }
+		if (value < min) { min = value; }
+		if (value > max) { max = value; }
+	}
+	return { min, max };
+}
+
 /**
  * One page of a complete multi-image TIFF from that page's own blocks: copied
  * straight out of the file when it is stored contiguous and uncompressed, or
@@ -1451,9 +1463,12 @@ export async function decodeTiffPageStrips(buffer: ArrayBuffer, metadata: Uint8A
 		const { offsets, counts }: { offsets: Float64Array, counts: Float64Array } = plan;
 		if (offsets.some((offset, i) => offset + counts[i] > buffer.byteLength)) { return null; }
 		const decoded = await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started, undefined, undefined, pageIndex, 1);
-		// Such a page has always had its range computed by the viewer, which
-		// leaves alpha out; the workers' range covers every channel.
-		return decoded && { ...decoded, min: NaN, max: NaN };
+		if (!decoded) { return null; }
+		// Keep the range such a page has always had. For the extended codecs it
+		// covers every stored sample, alpha included and unrounded; for the
+		// others the viewer computes it, without alpha.
+		if (!EXTENDED_TIFF_COMPRESSIONS.has(plan.compression)) { return { ...decoded, min: NaN, max: NaN }; }
+		return decoded.exactData ? { ...decoded, ...finiteRange(decoded.exactData) } : decoded;
 	} finally { plan.free(); }
 }
 

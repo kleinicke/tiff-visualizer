@@ -91,6 +91,33 @@ for (const file of [
   });
 }
 
+// The automatic range of a codec-module TIFF has always covered alpha too; it
+// decides what the picture looks like, so neither the worker nor the strip
+// pool may report another one.
+test('a TIFF stack in a heavy codec keeps its automatic range on every page', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as any).__stats = [];
+    window.addEventListener('__codecMessage', event => {
+      const message = (event as CustomEvent).detail;
+      if (message.type === 'stats') (window as any).__stats.push([message.value.min, message.value.max]);
+    });
+  });
+  const stats = () => page.evaluate(() => (window as any).__stats.at(-1));
+  await open(page, 'stack.tif', sample('lzma_rgba_u16_pages.tif'));
+  await expect.poll(stats).toEqual([100, 60000]);
+  for (const index of [1, 2]) {
+    await page.keyboard.press('BracketRight');
+    await expect.poll(async () => (await pixel(page))[3]).toBe(60000 + index);
+    await expect.poll(stats).toEqual([100 + index * 10, 60000 + index]);
+  }
+  // float32 rounds these samples; the range is of the stored ones.
+  await open(page, 'stack.tif', sample('lzma_i32_pages.tif'));
+  await expect.poll(stats).toEqual([-2000000001, 1937500062]);
+  await page.keyboard.press('BracketRight');
+  await expect.poll(async () => (await pixel(page))[0]).toBe(-2000000002);
+  await expect.poll(stats).toEqual([-2000000002, 1937500061]);
+});
+
 test('stepping through a NetCDF-4 file reads it once and stays in the worker', async ({ page }) => {
   await open(page, 'stack.nc', sample('scientific/synthetic-stack-nc4.nc'));
   const first = (await pixel(page))[0];

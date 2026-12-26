@@ -33,8 +33,7 @@ import initCodecWasm, {
 	decode_czi_fast as codec_decode_czi_fast, decode_dicom_fast as codec_decode_dicom_fast,
 	decode_exr_channels as codec_decode_exr_channels, decode_jpeg2000_fast, decode_jpegxr_fast,
 	decode_netcdf_fast as codec_decode_netcdf_fast, decode_tiff as codec_decode_tiff,
-	decode_tiff_fast as codec_decode_tiff_fast, decode_tiff_page as codec_decode_tiff_page,
-	decode_tiff_page_fast as codec_decode_tiff_page_fast, decode_tiff_preview as codec_decode_tiff_preview,
+	decode_tiff_page as codec_decode_tiff_page, decode_tiff_preview as codec_decode_tiff_preview,
 	tiff_page_count as codec_tiff_page_count, tiff_preview_reduction as codec_tiff_preview_reduction,
 } from './wasm/codec-wasm.js';
 import { takeTiffRegion, decodeHdrWithWasm, decodeTgaWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeJpeg2000WithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm } from './modules/wasm-decoders.js';
@@ -201,9 +200,11 @@ function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLeve
 		throw new Error('TIFF WASM decoder not initialized');
 	}
 	const tiffPageCount = codec ? codec_tiff_page_count : tiff_page_count;
-	const tiffPageFast = codec ? codec_decode_tiff_page_fast : decode_tiff_page_fast;
+	// The codec module's files have always reported a range over every stored
+	// sample, alpha included. The fast variants leave it to the viewer.
+	const tiffPageFast = codec ? codec_decode_tiff_page : decode_tiff_page_fast;
 	const tiffPage = codec ? codec_decode_tiff_page : decode_tiff_page;
-	const tiffFast = codec ? codec_decode_tiff_fast : decode_tiff_fast;
+	const tiffFast = codec ? codec_decode_tiff : decode_tiff_fast;
 	const tiffPlain = codec ? codec_decode_tiff : decode_tiff;
 	const tiffPreview = codec ? codec_decode_tiff_preview : decode_tiff_preview;
 	const previewReduction = codec ? codec_tiff_preview_reduction : tiff_preview_reduction;
