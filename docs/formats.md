@@ -69,7 +69,8 @@ Aperio 33003/33004/33005 codes slide scanners write), JPEG XR (34934, and the
 Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so they
 work the same in VS Code Web as on the desktop. LERC is lossy when it was
 written that way; the decoder reproduces the reconstruction its own encoder
-defines, and pixels a LERC blob marks invalid read as zero. JPEG 2000 decodes
+defines. Pixels a LERC blob marks invalid read as NaN in float rasters, as
+libtiff and GDAL do, and as zero in integer ones. JPEG 2000 decodes
 at its native bit depth, so a 16-bit image stays 16-bit.
 
 JPEG 2000, JPEG XR, LERC, LZMA and WebP are decoded by a second WebAssembly

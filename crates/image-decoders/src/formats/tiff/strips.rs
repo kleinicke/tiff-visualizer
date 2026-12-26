@@ -546,10 +546,9 @@ fn decode_png_block(
 /// LERC is a *value* codec: it hands back numbers, with a validity mask and a
 /// declared maximum error, not the strip's bytes. Re-serializing them in the
 /// file's own sample type and byte order lets the rest of the block path treat
-/// a LERC tile exactly like any other. Values the blob marks invalid are
-/// written as zero, which is how libtiff's own LERC codec reads them back:
-/// the TIFF encoder always marks every pixel valid, so a mask only appears in
-/// blobs that came from somewhere else.
+/// a LERC tile exactly like any other. LERC cannot store NaN, so libtiff puts
+/// such pixels in the validity mask and reads them back as NaN; so does this.
+/// Integer samples have no such value, and libtiff leaves zero there.
 fn decode_lerc_block(
     block: &[u8],
     expected_len: usize,
@@ -601,11 +600,16 @@ fn decode_lerc_block(
     let mut out = Vec::with_capacity(decoded.pixels.len() * bytes_per_sample);
     let mask = decoded.mask.as_deref();
     let depth = decoded.info.depth.max(1) as usize;
+    let invalid = if info.sample_format == 3 {
+        f64::NAN
+    } else {
+        0.0
+    };
     for (index, value) in decoded.pixels.iter().enumerate() {
         // The mask is one byte per PIXEL; a multi-band blob stores `depth`
         // values per pixel, so several samples share one mask entry.
         let valid = mask.is_none_or(|m| m.get(index / depth).copied().unwrap_or(1) != 0);
-        let value = if valid { *value } else { 0.0 };
+        let value = if valid { *value } else { invalid };
         match (info.sample_format, info.bits_per_sample) {
             (3, 32) => out.extend_from_slice(&to_file_order_4(
                 (value as f32).to_bits(),

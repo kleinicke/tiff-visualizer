@@ -386,10 +386,11 @@ async function main() {
 
 	// 5d-ii. The two LERC cases whose pixels are NOT the input array: a lossy
 	//     blob, where the reconstruction is the codec's to define, and a
-	//     masked blob, whose invalid pixels the codec reads back as zero.
-	//     Both references are imagecodecs' decode of the same file — Esri's
-	//     own LERC library — so these assert agreement with the reference
-	//     implementation, not merely a lossless round trip.
+	//     masked blob, whose invalid pixels read as NaN: that is how libtiff
+	//     stores and returns NaN in a LERC raster. Both references are
+	//     imagecodecs' decode of the same file — Esri's own LERC library — with
+	//     the masked pixels set to NaN as GDAL reads them, so these assert
+	//     agreement with the reference, not merely a lossless round trip.
 	for (const [file, refFile, label] of [
 		['lerc_lossy_f32.tif', 'lerc_lossy_ref_f32.tif', 'LERC lossy (maxZError 0.01)'],
 		['lerc_masked_f32.tif', 'lerc_masked_ref_f32.tif', 'LERC with an invalid-pixel mask'],
@@ -400,6 +401,9 @@ async function main() {
 		assert.deepStrictEqual(img.data, ref.data,
 			`${label} must match Esri's own decoder sample for sample`);
 		console.log(`✅ ${label} matches Esri's reference decoder exactly`);
+		if (file === 'lerc_masked_f32.tif') {
+			assert.strictEqual(img.data.filter(Number.isNaN).length, 200, 'masked pixels are missing data, not 0');
+		}
 	}
 
 	// 5b-ii. Deflate + floating-point predictor (3) across MULTIPLE strips is the
