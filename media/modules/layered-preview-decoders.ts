@@ -1140,22 +1140,22 @@ function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth:
 		// render as normal; say so instead of badging the layer exact.
 		const modeExact = DOCUMENT_BLEND_MODE_SET.has(blendMode);
 		if (!modeExact) { warnings.push(`“${name}” uses ${blendMode}; reconstruction currently approximates it as normal`); }
+		const activeMask = layer.realMask || layer.mask;
+		if (activeMask?.userMaskFeather || activeMask?.vectorMaskFeather) { warnings.push(`PSD mask feathering on “${name}” is not reconstructed`); }
+		if (activeMask?.userMaskDensity !== undefined && activeMask.userMaskDensity !== 100) { warnings.push(`PSD mask density on “${name}” is approximated`); }
 		if (kind === 'group') {
-			assets.push({ nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: !modeExact || psdPassThroughApproximated(layer) ? 'approximate' : 'native', clipped: !!layer.clipping });
+			assets.push({ nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: !modeExact || psdPassThroughApproximated(layer) ? 'approximate' : 'native', clipped: !!layer.clipping, rasterMask: psdMaskAsset(activeMask, 0, 0, bitDepth, canvas) });
 			assets.push(...buildPsdAssets(layer.children, warnings, bitDepth, canvas, id, [...groupPath, name], [...groupIds, id], id));
 			continue;
 		}
 		const left = Math.trunc(Number(layer.left || 0)), top = Math.trunc(Number(layer.top || 0));
 		const effectNames = layer.effects ? Object.keys(layer.effects).filter(key => key !== 'scale') : [];
 		if (effectNames.length) { warnings.push(`PSD layer effects on “${name}” (${effectNames.join(', ')}) are not reconstructed; cached pixels or the integrated preview may include them`); }
-		const activeMask = layer.realMask || layer.mask;
-		if (activeMask?.userMaskFeather || activeMask?.vectorMaskFeather) { warnings.push(`PSD mask feathering on “${name}” is not reconstructed`); }
-		if (activeMask?.userMaskDensity !== undefined && activeMask.userMaskDensity !== 100) { warnings.push(`PSD mask density on “${name}” is approximated`); }
 		const adjustment = supportedPsdAdjustment(layer.adjustment);
 		if (layer.adjustment) {
 			const supported = !!adjustment;
 			if (!supported) { warnings.push(`PSD adjustment “${name}” (${layer.adjustment.type || 'unknown'}) is inspect-only`); }
-			assets.push({ nodeId: id, name, sourcePath: '', kind: 'adjustment', adjustment, parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: supported ? 'approximate' : 'unsupported', clipped: !!layer.clipping, rasterMask: psdMaskAsset(layer.realMask || layer.mask, left, top, bitDepth, canvas) });
+			assets.push({ nodeId: id, name, sourcePath: '', kind: 'adjustment', adjustment, parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: supported ? 'approximate' : 'unsupported', clipped: !!layer.clipping, rasterMask: psdMaskAsset(activeMask, left, top, bitDepth, canvas) });
 			continue;
 		}
 		if (!layer.imageData?.data) { warnings.push(`PSD ${kind} layer “${name}” has no cached raster pixels`); continue; }
@@ -1167,7 +1167,7 @@ function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth:
 			sourceNumericType: bitDepth === 32 ? 'float32' : bitDepth === 16 ? 'uint16' : 'uint8',
 			x: left, y: top, opacity, visible, blendMode, groupPath, groupIds,
 			support: !modeExact ? 'approximate' : kind === 'raster' ? 'native' : 'cached-raster', clipped: !!layer.clipping,
-			rasterMask: psdMaskAsset(layer.realMask || layer.mask, left, top, bitDepth, { x: left, y: top, width: layer.imageData.width, height: layer.imageData.height }),
+			rasterMask: psdMaskAsset(activeMask, left, top, bitDepth, { x: left, y: top, width: layer.imageData.width, height: layer.imageData.height }),
 		});
 	}
 	return assets;

@@ -416,6 +416,18 @@ async function main() {
 		children: [{ name: 'Base', left: 0, top: 0, imageData }, { name: 'Clipped group', clipping: true, children: [{ name: 'Inside', left: 0, top: 0, imageData }] }],
 	}))));
 	assert.strictEqual(clippedGroupPsd.layerAssets.find(asset => asset.kind === 'group').clipped, true, 'a PSD group clipped to the layer below stays clipped');
+	// A mask on the group itself hides its children, in normal and in
+	// pass-through groups (where the drawing stays marked as approximate).
+	const maskedGroupPsd = blendMode => decodeLayeredPreview('psd', asArrayBuffer(new Uint8Array(writePsd({
+		width: 2, height: 1, imageData,
+		children: [{ name: 'Masked group', blendMode, mask: { left: 1, top: 0, right: 2, bottom: 1, defaultColor: 255, imageData: { width: 1, height: 1, data: new Uint8ClampedArray([64, 64, 64, 255]) } }, children: [{ name: 'Inside', left: 0, top: 0, imageData }] }],
+	})))).layerAssets;
+	for (const [blendMode, support] of [['normal', 'native'], ['pass through', 'approximate']]) {
+		const [maskedGroup, inside] = maskedGroupPsd(blendMode);
+		assert.strictEqual(inside.parentId, maskedGroup.nodeId);
+		assert.deepStrictEqual([maskedGroup.rasterMask.x, maskedGroup.rasterMask.y, maskedGroup.rasterMask.width, Array.from(maskedGroup.rasterMask.data)], [0, 0, 2, [255, 64]], `mask of a ${blendMode} group`);
+		assert.strictEqual(maskedGroup.support, support);
+	}
 	const adjustmentMask = maskedPsd(255, { type: 'invert' }).layerAssets[0].rasterMask;
 	assert.deepStrictEqual([adjustmentMask.x, adjustmentMask.width, Array.from(adjustmentMask.data)], [0, 4, [255, 0, 255, 255]], 'an adjustment mask widens to the canvas');
 	assert.strictEqual(adjustmentAsset.adjustment.type, 'levels');
