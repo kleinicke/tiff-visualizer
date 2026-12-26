@@ -69,6 +69,12 @@ like dragging a levels slider — highlights roll rather than clipping abruptly.
 
 Run **Set Brightness** or click the brightness status bar entry.
 
+Gamma and brightness apply on top of the normalization range in every mode, so
+an automatic or manual range stays as it is. In gamma mode the status bar always
+shows both values. In the other modes it shows them once they change the picture.
+They stay in effect when you change the mode; set brightness to 0 and both gammas
+to the same value to remove them.
+
 ## NaN and infinity
 
 Float scientific data routinely contains `NaN` (no measurement here) and

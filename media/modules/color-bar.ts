@@ -57,8 +57,8 @@ export function colorBarModel(image: ActiveImage | null | undefined, settings: I
 
 /** The renderer's colour for evenly spaced values across the display range. */
 function rampColors(settings: ImageSettings, colormap: string | undefined, inverted: boolean): Uint8ClampedArray {
-	// As in ImageRenderer: gamma and exposure apply in gamma mode only.
-	const transfer = !!settings.normalization?.gammaMode && !NormalizationHelper.isIdentityTransformation(settings);
+	// As in ImageRenderer: gamma and exposure apply on top of every range.
+	const transfer = !NormalizationHelper.isIdentityTransformation(settings);
 	const lut = colormap && colormap !== 'none' ? getColormapLut(colormap) : null;
 	const colors = new Uint8ClampedArray(COLOR_STEPS * 3);
 	for (let i = 0; i < COLOR_STEPS; i++) {

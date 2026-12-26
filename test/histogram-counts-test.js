@@ -129,6 +129,7 @@ function equalResult(a, b, label) {
 			{ normalization: { gammaMode: true } },
 			{ normalization: { gammaMode: true }, gamma: { in: 1, out: 2.2 }, brightness: { offset: 0.4 } },
 			{ normalization: { gammaMode: true }, gamma: { in: 2, out: 1 }, brightness: { offset: -1 } },
+			{ normalization: { min: 40, max: 180, autoNormalize: false }, gamma: { in: 2, out: 1 }, brightness: { offset: 0.5 } },
 			{ normalization: { min: 0, max: 1 }, normalizedFloatMode: true },
 		]) {
 			const options = { rawData: data, channels: 1, typeMin, typeMax, isFloat: false, settings, nodataValue };

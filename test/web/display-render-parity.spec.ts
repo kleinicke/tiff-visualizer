@@ -50,7 +50,9 @@ test.describe('display settings paint the same on WebGL and the CPU', () => {
       const variants: [string, Record<string, unknown>][] = [
         ['manual range', { normalization: { min: row.mean - spread, max: row.mean + spread, autoNormalize: false, gammaMode: false } }],
         ['gamma and brightness', { normalization: { min: row.min, max: row.max, autoNormalize: false, gammaMode: true }, gamma: { in: 1, out: 2.2 }, brightness: { offset: 0.5 } }],
-        ['auto range', { normalization: { min: 0, max: 1, autoNormalize: true, gammaMode: false } }],
+        ['auto range with gamma and brightness', { normalization: { min: 0, max: 1, autoNormalize: true, gammaMode: false }, gamma: { in: 1, out: 2.2 }, brightness: { offset: -1 } }],
+        ['manual range with gamma and brightness', { normalization: { min: row.mean - spread, max: row.mean + spread, autoNormalize: false, gammaMode: false }, gamma: { in: 2, out: 1 }, brightness: { offset: 0.5 } }],
+        ['auto range', { normalization: { min: 0, max: 1, autoNormalize: true, gammaMode: false }, gamma: { in: 2.2, out: 2.2 }, brightness: { offset: 0 } }],
       ];
       const pages: Page[] = [];
       const problems: string[][] = [];

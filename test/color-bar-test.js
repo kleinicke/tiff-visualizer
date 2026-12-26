@@ -29,6 +29,9 @@ function testColorsAreTheRenderersColors() {
 			['automatic range', auto, { min: -3, max: 7 }, -3, 7, {}],
 			['typed-in range', manual(2, 5), null, 2, 5, {}],
 			['gamma and exposure', gammaMode, null, 0, 1, {}],
+			['automatic range with gamma and exposure', { ...gammaMode, normalization: auto.normalization }, { min: -3, max: 7 }, -3, 7, {}],
+			['typed-in range with gamma and exposure', { ...gammaMode, normalization: manual(2, 5).normalization }, null, 2, 5, {}],
+			['uint16 typed-in range, darker', { ...gammaMode, brightness: { offset: -1 }, normalization: manual(1000, 5000).normalization }, null, 1000, 5000, uint16],
 			['uint16 gamma mode', gammaMode, null, 0, 65535, uint16],
 			['uint16 normalized range', { ...manual(0.25, 0.5), normalizedFloatMode: true }, null, 16383.75, 32767.5, uint16],
 		]) {

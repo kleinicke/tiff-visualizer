@@ -45,6 +45,11 @@ export function defaultDisplaySettings(format?: string): DisplaySettings {
   };
 }
 
+/** Whether gamma and exposure leave the picture as it is: equal gammas cancel out. */
+export function isIdentityTransfer(gamma: Partial<GammaSettings> | undefined, brightness: Partial<BrightnessSettings> | undefined): boolean {
+  return Math.abs((gamma?.in ?? 1) - (gamma?.out ?? 1)) < 0.001 && Math.abs(brightness?.offset ?? 0) < 0.001;
+}
+
 /** Decide whether to scan samples before the decoder knows the array dtype. */
 export function needsDisplayRange({ normalization }: DisplaySettings): boolean {
   return !normalization.gammaMode && normalization.autoNormalize !== false;

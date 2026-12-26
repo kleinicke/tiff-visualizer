@@ -1,5 +1,5 @@
 import { getCellIdColumns } from '../cells/cellIdColumns';
-import { needsDisplayRange, numpyRangeModes } from '../../shared/display-settings';
+import { isIdentityTransfer, needsDisplayRange, numpyRangeModes } from '../../shared/display-settings';
 import type { AutomationArguments, AutomationOperation, HostToViewerMessage } from '../../shared/viewer-protocol';
 import type { ChannelDefaults } from '../../shared/viewer-settings';
 import * as vscode from 'vscode';
@@ -57,8 +57,7 @@ function canUseNativeFirstPaint(settings: ImageSettings, surfaceMode: 'editor' |
 	return surfaceMode === 'editor' &&
 		settings.normalization.gammaMode === true &&
 		settings.normalization.autoNormalize === false &&
-		Math.abs(settings.gamma.in - settings.gamma.out) < 0.001 &&
-		Math.abs(settings.brightness.offset) < 0.001 &&
+		isIdentityTransfer(settings.gamma, settings.brightness) &&
 		settings.rgbAs24BitGrayscale !== true;
 }
 
@@ -1238,10 +1237,12 @@ export class ImagePreview extends MediaPreview {
 				normSettings.gammaMode
 			);
 
-			// Show gamma/brightness controls when in gamma mode
-			if (normSettings.gammaMode) {
-				this._gammaStatusBarEntry.updateGamma(this._manager.appStateManager.imageSettings.gamma.in, this._manager.appStateManager.imageSettings.gamma.out);
-				this._brightnessStatusBarEntry.updateBrightness(this._manager.appStateManager.imageSettings.brightness.offset);
+			// Gamma mode always shows its controls. Other modes show them once a
+			// value is set, because it changes the picture there too.
+			const { gamma, brightness } = this._manager.appStateManager.imageSettings;
+			if (normSettings.gammaMode || !isIdentityTransfer(gamma, brightness)) {
+				this._gammaStatusBarEntry.updateGamma(gamma.in, gamma.out);
+				this._brightnessStatusBarEntry.updateBrightness(brightness.offset);
 				this._gammaStatusBarEntry.show();
 				this._brightnessStatusBarEntry.show();
 			} else {

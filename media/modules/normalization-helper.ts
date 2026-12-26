@@ -220,8 +220,9 @@ export class NormalizationHelper {
         const gammaOut = settings.gamma?.out ?? 1.0;
         const exposureStops = settings.brightness?.offset ?? 0;
 
-        // Apply input gamma (linearize)
-        let linear = Math.pow(normalized, gammaIn);
+        // Apply input gamma (linearize). A value below the display range is black;
+        // an even exponent would otherwise make it bright again.
+        let linear = Math.pow(Math.max(0, normalized), gammaIn);
 
         // Apply exposure (brightness)
         linear *= Math.pow(2, exposureStops);
@@ -725,8 +726,9 @@ export class ImageRenderer {
         // A signed or wide integer in Float32 storage needs float arithmetic
         // after the manual range has been mapped in integer sample units.
         const useFloatPath = isFloat || (data instanceof Float32Array && !options.uint16Samples && (typeMax > 255 || typeMin < 0));
-        // Gamma and brightness go through a table except for the identity.
-        const useLut = isGammaMode && !isIdentity;
+        // Gamma and brightness apply on top of the range of every mode, through
+        // a table. The defaults are the identity and skip it.
+        const useLut = !isIdentity;
         return { min, max, rgb24, sixteenBit, useFloatPath, useLut };
     }
 
@@ -773,9 +775,7 @@ export class ImageRenderer {
 
     /** The gamma table `_renderUint16WithLUT` indexes; null if it is not one entry per sample value. */
     static _uint16LutTable(settings: ImageSettings, min: number, max: number): Uint8Array | null {
-        const normMin = Math.round(Math.max(0, Math.min(65535, min)));
-        const normMax = Math.round(Math.max(0, Math.min(65535, max)));
-        const lut = this.displayLut(settings, 16, 65535, normMin, normMax);
+        const lut = this.displayLut(settings, 16, 65535, min, max);
         return lut.length === 65536 ? lut : null;
     }
 
@@ -792,9 +792,7 @@ export class ImageRenderer {
 
     /** The gamma table `_renderUint8WithLUT` indexes. */
     static _uint8LutTable(settings: ImageSettings, min: number, max: number): Uint8Array {
-        const normMin = Math.round(Math.max(0, Math.min(255, min)));
-        const normMax = Math.round(Math.max(0, Math.min(255, max)));
-        return this.displayLut(settings, 8, 255, normMin, normMax);
+        return this.displayLut(settings, 8, 255, min, max);
     }
 
     static _renderInternal(data: ArrayLike<number>, width: number, height: number, channels: number, isFloat: boolean, stats: { min: number, max: number } | null | undefined, settings: ImageSettings, options: RenderOptions = {}): ImageData {
@@ -1415,9 +1413,7 @@ export class ImageRenderer {
         const nodataValue = options.nodataValue ?? NaN;
 
         // Generate 16-bit LUT
-        const normMin = Math.round(Math.max(0, Math.min(65535, min)));
-        const normMax = Math.round(Math.max(0, Math.min(65535, max)));
-        const lut = this.displayLut(settings, 16, 65535, normMin, normMax);
+        const lut = this.displayLut(settings, 16, 65535, min, max);
 
         // A Uint16Array sample is at most 65535, so the loop below reads
         // lut[value] for every sample: the table itself.
@@ -1722,9 +1718,7 @@ export class ImageRenderer {
         const nodataValue = options.nodataValue ?? NaN;
 
         // Generate 8-bit LUT
-        const normMin = Math.round(Math.max(0, Math.min(255, min)));
-        const normMax = Math.round(Math.max(0, Math.min(255, max)));
-        const lut = this.displayLut(settings, 8, 255, normMin, normMax);
+        const lut = this.displayLut(settings, 8, 255, min, max);
 
         const bytes = byteSamples(data, width * height, channels, nodataValue);
         if (bytes) {

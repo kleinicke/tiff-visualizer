@@ -666,8 +666,8 @@ export class WebGL2FloatRenderer {
 			displayMin = range.min;
 			displayMax = range.max;
 		}
-		if (isGammaMode && !isIdentity) {
-			const range = NormalizationHelper.getEffectiveVisualizationRange(settings, params.typeMin ?? 0, params.typeMax);
+		if (!isIdentity) {
+			const range = NormalizationHelper.getEffectiveVisualizationRange(settings, displayMin, displayMax);
 			displayMin = range.min;
 			displayMax = range.max;
 			const gammaIn = settings.gamma?.in ?? 1.0;

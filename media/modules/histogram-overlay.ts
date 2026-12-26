@@ -361,7 +361,6 @@ export class HistogramOverlay {
 		let nanCount = carry?.nanCount ?? 0;
 
 		const settings = options.settings || this.settingsManager.settings;
-		const isGammaMode = settings.normalization?.gammaMode || false;
 		const isFloat = options.isFloat || false;
 		const typeMin = options.typeMin ?? 0;
 		const typeMax = options.typeMax ?? (isFloat ? 1.0 : 255);
@@ -394,7 +393,7 @@ export class HistogramOverlay {
 			[origMinB, origMaxB, origSumB, origCountB] = carry.statsB;
 		}
 
-		const transform = isGammaMode && hasRawData && !NormalizationHelper.isIdentityTransformation(settings);
+		const transform = hasRawData && !NormalizationHelper.isIdentityTransformation(settings);
 		const useIntegerLUT = transform && !isFloat && typeMin === 0 && typeMax <= 65535;
 		const useFloatLUT = transform && !useIntegerLUT;
 		const intTypeMax = typeMax > 255 ? 65535 : 255;

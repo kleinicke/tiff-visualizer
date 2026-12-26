@@ -30,6 +30,9 @@ const variants = [
 	['inverted range', { normalization: { min: 200, max: 20, autoNormalize: false, gammaMode: false }, gamma: { in: 1, out: 1 }, brightness: { offset: 0 } }],
 	['normalized float range', { normalization: { min: 0.1, max: 0.8, autoNormalize: false, gammaMode: false }, normalizedFloatMode: true, gamma: { in: 1, out: 1 }, brightness: { offset: 0 } }],
 	['auto range', { normalization: { min: 0, max: 1, autoNormalize: true, gammaMode: false }, gamma: { in: 1, out: 1 }, brightness: { offset: 0 } }],
+	['manual range, brighter', { normalization: { min: 17, max: 201, autoNormalize: false, gammaMode: false }, gamma: { in: 2.2, out: 2.2 }, brightness: { offset: 1 } }],
+	['fractional range, gamma', { normalization: { min: 3.5, max: 99.25, autoNormalize: false, gammaMode: false }, gamma: { in: 2, out: 1 }, brightness: { offset: 0 } }],
+	['auto range, darker', { normalization: { min: 0, max: 1, autoNormalize: true, gammaMode: false }, gamma: { in: 1, out: 2.2 }, brightness: { offset: -1 } }],
 	['full manual range', { normalization: { min: 0, max: 255, autoNormalize: false, gammaMode: false }, gamma: { in: 1, out: 1 }, brightness: { offset: 0 } }],
 ];
 
@@ -93,6 +96,22 @@ async function main() {
 		compared += 2;
 	}
 	report(`ImageRenderer byte tables: ${compared} renders identical to the general loops`);
+
+	// Brightness and gamma keep the range of an automatic or manual display.
+	// Values 0, 50, 100, 125 and 200 on a 100 to 200 range, one stop brighter:
+	// below the range stays black, a quarter becomes a half, the end stays white.
+	const five = Uint8Array.of(0, 50, 100, 125, 200);
+	const brighter = { gamma: { in: 1, out: 1 }, brightness: { offset: 1 } };
+	const squared = { gamma: { in: 2, out: 1 }, brightness: { offset: 0 } };
+	for (const normalization of [{ min: 100, max: 200, autoNormalize: false, gammaMode: false }, { min: 0, max: 1, autoNormalize: true, gammaMode: false }]) {
+		for (const [transfer, bytes] of [[brighter, [0, 0, 0, 128, 255]], [squared, [0, 0, 0, 16, 255]]]) {
+			for (const [data, isFloat] of [[five, false], [Uint16Array.from(five), false], [Float32Array.from(five), true]]) {
+				const drawn = ImageRenderer.render(data, 5, 1, 1, isFloat, { min: 100, max: 200 }, { normalization, ...transfer }, {}).data;
+				bytes.forEach((byte, i) => assert.ok(Math.abs(drawn[i * 4] - byte) <= 1,
+					`${data.constructor.name} ${five[i]}, ${JSON.stringify({ normalization, ...transfer })}: ${drawn[i * 4]}, expected ${byte}`));
+			}
+		}
+	}
 
 	compared = 0;
 	// 16-bit carriers (PNG16, PPM, 16-bit TIFF on the CPU) take 65536-entry

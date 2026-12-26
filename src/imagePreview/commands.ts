@@ -559,14 +559,14 @@ export function registerImagePreviewCommands(
 			const gammaOptions = [
 				{
 					label: '$(arrow-right) Switch to Gamma/Brightness Mode',
-					description: 'Enable gamma correction for this image',
-					detail: 'Use current normalization range with gamma/brightness controls',
+					description: 'Use the full range of the data type',
+					detail: 'Replaces the current normalization range; gamma and brightness then apply to it',
 					action: 'switch'
 				},
 				{
-					label: '$(edit) Set Gamma (Manual Mode)',
-					description: 'Set gamma values for manual normalization',
-					detail: 'Keep current normalization mode and set gamma values',
+					label: '$(edit) Set Gamma',
+					description: 'Keep the current normalization range',
+					detail: 'Applies the gamma values on top of the range shown now',
 					action: 'manual'
 				},
 				{

@@ -5,7 +5,7 @@ import { COLORMAPS } from '../media/modules/colormap-choices.js';
 import { withPlaneSources } from '../shared/dataset';
 import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
-import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
+import { defaultDisplaySettings, isIdentityTransfer, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
 import { formatNumber, formatRange } from '../shared/number-format';
 import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
@@ -344,14 +344,16 @@ function syncStatusBar(): void {
       : 'Manual display range';
     normalization.title = `${mode}. Click to change normalization settings.`;
   }
+  // Gamma mode always shows both; other modes once a value changes the picture.
+  const showTransfer = currentSettings.normalization.gammaMode || !isIdentityTransfer(currentSettings.gamma, currentSettings.brightness);
   if (gamma) {
     gamma.textContent = `γ: ${currentSettings.gamma.in.toFixed(1)}→${currentSettings.gamma.out.toFixed(1)}`;
-    gamma.hidden = !currentSettings.normalization.gammaMode;
+    gamma.hidden = !showTransfer;
   }
   if (exposure) {
     const value = currentSettings.brightness.offset;
     exposure.textContent = `Exposure: ${value >= 0 ? '+' : ''}${value.toFixed(1)} EV`;
-    exposure.hidden = !currentSettings.normalization.gammaMode;
+    exposure.hidden = !showTransfer;
   }
   if (layers) layers.setAttribute('aria-pressed', String(layersActive));
   if (pointCloud) {
