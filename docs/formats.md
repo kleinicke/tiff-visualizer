@@ -172,6 +172,10 @@ pair cannot express rotation. GTRasterTypeGeoKey is honoured: PixelIsArea
 anchors coordinates at a pixel's corner and so reads out its centre half a
 pixel in, while PixelIsPoint is already a centre and is taken as-is.
 
+Large files open at a stored overview, which carries none of these tags when
+GDAL wrote it. The placement, band scales, units and names are then taken from
+the full-resolution page, and positions are always those of the full image.
+
 Two deliberate limits. A file with multiple tiepoints and no scale describes a
 GCP warp rather than an affine placement, and that is declined rather than
 approximated by its first point. And projected coordinates are NOT converted to
