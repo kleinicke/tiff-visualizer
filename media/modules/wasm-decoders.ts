@@ -157,17 +157,26 @@ function takeDecodedData(result: any, reusableBuffer?: ArrayBuffer): Float32Arra
 	}
 }
 
+type ScientificSamples = Float32Array | Uint8Array | Uint16Array;
+
+/**
+ * Formats whose consumers take unsigned 8- and 16-bit samples as such. CZI is
+ * not one: its regions are stitched and shown as f32 tiles.
+ */
+const NARROWED_FORMATS: ReadonlySet<string> = new Set(['fits', 'netcdf', 'dicom', 'nd2', 'lif', 'sdt', 'jxr', 'jp2', 'sgi']);
+
 /**
  * Rebuilds the shared decoded-image shape from a `DecodedArray` result. All
  * six Rust decoders (PFM, NetPBM, NPY/NPZ, FITS, NetCDF, DICOM) funnel
  * through here — the struct is the same shape regardless of format, so this
  * is the ONE place that reads it.
  *
- * `T` narrows `data`'s type per caller: every format except NetPBM always
- * decodes to `Float32Array` (`sample_kind` is always 0 for them), so their
- * wrappers below pass `T = Float32Array` to keep `data` concretely typed for
+ * `T` narrows `data`'s type per caller: formats that always decode to
+ * `Float32Array` pass `T = Float32Array` to keep `data` concretely typed for
  * consumers instead of the full `Float32Array | Uint8Array | Uint16Array`
- * union `takeDecodedData` can return in general. `N` narrows
+ * union `takeDecodedData` can return in general. The dataset formats decode
+ * to f32 too, but hand 8- and 16-bit unsigned samples over in their own type
+ * (`ScientificSamples`, see `narrow_integers` in the Rust `DecodedArray`). `N` narrows
  * `sourceNumericType` similarly: only NPY can produce `'float16'` (a half
  * numpy dtype has no other honest representation in this union), so its
  * caller widens `N` to include it while FITS/NetCDF/DICOM/PFM/NetPBM keep the
@@ -180,6 +189,7 @@ function assembleDecoded<
 	result: any, format: string, context: DecodeContext, startedAt: number, statsReady = true,
 	reusableBuffer?: ArrayBuffer,
 ) {
+	if (NARROWED_FORMATS.has(format)) { result.narrow_integers?.(); }
 	const data = takeDecodedData(result, reusableBuffer) as T;
 	const metadata = JSON.parse(result.metadata_json);
 	// Full-precision samples for readouts, present only when the float32
@@ -301,7 +311,7 @@ export function decodeJpegxrWithWasm(
 ) {
 	const startedAt = performance.now();
 	const result = decodeJpegxrFast(new Uint8Array(buffer));
-	return assembleDecoded<Float32Array>(result, 'jxr', context, startedAt);
+	return assembleDecoded<ScientificSamples>(result, 'jxr', context, startedAt);
 }
 
 export function decodeJpeg2000WithWasm(
@@ -311,7 +321,7 @@ export function decodeJpeg2000WithWasm(
 ) {
 	const startedAt = performance.now();
 	const result = decodeJpeg2000Fast(new Uint8Array(buffer));
-	return assembleDecoded<Float32Array>(result, 'jp2', context, startedAt);
+	return assembleDecoded<ScientificSamples>(result, 'jp2', context, startedAt);
 }
 
 /**
@@ -327,7 +337,7 @@ export function decodeJpeg2000FromPartsWithWasm(
 	startedAt: number,
 ) {
 	const result = decodeFromParts(new Uint8Array(buffer), coefficients, lengths);
-	return assembleDecoded<Float32Array>(result, 'jp2', context, startedAt);
+	return assembleDecoded<ScientificSamples>(result, 'jp2', context, startedAt);
 }
 
 /**
@@ -342,7 +352,7 @@ export function decodeFitsWithWasm(
 ) {
 	const startedAt = performance.now();
 	const result = decodeFitsPlane(new Uint8Array(buffer), JSON.stringify(options || {}));
-	return assembleCached<Float32Array>(result, 'fits', context, startedAt, buffer, options);
+	return assembleCached<ScientificSamples>(result, 'fits', context, startedAt, buffer, options);
 }
 
 export function decodeNetcdfWithWasm(
@@ -353,7 +363,7 @@ export function decodeNetcdfWithWasm(
 ) {
 	const startedAt = performance.now();
 	const result = decodeNetcdfFast(new Uint8Array(buffer), JSON.stringify(options || {}));
-	return assembleCached<Float32Array>(result, 'netcdf', context, startedAt, buffer, options);
+	return assembleCached<ScientificSamples>(result, 'netcdf', context, startedAt, buffer, options);
 }
 
 /**
@@ -371,7 +381,7 @@ export function decodeDicomWithWasm(
 ) {
 	const startedAt = performance.now();
 	const result = decodeDicomFast(new Uint8Array(buffer), frameIndex >>> 0);
-	return assembleDecoded<Float32Array>(result, 'dicom', context, startedAt);
+	return assembleDecoded<ScientificSamples>(result, 'dicom', context, startedAt);
 }
 
 /**
@@ -444,7 +454,7 @@ export function decodeNd2WithWasm(
 ) {
 	const startedAt = performance.now();
 	const result = decodeNd2Fast(new Uint8Array(buffer), JSON.stringify(options || {}));
-	return assembleDecoded<Float32Array>(result, 'nd2', context, startedAt);
+	return assembleDecoded<ScientificSamples>(result, 'nd2', context, startedAt);
 }
 
 /**
@@ -460,7 +470,7 @@ export function decodeLifWithWasm(
 ) {
 	const startedAt = performance.now();
 	const result = decodeLifFast(new Uint8Array(buffer), JSON.stringify(options || {}));
-	return assembleDecoded<Float32Array>(result, 'lif', context, startedAt);
+	return assembleDecoded<ScientificSamples>(result, 'lif', context, startedAt);
 }
 
 /** Becker & Hickl SDT: integrated intensity, mean-arrival, or time-bin view. */
@@ -472,7 +482,7 @@ export function decodeSdtWithWasm(
 ) {
 	const startedAt = performance.now();
 	const result = decodeSdtFast(new Uint8Array(buffer), JSON.stringify(options || {}));
-	return assembleDecoded<Float32Array>(result, 'sdt', context, startedAt);
+	return assembleDecoded<ScientificSamples>(result, 'sdt', context, startedAt);
 }
 
 /**
@@ -647,7 +657,7 @@ export function decodeSgiWithWasm(
 	decodeSgiFast: (bytes: Uint8Array) => any, buffer: ArrayBuffer, context: DecodeContext,
 ) {
 	const startedAt = performance.now();
-	return assembleDecoded<Float32Array>(decodeSgiFast(new Uint8Array(buffer)), 'sgi', context, startedAt, true, buffer);
+	return assembleDecoded<ScientificSamples>(decodeSgiFast(new Uint8Array(buffer)), 'sgi', context, startedAt, true, buffer);
 }
 
 /** Dataset navigation owns its source; never overwrite or transfer that cache. */
