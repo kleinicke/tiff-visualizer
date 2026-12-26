@@ -226,8 +226,8 @@ export class ExrProcessor {
 						if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 					}
 					// HTJ2K files (OpenEXR 3.4+) need the codec module's JPEG 2000
-					// decoder; the core reports that and they decode on the main
-					// thread with the same Rust EXR reader.
+					// decoder; the worker asks for it and uses the same Rust EXR
+					// reader. The main thread does so only if that fails.
 					exrResult = await DecodeWorkerClient.decodeWithFallback(
 						this.decodeWorker, 'exr', buffer, src, loadSignal,
 						async (b, localOptions) => localOptions?.externalCodec

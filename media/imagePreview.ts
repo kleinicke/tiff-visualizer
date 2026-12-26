@@ -337,7 +337,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				jp2Processor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jp2', formatLabel: 'JPEG 2000', formatType: 'jp2', parse: decoders.decodeJp2Local }));
 				jxlProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxl', formatLabel: 'JPEG XL', formatType: 'jxl', formatTypeFor: domain => (domain.sampleFormat === 3 ? 'jxl-float' : 'jxl'), parse: decoders.decodeJxlLocal }));
 				dicomProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'dicom', formatLabel: 'DICOM', formatType: 'dicom', cacheSourceInWorker: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeDicomLocal(buffer, { frameIndex: Number(options?.frameIndex || 0) }) }));
-				netcdfProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'netcdf', formatLabel: 'NetCDF', formatType: 'netcdf', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeNetcdfLocal(buffer, options || {}) }));
+				netcdfProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'netcdf', formatLabel: 'NetCDF', formatType: 'netcdf', cacheSourceInWorker: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeNetcdfLocal(buffer, options || {}) }));
 				cziProcessor = installProcessor(new CziProcessor(settingsManager, vscode, { workerFormat: 'czi', formatLabel: 'CZI', formatType: 'czi', cacheSourceInWorker: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeCziLocal(buffer, options || {}) }));
 				nd2Processor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'nd2', formatLabel: 'ND2', formatType: 'nd2', cacheSourceInWorker: true, ranged: 'nd2', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeNd2Local(buffer, options || {}) }));
 				lifProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'lif', formatLabel: 'LIF', formatType: 'lif', cacheSourceInWorker: true, ranged: 'lif', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeLifLocal(buffer, options || {}) }));
@@ -1861,6 +1861,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		: { indices: {} };
 	let planeLoadInFlight = false;
 	let planeLoadPending = false;
+	/** The same for NetCDF's variable and dimension controls. */
+	let netcdfLoadInFlight = false;
+	let netcdfLoadPending = false;
 	let datasetManifest: DatasetManifest | null = null;
 	let datasetSeriesIndex = 0;
 	let datasetCoordinates: Record<string, number> = {};
@@ -2693,16 +2696,20 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}
 			if (!canvasCanHold(result.canvas.width, result.canvas.height)) {
 				onImageError(tooLargeMessage(result.canvas.width, result.canvas.height));
+				if (processor === netcdfProcessor) { onNetCdfLoadSettled(); }
 				return;
 			}
 			if (processor === dicomProcessor) { registerDicomDataset(); }
 			if (isPlaneNavProcessor(processor)) { adoptPlaneNavigation(processor); }
 			if (processor === netcdfProcessor) {
-				netcdfSelection = {
-					variableName: String(processor.metadata.variable || ''),
-					indices: { ...(processor.metadata.selectedIndices || {}) },
-				};
-				updateNetCdfOverlay(processor.metadata, false);
+				// Keep a newer position the user asked for meanwhile.
+				if (!netcdfLoadPending) {
+					netcdfSelection = {
+						variableName: String(processor.metadata.variable || ''),
+						indices: { ...(processor.metadata.selectedIndices || {}) },
+					};
+				}
+				updateNetCdfOverlay(processor.metadata, netcdfLoadPending);
 			}
 			if (!await installLoadedImage(processor, result, gen)) return;
 			// A CZI mosaic too large to hold whole shows a stored level inside the
@@ -2718,9 +2725,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Start the trailing decode only after this canvas has been installed.
 			// The next load yields to paint and keeps this frame visible while busy.
 			if (isPlaneNavProcessor(processor)) { onPlaneLoadSettled(); }
+			if (processor === netcdfProcessor) { onNetCdfLoadSettled(); }
 		} catch (error) {
 			if (gen !== navigation.generation) { return; }
-			if (processor === netcdfProcessor) { navOverlay?.classList.remove('dataset-overlay--loading'); }
+			if (processor === netcdfProcessor) {
+				navOverlay?.classList.remove('dataset-overlay--loading');
+				onNetCdfLoadSettled();
+			}
 			if (isPlaneNavProcessor(processor)) {
 				navOverlay?.classList.remove('dataset-overlay--loading');
 				onPlaneLoadSettled();
@@ -6608,13 +6619,22 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 
+	/** As `requestPlaneReload`: one load at a time, then the newest position. */
 	function reloadNetCdfSelection() {
+		if (netcdfLoadInFlight) { netcdfLoadPending = true; return; }
 		const src = settingsManager.settings.src || '';
 		const resourceUri = settingsManager.settings.resourceUri || '';
 		if (!src || !resourceUri) { return; }
 		navOverlay?.classList.add('dataset-overlay--loading');
 		extensionLoadStartTime = 0;
 		switchToNewImage(src, resourceUri, { netcdfOptions: { ...netcdfSelection, indices: { ...netcdfSelection.indices } } });
+	}
+
+	function onNetCdfLoadSettled() {
+		netcdfLoadInFlight = false;
+		if (!netcdfLoadPending) { return; }
+		netcdfLoadPending = false;
+		reloadNetCdfSelection();
 	}
 
 	function updateNetCdfOverlay(metadata: Record<string, any>, loading = false) {
@@ -7618,6 +7638,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			planeLoadInFlight = false;
 			planeNavProcessor = null;
 		}
+		// Any other load supersedes a NetCDF step, which then never settles.
+		netcdfLoadInFlight = !!options.netcdfOptions;
+		netcdfLoadPending = false;
 		resetVisibleTiming();
 		initialLoadStartTime = performance.now();
 		let switchName = resourceUri.split('/').pop() || 'image';

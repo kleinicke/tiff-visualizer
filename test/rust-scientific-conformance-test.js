@@ -227,6 +227,7 @@ async function main() {
 			'dicom-fixture-synthetic-ct-jpeglossless-predictor6-dcm:JPEG-LS',
 			'dicom-fixture-synthetic-ct-jpegls-dcm:JPEG-LS',
 			// NetCDF-4 is HDF5 underneath; its reader is only in the codec module.
+			'netcdf-fixture-synthetic-stack-nc4-nc:HDF5',
 			'netcdf-fixture-synthetic-temperature-nc4-nc:HDF5',
 			'netcdf-hdf5-signature-unsupported:HDF5',
 		].join('\n'), 'exactly the JPEG 2000 / JPEG-LS DICOM and NetCDF-4 fixtures should need the codec module');

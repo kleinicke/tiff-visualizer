@@ -213,7 +213,7 @@ function assembleDecoded<
 
 /**
  * `assembleDecoded` for a format whose source the worker may keep for the
- * next plane (`sourceCacheKey`). With other planes to step to, the source must
+ * next plane (`sourceCacheKey`). With other planes or variables to step to, the source must
  * stay as it is, so the raster gets its own buffer. With none there is no next
  * request: the raster may take the source buffer over, and `sourceRetained`
  * tells the worker and the page that the file is no longer held.
@@ -223,7 +223,8 @@ function assembleCached<T extends Float32Array | Uint8Array | Uint16Array>(
 	buffer: ArrayBuffer, options: Record<string, any> | undefined,
 ) {
 	const cached = !!options?.sourceCacheKey;
-	const steps = cached && JSON.parse(result.metadata_json).selectors?.length > 0;
+	const metadata = cached ? JSON.parse(result.metadata_json) : null;
+	const steps = metadata?.selectors?.length > 0 || metadata?.variables?.length > 1;
 	const decoded = assembleDecoded<T>(result, format, context, startedAt, true, steps ? undefined : buffer);
 	return cached && !steps ? { ...decoded, sourceRetained: false } : decoded;
 }
@@ -352,7 +353,7 @@ export function decodeNetcdfWithWasm(
 ) {
 	const startedAt = performance.now();
 	const result = decodeNetcdfFast(new Uint8Array(buffer), JSON.stringify(options || {}));
-	return assembleDecoded<Float32Array>(result, 'netcdf', context, startedAt, true, buffer);
+	return assembleCached<Float32Array>(result, 'netcdf', context, startedAt, buffer, options);
 }
 
 /**

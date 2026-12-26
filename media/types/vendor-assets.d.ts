@@ -146,6 +146,8 @@ declare module '*/wasm/codec-wasm.js' {
     export const decode_tiff_fast: any;
     export const decode_tiff_page: any;
     export const decode_tiff_page_fast: any;
+    export const decode_tiff_preview: any;
+    export const tiff_preview_reduction: any;
     export const tiff_page_count: any;
     export const tiff_page_directory: any;
 	export const remote_tiff_header: any;
