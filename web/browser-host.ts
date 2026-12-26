@@ -1626,6 +1626,7 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
     case 'rawRegionRequest':
     case 'sourceRangeRequest':
     case 'sourceRangeCancel':
+    case 'systemDecodeRequest':
     case 'error':
     case 'notifyRevert':
     case 'reopen-as-text':
