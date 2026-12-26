@@ -1,4 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 
 const WIDTH = 256, HEIGHT = 256, PAGES = 6, ROWS_PER_STRIP = 32;
@@ -167,6 +169,38 @@ test('a released stack of small compressed pages reads later pages by byte range
   const reads: number[] = await page.evaluate(() => (window as any).__reads);
   expect(reads.length).toBeGreaterThan(0);
   expect(Math.max(...reads)).toBeLessThan(file.length / 2);
+});
+
+// The automatic range of LZMA and LERC files has always covered every stored
+// sample, alpha included and unrounded. It decides what the picture looks
+// like, so a page decoded by one pool worker may not report another one.
+test('a small LZMA stack keeps its automatic range on every page', async ({ page }) => {
+  await captureMessages(page);
+  await page.addInitScript(() => {
+    window.addEventListener('__pageRangeMessage', event => {
+      const message = (event as CustomEvent).detail;
+      if (message.type === 'stats') (window as any).__range = [message.value.min, message.value.max];
+    });
+  });
+  const range = () => page.evaluate(() => (window as any).__range);
+  const open = async (name: string) => {
+    await page.goto('/');
+    await page.locator('#web-file-input').setInputFiles({ name: 'stack.tif', mimeType: 'image/tiff', buffer: readFileSync(join(__dirname, '../../test-samples', name)) });
+    await expect(page.locator('body')).toHaveClass(/ready/);
+  };
+  await open('lzma_rgba_u16_pages.tif');
+  await expect.poll(range).toEqual([100, 60000]);
+  for (const index of [1, 2]) {
+    await page.keyboard.press('BracketRight');
+    await expect.poll(async () => (await pixel(page, 0, 0))[3]).toBe(60000 + index);
+    await expect.poll(range).toEqual([100 + index * 10, 60000 + index]);
+  }
+  // float32 rounds these samples; the range is of the stored ones.
+  await open('lzma_i32_pages.tif');
+  await expect.poll(range).toEqual([-2000000001, 1937500062]);
+  await page.keyboard.press('BracketRight');
+  await expect.poll(async () => (await pixel(page, 0, 0))[0]).toBe(-2000000002);
+  await expect.poll(range).toEqual([-2000000002, 1937500061]);
 });
 
 // A stack with one damaged page: that page shows its error, automation reports

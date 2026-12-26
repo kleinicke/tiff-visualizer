@@ -138,6 +138,9 @@ async function main() {
 	const module = await WebAssembly.compile(fs.readFileSync('media/wasm/tiff-wasm.wasm'));
 	global.__tiffVisualizerDecoderWarmup = { wasmModulePromise: Promise.resolve(module) };
 	const wasm = await import('../media/wasm/tiff-wasm.js');
+	// LERC and LZMA pages decode only in the heavy-codec build.
+	const codecWasm = await import('../media/wasm/codec-wasm.js');
+	codecWasm.initSync({ module: fs.readFileSync('media/wasm/codec-wasm.wasm') });
 	await wasm.default({ module_or_path: module });
 	const { tiffFirstIfdPrefix, tiffMetadataBytes, tiffDirectoriesImageFromSource, readResponseAsStream, readSourceStream, decodeTiffStream } = await import('../out/media/modules/tiff-stream-prefix.js');
 	const { decodeCompleteTiffStrips, decodeTiffPageStrips, tryStripParallelDecode, tryParallelTiffPreview, tryParallelTiffDetail, tryStreamingStripParallelDecode } = await import('../out/media/modules/strip-parallel-decode.js');
@@ -182,9 +185,13 @@ async function main() {
 				const decoded = await decodeTiffPageStrips(file.slice().buffer, metadataBytes, wasm, page);
 				if (!decoded) continue;
 				pagesFromStrips++;
-				// A page decoded by one worker leaves its range to the viewer.
-				if (decoded.workers === 1) { assert.ok(Number.isNaN(decoded.min) && Number.isNaN(decoded.max), `${name}: page ${page} range`); }
-				const whole = wasm.decode_tiff_page(file, page);
+				const whole = codecWasm.decode_tiff_page(file, page);
+				// A page decoded by one worker leaves its range to the viewer,
+				// except in LERC and LZMA: those have the whole-file decode's.
+				if (decoded.workers === 1) {
+					const range = [34887, 34925].includes(decoded.compression) ? [whole.min_value, whole.max_value] : [NaN, NaN];
+					assert.deepEqual([decoded.min, decoded.max], range, `${name}: page ${page} range`);
+				}
 				assert.equal(decoded.pageIndex ?? page, page, `${name}: page ${page} index`);
 				assert.equal(decoded.pageCount, wasm.tiff_page_count(file), `${name}: page ${page} count`);
 				assert.equal(decoded.allTagsJson, whole.all_tags_json, `${name}: page ${page} tags`);
