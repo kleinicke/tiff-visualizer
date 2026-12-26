@@ -1208,45 +1208,64 @@ fn exr_luminance_chroma_selection(
     }
 }
 
-fn select_exr_display_channels(channel_names: &[String]) -> ExrChannelSelection {
-    let mut y = None;
-    let mut r = None;
-    let mut g = None;
-    let mut b = None;
-    let mut a = None;
+/// The red, green, blue (and alpha) channels a file opens on, all from ONE
+/// layer: the root, else a layer renderers use for the finished picture, else
+/// the first complete one. EXR stores names sorted, so picking each colour on
+/// its own put `DiffuseLighting.R` beside the root `B`, a picture that exists
+/// in no layer of the file, or gave an RGB render a cryptomatte's alpha.
+fn exr_display_rgb(channel_names: &[String]) -> Option<Vec<usize>> {
+    const PICTURE_LAYERS: [&str; 4] = ["combined", "beauty", "rgba", "main"];
+    let layer_rgb = |layer: &str| {
+        let find = |base: &str| {
+            channel_names.iter().position(|name| {
+                exr_base_channel_name(name) == base && exr_layer_prefix(name) == layer
+            })
+        };
+        let mut indices = vec![find("R")?, find("G")?, find("B")?];
+        indices.extend(find("A"));
+        Some(indices)
+    };
+    if let Some(root) = layer_rgb("") {
+        return Some(root);
+    }
+    let reds = || {
+        channel_names
+            .iter()
+            .filter(|name| exr_base_channel_name(name) == "R")
+            .map(|name| exr_layer_prefix(name))
+    };
+    reds()
+        .filter(|layer| {
+            let name = exr_base_channel_name(layer);
+            name == "C" || PICTURE_LAYERS.contains(&name.to_ascii_lowercase().as_str())
+        })
+        .find_map(layer_rgb)
+        .or_else(|| reds().find_map(layer_rgb))
+}
 
-    for (index, name) in channel_names.iter().enumerate() {
-        let base = exr_base_channel_name(name);
-        match base {
-            "Y" => y.get_or_insert(index),
-            "R" => r.get_or_insert(index),
-            "G" => g.get_or_insert(index),
-            "B" => b.get_or_insert(index),
-            "A" => a.get_or_insert(index),
-            "Z" | "z" | "depth" | "Depth" | "DEPTH" => y.get_or_insert(index),
-            _ if channel_names.len() == 1 => y.get_or_insert(index),
-            _ => continue,
+fn select_exr_display_channels(channel_names: &[String]) -> ExrChannelSelection {
+    // A file without alpha stays three channels: padding it with a constant
+    // 1.0 cost a quarter more memory for every decoded RGB image. The
+    // viewer reports that implied opaque alpha where it is shown.
+    if let Some(indices) = exr_display_rgb(channel_names) {
+        return ExrChannelSelection {
+            displayed_names: indices
+                .iter()
+                .map(|&index| channel_names[index].clone())
+                .collect(),
+            source_indices: indices.into_iter().map(Some).collect(),
+            luminance_chroma: false,
         };
     }
 
-    if let (Some(r), Some(g), Some(b)) = (r, g, b) {
-        // A file without alpha stays three channels: padding it with a constant
-        // 1.0 cost a quarter more memory for every decoded RGB image. The
-        // viewer reports that implied opaque alpha where it is shown.
-        let mut source_indices = vec![Some(r), Some(g), Some(b)];
-        let mut displayed_names = vec![
-            channel_names[r].clone(),
-            channel_names[g].clone(),
-            channel_names[b].clone(),
-        ];
-        if let Some(a) = a {
-            source_indices.push(Some(a));
-            displayed_names.push(channel_names[a].clone());
-        }
-        return ExrChannelSelection {
-            source_indices,
-            displayed_names,
-            luminance_chroma: false,
+    let mut y = None;
+    let mut a = None;
+    for (index, name) in channel_names.iter().enumerate() {
+        match exr_base_channel_name(name) {
+            "A" => a.get_or_insert(index),
+            "Y" | "Z" | "z" | "depth" | "Depth" | "DEPTH" => y.get_or_insert(index),
+            _ if channel_names.len() == 1 => y.get_or_insert(index),
+            _ => continue,
         };
     }
 
@@ -2054,6 +2073,63 @@ mod tests {
             vec![Some(3), Some(2), Some(1), Some(0)]
         );
         assert_eq!(rgba.displayed_names, names(&["R", "G", "B", "A"]));
+    }
+
+    #[test]
+    fn default_view_never_mixes_layers() {
+        // Channel lists as renderers write them. EXR stores names sorted, so
+        // a layer before `R` in the alphabet comes first.
+        for (channels, expected) in [
+            // Unreal Movie Render Queue
+            (
+                "A ActorHitProxyMask00.A ActorHitProxyMask00.B ActorHitProxyMask00.G \
+                 ActorHitProxyMask00.R B G R",
+                "R G B A",
+            ),
+            // Redshift
+            (
+                "A B DiffuseLighting.B DiffuseLighting.G DiffuseLighting.R G R Z",
+                "R G B A",
+            ),
+            // A lone component of another layer
+            ("AO.R B G R", "R G B"),
+            // RGB render with cryptomatte: its alpha is not the image's
+            (
+                "B G R Z crypto_object00.A crypto_object00.B crypto_object00.G crypto_object00.R",
+                "R G B",
+            ),
+            // Blender with an ambient occlusion pass
+            (
+                "ViewLayer.AO.B ViewLayer.AO.G ViewLayer.AO.R ViewLayer.Combined.A \
+                 ViewLayer.Combined.B ViewLayer.Combined.G ViewLayer.Combined.R",
+                "ViewLayer.Combined.R ViewLayer.Combined.G ViewLayer.Combined.B \
+                 ViewLayer.Combined.A",
+            ),
+            (
+                "Ao.B Ao.G Ao.R beauty.B beauty.G beauty.R",
+                "beauty.R beauty.G beauty.B",
+            ),
+            // No layer that names itself the picture: the first complete one
+            (
+                "A.R Diffuse.B Diffuse.G Diffuse.R Specular.A Specular.B Specular.G Specular.R",
+                "Diffuse.R Diffuse.G Diffuse.B",
+            ),
+        ] {
+            let names: Vec<String> = channels.split_whitespace().map(String::from).collect();
+            let shown = select_exr_display_channels(&names).displayed_names;
+            assert_eq!(shown, expected.split_whitespace().collect::<Vec<_>>());
+            // The rest stays in the selector: every channel is in some group.
+            let groups = exr_channel_groups(&names);
+            for index in 0..names.len() {
+                assert!(
+                    groups
+                        .iter()
+                        .any(|group| group.selection.source_indices.contains(&Some(index))),
+                    "{} is offered",
+                    names[index]
+                );
+            }
+        }
     }
 
     #[test]

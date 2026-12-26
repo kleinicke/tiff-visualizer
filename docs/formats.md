@@ -208,7 +208,9 @@ outside specialist medical data.
 
 Half and full float, grayscale, RGB and RGBA, scanline or tiled, with any of
 the classic compressions (none, RLE, ZIP, ZIPS, PIZ, PXR24, B44, B44A, DWAA,
-DWAB). A file opens on its RGB(A) group; a file with only an alpha channel
+DWAB). A file opens on its RGB(A) group, always from a single layer: the
+channels without a layer name first, then a layer called `Combined`, `Beauty`,
+`rgba`, `main` or `C`, then the first complete one. A file with only an alpha channel
 or with custom channel names (render AOVs) opens on its first channel as
 grayscale. When a file holds more than that, a **Channels** selector in the
 navigation overlay lists everything else: the `Z` of an RGBA+Z render, each
