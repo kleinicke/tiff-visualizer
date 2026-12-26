@@ -2228,7 +2228,14 @@ pub fn decode_fits_plane_fast(
 /// `NetCdfDecodeOptions` (`{ variableName?, indices? }`).
 #[cfg(feature = "netcdf")]
 pub fn decode_netcdf_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, DecodeError> {
-    Ok(decode_netcdf_impl(data, options_json)?.into())
+    Ok(decode_netcdf_impl(data.into(), options_json)?.into())
+}
+
+/// [`decode_netcdf_fast`] for a caller that is done with the file: a
+/// NetCDF-4 file is read in place instead of from a copy.
+#[cfg(feature = "netcdf")]
+pub fn decode_netcdf_owned(data: Vec<u8>, options_json: &str) -> Result<DecodedArray, DecodeError> {
+    Ok(decode_netcdf_impl(data.into(), options_json)?.into())
 }
 
 /// Decode one native (uncompressed) DICOM frame. `frame_index` selects a

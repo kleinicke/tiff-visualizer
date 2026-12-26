@@ -18,6 +18,7 @@ use super::scientific_common::{
     ascii, ceil4, get_slice, js_number, scaled_domain, ScientificParsed,
 };
 use crate::DecodeError;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 const NC_DIMENSION: u32 = 10;
@@ -401,6 +402,12 @@ fn variable_dimensions<'a>(
                 .ok_or_else(|| DecodeError::new("NetCDF variable references an invalid dimension"))
         })
         .collect()
+}
+
+/// The index `options` select along `dimension`, clamped to it.
+fn selected_index(options: &DecodeOptions, dimension: &Dimension) -> usize {
+    let raw = options.indices.get(&dimension.name).copied();
+    clamp_trunc(raw.filter(|v| v.is_finite()).unwrap_or(0.0), dimension.size)
 }
 
 fn clamp_trunc(value: f64, size: usize) -> usize {
@@ -992,12 +999,21 @@ const CELL_BLOCK: usize = 4096;
     reason = "mesh indices are far below 2^53"
 )]
 pub(crate) fn decode_netcdf_impl(
-    data: &[u8],
+    data: Cow<'_, [u8]>,
     options_json: &str,
 ) -> Result<ScientificParsed, DecodeError> {
-    if data.len() >= 8 && data[0] == 0x89 && ascii(data, 1, 3) == "HDF" {
-        return decode_netcdf4(data, options_json);
+    if data.len() >= 8 && data[0] == 0x89 && ascii(&data, 1, 3) == "HDF" {
+        // The HDF5 reader owns the file; an owned input is not copied.
+        return decode_netcdf4(data.into_owned(), options_json);
     }
+    decode_classic(&data, options_json)
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "mesh indices are far below 2^53"
+)]
+fn decode_classic(data: &[u8], options_json: &str) -> Result<ScientificParsed, DecodeError> {
     if data.len() < 8 || ascii(data, 0, 3) != "CDF" {
         return Err(DecodeError::new("Invalid NetCDF signature"));
     }
@@ -1114,7 +1130,7 @@ mod netcdf4;
 /// so the core build names it as an external codec and the webview retries
 /// the open there.
 #[cfg(feature = "codec-hdf5")]
-fn decode_netcdf4(data: &[u8], options_json: &str) -> Result<ScientificParsed, DecodeError> {
+fn decode_netcdf4(data: Vec<u8>, options_json: &str) -> Result<ScientificParsed, DecodeError> {
     let (dimensions, variables, source) = netcdf4::open(data)?;
     decode_parsed(
         Storage::Hdf5(source),
@@ -1126,7 +1142,7 @@ fn decode_netcdf4(data: &[u8], options_json: &str) -> Result<ScientificParsed, D
 }
 
 #[cfg(not(feature = "codec-hdf5"))]
-fn decode_netcdf4(_data: &[u8], _options_json: &str) -> Result<ScientificParsed, DecodeError> {
+fn decode_netcdf4(_data: Vec<u8>, _options_json: &str) -> Result<ScientificParsed, DecodeError> {
     Err(super::external_codec::needed(
         "HDF5",
         "A NetCDF-4/HDF5 file",
@@ -1236,12 +1252,32 @@ fn decode_parsed(
             needed.extend(variable_by_name.get(name).copied());
         }
     }
+    // A NetCDF-4 read decompresses only the plane shown: every axis of the
+    // selected variable that is neither a row nor a column is pinned to its
+    // index. The columns of a mesh are read whole.
+    #[cfg_attr(not(feature = "codec-hdf5"), allow(unused_mut))]
+    let mut pinned: Vec<Option<usize>> = vec![None; variables[selected_idx].dim_ids.len()];
+    #[cfg(feature = "codec-hdf5")]
+    if matches!(storage, Storage::Hdf5(_)) && !needed[1..].contains(&selected_idx) {
+        let ids = &variables[selected_idx].dim_ids;
+        let shown = if mesh_indices.contains(&selected_idx) {
+            let axis = ids.iter().position(|&id| Some(id) == cell_dimension);
+            axis.unwrap_or(0)..axis.unwrap_or(0) + 1
+        } else {
+            ids.len().saturating_sub(2)..ids.len()
+        };
+        for (axis, &id) in ids.iter().enumerate() {
+            if !shown.contains(&axis) {
+                pinned[axis] = Some(selected_index(&options, &dimensions[id]));
+            }
+        }
+    }
     let (loaded, record_size) = match storage {
-        Storage::Classic { data, record_size } => (std::borrow::Cow::Borrowed(data), record_size),
+        Storage::Classic { data, record_size } => (Cow::Borrowed(data), record_size),
         #[cfg(feature = "codec-hdf5")]
         Storage::Hdf5(source) => {
-            let buffer = source.load(&mut variables, &mut dimensions, &needed)?;
-            (std::borrow::Cow::Owned(buffer), 0.0)
+            let buffer = source.load(&mut variables, &mut dimensions, &needed, &pinned)?;
+            (Cow::Owned(buffer), 0.0)
         }
     };
     let data: &[u8] = &loaded;
@@ -1301,14 +1337,26 @@ fn decode_parsed(
     // display order) non-deterministic.
     let selected_indices: BTreeMap<String, usize> = selected_dimensions
         .iter()
-        .map(|d| {
-            let raw = options.indices.get(&d.name).copied().unwrap_or(0.0);
-            let raw = if raw == 0.0 || !raw.is_finite() {
-                0.0
-            } else {
-                raw
-            };
-            (d.name.clone(), clamp_trunc(raw, d.size))
+        .map(|d| (d.name.clone(), selected_index(&options, d)))
+        .collect();
+    // The shape `data` holds the selected variable in: a pinned axis keeps
+    // one entry, the selected one.
+    let stored_dimensions: Vec<Dimension> = selected_dimensions
+        .iter()
+        .zip(&pinned)
+        .map(|(d, pin)| Dimension {
+            name: d.name.clone(),
+            size: if pin.is_some() { 1 } else { d.size },
+            unlimited: d.unlimited,
+        })
+        .collect();
+    let stored_dimensions: Vec<&Dimension> = stored_dimensions.iter().collect();
+    let fixed: Vec<usize> = selected_dimensions
+        .iter()
+        .zip(&pinned)
+        .map(|(d, pin)| match pin {
+            Some(_) => 0,
+            None => selected_indices.get(&d.name).copied().unwrap_or(0),
         })
         .collect();
 
@@ -1360,14 +1408,10 @@ fn decode_parsed(
             .collect();
 
         let cell_count = dimensions[cd].size;
-        let fixed: Vec<usize> = selected_dimensions
-            .iter()
-            .map(|d| selected_indices.get(&d.name).copied().unwrap_or(0))
-            .collect();
         let cell_values = read_plane(
             data,
             selected,
-            &selected_dimensions,
+            &stored_dimensions,
             record_size,
             &fixed,
             None,
@@ -1610,14 +1654,10 @@ fn decode_parsed(
         .ok_or_else(|| DecodeError::new("NetCDF raster dimensions overflow"))?;
     debug_assert_eq!(pixel_count, width * height);
     let selected = &variables[selected_idx];
-    let fixed: Vec<usize> = selected_dimensions
-        .iter()
-        .map(|d| selected_indices.get(&d.name).copied().unwrap_or(0))
-        .collect();
     let out = read_plane(
         data,
         selected,
-        &selected_dimensions,
+        &stored_dimensions,
         record_size,
         &fixed,
         Some(n - 2),
@@ -1637,7 +1677,7 @@ fn decode_parsed(
         read_plane_rows::<f64>(
             data,
             selected,
-            &selected_dimensions,
+            &stored_dimensions,
             record_size,
             &fixed,
             Some(n - 2),
@@ -1708,6 +1748,13 @@ fn decode_parsed(
 )]
 mod tests {
     use super::*;
+
+    fn decode_netcdf_impl(
+        data: &[u8],
+        options_json: &str,
+    ) -> Result<ScientificParsed, DecodeError> {
+        super::decode_netcdf_impl(Cow::Borrowed(data), options_json)
+    }
 
     #[test]
     fn corrupt_counts_do_not_reserve_what_they_claim() {
@@ -2344,6 +2391,34 @@ mod tests {
     /// `scripts/make-netcdf4-testdata.py`: chunked, deflated and shuffled
     /// float records with a `_FillValue` hole, a scaled int16 field, and a
     /// variable in a subgroup, against the values netCDF4-python writes.
+    // Only the selected plane is read from the file. Its chunks cut across
+    // every axis, and `short` ends before the record dimension does.
+    #[cfg(feature = "codec-hdf5")]
+    #[test]
+    fn netcdf4_planes_are_read_from_their_place() {
+        let file = include_bytes!("../../../../test-samples/scientific/synthetic-stack-nc4.nc");
+        for name in ["across", "short"] {
+            for (t, z) in (0..5).flat_map(|t| (0..3).map(move |z| (t, z))) {
+                let options = format!(
+                    "{{\"variableName\":\"{name}\",\"indices\":{{\"time\":{t},\"level\":{z}}}}}"
+                );
+                let plane = decode_netcdf_impl(file, &options).unwrap();
+                assert_eq!((plane.width, plane.height), (9, 7));
+                assert!(plane.metadata_json.contains(&format!(
+                    "\"selectedIndices\":{{\"level\":{z},\"time\":{t},"
+                )));
+                for (i, &got) in plane.data.iter().enumerate() {
+                    if name == "short" && t >= 2 {
+                        assert!(got.is_nan(), "{name} t{t} z{z} i{i}: {got}");
+                    } else {
+                        let want = 1000 * t + 100 * z + 10 * (i / 9) + i % 9;
+                        assert_eq!(got, want as f32, "{name} t{t} z{z} i{i}");
+                    }
+                }
+            }
+        }
+    }
+
     #[cfg(feature = "codec-hdf5")]
     #[test]
     fn netcdf4_variables_decode_like_netcdf4_python() {

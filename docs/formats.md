@@ -344,7 +344,7 @@ exactly carry no second copy.
   dimensions and attributes map onto the classic model, so selection,
   masking, scaling and planes behave the same; variables in groups are listed
   as `group/name`. Plain HDF5 files without NetCDF conventions open too, with
-  `phony_dim_N` dimensions as netCDF-C names them. Only the variable shown is
+  `phony_dim_N` dimensions as netCDF-C names them. Only the plane shown is
   decompressed. The reader ships in the separately loaded codec module, so a
   classic file never downloads it. HDF5 2.0's new chunk layout (version 5),
   compound, string and enum variables are not read.

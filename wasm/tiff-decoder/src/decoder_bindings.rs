@@ -1746,9 +1746,9 @@ pub fn decode_fits_plane(data: &[u8], options_json: &str) -> Result<DecodedArray
 }
 
 #[wasm_bindgen]
-pub fn decode_netcdf_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
+pub fn decode_netcdf_fast(data: Vec<u8>, options_json: &str) -> Result<DecodedArray, JsValue> {
     prepare();
-    core::decode_netcdf_fast(data, options_json)
+    core::decode_netcdf_owned(data, options_json)
         .map(Into::into)
         .map_err(js_error)
 }
