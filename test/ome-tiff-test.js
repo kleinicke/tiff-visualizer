@@ -22,6 +22,7 @@ async function main() {
 	const {
 		findOmeXmlInTags,
 		omeCoordinatesToIfd,
+		omeMissingPlaneMessage,
 		omeIfdToCoordinates,
 		parseOmeBinaryOnly,
 		parseOmeXml,
@@ -217,6 +218,7 @@ async function main() {
 	}
 
 	testFilesetIfdMapping(parseOmeXml, omeIfdToCoordinates);
+	testMissingPlanes(parseOmeXml, omeCoordinatesToIfd, omeMissingPlaneMessage);
 
 	// A damaged SizeT with a bare TiffData declared ten million planes, and
 	// mapping each one never finished. Planes past the budget keep the
@@ -289,4 +291,48 @@ function testFilesetIfdMapping(parseOmeXml, omeIfdToCoordinates) {
 	assert.strictEqual(first.c, 0, 'IFD 0 belongs to this file\'s channel, not a sibling\'s');
 
 	console.log('✅ OME-TIFF fileset IFD mapping stays local and honours FirstC without channel elements');
+}
+
+/** A plane the open file does not hold has no page; it must not borrow another plane's. */
+function testMissingPlanes(parseOmeXml, omeCoordinatesToIfd, omeMissingPlaneMessage) {
+	const own = 'urn:uuid:1', other = 'urn:uuid:2';
+	const document = (tiffData, root = '', order = 'XYCZT', size = 'SizeC="2" SizeZ="1" SizeT="3"') => parseOmeXml(`<OME ${root}><Image><Pixels DimensionOrder="${order}" Type="uint16" SizeX="8" SizeY="8" ${size}><Channel ID="0" Name="DAPI"/><Channel ID="1" Name="GFP"/>${tiffData}</Pixels></Image></OME>`);
+	const plane = (c, t, ifd, uuid = '') => `<TiffData FirstC="${c}" FirstZ="0" FirstT="${t}" IFD="${ifd}" PlaneCount="1">${uuid}</TiffData>`;
+
+	// An interrupted acquisition without c1 t1: position 3 is c0 t2.
+	const interrupted = document([[0, 0], [1, 0], [0, 1], [0, 2], [1, 2]].map(([c, t], ifd) => plane(c, t, ifd)).join(''));
+	assert.strictEqual(omeCoordinatesToIfd(interrupted, { c: 1, z: 0, t: 1 }), null);
+	assert.strictEqual(omeCoordinatesToIfd(interrupted, { c: 1, z: 0, t: 2 }), 4);
+	assert.strictEqual(omeMissingPlaneMessage(interrupted, 'T', { c: 1, z: 0, t: 1 }), 'T 2 is not in this file');
+
+	// One file per channel, seen from the first file.
+	const uuid = (value, name) => `<UUID FileName="${name}">${value}</UUID>`;
+	const perChannel = document([0, 1].flatMap(c => [0, 1, 2].map(t =>
+		plane(c, t, t, c ? uuid(other, 'b.ome.tif') : uuid(own, 'a.ome.tif')))).join(''), `UUID="${own}"`);
+	for (let t = 0; t < 3; t++) {
+		assert.strictEqual(omeCoordinatesToIfd(perChannel, { c: 0, z: 0, t }, 3), t);
+		assert.strictEqual(omeCoordinatesToIfd(perChannel, { c: 1, z: 0, t }, 3), null);
+	}
+	assert.strictEqual(omeMissingPlaneMessage(perChannel, 'C', { c: 1, z: 0, t: 0 }), 'GFP is not in this file (it is in b.ome.tif)');
+
+	// Writers that describe only the first plane keep the positional rule, as
+	// far as the file has pages.
+	const sloppy = document('<TiffData IFD="0"/>');
+	assert.strictEqual(omeCoordinatesToIfd(sloppy, { c: 1, z: 0, t: 2 }, 6), 5);
+	assert.strictEqual(omeCoordinatesToIfd(sloppy, { c: 1, z: 0, t: 2 }, 5), null);
+
+	// Every plane order, with each complete or absent form of TiffData.
+	const sizes = { C: 2, Z: 3, T: 4 };
+	for (const axes of ['CZT', 'CTZ', 'ZCT', 'ZTC', 'TCZ', 'TZC']) {
+		for (const tiffData of ['', '<TiffData/>', '<TiffData IFD="0" PlaneCount="24"/>', '<TiffData FirstC="0" FirstZ="0" FirstT="0" IFD="0" PlaneCount="24"/>']) {
+			const complete = document(tiffData, '', `XY${axes}`, 'SizeC="2" SizeZ="3" SizeT="4"');
+			for (let index = 0; index < 24; index++) {
+				const at = {};
+				let rest = index;
+				for (const axis of axes) { at[axis.toLowerCase()] = rest % sizes[axis]; rest = Math.floor(rest / sizes[axis]); }
+				assert.strictEqual(omeCoordinatesToIfd(complete, at, 24), index, `XY${axes} ${tiffData}`);
+			}
+		}
+	}
+	console.log('✅ A plane missing from an OME-TIFF has no page instead of another plane\'s');
 }

@@ -49,6 +49,12 @@
 - Add an intensity color bar for single-channel images, with value labels that follow the display range, gamma and colormap. Turn it on with **Toggle Color Bar** or the right-click menu, and include it in PNG exports and copied images.
 - Name menu entries for what they do next: **Show Histogram** or **Hide Histogram** instead of **Toggle Histogram**, likewise for the metadata panel, scale bar and channels panel. On the website, **Scroll to zoom** and **Light theme** show a check mark while they are on.
 - Keep the digits of small display ranges in the VS Code status bar, its tooltip and the range menu: data between 0.0001 and 0.004 used to read `[0.00, 0.00]`.
+- Fix wrong values in some TIFFs: tiled files with extra bands and a predictor or an uneven tile width, tiled palette files with LZW compression, and LERC pixels that the file marks as invalid (they now read NaN).
+- Keep the map position, band scales, units and band names of large GeoTIFFs, which open at an overview.
+- Fix swapped red and blue in some JPEG XR files, EXR files that mixed the channels of several layers, ND2 files whose dimensions were mislabelled, and the CZI pixel size of files that store it only in their image metadata.
+- Fix layers in the Layers view: later GIMP groups lost their children, moved Krita layers and masks were drawn at the wrong place, and masks on Photoshop groups were ignored.
+- Leave an OME-TIFF channel out of the composite when the open file does not hold it, instead of drawing another plane under its name.
+- Show small float values such as `1.61e-17` in the pixel readout, which used to read `0`.
 
 ## 1.11.0 (2026-09-06)
 

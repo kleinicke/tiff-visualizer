@@ -104,6 +104,12 @@ export function pageOwningIfd(directory: TiffPageEntry[], ifdIndex: number): num
 	return entry.kind === 'image' ? entry.index : (entry.parent ?? entry.index);
 }
 
+/** The full-resolution page a pyramid level reduces, or null for any other IFD. */
+export function overviewParent(directory: TiffPageEntry[], ifdIndex: number): number | null {
+	const entry = Array.isArray(directory) ? directory.find(item => item.index === ifdIndex) : undefined;
+	return entry?.kind === 'overview' ? entry.parent : null;
+}
+
 /** Whether this file stores any page at more than one resolution. */
 export function isPyramidal(directory: TiffPageEntry[]): boolean {
 	// Callers reach for this on a processor that may not have opened a TIFF at

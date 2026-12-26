@@ -431,7 +431,8 @@ pub(crate) fn decode_palette(
     // `read_image()`, which would only report the compression as unsupported.
     // Sub-byte indices are left to `read_image()` on purpose — the block
     // decoder already unpacks them to one value per sample, which the
-    // row-by-row unpacking below would then unpack a second time.
+    // row-by-row unpacking below would then unpack a second time. Tiled LZW is
+    // the exception, for the reason given at its branch.
     let block_decoded = if compression == 50000
         && index_bits >= 8
         && tile_width == 0
@@ -440,6 +441,23 @@ pub(crate) fn decode_palette(
     {
         // Strip ZSTD has its own reader, the same one the non-palette path uses.
         Some(super::strips::decode_zstd(&patched, &mut d)?)
+    } else if compression == 5 && index_bits >= 8 {
+        // The tiff crate's LZW reader takes weezl's `NoProgress` for a missing
+        // end code. The short reads at a tiled page's right edge run into it
+        // depending on width and content, so land-cover maps failed at random.
+        super::strips::try_decode_planned_blocks(
+            &patched,
+            &mut d,
+            width,
+            height,
+            1,
+            index_bits,
+            compression,
+            predictor,
+            planar,
+            1,
+            false,
+        )?
     } else if matches!(
         compression,
         34887 | 34925 | 34933 | 50000 | 34712 | 33003 | 33004 | 33005 | 34934 | 22610
@@ -461,6 +479,28 @@ pub(crate) fn decode_palette(
     } else {
         None
     };
+    let mut packed = index_bits < 8 && index_bits > 0;
+    let block_decoded = if compression == 5 && tile_width > 0 && matches!(index_bits, 2..=7) {
+        let unpacked = super::strips::try_decode_general_strips_tiles(
+            &patched,
+            &mut d,
+            width,
+            height,
+            1,
+            index_bits,
+            compression,
+            predictor,
+            planar,
+            tile_width,
+            tile_length,
+        )
+        .ok()
+        .flatten();
+        packed = unpacked.is_none();
+        unpacked
+    } else {
+        block_decoded
+    };
     let mut indices: Vec<usize> = match match block_decoded {
         Some(result) => result,
         None => d
@@ -477,7 +517,7 @@ pub(crate) fn decode_palette(
     // pixels, and the image came out roughly a fifth of its true size with
     // colours read from the wrong entries. Rows are individually padded to a
     // byte boundary, so unpacking has to be done row by row.
-    if index_bits < 8 && index_bits > 0 {
+    if packed {
         let per_row = width as usize;
         #[allow(clippy::manual_div_ceil)]
         // Packed-row multiplication and addition may overflow usize.

@@ -69,7 +69,8 @@ Aperio 33003/33004/33005 codes slide scanners write), JPEG XR (34934, and the
 Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so they
 work the same in VS Code Web as on the desktop. LERC is lossy when it was
 written that way; the decoder reproduces the reconstruction its own encoder
-defines, and pixels a LERC blob marks invalid read as zero. JPEG 2000 decodes
+defines. Pixels a LERC blob marks invalid read as NaN in float rasters, as
+libtiff and GDAL do, and as zero in integer ones. JPEG 2000 decodes
 at its native bit depth, so a 16-bit image stays 16-bit.
 
 JPEG 2000, JPEG XR, LERC, LZMA and WebP are decoded by a second WebAssembly
@@ -82,6 +83,8 @@ report the codec by name rather than failing silently.
 
 Multi-page files are navigable with `[` and `]`. OME-TIFF adds semantic
 dimensions and multi-file datasets — see [datasets](./datasets.md).
+A plane that the file set does not hold is marked as not available, and the
+channel composite leaves it out and says so.
 ImageJ TIFF hyperstacks also expose separate channel (C), slice (Z), and time
 (T) controls when their declared dimensions match the stored pages.
 
@@ -171,6 +174,10 @@ pair cannot express rotation. GTRasterTypeGeoKey is honoured: PixelIsArea
 anchors coordinates at a pixel's corner and so reads out its centre half a
 pixel in, while PixelIsPoint is already a centre and is taken as-is.
 
+Large files open at a stored overview, which carries none of these tags when
+GDAL wrote it. The placement, band scales, units and names are then taken from
+the full-resolution page, and positions are always those of the full image.
+
 Two deliberate limits. A file with multiple tiepoints and no scale describes a
 GCP warp rather than an affine placement, and that is declined rather than
 approximated by its first point. And projected coordinates are NOT converted to
@@ -207,7 +214,9 @@ outside specialist medical data.
 
 Half and full float, grayscale, RGB and RGBA, scanline or tiled, with any of
 the classic compressions (none, RLE, ZIP, ZIPS, PIZ, PXR24, B44, B44A, DWAA,
-DWAB). A file opens on its RGB(A) group; a file with only an alpha channel
+DWAB). A file opens on its RGB(A) group, always from a single layer: the
+channels without a layer name first, then a layer called `Combined`, `Beauty`,
+`rgba`, `main` or `C`, then the first complete one. A file with only an alpha channel
 or with custom channel names (render AOVs) opens on its first channel as
 grayscale. When a file holds more than that, a **Channels** selector in the
 navigation overlay lists everything else: the `Z` of an RGBA+Z render, each
@@ -350,11 +359,12 @@ exactly carry no second copy.
   compound, string and enum variables are not read.
 - **ND2** — Nikon microscopy. Pixels live in one chunk per acquired frame,
   addressed by a flat sequence index; the multi-dimensional shape is
-  reconstructed from the experiment loop descriptors, so a time series over
-  stage positions presents as separate `T` and `P` sliders. Where a loop is
-  present in the data but absent from the header, the leftover factor of the
-  frame count is recovered as an extra innermost axis rather than collapsing
-  the file into an undifferentiated list of frames. An 8-bit three-component
+  reconstructed from the experiment loop descriptors, inner loops included, so
+  a time series over stage positions with a Z stack presents as separate `T`,
+  `P` and `Z` sliders, and channels carry their dye or filter names. Where a
+  loop is present in the data but absent from the header, the leftover factor
+  of the frame count is recovered as an extra innermost `Frame` axis rather
+  than collapsing the file into an undifferentiated list of frames. An 8-bit three-component
   frame is treated as a colour image; other multi-component frames are
   fluorescence channels and are shown one at a time behind a `C` selector.
 

@@ -5,7 +5,7 @@ const http = require('http');
 const path = require('path');
 
 async function main() {
-	const source = fs.readFileSync(path.join(__dirname, '..', 'test-samples', 'house.tif'));
+	let source = fs.readFileSync(path.join(__dirname, '..', 'test-samples', 'house.tif'));
 	let bytesServed = 0;
 	let rangeRequests = 0;
 	const server = http.createServer((request, response) => {
@@ -78,6 +78,27 @@ async function main() {
 		assert.ok(rangeRequests > 0, 'the source was requested with HTTP Range');
 		assert.ok(bytesServed < source.length, `region read transferred ${bytesServed}, full file is ${source.length}`);
 		console.log(`✅ Remote region matched local pixels using ${bytesServed} / ${source.length} bytes`);
+
+		// GDAL keeps placement, scales and band names on the first page only; a
+		// remote file that opens at a level must report the same ones.
+		source = fs.readFileSync(path.join(__dirname, '..', 'test-samples', 'cog_utm_scaled.tif'));
+		const geoUrl = `http://127.0.0.1:${address.port}/cog_utm_scaled.tif`;
+		const described = [];
+		for (const page of [0, 1]) {
+			const remote = new TiffProcessor({ settings: {} }, { postMessage() {} });
+			remote._remoteTiff = await GeoTIFF.fromUrl(geoUrl, { allowFullFile: false });
+			remote._remoteTiffUrl = geoUrl;
+			remote.pageDirectory = await remote._buildRemotePageDirectory(remote._remoteTiff);
+			await remote._processRemoteTiff(geoUrl, page, undefined, 0);
+			assert.strictEqual(remote.rawTiffData.ifd.width, page ? 64 : 128);
+			assert.strictEqual(remote._gdalNodata, 0);
+			described.push({ geo: remote.geoReference, gdal: remote.gdalMetadata });
+		}
+		assert.deepStrictEqual(described[0].gdal.bands.map(band => [band.scale, band.offset, band.unit, band.description]),
+			[[0.0001, -0.1, 'reflectance', 'B04'], [0.0001, 0, 'reflectance', 'B08']]);
+		assert.deepStrictEqual(described[0].geo.transform, [10, 0, 500000, 0, -10, 5000000]);
+		assert.deepStrictEqual(described[1], described[0], 'a remote level keeps the metadata of the full image');
+		console.log('✅ Remote pyramid level keeps placement and band metadata');
 
 		processor.settingsManager.settings.remoteTiffUrl = url;
 		const progressive = await processor.load('unused', 0, {

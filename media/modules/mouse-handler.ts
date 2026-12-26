@@ -1,3 +1,4 @@
+import { paddedSampleText, sampleText } from './number-text.js';
 import type { ActiveImage } from './active-image';
 "use strict";
 
@@ -442,12 +443,7 @@ export class MouseHandler {
 	 * @private
 	 */
 	_formatCompositeValues(values: number[]): string {
-		const fmt = (v: number) => {
-			if (Number.isNaN(v)) return 'NaN';
-			if (v === Infinity) return 'Inf';
-			if (v === -Infinity) return '-Inf';
-			return parseFloat(v.toFixed(6)).toString();
-		};
+		const fmt = sampleText;
 		if (values.length === 4) {
 			return `${fmt(values[0])} ${fmt(values[1])} ${fmt(values[2])} α:${fmt(values[3])}`;
 		}
@@ -498,7 +494,7 @@ export class MouseHandler {
 			if (!showModified || image.pixelDisplay === 'native') return value;
 			// TIFF extra samples are not colour values; preserve their labels.
 			const extra = image.pixelDisplay === 'tiff' && /^(\S+) (α|C2):(\S+)$/.exec(value);
-			if (extra) return `${this._applyGammaBrightness(Number(extra[1])).toFixed(6)} ${extra[2]}:${extra[3]}`;
+			if (extra) return `${paddedSampleText(this._applyGammaBrightness(Number(extra[1])))} ${extra[2]}:${extra[3]}`;
 			const bytes = image.pixelDisplay === 'byte';
 			const values = bytes ? this._parseIntColor(value) : this._parseFloatColor(value);
 			if (!values) return value;
@@ -595,7 +591,7 @@ export class MouseHandler {
 			if (asIntegers) {
 				return Math.round(v).toString().padStart(3, '0');
 			}
-			return v.toFixed(6);
+			return paddedSampleText(v);
 		});
 
 		if (count === 4) {
@@ -603,7 +599,7 @@ export class MouseHandler {
 			// because getColorAtPixel stores it as a 0-255 int but displays it as α:0.00-1.00
 			const alphaStr = asIntegers
 				? (values[3] / 255).toFixed(2)
-				: values[3].toFixed(6);
+				: paddedSampleText(values[3]);
 			return `${rgb.join(' ')} α:${alphaStr}`;
 		}
 		return rgb.join(' ');

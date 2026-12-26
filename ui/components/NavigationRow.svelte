@@ -15,7 +15,7 @@
   <span class="dataset-axis-label">{spec.label}</span>
   {#if spec.labels}
     <select class="dataset-series" tabindex="-1" bind:this={control} onchange={change}>
-      {#each spec.labels as text, index}<option value={index}>{text || `${spec.label} ${index + 1}`}</option>{/each}
+      {#each spec.labels as text, index}{@const missing = spec.available?.(index) === false}<option value={index} disabled={missing}>{text || `${spec.label} ${index + 1}`}{missing ? ' (not available)' : ''}</option>{/each}
     </select>
   {:else}
     <input type="range" tabindex="-1" min="0" max={Math.max(0, spec.size - 1)} step="1" data-default-value="0" title={`${spec.label} · Double-click to reset`} bind:this={control} oninput={change} onpointerdown={hold}>

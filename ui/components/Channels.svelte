@@ -80,6 +80,7 @@
   <div class="channels-body">
     {#if $model.planes.length < 2}<div class="measure-note">{$model.status ?? 'This image has a single channel.'}</div>
     {:else}
+      {#if $model.status}<div class="measure-note">{$model.status}</div>{/if}
       <details class="channel-groups" bind:open={groupsOpen}>
         <summary>Groups ({$model.groups.length})</summary>
         {#each $model.groups as group (group.id)}

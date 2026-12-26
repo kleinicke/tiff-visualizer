@@ -19,7 +19,7 @@ Two kinds of reference accompany the compressed files:
 * a GROUND-TRUTH decode, written by imagecodecs (Esri's own LERC library), for
   the two cases where the pixels are not the input array — a lossy blob, whose
   reconstruction is defined by the codec, and a masked blob, whose invalid
-  pixels the codec reads back as zero.
+  pixels libtiff and GDAL read back as NaN.
 
 The second kind is what makes the LERC tests worth anything: matching the
 input array only proves a lossless round trip, while matching Esri's decode
@@ -217,15 +217,16 @@ def main() -> None:
     write("palette_zstd.tif", indices, compression="ZSTD", **palette)
     write("palette_codec_ref.tif", indices, **palette)
 
-    # Masked LERC: pixels the blob marks invalid. Esri's decoder reads them
-    # back as zero, and the reference records that.
+    # Masked LERC: pixels the blob marks invalid. LERC cannot store NaN, so
+    # libtiff keeps such pixels in this mask and reads them back as NaN.
+    # Esri's bare decoder leaves zero there, so the reference fills them in.
     mask = np.ones((HEIGHT, WIDTH), dtype=bool)
     mask[10:20, 10:30] = False
     masked = write(
         "lerc_masked_f32.tif", f32, compression="LERC",
         compressionargs={**lossless(), "masks": mask},
     )
-    write("lerc_masked_ref_f32.tif", tifffile.imread(masked))
+    write("lerc_masked_ref_f32.tif", np.where(mask, tifffile.imread(masked), np.float32("nan")))
 
 
 if __name__ == "__main__":
