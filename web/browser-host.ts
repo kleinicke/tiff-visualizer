@@ -656,7 +656,7 @@ function showOverview(): void {
 // Native PNG/JPEG and browser image paths decide whether to defer pixel
 // readback before sending formatInfo. Use this file's policy at that point.
 function nativeDisplaySettings(hint?: string) {
-  if (!hint || !['png', 'jpg', 'webp', 'avif', 'bmp', 'ico'].includes(hint)) return undefined;
+  if (!hint || !['png', 'jpg', 'webp', 'avif', 'heic', 'bmp', 'ico'].includes(hint)) return undefined;
   const { normalization, gamma, brightness, rgbAs24BitGrayscale, scale24BitFactor, normalizedFloatMode, displayColormap } =
     formatSettings.get(hint) || defaultsForFormat(hint);
   return { normalization, gamma, brightness, rgbAs24BitGrayscale, scale24BitFactor, normalizedFloatMode,

@@ -25,6 +25,7 @@ import { isNpyStack, NPY_RANGE_MIN_BYTES } from '../../media/modules/npy-header'
 import { processorModulesFor, resolveFormat } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
 import { canPushSource, readLocalPrefix, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
+import { decodeWithSystem, hasSystemImageDecoder } from './system-image-decoder';
 
 // Extended settings for webview (includes preview-local display settings).
 interface WebviewImageSettings extends ImageSettings {
@@ -211,6 +212,13 @@ export class ImagePreview extends MediaPreview {
 				this.automationRequests.delete(message.id); clearTimeout(request.timer);
 				if (message.error) request.reject(new Error(String(message.error)));
 				else request.resolve(message.result);
+				return;
+			}
+			if (message?.type === 'systemDecodeRequest') {
+				const id = String(message.id);
+				void decodeWithSystem(new Uint8Array(message.bytes)).then(
+					bytes => this.postViewerMessage({ type: 'systemDecodeResult', id, bytes }),
+					error => this.postViewerMessage({ type: 'systemDecodeResult', id, error: error instanceof Error ? error.message : String(error) }));
 				return;
 			}
 			if (message?.type === 'sourceRequest') {
@@ -1294,6 +1302,7 @@ export class ImagePreview extends MediaPreview {
 			showScaleBar: this._manager.settingsManager.getShowScaleBar(),
 			showColorBar: this._manager.settingsManager.getShowColorBar(),
 			scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
+			systemImageDecoder: hasSystemImageDecoder(),
 			plyVisualizerInstalled: !!vscode.extensions.getExtension('kleinicke.ply-visualizer'),
 			navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 			gpuAcceleration: this.getGpuAccelerationEnabled(),

@@ -21,6 +21,7 @@
 | SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`) | Yes | Yes | No | No | Uncompressed and RLE; grayscale, grayscale-alpha, RGB and RGBA. Obsolete colormap modes are unsupported. |
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
 | JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit |
+| HEIC (`.heic`, `.heif`, `.hif`) | Yes | No | No | No | Prototype. Needs an HEVC decoder on the computer; see [HEIC](#heic) |
 | Lossless JPEG (`.jpg`, grey or colour) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit), as is 12-bit lossy JPEG (4:4:4, 4:2:2, 4:4:0 or 4:2:0); arithmetic-coded, hierarchical and 12-bit progressive JPEG report an error instead of a blank image |
 | JPEG XL (`.jxl`) | Yes | Yes | No | Yes | Decoded in Rust; 8/16-bit and float, greyscale or RGB(A) |
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
@@ -29,7 +30,7 @@ File extensions registered by the extension:
 `tif tiff tf2 tf8 btf geotiff exr pfm npy npz nii nii.gz ppm pgm pbm pam hdr tga rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc fits fit fts fz dcm dicom nc cdf czi nd2 lif sdt ora
 kra psd psb xcf afphoto af` open automatically, as do
-`png jpeg jpg bmp ico webp avif`. If another extension or an earlier choice
+`png jpeg jpg bmp ico webp avif heic heif hif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
 Scientific Image Visualizer** (see [Getting started](./getting-started.md)).
 
@@ -51,6 +52,27 @@ retains a main-thread fallback, so decoding still works if workers are
 unavailable.
 
 ## Format notes
+
+### HEIC
+
+HEIC photos hold HEVC-compressed pictures. HEVC is patent-licensed, so the
+viewer includes no decoder for it. It reads the container itself (tiles, crop,
+rotation, mirroring, colour, transparency) and gives the compressed tiles to a
+decoder the computer already has:
+
+1. The browser engine's, through WebCodecs. It uses the operating system or the
+   graphics card. Chrome reports HEVC support on Macs; Windows may need "HEVC
+   Video Extensions" from the Microsoft Store, and Linux needs a graphics card
+   and driver with HEVC support. VS Code's own engine reported none on macOS
+   (VS Code 1.151), although the same Mac's Chrome did.
+2. In VS Code with the extension running on a Mac, the `sips` tool of macOS.
+   This is what opens HEIC there today. On Windows and Linux there is no such
+   fallback yet.
+
+If neither works, the viewer says so. Pictures are shown as 8-bit sRGB, like a
+JPEG in the browser; 10-bit photos lose their extra precision. HEIF files with
+AV1 or JPEG data, HDR gain maps, depth maps and further pictures in the file
+are not shown.
 
 ### TIFF and OME-TIFF
 

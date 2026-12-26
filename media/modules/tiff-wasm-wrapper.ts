@@ -14,6 +14,7 @@ import { takeTiffExactSamples, type TiffExactSamples } from './tiff-format-utils
 // `media/wasm/` and the payload resolve to `media/wasm/wasm/…` (404).
 // Importing the module does not instantiate wasm; `init()` below does.
 import initTiffWasm, {
+	heic_plan,
 	decode_czi_fast, decode_dicom_fast, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, label_components_fast, fill_mask_holes_fast, distance_transform_fast, gaussian_blur_fast, subtract_background_fast, decode_fits_plane, decode_netcdf_fast, decode_npy_display_fast, decode_numpy_selected, NiftiDataset,
     decode_sgi_fast, decode_pfm_display_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_page,
     demosaic, extract_exif_tags, tiff_page_count, tiff_page_directory,
@@ -64,6 +65,7 @@ async function initWasm(): Promise<any> {
             // unavailable. They share this one cached module instance rather
             // than initializing a second copy.
             wasmModule = {
+                heic_plan,
                 decode_tiff, decode_tiff_page, tiff_page_count, tiff_page_directory, extract_exif_tags, demosaic,
                 // Rectangle reads: the cost of a view follows the window, not the file.
                 decode_png_low, decode_tiff_region, tiff_region_decode_available, decode_tiff_preview, tiff_preview_reduction,

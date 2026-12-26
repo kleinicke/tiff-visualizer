@@ -60,6 +60,8 @@ export interface ImageSettings extends Partial<DisplaySettings> {
   /** Experimental: read rectangles out of large tiled TIFFs. See viewport-tiles.ts. */
   experimentalRegionDecode?: boolean;
   plyVisualizerInstalled?: boolean;
+  /** The host can decode HEIC with a tool of its operating system (see system-decode.ts). */
+  systemImageDecoder?: boolean;
   resourceUri?: string;
   src?: string;
 	/** Original HTTP(S) TIFF URL; activates the range-backed byte source. */

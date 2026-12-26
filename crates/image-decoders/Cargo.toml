@@ -34,6 +34,7 @@ all-formats = [
     "nd2",
     "lif",
     "sdt",
+    "heif",
     "demosaic",
 ]
 
@@ -103,6 +104,9 @@ czi = ["dep:ruzstd", "dep:weezl", "jpeg"]
 nd2 = []
 lif = []
 sdt = ["dep:flate2"]
+# HEIC container reading only: the HEVC picture data is decoded by the
+# computer's own decoder, never by this crate.
+heif = []
 demosaic = []
 
 [dependencies]

@@ -1842,6 +1842,12 @@ pub fn decode_lif_ranged(
 }
 
 #[wasm_bindgen]
+pub fn heic_plan(data: &[u8]) -> Result<String, JsValue> {
+    prepare();
+    core::heic_plan(data).map_err(js_error)
+}
+
+#[wasm_bindgen]
 pub fn czi_header(head: &[u8]) -> Result<String, JsValue> {
     prepare();
     core::czi_header(head).map_err(js_error)
