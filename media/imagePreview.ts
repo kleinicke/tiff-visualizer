@@ -332,7 +332,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					import('./modules/czi-processor.js'),
 					import('./modules/main-thread-decode.js'),
 				]);
-				fitsProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'fits', formatLabel: 'FITS', formatType: 'fits', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeFitsLocal(buffer, options || {}) }));
+				fitsProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'fits', formatLabel: 'FITS', formatType: 'fits', cacheSourceInWorker: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeFitsLocal(buffer, options || {}) }));
 				jxrProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxr', formatLabel: 'JPEG XR', formatType: 'jxr', parse: decoders.decodeJxrLocal }));
 				jp2Processor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jp2', formatLabel: 'JPEG 2000', formatType: 'jp2', parse: decoders.decodeJp2Local }));
 				jxlProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxl', formatLabel: 'JPEG XL', formatType: 'jxl', formatTypeFor: domain => (domain.sampleFormat === 3 ? 'jxl-float' : 'jxl'), parse: decoders.decodeJxlLocal }));

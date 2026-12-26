@@ -133,7 +133,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			this._workerCachedSource = '';
 			throw error;
 		}
-		this._workerCachedSource = cacheKey;
+		// The worker lets go of a file that holds a single plane.
+		this._workerCachedSource = decoded.sourceRetained === false ? '' : cacheKey;
 		return this._adoptDecoded(decoded);
 	}
 

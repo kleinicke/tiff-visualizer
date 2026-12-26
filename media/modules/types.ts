@@ -77,6 +77,8 @@ export interface ScientificDecodedImage {
 	 * some sample (float64, 64-bit and large 32-bit integers, scaled values).
 	 */
 	exactData?: Float64Array;
+	/** False when the decode worker did not keep the file for another plane. */
+	sourceRetained?: boolean;
 	metadata: Record<string, any>;
 	numericDomain: {
 		bitsPerSample: number;

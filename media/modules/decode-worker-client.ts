@@ -27,6 +27,9 @@ import { externalCodecName } from './external-codec.js';
  */
 const DAMAGED_FILE = /reference to missing bytes|failed to fill whole buffer|unexpected end of file|EXR[^:]*: invalid:|header is likely damaged/i;
 
+/** The worker's answer to a request without bytes for a file it no longer holds. */
+const SOURCE_NOT_CACHED = /not cached in the decode worker/;
+
 const DECODE_TIMEOUT_MS = 30000;
 /** How long a worker whose heap grew for a large input waits for another request. */
 const IDLE_RETIRE_MS = 5000;
@@ -632,7 +635,13 @@ export class DecodeWorkerClient {
 			PerfTrace.detail(`decode-${decoder}-await-worker-boot`, performance.now() - workerStart);
 			if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 		}
-		const response = client ? await client.decode(format, buffer, options) : null;
+		let response = client ? await client.decode(format, buffer, options) : null;
+		if (response && !response.ok && !buffer.byteLength && SOURCE_NOT_CACHED.test(String(response.error)) && !signal?.aborted) {
+			// The worker let the file go meanwhile (another file took its place,
+			// or it restarted): send the bytes again, still off this thread.
+			const source = await this.fetchArrayBuffer(src, signal, format);
+			response = await client!.decode(format, source, options) ?? { ok: false, error: 'decode worker unavailable', buffer: source };
+		}
 		const workerDuration = performance.now() - workerStart;
 		if (signal?.aborted) {
 			throw new DOMException('Load superseded', 'AbortError');
