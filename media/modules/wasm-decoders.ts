@@ -212,6 +212,23 @@ function assembleDecoded<
 }
 
 /**
+ * `assembleDecoded` for a format whose source the worker may keep for the
+ * next plane (`sourceCacheKey`). With other planes to step to, the source must
+ * stay as it is, so the raster gets its own buffer. With none there is no next
+ * request: the raster may take the source buffer over, and `sourceRetained`
+ * tells the worker and the page that the file is no longer held.
+ */
+function assembleCached<T extends Float32Array | Uint8Array | Uint16Array>(
+	result: any, format: string, context: DecodeContext, startedAt: number,
+	buffer: ArrayBuffer, options: Record<string, any> | undefined,
+) {
+	const cached = !!options?.sourceCacheKey;
+	const steps = cached && JSON.parse(result.metadata_json).selectors?.length > 0;
+	const decoded = assembleDecoded<T>(result, format, context, startedAt, true, steps ? undefined : buffer);
+	return cached && !steps ? { ...decoded, sourceRetained: false } : decoded;
+}
+
+/**
  * PFM. `topDown` is always true in practice — row 0 must end up topmost for
  * the canvas — but it stays an explicit argument because the Rust decoder
  * supports both and the conformance suite exercises both.
@@ -324,7 +341,7 @@ export function decodeFitsWithWasm(
 ) {
 	const startedAt = performance.now();
 	const result = decodeFitsPlane(new Uint8Array(buffer), JSON.stringify(options || {}));
-	return assembleDecoded<Float32Array>(result, 'fits', context, startedAt, true, buffer);
+	return assembleCached<Float32Array>(result, 'fits', context, startedAt, buffer, options);
 }
 
 export function decodeNetcdfWithWasm(
