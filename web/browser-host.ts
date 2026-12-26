@@ -1580,7 +1580,7 @@ function applyTheme(theme: 'dark' | 'light'): void {
   document.body.classList.toggle('vscode-light', light);
   localStorage.setItem(STORAGE_THEME, theme);
   const button = document.querySelector('[data-web-action="theme"]');
-  if (button) button.textContent = light ? 'Toggle dark theme' : 'Toggle light theme';
+  if (button) button.textContent = light ? '✓ Light theme' : 'Light theme';
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -1721,6 +1721,8 @@ document.addEventListener('DOMContentLoaded', () => {
   moreButton?.addEventListener('click', event => {
     event.stopPropagation();
     moreMenu.hidden = !moreMenu.hidden;
+    const scrollToZoom = moreMenu.querySelector('[data-web-command="tiffVisualizer.toggleScrollToZoom"]');
+    if (scrollToZoom) scrollToZoom.textContent = readScrollToZoom() ? '✓ Scroll to zoom' : 'Scroll to zoom';
     moreButton.setAttribute('aria-expanded', String(!moreMenu.hidden));
   });
   document.querySelector('[data-web-action="close-compare"]')?.addEventListener('click', () => closeCompare?.());

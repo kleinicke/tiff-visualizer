@@ -214,9 +214,10 @@ function testXeniumViewerAnchorsToTheTissueImage() {
 	assert.match(host, /affectsConfiguration\('tiffVisualizer\.scaleBar\.anchorToImage'\)/);
 }
 
-function testViewerMenusDoNotToggleTheScaleBar() {
+function testViewerMenus() {
+	assert.match(read('media/imagePreview.ts'), /'Hide Scale Bar' : 'Show Scale Bar'/, 'the image menu shows and hides the bar');
+	assert.doesNotMatch(read('media/xenium-viewer.ts'), /'Hide Scale Bar'|'Show Scale Bar'/, 'the Xenium menu leaves that to the command');
 	for (const file of ['media/imagePreview.ts', 'media/xenium-viewer.ts']) {
-		assert.doesNotMatch(read(file), /'Hide Scale Bar'|'Show Scale Bar'/, `${file} has no show/hide item in its right-click menu`);
 		assert.match(read(file), /Reset Scale Bar Position/, `${file} still offers to reset a moved bar`);
 	}
 }
@@ -260,7 +261,7 @@ testPositionsKeepTheirFrameWhenSanitised();
 testSettingIsDeclaredAndReachesTheWebview();
 testDraggingWhileAnchoredToTheImageStoresAnImagePosition();
 testXeniumViewerAnchorsToTheTissueImage();
-testViewerMenusDoNotToggleTheScaleBar();
+testViewerMenus();
 testChannelsPanelStopsAboveTheScaleBar();
 testViewersShareTheModuleAndTheCommandUsesTheActiveViewer();
 console.log('Shared scale bar placement and routing passed.');

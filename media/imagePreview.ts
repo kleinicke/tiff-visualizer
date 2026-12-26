@@ -990,6 +990,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		onPositionChanged: () => scheduleSaveState(),
 	});
 
+	function explainMissingScaleBar(): void {
+		vscode.postMessage({
+			type: 'showMessage',
+			level: 'info',
+			message: 'This image carries no physical pixel size, so no scale bar can be drawn. Set the scale in the Measure panel.',
+		});
+	}
+
 	/** The value-to-colour key of the displayed image; null when it has none. */
 	function currentColorBar(): ColorBarModel | null {
 		if (!canvas || !hasLoadedImage || (compositeEnabled && channelPlanes.length >= 2)
@@ -4513,13 +4521,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					: roiOverlay.toggleScaleBar();
 				// An uncalibrated image draws nothing either way, so without this the
 				// command looks broken on the files where it is least obvious why.
-				if (shown && measureCalibration.origin === 'none') {
-					vscode.postMessage({
-						type: 'showMessage',
-						level: 'info',
-						message: 'This image carries no physical pixel size, so no scale bar can be drawn. Set the scale in the Measure panel.',
-					});
-				}
+				if (shown && measureCalibration.origin === 'none') { explainMissingScaleBar(); }
 				break;
 			}
 
@@ -5465,8 +5467,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}));
 
 
-			// Add Toggle Histogram option (triggers command via extension for logging)
-			inspectItems.push(createMenuItem('Toggle Histogram', () => {
+			// Show or hide the histogram (triggers command via extension for logging)
+			inspectItems.push(createMenuItem(histogramOverlay.getVisibility() ? 'Hide Histogram' : 'Show Histogram', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleHistogram' });
 			}));
 
@@ -5490,9 +5492,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 			// The command palette exists only in VS Code; on the website and in
 			// JetBrains this entry is the one way to show or hide the bar, and the
-			// Measure panel's hint points here. An image without calibration gets
-			// the explanation the command already gives.
-			measureItems.push(createMenuItem('Toggle Scale Bar', () => {
+			// Measure panel's hint points here. An image without calibration draws
+			// no bar even while the bar is on, so there the entry says "Show" and
+			// explains why nothing appears instead of silently turning it off.
+			const scaleBarOn = roiOverlay.getShowScaleBar();
+			const calibrated = measureCalibration.origin !== 'none';
+			measureItems.push(createMenuItem(scaleBarOn && calibrated ? 'Hide Scale Bar' : 'Show Scale Bar', () => {
+				if (scaleBarOn && !calibrated) { explainMissingScaleBar(); return; }
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleScaleBar' });
 			}));
 
@@ -5590,8 +5596,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				}));
 			}
 
-			// Add Toggle Metadata Panel option
-			inspectItems.push(createMenuItem('Toggle Metadata Panel', () => {
+			inspectItems.push(createMenuItem(metadataPanel.getVisibility() ? 'Hide Metadata Panel' : 'Show Metadata Panel', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleMetadata' });
 			}));
 

@@ -311,7 +311,7 @@ document.addEventListener('contextmenu', event => {
 	const micron = pixelSizeUm;
 	const items: MenuItem[] = [{ heading: true, label: 'Display' }];
 	items.push(defer('Fit to View', () => viewer?.fit()));
-	items.push(defer('Toggle Channels Panel', () => panel?.toggle()));
+	items.push(defer(panel?.isVisible() ? 'Hide Channels Panel' : 'Show Channels Panel', () => panel?.toggle()));
 	if (viewer?.hasCustomScaleBarPosition()) { items.push(defer('Reset Scale Bar Position', () => viewer?.resetScaleBarPosition())); }
 	items.push({ heading: true, label: 'Inspect' });
 	if (point) {
