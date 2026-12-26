@@ -353,11 +353,12 @@ exactly carry no second copy.
   compound, string and enum variables are not read.
 - **ND2** — Nikon microscopy. Pixels live in one chunk per acquired frame,
   addressed by a flat sequence index; the multi-dimensional shape is
-  reconstructed from the experiment loop descriptors, so a time series over
-  stage positions presents as separate `T` and `P` sliders. Where a loop is
-  present in the data but absent from the header, the leftover factor of the
-  frame count is recovered as an extra innermost axis rather than collapsing
-  the file into an undifferentiated list of frames. An 8-bit three-component
+  reconstructed from the experiment loop descriptors, inner loops included, so
+  a time series over stage positions with a Z stack presents as separate `T`,
+  `P` and `Z` sliders, and channels carry their dye or filter names. Where a
+  loop is present in the data but absent from the header, the leftover factor
+  of the frame count is recovered as an extra innermost `Frame` axis rather
+  than collapsing the file into an undifferentiated list of frames. An 8-bit three-component
   frame is treated as a colour image; other multi-component frames are
   fluorescence channels and are shown one at a time behind a `C` selector.
 

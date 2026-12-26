@@ -526,14 +526,15 @@ function testNd2() {
 	assert.strictEqual(first.data[11], 23, 'last pixel is (3,2)');
 
 	// The time loop is declared (2); the Z loop of 3 is not, and has to be
-	// recovered as the leftover factor of the 6 stored frames.
+	// recovered as the leftover factor of the 6 stored frames. The file does
+	// not say what it is, so it is not called a stage position.
 	const axes = Object.fromEntries(first.metadata.selectors.map(s => [s.name, s.size]));
-	assert.deepStrictEqual(axes, { T: 2, P: 3, C: 2 },
+	assert.deepStrictEqual(axes, { T: 2, Frame: 3, C: 2 },
 		'the undeclared inner loop is recovered from the frame count');
 
-	// Frame index is the mixed radix of the axes: T=1,P=2 -> frame 1*3+2 = 5.
-	const late = parseNd2(buffer, { indices: { T: 1, P: 2, C: 1 } });
-	assert.strictEqual(late.data[0], 5 * 1000 + 100, 'T/P flatten to the right frame');
+	// Frame index is the mixed radix of the axes: T=1,Frame=2 -> frame 1*3+2 = 5.
+	const late = parseNd2(buffer, { indices: { T: 1, Frame: 2, C: 1 } });
+	assert.strictEqual(late.data[0], 5 * 1000 + 100, 'T/Frame flatten to the right frame');
 	assert.strictEqual(late.data[11], 5 * 1000 + 100 + 23);
 
 	// Channels are independent measurements, so C selects rather than composites.
@@ -542,7 +543,7 @@ function testNd2() {
 
 	// Out-of-range coordinates clamp instead of throwing, because the slider
 	// can outrun a reload.
-	const clamped = parseNd2(buffer, { indices: { T: 99, P: 99, C: 99 } });
+	const clamped = parseNd2(buffer, { indices: { T: 99, Frame: 99, C: 99 } });
 	assert.strictEqual(clamped.data[0], 5 * 1000 + 100, 'coordinates clamp to the last plane');
 
 	assert.strictEqual(Math.round(first.metadata.scalingXUm * 100) / 100, 0.25,
