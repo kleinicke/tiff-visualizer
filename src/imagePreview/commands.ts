@@ -8,6 +8,7 @@ import * as path from 'path';
 import { Utils } from 'vscode-uri';
 import { BinarySizeStatusBarEntry } from '../binarySizeStatusBarEntry';
 import { sampleBounds } from './normalizationStatusBarEntry';
+import { formatRange } from '../../shared/number-format';
 import { SizeStatusBarEntry } from './sizeStatusBarEntry';
 import { ImagePreviewManager } from './imagePreviewManager';
 import { getOutputChannel } from '../extension';
@@ -418,7 +419,7 @@ export function registerImagePreviewCommands(
 			{
 				label: (!currentConfig.autoNormalize && !currentConfig.gammaMode) ? '$(check) Manual Range' : '$(square) Manual Range',
 				description: 'Set custom min/max values',
-				detail: `Current: [${currentConfig.min.toFixed(2)}, ${currentConfig.max.toFixed(2)}]`,
+				detail: `Current: ${formatRange(currentConfig.min, currentConfig.max)}`,
 				action: 'manual'
 			},
 			{

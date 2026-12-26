@@ -48,6 +48,7 @@
 - Improve NumPy dataset loading and navigation.
 - Add an intensity color bar for single-channel images, with value labels that follow the display range, gamma and colormap. Turn it on with **Toggle Color Bar** or the right-click menu, and include it in PNG exports and copied images.
 - Name menu entries for what they do next: **Show Histogram** or **Hide Histogram** instead of **Toggle Histogram**, likewise for the metadata panel, scale bar and channels panel. On the website, **Scroll to zoom** and **Light theme** show a check mark while they are on.
+- Keep the digits of small display ranges in the VS Code status bar, its tooltip and the range menu: data between 0.0001 and 0.004 used to read `[0.00, 0.00]`.
 
 ## 1.11.0 (2026-09-06)
 

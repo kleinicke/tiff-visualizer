@@ -3,6 +3,7 @@ import { Utils } from 'vscode-uri';
 import { BinarySizeStatusBarEntry } from '../binarySizeStatusBarEntry';
 import { SizeStatusBarEntry } from './sizeStatusBarEntry';
 import { ZoomStatusBarEntry } from './zoomStatusBarEntry';
+import { formatRange } from '../../shared/number-format';
 import { NormalizationStatusBarEntry } from './normalizationStatusBarEntry';
 import { GammaStatusBarEntry } from './gammaStatusBarEntry';
 import { BrightnessStatusBarEntry } from './brightnessStatusBarEntry';
@@ -140,7 +141,7 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 	public setTempNormalization(min: number, max: number) {
 		this.ensureActivePreviewFormat();
 		const format = this._appStateManager.currentFormat;
-		getOutputChannel().appendLine(`[${format}] Normalization: [${min.toFixed(2)}, ${max.toFixed(2)}]`);
+		getOutputChannel().appendLine(`[${format}] Normalization: ${formatRange(min, max)}`);
 		this._appStateManager.updateNormalization(min, max);
 	}
 
