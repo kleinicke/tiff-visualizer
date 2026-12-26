@@ -948,6 +948,7 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		// A request that left nothing cached (a NumPy array with no slices to
 		// choose) counts by the file it copied in as well as by its result.
 		const keepsSource = !!cacheKey && result?.sourceRetained !== false;
+		if (cacheKey && !keepsSource) { sourceCache = null; }
 		const largeInput = (buffer?.byteLength ?? 0) >= 64 * 1024 * 1024;
 		const retireWorker = !keepsSource && (transferables.some(item => item.byteLength >= 64 * 1024 * 1024)
 			|| (!!cacheKey && largeInput));

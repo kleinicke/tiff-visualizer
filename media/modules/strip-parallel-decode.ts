@@ -1422,14 +1422,26 @@ export async function decodeCompleteTiffStrips(buffer: ArrayBuffer, metadata: Ui
 	} finally { plan.free(); }
 }
 
+/** The smallest and largest finite sample; the workers' own range is of float32 samples. */
+function finiteRange(samples: TiffExactSamples): { min: number, max: number } {
+	let min = Infinity;
+	let max = -Infinity;
+	for (const value of samples) {
+		if (!Number.isFinite(value)) { continue; }
+		if (value < min) { min = value; }
+		if (value > max) { max = value; }
+	}
+	return { min, max };
+}
+
 /**
  * One page of a complete multi-image TIFF from that page's own blocks: copied
  * straight out of the file when it is stored contiguous and uncompressed, or
  * packed into ranges for the strip pool. The ordinary page decode hands the
  * decode worker a copy of the whole file, which WebAssembly copies again into
- * memory that never shrinks, for every page the viewer steps to. Null when the
- * page has no strip plan or the pool would not pay; the caller then decodes it
- * the ordinary way.
+ * memory that never shrinks, for every page the viewer steps to. A page too
+ * small to split goes to one pool worker whole. Null when the page has no strip
+ * plan; the caller then decodes it the ordinary way.
  */
 export async function decodeTiffPageStrips(buffer: ArrayBuffer, metadata: Uint8Array, wasm: any, pageIndex: number) {
 	if (typeof wasm?.tiff_float_strip_plan_page !== 'function' || typeof wasm.tiff_strip_metadata_page !== 'function') { return null; }
@@ -1443,8 +1455,20 @@ export async function decodeTiffPageStrips(buffer: ArrayBuffer, metadata: Uint8A
 		if (native) { return native; }
 		let encoded = 0;
 		for (const count of plan.counts as Float64Array) { encoded += count; }
-		if (!shouldUseParallelTiffPlan(plan, encoded)) { return null; }
-		return await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started, undefined, undefined, pageIndex);
+		if (shouldUseParallelTiffPlan(plan, encoded)) {
+			return await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started, undefined, undefined, pageIndex);
+		}
+		// A strip outside the file would be decoded from zeros; the ordinary
+		// decode reports it.
+		const { offsets, counts }: { offsets: Float64Array, counts: Float64Array } = plan;
+		if (offsets.some((offset, i) => offset + counts[i] > buffer.byteLength)) { return null; }
+		const decoded = await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started, undefined, undefined, pageIndex, 1);
+		if (!decoded) { return null; }
+		// Keep the range such a page has always had. For the extended codecs it
+		// covers every stored sample, alpha included and unrounded; for the
+		// others the viewer computes it, without alpha.
+		if (!EXTENDED_TIFF_COMPRESSIONS.has(plan.compression)) { return { ...decoded, min: NaN, max: NaN }; }
+		return decoded.exactData ? { ...decoded, ...finiteRange(decoded.exactData) } : decoded;
 	} finally { plan.free(); }
 }
 
@@ -1474,11 +1498,11 @@ export async function tryStripParallelDecode(
 async function decodeStripPlan(
 	bytes: Uint8Array, metadata: Uint8Array, wasm: any, plan: any, planStart: number,
 	stream?: TiffImageStream, onDispatched?: () => void, pageIndex = 0,
+	desiredWorkers = parallelTiffWorkerCount(plan),
 ): Promise<StripParallelResult | null> {
 	const stripCount: number = plan.strip_count;
 	const width: number = plan.width;
 	const height: number = plan.height;
-	const desiredWorkers = parallelTiffWorkerCount(plan);
 
 	const activePool = await tiffPool(plan.compression, desiredWorkers);
 	if (!activePool) { return null; }

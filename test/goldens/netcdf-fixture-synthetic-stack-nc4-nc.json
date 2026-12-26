@@ -1,0 +1,267 @@
+{
+  "id": "netcdf-fixture-synthetic-stack-nc4-nc",
+  "format": "netcdf",
+  "width": 9,
+  "height": 7,
+  "channels": 1,
+  "metadata": {
+    "format": "NetCDF-4/HDF5",
+    "variable": "across",
+    "dimensions": [
+      {
+        "name": "time",
+        "size": 5
+      },
+      {
+        "name": "level",
+        "size": 3
+      },
+      {
+        "name": "y",
+        "size": 7
+      },
+      {
+        "name": "x",
+        "size": 9
+      }
+    ],
+    "viewMode": "raster",
+    "variables": [
+      {
+        "name": "across",
+        "label": "across",
+        "dimensions": [
+          {
+            "name": "time",
+            "size": 5
+          },
+          {
+            "name": "level",
+            "size": 3
+          },
+          {
+            "name": "y",
+            "size": 7
+          },
+          {
+            "name": "x",
+            "size": 9
+          }
+        ]
+      },
+      {
+        "name": "short",
+        "label": "short",
+        "dimensions": [
+          {
+            "name": "time",
+            "size": 5
+          },
+          {
+            "name": "level",
+            "size": 3
+          },
+          {
+            "name": "y",
+            "size": 7
+          },
+          {
+            "name": "x",
+            "size": 9
+          }
+        ]
+      }
+    ],
+    "selectors": [
+      {
+        "name": "time",
+        "size": 5,
+        "value": 0
+      },
+      {
+        "name": "level",
+        "size": 3,
+        "value": 0
+      }
+    ],
+    "selectedIndices": {
+      "level": 0,
+      "time": 0,
+      "x": 0,
+      "y": 0
+    }
+  },
+  "numericDomain": {
+    "bitsPerSample": 16,
+    "sampleFormat": 2,
+    "typeMin": -32768,
+    "typeMax": 32767,
+    "sourceNumericType": "int16"
+  },
+  "formatLabel": "",
+  "dataLength": 63,
+  "dataDigest": "sha256:b344df8156385b4613371822da0c927e08f16d8192b068628a26f54ea7c48747",
+  "data": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68
+  ],
+  "samples": [
+    {
+      "i": 0,
+      "v": 0
+    },
+    {
+      "i": 2,
+      "v": 2
+    },
+    {
+      "i": 5,
+      "v": 5
+    },
+    {
+      "i": 8,
+      "v": 8
+    },
+    {
+      "i": 10,
+      "v": 11
+    },
+    {
+      "i": 13,
+      "v": 14
+    },
+    {
+      "i": 16,
+      "v": 17
+    },
+    {
+      "i": 18,
+      "v": 20
+    },
+    {
+      "i": 21,
+      "v": 23
+    },
+    {
+      "i": 24,
+      "v": 26
+    },
+    {
+      "i": 26,
+      "v": 28
+    },
+    {
+      "i": 29,
+      "v": 32
+    },
+    {
+      "i": 32,
+      "v": 35
+    },
+    {
+      "i": 35,
+      "v": 38
+    },
+    {
+      "i": 37,
+      "v": 41
+    },
+    {
+      "i": 40,
+      "v": 44
+    },
+    {
+      "i": 43,
+      "v": 47
+    },
+    {
+      "i": 45,
+      "v": 50
+    },
+    {
+      "i": 48,
+      "v": 53
+    },
+    {
+      "i": 51,
+      "v": 56
+    },
+    {
+      "i": 53,
+      "v": 58
+    },
+    {
+      "i": 56,
+      "v": 62
+    },
+    {
+      "i": 59,
+      "v": 65
+    },
+    {
+      "i": 62,
+      "v": 68
+    }
+  ]
+}
