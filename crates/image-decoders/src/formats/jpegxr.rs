@@ -33,6 +33,7 @@ pub(crate) struct DecodedJpegXrPixels {
     pub interpretation: jpegxr::PixelInterpretation,
     pub color_format: jpegxr::ColorFormat,
     pub has_alpha: bool,
+    /// Colour samples are always in RGB order, also for the BGR formats.
     pub pixels: Vec<u8>,
 }
 
@@ -87,7 +88,7 @@ pub(crate) fn decode_jpegxr_pixels(
     decoded.resize(image_bytes(stride)?, 0);
     decoder.decode_into(&mut decoded, stride).map_err(fail)?;
     // Byte-aligned formats are already packed rows; others drop the padding.
-    let pixels = if stride == row_bytes {
+    let mut pixels = if stride == row_bytes {
         decoded
     } else {
         let mut pixels = Vec::with_capacity(image_bytes(row_bytes)?);
@@ -99,6 +100,14 @@ pub(crate) fn decode_jpegxr_pixels(
         }
         pixels
     };
+    // The decoder writes samples in the order the pixel format GUID names. All
+    // callers expect RGB, so 24bppBGR and 32bppBGRA, the formats Windows
+    // imaging and Zeiss CZI use for 8-bit colour, are reordered here.
+    if format.is_bgr_order() && channels >= 3 && bits_per_sample == 8 {
+        for pixel in pixels.chunks_exact_mut(channels as usize) {
+            pixel.swap(0, 2);
+        }
+    }
 
     Ok(DecodedJpegXrPixels {
         width,

@@ -285,6 +285,21 @@ function testCziJpegLzwAndJpegXr() {
 	}));
 	assert.deepStrictEqual(Array.from(jxrCzi.data), Array.from(jxrReference));
 	console.log('  ✅ CZI JPEG XR routes to and reuses the general JPEG XR decoder');
+
+	// Slide scanners store Bgr24 tiles with the 24bppBGR format GUID. The
+	// result must be RGB, as for the same pixels in a JPEG or raw tile.
+	const rgbJxr = fs.readFileSync(path.join(fixtures, '..', 'standalone_rgb8.jxr'));
+	const rgbReference = codecWasm.decode_jpegxr_fast(new Uint8Array(rgbJxr)).take_data_as_f32();
+	const bgrJxr = Buffer.from(rgbJxr);
+	const guidAt = bgrJxr.indexOf(Buffer.from('24c3dd6f034efe4bb1853d77768dc90d', 'hex'));
+	assert.ok(guidAt > 0, 'the fixture names 24bppRGB');
+	bgrJxr[guidAt + 15] = 0x0c;
+	const bgrCzi = parseCzi(compressedCzi(bgrJxr, {
+		compression: 4, pixelType: 3, width: 64, height: 48,
+	}));
+	assert.deepStrictEqual(Array.from(bgrCzi.data), Array.from(rgbReference),
+		'a Bgr24 JPEG XR tile must not swap red and blue');
+	console.log('  ✅ CZI Bgr24 JPEG XR tiles come back as RGB');
 }
 
 /** Every compressed transfer syntax must decode to the SAME samples as the
