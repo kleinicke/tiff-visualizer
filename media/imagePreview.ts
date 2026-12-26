@@ -1,4 +1,6 @@
 import { encodeDepthPlane } from './modules/depth-plane.js';
+import { applyViewerExperiments, installExperimentKeys, menuShortcut, showShortcutList, updateLandmarks } from './modules/experiments-view.js';
+import { experimentOn } from '../shared/experiments';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
 import { takeViewerInbox } from '../shared/viewer-inbox';
@@ -366,6 +368,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	pngProcessor.decodeWorker = pngDecodeWorkerClient;
 	layeredPreviewProcessor.decodeWorker = layeredDecodeWorkerClient;
 	const histogramOverlay = new HistogramOverlay(settingsManager, vscode);
+	applyViewerExperiments(settingsManager.settings.experiments);
+	installExperimentKeys(message => vscode.postMessage(message));
 	const metadataPanel = new MetadataPanel(settingsManager, vscode);
 	const debayerPanel = new DebayerPanel(settings => { void handleDebayerSettingsChanged(settings); });
 	// Do not initialize the multi-megabyte WASM module merely because the
@@ -2811,6 +2815,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		zoomController.setCanvas(canvas);
 		zoomController.setImageLoaded();
 		mouseHandler.setImageElement(nextImageElement);
+		updateLandmarks(nextImageElement, currentResource());
 		// A persisted channel composite or an already-open analysis panel can
 		// affect the visible result immediately. Ordinary measurement/cache
 		// invalidation does not, so keep it out of the first-paint task.
@@ -4159,6 +4164,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const changes = settingsManager.updateSettings(message.settings);
 				barcodes.setEnabled(!!settingsManager.settings.scanBarcodes);
 				zoomController.applyInteractionSettings();
+				if (applyViewerExperiments(settingsManager.settings.experiments) && histogramOverlay.isVisible) { histogramOverlay.render(); }
 				if (zoomController.fitUpscale !== fitUpscaleBefore && zoomController.scale === 'fit') { zoomController.updateScale('fit'); }
 				if (message.settings && 'channelDefaults' in message.settings) {
 					applyChannelGroups(message.settings.channelDefaults?.groups);
@@ -5458,12 +5464,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			e.preventDefault();
 
 			const fileItems: MenuItem[] = [], displayItems: MenuItem[] = [], inspectItems: MenuItem[] = [], measureItems: MenuItem[] = [];
-			const createMenuItem = (label: string, action: () => void): MenuItem => ({ label, action: () => { setTimeout(action, 0); } });
+			const createMenuItem = (label: string, action: () => void, command?: string): MenuItem => ({ label, shortcut: command ? menuShortcut(command) : undefined, action: () => { setTimeout(action, 0); } });
 
 			// Add Copy option (triggers command via extension for logging)
 			fileItems.push(createMenuItem('Copy Image and Position', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.copyImage' });
-			}));
+			}, 'tiffVisualizer.copyImage'));
 
 			if (settingsManager.settings.showColorBar && currentColorBar()) {
 				fileItems.push(createMenuItem('Copy Image with Color Bar', () => { void copyImageWithColorBar(); }));
@@ -5472,7 +5478,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Add Paste Position option (uses extension command for cross-webview support)
 			fileItems.push(createMenuItem('Paste Position', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.pastePosition' });
-			}));
+			}, 'tiffVisualizer.pastePosition'));
 
 			// The unified exporter evaluates compatibility before choosing a format.
 			fileItems.push(createMenuItem('Export…', () => {
@@ -5489,13 +5495,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Add Toggle Histogram option (triggers command via extension for logging)
 			inspectItems.push(createMenuItem('Toggle Histogram', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleHistogram' });
-			}));
+			}, 'tiffVisualizer.toggleHistogram'));
 
 			// Size, type and the current display settings as text, for notes and
 			// bug reports; outside VS Code there is no command palette to find it in.
 			inspectItems.push(createMenuItem('Copy Image Information', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.copyImageInfo' });
-			}));
+			}, 'tiffVisualizer.copyImageInfo'));
 
 			if (hasCompositableChannels()) {
 				// Opens the panel at the Channels section, or unfolds it when the panel is already open.
@@ -5507,6 +5513,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			measureItems.push(createMenuItem(
 				measurePanel.isVisible() ? 'Close Measure Panel' : 'Measure…',
 				() => { vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleMeasure' }); },
+				'tiffVisualizer.toggleMeasure',
 			));
 
 			// The command palette exists only in VS Code; on the website and in
@@ -5614,7 +5621,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Add Toggle Metadata Panel option
 			inspectItems.push(createMenuItem('Toggle Metadata Panel', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleMetadata' });
-			}));
+			}, 'tiffVisualizer.toggleMetadata'));
 
 			// Open as Point Cloud — only when ply-visualizer is installed and format is supported
 			if (settingsManager.settings.plyVisualizerInstalled && currentFormatInfo && POINT_CLOUD_FORMATS.includes(currentFormatInfo.formatType ?? '')) {
@@ -5627,6 +5634,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				{ heading: true, label: 'Inspect' }, ...inspectItems, ...measureItems,
 				{ heading: true, label: 'File' }, ...fileItems,
 			];
+			if (experimentOn('shortcutHints')) {
+				items.push({ separator: true }, createMenuItem('Keyboard Shortcuts', showShortcutList, undefined));
+				items[items.length - 1].shortcut = '?';
+			}
+			// JetBrains has no settings page or More menu for the design
+			// experiments; this is the way to the switches there.
+			if (document.documentElement.classList.contains('jetbrains-host')) {
+				items.push({ separator: true }, createMenuItem('Experiments…', () => {
+					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.showExperiments' });
+				}));
+			}
 
 			openContextMenu(items, e.clientX, e.clientY);
 		});

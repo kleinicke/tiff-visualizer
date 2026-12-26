@@ -401,6 +401,57 @@
         }
       ]
     },
+    "walkthroughs": [
+      {
+        "id": "tiffVisualizer.getStarted",
+        "title": "Get started with Scientific Image Visualizer",
+        "description": "Open an image, read its histogram, choose how values become brightness, and measure. (Design experiment: tiffVisualizer.experiments.walkthrough.)",
+        "when": "config.tiffVisualizer.experiments.walkthrough",
+        "steps": [
+          {
+            "id": "open",
+            "title": "Open an image",
+            "description": "Scientific formats open straight from the Explorer.\n[Open File…](command:workbench.action.files.openFile)",
+            "media": {
+              "markdown": "docs/walkthrough/open.md"
+            }
+          },
+          {
+            "id": "histogram",
+            "title": "Read the histogram",
+            "description": "See how the values are distributed, per channel.\n[Toggle Histogram](command:tiffVisualizer.toggleHistogram)",
+            "media": {
+              "markdown": "docs/walkthrough/histogram.md"
+            },
+            "completionEvents": [
+              "onCommand:tiffVisualizer.toggleHistogram"
+            ]
+          },
+          {
+            "id": "normalization",
+            "title": "Choose how values become brightness",
+            "description": "Auto-normalize, gamma or a manual range; the samples stay unchanged.\n[Set Normalization Range](command:tiffVisualizer.setNormalizationRange)",
+            "media": {
+              "markdown": "docs/walkthrough/normalization.md"
+            },
+            "completionEvents": [
+              "onCommand:tiffVisualizer.setNormalizationRange"
+            ]
+          },
+          {
+            "id": "measure",
+            "title": "Measure",
+            "description": "Draw regions and read area, length and statistics.\n[Toggle Measure Panel](command:tiffVisualizer.toggleMeasure)",
+            "media": {
+              "markdown": "docs/walkthrough/measure.md"
+            },
+            "completionEvents": [
+              "onCommand:tiffVisualizer.toggleMeasure"
+            ]
+          }
+        ]
+      }
+    ],
     "configuration": {
       "title": "Scientific Image Visualizer",
       "properties": {
@@ -635,6 +686,42 @@
           "type": "boolean",
           "default": false,
           "description": "Experimental: use rectangle reads for images that have NO resolution pyramid, so the cost of a view follows the window rather than the file. Pyramidal images (Cloud-Optimized GeoTIFF, whole-slide) do this already whenever their level is set to Auto, and are unaffected by this setting. Nothing uses it yet for images without a pyramid: drawing those a region at a time needs the canvas to become a window onto the image, which is not implemented."
+        },
+        "tiffVisualizer.experiments.shortcutHints": {
+          "type": "boolean",
+          "default": false,
+          "order": 900,
+          "description": "Design experiment: Keyboard shortcut hints. Menus show each entry's key, and \"Keyboard Shortcuts\" (also the ? key) lists them all. Off keeps the current design. See docs/experiments.md."
+        },
+        "tiffVisualizer.experiments.pageLandmarks": {
+          "type": "boolean",
+          "default": false,
+          "order": 901,
+          "description": "Design experiment: Page heading and landmarks. Adds a screen-reader heading naming the image and labels the image as one region. Nothing changes visually. Off keeps the current design. See docs/experiments.md."
+        },
+        "tiffVisualizer.experiments.panelTiling": {
+          "type": "boolean",
+          "default": false,
+          "order": 902,
+          "description": "Design experiment: Panels do not cover each other. The Metadata panel stops above the Histogram instead of lying over it. Off keeps the current design. See docs/experiments.md."
+        },
+        "tiffVisualizer.experiments.lightHistogramColors": {
+          "type": "boolean",
+          "default": false,
+          "order": 903,
+          "description": "Design experiment: Light-theme histogram colours. In light themes the R, G and B histograms overlap as translucent tints instead of turning black where they meet. Off keeps the current design. See docs/experiments.md."
+        },
+        "tiffVisualizer.experiments.currentNameInExports": {
+          "type": "boolean",
+          "default": false,
+          "order": 904,
+          "description": "Design experiment: Current name in exports. Export warnings and written ORA/KRA documents say \"Scientific Image Visualizer\" instead of \"TIFF Visualizer\". Off keeps the current design. See docs/experiments.md."
+        },
+        "tiffVisualizer.experiments.walkthrough": {
+          "type": "boolean",
+          "default": false,
+          "order": 905,
+          "description": "Design experiment: Getting-started walkthrough. Adds a \"Get started with Scientific Image Visualizer\" walkthrough to VS Code's Welcome page. Off keeps the current design. See docs/experiments.md."
         }
       }
     }
@@ -698,6 +785,7 @@
     "test:measurement": "node test/measurement-test.js",
     "test:scale-bar": "node test/scale-bar-test.js",
     "test:color-bar": "node test/color-bar-test.js",
+    "test:experiments": "node test/experiments-test.js",
     "test:rust-measure": "node test/rust-measure-conformance-test.js",
     "test:channels": "node test/channel-composite-test.js",
     "test:histogram-counts": "node test/histogram-counts-test.js",
