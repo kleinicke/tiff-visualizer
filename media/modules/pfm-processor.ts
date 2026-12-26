@@ -1,3 +1,4 @@
+import { sampleText } from './number-text.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
@@ -237,15 +238,7 @@ export class PfmProcessor {
 
         const idx = y * width + x;
 
-        // Helper to format individual values (avoid scientific notation)
-        const formatValue = (v: number) => {
-            if (Number.isNaN(v)) return 'NaN';
-            if (v === Infinity) return 'Inf';
-            if (v === -Infinity) return '-Inf';
-            // Use fixed decimal notation to avoid scientific notation
-            // Show up to 6 decimal places, but remove trailing zeros
-            return parseFloat(v.toFixed(6)).toString();
-        };
+        const formatValue = sampleText;
 
         if (channels === 3) {
             // RGB data - return space-separated values

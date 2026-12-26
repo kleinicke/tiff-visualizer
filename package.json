@@ -676,7 +676,7 @@
     "test:integration": "npm run test:playwright",
     "test:malformed-inputs": "node test/malformed-inputs-test.mjs",
     "test:load-error-message": "node test/load-error-message-test.mjs",
-    "test:format-defaults": "node test/format-defaults-test.js",
+    "test:format-defaults": "node test/format-defaults-test.js && node test/number-text-test.js",
     "test:format-registry": "node test/format-registry-test.js && node test/git-image-resource-test.js",
     "test:format-sniffer": "node test/image-format-sniffer-test.js",
     "test:geotiff": "node test/geotiff-test.js",

@@ -1,3 +1,4 @@
+import { sampleText } from './number-text.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 import type { LayerInput } from './layer-manager';
 "use strict";
@@ -563,12 +564,7 @@ export class NpyProcessor {
         const settings = this.settingsManager.settings;
         const rgbAs24BitMode = (settings.rgbAs24BitGrayscale ?? false) && channels === 3;
         const normalizedFloatMode = settings.normalizedFloatMode;
-        const formatNumber = (n: number) => {
-            if (Number.isNaN(n)) return 'NaN';
-            if (n === Infinity) return 'Inf';
-            if (n === -Infinity) return '-Inf';
-            return parseFloat(n.toFixed(6)).toString();
-        };
+        const formatNumber = sampleText;
 
         if (rgbAs24BitMode) {
             // RGB as 24-bit grayscale: show combined value

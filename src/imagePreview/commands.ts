@@ -1,4 +1,5 @@
 import { expandGlobPatternAsync as expandFilePattern, hasGlob, pathModuleFor, pathToUri, readDirPath, resolveWildcardDirsAsync, segmentToRegex, statPath } from '../util/globPaths';
+import { rangeText } from '../../media/modules/number-text';
 import { openSelectedDepth } from './pointCloud';
 import type { AutomationArguments, AutomationOperation } from '../../shared/viewer-protocol';
 import { COLORMAPS } from '../../media/modules/colormap-choices';
@@ -418,7 +419,7 @@ export function registerImagePreviewCommands(
 			{
 				label: (!currentConfig.autoNormalize && !currentConfig.gammaMode) ? '$(check) Manual Range' : '$(square) Manual Range',
 				description: 'Set custom min/max values',
-				detail: `Current: [${currentConfig.min.toFixed(2)}, ${currentConfig.max.toFixed(2)}]`,
+				detail: `Current: ${rangeText(currentConfig.min, currentConfig.max)}`,
 				action: 'manual'
 			},
 			{

@@ -1,3 +1,4 @@
+import { sampleText } from './number-text.js';
 import { imageRaster, type ActiveImage } from './active-image.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { ImageRenderer, ImageStatsCalculator, NormalizationHelper } from './normalization-helper.js';
@@ -417,7 +418,7 @@ export class LayeredPreviewProcessor {
 		const values: number[] = [];
 		const data = this.activeData();
 		for (let channel = 0; channel < raw.channels; channel++) { values.push(Number(data[base + channel])); }
-		const fmt = (value: number) => raw.sampleFormat === 3 ? parseFloat(value.toFixed(6)).toString() : String(value);
+		const fmt = (value: number) => raw.sampleFormat === 3 ? sampleText(value) : String(value);
 		if (values.length === 4) { return `${fmt(values[0])} ${fmt(values[1])} ${fmt(values[2])} α:${fmt(values[3])}`; }
 		return values.map(fmt).join(' ');
 	}
