@@ -322,6 +322,14 @@ const mediaModulesBuildOptions = {
   format: 'esm',
 };
 
+// Shared modules that those import at run time, at the same relative path.
+const sharedModulesBuildOptions = {
+  ...mediaModulesBuildOptions,
+  entryPoints: ['shared/display-experiments.ts'],
+  outdir: 'out/shared',
+  outbase: 'shared',
+};
+
 // Build tests if they exist
 const testBuildOptions = {
   entryPoints: [],
@@ -465,8 +473,10 @@ async function buildAll() {
 
     // Compile individual media modules (unbundled) for Node-based tests
     await build(mediaModulesBuildOptions);
+    await build(sharedModulesBuildOptions);
     // Mark the output as ESM so Node doesn't have to sniff/reparse each file
     fs.writeFileSync(path.join(__dirname, 'out/media/package.json'), JSON.stringify({ type: 'module' }, null, 2) + '\n');
+    fs.copyFileSync(path.join(__dirname, 'out/media/package.json'), path.join(__dirname, 'out/shared/package.json'));
     console.log('Media modules (unbundled) built successfully');
 
     // Build tests if they exist

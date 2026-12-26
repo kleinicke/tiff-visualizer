@@ -331,6 +331,10 @@ impl NiftiDataset {
     ) -> Result<DecodedArray, DecodeError> {
         let options = json_value::parse(options_json).map_err(|e| err(&e))?;
         let dims = &self.dims;
+        // `"startSlice":"middle"`: without a chosen slice, show the middle of
+        // the Z axis, because the first slice of a scan is usually empty.
+        let start_middle =
+            matches!(options.get("startSlice"), Some(J::Str(start)) if start == "middle");
         let coordinate = |name: &str, size: usize| -> usize {
             options
                 .get("indices")
@@ -338,7 +342,11 @@ impl NiftiDataset {
                 .and_then(J::as_num)
                 .filter(|n| n.is_finite() && *n >= 0.0)
                 .map(|n| n as usize)
-                .unwrap_or(0)
+                .unwrap_or(if start_middle && name == "Z" {
+                    size / 2
+                } else {
+                    0
+                })
                 .min(size - 1)
         };
         let count = dims[0]
@@ -538,6 +546,21 @@ mod tests {
                 assert_eq!(result.height, 2);
             }
         }
+    }
+    #[test]
+    fn a_volume_can_start_on_its_middle_slice() {
+        let mut dataset = NiftiDataset::new(volume(false)).unwrap();
+        let mut slice = |options: &str| {
+            let metadata = dataset.decode(options).unwrap().metadata_json;
+            ["\"Z\":0,\"T\":0", "\"Z\":1,\"T\":0"].map(|at| metadata.contains(at))
+        };
+        assert_eq!(slice("{}"), [true, false]);
+        assert_eq!(slice(r#"{"startSlice":"middle"}"#), [false, true]);
+        // A chosen slice wins.
+        assert_eq!(
+            slice(r#"{"startSlice":"middle","indices":{"Z":0}}"#),
+            [true, false]
+        );
     }
     /// A slope float32 cannot apply exactly keeps the values nibabel's
     /// get_fdata reports (scaled in f64); one it can needs no copy.

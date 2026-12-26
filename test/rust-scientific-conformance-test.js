@@ -47,6 +47,26 @@ const { assertMatchesGolden, expectsRejection } = require('./lib/golden-io');
  * scientific-array-processor.ts's/pfm-processor.ts's load path relies on
  * implicitly by trusting the decoder's stats instead of rescanning.
  */
+/**
+ * What the display-default switches use (shared/display-experiments.ts): FITS
+ * `zscale`, DICOM `windows` and NetCDF `rowsSouthFirst`. Checked against the
+ * other fields here, then set aside, because the goldens record the decoded
+ * image and these suggestions never change it.
+ */
+function checkDisplaySuggestions(id, metadata) {
+	if (metadata.zscale) {
+		assert.ok(metadata.zscale.length === 2 && metadata.zscale[1] > metadata.zscale[0], `${id}: zscale is a range`);
+	}
+	if (metadata.windows) {
+		const [first] = metadata.windows;
+		assert.deepStrictEqual([first.center, first.width], [metadata.windowCenter, metadata.windowWidth], `${id}: the first window is the file's default`);
+		// DICOM PS3.3 C.11.2.1.2: a linear window spans width - 1.
+		for (const window of metadata.windows) assert.strictEqual(window.max - window.min, window.width - 1, `${id}: window span`);
+	}
+	if ('rowsSouthFirst' in metadata) assert.strictEqual(metadata.rowsSouthFirst, true, id);
+	delete metadata.zscale; delete metadata.windows; delete metadata.rowsSouthFirst;
+}
+
 function assertDecoderStats(rust, data, width, height, channels, label, ImageStatsCalculator) {
 	const js = ImageStatsCalculator.calculateFloatStats(data, width, height, channels);
 	assert.ok(Object.is(rust.data_min, js.min), `${label}: data_min — rust=${rust.data_min} js=${js.min}`);
@@ -190,6 +210,8 @@ async function main() {
 					`${kase.id}: Rust sample ${i} = ${rustData[i]}, expected ${kase.expectedData[i]} — decode bug?`);
 			}
 		}
+
+		checkDisplaySuggestions(kase.id, rustMeta);
 
 		// Golden check: only proves Rust's decoded output/metadata hasn't
 		// changed since capture, not that it's correct — that's what the

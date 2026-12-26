@@ -113,3 +113,5 @@ pub(crate) mod tiff;
 pub(crate) mod sgi;
 #[cfg(feature = "tga")]
 pub(crate) mod tga;
+#[cfg(feature = "fits")]
+pub(crate) mod zscale;

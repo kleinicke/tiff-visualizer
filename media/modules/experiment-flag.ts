@@ -1,4 +1,4 @@
-import type { ExperimentKey } from '../../shared/experiments';
+import type { ExperimentKey } from '../../shared/experiments.js';
 
 /**
  * Whether a design experiment (shared/experiments.ts) is on in this document,

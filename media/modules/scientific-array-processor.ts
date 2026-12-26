@@ -9,6 +9,8 @@ import type { SettingsManager } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
 import type { ScientificDecodedImage } from './types.js';
 import type { TagEntry } from './tiff-tag-utils.js';
+import { autoRanges, type AutoRange } from '../../shared/display-experiments.js';
+import { experimentOn } from './experiment-flag.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
@@ -42,6 +44,16 @@ export interface ScientificArrayProcessorConfig {
 	 * while the panel is open, once per file; DICOM is the user.
 	 */
 	metadataTags?: (src: string) => Promise<{ tags: TagEntry[], note?: string }>;
+}
+
+/** Reverse the order of the rows in place. */
+function reverseRows(data: Float32Array | Float64Array, rowLength: number): void {
+	const spare = data.slice(0, rowLength);
+	for (let top = 0, bottom = data.length - rowLength; top < bottom; top += rowLength, bottom -= rowLength) {
+		spare.set(data.subarray(top, top + rowLength));
+		data.copyWithin(top, bottom, bottom + rowLength);
+		data.set(spare, bottom);
+	}
 }
 
 /**
@@ -78,10 +90,36 @@ export class ScientificArrayProcessor extends PfmProcessor {
     this._isInitialLoad = true;
     this._pendingRenderData = null;
     this._lastRaw = null;
+    this._postedRangeLabel = '';
+    if (!this._keepRangeChoice) { this._rangeChoice = ''; }
+  }
+
+  /** The label picked from `autoRanges`; empty is the first one. It belongs to the open file. */
+  _rangeChoice = '';
+  _keepRangeChoice = false;
+
+  /** The ranges Auto mode can use for the shown image, the default first. */
+  get autoRanges(): AutoRange[] {
+      return this._lastRaw ? autoRanges(this.metadata, this.settingsManager?.settings.experiments ?? {}) : [];
+  }
+
+  setAutoRange(label: string): void {
+      this._rangeChoice = label;
+  }
+
+  /** Runs `step`, which opens another slice of the same series, with the picked range kept. */
+  keepRangeChoice(step: () => void): void {
+      this._keepRangeChoice = true;
+      try { step(); } finally { this._keepRangeChoice = false; }
+  }
+
+  _suggestedRange(): AutoRange | null {
+      const ranges = this.autoRanges;
+      return ranges.find(range => range.label === this._rangeChoice) ?? ranges[0] ?? null;
   }
 
   get activeImage(): ActiveImage {
-      return { stats: this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this.numericDomain.typeMin,
+      return { stats: this._suggestedRange()?.range ?? this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this.numericDomain.typeMin,
           // Every sample type is drawn through the float path; see _toImageDataFloat.
           display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax) } : undefined,
           raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._lastRaw.exactData ?? this._lastRaw.data }, { isFloat: true, typeMax: this.numericDomain.typeMax, sourceNumericType: this.numericDomain.sourceNumericType }),
@@ -129,6 +167,15 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (entry.header) { return entry.header; }
 		if (entry.error) { return { tags: [], note: `Could not read the full header: ${entry.error}` }; }
 		return { tags: [], note: 'Reading the full header…' };
+	}
+
+	/** The shown rows are the stored ones in reverse order (`netcdfNorthUp`). */
+	_rowsReversed = false;
+
+	/** A turned map names the row the value has in the file. */
+	getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
+		const value = super.getColorAtPixel(x, y, naturalWidth, naturalHeight);
+		return value && this._rowsReversed ? `${value} (stored row ${naturalHeight - 1 - y})` : value;
 	}
 
 	_rangedFile: RangedFile | null = null;
@@ -210,6 +257,12 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		this._cachedStats = undefined;
 		this._decodedStats = decoded.stats;
 		this.metadata = decoded.metadata || {};
+		// Stored from the south pole up: draw north at the top, as maps are read.
+		this._rowsReversed = this.metadata.rowsSouthFirst === true && experimentOn('netcdfNorthUp');
+		if (this._rowsReversed) {
+			reverseRows(decoded.data, decoded.width * decoded.channels);
+			if (decoded.exactData) { reverseRows(decoded.exactData, decoded.width * decoded.channels); }
+		}
 		this.numericDomain = decoded.numericDomain;
 		this._lastRaw = {
 			width: decoded.width,

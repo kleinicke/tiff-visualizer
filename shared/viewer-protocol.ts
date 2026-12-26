@@ -28,6 +28,8 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   'start-comparison': { peerUri: string }; showContextMenu: { x?: number; y?: number };
   pastePosition: { state?: CopiedPosition | null };
   updateSettings: { settings: ImageSettings; reason?: string; isInitialRender?: boolean };
+  /** Picks one of `autoRanges` (shared/display-experiments.ts) for the shown image. */
+  setAutoRange: { label: string };
   updateLoadStartTime: { timestamp: number }; updateImageCollectionOverlay: { data: CollectionState };
   setDataset: { manifest: DatasetManifest | null; seriesIndex?: number; coordinates?: Record<string, number> };
   getComparisonState: Empty;
@@ -77,7 +79,8 @@ export type ViewerToHostMessage = MessageMap<{
   restorePeerImage: { peerUri: string }; error: { message: string }; notifyRevert: { message: string }; 'reopen-as-text': Empty;
   'show-loading': Empty; 'comparison-ready': Empty; formatInfo: { value: FormatInfo };
   size: { value: string }; zoom: { value: number | string }; pixelFocus: { value: string }; pixelBlur: Empty;
-  stats: { value: { min: number; max: number } }; 'refresh-status': Empty;
+  /** `label` names a range other than the image's minimum and maximum. */
+  stats: { value: { min: number; max: number; label?: string } }; 'refresh-status': Empty;
   executeCommand: { command: string }; toggleImage: Empty; toggleImageReverse: Empty;
   jumpToCollectionIndex: { index: number }; removeFromCollection: Empty;
   registerDicomFrames: { frames: number; frameLabels?: string[] };

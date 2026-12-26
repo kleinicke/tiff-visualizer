@@ -4155,7 +4155,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const changes = settingsManager.updateSettings(message.settings);
 				barcodes.setEnabled(!!settingsManager.settings.scanBarcodes);
 				zoomController.applyInteractionSettings();
-				if (applyViewerExperiments(settingsManager.settings.experiments) && histogramOverlay.isVisible) { histogramOverlay.render(); }
+				const switchesChanged = applyViewerExperiments(settingsManager.settings.experiments);
+				if (switchesChanged && histogramOverlay.isVisible) { histogramOverlay.render(); }
 				if (zoomController.fitUpscale !== fitUpscaleBefore && zoomController.scale === 'fit') { zoomController.updateScale('fit'); }
 				if (message.settings && 'channelDefaults' in message.settings) {
 					applyChannelGroups(message.settings.channelDefaults?.groups);
@@ -4376,7 +4377,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						(webImageProcessor && webImageProcessor._pendingRenderData) ||
 						scientificProcessors.some(processor => !!processor._pendingRenderData);
 
-					if (hasLoadedImage && !hasPendingRender && changes.changed) {
+					if (hasLoadedImage && !hasPendingRender && switchesChanged && reloadForDisplayDefaults()) { break; }
+					const suggestedRangeChanged = switchesChanged && scientificProcessors.includes(activeProcessor());
+					if (hasLoadedImage && !hasPendingRender && (changes.changed || suggestedRangeChanged)) {
 						const startTime = performance.now();
 						await updateImageWithNewSettings();
 						const endTime = performance.now();
@@ -4386,6 +4389,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					}
 				}
 				break;
+
+			case 'setAutoRange': {
+				const active = activeProcessor();
+				const processor = scientificProcessors.find(candidate => candidate === active);
+				if (!processor) { break; }
+				processor.setAutoRange(String(message.label || ''));
+				await updateImageWithNewSettings();
+				updateColorBar();
+				if (histogramOverlay.isVisible) { updateHistogramData(); }
+				break;
+			}
 
 			case 'updateLoadStartTime':
 				extensionLoadStartTime = message.timestamp;
@@ -4496,11 +4510,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				// The step started here, not at the host's original open: time it from
 				// switchToNewImage instead of reporting the time since the file opened.
 				extensionLoadStartTime = 0;
-				switchToNewImage(message.uri, message.resourceUri, {
-					formatHint: message.formatHint,
-					pageIndex: message.pageIndex,
-					frameIndex: message.frameIndex,
-				});
+				{
+					const step = () => switchToNewImage(message.uri, message.resourceUri, {
+						formatHint: message.formatHint,
+						pageIndex: message.pageIndex,
+						frameIndex: message.frameIndex,
+					});
+					if (dicomProcessor) { dicomProcessor.keepRangeChoice(step); } else { step(); }
+				}
 				break;
 
 			case 'toggleHistogram':
@@ -4843,6 +4860,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels) };
 			for (const [key, value] of Object.entries(processor.metadata)) {
 				if (value === undefined || value === null || typeof value === 'object') { continue; }
+				// Worth listing only when the picture was turned over because of it.
+				if (key === 'rowsSouthFirst' && !experimentOn('netcdfNorthUp')) { continue; }
 				fileFields[key.replace(/([a-z])([A-Z])/g, '$1 $2')] = String(value);
 			}
 			const listing = processor.metadataTags(() => updateMetadataData());
@@ -6713,6 +6732,31 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		switchToNewImage(src, resourceUri, { netcdfOptions: { ...netcdfSelection, indices: { ...netcdfSelection.indices } } });
 	}
 
+	/**
+	 * Decode the shown file again when a display-default switch that acts
+	 * during loading was flipped, so the picture follows at once. True when a
+	 * reload started.
+	 */
+	function reloadForDisplayDefaults(): boolean {
+		if (currentLoadFormat === 'NetCDF' && netcdfProcessor.metadata.rowsSouthFirst === true
+			&& netcdfProcessor._rowsReversed !== experimentOn('netcdfNorthUp')) {
+			reloadNetCdfSelection();
+			return true;
+		}
+		if (currentLoadFormat === 'NIfTI') {
+			const z = npyProcessor.metadata?.selectors?.find((selector: { name: string }) => selector.name === 'Z');
+			const middle = Math.floor((z?.size ?? 0) / 2);
+			const [from, to] = experimentOn('niftiMiddleSlice') ? [0, middle] : [middle, 0];
+			// A slice picked by hand stays.
+			if (z && from !== to && Number(planeSelection.indices.Z ?? z.value) === from) {
+				planeSelection.indices = { ...planeSelection.indices, Z: to };
+				reloadPlaneSelection();
+				return true;
+			}
+		}
+		return false;
+	}
+
 	function updateNetCdfOverlay(metadata: Record<string, any>, loading = false) {
 		renderNavOverlay({ owner: 'netcdf', title: 'NetCDF', controls: netcdfControls(metadata), loading });
 	}
@@ -7859,7 +7903,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const rangedNpy = uri === rangedNpyUri && lower.endsWith('.npy');
 			npyProcessor.decodeWorker = niftiDataset || rangedNpy ? decodeWorkerClient : fastRawWorkerClient;
 			handleScientificArray(npyProcessor, uri, gen, {
-				...(planeOptions || planeSelection), niftiDataset, rangedNpy, rawNifti: /\.nii(?:[?#]|$)/i.test(resourceUri),
+				...(planeOptions || planeSelection), niftiDataset, rangedNpy, ...(niftiDataset && experimentOn('niftiMiddleSlice') ? { startSlice: 'middle' } : {}), rawNifti: /\.nii(?:[?#]|$)/i.test(resourceUri),
 			});
 		} else if (format?.kind === 'hdr') {
 			handleImageLoad(hdrProcessor, 'HDR', uri, gen);

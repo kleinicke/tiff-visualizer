@@ -721,6 +721,48 @@
           "default": false,
           "order": 905,
           "description": "Design experiment: Getting-started walkthrough. Adds a \"Get started with Scientific Image Visualizer\" walkthrough to VS Code's Welcome page. Off keeps the current design. See docs/experiments.md."
+        },
+        "tiffVisualizer.experiments.exrGamma": {
+          "type": "boolean",
+          "default": false,
+          "order": 906,
+          "description": "Display default to try: EXR renders open with gamma. Colour EXR images open in gamma mode (linear light, 0 to 1, gamma 1.0 to 2.2) instead of stretched from the darkest to the brightest pixel. Depth, normals and ids keep the automatic range. Off keeps the current behaviour."
+        },
+        "tiffVisualizer.experiments.autoRange16BitGray": {
+          "type": "boolean",
+          "default": false,
+          "order": 907,
+          "description": "Display default to try: 16-bit grey PNG and PGM open with an automatic range. One-channel 16-bit PNG and PGM files are stretched to the values they hold instead of 0 to 65535. Colour and 8-bit files stay as they are. Off keeps the current behaviour."
+        },
+        "tiffVisualizer.experiments.autoRangeFloatGray": {
+          "type": "boolean",
+          "default": false,
+          "order": 908,
+          "description": "Display default to try: One-channel float images open with an automatic range. One-channel PFM and float TIFF files are stretched to the values they hold instead of 0 to 1. Colour files stay as they are. Off keeps the current behaviour."
+        },
+        "tiffVisualizer.experiments.fitsZscale": {
+          "type": "boolean",
+          "default": false,
+          "order": 909,
+          "description": "Display default to try: FITS opens with the zscale range. Auto uses the zscale range known from DS9, so a few bright stars do not turn the sky black. The normalization menu also offers the full range. Off keeps the current behaviour."
+        },
+        "tiffVisualizer.experiments.dicomFileWindow": {
+          "type": "boolean",
+          "default": false,
+          "order": 910,
+          "description": "Display default to try: DICOM opens with the window stored in the file. Auto uses the first window (centre and width) the DICOM file names. The normalization menu lists its other windows and the full range. Off keeps the current behaviour."
+        },
+        "tiffVisualizer.experiments.netcdfNorthUp": {
+          "type": "boolean",
+          "default": false,
+          "order": 911,
+          "description": "Display default to try: NetCDF maps are drawn north up. Maps whose latitudes run from south to north are turned over, so north is at the top. The pixel readout also names the stored row. Off keeps the current behaviour."
+        },
+        "tiffVisualizer.experiments.niftiMiddleSlice": {
+          "type": "boolean",
+          "default": false,
+          "order": 912,
+          "description": "Display default to try: NIfTI volumes open on the middle slice. A NIfTI volume opens on the middle Z slice instead of the first one, which is often empty. Off keeps the current behaviour."
         }
       }
     }
@@ -784,7 +826,7 @@
     "test:measurement": "node test/measurement-test.js",
     "test:scale-bar": "node test/scale-bar-test.js",
     "test:color-bar": "node test/color-bar-test.js",
-    "test:experiments": "node test/experiments-test.js",
+    "test:experiments": "node test/experiments-test.js && node test/display-experiments-test.js",
     "test:rust-measure": "node test/rust-measure-conformance-test.js",
     "test:channels": "node test/channel-composite-test.js",
     "test:histogram-counts": "node test/histogram-counts-test.js",
@@ -800,6 +842,7 @@
     "test:python:formats": "node test/python-format-matrix.mjs",
     "test:python:truncated": "node test/python-truncated-files.mjs",
     "test:vscode:formats": "node test/vscode-format-matrix.cjs",
+    "test:vscode:display-defaults": "node test/vscode-display-defaults.cjs",
     "test:cells-relevance": "node test/cells-relevance-test.js",
     "test:cells-tables": "node test/cells-tables-test.js",
     "test:cells-sample-name": "node test/cells-sample-name-test.js",

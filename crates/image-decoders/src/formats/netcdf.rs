@@ -1133,6 +1133,78 @@ fn decode_netcdf4(_data: &[u8], _options_json: &str) -> Result<ScientificParsed,
     ))
 }
 
+/// Whether `variable` holds a coordinate that grows towards the north:
+/// latitude, or a projected y axis.
+fn is_northward(variable: &Variable) -> bool {
+    let text = |key: &str| match find_attr(&variable.attrs, key) {
+        Some(AttrValue::Str(s)) => s.trim().to_ascii_lowercase(),
+        _ => String::new(),
+    };
+    matches!(
+        text("units").as_str(),
+        "degrees_north" | "degree_north" | "degrees_n" | "degree_n" | "degreesn" | "degreen"
+    ) || matches!(
+        text("standard_name").as_str(),
+        "latitude" | "projection_y_coordinate" | "grid_latitude"
+    ) || text("axis") == "y"
+}
+
+/// The coordinate variable that says how far north each row of `selected`
+/// lies: the row dimension's own variable, else one named in `coordinates`,
+/// else a 2-D latitude over the same rows (WRF's `XLAT`, which older files do
+/// not list).
+fn northward_variable(
+    variables: &[Variable],
+    dimensions: &[Dimension],
+    selected: usize,
+) -> Option<usize> {
+    let ids = &variables[selected].dim_ids;
+    let row = *ids.get(ids.len().checked_sub(2)?)?;
+    let suits = |i: usize| {
+        i != selected
+            && is_numeric(&variables[i])
+            && variables[i].dim_ids.contains(&row)
+            && is_northward(&variables[i])
+    };
+    let named = |name: &str| {
+        variables
+            .iter()
+            .position(|v| v.name == name)
+            .filter(|&i| suits(i))
+    };
+    named(&dimensions[row].name)
+        .or_else(
+            || match find_attr(&variables[selected].attrs, "coordinates") {
+                Some(AttrValue::Str(list)) => list.split_whitespace().find_map(named),
+                _ => None,
+            },
+        )
+        .or_else(|| (0..variables.len()).find(|&i| suits(i)))
+}
+
+/// True when the northward coordinate `variable` grows from the first row to
+/// the last, so that drawing row 0 at the top puts the south there. Any
+/// unreadable or missing value answers false.
+#[allow(clippy::cast_precision_loss, reason = "row counts are far below 2^53")]
+fn rows_run_north(
+    data: &[u8],
+    variable: &Variable,
+    dimensions: &[Dimension],
+    record_size: f64,
+    row_dimension: usize,
+) -> bool {
+    let last = dimensions[row_dimension].size.saturating_sub(1) as f64;
+    let at = |row: f64| {
+        let indices: Vec<f64> = variable
+            .dim_ids
+            .iter()
+            .map(|&d| if d == row_dimension { row } else { 0.0 })
+            .collect();
+        stored_value(data, variable, dimensions, record_size, &indices)
+    };
+    matches!((at(0.0), at(last)), (Ok(first), Ok(end)) if first < end)
+}
+
 /// Everything after the header: pick the variable, read it, describe it.
 #[allow(
     clippy::cast_precision_loss,
@@ -1236,12 +1308,34 @@ fn decode_parsed(
             needed.extend(variable_by_name.get(name).copied());
         }
     }
-    let (loaded, record_size) = match storage {
-        Storage::Classic { data, record_size } => (std::borrow::Cow::Borrowed(data), record_size),
+    let northward = if mesh_indices.contains(&selected_idx) {
+        None
+    } else {
+        northward_variable(&variables, &dimensions, selected_idx)
+    };
+    let row_dimension = variables[selected_idx].dim_ids.iter().rev().nth(1).copied();
+    let north = |data: &[u8], variables: &[Variable], dimensions: &[Dimension], record_size| {
+        northward.zip(row_dimension).is_some_and(|(v, row)| {
+            rows_run_north(data, &variables[v], dimensions, record_size, row)
+        })
+    };
+    let (loaded, record_size, rows_south_first) = match storage {
+        Storage::Classic { data, record_size } => (
+            std::borrow::Cow::Borrowed(data),
+            record_size,
+            north(data, &variables, &dimensions, record_size),
+        ),
         #[cfg(feature = "codec-hdf5")]
         Storage::Hdf5(source) => {
             let buffer = source.load(&mut variables, &mut dimensions, &needed)?;
-            (std::borrow::Cow::Owned(buffer), 0.0)
+            // Read apart from the picture, so a coordinate that cannot be
+            // read leaves the picture as it is.
+            let south_first = northward.is_some_and(|v| {
+                source
+                    .load(&mut variables, &mut dimensions, &[v])
+                    .is_ok_and(|coordinate| north(&coordinate, &variables, &dimensions, 0.0))
+            });
+            (std::borrow::Cow::Owned(buffer), 0.0, south_first)
         }
     };
     let data: &[u8] = &loaded;
@@ -1667,6 +1761,10 @@ fn decode_parsed(
         find_attr(&selected.attrs, "long_name").map(attr_to_json),
     );
     fields.push(("viewMode".to_string(), JsonValue::Str("raster".to_string())));
+    // The samples stay in stored order; the viewer decides which way up.
+    if rows_south_first {
+        fields.push(("rowsSouthFirst".to_string(), JsonValue::Bool(true)));
+    }
     fields.push(("variables".to_string(), JsonValue::Arr(variable_choices)));
     fields.push(("selectors".to_string(), JsonValue::Arr(selectors)));
     fields.push((

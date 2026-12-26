@@ -38,6 +38,18 @@ walkthrough, which appears on the Welcome page once its setting is on.
 | `lightHistogramColors` | all | In light themes the R, G and B curves are translucent tints, so where they overlap they mix instead of turning black. | Light theme, colour image, Histogram. |
 | `currentNameInExports` | all | Export warnings and written ORA/KRA/XCF documents say "Scientific Image Visualizer" instead of "TIFF Visualizer". Reading files back is unaffected. | Export a layered image as ORA or KRA. |
 | `walkthrough` | VS Code | Adds a "Get started with Scientific Image Visualizer" walkthrough (open, histogram, normalization, measure). | Help › Welcome › Walkthroughs. |
+| `exrGamma` | all | Colour EXR images open in gamma mode (linear samples shown for the screen, 1.0 is white) instead of being stretched from their minimum to their maximum. Depth, normals and other data layers keep Auto. | `render-with-lamp.exr`; unchanged: `render-depth-only.exr`. |
+| `autoRange16BitGray` | all | One-channel 16-bit PNG and PGM files open with Auto range instead of 0 to 65535. | `depth-millimetres.png` and `.pgm`; downside: `dark-night-photo.png`. |
+| `autoRangeFloatGray` | all | One-channel PFM and float TIFF files open with Auto range instead of 0 to 1. | `disparity.pfm`, `terrain-metres.tif`; downside: `probability-never-above-0.33.tif`. |
+| `fitsZscale` | all | In Auto mode, FITS images use the zscale range astronomy viewers start with. The full range is in the normalization menu. | `galaxy-and-stars.fits`. |
+| `dicomFileWindow` | all | In Auto mode, DICOM images use the first window stored in the file. The file's other windows and the full range are in the normalization menu. | `ct-series/`. |
+| `netcdfNorthUp` | all | NetCDF maps stored from south to north are drawn with north at the top. The pixel readout adds the stored row. | `temperature-south-first.nc`; unchanged: `temperature-north-first.nc`. |
+| `niftiMiddleSlice` | all | NIfTI volumes open on the middle Z slice instead of the first. | `brain-phantom.nii.gz`. |
+
+The last seven change what a file looks like when it opens, never its samples.
+Their sample files are in `test-samples/display-defaults/` (made by
+`scripts/make-display-default-samples.py`), and
+`test/display-defaults-common.cjs` lists what each one shows off and on.
 
 ## Decisions that are not switches
 

@@ -594,6 +594,16 @@ fn dicom_image_info(context: &DicomContext) -> Result<DicomImageInfo, DecodeErro
 
     let window_center = decimal(0x0028_1050, f64::NAN);
     let window_width = decimal(0x0028_1051, f64::NAN);
+    let windows = if samples == 1 {
+        display_windows(
+            &text(0x0028_1050, ""),
+            &text(0x0028_1051, ""),
+            &text(0x0028_1055, ""),
+            &text(0x0028_1056, ""),
+        )
+    } else {
+        None
+    };
     let modality = text(0x0008_0060, "");
     let pixel_spacing = text(0x0028_0030, "");
     let imager_pixel_spacing = text(0x0018_1164, "");
@@ -639,6 +649,7 @@ fn dicom_image_info(context: &DicomContext) -> Result<DicomImageInfo, DecodeErro
     // *property value* into `null` (unlike `undefined`, which drops the key).
     fields.push(("windowCenter".to_string(), JsonValue::Num(window_center)));
     fields.push(("windowWidth".to_string(), JsonValue::Num(window_width)));
+    push_opt(&mut fields, "windows", windows);
     push_opt(
         &mut fields,
         "modality",
@@ -704,6 +715,44 @@ fn dicom_image_info(context: &DicomContext) -> Result<DicomImageInfo, DecodeErro
         source_numeric_type,
         metadata_fields: fields,
     })
+}
+
+/// The display windows a greyscale image declares, as value ranges: Window
+/// Center and Width hold one or more values, each pair optionally named by
+/// Window Center & Width Explanation. The default LINEAR function reaches its
+/// ends half a step inside the width (PS3.3 C.11.2.1.2); `LINEAR_EXACT` spans it
+/// fully. A SIGMOID has no ends, so it is reported by its nominal width.
+fn display_windows(centers: &str, widths: &str, names: &str, function: &str) -> Option<JsonValue> {
+    let exact = matches!(function.trim(), "LINEAR_EXACT" | "SIGMOID");
+    let mut names = names.split('\\').map(str::trim);
+    let windows: Vec<JsonValue> = centers
+        .split('\\')
+        .zip(widths.split('\\'))
+        .filter_map(|(center, width)| {
+            let name = names.next().unwrap_or("");
+            if center.trim().is_empty() || width.trim().is_empty() {
+                return None;
+            }
+            let (center, width) = (js_number(center.trim()), js_number(width.trim()));
+            let (low, high) = if exact {
+                (center - width / 2.0, center + width / 2.0)
+            } else {
+                let half = (width - 1.0) / 2.0;
+                (center - 0.5 - half, center - 0.5 + half)
+            };
+            if !(low.is_finite() && high.is_finite() && high > low) {
+                return None;
+            }
+            Some(JsonValue::Obj(vec![
+                ("name".to_string(), JsonValue::Str(name.to_string())),
+                ("center".to_string(), JsonValue::Num(center)),
+                ("width".to_string(), JsonValue::Num(width)),
+                ("min".to_string(), JsonValue::Num(low)),
+                ("max".to_string(), JsonValue::Num(high)),
+            ]))
+        })
+        .collect();
+    (!windows.is_empty()).then_some(JsonValue::Arr(windows))
 }
 
 /// Mask applied to an unsigned sample narrower than its allocated width —
@@ -2153,6 +2202,20 @@ mod tests {
         reason = "test fixtures build synthetic bytes and indices from small counters"
     )]
     use super::*;
+
+    #[test]
+    fn windows_become_value_ranges() {
+        let json = |windows: Option<JsonValue>| to_json_string(&windows.unwrap());
+        let two = json(display_windows("40\\-600", "400\\1500", "SOFT\\LUNG", ""));
+        assert!(two.contains(r#""name":"SOFT","center":40,"width":400,"min":-160,"max":239"#));
+        assert!(two.contains(r#""name":"LUNG","center":-600,"width":1500,"min":-1350,"max":149"#));
+        let exact = json(display_windows("40", "400", "", "LINEAR_EXACT"));
+        assert!(exact.contains(r#""min":-160,"max":240"#));
+        // Missing, unreadable and zero-width windows are left out.
+        for (center, width) in [("", ""), ("40", ""), ("x", "400"), ("40", "0")] {
+            assert!(display_windows(center, width, "", "").is_none());
+        }
+    }
 
     struct Rng(u64);
     impl Rng {

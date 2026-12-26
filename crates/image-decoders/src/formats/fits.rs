@@ -827,6 +827,7 @@ fn decode_image_hdu(image: &ImageHdu<'_>) -> Result<ScientificParsed, DecodeErro
     };
 
     let cube = axes.iter().skip(2).any(|&s| s > 1.0);
+    let zscale = super::zscale::zscale(&out, width);
 
     let mut fields = JsonValue::obj();
     fields.push(("format".to_string(), JsonValue::Str("FITS".to_string())));
@@ -848,6 +849,12 @@ fn decode_image_hdu(image: &ImageHdu<'_>) -> Result<ScientificParsed, DecodeErro
         .filter(|v| truthy(Some(v)))
         .map(header_value_to_json);
     push_opt(&mut fields, "unit", unit_val);
+    // An alternative to the full data range for displaying a sky image.
+    push_opt(
+        &mut fields,
+        "zscale",
+        zscale.map(|(low, high)| JsonValue::Arr(vec![JsonValue::Num(low), JsonValue::Num(high)])),
+    );
     // Every plane is reachable now; kept for readers of older metadata.
     fields.push(("firstPlaneOnly".to_string(), JsonValue::Bool(false)));
     if let Some(compression) = compression {

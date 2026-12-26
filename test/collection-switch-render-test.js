@@ -113,6 +113,7 @@ function testMessageFlowReplaysOnSameFormatTypeSwitch() {
 			getNormalizationStatusBarEntry: () => ({ updateFormatInfo: () => {} }),
 			getManager: () => ({ appStateManager, settingsManager: { onDidChangeSettings: () => {} } }),
 			setCurrentFormat: () => {},
+			describeImage: info => info.formatType,
 			getWebview: () => ({ postMessage: (msg) => sentMessages.push(msg) }),
 		};
 		const router = new MessageRouter({ updateFormatInfo: () => {} }, preview);

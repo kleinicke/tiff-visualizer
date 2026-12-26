@@ -1,5 +1,5 @@
 <script lang="ts">
-  let { kind, settings, zoom, isSingleChannelInteger, submit, step = () => {}, colormaps = [], activeColormap = 'viridis', exportOptions = [] }: {
+  let { kind, settings, zoom, isSingleChannelInteger, submit, step = () => {}, colormaps = [], activeColormap = 'viridis', exportOptions = [], autoRanges = [], autoRange }: {
     kind: 'normalization' | 'gamma' | 'exposure' | 'zoom' | 'colormap' | 'decodeColormap' | 'export';
     settings: { normalization: { autoNormalize: boolean; gammaMode: boolean; min: number; max: number }; gamma: { in: number; out: number }; brightness: { offset: number }; normalizedFloatMode: boolean };
     zoom: number | 'fit'; isSingleChannelInteger: boolean; submit: (event: SubmitEvent) => void;
@@ -8,6 +8,8 @@
     /** Design experiments `colormapPopover` and `exportFormatChoice`. */
     colormaps?: string[]; activeColormap?: string;
     exportOptions?: { format: string; compatible: boolean; label?: string; description?: string; detail?: string }[];
+    /** Ranges the file suggests for Auto (shared/display-experiments.ts), and the one shown. */
+    autoRanges?: { label: string; range?: { min: number; max: number } }[]; autoRange?: string;
   } = $props();
   function currentMode(): 'auto' | 'gamma' | 'manual' {
     return settings.normalization.autoNormalize ? 'auto' : settings.normalization.gammaMode ? 'gamma' : 'manual';
@@ -24,6 +26,7 @@
       <label class="web-radio"><input type="radio" name="mode" value="gamma" bind:group={mode}><span>Gamma and exposure mode using the complete sample range</span></label>
       <label class="web-radio"><input type="radio" name="mode" value="manual" bind:group={mode}><span>Manual display range</span></label>
     </fieldset>
+    {#if autoRanges.length}<label>Auto range <select name="autoRange" value={autoRange || autoRanges[0].label} onchange={() => mode = 'auto'}>{#each autoRanges as { label, range }}<option value={label}>{label}{#if range} [{range.min}, {range.max}]{/if}</option>{/each}</select></label>{/if}
     <label>Minimum <input name="minimum" type="number" step="any" value={settings.normalization.min} oninput={() => mode = 'manual'}></label>
     <label>Maximum <input name="maximum" type="number" step="any" value={settings.normalization.max} oninput={() => mode = 'manual'}></label>
     {#if isSingleChannelInteger}<label class="web-radio"><input name="normalizedFloat" type="checkbox" checked={settings.normalizedFloatMode}><span>Show unsigned integer values normalized to 0–1</span></label>{/if}

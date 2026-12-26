@@ -3,7 +3,7 @@
  * is off by default, and off leaves the viewer exactly as it was: every
  * function here returns early or removes what it added.
  */
-import { applyExperimentAttributes, experimentOn, normalizeExperiments, type Experiments } from '../../shared/experiments';
+import { applyExperimentAttributes, experimentOn, normalizeExperiments, type Experiments } from '../../shared/experiments.js';
 
 type Post = (message: { type: 'executeCommand'; command: string }) => void;
 

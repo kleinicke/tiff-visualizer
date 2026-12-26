@@ -7,6 +7,7 @@ import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from 
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { tiffPrefixLinksSecondPage } from '../media/modules/tiff-stream-prefix.js';
 import { installPythonHost } from './python-host';
+import { autoRanges, isGray16Png, settingsFormat } from '../shared/display-experiments';
 import { experiments, IDE_EXPERIMENTS_KEY, initExperiments, openExperimentsDialog, updateMoreMenu } from './experiments-host';
 import { experimentOn } from '../shared/experiments';
 import { showShortcutList } from '../media/modules/experiments-view.js';
@@ -170,7 +171,7 @@ let currentSize = '';
 let currentPixel = '';
 let currentZoom: number | 'fit' = 'fit';
 let currentFormatInfo: any = null;
-let currentStats: { min: number; max: number } | null = null;
+let currentStats: { min: number; max: number; label?: string } | null = null;
 let currentDataset: BrowserDatasetManifest | null = null;
 let currentDatasetSeries = 0;
 let currentDatasetCoordinates: Record<string, number> = {};
@@ -215,6 +216,13 @@ function readScrollToZoom(): boolean {
 
 /** A switch was flipped in the Experiments dialog: apply it to the page and the viewer. */
 function applyExperimentChange(): void {
+  // An image may now open with settings of its own within its format.
+  const format = currentFormatInfo ? settingsFormat(currentFormatInfo, experiments()) : currentFormat;
+  if (format !== currentFormat) {
+    formatSettings.set(currentFormat, structuredClone(currentSettings));
+    currentFormat = format;
+    currentSettings = structuredClone(formatSettings.get(format) || defaultsForFormat(format));
+  }
   currentSettings.scrollToZoom = readScrollToZoom();
   for (const settings of formatSettings.values()) settings.scrollToZoom = currentSettings.scrollToZoom;
   updateMoreMenu(document.getElementById('web-more-menu'));
@@ -353,7 +361,7 @@ function rangeLabel(mode: string, { min, max }: { min: number; max: number }): s
 function normalizationLabel(): string {
   const normalization = currentSettings.normalization;
   if (normalization.autoNormalize) {
-    return currentStats ? rangeLabel('Auto-Norm', currentStats) : 'Auto-Norm';
+    return currentStats ? rangeLabel(currentStats.label || 'Auto-Norm', currentStats) : 'Auto-Norm';
   }
   if (normalization.gammaMode) return 'Gamma-Norm';
   return rangeLabel('Norm', normalization);
@@ -381,7 +389,8 @@ function syncStatusBar(): void {
   if (zoom) zoom.textContent = currentZoom === 'fit' ? 'Whole Image' : `${Math.round(currentZoom * 100)}%`;
   if (normalization) {
     normalization.textContent = normalizationLabel();
-    const mode = currentSettings.normalization.autoNormalize ? 'Auto-normalize: the image minimum and maximum fill the display range'
+    const mode = currentSettings.normalization.autoNormalize ? currentStats?.label && currentStats.label !== 'Full range'
+        ? `Auto-normalize: the range "${currentStats.label}" fills the display range` : 'Auto-normalize: the image minimum and maximum fill the display range'
       : currentSettings.normalization.gammaMode ? 'Gamma and exposure mode: the complete sample range is displayed'
       : 'Manual display range';
     normalization.title = `${mode}. Click to change normalization settings.`;
@@ -529,6 +538,8 @@ function openControlPopover(kind: ControlPopoverKind): void {
         gammaMode: selectedMode === 'gamma',
       };
       if (isSingleChannelInteger) currentSettings.normalizedFloatMode = data.get('normalizedFloat') === 'on';
+      const range = data.get('autoRange');
+      if (selectedMode === 'auto' && range) sendToViewer({ type: 'setAutoRange', label: String(range) });
       sendCurrentSettings('browser-normalization');
       closeControlPopover(true);
     };
@@ -600,7 +611,7 @@ function openControlPopover(kind: ControlPopoverKind): void {
   }
   controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, submit,
     colormaps: COLORMAP_CHOICES, activeColormap: currentSettings.displayColormap && currentSettings.displayColormap !== 'none' ? currentSettings.displayColormap : 'viridis',
-    exportOptions: pendingExportOptions,
+    exportOptions: pendingExportOptions, autoRanges: autoRanges(currentFormatInfo, experiments()), autoRange: currentStats?.label,
     step: (direction: 'zoomIn' | 'zoomOut') => sendToViewer({ type: direction }) } }));
   popover.hidden = false;
   (content.querySelector('input, select') as HTMLElement | null)?.focus();
@@ -721,8 +732,9 @@ function showOverview(): void {
 
 // Native PNG/JPEG and browser image paths decide whether to defer pixel
 // readback before sending formatInfo. Use this file's policy at that point.
-function nativeDisplaySettings(hint?: string) {
-  if (!hint || !['png', 'jpg', 'webp', 'avif', 'bmp', 'ico'].includes(hint)) return undefined;
+function nativeDisplaySettings(hint?: string, header?: Uint8Array) {
+  if (hint === 'png' && experimentOn('autoRange16BitGray') && isGray16Png(header)) hint = 'png-gray16';
+  else if (!hint || !['png', 'jpg', 'webp', 'avif', 'bmp', 'ico'].includes(hint)) return undefined;
   const { normalization, gamma, brightness, rgbAs24BitGrayscale, scale24BitFactor, normalizedFloatMode, displayColormap } =
     formatSettings.get(hint) || defaultsForFormat(hint);
   return { normalization, gamma, brightness, rgbAs24BitGrayscale, scale24BitFactor, normalizedFloatMode,
@@ -756,7 +768,7 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
     rangedNpy: isNpyStack(entry.sourceHeader, entry.size || 0),
     sourceSize: entry.size ?? undefined,
     npyStats: /\.npy$/i.test(entry.name) ? numpyRangeModes(format => formatSettings.get(format) || defaultsForFormat(format)) : undefined,
-    initialDisplay: nativeDisplaySettings(entry.formatHint),
+    initialDisplay: nativeDisplaySettings(entry.formatHint, entry.sourceHeader),
     zoomState: resetView ? { scale: 'fit', x: 0, y: 0 } : undefined,
     loadStartTime: Date.now(),
     collection: collectionState(),
@@ -999,7 +1011,7 @@ async function copyImageInfo(): Promise<void> {
     info.formatType ? `Format: ${info.formatType}` : '',
     info.samplesPerPixel ? `Channels: ${info.samplesPerPixel}` : '',
     info.bitsPerSample ? `Bits per sample: ${info.bitsPerSample}` : '',
-    currentStats ? `Value range: ${formatNumber(currentStats.min)} to ${formatNumber(currentStats.max)}` : '',
+    currentStats ? `${currentStats.label && currentStats.label !== 'Full range' ? `Display range (${currentStats.label})` : 'Value range'}: ${formatNumber(currentStats.min)} to ${formatNumber(currentStats.max)}` : '',
     entry.size !== null ? `File size: ${formatBytes(entry.size)}` : '',
   ].filter(Boolean);
   try {
@@ -1317,7 +1329,7 @@ function navigateDataset(seriesIndexValue: unknown, coordinatesValue: unknown): 
 }
 
 function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatInfo' }>): void {
-  const format = String(message.value?.formatType || 'unknown');
+  const format = message.value?.formatType ? String(settingsFormat(message.value, experiments())) : 'unknown';
   if (currentFormat && currentFormat !== format) {
     formatSettings.set(currentFormat, structuredClone(currentSettings));
   }
@@ -1529,7 +1541,7 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
     }
     case 'stats':
       currentStats = message.value && Number.isFinite(Number(message.value.min)) && Number.isFinite(Number(message.value.max))
-        ? { min: Number(message.value.min), max: Number(message.value.max) }
+        ? { min: Number(message.value.min), max: Number(message.value.max), label: message.value.label }
         : null;
       syncStatusBar();
       break;

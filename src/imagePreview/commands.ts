@@ -7,6 +7,7 @@ import { Utils } from 'vscode-uri';
 import { BinarySizeStatusBarEntry } from '../binarySizeStatusBarEntry';
 import { sampleBounds } from './normalizationStatusBarEntry';
 import { SizeStatusBarEntry } from './sizeStatusBarEntry';
+import type { ImagePreview } from './imagePreview';
 import { ImagePreviewManager } from './imagePreviewManager';
 import { getOutputChannel } from '../extension';
 import { scanDicomFolder } from './dicomDataset';
@@ -415,8 +416,12 @@ export function registerImagePreviewCommands(
 			? `[${gammaMin}, ${gammaMax}]`
 			: '0-1 (float) or 0-255/0-65535 (integer)';
 
+		// Ranges the file suggests, when a display-default switch offers them.
+		const ranges = (activePreview as ImagePreview | undefined)?.getAutoRanges?.() ?? [];
+		const shownRange = (activePreview as ImagePreview | undefined)?.getNormalizationStatusBarEntry?.().rangeLabel;
+
 		// First show a QuickPick with options
-		const options: Array<vscode.QuickPickItem & { action?: string }> = [
+		const options: Array<vscode.QuickPickItem & { action?: string; range?: string }> = [
 			{
 				label: (!currentConfig.autoNormalize && !currentConfig.gammaMode) ? '$(check) Manual Range' : '$(square) Manual Range',
 				description: 'Set custom min/max values',
@@ -436,6 +441,15 @@ export function registerImagePreviewCommands(
 				action: 'gamma'
 			}
 		];
+
+		if (ranges.length > 0) {
+			options.splice(1, 1, ...ranges.map(({ label, range }) => ({
+				label: `${currentConfig.autoNormalize && label === shownRange ? '$(check)' : '$(square)'} Auto: ${label}`,
+				description: range ? `[${range.min}, ${range.max}]` : 'From the image minimum to its maximum',
+				action: 'auto',
+				range: label,
+			})));
+		}
 
 		// Add normalized float mode option for single-channel integer images
 		if (isSingleChannelInteger) {
@@ -491,6 +505,7 @@ export function registerImagePreviewCommands(
 		}
 
 		if (selected.action === 'auto') {
+			if (selected.range) { (activePreview as ImagePreview | undefined)?.setAutoRange(selected.range); }
 			previewManager.setAutoNormalize(true);
 			if (activePreview) {
 				activePreview.updateStatusBar();
