@@ -592,6 +592,29 @@ async function main() {
 		assert.strictEqual(decoded.layerAssets.find(asset => asset.name === 'Group').support, 'approximate', `group asset mode ${mode}`);
 		assert.ok(decoded.document.warnings.some(warning => warning.includes(`GIMP mode ${mode}`)));
 	}
+	// GIMP writes an item path (property 30) only for layers inside a group, and
+	// lists every layer in one sequence. A second group's children must still
+	// find their parent, whose visibility and mask decide whether they show.
+	const raster = (id, parentId, rgba) => ({ id, parentId, kind: 'raster', name: id, data: new Uint8Array([...rgba, ...rgba]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' });
+	const group = (id, visible) => ({ id, kind: 'group', name: id, width: 2, height: 1, channels: 4, typeMax: 255, visible, opacity: 1, blendMode: 'normal' });
+	const twoGroups = writeLayerStackAsXcf([
+		raster('base', undefined, [10, 20, 30, 255]),
+		group('lower group', false), raster('lower child', 'lower group', [200, 0, 0, 255]),
+		group('upper group', true), raster('upper child', 'upper group', [0, 0, 0, 0]),
+	], 2, 1).data.slice();
+	const twoGroupsView = new DataView(twoGroups.buffer);
+	let topLevelPaths = 0;
+	for (let offset = 0; offset + 12 <= twoGroups.length; offset++) {
+		if (twoGroupsView.getUint32(offset) === 30 && twoGroupsView.getUint32(offset + 4) === 4) { twoGroupsView.setUint32(offset, 9999); topLevelPaths++; }
+	}
+	assert.strictEqual(topLevelPaths, 3, 'the base and both groups lose their item path, as in files from GIMP');
+	const gimpGroups = decodeLayeredPreview('xcf', asArrayBuffer(twoGroups));
+	const gimpAsset = name => gimpGroups.layerAssets.find(asset => asset.name === name);
+	for (const position of ['upper', 'lower']) {
+		assert.strictEqual(gimpAsset(`${position} child`).parentId, gimpAsset(`${position} group`).nodeId, `the ${position} group keeps its child`);
+	}
+	assert.deepStrictEqual(gimpGroups.document.root.map(node => node.name), ['upper group', 'lower group', 'base']);
+	assert.deepStrictEqual(Array.from(gimpGroups.data.slice(0, 4)), [10, 20, 30, 255], 'the child of a hidden group stays hidden');
 	const linearMultiply = decodeLayeredPreview('xcf', asArrayBuffer(modernXcf(30, 255)));
 	const top = linearMultiply.layerAssets.find(asset => asset.name === 'Top');
 	assert.strictEqual(top.blendMode, 'multiply', 'GIMP 2.10 Multiply (30) is a multiply layer, not normal');

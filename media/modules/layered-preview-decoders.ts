@@ -2066,6 +2066,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 	const layers: { node: LayerNodeSummary; pixels?: Uint8Array; mask?: Uint8Array; effects: XcfEffect[]; type: number; opacity: number; x: number; y: number; width: number; height: number; mode: number; parentId?: string; groupPath: string[]; groupIds: string[] }[] = [];
 	const warnings: string[] = [...precisionWarning];
 	const groupsByPath = new Map<string, { id: string; names: string[]; ids: string[] }>();
+	let topLevelCount = 0;
 	for (let index = 0; index < layerPointers.length; index++) {
 		let cursor = layerPointers[index];
 		const layerWidth = reader.u32(cursor), layerHeight = reader.u32(cursor + 4), type = reader.u32(cursor + 8); cursor += 12;
@@ -2084,7 +2085,9 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 			}
 		}
 		const mode = props.mode ?? 0;
-		const itemPath = props.itemPath || [index];
+		// A layer without an item path is top-level. GIMP counts those among
+		// themselves, so children listed in between must not advance the number.
+		const itemPath = props.itemPath || [topLevelCount++];
 		const parentPath = itemPath.slice(0, -1).join('/');
 		const parent = groupsByPath.get(parentPath);
 		const blendMode = xcfBlendMode(mode);
