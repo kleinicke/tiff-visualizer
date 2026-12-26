@@ -204,6 +204,21 @@ assert.match(css, /--measure-scale-bar-bottom-inset:\s*28px/, 'the site should r
 assert.match(fs.readFileSync('media/modules/scale-bar.ts', 'utf8'), /input\.viewportHeight - input\.bottomInset/, 'the shared scale bar should honor a host-provided bottom inset');
 assert.match(fs.readFileSync('ui/components/MeasureSegment.svelte', 'utf8'), /pending\s*\?\s*'Analyzing objects…'/, 'pending analysis must not be described as zero accepted objects');
 
+const { positionOfPage, omeSeries } = (() => {
+  const shared = buildSync({ entryPoints: ['shared/dataset.ts'], bundle: true, platform: 'node', format: 'cjs', write: false });
+  const module = { exports: {} };
+  new Function('module', 'exports', shared.outputFiles[0].text)(module, module.exports);
+  return module.exports;
+})();
+const partlyAvailable = omeSeries([
+  { planes: [{ fileName: 'missing.tif' }] },
+  { imageName: 'Second', sizeZ: 2, planes: [{ fileName: 'missing.tif' }, { fileName: 'here.tif', z: 1, ifd: 4 }] },
+], plane => (plane.fileName === 'here.tif' ? 'file:///here.tif' : undefined));
+assert.deepEqual(partlyAvailable.map(series => [series.id, series.planes.length]), [['Image:1', 1]], 'planes without a file, and series left empty, are dropped');
+assert.deepEqual(positionOfPage(partlyAvailable, 'file:///here.tif', 4), { seriesIndex: 0, coordinates: { c: 0, z: 1, t: 0 } });
+assert.deepEqual(positionOfPage(partlyAvailable, 'file:///other.tif', 0), { seriesIndex: 0, coordinates: { c: 0, z: 1, t: 0 } }, 'an unlisted page starts at the first plane');
+assert.equal(createDicomFrameDataset({ name: 'v.dcm', url: 'blob:v' }, 3, ['a', '', 'b']).series.length, 1, 'an unlabelled frame keeps one series');
+assert.deepEqual(findDatasetPlane(dicom, 9, { frame: 99 }).coordinates, { frame: 2 }, 'positions outside the dataset are clamped');
 console.log('Browser dataset host tests passed');
 
 // What the "open from link" field says before any request is made.
