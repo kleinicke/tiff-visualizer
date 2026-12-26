@@ -2213,6 +2213,26 @@ body img {
 	--scale-bar-reserved-height: 72px;
 }
 
+/* The intensity color bar beside the image (color-bar.ts): above the measurement
+   overlay so it can be dragged, below the panels. */
+.color-bar-overlay {
+	position: fixed;
+	z-index: 18;
+	cursor: move;
+	user-select: none;
+	touch-action: none;
+	border-radius: 4px;
+	overflow: hidden;
+}
+
+.color-bar-overlay[hidden] {
+	display: none;
+}
+
+.color-bar-overlay canvas {
+	display: block;
+}
+
 .measure-scale-bar-handle {
 	position: fixed;
 	display: none;

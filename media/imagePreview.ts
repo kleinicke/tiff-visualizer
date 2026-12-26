@@ -82,6 +82,7 @@ import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
 import { OmeAxis, omeCoordinatesToIfd, omeIfdToCoordinates } from './modules/ome-tiff.js';
 import { installRangeDoubleClickReset, datasetAxisSignature } from './modules/range-controls.js';
+import { ColorBarOverlay, colorBarModel, withColorBar, type ColorBarModel } from './modules/color-bar.js';
 import type { LayerExportFormat } from './modules/layer-document-writers.js';
 import { LayeredPreviewProcessor } from './modules/layered-preview-processor.js';
 import { offerPrefetch, offerPushedSource, setPushedSourceChannel, startPrefetch } from './modules/pushed-source.js';
@@ -589,6 +590,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** Draw the composite into the visible canvas. */
 	function renderComposite(): void {
 		if (!compositeEnabled || channelPlanes.length < 2) { return; }
+		updateColorBar();
 		const width = channelPlanes[0].width;
 		const height = channelPlanes[0].height;
 		// The channel compositor writes opaque pixels, so a transparent choice
@@ -977,6 +979,33 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 	roiOverlay.setAnchorScaleBarToImage(settingsManager.settings.scaleBarAnchorToImage !== false);
 
+	const colorBar = new ColorBarOverlay({
+		getImageElement: () => hasLoadedImage ? imageElement : null,
+		getInsets: () => {
+			// Set by the website for its own fixed toolbar and status bar.
+			const style = getComputedStyle(document.documentElement);
+			const inset = (name: string) => Math.max(0, Number.parseFloat(style.getPropertyValue(name)) || 0);
+			return { top: inset('--web-toolbar-bottom'), bottom: inset('--measure-scale-bar-bottom-inset') };
+		},
+		onPositionChanged: () => scheduleSaveState(),
+	});
+
+	/** The value-to-colour key of the displayed image; null when it has none. */
+	function currentColorBar(): ColorBarModel | null {
+		if (!canvas || !hasLoadedImage || (compositeEnabled && channelPlanes.length >= 2)
+			|| (layerManager.active && layerManager.hasCompositeStack())) { return null; }
+		const image = getActiveImage();
+		// Rule colour images out by their format info: asking a browser-decoded
+		// photo for its samples would read the whole image back.
+		const channels = image?.display?.channels ?? currentFormatInfo?.samplesPerPixel ?? 1;
+		if (channels > 2 && !settingsManager.settings.rgbAs24BitGrayscale) { return null; }
+		return colorBarModel(image, settingsManager.settings);
+	}
+
+	function updateColorBar(): void {
+		colorBar.setModel(settingsManager.settings.showColorBar ? currentColorBar() : null);
+	}
+
 	function invalidatePyramidViewport(): void {
 		_pyramidViewGeneration++;
 		_pyramidViewportAbortController?.abort();
@@ -1002,6 +1031,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	zoomController.onScaleChanged = () => {
 		invalidatePyramidViewport();
 		roiOverlay.scheduleRedraw();
+		colorBar.scheduleRedraw();
 		imageCells?.redraw();
 		mouseHandler.refreshAtPointer();
 		// Zooming past a pyramid level's resolution is exactly when the finer
@@ -1481,7 +1511,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 */
 	const MAX_CANVAS_AREA = 268_435_456;
 	function isOverlayChrome(element: Element): boolean {
-		return !!element.closest('.histogram-overlay')
+		return !!element.closest('.histogram-overlay, .color-bar-overlay')
 			|| element.classList.contains('measure-overlay')
 			|| element.classList.contains('cells-overlay')
 			|| element.classList.contains('detail-patch');
@@ -1776,6 +1806,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (persistedState.scaleBarPosition) {
 			roiOverlay.setScaleBarPosition(persistedState.scaleBarPosition);
 		}
+		if (persistedState.colorBarPosition) { colorBar.setPosition(persistedState.colorBarPosition); }
 		if (Array.isArray(persistedState.measureRois) && persistedState.measureRois.length > 0) {
 			const restored = deserializeRoisFromState(persistedState.measureRois);
 			// No history entry: restoring is not an edit the user should be able
@@ -1912,6 +1943,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			measureRois: serializeRoisForState(roiManager.list()),
 			measureCalibration,
 			scaleBarPosition: roiOverlay.getScaleBarPosition(),
+			colorBarPosition: colorBar.getPosition(),
 			isHistogramVisible: histogramOverlay.getVisibility(),
 			netcdfSelection,
 			planeSelection,
@@ -2523,6 +2555,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				el.remove();
 			}
 		});
+		colorBar.setModel(null);
 		container.classList.add('error');
 		container.classList.remove('loading');
 		const errorEl = container.querySelector('.image-load-error p');
@@ -2959,7 +2992,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!decoded) return activeProcessor()?.activeImage ?? null;
 		return {
 			raster: { data: decoded.floatData, width: decoded.width, height: decoded.height, channels: 1, isFloat: true, typeMax: 1, sourceNumericType: 'float32' },
-			stats: decoded.stats, pixelDisplay: 'float',
+			stats: decoded.stats, pixelDisplay: 'float', display: { channels: 1 },
 			readPixel: (x, y) => x >= 0 && y >= 0 && x < decoded.width && y < decoded.height ? String(decoded.floatData[y * decoded.width + x]) : '',
 		};
 	}
@@ -3129,6 +3162,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 */
 	function recompositeLayers(interactive = false, requestedStateRevision?: number): boolean {
 		if (!layerManager.active || !canvas) { return false; }
+		updateColorBar();
 		const stateRevision = requestedStateRevision ?? ++_layerStateRevision;
 		const interactionStartedAt = _layerRevisionStartedAt.get(stateRevision) ?? performance.now();
 		const fullWidth = layerManager.canvasWidth, fullHeight = layerManager.canvasHeight;
@@ -3982,6 +4016,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				removeDetailPatch();
 				_pyramidPatchRegion = null;
 				hasLoadedImage = false;
+				colorBar.setModel(null);
 				zoomController.hasLoadedImage = false;
 				zoomController.imageElement = null;
 				zoomController.canvas = null;
@@ -4078,12 +4113,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					type: 'didGetLayerExportCompatibility',
 					options: layerManager.hasCompositeStack()
 						? layerWriter!.analyzeLayerExports(layerManager.layers)
-						: [{ format: 'png', label: 'PNG', description: '✓ Rendered image', detail: 'Exports exactly the current rendered image.', compatible: true }],
+						: [{ format: 'png', label: 'PNG', description: '✓ Rendered image', detail: 'Exports exactly the current rendered image.', compatible: true },
+							...(currentColorBar() ? [{ format: 'png', colorBar: true, label: 'PNG with color bar', description: '✓ Rendered image and value scale', detail: 'Adds the color bar with its value labels to the right of the image.', compatible: true }] : [])],
 				});
 				break;
 
 			case 'exportLayerDocument':
-				exportLayerDocument(message.format as LayerExportFormat);
+				exportLayerDocument(message.format as LayerExportFormat, message.colorBar);
 				break;
 
 			case 'start-comparison':
@@ -4135,6 +4171,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					roiOverlay.setShowScaleBar(message.settings.showScaleBar);
 				}
 				roiOverlay.setAnchorScaleBarToImage(settingsManager.settings.scaleBarAnchorToImage !== false);
+				if (!message.isInitialRender) { updateColorBar(); }
 				// A hole over the editor background is nearly indistinguishable
 				// from a black pixel in a dark theme, which would make the
 				// transparent choice look like it did nothing. The checkerboard
@@ -4496,6 +4533,18 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				}
 				break;
 			}
+
+			case 'toggleColorBar':
+				settingsManager.settings.showColorBar = message.shown;
+				updateColorBar();
+				if (message.shown && hasLoadedImage && !currentColorBar()) {
+					vscode.postMessage({
+						type: 'showMessage',
+						level: 'info',
+						message: 'The color bar is on, but this image has no single value behind each color. It appears for single-channel images.',
+					});
+				}
+				break;
 
 			case 'toggleChannels':
 				if (!hasCompositableChannels()) {
@@ -4919,6 +4968,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 */
 	function updateHistogramData() {
 		updateMetadataData();
+		updateColorBar();
 		if (!canvas || !hasLoadedImage) {
 			return;
 		}
@@ -5405,6 +5455,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.copyImage' });
 			}));
 
+			if (settingsManager.settings.showColorBar && currentColorBar()) {
+				fileItems.push(createMenuItem('Copy Image with Color Bar', () => { void copyImageWithColorBar(); }));
+			}
+
 			// Add Paste Position option (uses extension command for cross-webview support)
 			fileItems.push(createMenuItem('Paste Position', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.pastePosition' });
@@ -5490,6 +5544,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						handleSetDisplayColormap('none');
 					}));
 				}
+			}
+
+			if (currentColorBar()) {
+				displayItems.push(createMenuItem(settingsManager.settings.showColorBar ? 'Hide Color Bar' : 'Show Color Bar', () => {
+					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleColorBar' });
+				}));
 			}
 
 			// "Decode Colormap to Float": recover a scalar from a colormapped RGB image.
@@ -7904,9 +7964,28 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return null;
 	}
 
-	async function exportLayerDocument(format: LayerExportFormat) {
+	/** The rendered pixels with the color bar beside them. */
+	async function renderedImageWithColorBar(): Promise<ImageData> {
+		const rendered = await renderedExportImage();
+		const model = currentColorBar();
+		if (!rendered || !model) { throw new Error('This image has no color bar'); }
+		return withColorBar(rendered, model);
+	}
+
+	async function copyImageWithColorBar(): Promise<void> {
 		try {
-			const rendered = await renderedExportImage();
+			const png = renderedImageWithColorBar().then(async pixels =>
+				new Blob([(await loadLayerWriter()).writeLayerDocument('png', [], pixels.width, pixels.height, pixels).data as Uint8Array<ArrayBuffer>], { type: 'image/png' }));
+			await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+			showNotification('Image with color bar copied to clipboard', 'success');
+		} catch (error) {
+			showNotification(`Failed to copy image: ${error instanceof Error ? error.message : String(error)}`, 'error');
+		}
+	}
+
+	async function exportLayerDocument(format: LayerExportFormat, colorBarIncluded = false) {
+		try {
+			const rendered = colorBarIncluded ? await renderedImageWithColorBar() : await renderedExportImage();
 			if (!rendered) { throw new Error('The current image has no rendered pixels to export'); }
 			if (format !== 'png' && !layerManager.hasCompositeStack()) { throw new Error(`${format.toUpperCase()} layered export requires an active Layers composition`); }
 			const result = (await loadLayerWriter()).writeLayerDocument(format, layerManager.layers, rendered.width, rendered.height, rendered);

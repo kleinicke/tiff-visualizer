@@ -25,7 +25,7 @@ export class TgaProcessor {
 
   get activeImage(): ActiveImage {
       const raw = this._lastRaw;
-      return { raster: imageRaster(raw, { isFloat: false, typeMax: 255 }),
+      return { stats: this._cachedStats, raster: imageRaster(raw, { isFloat: false, typeMax: 255 }),
           // The RGBA expansion hides how many channels the file stores; report
           // those so a grey or RGB Targa inspects as 1 or 3 samples, not 4.
           storedChannels: raw ? (raw.originalIsGrey ? 1 : 3) + (raw.hasAlpha ? 1 : 0) : undefined,
