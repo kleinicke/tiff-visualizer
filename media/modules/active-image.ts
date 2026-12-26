@@ -57,9 +57,25 @@ function withImpliedAlpha(image: ActiveImage): ActiveImage['raster'] {
   return { ...raster, data, channels: 4 };
 }
 
+const layerSamples = new WeakMap<object, Float32Array>();
+
+/**
+ * Compositors pick their arithmetic by the carrier. Integers that display as
+ * float32 (`isFloat`) therefore join a layer stack widened, once per raster.
+ */
+function widenedForLayer(raster: NonNullable<ActiveImage['raster']>): Float32Array {
+  const source = raster.data as Uint8Array | Uint16Array;
+  let samples = layerSamples.get(source);
+  if (!samples) { layerSamples.set(source, samples = Float32Array.from(source)); }
+  return samples;
+}
+
 export function imageLayer(image: ActiveImage | null | undefined, name: string, uri: string): LayerInput | null {
   const raster = image ? withImpliedAlpha(image) : null;
-  return raster ? { ...raster, name, uri } : null;
+  if (!raster) return null;
+  const { data } = raster;
+  const widen = raster.isFloat && (data instanceof Uint8Array || data instanceof Uint16Array);
+  return { ...raster, ...(widen ? { data: widenedForLayer(raster) } : {}), name, uri };
 }
 
 /** Holds immutable decoded buffers and a processor-owned restore operation. */

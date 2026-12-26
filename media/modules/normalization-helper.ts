@@ -359,14 +359,14 @@ export class ImageStatsCalculator {
      * @param channels - Number of channels
      * @returns Statistics
      */
-    static calculateFloatStats(data: Float32Array, width: number, height: number, channels: number): { min: number, max: number } {
+    static calculateFloatStats(data: Float32Array | Uint8Array | Uint16Array, width: number, height: number, channels: number): { min: number, max: number } {
         const perfStart = performance.now();
 
         let minVal = Infinity;
         let maxVal = -Infinity;
 
         const len = width * height;
-        const wasmRange = (channels === 1 || channels === 3) && len * channels >= WASM_RANGE_MIN_SAMPLES
+        const wasmRange = data instanceof Float32Array && (channels === 1 || channels === 3) && len * channels >= WASM_RANGE_MIN_SAMPLES
             ? getWasmModuleSync()?.scalar_range_f32 : undefined;
         if (wasmRange) {
             // Same result as the loop below, including the sign of the first

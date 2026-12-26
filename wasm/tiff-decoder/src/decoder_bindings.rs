@@ -132,37 +132,53 @@ impl DecodedArray {
     }
 
     pub fn copy_data_as_u8_into(&mut self, target: &js_sys::Uint8Array) -> Result<(), JsValue> {
-        let data = self.inner.take_data_as_u8().map_err(js_error)?;
-        if target.length() < data.len() as u32 {
-            return Err(JsValue::from_str(
-                "Uint8 target is smaller than decoded data",
-            ));
-        }
-        target.subarray(0, data.len() as u32).copy_from(&data);
-        Ok(())
+        self.inner
+            .with_data_as_u8(|data| {
+                if target.length() < data.len() as u32 {
+                    return Err(JsValue::from_str(
+                        "Uint8 target is smaller than decoded data",
+                    ));
+                }
+                target.subarray(0, data.len() as u32).copy_from(data);
+                Ok(())
+            })
+            .map_err(js_error)?
     }
 
     pub fn copy_data_as_u16_into(&mut self, target: &js_sys::Uint16Array) -> Result<(), JsValue> {
-        let data = self.inner.take_data_as_u16().map_err(js_error)?;
-        if target.length() < data.len() as u32 {
-            return Err(JsValue::from_str(
-                "Uint16 target is smaller than decoded data",
-            ));
-        }
-        target.subarray(0, data.len() as u32).copy_from(&data);
-        Ok(())
+        self.inner
+            .with_data_as_u16(|data| {
+                if target.length() < data.len() as u32 {
+                    return Err(JsValue::from_str(
+                        "Uint16 target is smaller than decoded data",
+                    ));
+                }
+                target.subarray(0, data.len() as u32).copy_from(data);
+                Ok(())
+            })
+            .map_err(js_error)?
     }
 
     pub fn take_data_as_f32(&mut self) -> Result<Vec<f32>, JsValue> {
         self.inner.take_data_as_f32().map_err(js_error)
     }
 
-    pub fn take_data_as_u8(&mut self) -> Result<Vec<u8>, JsValue> {
-        self.inner.take_data_as_u8().map_err(js_error)
+    pub fn take_data_as_u8(&mut self) -> Result<js_sys::Uint8Array, JsValue> {
+        self.inner
+            .with_data_as_u8(|data| js_sys::Uint8Array::from(data))
+            .map_err(js_error)
     }
 
-    pub fn take_data_as_u16(&mut self) -> Result<Vec<u16>, JsValue> {
-        self.inner.take_data_as_u16().map_err(js_error)
+    pub fn take_data_as_u16(&mut self) -> Result<js_sys::Uint16Array, JsValue> {
+        self.inner
+            .with_data_as_u16(|data| js_sys::Uint16Array::from(data))
+            .map_err(js_error)
+    }
+
+    /// Hands f32 samples over as the u8 or u16 the file stores when every
+    /// value allows it; changes `sample_kind`, so call it before reading that.
+    pub fn narrow_integers(&mut self) -> bool {
+        self.inner.narrow_integers()
     }
 }
 

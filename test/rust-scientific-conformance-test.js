@@ -122,8 +122,35 @@ async function main() {
 		return module.decode_dicom_fast(new Uint8Array(kase.bytes), (kase.options.frameIndex || 0) >>> 0);
 	}
 
+	/** The viewer takes unsigned 8/16-bit samples in their own type: only when
+	 * that changes none of them, and then always. */
+	const narrowed = new Set();
+	function checkNarrowed(module, kase, samples) {
+		const result = decodeWith(module, kase);
+		if (typeof result.narrow_integers !== 'function') { result.free(); return; }
+		const bits = { uint8: 8, uint16: 16 }[result.source_numeric_type];
+		const fits = !!bits && !result.has_exact && result.type_min >= 0 && result.type_max < 2 ** bits
+			&& samples.every(value => Number.isInteger(value) && !Object.is(value, -0) && value >= 0 && value <= result.type_max);
+		assert.strictEqual(result.narrow_integers(), fits, `${kase.id}: narrowed`);
+		assert.strictEqual(result.sample_kind, fits ? (bits === 8 ? 1 : 2) : 0, `${kase.id}: narrowed carrier`);
+		assert.strictEqual(result.data_len, samples.length, `${kase.id}: narrowed length`);
+		if (fits) {
+			const Carrier = bits === 8 ? Uint8Array : Uint16Array;
+			const data = bits === 8 ? result.take_data_as_u8() : result.take_data_as_u16();
+			assert.ok(data instanceof Carrier);
+			assert.deepStrictEqual(Float32Array.from(data), samples, `${kase.id}: narrowed samples`);
+			const again = decodeWith(module, kase), target = new Carrier(samples.length + 3);
+			again.narrow_integers();
+			if (bits === 8) { again.copy_data_as_u8_into(target); } else { again.copy_data_as_u16_into(target); }
+			assert.deepStrictEqual(target.subarray(0, samples.length), data, `${kase.id}: narrowed samples copied`);
+			again.free();
+			narrowed.add(bits);
+		}
+		result.free();
+	}
+
 	function decodeRust(kase) {
-		let rust;
+		let rust, module = mod;
 		try {
 			rust = decodeWith(mod, kase);
 		} catch (error) {
@@ -131,15 +158,16 @@ async function main() {
 			if (!codec) { throw error; }
 			if (codec === 'JPEG XL' && jxlMod) {
 				jxlCodecCases.add(`${kase.id}:${codec}`);
-				rust = decodeWith(jxlMod, kase);
+				rust = decodeWith(module = jxlMod, kase);
 			} else if (codecMod) {
 				heavyCodecCases.add(`${kase.id}:${codec}`);
-				rust = decodeWith(codecMod, kase);
+				rust = decodeWith(module = codecMod, kase);
 			} else {
 				throw error;
 			}
 		}
 		const rustData = rust.take_data_as_f32();
+		checkNarrowed(module, kase, rustData);
 		return { rust, rustData };
 	}
 
@@ -213,6 +241,8 @@ async function main() {
 		console.log(`✅ ${kase.id} -> ${rust.width}x${rust.height} ch=${rust.channels} type=${rust.source_numeric_type}`);
 		count++;
 	}
+
+	assert.deepStrictEqual([...narrowed].sort(), [16, 8], 'both unsigned types were narrowed by some case');
 
 	// Which cases the CORE module could not decode, and why. Pinning the set
 	// both ways: an addition means the core grew (or lost) a codec without the

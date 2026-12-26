@@ -166,6 +166,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
         data_u8: Vec::new(),
         data_u16: Vec::new(),
         data_exact: Vec::new(),
+        packed_len: None,
         source_data_offset: 0,
         can_reuse_source: false,
         taken: false,

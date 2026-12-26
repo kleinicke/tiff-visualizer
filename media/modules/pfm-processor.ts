@@ -12,17 +12,20 @@ import { mirrorWhiteIsZero } from './white-is-zero.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
+type DisplaySamples = Float32Array | Uint8Array | Uint16Array;
+
 interface RawImageData {
     width: number;
     height: number;
-    data: Float32Array;
+    /** Samples of an unsigned 8- or 16-bit source may keep that type; they display as the f32 values do. */
+    data: DisplaySamples;
     /** `data` at full precision when float32 rounds some sample; readouts and measurements use it. */
     exactData?: Float64Array;
     channels: number;
 }
 
 interface PendingRenderData {
-    displayData: Float32Array;
+    displayData: DisplaySamples;
     width: number;
     height: number;
     channels: number;
@@ -137,7 +140,7 @@ export class PfmProcessor {
         return { canvas, imageData };
     }
 
-    _toImageDataFloat(data: Float32Array, width: number, height: number, channels: number = 1, renderOptions: DeferredRenderOptions = {}): ImageData {
+    _toImageDataFloat(data: DisplaySamples, width: number, height: number, channels: number = 1, renderOptions: DeferredRenderOptions = {}): ImageData {
         this._lastRenderHistogram = null;
         this._lastRenderUsedWebGL = false;
         let settings: ImageSettings = this.settingsManager.settings;
@@ -165,7 +168,7 @@ export class PfmProcessor {
                 data, channels, isFloat: mirror.isFloat, pivot: mirror.pivot,
                 settings, stats: stats ?? null, nodata: undefined,
             });
-            data = mirrored.data as Float32Array;
+            data = mirrored.data;
             settings = mirrored.settings;
             stats = mirrored.stats ?? undefined;
         }

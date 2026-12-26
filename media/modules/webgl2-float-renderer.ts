@@ -49,6 +49,17 @@ export interface RenderParams extends PixelEncoding {
 	flipY?: boolean;
 }
 
+const isUintCarrier = (data: ArrayBufferView): boolean =>
+	data instanceof Uint16Array || data instanceof Uint8Array || data instanceof Uint8ClampedArray;
+
+/**
+ * `isFloat` picks the display arithmetic, the carrier picks the texture: the
+ * scientific formats show uint8 and uint16 samples like the f32 they were
+ * once widened to, from a texture of a quarter or half the size.
+ */
+const usesFloatTexture = (params: { data: ArrayBufferView, isFloat?: boolean }): boolean =>
+	params.data instanceof Float32Array || (params.isFloat !== false && !isUintCarrier(params.data));
+
 type TextureFormat = 'r32f' | 'rgb32f' | 'rgba32f' | 'r16ui' | 'rgb16ui' | 'rgba16ui' | 'r8ui' | 'rgb8ui' | 'rgba8ui' | '';
 
 const validatedUploadPixelsByFormat = new Map<string, number>();
@@ -230,23 +241,20 @@ export class WebGL2FloatRenderer {
 			if (this.uintTextureFailed || !params.isFloat || params.channels !== 3 ||
 				!(params.data instanceof Uint8Array) || params.data.length !== params.width * params.height * 4 ||
 				params.rgbeScales.length !== 256) { return false; }
-		} else if (params.isFloat || params.data instanceof Float32Array) {
+		} else if (usesFloatTexture(params)) {
 			if (params.data.BYTES_PER_ELEMENT !== 4) { return false; }
 			if (wantsRgb24 && this.rgb32fFailed) { return false; }
 			if (!wantsScalar && !wantsRgb24 && !wantsColor) { return false; }
 		} else {
 			// Both widths upload as native integer textures; the shader samples a
 			// usampler2D and normalizes with typeMax, so it does not care which.
-			const carrier: ArrayBufferView = params.data;
-			const isUintCarrier = carrier instanceof Uint16Array
-				|| carrier instanceof Uint8Array
-				|| carrier instanceof Uint8ClampedArray;
-			if (this.uintTextureFailed || !isUintCarrier) { return false; }
+			if (this.uintTextureFailed || !isUintCarrier(params.data)) { return false; }
 			if (!wantsScalar && !wantsRgb24 && !wantsColor) { return false; }
 			// The CPU leaves a colour image's colours alone under a colormap. Only
 			// its exact table reproduces those bytes; the shader's float range
-			// arithmetic can round a level differently.
-			if (params.settings?.displayColormap && params.settings.displayColormap !== 'none' && !wantsScalar
+			// arithmetic can round a level differently. Samples shown as float
+			// (`isFloat`) use the shader's arithmetic whatever their carrier.
+			if (!params.isFloat && params.settings?.displayColormap && params.settings.displayColormap !== 'none' && !wantsScalar
 				&& !(wantsColor && this._exactTableFits(params))) { return false; }
 		}
 		return typeof WebGL2RenderingContext !== 'undefined';
@@ -582,7 +590,7 @@ export class WebGL2FloatRenderer {
 		if (params.rgbeScales) { return 'rgba8ui'; }
 		const channels = params.channels || 1;
 		const wantsRgb24 = params.settings?.rgbAs24BitGrayscale && channels === 3;
-		if (params.isFloat !== false || params.data instanceof Float32Array) {
+		if (!params.data || usesFloatTexture({ data: params.data, isFloat: params.isFloat })) {
 			if (wantsRgb24 || channels === 3) { return 'rgb32f'; }
 			if (channels === 4) { return 'rgba32f'; }
 			return 'r32f';
@@ -717,7 +725,7 @@ export class WebGL2FloatRenderer {
 		gl.uniform1i(gl.getUniformLocation(program, 'u_linearRgb'), this.textureLinear ? 1 : 0);
 		gl.uniform2i(gl.getUniformLocation(program, 'u_imageSize'), this.textureWidth, this.textureHeight);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_useColormap'), !!settings.displayColormap && settings.displayColormap !== 'none' ? 1 : 0);
-		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24ChannelDivisor'), textureFormat === 'rgb16ui' ? 257.0 : 1.0);
+		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24ChannelDivisor'), textureFormat === 'rgb16ui' && params.isFloat === false ? 257.0 : 1.0);
 		const nodata = Number(params.nodataValue);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_hasNodata'), Number.isFinite(nodata) ? 1 : 0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_nodata'), Number.isFinite(nodata) ? nodata : 0);

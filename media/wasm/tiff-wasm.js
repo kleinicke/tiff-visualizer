@@ -139,6 +139,15 @@ export class DecodedArray {
         }
     }
     /**
+     * Hands f32 samples over as the u8 or u16 the file stores when every
+     * value allows it; changes `sample_kind`, so call it before reading that.
+     * @returns {boolean}
+     */
+    narrow_integers() {
+        const ret = wasm.decodedarray_narrow_integers(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {number}
      */
     get non_finite_count() {
@@ -198,24 +207,20 @@ export class DecodedArray {
      */
     take_data_as_u16() {
         const ret = wasm.decodedarray_take_data_as_u16(this.__wbg_ptr);
-        if (ret[3]) {
-            throw takeFromExternrefTable0(ret[2]);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
         }
-        var v1 = getArrayU16FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 2, 2);
-        return v1;
+        return takeFromExternrefTable0(ret[0]);
     }
     /**
      * @returns {Uint8Array}
      */
     take_data_as_u8() {
         const ret = wasm.decodedarray_take_data_as_u8(this.__wbg_ptr);
-        if (ret[3]) {
-            throw takeFromExternrefTable0(ret[2]);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
         }
-        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-        return v1;
+        return takeFromExternrefTable0(ret[0]);
     }
     /**
      * The full-precision samples, laid out as the carrier; empty when the
@@ -6196,6 +6201,14 @@ function __wbg_get_imports() {
         },
         __wbg_new_bb74001155cb8ca8: function() {
             const ret = new Error();
+            return ret;
+        },
+        __wbg_new_from_slice_1ed4a41a79189233: function(arg0, arg1) {
+            const ret = new Uint16Array(getArrayU16FromWasm0(arg0, arg1));
+            return ret;
+        },
+        __wbg_new_from_slice_b8daf545a41c6aa0: function(arg0, arg1) {
+            const ret = new Uint8Array(getArrayU8FromWasm0(arg0, arg1));
             return ret;
         },
         __wbg_now_463ac581d2fc7ea3: function() {

@@ -250,8 +250,9 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	}
 
 	/**
-	 * The samples always arrive in a Float32Array, so nothing downstream can
-	 * infer the type range from the carrier — `_toImageDataFloat` falls back to
+	 * The samples display as float32 whatever type carries them (integers of up
+	 * to 16 bits may arrive as such), so nothing downstream infers the type
+	 * range from the carrier — `_toImageDataFloat` falls back to
 	 * [0, 1], the float default. Every render this class performs must therefore
 	 * state the decoded domain explicitly.
 	 */

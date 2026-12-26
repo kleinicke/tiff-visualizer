@@ -280,6 +280,9 @@ pub struct DecodedArray {
     /// carrier would round some of them (float64, 64-bit and large 32-bit
     /// integers); empty otherwise. Same layout as `data_f32`.
     data_exact: Vec<f64>,
+    /// After `narrow_integers`: how many u8 or u16 samples (`sample_kind`)
+    /// are packed at the start of `data_f32`'s memory.
+    packed_len: Option<usize>,
     source_data_offset: usize,
     can_reuse_source: bool,
     /// Guards the one-shot `take_data_as_*` contract below.
@@ -359,6 +362,9 @@ impl DecodedArray {
     /// adapter to copy directly into a transferred JavaScript buffer without
     /// first allocating another full-size typed array.
     pub fn data_len(&self) -> usize {
+        if let Some(len) = self.packed_len {
+            return len;
+        }
         if self.can_reuse_source {
             return (self.width as usize)
                 .saturating_mul(self.height as usize)
@@ -421,6 +427,9 @@ impl DecodedArray {
     /// One-shot; see [`DecodedArray::take_data_as_f32`].
     pub fn take_data_as_u8(&mut self) -> Result<Vec<u8>, DecodeError> {
         self.claim("take_data_as_u8")?;
+        if let Some(len) = self.packed_len {
+            return Ok(packed_samples(&mem::take(&mut self.data_f32), len).to_vec());
+        }
         Ok(mem::take(&mut self.data_u8))
     }
 
@@ -428,9 +437,182 @@ impl DecodedArray {
     /// One-shot; see [`DecodedArray::take_data_as_f32`].
     pub fn take_data_as_u16(&mut self) -> Result<Vec<u16>, DecodeError> {
         self.claim("take_data_as_u16")?;
+        if let Some(len) = self.packed_len {
+            return Ok(packed_samples(&mem::take(&mut self.data_f32), len).to_vec());
+        }
         Ok(mem::take(&mut self.data_u16))
     }
+
+    /// `take_data_as_u8` for a caller that copies the samples itself: it gets
+    /// to read them where they are, and they are released afterwards.
+    ///
+    /// # Errors
+    ///
+    /// The samples were already taken.
+    pub fn with_data_as_u8<R>(&mut self, read: impl FnOnce(&[u8]) -> R) -> Result<R, DecodeError> {
+        self.claim("with_data_as_u8")?;
+        if let Some(len) = self.packed_len {
+            return Ok(read(packed_samples(&mem::take(&mut self.data_f32), len)));
+        }
+        Ok(read(&mem::take(&mut self.data_u8)))
+    }
+
+    /// [`DecodedArray::with_data_as_u8`] for 16-bit samples.
+    ///
+    /// # Errors
+    ///
+    /// The samples were already taken.
+    pub fn with_data_as_u16<R>(
+        &mut self,
+        read: impl FnOnce(&[u16]) -> R,
+    ) -> Result<R, DecodeError> {
+        self.claim("with_data_as_u16")?;
+        if let Some(len) = self.packed_len {
+            return Ok(read(packed_samples(&mem::take(&mut self.data_f32), len)));
+        }
+        Ok(read(&mem::take(&mut self.data_u16)))
+    }
+
+    /// Hands f32 samples of an unsigned 8- or 16-bit source over in that type
+    /// instead (`sample_kind` 1 or 2), at a quarter or half the bytes. Every
+    /// value must be the same in it: a rescaled CT with negative or
+    /// fractional values, NaN for padding or an exact copy keeps f32. The
+    /// samples are packed in place, so this needs no second raster.
+    ///
+    /// Returns whether the samples were narrowed.
+    pub fn narrow_integers(&mut self) -> bool {
+        let limit = match self.source_numeric_type.as_str() {
+            "uint8" => f32::from(u8::MAX),
+            "uint16" => f32::from(u16::MAX),
+            _ => return false,
+        };
+        // An inverted display (MONOCHROME1) subtracts from the type range, so
+        // the samples have to lie within it as well.
+        if self.taken
+            || self.sample_kind != 0
+            || self.can_reuse_source
+            || self.packed_len.is_some()
+            || self.has_exact()
+            || self.type_min < 0.0
+            || self.type_max > f64::from(limit)
+            || !integers_within(&self.data_f32, self.type_max as f32)
+        {
+            return false;
+        }
+        self.packed_len = Some(self.data_f32.len());
+        if limit > f32::from(u8::MAX) {
+            pack_samples::<u16, 2>(
+                &mut self.data_f32,
+                |value| value as u16,
+                |[a, b]| u32::from(a) | u32::from(b) << 16,
+            );
+            self.sample_kind = 2;
+        } else {
+            pack_samples::<u8, 4>(&mut self.data_f32, |value| value as u8, u32::from_le_bytes);
+            self.sample_kind = 1;
+        }
+        true
+    }
 }
+
+/// Whether every sample is an integer in `0..=max` (and none is `-0.0`).
+fn integers_within(samples: &[f32], max: f32) -> bool {
+    // As an integer a negative sample's bits (or NaN's) exceed those of `max`.
+    let fits = |value: f32| value.to_bits() <= max.to_bits() && value.trunc() == value;
+    samples.chunks(4096).all(|block| {
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            use core::arch::wasm32::*;
+            let (lanes, rest) = block.as_chunks::<4>();
+            let limit = u32x4_splat(max.to_bits());
+            let mut bad = u32x4_splat(0);
+            for lane in lanes {
+                // SAFETY: `lane` is 16 readable bytes; v128_load needs no alignment.
+                let v = unsafe { v128_load(lane.as_ptr().cast()) };
+                let whole = f32x4_convert_i32x4(i32x4_trunc_sat_f32x4(v));
+                bad = v128_or(bad, v128_or(u32x4_gt(v, limit), f32x4_ne(whole, v)));
+            }
+            !v128_any_true(bad) && rest.iter().all(|&value| fits(value))
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        block.iter().fold(true, |ok, &value| ok & fits(value))
+    })
+}
+
+/// Packs samples as `BYTES`-wide integers in groups of 16 and returns how many
+/// were done; the caller packs the rest.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+fn pack_simd<const BYTES: usize>(samples: &mut [f32]) -> usize {
+    use core::arch::wasm32::*;
+    let groups = samples.len() / 16;
+    let base = samples.as_mut_ptr();
+    for group in 0..groups {
+        // SAFETY: group * 16 + 15 < samples.len(). All four loads happen
+        // before the stores, which end at or before the last sample loaded.
+        unsafe {
+            let from = base.add(group * 16);
+            let ints = |i: usize| i32x4_trunc_sat_f32x4(v128_load(from.add(i * 4).cast::<v128>()));
+            let (a, b, c, d) = (ints(0), ints(1), ints(2), ints(3));
+            let (low, high) = (u16x8_narrow_i32x4(a, b), u16x8_narrow_i32x4(c, d));
+            let to = base.cast::<u8>().add(group * 16 * BYTES).cast::<v128>();
+            if BYTES == 1 {
+                v128_store(to, u8x16_narrow_i16x8(low, high));
+            } else {
+                v128_store(to, low);
+                v128_store(to.add(1), high);
+            }
+        }
+    }
+    groups * 16
+}
+
+/// Rewrites `samples` as `T`s packed `N` to an f32's four bytes, front first.
+fn pack_samples<T: Copy + Default, const N: usize>(
+    samples: &mut [f32],
+    narrow: impl Fn(f32) -> T,
+    word: impl Fn([T; N]) -> u32,
+) {
+    const BLOCK: usize = 1024;
+    let mut narrowed = [T::default(); BLOCK];
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let done = if N == 4 {
+        pack_simd::<1>(samples)
+    } else {
+        pack_simd::<2>(samples)
+    };
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    let done = 0;
+    let mut out = done / N;
+    for start in (done..samples.len()).step_by(BLOCK) {
+        let end = (start + BLOCK).min(samples.len());
+        for (target, &value) in narrowed.iter_mut().zip(&samples[start..end]) {
+            *target = narrow(value);
+        }
+        // The words of a block end where or before the block itself began to
+        // be read, so nothing unread is overwritten.
+        narrowed[end - start..].fill(T::default());
+        let (groups, _) = narrowed.as_chunks::<N>();
+        let words = (end - start).div_ceil(N);
+        for (target, &group) in samples[out..out + words].iter_mut().zip(groups) {
+            *target = f32::from_bits(word(group));
+        }
+        out += words;
+    }
+}
+
+/// The first `len` packed samples in `words`, see `narrow_integers`.
+fn packed_samples<T: PackedSample>(words: &[f32], len: usize) -> &[T] {
+    // SAFETY: any bit pattern is a valid u8 or u16, the only `PackedSample`s,
+    // and `align_to` keeps the slice within `words`. The prefix is empty
+    // because neither needs more than f32's alignment.
+    let (_, samples, _) = unsafe { words.align_to::<T>() };
+    &samples[..len]
+}
+
+/// Unsigned types `narrow_integers` packs.
+trait PackedSample: Copy {}
+impl PackedSample for u8 {}
+impl PackedSample for u16 {}
 
 impl DecodedArray {
     /// Unsigned 16-bit-carrier samples whose numeric range is `0..=type_max`
@@ -461,6 +643,7 @@ impl DecodedArray {
             data_u8: Vec::new(),
             data_u16: samples,
             data_exact: Vec::new(),
+            packed_len: None,
             source_data_offset: 0,
             can_reuse_source: false,
             taken: false,
@@ -586,6 +769,7 @@ impl From<formats::scientific_common::ScientificParsed> for DecodedArray {
             data_f32: p.data,
             data_u8: Vec::new(),
             data_u16: Vec::new(),
+            packed_len: None,
             source_data_offset: 0,
             can_reuse_source: false,
             data_min: 0.0,
@@ -3238,3 +3422,79 @@ pub use formats::nifti::NiftiDataset;
 /// Indexed NumPy arrays with cached member inflation and selected-plane decoding.
 #[cfg(feature = "npy")]
 pub use formats::numpy_dataset::NumpyDataset;
+
+#[cfg(all(test, feature = "npy"))]
+#[allow(clippy::cast_precision_loss)]
+mod narrow_tests {
+    use super::*;
+
+    fn decoded(kind: &str, type_max: f64, samples: Vec<f32>) -> DecodedArray {
+        let mut array = DecodedArray::from_u16(
+            samples.len() as u32,
+            1,
+            1,
+            16,
+            type_max,
+            String::new(),
+            Vec::new(),
+        );
+        array.source_numeric_type = kind.into();
+        array.sample_kind = 0;
+        array.data_f32 = samples;
+        array
+    }
+
+    #[test]
+    fn integers_are_packed_in_place() {
+        for len in [0, 1, 2, 3, 5, 1023, 1024, 1025, 4099, 70000] {
+            let words: Vec<f32> = (0..len).map(|i| (i % 65536) as f32).collect();
+            let mut array = decoded("uint16", 65535.0, words.clone());
+            assert!(array.narrow_integers());
+            assert_eq!((array.sample_kind(), array.data_len()), (2, len));
+            let expected: Vec<u16> = words.iter().map(|&v| v as u16).collect();
+            assert_eq!(array.take_data_as_u16().unwrap(), expected);
+            assert!(array.take_data_as_u16().is_err());
+
+            let bytes: Vec<f32> = (0..len).map(|i| (i % 251) as f32).collect();
+            let mut array = decoded("uint8", 255.0, bytes.clone());
+            assert!(array.narrow_integers());
+            assert_eq!((array.sample_kind(), array.data_len()), (1, len));
+            let same = array.with_data_as_u8(|data| {
+                data.len() == len && data.iter().zip(&bytes).all(|(&a, &b)| f32::from(a) == b)
+            });
+            assert!(same.unwrap());
+        }
+    }
+
+    #[test]
+    fn samples_the_integer_type_cannot_hold_stay_f32() {
+        // A CT with intercept -1024 reports uint16 all the same.
+        let odd = [
+            ("uint16", 65535.0, -1024.0),
+            ("uint16", 65535.0, 0.5),
+            ("uint16", 65535.0, f32::NAN),
+            ("uint16", 65535.0, f32::INFINITY),
+            ("uint16", 65535.0, -0.0),
+            ("uint16", 65535.0, 65536.0),
+            ("uint16", 4095.0, 4096.0),
+            ("uint16", 131_070.0, 7.0),
+            ("uint8", 255.0, 256.0),
+            ("int16", 32767.0, 7.0),
+            ("float32", 1.0, 1.0),
+        ];
+        for (kind, type_max, value) in odd {
+            let mut samples = vec![1.0; 9000];
+            samples[8191] = value;
+            let mut array = decoded(kind, type_max, samples);
+            assert!(!array.narrow_integers(), "{kind} {value}");
+            assert_eq!(array.sample_kind(), 0);
+            assert_eq!(array.take_data_as_f32().unwrap().len(), 9000);
+        }
+        let mut array = decoded("uint16", 65535.0, vec![7.0; 9]);
+        array.type_min = -1024.0;
+        assert!(!array.narrow_integers());
+        let mut array = decoded("uint16", 65535.0, vec![7.0; 9]);
+        array.data_exact = vec![7.0; 9];
+        assert!(!array.narrow_integers());
+    }
+}
