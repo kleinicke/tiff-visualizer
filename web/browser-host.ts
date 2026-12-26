@@ -97,7 +97,7 @@ const STORAGE_SCROLL_TO_ZOOM = 'scientific-image-visualizer.scroll-to-zoom';
 const STORAGE_URL_HISTORY = 'scientific-image-visualizer.url-history';
 const POINT_CLOUD_URL = 'https://3d.f-kleinicke.de/';
 const POINT_CLOUD_ORIGIN = new URL(POINT_CLOUD_URL).origin;
-const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, NIfTI-1, PNG, JPEG, WebP, AVIF, HDR, JPEG XL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM/PGM/PBM/PAM, FITS, DICOM, NetCDF, CZI, ND2, LIF, SDT, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
+const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, NIfTI-1, PNG, JPEG, WebP, AVIF, HEIC (needs an HEVC decoder on the computer), HDR, JPEG XL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM/PGM/PBM/PAM, FITS, DICOM, NetCDF, CZI, ND2, LIF, SDT, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
 // The JetBrains host injects its session state into the page: each editor runs
 // on its own loopback origin, so localStorage would start empty every time.
 const ideInitialState: { document?: any; formats?: Record<string, ViewerSettings> } | null =
@@ -644,7 +644,7 @@ function showOverview(): void {
 // Native PNG/JPEG and browser image paths decide whether to defer pixel
 // readback before sending formatInfo. Use this file's policy at that point.
 function nativeDisplaySettings(hint?: string) {
-  if (!hint || !['png', 'jpg', 'webp', 'avif', 'bmp', 'ico'].includes(hint)) return undefined;
+  if (!hint || !['png', 'jpg', 'webp', 'avif', 'heic', 'bmp', 'ico'].includes(hint)) return undefined;
   const { normalization, gamma, brightness, rgbAs24BitGrayscale, scale24BitFactor, normalizedFloatMode, displayColormap } =
     formatSettings.get(hint) || defaultsForFormat(hint);
   return { normalization, gamma, brightness, rgbAs24BitGrayscale, scale24BitFactor, normalizedFloatMode,
@@ -1532,6 +1532,7 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
     case 'restorePeerImage':
     case 'requestInitialLayers':
     case 'measureCheckSidecar':
+    case 'systemDecodeRequest': // Never sent: this host offers no system converter.
     case 'depthPlaneResult':
     case 'sourceRequest':
     case 'rawRegionRequest':

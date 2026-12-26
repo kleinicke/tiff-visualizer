@@ -30,6 +30,7 @@ export type DecoderKind =
 	| 'tga'
 	| 'sgi'
 	| 'web-image'
+	| 'heic'
 	| 'jxl'
 	| 'jxr'
 	| 'jp2'
@@ -71,6 +72,8 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'sgi', label: 'SGI RGB', extensions: ['rgb', 'rgba', 'sgi', 'bw'] },
 	{ kind: 'tga', label: 'TGA', extensions: ['tga'] },
 	{ kind: 'web-image', label: 'Browser image', extensions: ['webp', 'avif', 'bmp', 'ico'] },
+	// Decoded by the computer's own HEVC decoder; the viewer ships none.
+	{ kind: 'heic', label: 'HEIC', extensions: ['heic', 'heif', 'hif'] },
 	{ kind: 'jxl', label: 'JPEG XL', extensions: ['jxl'] },
 	{ kind: 'jxr', label: 'JPEG XR', extensions: ['jxr', 'wdp', 'hdp'] },
 	// Both spellings: the boxed JP2/JPX container and the bare codestream.

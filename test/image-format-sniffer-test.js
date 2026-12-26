@@ -25,6 +25,9 @@ async function main() {
 	assert.equal(sniffImageFormat(text('PF\n4 3\n-1.0\n')).hint, 'pfm');
 	assert.equal(sniffImageFormat(text('P6\n4 3\n255\n')).hint, 'ppm');
 	assert.equal(sniffImageFormat(text('RIFF1234WEBP')).hint, 'webp');
+	assert.equal(sniffImageFormat(text('\0\0\0\x18ftypheic\0\0\0\0mif1heic')).hint, 'heic');
+	assert.equal(sniffImageFormat(text('\0\0\0\x18ftypmif1\0\0\0\0mif1avif')).hint, 'avif', 'an AVIF that names the general HEIF brand first');
+	assert.equal(filenameForDetectedFormat('IMG_1.HIF', { hint: 'heic', extension: 'heic', label: 'HEIC' }), 'IMG_1.HIF');
 	assert.equal(sniffImageFormat(bytes(0xff, 0x4f, 0xff, 0x51)).hint, 'jp2');
 	assert.equal(sniffImageFormat(text('SIMPLE  =                    T')).hint, 'fits');
 	const dicom = new Uint8Array(132); dicom.set(text('DICM'), 128);
