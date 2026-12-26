@@ -14,21 +14,20 @@ fn cmyk_to_rgb_f64(c: f64, m: f64, y: f64, k: f64, max: f64) -> (f64, f64, f64) 
     (r, g, b)
 }
 
-/// Convert CMYK (4 samples/pixel) or CMYKA (5 samples/pixel) interleaved
-/// pixel data to RGB / RGBA, sharing the same conversion regardless of which
+/// Convert CMYK interleaved pixel data, with or without samples beyond the four
+/// inks, to RGB plus those extra samples, sharing the same conversion regardless of which
 /// decode path (`try_decode_uncompressed_strips`, `try_decode_general_strips_tiles`,
 /// or the `decoder.read_image()` fallback) produced `result` - all of them
-/// hand back raw, unconverted C,M,Y,K(,A) samples. A CMYKA alpha sample is
-/// passed through unchanged (not treated as a fifth color channel). Sample
+/// hand back raw, unconverted C,M,Y,K(,extra) samples. Extra samples (alpha or
+/// spot inks) are passed through unchanged; ExtraSamples says what they are. Sample
 /// kinds this doesn't have a defined conversion for (signed integers, 64-bit
 /// float/int) are passed through unconverted - CMYK TIFFs in practice are
 /// unsigned-integer or float32.
 pub(crate) fn convert_cmyk_to_rgb(result: DecodingResult, channels: u32) -> (DecodingResult, u32) {
-    if channels != 4 && channels != 5 {
+    if channels < 4 {
         return (result, channels);
     }
-    let has_alpha = channels == 5;
-    let out_channels = if has_alpha { 4 } else { 3 };
+    let out_channels = channels - 1;
     let stride = channels as usize;
 
     macro_rules! convert_int {
@@ -42,9 +41,7 @@ pub(crate) fn convert_cmyk_to_rgb(result: DecodingResult, channels: u32) -> (Dec
                 out.push(r.round().clamp(0.0, max) as _);
                 out.push(g.round().clamp(0.0, max) as _);
                 out.push(b.round().clamp(0.0, max) as _);
-                if has_alpha {
-                    out.push(px[4]);
-                }
+                out.extend_from_slice(&px[4..]);
             }
             out
         }};
@@ -72,9 +69,7 @@ pub(crate) fn convert_cmyk_to_rgb(result: DecodingResult, channels: u32) -> (Dec
                 out.push(r as f32);
                 out.push(g as f32);
                 out.push(b as f32);
-                if has_alpha {
-                    out.push(px[4]);
-                }
+                out.extend_from_slice(&px[4..]);
             }
             (DecodingResult::F32(out), out_channels)
         }
