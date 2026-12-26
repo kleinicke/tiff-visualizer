@@ -100,6 +100,22 @@ are perceptually uniform, so equal steps in value look like equal steps in
 colour. Jet is available because reviewers ask for it, but it invents contrast
 that is not in your data.
 
+### The color bar
+
+**Toggle Color Bar**, also in the right-click menu, shows which value each colour stands
+for, beside the image. It is off by default and stays on for the session once you turn it on.
+It works for any single-channel image, with or without a colormap: without one it runs from
+black to white. It also covers one displayed band of a multi-band TIFF and RGB interpreted as
+24-bit grayscale. Ordinary colour images, channel composites and layer stacks have no single
+value behind each colour, so no bar is drawn for them.
+
+The bar spans the current display range, with both ends labelled in the units of the pixel
+readout. Its axis is linear in value: gamma and exposure change where the colours fall, not
+the labels. Drag it to move it, and double-click it to put it back beside the image. Exports can
+[include it](./export.md#exporting-with-the-color-bar).
+
+### Decoding a colormapped image
+
 **Decode Colormap Image to Float** runs the inverse: given an RGB image that
 someone already colormapped, it recovers approximate scalar values by matching
 each pixel back through the colormap. Useful for recovering data from a figure

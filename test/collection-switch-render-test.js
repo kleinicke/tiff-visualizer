@@ -353,8 +353,8 @@ function testScaleBarIsASessionPreference() {
 	const previewSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'imagePreview', 'imagePreview.ts'), 'utf8');
 	const webviewSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'imagePreview.ts'), 'utf8');
 
-	assert.doesNotMatch(webviewSource, /'Hide Scale Bar'|'Show Scale Bar'/,
-		'showing and hiding the scale bar is the command and the Measure panel checkbox, not a viewer menu item');
+	assert.match(webviewSource, /scaleBarOn && calibrated \? 'Hide Scale Bar' : 'Show Scale Bar'[\s\S]{0,260}?tiffVisualizer\.toggleScaleBar/,
+		'the viewer menu entry names what it does next and goes through the host, which owns the flag');
 	assert.match(webviewSource, /measureCalibration\.origin !== 'none' && roiOverlay\.hasCustomScaleBarPosition\(\)[\s\S]{0,200}?Reset Scale Bar Position/,
 		'a moved scale bar can still be put back from the viewer menu');
 	assert.match(webviewSource, /scaleBarPosition: roiOverlay\.getScaleBarPosition\(\)/,

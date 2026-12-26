@@ -24,6 +24,14 @@ Export correctness is referenced against the synchronous CPU compositing path,
 so an exported composite matches the CPU render regardless of which GPU backend
 was driving your screen.
 
+### Exporting with the color bar
+
+For a single-channel image, VS Code's **Export…** also offers **PNG with color bar**: the
+[color bar](./rendering.md#the-color-bar) on a white strip to the right of the image. The
+image's own pixels are unchanged. The website and JetBrains have no format list, so their
+export includes the bar while it is shown. In every viewer, **Copy Image with Color Bar**
+appears in the right-click menu while the bar is shown.
+
 ## Copy Image
 
 **Copy Image** puts the rendered image on the clipboard, ready to paste into a

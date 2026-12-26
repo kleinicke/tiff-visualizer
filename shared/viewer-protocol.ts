@@ -24,7 +24,7 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   addLayerImages: { images: { src: string; resourceUri: string }[] };
   layerUrisResolved: { map: Record<string, string> };
   zoomIn: Empty; zoomOut: Empty; resetZoom: Empty; copyImage: Empty;
-  getLayerExportCompatibility: Empty; exportLayerDocument: { format: string };
+  getLayerExportCompatibility: Empty; exportLayerDocument: { format: string; colorBar?: boolean };
   'start-comparison': { peerUri: string }; showContextMenu: { x?: number; y?: number };
   pastePosition: { state?: CopiedPosition | null };
   updateSettings: { settings: ImageSettings; reason?: string; isInitialRender?: boolean };
@@ -47,7 +47,7 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   /** The collection's next image, pushed on request once the current one has loaded. */
   prefetchSource: { uri: string; token: string; size: number; mtime: number };
   switchToDatasetPlane: { uri: string; resourceUri: string; formatHint?: string; seriesIndex?: number; coordinates?: Record<string, number>; pageIndex?: number; frameIndex?: number };
-  toggleHistogram: Empty; toggleMetadata: Empty; toggleScaleBar: { shown?: boolean }; toggleChannels: Empty; toggleCells: Empty; toggleMeasure: Empty;
+  toggleHistogram: Empty; toggleMetadata: Empty; toggleScaleBar: { shown?: boolean }; toggleColorBar: { shown: boolean }; toggleChannels: Empty; toggleCells: Empty; toggleMeasure: Empty;
   cellSource: { requestId: number; spec?: unknown; error?: string; cancelled?: boolean };
   configuredCellSources: { resource: string; specs: unknown[] };
   measureHint: { text: string }; measureImportResult: { kind: 'imagej' | 'sidecar'; bytes: number[]; fileName?: string; automatic?: boolean };
@@ -86,7 +86,7 @@ export type ViewerToHostMessage = MessageMap<{
   resolveLayerUris: { resourceUris: string[] };
   'show-error': { message: string }; showMessage: { message: string; level?: 'info' | 'warning' | 'error' };
   positionCopied: { state: CopiedPosition }; layerModeChanged: { active: boolean };
-  didGetLayerExportCompatibility: { options: { format: string; compatible: boolean; label?: string; description?: string; detail?: string }[] };
+  didGetLayerExportCompatibility: { options: { format: string; colorBar?: boolean; compatible: boolean; label?: string; description?: string; detail?: string }[] };
   didExportLayerDocument: { format?: string; payload?: string; error?: string; warnings?: string[] };
   measureSaveText: { fileName: string; content: string; open?: boolean };
   measureSaveBinary: { fileName: string; bytes: number[] };

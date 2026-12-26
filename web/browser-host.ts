@@ -57,6 +57,7 @@ interface ViewerSettings extends DisplaySettings {
   nanColor?: string;
   colorPickerShowModified?: boolean;
   showScaleBar?: boolean;
+  showColorBar?: boolean;
   gpuAcceleration?: boolean;
   experimentalRegionDecode?: boolean;
   resourceUri?: string;
@@ -150,6 +151,7 @@ let state: any = (ideInitialState ? ideInitialState.document : comparePane ? nul
 /** The image chosen with "Select for compare", kept until its tab closes. */
 let compareBase: BrowserFileEntry | null = null;
 let showScaleBar = true;
+let showColorBar = false;
 let currentSettings = baseSettings();
 let pendingImportKind: 'imagej' | 'sidecar' = 'sidecar';
 let dragDepth = 0;
@@ -173,6 +175,7 @@ function baseSettings(): ViewerSettings {
     nanColor: 'black',
     colorPickerShowModified: false,
     showScaleBar,
+    showColorBar,
     scrollToZoom: readScrollToZoom(),
     gpuAcceleration: true,
     // Matches the extension's default: the region path is proven against the
@@ -1316,6 +1319,11 @@ function executeCommand(command: string): void {
     currentSettings.showScaleBar = showScaleBar;
     for (const settings of formatSettings.values()) { settings.showScaleBar = showScaleBar; }
     sendToViewer({ type: 'toggleScaleBar', shown: showScaleBar });
+  } else if (command === 'tiffVisualizer.toggleColorBar') {
+    showColorBar = !showColorBar;
+    currentSettings.showColorBar = showColorBar;
+    for (const settings of formatSettings.values()) { settings.showColorBar = showColorBar; }
+    sendToViewer({ type: 'toggleColorBar', shown: showColorBar });
   } else if (command === 'tiffVisualizer.browseAndAddToCollection') {
     document.getElementById('web-file-input')?.click();
   } else if (command === 'tiffVisualizer.addLayer') {
@@ -1499,8 +1507,10 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       break;
     case 'didGetLayerExportCompatibility': {
       const options = Array.isArray(message.options) ? message.options : [];
-      const selected = options.find((option: any) => option.format === 'png' && option.compatible) || options.find((option: any) => option.compatible);
-      if (selected) sendToViewer({ type: 'exportLayerDocument', format: selected.format });
+      // This page has no format picker: a color bar on screen is part of the view being exported.
+      const selected = options.find((option: any) => option.format === 'png' && option.compatible && !!option.colorBar === showColorBar)
+        || options.find((option: any) => option.format === 'png' && option.compatible) || options.find((option: any) => option.compatible);
+      if (selected) sendToViewer({ type: 'exportLayerDocument', format: selected.format, colorBar: !!selected.colorBar });
       else showToast('No compatible export format is available for this view.');
       break;
     }
@@ -1570,7 +1580,7 @@ function applyTheme(theme: 'dark' | 'light'): void {
   document.body.classList.toggle('vscode-light', light);
   localStorage.setItem(STORAGE_THEME, theme);
   const button = document.querySelector('[data-web-action="theme"]');
-  if (button) button.textContent = light ? 'Toggle dark theme' : 'Toggle light theme';
+  if (button) button.textContent = light ? '✓ Light theme' : 'Light theme';
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -1711,6 +1721,8 @@ document.addEventListener('DOMContentLoaded', () => {
   moreButton?.addEventListener('click', event => {
     event.stopPropagation();
     moreMenu.hidden = !moreMenu.hidden;
+    const scrollToZoom = moreMenu.querySelector('[data-web-command="tiffVisualizer.toggleScrollToZoom"]');
+    if (scrollToZoom) scrollToZoom.textContent = readScrollToZoom() ? '✓ Scroll to zoom' : 'Scroll to zoom';
     moreButton.setAttribute('aria-expanded', String(!moreMenu.hidden));
   });
   document.querySelector('[data-web-action="close-compare"]')?.addEventListener('click', () => closeCompare?.());

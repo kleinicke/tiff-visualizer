@@ -355,6 +355,7 @@ export function registerImagePreviewCommands(
 				description: option.description,
 				detail: option.detail,
 				format: option.format,
+				colorBar: option.colorBar,
 			})), {
 				title: 'Export image or layered document',
 				placeHolder: 'Choose an export format',
@@ -373,7 +374,7 @@ export function registerImagePreviewCommands(
 				defaultUri: vscode.Uri.file(defaultPath),
 			});
 			if (!saveUri) { return; }
-			const result = await activePreview.exportLayerDocument(selected.format);
+			const result = await activePreview.exportLayerDocument(selected.format, selected.colorBar);
 			if (!result) { return; }
 			if (result.error || !result.payload) {
 				vscode.window.showErrorMessage(`Failed to export ${selected.format.toUpperCase()}: ${result.error || 'No data was returned'}`);
@@ -1422,6 +1423,18 @@ export function registerImagePreviewCommands(
 		} catch (error) {
 			logCommand('toggleScaleBar', 'error', String(error));
 		}
+	}));
+
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleColorBar', () => {
+		logCommand('toggleColorBar', 'start');
+		const preview = previewManager.activePreview;
+		if (!preview) {
+			vscode.window.showErrorMessage(NO_ACTIVE_PREVIEW);
+			logCommand('toggleColorBar', 'error', 'No active preview');
+			return;
+		}
+		preview.toggleColorBar();
+		logCommand('toggleColorBar', 'success');
 	}));
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleMeasure', () => {

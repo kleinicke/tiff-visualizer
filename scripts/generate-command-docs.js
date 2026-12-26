@@ -71,7 +71,7 @@ const GROUPS = [
 		title: 'Inspection panels',
 		doc: './viewing.md',
 		ids: ['tiffVisualizer.toggleHistogram', 'tiffVisualizer.toggleMetadata', 'tiffVisualizer.toggleMeasure',
-			'tiffVisualizer.toggleChannels', 'tiffVisualizer.toggleCells', 'tiffVisualizer.toggleScaleBar',
+			'tiffVisualizer.toggleChannels', 'tiffVisualizer.toggleCells', 'tiffVisualizer.toggleScaleBar', 'tiffVisualizer.toggleColorBar',
 			'tiffVisualizer.toggleBarcodeScanning', 'tiffVisualizer.toggleColorPickerMode', 'tiffVisualizer.toggleDebayer'],
 	},
 	{

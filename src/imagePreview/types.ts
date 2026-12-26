@@ -6,6 +6,8 @@ import type { AutomationArguments, AutomationOperation } from '../../shared/view
 export type LayerExportFormat = 'png' | 'ora' | 'xcf' | 'kra' | 'psd';
 export interface LayerExportOption {
 	format: LayerExportFormat;
+	/** Appends the intensity color bar beside the image. */
+	colorBar?: boolean;
 	label: string;
 	description: string;
 	detail: string;
@@ -68,7 +70,7 @@ export interface IImagePreview extends IViewerCommandTarget {
 	automate(operation: AutomationOperation, args?: AutomationArguments): Promise<unknown>;
 	resetZoom(): void;
 	getLayerExportCompatibility(): Promise<LayerExportOption[] | undefined>;
-	exportLayerDocument(format: LayerExportFormat): Promise<LayerExportResult | undefined>;
+	exportLayerDocument(format: LayerExportFormat, colorBar?: boolean): Promise<LayerExportResult | undefined>;
 	startComparison(peerUri: vscode.Uri): void;
 	updateStatusBar(): void;
 	readonly imageCollection: readonly vscode.Uri[];
@@ -89,4 +91,5 @@ export interface IImagePreview extends IViewerCommandTarget {
 	toggleChannels(): void;
 	toggleCells(): void;
 	toggleScaleBar(): void;
+	toggleColorBar(): void;
 }

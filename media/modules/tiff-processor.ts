@@ -178,9 +178,23 @@ export class TiffProcessor {
       const ifd = this.rawTiffData?.ifd;
       return { typeMin: ifd && tiffTypeMin(ifd.t339, ifd.t258), nodataValue: this._gdalNodata,
           stats: this._lastStatistics, histogram: this._lastRenderHistogram,
+          display: ifd && { channels: this.selectableBandCount > 1 ? (this.displayRgbBands ? 3 : 1) : ifd.t277 || 1, inverted: this.paintsInverted() },
           planar: this.rawTiffData?.rasters?.length ? this.rawTiffData.rasters : undefined,
           page: this.rawTiffData?.ifd.pageIndex, pageCount: this.rawTiffData?.ifd.pageCount,
           raster: this.imageRaster(), readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'tiff' };
+  }
+  /**
+   * WhiteIsZero is a display convention: paint a mirrored copy. A colormap
+   * is a value-to-colour key of its own, so it reads the stored values.
+   * 1-bit pages already decode to display bytes; they report 8 bits, so
+   * ask the file's own BitsPerSample tag.
+   */
+  private paintsInverted(): boolean {
+      if (this.rawTiffData?.ifd?.t262 !== 0) { return false; }
+      const settings = this.settingsManager.settings;
+      return parseBitsPerSample(this._lastAllTags) > 1
+          && (!settings.displayColormap || settings.displayColormap === 'none')
+          && !settings.rgbAs24BitGrayscale;
   }
   private imageRaster(): ActiveImage['raster'] {
       const raw = this.rawTiffData;
@@ -2130,15 +2144,8 @@ export class TiffProcessor {
 		const typeMax = currentRgb24Mode ? 0xffffff : tiffTypeMax(renderSampleFormat, bitsPerSample);
 		const floatSamples = showNorm || (isFloat && !tiffNeedsFloatCarrier(renderSampleFormat, bitsPerSample));
 
-		// WhiteIsZero is a display convention: paint a mirrored copy. A colormap
-		// is a value-to-colour key of its own, so it reads the stored values.
-		// 1-bit pages already decode to display bytes; they report 8 bits, so
-		// ask the file's own BitsPerSample tag.
 		let display = { data: interleavedData, settings, stats, nodata: this._gdalNodata };
-		const inverted = this.rawTiffData?.ifd?.t262 === 0
-			&& parseBitsPerSample(this._lastAllTags) > 1
-			&& (!settings.displayColormap || settings.displayColormap === 'none')
-			&& !settings.rgbAs24BitGrayscale;
+		const inverted = this.paintsInverted();
 		if (inverted) {
 			display = mirrorWhiteIsZero({
 				...display, channels, isFloat: showNorm,
