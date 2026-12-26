@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { Utils } from 'vscode-uri';
-import type { DatasetManifest } from './datasetTypes';
+import type { DatasetManifest } from '../../shared/dataset';
 import { buildDicomManifest, parseDicomImageHeader, type DicomImageHeader } from '../util/dicomManifest';
 
 export { buildDicomManifest, parseDicomImageHeader, type DicomImageHeader };
