@@ -2,6 +2,9 @@
 
 ## 1.12.0
 
+- Show the whole DICOM header in the Metadata panel: the File Meta group and the dataset as separate sections, sequences as an expandable tree, and private tags under their Private Creator. A new filter box searches every section by name, tag number or value, and long headers with thousands of elements scroll smoothly.
+- Click a metadata row to read its whole value, wrapped and selectable, instead of a value cut off with "…". Long DICOM values are read in full when opened.
+- Keep the Metadata panel open for files opened in new VS Code tabs once it is turned on, like the histogram.
 - Open `.geotiff` files as TIFFs in VS Code, the browser viewer and JetBrains IDEs.
 - Open JPEG XL images and JPEG XL-compressed TIFFs written by libjxl 0.12 or older that strictly conforming decoders reject, such as some lossless float32 depth maps.
 - Add optional barcode and QR code scanning with Tapirscan. Turn on **Scan Barcodes** in the image's right-click menu to scan every image you view; each code shows its type and text on the image, ready to select or copy.

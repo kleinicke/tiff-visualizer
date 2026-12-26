@@ -103,7 +103,7 @@ struct RawElement {
     ow: bool,
 }
 
-fn read_u16(data: &[u8], offset: usize, little: bool) -> Option<u16> {
+pub(super) fn read_u16(data: &[u8], offset: usize, little: bool) -> Option<u16> {
     let b = data.get(offset..offset.checked_add(2)?)?;
     Some(if little {
         u16::from_le_bytes([b[0], b[1]])
@@ -112,7 +112,7 @@ fn read_u16(data: &[u8], offset: usize, little: bool) -> Option<u16> {
     })
 }
 
-fn read_u32(data: &[u8], offset: usize, little: bool) -> Option<u32> {
+pub(super) fn read_u32(data: &[u8], offset: usize, little: bool) -> Option<u32> {
     let b = data.get(offset..offset.checked_add(4)?)?;
     Some(if little {
         u32::from_le_bytes([b[0], b[1], b[2], b[3]])
@@ -176,9 +176,9 @@ fn find_sequence_end(data: &[u8], start: usize, little: bool) -> Result<usize, D
     Err(DecodeError::new("Unsupported unterminated DICOM sequence"))
 }
 
-const ITEM: u32 = 0xfffe_e000;
-const ITEM_END: u32 = 0xfffe_e00d;
-const SEQUENCE_END: u32 = 0xfffe_e0dd;
+pub(super) const ITEM: u32 = 0xfffe_e000;
+pub(super) const ITEM_END: u32 = 0xfffe_e00d;
+pub(super) const SEQUENCE_END: u32 = 0xfffe_e0dd;
 
 /// The offset just past an undefined-length sequence whose items start at
 /// `start`, walked item by item so a nested sequence's delimiter does not end
@@ -238,7 +238,7 @@ fn skip_undefined_sequence(
     }
 }
 
-fn trim_dicom_string(s: &str) -> &str {
+pub(super) fn trim_dicom_string(s: &str) -> &str {
     s.trim_end_matches(['\0', ' '])
 }
 
@@ -1607,7 +1607,7 @@ fn rescale(raw: &[f64], info: &DicomImageInfo) -> Vec<f32> {
 /// inflated body. `None` for every other transfer syntax, and for a stream
 /// that does not inflate — a truncated file should reach the parser and get
 /// its usual error, not a decompression one.
-fn inflate_deflated_dataset(data: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn inflate_deflated_dataset(data: &[u8]) -> Option<Vec<u8>> {
     use std::io::Read;
 
     if !(data.len() >= 132 && ascii(data, 128, 4) == "DICM") {

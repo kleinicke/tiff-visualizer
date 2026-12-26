@@ -3604,3 +3604,37 @@ body img {
 }
 
 
+
+/* DICOM headers list a tag number and VR beside each name. */
+.metadata-panel.metadata-panel-wide {
+	width: 480px;
+	max-width: min(480px, calc(100vw - 40px));
+}
+
+.metadata-panel-search-row {
+	padding: 6px 12px;
+	border-bottom: 1px solid var(--vscode-panel-border, #3c3c3c);
+	flex: 0 0 auto;
+}
+
+.metadata-panel-search {
+	width: 100%;
+	box-sizing: border-box;
+	background: var(--vscode-input-background, #3c3c3c);
+	color: var(--vscode-input-foreground, #cccccc);
+	border: 1px solid var(--vscode-input-border, transparent);
+	border-radius: 2px;
+	padding: 3px 6px;
+	font-size: 11px;
+}
+
+.metadata-panel-search:focus {
+	outline: 1px solid var(--vscode-focusBorder, #007fd4);
+	outline-offset: -1px;
+}
+
+.vscode-light .metadata-panel-search {
+	background: var(--vscode-input-background, #ffffff);
+	color: var(--vscode-input-foreground, #333333);
+	border-color: var(--vscode-input-border, #cecece);
+}

@@ -32,6 +32,17 @@ export interface TagEntry {
 	name: string;
 	group: string;
 	value: string;
+	/** Displayed tag number, e.g. `(0010,0010)` for DICOM. */
+	id?: string;
+	/** Value representation (DICOM VR). */
+	vr?: string;
+	/** Nesting level in a tree of tags; children follow their parent. */
+	depth?: number;
+	/** `sequence` and `item` rows can be expanded. */
+	kind?: 'element' | 'sequence' | 'item';
+	private?: boolean;
+	/** `value` is shortened; `loadFull` reads the whole value. */
+	loadFull?: () => Promise<string>;
 }
 
 export function parseAllTagsJson(json: string | undefined | null): TagEntry[] {

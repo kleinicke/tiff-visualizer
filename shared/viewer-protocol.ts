@@ -52,6 +52,7 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   configuredCellSources: { resource: string; specs: unknown[] };
   measureHint: { text: string }; measureImportResult: { kind: 'imagej' | 'sidecar'; bytes: number[]; fileName?: string; automatic?: boolean };
   restoreHistogramState: { isVisible: boolean; scaleMode?: 'linear' | 'sqrt'; position?: { left: number; top: number } };
+  restoreMetadataState: { isVisible: boolean };
   requestHistogram: Empty; convertColormapToFloat: { colormap: string; min: number; max: number; inverted?: boolean; logarithmic?: boolean };
   revertToOriginal: Empty; setDisplayColormap: { colormap: string }; toggleDebayer: Empty;
   /** Image source bytes pushed by the host; consumed by the webview bootstrap. */

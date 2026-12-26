@@ -663,6 +663,10 @@ export class ImagePreview extends MediaPreview {
 			position: histogramState.position,
 			scaleMode: histogramState.scaleMode
 		});
+		this.postViewerMessage({
+			type: 'restoreMetadataState',
+			isVisible: this._manager.appStateManager.metadataVisible,
+		});
 		// Also update the status bar to reflect the current state
 		this._histogramStatusBarEntry.updateVisibility(histogramState.isVisible);
 	}
