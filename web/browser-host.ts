@@ -1,8 +1,12 @@
 import { isNpyStack } from '../media/modules/npy-header.js';
-import { extensionOf, resolveFormat } from '../media/modules/format-registry.js';
+import { extensionOf, POINT_CLOUD_FORMATS, resolveFormat } from '../media/modules/format-registry.js';
+import { nextNanColor } from '../media/modules/nan-color.js';
+import { COLORMAPS } from '../media/modules/colormap-choices.js';
+import { withPlaneSources } from '../shared/dataset';
 import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
+import { formatNumber, formatRange } from '../shared/number-format';
 import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { tiffPrefixLinksSecondPage } from '../media/modules/tiff-stream-prefix.js';
@@ -57,6 +61,7 @@ interface ViewerSettings extends DisplaySettings {
   nanColor?: string;
   colorPickerShowModified?: boolean;
   showScaleBar?: boolean;
+  showColorBar?: boolean;
   gpuAcceleration?: boolean;
   experimentalRegionDecode?: boolean;
   resourceUri?: string;
@@ -92,11 +97,7 @@ const STORAGE_SCROLL_TO_ZOOM = 'scientific-image-visualizer.scroll-to-zoom';
 const STORAGE_URL_HISTORY = 'scientific-image-visualizer.url-history';
 const POINT_CLOUD_URL = 'https://3d.f-kleinicke.de/';
 const POINT_CLOUD_ORIGIN = new URL(POINT_CLOUD_URL).origin;
-const POINT_CLOUD_FORMATS = new Set([
-  'tiff-float', 'tiff-int', 'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
-  'pfm', 'npy', 'npy-float', 'npy-uint', 'png',
-]);
-const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, NIfTI-1, PNG, JPEG, WebP, AVIF, HEIC (needs an HEVC decoder on the computer), HDR, JPEG XL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM/PGM/PBM, FITS, DICOM, classic NetCDF, CZI, ND2, LIF, SDT, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
+const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, NIfTI-1, PNG, JPEG, WebP, AVIF, HEIC (needs an HEVC decoder on the computer), HDR, JPEG XL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM/PGM/PBM/PAM, FITS, DICOM, NetCDF, CZI, ND2, LIF, SDT, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
 // The JetBrains host injects its session state into the page: each editor runs
 // on its own loopback origin, so localStorage would start empty every time.
 const ideInitialState: { document?: any; formats?: Record<string, ViewerSettings> } | null =
@@ -150,6 +151,7 @@ let state: any = (ideInitialState ? ideInitialState.document : comparePane ? nul
 /** The image chosen with "Select for compare", kept until its tab closes. */
 let compareBase: BrowserFileEntry | null = null;
 let showScaleBar = true;
+let showColorBar = false;
 let currentSettings = baseSettings();
 let pendingImportKind: 'imagej' | 'sidecar' = 'sidecar';
 let dragDepth = 0;
@@ -173,6 +175,7 @@ function baseSettings(): ViewerSettings {
     nanColor: 'black',
     colorPickerShowModified: false,
     showScaleBar,
+    showColorBar,
     scrollToZoom: readScrollToZoom(),
     gpuAcceleration: true,
     // Matches the extension's default: the region path is proven against the
@@ -292,13 +295,6 @@ function formatOpenedImageLine(value: any): string | null {
   return `📂 Opened 1: ${entry.name} (${dimensions}, ${bitDepth}, ${sourceSize})`;
 }
 
-function formatNumber(value: number): string {
-  if (!Number.isFinite(value)) return String(value);
-  const absolute = Math.abs(value);
-  if ((absolute !== 0 && absolute < 0.001) || absolute >= 1_000_000) return value.toExponential(3);
-  return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(4)));
-}
-
 function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 ** 2) return `${(size / 1024).toFixed(1)} KB`;
@@ -312,19 +308,13 @@ function formatLogBytes(size: number): string {
   return `${(size / 1024 ** 2).toFixed(2)} MB`;
 }
 
-function rangeLabel(mode: string, { min, max }: { min: number; max: number }): string {
-  const low = formatNumber(min), high = formatNumber(max);
-  // Keep distinct endpoints distinguishable even for a very narrow range.
-  return min !== max && low === high ? `${mode}: [${min}, ${max}]` : `${mode}: [${low}, ${high}]`;
-}
-
 function normalizationLabel(): string {
   const normalization = currentSettings.normalization;
   if (normalization.autoNormalize) {
-    return currentStats ? rangeLabel('Auto-Norm', currentStats) : 'Auto-Norm';
+    return currentStats ? `Auto-Norm: ${formatRange(currentStats.min, currentStats.max)}` : 'Auto-Norm';
   }
   if (normalization.gammaMode) return 'Gamma-Norm';
-  return rangeLabel('Norm', normalization);
+  return `Norm: ${formatRange(normalization.min, normalization.max)}`;
 }
 
 function syncReadout(): void {
@@ -365,7 +355,7 @@ function syncStatusBar(): void {
   }
   if (layers) layers.setAttribute('aria-pressed', String(layersActive));
   if (pointCloud) {
-    pointCloud.hidden = !files[fileIndex] || !POINT_CLOUD_FORMATS.has(currentFormatInfo?.formatType || '');
+    pointCloud.hidden = !files[fileIndex] || !POINT_CLOUD_FORMATS.includes(currentFormatInfo?.formatType || '');
   }
   document.body.classList.toggle('web-image-zoomed', currentZoom !== 'fit');
   notifyEmbeddedImageHost();
@@ -373,7 +363,7 @@ function syncStatusBar(): void {
 
 async function openCurrentAsPointCloud(): Promise<void> {
   const entry = files[fileIndex];
-  if (!entry || !POINT_CLOUD_FORMATS.has(currentFormatInfo?.formatType || '')) {
+  if (!entry || !POINT_CLOUD_FORMATS.includes(currentFormatInfo?.formatType || '')) {
     showToast('This image format cannot be opened as a point cloud.');
     return;
   }
@@ -843,15 +833,7 @@ async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promis
     return true;
   }
   const urls = new Map(images.map(image => [image.resourceUri, URL.createObjectURL(image.file)]));
-  const dataset: BrowserDatasetManifest = {
-    id: manifest.id,
-    kind: 'dicom',
-    label: manifest.label,
-    series: manifest.series.map(series => ({
-      ...series,
-      planes: series.planes.map(plane => ({ ...plane, src: urls.get(plane.resourceUri)! })),
-    })),
-  };
+  const dataset = withPlaneSources(manifest, resourceUri => urls.get(resourceUri)!);
   const firstPlane = dataset.series[0].planes[0];
   const firstFile = images.find(image => image.resourceUri === firstPlane.resourceUri)!.file;
   files.push({
@@ -1278,8 +1260,7 @@ function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatI
   syncStatusBar();
 }
 
-/** The viewer's colormaps (media/modules/colormaps.ts), as the extension's picker lists them. */
-const COLORMAP_CHOICES = ['viridis', 'plasma', 'inferno', 'magma', 'jet', 'hot', 'cool', 'turbo', 'gray'];
+const COLORMAP_CHOICES = COLORMAPS.map(colormap => colormap.value);
 
 /** A typed colormap name, or null after saying why it cannot be used. An
  *  unknown name used to be stored as the active colormap and drew nothing. */
@@ -1316,6 +1297,11 @@ function executeCommand(command: string): void {
     currentSettings.showScaleBar = showScaleBar;
     for (const settings of formatSettings.values()) { settings.showScaleBar = showScaleBar; }
     sendToViewer({ type: 'toggleScaleBar', shown: showScaleBar });
+  } else if (command === 'tiffVisualizer.toggleColorBar') {
+    showColorBar = !showColorBar;
+    currentSettings.showColorBar = showColorBar;
+    for (const settings of formatSettings.values()) { settings.showColorBar = showColorBar; }
+    sendToViewer({ type: 'toggleColorBar', shown: showColorBar });
   } else if (command === 'tiffVisualizer.browseAndAddToCollection') {
     document.getElementById('web-file-input')?.click();
   } else if (command === 'tiffVisualizer.addLayer') {
@@ -1333,12 +1319,7 @@ function executeCommand(command: string): void {
   } else if (command === 'tiffVisualizer.exportLayers') {
     sendToViewer({ type: 'getLayerExportCompatibility' });
   } else if (command === 'tiffVisualizer.toggleNanColor') {
-    // Same cycle as the extension: black, fuchsia, transparent. Kept as a
-    // literal list rather than importing the viewer's, since this host talks to
-    // the viewer only through settings messages.
-    const cycle = ['black', 'fuchsia', 'transparent'];
-    const index = cycle.indexOf(String(currentSettings.nanColor));
-    currentSettings.nanColor = cycle[(index + 1) % cycle.length];
+    currentSettings.nanColor = nextNanColor(currentSettings.nanColor);
     sendCurrentSettings('browser-nan-color');
   } else if (command === 'tiffVisualizer.toggleBarcodeScanning') {
     currentSettings.scanBarcodes = !currentSettings.scanBarcodes;
@@ -1499,8 +1480,10 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       break;
     case 'didGetLayerExportCompatibility': {
       const options = Array.isArray(message.options) ? message.options : [];
-      const selected = options.find((option: any) => option.format === 'png' && option.compatible) || options.find((option: any) => option.compatible);
-      if (selected) sendToViewer({ type: 'exportLayerDocument', format: selected.format });
+      // This page has no format picker: a color bar on screen is part of the view being exported.
+      const selected = options.find((option: any) => option.format === 'png' && option.compatible && !!option.colorBar === showColorBar)
+        || options.find((option: any) => option.format === 'png' && option.compatible) || options.find((option: any) => option.compatible);
+      if (selected) sendToViewer({ type: 'exportLayerDocument', format: selected.format, colorBar: !!selected.colorBar });
       else showToast('No compatible export format is available for this view.');
       break;
     }
@@ -1542,6 +1525,33 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
         if (loadingLogArmed) appendLoadingLog(message.value);
       }
       break;
+    // Nothing to do here. Listed rather than defaulted, so that a message added
+    // to the protocol does not compile until this host has decided about it.
+    case 'ready':
+    case 'comparisonStateResponse':
+    case 'restorePeerImage':
+    case 'requestInitialLayers':
+    case 'measureCheckSidecar':
+    case 'systemDecodeRequest': // Never sent: this host offers no system converter.
+    case 'depthPlaneResult':
+    case 'sourceRequest':
+    case 'rawRegionRequest':
+    case 'sourceRangeRequest':
+    case 'sourceRangeCancel':
+    case 'error':
+    case 'notifyRevert':
+    case 'reopen-as-text':
+    case 'show-loading':
+    case 'comparison-ready':
+    case 'histogramVisibilityChanged':
+    case 'histogramPositionChanged':
+    case 'histogramScaleModeChanged':
+    case 'measureVisibilityChanged':
+    case 'metadataVisibilityChanged':
+    case 'channelsVisibilityChanged':
+      break;
+    default:
+      message satisfies never;
   }
 }
 
@@ -1570,7 +1580,7 @@ function applyTheme(theme: 'dark' | 'light'): void {
   document.body.classList.toggle('vscode-light', light);
   localStorage.setItem(STORAGE_THEME, theme);
   const button = document.querySelector('[data-web-action="theme"]');
-  if (button) button.textContent = light ? 'Toggle dark theme' : 'Toggle light theme';
+  if (button) button.textContent = light ? '✓ Light theme' : 'Light theme';
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -1711,6 +1721,8 @@ document.addEventListener('DOMContentLoaded', () => {
   moreButton?.addEventListener('click', event => {
     event.stopPropagation();
     moreMenu.hidden = !moreMenu.hidden;
+    const scrollToZoom = moreMenu.querySelector('[data-web-command="tiffVisualizer.toggleScrollToZoom"]');
+    if (scrollToZoom) scrollToZoom.textContent = readScrollToZoom() ? '✓ Scroll to zoom' : 'Scroll to zoom';
     moreButton.setAttribute('aria-expanded', String(!moreMenu.hidden));
   });
   document.querySelector('[data-web-action="close-compare"]')?.addEventListener('click', () => closeCompare?.());

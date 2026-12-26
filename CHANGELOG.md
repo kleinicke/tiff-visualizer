@@ -2,6 +2,10 @@
 
 ## 1.12.0
 
+- Show the whole DICOM header in the Metadata panel: the File Meta group and the dataset as separate sections, sequences as an expandable tree, and private tags under their Private Creator. A new filter box searches every section by name, tag number or value, and long headers with thousands of elements scroll smoothly.
+- Click a metadata row to read its whole value, wrapped and selectable, instead of a value cut off with "…". Long DICOM values are read in full when opened.
+- Keep the Metadata panel open for files opened in new VS Code tabs once it is turned on, like the histogram.
+- Open HEIC photos (`.heic`, `.heif`, `.hif`) with the HEVC decoder the computer already has; the viewer includes none because HEVC is patent-licensed. This works in the browser viewer where the browser offers HEVC, such as Chrome on a Mac, and in VS Code on Macs. Elsewhere the viewer says that no decoder was found and what to do. Photos are shown as 8-bit.
 - Open `.geotiff` files as TIFFs in VS Code, the browser viewer and JetBrains IDEs.
 - Open JPEG XL images and JPEG XL-compressed TIFFs written by libjxl 0.12 or older that strictly conforming decoders reject, such as some lossless float32 depth maps.
 - Add optional barcode and QR code scanning with Tapirscan. Turn on **Scan Barcodes** in the image's right-click menu to scan every image you view; each code shows its type and text on the image, ready to select or copy.
@@ -43,6 +47,15 @@
 - Keep thin lines and small text visible when a black-and-white scan or mask is zoomed far out.
 - Open very large fax scans, such as A0 drawings at 600 dpi, as a preview that loads full detail when you zoom in.
 - Improve NumPy dataset loading and navigation.
+- Add an intensity color bar for single-channel images, with value labels that follow the display range, gamma and colormap. Turn it on with **Toggle Color Bar** or the right-click menu, and include it in PNG exports and copied images.
+- Name menu entries for what they do next: **Show Histogram** or **Hide Histogram** instead of **Toggle Histogram**, likewise for the metadata panel, scale bar and channels panel. On the website, **Scroll to zoom** and **Light theme** show a check mark while they are on.
+- Keep the digits of small display ranges in the VS Code status bar, its tooltip and the range menu: data between 0.0001 and 0.004 used to read `[0.00, 0.00]`.
+- Fix wrong values in some TIFFs: tiled files with extra bands and a predictor or an uneven tile width, tiled palette files with LZW compression, and LERC pixels that the file marks as invalid (they now read NaN).
+- Keep the map position, band scales, units and band names of large GeoTIFFs, which open at an overview.
+- Fix swapped red and blue in some JPEG XR files, EXR files that mixed the channels of several layers, ND2 files whose dimensions were mislabelled, and the CZI pixel size of files that store it only in their image metadata.
+- Fix layers in the Layers view: later GIMP groups lost their children, moved Krita layers and masks were drawn at the wrong place, and masks on Photoshop groups were ignored.
+- Leave an OME-TIFF channel out of the composite when the open file does not hold it, instead of drawing another plane under its name.
+- Show small float values such as `1.61e-17` in the pixel readout, which used to read `0`.
 
 ## 1.11.0 (2026-09-06)
 

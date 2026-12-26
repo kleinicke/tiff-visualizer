@@ -106,6 +106,36 @@ async function main() {
 		count++;
 	}
 
+	// --- A pyramid level describes the full image ----------------------------
+	//
+	// cog_utm_scaled.tif is GDAL's own COG output: the placement, the scales and
+	// the band names are only on the first page, and large files open at a level.
+	{
+		const { parseGdalMetadata } = await import(path.join(__dirname, '..', 'out', 'media', 'modules', 'gdal-metadata.js').replace(/\\/g, '/'));
+		const { parseAllTagsJson } = await import(path.join(__dirname, '..', 'out', 'media', 'modules', 'tiff-tag-utils.js').replace(/\\/g, '/'));
+		const bytes = new Uint8Array(fs.readFileSync(path.join(samplesDir, 'cog_utm_scaled.tif')));
+		const describe = (decoded) => {
+			const tags = parseAllTagsJson(decoded.all_tags_json);
+			return { geo: parseGeoReference(decoded.geo_json), gdal: parseGdalMetadata(tags), tags };
+		};
+		const full = describe(wasm.decode_tiff_fast(bytes));
+		assert.deepStrictEqual(full.geo.transform, [10, 0, 500000, 0, -10, 5000000]);
+		assert.strictEqual(full.geo.crs, 'EPSG:32633 (WGS 84 / UTM zone 33N)');
+		assert.deepStrictEqual(full.gdal.bands.map(band => [band.scale, band.offset, band.unit, band.description]),
+			[[0.0001, -0.1, 'reflectance', 'B04'], [0.0001, 0, 'reflectance', 'B08']]);
+		for (const [route, decoded] of [['decode', wasm.decode_tiff_page_fast(bytes, 1)], ['strip pool', wasm.tiff_strip_metadata_page(bytes, 1)]]) {
+			const level = describe(decoded);
+			assert.deepStrictEqual(level.geo, full.geo, `${route}: positions are the full image's`);
+			assert.deepStrictEqual(level.gdal, full.gdal, `${route}: band scales, units and names`);
+			const value = tag => level.tags.filter(entry => entry.tag === tag).map(entry => entry.value);
+			assert.deepStrictEqual(value(256), ['64'], `${route}: the layout stays the level's own`);
+			for (const tag of [33550, 42112, 42113]) { assert.strictEqual(value(tag).length, 1, `${route}: tag ${tag} once`); }
+			assert.ok(level.tags.some(entry => entry.group === 'GeoKeys'));
+		}
+		console.log('✅ a pyramid level keeps the placement and band metadata of the full image');
+		count++;
+	}
+
 	// --- A plain TIFF carries none of this -----------------------------------
 	{
 		const bytes = new Uint8Array(fs.readFileSync(path.join(samplesDir, 'shapes_lzw_tiled.tif')));

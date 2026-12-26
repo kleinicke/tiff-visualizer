@@ -102,6 +102,28 @@ async function testJpegXr() {
 		console.log(`✅ ${file} keeps its alpha plane as ${numericType}`);
 	}
 
+	// Windows imaging tools and Zeiss CZI name 24bppBGR or 32bppBGRA as the
+	// pixel format. The codestream is the same, so only the last GUID byte
+	// changes, and the colours must not.
+	const guid = Buffer.from('24c3dd6f034efe4bb1853d77768dc9', 'hex');
+	const rgbaGuid = Buffer.from('2dadc7f58d6add43a7a8a29935261ae9', 'hex');
+	for (const [file, lastByte, name] of [
+		['standalone_rgb8.jxr', 0x0c, '24bppBGR'],
+		['standalone_rgba8.jxr', 0x0f, '32bppBGRA'], ['standalone_rgba8.jxr', 0x10, '32bppPBGRA'],
+	]) {
+		const bytes = fs.readFileSync(path.join(samplesDir, file));
+		const expected = wasm.decode_jpegxr_fast(new Uint8Array(bytes)).take_data_as_f32();
+		const at = Math.max(bytes.indexOf(guid), bytes.indexOf(rgbaGuid));
+		assert.ok(at > 0, `${file} names its pixel format`);
+		guid.copy(bytes, at);
+		bytes[at + 15] = lastByte;
+		const actual = wasm.decode_jpegxr_fast(new Uint8Array(bytes)).take_data_as_f32();
+		const channels = file.includes('rgba') ? 4 : 3;
+		assert.ok(expected.some((value, i) => i % channels === 0 && value !== expected[i + 2]), 'red and blue differ');
+		assert.deepStrictEqual(actual, expected, `${name} must decode to RGB order`);
+		console.log(`✅ JPEG XR ${name} keeps red and blue in place`);
+	}
+
 	// A file that is not JPEG XR at all must be refused by signature rather
 	// than handed to the codec.
 	assert.throws(() => wasm.decode_jpegxr_fast(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])),

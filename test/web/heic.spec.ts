@@ -95,6 +95,18 @@ test('without an HEVC decoder the error says so and what to do', async ({ page }
   await expect(message).toContainText('Converting the photo to JPEG or PNG always works.');
 });
 
+test.describe('inside VS Code', () => {
+  test.use({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Code/1.151.0 Chrome/150.0.0.0 Electron/43.8.13 Safari/537.36' });
+  test('the error points to the website instead of a Windows extension VS Code cannot use', async ({ page }) => {
+    await fakeDecoder(page, false);
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await page.locator('#web-file-input').setInputFiles('test-samples/heic_grid.heic');
+    const message = page.locator('.image-load-error p');
+    await expect(message).toContainText('images.f-kleinicke.de');
+    await expect(message).not.toContainText('Microsoft Store');
+  });
+});
+
 test('a host with a system converter is asked when the browser cannot decode', async ({ page }) => {
   const png = readFileSync('test-samples/heic_reference.png').toString('base64');
   await fakeDecoder(page, false);

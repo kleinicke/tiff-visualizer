@@ -17,6 +17,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 const wasmJs = path.join(__dirname, '..', 'media', 'wasm', 'tiff-wasm.js');
 const wasmBin = path.join(__dirname, '..', 'media', 'wasm', 'tiff-wasm.wasm');
@@ -390,6 +391,69 @@ function sgiLogCorpus() {
 	ok('SGI Log16 and LogLuv32 decode to consistent physical luminance');
 }
 
+/**
+ * Samples beyond the colour ones that ExtraSamples calls unspecified: a
+ * near-infrared band, a saved Photoshop channel, a spot ink. They must all come
+ * back, and the colour samples must not be disturbed by them.
+ */
+function unspecifiedExtraSamples() {
+	const width = 37, height = 29, side = 16;
+	const sample = (x, y, c, bits) => ((x * 5 + y * 3 + c * 41 + (x * y) % 7) * (bits === 16 ? 257 : 1)) % (2 ** bits);
+	const encoders = { 1: b => b, 8: b => zlib.deflateSync(b), 32773: b => {
+		const parts = [];
+		for (let at = 0; at < b.length; at += 128) {
+			const run = b.subarray(at, at + 128);
+			parts.push(Buffer.from([run.length - 1]), run);
+		}
+		return Buffer.concat(parts);
+	} };
+	const layouts = [
+		{ photometric: 2, colours: 3, extra: [0] }, { photometric: 2, colours: 3, extra: [0, 0] },
+		{ photometric: 2, colours: 3, extra: [2, 0] }, { photometric: 1, colours: 1, extra: [0] },
+		{ photometric: 5, colours: 4, extra: [0] }, { photometric: 5, colours: 4, extra: [0, 0] },
+	];
+	for (const { photometric, colours, extra } of layouts) for (const bits of [8, 16]) for (const big of [false, true])
+	for (const compression of [1, 8, 32773]) for (const predictor of compression === 8 ? [1, 2] : [1]) for (const tiled of [false, true]) {
+		const channels = colours + extra.length;
+		const blockWidth = tiled ? side : width, blockRows = tiled ? side : 5;
+		const strips = [];
+		for (let top = 0; top < height; top += blockRows) for (let left = 0; left < width; left += blockWidth) {
+			const rows = [];
+			for (let y = top; y < top + blockRows && (tiled || y < height); y++) {
+				const row = [];
+				for (let x = left; x < left + blockWidth; x++) for (let c = 0; c < channels; c++) { row.push(sample(x, y, c, bits)); }
+				if (predictor === 2) {
+					for (let i = row.length - 1; i >= channels; i--) { row[i] = (row[i] - row[i - channels] + 2 ** bits) % 2 ** bits; }
+				}
+				rows.push(packRow(row, bits, big));
+			}
+			strips.push(encoders[compression](Buffer.concat(rows)));
+		}
+		const sizes = strips.map(s => s.length), zeros = strips.map(() => 0);
+		const { bytes } = buildTiff({ big, width, height, strips, tags: [
+			tag(256, T.SHORT, width), tag(257, T.SHORT, height), tag(258, T.SHORT, Array(channels).fill(bits)),
+			tag(259, T.SHORT, compression), tag(262, T.SHORT, photometric), tag(277, T.SHORT, channels),
+			tag(284, T.SHORT, 1), tag(317, T.SHORT, predictor), tag(338, T.SHORT, extra),
+			...(tiled
+				? [tag(322, T.SHORT, side), tag(323, T.SHORT, side), tag(324, T.LONG, zeros), tag(325, T.LONG, sizes)]
+				: [tag(273, T.LONG, zeros), tag(278, T.SHORT, blockRows), tag(279, T.LONG, sizes)]),
+		] });
+		const r = decode(bytes);
+		const max = 2 ** bits - 1;
+		const expected = [];
+		for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+			const px = Array.from({ length: channels }, (_, c) => sample(x, y, c, bits));
+			if (photometric === 5) {
+				expected.push(...px.slice(0, 3).map(ink => Math.round((max - ink) * (max - px[3]) / max)), ...px.slice(4));
+			} else { expected.push(...px); }
+		}
+		const label = `photometric ${photometric}, extra ${extra}, ${bits}-bit, big=${big}, compression ${compression}, predictor ${predictor}, tiled=${tiled}`;
+		assert.strictEqual(r.ch, photometric === 5 ? channels - 1 : channels, label);
+		assert.deepStrictEqual(r.d, expected, label);
+	}
+	ok('unspecified extra samples survive with the colour samples intact (RGB, gray and CMYK)');
+}
+
 async function main() {
 	if (!fs.existsSync(wasmBin)) {
 		console.log('⚠️  media/wasm/tiff-wasm.wasm not found — run `npm run build:wasm` first. Skipping.');
@@ -408,6 +472,7 @@ async function main() {
 	paletteSubByte();
 	ycbcrSubsampled();
 	sgiLogCorpus();
+	unspecifiedExtraSamples();
 	console.log('\n' + '─'.repeat(60));
 	console.log(`🎉 All ${checks} TIFF layout checks passed.\n`);
 }

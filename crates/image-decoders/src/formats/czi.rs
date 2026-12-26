@@ -688,6 +688,60 @@ fn channel_blocks(xml: &str) -> Vec<&str> {
     blocks
 }
 
+/// The image's pixel size along `axis` in metres, from
+/// `ImageDocument/Metadata/Scaling/Items/Distance[@Id=axis]/Value`.
+///
+/// The path matters: the same names occur in the experiment settings, which
+/// describe the planned acquisition and not the stored image.
+fn scaling_distance(xml: &str, axis: &str) -> Option<f64> {
+    const PATH: [&str; 6] = [
+        "ImageDocument",
+        "Metadata",
+        "Scaling",
+        "Items",
+        "Distance",
+        "Value",
+    ];
+    let mut depth = 0usize;
+    // How many of the open elements, from the root, follow `PATH`.
+    let mut matched = 0usize;
+    let mut rest = xml;
+    while let Some(open) = rest.find('<') {
+        rest = &rest[open + 1..];
+        for (start, end) in [("!--", "-->"), ("![CDATA[", "]]>")] {
+            if rest.starts_with(start) {
+                rest = &rest[rest.find(end)?..];
+            }
+        }
+        let close = rest.find('>')?;
+        let tag = &rest[..close];
+        rest = &rest[close + 1..];
+        if tag.starts_with('/') {
+            depth = depth.saturating_sub(1);
+            matched = matched.min(depth);
+        } else if !tag.starts_with(['?', '!', ']', '-']) && !tag.ends_with('/') {
+            let mut parts = tag.split_ascii_whitespace();
+            let name = parts.next().unwrap_or_default();
+            let on_path = matched == depth
+                && PATH.get(depth) == Some(&name)
+                && (name != "Distance"
+                    || parts.any(|part| {
+                        part.strip_prefix("Id=")
+                            .is_some_and(|id| id.trim_matches(['"', '\'']) == axis)
+                    }));
+            depth += 1;
+            if on_path {
+                matched = depth;
+                if matched == PATH.len() {
+                    let text = rest.split('<').next().unwrap_or_default();
+                    return text.trim().parse().ok();
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Pull the handful of display-relevant fields out of the ZISRAWMETADATA XML.
 /// Mirrors TS `cziXmlMetadata()`. Infallible (a malformed/unexpected XML
 /// shape just yields fewer fields, matching the TS `try {} catch { {} }`
@@ -700,10 +754,12 @@ fn czi_xml_metadata(xml: &str) -> Vec<(String, JsonValue)> {
         }
     }
     // Scaling is metres per pixel; report micrometres, which is the working unit here.
+    // `ScalingX` belongs to the acquisition settings. It is absent from most
+    // files, and stale where the image was binned, resampled or recalibrated.
     for axis in ["X", "Y", "Z"] {
-        let tag = format!("Scaling{}", axis);
-        let value = tag_text(xml, &tag)
-            .map(|s| js_number(&s))
+        let value = scaling_distance(xml, axis)
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .or_else(|| tag_text(xml, &format!("Scaling{}", axis)).map(|s| js_number(&s)))
             .unwrap_or(f64::NAN);
         if value.is_finite() && value > 0.0 {
             fields.push((format!("scaling{}Um", axis), JsonValue::Num(value * 1e6)));
@@ -1924,6 +1980,50 @@ pub(crate) fn decode_czi_region_impl(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[allow(clippy::float_cmp, reason = "parsed decimal literals")]
+    fn pixel_size_is_read_from_the_image_scaling() {
+        let distance = |id: &str, value: &str| {
+            format!("<Distance Id=\"{id}\"><Value>{value}</Value></Distance>")
+        };
+        let document = |experiment: &str, items: &str| {
+            format!(
+                "<?xml version=\"1.0\"?><ImageDocument><!-- <Metadata> --><Metadata>\
+                 <Experiment><Scaling><Items>{}</Items></Scaling>{experiment}</Experiment>\
+                 <Scaling><AutoScaling/><Items>{items}</Items></Scaling></Metadata></ImageDocument>",
+                distance("X", "9e-6")
+            )
+        };
+        let scale = |xml: &str| {
+            let fields = super::czi_xml_metadata(xml);
+            ["scalingXUm", "scalingYUm", "scalingZUm"].map(|name| {
+                fields
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .and_then(|(_, value)| value.as_num())
+                    .map(|value| (value * 1e6).round() / 1e6)
+            })
+        };
+        let items =
+            distance("X", "1.625E-07") + &distance("Y", " 6.5e-8 ") + &distance("Z", "1.5E-06");
+        let planned = "<ScalingX>6.5E-07</ScalingX><ScalingZ>2E-06</ScalingZ>";
+        assert_eq!(
+            scale(&document("", &items)),
+            [Some(0.1625), Some(0.065), Some(1.5)]
+        );
+        assert_eq!(
+            scale(&document(planned, &items)),
+            [Some(0.1625), Some(0.065), Some(1.5)]
+        );
+        // Without the image's own value the acquisition settings still apply.
+        assert_eq!(scale(&document(planned, "")), [Some(0.65), None, Some(2.0)]);
+        assert_eq!(scale(&document("", "")), [None, None, None]);
+        assert_eq!(
+            scale("<ImageDocument><Metadata><Scaling><Items"),
+            [None, None, None]
+        );
+    }
+
     use super::{decode_czi_subblock, pixel_type_info};
 
     #[test]

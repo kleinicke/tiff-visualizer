@@ -5510,6 +5510,49 @@ export function demosaic(data, width, height, pattern, algorithm, offset_x, offs
 }
 
 /**
+ * One value of the `dicom_tags` listing in full, by row index.
+ * @param {Uint8Array | number[]} data
+ * @param {number} index
+ * @returns {string}
+ */
+export function dicom_tag_value(data, index) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const val2 = +index;
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.dicom_tag_value(ptr0, len0, val2);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Every data element of a DICOM file as JSON, for the Metadata panel. Runs
+ * only when the panel asks; see `formats/dicom_tags.rs` for the shape.
+ * @param {Uint8Array | number[]} data
+ * @returns {string}
+ */
+export function dicom_tags(data) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.dicom_tags(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * SQUARED Euclidean distance from each set pixel to the nearest background
  * pixel — the same convention the TypeScript used, so callers that compare
  * against a squared radius keep working unchanged.

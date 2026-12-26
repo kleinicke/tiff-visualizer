@@ -27,9 +27,9 @@ use crate::formats::metadata::json_escape;
 
 /// NewSubfileType bit 0: this image is a reduced-resolution version of another
 /// image in the file.
-const SUBFILE_REDUCED_RESOLUTION: u64 = 1;
+pub(super) const SUBFILE_REDUCED_RESOLUTION: u64 = 1;
 /// NewSubfileType bit 2: this image is a transparency mask for another image.
-const SUBFILE_TRANSPARENCY_MASK: u64 = 4;
+pub(super) const SUBFILE_TRANSPARENCY_MASK: u64 = 4;
 
 /// How one IFD relates to the rest of the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

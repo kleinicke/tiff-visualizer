@@ -1761,6 +1761,19 @@ pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, 
         .map_err(js_error)
 }
 
+/// Every data element of a DICOM file as JSON, for the Metadata panel. Runs
+/// only when the panel asks; see `formats/dicom_tags.rs` for the shape.
+#[wasm_bindgen]
+pub fn dicom_tags(data: &[u8]) -> String {
+    core::dicom_tags_json(data)
+}
+
+/// One value of the `dicom_tags` listing in full, by row index.
+#[wasm_bindgen]
+pub fn dicom_tag_value(data: &[u8], index: u32) -> String {
+    core::dicom_tag_value(data, index as usize)
+}
+
 #[wasm_bindgen]
 pub fn decode_czi_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
     prepare();

@@ -1,3 +1,7 @@
+use super::pages::{
+    SUBFILE_REDUCED_RESOLUTION as REDUCED_RESOLUTION,
+    SUBFILE_TRANSPARENCY_MASK as TRANSPARENCY_MASK,
+};
 use crate::cfa_safe_bytes;
 use crate::formats::metadata::{json_escape, push_generic_attr_row};
 use std::io::Cursor;
@@ -105,6 +109,51 @@ pub(crate) fn extract_ome_xml(data: &[u8]) -> String {
     }
 }
 
+/// Tags that describe the image rather than the layout of one level, which
+/// writers such as GDAL store only on the full-resolution page: GeoTIFF's
+/// placement and keys, and GDAL's band scales, units and names.
+const FULL_RESOLUTION_TAGS: [u16; 7] = [33550, 33922, 34264, 34735, 34736, 34737, 42112];
+/// The same for ImageDescription and GDAL_NODATA, but a level may carry its own.
+const INHERITED_TAGS: [u16; 2] = [270, 42113];
+
+/// Move `decoder` to a zero-based page. For a reduced-resolution page, returns
+/// the page it reduces: the nearest full image before it, as in
+/// [`super::pages::page_directory`].
+fn seek_to_page(
+    decoder: &mut Decoder<Cursor<&[u8]>>,
+    page_index: u32,
+) -> tiff::TiffResult<Option<u32>> {
+    let mut full_image = 0;
+    for index in 0..page_index {
+        if index > 0 && new_subfile_type(decoder) & (REDUCED_RESOLUTION | TRANSPARENCY_MASK) == 0 {
+            full_image = index;
+        }
+        decoder.next_image()?;
+    }
+    let is_level =
+        new_subfile_type(decoder) & (REDUCED_RESOLUTION | TRANSPARENCY_MASK) == REDUCED_RESOLUTION;
+    Ok((page_index > 0 && is_level).then_some(full_image))
+}
+
+fn new_subfile_type(decoder: &mut Decoder<Cursor<&[u8]>>) -> u64 {
+    decoder
+        .get_tag_u64(tiff::tags::Tag::NewSubfileType)
+        .unwrap_or(0)
+}
+
+fn current_ifd_entries(
+    decoder: &mut Decoder<Cursor<&[u8]>>,
+) -> Vec<(tiff::tags::Tag, tiff::decoder::ifd::Value)> {
+    decoder
+        .image_ifd()
+        .tag_iter()
+        .filter_map(|r| r.ok())
+        .collect()
+}
+
+/// Every tag of a page. A pyramid level reports the georeferencing and the
+/// band metadata of the image it reduces: the viewer opens large files at a
+/// level, and positions and values still mean what the full image says.
 pub(crate) fn extract_page_tags_json(data: &[u8], page_index: u32) -> String {
     // Without this the Metadata panel comes back empty for every CFA file.
     let data = cfa_safe_bytes(data);
@@ -112,18 +161,26 @@ pub(crate) fn extract_page_tags_json(data: &[u8], page_index: u32) -> String {
         Ok(d) => d,
         Err(_) => return "[]".to_string(),
     };
-    for _ in 0..page_index {
-        if decoder.next_image().is_err() {
-            return "[]".to_string();
-        }
-    }
-    let main_entries: Vec<_> = decoder
-        .image_ifd()
-        .tag_iter()
-        .filter_map(|r| r.ok())
-        .collect();
+    let Ok(full_image) = seek_to_page(&mut decoder, page_index) else {
+        return "[]".to_string();
+    };
+    let mut entries = current_ifd_entries(&mut decoder);
     let mut out = Vec::new();
-    append_ifd_tags(&mut decoder, main_entries, "TIFF", &mut out);
+    if let Some(full_image) = full_image {
+        entries.retain(|(tag, _)| !FULL_RESOLUTION_TAGS.contains(&tag.to_u16()));
+        append_ifd_tags(&mut decoder, entries.clone(), "TIFF", &mut out);
+        if decoder.seek_to_image(full_image as usize).is_ok() {
+            let mut inherited = current_ifd_entries(&mut decoder);
+            inherited.retain(|(tag, _)| {
+                FULL_RESOLUTION_TAGS.contains(&tag.to_u16())
+                    || (INHERITED_TAGS.contains(&tag.to_u16())
+                        && !entries.iter().any(|(own, _)| own == tag))
+            });
+            append_ifd_tags(&mut decoder, inherited, "TIFF", &mut out);
+        }
+    } else {
+        append_ifd_tags(&mut decoder, entries, "TIFF", &mut out);
+    }
     // GeoTIFF's key directory is a flat integer array pointing into two other
     // tags; shown raw it is unreadable, which is what a plain tag dump gives.
     // Unpacked here so the panel can show "EPSG:32631 (WGS 84 / UTM zone 31N)"
@@ -176,17 +233,18 @@ pub(crate) fn read_geo_reference(
 }
 
 /// The georeferencing as JSON for the webview's coordinate readout, or an
-/// empty string when the file carries none.
+/// empty string when the file carries none. A pyramid level answers with the
+/// full image's: cursor positions are always those of the full image.
 pub(crate) fn extract_geo_json(data: &[u8], page_index: u32) -> String {
     let data = cfa_safe_bytes(data);
     let mut decoder = match Decoder::new(Cursor::new(data.as_ref())) {
         Ok(d) => d,
         Err(_) => return String::new(),
     };
-    for _ in 0..page_index {
-        if decoder.next_image().is_err() {
-            return String::new();
-        }
+    match seek_to_page(&mut decoder, page_index) {
+        Ok(None) => {}
+        Ok(Some(full_image)) if decoder.seek_to_image(full_image as usize).is_ok() => {}
+        _ => return String::new(),
     }
     match read_geo_reference(&mut decoder) {
         Some(geo) => geo.to_json(),

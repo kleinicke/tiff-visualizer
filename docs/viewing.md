@@ -85,6 +85,35 @@ Three collapsible sections:
   GPS. Tags are listed generically rather than filtered to a known list, so
   vendor-specific and unusual tags show up instead of being hidden.
 
+For DICOM the tags are the whole header, read when the panel opens: a
+**File Meta** section for the File Meta Information group (0002) after the
+preamble, and a **Dataset** section for everything else. Each row shows the tag
+number, name, VR and value. Sequences and their items form a tree; click a row,
+or use **Expand all** / **Collapse all**, to open them. Private elements are
+labelled with their Private Creator and their tag numbers are highlighted.
+Binary values show their length and first bytes. Large headers, such as
+enhanced multi-frame files with thousands of per-frame items, scroll without
+slowing the panel down.
+
+The filter box above the sections narrows every section at once. It matches
+names, tag numbers such as `(0028,0030)` or `0028,0030`, VRs and values; the
+sequences and items that contain a match stay visible around it. `Escape`
+clears the filter. Hover a row to copy that one tag.
+
+A value too long for its row ends in "…". Click the row (or focus it and press
+`Enter`) to open the whole value below it, wrapped and selectable; click again
+to close it. DICOM values that the header listing shortens (text over 2,048
+characters, more than 32 numbers, binary data) are read in full when opened,
+and copying such a row copies the full value too. Binary values show their
+first 4 KiB as hex.
+
+If the frame or plane slider would cover the panel's header in a narrow
+window, the panel moves down below it until you drag it elsewhere.
+
+The panel stays open as you move to the next image. In VS Code it also opens
+with the next file you open in a new tab, for the rest of the session, like the
+histogram.
+
 The copy button in the panel header copies all metadata and statistics as JSON.
 
 ## Debayer (demosaic)

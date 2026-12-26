@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { tiffTypeMin, tiffTypeMax } from '../../media/modules/tiff-format-utils';
+import { formatRange } from '../../shared/number-format';
 import { PreviewStatusBarEntry } from '../ownedStatusBarEntry';
 
 const NORMALIZATION_RANGE_COMMAND_ID = 'tiffVisualizer.setNormalizationRange';
@@ -62,9 +63,9 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 				const span = typeMaxValue - typeMinValue;
 				const minNorm = ((this._imageRealMin ?? typeMinValue) - typeMinValue) / span;
 				const maxNorm = ((this._imageRealMax ?? typeMaxValue) - typeMinValue) / span;
-				text = `Auto-Norm: [${minNorm.toFixed(2)}, ${maxNorm.toFixed(2)}]`;
+				text = `Auto-Norm: ${formatRange(minNorm, maxNorm)}`;
 			} else {
-				text = `Auto-Norm: [${(this._imageRealMin ?? 0).toFixed(2)}, ${(this._imageRealMax ?? 1).toFixed(2)}]`;
+				text = `Auto-Norm: ${formatRange(this._imageRealMin ?? 0, this._imageRealMax ?? 1)}`;
 			}
 		} else if (gammaMode) {
 			// For gamma mode, don't show the range in the main text (only in tooltip)
@@ -76,14 +77,14 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 				text = `Norm: [${Math.round(this._normMin ?? 0)}, ${Math.round(this._normMax ?? 16777215)}]`;
 			} else {
 				// For all other cases, show the values as entered by the user
-				text = `Norm: [${(this._normMin ?? 0).toFixed(2)}, ${(this._normMax ?? 1).toFixed(2)}]`;
+				text = `Norm: ${formatRange(this._normMin ?? 0, this._normMax ?? 1)}`;
 			}
 		}
 
 		// Build tooltip with image range and normalization information
 		let tooltip = '';
 		if (this._imageRealMin !== undefined && this._imageRealMax !== undefined) {
-			tooltip = `Image Range: [${this._imageRealMin.toFixed(2)}, ${this._imageRealMax.toFixed(2)}]\n`;
+			tooltip = `Image Range: ${formatRange(this._imageRealMin, this._imageRealMax)}\n`;
 		}
 
 		// Add normalization range to tooltip
@@ -92,15 +93,15 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 			if (this._rgbAs24BitMode) {
 				tooltip += `Normalization: [0, 16777215]\n`;
 			} else if (normalized) {
-				tooltip += 'Normalization: [0.00, 1.00]\n';
+				tooltip += 'Normalization: [0, 1]\n';
 			} else if (isFloat) {
-				tooltip += `Normalization: [${typeMinValue.toFixed(2)}, ${typeMaxValue.toFixed(2)}]\n`;
+				tooltip += `Normalization: ${formatRange(typeMinValue, typeMaxValue)}\n`;
 			} else {
 				tooltip += `Normalization: [${typeMinValue}, ${typeMaxValue}]\n`;
 			}
 		} else if (!autoNormalize && this._normMin !== undefined && this._normMax !== undefined) {
 			// For manual mode, show the normalization range in tooltip as well
-			tooltip += `Normalization: [${this._normMin.toFixed(2)}, ${this._normMax.toFixed(2)}]\n`;
+			tooltip += `Normalization: ${formatRange(this._normMin, this._normMax)}\n`;
 		}
 
 		tooltip += '\n';

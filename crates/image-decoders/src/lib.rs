@@ -2340,6 +2340,21 @@ pub fn decode_jpeg_lossless_fast(data: &[u8]) -> Result<DecodedArray, DecodeErro
     formats::ljpeg::decode(data)
 }
 
+/// Every data element of a DICOM file (File Meta Information and dataset,
+/// sequences included) as JSON for the metadata browser. Never fails; see
+/// `formats/dicom_tags.rs` for the shape.
+#[cfg(feature = "dicom")]
+pub fn dicom_tags_json(data: &[u8]) -> String {
+    formats::dicom_tags::dicom_tags_json(data)
+}
+
+/// The full value of row `index` of [`dicom_tags_json`], whose listing
+/// shortens long text, number lists and binary values.
+#[cfg(feature = "dicom")]
+pub fn dicom_tag_value(data: &[u8], index: usize) -> String {
+    formats::dicom_tags::dicom_tag_value(data, index)
+}
+
 #[cfg(feature = "dicom")]
 pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, DecodeError> {
     Ok(decode_dicom_impl(data, frame_index)?.into())

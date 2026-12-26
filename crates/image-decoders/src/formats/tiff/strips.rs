@@ -546,10 +546,9 @@ fn decode_png_block(
 /// LERC is a *value* codec: it hands back numbers, with a validity mask and a
 /// declared maximum error, not the strip's bytes. Re-serializing them in the
 /// file's own sample type and byte order lets the rest of the block path treat
-/// a LERC tile exactly like any other. Values the blob marks invalid are
-/// written as zero, which is how libtiff's own LERC codec reads them back:
-/// the TIFF encoder always marks every pixel valid, so a mask only appears in
-/// blobs that came from somewhere else.
+/// a LERC tile exactly like any other. LERC cannot store NaN, so libtiff puts
+/// such pixels in the validity mask and reads them back as NaN; so does this.
+/// Integer samples have no such value, and libtiff leaves zero there.
 fn decode_lerc_block(
     block: &[u8],
     expected_len: usize,
@@ -601,11 +600,16 @@ fn decode_lerc_block(
     let mut out = Vec::with_capacity(decoded.pixels.len() * bytes_per_sample);
     let mask = decoded.mask.as_deref();
     let depth = decoded.info.depth.max(1) as usize;
+    let invalid = if info.sample_format == 3 {
+        f64::NAN
+    } else {
+        0.0
+    };
     for (index, value) in decoded.pixels.iter().enumerate() {
         // The mask is one byte per PIXEL; a multi-band blob stores `depth`
         // values per pixel, so several samples share one mask entry.
         let valid = mask.is_none_or(|m| m.get(index / depth).copied().unwrap_or(1) != 0);
-        let value = if valid { *value } else { 0.0 };
+        let value = if valid { *value } else { invalid };
         match (info.sample_format, info.bits_per_sample) {
             (3, 32) => out.extend_from_slice(&to_file_order_4(
                 (value as f32).to_bits(),
@@ -2928,11 +2932,14 @@ fn raster_to_decoding_result(
 /// ZSTD blocks at 8/16/32/64 bits, including separate channel planes.
 /// This also handles raw planar data without widening it to u64.
 ///
+/// Every sample SamplesPerPixel declares is returned, whatever ExtraSamples
+/// calls it. The `tiff` crate keeps only the colour samples and alpha, and it
+/// drops the rest BEFORE undoing predictor 2 and before cropping the padding
+/// of an edge tile, so an RGB + near-infrared page came back scrambled.
+///
 /// It declines (`Ok(None)`) rather than guess whenever the layout is outside
-/// what the `tiff` crate would return with the same channel count: other
-/// photometric interpretations, unspecified extra samples, or a block it
-/// cannot decode, so every unusual or damaged file keeps its established
-/// behaviour.
+/// that: other photometric interpretations, or a block it cannot decode, so
+/// every unusual or damaged file keeps its established behaviour.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_decode_planned_blocks(
     data: &[u8],
@@ -2949,44 +2956,43 @@ pub(crate) fn try_decode_planned_blocks(
 ) -> Result<Option<DecodingResult>, DecodeError> {
     use tiff::tags::Tag;
 
-    if !matches!(photometric_interpretation, 1 | 2) {
+    let color_channels = match photometric_interpretation {
+        1 => 1,
+        2 => 3,
+        5 => 4,
+        _ => return Ok(None),
+    };
+    if channels < color_channels {
+        return Ok(None);
+    }
+    let has_extra = channels > color_channels;
+    // Plain CMYK keeps its established path; ink beyond CMYK is an extra
+    // sample like any other.
+    if photometric_interpretation == 5 && !has_extra {
         return Ok(None);
     }
     // Large JPEG strips can exceed the underlying decoder's default side
     // limit. Use the same TIFF-bounded JPEG path as regions and previews.
-    let large_jpeg = compression == 7
+    // RGB plus one band is a four-component JPEG; the format holds no more.
+    let plain_jpeg =
+        compression == 7 && bits_per_sample == 8 && predictor == 1 && planar_configuration == 1;
+    let large_jpeg = plain_jpeg
         && width.max(height) > 16_384
-        && matches!((photometric_interpretation, channels), (1, 1) | (2, 3))
-        && bits_per_sample == 8
-        && predictor == 1
-        && planar_configuration == 1;
+        && matches!((photometric_interpretation, channels), (1, 1) | (2, 3));
+    let extra_jpeg = plain_jpeg && photometric_interpretation == 2 && channels == 4;
     // A raw sparse image needs geometric placement. Concatenating strips
     // shifts later rows, and reading by offset alone can read the TIFF header.
     let raw_planes = compression == 1 && planar_configuration == 2;
+    let raw_extra_tiles =
+        compression == 1 && has_extra && decoder.get_tag_u32(Tag::TileWidth).unwrap_or(0) > 0;
     if !sparse_raw
         && !raw_planes
+        && !raw_extra_tiles
         && !large_jpeg
+        && !extra_jpeg
         && !matches!(compression, 5 | 8 | 32946 | 32773 | 50000)
     {
         return Ok(None);
-    }
-    // Alpha is the only extra sample the `tiff` crate keeps; anything else is
-    // reported with a different channel count there.
-    let expected_channels = if photometric_interpretation == 2 {
-        3
-    } else {
-        1
-    };
-    if channels != expected_channels {
-        let alpha = channels == expected_channels + 1
-            && decoder
-                .get_tag_u32_vec(Tag::ExtraSamples)
-                .ok()
-                .and_then(|values| values.first().copied())
-                .is_some_and(|value| matches!(value, 1 | 2));
-        if !alpha {
-            return Ok(None);
-        }
     }
     let Some(plan) = float_predictor_plan(
         data,

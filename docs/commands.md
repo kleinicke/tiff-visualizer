@@ -48,6 +48,7 @@ See [rendering](./rendering.md).
 | Toggle Channels Panel | `tiffVisualizer.toggleChannels` |  |
 | Toggle Cells | `tiffVisualizer.toggleCells` |  |
 | Toggle Scale Bar | `tiffVisualizer.toggleScaleBar` |  |
+| Toggle Color Bar | `tiffVisualizer.toggleColorBar` |  |
 | Toggle Barcode Scanning | `tiffVisualizer.toggleBarcodeScanning` |  |
 | Toggle Color Picker: Show Modified Values | `tiffVisualizer.toggleColorPickerMode` |  |
 | Debayer (Demosaic CFA Image) | `tiffVisualizer.toggleDebayer` |  |

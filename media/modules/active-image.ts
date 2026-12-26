@@ -28,6 +28,13 @@ export interface ActiveImage {
    * (2) or RGB (3). Automation pixel samples and `inspect` report this layout.
    */
   storedChannels?: number;
+  /**
+   * How the renderer paints `raster` where that differs from its layout: one
+   * selected band of several is one channel, `inverted` paints the lowest value
+   * lightest (WhiteIsZero, MONOCHROME1), and `isFloat` is the domain the display
+   * range is applied in.
+   */
+  display?: { channels: number; inverted?: boolean; isFloat?: boolean };
 }
 
 export function imageRaster(

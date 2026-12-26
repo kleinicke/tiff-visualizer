@@ -363,12 +363,34 @@ async function main() {
 		console.log('✅ Palette image under a block-only codec (ZSTD) expands through the ColorMap');
 	}
 
+	// 5d-i-b. The same expansion for LZW TILES, as GDAL writes land-cover maps.
+	//     The tiff crate's LZW reader failed on these depending on the image
+	//     width, and the fallback showed the bare indices in grey.
+	for (const file of ['palette_lzw_tiled.tif', 'palette4_lzw_tiled.tif']) {
+		const img = decode(mod, file);
+		const ref = decode(mod, 'palette_lzw_ref.tif');
+		assert.strictEqual(img.compression, 5, `${file} compression tag`);
+		assert.strictEqual(img.channels, 3, `${file} must expand to RGB`);
+		assert.deepStrictEqual(img.data, ref.data, `${file} must match its uncompressed twin`);
+	}
+	console.log('✅ Tiled LZW palettes (8- and 4-bit) expand through the ColorMap');
+
+	// 5d-i-c. RGB plus near-infrared in JPEG tiles: four components, the last
+	//     one unspecified. The reference is GDAL's decode.
+	{
+		const img = decode(mod, 'jpeg_rgb_nir_tiled.tif');
+		assert.strictEqual(img.channels, 4, 'the unspecified fourth band must survive');
+		assert.deepStrictEqual(img.data, Array.from(fs.readFileSync(path.join(samplesDir, 'jpeg_rgb_nir_tiled.gt.u8.bin'))));
+		console.log('✅ JPEG tiles with RGB plus an unspecified band match GDAL');
+	}
+
 	// 5d-ii. The two LERC cases whose pixels are NOT the input array: a lossy
 	//     blob, where the reconstruction is the codec's to define, and a
-	//     masked blob, whose invalid pixels the codec reads back as zero.
-	//     Both references are imagecodecs' decode of the same file — Esri's
-	//     own LERC library — so these assert agreement with the reference
-	//     implementation, not merely a lossless round trip.
+	//     masked blob, whose invalid pixels read as NaN: that is how libtiff
+	//     stores and returns NaN in a LERC raster. Both references are
+	//     imagecodecs' decode of the same file — Esri's own LERC library — with
+	//     the masked pixels set to NaN as GDAL reads them, so these assert
+	//     agreement with the reference, not merely a lossless round trip.
 	for (const [file, refFile, label] of [
 		['lerc_lossy_f32.tif', 'lerc_lossy_ref_f32.tif', 'LERC lossy (maxZError 0.01)'],
 		['lerc_masked_f32.tif', 'lerc_masked_ref_f32.tif', 'LERC with an invalid-pixel mask'],
@@ -379,6 +401,9 @@ async function main() {
 		assert.deepStrictEqual(img.data, ref.data,
 			`${label} must match Esri's own decoder sample for sample`);
 		console.log(`✅ ${label} matches Esri's reference decoder exactly`);
+		if (file === 'lerc_masked_f32.tif') {
+			assert.strictEqual(img.data.filter(Number.isNaN).length, 200, 'masked pixels are missing data, not 0');
+		}
 	}
 
 	// 5b-ii. Deflate + floating-point predictor (3) across MULTIPLE strips is the
