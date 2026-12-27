@@ -17,7 +17,7 @@
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed and lossless frames, T/P/Z/C plane selection |
-| LIF / LOF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
+| LIF / LOF / XLEF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, LAS X projects, Z/T/mosaic plane selection, planar channels |
 | SDT | No | Yes | No | Yes | uint16/uint32/float64 source histograms; intensity, mean-arrival, and raw time-bin views |
 | HDR | No | No | No | Yes | Radiance RGBE or XYZE (converted to RGB), decoded to float32; all eight scanline orientations |
 | PFM / PHM / PF4 | No | No | Yes | Yes | Portable Float Map: greyscale, RGB or (PF4) RGB with alpha |
@@ -636,7 +636,13 @@ exactly carry no second copy.
   through the same arithmetic. Scans without a Y axis (xz, xt) show Z or time
   as rows. Series whose data was never written are marked `(empty)`, and one
   the file ends in is marked `(incomplete)`. Single images that LAS X saves on their own
-  (`.lof`) open the same way. Raw lifetime recordings (FLIM) are not shown; the
+  (`.lof`) open the same way. A **LAS X project** opens from its `.xlef` file,
+  which names the images; their pixels are read from the `.lof` or TIFF files
+  beside it when an image is shown. Images whose files are missing are left out
+  with a message, as are images stored as JPEG, PNG or BMP. In the browser, drop the
+  whole project folder. `.xlif` and `.xlcf` files describe one image or one
+  collection of a project and open too where the folder above them can be read.
+  In Python, a project cannot open yet, because a session serves single files. Raw lifetime recordings (FLIM) are not shown; the
   controls name them. `.lifext` sidecars hold derived data such as histograms
   and are not needed to read pixels.
 
