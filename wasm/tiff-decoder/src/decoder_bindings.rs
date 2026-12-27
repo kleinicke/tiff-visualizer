@@ -1812,6 +1812,13 @@ pub fn decode_fits_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
         .map_err(js_error)
 }
 
+/// The file inside a gzip stream of one or more members.
+#[wasm_bindgen]
+pub fn gunzip(data: &[u8]) -> Result<Vec<u8>, JsValue> {
+    prepare();
+    core::gunzip(data).map_err(js_error)
+}
+
 /// A FITS cube's plane: `{"indices":{"Axis 3":k,...}}`.
 #[wasm_bindgen]
 pub fn decode_fits_plane(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
@@ -2112,6 +2119,29 @@ pub fn decode_sdt_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, 
     core::decode_sdt_fast(data, options_json)
         .map(Into::into)
         .map_err(js_error)
+}
+
+/// Views of one SDT file, which keep its last block decompressed.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct SdtViews {
+    inner: core::SdtViews,
+}
+
+#[wasm_bindgen]
+impl SdtViews {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> SdtViews {
+        prepare();
+        Self::default()
+    }
+
+    pub fn decode(&mut self, data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
+        self.inner
+            .decode(data, options_json)
+            .map(Into::into)
+            .map_err(js_error)
+    }
 }
 
 // --- Parallel decoding, one strip or tile ROW per unit of work -------------

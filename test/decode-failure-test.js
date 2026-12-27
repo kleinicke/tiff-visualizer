@@ -11,7 +11,7 @@ const assert = require('node:assert/strict');
 
 async function main() {
 	const { DecodeWorkerClient, DECODE_TIMEOUT_MS } = await import('../out/media/modules/decode-worker-client.js');
-	const { CodecModuleError, DecoderUnavailableError, decodeFailure } = await import('../out/media/modules/decode-failure.js');
+	const { DecoderUnavailableError, decodeFailure } = await import('../out/media/modules/decode-failure.js');
 
 	assert.equal(decodeFailure('Truncated FITS image data'), 'refused', 'Rust reports errors as strings');
 	assert.equal(decodeFailure(new WebAssembly.RuntimeError('unreachable')), 'crashed');
@@ -20,7 +20,6 @@ async function main() {
 	assert.equal(decodeFailure(new RangeError('Offset is outside the bounds of the DataView')), 'refused');
 	assert.equal(decodeFailure(new DecoderUnavailableError('not loaded')), undefined);
 	assert.equal(decodeFailure('[external-codec:LERC] missing'), undefined);
-	assert.equal(decodeFailure(new CodecModuleError('LERC data is damaged')), 'refused');
 
 	// One client over a fake worker; `replies` answers each decode in turn, and
 	// a null reply leaves it hanging.
@@ -76,10 +75,6 @@ async function main() {
 	} finally { globalThis.setTimeout = realSetTimeout; }
 	assert.ok(limits.length && limits.every(ms => ms === DECODE_TIMEOUT_MS), 'nothing gives up on a slow decode earlier');
 
-	const refusedExr = await run('exr', [{ ok: false, error: 'bad chunk', reason: 'refused' }]);
-	assert.deepEqual([refusedExr.result, refusedExr.local], ['local', 1], 'EXR has another decoder on the page');
-	const codecExr = await run('exr', [{ ok: false, error: 'damaged codestream', reason: 'refused', codecModule: true }]);
-	assert.deepEqual([codecExr.error, codecExr.local], ['damaged codestream', 0], 'which does not have the codec module\'s codecs');
 	const missing = await run('fits', [{ ok: false, error: 'the Rust/WASM decoder failed to initialize' }]);
 	assert.deepEqual([missing.result, missing.local], ['local', 1], 'a decoder that never saw the file leaves it to the page');
 

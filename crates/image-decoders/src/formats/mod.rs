@@ -39,6 +39,8 @@ pub(crate) mod hdr;
 #[cfg(feature = "netcdf")]
 pub(crate) mod cf_time;
 pub(crate) mod external_codec;
+#[cfg(any(feature = "fits", feature = "npy"))]
+pub(crate) mod gzip;
 pub(crate) mod half;
 #[cfg(feature = "codec-hdf5")]
 pub(crate) mod hdf5_filters;

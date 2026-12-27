@@ -59,6 +59,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export const decode_exr_planar_fast: any;
     export const decode_exr_channels: any;
     export const decode_fits_fast: any;
+    export const gunzip: (data: Uint8Array) => Uint8Array<ArrayBuffer>;
     export const decode_fits_plane: (data: Uint8Array, optionsJson: string) => any;
     export const decode_hdr_fast: any;
     export const decode_jpeg_fast: any;
@@ -74,6 +75,11 @@ declare module '*/wasm/tiff-wasm.js' {
     export class NiftiDataset {
         constructor(data: Uint8Array);
         decode(options: string): any;
+        free(): void;
+    }
+    export class SdtViews {
+        constructor();
+        decode(data: Uint8Array, options: string): any;
         free(): void;
     }
     export const decode_pfm_fast: any;
