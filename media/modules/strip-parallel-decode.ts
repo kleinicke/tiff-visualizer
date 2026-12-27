@@ -449,26 +449,40 @@ export async function tryParallelTiffDetail(
 		packedLength += count;
 		if ((file || blocks > 1) && packedLength > 64 * 1024 * 1024) { return null; }
 	}
-	const offset = offsets[index], count = counts[index];
-	const Carrier = previewCarrier(job.bitsPerSample);
-	const size = Carrier.BYTES_PER_ELEMENT;
-	// A raw pixel has a known byte address. Copy only the requested rows
-	// into a standalone result so neither the cache nor a transfer can
-	// mutate or detach the original file. Byte copies preserve NaN payloads.
-	if (!file && blocks === 1 && job.compression === 1 && job.predictor === 1 && job.littleEndian &&
-		job.channels === 1 && job.photometricInterpretation <= 1 && new Uint8Array(Uint16Array.of(1).buffer)[0] === 1 &&
-		count === width * (job.tileWidth ? height : Math.min(height, job.height - row * height)) * size) {
-		const bytes = new Uint8Array(buffer);
-		const data = new Carrier(rect.width * rect.height);
-		const dest = new Uint8Array(data.buffer);
-		const rowBytes = rect.width * size;
-		for (let y = 0; y < rect.height; y++) {
-			const start = offset + ((crop.y + y) * width + crop.x) * size;
-			dest.set(bytes.subarray(start, start + rowBytes), y * rowBytes);
+	const offset = offsets[index];
+	// For native strips the rows have known byte addresses. Copy only the
+	// visible pixels, even for an interleaved or multi-strip crop. Byte
+	// copies preserve NaN payloads, misalignment and the caller's source.
+	if (!file && job.compression === 1 && job.predictor === 1 && (job.littleEndian || job.bitsPerSample === 8)
+		&& new Uint8Array(Uint16Array.of(1).buffer)[0] === 1) {
+		const Carrier = previewCarrier(job.bitsPerSample);
+		const pixelBytes = Carrier.BYTES_PER_ELEMENT * job.channels;
+		const stride = width * pixelBytes;
+		const rowBytes = rect.width * pixelBytes;
+		const rowsIn = (i: number) => job.tileWidth ? height : Math.min(height, job.height - (row + i) * height);
+		// Padded and sparse blocks keep the regular block decoder.
+		let exact = true;
+		for (let i = 0; i < blocks; i++) {
+			if (counts[index + i] !== rowsIn(i) * stride) { exact = false; break; }
 		}
-		return { width: rect.width, height: rect.height, channels: 1,
-			bitsPerSample: job.bitsPerSample, sampleFormat: job.sampleFormat, blocksDecoded: 1,
-			data: data instanceof Float32Array ? data : new Float32Array(data) };
+		if (exact) {
+			const bytes = new Uint8Array(buffer);
+			const data = new Carrier(rect.width * rect.height * job.channels);
+			const dest = new Uint8Array(data.buffer);
+			let at = 0;
+			for (let i = 0; i < blocks; i++) {
+				const first = i ? 0 : crop.y;
+				const last = Math.min(rowsIn(i), crop.y + crop.height - i * height);
+				let start = offsets[index + i] + first * stride + crop.x * pixelBytes;
+				for (let y = first; y < last; y++, start += stride) {
+					dest.set(bytes.subarray(start, start + rowBytes), at);
+					at += rowBytes;
+				}
+			}
+			return { width: rect.width, height: rect.height, channels: job.channels,
+				bitsPerSample: job.bitsPerSample, sampleFormat: job.sampleFormat, blocksDecoded: blocks,
+				data: data instanceof Float32Array ? data : new Float32Array(data) };
+		}
 	}
 	try {
 		const activePool = typeof Worker === 'undefined' ? null : await tiffPool(job.compression, 4, detailPool);
@@ -871,8 +885,8 @@ export async function tryParallelTiffPreview(
 		} catch { return null; }
 		if (!header) { return null; }
 		if (plan.compression === 1 && typeof wasm.decode_tiff_preview_range === 'function') {
-			const raw = nativeTiffLayout(plan, stream?.total ?? bytes.byteLength);
-			if (raw?.channels === 1) {
+			const raw = nativeTiffLayout(plan, stream?.total ?? bytes.byteLength, false, true);
+			if (raw) {
 				return await decodeRawPreview(buffer, bytes, plan, raw, header, wasm, reduction, planStart, stream, onDispatched);
 			}
 		}
@@ -900,7 +914,7 @@ function yieldToViewer(): Promise<void> {
 }
 
 /**
- * A contiguous scalar TIFF needs no worker-side decompression. Feed the Rust
+ * A contiguous uncompressed TIFF needs no worker-side decompression. Feed the Rust
  * sampler directly from the incoming buffer in small bands. This avoids
  * copying the entire file into worker messages, then into eight WASM heaps.
  */
@@ -928,7 +942,7 @@ async function decodeRawPreview(
 			const source = stream ? stream.bytes : bytes;
 			if (!source || stream?.error) { throw new Error('Raw preview source unavailable'); }
 			return source.subarray(start, end);
-		}, raw.bits);
+		}, raw.bits, raw.channels);
 	} catch (error) {
 		console.warn('[TIFF] Raw preview failed, falling back:', error);
 		return null;

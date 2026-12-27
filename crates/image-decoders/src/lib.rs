@@ -3553,7 +3553,7 @@ pub fn tiff_float_strip_plan_page(data: &[u8], page_index: u32) -> Option<TiffFl
     // retain physical strip boundaries for navigation and metadata.
     if page_index == 0
         && plan.compression == 1
-        && plan.needs_scalar_preview()
+        && plan.needs_bounded_preview()
         && tiff_page_count(data).ok() == Some(1)
     {
         plan.split_raw_preview_bands();

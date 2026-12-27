@@ -12,7 +12,7 @@ export function isPackedTiffRgb(channels: number, photo: number, format: number,
  * preview needs contiguous little-endian bands. A complete raster can also
  * assemble separate strips or padded tiles and swap byte order afterwards.
  */
-export function nativeTiffLayout(plan: any, sourceLength: number, wholeRaster = false) {
+export function nativeTiffLayout(plan: any, sourceLength: number, wholeRaster = false, rgbaPreview = false) {
 	if (!plan || plan.compression !== 1 || plan.predictor !== 1
 		|| plan.orientation !== 1 || plan.planar_configuration !== 1
 		|| (!wholeRaster && (!plan.little_endian || plan.tile_width))
@@ -21,7 +21,10 @@ export function nativeTiffLayout(plan: any, sourceLength: number, wholeRaster = 
 	const format = plan.sample_format;
 	const channels = plan.channels;
 	const photo = plan.photometric_interpretation;
-	if (!(channels === 1 && photo <= 1) && !isPackedTiffRgb(channels, photo, format, bits)) { return null; }
+	// Only the preview sampler accepts alpha here. A full-size RGBA decode
+	// also has to expose the separate data bands and their metadata.
+	const rgba = rgbaPreview && channels === 4 && photo === 2 && format === 1 && (bits === 8 || bits === 16);
+	if (!(channels === 1 && photo <= 1) && !rgba && !isPackedTiffRgb(channels, photo, format, bits)) { return null; }
 	const Carrier = format === 1 && bits === 8 ? Uint8Array
 		: format === 1 && bits === 16 ? Uint16Array
 			: format === 3 && bits === 32 ? Float32Array : null;
@@ -266,14 +269,14 @@ function compressedPreviewLayout(plan: any, start: number, end: number) {
 
 /** One eligibility check for the desktop worker and both browser hosts.
  * Only accept a single contiguous raster disjoint from the metadata.
- * `color` also accepts interleaved RGB strips, for hosts whose detail reads
+ * `color` also accepts interleaved RGB(A) strips, for hosts whose detail reads
  * handle more than one sample per pixel. */
 export function scalarPreviewLayout(plan: any, size: number, prefix: {
 	tailOffset: number; headerBytes: number; needed: number;
 }, color = false) {
 	const start = prefix.tailOffset ? prefix.headerBytes : prefix.needed;
 	const end = prefix.tailOffset || size;
-	const raw = nativeTiffLayout(plan, size);
+	const raw = nativeTiffLayout(plan, size, false, color);
 	if (!raw) { return compressedPreviewLayout(plan, start, end); }
 	if ((raw.channels !== 1 && !color) || raw.first < start || raw.first + raw.byteLength > end) { return null; }
 	const { first, width, height, bits, byteLength, channels } = raw;

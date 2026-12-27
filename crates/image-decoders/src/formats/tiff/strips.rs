@@ -101,14 +101,14 @@ impl FloatStripPlan {
         self.needs_scalar_preview() || self.needs_color_preview()
     }
 
-    /// A large raw scalar strip can be read in bands without decompressing
+    /// A large uncompressed strip can be read in bands without decompressing
     /// preceding rows. Only repartition tightly contiguous data, after
     /// validating every physical strip (including a short last one).
     pub(crate) fn split_raw_preview_bands(&mut self) {
         if self.compression != 1
             || self.predictor != 1
             || self.is_tiled()
-            || !self.needs_scalar_preview()
+            || !self.needs_bounded_preview()
             || self.orientation != 1
             || self.planar_configuration != 1
             || self.rows_per_strip == 0
@@ -119,7 +119,8 @@ impl FloatStripPlan {
         {
             return;
         }
-        let row_bytes = u64::from(self.width) * u64::from(self.bits_per_sample / 8);
+        let row_samples = u64::from(self.width) * u64::from(self.channels);
+        let row_bytes = row_samples * u64::from(self.bits_per_sample / 8);
         let first = self.offsets[0];
         let mut next = first;
         for (i, (&offset, &count)) in self.offsets.iter().zip(&self.counts).enumerate() {
@@ -132,9 +133,9 @@ impl FloatStripPlan {
             next = end;
         }
         // Power-of-two row counts keep intermediate overview levels aligned.
-        // About 1 MP per band on ordinary images, never more than 8 MP.
+        // Aim for 1 M samples per band, keeping RGB(A) pixels together.
         let mut rows = 128;
-        while rows > 1 && u64::from(rows) * u64::from(self.width) > 1_048_576 {
+        while rows > 1 && u64::from(rows) * row_samples > 1_048_576 {
             rows /= 2;
         }
         // Also coalesce tiny raw strips. Otherwise a file stored one row

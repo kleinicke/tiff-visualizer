@@ -13,6 +13,25 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Large uncompressed colour TIFFs, 27 December 2026
+
+A single 32,801 × 245 strip exceeds the 8 MP block limit even though a
+band of rows is easy to sample. With `df1380fa`, the four RGB and RGBA
+8/16-bit fixtures had no overview. A validated, contiguous, single-page
+raster now has bounded working bands, while the metadata still reports the
+physical strip. The browser test checks all four original channels as the
+detail level crosses 1/4, 1/2, 1:1 and back.
+
+To isolate the crop cost, use the same updated WebAssembly in both Node
+worker runs so both can open the image. Over 25 warm alternations, a
+6,300 × 32 crop of little-endian 16-bit RGB took 2.26 ms through the
+worker and 0.32 ms copying only the requested bytes. The equivalent 8-bit
+RGB crop went from 1.17 to 0.12 ms. Big-endian 16-bit samples keep their
+worker conversion. Warm overview times differed by less than 0.3 ms.
+The direct sampler avoids a worker pool startup and also accepts RGBA
+when the viewer reads the image in ranges. These are isolated timings.
+First paint still depends on the host and the requested display scale.
+
 ## Planning EXR blocks from the original buffer, 27 December 2026
 
 The planner in `3d4a9f7e` copied the complete file into WebAssembly to locate

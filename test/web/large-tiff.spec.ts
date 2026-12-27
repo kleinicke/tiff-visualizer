@@ -288,6 +288,31 @@ for (const bits of [8, 16]) {
   });
 }
 
+test('one raw RGBA strip over 8 MP keeps its detail and four original samples', async ({ page }, testInfo) => {
+  const { colorTiff } = require('../lib/color-tiff.js');
+  const { bytes, height, sample } = colorTiff({ bits: 8, channels: 4, height: 245, stripRows: 245 });
+  const path = testInfo.outputPath('single-strip.tif');
+  await writeFile(path, bytes);
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles(path);
+  const scene = page.locator('.pyramid-scene');
+  await expect(scene).toHaveAttribute('data-scene-height', String(height));
+  await expect(page.locator('[data-resolution="preview"]')).toHaveText('1/16');
+  for (const [scale, label] of [[0.19, '1/4'], [0.26, '1/2'], [0.55, '1:1'], [0.45, '1/2']] as const) {
+    await page.evaluate(value => window.postMessage({ type: 'setScale', scale: value }, '*'), scale);
+    await expect(page.locator('[data-resolution="detail"]')).toHaveText(label);
+    await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/);
+    await expect(page.locator('[data-resolution="preview"]')).toHaveCount(0);
+    await expect(scene.locator('.pyramid-tile').first()).toBeVisible();
+    const box = (await scene.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2 + scale * 20, box.y + box.height / 2 + 5);
+    await expect.poll(async () => {
+      const match = (await page.locator('#web-status-size').innerText()).match(/(\d+)x(\d+)\s+(\d+ \d+ \d+ \d+)/);
+      return !!match && match[3] === [0, 1, 2, 3].map(c => sample(Number(match[1]), Number(match[2]), c)).join(' ');
+    }).toBe(true);
+  }
+});
+
 test('recovers a failed detail canvas without a second gesture', async ({ page }) => {
   const { wideTiff } = require('../lib/wide-tiff.js');
   const { bytes } = wideTiff(8);
