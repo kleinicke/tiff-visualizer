@@ -47,6 +47,7 @@
 - Open `.geotiff` files as TIFFs in VS Code, the browser viewer and JetBrains IDEs.
 - Open JPEG 2000 files above 50 megapixels, such as satellite bands and orthophotos, several times sooner: a reduced picture first, with full detail loaded where you zoom in.
 - Read and measure pixels in JPEG and PNG pictures above 268 megapixels, such as stitched panoramas, where every value was 0.
+- Report a damaged size in a JPEG 2000 file or JPEG 2000 TIFF at once, instead of first taking up to 2.5 GB of memory for it.
 - Show map coordinates for georeferenced JPEG 2000 files, and take their pixel size for Measure and the scale bar.
 - Open JPEG XL images and JPEG XL-compressed TIFFs written by libjxl 0.12 or older that strictly conforming decoders reject, such as some lossless float32 depth maps.
 - Step through the frames of JPEG XL animations and multi-page files, and look at the depth, thermal, mask and other extra channels of a JPEG XL file with the new **Frame** and **Channel** controls.

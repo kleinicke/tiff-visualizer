@@ -85,12 +85,56 @@ fn decode_blocks(
     Ok(())
 }
 
-/// A file without image data fails here, before memory is taken for it.
+/// What fails for every block of a page fails here, before memory is taken for
+/// it: a file without image data, a codec of another module, and JPEG 2000 data
+/// smaller than the tags say.
 fn check_blocks(data: &[u8], plan: &FloatStripPlan) -> Result<(), DecodeError> {
-    match plan.blocks_in(data) {
-        Err(error) if !partial::holds_a_block(data, plan) => Err(error),
-        _ => Ok(()),
+    let blocks = match plan.blocks_in(data) {
+        Ok(blocks) => blocks,
+        Err(error) if !partial::holds_a_block(data, plan) => return Err(error),
+        Err(_) => return Ok(()),
+    };
+    if blocks.iter().all(|block| block.is_empty()) {
+        return Ok(());
     }
+    check_jpeg2000_sizes(&blocks, plan)?;
+    block_codecs::check_codec(plan.compression)
+}
+
+/// Refuse a page none of whose codestreams is as large as the tags say.
+fn check_jpeg2000_sizes(blocks: &[&[u8]], plan: &FloatStripPlan) -> Result<(), DecodeError> {
+    if !matches!(
+        block_codecs::canonical_compression(plan.compression),
+        33003 | 34712
+    ) {
+        return Ok(());
+    }
+    let tiled = plan.is_tiled();
+    let width = if tiled { plan.tile_width } else { plan.width };
+    let too_small = |index: usize, block: &[u8]| {
+        let rows = plan.rows_in(index / plan.blocks_per_unit()) as u64;
+        jpeg2000_size(block).is_some_and(|(w, h)| w < u64::from(width) || (!tiled && h < rows))
+    };
+    let mut written = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, block)| !block.is_empty());
+    if !written.all(|(index, block)| too_small(index, block)) {
+        return Ok(());
+    }
+    Err(DecodeError::new(format!(
+        "This TIFF page declares {}x{} pixels, more than its JPEG 2000 data has; the header may be damaged",
+        plan.width, plan.height
+    )))
+}
+
+/// The size a JPEG 2000 codestream declares, which starts with its SOC and SIZ
+/// markers. Read here because the core module has no JPEG 2000 decoder.
+fn jpeg2000_size(block: &[u8]) -> Option<(u64, u64)> {
+    let fields = block.strip_prefix(&[0xff, 0x4f, 0xff, 0x51])?.get(4..20)?;
+    let field = |at: usize| u32::from_be_bytes([0, 1, 2, 3].map(|i| fields[4 * at + i]));
+    let extent = |end: u32, start: u32| u64::from(end.saturating_sub(start));
+    Some((extent(field(0), field(2)), extent(field(1), field(3))))
 }
 
 /// Decode every block of a page into `out`, as little-endian samples.
