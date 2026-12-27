@@ -16,16 +16,20 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { gzipSync } = require('node:zlib');
 const root = path.join(__dirname, '..');
 const { GOLDEN_PATH, blockMeans, compare } = require('./format-matrix-common.cjs');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-/** Matrix files opened again under names that say something else, or nothing. */
+/** Matrix files opened again under names that say something else, or nothing; `.gz` names are compressed too. */
 const DISGUISED = [
 	['test-samples/png_u16_gray.png', 'scan.tif'],
 	['test-samples/scientific/synthetic-ct.dcm', '1.2.840.113619.2.55'],
 	['test-samples/scientific/synthetic-gradient.fits', 'frame.dat'],
+	['test-samples/house.tif', 'house.tif.gz'],
+	['test-samples/exr_zip_rgba_half_id.exr', 'render.exr.gz'],
+	['test-samples/npy_f32_gray.npy', 'depth.npy.gz'],
 ];
 
 // Called inside a real VS Code extension host by @vscode/test-electron.
@@ -42,7 +46,8 @@ exports.run = async () => {
 	for (const [file, name] of DISGUISED) {
 		if (!files.includes(file)) { assert.ok(filter, `${file} is not in the format matrix`); continue; }
 		const location = path.join(disguises, name);
-		fs.copyFileSync(path.join(root, file), location);
+		if (name.endsWith('.gz')) { fs.writeFileSync(location, gzipSync(fs.readFileSync(path.join(root, file)))); }
+		else { fs.copyFileSync(path.join(root, file), location); }
 		cases.push({ file, label: `${file} named ${name}`, location });
 	}
 	for (const { file, label, location } of cases) {

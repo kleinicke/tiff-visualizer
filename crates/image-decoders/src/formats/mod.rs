@@ -30,6 +30,8 @@ pub(crate) mod hdr;
 // Needed by both the TIFF strip decoders and the microscopy formats, with no
 // feature implying both; ungated so there is exactly one implementation.
 pub(crate) mod external_codec;
+#[cfg(any(feature = "fits", feature = "npy"))]
+pub(crate) mod gzip;
 pub(crate) mod half;
 #[cfg(feature = "heif")]
 pub(crate) mod heif;
@@ -89,8 +91,6 @@ pub(crate) mod nd2;
 pub(crate) mod netcdf;
 #[cfg(feature = "netpbm")]
 pub(crate) mod netpbm;
-#[cfg(any(feature = "fits", feature = "npy"))]
-pub(crate) mod gzip;
 #[cfg(feature = "npy")]
 pub(crate) mod nifti;
 #[cfg(feature = "npy")]

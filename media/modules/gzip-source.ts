@@ -19,7 +19,7 @@ export class GzipSources {
 
 	/** The URL to read an image from: `src`, or the file inside when `resourceUri` names a compressed one. */
 	async forImage(src: string, resourceUri: string, signal?: AbortSignal): Promise<string> {
-		if (!opensUnwrapped(resourceUri) || [...this.opened.values()].includes(src)) { return src; }
+		if (!opensUnwrapped(resourceUri)) { return src; }
 		const url = this.opened.get(src) ?? await this.unpack(src, signal);
 		this.opened.delete(src);
 		this.opened.set(src, url);
@@ -29,6 +29,13 @@ export class GzipSources {
 			URL.revokeObjectURL(oldUrl);
 		}
 		return url;
+	}
+
+	/** Read `src` again next time: the file has changed. */
+	forget(src: string): void {
+		const url = this.opened.get(src);
+		if (url) { URL.revokeObjectURL(url); }
+		this.opened.delete(src);
 	}
 
 	/** The URL of the file inside `src`, which the caller revokes. */

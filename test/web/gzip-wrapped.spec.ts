@@ -12,7 +12,7 @@ const packed = (name: string, bytes: Buffer) => ({ name, mimeType: 'application/
 async function picture(page: Page) {
   const { width, height, channels } = await automation(page, 'inspect');
   const { rows } = await automation(page, 'region', { x: 0, y: 0, width, height });
-  return { width, height, channels, rows: rows.map(({ roiId, ...row }: Record<string, unknown>) => row) };
+  return { width, height, channels, rows: rows.map(({ roiId, fileName, ...row }: Record<string, unknown>) => row) };
 }
 
 async function openBytes(page: Page, name: string, bytes: Buffer) {

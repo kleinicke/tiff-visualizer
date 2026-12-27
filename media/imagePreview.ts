@@ -266,6 +266,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const decodeWorkerClient = new DecodeWorkerClient();
 	let gzipSources: Promise<GzipSources> | undefined;
 	const unpackedSources = () => gzipSources ??= import('./modules/gzip-source.js').then(({ GzipSources }) => new GzipSources(decodeWorkerClient));
+	let unpackedImage: { src?: string, url: string } | undefined;
+	/** Where the open image's bytes are read from: for a gzip-compressed one, the file inside. */
+	const imageSource = (): string => {
+		const { src = '' } = settingsManager.settings;
+		return unpackedImage?.src === src ? unpackedImage.url : src;
+	};
 	const pngDecodeWorkerClient = new DecodeWorkerClient('pngDecodeWorker.bundle.js');
 	const layeredDecodeWorkerClient = new DecodeWorkerClient('layeredDecodeWorker.bundle.js', false);
 	const fastRawWorkerClient = new FastRawWorkerClient(decodeWorkerClient);
@@ -515,7 +521,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 */
 	async function loadOmeChannelPlanes(channelCount: number, generation: number): Promise<void> {
 		const ome = tiffProcessor.omeMetadata;
-		const src = settingsManager.settings.src || '';
+		const src = imageSource();
 		if (!ome || !src) { return; }
 
 		const current = omeIfdToCoordinates(ome, tiffProcessor.pageIndex);
@@ -2236,6 +2242,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 		// Load image based on file extension
 		const reloadSrc = settings.src ?? '';
+		void gzipSources?.then(sources => sources.forget(reloadSrc));
 		beginDirectLoadTrace('reload', resourceUri);
 		loadImageByType(reloadSrc, resourceUri, navigation.generation, settings.formatHint);
 	}
@@ -2577,7 +2584,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** Replace a decoder's message when the file's first bytes explain the failure better. */
 	async function explainUnreadableFile(errorEl: Element, generation: number): Promise<void> {
-		const { src, resourceUri } = settingsManager.settings;
+		const { resourceUri } = settingsManager.settings;
+		const src = imageSource();
 		if (loadingSourceBytes === 0 || !src || !resourceUri) { return; }
 		try {
 			const [{ readFileStart }, { describeUnreadableFile }] = await Promise.all([
@@ -7565,7 +7573,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (target < 0 || target >= total) { return; }
 		if (target === tiffProcessor.pageIndex) { return; }
 
-		const src = settingsManager.settings.src || '';
+		const src = imageSource();
 		if (!src) { return; }
 		const gen = navigation.changeLevel();
 		resetVisibleTiming();
@@ -7915,8 +7923,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				return;
 			}
 			if (gen !== navigation.generation) { return; }
-			// Pages, channels and levels are read from the file inside too.
-			settingsManager.settings.src = uri;
+			unpackedImage = { src: settingsManager.settings.src, url: uri };
 		}
 		const lower = unwrappedPath(resourceUri).toLowerCase();
 		const format = resolveFormat(resourceUri, formatHint);
