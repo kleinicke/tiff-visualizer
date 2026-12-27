@@ -24,7 +24,7 @@ Both browser websites returned HTTP 200. This check verified public availability
 Local findings:
 
 - The image extension has both Node and browser entry points. Its standalone host is `web/browser-host.ts`; decoding is already in the plain Rust `scientific-image-decoders` crate with WASM adapters.
-- The 3D project already separates its shared engine in `engine/` from the VS Code host. Its manifest has no browser entry point, and its provider imports Node `fs` and `path`. A standalone browser engine does not automatically make the extension a VS Code web extension.
+- The 3D project separates its shared engine in `engine/` from the VS Code host. Since October 2026 it also has a browser entry point (`out/web/extension.js`) that reads files through `workspace.fs`; dataset downloads and the archive station pipeline stay desktop-only (see its `docs/web-extension.md`).
 - Both root package manifests lack a homepage field; both public GitHub repository homepage fields are empty.
 - The image website has description, canonical and social metadata, but no linked app manifest. The 3D website has an app manifest, but its inspected HTML lacks a search description and social preview metadata.
 - The 3D app manifest does not register file handlers. No service-worker registration was found in the inspected host sources. Verify offline behavior before advertising either edition as offline-capable.
@@ -38,7 +38,7 @@ Local findings:
 | --- | --- | --- | --- |
 | Cursor, Windsurf, Positron, VSCodium | Existing Open VSX releases are the distribution foundation. Test file opening, commands, export, workers and large-file behavior in each; add specific install instructions. | 2–5 days for an initial compatibility campaign | Immediate |
 | Theia, code-server and institutional remote workspaces | Use existing VSIX/Open VSX distribution. Test remote URIs, file reads and saves, companion files and host-version compatibility. Offer reproducible workspace setup examples. | 2–5 days initially; fixes vary | High |
-| vscode.dev, github.dev, GitLab Web IDE | Validate the image web extension. Add a browser host to the 3D extension, replace Node-only filesystem assumptions and bundle browser dependencies. Test virtual workspaces and binary-file limits. | Image 1–3 days; 3D 1–3 weeks | High |
+| vscode.dev, github.dev, GitLab Web IDE | Validate the image web extension. The 3D extension already ships a browser host; keep its virtual-workspace checks current and decide whether dataset downloads or the station pipeline need a browser path. Test virtual workspaces and binary-file limits. | Image 1–3 days; 3D days | High |
 | Installable web apps | Add/complete manifests, icons, offline asset caching, update behavior and supported file handlers; retain ordinary file picking everywhere. Cache lazy WASM modules deliberately. | 3–7 days for both, plus device QA | High |
 | Hugging Face Spaces | Publish purpose-built static demos of depth inspection and Gaussian-splat/point-cloud inspection using the existing builds. Link back to canonical product pages. | 1–3 days | High experiment |
 | Python and notebook outputs | Package a small Python API and an anywidget-based view with bundled JS/WASM. Start with NumPy images and XYZ/RGB arrays. Distribute on PyPI; consider conda-forge once stable. | 1–3 weeks for a focused beta | Highest-value new integration hypothesis |
