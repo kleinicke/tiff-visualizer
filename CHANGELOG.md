@@ -2,6 +2,23 @@
 
 ## 1.12.0
 
+### What works differently now
+
+- **Keys on a Mac:** `Cmd+H` and `Cmd+M` hide and minimize the window again. Press `G` for the histogram and `I` for the metadata; both keys work on Windows and Linux too, beside `Ctrl+H` and `Ctrl+M`. `?` lists all keys.
+- **Explorer menu:** the right-click entries are in a **Visualizer** submenu, shared with the 3D Visualizer.
+- **Color EXR, HDR and color PFM** open as linear light with a gamma of 2.2, so that one very bright pixel no longer turns a render black. Choose the automatic range in the status bar for the old view of an EXR.
+- **Gray float TIFF and PFM**, such as depth or elevation, open on their own minimum and maximum instead of 0 to 1.
+- **FITS** images open on the zscale range astronomers use, instead of minimum to maximum.
+- **DICOM** images open with the window stored in the file, such as "Soft tissue 40/400". Color DICOM opens in its recorded colors.
+- **NetCDF** maps open with north at the top. Turn off **North Up** in the right-click menu, or the setting `tiffVisualizer.netcdfNorthUp`, for the stored order.
+- **NIfTI** volumes open on the middle slice instead of the first.
+- **CZI, ND2, LIF, JPEG XR and JPEG 2000** pictures with 8 bits per color open in their stored colors instead of stretched.
+- **ImageJ TIFFs** open with the range they were saved with, and pixels outside a GeoTIFF's mask are hidden.
+
+The stored values, the pixel readout and measurements do not depend on these defaults.
+
+### All changes
+
 - Keep more large images open in VS Code before memory runs out. An image tab in the background gives its graphics memory back after 10 seconds, and an open image no longer keeps its whole file, or a second copy of the picture, beside its values.
 - Fix image tabs that stayed blank after many others were opened, or after the graphics driver restarted. They are drawn again when shown.
 - See HDR PNG and 10-bit AVIF pictures (PQ and HLG) by the light they stand for: **Interpret as Light (HDR)** in the right-click menu, off by default. Exposure then works on real light, and the pixel readout adds the brightness in nits beside the stored values.
@@ -94,7 +111,6 @@
 - Decode JPEG XL faster and with far less memory for 8- and 16-bit pictures. TIFF and DICOM files with JPEG XL inside no longer freeze the viewer while they decode.
 - Open more JPEG XL-compressed TIFFs: extra bands, half floats, 9 to 15 bits, and files whose opaque alpha channel the encoder left out.
 - Add optional barcode and QR code scanning with Tapirscan. Turn on **Scan Barcodes** in the image's right-click menu to scan every image you view; each code shows its type and text on the image, ready to select or copy.
-- Group the Explorer right-click entries in a **Visualizer** submenu, shared with the 3D Visualizer.
 - Show the stored values in 8- and 16-bit `WhiteIsZero` TIFFs and invert only what is painted. Compressed and tiled files used to report inverted values, and uncompressed ones were not painted inverted.
 - Step through the planes of FITS cubes, compressed TIFF stacks and NetCDF-4 files several times faster and with less memory, and open integer FITS images about twice as fast. NetCDF-4 variables too large to load whole now open too.
 - Keep the viewer responsive while files in JPEG 2000, JPEG-LS, JPEG XR, LERC, LZMA or NetCDF-4 decode, and step through NetCDF-4 files without reading them again.
