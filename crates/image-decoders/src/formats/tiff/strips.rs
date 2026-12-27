@@ -536,11 +536,9 @@ fn decode_deep_jpeg_block(
     let (width, rows) = info.jpeg_extent.unwrap_or((from_width, from_rows));
     // Samples per row, from the packed row the tags ask for.
     let row_bytes = expected_len / rows.max(1);
-    let row = if width == 0 {
-        0
-    } else {
-        row_bytes * 8 / bits / width * width
-    };
+    let row = (row_bytes * 8 / bits)
+        .checked_div(width)
+        .map_or(0, |channels| channels * width);
     let from_row = from_width * components;
     let same_shape = row == width * components && from_width >= width && from_rows >= rows;
     // DNG codes a mosaic as two or four components of a narrower image: the
