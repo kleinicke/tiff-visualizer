@@ -26,6 +26,7 @@ test('a hidden image gives its WebGL context back and is drawn again when shown'
 
   await setVisible(page, false);
   await expect.poll(() => contextState(page), { timeout: 20_000 }).toBe('lost');
+  await expect(page.locator('html')).toHaveAttribute('data-canvas-release', 'released');
   // A settings change waits for the image to be shown.
   await page.evaluate(() => window.postMessage({ type: 'updateSettings', settings: {} }, window.origin));
   await page.waitForTimeout(200);
