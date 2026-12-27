@@ -1,6 +1,6 @@
 //! Pages built in memory, for the combinations no sample file covers.
 
-use super::decode_tiff_impl;
+use super::{decode_tiff_impl, TiffFile};
 use std::io::Write;
 
 /// A one-page TIFF whose values are given as numbers.
@@ -266,7 +266,7 @@ fn unusual_pages_are_refused_by_name() {
     assert!(error(|file| file.set(259, 3, &[34661])).contains("JBIG"));
     assert!(error(|file| file.set(339, 3, &[6])).contains("complex"));
     assert!(error(|file| file.set(273, 4, &[8])).contains("lists only 1"));
-    assert!(error(|file| file.set(273, 4, &[8, 9_999_999])).contains("out of bounds"));
+    assert!(error(|file| file.set(273, 4, &[9_999_998, 9_999_999])).contains("out of bounds"));
 }
 
 /// `YCbCrSubSampling` defaults to 2x2, and the coefficients can differ.
@@ -351,4 +351,147 @@ fn damaged_old_style_jpeg_pages_do_not_crash() {
             let _ = decode_tiff_impl(&whole[..at], false, 0);
         }
     }
+}
+
+/// Rows of a gray 16-bit page of `HEIGHT` rows, in strips of three rows.
+fn damaged_strips(compression: u64, damage: impl FnOnce(&mut Page)) -> (Page, Vec<Vec<u64>>) {
+    let rows: Vec<Vec<u64>> = (0..HEIGHT as u64)
+        .map(|y| (0..WIDTH as u64).map(|x| 500 + y * 100 + x * x).collect())
+        .collect();
+    let mut page = page(true, (WIDTH as u64, HEIGHT as u64), 1, 16);
+    page.set(278, 3, &[3]);
+    page.set(259, 3, &[compression]);
+    page.blocks = (rows.chunks(3))
+        .map(|rows| pack(rows, 16, true))
+        .map(|bytes| {
+            if compression == 8 {
+                deflate(&bytes)
+            } else {
+                bytes
+            }
+        })
+        .collect();
+    damage(&mut page);
+    (page, rows)
+}
+
+fn check_rows(result: &crate::TiffResult, rows: &[Vec<u64>], read: impl Fn(usize) -> bool) {
+    let values = result.data.as_chunks::<2>().0;
+    let mut range = (f64::INFINITY, f64::NEG_INFINITY);
+    for (y, row) in rows.iter().enumerate() {
+        for (x, &expected) in row.iter().enumerate() {
+            let value = u16::from_le_bytes(values[y * WIDTH + x]);
+            let expected = if read(y) { expected } else { 0 };
+            assert_eq!(u64::from(value), expected, "row {y}, column {x}");
+            if read(y) {
+                range = (range.0.min(expected as f64), range.1.max(expected as f64));
+            }
+        }
+    }
+    assert_eq!((result.min_value, result.max_value), range);
+}
+
+/// A damaged strip is left empty and named; the others keep their samples.
+#[test]
+fn a_damaged_strip_leaves_the_rest_of_the_page() {
+    let (page, rows) = damaged_strips(8, |page| {
+        let middle = page.blocks[1].len() / 2;
+        page.blocks[1].truncate(middle);
+    });
+    let result = decode_tiff_impl(&page.bytes(273, 279), false, 0).unwrap();
+    assert_eq!(
+        result.incomplete_json(),
+        r#"{"present":8,"total":11,"unit":"rows"}"#
+    );
+    check_rows(&result, &rows, |y| !(3..6).contains(&y));
+
+    let (page, rows) = damaged_strips(8, |_| {});
+    let result = decode_tiff_impl(&page.bytes(273, 279), true, 0).unwrap();
+    assert_eq!(result.incomplete_json(), "");
+    check_rows(&result, &rows, |_| true);
+
+    let (page, _) = damaged_strips(8, |page| {
+        page.blocks.iter_mut().for_each(|block| block.fill(0xff));
+    });
+    assert!(decode_tiff_impl(&page.bytes(273, 279), false, 0).is_err());
+}
+
+/// A file cut inside a strip keeps the complete rows before the cut.
+#[test]
+fn a_cut_file_keeps_the_rows_before_the_cut() {
+    for compression in [1, 8] {
+        let (page, rows) = damaged_strips(compression, |_| {});
+        let last_strip = page.blocks[3].clone();
+        let mut bytes = page.bytes(273, 279);
+        // The directory stands behind the image: move the last strip's offset
+        // to the end of the file instead, where only a part of it fits.
+        let file = TiffFile::open(&bytes).unwrap();
+        let directory = file.page(0).unwrap();
+        let last = directory.uints(273).unwrap()[3];
+        let at = bytes
+            .windows(4)
+            .rposition(|four| four == (last as u32).to_le_bytes())
+            .unwrap();
+        let end = bytes.len() as u32;
+        bytes[at..at + 4].copy_from_slice(&end.to_le_bytes());
+        let held = if compression == 1 {
+            WIDTH * 2 + 5
+        } else {
+            last_strip.len() * 7 / 10
+        };
+        bytes.extend_from_slice(&last_strip[..held]);
+        let result = decode_tiff_impl(&bytes, false, 0).unwrap();
+        // The last strip has two rows.
+        assert_eq!(
+            result.incomplete_json(),
+            r#"{"present":10,"total":11,"unit":"rows"}"#,
+            "compression {compression}"
+        );
+        check_rows(&result, &rows, |y| y < 10);
+    }
+}
+
+/// Missing tiles of a float page are NaN and do not count for the range.
+#[test]
+fn a_damaged_tile_is_empty_in_its_own_place() {
+    let mut page = page(true, (24, 24), 1, 32);
+    page.set(339, 3, &[3]);
+    page.set(322, 3, &[16]);
+    page.set(323, 3, &[16]);
+    page.set(259, 3, &[8]);
+    page.blocks = (0..4u8)
+        .map(|tile| deflate(&f32::from(tile + 1).to_le_bytes().repeat(256)))
+        .collect();
+    page.blocks[1].truncate(4);
+    let result = decode_tiff_impl(&page.bytes(324, 325), false, 0).unwrap();
+    assert_eq!(
+        result.incomplete_json(),
+        r#"{"present":3,"total":4,"unit":"tiles"}"#
+    );
+    assert_eq!((result.min_value, result.max_value), (1.0, 4.0));
+    for (index, value) in result.data_f32.iter().enumerate() {
+        let (x, y) = (index % 24, index / 24);
+        match (x / 16, y / 16) {
+            (1, 0) => assert!(value.is_nan(), "{x}, {y}"),
+            (column, row) => assert_eq!(*value, (row * 2 + column + 1) as f32, "{x}, {y}"),
+        }
+    }
+}
+
+/// Deflate blocks that a writer wrapped as gzip files.
+#[test]
+fn gzip_blocks_open_like_zlib_blocks() {
+    let whole: Vec<u8> = (0..16).collect();
+    let decoded = gray8(|file| {
+        file.set(259, 3, &[8]);
+        file.blocks = (whole.chunks(8))
+            .map(|rows| {
+                let mut encoder =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                encoder.write_all(rows).unwrap();
+                encoder.finish().unwrap()
+            })
+            .collect();
+    });
+    assert_eq!(decoded.unwrap(), whole);
 }

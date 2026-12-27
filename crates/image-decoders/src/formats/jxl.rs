@@ -937,6 +937,13 @@ fn describe(about: &Description) -> Vec<(String, JsonValue)> {
         fields.push(("selectors", JsonValue::Arr(selectors)));
         fields.push(("selectedIndices", JsonValue::Obj(selected)));
     }
+    #[cfg(feature = "tiff")]
+    if let Some(tags) = boxes
+        .exif()
+        .and_then(|exif| super::json_value::parse(&crate::extract_exif_tags(&exif)).ok())
+    {
+        fields.push(("tags", tags));
+    }
     let warning = if about.cut {
         Some("parts of the picture are missing or less sharp than they should be")
     } else if !about.all_frames {
@@ -1136,6 +1143,15 @@ mod tests {
         assert_eq!(image.display_profile.get(36..40), Some(&b"acsp"[..]));
         let image = shown(sample_file!("extra_channels.jxl"), "{}");
         assert!(image.display_profile.is_empty());
+    }
+
+    #[cfg(feature = "tiff")]
+    #[test]
+    fn lists_the_exif_tags_of_plain_and_compressed_boxes() {
+        for file in [sample_file!("exif.jxl"), sample_file!("exif_brob.jxl")] {
+            let described = described(&shown(file, "{}"));
+            assert!(described.contains(r#""tags":[{"#), "{described}");
+        }
     }
 
     #[test]

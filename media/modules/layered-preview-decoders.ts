@@ -3,8 +3,8 @@ import { decodeLayerPixels, getLayerMaskImageData, getLayerRealMaskImageData, in
 import { Inflate } from 'pako';
 import UPNG from 'upng-js';
 import type { DecodedLayeredPreview, LayeredRasterAsset, LayerNodeKind, LayerNodeSummary, LayeredDocumentSummary, LayeredPixelArray } from './layered-document.js';
-import { blendModeStandIn, drawsBlendModeExactly, importedBlendMode } from './document-blend-modes.js';
-import { composite as compositeLayers, type Layer, type LayerAdjustment } from './layer-compositor.js';
+import { blendModeStandIn, drawsBlendModeExactly, gimpBlendMode, gimpCompositing, importedBlendMode } from './document-blend-modes.js';
+import { composite as compositeLayers, type Layer, type LayerAdjustment, type LayerCompositing } from './layer-compositor.js';
 import { decodeKritaPaintDevice, fillWithPixel, KRITA_MASK, kritaColorSpaceLoss, kritaPixel } from './krita-paint-device.js';
 import { paintPsdFill, psdFillColor, rasterizeVectorMask, vectorMaskBounds } from './psd-fills.js';
 import { releaseBuffer } from './release-buffer.js';
@@ -1840,6 +1840,11 @@ interface XcfProperties {
 	itemPath?: number[];
 	colormap?: Uint8Array;
 	iccProfile?: Uint8Array;
+	/** PROP_COMPOSITE_MODE: 1 union, 2 clip to backdrop, 3 clip to layer, 4 intersection. */
+	compositeMode?: number;
+	/** GimpLayerColorSpace: 1 linear, 2 as stored, 3 Lab. */
+	compositeSpace?: number;
+	blendSpace?: number;
 	/** PROP_APPLY_MASK: whether the layer mask takes effect. */
 	applyMask?: boolean;
 }
@@ -1867,6 +1872,9 @@ function readXcfProperties(reader: XcfReader, start: number): XcfProperties {
 		else if (type === 7 && length >= 4) { out.mode = reader.u32(offset); }
 		else if (type === 29) { out.group = true; }
 		else if (type === 11 && length >= 4) { out.applyMask = reader.u32(offset) !== 0; }
+		else if (type === 35 && length >= 4) { out.compositeMode = reader.i32(offset); }
+		else if (type === 36 && length >= 4) { out.compositeSpace = reader.i32(offset); }
+		else if (type === 37 && length >= 4) { out.blendSpace = reader.i32(offset); }
 		else if (type === 30 && length % 4 === 0) {
 			out.itemPath = [];
 			for (let i = 0; i < length; i += 4) { out.itemPath.push(reader.u32(offset + i)); }
@@ -2101,6 +2109,7 @@ function compositorStack(bottomToTop: LayeredRasterAsset[]): Layer[] {
 		visible: asset.visible,
 		blendMode: importedBlendMode(asset.blendMode),
 		sourceBlendMode: asset.blendMode,
+		compositing: asset.compositing,
 		kind: asset.kind,
 		adjustment: asset.adjustment,
 		parentId: asset.parentId,
@@ -2135,22 +2144,17 @@ function rasterAssetCount(assets: LayeredRasterAsset[] | undefined): number {
 	return assets?.filter(asset => asset.kind !== 'group' && !!asset.data).length ?? 0;
 }
 
-/**
- * GIMP 2.10+ layer modes with a blend this compositor has. GIMP composites them
- * in linear light (and blends most of them perceptually), so only Normal over
- * hard-edged, fully opaque pixels is exact; the rest are close approximations.
- */
-const XCF_LINEAR_MODES: Record<number, string> = { 23: 'overlay', 28: 'normal', 30: 'multiply', 31: 'screen', 32: 'difference', 35: 'darken', 36: 'lighten', 52: 'exclusion', 33: 'gimp-33', 34: 'gimp-34', 41: 'gimp-41' };
-
-function hasOnlyHardAlpha(rgba: Uint8Array): boolean {
-	for (let i = 3; i < rgba.length; i += 4) { if (rgba[i] !== 0 && rgba[i] !== 255) { return false; } }
-	return true;
-}
-
-function xcfBlendMode(mode: number): string {
-	// 61 is GimpLayerMode PASS_THROUGH, the default for new groups since GIMP 2.10.
-	const legacy: Record<number, string> = { 0: 'normal', 3: 'multiply', 4: 'screen', 5: 'overlay', 6: 'difference', 9: 'darken', 10: 'lighten', 61: PASS_THROUGH };
-	return legacy[mode] || XCF_LINEAR_MODES[mode] || `gimp-${mode}`;
+/** The layer's own composite settings, where GIMP lets it have some; a negative one repeats the mode's default. */
+function xcfCompositing(mode: number, props: XcfProperties): LayerCompositing | undefined {
+	const defaults = gimpCompositing(mode);
+	if (mode < 23 || !defaults) { return defaults; }
+	const space = Math.abs(props.compositeSpace ?? 0), blendSpace = Math.abs(props.blendSpace ?? 0), region = Math.abs(props.compositeMode ?? 0);
+	return {
+		...defaults,
+		linearMix: space ? space !== 2 : defaults.linearMix,
+		linearBlend: blendSpace ? blendSpace !== 2 : defaults.linearBlend,
+		keepsAlpha: region ? region === 2 : defaults.keepsAlpha,
+	};
 }
 
 type CompositeLayers = typeof compositeLayers;
@@ -2333,7 +2337,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		layerPointers.push(pointer);
 	}
 	// Skip the channel pointer list for this first raster-preview implementation.
-	const layers: { node: LayerNodeSummary; pixels?: Uint8Array; mask?: Uint8Array; effects: XcfEffect[]; type: number; opacity: number; x: number; y: number; width: number; height: number; mode: number; parentId?: string; groupPath: string[]; groupIds: string[] }[] = [];
+	const layers: { node: LayerNodeSummary; pixels?: Uint8Array; mask?: Uint8Array; effects: XcfEffect[]; type: number; opacity: number; x: number; y: number; width: number; height: number; mode: number; compositing?: LayerCompositing; parentId?: string; groupPath: string[]; groupIds: string[] }[] = [];
 	const warnings: string[] = [...precisionWarning];
 	// Newer versions only add properties, which carry their length, and
 	// pointers after the ones read here.
@@ -2368,7 +2372,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		const itemPath = props.itemPath || [topLevelCount++];
 		const parentPath = itemPath.slice(0, -1).join('/');
 		const parent = groupsByPath.get(parentPath);
-		const blendMode = xcfBlendMode(mode);
+		const blendMode = gimpBlendMode(mode);
 		const node: LayerNodeSummary = {
 			id: `xcf-layer-${index}`, name: name.value || `Layer ${index + 1}`,
 			kind: props.group ? 'group' : 'raster', support: props.group || drawsBlendModeExactly(blendMode) ? 'native' : 'approximate',
@@ -2391,21 +2395,18 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 			}
 		}
 		if (!displayBytes && !props.group && pixels) { node.support = 'approximate'; }
-		if (mode === 5 && !props.group) {
+		if (mode !== 61 && Math.abs(props.compositeMode ?? 0) > 2) {
 			node.support = 'approximate';
-			warnings.push(`Layer “${node.name}” uses GIMP's legacy Overlay, which GIMP renders as soft light; it is approximated as Overlay`);
+			warnings.push(`${props.group ? 'Group' : 'Layer'} “${node.name}” hides what lies outside it below (“${Math.abs(props.compositeMode!) === 3 ? 'Clip to layer' : 'Intersection'}”), which is not drawn`);
 		}
-		const linearMode = !props.group && XCF_LINEAR_MODES[mode] !== undefined;
-		if (linearMode && !(mode === 28 && (props.opacity ?? 1) >= 1 && (!pixels || hasOnlyHardAlpha(pixels)))) {
+		if (Math.abs(props.blendSpace ?? 0) === 3 && (mode < 24 || mode > 27)) {
 			node.support = 'approximate';
-			warnings.push(`Layer “${node.name}” uses GIMP's linear-light ${blendModeStandIn(blendMode)} mode, composited here in perceptual sRGB`);
+			warnings.push(`${props.group ? 'Group' : 'Layer'} “${node.name}” blends in Lab, which is approximated in linear light`);
 		}
 		if (!drawsBlendModeExactly(blendMode) && !props.group) { warnings.push(`Layer “${node.name}” blend mode ${mode} is approximated as ${blendModeStandIn(blendMode)}`); }
-		else if (mode !== 0 && !props.group && !linearMode) { warnings.push(`Layer “${node.name}” uses ${blendModeStandIn(blendMode)}; the quick preview is flattened normally, while Layers View preserves the blend mode`); }
 		if (props.group && blendMode !== PASS_THROUGH) { warnings.push(`Group “${node.name}” is composited as an isolated editable surface after opening Layers View`); }
-		// A group's own mode blends its isolated result like a layer's would:
-		// unknown modes fall back to normal and GIMP 2.10 modes run in linear light.
-		if (props.group && (!drawsBlendModeExactly(blendMode) || mode === 5 || (XCF_LINEAR_MODES[mode] !== undefined && (mode !== 28 || (props.opacity ?? 1) < 1)))) {
+		// A group's own mode blends its isolated result like a layer's would.
+		if (props.group && !drawsBlendModeExactly(blendMode)) {
 			node.support = 'approximate';
 			warnings.push(`Group “${node.name}” uses GIMP mode ${mode}, approximated here as ${blendModeStandIn(blendMode)}`);
 		}
@@ -2420,7 +2421,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		for (const effect of effects) if (!effect.adjustment) { warnings.push(`Layer effect “${effect.name}” (${effect.operation}) on “${node.name}” is not supported by the compositor`); }
 		if (!props.group && !hierarchyPointer) { warnings.push(`Layer “${node.name}” has no decodable raster payload`); }
 		const groupPath = parent?.names || [], groupIds = parent?.ids || [];
-		layers.push({ node, pixels, mask, effects, type, opacity: props.opacity ?? 1, x: props.offsetX || 0, y: props.offsetY || 0, width: layerWidth, height: layerHeight, mode, parentId: parent?.id, groupPath, groupIds });
+		layers.push({ node, pixels, mask, effects, type, compositing: xcfCompositing(mode, props), opacity: props.opacity ?? 1, x: props.offsetX || 0, y: props.offsetY || 0, width: layerWidth, height: layerHeight, mode, parentId: parent?.id, groupPath, groupIds });
 		if (props.group) { groupsByPath.set(itemPath.join('/'), { id: node.id, names: [...groupPath, node.name], ids: [...groupIds, node.id] }); }
 	}
 	// Nothing readable: the file is damaged rather than partly so.
@@ -2442,14 +2443,14 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		if (layer.node.kind === 'group') {
 			layerAssets.push({
 				nodeId: layer.node.id, name: layer.node.name, sourcePath: '', kind: 'group', parentId: layer.parentId,
-				width, height, x: 0, y: 0, opacity: layer.opacity, visible: layer.node.visible, blendMode: layer.node.blendMode || 'normal',
+				width, height, x: 0, y: 0, opacity: layer.opacity, visible: layer.node.visible, blendMode: layer.node.blendMode || 'normal', compositing: layer.compositing,
 				groupPath: layer.groupPath, groupIds: layer.groupIds, support: layer.node.support, rasterMask,
 			});
 		} else if (layer.pixels) {
 			layerAssets.push({
 				nodeId: layer.node.id, name: layer.node.name, sourcePath: `xcf-layer-${index}`, kind: 'raster', parentId: layer.parentId,
 				data: layer.pixels, width: layer.width, height: layer.height, x: layer.x, y: layer.y,
-				opacity: layer.opacity, visible: layer.node.visible, blendMode: layer.node.blendMode || 'normal',
+				opacity: layer.opacity, visible: layer.node.visible, blendMode: layer.node.blendMode || 'normal', compositing: layer.compositing,
 				groupPath: layer.groupPath, groupIds: layer.groupIds, support: layer.node.support, rasterMask,
 			});
 		}

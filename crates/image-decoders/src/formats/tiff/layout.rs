@@ -7,6 +7,7 @@ use super::codecs::CcittCoding;
 use super::directory::{self as tag, Directory};
 use super::ojpeg;
 use super::strips::FloatStripPlan;
+use crate::formats::compression::{DEFLATE_MAX_RATIO, LARGE_IMAGE_BYTES};
 use crate::DecodeError;
 
 /// The most bytes one buffer can have in 32-bit WebAssembly, where an
@@ -59,6 +60,20 @@ impl PageLayout {
         let compression = page.number(tag::COMPRESSION, 1);
         let codec = canonical_compression(compression);
 
+        // Without these the samples would be read as something else.
+        for (tag, name) in [
+            (tag::BITS_PER_SAMPLE, "BitsPerSample"),
+            (tag::SAMPLE_FORMAT, "SampleFormat"),
+        ] {
+            let lost = page
+                .entry(tag)
+                .is_some_and(|entry| page.stored(entry).is_none());
+            if lost {
+                return Err(DecodeError::new(format!(
+                    "The {name} of this TIFF page lies outside the file, which may be cut short"
+                )));
+            }
+        }
         let depths = page.uints(tag::BITS_PER_SAMPLE).unwrap_or_default();
         let bits = depths.first().copied().unwrap_or(1);
         if depths.iter().any(|&other| other != bits) {
@@ -256,6 +271,7 @@ impl PageLayout {
             codec == 1,
             |index| raw_size(((index as u64 / u64::from(across)) % u64::from(down)) as u32),
         );
+        self.check_data_size(&counts, guessed_counts, raw_size(0), blocks)?;
 
         if planes > 1 {
             // TIFF stores all blocks of each plane together. Reorder only the
@@ -308,6 +324,49 @@ impl PageLayout {
             plan,
             guessed_counts,
         })
+    }
+}
+
+impl PageLayout {
+    /// Refuse a large page whose blocks could not hold it at the best ratio of
+    /// its codec, before memory is reserved for it. Pages with blocks that were
+    /// never written, and codecs without such a limit, are left alone.
+    fn check_data_size(
+        &self,
+        counts: &[u64],
+        guessed_counts: bool,
+        block_size: Option<u64>,
+        blocks: u64,
+    ) -> Result<(), DecodeError> {
+        let ratio = match self.codec() {
+            // A 12-bit code stands for at most 3840 bytes.
+            5 => 2560,
+            8 => DEFLATE_MAX_RATIO,
+            // Two PackBits bytes repeat one 128 times. Uncompressed data gets
+            // the same room, as cut-off files are shown as far as they go.
+            1 | 32773 => 64,
+            // LZMA and Zstandard have no exact limit; real ones stay far below.
+            34925 | 50000 => 100_000,
+            _ => return Ok(()),
+        };
+        // The last strip may be shorter, which one block of slack covers.
+        let declared = block_size
+            .unwrap_or(u64::MAX)
+            .saturating_mul(blocks.saturating_sub(1).max(1));
+        let stored: u64 = counts
+            .iter()
+            .fold(0, |sum, &count| sum.saturating_add(count));
+        if guessed_counts
+            || declared <= LARGE_IMAGE_BYTES
+            || counts.contains(&0)
+            || declared / ratio <= stored
+        {
+            return Ok(());
+        }
+        Err(DecodeError::new(format!(
+            "This TIFF page declares {}x{} pixels with {} channels, far more than its {stored} bytes of data can hold; the header may be damaged",
+            self.width, self.height, self.channels
+        )))
     }
 }
 

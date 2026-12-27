@@ -21,6 +21,8 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   requestRobustRange: Empty;
   /** PNG bytes for a `systemDecodeRequest`, or why there are none; consumed by system-decode.ts. */
   systemDecodeResult: { id: string; bytes?: Uint8Array; error?: string };
+  /** The server's answer to a `remoteRangeRequest`, or why there is none; consumed by host-range.ts. */
+  remoteRangeResult: { id: string; status?: number; statusText?: string; contentRange?: string; retryAfter?: string; bytes?: Uint8Array; error?: string };
   clearImage: Empty; setScale: { scale: number | string };
   addLayerImages: { images: { src: string; resourceUri: string }[] };
   layerUrisResolved: { map: Record<string, string> };
@@ -72,6 +74,9 @@ export type ViewerToHostMessage = MessageMap<{
   'get-initial-data': Empty; ready: Empty;
   /** Decode this file with a tool of the host's operating system; sent only when it offers one. */
   systemDecodeRequest: { id: string; bytes: Uint8Array };
+  /** Read a range of an open remote image that the page itself may not; sent only when the host offers it. */
+  remoteRangeRequest: { id: string; url: string; offset: number; length: number };
+  remoteRangeCancel: { id: string };
   /** From the webview bootstrap: push the page's source from `offset` on. */
   sourceRequest: { token: string; offset: number; allowPreview?: boolean };
   rawRegionRequest: { token: string; id: number; x: number; y: number; width: number; height: number };

@@ -9,7 +9,7 @@ use super::idwt::IDWTOutput;
 use super::progression::{ProgressionData, progression_iterator};
 use super::tag_tree::TagNode;
 use super::tile::{ComponentTile, ResolutionTile, Tile};
-use super::{ComponentData, bitplane, build, ht_block_decode, idwt, mct, segment, tile};
+use super::{ComponentData, bitplane, build, ht_block_decode, idwt, mct, segment, tile, window};
 use crate::cancel::Cancel;
 use crate::error::{DecodingError, Result, TileError, ValidationError, bail};
 use crate::j2c::segment::MAX_BITPLANE_COUNT;
@@ -35,6 +35,10 @@ pub(crate) fn decode<'a>(
 
     for tile in &tiles {
         cancel.check()?;
+
+        if !window::reaches(tile, header) {
+            continue;
+        }
 
         let progression_iterator = progression_iterator(tile, header)?;
 
@@ -173,10 +177,13 @@ fn decode_tile<'a, 'b>(
         tile,
         storage,
         header.skipped_resolution_levels,
-        !tile_ctx.split.collects(),
+        !tile_ctx.split.collects() && header.size_data.region.is_none(),
         cancel,
     )?;
     segment::parse(tile, progression_iterator, header, storage, report, cancel)?;
+    if let Some(region) = header.size_data.region {
+        window::apply(region, header, storage, !tile_ctx.split.collects(), cancel)?;
+    }
 
     for (idx, component_info) in tile.component_infos.iter().enumerate() {
         cancel.check()?;
@@ -422,21 +429,25 @@ fn decode_sub_band_bitplanes(
         {
             cancel.check()?;
 
+            // With a region the sub-band is cut down to what that needs.
+            let kept = code_block.rect.intersect(sub_band.rect);
+            if kept.area() == 0 {
+                continue;
+            }
+
             report.code_blocks += 1;
             let collects = tile_ctx.split.collects();
 
-            let x_offset = code_block.rect.x0 - sub_band.rect.x0;
-            let y_offset = code_block.rect.y0 - sub_band.rect.y0;
+            let x_offset = kept.x0 - sub_band.rect.x0;
+            let y_offset = kept.y0 - sub_band.rect.y0;
+            let skipped_columns = (kept.x0 - code_block.rect.x0) as usize;
+            let skipped_rows = (kept.y0 - code_block.rect.y0) as usize;
             let placement = BlockPlacement {
                 start: y_offset as usize * sub_band.rect.width() as usize + x_offset as usize,
                 stride: sub_band.rect.width() as usize,
-                width: code_block.rect.width() as usize,
-                height: code_block.rect.height() as usize,
+                width: kept.width() as usize,
+                height: kept.height() as usize,
             };
-
-            if placement.width == 0 || placement.height == 0 {
-                continue;
-            }
 
             match tile_ctx.split.next_role() {
                 BlockRole::Skip => continue,
@@ -502,10 +513,17 @@ fn decode_sub_band_bitplanes(
             }
 
             if style.high_throughput {
-                for coefficients in tile_ctx.ht_block_decode_context.coefficient_rows() {
-                    let out_row = &mut base_store[base_idx..];
+                for coefficients in tile_ctx
+                    .ht_block_decode_context
+                    .coefficient_rows()
+                    .skip(skipped_rows)
+                    .take(placement.height)
+                {
+                    let out_row = &mut base_store[base_idx..][..placement.width];
 
-                    for (output, coefficient) in out_row.iter_mut().zip(coefficients) {
+                    for (output, coefficient) in
+                        out_row.iter_mut().zip(&coefficients[skipped_columns..])
+                    {
                         *output = ht_block_decode::reconstructed(
                             *coefficient,
                             num_bitplanes,
@@ -517,13 +535,18 @@ fn decode_sub_band_bitplanes(
                     base_idx += stride;
                 }
             } else {
-                for (coefficients, coefficient_states) in
-                    tile_ctx.bit_plane_decode_context.coefficient_rows()
+                for (coefficients, coefficient_states) in tile_ctx
+                    .bit_plane_decode_context
+                    .coefficient_rows()
+                    .skip(skipped_rows)
+                    .take(placement.height)
                 {
-                    let out_row = &mut base_store[base_idx..];
+                    let out_row = &mut base_store[base_idx..][..placement.width];
 
-                    for ((output, coefficient), coefficient_state) in
-                        out_row.iter_mut().zip(coefficients).zip(coefficient_states)
+                    for ((output, coefficient), coefficient_state) in out_row
+                        .iter_mut()
+                        .zip(&coefficients[skipped_columns..])
+                        .zip(&coefficient_states[skipped_columns..])
                     {
                         *output = coefficient.reconstructed(
                             coefficient_state,
@@ -745,6 +768,10 @@ fn finish_tile(
         tile.component_infos[0].num_resolution_levels() - 1 - header.skipped_resolution_levels,
     )
     .rect;
+    let rect = match size.region {
+        Some(region) => rect.intersect(region),
+        None => rect,
+    };
     let x = rect.x0.saturating_sub(size.image_x_offset()) as usize;
     let y = rect.y0.saturating_sub(size.image_y_offset()) as usize;
     let width = size.image_width() as usize;
@@ -792,6 +819,23 @@ fn store<'a>(
     }
 
     allocate_plane(channel_data, header)?;
+
+    if let Some(region) = header.size_data.region {
+        let stride = idwt_output.rect.width() as usize;
+        let covered = idwt_output.rect.intersect(region);
+        let columns = covered.width() as usize;
+        for y in covered.y0..covered.y1 {
+            cancel.check()?;
+
+            let from = (y - idwt_output.rect.y0) as usize * stride
+                + (covered.x0 - idwt_output.rect.x0) as usize;
+            let to = (y - region.y0) as usize * region.width() as usize
+                + (covered.x0 - region.x0) as usize;
+            channel_data.container[to..][..columns]
+                .copy_from_slice(&idwt_output.coefficients[from..][..columns]);
+        }
+        return Ok(());
+    }
 
     let (scale_x, scale_y) = (
         component_info.size_info.horizontal_resolution,

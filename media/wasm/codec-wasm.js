@@ -830,6 +830,35 @@ export class ExactRgbaComposite {
         return this;
     }
     /**
+     * `compositingFlags` for the next blended layers; without flags the tables
+     * may be empty.
+     *
+     * # Errors
+     *
+     * Fails when the flags need tables that are not there.
+     * @param {number} flags
+     * @param {Float64Array | number[]} decode
+     * @param {Float64Array | number[]} encode
+     */
+    set_compositing(flags, decode, encode) {
+        const val3 = +flags;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArrayF64ToWasm0(decode, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArrayF64ToWasm0(encode, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
+            throw e;
+        }
+        const ret = wasm.exactrgbacomposite_set_compositing(this.__wbg_ptr, val3, ptr0, len0, ptr1, len1);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * The mask for the next layer or adjustment, until `clear_mask`. Its first
      * channel counts.
      *
@@ -1627,6 +1656,65 @@ export class ImageStats {
     }
 }
 if (Symbol.dispose) ImageStats.prototype[Symbol.dispose] = ImageStats.prototype.free;
+
+/**
+ * A JPEG 2000 file kept in this module's memory while its regions are read.
+ */
+export class Jpeg2000Source {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        Jpeg2000SourceFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_jpeg2000source_free(ptr, 0);
+    }
+    /**
+     * Width, height, and how often the picture can be halved, 0 when it can
+     * only be decoded whole.
+     * @returns {Uint32Array}
+     */
+    layout() {
+        const ret = wasm.jpeg2000source_layout(this.__wbg_ptr);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @param {Uint8Array | number[]} data
+     */
+    constructor(data) {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.jpeg2000source_new(ptr0, len0);
+        this.__wbg_ptr = ret;
+        Jpeg2000SourceFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * The samples of a rectangle of the picture halved `reduction` times.
+     * @param {number} reduction
+     * @param {number} x
+     * @param {number} y
+     * @param {number} width
+     * @param {number} height
+     * @param {number | null} [view]
+     * @returns {DecodedArray}
+     */
+    region(reduction, x, y, width, height, view) {
+        const ret = wasm.jpeg2000source_region(this.__wbg_ptr, reduction, x, y, width, height, isLikeNone(view) ? Number.MAX_SAFE_INTEGER : (view) >>> 0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return DecodedArray.__wrap(ret[0]);
+    }
+}
+if (Symbol.dispose) Jpeg2000Source.prototype[Symbol.dispose] = Jpeg2000Source.prototype.free;
 
 export class JpegResult {
     static __wrap(ptr) {
@@ -3789,6 +3877,22 @@ export class TiffResult {
         return ret >>> 0;
     }
     /**
+     * See `core::TiffResult::incomplete_json`.
+     * @returns {string}
+     */
+    get incomplete_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.tiffresult_incomplete_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * @returns {number}
      */
     get max_value() {
@@ -4996,10 +5100,12 @@ export function decode_jpeg2000_fast(data, view) {
  * @param {Float32Array | number[]} coefficients
  * @param {Uint32Array | number[]} part_lengths
  * @param {number | null} [view]
+ * @param {number | null} [reduction]
  * @returns {DecodedArray}
  */
-export function decode_jpeg2000_from_parts(data, coefficients, part_lengths, view) {
+export function decode_jpeg2000_from_parts(data, coefficients, part_lengths, view, reduction) {
     const val4 = +(isLikeNone(view) ? Number.MAX_SAFE_INTEGER : (view) >>> 0);
+    const val5 = +(isLikeNone(reduction) ? 0xFFFFFF : reduction);
     let ptr0, len0, ptr1, len1, ptr2, len2;
     try {
         ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
@@ -5014,7 +5120,7 @@ export function decode_jpeg2000_from_parts(data, coefficients, part_lengths, vie
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_jpeg2000_from_parts(ptr0, len0, ptr1, len1, ptr2, len2, val4);
+    const ret = wasm.decode_jpeg2000_from_parts(ptr0, len0, ptr1, len1, ptr2, len2, val4, val5);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -6485,21 +6591,23 @@ export function heic_plan(data) {
  * @param {number} part
  * @param {number} parts
  * @param {number | null} [view]
+ * @param {number | null} [reduction]
  * @returns {Float32Array}
  */
-export function jpeg2000_code_block_part(data, part, parts, view) {
+export function jpeg2000_code_block_part(data, part, parts, view, reduction) {
     const val2 = +part;
     const val3 = +parts;
     const val4 = +(isLikeNone(view) ? Number.MAX_SAFE_INTEGER : (view) >>> 0);
+    const val5 = +(isLikeNone(reduction) ? 0xFFFFFF : reduction);
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.jpeg2000_code_block_part(ptr0, len0, val2, val3, val4);
+    const ret = wasm.jpeg2000_code_block_part(ptr0, len0, val2, val3, val4, val5);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
-    var v5 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    var v6 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-    return v5;
+    return v6;
 }
 
 /**
@@ -7266,6 +7374,9 @@ const HistogramResultFinalization = (typeof FinalizationRegistry === 'undefined'
 const ImageStatsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_imagestats_free(ptr, 1));
+const Jpeg2000SourceFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_jpeg2000source_free(ptr, 1));
 const JpegResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_jpegresult_free(ptr, 1));

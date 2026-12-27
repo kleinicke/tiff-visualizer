@@ -118,6 +118,10 @@ pub struct DecodeSettings {
     /// Takes precedence over `target_resolution`; at most as many as every
     /// component has.
     pub reduction: u8,
+    /// Decode only this rectangle, given as x, y, width and height in pixels
+    /// of the image as `reduction` leaves it. Needs components that all have
+    /// the resolution of the image.
+    pub region: Option<[u32; 4]>,
     /// Decode only these components of the codestream, in a
     /// [`ColorConversion::None`] decode. `None` decodes all of them.
     pub components: Option<core::ops::Range<u16>>,
@@ -132,6 +136,7 @@ impl Default for DecodeSettings {
             strict: false,
             target_resolution: None,
             reduction: 0,
+            region: None,
             components: None,
             cancel: None,
         }

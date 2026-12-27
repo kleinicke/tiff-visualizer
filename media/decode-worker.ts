@@ -33,12 +33,12 @@ import initJxlWasm, {
 import initCodecWasm, {
 	czi_layout as codec_czi_layout, czi_region_plan as codec_czi_region_plan, decode_czi_region as codec_decode_czi_region, decode_czi_tile as codec_decode_czi_tile,
 	decode_czi_fast as codec_decode_czi_fast, decode_dicom_fast as codec_decode_dicom_fast, decode_dicom_ranged as codec_decode_dicom_ranged,
-	decode_exr_channels as codec_decode_exr_channels, decode_jpeg2000_fast, decode_jpeg_lossless_fast, decode_jpegxr_fast,
+	decode_exr_channels as codec_decode_exr_channels, decode_jpeg2000_fast, Jpeg2000Source, decode_jpeg_lossless_fast, decode_jpegxr_fast,
 	decode_netcdf_fast as codec_decode_netcdf_fast, decode_netcdf_ranged as codec_decode_netcdf_ranged, decode_tiff as codec_decode_tiff,
 	decode_tiff_page as codec_decode_tiff_page, decode_tiff_preview as codec_decode_tiff_preview,
 	tiff_page_count as codec_tiff_page_count, tiff_preview_reduction as codec_tiff_preview_reduction,
 } from './wasm/codec-wasm.js';
-import { takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeCodedJpegWithWasm, decodeJpeg2000WithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm, decodeCziTileWithWasm } from './modules/wasm-decoders.js';
+import { takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeCodedJpegWithWasm, decodeJpeg2000WithWasm, decodeJpeg2000RegionWithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm, decodeCziTileWithWasm } from './modules/wasm-decoders.js';
 import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTiffPlan } from './modules/tiff-parallel-policy.js';
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
 import { inspectTiffRoot } from './modules/scene/tiff-subifd.js';
@@ -339,6 +339,7 @@ function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLeve
 		directDecode: result.direct_decode,
 		data,
 		...(exactData ? { exactData } : {}),
+		...(result.incomplete_json ? { incomplete: JSON.parse(result.incomplete_json) } : {}),
 		rasters,
 		min: result.min_value,
 		max: result.max_value,
@@ -799,6 +800,13 @@ function isHdf5(source: ArrayBuffer): boolean {
 	return source.byteLength >= 8 && new DataView(source).getUint32(0) === 0x89484446;
 }
 
+/** The layout or a region of a large JPEG 2000 (`modules/jp2-processor.ts`), whose file the codec module keeps. */
+function decodeJp2Scene(buffer: ArrayBuffer, options: Record<string, any>) {
+	if (!jp2Source) { jp2Source = { key: options.sourceCacheKey, source: new Jpeg2000Source(new Uint8Array(buffer)) }; }
+	const { source } = jp2Source;
+	return options.jp2Scene.layout ? { layout: Array.from(source.layout()) } : decodeJpeg2000RegionWithWasm(source, options);
+}
+
 async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, options: Record<string, any> = {}): Promise<any> {
 	await requireCodecWasm();
 	switch (format) {
@@ -810,7 +818,7 @@ async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, option
 		case 'netcdf-ranged': return decodeRangedWithWasm(codec_decode_netcdf_ranged, 'netcdf', buffer, options, 'worker');
 		case 'czi': return decodeCziWithWasm(codec_decode_czi_fast, buffer, options, 'worker');
 		case 'jxr': return decodeJpegxrWithWasm(decode_jpegxr_fast, buffer, 'worker');
-		case 'jp2': return decodeJpeg2000WithWasm(decode_jpeg2000_fast, buffer, 'worker', options);
+		case 'jp2': return options.jp2Scene ? decodeJp2Scene(buffer, options) : decodeJpeg2000WithWasm(decode_jpeg2000_fast, buffer, 'worker', options);
 		case 'jpeg-lossless': return decodeCodedJpegWithWasm(decode_jpeg_lossless_fast, buffer, 'worker');
 		default: throw new Error(`${format} has no codec-module decoder`);
 	}
@@ -1111,6 +1119,8 @@ function unpackBetweenRequests(dataset: { key: string }, volume: VolumeDataset):
 let sourceCache: { key: string, buffer: ArrayBuffer } | null = null;
 /** The open SDT file's last block, decompressed for the next time bin or mode. */
 let sdtViews: { key: string, decoder: SdtViews } | null = null;
+/** The large JPEG 2000 file whose regions are being read. */
+let jp2Source: { key: string, source: Jpeg2000Source } | null = null;
 let tiffRegionDecoder: { key: string, decoder: TiffRegionDecoder } | null = null;
 
 self.onmessage = async (event: MessageEvent<any>) => {
@@ -1150,11 +1160,15 @@ self.onmessage = async (event: MessageEvent<any>) => {
 			sdtViews.decoder.free();
 			sdtViews = null;
 		}
+		if (jp2Source && (!options?.jp2Scene || jp2Source.key !== cacheKey || buffer?.byteLength)) {
+			jp2Source.source.free();
+			jp2Source = null;
+		}
 		const cachedNumpy = format === 'npy' && options?.numpyDataset && numpyDataset?.key === cacheKey;
 		const cachedTiffRegion = format === 'tiff-region'
 			&& !!cacheKey
 			&& tiffRegionDecoder?.key === cacheKey;
-		if (cacheKey && format !== 'tiff-region' && !options?.numpyDataset) {
+		if (cacheKey && format !== 'tiff-region' && !options?.numpyDataset && !options?.jp2Scene) {
 			if (tiffRegionDecoder?.key !== cacheKey) {
 				tiffRegionDecoder?.decoder.free();
 				tiffRegionDecoder = null;
@@ -1170,14 +1184,14 @@ self.onmessage = async (event: MessageEvent<any>) => {
 				throw new Error('Source bytes are not cached in the decode worker');
 			}
 		} else if (cacheKey) {
-			// TIFF regions and NumPy datasets own their source in WASM. Keeping
+			// TIFF regions, NumPy datasets and JPEG 2000 scenes own their source in WASM. Keeping
 			// the transferred ArrayBuffer too would double large-file memory.
 			if (options?.numpyDataset && tiffRegionDecoder) {
 				tiffRegionDecoder.decoder.free();
 				tiffRegionDecoder = null;
 			}
 			sourceCache = null;
-			if (!source?.byteLength && !cachedTiffRegion && !cachedNumpy) {
+			if (!source?.byteLength && !cachedTiffRegion && !cachedNumpy && !jp2Source) {
 				throw new Error('Source bytes are not cached in the decode worker');
 			}
 		}
@@ -1225,6 +1239,8 @@ self.onmessage = async (event: MessageEvent<any>) => {
 			numpyDataset = null;
 			sdtViews?.decoder.free();
 			sdtViews = null;
+			jp2Source?.source.free();
+			jp2Source = null;
 			sourceCache = null;
 			if (tiffRegionDecoder?.key === cacheKey) {
 				tiffRegionDecoder.decoder.free();

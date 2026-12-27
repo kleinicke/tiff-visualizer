@@ -32,6 +32,26 @@ for (const [name, label] of [['checkpoint.pt', 'PyTorch'], ['tensors.safetensors
   });
 }
 
+test('MATLAB variables show rows and columns the right way round', async ({ page }) => {
+  const problems = await open(page, 'variables.mat', sample('variables.mat'));
+  const values = JSON.parse(sample('expected-mat.json').toString())['variables.mat'];
+  await expect(page.locator('.dataset-title-label')).toHaveText('MATLAB');
+  // 5 rows x 7 columns.
+  expect(await pixel(page, 6, 1)).toEqual([values.depth.values[13]]);
+  const choose = async (name: string) => {
+    const option = select(page, 'Array').locator('option', { hasText: new RegExp(`^${name} `) });
+    await select(page, 'Array').selectOption((await option.getAttribute('value'))!);
+  };
+  await choose('image');
+  await expect.poll(() => pixel(page, 6, 1)).toEqual([0, 1, 2].map(c => values.image.values[c * 35 + 13]));
+  await choose('stack');
+  await page.locator('.dataset-overlay [data-axis="Axis 4"] input[type=range]').fill('3');
+  await expect.poll(() => pixel(page, 6, 1)).toEqual([values.stack.values[(3 * 2 + 0) * 35 + 13]]);
+  await choose('camera.K');
+  await expect.poll(() => pixel(page, 2, 1)).toEqual([240]);
+  expect(problems).toEqual([]);
+});
+
 test('a file from before PyTorch 1.6 says how to open it', async ({ page }) => {
   await open(page, 'before-1.6.pt', sample('before-1.6.pt'), false);
   await expect(page.locator('body')).toContainText('from before version 1.6');

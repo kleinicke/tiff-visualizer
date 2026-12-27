@@ -11,6 +11,7 @@
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
 | NIfTI-1/2 | Yes | Yes | No | Yes | Scalar and RGB(A) `.nii` and `.nii.gz`; Z and time navigation |
 | safetensors / PyTorch (`.pt`, `.pth`) | Yes | Yes | Yes | Yes | Also bfloat16 and integers up to 64 bit; see [tensor files](#safetensors-and-pytorch) |
+| MATLAB (`.mat`) | Yes | Yes | No | Yes | Every numeric variable, also float64 and integers up to 64 bit; see [MATLAB files](#matlab) |
 | NRRD / MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.nrrd`, `.mha`, `.mrc`, `.mrcs`, `.ccp4`; see [volumes](#nrrd-metaimage-and-mrc) |
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
@@ -120,6 +121,11 @@ as libtiff does.
 Not decoded: lossless old-style JPEG stored as bare tables, and the legacy
 PixarLog, ThunderScan, NeXT and JBIG codecs. Files using any of these
 report the codec by name rather than failing silently.
+
+A TIFF that is cut short or has damaged strips or tiles shows the part that can
+be read. A notice and the Metadata panel say how much that is; the rest is NaN
+in float images and 0 in integer ones, and does not count for the display range.
+This needs the page directory, which some writers put at the end of the file.
 
 Multi-page files are navigable with `[` and `]`. OME-TIFF adds semantic
 dimensions and multi-file datasets — see [datasets](./datasets.md).
@@ -260,6 +266,12 @@ profile. The last of two or four components is transparency only if the file
 says so; otherwise the picture is drawn opaque and the pixel readout lists the
 component as another band. A file with more than four components gets a
 **Component** selector: components 1 to 3 as RGB, or one at a time.
+
+Images above 50 megapixels open reduced, from only the lower resolution levels
+the file already contains, and load detail where you zoom in. The readout and
+measurements still read the stored samples; the automatic display range comes
+from the reduced picture. Files with a palette, with components of different
+sizes, or with an image offset are always decoded whole.
 
 A file that is cut short opens as far as its data goes, with a message that
 parts are missing. JPEG 2000 inside TIFF, DICOM and EXR is refused in that case.
@@ -439,6 +451,20 @@ VS Code opens `.safetensors` by itself. `.pt` and `.pth` are also used by other 
 open them through the Explorer's **Visualizer** menu, or in the
 browser version.
 
+### MATLAB
+
+`.mat` files of versions 5 to 7 open like an NPZ archive: **Array** lists every numeric
+and logical variable, including those inside structures and cell arrays, such as
+`camera.K` or `cells{2}`. An `H × W × 3` array opens in color. Every other dimension
+after the first two gets a slider, numbered as in MATLAB (**Axis 3** is the third
+dimension). Complex variables are listed twice, as real and imaginary part. Sparse
+matrices, text and objects are named in the Metadata panel but not shown. Version 7.3
+files are HDF5 and open with the [HDF5 reader](#fits-dicom-netcdf-czi-nd2-lif-and-sdt);
+files from before MATLAB 5 (1996) are not supported.
+
+VS Code leaves `.mat` to other tools, such as Unity's materials: open these files through
+the Explorer's **Visualizer** menu, or in the browser version.
+
 ### FITS, DICOM, NetCDF, CZI, ND2, LIF and SDT
 
 These share a lifecycle: parse the container, list the numeric arrays it
@@ -559,13 +585,22 @@ exactly carry no second copy.
   stepping through planes reads only each new plane.
 
   **Projections.** In CZI, ND2, LIF and FITS files, in volumes (NIfTI, NRRD,
-  MetaImage, MRC) and in NumPy stacks, the right-click menu has
-  **Maximum Projection over Z** (or over T, a detector axis, ...). It shows all
+  MetaImage, MRC), in NumPy stacks and in multi-page TIFFs, the right-click
+  menu has **Maximum Projection over Z** (or over T, a detector axis, ...). For
+  OME-TIFF and ImageJ stacks the axes are those the file names; a plain TIFF
+  whose pages have one size and one channel projects over its pages. It shows all
   planes of the axis as one picture; the axis' slider turns into a list with
   mean, sum and minimum, and **Single planes** to go back. Values, histogram and
   measurements are those of the projection, and a channel composite projects
   every channel. Planes missing from the file are left out and counted in the
-  controls. Mosaics too large to hold whole cannot be projected.
+  controls. Mosaics too large to hold whole, pyramidal TIFFs and TIFFs with a
+  nodata value cannot be projected.
+
+  **Overview.** A LIF with several series, or an ND2 with several stage
+  positions, has **Overview of All Series…** (or **Positions…**) in the
+  right-click menu: a small picture of each with its name, size and axes, taken
+  from the middle of the stack in the first channel. Pictures are read as they
+  scroll into view, each with its own contrast. Click one to show it.
 
 - **CZI** — Zeiss microscopy (ZISRAW). Each plane is stored as its own
   subblock, so the overlay gives one slider per non-spatial axis (Z, C, T, ...)
@@ -675,6 +710,9 @@ the stored values; PQ and HLG pictures are drawn as they are stored. CMYK files
 are shown as RGB without their profile. Alpha that is premultiplied in an
 integer file is divided out; a float file keeps its stored values and is shown
 on black.
+
+The Metadata panel names the coding (lossy, repacked JPEG), the colour space and
+the Exif tags, also from compressed metadata.
 
 A file that is cut short shows the parts and the sharpness that arrived, with a
 notice. What is missing is 0, or NaN in a float file.

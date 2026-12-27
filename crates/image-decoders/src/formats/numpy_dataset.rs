@@ -1,7 +1,8 @@
 //! Indexed NPY/NPZ datasets. Headers are inspected without decoding samples;
 //! only the selected member is inflated, and only the selected plane converted.
-use super::compression::inflate_checked;
+use super::compression::{inflate_checked, inflate_zlib};
 use super::json_value::{self, to_json_string, JsonValue as J};
+use super::mat_files;
 use super::npy::{numeric_info_from_dtype, read_npy_exact, read_npy_samples};
 use super::npy_header::{date_unit, Field, Header};
 use super::npy_sparse::{Layout as SparseLayout, Sparse};
@@ -280,6 +281,7 @@ impl NumpyDataset {
                 skipped: Vec::new(),
                 structured: false,
                 strides: None,
+                axes: None,
             }),
             unlocated: false,
             sparse: Some(sparse),
@@ -550,7 +552,7 @@ impl NumpyDataset {
                             string(format!(
                                 "{}  ({})  {}",
                                 e.name,
-                                h.shape
+                                h.own_shape(&h.shape)
                                     .iter()
                                     .map(usize::to_string)
                                     .collect::<Vec<_>>()
@@ -589,7 +591,11 @@ impl NumpyDataset {
             if Some(axis) == x_axis || Some(axis) == y_axis || Some(axis) == channel_axis {
                 continue;
             }
-            let name = format!("Axis {axis}");
+            let name = match &header.axes {
+                // Counted from 1, as MATLAB does.
+                Some(axes) => format!("Axis {}", axes[axis] + 1),
+                None => format!("Axis {axis}"),
+            };
             *coordinate = index(&options, &name, shape[axis], 0);
             selectors.push(selector(&name, shape[axis], *coordinate, None));
             indices.push(field(&name, number(*coordinate)));
@@ -630,7 +636,7 @@ impl NumpyDataset {
                     Ok(h) => {
                         fields.push(field(
                             "shape",
-                            J::Arr(h.shape.iter().map(|&d| number(d)).collect()),
+                            J::Arr(h.own_shape(&h.shape).into_iter().map(number).collect()),
                         ));
                         fields.push(field("dtype", string(h.dtype())));
                     }
@@ -659,9 +665,15 @@ impl NumpyDataset {
         }
         let mut metadata = vec![
             field("selectorResets", J::Obj(resets)),
-            field("dtype", string(&element.dtype)),
+            field(
+                "dtype",
+                string(element.shown_as.as_ref().unwrap_or(&element.dtype)),
+            ),
             field("array", string(&entry.name)),
-            field("shape", J::Arr(shape.iter().map(|&d| number(d)).collect())),
+            field(
+                "shape",
+                J::Arr(header.own_shape(&shape).into_iter().map(number).collect()),
+            ),
             field("fortranOrder", J::Bool(header.fortran)),
             field("arrays", J::Arr(arrays)),
             field("selectors", J::Arr(selectors)),
@@ -776,7 +788,7 @@ impl NumpyDataset {
             Some(4) => "<f4",
             Some(_) => "<f8",
             None if date.is_some() => "<f8",
-            None => dtype,
+            None => element.shown_as.as_deref().unwrap_or(dtype),
         };
         let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) =
             numeric_info_from_dtype(numeric_dtype);
@@ -852,6 +864,9 @@ impl NumpyDataset {
             result.source_numeric_type = source_numeric_type;
             result.type_min = type_min;
             result.type_max = type_max;
+        } else if element.shown_as.is_some() {
+            result.data_f32 = read_npy_samples(&samples, 0, count, dtype)?;
+            result.data_exact = read_npy_exact(&samples, 0, count, dtype)?;
         } else if native_u8 {
             result.sample_kind = 1;
             result.data_u8 = samples.into_owned();
@@ -953,6 +968,9 @@ pub(super) fn complex_view(
         .collect()
 }
 
+/// The method of an [`Entry`] that is a zlib stream; the others are those of
+/// ZIP archives.
+const ZLIB: usize = 1 << 16;
 /// The largest archive a page can hold in one buffer. Larger ones are only
 /// ever read in ranges.
 const WHOLE_READ_MAX: u64 = 0x7fff_ffff;
@@ -1041,17 +1059,21 @@ fn read_headers(file: &SparseFile<'_>, entries: &mut [Entry]) -> Result<(), Deco
 /// The samples of a Deflate member, and whether they contradict the archive's
 /// checksum.
 fn inflate_member(raw: &[u8], entry: &Entry) -> Result<(Vec<u8>, bool), DecodeError> {
+    // Deflate expands at most 1032 times; a larger claim is damage, not
+    // a reason to reserve that much.
+    if entry.size > (raw.len() as u64).saturating_mul(1032).saturating_add(64) {
+        return Err(error("NPZ member size mismatch"));
+    }
+    if entry.method == ZLIB {
+        let data = inflate_zlib(raw, in_memory(entry.size)?, "MATLAB variable")?;
+        return Ok((data, false));
+    }
     if entry.method != 8 {
         return Err(error("Unsupported NPZ compression"));
     }
     let size = in_memory(entry.size)?;
     if let Some(data) = inflate_checked(raw, size, entry.crc) {
         return Ok((data, false));
-    }
-    // Deflate expands at most 1032 times; a larger claim is damage, not
-    // a reason to reserve that much.
-    if size > raw.len().saturating_mul(1032).saturating_add(64) {
-        return Err(error("NPZ member size mismatch"));
     }
     let mut data = Vec::new();
     data.try_reserve_exact(size)
@@ -1231,23 +1253,40 @@ impl Entry {
     }
 }
 
-/// The arrays of a safetensors or PyTorch file; `None` for a NumPy file.
+/// The arrays of a safetensors, PyTorch or MATLAB file; `None` for a NumPy one.
 fn tensors(file: &SparseFile<'_>) -> Result<Option<Vec<Entry>>, DecodeError> {
     let head = file.head();
+    let entry = |tensor: Tensor| Entry {
+        name: tensor.name,
+        offset: tensor.offset,
+        compressed: tensor.size,
+        size: tensor.size,
+        method: 0,
+        crc: 0,
+        header: tensor.header,
+        unlocated: false,
+        sparse: None,
+    };
     if tensor_files::is_safetensors(head) {
-        let entry = |tensor: Tensor| Entry {
-            name: tensor.name,
-            offset: tensor.offset,
-            compressed: tensor.size,
-            size: tensor.size,
-            method: 0,
-            crc: 0,
-            header: tensor.header,
-            unlocated: false,
-            sparse: None,
-        };
         let tensors = tensor_files::safetensors(file)?;
         return Ok(Some(tensors.into_iter().map(entry).collect()));
+    }
+    if mat_files::is_matlab(head) {
+        let mut entries = Vec::new();
+        for variable in mat_files::matlab(file)? {
+            for array in variable.arrays {
+                let mut entry = entry(array);
+                if let (Some(packed), Ok(header)) = (&variable.packed, &mut entry.header) {
+                    header.offset = in_memory(entry.offset)?;
+                    entry.offset = packed.offset;
+                    entry.compressed = packed.compressed;
+                    entry.size = packed.size;
+                    entry.method = ZLIB;
+                }
+                entries.push(entry);
+            }
+        }
+        return Ok(Some(entries));
     }
     if let Some(reason) = tensor_files::unreadable(head) {
         return Err(reason);

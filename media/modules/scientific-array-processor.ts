@@ -35,7 +35,7 @@ interface Jpeg2000Frame { header: Uint8Array; codestream: Uint8Array; frameIndex
 async function decodeJpeg2000Frame({ header, codestream, frameIndex }: Jpeg2000Frame): Promise<ScientificDecodedImage | null> {
 	const started = performance.now();
 	try {
-		const parallel = await decodeJpeg2000BlocksParallel(codestream.buffer as ArrayBuffer, undefined, { header, frameIndex });
+		const parallel = await decodeJpeg2000BlocksParallel(codestream.buffer as ArrayBuffer, { dicom: { header, frameIndex } });
 		if (!parallel) { return null; }
 		PerfTrace.mark('decode-dicom-jp2-shares');
 		PerfTrace.detail(`decode-dicom-jp2-${parallel.workers}-workers`, performance.now() - started);
@@ -215,7 +215,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	metadataTags(onReady: () => void): { tags: TagEntry[], note?: string } {
 		const read = this.config.metadataTags;
 		const src = this._loadedSrc;
-		if (!read || !src) { return { tags: attributeTags(this.metadata.attributes) }; }
+		if (!read || !src) { return { tags: Array.isArray(this.metadata.tags) ? this.metadata.tags : attributeTags(this.metadata.attributes) }; }
 		if (this._metadataTags?.src !== src) {
 			const entry: NonNullable<ScientificArrayProcessor['_metadataTags']> = { src };
 			this._metadataTags = entry;
@@ -456,8 +456,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	}
 
 	_postScientificFormatInfo(decoded: Pick<ScientificDecodedImage, 'width' | 'height' | 'channels'> & { metadata?: Record<string, any> }) {
-		// The attributes are only for the metadata panel.
-		const { attributes: _attributes, ...metadata } = decoded.metadata || this.metadata;
+		// The attributes and Exif tags are only for the metadata panel.
+		const { attributes: _attributes, tags: _tags, ...metadata } = decoded.metadata || this.metadata;
 		this.vscode.postMessage({
 			type: 'formatInfo',
 			value: {

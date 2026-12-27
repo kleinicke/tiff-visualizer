@@ -160,6 +160,7 @@ async function main() {
   await assert.rejects(new TiffRangeSource('https://test.invalid').fetch([{offset:0,length:16}]),/must support byte ranges/);
   global.fetch=async()=>new Response('missing file',{status:404,statusText:'Not Found'});
   await assert.rejects(new TiffRangeSource('https://test.invalid').fetch([{offset:0,length:16}]),/TIFF request failed: HTTP 404 Not Found/);
+  await hostReadsRanges(original);
   for(const data of [new Uint8Array(),new Uint8Array([73,73,43,0,4,0,0,0])])assert.throws(()=>wasm.remote_tiff_header(data));
   assert.throws(()=>wasm.remote_tiff_index_values(new Uint8Array(3),2,true));
   assert.throws(()=>wasm.remote_tiff_index_values(new Uint8Array(8).fill(255),8,true));
@@ -168,5 +169,31 @@ async function main() {
   assert.deepEqual(little,big);
   console.log(`✅ ${files} TIFFs decode in ranges as they do whole (${compared} pages and regions); million-entry index stays lazy; retries, cancellation, EOF, endian and concurrency guards passed`);
  } finally {global.fetch=original;}
+}
+/** What the extension host reads for a page that a server without CORS headers refuses. */
+async function hostReadsRanges(fetchOverHttp) {
+ const http=require('node:http'),built=path.join(require('node:os').tmpdir(),`remote-range-${process.pid}.cjs`);
+ require('esbuild').buildSync({entryPoints:['src/imagePreview/remoteRange.ts'],bundle:true,platform:'node',format:'cjs',outfile:built});
+ const {fetchRemoteRange}=require(built);fs.rmSync(built);
+ const file=Buffer.from(Array.from({length:100},(_,i)=>i));
+ const server=http.createServer((request,response)=>{
+  const [,from,to]=/^bytes=(\d+)-(\d+)$/.exec(request.headers.range);
+  if(request.url==='/whole'){response.end(file);return;}
+  if(request.url==='/busy'){response.writeHead(503,{'retry-after':'7'}).end();return;}
+  response.writeHead(206,{'content-range':`bytes ${from}-${Math.min(99,to)}/100`}).end(file.subarray(+from,+to+1));
+ });
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const refused=global.fetch;global.fetch=fetchOverHttp;
+ try{
+  const base=`http://127.0.0.1:${server.address().port}`;
+  const part=await fetchRemoteRange(base+'/file',90,20);
+  assert.deepEqual([part.status,part.contentRange,[...part.bytes]],[206,'bytes 90-99/100',[...file.subarray(90)]]);
+  const whole=await fetchRemoteRange(base+'/whole',0,10);
+  assert.deepEqual([whole.status,whole.bytes],[200,undefined],'a server without ranges is not downloaded');
+  const busy=await fetchRemoteRange(base+'/busy',0,10);
+  assert.deepEqual([busy.status,busy.retryAfter],[503,'7']);
+  assert.ok((await fetchRemoteRange(base+'/file',-1,10)).error);
+  assert.ok((await fetchRemoteRange(base+'/file',0,10,AbortSignal.abort())).error);
+ }finally{global.fetch=refused;server.close();}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

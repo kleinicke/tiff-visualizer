@@ -15,6 +15,7 @@ mod layout;
 mod ojpeg;
 mod orientation;
 pub(crate) mod pages;
+pub(crate) mod partial;
 pub(crate) mod region;
 pub(crate) mod remote;
 mod sgilog;
@@ -30,6 +31,7 @@ use directory::{self as tag, Directory, TiffFile};
 pub(crate) use layout::{float_strip_plan_for_page, region_plan_for_page};
 use layout::{PageLayout, MAX_BUFFER};
 use orientation::{apply_orientation, TiffOrientation};
+use partial::Gaps;
 use strips::{decode_unit_into, BlockScratch, FloatStripPlan};
 use tags::{extract_geo_json, extract_ome_xml, extract_page_tags_json};
 
@@ -64,8 +66,33 @@ fn float_bytes(values: &mut [f32]) -> &mut [u8] {
     unsafe { values.align_to_mut::<u8>().1 }
 }
 
-/// Decode every block of a page into `out`, as little-endian samples.
+/// Decode a page into `out`, as little-endian samples. What a damaged file
+/// lacks is noted in `gaps`.
 fn decode_blocks(
+    data: &[u8],
+    plan: &FloatStripPlan,
+    out: &mut [u8],
+    gaps: &mut Gaps,
+) -> Result<(), DecodeError> {
+    let whole = plan
+        .blocks_in(data)
+        .and_then(|blocks| decode_every_block(&blocks, plan, out));
+    if let Err(error) = whole {
+        *gaps = partial::decode_blocks(data, plan, out, error)?;
+    }
+    Ok(())
+}
+
+/// A file without image data fails here, before memory is taken for it.
+fn check_blocks(data: &[u8], plan: &FloatStripPlan) -> Result<(), DecodeError> {
+    match plan.blocks_in(data) {
+        Err(error) if !partial::holds_a_block(data, plan) => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Decode every block of a page into `out`, as little-endian samples.
+fn decode_every_block(
     blocks: &[&[u8]],
     plan: &FloatStripPlan,
     out: &mut [u8],
@@ -75,7 +102,7 @@ fn decode_blocks(
     for (unit, blocks) in blocks.chunks(plan.blocks_per_unit()).enumerate() {
         let rows = plan.rows_in(unit);
         let band = &mut out[plan.first_row(unit) * row_bytes..][..rows * row_bytes];
-        decode_unit_into(blocks, plan, unit, rows, band, &mut scratch)?;
+        decode_unit_into(blocks, plan, rows, band, &mut scratch)?;
         if !plan.decodes_little_endian() {
             swap_sample_bytes(band, plan.sample_bytes());
         }
@@ -87,12 +114,12 @@ fn decode_raster(
     data: &[u8],
     page: &Directory,
     layout: &PageLayout,
+    gaps: &mut Gaps,
 ) -> Result<Vec<u8>, DecodeError> {
     let plan = layout.plan(page)?.plan;
-    // Before the allocation: a file that ends early fails without it.
-    let blocks = plan.blocks_in(data)?;
+    check_blocks(data, &plan)?;
     let mut raster = zeros(plan.row_bytes() * plan.height as usize)?;
-    decode_blocks(&blocks, &plan, &mut raster)?;
+    decode_blocks(data, &plan, &mut raster, gaps)?;
     Ok(raster)
 }
 
@@ -130,19 +157,20 @@ fn decode_samples(
     data: &[u8],
     page: &Directory,
     layout: &PageLayout,
+    gaps: &mut Gaps,
 ) -> Result<Samples, DecodeError> {
     let codec = layout.codec();
     let photometric = layout.photometric;
     // These codecs convert YCbCr themselves.
     let color_codec = matches!(codec, 7 | 33003 | 34712 | 34934 | 50001 | 50002);
     if matches!(codec, 34676 | 34677) {
-        return decode_sgilog(data, page, layout);
+        return decode_sgilog(data, page, layout, gaps);
     }
     if codec == 6 {
-        return ojpeg::decode(data, page, layout);
+        return ojpeg::decode(data, page, layout, gaps);
     }
     if photometric == 6 && layout.channels == 3 && !color_codec {
-        return decode_ycbcr(data, page, layout);
+        return decode_ycbcr(data, page, layout, gaps);
     }
 
     let mut samples = Samples {
@@ -166,11 +194,11 @@ fn decode_samples(
         // Decoded where they stay: large float pages are common, and a second
         // buffer would double their memory.
         let plan = layout.plan(page)?.plan;
-        let blocks = plan.blocks_in(data)?;
+        check_blocks(data, &plan)?;
         samples.floats = zeros(plan.row_bytes() / 4 * plan.height as usize)?;
-        decode_blocks(&blocks, &plan, float_bytes(&mut samples.floats))?;
+        decode_blocks(data, &plan, float_bytes(&mut samples.floats), gaps)?;
     } else {
-        samples.bytes = decode_raster(data, page, layout)?;
+        samples.bytes = decode_raster(data, page, layout, gaps)?;
         if samples.format == 3 {
             samples.widen_floats();
         }
@@ -302,6 +330,7 @@ fn decode_ycbcr(
     data: &[u8],
     page: &Directory,
     layout: &PageLayout,
+    gaps: &mut Gaps,
 ) -> Result<Samples, DecodeError> {
     let subsampling = page.uints(tag::YCBCR_SUBSAMPLING).unwrap_or_default();
     // 2x2 is what a missing tag means.
@@ -334,7 +363,7 @@ fn decode_ycbcr(
         photometric: 1,
         ..layout.clone()
     };
-    let stored = decode_raster(data, page, &units)?;
+    let stored = decode_raster(data, page, &units, gaps)?;
     let convert = color::YcbcrToRgb::new(
         &page.floats(tag::YCBCR_COEFFICIENTS).unwrap_or_default(),
         &page.floats(tag::REFERENCE_BLACK_WHITE).unwrap_or_default(),
@@ -343,6 +372,7 @@ fn decode_ycbcr(
     let mut bytes = zeros(width * height * 3)?;
     let unit = (across as usize, down as usize);
     convert.units(&stored, (width, height), unit, &mut bytes);
+    gaps.scale(unit, width, height);
     Ok(Samples {
         bytes,
         floats: Vec::new(),
@@ -360,6 +390,7 @@ fn decode_sgilog(
     data: &[u8],
     page: &Directory,
     layout: &PageLayout,
+    gaps: &mut Gaps,
 ) -> Result<Samples, DecodeError> {
     let color = layout.photometric == sgilog::PHOTOMETRIC_LOGLUV;
     let raw24 = layout.codec() == 34677;
@@ -382,7 +413,7 @@ fn decode_sgilog(
         compression: if raw24 { 1 } else { layout.compression },
         ..layout.clone()
     };
-    let raster = decode_raster(data, page, &stored)?;
+    let raster = decode_raster(data, page, &stored, gaps)?;
     let floats: Vec<f32> = match (color, raw24) {
         (false, _) => (raster.as_chunks::<2>().0.iter())
             .map(|&bytes| sgilog::logl(u16::from_le_bytes(bytes)))
@@ -416,9 +447,13 @@ pub(crate) fn decode_tiff_impl(
     check_decoded_size(&layout)?;
 
     let decode_start = crate::time::now_ms();
-    let mut samples = decode_samples(data, &page, &layout)?;
+    let mut gaps = Gaps::default();
+    let mut samples = decode_samples(data, &page, &layout, &mut gaps)?;
     let convert_start = crate::time::now_ms();
-    let (min_value, max_value) = if compute_stats {
+    let incomplete = gaps.report(&page);
+    let (min_value, max_value) = if incomplete.is_some() {
+        gaps.clear(&mut samples, layout.width as usize)
+    } else if compute_stats {
         samples.range()
     } else {
         (f64::NAN, f64::NAN)
@@ -476,6 +511,7 @@ pub(crate) fn decode_tiff_impl(
         data: samples.bytes,
         data_f32: samples.floats,
         exact: samples.exact,
+        incomplete,
         min_value,
         max_value,
         timing_metadata_ms: 0.0,

@@ -131,6 +131,8 @@ pub(super) struct Field {
     pub offset: usize,
     /// Extra dimensions a field adds to the array's own.
     pub shape: Vec<usize>,
+    /// The type the values belong to, if they are stored as a smaller one.
+    pub shown_as: Option<String>,
 }
 
 #[derive(Clone)]
@@ -149,6 +151,9 @@ pub(super) struct Header {
     /// Bytes between neighbours along each axis, where the order of the axes
     /// does not say it: a view of a larger tensor.
     pub strides: Option<Vec<u64>>,
+    /// The file's own number of each axis, from 0, where they are presented
+    /// in another order (MATLAB).
+    pub axes: Option<Vec<usize>>,
 }
 
 impl Header {
@@ -185,6 +190,7 @@ impl Header {
             skipped: Vec::new(),
             structured: false,
             strides: None,
+            axes: None,
         };
         match get("descr")? {
             Literal::Text(descr) => {
@@ -201,6 +207,7 @@ impl Header {
                     size,
                     offset: 0,
                     shape: Vec::new(),
+                    shown_as: None,
                 });
             }
             Literal::Items(fields) => {
@@ -241,6 +248,7 @@ impl Header {
                 size,
                 offset: 0,
                 shape: Vec::new(),
+                shown_as: None,
             }],
             skipped: Vec::new(),
             structured: false,
@@ -248,6 +256,7 @@ impl Header {
                 let bytes = |&n: &usize| (n as u64).saturating_mul(size as u64);
                 strides.iter().map(bytes).collect()
             }),
+            axes: None,
         }
     }
 
@@ -304,6 +313,7 @@ impl Header {
                             size,
                             offset,
                             shape,
+                            shown_as: None,
                         }),
                         // Padding between fields has no name.
                         _ if !name.is_empty() => self.skipped.push(format!("{path}: {descr}")),
@@ -330,6 +340,15 @@ impl Header {
                 .ok_or_else(invalid)?;
         }
         Ok(offset - start)
+    }
+
+    /// `shape`, one of this array's, with its axes as the file has them.
+    pub(super) fn own_shape(&self, shape: &[usize]) -> Vec<usize> {
+        let mut own = shape.to_vec();
+        for (&axis, &size) in self.axes.iter().flatten().zip(shape) {
+            own[axis] = size;
+        }
+        own
     }
 
     /// Bytes of all elements. 64-bit, for files above 4 GB in WebAssembly.
@@ -359,7 +378,8 @@ impl Header {
                 .collect();
             format!("record ({})", names.join(", "))
         } else {
-            self.fields[0].dtype.clone()
+            let field = &self.fields[0];
+            field.shown_as.as_ref().unwrap_or(&field.dtype).clone()
         }
     }
 }
