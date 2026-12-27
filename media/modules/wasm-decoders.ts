@@ -517,6 +517,20 @@ export function decodeRangedWithWasm(
 	return assembleDecoded<Float32Array | Uint8Array | Uint16Array>(result, format, context, startedAt);
 }
 
+/** A file's list of contents, a text, rows, a column or an embedded file (`formats/contents.rs`), from the parts of it that were read. */
+export function readContentsWithWasm(
+	readContents: (blob: Uint8Array, offsets: Float64Array, lengths: Uint32Array, fileSize: number, requestJson: string) => any,
+	buffer: ArrayBuffer,
+	options: Record<string, any>,
+) {
+	const { rangedOffsets, rangedLengths, fileSize, ...request } = options;
+	const answer = readContents(new Uint8Array(buffer), new Float64Array(rangedOffsets), new Uint32Array(rangedLengths), Number(fileSize), JSON.stringify(request));
+	try {
+		const json: string = answer.json;
+		return { contents: json ? JSON.parse(json) : null, numbers: answer.take_numbers() as Float64Array, bytes: answer.take_bytes() as Uint8Array };
+	} finally { answer.free(); }
+}
+
 /**
  * One region of a CZI plane from only the subblocks it needs (ranged access,
  * see `media/modules/czi-source.ts`). `blob` holds the planned byte ranges in

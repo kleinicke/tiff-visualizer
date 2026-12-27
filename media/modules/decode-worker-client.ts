@@ -521,6 +521,9 @@ export class DecodeWorkerClient {
 		setTimeout(() => { void this.start(); }, 0);
 	}
 
+	/** End the worker and free its memory until the next `start`. */
+	stop(): void { this._teardown(); }
+
 	/** Give up on one decode; only ending the worker stops it. */
 	private _stopDecode(id: number): void {
 		console.warn('[DecodeWorker] Decode timed out, terminating worker');
