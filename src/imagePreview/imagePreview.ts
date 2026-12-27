@@ -1235,6 +1235,10 @@ export class ImagePreview extends MediaPreview {
 
 	private readonly _imageRangeWaiters: ((range: { min: number; max: number } | undefined) => void)[] = [];
 
+	public applyRobustRange(): void {
+		void this.postViewerMessage({ type: 'requestRobustRange' });
+	}
+
 	public measuredImageRange(): Promise<{ min: number; max: number } | undefined> {
 		if (this._imageRange) { return Promise.resolve(this._imageRange); }
 		return new Promise(resolve => {

@@ -4,6 +4,8 @@
 
 - Show the whole DICOM header in the Metadata panel: the File Meta group and the dataset as separate sections, sequences as an expandable tree, and private tags under their Private Creator. A new filter box searches every section by name, tag number or value, and long headers with thousands of elements scroll smoothly.
 - Add a blue-white-red colormap for signed data such as differences, and a display range centered on zero to go with it.
+- Add a **Labels** colormap that gives every whole number in a mask or segmentation its own color.
+- Add a display range without outliers, which leaves out the lowest and highest 0.1% of the pixels.
 - Start a manual display range from the range on screen instead of 0 to 1.
 - Click a metadata row to read its whole value, wrapped and selectable, instead of a value cut off with "…". Long DICOM values are read in full when opened.
 - Keep the Metadata panel open for files opened in new VS Code tabs once it is turned on, like the histogram.

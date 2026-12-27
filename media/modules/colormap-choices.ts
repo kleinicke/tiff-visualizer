@@ -1,4 +1,4 @@
-/** The colormaps every host offers, in the order its picker lists them. */
+/** The colormaps that show a value range, in the order every picker lists them. */
 export const COLORMAPS: readonly { value: string; label: string; description: string }[] = [
 	{ value: 'viridis', label: 'Viridis', description: 'Purple-blue-green-yellow perceptually uniform colormap' },
 	{ value: 'plasma', label: 'Plasma', description: 'Purple-pink-orange perceptually uniform colormap' },
@@ -10,4 +10,13 @@ export const COLORMAPS: readonly { value: string; label: string; description: st
 	{ value: 'cool', label: 'Cool', description: 'Cyan-magenta colormap' },
 	{ value: 'turbo', label: 'Turbo', description: 'Improved rainbow colormap' },
 	{ value: 'gray', label: 'Gray', description: 'Grayscale colormap' },
+];
+
+/** Gives every whole number its own colour, whatever the display range is. */
+export const LABEL_COLORMAP = 'labels';
+
+/** What can be applied to an image: a range colormap, or label colours. */
+export const DISPLAY_COLORMAPS: typeof COLORMAPS = [
+	...COLORMAPS,
+	{ value: LABEL_COLORMAP, label: 'Labels', description: 'One distinct color per whole number, for masks and segmentations; 0 stays black' },
 ];

@@ -2,6 +2,7 @@
 
 import type { ActiveImage } from './active-image.js';
 import type { ImageSettings } from './settings-manager.js';
+import { LABEL_COLORMAP } from './colormap-choices.js';
 import { getColormapLut } from './colormaps.js';
 import { shouldDebayer } from './debayer.js';
 import { NormalizationHelper } from './normalization-helper.js';
@@ -49,6 +50,8 @@ export function colorBarModel(image: ActiveImage | null | undefined, settings: I
 		: (value: number) => value;
 	// The renderer colours only images it draws from one channel.
 	const colormap = rendered === 1 ? settings.displayColormap : undefined;
+	// Label colours follow the number itself; they form no scale.
+	if (colormap === LABEL_COLORMAP) { return null; }
 	return {
 		colors: rampColors(settings, colormap, !!image.display?.inverted),
 		ticks: colorBarTicks(toLabel(range.min), toLabel(range.max)),

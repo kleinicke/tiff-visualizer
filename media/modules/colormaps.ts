@@ -1,5 +1,5 @@
 "use strict";
-import { COLORMAPS } from './colormap-choices.js';
+import { COLORMAPS, LABEL_COLORMAP } from './colormap-choices.js';
 
 /**
  * Shared colormap definitions and lookup tables.
@@ -129,6 +129,35 @@ function generateCool(): number[][] {
 }
 
 /**
+ * Black for 0, then 255 label colours. Hues step by the golden angle, so
+ * neighbouring labels are far apart; three lightness levels tell apart the
+ * labels whose hues come close again.
+ */
+function generateLabels(): number[][] {
+	const out: number[][] = [[0, 0, 0]];
+	for (let label = 1; label < 256; label++) {
+		const hue = (label * 137.508) % 360 / 30;
+		const lightness = [0.58, 0.42, 0.74][label % 3];
+		const chroma = 0.85 * Math.min(lightness, 1 - lightness);
+		const channel = (offset: number) => {
+			const k = (offset + hue) % 12;
+			return Math.round(255 * (lightness - chroma * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
+		};
+		out.push([channel(0), channel(8), channel(4)]);
+	}
+	return out;
+}
+
+/**
+ * The table entry of a label: 0 for the background, and 1 to 255 repeating for
+ * the rest. The shaders in the WebGL and WebGPU renderers do the same.
+ */
+export function labelColorIndex(value: number): number {
+	const label = Math.floor(Math.abs(value) + 0.5);
+	return label === 0 ? 0 : (label - 1) % 255 + 1;
+}
+
+/**
  * Build the 256-entry [r,g,b] table for a colormap.
  */
 function buildColormap(name: string): number[][] | null {
@@ -138,6 +167,7 @@ function buildColormap(name: string): number[][] | null {
 		case 'jet': return generateJet();
 		case 'hot': return generateHot();
 		case 'cool': return generateCool();
+		case LABEL_COLORMAP: return generateLabels();
 		default: return null;
 	}
 }

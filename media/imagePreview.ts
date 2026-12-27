@@ -1,3 +1,4 @@
+import { robustRange } from './modules/robust-range.js';
 import { encodeDepthPlane } from './modules/depth-plane.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
@@ -3988,6 +3989,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 */
 	async function handleVSCodeMessage(message: HostToViewerMessage) {
 		switch (message.type) {
+			case 'requestRobustRange': {
+				const source = getMeasurementSource();
+				vscode.postMessage({ type: 'robustRange', value: source && robustRange(source) });
+				break;
+			}
 			case 'requestDepthPlane': {
 				try {
 					if (!document.body.classList.contains('ready') || planeLoadInFlight || datasetLoading) throw new Error('Wait for the selected image to finish loading before opening it as a point cloud.');
