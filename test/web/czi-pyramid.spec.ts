@@ -78,6 +78,6 @@ test('a huge CZI mosaic opens as a pyramid scene and refines on zoom', async ({ 
   await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 1 }, '*'));
   await expect.poll(() => logs.some(line => line.includes('[Tiles] painted Full')), { timeout: 15000 }).toBe(true);
   // The missing blocks paint one by one, not as one rectangle.
-  await expect.poll(() => logs.filter(line => /\[Tiles\] painted Full 512x\d+/.test(line)).length).toBeGreaterThan(1);
+  await expect.poll(() => logs.filter(line => /\[Tiles\] painted Full .*512x512 at/.test(line)).length).toBeGreaterThan(1);
   expect(errors).toEqual([]);
 });
