@@ -24,13 +24,13 @@ const RED = [0, 0, 255, 255], GREEN = [0, 255, 0, 255], BLUE = [255, 0, 0, 255],
 
 async function main() {
 	const { decodeLayeredPreview } = await import(path.join(modules, 'layered-preview-decoders.js'));
-	const open = (layers, files, { image = '', extra = '', size = [128, 64] } = {}) => {
+	const open = (layers, files, { image = '', extra = '', size = [128, 64], options } = {}) => {
 		const bytes = zipSync({
 			mimetype: strToU8('application/x-krita'),
 			'maindoc.xml': strToU8(`<DOC><IMAGE name="Doc" colorspacename="RGBA" width="${size[0]}" height="${size[1]}" ${image}><layers>${layers}</layers>${extra}</IMAGE></DOC>`),
 			...Object.fromEntries(Object.entries(files).map(([name, data]) => [`Doc/${name}`, typeof data === 'string' ? strToU8(data) : Uint8Array.from(data)])),
 		});
-		return decodeLayeredPreview('kra', bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+		return decodeLayeredPreview('kra', bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), options);
 	};
 	const layer = (name, attrs = '', masks = '') => `<layer name="${name}" uuid="{${name}}" nodetype="paintlayer" filename="${name}" opacity="255" visible="1" compositeop="normal" ${attrs}><masks>${masks}</masks></layer>`;
 	const asset = (result, name) => result.layerAssets.find(candidate => candidate.name === name);
@@ -48,6 +48,10 @@ async function main() {
 	const empty = open(layer('a') + layer('b'), { 'layers/a': device(4, []), 'layers/b': device(4, [[0, 0, BLUE]]) });
 	assert.deepStrictEqual(place(asset(empty, 'a')), [0, 0, 1, 1]);
 	assert.deepStrictEqual(pixel(empty, 0), [0, 0, 255, 255]);
+
+	// The layers come with the document's colour profile.
+	const tagged = open(layer('a'), { ...spread, 'annotations/icc': [1, 2, 3] }, { options: { layersOnly: true } });
+	assert.deepStrictEqual([Array.from(tagged.iccProfile), tagged.iccChannels], [[1, 2, 3], 3]);
 
 	// The frame on display is the last key at or before the current time, with its own offset.
 	const keyframes = '<keyframes><channel name="content"><keyframe frame="a.f3" time="30"/><keyframe frame="a" time="0"><offset x="0" y="0"/></keyframe><keyframe frame="a.f2" time="10"><offset x="64" y="0"/></keyframe></channel></keyframes>';

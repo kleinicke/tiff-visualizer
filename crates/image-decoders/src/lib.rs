@@ -67,7 +67,7 @@ pub fn swap_sample_bytes(data: &mut [u8], width: usize) {
 
 #[cfg(feature = "czi")]
 use formats::czi::{
-    czi_header_json, czi_layout_json, czi_region_plan_json, decode_czi_impl,
+    czi_attachments_json, czi_header_json, czi_layout_json, czi_region_plan_json, decode_czi_impl,
     decode_czi_region_impl, decode_czi_tile_impl,
 };
 #[cfg(feature = "dicom")]
@@ -1600,7 +1600,7 @@ pub fn tiff_preview_reduction(data: &[u8]) -> u32 {
     if let Some((_, reduction)) = bilevel_preview(data) {
         return reduction;
     }
-    let Some(mut plan) = formats::tiff::float_strip_plan_for_page(data, 0) else {
+    let Some(mut plan) = formats::tiff::region_plan_for_page(data, 0) else {
         return 0;
     };
     if !plan.needs_bounded_preview()
@@ -1714,16 +1714,23 @@ fn scalar_preview_shell(
     if reduction == 0 {
         return Err(no_route());
     }
-    let mut plan = formats::tiff::float_strip_plan_for_page(data, 0).ok_or_else(no_route)?;
+    let mut plan = formats::tiff::region_plan_for_page(data, 0).ok_or_else(no_route)?;
+    // A palette page shows its colours, 8-bit RGB, instead of its indices.
+    let palette = !plan.palette.is_empty();
     // Preserve the actual strip count, sizes and RowsPerStrip for metadata.
     let mut source = PreviewSource {
         width: plan.width,
         height: plan.height,
         reduction,
-        channels: plan.channels,
+        channels: if palette { 3 } else { plan.channels },
         // JPEG blocks stored as YCbCr decode to RGB samples.
-        photometric_interpretation: if plan.channels == 1 { 1 } else { 2 },
-        bits_per_sample: plan.bits_per_sample,
+        photometric_interpretation: match (plan.channels, plan.photometric_interpretation) {
+            _ if palette => 2,
+            (1, 0) => 0,
+            (1, _) => 1,
+            _ => 2,
+        },
+        bits_per_sample: if palette { 8 } else { plan.bits_per_sample },
         sample_format: plan.sample_format,
         compression: plan.compression,
         predictor: plan.predictor,
@@ -1809,9 +1816,11 @@ pub fn decode_tiff_preview(data: &[u8]) -> Result<TiffResult, DecodeError> {
         result.max_value = f64::from(max);
         return Ok(result);
     }
-    let (mut result, plan, reduction) = scalar_preview_shell(data)?;
+    let (mut result, mut plan, reduction) = scalar_preview_shell(data)?;
+    // Sample indices, never colours: only the preview's pixels are looked up.
+    let palette = std::mem::take(&mut plan.palette);
     let width = result.width;
-    let channels = result.channels as usize;
+    let channels = plan.channels as usize;
     let mut pixels = vec![0.0f32; width as usize * result.height as usize * channels];
     let mut min = f32::INFINITY;
     let mut max = f32::NEG_INFINITY;
@@ -1859,6 +1868,20 @@ pub fn decode_tiff_preview(data: &[u8]) -> Result<TiffResult, DecodeError> {
                 }
             }
         }
+    }
+    if !palette.is_empty() {
+        plan.palette = palette;
+        plan.bits_per_sample = 16;
+        plan.little_endian = true;
+        let indices = pixels
+            .into_iter()
+            .flat_map(|v| (v as u16).to_le_bytes())
+            .collect();
+        result.data = formats::tiff::region::palette_colors(indices, &plan).0;
+        let (low, high) = raw_range_u8(&result.data);
+        result.min_value = low;
+        result.max_value = high;
+        return Ok(result);
     }
     // Every u8/u16 value is exactly representable in the region's f32
     // carrier. Return the same compact layout as a full-resolution decode.
@@ -2179,7 +2202,7 @@ pub fn tiff_region_decode_available(data: &[u8], page_index: u32) -> bool {
     if formats::tiff::bilevel::bilevel_plan(data, page_index).is_some() {
         return true;
     }
-    formats::tiff::float_strip_plan_for_page(data, page_index)
+    formats::tiff::region_plan_for_page(data, page_index)
         .map(|plan| formats::tiff::region::region_decode_supported(&plan))
         .unwrap_or(false)
 }
@@ -2897,6 +2920,13 @@ pub fn czi_header(head: &[u8]) -> Result<String, DecodeError> {
     czi_header_json(head)
 }
 
+/// The attachments (slide label, overview, ...) listed in a ZISRAWATTDIR
+/// segment, as `[{name, type, position}]`.
+#[cfg(feature = "czi")]
+pub fn czi_attachments(segment: &[u8]) -> Result<String, DecodeError> {
+    czi_attachments_json(segment)
+}
+
 /// Ranged CZI access, step 2: from the ZISRAWDIRECTORY and ZISRAWMETADATA
 /// segments (each from its segment header; metadata may be empty), the plane
 /// `options_json` selects: size, channels, numeric domain, stored pyramid
@@ -3489,6 +3519,7 @@ fn inner_plan(plan: &TiffFloatStripPlan) -> formats::tiff::strips::FloatStripPla
         counts: Vec::new(),
         jpeg_tables: plan.jpeg_tables.clone(),
         // Such pages have no parallel plan.
+        palette: Vec::new(),
         reverse_bits: false,
         fax: None,
     }

@@ -80,6 +80,8 @@ function sniffZip(bytes: Uint8Array): DetectedImageFormat | null {
 		if (payload.startsWith('image/openraster')) { return detected('ora', 'ora', 'OpenRaster'); }
 		if (payload.startsWith('application/x-krita')) { return detected('kra', 'kra', 'Krita'); }
 	}
+	// The folder is named after the file; `data.pkl` comes first in every torch.save archive.
+	if (/^(?:[^/]+\/)?data\.pkl$/.test(name)) { return detected('pt', 'pt', 'PyTorch'); }
 	if (/(^|\/)[^/]+\.npy$/i.test(name)) { return detected('npz', 'npz', 'NumPy archive'); }
 	return null;
 }
@@ -143,6 +145,8 @@ export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null 
 		return detected('nii', 'nii', 'NIfTI');
 	}
 	if (/^NRRD000\d$/.test(ascii(bytes, 0, 8))) { return detected('nrrd', 'nrrd', 'NRRD'); }
+	// The length of a JSON header below 2^24 bytes, then the header itself.
+	if (has(bytes, 3, [0, 0, 0, 0, 0]) && /^\{\s*"/.test(ascii(bytes, 8, 8))) { return detected('safetensors', 'safetensors', 'safetensors'); }
 	if (/^(?:ObjectType|NDims) *= *(?:Image|\d)/.test(ascii(bytes, 0, 24))) { return detected('mha', 'mha', 'MetaImage'); }
 	// The volume's machine stamp follows, which old writers left empty.
 	if (/^MAP[ \0]$/.test(ascii(bytes, 208, 4))) { return detected('mrc', 'mrc', 'MRC'); }
@@ -220,10 +224,10 @@ const FORMAT_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
 	exr: ['exr'], npy: ['npy'], npz: ['npz'], hdr: ['hdr'], pfm: ['pfm', 'phm', 'pf4'],
 	ppm: ['ppm', 'pnm'], pgm: ['pgm', 'pnm'], pbm: ['pbm', 'pnm'], pam: ['pam', 'pnm'], bmp: ['bmp', 'dib'], ico: ['ico', 'cur'],
 	webp: ['webp'], avif: ['avif'], heic: ['heic', 'heif', 'hif'], jxl: ['jxl'], jxr: ['jxr', 'wdp', 'hdp'],
-	nii: ['nii'], nrrd: ['nrrd'], mha: ['mha'], mrc: ['mrc', 'mrcs', 'ccp4'], nc4: ['nc', 'nc4', 'cdf'],
+	nii: ['nii'], nrrd: ['nrrd'], mha: ['mha'], mrc: ['mrc', 'mrcs', 'ccp4'], safetensors: ['safetensors'], pt: ['pt', 'pth'], nc4: ['nc', 'nc4', 'cdf'],
 	jp2: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc', 'jph', 'jhc'], fits: ['fits', 'fit', 'fts', 'fz', 'ftz', 'fits.gz', 'fit.gz', 'fts.gz'],
 	dicom: ['dcm', 'dicom'], netcdf: ['nc', 'nc4', 'cdf'], czi: ['czi'], nd2: ['nd2'],
-	rgb: ['rgb', 'rgba', 'sgi', 'bw'], lif: ['lif', 'lof'], ora: ['ora'], kra: ['kra', 'krz'], psd: ['psd'], psb: ['psb'], xcf: ['xcf'],
+	rgb: ['rgb', 'rgba', 'sgi', 'bw'], lif: ['lif', 'lof'], ora: ['ora'], kra: ['kra', 'krz'], psd: ['psd', 'pdd', 'psdt'], psb: ['psb'], xcf: ['xcf'],
 };
 
 export function filenameForDetectedFormat(name: string, format: DetectedImageFormat): string {

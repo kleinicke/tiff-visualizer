@@ -19,6 +19,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export function scalar_range_u8(data: Uint8Array): Float64Array;
     export const decode_czi_fast: any;
     export const czi_layout: any;
+    export const czi_attachments: any;
     export const decode_npy_ranged: any;
     export const decode_volume_ranged: any;
     export const decode_fits_ranged: any;
@@ -207,6 +208,7 @@ declare module '*/wasm/codec-wasm.js' {
     export const decode_jpeg_lossless_fast: any;
     export const decode_czi_fast: any;
     export const czi_layout: any;
+    export const czi_attachments: any;
     export const decode_npy_ranged: any;
     export const decode_volume_ranged: any;
     export const decode_fits_ranged: any;
