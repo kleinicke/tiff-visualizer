@@ -91,7 +91,7 @@ test('a tiled fax keeps intermediate detail when full pixels exceed the tile cac
   await expect(page.locator('[data-resolution="preview"]')).toHaveText('1/8');
   // Just above 1/8 a 1280px window covers over 40 MP of the original.
   // Request the same view cold and again after zooming to full detail.
-  for (const [scale, label, stripe] of [[0.13, '1/4', 2], [0.27, '1/2', 4], [0.55, '1:1', 8], [0.13, '1/4', 2]] as const) {
+  for (const [scale, label, stripe] of [[0.13, '1/4', 2], [0.2501, '1/2', 4], [0.55, '1:1', 8], [0.13, '1/4', 2]] as const) {
     await page.evaluate(value => window.postMessage({ type: 'setScale', scale: value }, '*'), scale);
     await expect(page.locator('[data-resolution="detail"]')).toHaveText(label, { timeout: 15_000 });
     await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/, { timeout: 15_000 });
@@ -99,6 +99,8 @@ test('a tiled fax keeps intermediate detail when full pixels exceed the tile cac
     const tooltip = await page.locator('.dataset-resolution').getAttribute('title');
     expect(tooltip).toContain(`Resolution: ${label === '1:1' ? 'Full' : label},`);
     expect(tooltip).toMatch(/, [1-9]\d* tiles?, each /);
+    expect(tooltip).not.toMatch(/preview|overview/i);
+    await expect(page.locator('.dataset-resolution')).not.toHaveAttribute('aria-label', /preview|overview/i);
     const pixels = await tiles.first().evaluate(firstPixels, 64);
     expect(pixels.map(value => value >= 128)).toEqual(pixels.map((_, x) => Math.floor(x / stripe) % 2 === 0));
     const retained = await tiles.evaluateAll(nodes => nodes.reduce((sum, node) => {
@@ -107,6 +109,23 @@ test('a tiled fax keeps intermediate detail when full pixels exceed the tile cac
     }, 0));
     expect(retained).toBeLessThanOrEqual(32_000_000);
   }
+
+  // The final gesture just crosses the quarter-scale threshold. An
+  // intervening zoom-out must not leave the badge or pixels at preview.
+  await page.evaluate(async () => {
+    for (const scale of [0.5, 1, 0.1, 0.25, 0.2501]) {
+      window.postMessage({ type: 'setScale', scale }, '*');
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    }
+  });
+  await expect(page.locator('[data-resolution="detail"]')).toHaveText('1/2', { timeout: 15_000 });
+  await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/);
+  const pixels = await tiles.first().evaluate(firstPixels, 64);
+  expect(pixels.map(value => value >= 128)).toEqual(pixels.map((_, x) => Math.floor(x / 4) % 2 === 0));
+  await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 'fit' }, '*'));
+  await expect(page.locator('[data-resolution="preview"]')).toHaveText('1/8');
+  await expect(page.locator('[data-resolution="detail"]')).toHaveCount(0);
+  await expect(page.locator('.dataset-resolution')).toHaveAttribute('title', /Generated preview/);
 });
 
 for (const workers of [true, false]) {

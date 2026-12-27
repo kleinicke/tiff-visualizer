@@ -7625,7 +7625,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const { blocks } = _pyramidScene.loadedSummary(level, patch.rect);
 			if (blocks) {
 				detail = scale(level.reduction);
-				description += ` · Resolution: ${level.reduction <= 1 ? 'Full' : detail}, ${blocks} tile${blocks === 1 ? '' : 's'},`
+				// The tooltip and accessible name follow the same level as
+				// the badge once there is painted detail in this viewport.
+				description = `Resolution: ${level.reduction <= 1 ? 'Full' : detail}, ${blocks} tile${blocks === 1 ? '' : 's'},`
 					+ ` each ${Math.max(1, level.blockWidth)}x${Math.max(1, level.blockHeight)}px`;
 			}
 		}
