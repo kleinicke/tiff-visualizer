@@ -2564,6 +2564,18 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			+ `The file decoded correctly; it cannot be displayed at full resolution.`;
 	}
 
+	/** Replace a decoder's message when the file's first bytes explain the failure better. */
+	async function explainUnreadableFile(errorEl: Element, generation: number): Promise<void> {
+		const { src, resourceUri } = settingsManager.settings;
+		if (loadingSourceBytes === 0 || !src || !resourceUri) { return; }
+		try {
+			const [{ readFileStart }, { describeUnreadableFile }] = await Promise.all([
+				import('./modules/ranged-source.js'), import('./modules/unreadable-file.js')]);
+			const explanation = describeUnreadableFile(resourceUri, await readFileStart(src, 4096));
+			if (explanation && generation === navigation.generation) { errorEl.textContent = explanation; }
+		} catch { /* the decoder's message stands */ }
+	}
+
 	function onImageError(message: string = '') {
 		navigation.markFailed(navigation.generation);
 		if (datasetRequestInFlight) { datasetRequestSettled(); }
@@ -2586,6 +2598,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			errorEl.textContent = loadingSourceBytes === 0
 				? emptyFileMessage(currentResource())
 				: describeLoadError(message);
+			void explainUnreadableFile(errorEl, navigation.generation);
 		}
 	}
 
@@ -7905,11 +7918,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'png') {
 			handleImageLoad(pngProcessor, 'PNG/JPEG', uri, gen);
 		} else if (format?.kind === 'npy') {
-			const niftiDataset = /\.nii(?:\.gz)?(?:[?#]|$)/i.test(resourceUri);
+			const niftiDataset = formatHint === 'nii' || /\.nii(?:\.gz)?(?:[?#]|$)/i.test(resourceUri);
 			const rangedNpy = uri === rangedNpyUri && lower.endsWith('.npy');
 			npyProcessor.decodeWorker = niftiDataset || rangedNpy ? decodeWorkerClient : fastRawWorkerClient;
 			handleScientificArray(npyProcessor, uri, gen, {
-				...(planeOptions || planeSelection), niftiDataset, rangedNpy, rawNifti: /\.nii(?:[?#]|$)/i.test(resourceUri),
+				...(planeOptions || planeSelection), niftiDataset, rangedNpy, rawNifti: formatHint === 'nii' || /\.nii(?:[?#]|$)/i.test(resourceUri),
 			});
 		} else if (format?.kind === 'hdr') {
 			handleImageLoad(hdrProcessor, 'HDR', uri, gen);

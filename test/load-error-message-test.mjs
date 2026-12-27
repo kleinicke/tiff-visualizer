@@ -33,6 +33,9 @@ for (const browserWording of [
 	assert.match(message, /opening the local copy always works/, `${browserWording} gets the next step`);
 }
 
+assert.match(describeLoadError('unreachable'), /stopped unexpectedly.*\(unreachable\)/, 'a crash is explained');
+assert.equal(describeLoadError('The decoder stopped unexpectedly on this file (unreachable)'), 'The decoder stopped unexpectedly on this file (unreachable)');
+
 const untouched = 'Unsupported TIFF compression: 34892';
 assert.equal(describeLoadError(untouched), untouched, 'messages that already explain themselves pass through');
 console.log('✅ load error messages name the problem and the next step');

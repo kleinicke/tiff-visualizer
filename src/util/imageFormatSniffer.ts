@@ -33,6 +33,38 @@ function detected(hint: string, extension: string, label: string): DetectedImage
 	return { hint, extension, label };
 }
 
+const DICOM_VR = new Set(('AE AS AT CS DA DS DT FD FL IS LO LT OB OD OF OL OV OW PN SH SL SQ SS ST SV TM UC UI UL UN UR US UT UV').split(' '));
+
+/** Older DICOM files start with the first element instead of the 128-byte preamble. */
+function isDicomWithoutPreamble(bytes: Uint8Array): boolean {
+	if (bytes.length < 20) { return false; }
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const group = view.getUint16(0, true);
+	const element = view.getUint16(2, true);
+	if (!(group === 2 && element <= 0x16) && !(group === 8 && element <= 0x18)) { return false; }
+	const vr = ascii(bytes, 4, 2);
+	if (DICOM_VR.has(vr)) { return true; }
+	// Without VRs only the lengths speak: the next element has to follow in order.
+	const length = view.getUint32(4, true);
+	const next = 8 + length;
+	return length % 2 === 0 && length <= 1024 && next + 4 <= bytes.length
+		&& view.getUint16(next, true) === group && view.getUint16(next + 2, true) > element;
+}
+
+/** `BM` alone also starts ordinary text; the info header's size confirms it. */
+function isBmp(bytes: Uint8Array): boolean {
+	return ascii(bytes, 0, 2) === 'BM' && [12, 16, 40, 52, 56, 64, 108, 124].includes(bytes[14]) && has(bytes, 15, [0, 0, 0]);
+}
+
+/** 00 00 01 00 is also raw 16-bit data (0, 1); an icon's directory follows it. */
+function isIco(bytes: Uint8Array): boolean {
+	if (!has(bytes, 0, [0x00, 0x00, 0x01, 0x00]) || bytes.length < 22) { return false; }
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const count = view.getUint16(4, true);
+	return count >= 1 && count <= 256 && bytes[9] === 0 && view.getUint16(10, true) <= 1 && view.getUint16(12, true) <= 32
+		&& view.getUint32(14, true) > 0 && view.getUint32(18, true) >= 6 + count * 16;
+}
+
 function sniffZip(bytes: Uint8Array): DetectedImageFormat | null {
 	// ORA and KRA require an uncompressed `mimetype` first ZIP member. NPZ
 	// normally starts with an .npy member. We inspect only that local header;
@@ -78,8 +110,8 @@ export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null 
 		&& (bytes[3] === 1 || bytes[3] === 2) && bytes[4] === 0 && bytes[5] >= 1 && bytes[5] <= 3) {
 		return detected('rgb', 'rgb', 'SGI RGB');
 	}
-	if (ascii(bytes, 0, 2) === 'BM') { return detected('bmp', 'bmp', 'BMP'); }
-	if (has(bytes, 0, [0x00, 0x00, 0x01, 0x00])) { return detected('ico', 'ico', 'ICO'); }
+	if (isBmp(bytes)) { return detected('bmp', 'bmp', 'BMP'); }
+	if (isIco(bytes)) { return detected('ico', 'ico', 'ICO'); }
 	if (ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 4) === 'WEBP') {
 		return detected('webp', 'webp', 'WebP');
 	}
@@ -99,9 +131,15 @@ export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null 
 	if (ascii(bytes, 0, 9) === 'SIMPLE  =' || ascii(bytes, 0, 9) === 'XTENSION=') {
 		return detected('fits', 'fits', 'FITS');
 	}
-	if (ascii(bytes, 128, 4) === 'DICM') { return detected('dicom', 'dcm', 'DICOM'); }
+	if (ascii(bytes, 128, 4) === 'DICM' || isDicomWithoutPreamble(bytes)) { return detected('dicom', 'dcm', 'DICOM'); }
 	if (ascii(bytes, 0, 3) === 'CDF' && [1, 2, 5].includes(bytes[3])) {
 		return detected('netcdf', 'nc', 'NetCDF');
+	}
+	if (has(bytes, 0, [0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a])) {
+		return detected('nc4', 'nc4', 'HDF5 / NetCDF-4');
+	}
+	if (ascii(bytes, 344, 4) === 'n+1\0' || ascii(bytes, 4, 8) === 'n+2\0\r\n\x1a\n') {
+		return detected('nii', 'nii', 'NIfTI');
 	}
 	if (ascii(bytes, 0, 10) === 'ZISRAWFILE') { return detected('czi', 'czi', 'Zeiss CZI'); }
 	if (has(bytes, 0, [0xda, 0xce, 0xbe, 0x0a])) { return detected('nd2', 'nd2', 'Nikon ND2'); }
@@ -172,7 +210,7 @@ const FORMAT_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
 	exr: ['exr'], npy: ['npy'], npz: ['npz'], hdr: ['hdr'], pfm: ['pfm'],
 	ppm: ['ppm'], pgm: ['pgm'], pbm: ['pbm'], pam: ['pam'], bmp: ['bmp'], ico: ['ico'],
 	webp: ['webp'], avif: ['avif'], heic: ['heic', 'heif', 'hif'], jxl: ['jxl'], jxr: ['jxr', 'wdp', 'hdp'],
-	jp2: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc'], fits: ['fits', 'fit', 'fts', 'fz'],
+	nii: ['nii'], nc4: ['nc', 'nc4', 'cdf'], jp2: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc'], fits: ['fits', 'fit', 'fts', 'fz'],
 	dicom: ['dcm', 'dicom'], netcdf: ['nc', 'nc4', 'cdf'], czi: ['czi'], nd2: ['nd2'],
 	rgb: ['rgb', 'rgba', 'sgi', 'bw'], lif: ['lif'], ora: ['ora'], kra: ['kra'], psd: ['psd'], psb: ['psb'], xcf: ['xcf'],
 };

@@ -61,6 +61,9 @@
 - Show small float values such as `1.61e-17` in the pixel readout, which used to read `0`.
 - Report a damaged or unsupported file once instead of decoding it a second time on the viewer's own thread, which could freeze the tab, and let a slow decode of a large file finish instead of stopping it after 30 seconds and starting over.
 - Show an error when a decoder returns too few or too many samples for the image size, instead of a black or shifted picture.
+- Open local files in VS Code by their content when the name is wrong, such as a PNG called `scan.tif` or a FITS image called `frame.dat`, as the browser viewer already does. NIfTI, NetCDF-4 and DICOM files without a preamble are now recognised by content everywhere.
+- Say what a file really is when it is not an image: a Git LFS pointer that still needs `git lfs pull`, a web page saved by a failed download, a PDF, an archive or a raw photo.
+- Offer **Add Image to Visualizer Collection** and **Add Image as Layer** in the Explorer for every supported format; PGM, PBM, NIfTI, JPEG 2000, JPEG XR, SDT and others were missing. `.nc4`, ND2, LIF, SDT, JPEG XR and JPEG 2000 files open a little sooner in VS Code.
 
 ## 1.11.0 (2026-09-06)
 

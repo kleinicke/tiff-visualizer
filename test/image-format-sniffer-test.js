@@ -51,6 +51,27 @@ async function main() {
 	assert.equal(filenameForDetectedFormat('dem.geotiff', tiff), 'dem.geotiff');
 	assert.equal(filenameForDetectedFormat('misleading.jpg', tiff), 'misleading.jpg.tif');
 
+	// Signatures added for content whose name says nothing, each with a near miss.
+	const at = (length, ...parts) => {
+		const out = new Uint8Array(length);
+		for (const [offset, value] of parts) { out.set(typeof value === 'string' ? Buffer.from(value, 'latin1') : value, offset); }
+		return out;
+	};
+	const hint = value => sniffImageFormat(value)?.hint;
+	assert.equal(hint(at(64, [0, '\x89HDF\r\n\x1a\n'])), 'nc4');
+	assert.equal(hint(at(64, [0, '\x89HDF\n\n\x1a\n'])), undefined);
+	assert.equal(hint(at(352, [0, [92, 1]], [344, 'n+1\0'])), 'nii');
+	assert.equal(hint(at(352, [0, [92, 1]], [344, 'ni1\0'])), undefined, 'the pixels of an .hdr/.img pair are in the other file');
+	assert.equal(hint(at(540, [0, [28, 2]], [4, 'n+2\0\r\n\x1a\n'])), 'nii');
+	assert.equal(hint(at(64, [0, [8, 0, 5, 0]], [4, 'CS'])), 'dicom', 'DICOM without a preamble, explicit VR');
+	assert.equal(hint(at(64, [0, [8, 0, 0, 0, 4, 0, 0, 0, 80, 0, 0, 0, 8, 0, 8, 0]])), 'dicom', 'and implicit VR');
+	assert.equal(hint(at(64, [0, [8, 0, 5, 0, 7, 0, 9, 0]])), undefined, 'raw 16-bit samples 8, 5, 7, 9');
+	assert.equal(hint(at(64, [0, 'BM'], [14, [40]])), 'bmp');
+	assert.equal(hint(text('BMW drivers and other text that starts with these two letters')), undefined);
+	assert.equal(hint(at(64, [0, [0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0, 104, 4, 0, 0, 22]])), 'ico');
+	assert.equal(hint(new Uint8Array(Uint16Array.from({ length: 64 }, (_, i) => i).buffer)), undefined, 'raw 16-bit samples 0, 1, 2, 3');
+	assert.equal(filenameForDetectedFormat('a.nc', sniffImageFormat(at(64, [0, '\x89HDF\r\n\x1a\n']))), 'a.nc');
+
 	const response = new Response(new Uint8Array(20_000).fill(7));
 	assert.equal((await readResponsePrefix(response, 4096)).length, 4096,
 		'a server ignoring Range must not make the probe buffer its whole response');

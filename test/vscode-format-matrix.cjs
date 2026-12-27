@@ -21,6 +21,13 @@ const { GOLDEN_PATH, blockMeans, compare } = require('./format-matrix-common.cjs
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+/** Matrix files opened again under names that say something else, or nothing. */
+const DISGUISED = [
+	['test-samples/png_u16_gray.png', 'scan.tif'],
+	['test-samples/scientific/synthetic-ct.dcm', '1.2.840.113619.2.55'],
+	['test-samples/scientific/synthetic-gradient.fits', 'frame.dat'],
+];
+
 // Called inside a real VS Code extension host by @vscode/test-electron.
 exports.run = async () => {
 	const vscode = require('vscode');
@@ -30,9 +37,17 @@ exports.run = async () => {
 	assert.ok(files.length > 0, 'no format-matrix cases selected');
 	const automate = (uri, operation, args) => vscode.commands.executeCommand('tiffVisualizer._automation', uri, operation, args);
 	const failures = [];
-	for (const file of files) {
+	const disguises = fs.mkdtempSync(path.join(os.tmpdir(), 'tiff-disguised-'));
+	const cases = files.map(file => ({ file, label: file, location: path.join(root, file) }));
+	for (const [file, name] of DISGUISED) {
+		if (!files.includes(file)) { assert.ok(filter, `${file} is not in the format matrix`); continue; }
+		const location = path.join(disguises, name);
+		fs.copyFileSync(path.join(root, file), location);
+		cases.push({ file, label: `${file} named ${name}`, location });
+	}
+	for (const { file, label, location } of cases) {
 		const started = Date.now();
-		const uri = vscode.Uri.file(path.join(root, file));
+		const uri = vscode.Uri.file(location);
 		try {
 			await vscode.commands.executeCommand('vscode.openWith', uri, 'tiffVisualizer.previewEditor', { preview: false });
 			// The preview registers asynchronously, and the viewer answers once
@@ -56,15 +71,16 @@ exports.run = async () => {
 			}
 			const problems = compare(goldens[file], inspect, region.rows, summary);
 			assert.ok(problems.length === 0, problems.join('; '));
-			console.log(`PASS ${file} (${Date.now() - started} ms)`);
+			console.log(`PASS ${label} (${Date.now() - started} ms)`);
 		} catch (error) {
-			failures.push(file);
-			console.log(`FAIL ${file}: ${error instanceof Error ? error.message : String(error)}`);
+			failures.push(label);
+			console.log(`FAIL ${label}: ${error instanceof Error ? error.message : String(error)}`);
 		} finally {
 			await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 		}
 	}
-	console.log(`${files.length - failures.length}/${files.length} formats passed in VS Code`);
+	fs.rmSync(disguises, { recursive: true, force: true });
+	console.log(`${cases.length - failures.length}/${cases.length} formats passed in VS Code`);
 	if (failures.length) throw new Error(`Formats failed in VS Code: ${failures.join(', ')}`);
 };
 

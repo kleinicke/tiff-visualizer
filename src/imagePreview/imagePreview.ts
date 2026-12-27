@@ -22,7 +22,7 @@ import type { ImageFormatType, ImageSettings } from './appStateManager';
 import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfPage, withPlaneSources, type DatasetManifest, type DatasetPlane } from '../../shared/dataset';
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
 import { isNpyStack, NPY_RANGE_MIN_BYTES } from '../../media/modules/npy-header';
-import { processorModulesFor, resolveFormat } from '../../media/modules/format-registry';
+import { processorModulesFor, resolveFormat, type DecoderKind } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
 import { canPushSource, readLocalPrefix, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
 import { decodeWithSystem, hasSystemImageDecoder } from './system-image-decoder';
@@ -43,6 +43,13 @@ interface WebviewImageSettings extends ImageSettings {
 	/** Experimental rectangle reads; see the setting's description. */
 	experimentalRegionDecode: boolean;
 }
+
+/** Decoded by the general decode worker, which is worth starting with the page. */
+const SCIENTIFIC_ARRAY_KINDS: ReadonlySet<DecoderKind> = new Set<DecoderKind>([
+	'sgi', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'jxr', 'jp2']);
+/** See `sourceIsReadWhole`; raw NIfTI, though `npy`, is the exception. */
+const READ_WHOLE_KINDS: ReadonlySet<DecoderKind> = new Set<DecoderKind>([
+	'netpbm', 'pfm', 'npy', 'exr', 'hdr', 'tga', 'sgi', 'fits', 'dicom', 'netcdf', 'sdt', 'jxl', 'jxr', 'jp2', 'layered']);
 
 function nativeFormatForPath(path: string): ImageFormatType | undefined {
 	if (/\.png$/i.test(path)) { return 'png'; }
@@ -1147,6 +1154,7 @@ export class ImagePreview extends MediaPreview {
 			type: 'switchToImage',
 			uri: webviewUri || this._webviewEditor.webview.asWebviewUri(newResource).toString(),
 			resourceUri: newResource.toString(),
+			formatHint: this._manager.getResourceFormatHint(newResource),
 			loadStartTime,
 			collection: {
 				currentIndex: this._currentImageIndex,
@@ -1268,20 +1276,26 @@ export class ImagePreview extends MediaPreview {
 		// Detect format from file extension for HTML generation
 		// Note: We do NOT call setImageFormat() here to avoid premature format switching
 		// The webview will report the actual format via formatInfo message
-		const lower = this.resource.path.toLowerCase();
+		// Only the size: a 0-byte file still goes through the normal load, and the
+		// viewer's error view uses it to say the file is empty.
+		const [sourceSize] = await Promise.all([
+			Promise.resolve(vscode.workspace.fs.stat(this.resource)).then(({ size }) => size, (): undefined => undefined),
+			this._manager.identifyResource(this.resource),
+		]);
 		const formatHint = this._manager.getResourceFormatHint(this.resource);
-		const isTiff = formatHint
-			? /^(?:tiff|tif|tf2|tf8|btf|geotiff)$/i.test(formatHint)
-			: /\.(?:tif|tiff|tf2|tf8|btf|geotiff)$/.test(lower);
+		const kind = resolveFormat(this.resource.path, formatHint)?.kind;
+		// A hint names the content, which decides over the name throughout the startup.
+		const lower = formatHint ? `.${formatHint.toLowerCase()}` : this.resource.path.toLowerCase();
+		const isTiff = kind === 'tiff';
 		const remoteTiffUrl = isTiff && /^(?:https?)$/.test(this.resource.scheme)
 			? this.resource.toString()
 			: undefined;
-		const isPfm = lower.endsWith('.pfm');
+		const isPfm = kind === 'pfm';
 		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower);
-		const isExr = lower.endsWith('.exr');
-		const isHdr = lower.endsWith('.hdr');
-		const isScientificArray = /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|fz|dcm|dicom|nc|cdf|czi)$/.test(lower);
-		const isLayeredDocument = /\.(?:ora|kra|psd|psb|xcf|afphoto|af)$/.test(lower);
+		const isExr = kind === 'exr';
+		const isHdr = kind === 'hdr';
+		const isScientificArray = !!kind && SCIENTIFIC_ARRAY_KINDS.has(kind);
+		const isLayeredDocument = kind === 'layered';
 		// A content-identified TIFF whose URL happens to end in .jpg must never
 		// take the browser's native-JPEG bootstrap. The TIFF hint has higher
 		// authority than the path throughout the complete startup pipeline.
@@ -1325,11 +1339,6 @@ export class ImagePreview extends MediaPreview {
 		const folderUri = this._webviewEditor.webview.asWebviewUri(workspaceUri);
 
 		// Extend settings with required properties for JavaScript
-		// Only the size: a 0-byte file still goes through the normal load, and the
-		// viewer's error view uses it to say the file is empty.
-		let sourceSize: number | undefined;
-		try { sourceSize = (await vscode.workspace.fs.stat(this.resource)).size; } catch { sourceSize = undefined; }
-
 		const extendedSettings = {
 			...settings,
 			sourceSize,
@@ -2003,21 +2012,15 @@ export class ImagePreview extends MediaPreview {
 	 * worker reads on demand (JPEG XL/XR/2000, ND2, LIF, SDT).
 	 */
 	private sourceIsReadWhole(resource: vscode.Uri): boolean {
-		const lower = resource.path.toLowerCase();
 		const formatHint = this._manager.getResourceFormatHint(resource);
-		const isTiff = formatHint
-			? /^(?:tiff|tif|tf2|tf8|btf|geotiff)$/i.test(formatHint)
-			: /\.(?:tif|tiff|tf2|tf8|btf|geotiff)$/.test(lower);
-		if (isTiff) {
+		const kind = resolveFormat(resource.path, formatHint)?.kind;
+		if (kind === 'tiff') {
 			// Remote TIFFs are read in ranges.
 			return !/^(?:https?)$/.test(resource.scheme);
 		}
 		// Raw NIfTI, CZI, ND2 and LIF are absent: the page reads only the parts of them a
 		// plane needs (czi-source.ts, ranged-source.ts), never the whole file.
-		return /\.(?:ppm|pgm|pbm|pam|pfm|npy|npz|nii\.gz|exr|hdr|tga)$/.test(lower)
-			|| /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|fz|dcm|dicom|nc|cdf|sdt)$/.test(lower)
-			|| /\.(?:jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc)$/.test(lower)
-			|| /\.(?:ora|kra|psd|psb|xcf|afphoto|af)$/.test(lower);
+		return !!kind && READ_WHOLE_KINDS.has(kind) && !/\.nii$/i.test(formatHint ? `.${formatHint}` : resource.path);
 	}
 
 	private async isRangedNpy(resource: vscode.Uri, size: number): Promise<boolean> {
@@ -2036,6 +2039,7 @@ export class ImagePreview extends MediaPreview {
 
 	/** Size and mtime of a local, whole-read file worth pushing (1 MB to `maxBytes`). */
 	private async pushableStat(resource: vscode.Uri, maxBytes = Infinity): Promise<{ size: number; mtime: number; rangedNpy: boolean } | undefined> {
+		await this._manager.identifyResource(resource);
 		if (!canPushSource(resource) || !this.sourceIsReadWhole(resource)) { return undefined; }
 		try {
 			const { size, mtime } = await vscode.workspace.fs.stat(resource);
