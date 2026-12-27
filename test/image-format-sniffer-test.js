@@ -41,6 +41,10 @@ async function main() {
 	const dicom = new Uint8Array(132); dicom.set(text('DICM'), 128);
 	assert.equal(sniffImageFormat(dicom).hint, 'dicom');
 	assert.equal(sniffImageFormat(text('CDF\x01')).hint, 'netcdf');
+	const hdf5 = bytes(0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a);
+	assert.equal(sniffImageFormat(hdf5).hint, 'nc4');
+	const userBlock = new Uint8Array(1024); userBlock.set(hdf5, 512);
+	assert.equal(sniffImageFormat(userBlock).hint, 'nc4', 'HDF5 after a user block');
 	assert.equal(sniffImageFormat(text('ZISRAWFILE')).hint, 'czi');
 	assert.equal(sniffImageFormat(text('not an image')), null, 'unknown content is never guessed');
 	assert.equal(sniffImageFormat(bytes(0x49, 0x49)), null, 'truncated signatures are harmless');

@@ -42,7 +42,7 @@
  *   - `expectedData`: number[] (may contain NaN/Infinity/-Infinity/-0) — the
  *     full expected decoded sample array, independently computed.
  *   - `expectedMeta`: plain object of extra field checks, e.g.
- *     { firstPlaneOnly: true } or { variable: 'second' }.
+ *     { variable: 'second' }.
  */
 
 'use strict';
@@ -1259,7 +1259,7 @@ function listScientificCases() {
 			external: false,
 			expectError: false,
 			label: 'FITS 3-axis cube',
-			expectedMeta: { firstPlaneOnly: false, dataLength: width * height },
+			expectedMeta: { dataLength: width * height },
 		});
 	}
 
@@ -1452,7 +1452,7 @@ function listScientificCases() {
 	cases.push({
 		id: 'netcdf-hdf5-signature-unsupported',
 		format: 'netcdf',
-		bytes: Buffer.from([0x89, 0x48, 0x44, 0x46, 0, 0, 0, 0]),
+		bytes: Buffer.from([0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a]),
 		options: {},
 		external: false,
 		expectError: true,

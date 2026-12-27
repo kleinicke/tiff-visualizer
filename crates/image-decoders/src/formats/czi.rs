@@ -420,12 +420,12 @@ fn decode_czi_subblock(
             };
             if decoded.channels != pixel_type.channels
                 || decoded.bits_per_sample != pixel_type.bits_per_sample
-                || decoded.sample_format != expected_sample_format
+                || decoded.format.sample_format() != expected_sample_format
             {
                 return Err(DecodeError::new(format!(
                     "CZI JPEG XR subblock holds {} channels of {:?}/{}-bit, expected {} of {:?}/{}-bit",
                     decoded.channels,
-                    decoded.sample_format,
+                    decoded.format.sample_format(),
                     decoded.bits_per_sample,
                     pixel_type.channels,
                     expected_sample_format,
@@ -435,7 +435,7 @@ fn decode_czi_subblock(
             return Ok(DecodedCziSubblock {
                 width: decoded.width as usize,
                 pixels: decoded.pixels,
-                rgb_order: decoded.interpretation == jpegxr::PixelInterpretation::Rgb,
+                rgb_order: decoded.format.interpretation() == jpegxr::PixelInterpretation::Rgb,
             });
         }
     }

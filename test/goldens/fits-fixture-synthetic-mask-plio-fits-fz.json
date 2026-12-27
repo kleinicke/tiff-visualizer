@@ -14,7 +14,122 @@
     ],
     "bscale": 1,
     "bzero": 0,
-    "firstPlaneOnly": false,
+    "attributes": [
+      {
+        "group": "FITS header",
+        "entries": [
+          [
+            "XTENSION",
+            "BINTABLE / binary table extension"
+          ],
+          [
+            "BITPIX",
+            "8 / array data type"
+          ],
+          [
+            "NAXIS",
+            "2 / number of array dimensions"
+          ],
+          [
+            "NAXIS1",
+            "8 / width of table in bytes"
+          ],
+          [
+            "NAXIS2",
+            "21 / number of rows in table"
+          ],
+          [
+            "PCOUNT",
+            "410 / number of group parameters"
+          ],
+          [
+            "GCOUNT",
+            "1 / number of groups"
+          ],
+          [
+            "TFIELDS",
+            "1 / number of fields in each row"
+          ],
+          [
+            "TTYPE1",
+            "COMPRESSED_DATA"
+          ],
+          [
+            "TFORM1",
+            "1PI(11)"
+          ],
+          [
+            "ZIMAGE",
+            "T / extension contains compressed image"
+          ],
+          [
+            "ZTENSION",
+            "IMAGE / Image extension"
+          ],
+          [
+            "ZBITPIX",
+            "32 / array data type"
+          ],
+          [
+            "ZNAXIS",
+            "2 / number of array dimensions"
+          ],
+          [
+            "ZNAXIS1",
+            "45"
+          ],
+          [
+            "ZNAXIS2",
+            "21"
+          ],
+          [
+            "ZPCOUNT",
+            "0 / number of parameters"
+          ],
+          [
+            "ZGCOUNT",
+            "1 / number of groups"
+          ],
+          [
+            "ZTILE1",
+            "45 / size of tiles to be compressed"
+          ],
+          [
+            "ZTILE2",
+            "1 / size of tiles to be compressed"
+          ],
+          [
+            "ZCMPTYPE",
+            "PLIO_1 / compression algorithm"
+          ],
+          [
+            "EXTNAME",
+            "COMPRESSED_IMAGE / name of this binary table extension"
+          ]
+        ]
+      },
+      {
+        "group": "FITS primary header",
+        "entries": [
+          [
+            "SIMPLE",
+            "T / conforms to FITS standard"
+          ],
+          [
+            "BITPIX",
+            "8 / array data type"
+          ],
+          [
+            "NAXIS",
+            "0 / number of array dimensions"
+          ],
+          [
+            "EXTEND",
+            "T"
+          ]
+        ]
+      }
+    ],
     "compression": "PLIO_1"
   },
   "numericDomain": {
