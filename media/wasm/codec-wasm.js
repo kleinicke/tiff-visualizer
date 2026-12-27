@@ -7238,6 +7238,27 @@ export function decode_hdr_rows(blob, width, rows) {
 }
 
 /**
+ * Decode one picture of an icon, the largest without `index`. `describe`
+ * first receives its index and the names of all pictures, one per line.
+ * @param {Uint8Array | number[]} data
+ * @param {number | null | undefined} index
+ * @param {Function} describe
+ * @returns {RgbaRasterResult}
+ */
+export function decode_icon(data, index, describe) {
+    const val2 = +(isLikeNone(index) ? Number.MAX_SAFE_INTEGER : (index) >>> 0);
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_icon(ptr0, len0, val2, describe);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return RgbaRasterResult.__wrap(ret[0]);
+}
+
+/**
  * Standalone JPEG 2000 (`.jp2`, `.jpf`, `.jpx`, `.j2k`, `.j2c`, `.jpc`). The
  * TIFF path decodes the same codestream under compression 34712; this reads
  * the geometry and precision off the codestream itself, there being no TIFF
@@ -9685,6 +9706,10 @@ function __wbg_get_imports() {
         },
         __wbg_call_23089ef18de8d8c3: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4, arg5) {
             const ret = arg0.call(arg1, arg2, arg3, arg4, arg5);
+            return ret;
+        }, arguments); },
+        __wbg_call_fc92fee6137d452d: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+            const ret = arg0.call(arg1, arg2, arg3);
             return ret;
         }, arguments); },
         __wbg_error_757e9472f8410341: function(arg0, arg1) {

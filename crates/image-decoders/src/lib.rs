@@ -3203,7 +3203,7 @@ pub fn heic_plan(data: &[u8]) -> Result<String, DecodeError> {
 
 /// What the headers of a `webp`, `avif`, `heic`, `bmp`, `ico` or `tga` file say
 /// besides the pixels, as JSON for the Metadata panel.
-#[cfg(feature = "heif")]
+#[cfg(all(feature = "heif", feature = "bmp", feature = "png"))]
 pub fn image_details(data: &[u8], format: &str) -> Result<String, DecodeError> {
     formats::image_details::image_details_json(data, format)
 }
@@ -3837,6 +3837,14 @@ pub fn decode_bmp_rgba(data: &[u8]) -> Result<RgbaRaster, DecodeError> {
     formats::bmp::decode(data)
 }
 
+/// Decode one picture of an icon or cursor file, the largest without `index`.
+#[cfg(all(feature = "bmp", feature = "png"))]
+pub fn decode_icon(data: &[u8], index: Option<usize>) -> Result<IconPicture, DecodeError> {
+    formats::icon::decode(data, index)
+}
+
+#[cfg(all(feature = "bmp", feature = "png"))]
+pub use formats::icon::IconPicture;
 #[cfg(any(feature = "bmp", feature = "tga"))]
 pub use formats::RgbaRaster;
 
