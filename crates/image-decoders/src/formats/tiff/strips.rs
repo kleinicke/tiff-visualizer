@@ -268,6 +268,12 @@ pub(crate) fn decompress_block(
         5 => crate::formats::compression::decode_tiff_lzw(block, expected_len, context),
         7 => decode_jpeg_block(block, expected_len, context, info),
         8 | 32946 => crate::formats::compression::inflate_zlib(block, expected_len, context),
+        32773 => {
+            let mut out = vec![0u8; expected_len];
+            crate::formats::compression::unpack_bits(block, &mut out)
+                .map_err(|why| DecodeError::new(format!("{context}: PackBits: {why}")))?;
+            Ok(out)
+        }
         // ZSTD, via the pure-Rust ruzstd crate so the WASM build needs no C
         // toolchain. A single strip or tile is one complete zstd frame; GDAL
         // writes exactly one frame per block, but concatenated frames are legal
@@ -1166,7 +1172,7 @@ pub(crate) fn try_decode_general_strips_tiles(
             CTX, bits_per_sample
         )));
     }
-    if !matches!(compression, 1 | 5 | 8 | 32946 | 50000) && !block_only_codec {
+    if !matches!(compression, 1 | 5 | 8 | 32773 | 32946 | 50000) && !block_only_codec {
         return Err(DecodeError::new(format!(
             "{}: compression {} is not supported",
             CTX, compression
@@ -1293,6 +1299,19 @@ pub(crate) fn try_decode_general_strips_tiles(
             CTX,
             expected_blocks,
             offsets.len()
+        )));
+    }
+
+    // A block past the end of the file fails the decode anyway; find it
+    // before allocating (and zeroing) the output for the declared size.
+    if offsets
+        .iter()
+        .zip(&counts)
+        .any(|(&offset, &count)| count != 0 && offset.saturating_add(count) > data.len() as u64)
+    {
+        return Err(DecodeError::new(format!(
+            "{}: strip/tile byte range out of bounds",
+            CTX
         )));
     }
 
@@ -3045,6 +3064,29 @@ pub(crate) fn try_decode_planned_blocks(
 #[cfg(all(test, feature = "codec-lzma"))]
 mod tests {
     use super::decompress_block;
+
+    /// A damaged header declaring a huge image whose only strip lies past
+    /// the end of the file fails before the output is allocated: zeroing
+    /// gigabytes first took seconds, and in WebAssembly the grown memory
+    /// stays with the worker.
+    #[test]
+    fn strip_past_the_file_fails_before_allocating() {
+        let mut bytes = std::fs::read("../../test-samples/lerc_u16.tif").expect("fixture");
+        // IFD at 8: ImageLength (entry 1), StripOffsets (6), RowsPerStrip (8).
+        let mut set = |entry: usize, value: u32| {
+            let at = 10 + 12 * entry + 8;
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        };
+        set(1, 0x0094_0030);
+        set(8, 0x0094_0030);
+        set(6, 0x7fff_ffff);
+        let start = std::time::Instant::now();
+        let Err(error) = crate::decode_tiff_fast(&bytes) else {
+            panic!("the strip lies past the file");
+        };
+        assert!(error.to_string().contains("out of bounds"), "{error}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
 
     #[test]
     fn lzma_decodes_standard_xz_delta_filter_chain() {

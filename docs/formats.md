@@ -10,7 +10,7 @@
 | EXR | No | No | Yes | Yes | HDR floating-point |
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
 | NIfTI-1/2 | Yes | Yes | No | Yes | Scalar and RGB(A) `.nii` and `.nii.gz`; Z and time navigation |
-| FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic NetCDF variables, MPAS meshes |
+| FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed frames, T/P/Z/C plane selection |
 | LIF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
@@ -183,7 +183,9 @@ geographic do read out as lon/lat, because no projection is involved.
 Standalone `.jp2`, `.jpf`, `.jpx`, `.j2k`, `.j2c` and `.jpc` files, decoded by
 the same Rust codec that handles JPEG 2000 inside TIFF (compression 34712 and
 Aperio's 33003/33004/33005). Both spellings open: the boxed JP2/JPX container
-and the bare SOC/SIZ codestream a `.j2k` holds.
+and the bare SOC/SIZ codestream a `.j2k` holds. High-throughput JPEG 2000
+(HTJ2K, Part 15) codestreams decode through the same path; lossless ones,
+colour included, match the encoder's samples exactly.
 
 This exists mostly for remote sensing. Every Sentinel-2 L1C/L2A band inside a
 `.SAFE` product is a standalone `.jp2`, and those files carry no wrapper to
@@ -226,8 +228,11 @@ luminance alone as a second choice; this works with every compression above,
 and matches OpenEXR bit for bit except for the lossy DWA methods, which can
 differ in the last bit of a half. Any other channel stored at a coarser
 sampling is shown with each sample covering the pixels it stands for. ZSTD compression (OpenEXR 3.4 and newer) opens for
-scanline and tiled images; HTJ2K, and ZSTD on deep data, are reported by
-name but cannot be decoded yet. EXR stores rows bottom-up, so the
+scanline and tiled images. HTJ2K (both chunk heights) opens for half
+channels, bit for bit as OpenEXR decodes them; its decoder lives in the
+separately loaded codec module, fetched only for such a file. HTJ2K on 32-bit
+or subsampled channels, and ZSTD or HTJ2K on deep data, are reported by name
+but cannot be decoded yet. EXR stores rows bottom-up, so the
 viewer flips the Y axis on load; the pixel coordinates you see are ordinary
 top-left-origin image coordinates.
 
@@ -333,6 +338,16 @@ exactly carry no second copy.
   `scale_factor` / `add_offset`, and `_Unsigned` bytes and shorts. Regular X/Y variables render as rasters;
   MPAS `nCells` fields render on their unstructured cell polygons in an
   equirectangular mesh view.
+- **NetCDF-4** (`.nc`, `.nc4`) — NetCDF-4 files are HDF5 underneath and are
+  read by a pure-Rust HDF5 reader (deflate, shuffle, Fletcher-32, LZF and
+  scale-offset filters; contiguous, compact and chunked storage). Variables,
+  dimensions and attributes map onto the classic model, so selection,
+  masking, scaling and planes behave the same; variables in groups are listed
+  as `group/name`. Plain HDF5 files without NetCDF conventions open too, with
+  `phony_dim_N` dimensions as netCDF-C names them. Only the variable shown is
+  decompressed. The reader ships in the separately loaded codec module, so a
+  classic file never downloads it. HDF5 2.0's new chunk layout (version 5),
+  compound, string and enum variables are not read.
 - **ND2** — Nikon microscopy. Pixels live in one chunk per acquired frame,
   addressed by a flat sequence index; the multi-dimensional shape is
   reconstructed from the experiment loop descriptors, so a time series over
@@ -457,7 +472,7 @@ one that looks plausible and is wrong.
 
 ## Not supported
 
-- NetCDF-4 / HDF5 containers (classic NetCDF only)
+- HDF5 2.0 chunk layouts and compound, string or enum variables in NetCDF-4 files
 - Legacy (pre-2012) ND2 files, which use a different container entirely, and
   ND2 files written with Nikon's lossless or lossy compression
 - Multi-file CZI sets. CZI subblocks decode when uncompressed or compressed

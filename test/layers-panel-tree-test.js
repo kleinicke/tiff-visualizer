@@ -17,7 +17,30 @@ function layer(id, name, groupPath = [], groupIds = []) {
 
 async function main() {
 	const panelPath = path.join(__dirname, '..', 'out', 'media', 'modules', 'layer-panel-model.js');
-	const { adjustmentLabel, adjustmentSummary, buildLayerDisplayTree, clippingTarget } = await import(panelPath);
+	const { adjustmentLabel, adjustmentSummary, buildLayerDisplayTree, clippingTarget, opaqueBounds } = await import(panelPath);
+
+	// Thumbnail crop: the box of every pixel with alpha above 0 (NaN is not),
+	// the whole layer when none has, as a scan of every pixel finds it.
+	const scanBounds = (data, width, height, channels) => {
+		let left = width, top = height, right = 0, bottom = 0;
+		for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+			if (!(Number(data[(y * width + x) * channels + channels - 1]) > 0)) { continue; }
+			left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x + 1); bottom = Math.max(bottom, y + 1);
+		}
+		return right <= left || bottom <= top ? { left: 0, top: 0, right: width, bottom: height } : { left, top, right, bottom };
+	};
+	let seed = 12345;
+	const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+	for (let trial = 0; trial < 400; trial++) {
+		const width = 1 + Math.floor(random() * 23), height = 1 + Math.floor(random() * 17), channels = random() < 0.5 ? 2 : 4;
+		const data = channels === 2 && random() < 0.5 ? new Float32Array(width * height * channels) : new Uint8ClampedArray(width * height * channels);
+		const density = [0, 0.002, 0.03, 0.3, 1][trial % 5];
+		for (let i = 0; i < width * height; i++) {
+			const roll = random();
+			data[i * channels + channels - 1] = roll < density ? (data instanceof Float32Array && roll < density / 3 ? NaN : 1 + Math.floor(roll * 200)) : 0;
+		}
+		assert.deepStrictEqual(opaqueBounds(data, width, height, channels), scanBounds(data, width, height, channels), `thumbnail bounds, trial ${trial}`);
+	}
 	const layers = [
 		layer('background', 'Background'),
 		layer('nested-low', 'Nested low', ['Art', 'Details'], ['art-a', 'details-a']),

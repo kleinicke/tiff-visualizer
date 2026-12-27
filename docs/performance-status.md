@@ -13,6 +13,53 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Opening Layers on a large PSD (2026-12-16)
+
+`eagle_af_5k.psd` (5000², three raster layers, 153 MB), VS Code 1.151, "Open
+Layers" clicked in an open viewer, timed from the click to the final WebGPU
+composite. Before: ~2.7 s warm. Marks and a webview CPU profile split it:
+
+- ~175 ms in the click handler, mostly the thumbnail's alpha scan over every
+  pixel of the 25 MP placeholder layer, then ~190 ms placeholder composite,
+  both before the deferred read even started (it waited for `setTimeout 0`);
+- ~420 ms to read the file again (plain `fetch`, no Content-Length from the
+  webview resource server, so no preallocated read);
+- ~650 ms ag-psd `layersOnly` decode in the layered worker;
+- ~400 ms panel refresh: three more full alpha scans for thumbnails;
+- ~1.1 s final composite, of which ~1.0 s was `expandBytes` copying each
+  `Uint8ClampedArray` layer value by value (GPU time 60–100 ms).
+
+Changes: the WebGPU compositor uploads a clamped RGBA layer as a byte view of
+the same buffer (`bytesOf`); thumbnail bounds come from `opaqueBounds`, which
+stops scanning a row at the columns already known to be inside (one pixel per
+row for an opaque layer; randomized against the full scan in
+`test:layers-panel`); the parked read starts in the click itself; and in the
+layered worker, where the core WASM is loaded, ag-psd reads the document with
+`useRawData` and the pixels of plain 8-bit RGB/grayscale layers decode in
+Rust (`decode_psd_composite_rows`, 4 MB bands, `setPsdRowsDecoder`). Other
+layers, masks and anything unusual stay with ag-psd; a row Rust cannot
+reproduce sends the whole document back to the ordinary ag-psd read.
+`test:psd-layer-rows` checks the result against ag-psd byte for byte (pixels,
+masks, metadata) on ag-psd-written PSD/PSB, the repository samples and the
+benchmark PSDs, plus a short and an empty row. The worker frees the source
+right after posting the layers.
+
+Decoding the layers on the strip pool instead was faster (~700 ms total) but
+raised the webview peak by ~100–250 MB: the main thread held the source and
+all layer outputs while the workers ran. The single-worker decode costs
+~300 ms and keeps the shape of the old ag-psd path.
+
+A/B/A/B/A/B, ITER=5, cold run discarded, load 5–7: warm click-to-composite
+median 2662 → 939 ms (layer names 1641 → 713 ms; cold 2.8–3.2 s → 1.3–1.4 s).
+Peak `phys_footprint` per open (no hashing in these runs): webview renderer
+median 1269 → 1016 MB (cold open 1840 → 1634), GPU process 1809 → 1828
+(within A's 1709–1828 spread), all processes 3815 → 3795. Identity: the
+composite canvas, every layer's pixels, masks and metadata, the thumbnails
+and the panel text hash the same in 30/30 VS Code opens and in Chromium
+(web build, WebGPU on Metal). The remaining time is the second file read
+(~400 ms), the row decode (~300 ms) and the final composite's uploads
+(~170 ms of ~225 ms).
+
 ## Peak memory while large files open (2026-12-16)
 
 One file per format, 26–30 MP (XCF only 1600², the largest available), opened
@@ -39,9 +86,122 @@ after the editor closed and a forced GC. MB, second round:
 | photo_25mp.webp / .avif | 7 / 4 | 88 → 90 | +300–400 | 287 / 263 / 187 |
 
 The extension host's pushed-source chunks cost about the file size and fall
-back afterwards. The GPU process holds ~520 MB over its base for a 105 MB
-R32F texture while a float image is open (peak ~+790 MB during the upload)
-and returns it on close; not investigated further.
+back afterwards. The GPU process held ~470 MB over its base for a 105 MB R32F
+texture while a float image was open (peak ~+700–760 MB) and returned it on
+close. `vmmap` of the GPU process with pred1_f32_none.tif (5120², ANGLE Metal)
+listed what it was:
+
+| Resource | MB | Status |
+| --- | ---: | --- |
+| R32F image texture, allocated with `texImage2D(null)` | 133.5 | ANGLE gave the mutable texture its whole mip chain (+33 MB, zero-filled). `texStorage2D` with one level: 100 MB |
+| Unpremultiplied back buffer (`premultipliedAlpha: false`) | 100 | Chromium kept the drawing buffer in its own texture and premultiplied it into the shared buffers. Gone with a premultiplied context |
+| Two `WebGLDrawingBuffer` IOSurfaces, BGRA8 at canvas size | 2 × 100 | Inherent to a full-size `preserveDrawingBuffer` canvas; `preserveDrawingBuffer: false` measured worse (+110 MB, another shared image) |
+| Transfer buffer, small textures | ~20 | |
+
+Upload staging is not part of it: uploading in 8 MB bands only lowered the
+peak by ~40 MB. Opaque draws (alpha 1) are the same bytes on a premultiplied
+canvas. Translucent draws (RGBA coverage, transparent no-value colour) draw
+the unpremultiplied colours into an RGBA8 frame and premultiply them in a
+second pass, which matches Chromium's own premultiplication exactly (a
+`round(c·a/255)` result never lies on a .5 tie); `readWebGLCanvasPixels`
+reads that frame, so export and histogram readbacks are unchanged. The frame
+exists only while a translucent image is shown, so its memory equals the old
+back buffer there.
+
+GPU process over its base, VS Code 1.151, three opens each, MB:
+
+| File | peak before → after | settled before → after | closed |
+| --- | --- | --- | --- |
+| pred1_f32_none.tif | 690–740 → 475–495 | 465–477 → 330–345 | ±12 |
+| nl_01_depth.exr | 755–757 → 460–482 | 466–477 → 332–350 | ±10 |
+
+Identical output: capture hashes in VS Code for 3000² float32, uint16, RGB8
+and RGB float32 crops and 1000² RGBA8/RGBA16/RGBA float32 and NaN crops
+across the six settings steps (48 of 48 equal), and in Chromium capture,
+export and page-screenshot hashes for those files, including transparent and
+half-transparent no-value colours (192 of 192 equal). Warm medians, four
+opens each in alternating sessions: open total 250/234 → 226/219 ms, render
+32/31 → 29/30 ms; range/colormap steps unchanged (4–9 ms, auto range 54–57).
+
+The WebGL2 layer compositor had the same waste. In VS Code 1.151 on this Mac
+the Layers view picks WebGPU, so the WebGL2 compositor runs only where WebGPU
+is unavailable (measured by hiding `navigator.gpu`, which is the real fallback)
+or when chosen under Rendering diagnostics. With eagle_af_5k.psd (5000², three
+layers) it allocated 23 RGBA8 textures, 1263 MB before mip chains: ten
+5000² composite surfaces, three 4999² layer textures and ten 768² preview
+surfaces, all through `texImage2D(null)`, plus the `premultipliedAlpha: false`
+back buffer. Textures now use `texStorage2D` with one level. The context is
+premultiplied: the display pass draws into the spare surface of the
+final composite's ping-pong pair (a dedicated RGBA8 frame only for float
+compositions) and a second pass premultiplies it onto the canvas. `vmmap`:
+IOAccelerator (graphics) 2.0 → 1.5 GB. GPU process over its base, nine opens
+each in alternating sessions, MB (median):
+
+| eagle_af_5k.psd, WebGL2 compositor | before | after |
+| --- | ---: | ---: |
+| Peak while the Layers view opens | 2848 | 1890 |
+| Peak during layer toggles | 2606 | 2051 |
+| Settled | 2372 | 1810 |
+| After nine layer toggles | 2365 | 1803 |
+| Closed | 99 | 98 |
+
+Identical output: the visible canvas hash after opening and each of nine
+steps (hide/show, opacity 50 and 30, multiply, screen, back to normal) was
+the same in all 18 sessions, and in Chromium (ANGLE Metal and SwiftShader,
+each version in its own browser) 53 of 53 cases matched for every byte
+alpha/colour pair, opacity, all 16 blend modes over translucent and opaque
+bases, masks, groups and clipping, float, uint16 and colormapped layers, and
+preview scales, read through the 2D canvas, the histogram downscale and
+`createImageBitmap`. Export uses the CPU compositor and is not affected.
+Warm medians (wall / compositor total, ms): opening Layers 319/107 → 299/90,
+hide/show 111/96 → 110/92, opacity 67/44 → 45/35, blend modes 115/95 →
+115/91.
+
+The WebGPU layer compositor (`webgpu-layer-compositor.ts`), which VS Code
+picks by default, already used single-level RGBA8 textures for byte
+documents. With eagle_af_5k.psd it held five 5000² RGBA8 surfaces (two
+ping-pong, three isolation scratch for the clipping layer; 477 MB), three
+4999² RGBA8 layer textures (286 MB) and the 5000² canvas. `vmmap` of the GPU
+process showed where the rest went: 382 MB of shared memory, which is
+Chromium's writeTexture staging. Each whole-layer write got its own 95 MB
+block, and the blocks stayed for reuse. Three changes:
+
+- Layer pixels are written in 8 MB bands with at most four in flight
+  (`flushUploads`, before the render's submit). Expansion of RGB, grey and
+  float data also waits until then, so only one expanded copy exists.
+  Shared memory 382 → 123 MB.
+- The clip base of an isolated group or clipping stack lives in the level's
+  free ping-pong surface, which the isolated result is blended into only
+  afterwards. Two scratch surfaces instead of three: −95 MB, or −190 MB for
+  float compositions.
+- `releaseDisplay` unconfigures the canvas once imagePreview has drawn it
+  into the 2D canvas. Before, the 5000² presentation texture stayed until the
+  next render (−95 MB IOSurface in a Chromium probe).
+
+Not changed, because they did not help: reconfiguring only on size changes
+(the canvas kept more), a separate preview canvas, dropping `COPY_SRC` from
+the canvas, and mapped staging buffers (same footprint as writeTexture).
+GPU process over its base, seven alternating sessions each, MB (median):
+
+| eagle_af_5k.psd, WebGPU compositor | before | after |
+| --- | ---: | ---: |
+| Peak while the Layers view opens | 1907 | 1553 |
+| Settled | 1730 | 1277 |
+| Peak during layer toggles | 1890 | 1531 |
+| After nine layer toggles | 1740 | 1286 |
+| Closed | 221 | 219 |
+
+Identical output: the visible canvas hash after opening and each of nine
+steps matched in VS Code, and in Chromium on Metal 108 of 108 cases
+matched, read through the 2D canvas and `createImageBitmap`, including the 8
+existing parity errors with the same messages. The cases cover byte, RGB,
+grey, two-channel, uint16, float32/64 and NaN layers, all 17 blend modes,
+masks, nested groups, clipping, 11 adjustments, auto range, colormap, gamma
+and preview scales, plus layers of 2600×1700 that take several bands in
+every texture format. Warm medians (wall / compositor total, ms): opening
+Layers 2735/741 → 2701/721, hide/show 111/107 → 110/107, opacity 62/59 →
+60/58, blend modes 113/107 → 112/107. The open's GPU wait falls from ~270 to
+~120 ms, because the uploads are done before the submit.
 
 JPEG 2000 was the worst peak by far: 2.2 GB over base for an 8.6 MB file,
 and ~550 MB kept after closing. Both came from WASM heaps, which never shrink:

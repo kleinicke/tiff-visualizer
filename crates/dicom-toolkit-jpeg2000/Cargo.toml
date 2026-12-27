@@ -50,7 +50,6 @@ repository = "https://github.com/knopkem/dicom-toolkit-rs"
 default = [
     "std",
     "simd",
-    "openjph-htj2k",
 ]
 logging = ["dep:log"]
 openjph-htj2k = [

@@ -78,6 +78,7 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/scientific/synthetic-ct.dcm' },
   { file: 'test-samples/scientific/synthetic-ct-jpeg2000.dcm' },
   { file: 'test-samples/scientific/synthetic-temperature.nc' },
+  { file: 'test-samples/scientific/synthetic-temperature-nc4.nc' },
   { file: 'test-samples/scientific/synthetic-stack.czi' },
   { file: 'test-samples/scientific/synthetic-stack.nd2' },
   { file: 'test-samples/scientific/synthetic-stack.lif' },

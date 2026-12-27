@@ -112,7 +112,7 @@ export class LayeredPreviewProcessor {
 			if ((format === 'psd' || format === 'psb') && !this.layersWanted()) {
 				// Read the file again if the Layers view opens; holding the source
 				// until then would cost as much as decoding.
-				this._parkedLayerDecode = () => this._startDeferredLayerDecode(src, format, signal);
+				this._parkedLayerDecode = () => this._startDeferredLayerDecode(src, format, signal, undefined, true);
 			} else {
 				this._startDeferredLayerDecode(src, format, signal, buffer.byteLength ? buffer : undefined);
 			}
@@ -224,9 +224,12 @@ export class LayeredPreviewProcessor {
 		format: LayeredDocumentFormat,
 		signal: AbortSignal | undefined,
 		source?: ArrayBuffer,
+		immediately = false,
 	): void {
 		const token = ++this._deferredDecodeToken;
-		this._deferredLayersPromise = new Promise<void>(resolve => setTimeout(resolve, 0)).then(async () => {
+		// On request (Layers opening) the read starts now, ahead of the work
+		// the click does on this thread; after a load, once the load returns.
+		const decode = async () => {
 			const buffer = source || await DecodeWorkerClient.fetchArrayBuffer(src, signal, `${format}-layers`);
 			if (signal?.aborted || token !== this._deferredDecodeToken) { return; }
 			const decoded = await DecodeWorkerClient.decodeWithFallback(
@@ -244,7 +247,9 @@ export class LayeredPreviewProcessor {
 			this.document = decoded.document;
 			this.metadata = decoded.metadata || {};
 			this.onLayersReady?.(this._lastRaw);
-		}).catch(error => {
+		};
+		const started = immediately ? decode() : new Promise<void>(resolve => setTimeout(resolve, 0)).then(decode);
+		this._deferredLayersPromise = started.catch(error => {
 			if (!signal?.aborted && token === this._deferredDecodeToken) {
 				console.warn(`[LayeredPreview] Deferred ${format.toUpperCase()} layer decode failed:`, error);
 			}

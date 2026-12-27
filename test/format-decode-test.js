@@ -142,6 +142,9 @@ async function testJpeg2000() {
 		['standalone_gray12.jp2', 1, 16, 'uint16', 4095, 4095],
 		// The bare codestream spelling, with no JP2 box structure around it.
 		['standalone_gray8.j2k', 1, 8, 'uint8', 255, 255],
+		// HTJ2K (Part 15) codestreams with the reversible colour transform.
+		['standalone_rgb8_htj2k.j2k', 3, 8, 'uint8', 255, 255],
+		['standalone_rgb16_htj2k.j2k', 3, 16, 'uint16', 65535, 65535],
 	]) {
 		const bytes = new Uint8Array(fs.readFileSync(path.join(samplesDir, file)));
 		const result = wasm.decode_jpeg2000_fast(bytes);
@@ -169,7 +172,7 @@ async function testJpeg2000() {
 
 	// The webview decodes large files in code-block shares across the codec
 	// pool and finishes on the main thread; that must give the same samples.
-	for (const file of ['standalone_rgb8.jp2', 'standalone_gray12.jp2', 'standalone_gray8.j2k']) {
+	for (const file of ['standalone_rgb8.jp2', 'standalone_gray12.jp2', 'standalone_gray8.j2k', 'standalone_rgb16_htj2k.j2k']) {
 		const bytes = new Uint8Array(fs.readFileSync(path.join(samplesDir, file)));
 		const expected = wasm.decode_jpeg2000_fast(bytes).take_data_as_f32();
 		for (const parts of [2, 3]) {

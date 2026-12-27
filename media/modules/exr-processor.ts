@@ -107,6 +107,16 @@ export class ExrProcessor {
 	 * by name in the next file that has it. It lives as long as the viewer.
 	 */
 	preferredChannelLabel = '';
+	/**
+	 * Remember a "Channels" pick when it is made, not when its decode finishes:
+	 * a file switch already on its way aborts that decode, and the next file
+	 * should still open on the layer the user picked last.
+	 */
+	notePlanePick(selector: string, index: number, labels?: readonly string[]): void {
+		if (selector !== 'Channels') return;
+		if (index <= 0) this.preferredChannelLabel = '';
+		else if (typeof labels?.[index] === 'string') this.preferredChannelLabel = labels[index];
+	}
 	_lastRaw: any;
 	/** EXR header attributes, for the Metadata panel (Rust decode path only) */
 	_lastAllTags: TagEntry[];
@@ -215,9 +225,15 @@ export class ExrProcessor {
 						await (worker.whenBooting?.() ?? worker.start()).catch((): void => undefined);
 						if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 					}
+					// HTJ2K files (OpenEXR 3.4+) need the codec module's JPEG 2000
+					// decoder; the core reports that and they decode on the main
+					// thread with the same Rust EXR reader.
 					exrResult = await DecodeWorkerClient.decodeWithFallback(
 						this.decodeWorker, 'exr', buffer, src, loadSignal,
-						async (b) => (await loadParseExr())(b, FloatType), decodeOptions);
+						async (b, localOptions) => localOptions?.externalCodec
+							? decodeExrWithCodecModule(b, localOptions)
+							: (await loadParseExr())(b, FloatType),
+						decodeOptions);
 				}
 			}
 			if (exrResult.wasmFallbackReason) {
@@ -478,4 +494,12 @@ export class ExrProcessor {
 		}
 		return null;
 	}
+}
+
+/** An EXR whose chunks need a heavy codec (HTJ2K), decoded by the codec module. */
+async function decodeExrWithCodecModule(buffer: ArrayBuffer, options: Record<string, any>) {
+	// Literal dynamic imports keep the codec module's glue in its own chunk.
+	const { initCodecDecoder } = await import('./codec-wasm-wrapper.js');
+	const { decodeNonTiffWithCodecModule } = await import('./codec-fallback.js');
+	return decodeNonTiffWithCodecModule(await initCodecDecoder(), 'exr', buffer, options, 'main');
 }

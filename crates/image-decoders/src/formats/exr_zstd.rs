@@ -16,6 +16,7 @@
 //!
 //! Deep images keep the clear "cannot decode yet" error.
 
+use crate::formats::exr_htj2k::{HTJ2K256, HTJ2K32};
 use crate::DecodeError;
 use std::io::{Cursor, Read};
 
@@ -34,11 +35,22 @@ struct Part {
     /// Where this header's `compression` value lies in the file.
     compression_at: usize,
     zstd: bool,
+    /// HTJ2K (either chunk height); see `exr_htj2k`.
+    htj2k: bool,
     channels: Vec<Channel>,
     window: [i32; 4],
     tiles: Option<Tiles>,
     deep: bool,
     chunk_count: Option<usize>,
+    /// Scanlines per chunk: one for ZSTD, 32 or 256 for HTJ2K.
+    lines: usize,
+}
+
+impl Part {
+    /// Whether this part's chunks are rewritten.
+    fn rewritten(&self) -> bool {
+        self.zstd || self.htj2k
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -116,11 +128,13 @@ fn parse_headers(data: &[u8]) -> Result<(Vec<Part>, usize, bool), DecodeError> {
         let mut part = Part {
             compression_at: 0,
             zstd: false,
+            htj2k: false,
             channels: Vec::new(),
             window: [0; 4],
             tiles: None,
             deep: deep_file,
             chunk_count: None,
+            lines: 1,
         };
         let mut found_compression = false;
         while data.get(pos).is_some_and(|&b| b != 0) {
@@ -142,6 +156,12 @@ fn parse_headers(data: &[u8]) -> Result<(Vec<Part>, usize, bool), DecodeError> {
                 b"compression" if size == 1 => {
                     part.compression_at = start;
                     part.zstd = value[0] == ZSTD;
+                    part.htj2k = matches!(value[0], HTJ2K256 | HTJ2K32);
+                    part.lines = if part.htj2k {
+                        crate::formats::exr_htj2k::lines_per_chunk(value[0])
+                    } else {
+                        1
+                    };
                     found_compression = true;
                 }
                 b"dataWindow" if size == 16 => {
@@ -192,9 +212,10 @@ fn parse_headers(data: &[u8]) -> Result<(Vec<Part>, usize, bool), DecodeError> {
     Ok((parts, pos, multipart))
 }
 
-/// Whether the file's first part, or any part, uses ZSTD.
-pub(crate) fn uses_zstd(data: &[u8]) -> bool {
-    parse_headers(data).is_ok_and(|(parts, _, _)| parts.iter().any(|part| part.zstd))
+/// Whether any part uses ZSTD or HTJ2K, so the file is rewritten before the
+/// `exr` crate reads it.
+pub(crate) fn needs_rewrite(data: &[u8]) -> bool {
+    parse_headers(data).is_ok_and(|(parts, _, _)| parts.iter().any(Part::rewritten))
 }
 
 fn level_size(full: i64, level: i32, round_up: bool) -> Result<u32, DecodeError> {
@@ -261,6 +282,13 @@ fn scanline_grid(part: &Part, y: i32) -> Result<Grid, DecodeError> {
     if width <= 0 || y < part.window[1] || y > part.window[3] {
         return Err(corrupt("a scanline lies outside the data window"));
     }
+    // A chunk of several lines (HTJ2K) starts on a multiple of its height
+    // and stops at the window's last line. Those parts have no subsampling.
+    let from_top = i64::from(y) - i64::from(part.window[1]);
+    if from_top % part.lines as i64 != 0 {
+        return Err(corrupt("a chunk starts between chunk boundaries"));
+    }
+    let lines = (i64::from(part.window[3]) - i64::from(y) + 1).min(part.lines as i64) as usize;
     let counts = part
         .channels
         .iter()
@@ -272,7 +300,7 @@ fn scanline_grid(part: &Part, y: i32) -> Result<Grid, DecodeError> {
             }
         })
         .collect();
-    Ok(Grid { lines: 1, counts })
+    Ok(Grid { lines, counts })
 }
 
 fn tile_grid(part: &Part, tiles: Tiles, coords: [i32; 4]) -> Result<Grid, DecodeError> {
@@ -422,16 +450,34 @@ fn undo_delta(row: &mut [u8], element: usize) {
     }
 }
 
-/// `data` rewritten without ZSTD, or `None` when no part uses it.
+/// `data` rewritten without ZSTD or HTJ2K, or `None` when no part uses them.
+///
+/// A ZSTD part becomes an uncompressed one. An HTJ2K part keeps its
+/// compression and chunk heights, but every chunk holds its raw samples: the
+/// `exr` crate reads a chunk exactly the size of its raw data as stored raw,
+/// as OpenEXR writes one that would not compress.
 pub(crate) fn decompress_zstd_parts(data: &[u8]) -> Result<Option<Vec<u8>>, DecodeError> {
     let (parts, tables_at, multipart) = parse_headers(data)?;
-    if !parts.iter().any(|part| part.zstd) {
+    if !parts.iter().any(Part::rewritten) {
         return Ok(None);
     }
-    if parts.iter().any(|part| part.zstd && part.deep) {
-        return Err(DecodeError::new(
-            "EXR uses ZSTD compression for deep data, which this viewer cannot decode yet",
-        ));
+    if let Some(part) = parts.iter().find(|part| part.rewritten() && part.deep) {
+        let name = if part.zstd { "ZSTD" } else { "HTJ2K" };
+        return Err(DecodeError::new(format!(
+            "EXR uses {name} compression for deep data, which this viewer cannot decode yet"
+        )));
+    }
+    for part in parts.iter().filter(|part| part.htj2k) {
+        let channels: Vec<_> = part
+            .channels
+            .iter()
+            .map(|channel| (channel.bytes, channel.x_sampling, channel.y_sampling))
+            .collect();
+        if let Some(error) = crate::formats::exr_htj2k::unsupported_channels(&channels)
+            .or_else(crate::formats::exr_htj2k::codec_missing)
+        {
+            return Err(error);
+        }
     }
 
     // Offset table lengths.
@@ -442,7 +488,9 @@ pub(crate) fn decompress_zstd_parts(data: &[u8]) -> Result<Option<Vec<u8>>, Deco
             (Some(count), _) => count,
             (None, None) if !multipart => {
                 let height = i64::from(part.window[3]) - i64::from(part.window[1]) + 1;
-                usize::try_from(height).map_err(|_| corrupt("the data window is empty"))?
+                usize::try_from(height)
+                    .map_err(|_| corrupt("the data window is empty"))?
+                    .div_ceil(part.lines)
             }
             (None, Some(tiles)) if !multipart => tile_count(part, tiles)?,
             _ => return Err(corrupt("a part has no chunk count")),
@@ -505,7 +553,7 @@ pub(crate) fn decompress_zstd_parts(data: &[u8]) -> Result<Option<Vec<u8>>, Deco
         let payload = data
             .get(payload_at..payload_at.saturating_add(size))
             .ok_or_else(|| corrupt("a chunk runs past the end of the file"))?;
-        if !part.zstd {
+        if !part.rewritten() {
             out.extend_from_slice(&data[chunk_start..payload_at + size]);
             continue;
         }
@@ -521,7 +569,16 @@ pub(crate) fn decompress_zstd_parts(data: &[u8]) -> Result<Option<Vec<u8>>, Deco
             }
             None => scanline_grid(part, le_i32(data, at)?)?,
         };
-        let raw = decode_chunk(payload, &part.channels, &grid)?;
+        let raw = if part.htj2k {
+            crate::formats::exr_htj2k::decode_chunk(
+                payload,
+                part.channels.len(),
+                grid.counts.first().copied().unwrap_or(0),
+                grid.lines,
+            )?
+        } else {
+            decode_chunk(payload, &part.channels, &grid)?
+        };
         out.extend_from_slice(&data[chunk_start..at + coordinate_bytes]);
         let raw_size = i32::try_from(raw.len()).map_err(|_| corrupt("a chunk is too large"))?;
         out.extend_from_slice(&raw_size.to_le_bytes());
@@ -560,7 +617,7 @@ mod tests {
         for name in ["exr_zstd_mixed", "exr_zstd_tiled", "exr_zstd_stored"] {
             let zstd = sample(&format!("{name}_zstd.exr"));
             let none = sample(&format!("{name}_none.exr"));
-            assert!(uses_zstd(&zstd) && !uses_zstd(&none), "{name}");
+            assert!(needs_rewrite(&zstd) && !needs_rewrite(&none), "{name}");
             let rewritten = decompress_zstd_parts(&zstd).unwrap().expect("rewritten");
             assert!(
                 rewritten == none,
@@ -593,16 +650,99 @@ mod tests {
         let _ = decompress_zstd_parts(&flipped);
     }
 
+    /// Files written by OpenEXR 3.5 with HTJ2K, and their uncompressed twins
+    /// written from OpenEXR's own decode: every channel group must match bit
+    /// for bit (NaN, infinities, negative zero and the range's extremes
+    /// included). The scanline file has a full and a short chunk and six
+    /// channels, RGB through the colour transform; the tiled one has edge
+    /// tiles. Both mix coded chunks with chunks OpenEXR stored raw.
+    #[cfg(feature = "codec-jpeg2000")]
+    #[test]
+    fn htj2k_chunks_decode_like_their_uncompressed_twins() {
+        use crate::formats::exr::decode_exr_labelled;
+        for (name, groups) in [("scanline", 3), ("tiled", 1)] {
+            let ht = sample(&format!("exr_htj2k_{name}_ht.exr"));
+            let none = sample(&format!("exr_htj2k_{name}_none.exr"));
+            assert!(needs_rewrite(&ht) && !needs_rewrite(&none), "{name}");
+            for group in 0..groups {
+                let a = decode_exr_labelled(&ht, false, group, "").unwrap();
+                let b = decode_exr_labelled(&none, false, group, "").unwrap();
+                assert_eq!(
+                    (a.width, a.height, a.channels),
+                    (b.width, b.height, b.channels)
+                );
+                let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                assert!(
+                    bits(&a.data_f32) == bits(&b.data_f32),
+                    "{name} group {group}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "codec-jpeg2000")]
+    #[test]
+    fn damaged_htj2k_chunks_fail_cleanly() {
+        let ht = sample("exr_htj2k_scanline_ht.exr");
+        for cut in [ht.len() - 1, ht.len() / 2, 600] {
+            assert!(decompress_zstd_parts(&ht[..cut]).is_err(), "cut at {cut}");
+        }
+        for at in (500..ht.len()).step_by(97) {
+            let mut flipped = ht.clone();
+            flipped[at] ^= 0x41;
+            let _ = crate::formats::exr::decode_exr_labelled(&flipped, false, 0, "");
+        }
+    }
+
+    /// The core build names the codec, so the webview retries the file in the
+    /// codec module.
+    #[cfg(not(feature = "codec-jpeg2000"))]
+    #[test]
+    fn htj2k_without_the_codec_asks_for_it() {
+        let error = crate::formats::exr::decode_exr_labelled(
+            &sample("exr_htj2k_scanline_ht.exr"),
+            false,
+            0,
+            "",
+        )
+        .err()
+        .expect("refused");
+        assert!(
+            error.message().starts_with("[external-codec:JPEG 2000]"),
+            "{}",
+            error.message()
+        );
+    }
+
+    /// 32-bit channels are refused by name in every build, before the codec
+    /// module is asked for.
+    #[test]
+    fn htj2k_float_channels_are_refused_by_name() {
+        let error = crate::formats::exr::decode_exr_labelled(
+            &sample("exr_htj2k_float_ht.exr"),
+            false,
+            0,
+            "",
+        )
+        .err()
+        .expect("refused");
+        assert!(
+            error.message().contains("HTJ2K compression for 32-bit"),
+            "{}",
+            error.message()
+        );
+    }
+
     /// A damaged file that is not ZSTD keeps the `exr` crate's own error:
     /// the webview's fallback reads that error, and a ZSTD-specific one sent
     /// it into a loop.
     #[test]
     fn damaged_headers_of_other_files_keep_the_crate_error() {
         let mut data = sample("exr_named_aovs.exr");
-        assert!(!uses_zstd(&data));
+        assert!(!needs_rewrite(&data));
         let len = data.len();
         data[60..len.min(400)].fill(0xff);
-        assert!(!uses_zstd(&data));
+        assert!(!needs_rewrite(&data));
         let error = crate::formats::exr::decode_exr_impl(&data, false, 0)
             .err()
             .expect("refused");

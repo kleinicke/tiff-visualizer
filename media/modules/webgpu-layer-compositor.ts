@@ -7,6 +7,11 @@ import {
 } from './layer-compositor.js';
 import { getColormapLut } from './colormaps.js';
 
+/** The first `length` bytes of a Uint8ClampedArray as a Uint8Array, without copying. */
+function bytesOf(data: Uint8ClampedArray, length: number): Uint8Array {
+	return new Uint8Array(data.buffer, data.byteOffset, length);
+}
+
 type Pixels =
 	| Uint8Array | Uint8ClampedArray | Uint16Array | Uint32Array
 	| Int8Array | Int16Array | Int32Array | Float32Array | Float64Array;
@@ -14,6 +19,11 @@ type TextureEntry = {
 	key: object; texture: any; width: number; height: number; channels: number; typeMax: number;
 	/** Expansion the shader must apply: 0 = already RGBA, 1 = r32float, 2 = rg32float. */
 	shaderChannels: number;
+};
+/** A layer texture whose pixels are written by `flushUploads` before the next submit. */
+type PendingUpload = {
+	entry: TextureEntry; bytesPerRow: number;
+	samples: () => Uint8Array | Uint8ClampedArray | Float32Array;
 };
 type SurfaceEntry = {
 	textures: any[];
@@ -43,11 +53,16 @@ export type WebGPURenderTiming = {
 export type WebGPURenderResult = {
 	canvas: HTMLCanvasElement | null;
 	timing: WebGPURenderTiming;
+	/** Pass to `releaseDisplay` once the canvas has been copied. */
+	display: number;
 };
 
 const TEXTURE_USAGE = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 };
 const BUFFER_USAGE = { MAP_READ: 1, COPY_DST: 8, UNIFORM: 64, STORAGE: 128 };
 const MAP_MODE_READ = 1;
+/** Size of one layer-upload write; see `flushUploads`. */
+const UPLOAD_BAND_BYTES = 8 << 20;
+const UPLOAD_BANDS_IN_FLIGHT = 4;
 const BLEND_MODES = new Map([
 	['normal', 0], ['multiply', 1], ['screen', 2], ['overlay', 3],
 	['darken', 4], ['lighten', 5], ['difference', 6], ['exclusion', 7],
@@ -86,6 +101,7 @@ export class WebGPULayerCompositor {
 	private reductionPipeline: any = null;
 	private textureCache = new WeakMap<object, TextureEntry>();
 	private textureEntries = new Set<TextureEntry>();
+	private pendingUploads: PendingUpload[] = [];
 	private ownedTextures = new Set<any>();
 	private surfaces: any[] = [];
 	private surfaceKey = '';
@@ -100,7 +116,11 @@ export class WebGPULayerCompositor {
 	private objectIds = new WeakMap<object, number>();
 	private nextObjectId = 1;
 	private generation = 0;
+	/** The current device's first uncaptured error: the cause of later follow-on errors. */
+	private firstDeviceError: string | null = null;
 	private logger: (message: string) => void = message => console.warn(message);
+	/** Counts canvas configurations, so a release cannot hit a newer render's texture. */
+	private displaySerial = 0;
 
 	setLogger(logger: (message: string) => void): void { this.logger = logger; }
 
@@ -115,6 +135,17 @@ export class WebGPULayerCompositor {
 		} catch {
 			return false;
 		}
+	}
+
+	/**
+	 * Gives the canvas's presentation texture back once the caller has copied
+	 * the canvas (drawImage snapshots it). The canvas otherwise keeps a
+	 * document-sized texture alive until the next render, which configures
+	 * the context again. Does nothing if a later render has drawn since.
+	 */
+	releaseDisplay(display: number): void {
+		if (display !== this.displaySerial || !this.context) { return; }
+		try { this.context.unconfigure(); } catch { /* context already lost */ }
 	}
 
 	pendingUpload(layers: Layer[]): { count: number; bytes: number } {
@@ -214,7 +245,7 @@ export class WebGPULayerCompositor {
 					requestedSettings, requestedNanColor, strict,
 				);
 				timing.renderMs = performance.now() - timing.startedAt;
-				return { canvas, timing };
+				return { canvas, timing, display: this.displaySerial };
 			} finally {
 				this.activeTiming = null;
 			}
@@ -308,10 +339,12 @@ export class WebGPULayerCompositor {
 					!(layer.data instanceof Uint8Array || layer.data instanceof Uint8ClampedArray) ||
 					(layer.typeMax || 255) !== 255
 				));
+			// Groups and clipping isolate into two scratch surfaces; the clip
+			// base borrows the level's free ping-pong surface (see drawStack).
 			const needsIsolatedScratch = renderLayers.some(layer =>
 				layer.kind === 'group' || layer.clipped === true);
 			this.ensureSurfaces(
-				width, height, (maximumDepth + 1) * 2 + (needsIsolatedScratch ? 3 : 0), usesFloat,
+				width, height, (maximumDepth + 1) * 2 + (needsIsolatedScratch ? 2 : 0), usesFloat,
 			);
 			this.blendPipeline = usesFloat ? this.blendFloatPipeline : this.blendBytePipeline;
 			this.adjustmentPipeline = usesFloat ? this.adjustmentFloatPipeline : this.adjustmentBytePipeline;
@@ -348,6 +381,7 @@ export class WebGPULayerCompositor {
 				if (this.activeTiming) {
 					this.activeTiming.encodeMs += performance.now() - encodeStarted;
 				}
+				await this.flushUploads();
 				const gpuStarted = performance.now();
 				this.device.queue.submit([encoder.finish()]);
 				automaticRange = await this.readAutoRange(reduction);
@@ -370,6 +404,7 @@ export class WebGPULayerCompositor {
 			if (this.activeTiming) {
 				this.activeTiming.encodeMs += performance.now() - encodeStarted;
 			}
+			await this.flushUploads();
 			const gpuStarted = performance.now();
 			this.device.queue.submit([encoder.finish()]);
 			await this.device.queue.onSubmittedWorkDone();
@@ -383,7 +418,12 @@ export class WebGPULayerCompositor {
 			const memoryError = await this.device.popErrorScope();
 			const gpuError = validationError || memoryError;
 			if (gpuError) {
-				throw new Error(`WebGPU render failed: ${gpuError.message || gpuError}`);
+				// A scope holds its first error, which is often a follow-on such
+				// as "[Invalid Texture] is invalid due to a previous error". An
+				// earlier device error or loss names the cause; report it first.
+				const scoped = String(gpuError.message || gpuError);
+				throw new Error(`WebGPU render failed: ${this.firstDeviceError && this.firstDeviceError !== scoped
+					? `${this.firstDeviceError} (then: ${scoped})` : scoped}`);
 			}
 			const validationStarted = performance.now();
 			if (validation) { await this.validateSamples(validation, layers, documentWidth, documentHeight); }
@@ -403,6 +443,7 @@ export class WebGPULayerCompositor {
 			if (strict) { throw error; }
 			return null;
 		} finally {
+			this.discardPendingUploads();
 			// Error scopes are a stack on the device: leaving one open would
 			// make the NEXT render pop this render's scope and misattribute or
 			// swallow its result. Balance them on every exit path.
@@ -418,6 +459,7 @@ export class WebGPULayerCompositor {
 
 	dispose(): void {
 		this.generation++;
+		this.pendingUploads = [];
 		for (const texture of this.ownedTextures) { try { texture.destroy(); } catch { /* already lost */ } }
 		this.ownedTextures.clear();
 		this.textureCache = new WeakMap();
@@ -431,6 +473,7 @@ export class WebGPULayerCompositor {
 		this.colormapName = 'none';
 		try { this.device?.destroy(); } catch { /* optional */ }
 		this.device = null;
+		this.firstDeviceError = null;
 		this.adapter = null;
 		this.context = null;
 		this.canvas = null;
@@ -481,12 +524,16 @@ export class WebGPULayerCompositor {
 				// callback may arrive after a replacement device was created and
 				// must never dispose that new backend instance.
 				if (this.device !== device) { return; }
-				this.logger(`[LayerCompositor] WebGPU device lost: ${info?.message || info?.reason || 'unknown reason'}`);
+				const reason = info?.message || info?.reason || 'unknown reason';
+				this.logger(`[LayerCompositor] WebGPU device lost: ${reason}`);
 				this.dispose();
-				this.initializationFailure = new Error('WebGPU device was lost');
+				this.initializationFailure = new Error(`WebGPU device was lost: ${reason}`);
 			});
-			device.addEventListener?.('uncapturederror', (event: any) =>
-				this.logger(`[LayerCompositor] WebGPU validation error: ${event.error?.message || event.error}`));
+			device.addEventListener?.('uncapturederror', (event: any) => {
+				const message = String(event.error?.message || event.error);
+				this.firstDeviceError ??= message;
+				this.logger(`[LayerCompositor] WebGPU validation error: ${message}`);
+			});
 			this.adapter = adapter;
 			this.device = device;
 			this.canvas = canvas;
@@ -519,6 +566,24 @@ export class WebGPULayerCompositor {
 				device.queue.submit([encoder.finish()]);
 				await device.queue.onSubmittedWorkDone();
 			} finally { probe.destroy(); }
+			// The canvas texture comes from the browser's shared-image backing,
+			// not from the device. When the browser cannot create it (Chromium's
+			// headless shell with SwiftShader logs an incompatible backing to
+			// stderr) getCurrentTexture hands out an invalid texture and WebGPU
+			// reports nothing until the first view of it, which then reads as a
+			// generic "[Invalid Texture]" render failure. Check it once here, so
+			// the backend is declared unavailable with the real cause.
+			device.pushErrorScope('validation');
+			context.getCurrentTexture().createView();
+			// Headless Chromium can also reject the scope itself ("Instance
+			// dropped in popErrorScope") when the canvas backing fails; that is
+			// the same unavailable canvas, not a render error.
+			const canvasError = await device.popErrorScope().catch((error: unknown) =>
+				({ message: error instanceof Error ? error.message : String(error) }));
+			if (canvasError) {
+				throw new Error(`WebGPU canvas texture is unavailable (the browser could not back the canvas): ${
+					this.firstDeviceError ?? canvasError.message}`);
+			}
 			checkGeneration();
 		})();
 		this.initPromise = initialization;
@@ -690,7 +755,10 @@ export class WebGPULayerCompositor {
 			}
 			if (!base.data) { index = end; continue; }
 			if (effects.length) {
-				const scratchFirst = this.surfaces.length - 3, scratchSecond = scratchFirst + 1, scratchBase = scratchFirst + 2;
+				// The level's other surface is free until the isolated result is
+				// blended into it, so it holds the clip base meanwhile.
+				const scratchFirst = this.surfaces.length - 2, scratchSecond = scratchFirst + 1;
+				const scratchBase = previous === first ? second : first;
 				this.clearTexture(encoder, this.surfaces[scratchSecond]);
 				this.drawLayer(encoder, buffers, base, scratchSecond, scratchFirst, width, height, scale, typeMax, {
 					opacity: 1, blendMode: 'normal',
@@ -731,7 +799,9 @@ export class WebGPULayerCompositor {
 		encoder: any, buffers: any[], base: Layer, effects: Layer[], child: number,
 		previous: number, first: number, second: number, width: number, height: number, scale: number, typeMax: number,
 	): number {
-		const scratchFirst = this.surfaces.length - 3, scratchSecond = scratchFirst + 1, scratchBase = scratchFirst + 2;
+		// As in drawStack, the level's free surface holds the clip base.
+		const scratchFirst = this.surfaces.length - 2, scratchSecond = scratchFirst + 1;
+		const scratchBase = previous === first ? second : first;
 		this.clearTexture(encoder, this.surfaces[scratchSecond]);
 		this.drawSurface(encoder, buffers, this.surfaces[child], scratchSecond, scratchFirst, width, height, 1, 'normal', typeMax);
 		encoder.copyTextureToTexture(
@@ -1047,6 +1117,7 @@ export class WebGPULayerCompositor {
 			cached.texture.destroy();
 			this.ownedTextures.delete(cached.texture);
 			this.textureEntries.delete(cached);
+			this.pendingUploads = this.pendingUploads.filter(upload => upload.entry !== cached);
 		}
 		const uploadStarted = performance.now();
 		const isByte = data instanceof Uint8Array || data instanceof Uint8ClampedArray;
@@ -1069,30 +1140,80 @@ export class WebGPULayerCompositor {
 			width, height, format,
 			TEXTURE_USAGE.TEXTURE_BINDING | TEXTURE_USAGE.COPY_DST,
 		);
-		if (isByte) {
-			const rgba = channels === 4 && data instanceof Uint8Array
-				? data : this.expandBytes(data, width, height, channels);
-			this.device.queue.writeTexture(
-				{ texture }, rgba, { bytesPerRow: width * 4, rowsPerImage: height }, { width, height },
-			);
-		} else {
-			const samples = shaderChannels === 0
-				? this.expandFloats(data, width, height, channels, typeMax)
-				: this.narrowFloats(data, width, height, channels, shaderChannels, typeMax);
-			this.device.queue.writeTexture(
-				{ texture }, samples,
-				{ bytesPerRow: width * bytesPerPixel, rowsPerImage: height }, { width, height },
-			);
-		}
 		const entry = { key: data as object, texture, width, height, channels, typeMax, shaderChannels };
 		this.textureCache.set(data as object, entry);
 		this.textureEntries.add(entry);
+		// The pixels are written by flushUploads, before this render submits.
+		// Expansion waits until then too, so only one expanded copy is alive.
+		this.pendingUploads.push({
+			entry, bytesPerRow: width * bytesPerPixel,
+			// RGBA bytes are written as they are; a Uint8ClampedArray (ag-psd's
+			// layers) is viewed as bytes rather than copied value by value.
+			samples: isByte
+				? () => channels === 4 && data instanceof Uint8Array ? data
+					: channels === 4 && data instanceof Uint8ClampedArray && data.length >= width * height * 4
+						? bytesOf(data, width * height * 4)
+						: this.expandBytes(data, width, height, channels)
+				: () => shaderChannels === 0
+					? this.expandFloats(data, width, height, channels, typeMax)
+					: this.narrowFloats(data, width, height, channels, shaderChannels, typeMax),
+		});
 		if (this.activeTiming) {
 			this.activeTiming.uploadCount++;
 			this.activeTiming.uploadBytes += width * height * bytesPerPixel;
 			this.activeTiming.uploadCpuMs += performance.now() - uploadStarted;
 		}
 		return entry;
+	}
+
+	/**
+	 * Writes the textures created since the last submit in bands of about
+	 * UPLOAD_BAND_BYTES, with at most UPLOAD_BANDS_IN_FLIGHT bands queued.
+	 * Chromium stages every writeTexture in a shared-memory block the size of
+	 * the write and keeps those blocks for reuse: three 5000² layers written
+	 * whole left about 290 MB of staging in the GPU process. Bands reuse a few
+	 * small blocks instead, and keeping four in flight hides the round trips.
+	 */
+	private async flushUploads(): Promise<void> {
+		if (!this.pendingUploads.length) { return; }
+		const started = performance.now();
+		const device = this.device;
+		const inFlight: Promise<void>[] = [];
+		try {
+			while (this.pendingUploads.length) {
+				const { entry, bytesPerRow, samples } = this.pendingUploads[0];
+				const pixels = samples();
+				const bandRows = Math.max(1, Math.floor(UPLOAD_BAND_BYTES / bytesPerRow));
+				for (let row = 0; row < entry.height; row += bandRows) {
+					const rows = Math.min(bandRows, entry.height - row);
+					const elements = bytesPerRow / pixels.BYTES_PER_ELEMENT;
+					device.queue.writeTexture(
+						{ texture: entry.texture, origin: { x: 0, y: row } },
+						pixels.subarray(row * elements, (row + rows) * elements),
+						{ bytesPerRow, rowsPerImage: rows }, { width: entry.width, height: rows },
+					);
+					inFlight.push(device.queue.onSubmittedWorkDone());
+					if (inFlight.length >= UPLOAD_BANDS_IN_FLIGHT) { await inFlight.shift(); }
+					if (device !== this.device) { throw new DOMException('Compositor was reset during upload', 'AbortError'); }
+				}
+				this.pendingUploads.shift();
+			}
+			await Promise.all(inFlight);
+		} finally {
+			this.discardPendingUploads();
+			if (this.activeTiming) { this.activeTiming.uploadCpuMs += performance.now() - started; }
+		}
+	}
+
+	/** Forgets textures whose pixels were never written, so no render can sample them. */
+	private discardPendingUploads(): void {
+		for (const { entry } of this.pendingUploads) {
+			try { entry.texture.destroy(); } catch { /* device already lost */ }
+			this.ownedTextures.delete(entry.texture);
+			this.textureEntries.delete(entry);
+			if (this.textureCache.get(entry.key) === entry) { this.textureCache.delete(entry.key); }
+		}
+		this.pendingUploads = [];
 	}
 
 	private compositionSignature(layers: Layer[]): string {
@@ -1222,6 +1343,7 @@ export class WebGPULayerCompositor {
 			device: this.device, format: this.canvasFormat, alphaMode: 'premultiplied',
 			usage: TEXTURE_USAGE.RENDER_ATTACHMENT | TEXTURE_USAGE.COPY_SRC,
 		});
+		this.displaySerial++;
 		const target = this.context.getCurrentTexture();
 		const bindGroup = this.device.createBindGroup({
 			layout: this.displayPipeline.getBindGroupLayout(0),
