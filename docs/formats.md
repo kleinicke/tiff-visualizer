@@ -16,8 +16,8 @@
 | LIF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
 | SDT | No | Yes | No | Yes | uint16/uint32/float64 source histograms; intensity, mean-arrival, and raw time-bin views |
 | HDR | No | No | No | Yes | Radiance RGBE or XYZE (converted to RGB), decoded to float32; all eight scanline orientations |
-| PFM | No | No | No | Yes | Portable Float Map |
-| PPM / PGM / PBM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha |
+| PFM / PHM / PF4 | No | No | Yes | Yes | Portable Float Map: greyscale, RGB or (PF4) RGB with alpha |
+| PPM / PGM / PBM / PNM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha, or CMYK |
 | SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`) | Yes | Yes | No | No | Uncompressed and RLE; grayscale, grayscale-alpha, RGB and RGBA. Obsolete colormap modes are unsupported. |
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
 | JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit |
@@ -27,7 +27,7 @@
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff exr pfm npy npz nii nii.gz ppm pgm pbm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf geotiff exr pfm phm pf4 npy npz nii nii.gz ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
 kra psd psb xcf afphoto af` open automatically, as do
 `png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
@@ -275,9 +275,14 @@ scanline and tiled images. HTJ2K (both chunk heights) opens for half
 channels, bit for bit as OpenEXR decodes them; its decoder lives in the
 separately loaded codec module, fetched only for such a file. HTJ2K on 32-bit
 or subsampled channels, and ZSTD or HTJ2K on deep data, are reported by name
-but cannot be decoded yet. EXR stores rows bottom-up, so the
-viewer flips the Y axis on load; the pixel coordinates you see are ordinary
-top-left-origin image coordinates.
+but cannot be decoded yet.
+
+A file that is cut off, damaged in places or still being written shows the
+blocks that are there. The missing ones are NaN, do not count for the range,
+and a message says how many rows or tiles could be read. Integer channels, such
+as object ids, are read out exactly, also above 16,777,216. Pixel coordinates
+start at the top left of the stored data window; the Metadata panel shows both
+windows when they differ, along with every header attribute.
 
 EXR opens auto-normalized: the image's own minimum and maximum fill the display
 range. Values above 1 are real, not errors. For a fixed 0–1 range with gamma and
@@ -494,10 +499,16 @@ See [datasets](./datasets.md) for navigation.
 ### HDR, PFM, PPM/PGM/PBM/PAM
 
 Small, plain formats with no surprises. HDR is Radiance RGBE expanded to
-float32. PFM is float32 with the scale-sign endianness convention. The NetPBM
-family supports both binary and ASCII variants. PAM (`P7`) reads 1 to 4
-samples per pixel, 8- or 16-bit: greyscale, greyscale with alpha, RGB and RGBA.
-Its `BLACKANDWHITE` maps keep 1 as white, unlike PBM.
+float32. PFM is float32 (PHM half-float) with the scale-sign endianness
+convention; programs disagree on what the size of the scale means, so the
+stored values are shown and a scale other than 1 is named in the metadata. The
+NetPBM family supports both binary and ASCII variants. PAM (`P7`) reads 1 to 4
+samples per pixel, 8- or 16-bit: greyscale, greyscale with alpha, RGB, RGBA and
+CMYK (shown as RGB). Its `BLACKANDWHITE` maps keep 1 as white, unlike PBM.
+
+A file that is cut off, or still being written, shows the rows it has. The
+viewer says how many are missing; they are NaN in HDR and PFM, 0 in the integer
+formats, and do not count for the display range.
 
 ### PNG, JPEG and the browser formats
 

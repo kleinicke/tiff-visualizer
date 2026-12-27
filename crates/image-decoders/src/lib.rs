@@ -176,8 +176,10 @@ pub struct ExrResult {
     // whole image in JavaScript purely to get the normalization range.
     data_min: f64,
     data_max: f64,
-    // JSON array of every EXR header attribute (image + layer, named fields
-    // plus the crate's generic "other"/custom-attribute bags), in the same
+    // The integer samples, interleaved, of an image whose f32 samples cannot
+    // hold them all; else empty.
+    exact_u32: Vec<u32>,
+    // JSON array of every EXR header attribute, in the same
     // {"tag","name","group","value"} shape as TiffResult.all_tags_json.
     all_tags_json: String,
     // The "Channels" selector (`selectors`/`selectedIndices`, as the
@@ -203,10 +205,8 @@ pub struct ExrZipPlan {
     /// shown as 1.0), as `decode_exr_fast` selects them.
     pub selection: Vec<i32>,
     pub displayed_names: Vec<String>,
-    /// The blocks joined, only when `offsets` is empty.
-    pub compressed: Vec<u8>,
-    /// Where each block's compressed bytes start in the planned file, in block
-    /// order, or empty when the blocks are in `compressed` instead.
+    /// Where each block's compressed bytes start in the planned file, top to
+    /// bottom.
     pub offsets: Vec<u32>,
     pub counts: Vec<u32>,
     pub y_coordinates: Vec<i32>,
@@ -217,9 +217,10 @@ pub struct ExrZipPlan {
     pub compression: u32,
     /// Scanlines per block (the last block may hold fewer).
     pub lines_per_block: u32,
-    /// The file's headers, for codecs other than ZIP16, whose blocks
-    /// [`decode_exr_blocks_selected`] decompresses with the `exr` crate's own
-    /// block decoder. Empty for ZIP16.
+    /// Blocks side by side: 1, or the tiles in a row of tiles.
+    pub blocks_across: u32,
+    /// The shown part's header, for [`decode_exr_blocks_selected`]. Empty for
+    /// ZIP16 scanlines, which need none.
     pub header: Vec<u8>,
 }
 
@@ -759,7 +760,7 @@ impl DecodedArray {
         }
     }
 
-    #[cfg(feature = "npy")]
+    #[cfg(any(feature = "npy", feature = "netpbm"))]
     fn with_precomputed_range(mut self, stats: pipeline::stats::ImageRange) -> Self {
         self.data_min = stats.min;
         self.data_max = stats.max;
@@ -1079,6 +1080,12 @@ impl PngResult {
 }
 
 impl ExrResult {
+    /// The exact samples of an integer image with values beyond an f32's
+    /// 24 bits; empty when the f32 samples are exact, or not integers.
+    pub fn take_exact_u32(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.exact_u32)
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }
@@ -2939,9 +2946,8 @@ pub fn decode_exr_zip_f32_blocks_selected(
     formats::exr::decode_zip_f32_blocks_selected(blob, counts, rows, width, kinds, selection)
 }
 
-/// Rows of independently compressed EXR scanline blocks of any codec the
-/// `exr` crate reads (PIZ, RLE, ZIP1, PXR24, B44), decompressed by its own
-/// block decoder and shown as `decode_zip_f32_blocks_selected` shows ZIP16:
+/// Rows of independently compressed EXR blocks (scanlines, or whole rows of
+/// tiles) of any codec but HTJ2K, decompressed as the full decode does and shown as `decode_zip_f32_blocks_selected` shows ZIP16:
 /// the samples are those `decode_exr_fast` returns. `header` is the planned
 /// file's header bytes ([`ExrZipPlan::header`]).
 ///

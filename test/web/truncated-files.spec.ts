@@ -17,7 +17,7 @@ const { GOLDEN_PATH } = require('../format-matrix-common.cjs');
 const goldens = JSON.parse(fs.readFileSync(GOLDEN_PATH, 'utf8')) as Record<string, any>;
 const GOOD = 'test-samples/png_u16_gray.png';
 // Multi-layer and alpha-only EXRs, cut short, once froze the page: after the
-// Rust decoder refused them, the parse-exr fallback looped on the missing
+// Rust decoder refused them, a former JavaScript fallback looped on the missing
 // chunks.
 const EXTRA = ['test-samples/exr_named_aovs.exr', 'test-samples/exr_multilayer_aovs.exr', 'test-samples/exr_alpha_only.exr'];
 

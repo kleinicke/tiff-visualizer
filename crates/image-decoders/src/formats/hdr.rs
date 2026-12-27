@@ -1,4 +1,5 @@
 use crate::formats::metadata::push_generic_attr_row;
+use crate::formats::partial::Rows;
 use crate::DecodeError;
 use crate::HdrResult;
 
@@ -88,15 +89,31 @@ fn parse_resolution(line: &str) -> Option<(usize, usize, usize, usize, Orientati
     Some((width, height, scanlines, scanline_len, orientation))
 }
 
-fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
-    // NIfTI and Analyze volumes in two files use the same extension; their
-    // header starts with its own length.
-    if data.len() >= 348 && (data[..4] == 348i32.to_le_bytes() || data[..4] == 348i32.to_be_bytes())
-    {
-        return Err(DecodeError::new(
-            "This .hdr file is the header of a NIfTI or Analyze volume, not a Radiance image; its voxels are in the .img file beside it. Pairs do not open yet; a single-file .nii copy does",
-        ));
+/// A header longer than this is some other file.
+const MAX_HEADER_BYTES: usize = 1 << 20;
+
+/// Other programs name the header of a raw image `.hdr` too. What the file is
+/// instead, when it is one of those.
+fn foreign_header(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"ENVI") {
+        return Some("This is an ENVI header: a text description of a separate raw image file, not a Radiance HDR image");
     }
+    if matches!(
+        data.get(..4),
+        Some([0x5c, 1, 0, 0] | [0, 0, 1, 0x5c] | [0x1c, 2, 0, 0] | [0, 0, 2, 0x1c])
+    ) {
+        return Some("This is the header of a NIfTI or Analyze pair, not a Radiance HDR image. Its pixels are in the .img file beside it; converted to a single .nii file it can be opened");
+    }
+    let start = data[..data.len().min(4096)].to_ascii_uppercase();
+    let has_key = |key: &[u8]| {
+        start
+            .split(|&b| b == b'\n')
+            .any(|line| line.trim_ascii_start().starts_with(key))
+    };
+    (has_key(b"NROWS") && has_key(b"NCOLS")).then_some("This is an ESRI raster header: a text description of a separate .bil, .bip, .bsq or .flt file, not a Radiance HDR image")
+}
+
+fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
     let mut offset = 0usize;
     let mut width = 0usize;
     let mut height = 0usize;
@@ -112,13 +129,15 @@ fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
     // and the recognized ones below), kept generically for the Metadata panel.
     let mut header_lines: Vec<String> = Vec::new();
 
-    for _ in 0..128 {
+    while offset < MAX_HEADER_BYTES {
         let line_start = offset;
         while offset < data.len() && data[offset] != b'\n' {
             offset += 1;
         }
         if offset >= data.len() {
-            return Err(DecodeError::new("HDR header ended before resolution line"));
+            return Err(DecodeError::new(
+                foreign_header(data).unwrap_or("HDR header ended before resolution line"),
+            ));
         }
         let line_bytes = &data[line_start..offset];
         offset += 1;
@@ -126,17 +145,18 @@ fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
         // lines from older tools may hold Latin-1; they say nothing about
         // the pixels, so read them lossily rather than refuse the file.
         let line = String::from_utf8_lossy(line_bytes);
-        let line = line.trim();
+        let line = line.trim_end();
         if !line.is_empty() {
-            header_lines.push(line.to_string());
+            header_lines.push(line.trim_start().to_string());
         }
-        if line == "FORMAT=32-bit_rle_rgbe" {
-            rle = true;
-        } else if line == "FORMAT=32-bit_rle_xyze" {
-            rle = true;
-            xyz = true;
-        } else if line.starts_with("FORMAT=") {
-            unknown_format = true;
+        // An indented line repeats the header of a picture this one was made
+        // from, and says nothing about this one.
+        if let Some(format) = line.strip_prefix("FORMAT=") {
+            match format.trim() {
+                "32-bit_rle_rgbe" => rle = true,
+                "32-bit_rle_xyze" => (rle, xyz) = (true, true),
+                _ => unknown_format = true,
+            }
         } else if let Some(value) = line.strip_prefix("EXPOSURE=") {
             // Each tool that scales the pixels appends its own EXPOSURE
             // line; the file's total is their product.
@@ -150,7 +170,9 @@ fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
     }
 
     if width == 0 || height == 0 {
-        return Err(DecodeError::new("HDR resolution line not found"));
+        return Err(DecodeError::new(
+            foreign_header(data).unwrap_or("HDR resolution line not found"),
+        ));
     }
     // Radiance treats a header without a FORMAT line as RGBE, and some
     // writers leave it out.
@@ -383,7 +405,6 @@ fn ensure_scanlines_present(
     rows: usize,
     output_bytes: usize,
 ) -> Result<(), DecodeError> {
-    const WALK_ABOVE_RATIO: usize = 16;
     let available = data.len().saturating_sub(offset);
     if output_bytes / WALK_ABOVE_RATIO <= available {
         return Ok(());
@@ -393,6 +414,37 @@ fn ensure_scanlines_present(
         decode_scanline(data, &mut cursor, width, &mut [])?;
     }
     Ok(())
+}
+
+/// See `ensure_scanlines_present`.
+const WALK_ABOVE_RATIO: usize = 16;
+
+/// The scanlines a whole-file decode is to expect: all of them, or for a file
+/// much smaller than its output the ones a walk over the runs finds.
+fn count_scanlines(data: &[u8], header: &HdrHeader) -> Result<Rows, DecodeError> {
+    let (width, total) = (header.scanline_len, header.scanlines);
+    let row_bytes = width
+        .checked_mul(12)
+        .filter(|n| {
+            n.checked_mul(total)
+                .is_some_and(|n| isize::try_from(n).is_ok())
+        })
+        .ok_or_else(|| DecodeError::new("HDR dimensions overflow"))?;
+    let mut present = total;
+    if row_bytes * total / WALK_ABOVE_RATIO > data.len() - header.data_offset {
+        let mut cursor = header.data_offset;
+        present = 0;
+        while present < total {
+            if let Err(error) = decode_scanline(data, &mut cursor, width, &mut []) {
+                if present == 0 {
+                    return Err(error);
+                }
+                break;
+            }
+            present += 1;
+        }
+    }
+    Rows::checked(present, total, row_bytes, "HDR")
 }
 
 fn float_samples(pixels: usize) -> Result<usize, DecodeError> {
@@ -428,12 +480,8 @@ pub(crate) fn decode_hdr_impl(data: &[u8]) -> Result<HdrResult, DecodeError> {
     let orientation = header.orientation;
     let mut offset = header.data_offset;
 
-    let samples = float_samples(checked_pixels(
-        scanline_len,
-        scanlines,
-        data.len() - offset,
-    )?)?;
-    ensure_scanlines_present(data, offset, scanline_len, scanlines, samples * 4)?;
+    let mut rows = count_scanlines(data, &header)?;
+    let samples = width * height * 3;
     let mut scanline = vec![0u8; scanline_len * 4];
     // parse-hdr's historical fourth channel was always constant alpha=1.
     // Omitting it saves 100 MiB for a 5120² image at every later handoff.
@@ -450,20 +498,37 @@ pub(crate) fn decode_hdr_impl(data: &[u8]) -> Result<HdrResult, DecodeError> {
 
     for s in 0..scanlines {
         let rle_start = crate::time::now_ms();
-        decode_scanline(data, &mut offset, scanline_len, &mut scanline)?;
+        // Scanlines carry no index: behind a damaged one nothing can be found.
+        if s < rows.present {
+            if let Err(error) = decode_scanline(data, &mut offset, scanline_len, &mut scanline) {
+                if s == 0 {
+                    return Err(error);
+                }
+                rows.present = s;
+            }
+        }
+        let missing = s >= rows.present;
         rle_time += crate::time::now_ms() - rle_start;
 
         let convert_start = crate::time::now_ms();
         if standard {
             let row = &mut output[s * width * 3..(s + 1) * width * 3];
-            convert_row(&scanline, width, &scales, row);
-            if header.xyz {
-                xyz_to_rgb(row);
+            if missing {
+                row.fill(f32::NAN);
+            } else {
+                convert_row(&scanline, width, &scales, row);
+                if header.xyz {
+                    xyz_to_rgb(row);
+                }
             }
         } else {
-            convert_row(&scanline, scanline_len, &scales, &mut line);
-            if header.xyz {
-                xyz_to_rgb(&mut line);
+            if missing {
+                line.fill(f32::NAN);
+            } else {
+                convert_row(&scanline, scanline_len, &scales, &mut line);
+                if header.xyz {
+                    xyz_to_rgb(&mut line);
+                }
             }
             let major = if orientation.major_reversed {
                 scanlines - 1 - s
@@ -500,6 +565,8 @@ pub(crate) fn decode_hdr_impl(data: &[u8]) -> Result<HdrResult, DecodeError> {
             rle_time,
             convert_time,
             crate::time::now_ms() - start_time,
+            rows.present as f64,
+            rows.total as f64,
         ],
         all_tags_json: hdr_header_lines_to_json(&header.header_lines),
     })
@@ -737,10 +804,10 @@ mod tests {
         // Exponent 129 scales each mantissa by 2 / 256.
         let expected = [64.0f32, 128.0, 32.0].map(|m| m * 2.0 / 256.0);
         assert!(decoded.as_chunks::<3>().0.iter().all(|p| *p == expected));
-        // The same bytes under a header claiming 64x the rows, or a width the
+        // The same bytes under a header claiming far more rows, or a width the
         // scanlines do not have: errors, from walking the runs.
         let body = &file[header(width, height).len()..];
-        for (w, h) in [(width, height * 64), (65536, height)] {
+        for (w, h) in [(width, height * 4096), (65536, height)] {
             let mut corrupt = header(w, h);
             corrupt.extend_from_slice(body);
             assert!(decode_hdr_impl(&corrupt).is_err(), "{w}x{h}");
@@ -919,10 +986,51 @@ mod tests {
     }
 
     #[test]
-    fn a_volume_header_is_named() {
-        let mut header = vec![0u8; 348];
-        header[..4].copy_from_slice(&348i32.to_be_bytes());
-        let message = parse_header(&header).err().unwrap().to_string();
-        assert!(message.contains("NIfTI or Analyze"), "{message}");
+    fn a_cut_file_keeps_its_complete_scanlines() {
+        let (width, height) = (40, 6);
+        for (file, xyz) in [
+            (flat_file(width, height, &pixels(width, height)), false),
+            (rle_file(width, height, &pixels(width, height)), true),
+        ] {
+            let whole = decode_hdr_impl(&file).unwrap();
+            assert_eq!(whole.metadata_f64[8..], [6.0, 6.0]);
+            let cut = &file[..file.len() - 1];
+            assert!(hdr_scanline_plan(cut).is_err(), "the pool leaves it alone");
+            let decoded = decode_hdr_impl(cut).unwrap();
+            assert_eq!(decoded.metadata_f64[8..], [5.0, 6.0], "{xyz}");
+            let (present, missing) = decoded.data_f32.split_at(5 * width * 3);
+            assert_eq!(present, &whole.data_f32[..5 * width * 3]);
+            assert!(missing.iter().all(|v| v.is_nan()));
+            let none = header(width, height).len() + 20;
+            assert!(decode_hdr_impl(&file[..none]).is_err());
+        }
+        // Bottom-up files miss their top.
+        let mut up = b"#?RADIANCE\n\n+Y 2 +X 1\n".to_vec();
+        up.extend([128, 0, 0, 129, 9]);
+        let decoded = decode_hdr_impl(&up).unwrap().data_f32;
+        assert!(decoded[..3].iter().all(|v| v.is_nan()));
+        assert_eq!(decoded[3..], [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn long_padded_and_nested_headers_are_read() {
+        let mut data = b"#?RADIANCE\n".to_vec();
+        for i in 0..300 {
+            data.extend(format!("made by step {i}\n").into_bytes());
+        }
+        data.extend(b"\tFORMAT=32-bit_rle_xyze\n\tEXPOSURE=4\nEXPOSURE=2\nFORMAT= 32-bit_rle_rgbe\n\n-Y      1 +X      1\n");
+        data.extend([10, 20, 30, 136]);
+        let decoded = decode_hdr_impl(&data).unwrap();
+        assert_eq!(decoded.data_f32, vec![10.0, 20.0, 30.0]);
+        assert_eq!(decoded.metadata_f64[2], 2.0);
+    }
+
+    #[test]
+    fn headers_of_other_formats_are_named() {
+        let error = |data: &[u8]| decode_hdr_impl(data).err().unwrap().to_string();
+        assert!(error(b"ENVI\nsamples = 3\nlines = 2\n").contains("ENVI"));
+        assert!(error(b"BYTEORDER I\nNROWS 2\nNCOLS 3\n").contains("ESRI"));
+        assert!(error(&[&[0x5c, 1, 0, 0], [0u8; 344].as_slice()].concat()).contains("NIfTI"));
+        assert!(error(b"#?RADIANCE\nnothing\n").contains("resolution line"));
     }
 }

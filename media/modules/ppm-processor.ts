@@ -5,6 +5,7 @@ import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-clien
 import { decodePpmLocal } from './main-thread-decode.js';
 import { decodeBinaryNetpbmFast } from './fast-raw-decoders.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
+import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
 import { PerfTrace } from './perf-trace.js';
 import type { SettingsManager } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
@@ -20,6 +21,9 @@ interface RawImageData {
     maxval: number;
     channels: number;
     format: string;
+    /** PAM files name their bands; only a type that says so has alpha in the last one. */
+    lastBandIsAlpha: boolean;
+    metadata: Record<string, any>;
 }
 
 interface PendingRenderData {
@@ -124,7 +128,7 @@ export class PpmProcessor {
                 decodeClient, 'ppm', buffer, src, loadSignal,
                 (b: ArrayBuffer) => decodeBinaryNetpbmFast(b) || decodePpmLocal(b));
         }
-        const { width, height, channels, data, numericDomain, formatLabel: format, stats } = decoded;
+        const { width, height, channels, data, numericDomain, formatLabel: format, stats, metadata = {} } = decoded;
         const maxval = numericDomain.typeMax;
 
         // Keep RGB data for color display
@@ -139,7 +143,8 @@ export class PpmProcessor {
         this._cachedStatsRgb24Mode = false;
         this._decodedStats = stats;
 
-        this._lastRaw = { width, height, data: displayData, maxval, channels, format };
+        this._lastRaw = { width, height, data: displayData, maxval, channels, format,
+            lastBandIsAlpha: (channels === 2 || channels === 4) && metadata.hasAlpha !== false, metadata };
 
         const canvas = document.createElement('canvas');
         canvas.width = width;
@@ -147,6 +152,7 @@ export class PpmProcessor {
 
         // Send format info BEFORE rendering (for deferred rendering)
         if (this._isInitialLoad) {
+            reportIncompleteImage(this.vscode, metadata.incomplete);
             this._postFormatInfo(width, height, channels, format, maxval);
             this._pendingRenderData = { displayData, width, height, maxval, channels };
             // Return placeholder
@@ -189,11 +195,12 @@ export class PpmProcessor {
         // Create options object
         const options = {
             rgbAs24BitGrayscale: rgbAs24BitMode,
-            typeMax: rgbAs24BitMode ? 16777215 : maxval
+            typeMax: rgbAs24BitMode ? 16777215 : maxval,
+            extraSamplesAreAlpha: this._lastRaw?.lastBandIsAlpha ?? true
         };
         const typeMax = rgbAs24BitMode ? 16777215 : maxval;
         // PAM RGB_ALPHA: the fourth sample is coverage.
-        const alphaMax = channels === 4 ? maxval : undefined;
+        const alphaMax = channels === 4 && options.extraSamplesAreAlpha ? maxval : undefined;
         // A colormap leaves colour samples alone; the GPU then draws through
         // the CPU renderer's own tables, so its bytes are the CPU's.
         const hasColormap = !!settings.displayColormap && settings.displayColormap !== 'none';
@@ -252,6 +259,11 @@ export class PpmProcessor {
         return this._toImageDataWithNormalization(data, width, height, maxval, channels, renderOptions);
     }
 
+    /** What the header says beyond size and range, for the metadata panel. */
+    metadataFields(): Record<string, string> {
+        return extraMetadataFields(this._lastRaw?.metadata);
+    }
+
     /**
      * Get color at specific pixel
      * @param x - X coordinate
@@ -262,7 +274,7 @@ export class PpmProcessor {
      */
     getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
         if (!this._lastRaw) return '';
-        const { width, height, data, channels, maxval } = this._lastRaw;
+        const { width, height, data, channels, maxval, lastBandIsAlpha } = this._lastRaw;
         if (width !== naturalWidth || height !== naturalHeight) return '';
 
         const settings = this.settingsManager.settings;
@@ -289,7 +301,7 @@ export class PpmProcessor {
                 const g = data[baseIdx + 1];
                 const b = data[baseIdx + 2];
                 return channels === 4
-                    ? `${r} ${g} ${b} α:${(data[baseIdx + 3] / maxval).toFixed(2)}`
+                    ? !lastBandIsAlpha ? `${r} ${g} ${b} ${data[baseIdx + 3]}` : `${r} ${g} ${b} α:${(data[baseIdx + 3] / maxval).toFixed(2)}`
                     : `${r} ${g} ${b}`;
             }
         } else if (channels === 2) {
@@ -298,7 +310,7 @@ export class PpmProcessor {
             if (baseIdx >= 0 && baseIdx + 1 < data.length) {
                 const value = data[baseIdx];
                 const shown = normalizedFloatMode ? (value / maxval).toPrecision(4) : value.toString();
-                return `${shown} α:${(data[baseIdx + 1] / maxval).toFixed(2)}`;
+                return !lastBandIsAlpha ? `${shown} ${data[baseIdx + 1]}` : `${shown} α:${(data[baseIdx + 1] / maxval).toFixed(2)}`;
             }
         } else {
             // Grayscale data
