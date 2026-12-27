@@ -545,6 +545,10 @@ async function main() {
 		assert.deepStrictEqual(Array.from(composite([base, group], 2, 1).data), expected, 'an empty group draws nothing');
 		assert.deepStrictEqual(Array.from(composite([base, group, hiddenChild], 2, 1).data), expected, 'a group of hidden layers draws nothing');
 		assert.deepStrictEqual(Array.from(composite([base, group, hiddenChild, clipped], 2, 1).data), expected, 'layers clipped to an empty group draw nothing');
+		const hiddenBase = [layer({ ...hiddenChild, id: 'hidden-base' }), layer({ ...hiddenChild, id: 'visible-clip', visible: true, clipped: true })];
+		assert.deepStrictEqual(Array.from(composite([base, group, ...hiddenBase], 2, 1).data), expected, 'layers clipped to a hidden layer in a group draw nothing');
+		const gray = layer({ id: 'small-gray', data: new Uint8Array([90]), width: 1, height: 1, channels: 1, typeMax: 255 });
+		assert.deepStrictEqual(Array.from(composite([base, gray, layer({ ...clipped, id: 'hidden-clip', visible: false })], 2, 1).data.slice(4)), expected.slice(4), 'a hidden clipped layer does not change what its base covers');
 		console.log('✅ Empty and all-hidden groups leave the stack below untouched');
 	}
 

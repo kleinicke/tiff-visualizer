@@ -262,12 +262,14 @@ test('WebGPU preserves every filter, groups, masks, clipping, numeric types, and
 			} catch (error) {
 				output.push({ name: 'nan-propagation-and-display', ok: false, error: error instanceof Error ? error.message : String(error) });
 			} finally { nan.dispose(); }
-			const labels = new Compositor();
+			const labels = new Compositor(), labelSettings = { ...settings, displayColormap: 'labels' };
+			const labelLayer = (data: Uint8Array | Uint16Array, typeMax: number) => [
+				{ id: 'labels', kind: 'raster', data, width: 4, height: 1, channels: 1, typeMax, visible: true, opacity: 1, blendMode: 'normal' },
+			];
 			try {
-				await labels.render([
-					{ id: 'labels', kind: 'raster', data: new Uint16Array([0, 3, 255, 40000]), width: 4, height: 1, channels: 1, typeMax: 65535, visible: true, opacity: 1, blendMode: 'normal' },
-				], 4, 1, 1, { ...settings, displayColormap: 'labels' }, { r: 255, g: 0, b: 255 }, true);
-				output.push({ name: 'label-colors', ok: true });
+				await labels.render(labelLayer(new Uint8Array([0, 3, 100, 255]), 255), 4, 1, 1, labelSettings, { r: 255, g: 0, b: 255 }, true);
+				const large = labels.unsupportedReason(labelLayer(new Uint16Array([0, 3, 255, 40000]), 65535), labelSettings, 4, 1);
+				output.push({ name: 'label-colors', ok: !!large, error: 'large label numbers need 32-bit surfaces' });
 			} catch (error) {
 				output.push({ name: 'label-colors', ok: false, error: error instanceof Error ? error.message : String(error) });
 			} finally { labels.dispose(); }
