@@ -618,7 +618,15 @@ function openControlPopover(kind: ControlPopoverKind): void {
   (content.querySelector('input, select') as HTMLElement | null)?.focus();
 }
 
+/** The IDE asks where to save; downloads in its embedded browser depend on the IDE version and platform. */
+function exportToIde(fileName: string, bytes: Uint8Array): void {
+  void fetch(`../export?name=${encodeURIComponent(fileName)}`, { method: 'PUT', body: bytes.slice() })
+    .then(response => { if (!response.ok) throw new Error(`status ${response.status}`); })
+    .catch(error => showToast(`Could not export ${fileName}: ${error instanceof Error ? error.message : error}`));
+}
+
 function downloadBytes(fileName: string, bytes: Uint8Array, type = 'application/octet-stream'): void {
+  if (embeddedIde) { exportToIde(fileName, bytes); return; }
   const payload = bytes.slice().buffer as ArrayBuffer;
   const url = URL.createObjectURL(new Blob([payload], { type }));
   const link = document.createElement('a');

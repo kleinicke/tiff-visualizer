@@ -19,18 +19,19 @@ try {
     await page.evaluate(() => window.scientificImageHost.adjust('gamma', [1.8, 2.2]));
     await expect.poll(() => page.evaluate(() => window.scientificImageHost.snapshot().gamma.in)).toBe(1.8);
     await page.evaluate(() => window.scientificImageHost.adjust('auto', []));
-    // Capture the generated download bytes without opening a native save dialog.
+    // Capture what the page hands to the IDE without opening its save dialog.
     await page.evaluate(() => {
       window.__exportResult = null;
-      window.__anchorClick = HTMLAnchorElement.prototype.click;
-      HTMLAnchorElement.prototype.click = function () {
-        if (!this.download) return window.__anchorClick.call(this);
-        fetch(this.href).then(r => r.arrayBuffer()).then(data => { window.__exportResult = { name: this.download, bytes: Array.from(new Uint8Array(data)) }; });
+      window.__fetch = window.fetch;
+      window.fetch = (url, options) => {
+        if (!String(url).startsWith('../export?')) return window.__fetch(url, options);
+        window.__exportResult = { bytes: Array.from(options.body) };
+        return Promise.resolve(new Response(null, { status: 204 }));
       };
       window.scientificImageHost.command('exportLayers');
     });
     await page.waitForFunction(() => window.__exportResult);
-    const result = await page.evaluate(() => { HTMLAnchorElement.prototype.click = window.__anchorClick; return window.__exportResult; });
+    const result = await page.evaluate(() => { window.fetch = window.__fetch; return window.__exportResult; });
     expect(Buffer.from(result.bytes).subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
     const directory = path.resolve('jetbrains/build/release-evidence');
     await mkdir(directory, { recursive: true });

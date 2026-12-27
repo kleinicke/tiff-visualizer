@@ -75,7 +75,7 @@ Native image status widgets, macOS pan/pinch adapters and the image engine are r
 
 Compatibility starts at build 243 with no artificial upper build limit.
 Plugin Verifier passes PyCharm 2024.3.5 and 2026.2.3; future IDE API changes
-can still require updates. JCEF is required. Display settings and view state persist for the IDE session (`ViewerSessionState`).
+can still require updates. JCEF is required. Display settings and view state persist for the IDE session (`ViewerSessionState`). Exports are sent to `ViewerServer` and saved by `ExportDialog`; browser downloads behave differently in each JCEF version.
 Format registration does not establish full variant support in this host.
 
 Without a local IDE, `scripts/test-host.sh` compiles and runs the tests for
