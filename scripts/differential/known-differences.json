@@ -1,5 +1,4 @@
 {
-	"fits/u8*": "uint64 is computed in float64 as stored + 2^63 (BZERO), which rounds twice: off by one step of 256 above 2^60",
 	"netcdf/*-i1*": "-127 is read as the default fill value; netCDF has no default fill for one-byte types",
 	"netcdf/*-u1*": "255 is read as the default fill value; netCDF has no default fill for one-byte types",
 	"netcdf/*-i8*#0": "the default fill value is compared in float64, so its 512 neighbours count as missing too",
