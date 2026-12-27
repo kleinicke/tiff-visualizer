@@ -15,6 +15,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const workers = [];
+const workerTimes = new Map();
 let heldJobs = null;
 const nativeFetch = global.fetch;
 class BrowserWorker {
@@ -26,6 +27,9 @@ class BrowserWorker {
 		this.worker = new Worker(new URL('data:text/javascript;base64,' + Buffer.from(source).toString('base64')));
 		this.listeners = new Set();
 		this.worker.on('message', data => {
+			if (data.id && Number.isFinite(data.ms)) {
+				workerTimes.set(this, (workerTimes.get(this) ?? 0) + data.ms);
+			}
 			this.onmessage?.({ data });
 			for (const listener of this.listeners) listener({ data });
 		});
@@ -310,8 +314,12 @@ async function main() {
 		const reference = await tryStripParallelDecode(bytes.slice().buffer, wasm);
 		assert.ok(reference, `${file}: whole-file pool decode declined`);
 		let released = 0;
+		workerTimes.clear();
 		const streamed = (await tryStreamingStripParallelDecode(makeStream(bytes, 4096), wasm, () => { released++; }))?.strips;
 		assert.ok(streamed, `${file}: streaming decode declined`);
+		assert.equal(streamed.workers, workerTimes.size, `${file}: count workers, not jobs`);
+		assert.equal(streamed.timings.find(t => t.name === 'strip-slowest-worker').durationMs,
+			Math.max(...workerTimes.values()), `${file}: total decode time of the busiest worker`);
 		assert.ok(released >= 1, `${file}: stream never released`);
 		assert.ok(Buffer.from(streamed.data.buffer).equals(Buffer.from(reference.data.buffer)), `${file}: streamed samples differ`);
 		if (file.includes('rgb8') || file.includes('rgb16')) {
@@ -385,8 +393,12 @@ async function main() {
 		const reference = await tryParallelTiffPreview(bytes.slice().buffer, wasm);
 		assert.ok(reference, `${file}: preview pool declined`);
 		let released = 0;
+		workerTimes.clear();
 		const streamed = (await tryStreamingStripParallelDecode(makeStream(bytes, 2048), wasm, () => { released++; }))?.preview;
 		assert.ok(streamed, `${file}: streamed preview declined`);
+		assert.equal(streamed.decodedWith, `wasm (bounded preview, ${workerTimes.size} workers)`);
+		assert.equal(streamed.decodeTimings.find(t => t.name === 'preview-slowest-worker').durationMs,
+			Math.max(...workerTimes.values()), `${file}: total preview time of the busiest worker`);
 		assert.ok(released >= 1, `${file}: stream never released`);
 		assert.ok(Buffer.from(streamed.data.buffer).equals(Buffer.from(reference.data.buffer)), `${file}: streamed preview differs`);
 		for (const key of ['width', 'height', 'min', 'max', 'pageIndex', 'pageCount', 'pageDirectoryJson', 'allTagsJson']) {

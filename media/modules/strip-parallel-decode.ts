@@ -290,7 +290,8 @@ class StripDecodePool {
 	}
 
 	/** Run `job` on worker `index`, or on the one with the least to do, until `signal` ends it. */
-	async run(job: Record<string, unknown>, transfer: Transferable[], index?: number, signal?: AbortSignal): Promise<any> {
+	async run(job: Record<string, unknown>, transfer: Transferable[], index?: number, signal?: AbortSignal,
+		workerTimes?: Map<Worker, number>): Promise<any> {
 		// Another load can retire the pool while this range waits for bytes.
 		if (!this.size && !await this.ensure()) { throw new Error('Strip pool unavailable'); }
 		const entry = index === undefined
@@ -299,11 +300,17 @@ class StripDecodePool {
 		signal?.throwIfAborted();
 		signal?.addEventListener('abort', () => this._stop(signal), { once: true });
 		const id = this._nextId++;
-		return new Promise((resolve, reject) => {
+		const part = await new Promise<any>((resolve, reject) => {
 			entry.pending.set(id, { resolve, reject, signal });
 			try { entry.worker.postMessage({ id, ...job }, transfer); }
 			catch (error) { entry.pending.delete(id); reject(error); }
 		});
+		// A streamed file can send several ranges to the same worker. Count
+		// actual assignments even if the pool grows or retires during a read.
+		if (workerTimes) {
+			workerTimes.set(entry.worker, (workerTimes.get(entry.worker) ?? 0) + (Number(part.ms) || 0));
+		}
+		return part;
 	}
 
 	/**
@@ -1008,6 +1015,7 @@ async function decodePreviewPlan(
 		lercAdditionalCompression: plan.lerc_additional_compression || 0,
 		photometricInterpretation: plan.photometric_interpretation || 1, reduction,
 	};
+	const workerTimes = new Map<Worker, number>();
 	const started = performance.now();
 	try {
 		await Promise.all(ranges.map(async (range, index) => {
@@ -1028,7 +1036,7 @@ async function decodePreviewPlan(
 			const part = await activePool.run({
 				kind: 'tiff-preview', blob: blob.buffer, counts: rangeCounts.buffer, firstStrip: range.first,
 				...layout,
-			}, [blob.buffer, rangeCounts.buffer], index);
+			}, [blob.buffer, rangeCounts.buffer], index, undefined, workerTimes);
 			// This range's first preview row: the grid rows before its first source row.
 			data.set(part.samples, Math.ceil(range.first * rowsPerUnit / reduction) * previewWidth * previewChannels);
 			releaseBuffer(part.samples);
@@ -1044,7 +1052,8 @@ async function decodePreviewPlan(
 	const source = stream?.bytes?.buffer ?? buffer;
 	if (source instanceof ArrayBuffer) { detailPlans.set(source, detailPlan(plan, offsets, counts)); }
 	timings.push({ name: 'preview-workers', durationMs: performance.now() - started });
-	return previewResult(header, data, min, max, `wasm (bounded preview, ${ranges.length} workers)`, timings);
+	timings.push({ name: 'preview-slowest-worker', durationMs: Math.max(0, ...workerTimes.values()) });
+	return previewResult(header, data, min, max, `wasm (bounded preview, ${workerTimes.size} workers)`, timings);
 }
 
 export function warmDetailPool() {
@@ -1655,6 +1664,7 @@ async function decodeStripPlan(
 		photometricInterpretation: plan.photometric_interpretation || 1,
 		planes: wantPlanes,
 	};
+	const workerTimes = new Map<Worker, number>();
 	const dispatchStart = performance.now();
 	let dispatched = 0;
 	// Several small pages or map tiles can decode at once, one worker each.
@@ -1682,7 +1692,7 @@ async function decodeStripPlan(
 			counts: rangeCounts.buffer,
 			firstStrip: range.first,
 			...layout,
-		}, [blob.buffer, rangeCounts.buffer], firstWorker + index);
+		}, [blob.buffer, rangeCounts.buffer], firstWorker + index, undefined, workerTimes);
 	});
 
 	// Copy each range in as it ARRIVES rather than after Promise.all: the
@@ -1742,7 +1752,6 @@ async function decodeStripPlan(
 	let min = Infinity;
 	let max = -Infinity;
 	let copyMs = 0;
-	let slowestWorkerMs = 0;
 	/** Copies one range's samples (or the stored samples) to its place. */
 	const place = (target: ArrayLike<number> & { set(values: ArrayLike<number>, offset: number): void },
 		samples: Float32Array | Uint16Array | Uint8Array | TiffExactSamples, part: any) => {
@@ -1767,7 +1776,6 @@ async function decodeStripPlan(
 		await Promise.all(jobs.map(async (job, index) => {
 			const part = await job;
 			const copyStart = performance.now();
-			slowestWorkerMs = Math.max(slowestWorkerMs, Number(part.ms) || 0);
 			if (part.exact) {
 				exactData ??= new (part.exact.constructor as new (length: number) => TiffExactSamples)(total);
 				place(exactData, part.exact, part);
@@ -1819,9 +1827,8 @@ async function decodeStripPlan(
 	}
 	if (prefaultMs > 0) { timings.push({ name: 'strip-prefault-streamed', durationMs: prefaultMs }); }
 	timings.push({ name: 'strip-workers', durationMs: performance.now() - dispatchStart });
-	// Time the slowest worker spent on its own range; the rest of
-	// `strip-workers` is dispatch, messaging and scheduling.
-	timings.push({ name: 'strip-slowest-worker', durationMs: slowestWorkerMs });
+	// Active decode time across all ranges assigned to the busiest worker.
+	timings.push({ name: 'strip-slowest-worker', durationMs: Math.max(0, ...workerTimes.values()) });
 	// Sum of the copies themselves; most of this is off the critical path now.
 	timings.push({ name: 'strip-assemble', durationMs: copyMs });
 
@@ -1857,7 +1864,7 @@ async function decodeStripPlan(
 		...(exactData ? { exactData } : {}),
 		planes,
 		min, max,
-		workers: ranges.length,
+		workers: workerTimes.size,
 		timings,
 	};
 }
