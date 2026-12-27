@@ -83,6 +83,7 @@
 - Decode CCITT fax TIFFs (Group 3, Group 4 and Modified Huffman) faster: an A0 drawing at 600 dpi now builds its preview about 14 times faster.
 - Open JPEG 2000 files that used to fail: files that are cut short (with a message that parts are missing), images with more than four components (a **Component** selector switches between them), 17 to 20 bits per sample, unusual colour spaces, more than 32 quality layers, changed progression orders and very wide images. `.jph` and `.jhc` files (HTJ2K) open too.
 - Show JPEG 2000 colours correctly: palette images in their colours, sYCC and CMYK as RGB, and a fourth component as transparency only when the file says so. Lossy files are up to a few brightness levels closer to the original, and files with a region of interest, mixed bit depths or settings that change between tiles show their correct values.
+- Open 8-bit colour JPEG 2000 files with their stored colours, like a PNG, instead of stretching their contrast. Gray and deeper files still open on the range of their values.
 - Decode JPEG 2000 about a quarter faster.
 - Open JPEG-LS files (`.jls`), with the largest error of near-lossless files in the Metadata panel, and JPEGs named `.jfif`, `.jpe`, `.jif`, `.jps`, `.mpo` or `.thm`.
 - Open lossless JPEGs that used to fail, such as files with separate scans per colour or subsampled components, and show the readable part of files that are cut short. Lossless JPEG, also inside DICOM, decodes about three times faster and no longer blocks the viewer. A fourth component is no longer drawn as transparency.

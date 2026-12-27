@@ -269,6 +269,11 @@ brightness. The viewer normalizes against 4095 instead, and defaults such files
 to auto-normalize, because reflectance values occupy only the low end of even
 the 12-bit range.
 
+Color files of up to 8 bits open with their stored colors, like a PNG. Gray
+files, files with more than 8 bits, signed ones and files with a fourth
+component that is not transparency, or more than four, open on the range of
+their own values.
+
 Samples of 1 to 20 bits decode, signed or unsigned, and components may differ in
 both. Deeper ones are refused with a message.
 
