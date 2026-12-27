@@ -412,14 +412,12 @@
       {
         "command": "tiffVisualizer.toggleHistogram",
         "key": "ctrl+h",
-        "mac": "cmd+h",
-        "when": "activeCustomEditorId == 'tiffVisualizer.previewEditor'"
+        "when": "activeCustomEditorId == 'tiffVisualizer.previewEditor' && !isMac"
       },
       {
         "command": "tiffVisualizer.toggleMetadata",
         "key": "ctrl+m",
-        "mac": "cmd+m",
-        "when": "activeCustomEditorId == 'tiffVisualizer.previewEditor'"
+        "when": "activeCustomEditorId == 'tiffVisualizer.previewEditor' && !isMac"
       },
       {
         "command": "tiffVisualizer.toggleMeasure",
