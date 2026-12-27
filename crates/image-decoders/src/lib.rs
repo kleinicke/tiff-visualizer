@@ -1907,10 +1907,11 @@ pub fn decode_tiff_preview_range(
     if reduction == 0
         || plan.width == 0
         || plan.height == 0
-        || !matches!(
-            (plan.sample_format, plan.bits_per_sample, plan.channels),
-            (3, 32, 1) | (1, 8 | 16, 1 | 3 | 4)
-        )
+        || !matches!(plan.bits_per_sample, 8 | 16 | 32 | 64)
+        || !(plan.channels == 1
+            || matches!(plan.channels, 3 | 4)
+                && plan.sample_format == 1
+                && matches!(plan.bits_per_sample, 8 | 16))
         || (plan.channels != 1 && plan.planar_configuration != 1)
     {
         return Err(DecodeError::new("Preview range: unsupported samples"));
@@ -1955,7 +1956,7 @@ pub fn decode_tiff_preview_range(
             .checked_mul(width)
             .filter(|&n| n <= isize::MAX as usize / 16)
             .ok_or_else(|| DecodeError::new("Preview range: band too large"))?;
-        if plan.sample_format == 1 {
+        if plan.sample_format == 1 && plan.bits_per_sample <= 16 {
             // Scan compact samples in place. Only widen values on the preview
             // grid, keeping even a full tile row out of the float scratch.
             let size = plan.bits_per_sample as usize / 8;
@@ -2030,6 +2031,23 @@ pub fn decode_tiff_preview_range(
                 }
                 continue;
             }
+        }
+        if (plan.sample_format, plan.bits_per_sample) != (3, 32) {
+            // Signed, 32- and 64-bit integer, half and double samples.
+            let size = plan.bits_per_sample as usize / 8;
+            integers.resize(pixels * size, 0);
+            decode_unit_into(&blocks, &inner, unit, rows, &mut integers, &mut scratch)?;
+            let values = formats::tiff::strips::strip_bytes_to_f32(&integers, &inner);
+            let (low, high, _) = pipeline::stats::finite_range_mono_f32(&values);
+            min = min.min(low);
+            max = max.max(high);
+            let first_row = inner.first_row(unit);
+            for (local, row) in values.chunks_exact(width).enumerate() {
+                if (first_row + local).is_multiple_of(step) {
+                    out.extend(row.iter().step_by(step));
+                }
+            }
+            continue;
         }
         let native = if !swap
             && inner.compression == 1
@@ -3311,7 +3329,7 @@ pub fn decode_tiff_float_strip_range_with_range(
     };
     let samples = formats::tiff::strips::strip_bytes_to_f32(&raster, &inner);
     let (min, max, _) = pipeline::stats::finite_range_mono_f32(&samples);
-    let exact = strip_exact_bytes(raster, plan, &samples);
+    let exact = strip_exact_bytes(raster, &inner, &samples);
     Ok(FloatStripRange {
         samples,
         min: f64::from(min),
@@ -3332,19 +3350,22 @@ pub struct FloatStripRange {
     pub exact: Vec<u8>,
 }
 
-/// The range's int32, uint32 or float64 samples as little-endian bytes when
+/// The raster's int32, uint32 or float64 samples as little-endian bytes when
 /// the f32 `carrier` rounds at least one of them (NaN aside); otherwise
 /// nothing. Takes the decoded raster, so keeping it costs no copy.
 #[cfg(feature = "tiff")]
 #[allow(clippy::float_cmp)] // whether the f32 value is exactly the stored one
-fn strip_exact_bytes(mut raster: Vec<u8>, plan: &TiffFloatStripPlan, carrier: &[f32]) -> Vec<u8> {
+pub(crate) fn strip_exact_bytes(
+    mut raster: Vec<u8>,
+    plan: &formats::tiff::strips::FloatStripPlan,
+    carrier: &[f32],
+) -> Vec<u8> {
     let wide_integer = matches!(plan.sample_format, 1 | 2) && plan.bits_per_sample == 32;
     let float64 = plan.sample_format == 3 && plan.bits_per_sample == 64;
     if !(wide_integer || float64) {
         return Vec::new();
     }
-    // Predictor 3 already yields little-endian samples.
-    if plan.predictor != 3 && !plan.little_endian {
+    if !plan.decodes_little_endian() {
         swap_sample_bytes(&mut raster, (plan.bits_per_sample / 8) as usize);
     }
     let rounded = if wide_integer {
