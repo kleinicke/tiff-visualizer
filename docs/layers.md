@@ -79,6 +79,17 @@ Layers keep their blend mode when it is Normal, Multiply, Screen, Overlay,
 Darken, Lighten, Difference or Exclusion. Any other document mode (dodge, burn,
 the light modes, Divide, Subtract, Hue/Color and the like) renders as Normal and
 is badged approximated, with the mode named in the warnings.
+Exporting keeps such a mode where the target format has it, and names it
+otherwise.
+
+A Photoshop file saved without "Maximize Compatibility", or a Krita or
+OpenRaster file without a merged image, has no finished picture inside. The
+viewer composes one from the layers and labels it **reconstructed**. For an
+OpenRaster file with a merged image, **Reconstructed** composes the layers and
+says how far they are from the saved picture.
+
+A layer or mask that is damaged is left out with a warning; the others still
+open.
 
 Pass-through groups (Photoshop's and GIMP's default group mode, Krita's
 pass-through toggle, and OpenRaster stacks without `isolation="isolate"`) let

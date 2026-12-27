@@ -16,21 +16,21 @@
 | LIF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
 | SDT | No | Yes | No | Yes | uint16/uint32/float64 source histograms; intensity, mean-arrival, and raw time-bin views |
 | HDR | No | No | No | Yes | Radiance RGBE or XYZE (converted to RGB), decoded to float32; all eight scanline orientations |
-| PFM | No | No | No | Yes | Portable Float Map |
-| PPM / PGM / PBM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha |
+| PFM / PHM / PF4 | No | No | Yes | Yes | Portable Float Map: greyscale, RGB or (PF4) RGB with alpha |
+| PPM / PGM / PBM / PNM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha, or CMYK |
 | SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`) | Yes | Yes | No | No | Uncompressed and RLE; grayscale, grayscale-alpha, RGB and RGBA. Obsolete colormap modes are unsupported. |
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
 | JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit |
 | HEIC (`.heic`, `.heif`, `.hif`) | Yes | No | No | No | Needs an HEVC decoder on the computer; see [HEIC](#heic) |
-| Lossless JPEG (`.jpg`, grey or colour) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit), as is 12-bit lossy JPEG (4:4:4, 4:2:2, 4:4:0 or 4:2:0); arithmetic-coded, hierarchical and 12-bit progressive JPEG report an error instead of a blank image |
+| Lossless JPEG and JPEG-LS (`.jpg`, `.jls`) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit); near-lossless files state their largest error in the Metadata panel. So is 12-bit lossy JPEG (4:4:4, 4:2:2, 4:4:0 or 4:2:0); arithmetic-coded, hierarchical and 12-bit progressive JPEG report an error instead of a blank image |
 | JPEG XL (`.jxl`) | Yes | Yes | No | Yes | Decoded in Rust; 8/16-bit and float, greyscale or RGB(A) |
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff exr pfm npy npz nii nii.gz ppm pgm pbm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
-jp2 jpf jpx j2k j2c jpc jph jhc fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
-kra psd psb xcf afphoto af` open automatically, as do
-`png apng jpeg jpg bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
+`tif tiff tf2 tf8 btf geotiff exr pfm phm pf4 npy npz nii nii.gz ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
+jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
+kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do
+`png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
 Scientific Image Visualizer** (see [Getting started](./getting-started.md)).
 
@@ -85,7 +85,7 @@ floating-point sample formats. Big TIFF (`tf8`, `btf`) is included. Tiles that
 a sparse GeoTIFF never wrote read as zeros.
 
 Compression: none, LZW, Deflate, PackBits, Zstd, LZMA, LERC (including GDAL's
-LERC_DEFLATE and LERC_ZSTD), PNG-in-TIFF, JPEG, JPEG 2000 (including the
+LERC_DEFLATE and LERC_ZSTD), PNG-in-TIFF, JPEG (also lossless and 12-bit), JPEG 2000 (including the
 Aperio 33003/33004/33005 codes slide scanners write), JPEG XR (34934, and the
 22610 code Hamamatsu NDPI files use), JPEG XL (50002, and the 52546 that DNG 1.7
 defines), WebP, and CCITT Group 3/4 and Modified Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so they
@@ -172,9 +172,12 @@ scene-referred float JPEG XR keeps its range and normalizes like an EXR rather
 than being flattened to 8-bit. Alpha stored as a separate plane in the
 container is decoded with the colour samples.
 
-JPEG XR's packed pixel formats — 5:6:5, 10:10:10, RGBE, the fixed-point layouts
-— are reported by name rather than guessed at; reading one as if it were plain
-samples would produce a plausible-looking wrong picture.
+The packed and fixed-point pixel formats are expanded to plain samples: 5:5:5
+and 5:6:5 to 8 bits, 10:10:10 to 0..1023, RGBE and the 16- and 32-bit fixed-point
+layouts to float, and black-and-white scans to 0 and 1. CMYK is shown as RGB,
+and files with up to eight measured channels keep them all. Alpha may be a
+separate plane or part of the image. A file that ends early shows the rows it
+holds and says how many; the packed YUV layouts are refused by name.
 
 ### GeoTIFF
 
@@ -272,9 +275,14 @@ scanline and tiled images. HTJ2K (both chunk heights) opens for half
 channels, bit for bit as OpenEXR decodes them; its decoder lives in the
 separately loaded codec module, fetched only for such a file. HTJ2K on 32-bit
 or subsampled channels, and ZSTD or HTJ2K on deep data, are reported by name
-but cannot be decoded yet. EXR stores rows bottom-up, so the
-viewer flips the Y axis on load; the pixel coordinates you see are ordinary
-top-left-origin image coordinates.
+but cannot be decoded yet.
+
+A file that is cut off, damaged in places or still being written shows the
+blocks that are there. The missing ones are NaN, do not count for the range,
+and a message says how many rows or tiles could be read. Integer channels, such
+as object ids, are read out exactly, also above 16,777,216. Pixel coordinates
+start at the top left of the stored data window; the Metadata panel shows both
+windows when they differ, along with every header attribute.
 
 EXR opens auto-normalized: the image's own minimum and maximum fill the display
 range. Values above 1 are real, not errors. For a fixed 0–1 range with gamma and
@@ -282,15 +290,17 @@ exposure, click the range in the status bar and choose **Gamma/Brightness Mode**
 
 ### NIfTI-1 and NIfTI-2
 
-Open single-file scalar `.nii` and gzip-compressed `.nii.gz` images with 2D,
-3D, or 4D data. The Z and T controls select slices and time points. Integer
+Open single-file scalar `.nii` and gzip-compressed `.nii.gz` images with 1D to
+4D data, also files compressed with `bgzip` or holding several gzip members. The Z and T controls select slices and time points. Integer
 and floating-point voxel types are supported in either byte order; intensity
 slope and intercept are applied to the displayed and inspected samples.
 The worker retains the volume and decodes only the selected plane. Compressed
-volumes are inflated once, with a 1 GiB decompressed-size limit.
+volumes are inflated once, with a 1 GiB decompressed-size limit; an uncompressed
+`.nii` has none, since its slices are read from the file one at a time.
 
-Voxel spacing, spatial units, and the sform or qform transform are retained as
-metadata. Slices are shown in stored voxel order: the viewer does not reorient
+The Metadata panel lists the volume's shape, voxel size, the directions its axes
+point to (such as LAS), the transform, time step, intensity scaling, intent and
+description. Slices are shown in stored voxel order: the viewer does not reorient
 or resample them. Measurements use the spatial units and voxel spacing when the
 displayed axes are orthogonal; unknown units or sheared axes remain uncalibrated.
 Wide integers, float64 and scaled samples are drawn from a float32 carrier,
@@ -299,8 +309,13 @@ float64, as nibabel's `get_fdata` does). RGB24 and RGBA32 voxels
 open as colour images and are never intensity-scaled. Dimensions beyond time
 (vector and tensor components, such as displacement fields) get their own U, V
 and W sliders. As in nibabel, the datatype decides the voxel layout when
-`bitpix` disagrees, and a non-finite slope leaves samples unscaled. Paired
-`.hdr` / `.img` files and complex voxels are not supported.
+`bitpix` disagrees, and a non-finite slope leaves samples unscaled. Complex
+voxels get the same **Component** dropdown as complex NumPy arrays. Paired
+`.hdr` / `.img` files are not supported.
+
+CIFTI-2 files (`.dconn.nii`, `.pscalar.nii`, `.dtseries.nii` and so on) open as
+their matrix, one stored row per image row. Dense ones have more rows than a
+canvas holds and open on an overview that loads the stored values as you zoom.
 
 ### NPY / NPZ
 
@@ -309,11 +324,13 @@ Scientific Image Visualizer. NPZ supports stored and Deflate-compressed members
 (including `numpy.savez_compressed`), ZIP64 sizes and data descriptors.
 
 The shared dataset controls provide an **Array** dropdown for archive members,
-**Layout** choices where channel interpretation is ambiguous, and sliders for
-extra dimensions. Defaults interpret `(H, W)` as grayscale, `(N, H, W)` as a
+**Layout** choices where channel interpretation is ambiguous, a **Field** dropdown
+for structured arrays, and sliders for extra dimensions. Defaults interpret `(H, W)` as grayscale, `(N, H, W)` as a
 stack, and `(N, H, W, 3/4)` as an RGB/RGBA batch. A trailing dimension of 1, 3 or
 4 defaults to channels; choose **Grayscale / stack** if it represents a spatial
-dimension instead. Choose **Channels first** for `(C, H, W)` or `(N, C, H, W)`.
+dimension instead. Choose **Channels first** for `(C, H, W)` or `(N, C, H, W)`, and
+**Channels last, one at a time** for any other number of trailing channels, such
+as `(H, W, 2)` flow fields or feature maps: a slider steps through them.
 Axis numbers refer to the original NumPy shape and slice indices start at zero.
 
 C-order and Fortran-order arrays, little/big-endian samples, and NPY versions
@@ -321,9 +338,13 @@ C-order and Fortran-order arrays, little/big-endian samples, and NPY versions
 `i1 i2 i4 i8`, booleans, and complex `c8 c16`. A complex array adds a
 **Component** dropdown to show its magnitude, real part, imaginary part or phase
 (in radians). Scalars and vectors are displayed as a single pixel
-or row. Unsupported object/string/structured arrays are skipped during image
-selection; their names and reasons remain in array metadata. Pickle is never
-executed. Image-sized members are preferred over small calibration matrices.
+or row. `datetime64` and `timedelta64` arrays show the count of their unit, with
+NaT as NaN. A structured array shows one numeric field at a time. Unsupported
+object and string arrays are skipped during image selection; the Metadata panel
+lists every member of an archive, with the reason for those not shown. Pickle is
+never executed. A `scipy.sparse.save_npz` archive opens as its matrix; one too
+large to fill in (512 MB, or a side above 32,767) shows how many stored entries
+fall into each block. Image-sized members are preferred over small calibration matrices.
 
 Only the selected plane is converted and scanned for display statistics. The
 worker retains the source and the active inflated NPZ member for slice changes.
@@ -332,14 +353,15 @@ and uint16 planes retain their integer storage; other types use the existing
 float32 display carrier, with full-precision values kept for the readout
 wherever float32 would round them.
 
-A C-order 2D `.npy` matrix too large to open whole (more than 268 megapixels,
+A C-order 1D or 2D `.npy` array too large to open whole (more than 268 megapixels,
 a side above 32,767 pixels, or more than 130 million samples) opens on an
 overview and reads the stored elements for each view from the file as you
 zoom; the sample readout always shows the stored value. This works for files
 of any size, including above 4 GB. For uint8, uint16 and float32 the overview
 is read in one pass over the file, so auto-normalization uses the range of
 every sample. Other dtypes read only the overview's rows and normalize to
-their range. Stacks keep plane navigation and still read one plane at a time.
+their range. Stacks keep plane navigation and read one plane at a time, also
+from files above 4 GB.
 
 See [multi-dimensional datasets](./datasets.md#numpy-npy--npz) for an example.
 
@@ -378,7 +400,9 @@ exactly carry no second copy.
   groups by series, drops duplicate SOP instances, and orders slices
   spatially. Series list their description. Images that share a slice
   position, such as fMRI volumes, diffusion weightings or cardiac phases, get
-  a control of their own. Every compression the viewer decodes works in
+  a control of their own. Enhanced multi-frame files are ordered the same way
+  by what they say about each frame, and the segments of a segmentation are
+  listed by name. Every compression the viewer decodes works in
   folders too. The website offers the same as **More → Open DICOM folder…**
   or drop the folder on the page.
   Values are the physical ones: Rescale Slope and Intercept, per frame in
@@ -482,10 +506,16 @@ See [datasets](./datasets.md) for navigation.
 ### HDR, PFM, PPM/PGM/PBM/PAM
 
 Small, plain formats with no surprises. HDR is Radiance RGBE expanded to
-float32. PFM is float32 with the scale-sign endianness convention. The NetPBM
-family supports both binary and ASCII variants. PAM (`P7`) reads 1 to 4
-samples per pixel, 8- or 16-bit: greyscale, greyscale with alpha, RGB and RGBA.
-Its `BLACKANDWHITE` maps keep 1 as white, unlike PBM.
+float32. PFM is float32 (PHM half-float) with the scale-sign endianness
+convention; programs disagree on what the size of the scale means, so the
+stored values are shown and a scale other than 1 is named in the metadata. The
+NetPBM family supports both binary and ASCII variants. PAM (`P7`) reads 1 to 4
+samples per pixel, 8- or 16-bit: greyscale, greyscale with alpha, RGB, RGBA and
+CMYK (shown as RGB). Its `BLACKANDWHITE` maps keep 1 as white, unlike PBM.
+
+A file that is cut off, or still being written, shows the rows it has. The
+viewer says how many are missing; they are NaN in HDR and PFM, 0 in the integer
+formats, and do not count for the display range.
 
 ### PNG, JPEG and the browser formats
 
@@ -542,7 +572,7 @@ module, preserving page, metadata, sample-type, and Bits Stored handling.
 
 ### Layered documents
 
-OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity Photo files open
+OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity files open
 through their saved or embedded preview, and — where the format's layer data is
 readable — can be composed layer by layer in the [layers view](./layers.md).
 8- and 16-bit Lab, duotone and multichannel PSD/PSB documents, whose layers

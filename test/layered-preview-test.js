@@ -161,7 +161,7 @@ async function main() {
 		'stack.xml': strToU8('<image w="2" h="1"><stack><stack name="Group"><layer name="Pixels" src="data/layer0.png"/></stack></stack></image>'),
 		'data/layer0.png': png,
 	});
-	const oraResult = decodeLayeredPreview('ora', asArrayBuffer(ora));
+	const oraResult = decodeLayeredPreview('ora', asArrayBuffer(ora), { reconstruct: true });
 	assert.deepStrictEqual([oraResult.width, oraResult.height, oraResult.document.layerCount], [2, 1, 2]);
 	assert.strictEqual(oraResult.document.previewIsAuthoritative, true);
 	assert.strictEqual(oraResult.document.root[0].name, 'Group');
@@ -171,8 +171,7 @@ async function main() {
 	assert.strictEqual(oraResult.layerAssets[1].groupIds.length, 1);
 	assert.strictEqual(oraResult.layerAssets[1].parentId, oraResult.layerAssets[0].nodeId);
 	assert.strictEqual(oraResult.layerAssets[1].support, 'native');
-	assert.deepStrictEqual(Array.from(oraResult.reconstructedData), Array.from(oraResult.integratedData));
-	assert.strictEqual(oraResult.document.reconstruction.differentPixelRatio, 0);
+	assert.deepStrictEqual(Array.from(oraResult.reconstructedData), Array.from(oraResult.data));
 	const oraPreviewOnly = decodeLayeredPreview('ora', asArrayBuffer(ora), { previewOnly: true });
 	assert.deepStrictEqual(Array.from(oraPreviewOnly.data), Array.from(oraResult.data));
 	assert.strictEqual(oraPreviewOnly.layerAssets.length, 0);
@@ -180,7 +179,7 @@ async function main() {
 	const oraLayersOnly = decodeLayeredPreview('ora', asArrayBuffer(ora), { layersOnly: true });
 	assert.strictEqual(oraLayersOnly.data.length, 0);
 	assert.strictEqual(oraLayersOnly.layerAssets.length, 2);
-	assert.deepStrictEqual(Array.from(oraLayersOnly.reconstructedData), Array.from(oraResult.reconstructedData));
+	assert.strictEqual(oraLayersOnly.reconstructedData, undefined, 'the layers are composed only when asked for');
 	assert.strictEqual(oraLayersOnly.metadata.layersOnly, true);
 
 	const groupedMerged = rgbaPng(2, 1, [64, 64, 0, 255]);
@@ -192,9 +191,9 @@ async function main() {
 		'data/red.png': rgbaPng(2, 1, [255, 0, 0, 255]),
 		'data/black.png': rgbaPng(2, 1, [0, 0, 0, 255]),
 	});
-	const grouped = decodeLayeredPreview('ora', asArrayBuffer(groupedOra));
+	const grouped = decodeLayeredPreview('ora', asArrayBuffer(groupedOra), { reconstruct: true });
 	assert.deepStrictEqual(Array.from(grouped.reconstructedData), [64, 64, 0, 255, 64, 64, 0, 255], 'group opacity uses an isolated group surface');
-	assert.strictEqual(grouped.document.reconstruction.differentPixelRatio, 0);
+	assert.deepStrictEqual(Array.from(grouped.reconstructedData), Array.from(grouped.data));
 
 	// OpenRaster isolation="auto" (the default) composites a full-opacity
 	// normal stack as pass-through: its multiply child darkens the layers below.
@@ -205,12 +204,12 @@ async function main() {
 		'data/shade.png': rgbaPng(2, 1, [128, 128, 128, 255]),
 		'data/orange.png': rgbaPng(2, 1, [200, 100, 0, 255]),
 	});
-	const autoIsolation = decodeLayeredPreview('ora', asArrayBuffer(passThroughStack('')));
+	const autoIsolation = decodeLayeredPreview('ora', asArrayBuffer(passThroughStack('')), { reconstruct: true });
 	assert.deepStrictEqual(Array.from(autoIsolation.reconstructedData.slice(0, 4)), [100, 50, 0, 255], 'auto isolation multiplies onto the background');
 	assert.strictEqual(autoIsolation.layerAssets.find(asset => asset.kind === 'group').blendMode, 'pass through');
 	assert.strictEqual(autoIsolation.layerAssets.find(asset => asset.kind === 'group').support, 'native');
-	assert.strictEqual(autoIsolation.document.reconstruction.differentPixelRatio, 0);
-	const isolatedStack = decodeLayeredPreview('ora', asArrayBuffer(passThroughStack(' isolation="isolate"')));
+	assert.deepStrictEqual(Array.from(autoIsolation.reconstructedData), Array.from(autoIsolation.data));
+	const isolatedStack = decodeLayeredPreview('ora', asArrayBuffer(passThroughStack(' isolation="isolate"')), { reconstruct: true });
 	assert.deepStrictEqual(Array.from(isolatedStack.reconstructedData.slice(0, 4)), [128, 128, 128, 255], 'an isolated stack multiplies against transparency');
 
 	// Writers keep pass-through groups, and only those, in every layered format.
@@ -387,7 +386,7 @@ async function main() {
 		] }))));
 		assert.deepStrictEqual(decoded.layerAssets.filter(asset => asset.name !== 'Base' && asset.name !== 'Inner').map(asset => [asset.name, asset.blendMode, asset.support]), [['Top', mode, 'approximate'], ['Group', mode, 'approximate']], mode);
 		assert.deepStrictEqual(decoded.document.root.filter(node => node.name !== 'Base').map(node => node.support), ['approximate', 'approximate'], `${mode} summary`);
-		assert.ok(decoded.document.warnings.some(warning => warning.includes(`uses ${mode}`)), `${mode} warns`);
+		assert.ok(decoded.document.warnings.some(warning => warning.includes(`2 layers (“Top”, “Group”) use ${mode}`)), `${mode} warns`);
 	}
 	const adjustedPsdBytes = new Uint8Array(writePsd({
 		width: 2, height: 1, imageData,
@@ -667,7 +666,7 @@ async function main() {
 	const exportedPng = writeLayerDocument('png', exportLayers, 2, 1, renderedExport);
 	assert.deepStrictEqual(Array.from(exportedPng.data.slice(0, 8)), [137, 80, 78, 71, 13, 10, 26, 10]);
 	const exportedOraDocument = decodeLayeredPreview('ora', asArrayBuffer(writeLayerDocument('ora', exportLayers, 2, 1, renderedExport).data));
-	assert.deepStrictEqual(Array.from(exportedOraDocument.integratedData.slice(0, 4)), [22, 55, 88, 255]);
+	assert.deepStrictEqual(Array.from(exportedOraDocument.data.slice(0, 4)), [22, 55, 88, 255]);
 	assert.strictEqual(exportedOraDocument.layerAssets.filter(asset => asset.kind === 'raster').length, 1);
 	const exportedKraDocument = decodeLayeredPreview('kra', asArrayBuffer(writeLayerDocument('kra', exportLayers, 2, 1, renderedExport).data));
 	assert.deepStrictEqual(Array.from(exportedKraDocument.data.slice(0, 4)), [22, 55, 88, 255]);

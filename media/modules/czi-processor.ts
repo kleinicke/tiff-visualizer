@@ -5,11 +5,9 @@
  * levels region by region through the same `PyramidScene` large TIFFs use.
  * Without range support or a decode worker it reads the file whole, as before.
  */
-import { ArraySceneProcessor, type SceneRect } from './array-scene-processor.js';
+import { ArraySceneProcessor, type SceneRect, type SceneRegion } from './array-scene-processor.js';
 import { CziSource, type CziLayout } from './czi-source.js';
 import { DecoderVerdict } from './ranged-source.js';
-import { ImageRenderer, NormalizationHelper } from './normalization-helper.js';
-import type { TiffPageEntry } from './tiff-pages.js';
 import { PerfTrace } from './perf-trace.js';
 
 /** Planes above this many pixels open as a pyramid scene. */
@@ -17,11 +15,25 @@ const SCENE_MIN_PIXELS = 50_000_000;
 /** The overview: the finest level whose plane stays within this many pixels. */
 const OVERVIEW_MAX_PIXELS = 8_000_000;
 
+/** Reads a pixel of a level from the subblocks at hand; null when its subblock is not. */
+type CachedLevel = (x: number, y: number) => number[] | null;
+
 export class CziProcessor extends ArraySceneProcessor {
 	private _source: CziSource | null = null;
 	private _sourceTried = '';
+	private _damageReported = '';
 	private _indices: Record<string, number> = {};
 	private _layout: CziLayout | null = null;
+	/** The levels painted so far, by index, for the readout. */
+	private _cachedLevels = new Map<number, CachedLevel>();
+
+	/** The scene asks for its missing blocks one by one, so each paints when it is ready. */
+	readonly streamsBlocks = true;
+
+	protected clearScene(): void {
+		super.clearScene();
+		this._cachedLevels.clear();
+	}
 
 	async load(src: string, decodeOptions: Record<string, any> = {}) {
 		const signal = this.loadSignal;
@@ -62,7 +74,9 @@ export class CziProcessor extends ArraySceneProcessor {
 		const sceneFactors = full > SCENE_MIN_PIXELS ? sceneLevels(layout.width, layout.height, factors) : [1];
 		const overview = sceneFactors.find(factor => (layout.width / factor) * (layout.height / factor) <= OVERVIEW_MAX_PIXELS)
 			?? sceneFactors[sceneFactors.length - 1];
-		const decoded = await source.region({ indices, factor: overview }, signal);
+		const decoded = sceneFactors.length > 1
+			? await this._decodeOverview(source, layout, indices, overview, signal)
+			: await source.region({ indices, factor: 1 }, signal);
 		if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 		PerfTrace.detail('czi-ranged-read+decode', performance.now() - started);
 		PerfTrace.note('czi-ranged-bytes', `${(source.bytesRead / 1048576).toFixed(1)}MB of ${(source.size / 1048576).toFixed(0)}MB`);
@@ -78,8 +92,22 @@ export class CziProcessor extends ArraySceneProcessor {
 		}
 		decoded.metadata = { ...metadata, ...(decoded.metadata || {}) };
 		const result = this._adoptDecoded(decoded, { width: layout.width, height: layout.height });
-		if (this.isScene) { this.keepOverview(decoded); }
+		if (this.isScene) { this.keepOverviewRange(); }
 		return result;
+	}
+
+	/** The overview, drawn subblock by subblock, in the shape of a decoded plane. */
+	private async _decodeOverview(source: CziSource, layout: CziLayout, indices: Record<string, number>, factor: number, signal?: AbortSignal): Promise<any> {
+		const overview = await source.overview(indices, factor, signal);
+		return {
+			width: overview.width, height: overview.height, channels: overview.channels, data: overview.data,
+			metadata: overview.notice ? { notice: overview.notice } : {},
+			numericDomain: {
+				bitsPerSample: layout.bitsPerSample, sampleFormat: layout.sampleFormat,
+				typeMin: layout.typeMin, typeMax: layout.typeMax, sourceNumericType: layout.sourceNumericType,
+			},
+			stats: overview.stats,
+		};
 	}
 
 	protected formatSamples(samples: number[]): string {
@@ -87,13 +115,30 @@ export class CziProcessor extends ArraySceneProcessor {
 		return samples.map(value => Number.isNaN(value) ? 'NaN' : integer ? String(value) : value.toPrecision(4)).join(' ');
 	}
 
-	protected async readSceneRegion(factor: number, rect: SceneRect, signal?: AbortSignal) {
-		return this._source && this._source.region({
-			indices: this._indices,
-			factor,
-			rect: { x: rect.x * factor, y: rect.y * factor, width: rect.width * factor, height: rect.height * factor },
-			parallel: true,
-		}, signal);
+	/** The source keeps the subblocks it decoded; no second copy is made here. */
+	protected keepRegion(): void { }
+
+	protected loadedSamples(level: number, x: number, y: number): number[] | null {
+		return this._cachedLevels.get(level)?.(x, y) ?? null;
+	}
+
+	protected async readSceneRegion(factor: number, rect: SceneRect, signal: AbortSignal | undefined, level: number): Promise<SceneRegion | null> {
+		const source = this._source;
+		if (!source) { return null; }
+		const generation = this.sceneGeneration;
+		const decoded = await source.sceneRegion(this._indices, factor, rect, signal);
+		const cached = await source.cachedLevel(this._indices, factor);
+		if (generation !== this.sceneGeneration || signal?.aborted) { return null; }
+		this._cachedLevels.set(level, cached);
+		return decoded;
+	}
+
+	protected regionFailed(error: unknown): void {
+		// Blurred detail must not pass for all there is. Once per file.
+		if (error instanceof DecoderVerdict && this._damageReported !== this._sourceTried) {
+			this._damageReported = this._sourceTried;
+			this.vscode.postMessage({ type: 'showMessage', level: 'warning', message: `Part of this CZI cannot be read at full detail: ${error.message}` });
+		}
 	}
 }
 

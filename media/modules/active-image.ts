@@ -7,6 +7,8 @@ import type { LayerInput } from './layer-manager';
 export interface ActiveImage {
   /** The colour filter pattern the file names for its raw samples, as displayed. */
   cfaPattern?: string;
+  /** Label numbers that `raster` holds only as palette colours; what measurements read. */
+  labels?: ActiveImage['raster'];
   raster: Pick<LayerInput, 'data' | 'width' | 'height' | 'channels' | 'isFloat' | 'typeMax' | 'sourceNumericType'> | null;
   stats?: { min: number; max: number } | null;
   typeMin?: number;
@@ -61,7 +63,8 @@ function withImpliedAlpha(image: ActiveImage): ActiveImage['raster'] {
   if (!raster || alpha === undefined || raster.channels !== 3) return raster;
   const pixels = raster.width * raster.height;
   const rgb = raster.data;
-  const data = new Float32Array(pixels * 4);
+  // Integer ids do not all fit a 32-bit float.
+  const data = rgb instanceof Uint32Array ? new Float64Array(pixels * 4) : new Float32Array(pixels * 4);
   for (let pixel = 0, from = 0, to = 0; pixel < pixels; pixel++, from += 3, to += 4) {
     data[to] = rgb[from]; data[to + 1] = rgb[from + 1]; data[to + 2] = rgb[from + 2]; data[to + 3] = alpha;
   }
@@ -105,7 +108,7 @@ export interface DecodedSnapshot {
 
 /** Adapt source samples without allocating a second pixel buffer (except to add an implied alpha). */
 export function imageMeasurement(image: ActiveImage | null | undefined, fileName?: string): MeasurementSource | null {
-  const raster = image ? withImpliedAlpha(image) : null;
+  const raster = image?.labels ?? (image ? withImpliedAlpha(image) : null);
   if (!raster?.width || !raster.height) return null;
   return { ...raster, data: raster.data, typeMin: image.typeMin, nodataValue: image.nodataValue,
     storedChannels: raster.channels === 4 ? image.storedChannels : undefined, fileName, page: image.page, pageCount: image.pageCount };

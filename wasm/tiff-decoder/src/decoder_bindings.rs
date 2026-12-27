@@ -287,6 +287,11 @@ pub struct ExrResult {
 
 #[wasm_bindgen]
 impl ExrResult {
+    /// The exact samples of an integer image with values an f32 rounds;
+    /// empty otherwise.
+    pub fn take_exact_u32(&mut self) -> Vec<u32> {
+        self.inner.take_exact_u32()
+    }
     #[wasm_bindgen(getter)]
     pub fn width(&self) -> u32 {
         self.inner.width()
@@ -1029,8 +1034,7 @@ impl ExrZipPlanJs {
     pub fn counts(&self) -> Vec<u32> {
         self.inner.counts.clone()
     }
-    /// Each block's start in the planned file; empty when the blocks were
-    /// joined into `take_compressed` instead.
+    /// Each block's start in the planned file.
     #[wasm_bindgen(getter)]
     pub fn offsets(&self) -> Vec<u32> {
         self.inner.offsets.clone()
@@ -1048,14 +1052,9 @@ impl ExrZipPlanJs {
     pub fn metadata_json(&self) -> String {
         self.inner.metadata_json.clone()
     }
-    /// Move the compressed payload into JavaScript without retaining a second
-    /// copy in the plan object.
-    pub fn take_compressed(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.inner.compressed)
-    }
-    /// The OpenEXR compression id of the blocks: 3 for ZIP16, whose blocks
-    /// `decode_exr_zip_f32_blocks_*` inflate; any other goes to
-    /// `decode_exr_blocks_selected` with `take_header`.
+    /// The OpenEXR compression id of the blocks. ZIP16 (3) scanline blocks,
+    /// which come without a header, go to `decode_exr_zip_f32_blocks_*`, all
+    /// others to `decode_exr_blocks_selected` with `take_header`.
     #[wasm_bindgen(getter)]
     pub fn compression(&self) -> u32 {
         self.inner.compression
@@ -1064,7 +1063,12 @@ impl ExrZipPlanJs {
     pub fn lines_per_block(&self) -> u32 {
         self.inner.lines_per_block
     }
-    /// The file's header bytes, empty for ZIP16.
+    /// Blocks side by side: 1, or the tiles in a row of tiles.
+    #[wasm_bindgen(getter)]
+    pub fn blocks_across(&self) -> u32 {
+        self.inner.blocks_across
+    }
+    /// The shown part's header bytes, empty for ZIP16 scanlines.
     pub fn take_header(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.inner.header)
     }
@@ -1972,6 +1976,62 @@ pub fn decode_czi_region(
     prepare();
     core::decode_czi_region(directory, options_json, blob, offsets)
         .map(Into::into)
+        .map_err(js_error)
+}
+
+/// One subblock of a CZI plane; see `scientific_image_decoders::CziTile`.
+#[wasm_bindgen]
+pub struct CziTile(core::CziTile);
+
+#[wasm_bindgen]
+impl CziTile {
+    #[wasm_bindgen(getter)]
+    pub fn x(&self) -> u32 {
+        self.0.x
+    }
+    #[wasm_bindgen(getter)]
+    pub fn y(&self) -> u32 {
+        self.0.y
+    }
+    #[wasm_bindgen(getter)]
+    pub fn width(&self) -> u32 {
+        self.0.width
+    }
+    #[wasm_bindgen(getter)]
+    pub fn height(&self) -> u32 {
+        self.0.height
+    }
+    #[wasm_bindgen(getter)]
+    pub fn channels(&self) -> u32 {
+        self.0.channels
+    }
+    #[wasm_bindgen(getter)]
+    pub fn bytes_per_sample(&self) -> u32 {
+        self.0.bytes_per_sample
+    }
+    #[wasm_bindgen(getter)]
+    pub fn min(&self) -> f64 {
+        self.0.min
+    }
+    #[wasm_bindgen(getter)]
+    pub fn max(&self) -> f64 {
+        self.0.max
+    }
+    #[wasm_bindgen(getter)]
+    pub fn complete(&self) -> bool {
+        self.0.complete
+    }
+    /// The samples, little-endian. A one-shot move.
+    pub fn take_bytes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.0.bytes)
+    }
+}
+
+#[wasm_bindgen]
+pub fn decode_czi_tile(options_json: &str, blob: &[u8]) -> Result<CziTile, JsValue> {
+    prepare();
+    core::decode_czi_tile(options_json, blob)
+        .map(CziTile)
         .map_err(js_error)
 }
 

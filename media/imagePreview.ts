@@ -68,6 +68,7 @@ import { largeTiffSource, smallTiffSource, selectFile } from './modules/selected
 import { DecodeWorkerClient } from './modules/decode-worker-client.js';
 import { FastRawWorkerClient } from './modules/fast-raw-worker-client.js';
 import { arrayDecodeOptions, VolumeLayers, type VolumeProcessor } from './modules/volume-layers.js';
+import { arrayFacts } from './modules/array-facts.js';
 import {
 	LayerCompositorWorkerClient,
 	layerDisplayScale,
@@ -81,7 +82,8 @@ import { WebGL2LayerCompositor } from './modules/webgl2-layer-compositor.js';
 import { WebGPULayerCompositor } from './modules/webgpu-layer-compositor.js';
 import { PerfTrace } from './modules/perf-trace.js';
 import { canvasHolds2d, noteCanvas2d, readWebGLCanvasPixels, setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
-import { LayerManager, BLEND_MODES } from './modules/layer-manager.js';
+import { LayerManager } from './modules/layer-manager.js';
+import { importedBlendMode } from './modules/layer-compositor.js';
 import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
 import { OmeAxis, omeCoordinatesToIfd, omeIfdToCoordinates, omeMissingPlaneMessage } from './modules/ome-tiff.js';
@@ -354,7 +356,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				sgiProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'sgi', formatLabel: 'SGI RGB', formatType: 'sgi', parse: (buffer: ArrayBuffer) => decoders.decodeSgiLocal(buffer) }));
 				scientificProcessors = [sgiProcessor, fitsProcessor, jxrProcessor, jp2Processor, jxlProcessor, dicomProcessor, netcdfProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor];
 
-				planeNavProcessors = [npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor, jp2Processor];
+				planeNavProcessors = [npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor, jp2Processor, jxrProcessor];
 			}
 		})();
 		processorFamilyLoads.set(family, load);
@@ -367,6 +369,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const layerGpuCompositor = new WebGL2LayerCompositor();
 	const layerWebGpuCompositor = new WebGPULayerCompositor();
 	pngProcessor.decodeWorker = pngDecodeWorkerClient;
+	pngProcessor.codecWorker = decodeWorkerClient;
 	layeredPreviewProcessor.decodeWorker = layeredDecodeWorkerClient;
 	const histogramOverlay = new HistogramOverlay(settingsManager, vscode);
 	const metadataPanel = new MetadataPanel(settingsManager, vscode);
@@ -1420,7 +1423,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				if (_layerCompositorSelection === 'auto') {
 					void selectAutomaticLayerBackend(true);
 				}
-				// A PSD's layers decode only now; onLayersReady installs them.
+				// A document's layers decode only now; onLayersReady installs them.
 				layeredPreviewProcessor.requestDeferredLayers();
 				if (!installLayeredDocumentLayers()) { syncBaseLayer(); }
 				const stateRevision = ++_layerStateRevision;
@@ -3084,6 +3087,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			processor.decodeWorker = format.kind === 'png' ? pngDecodeWorkerClient
 				: format.kind === 'layered' ? layeredDecodeWorkerClient
 				: format.kind === 'pfm' || format.kind === 'netpbm' ? fastRawWorkerClient : decodeWorkerClient;
+			if (format.kind === 'png') { (processor as unknown as PngProcessor).codecWorker = decodeWorkerClient; }
 			await processor.load(src, format.layeredFormat);
 			return imageLayer(processor.activeImage, name, resourceUri) || decodeViaImage(src, name, resourceUri);
 		} catch (error) {
@@ -3145,9 +3149,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const uri = settingsManager.settings.resourceUri || '';
 		if (!raw?.layerAssets?.length) { return false; }
 		if (_expandedLayerDocumentUri === uri && layerManager.layers.length === raw.layerAssets.length) { return true; }
-		// Document modes only: a PSD "subtract" or "divide" is Photoshop's
-		// blend, not the viewer's raw arithmetic mode of the same id.
-		const supportedModes = new Set(BLEND_MODES.filter(mode => !mode.arithmetic && !mode.mask).map(mode => mode.id));
 		const orderedAssets = raw.layerOrder === 'bottom-to-top' ? raw.layerAssets : [...raw.layerAssets].reverse();
 		const layers = orderedAssets.map(asset => layerManager.createLayer({
 			data: asset.data, width: asset.width, height: asset.height, channels: asset.channels ?? 4,
@@ -3171,7 +3172,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}, {
 			offsetX: asset.x, offsetY: asset.y, opacity: asset.opacity,
 			visible: asset.visible,
-			blendMode: supportedModes.has(asset.blendMode) ? asset.blendMode : 'normal',
+			blendMode: importedBlendMode(asset.blendMode),
 			adjustment: asset.adjustment,
 		}));
 		if (!layers.length) { return false; }
@@ -4748,6 +4749,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			case 'setDisplayColormap':
 				// Apply (or clear) a render-time pseudocolor colormap.
 				await handleSetDisplayColormap(message.colormap || 'none');
+				if (message.colormap && message.colormap !== 'none' && !decodedColormapSource && !layerManager.active
+					&& (currentFormatInfo?.samplesPerPixel ?? 1) >= 3) {
+					vscode.postMessage({
+						type: 'showMessage',
+						message: 'A colormap colours single-channel images. This image has colours of its own, so its display stays as it is.'
+					});
+				}
 				break;
 
 			case 'rawRegion':
@@ -4821,6 +4829,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		let tags: TagEntry[] = [];
 		let data: ArrayLike<number> | null = null;
 		let width = 0, height = 0, channels = 1;
+		let ownStats: MetadataInfo['stats'] = null;
 
 		if (tiffProcessor.rawTiffData) {
 			const ifd = tiffProcessor.rawTiffData.ifd;
@@ -4863,12 +4872,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const r = exrProcessor.rawExrData;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = 'EXR';
-			fileFields = {
-				'Dimensions': `${width} x ${height}`,
-				'Channels': String(r.impliedAlpha ? 4 : channels),
-				'Channel Names': (r.channelNames || []).join(', ') || 'n/a',
-				'Precision': r.type === 1016 ? 'half (float16)' : 'float32'
-			};
+			fileFields = exrProcessor.metadataFields();
 			tags = exrProcessor._lastAllTags || [];
 			data = r.data;
 		} else if (layeredPreviewProcessor._lastRaw) {
@@ -4888,30 +4892,28 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			for (const [key, value] of Object.entries(layeredPreviewProcessor.metadata)) {
 				fileFields[key.replace(/([a-z])([A-Z])/g, '$1 $2')] = String(value);
 			}
-			if (doc.reconstruction?.available) {
-				fileFields['Reconstruction Difference'] = doc.reconstruction.differentPixelRatio === undefined
-					? 'available; integrated preview dimensions differ'
-					: `${(doc.reconstruction.differentPixelRatio * 100).toFixed(3)}% pixels`;
+			if (doc.reconstruction) {
+				fileFields['Reconstruction Difference'] = `${(doc.reconstruction.differentPixelRatio * 100).toFixed(3)}% of sampled pixels, at most ${doc.reconstruction.maximumDifference} of 255`;
 			}
 			data = layeredPreviewProcessor.activeData();
 		} else if (npyProcessor._lastRaw) {
 			const r = npyProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = currentLoadFormat === 'NIfTI' ? 'NIfTI' : 'NPY/NPZ';
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Dtype': r.dtype || 'n/a' };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Dtype': r.dtype || 'n/a', ...arrayFacts(npyProcessor.metadata) };
 			data = r.data;
 		} else if (pfmProcessor._lastRaw) {
 			const r = pfmProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = 'PFM';
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), ...pfmProcessor.metadataFields() };
 			data = r.data;
 		} else if (scientificProcessors.some(processor => !!processor._lastRaw)) {
 			const processor = scientificProcessors.find(candidate => !!candidate._lastRaw)!;
 			const r = processor._lastRaw!;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = processor.config.formatLabel;
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), ...processor.metadataFields() };
 			for (const [key, value] of Object.entries(processor.metadata)) {
 				if (value === undefined || value === null || typeof value === 'object') { continue; }
 				fileFields[key.replace(/([a-z])([A-Z])/g, '$1 $2')] = String(value);
@@ -4924,28 +4926,28 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const r = hdrProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 3;
 			formatLabel = 'HDR (Radiance)';
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), ...hdrProcessor.metadataFields() };
 			tags = hdrProcessor._lastAllTags || [];
-			data = r.data;
+			ownStats = hdrProcessor.extendedStats();
 		} else if (ppmProcessor._lastRaw) {
 			const r = ppmProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = r.format || 'PPM/PGM/PBM';
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Max Value': String(r.maxval) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Max Value': String(r.maxval), ...ppmProcessor.metadataFields() };
 			data = r.data;
 		} else if (pngProcessor._lastRaw || pngProcessor._lazyNativeReadback) {
 			const r = pngProcessor.rawForMetadata;
 			if (!r) return null;
 			formatLabel = currentFormatInfo?.formatType === 'jpg' ? 'JPEG' : 'PNG';
 			width = r.width; height = r.height; channels = r.channels || 4;
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(r.sourceChannels ?? channels), 'Bit Depth': String(r.bitDepth || 8) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(r.sourceChannels ?? channels), 'Bit Depth': String(r.precision ?? (r.bitDepth || 8)), ...(r.coding ? { 'Coding': r.coding } : {}) };
 			data = r.data;
 			tags = pngProcessor._lastAllTags || [];
 		} else {
 			return null;
 		}
 
-		let stats: MetadataInfo['stats'] = null;
+		let stats: MetadataInfo['stats'] = ownStats;
 		if (data && width && height) {
 			try {
 				stats = ImageStatsCalculator.calculateExtendedStats(data, width, height, channels || 1);
@@ -6264,7 +6266,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			button.addEventListener('click', async event => {
 				event.preventDefault(); event.stopPropagation(); button.blur();
 				const mode = button.dataset.previewMode as 'integrated' | 'reconstructed';
-				if (!layeredPreviewProcessor.setPreviewMode(mode)) { return; }
+				button.disabled = true;
+				let changed = false;
+				try { changed = await layeredPreviewProcessor.setPreviewMode(mode); }
+				catch (error) { console.warn('[LayeredPreview] The layers could not be composed:', error); }
+				finally { button.disabled = false; }
+				if (!changed) { return; }
 				updateLayeredPreviewOverlay();
 				await updateImageWithNewSettings();
 				if (!layerManager.active) { syncBaseLayer(); }
@@ -6288,7 +6295,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			return;
 		}
 		layeredPreviewOverlay.removeAttribute('hidden');
-		const hasComparison = !!raw.reconstructedData;
+		const hasComparison = layeredPreviewProcessor.hasReconstruction();
 		layeredPreviewOverlay.querySelectorAll<HTMLButtonElement>('button[data-preview-mode]').forEach(button => {
 			button.hidden = !hasComparison;
 			const selected = button.dataset.previewMode === layeredPreviewProcessor.previewMode;
@@ -6300,20 +6307,22 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const label = layeredPreviewOverlay.querySelector<HTMLElement>('.layered-preview-label');
 		if (label) { label.textContent = `${formatNames[raw.formatType]} · ${kindNames[raw.document.previewKind] || raw.document.previewKind} preview`; }
 		const layersButton = layeredPreviewOverlay.querySelector<HTMLButtonElement>('button[data-layer-action]');
-		// Until a PSD's layers are decoded (on opening Layers), its structure
+		// Until the layers are decoded (on opening Layers), the document's structure
 		// says how many will carry pixels.
 		const editableRasterCount = raw.layerAssets?.filter(asset => asset.kind !== 'group' && !!asset.data).length ||
 			(layeredPreviewProcessor.hasDeferredLayersPending() ? raw.document.rasterLayerCount ?? 0 : 0);
 		if (layersButton) { layersButton.hidden = editableRasterCount === 0; }
 		const fidelity = layeredPreviewOverlay.querySelector<HTMLElement>('.layered-preview-fidelity');
-		const difference = raw.document.reconstruction?.differentPixelRatio;
+		const comparison = raw.document.reconstruction;
 		if (fidelity) {
-			if (hasComparison && difference !== undefined) {
-				fidelity.textContent = `${(difference * 100).toFixed(2)}% differ`;
-				fidelity.title = 'Pixels differing by more than one channel value from the integrated preview';
+			if (hasComparison && comparison) {
+				fidelity.textContent = comparison.differentPixelRatio
+					? `${(comparison.differentPixelRatio * 100).toFixed(comparison.differentPixelRatio < 0.1 ? 2 : 0)}% differ, max ${comparison.maximumDifference}`
+					: 'matches the saved image';
+				fidelity.title = 'Sampled pixels whose composed layers differ by more than one of 255 steps from the saved image';
 			} else if (raw.document.previewKind === 'embedded') {
-				fidelity.textContent = 'non-authoritative · layers unavailable';
-				fidelity.title = 'This embedded preview may not match the full document';
+				fidelity.textContent = `${raw.width} x ${raw.height} thumbnail · document cannot be read`;
+				fidelity.title = 'Affinity documents are proprietary. Export a TIFF or PSD to see the full image and its layers.';
 			} else if (editableRasterCount) {
 				fidelity.textContent = `${editableRasterCount} raster layer${editableRasterCount === 1 ? '' : 's'}`;
 				fidelity.title = 'Compatible raster layers can be opened in the Layers View';
@@ -6982,7 +6991,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** The array processor showing the current image as a scene, if one is. */
 	function arrayScene(processor?: any): any {
-		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' ? npyProcessor
+		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' || currentLoadFormat === 'NIfTI' ? npyProcessor
 			: currentLoadFormat === 'FITS' ? fitsProcessor : null;
 		return current?.isScene && (!processor || processor === current) ? current : null;
 	}
@@ -7289,7 +7298,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const full = provider.pageDirectory.find((entry: TiffPageEntry) => entry.index === page) ?? levels[0];
 		const generated = provider.hasGeneratedPreview;
 		const strips = generated && full.blockWidth === full.width;
-		const streamBlocks = provider.isRemoteSource || (generated
+		const streamBlocks = provider.isRemoteSource || provider.streamsBlocks || (generated
 			&& (strips || !base.lineArt) && full.blockWidth * full.blockHeight <= 8_000_000);
 		// Multiple visible columns share one strip decode. Preserve centre-first
 		// row order, including when a pan uncovers just one more column.
@@ -7374,7 +7383,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			};
 			// Match the remote decoder pool: enough parallel ranges to fill the
 			// connection without waiting for every block before the first paint.
-			const streams = Math.min(requests.length, provider.isRemoteSource
+			// A provider that queues its own jobs gets all blocks at once.
+			const streams = provider.streamsBlocks ? requests.length : Math.min(requests.length, provider.isRemoteSource
 				? remoteTileConcurrency(wanted.blockWidth, wanted.blockHeight, wanted.samplesPerPixel)
 				: streamBlocks ? 4 : 1);
 			await Promise.all(Array.from({ length: streams }, () => paintNext(requests)));
@@ -7745,6 +7755,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				type: 'registerDicomFrames',
 				frames: Number(dicomProcessor.metadata.frames),
 				frameLabels: Array.isArray(dicomProcessor.metadata.frameLabels) ? dicomProcessor.metadata.frameLabels : undefined,
+				frameLayout: dicomProcessor.metadata.frameLayout,
 			});
 		}
 	}

@@ -137,6 +137,18 @@ const BLEND_MODE_IDS = new Set(BLEND_MODES.map(m => m.id));
 const ARITHMETIC_MODES = new Set(BLEND_MODES.filter(m => m.arithmetic).map(m => m.id));
 const DOCUMENT_MODES = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion']);
 
+/** Whether every compositor draws this document mode as it is meant. */
+export function isDocumentBlendMode(mode: string): boolean { return DOCUMENT_MODES.has(mode); }
+
+/**
+ * The mode an imported layer is drawn with: document modes only, since a PSD
+ * "subtract" or "divide" is Photoshop's blend and not the viewer's raw
+ * arithmetic mode of the same id. The original stays in `sourceBlendMode`.
+ */
+export function importedBlendMode(mode: string | undefined): string {
+	return mode && DOCUMENT_MODES.has(mode) ? mode : 'normal';
+}
+
 /** Mask condition operators shown in the UI. */
 export const MASK_CONDITIONS = [
 	{ id: 'gt', label: 'brighter than', needsThreshold: true },

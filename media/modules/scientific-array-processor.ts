@@ -2,6 +2,7 @@ import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } fr
 "use strict";
 
 import { PfmProcessor } from './pfm-processor.js';
+import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { DecoderVerdict, RangedFile } from './ranged-source.js';
 import { isSourceOffered } from './pushed-source.js';
@@ -99,12 +100,31 @@ export class ScientificArrayProcessor extends PfmProcessor {
           ...(typeof paddingMin === 'number' && paddingMin === paddingMax ? { nodataValue: paddingMin } : {}),
           // Every sample type is drawn through the float path; see _toImageDataFloat.
           display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax) } : undefined,
-          raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._lastRaw.exactData ?? this._lastRaw.data }, { isFloat: true, typeMax: this.numericDomain.typeMax, sourceNumericType: this.numericDomain.sourceNumericType }),
+          ...(this._labels ? { labels: imageRaster({ ...this._lastRaw!, data: this._labels, channels: 1 }, { isFloat: false, typeMax: 65535, sourceNumericType: 'uint16' }) } : {}),
+          raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._labels ? this._lastRaw.data : this._lastRaw.exactData ?? this._lastRaw.data }, { isFloat: true, typeMax: this.numericDomain.typeMax, sourceNumericType: this.numericDomain.sourceNumericType }),
           readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'float', cfaPattern: this.metadata.cfaPattern };
   }
 
 	config: ScientificArrayProcessorConfig;
 	metadata: Record<string, any> = {};
+	/**
+	 * The label numbers of a palette segmentation (DICOM label map), which the
+	 * decoder hands over beside the colours it paints them with.
+	 */
+	get _labels(): Float64Array | undefined {
+		return this.metadata.labelNames ? this._lastRaw?.exactData : undefined;
+	}
+
+	getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
+		const labels = this._labels;
+		if (!labels || !this._lastRaw) { return super.getColorAtPixel(x, y, naturalWidth, naturalHeight); }
+		if (this._lastRaw.width !== naturalWidth || this._lastRaw.height !== naturalHeight) { return ''; }
+		const label = labels[y * naturalWidth + x];
+		if (label === undefined) { return ''; }
+		const name = this.metadata.labelNames[label];
+		return name ? `${label} (${name})` : String(label);
+	}
+
 	/** Source key the decode worker is believed to still hold, if any. */
 	_workerCachedSource = '';
 	numericDomain: ScientificDecodedImage['numericDomain'] = {
@@ -272,6 +292,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (this.metadata.decodeWarning && this._warnedSrc !== this._loadedSrc) {
 			this.vscode.postMessage({ type: 'showMessage', level: 'warning', message: this.metadata.decodeWarning });
 		}
+		if (this._warnedSrc !== this._loadedSrc) { reportIncompleteImage(this.vscode, this.metadata.incomplete); }
 		this._warnedSrc = this._loadedSrc;
 
 		const canvas = document.createElement('canvas');
@@ -292,6 +313,11 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		const imageData = this._toImageDataFloat(decoded.data, decoded.width, decoded.height, decoded.channels, this._withNumericDomain({}));
 		this.vscode.postMessage({ type: 'refresh-status' });
 		return { canvas, imageData };
+	}
+
+	/** The metadata panel lists `metadata` itself; only the incomplete report is worded here. */
+	metadataFields(): Record<string, string> {
+		return extraMetadataFields({ incomplete: this.metadata.incomplete });
 	}
 
 	_postScientificFormatInfo(decoded: Pick<ScientificDecodedImage, 'width' | 'height' | 'channels'> & { metadata?: Record<string, any> }) {

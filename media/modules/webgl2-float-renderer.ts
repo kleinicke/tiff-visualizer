@@ -46,6 +46,8 @@ export interface RenderParams extends PixelEncoding {
 	nanColor: { r: number; g: number; b: number; a?: number };
 	/** GDAL_NODATA sentinel; drawn in nanColor, as the CPU path does. */
 	nodataValue?: number;
+	/** One-channel samples are painted as `mirrorPivot - v`; the range is given for those. */
+	mirrorPivot?: number;
 	flipY?: boolean;
 }
 
@@ -651,7 +653,7 @@ export class WebGL2FloatRenderer {
 		PerfTrace.detail('webgl-colormap-upload', performance.now() - start);
 	}
 
-	_draw(params: PixelEncoding & { min: number; max: number; typeMin?: number; typeMax: number; settings: any; nanColor: { r: number; g: number; b: number }; channels?: number; isFloat?: boolean; flipY?: boolean; nodataValue?: number }): void {
+	_draw(params: PixelEncoding & { min: number; max: number; typeMin?: number; typeMax: number; settings: any; nanColor: { r: number; g: number; b: number }; channels?: number; isFloat?: boolean; flipY?: boolean; nodataValue?: number; mirrorPivot?: number }): void {
 		const gl = this.gl as WebGL2RenderingContext;
 		const program = this.program as WebGLProgram;
 		const settings = params.settings || {};
@@ -726,6 +728,8 @@ export class WebGL2FloatRenderer {
 		gl.uniform2i(gl.getUniformLocation(program, 'u_imageSize'), this.textureWidth, this.textureHeight);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_useColormap'), !!settings.displayColormap && settings.displayColormap !== 'none' ? 1 : 0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24ChannelDivisor'), textureFormat === 'rgb16ui' && params.isFloat === false ? 257.0 : 1.0);
+		gl.uniform1i(gl.getUniformLocation(program, 'u_mirror'), params.mirrorPivot === undefined ? 0 : 1);
+		gl.uniform1f(gl.getUniformLocation(program, 'u_pivot'), params.mirrorPivot ?? 0);
 		const nodata = Number(params.nodataValue);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_hasNodata'), Number.isFinite(nodata) ? 1 : 0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_nodata'), Number.isFinite(nodata) ? nodata : 0);
@@ -836,6 +840,9 @@ uniform vec4 u_nanColor;
 // costs one comparison and changes nothing for files without one.
 uniform float u_nodata;
 uniform bool u_hasNodata;
+// A display-only inversion paints u_pivot - v (see white-is-zero.ts).
+uniform bool u_mirror;
+uniform float u_pivot;
 // Three-channel data stored three texels wide per pixel (see the upload).
 uniform bool u_packedRgb;
 uniform bool u_rgbe;
@@ -963,7 +970,7 @@ void main() {
 		outColor = u_nanColor;
 		return;
 	}
-	float normalized = applyGamma(value);
+	float normalized = applyGamma(u_mirror ? u_pivot - value : value);
 	if (u_useColormap) {
 		outColor = vec4(texture(u_colormap, vec2(normalized, 0.5)).rgb, 1.0);
 		return;

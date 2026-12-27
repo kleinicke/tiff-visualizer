@@ -1,6 +1,6 @@
 "use strict";
 
-type VendorName = 'geotiff' | 'pako' | 'parseExr';
+type VendorName = 'geotiff' | 'pako';
 type VendorAssets = Partial<Record<VendorName, string>> & { nonce?: string };
 
 const loads = new Map<VendorName, Promise<void>>();
@@ -44,9 +44,4 @@ export async function loadGeoTiff(): Promise<any> {
 export async function loadPako(): Promise<any> {
 	if (!(window as any).pako) { await loadScript('pako'); }
 	return (window as any).pako;
-}
-
-export async function loadParseExr(): Promise<(buffer: ArrayBuffer, type: number) => any> {
-	if (!(window as any).parseExr) { await loadScript('parseExr'); }
-	return (window as any).parseExr;
 }

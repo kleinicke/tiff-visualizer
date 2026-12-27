@@ -34,6 +34,7 @@
 
 export type DecodeTiming = { name: string, durationMs: number };
 
+import type { CziTile } from './czi-tiles.js';
 import { requireSampleCount } from './sample-count.js';
 
 /** Where the decode ran, used only for the human-readable `decodedWith` tag. */
@@ -223,8 +224,9 @@ function assembleDecoded<
 		},
 		// Array/scientific decoders compute this eagerly. PFM/NetPBM's display
 		// entry points skip it because their initial gamma mode does not consume
-		// stats; those processors calculate it lazily if the mode changes.
-		stats: statsReady ? { min: result.data_min as number, max: result.data_max as number } : undefined,
+		// stats; those processors calculate it lazily if the mode changes. A
+		// range that leaves out a cut file's missing rows only the decoder knows.
+		stats: statsReady || metadata.incomplete ? { min: result.data_min as number, max: result.data_max as number } : undefined,
 		nonFiniteCount: result.non_finite_count as number,
 		validCount: result.valid_count as number,
 		formatLabel: result.format_label as string,
@@ -315,6 +317,17 @@ export function decodeJxlWithWasm(
 	const startedAt = performance.now();
 	const result = decodeJxlFast(new Uint8Array(buffer));
 	return assembleDecoded<Float32Array>(result, 'jxl', context, startedAt);
+}
+
+/** Lossless JPEG, JPEG-LS and 12-bit JPEG, as 8- or 16-bit samples. */
+export function decodeCodedJpegWithWasm(
+	decodeJpegLosslessFast: (bytes: Uint8Array) => any,
+	buffer: ArrayBuffer,
+	context: DecodeContext,
+) {
+	const startedAt = performance.now();
+	const result = decodeJpegLosslessFast(new Uint8Array(buffer));
+	return assembleDecoded<Uint8Array | Uint16Array>(result, 'jpeg-lossless', context, startedAt, false);
 }
 
 export function decodeJpegxrWithWasm(
@@ -464,6 +477,25 @@ export function decodeCziRegionWithWasm(
 	return assembleDecoded<Float32Array>(result, 'czi', context, startedAt);
 }
 
+/** One subblock of a CZI scene (czi-tiles.ts), by itself. */
+export function decodeCziTileWithWasm(
+	decodeCziTile: (optionsJson: string, blob: Uint8Array) => any,
+	optionsJson: string,
+	blob: ArrayBuffer,
+): CziTile {
+	const tile = decodeCziTile(optionsJson, new Uint8Array(blob));
+	try {
+		const bytes: Uint8Array = tile.take_bytes();
+		const samples = tile.bytes_per_sample === 1 ? bytes
+			: tile.bytes_per_sample === 2 ? new Uint16Array(bytes.buffer) : new Float32Array(bytes.buffer);
+		requireSampleCount('czi', samples.length, tile.width, tile.height, tile.channels);
+		return {
+			x: tile.x, y: tile.y, width: tile.width, height: tile.height, channels: tile.channels,
+			samples, min: tile.min, max: tile.max, complete: tile.complete,
+		};
+	} finally { tile.free(); }
+}
+
 /**
  * Nikon ND2. `decode_nd2_fast` reads the chunk map, resolves `options.indices`
  * (T/P/Z/C) against the experiment loop structure and returns that one frame.
@@ -553,8 +585,7 @@ function interleaveExrInBands(result: any): Float32Array {
 
 /**
  * Decode an EXR with `decode_exr_channels` of the core module (in the decode
- * worker) or of the codec module (HTJ2K files, on the main thread), returning
- * a parse-exr-compatible shape for the EXR processor.
+ * worker) or of the codec module (HTJ2K files).
  */
 export function decodeExrWithWasm(
 	decodeExrChannels: (bytes: Uint8Array, group: number, label: string, planar: boolean) => any,
@@ -582,18 +613,22 @@ export function decodeExrWithWasm(
 
 	const channelNames = String(result.channel_names_csv || '').split(',').filter(Boolean);
 	const displayedChannels = String(result.displayed_channels_csv || '').split(',').filter(Boolean);
+	const metadata = parseExrChannelMetadata(result.metadata_json);
+	const exactData: Uint32Array = result.take_exact_u32();
 	const decoded = {
 		width: result.width,
 		height: result.height,
 		data,
 		format: result.format,
+		// Integer ids too large for the f32 samples; see ExrImageData.
+		...(exactData.length ? { exactData } : {}),
 		type: result.data_type,
 		channelNames,
 		displayedChannels,
 		shape: [result.width, result.height],
-		flipY: false,
 		allTagsJson: result.all_tags_json,
-		metadata: parseExrChannelMetadata(result.metadata_json),
+		metadata,
+		incomplete: metadata?.incomplete,
 		// Range computed by the Rust pack pass; the processor uses it instead of
 		// re-scanning every sample in JavaScript.
 		stats: { min: result.data_min, max: result.data_max },
@@ -629,6 +664,8 @@ export function decodeHdrWithWasm(
 			timingHeader = NaN,
 			timingDecode = NaN,
 			timingConvert = NaN,
+			present = 0,
+			total = 0,
 		] = metadata;
 		requireSampleCount('hdr', data.length, width, height, result.channels);
 		if (Number.isFinite(timingHeader)) {
@@ -647,6 +684,7 @@ export function decodeHdrWithWasm(
 			gamma,
 			data,
 			allTagsJson: result.all_tags_json,
+			...(present < total ? { incomplete: { present, total, unit: 'rows' as const } } : {}),
 			decodedWith: `rust-hdr-wasm (${context})`,
 			decodeTimings: timings,
 		};

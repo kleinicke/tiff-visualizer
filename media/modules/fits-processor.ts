@@ -35,7 +35,7 @@ export class FitsProcessor extends ArraySceneProcessor {
 			plane.metadata = { ...plane.metadata, pyramidLevels: factors.length, displayedLevelReduction: overview };
 		}
 		const result = this._adoptDecoded(plane, { width, height });
-		if (this.isScene) { this.keepOverview(plane); }
+		if (this.isScene) { this.keepOverviewRange(); }
 		return result;
 	}
 

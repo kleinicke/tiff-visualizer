@@ -7,9 +7,10 @@ import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-clien
 import { decodePfmLocal } from './main-thread-decode.js';
 import { decodeNativePfmFast } from './fast-raw-decoders.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
+import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
-import { mirrorWhiteIsZero } from './white-is-zero.js';
+import { mirrorDisplay, mirrorSamples } from './white-is-zero.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
@@ -23,6 +24,9 @@ interface RawImageData {
     /** `data` at full precision when float32 rounds some sample; readouts and measurements use it. */
     exactData?: Float64Array;
     channels: number;
+    /** The fourth sample is opacity (PF4). */
+    lastBandIsAlpha?: boolean;
+    metadata?: Record<string, any>;
 }
 
 interface PendingRenderData {
@@ -112,22 +116,25 @@ export class PfmProcessor {
                 this.decodeWorker, 'pfm', buffer, src, loadSignal,
                 (b: ArrayBuffer) => decodeNativePfmFast(b) || decodePfmLocal(b, { topDown: true }));
         }
-        const { width, height, channels, data, stats } = decoded;
+        const { width, height, channels, data, stats, metadata = {}, numericDomain, formatLabel } = decoded;
         const displayData = data;
 
         // Invalidate stats cache for new image; adopt the decoder's stats.
         this._cachedStats = undefined;
         this._decodedStats = stats;
 
-        this._lastRaw = { width, height, data: displayData, channels };
+        this._lastRaw = { width, height, data: displayData, channels, lastBandIsAlpha: channels === 4, metadata };
 
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
 
         // Send format info BEFORE rendering (for deferred rendering)
+        const label = formatLabel || 'PFM';
+        const bitsPerSample = numericDomain?.bitsPerSample ?? 32;
         if (this._isInitialLoad) {
-            this._postFormatInfo(width, height, channels, 'PFM');
+            reportIncompleteImage(this.vscode, metadata.incomplete);
+            this._postFormatInfo(width, height, channels, label, bitsPerSample);
             this._pendingRenderData = { displayData, width, height, channels };
             // Return placeholder
             const placeholderImageData = new ImageData(1, 1);
@@ -135,7 +142,7 @@ export class PfmProcessor {
         }
 
         // Non-initial loads - render immediately
-        this._postFormatInfo(width, height, channels, 'PFM');
+        this._postFormatInfo(width, height, channels, label, bitsPerSample);
         const imageData = this._toImageDataFloat(displayData, width, height, channels);
         this.vscode.postMessage({ type: 'refresh-status' });
         return { canvas, imageData };
@@ -161,16 +168,14 @@ export class PfmProcessor {
             }
         }
 
-        // A display-only inversion (DICOM MONOCHROME1) paints a mirrored copy,
+        // A display-only inversion (DICOM MONOCHROME1) paints mirrored samples,
         // so the picker, statistics and measurements keep the stored values.
         const mirror = this._displayMirror(typeMin, typeMax);
         if (mirror) {
-            const mirrored = mirrorWhiteIsZero({
-                data, channels, isFloat: mirror.isFloat, pivot: mirror.pivot,
-                settings, stats: stats ?? null, nodata: undefined,
-            });
-            data = mirrored.data;
+            const mirrored = mirrorDisplay({ ...mirror, settings, stats: stats ?? null });
             settings = mirrored.settings;
+            // The shader mirrors one channel only.
+            if (channels !== 1) { data = mirrorSamples(data, channels, mirror.pivot); }
             stats = mirrored.stats ?? undefined;
         }
         // A render-time histogram would count the mirrored values.
@@ -178,7 +183,8 @@ export class PfmProcessor {
 
         const nanColor = this._getNanColor(settings);
         // Coverage when the file declares its fourth sample as opacity.
-        const alphaMax = channels === 4 && renderOptions.extraSamplesAreAlpha === true ? typeMax : undefined;
+        const extraSamplesAreAlpha = renderOptions.extraSamplesAreAlpha ?? this._lastRaw?.lastBandIsAlpha;
+        const alphaMax = channels === 4 && extraSamplesAreAlpha === true ? typeMax : undefined;
         if (renderOptions.targetCanvas && this._webglRenderer.canRender({
             data,
             width,
@@ -200,6 +206,7 @@ export class PfmProcessor {
                 alphaMax,
                 settings,
                 nanColor,
+                mirrorPivot: channels === 1 ? mirror?.pivot : undefined,
                 channels
             });
             if (rendered) {
@@ -208,13 +215,15 @@ export class PfmProcessor {
             }
         }
 
+        if (mirror && channels === 1) { data = mirrorSamples(data, channels, mirror.pivot); }
+
         // Use centralized ImageRenderer
         const options: { nanColor: { r: number, g: number, b: number }, collectHistogram: boolean, typeMin: number, typeMax: number, extraSamplesAreAlpha?: boolean, renderHistogramResult?: any } = {
             nanColor,
             collectHistogram,
             typeMin,
             typeMax,
-            extraSamplesAreAlpha: renderOptions.extraSamplesAreAlpha,
+            extraSamplesAreAlpha,
         };
         const imageData = ImageRenderer.render(
             data,
@@ -248,14 +257,15 @@ export class PfmProcessor {
 
         const formatValue = sampleText;
 
-        if (channels === 3) {
+        if (channels === 3 || channels === 4) {
             // RGB data - return space-separated values
-            const baseIdx = idx * 3;
-            if (baseIdx >= 0 && baseIdx + 2 < data.length) {
+            const baseIdx = idx * channels;
+            if (baseIdx >= 0 && baseIdx + channels - 1 < data.length) {
                 const r = data[baseIdx];
                 const g = data[baseIdx + 1];
                 const b = data[baseIdx + 2];
-                return `${formatValue(r)} ${formatValue(g)} ${formatValue(b)}`;
+                const color = `${formatValue(r)} ${formatValue(g)} ${formatValue(b)}`;
+                return channels === 4 ? `${color} α:${formatValue(data[baseIdx + 3])}` : color;
             }
         } else {
             // Grayscale data
@@ -265,12 +275,17 @@ export class PfmProcessor {
         return '';
     }
 
+    /** What the header says beyond the size, for the metadata panel. */
+    metadataFields(): Record<string, string> {
+        return extraMetadataFields(this._lastRaw?.metadata);
+    }
+
     _getNanColor(settings: any): { r: number, g: number, b: number, a: number } {
         // One resolver for every format; see nan-color.ts.
         return resolveNanColor(settings);
     }
 
-    _postFormatInfo(width: number, height: number, channels: number, formatLabel: string): void {
+    _postFormatInfo(width: number, height: number, channels: number, formatLabel: string, bitsPerSample = 32): void {
         if (!this.vscode) return;
         this.vscode.postMessage({
             type: 'formatInfo',
@@ -279,10 +294,10 @@ export class PfmProcessor {
                 height,
                 compression: '1',
                 predictor: 3,
-                photometricInterpretation: channels === 3 ? 2 : 1,
+                photometricInterpretation: channels >= 3 ? 2 : 1,
                 planarConfig: 1,
                 samplesPerPixel: channels,
-                bitsPerSample: 32,
+                bitsPerSample,
                 sampleFormat: 3,
                 formatLabel,
                 formatType: 'pfm', // For per-format settings

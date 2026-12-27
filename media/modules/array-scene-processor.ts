@@ -7,7 +7,8 @@
  * levels (index 0 the full plane, overviews by reduction), `pageIndex` is the
  * level shown as the base canvas, `renderRegion` renders a rectangle of a
  * level with the image-wide statistics, and the readout methods answer from
- * decoded samples only. A subclass supplies `readSceneRegion`.
+ * decoded samples only. A subclass supplies `readSceneRegion`, and may keep the
+ * loaded samples itself (`keepRegion`, `loadedSamples`).
  */
 import { ScientificArrayProcessor } from './scientific-array-processor.js';
 import { ImageRenderer, NormalizationHelper } from './normalization-helper.js';
@@ -31,7 +32,8 @@ interface CachedRegion { level: number, x: number, y: number, width: number, hei
 export abstract class ArraySceneProcessor extends ScientificArrayProcessor {
 	private _regionCache = new Map<string, CachedRegion>();
 	private _regionCacheBytes = 0;
-	private _sceneGeneration = 0;
+	/** Changes when another picture is loaded; late answers for the old one are dropped. */
+	protected sceneGeneration = 0;
 
 	/** Levels of the plane shown as a scene; empty when the plane is decoded whole. */
 	pageDirectory: TiffPageEntry[] = [];
@@ -49,7 +51,10 @@ export abstract class ArraySceneProcessor extends ScientificArrayProcessor {
 	}
 
 	/** The samples of `rect`, in coordinates of the level reduced by `factor`. */
-	protected abstract readSceneRegion(factor: number, rect: SceneRect, signal?: AbortSignal): Promise<SceneRegion | null>;
+	protected abstract readSceneRegion(factor: number, rect: SceneRect, signal: AbortSignal | undefined, level: number): Promise<SceneRegion | null>;
+
+	/** A region could not be read; its part of the picture keeps the overview's detail. */
+	protected regionFailed(_error: unknown): void { }
 
 	/** One pixel's samples as the readout shows them. */
 	protected abstract formatSamples(samples: number[]): string;
@@ -65,7 +70,7 @@ export abstract class ArraySceneProcessor extends ScientificArrayProcessor {
 		this._lastStatistics = null;
 		this._regionCache.clear();
 		this._regionCacheBytes = 0;
-		this._sceneGeneration++;
+		this.sceneGeneration++;
 	}
 
 	/** List a `width` x `height` plane at `factors`, of which `overview` is drawn first. */
@@ -86,13 +91,13 @@ export abstract class ArraySceneProcessor extends ScientificArrayProcessor {
 		this.pageIndex = factors.indexOf(overview);
 	}
 
-	/** Keep the adopted overview, whose range every detail tile is drawn with. */
-	protected keepOverview(overview: SceneRegion): void {
+	/** Keep the adopted overview's range, which every detail tile is drawn with. */
+	protected keepOverviewRange(): void {
 		this._lastStatistics = this._decodedStats ? { ...this._decodedStats } : null;
-		this._cacheRegion(this.pageIndex, 0, 0, overview);
 	}
 
-	private _cacheRegion(level: number, x: number, y: number, region: SceneRegion): void {
+	/** Keep a loaded region for the readout. */
+	protected keepRegion(level: number, x: number, y: number, region: SceneRegion): void {
 		const { width, height, channels } = region;
 		const data = region.exactData ?? region.data;
 		const bytes = data.byteLength;
@@ -103,24 +108,35 @@ export abstract class ArraySceneProcessor extends ScientificArrayProcessor {
 		this._regionCache.delete(key);
 		this._regionCache.set(key, { level, x, y, width, height, channels, data, bytes });
 		this._regionCacheBytes += bytes;
-		while (this._regionCacheBytes > REGION_CACHE_MAX_BYTES) {
-			// Keep the overview's samples: it stays visible under every detail tile.
-			const oldest = [...this._regionCache.entries()].find(([, region]) => region.level !== this.pageIndex);
-			if (!oldest) { break; }
-			this._regionCache.delete(oldest[0]);
-			this._regionCacheBytes -= oldest[1].bytes;
+		for (const [oldest, { bytes: freed }] of this._regionCache) {
+			if (this._regionCacheBytes <= REGION_CACHE_MAX_BYTES) { break; }
+			this._regionCache.delete(oldest);
+			this._regionCacheBytes -= freed;
 		}
 	}
 
-	private _readCached(level: number, x: number, y: number): string | null {
+	/** A pixel of a level from the regions loaded so far, or null. */
+	protected loadedSamples(level: number, x: number, y: number): number[] | null {
 		for (const [key, region] of this._regionCache) {
 			if (region.level !== level || x < region.x || y < region.y || x >= region.x + region.width || y >= region.y + region.height) { continue; }
 			this._regionCache.delete(key);
 			this._regionCache.set(key, region);
 			const offset = ((y - region.y) * region.width + (x - region.x)) * region.channels;
-			return this.formatSamples(Array.from({ length: region.channels }, (_, channel) => region.data[offset + channel]));
+			return Array.from({ length: region.channels }, (_, channel) => region.data[offset + channel]);
 		}
 		return null;
+	}
+
+	private _readCached(level: number, x: number, y: number): string | null {
+		const raw = this._lastRaw;
+		if (level === this.pageIndex && raw) {
+			if (x < 0 || y < 0 || x >= raw.width || y >= raw.height) { return null; }
+			const data = raw.exactData ?? raw.data;
+			const offset = (y * raw.width + x) * raw.channels;
+			return this.formatSamples(Array.from({ length: raw.channels }, (_, channel) => data[offset + channel]));
+		}
+		const samples = this.loadedSamples(level, x, y);
+		return samples && this.formatSamples(samples);
 	}
 
 	/** Best already-decoded value at a full-resolution coordinate, finest level first. Never reads. */
@@ -160,10 +176,10 @@ export abstract class ArraySceneProcessor extends ScientificArrayProcessor {
 	private async _decodeLevelRegion(levelIndex: number, rect: SceneRect, signal?: AbortSignal): Promise<SceneRegion | null> {
 		const level = this.pageDirectory[levelIndex];
 		if (!level) { return null; }
-		const generation = this._sceneGeneration;
-		const decoded = await this.readSceneRegion(Math.max(1, level.reduction), rect, signal);
-		if (generation !== this._sceneGeneration || signal?.aborted || !decoded?.data?.length) { return null; }
-		this._cacheRegion(levelIndex, rect.x, rect.y, decoded);
+		const generation = this.sceneGeneration;
+		const decoded = await this.readSceneRegion(Math.max(1, level.reduction), rect, signal, levelIndex);
+		if (generation !== this.sceneGeneration || signal?.aborted || !decoded?.data?.length) { return null; }
+		this.keepRegion(levelIndex, rect.x, rect.y, decoded);
 		return decoded;
 	}
 
@@ -185,7 +201,10 @@ export abstract class ArraySceneProcessor extends ScientificArrayProcessor {
 				} as any,
 			);
 		} catch (error) {
-			if (!signal?.aborted) { console.warn(`[${this.config.formatLabel}] region decode failed:`, error); }
+			if (!signal?.aborted) {
+				console.warn(`[${this.config.formatLabel}] region decode failed:`, error);
+				this.regionFailed(error);
+			}
 			return null;
 		}
 	}

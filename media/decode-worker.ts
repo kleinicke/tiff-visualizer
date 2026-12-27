@@ -16,27 +16,26 @@
  * transferred back so the caller can decode locally without refetching.
  */
 
-import './modules/worker-shims.js';
 import { scalarRange } from './modules/scalar-range.js';
 import { takeTiffExactSamples, tiffFormatTypeFor } from './modules/tiff-format-utils.js';
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import { planHdr } from './modules/hdr-plan.js';
-import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, decode_netcdf_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_channels, exr_zip_f32_plan, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, decode_netcdf_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_czi_tile, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_channels, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
 // few KB of bundle; the ~2.2 MB payload is fetched by `initJxlWasm` below only
 // for standalone JXL worker jobs. Embedded JXL takes the main-thread module
 // retry path after the core container parser identifies it.
 import initJxlWasm, { decode_jxl_fast } from './wasm/jxl-wasm.js';
 import initCodecWasm, {
-	czi_layout as codec_czi_layout, czi_region_plan as codec_czi_region_plan, decode_czi_region as codec_decode_czi_region,
+	czi_layout as codec_czi_layout, czi_region_plan as codec_czi_region_plan, decode_czi_region as codec_decode_czi_region, decode_czi_tile as codec_decode_czi_tile,
 	decode_czi_fast as codec_decode_czi_fast, decode_dicom_fast as codec_decode_dicom_fast,
-	decode_exr_channels as codec_decode_exr_channels, decode_jpeg2000_fast, decode_jpegxr_fast,
+	decode_exr_channels as codec_decode_exr_channels, decode_jpeg2000_fast, decode_jpeg_lossless_fast, decode_jpegxr_fast,
 	decode_netcdf_fast as codec_decode_netcdf_fast, decode_netcdf_ranged as codec_decode_netcdf_ranged, decode_tiff as codec_decode_tiff,
 	decode_tiff_page as codec_decode_tiff_page, decode_tiff_preview as codec_decode_tiff_preview,
 	tiff_page_count as codec_tiff_page_count, tiff_preview_reduction as codec_tiff_preview_reduction,
 } from './wasm/codec-wasm.js';
-import { takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeJpeg2000WithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm } from './modules/wasm-decoders.js';
+import { takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeCodedJpegWithWasm, decodeJpeg2000WithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm, decodeCziTileWithWasm } from './modules/wasm-decoders.js';
 import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTiffPlan } from './modules/tiff-parallel-policy.js';
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
 import { linkSubIfdOverviews } from './modules/scene/tiff-subifd.js';
@@ -415,8 +414,9 @@ async function decodeTiffRegion(buffer: ArrayBuffer, options: Record<string, any
  */
 function hdrWorthParallel(buffer: ArrayBuffer): boolean {
 	const head = new TextDecoder('latin1').decode(new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 8192)));
-	const match = /^-Y (\d+) \+X (\d+)\s*$/m.exec(head);
-	if (!match) { return false; }
+	const match = /^-Y\s+(\d+)\s+\+X\s+(\d+)\s*$/m.exec(head);
+	// The pool's plan refuses XYZ colours; do not send the file to the page for that.
+	if (!match || /^FORMAT=\s*32-bit_rle_xyze/m.test(head)) { return false; }
 	const height = Number(match[1]), width = Number(match[2]);
 	return height >= MIN_PARALLEL_TIFF_STRIPS && width * height >= MIN_PARALLEL_TIFF_PIXELS;
 }
@@ -489,14 +489,12 @@ async function decodeExr(buffer: ArrayBuffer, options: Record<string, any> = {})
 }
 
 function planExrZip(buffer: ArrayBuffer, options: Record<string, any> = {}) {
-	if (!tiffWasmReady || typeof exr_zip_f32_plan !== 'function') {
+	if (!tiffWasmReady || typeof exr_zip_f32_plan_channels !== 'function') {
 		throw new DecoderUnavailableError('EXR ZIP planner is not initialized');
 	}
 	const started = performance.now();
 	const group = exrChannelGroup(options);
-	const plan = typeof exr_zip_f32_plan_channels === 'function'
-		? exr_zip_f32_plan_channels(new Uint8Array(buffer), group, exrChannelLabel(options))
-		: group === 0 && !exrChannelLabel(options) ? exr_zip_f32_plan(new Uint8Array(buffer)) : null;
+	const plan = exr_zip_f32_plan_channels(new Uint8Array(buffer), group, exrChannelLabel(options));
 	if (!plan) {
 		return { supported: false, source: buffer };
 	}
@@ -515,14 +513,12 @@ function planExrZip(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 		yCoordinates: plan.y_coordinates,
 		allTagsJson: plan.all_tags_json,
 		metadata: parseExrChannelMetadata(plan.metadata_json),
-		// Empty when `offsets` locates every block in `source` instead.
 		offsets: plan.offsets,
-		compressed: plan.take_compressed(),
-		// 3 (ZIP16) or another scanline codec the workers decode with the
-		// file's headers (PIZ, RLE, ZIP1, PXR24, B44).
-		compression: plan.compression ?? 3,
-		linesPerBlock: plan.lines_per_block ?? 16,
-		header: typeof plan.take_header === 'function' ? plan.take_header() : new Uint8Array(0),
+		compression: plan.compression,
+		linesPerBlock: plan.lines_per_block,
+		blocksAcross: plan.blocks_across,
+		// Empty for ZIP16 scanlines, which decode without it.
+		header: plan.take_header(),
 		planMs: performance.now() - started,
 	};
 }
@@ -742,10 +738,10 @@ async function requireCodecWasm(): Promise<void> {
 async function cziFunctions(options: Record<string, any>) {
 	if (options.codec) {
 		await requireCodecWasm();
-		return { layout: codec_czi_layout, plan: codec_czi_region_plan, region: codec_decode_czi_region };
+		return { layout: codec_czi_layout, plan: codec_czi_region_plan, region: codec_decode_czi_region, tile: codec_decode_czi_tile };
 	}
 	await requireWasm('CZI');
-	return { layout: czi_layout, plan: czi_region_plan, region: decode_czi_region };
+	return { layout: czi_layout, plan: czi_region_plan, region: decode_czi_region, tile: decode_czi_tile };
 }
 
 function cziDirectory(options: Record<string, any>) {
@@ -786,10 +782,16 @@ async function cziRegion(buffer: ArrayBuffer, options: Record<string, any>) {
 	return decodeCziRegionWithWasm(fns.region, directory, cziRangedOptions(options), buffer, new Uint32Array(options.offsets || []), 'worker');
 }
 
+/** One subblock where the strip pool cannot run. */
+async function cziTile(buffer: ArrayBuffer, options: Record<string, any>) {
+	return decodeCziTileWithWasm((await cziFunctions(options)).tile, options.tile, buffer);
+}
+
 /**
  * Formats the codec module can finish when the core module reports a codec it
  * does not carry. JPEG 2000 files are absent: the page first splits them
  * across the strip pool, and asks for this decode with `codec` if it cannot.
+ * It asks for the JPEGs no browser draws (`jpeg-lossless`) the same way.
  */
 const CODEC_FORMATS = new Set(['tiff', 'exr', 'dicom', 'netcdf', 'netcdf-ranged', 'czi', 'jxr']);
 /** The cached source (`sourceCacheKey`) known to need the codec module. */
@@ -813,6 +815,7 @@ async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, option
 		case 'czi': return decodeCziWithWasm(codec_decode_czi_fast, buffer, options, 'worker');
 		case 'jxr': return decodeJpegxrWithWasm(decode_jpegxr_fast, buffer, 'worker');
 		case 'jp2': return decodeJpeg2000WithWasm(decode_jpeg2000_fast, buffer, 'worker', options);
+		case 'jpeg-lossless': return decodeCodedJpegWithWasm(decode_jpeg_lossless_fast, buffer, 'worker');
 		default: throw new Error(`${format} has no codec-module decoder`);
 	}
 }
@@ -825,7 +828,7 @@ async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, option
  * request; it says so with `suppliesCodec`.
  */
 async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, options: Record<string, any> | undefined, suppliesCodec: boolean): Promise<any> {
-	if (options?.codec && format === 'jp2') { return decodeWithCodecModule(format, source, options); }
+	if (options?.codec && (format === 'jp2' || format === 'jpeg-lossless')) { return decodeWithCodecModule(format, source, options); }
 	const cacheKey = String(options?.sourceCacheKey || '');
 	let missing: unknown;
 	const ranged = format.endsWith('-ranged');
@@ -941,6 +944,8 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 			return cziPlan(options);
 		case 'czi-region':
 			return cziRegion(buffer, options);
+		case 'czi-tile':
+			return cziTile(buffer, options);
 		case 'npy-ranged':
 			await requireWasm('NumPy');
 			return decodeRangedWithWasm(decode_npy_ranged, 'npy', buffer, options, 'worker');

@@ -64,9 +64,9 @@ export interface FormatEntry {
 export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'tiff', label: 'TIFF', extensions: ['tif', 'tiff', 'tf2', 'tf8', 'btf', 'geotiff'] },
 	{ kind: 'exr', label: 'OpenEXR', extensions: ['exr'] },
-	{ kind: 'pfm', label: 'PFM', extensions: ['pfm'] },
-	{ kind: 'netpbm', label: 'NetPBM', extensions: ['ppm', 'pgm', 'pbm', 'pam'] },
-	{ kind: 'png', label: 'PNG/JPEG', extensions: ['png', 'apng', 'jpg', 'jpeg'] },
+	{ kind: 'pfm', label: 'PFM', extensions: ['pfm', 'phm', 'pf4'] },
+	{ kind: 'netpbm', label: 'NetPBM', extensions: ['ppm', 'pgm', 'pbm', 'pnm', 'pam'] },
+	{ kind: 'png', label: 'PNG/JPEG', extensions: ['png', 'apng', 'jpg', 'jpeg', 'jpe', 'jfif', 'jif', 'jps', 'mpo', 'thm', 'jls'] },
 	{ kind: 'npy', label: 'NumPy / NIfTI', extensions: ['npy', 'npz', 'nii'] },
 	{ kind: 'hdr', label: 'Radiance HDR', extensions: ['hdr'] },
 	{ kind: 'sgi', label: 'SGI RGB', extensions: ['rgb', 'rgba', 'sgi', 'bw'] },
@@ -87,11 +87,11 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'lif', label: 'Leica LIF', extensions: ['lif'] },
 	{ kind: 'sdt', label: 'Becker & Hickl SDT', extensions: ['sdt'] },
 	{ kind: 'layered', label: 'OpenRaster', extensions: ['ora'], layeredFormat: 'ora' },
-	{ kind: 'layered', label: 'Krita', extensions: ['kra'], layeredFormat: 'kra' },
+	{ kind: 'layered', label: 'Krita', extensions: ['kra', 'krz'], layeredFormat: 'kra' },
 	{ kind: 'layered', label: 'Photoshop', extensions: ['psd'], layeredFormat: 'psd' },
 	{ kind: 'layered', label: 'Photoshop Large', extensions: ['psb'], layeredFormat: 'psb' },
 	{ kind: 'layered', label: 'GIMP XCF', extensions: ['xcf'], layeredFormat: 'xcf' },
-	{ kind: 'layered', label: 'Affinity Photo', extensions: ['afphoto', 'af'], layeredFormat: 'affinity' },
+	{ kind: 'layered', label: 'Affinity', extensions: ['afphoto', 'afdesign', 'afpub', 'af'], layeredFormat: 'affinity' },
 ];
 
 const BY_EXTENSION: ReadonlyMap<string, FormatEntry> = (() => {
