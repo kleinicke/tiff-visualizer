@@ -311,7 +311,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			typeMin: this.numericDomain.typeMin,
 			typeMax: this.numericDomain.typeMax,
 			// A band beyond the colours is opacity only if the file says so.
-			...(this.metadata.extraSamplesAreAlpha === false ? { extraSamplesAreAlpha: false } : {}),
+			...(typeof this.metadata.extraSamplesAreAlpha === 'boolean'
+				? { extraSamplesAreAlpha: this.metadata.extraSamplesAreAlpha } : {}),
 		};
 	}
 
