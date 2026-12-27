@@ -35,6 +35,8 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/lerc_f32.tif', note: 'heavy codec module' },
   { file: 'test-samples/jp2_rgb8.tif', note: 'heavy codec module' },
   { file: 'test-samples/jxl_u16.tif' },
+  { file: 'test-samples/jpegfamily/tiff-12bit-ycbcr.tif', note: 'heavy codec module' },
+  { file: 'test-samples/jpegfamily/tiff-lossless16-mosaic.tif', note: 'heavy codec module' },
   { file: 'test-samples/ome_3ch_z.ome.tif' },
   { file: 'test-samples/e2e/geotiff_nodata_f32.tif', note: 'GDAL no-data and NaN excluded' },
   // Other HDR/scientific rasters.
