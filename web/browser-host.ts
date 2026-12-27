@@ -1276,7 +1276,8 @@ function navigateDataset(seriesIndexValue: unknown, coordinatesValue: unknown): 
 
 function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatInfo' }>): void {
   const format = String(message.value?.formatType || 'unknown');
-  if (currentFormat && currentFormat !== format) {
+  const formatChanged = !!currentFormat && currentFormat !== format;
+  if (formatChanged) {
     formatSettings.set(currentFormat, structuredClone(currentSettings));
   }
   currentFormat = format;
@@ -1300,6 +1301,9 @@ function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatI
       reason: 'browser-format-settings',
       isInitialRender: true,
     });
+  } else if (formatChanged) {
+    // Another layer of an open EXR may have settings of its own (color or data).
+    sendCurrentSettings('browser-format-settings');
   }
   syncStatusBar();
 }

@@ -1489,7 +1489,7 @@ export class ImagePreview extends MediaPreview {
 		const speculativeStats = speculativeDecodeFormat === 'npy'
 			? numpyRangeModes(format => this._manager.appStateManager.getSettingsForFormat(format))
 			: needsDisplayRange(targetImageSettings);
-		const rangeFormats = isTiff ? (['tiff-int', 'tiff-uint16', 'tiff-float'] as const).filter(format => {
+		const rangeFormats = isTiff ? (['tiff-int', 'tiff-uint16', 'tiff-float', 'tiff-float-gray'] as const).filter(format => {
 			const display = this._manager.appStateManager.getSettingsForFormat(format);
 			return needsDisplayRange(display) && !display.rgbAs24BitGrayscale;
 		}) : null;

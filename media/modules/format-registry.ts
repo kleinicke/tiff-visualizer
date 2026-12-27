@@ -218,8 +218,8 @@ export function isVolumeFormat(label: string | null | undefined): boolean {
 
 /** Formats whose decoded data can be opened as a point cloud, by settings key. */
 export const POINT_CLOUD_FORMATS: readonly string[] = [
-	'tiff-float', 'tiff-int', 'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
-	'pfm', 'npy', 'npy-float', 'npy-uint', 'png',
+	'tiff-float', 'tiff-float-gray', 'tiff-int', 'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
+	'pfm', 'pfm-gray', 'npy', 'npy-float', 'npy-uint', 'png',
 ];
 
 /**

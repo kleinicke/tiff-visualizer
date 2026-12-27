@@ -161,9 +161,10 @@ same.
 Each format starts from defaults that suit it:
 
 - **Gamma mode**: ordinary pictures (PNG, JPEG, WebP, BMP, 8-bit TIFF and
-  similar), layered documents, float TIFF, PFM and Radiance HDR. Integer samples
-  map their type range, float samples map 0–1.
-- **Auto-normalize**: EXR, TIFF with signed or 16-bit and wider integers, NumPy, FITS,
+  similar), layered documents, color EXR, color float TIFF, color PFM and Radiance
+  HDR. Integer samples map their type range, float samples map 0–1.
+- **Auto-normalize**: single-channel float TIFF, PFM and EXR, EXR data layers, TIFF
+  with signed or 16-bit and wider integers, NumPy, FITS,
   DICOM, NetCDF, microscopy formats, JPEG 2000, JPEG XR and float JPEG XL. These
   open on the image's own minimum and maximum.
 

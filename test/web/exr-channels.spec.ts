@@ -187,7 +187,11 @@ test('the status bar shows the real range of an EXR in Auto mode', async ({ page
   await captureViewerMessages(page);
   await openInViewer(page, 'test-samples/exr_multilayer_aovs.exr');
   const select = page.locator('.dataset-overlay label', { hasText: /^Channels\b/ }).locator('select');
-  await expect(page.getByText(/^Auto-Norm: \[/)).toHaveText('Auto-Norm: [-7.5, 23.375]'); // without alpha
+  // The combined colour opens in gamma mode; Auto shows its range without alpha.
+  await page.locator('#web-status-normalization').click();
+  await page.locator('input[name=mode][value=auto]').check();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText(/^Auto-Norm: \[/)).toHaveText('Auto-Norm: [-7.5, 23.375]');
   await select.selectOption({ label: 'ViewLayer.Vector.W' });
   await expect(page.getByText(/^Auto-Norm: \[/)).toHaveText('Auto-Norm: [80, 85.875]');
 });

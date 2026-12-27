@@ -309,7 +309,7 @@ export class PfmProcessor {
                 bitsPerSample,
                 sampleFormat: 3,
                 formatLabel,
-                formatType: 'pfm', // For per-format settings
+                formatType: channels === 1 ? 'pfm-gray' : 'pfm', // For per-format settings
                 isInitialLoad: this._isInitialLoad // Signal that this is the first load
             }
         });

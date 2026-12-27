@@ -297,9 +297,11 @@ as object ids, are read out exactly, also above 16,777,216. Pixel coordinates
 start at the top left of the stored data window; the Metadata panel shows both
 windows when they differ, along with every header attribute.
 
-EXR opens auto-normalized: the image's own minimum and maximum fill the display
-range. Values above 1 are real, not errors. For a fixed 0–1 range with gamma and
-exposure, click the range in the status bar and choose **Gamma/Brightness Mode**.
+Color EXR images (R, G and B channels) open in gamma mode: 1.0 is white and the
+linear samples get a gamma of 2.2. Values above 1 are real, not errors; lower the
+exposure to see into them, or click the range in the status bar and choose
+auto-normalize. Single channels, and layers named as depth, normals, position,
+motion or ids, open auto-normalized to their own minimum and maximum.
 
 ### NIfTI-1 and NIfTI-2
 

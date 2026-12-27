@@ -453,7 +453,7 @@ async function decodeTiffSpeculatively(buffer: ArrayBuffer, pageIndex = 0, range
 					if (native) {
 						// Only mono and ordinary RGB are eligible. The viewer already
 						// invalidates decoder extrema that coincide with GDAL_NODATA.
-						if (rangeFormats?.includes(tiffFormatTypeFor(native.sampleFormat, native.bitsPerSample))) {
+						if (rangeFormats?.includes(tiffFormatTypeFor(native.sampleFormat, native.bitsPerSample, native.channels))) {
 							const start = performance.now();
 							const { min, max } = scalarRange(native.data);
 							native.min = min;
