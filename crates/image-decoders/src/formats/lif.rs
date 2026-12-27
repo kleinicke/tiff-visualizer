@@ -22,6 +22,12 @@
 //! planar layouts (channel offset ~ a whole plane) and any interleaved layout
 //! (channel offset ~ one sample) fall out of the same arithmetic.
 //!
+//! A `.lof` file, which LAS X autosaves per image, holds the same description of
+//! one image behind its only memory block; see [`object_file`].
+//!
+//! Fluorescence lifetime recordings (`Data/SingleMoleculeDetection`) hold photon
+//! histograms in a layout Leica does not document. They are named as not shown.
+//!
 //! `.lifext` sidecars are deliberately ignored: they hold derived data
 //! (histograms and similar), keyed to the base file's block IDs, and carry no
 //! pixels the viewer needs.
@@ -194,8 +200,29 @@ impl Series {
     }
 }
 
+/// What the header describes.
+#[derive(Default)]
+struct Contents {
+    series: Vec<Series>,
+    /// Names of the fluorescence lifetime recordings, which cannot be shown.
+    lifetime: Vec<String>,
+}
+
+impl Contents {
+    fn add(&mut self, element: &Node, path: &str) {
+        let Some(data) = element.child("Data") else {
+            return;
+        };
+        if let Some(image) = data.child("Image") {
+            self.series.extend(build_series(element, image, path));
+        } else if data.child("SingleMoleculeDetection").is_some() {
+            self.lifetime.push(path.to_string());
+        }
+    }
+}
+
 /// Walk the `Element` tree, collecting every node that carries image data.
-fn collect_series(node: &Node, prefix: &str, out: &mut Vec<Series>) {
+fn collect_series(node: &Node, prefix: &str, out: &mut Contents) {
     for element in node.children_named("Element") {
         let name = element.attribute("Name").unwrap_or_default().to_string();
         let path = if prefix.is_empty() {
@@ -203,11 +230,7 @@ fn collect_series(node: &Node, prefix: &str, out: &mut Vec<Series>) {
         } else {
             format!("{}/{}", prefix, name)
         };
-        if let Some(image) = element.path(&["Data", "Image"]) {
-            if let Some(series) = build_series(element, image, &path) {
-                out.push(series);
-            }
-        }
+        out.add(element, &path);
         if let Some(children) = element.child("Children") {
             collect_series(children, &path, out);
         }
@@ -216,9 +239,11 @@ fn collect_series(node: &Node, prefix: &str, out: &mut Vec<Series>) {
 
 fn build_series(element: &Node, image: &Node, path: &str) -> Option<Series> {
     let description = image.child("ImageDescription")?;
+    // Only an object file can leave it out, whose one block needs no name.
     let memory_block = element
-        .child("Memory")?
-        .attribute("MemoryBlockID")?
+        .child("Memory")
+        .and_then(|memory| memory.attribute("MemoryBlockID"))
+        .unwrap_or_default()
         .to_string();
 
     let mut dimensions = Vec::new();
@@ -411,6 +436,43 @@ fn walk_blocks(
         blocks.insert(block.name, (block.offset, block.size));
     }
     Ok(blocks)
+}
+
+/// First text of an object file, in place of the XML header.
+const OBJECT_FILE: &str = "LMS_Object_File";
+
+/// The XML of an object file (`.lof`) and its one memory block.
+///
+/// Behind the text come `[0x2A][u32 major][0x2A][u32 minor][0x2A][u64 size]`,
+/// the pixels, and an XML header framed like the one a LIF begins with.
+fn object_file(data: &SparseFile<'_>) -> Result<(String, (u64, u64)), DecodeError> {
+    let start = 13 + 2 * OBJECT_FILE.len() as u64;
+    let head = data.slice_at(start, 19, HEADER_WANT, "LOF header")?;
+    if [head[0], head[5], head[10]] != [MARKER; 3] {
+        return Err(DecodeError::new(
+            "LOF header is missing its 0x2A markers; the file may be damaged",
+        ));
+    }
+    let block = (start + 19, u64_le(data, start + 11)?);
+    let header = advance(block.0, block.1)?;
+    if advance(header, 13)? > data.size() {
+        return Err(DecodeError::new(
+            "LOF file is incomplete: the image description at its end is missing",
+        ));
+    }
+    data.slice_at(header, 13, PREFETCH, "LOF")?;
+    if u32_le(data, header)? != TEST_CODE {
+        return Err(DecodeError::new(
+            "LOF image description not found; the file may be damaged",
+        ));
+    }
+    let units = u64_to_usize(u64::from(u32_le(data, header + 9)?), "header length")?;
+    let mut xml = utf16_at(data, header + 13, units)?;
+    // Some files leave out the elements around the image.
+    if xml.starts_with("<Data>") {
+        xml = format!("<LMSDataContainerHeader><Element>{xml}</Element></LMSDataContainerHeader>");
+    }
+    Ok((xml, block))
 }
 
 /// Where the blocks are if they follow each other in the order the XML lists
@@ -660,15 +722,46 @@ impl<'a> PlaneRequest<'a> {
 /// likely a damaged size than a picture.
 const MAX_INCOMPLETE_SAMPLES: usize = 1 << 28;
 
+fn no_series() -> DecodeError {
+    DecodeError::new("LIF file contains no image series with pixel data")
+}
+
+/// How the memory blocks are found.
+enum BlockSource<'a> {
+    /// One after another from `start` on, as in a LIF.
+    Chain {
+        root: &'a Node,
+        start: u64,
+        version: i64,
+    },
+    /// The one block of an object file.
+    Single((u64, u64)),
+}
+
 /// The memory blocks of the file, its series with pixels, and the one to show.
 fn choose_series<'a>(
     data: &SparseFile<'_>,
-    root: &Node,
-    first_block: u64,
-    version: i64,
+    source: &BlockSource<'_>,
     all_series: &'a [Series],
     options: &DecodeOptions,
 ) -> Result<(Blocks, Vec<&'a Series>, usize), DecodeError> {
+    let (root, first_block, version) = match *source {
+        BlockSource::Chain {
+            root,
+            start,
+            version,
+        } => (root, start, version),
+        BlockSource::Single(block) => {
+            let blocks = all_series
+                .iter()
+                .map(|series| (series.memory_block.clone(), block))
+                .collect();
+            let offered: Vec<&Series> = all_series.iter().collect();
+            let last = offered.len().checked_sub(1).ok_or_else(no_series)?;
+            let index = requested_index(options, "S", last + 1);
+            return Ok((blocks, offered, index));
+        }
+    };
     let mut predicted = predicted_blocks(data, root, first_block, version)?;
     loop {
         let is_prediction = predicted.is_some();
@@ -682,9 +775,7 @@ fn choose_series<'a>(
             .filter(|series| blocks.contains_key(&series.memory_block))
             .collect();
         if offered.is_empty() {
-            return Err(DecodeError::new(
-                "LIF file contains no image series with pixel data",
-            ));
+            return Err(no_series());
         }
         let chosen = options
             .indices
@@ -750,31 +841,45 @@ pub(crate) fn decode_lif_sparse(
         return Err(DecodeError::new("LIF header is missing its 0x2A marker"));
     }
     let xml_units = u64_to_usize(u32_le(data, 9)? as u64, "header length")?;
-    let root = parse_xml(&utf16_at(data, 13, xml_units)?, "LIF header")?;
+    let mut header = utf16_at(data, 13, xml_units)?;
+    let mut object_block = None;
+    if header == OBJECT_FILE {
+        let (xml, block) = object_file(data)?;
+        header = xml;
+        object_block = Some(block);
+    }
+    let root = parse_xml(&header, "LIF header")?;
 
     // The container version decides the width of every memory block's size
     // field: version 1 wrote a u32, version 2 a u64. Guessing wrong desynchronises
     // the whole block chain, so it is read from the header rather than sniffed.
     let version = root.number("Version").unwrap_or(2.0) as i64;
 
-    let mut all_series: Vec<Series> = Vec::new();
+    let mut contents = Contents::default();
     if let Some(element) = root.child("Element") {
         // The outermost Element is the file itself; its children are the series.
-        let name = element.attribute("Name").unwrap_or_default().to_string();
-        if let Some(image) = element.path(&["Data", "Image"]) {
-            if let Some(series) = build_series(element, image, &name) {
-                all_series.push(series);
-            }
-        }
+        contents.add(element, element.attribute("Name").unwrap_or_default());
         if let Some(children) = element.child("Children") {
-            collect_series(children, "", &mut all_series);
+            collect_series(children, "", &mut contents);
         }
+    }
+    let Contents { series, lifetime } = &contents;
+    if series.is_empty() && !lifetime.is_empty() {
+        return Err(DecodeError::new(
+            "LIF file holds only fluorescence lifetime (FLIM) recordings, which are not supported yet",
+        ));
     }
 
     let options = parse_options(options_json);
-    let first_block = advance(13, 2 * xml_units as u64)?;
-    let (blocks, series_list, series_index) =
-        choose_series(data, &root, first_block, version, &all_series, &options)?;
+    let source = match object_block {
+        Some(block) => BlockSource::Single(block),
+        None => BlockSource::Chain {
+            root: &root,
+            start: advance(13, 2 * xml_units as u64)?,
+            version,
+        },
+    };
+    let (blocks, series_list, series_index) = choose_series(data, &source, series, &options)?;
     let series_count = series_list.len();
     let series = series_list[series_index];
 
@@ -952,13 +1057,25 @@ pub(crate) fn decode_lif_sparse(
     if let Some(Step::Seconds(value)) = step(series.dimension("T")) {
         fields.push(("timeStepSeconds".to_string(), JsonValue::Num(value)));
     }
+    let mut notices = Vec::new();
     if incomplete {
-        let notice = if stored == 0 {
-            "This plane is missing from the file"
+        notices.push(if stored == 0 {
+            "This plane is missing from the file".to_string()
         } else {
-            "The file ends inside this plane; the missing part is empty"
+            "The file ends inside this plane; the missing part is empty".to_string()
+        });
+    }
+    if let Some((first, more)) = lifetime.split_first() {
+        let more = match more.len() {
+            0 => String::new(),
+            count => format!(" and {count} more"),
         };
-        fields.push(("notice".to_string(), JsonValue::Str(notice.to_string())));
+        notices.push(format!(
+            "Lifetime (FLIM) recordings are not shown yet: \"{first}\"{more}"
+        ));
+    }
+    if !notices.is_empty() {
+        fields.push(("notice".to_string(), JsonValue::Str(notices.join(". "))));
     }
     if plane.group_count == series.channels.len() {
         let colors: Vec<_> = series.channels.iter().map(|c| c.color).collect();
@@ -1227,6 +1344,77 @@ mod tests {
         out.extend(encoded.iter().flat_map(|unit| unit.to_le_bytes()));
         out.extend_from_slice(&data[13 + units * 2..]);
         Some(out)
+    }
+
+    fn utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    fn framed(text: &str) -> Vec<u8> {
+        let text = utf16(text);
+        let mut out = TEST_CODE.to_le_bytes().to_vec();
+        out.extend((text.len() as u32 + 5).to_le_bytes());
+        out.push(MARKER);
+        out.extend((text.len() as u32 / 2).to_le_bytes());
+        out.extend(text);
+        out
+    }
+
+    fn object_file_bytes(pixels: &[u8], xml: &str) -> Vec<u8> {
+        let mut out = framed(OBJECT_FILE);
+        for version in [2u32, 0] {
+            out.push(MARKER);
+            out.extend(version.to_le_bytes());
+        }
+        out.push(MARKER);
+        out.extend((pixels.len() as u64).to_le_bytes());
+        out.extend(pixels);
+        out.extend(framed(xml));
+        out
+    }
+
+    const OBJECT_XML: &str = "<Data><Image><ImageDescription><Channels>\
+         <ChannelDescription DataType=\"0\" ChannelTag=\"0\" Resolution=\"8\" BytesInc=\"0\"/></Channels>\
+         <Dimensions><DimensionDescription DimID=\"1\" NumberOfElements=\"3\" BytesInc=\"1\"/>\
+         <DimensionDescription DimID=\"2\" NumberOfElements=\"2\" BytesInc=\"3\"/></Dimensions>\
+         </ImageDescription></Image></Data>";
+
+    #[test]
+    fn object_files_open_with_and_without_the_container_element() {
+        let pixels = [1u8, 2, 3, 4, 5, 6];
+        let container = format!(
+            "<LMSDataContainerHeader Version=\"2\"><Element Name=\"Scan 1\">{OBJECT_XML}\
+             <Memory Size=\"6\" MemoryBlockID=\"MemBlock_7\"/></Element></LMSDataContainerHeader>"
+        );
+        for xml in [OBJECT_XML, &container] {
+            let file = object_file_bytes(&pixels, xml);
+            let image = decode_lif_impl(&file, "{}").unwrap();
+            assert_eq!((image.width, image.height), (3, 2));
+            assert_eq!(image.data, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        }
+        // The description is at the end, so a cut file has none.
+        let file = object_file_bytes(&pixels, OBJECT_XML);
+        let error = decode_lif_impl(&file[..66], "{}").err().unwrap();
+        assert!(error.to_string().contains("incomplete"), "{error}");
+    }
+
+    #[test]
+    fn lifetime_recordings_are_named_instead_of_dropped() {
+        let flim = "<Element Name=\"FLIM A\"><Data><SingleMoleculeDetection/></Data></Element>";
+        let Some(file) =
+            sample_with_xml(|xml| xml.replacen("<Children>", &format!("<Children>{flim}"), 1))
+        else {
+            return;
+        };
+        let json = decode_lif_impl(&file, "{}").unwrap().metadata_json;
+        assert!(json.contains("not shown yet: \\\"FLIM A\\\""), "{json}");
+
+        let xml = format!(
+            "<LMSDataContainerHeader Version=\"2\"><Element Name=\"f\"><Children>{flim}\
+             </Children></Element></LMSDataContainerHeader>"
+        );
+        let error = decode_lif_impl(&framed(&xml), "{}").err().unwrap();
+        assert!(error.to_string().contains("FLIM"), "{error}");
     }
 
     /// The output plane was allocated from the XML's width and height before
