@@ -369,15 +369,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				hdrProcessor = installProcessor(new HdrProcessor(settingsManager, vscode));
 
 			} else if (family === 'scientific') {
-				const [{ ScientificArrayProcessor }, { CziProcessor }, { FitsProcessor }, decoders] = await Promise.all([
+				const [{ ScientificArrayProcessor }, { CziProcessor }, { FitsProcessor }, { Jp2Processor }, decoders] = await Promise.all([
 					import('./modules/scientific-array-processor.js'),
 					import('./modules/czi-processor.js'),
 					import('./modules/fits-processor.js'),
+					import('./modules/jp2-processor.js'),
 					import('./modules/main-thread-decode.js'),
 				]);
 				fitsProcessor = installProcessor(new FitsProcessor(settingsManager, vscode, { workerFormat: 'fits', formatLabel: 'FITS', formatType: 'fits', cacheSourceInWorker: true, ranged: 'fits', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeFitsLocal(buffer, options || {}) }));
 				jxrProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxr', formatLabel: 'JPEG XR', formatType: 'jxr', parse: decoders.decodeJxrLocal }));
-				jp2Processor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jp2', formatLabel: 'JPEG 2000', formatType: 'jp2', parse: decoders.decodeJp2Local }));
+				jp2Processor = installProcessor(new Jp2Processor(settingsManager, vscode, { workerFormat: 'jp2', formatLabel: 'JPEG 2000', formatType: 'jp2', parse: decoders.decodeJp2Local }));
 				jxlProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxl', formatLabel: 'JPEG XL', formatType: 'jxl', cacheSourceInWorker: true, formatTypeFor: domain => (domain.sampleFormat === 3 ? 'jxl-float' : 'jxl'), parse: (buffer: ArrayBuffer, options: any) => decoders.decodeJxlLocal(buffer, options || {}) }));
 				dicomProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'dicom', formatLabel: 'DICOM', formatType: 'dicom', cacheSourceInWorker: true, ranged: 'dicom', sharesJpeg2000: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeDicomLocal(buffer, { frameIndex: Number(options?.frameIndex || 0) }), metadataTags: async (src: string) => (await import('./modules/dicom-tags.js')).loadDicomHeader(src, decoders.dicomTagsLocal, decoders.dicomTagValueLocal) }));
 				netcdfProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'netcdf', formatLabel: 'NetCDF', formatType: 'netcdf', cacheSourceInWorker: true, ranged: 'netcdf', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeNetcdfLocal(buffer, options || {}) }));
@@ -7181,7 +7182,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** The array processor showing the current image as a scene, if one is. */
 	function arrayScene(processor?: any): any {
 		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' || isVolumeFormat(currentLoadFormat) ? npyProcessor
-			: currentLoadFormat === 'FITS' ? fitsProcessor : null;
+			: currentLoadFormat === 'FITS' ? fitsProcessor : currentLoadFormat === 'JPEG 2000' ? jp2Processor : null;
 		return current?.isScene && (!processor || processor === current) ? current : null;
 	}
 
