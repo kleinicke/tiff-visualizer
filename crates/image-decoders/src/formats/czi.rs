@@ -2344,6 +2344,40 @@ pub(crate) fn czi_header_json(head: &[u8]) -> Result<String, DecodeError> {
     ])))
 }
 
+/// The files ZEN keeps beside the picture (slide label, overview, event list,
+/// ...), from the attachment directory's segment: name, type and the position
+/// of the attachment's own segment.
+pub(crate) fn czi_attachments_json(segment: &[u8]) -> Result<String, DecodeError> {
+    const ENTRY: usize = 128;
+    if ascii(segment, 0, 12) != "ZISRAWATTDIR" {
+        return Err(DecodeError::new("CZI: the attachment directory is damaged"));
+    }
+    let text = |entry: &[u8], start: usize, length: usize| {
+        let text = ascii(entry, start, length);
+        text.split('\0')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let entries = segment.get(32 + 256..).unwrap_or_default();
+    let count = usize::try_from(i32_le(segment, 32)?).unwrap_or(0);
+    let list = entries
+        .chunks_exact(ENTRY)
+        .take(count)
+        // Another entry schema would have its fields elsewhere.
+        .filter(|entry| entry.starts_with(b"A1"))
+        .map(|entry| {
+            Ok(JsonValue::Obj(vec![
+                ("name".to_string(), JsonValue::Str(text(entry, 48, 80))),
+                ("type".to_string(), JsonValue::Str(text(entry, 40, 8))),
+                ("position".to_string(), num_i64(i64_le(entry, 12)?)),
+            ]))
+        })
+        .collect::<Result<_, DecodeError>>()?;
+    Ok(to_json_string(&JsonValue::Arr(list)))
+}
+
 /// The plane `options` selects: its full size, the stored pyramid factors,
 /// whether it needs the JPEG XR decoder, and its metadata.
 pub(crate) fn czi_layout_json(
@@ -3329,6 +3363,31 @@ mod tests {
     }
 
     /// Channel 1 exists in the centre slice only, in another sample type.
+    #[test]
+    fn attachments_are_listed_with_their_place() {
+        let mut segment = vec![0_u8; 32 + 256];
+        segment[..12].copy_from_slice(b"ZISRAWATTDIR");
+        segment[32] = 2;
+        for (name, kind, position) in [("Label", "CZI", 1_000_i64), ("Thumbnail", "JPG", 5)] {
+            let mut entry = [0_u8; 128];
+            entry[..2].copy_from_slice(b"A1");
+            entry[12..20].copy_from_slice(&position.to_le_bytes());
+            entry[40..40 + kind.len()].copy_from_slice(kind.as_bytes());
+            entry[48..48 + name.len()].copy_from_slice(name.as_bytes());
+            segment.extend(entry);
+        }
+        assert_eq!(
+            super::czi_attachments_json(&segment).unwrap(),
+            r#"[{"name":"Label","type":"CZI","position":1000},{"name":"Thumbnail","type":"JPG","position":5}]"#
+        );
+        // A directory cut short lists what is there.
+        segment.truncate(32 + 256 + 128 + 7);
+        assert!(!super::czi_attachments_json(&segment)
+            .unwrap()
+            .contains("Thumbnail"));
+        assert!(super::czi_attachments_json(&[0; 400]).is_err());
+    }
+
     #[test]
     fn planes_missing_from_the_grid_open_empty() {
         let all = [

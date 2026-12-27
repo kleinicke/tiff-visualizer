@@ -89,6 +89,7 @@ import { importedBlendMode } from './modules/document-blend-modes.js';
 import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
 import { PROJECTION_METHODS, PROJECTION_NAMES, readProjection, type PlaneProjection } from './modules/plane-projection.js';
+import { SlidePhotosPanel, type SlidePhoto } from './modules/slide-photos.js';
 import { DecayPanel, type DecaySource } from './modules/decay-panel.js';
 import { loadChannelPlanes, omeChannelAxis, type ChannelAxis } from './modules/channel-axis.js';
 import { OmeAxis, omeCoordinatesToIfd, omeIfdToCoordinates, omeMissingPlaneMessage } from './modules/ome-tiff.js';
@@ -1002,6 +1003,19 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const decayPanel = new DecayPanel({ source: decaySource, selectedRois: () => roiManager.selectedRois() });
 	roiManager.onChange(event => { if (!event.interactive) { decayPanel.selectionChanged(); } });
 	mouseHandler.onPixel = (x, y) => decayPanel.pointAt(x, y);
+
+	const slidePhotosPanel = new SlidePhotosPanel();
+	/** Photos of the slide itself in the open CZI, once its attachment list was read. */
+	let slidePhotos: { resource: string, photos: SlidePhoto[] } | null = null;
+	function syncSlidePhotos(): void {
+		const resource = currentResource();
+		if (slidePhotos?.resource === resource) { return; }
+		slidePhotosPanel.close();
+		const found: { resource: string, photos: SlidePhoto[] } = slidePhotos = { resource, photos: [] };
+		if (planeNavProcessor !== cziProcessor || currentLoadFormat !== 'CZI') { return; }
+		cziProcessor.slidePhotos().then((photos: SlidePhoto[]) => { found.photos = photos; },
+			(error: unknown) => console.warn('[CZI] attachments could not be read:', error));
+	}
 
 	const roiOverlay = new RoiOverlay(roiManager, {
 		getImageElement: () => imageElement,
@@ -3030,6 +3044,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				// Metadata/histogram refresh and opening the
 				// dedicated layer controls do not affect the committed base frame.
 				updateHistogramData();
+				syncSlidePhotos();
 				if (settingsManager.settings.surfaceMode === 'layers' && !_layerSurfaceShown &&
 					!layeredPreviewProcessor.hasDeferredLayersPending()) {
 					_layerSurfaceShown = true;
@@ -5634,6 +5649,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (hasCompositableChannels()) {
 				// Opens the panel at the Channels section, or unfolds it when the panel is already open.
 				displayItems.push(createMenuItem('Channels…', () => { channelsPanel.reveal('channels'); scheduleSaveState(); }));
+			}
+
+			const photos = slidePhotos?.resource === currentResource() ? slidePhotos.photos : [];
+			if (photos.length) {
+				inspectItems.push(createMenuItem('Slide Label and Overview…', () => slidePhotosPanel.open(photos)));
 			}
 
 			if (decaySource()) {

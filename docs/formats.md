@@ -530,7 +530,9 @@ exactly carry no second copy.
   names, and pixel scaling is reported in micrometres. A plane that was never
   acquired is shown empty, and tiles that cannot be read are left out; the
   overlay says so. Pixels without a tile read 0 but do not count towards the
-  value range. Line scans show one row per time point or slice. Uncompressed, JPEG, LZW, JPEG XR, Zstd-0/Zstd-1,
+  value range. Slide scans that store photos of the slide's label and of the
+  whole slide show them with **Slide Label and Overview…** in the right-click
+  menu. Line scans show one row per time point or slice. Uncompressed, JPEG, LZW, JPEG XR, Zstd-0/Zstd-1,
   and experimental CHUNKED subblocks decode. CHUNKED supports both zstd and
   LZ4 chunks plus the optional 16-bit hi-lo preprocessing.
   Only the file's directory and the subblocks a view needs are read, so a

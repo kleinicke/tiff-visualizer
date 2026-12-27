@@ -2052,6 +2052,13 @@ pub fn czi_header(head: &[u8]) -> Result<String, JsValue> {
     core::czi_header(head).map_err(js_error)
 }
 
+/// See `core::czi_attachments`.
+#[wasm_bindgen]
+pub fn czi_attachments(segment: &[u8]) -> Result<String, JsValue> {
+    prepare();
+    core::czi_attachments(segment).map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn czi_layout(
     directory: &[u8],
