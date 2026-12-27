@@ -67,7 +67,7 @@ pub fn swap_sample_bytes(data: &mut [u8], width: usize) {
 
 #[cfg(feature = "czi")]
 use formats::czi::{
-    czi_header_json, czi_layout_json, czi_region_plan_json, decode_czi_impl,
+    czi_attachments_json, czi_header_json, czi_layout_json, czi_region_plan_json, decode_czi_impl,
     decode_czi_region_impl, decode_czi_tile_impl,
 };
 #[cfg(feature = "dicom")]
@@ -2866,6 +2866,13 @@ fn czi_array(pixels: formats::czi::CziPixels) -> DecodedArray {
 #[cfg(feature = "czi")]
 pub fn czi_header(head: &[u8]) -> Result<String, DecodeError> {
     czi_header_json(head)
+}
+
+/// The attachments (slide label, overview, ...) listed in a ZISRAWATTDIR
+/// segment, as `[{name, type, position}]`.
+#[cfg(feature = "czi")]
+pub fn czi_attachments(segment: &[u8]) -> Result<String, DecodeError> {
+    czi_attachments_json(segment)
 }
 
 /// Ranged CZI access, step 2: from the ZISRAWDIRECTORY and ZISRAWMETADATA

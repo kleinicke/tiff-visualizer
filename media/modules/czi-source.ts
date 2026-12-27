@@ -22,6 +22,22 @@ const SEGMENT_PROBE_BYTES = 256 * 1024;
 const SUBBLOCK_PROBE_BYTES = 4 * 1024 * 1024;
 const PARALLEL_READS = 6;
 
+/** An attachment directory: its header and 100 entries, far more than ZEN writes. */
+const ATTACHMENT_DIRECTORY_BYTES = 32 + 256 + 100 * 128;
+/** Before an attachment's data: the segment header, its size and a copy of its directory entry. */
+const ATTACHMENT_HEAD_BYTES = 32 + 256;
+/** Every CZI has a `Thumbnail` of the picture itself, which shows nothing new. */
+const SLIDE_PHOTO = /^(?:Label|SlidePreview|Prescan)$/i;
+
+export interface CziAttachment { name: string; type: string; position: number }
+
+export interface DecodedPhoto {
+	width: number; height: number; channels: number;
+	data: ArrayLike<number>;
+	numericDomain: { typeMax: number };
+	stats?: { min: number, max: number };
+}
+
 export interface CziLayout {
 	width: number;
 	height: number;
@@ -98,7 +114,9 @@ export class CziSource {
 	/** Ranges read by this source, for the load's `[Perf]` line. */
 	bytesRead = 0;
 
-	private constructor(src: string, size: number, directory: ArrayBuffer, metadata: ArrayBuffer, boundaries: number[], worker: DecodeWorkerLike) {
+	private _attachments: Promise<CziAttachment[]> | null = null;
+
+	private constructor(src: string, size: number, directory: ArrayBuffer, metadata: ArrayBuffer, boundaries: number[], worker: DecodeWorkerLike, private readonly _attachmentsPosition: number) {
 		this.src = src;
 		this.size = size;
 		this.directory = directory;
@@ -146,7 +164,7 @@ export class CziSource {
 			]);
 			const copy = (bytes: Uint8Array) => bytes.slice().buffer as ArrayBuffer;
 			const source = new CziSource(src, total, copy(directory), copy(metadata),
-				[directoryPosition, metadataPosition, attachmentsPosition].filter(position => position > 0), worker);
+				[directoryPosition, metadataPosition, attachmentsPosition].filter(position => position > 0), worker, attachmentsPosition);
 			source.bytesRead = bytesRead;
 			return source;
 		} catch (error) {
@@ -164,6 +182,32 @@ export class CziSource {
 			metadata: this.metadata,
 		});
 		if (!response?.ok) { throw new DecoderVerdict(String(response?.error || `CZI ${format} failed`)); }
+		return response.result;
+	}
+
+	/** The photos of the slide's label and of the whole slide; none in most files. Read once. */
+	slidePhotos(): Promise<CziAttachment[]> {
+		return this._attachments ??= (async () => {
+			const position = this._attachmentsPosition;
+			if (!(position > 0 && position < this.size)) { return []; }
+			const { bytes } = await readRange(this.src, position, Math.min(ATTACHMENT_DIRECTORY_BYTES, this.size - position));
+			const response = await this._worker.decode('czi-attachments', bytes.slice().buffer as ArrayBuffer, {});
+			const attachments: CziAttachment[] = response?.ok ? response.result.attachments : [];
+			return attachments.filter(({ name, type }) => SLIDE_PHOTO.test(name) && /^(?:CZI|JPE?G)$/i.test(type));
+		})();
+	}
+
+	/** The picture in an attachment: a JPEG, or a small CZI of its own. */
+	async readPhoto(attachment: CziAttachment): Promise<Blob | DecodedPhoto> {
+		const { bytes: head } = await readRange(this.src, attachment.position, ATTACHMENT_HEAD_BYTES);
+		if (head.length < ATTACHMENT_HEAD_BYTES || new TextDecoder().decode(head.subarray(0, 12)) !== 'ZISRAWATTACH') { throw new Error('the attachment is damaged'); }
+		const length = new DataView(head.buffer, head.byteOffset).getInt32(32, true);
+		const start = attachment.position + ATTACHMENT_HEAD_BYTES;
+		if (!(length > 0 && start + length <= this.size)) { throw new Error('the file ends inside it'); }
+		const { bytes } = await readRange(this.src, start, length);
+		if (!/^CZI$/i.test(attachment.type)) { return new Blob([bytes.slice()], { type: 'image/jpeg' }); }
+		const response = await this._worker.decode('czi', bytes.slice().buffer as ArrayBuffer, {});
+		if (!response?.ok) { throw new Error(String(response?.error || 'decode worker unavailable')); }
 		return response.result;
 	}
 
