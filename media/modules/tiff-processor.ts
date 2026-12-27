@@ -29,12 +29,14 @@ import { DeferredRenderOptions, RenderOptions, Stats } from './types.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { crashMessage, decodeFailure, failureMessage } from './decode-failure.js';
 import { externalCodecName } from './external-codec.js';
-import { findOmeXmlInTags, OmeBinaryOnly, OmeMetadata, parseOmeBinaryOnly, parseOmeXml, parseImageJLabels, parseImageJMetadata } from './ome-tiff.js';
+import { findOmeXmlInTags, omeIfdToCoordinates, OmeBinaryOnly, OmeMetadata, parseOmeBinaryOnly, parseOmeXml, parseImageJLabels, parseImageJMetadata } from './ome-tiff.js';
 import { loadGeoTiff } from './lazy-vendor-loader.js';
 import { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin, type TiffExactSamples } from './tiff-format-utils.js';
 import { isPackedTiffRgb } from './native-tiff.js';
 import { projectPlanes, type PlaneProjection } from './plane-projection.js';
 import { finiteRange, mergeRanges } from './finite-range.js';
+import { KEPT_RANGE } from './auto-ranges.js';
+import { HeldRange } from './held-range.js';
 export { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin } from './tiff-format-utils.js';
 
 interface VsCodeApi {
@@ -197,10 +199,31 @@ export class TiffProcessor {
     return raw ? this.renderTiffWithSettings(raw.image, raw.rasters, options) : null;
   }
 
+  /** The range kept from page to page (`keepPlaneRange`). */
+  heldRange = new HeldRange();
+
+  setAutoRange(label: string): void {
+    if (label !== KEPT_RANGE) { this.heldRange.refit(); }
+  }
+
+  /** The range Auto mode keeps for the shown page and bands, null when it uses their own. */
+  private _keptRange(): Stats | null {
+    const settings = this.settingsManager.settings;
+    const ifd = this.rawTiffData?.ifd;
+    if (!ifd || !NormalizationHelper.needsStats(settings)) { return null; }
+    const page = pageOwningIfd(this.pageDirectory, this.pageIndex);
+    const entry = this.pageDirectory.find(candidate => candidate.index === page);
+    const bands = [this.displayBand, this.displayRgbBands, !!settings.rgbAs24BitGrayscale];
+    // A page of another size or sample type, or another channel, is another picture.
+    const channel = this.omeMetadata ? omeIfdToCoordinates(this.omeMetadata, page).c : 0;
+    return this.heldRange.at(JSON.stringify([settings.src, page, this.projection, bands]),
+      JSON.stringify([entry?.width, entry?.height, ifd.t277, ifd.t258, ifd.t339, bands, channel]));
+  }
+
   get activeImage(): ActiveImage {
       const ifd = this.rawTiffData?.ifd;
       return { typeMin: ifd && tiffTypeMin(ifd.t339, ifd.t258), nodataValue: this._gdalNodata,
-          stats: this._lastStatistics, histogram: this._lastRenderHistogram,
+          stats: this._keptRange() ?? this._lastStatistics, histogram: this._lastRenderHistogram,
           display: ifd && { channels: this.selectableBandCount > 1 ? (this.displayRgbBands ? 3 : 1) : ifd.t277 || 1, inverted: this.paintsInverted() },
           planar: this.rawTiffData?.rasters?.length ? this.rawTiffData.rasters : undefined,
           page: this.rawTiffData?.ifd.pageIndex, pageCount: this.rawTiffData?.ifd.pageCount,
@@ -2035,9 +2058,13 @@ export class TiffProcessor {
 			PerfTrace.mark('stats');
 		}
 
+		const kept = this._keptRange();
+		stats = kept ?? stats;
+		if (NormalizationHelper.needsStats(settings)) { this.heldRange.drawn(stats); }
+
 		// Send stats to VS Code
 		if (this.vscode && stats) {
-			this.vscode.postMessage({ type: 'stats', value: stats });
+			this.vscode.postMessage({ type: 'stats', value: kept ? { ...kept, label: KEPT_RANGE } : stats });
 		}
 
 		const nanColor = this._getNanColor(settings);
@@ -2460,7 +2487,9 @@ export class TiffProcessor {
 				if (Number.isFinite(min) && Number.isFinite(max)) {
 					this._lastStatistics = { min, max };
 					this._lastStatisticsRgb24Mode = rgb24;
-					this.vscode?.postMessage?.({ type: 'stats', value: this._lastStatistics });
+					const kept = this._keptRange();
+					if (!kept) { this.heldRange.drawn(this._lastStatistics); }
+					this.vscode?.postMessage?.({ type: 'stats', value: kept ? { ...kept, label: KEPT_RANGE } : this._lastStatistics });
 				}
 			}
 			if (signal?.aborted) { return null; }
@@ -2472,7 +2501,7 @@ export class TiffProcessor {
 			// A tile is mirrored like the picture around it (see renderTiffWithSettings).
 			const inverted = this.paintsInverted();
 			const pivot = typeMin + typeMax;
-			const range = this._lastStatistics;
+			const range = this._keptRange() ?? this._lastStatistics;
 			const display = inverted ? mirrorDisplay({ settings, stats: range, isFloat: floatSamples, pivot }) : { settings, stats: range };
 			const shaderMirrors = inverted && renderChannels === 1;
 			const gpuParams = { data: renderData, width, height, channels: renderChannels,

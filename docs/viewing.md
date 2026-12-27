@@ -50,6 +50,19 @@ Beyond a certain magnification the viewer stops interpolating and draws hard
 pixel edges. Individual samples stay countable, which matters when you are
 checking alignment or looking for single-pixel artefacts.
 
+## Same brightness for every plane
+
+In Auto mode every page, slice or time point gets its own brightness range, so a
+fading star looks equally bright in each. Turn on **Keep Brightness Range Between
+Planes** in the right-click menu (**More > Keep brightness between planes** on the
+website, or `tiffVisualizer.keepPlaneRange`) to keep the range while you step. It
+works for TIFF pages, FITS, NetCDF, NIfTI and other volumes, NumPy, DICOM frames
+and series, CZI, ND2, LIF and SDT.
+
+The status bar then shows **Kept range**. Click it and choose **Fit this plane** to
+use the range of the plane on screen from there on. Another file, series, channel
+or variable starts with its own range.
+
 ## Histogram
 
 `Ctrl`/`Cmd` + `H`, or **Toggle Histogram**, or the status bar entry.

@@ -7,6 +7,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { Utils } from 'vscode-uri';
 import { BinarySizeStatusBarEntry } from '../binarySizeStatusBarEntry';
+import { FIT_PLANE } from '../../media/modules/auto-ranges';
 import { sampleBounds } from './normalizationStatusBarEntry';
 import { formatRange } from '../../shared/number-format';
 import { SizeStatusBarEntry } from './sizeStatusBarEntry';
@@ -477,7 +478,7 @@ export function registerImagePreviewCommands(
 		if (ranges.length > 0) {
 			options.splice(1, 1, ...ranges.map(({ label, range }) => ({
 				label: `${currentConfig.autoNormalize && label === rangeLabel ? '$(check)' : '$(square)'} Auto: ${label}`,
-				description: range ? formatRange(range.min, range.max) : 'From the image minimum to its maximum',
+				description: range ? formatRange(range.min, range.max) : label === FIT_PLANE.label ? 'Its own range, kept for the next planes' : 'From the image minimum to its maximum',
 				action: 'auto',
 				range: label,
 			})));
@@ -1460,6 +1461,7 @@ export function registerImagePreviewCommands(
 	};
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleScrollToZoom', () => toggleSetting('scrollToZoom', false)));
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleNetcdfNorthUp', () => toggleSetting('netcdfNorthUp', true)));
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleKeepPlaneRange', () => toggleSetting('keepPlaneRange', false)));
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleHistogram', () => {
 		logCommand('toggleHistogram', 'start');

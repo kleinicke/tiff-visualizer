@@ -28,6 +28,7 @@ async function main() {
   ]) {
     const module = await import(moduleUrl(`${file}-processor`));
     const processor = Object.create(module[name].prototype);
+    processor.heldRange = { at: () => null };
     processor._lastRaw = { ...raw, ...extra };
     processor._decodedStats = { min: -2, max: 0.5 };
     const snapshot = processor.captureDecoded();

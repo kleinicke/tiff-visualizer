@@ -6,6 +6,9 @@
 - Add a blue-white-red colormap for signed data such as differences, and a display range centered on zero to go with it.
 - Add a **Labels** colormap that gives every whole number in a mask or segmentation its own color.
 - Add a display range without outliers, which leaves out the lowest and highest 0.1% of the pixels.
+- Open FITS files with red, green and blue planes as one color picture. **Color** in the plane control, or `[` and `]`, shows each color alone and switches back.
+- Turn NetCDF maps stored on their side (longitude by latitude, or time last) upright. **North Up** in the right-click menu still switches to the stored rows and columns.
+- Keep the same brightness range while stepping through pages, slices or time points: **Keep Brightness Range Between Planes** in the right-click menu, off by default. **Fit this plane** in the range menu sets a new range.
 - Start a manual display range from the range on screen instead of 0 to 1.
 - Click a metadata row to read its whole value, wrapped and selectable, instead of a value cut off with "…". Long DICOM values are read in full when opened.
 - Keep the Metadata panel open for files opened in new VS Code tabs once it is turned on, like the histogram.

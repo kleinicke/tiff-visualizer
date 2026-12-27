@@ -23,7 +23,7 @@ import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfFrame
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
 import { isNpyStack, NPZ_END_BYTES, NPZ_RANGE_MIN_BYTES, npzOpensInRanges } from '../../media/modules/npy-header';
 import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, DICOM_RANGE_MIN_BYTES, readsInRanges, TIFF_RANGE_MIN_BYTES, tiffReadsInRanges } from '../../media/modules/ranged-datasets';
-import { autoRanges, type AutoRange } from '../../media/modules/auto-ranges';
+import { offeredRanges, type AutoRange } from '../../media/modules/auto-ranges';
 import { isRawVolume, opensUnwrapped, processorModulesFor, resolveFormat, unwrappedPath, volumeFormatOf, type DecoderKind } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
 import { canPushSource, readLocalEnd, readLocalPrefix, withLocalFile, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
@@ -314,6 +314,7 @@ export class ImagePreview extends MediaPreview {
 				gpuAcceleration: this.getGpuAccelerationEnabled(),
 				scrollToZoom: this.getScrollToZoom(),
 				netcdfNorthUp: this.getNetcdfNorthUp(),
+				keepPlaneRange: this.getKeepPlaneRange(),
 				fitUpscale: this.getFitUpscale(),
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 				channelDefaults: this.getChannelDefaults(),
@@ -341,6 +342,7 @@ export class ImagePreview extends MediaPreview {
 				|| e.affectsConfiguration('tiffVisualizer.scrollToZoom')
 				|| e.affectsConfiguration('tiffVisualizer.fitUpscale')
 				|| e.affectsConfiguration('tiffVisualizer.netcdfNorthUp')
+				|| e.affectsConfiguration('tiffVisualizer.keepPlaneRange')
 				|| e.affectsConfiguration('tiffVisualizer.scaleBar.anchorToImage')
 				|| e.affectsConfiguration('tiffVisualizer.channels')
 				|| e.affectsConfiguration('tiffVisualizer.cells.autoOpenPanel')
@@ -513,6 +515,7 @@ export class ImagePreview extends MediaPreview {
 			gpuAcceleration: this.getGpuAccelerationEnabled(),
 			scrollToZoom: this.getScrollToZoom(),
 			netcdfNorthUp: this.getNetcdfNorthUp(),
+			keepPlaneRange: this.getKeepPlaneRange(),
 			fitUpscale: this.getFitUpscale(),
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 			channelDefaults: this.getChannelDefaults(),
@@ -540,6 +543,10 @@ export class ImagePreview extends MediaPreview {
 
 	private getNetcdfNorthUp(): boolean {
 		return vscode.workspace.getConfiguration('tiffVisualizer').get<boolean>('netcdfNorthUp', true);
+	}
+
+	private getKeepPlaneRange(): boolean {
+		return vscode.workspace.getConfiguration('tiffVisualizer').get<boolean>('keepPlaneRange', false);
 	}
 
 	private getScrollToZoom(): boolean {
@@ -587,7 +594,7 @@ export class ImagePreview extends MediaPreview {
 
 	/** The ranges Auto mode can use for the shown image, the default first; empty when only its minimum and maximum. */
 	public getAutoRanges(): AutoRange[] {
-		return autoRanges(this._imageDescription);
+		return offeredRanges(this._imageDescription, this._normalizationStatusBarEntry.shownRange);
 	}
 
 	public setAutoRange(label: string): void {
@@ -1388,6 +1395,7 @@ export class ImagePreview extends MediaPreview {
 			gpuAcceleration: this.getGpuAccelerationEnabled(),
 			scrollToZoom: this.getScrollToZoom(),
 			netcdfNorthUp: this.getNetcdfNorthUp(),
+			keepPlaneRange: this.getKeepPlaneRange(),
 			fitUpscale: this.getFitUpscale(),
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 			channelDefaults: this.getChannelDefaults(),

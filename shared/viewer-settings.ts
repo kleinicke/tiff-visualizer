@@ -51,8 +51,10 @@ export interface ImageSettings extends Partial<DisplaySettings> {
   navigationShortcuts?: Record<string, string[]>;
   /** Wheel zooms about the cursor without a modifier key, and dragging the image pans it. */
   scrollToZoom?: boolean;
-  /** NetCDF maps stored from the south up are drawn with north at the top; false keeps the stored order. */
+  /** NetCDF maps stored from the south up are drawn with north at the top, and sideways ones upright; false keeps the stored order. */
   netcdfNorthUp?: boolean;
+  /** Auto mode keeps the display range from one plane of a file or series to the next. */
+  keepPlaneRange?: boolean;
   /** How files without a header were described before, the newest first. */
   rawLayouts?: RememberedLayout[];
   /** Fit enlarges images smaller than the view; false keeps them at their natural size. */

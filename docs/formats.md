@@ -530,6 +530,11 @@ exactly carry no second copy.
   Images open on the zscale range known from DS9 and IRAF, so a few bright stars
   do not turn the sky black. Click the range in the status bar to choose the full
   range or set your own.
+  Three planes that are red, green and blue, as Siril, PixInsight and ASTAP
+  store them, open as one color picture. **Color** in the plane control, or
+  `[` and `]`, switches between RGB, Red, Green and Blue and back. Planes count as
+  colors when the third axis is named RGB, or has no name, value, step or unit;
+  three separate exposures stored without any of these open in color as well.
   For raw images from colour cameras, the debayer panel starts with the
   pattern in the header (`BAYERPAT`, `XBAYROFF`, `YBAYROFF`, `ROWORDER`).
 - **DICOM** — series, slices, frames, echoes and time points. Use
@@ -582,9 +587,11 @@ exactly carry no second copy.
   attributes are listed in the Metadata panel. From 32 MB on, only the plane
   on screen is read, so files larger than memory open. Maps whose rows are stored
   from south to north are turned so that north is at the top, and the readout adds
-  the stored row. If you work with row numbers, turn off
+  the stored row. Maps stored on their side (longitude by latitude, or with time as
+  the last axis) are turned upright. If you work with row numbers, turn off
   `tiffVisualizer.netcdfNorthUp`, or **North Up** in the right-click menu of such
-  a map (**More > North up for NetCDF maps** on the website); JetBrains keeps the
+  a map (**More > North up for NetCDF maps** on the website), which shows rows and
+  columns as they are stored; JetBrains keeps the
   choice until the IDE is closed.
 - **NetCDF-4 and HDF5** (`.nc`, `.nc4`) — NetCDF-4 files are HDF5 underneath and
   are read by a pure-Rust HDF5 reader with contiguous, compact and chunked
