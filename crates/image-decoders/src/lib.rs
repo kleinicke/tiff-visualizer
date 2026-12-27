@@ -71,6 +71,8 @@ use formats::czi::{
 };
 #[cfg(feature = "dicom")]
 use formats::dicom::decode_dicom_impl;
+#[cfg(feature = "tiff")]
+use formats::exif::exif_tags_json;
 #[cfg(feature = "exr")]
 use formats::exr::decode_exr_impl;
 #[cfg(feature = "fits")]
@@ -93,8 +95,7 @@ use formats::pfm::decode_pfm_impl;
 use formats::png::decode_png16_impl;
 #[cfg(feature = "sdt")]
 use formats::sdt::decode_sdt_impl;
-#[cfg(feature = "tiff")]
-use formats::tiff::{decode_tiff_impl, tags::extract_bare_ifd_tags_json};
+use formats::tiff::decode_tiff_impl;
 
 #[cfg(any(feature = "jpeg", feature = "tiff"))]
 use std::io::Cursor;
@@ -2137,13 +2138,13 @@ pub fn decode_tiff_page(data: &[u8], page_index: u32) -> Result<TiffResult, Deco
 /// These blobs are TIFF-*structured* (byte order + magic 42 + IFD entries)
 /// but are not full TIFF files — they carry no ImageWidth/PhotometricInterpretation/
 /// etc., so the `tiff` crate's `Decoder::new()` (which always validates a
-/// full image directory) rejects them. `extract_bare_ifd_tags_json` reads
+/// full image directory) rejects them. `exif_tags_json` reads
 /// the IFD structure directly instead, bypassing `Decoder` entirely; real
 /// `.tif`/`.tiff` files keep using the `Decoder`-based `extract_all_tags_json`
 /// via `decode_tiff`/`decode_tiff_fast` above.
 #[cfg(feature = "tiff")]
 pub fn extract_exif_tags(data: &[u8]) -> String {
-    extract_bare_ifd_tags_json(data)
+    exif_tags_json(data)
 }
 
 /// Decode a TIFF file without eagerly computing min/max statistics.

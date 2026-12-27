@@ -9,6 +9,7 @@ pub(crate) mod dicom;
 pub(crate) mod dicom_dictionary;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_tags;
+pub(crate) mod exif;
 #[cfg(feature = "exr")]
 pub(crate) mod exr;
 #[cfg(feature = "exr")]
