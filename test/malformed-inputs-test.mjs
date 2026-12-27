@@ -215,6 +215,7 @@ const DECODERS = {
     dataset("NumpyDataset")(w, d);
   },
   npz: dataset("NumpyDataset"),
+  pt: dataset("NumpyDataset"), pth: dataset("NumpyDataset"), safetensors: dataset("NumpyDataset"),
   nii: volume, nrrd: volume, mha: volume, mrc: volume,
   fits, fz: fits,
   nc: (w, d) => {
@@ -245,8 +246,8 @@ const DECODERS = {
 };
 /** Read by the page's own parsers or the browser, or no image at all. */
 const NOT_DECODED_HERE = new Set(["webp", "avif", "ico", "ora", "kra", "bin", "txt", "md", "json", ""]);
-/** Fixtures that are themselves only a header, for the errors they cause. */
-const HEADER_ONLY = new Set(["huge_20000.jxl", "huge_60000.jxl"]);
+/** Fixtures of files that are refused on purpose: only a header, or an unsupported version. */
+const REFUSED = new Set(["huge_20000.jxl", "huge_60000.jxl", "before-1.6.pt"]);
 /** Extensions only the heavy-codec and JPEG XL modules read; TIFF and DICOM files are given to both. */
 const MODULES = { jxr: ["codec"], jp2: ["codec"], j2k: ["codec"], jls: ["codec"], jpg: ["codec"], jxl: ["jxl"],
   nc: ["tiff", "codec"], exr: ["tiff", "codec"],
@@ -373,7 +374,7 @@ function run({ module, file, extension }, seed, until) {
     const saved = saveTo ? save() : "";
     inputs += 1;
     decoded = 0;
-    const problem = judge(wasm, extension, input) || (i < 0 && !decoded && !HEADER_ONLY.has(path.basename(file)) ? "the unchanged file does not decode" : "");
+    const problem = judge(wasm, extension, input) || (i < 0 && !decoded && !REFUSED.has(path.basename(file)) ? "the unchanged file does not decode" : "");
     if (problem) {
       problems.push(`${name}: ${problem}`);
     } else if (saved) {
