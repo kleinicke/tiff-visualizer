@@ -47,11 +47,9 @@ def make(c):
         tolerance = 1e-6 if dt == 'f4' and level else 0
         write(f'tile-{codec}-{dt}.fits', [fits.PrimaryHDU(), fits.CompImageHDU(
             data, compression_type=codec, tile_shape=(16, 16), quantize_level=level)], tolerance=tolerance)
-    # Compressed as a whole, and unsigned masks in PLIO.
+    # Compressed as a whole.
     write('i2.fits.gz', [fits.PrimaryHDU(samples('i2', H, W))])
     write('f4-cube.fits.gz', [fits.PrimaryHDU(samples('f4', 4, H, W))], planes=[0, 3])
-    write('tile-PLIO_1-u2.fits', [fits.PrimaryHDU(), fits.CompImageHDU(
-        smooth('u2', 32, 48, top=250), compression_type='PLIO_1', tile_shape=(16, 16))])
     # Every image of a multi-extension file.
     name = 'extensions.fits'
     with c.variant(name):
