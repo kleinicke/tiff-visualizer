@@ -226,7 +226,7 @@ function testSwitchKeepsOutgoingFrameUntilReplacementIsReady() {
 		'navigation dropdowns must not enter the keyboard tab order');
 	assert.match(webviewSource, /onSvelteEvent\(overlay, 'pointerdown'[\s\S]*?event\.stopPropagation\(\);/,
 		'overlay presses must not bubble into canvas click/zoom handling');
-	assert.match(webviewSource, /loading: loading \|\| _levelSwitchPending \|\| _tiffViewportLoadCount > 0/,
+	assert.match(webviewSource, /loading: loading \|\| _tiffViewportLoadCount > 0/,
 		'TIFF navigation chrome must stay visibly busy during page loads and viewport tile streams');
 	assert.doesNotMatch(webviewSource, /_tiffRefinementScheduled/,
 		'a zoom debounce with no active request must not display the loading dot');

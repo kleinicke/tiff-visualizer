@@ -197,6 +197,9 @@ export class CziProcessor extends ScientificArrayProcessor {
 		return null;
 	}
 
+	/** The stored samples in a rectangle of the full mosaic, for measuring. */
+	readFullRegion(rect: Rect) { return this._decodeLevelRegion(0, rect); }
+
 	/** Exact full-resolution value; decodes and keeps the subblocks around it. */
 	async readFullResolutionPixel(x: number, y: number): Promise<string | null> {
 		const storedX = Math.floor(x);
@@ -214,11 +217,6 @@ export class CziProcessor extends ScientificArrayProcessor {
 		rect.height = Math.min(READOUT_BLOCK, full.height - rect.y);
 		const region = await this._decodeLevelRegion(0, rect);
 		return region ? this._readCached(0, storedX, storedY) : null;
-	}
-
-	async readStoredPixel(x: number, y: number): Promise<string | null> {
-		const reduction = this.pageDirectory[this.pageIndex]?.reduction ?? 1;
-		return this.isScene ? this.readFullResolutionPixel(x * reduction, y * reduction) : null;
 	}
 
 	private async _decodeLevelRegion(levelIndex: number, rect: Rect, signal?: AbortSignal): Promise<{ width: number, height: number, channels: number, data: Float32Array } | null> {

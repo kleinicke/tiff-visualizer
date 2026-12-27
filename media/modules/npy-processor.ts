@@ -229,6 +229,12 @@ export class NpyProcessor {
         return null;
     }
 
+    /** The stored samples in a rectangle of the full array, for measuring. */
+    async readFullRegion(rect: NpyRect) {
+        const region = await this._decodeSceneRegion(0, rect);
+        return region && { ...region, channels: this._lastRaw?.channels || 1 };
+    }
+
     /** The stored value at a full-resolution coordinate; reads and keeps the block around it. */
     async readFullResolutionPixel(x: number, y: number): Promise<string | null> {
         const storedX = Math.floor(x);
@@ -246,11 +252,6 @@ export class NpyProcessor {
             console.warn('[NPY] region read failed:', error);
             return null;
         }
-    }
-
-    async readStoredPixel(x: number, y: number): Promise<string | null> {
-        const reduction = this.pageDirectory[this.pageIndex]?.reduction ?? 1;
-        return this.isScene ? this.readFullResolutionPixel(x * reduction, y * reduction) : null;
     }
 
     /** A level rectangle rendered with the statistics of the overview, as the scene paints it. */
