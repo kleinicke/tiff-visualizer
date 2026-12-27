@@ -1,7 +1,3 @@
-import { experimentOn } from './experiment-flag.js';
-
-/** Design experiment `currentNameInExports`: the product's current name in warnings and written documents. */
-const productName = (): string => experimentOn('currentNameInExports') ? 'Scientific Image Visualizer' : 'TIFF Visualizer';
 import { writePsdUint8Array } from 'ag-psd';
 import { strToU8, zipSync } from 'fflate';
 import UPNG from 'upng-js';
@@ -83,7 +79,7 @@ function addNumericLayerSidecar(files: Record<string, unknown>, manifest: Numeri
 function finishNumericLayerSidecars(files: Record<string, unknown>, manifest: NumericLayerSidecar[], warnings: string[]): void {
 	if (!manifest.length) { return; }
 	files['tiff-visualizer/numeric-layers.json'] = strToU8(JSON.stringify({ version: 1, layers: manifest }));
-	warnings.push(`${manifest.length} high-precision raster layer${manifest.length === 1 ? '' : 's'} retained exact samples in ${productName()} metadata; other editors use the 8-bit compatibility raster`);
+	warnings.push(`${manifest.length} high-precision raster layer${manifest.length === 1 ? '' : 's'} retained exact samples in Scientific Image Visualizer metadata; other editors use the 8-bit compatibility raster`);
 }
 
 function formatList(values: string[]): string {
@@ -127,9 +123,9 @@ export function analyzeLayerExports(layers: Layer[]): LayerExportCompatibility[]
 			|| adjustment?.type === 'hue/saturation' && adjustment.colorizeEnabled !== false && !!adjustment.colorize;
 	}).map(layer => layer.name || layer.adjustment!.type);
 	const lossyPrecision = highPrecisionLayers ? `${highPrecisionLayers} high-precision source layer${highPrecisionLayers === 1 ? '' : 's'} converted to 8-bit. ` : '';
-	const sidecarPrecision = highPrecisionLayers ? `${highPrecisionLayers} high-precision source layer${highPrecisionLayers === 1 ? '' : 's'} keeps exact samples in ${productName()} metadata; other editors see its 8-bit compatibility raster. ` : '';
+	const sidecarPrecision = highPrecisionLayers ? `${highPrecisionLayers} high-precision source layer${highPrecisionLayers === 1 ? '' : 's'} keeps exact samples in Scientific Image Visualizer metadata; other editors see its 8-bit compatibility raster. ` : '';
 	return [
-		{ format: 'png', label: 'PNG', description: '✓ Rendered image', detail: 'Exports exactly the current rendered composition.', compatible: true },
+		{ format: 'png', label: 'PNG', description: '✓ Rendered image', detail: 'Keeps the stacked result as you see it, in 8-bit colours. Layers, filters and the original sample values are not kept.', compatible: true },
 		{
 			format: 'psd', label: 'Photoshop PSD (.psd)', description: highPrecisionLayers ? '◐ Editable layers; high-precision samples reduced to 8-bit' : unsupportedPsdModes.length ? '◐ Layers and filters editable; some modes approximated' : '✓ Layers and editable adjustment filters',
 			detail: `${lossyPrecision}${unsupportedPsdModes.length ? `Modes exported as normal: ${formatList(unsupportedPsdModes)}.` : ''}`.trim() || 'Raster layers, groups, clipping, masks and supported adjustment layers remain editable.',
@@ -348,7 +344,7 @@ function writeOra(layers: Layer[], width: number, height: number, rendered: Imag
 		}
 		return content.join('');
 	};
-	files['stack.xml'] = strToU8(`<?xml version="1.0" encoding="UTF-8"?><image version="0.0.1" w="${width}" h="${height}" name="${productName()} export"><stack>${build()}</stack></image>`);
+	files['stack.xml'] = strToU8(`<?xml version="1.0" encoding="UTF-8"?><image version="0.0.1" w="${width}" h="${height}" name="Scientific Image Visualizer export"><stack>${build()}</stack></image>`);
 	finishNumericLayerSidecars(files, numericManifest, warnings);
 	return { data: zipSync(files, { level: 6 }), warnings: unique(warnings) };
 }
@@ -447,7 +443,7 @@ function kraCompositeOp(layer: Layer): string {
 }
 
 function writeKra(layers: Layer[], width: number, height: number, rendered: ImageData): LayerDocumentWriteResult {
-	const warnings: string[] = [], documentName = `${productName()} export`;
+	const warnings: string[] = [], documentName = 'Scientific Image Visualizer export';
 	const numericManifest: NumericLayerSidecar[] = [];
 	const files: any = {
 		mimetype: [strToU8('application/x-krita'), { level: 0 }],
@@ -505,7 +501,7 @@ function writeKra(layers: Layer[], width: number, height: number, rendered: Imag
 	// Krita refuses a maindoc without the DOC doctype or with a syntaxVersion
 	// above 2 (the default when absent), and skips an IMAGE whose mime is not
 	// application/x-kra (KraConverter::loadXML, KisKraLoader::loadXML).
-	files['maindoc.xml'] = strToU8(`<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE DOC PUBLIC '-//KDE//DTD krita 2.0//EN' 'http://www.calligra.org/DTD/krita-2.0.dtd'>\n<DOC xmlns="http://www.calligra.org/DTD/krita" syntaxVersion="2.0" editor="${productName()}"><IMAGE mime="application/x-kra" name="${xml(documentName)}" colorspacename="RGBA" width="${width}" height="${height}" x-res="72" y-res="72"><layers>${build()}</layers></IMAGE></DOC>`);
+	files['maindoc.xml'] = strToU8(`<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE DOC PUBLIC '-//KDE//DTD krita 2.0//EN' 'http://www.calligra.org/DTD/krita-2.0.dtd'>\n<DOC xmlns="http://www.calligra.org/DTD/krita" syntaxVersion="2.0" editor="Scientific Image Visualizer"><IMAGE mime="application/x-kra" name="${xml(documentName)}" colorspacename="RGBA" width="${width}" height="${height}" x-res="72" y-res="72"><layers>${build()}</layers></IMAGE></DOC>`);
 	finishNumericLayerSidecars(files, numericManifest, warnings);
 	return { data: zipSync(files, { level: 6 }), warnings: unique(warnings) };
 }

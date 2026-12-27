@@ -40,7 +40,7 @@ async function main() {
 		console.log('⚠️  out/media/modules/format-registry.js not found — run `npm run compile` first. Skipping.');
 		return;
 	}
-	const { FORMATS, COMPOUND_EXTENSIONS, allExtensions, isImageFileName, resolveFormat, extensionOf, isTiffPath, layeredFormatOf, opensUnwrapped, unwrappedPath, undecodableImageMessage } =
+	const { FORMATS, COMPOUND_EXTENSIONS, allExtensions, isFolderImage, isImageFileName, resolveFormat, extensionOf, isTiffPath, layeredFormatOf, opensUnwrapped, unwrappedPath, undecodableImageMessage } =
 		await import(registryPath.replace(/\\/g, '/'));
 	const packageJson = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
 
@@ -76,9 +76,10 @@ async function main() {
 		const registered = new Set(allExtensions());
 
 		// NRRD is left to the 3D viewer, which opens it by default; two defaults would make
-		// VS Code ask. `.pt`, `.pth` and `.mat` are also text files, of Zope, Python and Unity.
+		// VS Code ask. `.pt`, `.pth` and `.mat` are also text files, of Zope, Python and Unity,
+		// and `.raw` files are often no images at all.
 		// The browser viewer and the Explorer entries still take them.
-		const NOT_BY_DEFAULT = ['nrrd', 'pt', 'pth', 'mat'];
+		const NOT_BY_DEFAULT = ['nrrd', 'pt', 'pth', 'mat', 'raw', 'zarr'];
 		const missingFromPackage = [...registered].filter(e => !declared.has(e) && !NOT_BY_DEFAULT.includes(e)).sort();
 		assert.ok(NOT_BY_DEFAULT.every(e => !declared.has(e)));
 		assert.deepStrictEqual(missingFromPackage, [],
@@ -94,11 +95,12 @@ async function main() {
 
 	// The Explorer entries name every extension, so a new format reaches them too.
 	{
-		const listed = packageJson.contributes.menus['visualizer.submenu'].filter(item => /resourceFilename =~/.test(item.when));
+		const listed = packageJson.contributes.menus['visualizer.submenu'].filter(item => /resourceFilename =~/.test(item.when) && item.command !== 'tiffVisualizer.openZarrFolder');
 		assert.equal(listed.length, 2, 'Add Image to Visualizer Collection, Add Image as Layer');
 		for (const { title, when } of listed) {
 			const pattern = new RegExp(/resourceFilename =~ \/(.*?)\/i/.exec(when)[1], 'i');
-			const missing = [...allExtensions(), ...COMPOUND_EXTENSIONS].filter(extension => !pattern.test(`image.${extension}`));
+			// A Zarr dataset is a folder, which has a command of its own.
+			const missing = [...allExtensions(), ...COMPOUND_EXTENSIONS].filter(extension => extension !== 'zarr' && !pattern.test(`image.${extension}`));
 			assert.deepStrictEqual(missing, [], `"${title}" is missing for: ${missing.join(', ')}`);
 			for (const name of ['a.ppg', 'a.txt', 'a.gz', 'tif']) { assert.ok(!pattern.test(name), `"${title}" is not offered for ${name}`); }
 		}
@@ -111,6 +113,10 @@ async function main() {
 		assert.strictEqual(resolveFormat('/x/a.TIF').kind, 'tiff', 'extension match is case-insensitive');
 		assert.strictEqual(resolveFormat('/x/a.ome.tif').kind, 'tiff', 'compound names use the last extension');
 		assert.strictEqual(resolveFormat('/x/a.psd').layeredFormat, 'psd');
+		// A counter in 16-bit samples begins like an icon; a TIFF's name is wrong instead.
+		assert.strictEqual(resolveFormat('/x/a.raw', 'ico').label, 'Raw data');
+		assert.strictEqual(resolveFormat('/x/a.raw', 'tiff').kind, 'tiff');
+		assert.ok(isImageFileName('a.raw') && !isFolderImage('a.raw') && isFolderImage('a.tif'));
 		assert.strictEqual(layeredFormatOf('/x/a.afphoto'), 'affinity');
 		assert.strictEqual(layeredFormatOf('/x/a.tif'), null, 'a TIFF is not a layered document');
 		assert.ok(isTiffPath('/x/a.btf'), 'BigTIFF spellings count as TIFF');

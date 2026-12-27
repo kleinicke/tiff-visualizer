@@ -282,7 +282,7 @@ export function findWebpExifBlob(bytes: Uint8Array): Uint8Array | null {
 	return null;
 }
 
-function latin1Decode(bytes: Uint8Array): string {
+export function latin1Decode(bytes: Uint8Array): string {
 	let s = '';
 	for (let i = 0; i < bytes.length; i++) { s += String.fromCharCode(bytes[i]); }
 	return s;
@@ -294,6 +294,10 @@ export interface PngChunkMetadata {
 	animated?: boolean;
 	/** A browser decode converts the stored samples to sRGB. */
 	colorManaged?: boolean;
+	/** The cICP chunk: primaries, transfer, matrix and full range flag. */
+	cicp?: readonly number[];
+	/** The file goes on to its end chunk; one that does not may lack rows. */
+	complete?: boolean;
 	/** raw TIFF-structured bytes from the eXIf chunk, if present */
 	exifBlob: Uint8Array | null;
 	/** What the other chunks say about the samples, then tEXt/zTXt/iTXt keyword+text pairs */
@@ -323,6 +327,11 @@ const PNG_INTENTS = ['Perceptual', 'Relative colorimetric', 'Saturation', 'Absol
 const CICP_PRIMARIES: Record<number, string> = { 1: 'BT.709', 9: 'BT.2020', 11: 'DCI-P3', 12: 'Display P3' };
 const CICP_TRANSFERS: Record<number, string> = { 1: 'BT.709', 8: 'Linear', 13: 'sRGB', 16: 'PQ', 18: 'HLG' };
 
+/** The names of CICP colour primaries and a transfer function. */
+export function cicpNames(primaries: number, transfer: number): string {
+	return `${CICP_PRIMARIES[primaries] ?? `primaries ${primaries}`}, ${CICP_TRANSFERS[transfer] ?? `transfer ${transfer}`}`;
+}
+
 /** A chunk that describes the samples, as a metadata row, or null for any other. */
 function describePngChunk(type: string, chunk: Uint8Array): { name: string; value: string } | null {
 	const scaled = (at: number, unit: number) => String(u32At(chunk, at) / unit);
@@ -342,7 +351,7 @@ function describePngChunk(type: string, chunk: Uint8Array): { name: string; valu
 		case 'sRGB': return { name: 'sRGB intent', value: PNG_INTENTS[chunk[0]] ?? String(chunk[0]) };
 		case 'iCCP': return { name: 'ICC profile', value: latin1Decode(chunk.subarray(0, chunk.indexOf(0))) };
 		case 'cICP': return { name: 'Color encoding (cICP)',
-			value: `${CICP_PRIMARIES[chunk[0]] ?? `primaries ${chunk[0]}`}, ${CICP_TRANSFERS[chunk[1]] ?? `transfer ${chunk[1]}`}, ${chunk[3] ? 'full' : 'limited'} range` };
+			value: `${cicpNames(chunk[0], chunk[1])}, ${chunk[3] ? 'full' : 'limited'} range` };
 		case 'mDCV': return { name: 'Mastering luminance', value: `${scaled(20, 10000)} to ${scaled(16, 10000)} cd/m²` };
 		case 'cLLI': return { name: 'Content light level', value: `maximum ${scaled(0, 10000)}, frame average ${scaled(4, 10000)} cd/m²` };
 		default: return null;
@@ -417,6 +426,7 @@ export async function parsePngChunks(bytes: Uint8Array): Promise<PngChunkMetadat
 					: new TextDecoder('utf-8').decode(textBytes);
 				result.textEntries.push({ name: keyword, value: text });
 			} else if (type === 'IEND') {
+				result.complete = true;
 				break;
 			}
 		} catch {
@@ -426,5 +436,6 @@ export async function parsePngChunks(bytes: Uint8Array): Promise<PngChunkMetadat
 		offset = dataEnd + 4; // skip CRC
 	}
 	result.colorManaged = browserConvertsColor(color);
+	if (color.cICP?.length === 4) { result.cicp = [...color.cICP]; }
 	return result;
 }

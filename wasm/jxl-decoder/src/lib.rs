@@ -15,6 +15,13 @@
 use scientific_image_decoders as core;
 use wasm_bindgen::prelude::*;
 
+/// Reports the reason of a crash to the console.
+#[wasm_bindgen(start)]
+fn start() {
+    #[cfg(feature = "console_error_panic_hook")]
+    console_error_panic_hook::set_once();
+}
+
 /// Replace the instance by a fresh one: a crash can leave it in a bad state, and
 /// memory it once grew to is never given back. Objects that are still alive are
 /// lost. This makes wasm-bindgen emit what that takes; the build then has the
@@ -196,6 +203,15 @@ pub struct TiffResult {
 
 #[wasm_bindgen]
 impl TiffResult {
+    /// See `core::TiffResult::take_palette_index`.
+    pub fn take_palette_index(&mut self) -> Vec<u8> {
+        self.inner.take_palette_index()
+    }
+    /// See `core::TiffResult::mislabeled_jpeg`.
+    #[wasm_bindgen(getter)]
+    pub fn mislabeled_jpeg(&self) -> bool {
+        self.inner.mislabeled_jpeg()
+    }
     /// See `core::TiffResult::incomplete_json`.
     #[wasm_bindgen(getter)]
     pub fn incomplete_json(&self) -> String {

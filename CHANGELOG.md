@@ -2,19 +2,36 @@
 
 ## 1.12.0
 
+- See HDR PNG and 10-bit AVIF pictures (PQ and HLG) by the light they stand for: **Interpret as Light (HDR)** in the right-click menu, off by default. Exposure then works on real light, and the pixel readout adds the brightness in nits beside the stored values.
+- See EXR files in ACES and other color spaces in the colors of the screen: **Convert Colors to sRGB** in the right-click menu, off by default. The values stay as stored.
+- Keep the colors of HDR and other color-tagged PNG files in VS Code when the gamma or brightness changes. They used to jump to the flat stored values.
 - Show the whole DICOM header in the Metadata panel: the File Meta group and the dataset as separate sections, sequences as an expandable tree, and private tags under their Private Creator. A new filter box searches every section by name, tag number or value, and long headers with thousands of elements scroll smoothly.
 - Add a blue-white-red colormap for signed data such as differences, and a display range centered on zero to go with it.
 - Add a **Labels** colormap that gives every whole number in a mask or segmentation its own color.
 - Add a display range without outliers, which leaves out the lowest and highest 0.1% of the pixels.
+- Open FITS files with red, green and blue planes as one color picture. **Color** in the plane control, or `[` and `]`, shows each color alone and switches back.
+- Turn NetCDF maps stored on their side (longitude by latitude, or time last) upright. **North Up** in the right-click menu still switches to the stored rows and columns.
+- Keep the same brightness range while stepping through pages, slices or time points: **Keep Brightness Range Between Planes** in the right-click menu, off by default. **Fit this plane** in the range menu sets a new range.
+- Name the real range on images that open nearly black or white, such as 12-bit data in a 16-bit PNG or a mask, with a **Fit range** button that shows them. Nothing changes until it is clicked.
 - Start a manual display range from the range on screen instead of 0 to 1.
 - Click a metadata row to read its whole value, wrapped and selectable, instead of a value cut off with "…". Long DICOM values are read in full when opened.
 - Keep the Metadata panel open for files opened in new VS Code tabs once it is turned on, like the histogram.
 - Open HEIC photos (`.heic`, `.heif`, `.hif`) with the HEVC decoder the computer already has; the viewer includes none because HEVC is patent-licensed. This works in the browser viewer where the browser offers HEVC, such as Chrome on a Mac, and in VS Code on Macs. Elsewhere the viewer says that no decoder was found and what to do. Photos are shown as 8-bit.
 - Open ND2 files with lossless compression, without their index, or with frames missing after an interrupted acquisition. Missing frames are shown empty and named as missing instead of shifting all later frames, and 16-bit colour camera images appear in colour.
 - Open LIF files that contain xz, xt or line scans, empty or aborted series, channels of different bit depths, or colour images stored as blue, green, red. Channels carry their dye names.
-- Show the channels of CZI, ND2 and LIF files together as a coloured composite. Open **Channels…** from the right-click menu; names and colours come from the file. Files still open on one channel unless `tiffVisualizer.channels.autoComposite` is on.
+- Show the channels of CZI, ND2 and LIF files together as a coloured composite. Choose **Show Channels Panel** in the right-click menu; names and colours come from the file. Files still open on one channel unless `tiffVisualizer.channels.autoComposite` is on.
 - Open single Leica images (`.lof`), which LAS X saves next to its projects. LIF files name the lifetime (FLIM) recordings the viewer cannot show instead of leaving them out silently.
-- Plot the decay curve of lifetime images (`.sdt`): the pixel under the pointer beside the selected ROIs or the whole image. Open **Decay Curve…** from the right-click menu.
+- Open large colour CZI images faster and in less memory: they load in tiles from 16.7 megapixels on, and pointing at a pixel still reads its exact value.
+- Use the real range of 12 and 14-bit cameras in gamma mode for CZI, ND2 and LIF files, instead of the full 16 bits, which showed them almost black.
+- Show colour pictures with 8 bits per colour in CZI, ND2, LIF and JPEG XR files as they were stored, instead of stretching their brightness.
+- Open HDR screenshots from Windows (`.jxr`) with a white desktop instead of almost black. The pixel readout still shows the stored values.
+- Use the regions and binary layers that NIS-Elements stores in ND2 files: the **ROIs** tab of the Measure panel draws a layer over the image and adds stored regions and objects as ROIs, ready to count and measure.
+- Open Leica LAS X projects (`.xlef`) with all their images from LOF and TIFF files.
+- Hide the pixels that a GeoTIFF's mask page declares to be outside the scene. They no longer count in the range, the histogram and measurements; **Show Masked Pixels** in the right-click menu brings them back.
+- Open TIFFs from ImageJ with the brightness range they were saved with, for each channel of a composite. **Full range** in the range menu goes back to the image's minimum and maximum.
+- Offer the brightness range last set in ZEN for CZI files, as **Saved in ZEN** in the range menu.
+- Name the CZI sliders Scene, Phase, Illumination, View, Rotation and Block instead of single letters.
+- Plot the decay curve of lifetime images (`.sdt`): the pixel under the pointer beside the selected ROIs or the whole image. Choose **Show Decay Curve** in the right-click menu.
 - See all scenes of a CZI slide at their places on it, with **Show All Scenes Together** in the right-click menu.
 - Show the photos of the slide label and the whole slide that slide scanners store in CZI files, with **Slide Label and Overview…** in the right-click menu.
 - Find the right image in a LIF with many series, or an ND2 with many stage positions: **Overview of All Series…** in the right-click menu shows a small picture of each, and a click opens it.
@@ -22,13 +39,29 @@
 - Step through Z and time in a channel composite without a grey flash of one channel in between, in OME-TIFF files too.
 - Show the objective, exposure, wavelengths and acquisition date of CZI files in the Metadata panel, and open CZI files with complex samples as their magnitude.
 - Step through the time bins of compressed SDT files without decompressing them again each time.
+- Keep images opened from a URL apart when they have the same name, and delete the downloaded copies after 30 days or beyond 1 GB. **Clear Downloaded Images…** deletes them at once.
 - Recover after a damaged file: a crashed decoder is replaced, and the memory a broken header made it reserve is given back instead of being kept until the tab closes.
 - Open NRRD (`.nrrd`), MetaImage (`.mha`) and MRC (`.mrc`, `.mrcs`, `.ccp4`) volumes, compressed ones too, with sliders for slices, time points and vector components. The voxel size reaches the scale bar and Measure, and the Metadata panel lists orientation and header fields.
+- Open compressed NIfTI, NRRD, MetaImage and MRC volumes that unpack to more than 1 GiB, such as long fMRI series.
 - Look at NIfTI, NRRD, MetaImage and MRC volumes in coronal and sagittal slices with the new **View** control. Slices far apart are drawn with their real proportions.
+- Turn the slices of NIfTI, NRRD and MetaImage volumes the way brain viewers show them with the new **Turn** control: front or top up, with the patient's left on the right (**Radiological**) or on the left (**Neurological**). Files still open as stored, and the pixel readout keeps naming the stored position.
+- Stay on the same slice when stepping to another volume or NumPy stack of the same shape, to compare scans and masks.
+- Open NIfTI files that say they hold labels (intent code 1002) with the **Labels** colormap.
+- Open a DICOM folder on the series with the most slices instead of the first one, which is often an overview scan.
+- Show the notes, marks and regions stored in DICOM files over the image with **Show Notes and Marks** in the right-click menu. They are off until you turn them on.
+- See which side is which on medical slices: letters at the edges name the patient's left (L), right (R), front (A), back (P), head and feet, in DICOM, NIfTI, NRRD and MetaImage files that say how the patient lies. **Hide Orientation Letters** in the right-click menu turns them off.
+- Show color DICOM pictures, such as endoscopy, ultrasound and tissue slides, as they were recorded, instead of stretching their brightness. CT, MRI and other gray images keep the automatic range.
 - Play slices, frames and time points as a film with the play button beside their slider, in every format that has one. DICOM films start at their recorded speed.
 - Open the numeric variables of MATLAB `.mat` files, versions 5 to 7.
+- Open files without a header (`.raw` and others) by entering their width, height and number type. The form suggests sizes that fit the file and remembers your answers, so the next file of the same size opens at once. In VS Code, run **Open Raw Data File…**.
+- Open Zarr folders, versions 2 and 3 and OME-Zarr, with **Open Folder as Zarr Dataset** or by dropping the folder on the website. Only the chunks on screen are read, so large images open on an overview and sharpen as you zoom.
+- JetBrains IDEs: every export asks where to save, in the IDE's own dialog. Before, it did nothing in IDEs up to 2025.1, and 2026.1 saved to the Downloads folder without asking.
+- JetBrains IDEs: open Zarr folders, NRRD, MATLAB (`.mat`), PyTorch and raw files with **Open in Scientific Image Visualizer** in the project view.
 - Open the tensors of safetensors and PyTorch (`.pt`, `.pth`) files, without executing anything in them.
 - Show all channels of a NumPy tensor together: argmax, largest, mean, norm, side by side, and optical flow as colors, magnitude or angle.
+- See a zoom level of a whole-slide DICOM image as one picture instead of single tiles: choose **Whole slide** under **Series**, for levels of up to 25 megapixels.
+- Look at the slices of a Siemens mosaic one by one: choose **Single slices** under **Series**, for a file or a folder.
+- Open files that are both DICOM and TIFF as DICOM, also when their name ends in `.tif`.
 - Show standardised uptake values (SUV) beside the stored values of PET images in DICOM files.
 - Plot an ROI along the slices, frames or time points of a file, such as the time course of a region, and export it as CSV.
 - Show the first slice of large compressed NIfTI, NRRD and MRC volumes several times sooner, and unpack the rest while you look at it.
@@ -42,6 +75,9 @@
 - Show the names of ND2 stage positions in their selector, and the depth, time or delay of the current plane beside the sliders of ND2, LIF, CZI and SDT files.
 - Open `.geotiff` files as TIFFs in VS Code, the browser viewer and JetBrains IDEs.
 - Open JPEG 2000 files above 50 megapixels, such as satellite bands and orthophotos, several times sooner: a reduced picture first, with full detail loaded where you zoom in.
+- Read and measure pixels in JPEG and PNG pictures above 268 megapixels, such as stitched panoramas, where every value was 0.
+- Report a damaged size in a JPEG 2000 file or JPEG 2000 TIFF at once, instead of first taking up to 2.5 GB of memory for it.
+- Show map coordinates for georeferenced JPEG 2000 files, and take their pixel size for Measure and the scale bar.
 - Open JPEG XL images and JPEG XL-compressed TIFFs written by libjxl 0.12 or older that strictly conforming decoders reject, such as some lossless float32 depth maps.
 - Step through the frames of JPEG XL animations and multi-page files, and look at the depth, thermal, mask and other extra channels of a JPEG XL file with the new **Frame** and **Channel** controls.
 - Open JPEG XL files that are cut short, showing what is there; files with more than four extra channels; CMYK files; and integers of 17 to 24 bits with their stored values.
@@ -59,6 +95,7 @@
 - Decode CCITT fax TIFFs (Group 3, Group 4 and Modified Huffman) faster: an A0 drawing at 600 dpi now builds its preview about 14 times faster.
 - Open JPEG 2000 files that used to fail: files that are cut short (with a message that parts are missing), images with more than four components (a **Component** selector switches between them), 17 to 20 bits per sample, unusual colour spaces, more than 32 quality layers, changed progression orders and very wide images. `.jph` and `.jhc` files (HTJ2K) open too.
 - Show JPEG 2000 colours correctly: palette images in their colours, sYCC and CMYK as RGB, and a fourth component as transparency only when the file says so. Lossy files are up to a few brightness levels closer to the original, and files with a region of interest, mixed bit depths or settings that change between tiles show their correct values.
+- Open 8-bit colour JPEG 2000 files with their stored colours, like a PNG, instead of stretching their contrast. Gray and deeper files still open on the range of their values.
 - Decode JPEG 2000 about a quarter faster.
 - Open JPEG-LS files (`.jls`), with the largest error of near-lossless files in the Metadata panel, and JPEGs named `.jfif`, `.jpe`, `.jif`, `.jps`, `.mpo` or `.thm`.
 - Open lossless JPEGs that used to fail, such as files with separate scans per colour or subsampled components, and show the readable part of files that are cut short. Lossless JPEG, also inside DICOM, decodes about three times faster and no longer blocks the viewer. A fourth component is no longer drawn as transparency.
@@ -71,7 +108,7 @@
 - Name Exif and GPS tags of photos and show their values in readable form.
 - Convert Aperio slides with compression 33003 from YCbCr whatever their photometric tag says, and refuse JPEG 2000 TIFF blocks that do not match the TIFF's own tags instead of showing noise.
 - Decode 16-bit and float64 TIFFs, FITS, NumPy, NetCDF, SGI and uncompressed CZI files faster.
-- Decode DICOM, Becker & Hickl SDT, ND2, LIF, EXR, MPAS NetCDF meshes and 16-bit PGM/PPM files faster.
+- Decode DICOM, Becker & Hickl SDT, ND2, LIF, EXR, MPAS NetCDF meshes and 16-bit PGM/PPM files faster. Zstandard TIFFs decode two to four times faster in most cases.
 - Decode LZW-compressed TIFFs about twice as fast, and Deflate TIFFs with a horizontal predictor and tiled Deflate/LZW TIFFs faster.
 - Open uncompressed TIFFs and switch between TIFF pages faster.
 - Show large compressed TIFFs sooner in the browser viewer: decoding starts in smaller pieces while the file is still being read, so a 536 MB tiled Deflate float image appears about a quarter sooner and an 80 MB one about a tenth sooner.
@@ -102,7 +139,12 @@
 - Add optional scroll-to-zoom and drag-to-pan controls.
 - Zoom about the cursor with modifier-wheel and trackpad pinch
 - Improve Fit for small images and window resizing.
-- Show the readable part of HDR, PFM, PGM, PPM, PBM, PAM and SGI files that are cut off or still being written, with a note of how many rows are there, instead of only an error. Missing rows do not count for the display range.
+- Open Radiance files with the extensions `.rgbe` and `.xyze`.
+- Show the readable part of PNG, TGA, BMP, HDR, PFM, PGM, PPM, PBM, PAM and SGI files that are cut off or still being written, with a note of how many rows are there, instead of only an error. Missing rows do not count for the display range.
+- Fill the Metadata panel for TGA, BMP, WebP, AVIF, ICO and HEIC images, with their size, channels, bit depth and statistics. It used to stay empty. It also lists what the file says about itself: Exif data, colour profile, coding and chroma subsampling, frames of an animation, a BMP's pixel size, the pictures in an icon, and the author, date and gamma of a TGA.
+- Read the class number of a segmentation mask stored as a palette PNG: the pixel readout shows `index 1` before the colour. **Use Palette Index as Value** in the right-click menu makes the histogram, measurements and colormaps read the numbers too.
+- Look at every picture in an icon or cursor file with the new **Picture** control; only the largest one could be seen.
+- Read 10 and 12-bit AVIF images at their full precision, where the values used to be reduced to 8 bits. Files with transparency, animation, HDR or wide-gamut colours still give 8 bits, and the viewer says so.
 - Open `.pnm`, `.phm` (half-float) and `.pf4` (RGB with alpha) files, PGM and PPM files redirected to a file in Windows PowerShell as text, and more header variants of NetPBM, PFM and Radiance HDR files. PAM files whose last band is not transparency are no longer shown partly transparent, and CMYK ones appear in colour.
 - Say more about simple image files in the Metadata panel: a PFM scale factor (which is not applied to the values), samples outside the range a PGM or PPM header declares, and how many images a file holds. An `.hdr` file that is really an ENVI, ESRI or NIfTI header is named as such.
 - Show Photoshop files saved without "Maximize Compatibility", and Krita and OpenRaster files without a merged image, as composed from their layers. They used to show the white placeholder or a small thumbnail.
@@ -119,8 +161,15 @@
 - Draw Photoshop fill layers and shapes whose pixels the file does not store: solid colours, gradients, vector masks and artboards with their background. They used to be missing or uncut.
 - Fix Photoshop gradient map layers, which were read and exported with their colours at the wrong positions.
 - Show Photoshop, Krita, OpenRaster and GIMP files in the colours of their embedded profile (Adobe RGB, Display P3 and similar), flattened and as layers. They used to look dull. The Metadata panel names the profile; pixel values stay the stored ones.
+- Open 16-bit Photoshop files of up to 100 megapixels (they stopped at 78), and decode 16 and 32-bit ones and their layers faster, on several processor cores.
+- Report files that are cut off or damaged to Python, REST and MCP clients: `inspect` says how many rows or tiles could be read.
+- Open PAM files with more than four bands, one at a time with the new **Band** control.
+- Pick one EXR layer after another without reading the file again each time (files up to 128 MB).
+- View the saved selections, spot plates and other extra channels of Photoshop files one by one with the new **Channel** control, under the names they have in Photoshop. Multichannel files show their inks on white instead of only the first channel in gray.
+- Fix the browser viewer covering the bar with **Open Layers** and the preview choice of layered documents with its toolbar.
 - Open `.pdd`, `.psdt` and `.xcf.gz` files.
 - Draw the layers of GIMP files as GIMP does: soft edges, partial opacity and blend modes in linear light, and Soft Light, Grain Extract, Grain Merge, Luminance and the HSV and LCh modes with GIMP's own formulas. They used to be approximated. XCF exports keep these settings.
+- Show GIMP images of more than 8 bits with 16 bits instead of 8, and read hidden GIMP layers only when Layers opens.
 - Fix exported XCF files opening in GIMP with their layers in reverse order.
 - Open GIMP files with a damaged or empty layer, and files of the newest GIMP versions. The first view of a GIMP file now blends pass-through groups as the Layers view does.
 - Keep blend modes the viewer cannot draw, such as Dissolve, when exporting layers to a format that has them, keep group masks in PSD and KRA, and name what is lost before and after the export.
@@ -138,7 +187,7 @@
 - Open very large fax scans, such as A0 drawings at 600 dpi, as a preview that loads full detail when you zoom in.
 - Improve NumPy dataset loading and navigation.
 - Add an intensity color bar for single-channel images, with value labels that follow the display range, gamma and colormap. Turn it on with **Toggle Color Bar** or the right-click menu, and include it in PNG exports and copied images.
-- Name menu entries for what they do next: **Show Histogram** or **Hide Histogram** instead of **Toggle Histogram**, likewise for the metadata panel, scale bar and channels panel. On the website, **Scroll to zoom** and **Light theme** show a check mark while they are on.
+- Name menu entries for what they do next: **Show Histogram** or **Hide Histogram** instead of **Toggle Histogram**, likewise for the metadata, measure and channels panels, the scale bar and the decay curve. Commands in the Command Palette keep their **Toggle** names. On the website, **Scroll to zoom** and **Light theme** show a check mark while they are on.
 - Keep the digits of small display ranges in the VS Code status bar, its tooltip and the range menu: data between 0.0001 and 0.004 used to read `[0.00, 0.00]`.
 - Decode TIFFs with any combination of compression, sample size (1 to 32 and 64 bits), signedness, byte order, bit order, strips, tiles and planes. Many of these were refused, and some showed wrong pixels, such as 64-bit integers in LZMA and 2-bit samples in ZSTD.
 - Open SGI LogL and LogLuv TIFFs, L\*a\*b\* TIFFs in their colours, and uncompressed YCbCr TIFFs.
@@ -149,6 +198,7 @@
 - Fix swapped red and blue in some JPEG XR files, EXR files that mixed the channels of several layers, ND2 files whose dimensions were mislabelled, and the CZI pixel size of files that store it only in their image metadata.
 - Fix layers in the Layers view: later GIMP groups lost their children, moved Krita layers and masks were drawn at the wrong place, and masks on Photoshop groups were ignored.
 - Open gzip-compressed FITS files (`.fits.gz`, `.fit.gz`, `.fts.gz`, `.ftz`) directly.
+- Show where a pixel lies as DS9 counts it, from 1 at the bottom left, beside the position in FITS images.
 - Choose which image of a multi-extension FITS file to show, such as `SCI`, `ERR` and `DQ`, by name and size.
 - Read only the plane on screen from FITS cubes and multi-extension files of 32 MB and more, so files larger than 2 GB open and planes past 4 GB are reachable.
 - Step through FITS cubes with the arrow keys without losing the slider.
@@ -205,8 +255,13 @@
 - Read int32, uint32 and float64 values exactly while a TIFF is shown at a reduced level; values past seven digits were rounded.
 - Say why a TIFF took too long or needed too much memory, instead of decoding it a second time while the window is blocked. The Metadata panel names the fallback decoder when it was used.
 - Open TIFF files with old-style JPEG compression (compression 6), as older scanners and document archives wrote them.
+- Show the class number of palette TIFFs, such as land-cover maps and masks, before the colour in the pixel readout. Their nodata value no longer hides colours that happen to contain the same number.
+- Show TIFFs in their right colours when their tags call JPEG data RGB although it states that it is YCbCr. The Metadata panel says so.
+- Set the contrast of very large web TIFFs without a small overview from about nine blocks across the image instead of the first one, which could be all cloud or water.
 - Show the readable part of TIFF files that are cut short or have damaged strips or tiles, and say how much is missing, instead of refusing them.
 - Open TIFF files in VS Code from servers that do not allow web pages to read them (no CORS headers).
+- Set Gamma and Set Brightness offer to switch to gamma mode when an automatic or manual range is active, instead of accepting a value that changes nothing.
+- Shorten the descriptions of the cell settings and link them to the guide, and remove the setting `experimentalRegionDecode`, which changed nothing.
 
 ## 1.11.0 (2026-09-06)
 

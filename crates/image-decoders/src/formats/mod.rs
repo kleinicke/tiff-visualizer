@@ -11,8 +11,11 @@ pub(crate) mod dicom_dictionary;
 pub(crate) mod dicom_frames;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_items;
+mod dicom_mosaic;
+mod dicom_overlay;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_ranged;
+mod dicom_slide;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_tags;
 #[cfg(feature = "dicom")]
@@ -38,6 +41,7 @@ pub(crate) mod fits_hcompress;
 pub(crate) mod fits_tiles;
 #[cfg(feature = "hdr")]
 pub(crate) mod hdr;
+mod patient_sides;
 // Needed by both the TIFF strip decoders and the microscopy formats, with no
 // feature implying both; ungated so there is exactly one implementation.
 #[cfg(feature = "netcdf")]
@@ -48,10 +52,20 @@ pub(crate) mod gzip;
 pub(crate) mod half;
 #[cfg(feature = "codec-hdf5")]
 pub(crate) mod hdf5_filters;
+#[cfg(feature = "npy")]
+pub(crate) mod headerless;
 #[cfg(feature = "heif")]
 pub(crate) mod heif;
+#[cfg(all(feature = "bmp", feature = "png"))]
+pub(crate) mod icon;
+#[cfg(all(feature = "heif", feature = "bmp", feature = "png"))]
+pub(crate) mod image_details;
+#[cfg(feature = "npy")]
+mod inflate_index;
 #[cfg(feature = "jpeg2000")]
 pub(crate) mod jpeg2000;
+#[cfg(feature = "jpeg2000")]
+mod jpeg2000_boxes;
 #[cfg(all(
     feature = "codec-jpeg2000",
     any(feature = "tiff", feature = "dicom", feature = "exr")
@@ -62,6 +76,8 @@ pub(crate) mod jpeg2000_embedded;
     any(feature = "png", feature = "dicom", feature = "tiff")
 ))]
 pub(crate) mod jpeg_extended;
+#[cfg(any(feature = "tiff", feature = "codec-jpegls"))]
+pub(crate) mod jpeg_markers;
 #[cfg(all(
     feature = "codec-jpegls",
     any(feature = "png", feature = "dicom", feature = "tiff")
@@ -139,7 +155,14 @@ pub(crate) mod nrrd;
 pub(crate) mod numpy_combine;
 #[cfg(feature = "npy")]
 pub(crate) mod numpy_dataset;
-#[cfg(any(feature = "netpbm", feature = "pfm", feature = "hdr", feature = "sgi"))]
+#[cfg(any(
+    feature = "netpbm",
+    feature = "pfm",
+    feature = "hdr",
+    feature = "sgi",
+    feature = "png",
+    feature = "tga"
+))]
 pub(crate) mod partial;
 #[cfg(feature = "pfm")]
 pub(crate) mod pfm;
@@ -147,6 +170,10 @@ pub(crate) mod pfm;
 pub(crate) mod png;
 #[cfg(feature = "psd")]
 pub(crate) mod psd;
+#[cfg(feature = "psd")]
+pub(crate) mod psd_channels;
+#[cfg(feature = "psd")]
+pub(crate) mod psd_deep;
 #[cfg(feature = "npy")]
 pub(crate) mod raw_volume;
 #[cfg(any(
@@ -174,7 +201,12 @@ pub(crate) mod tiff;
 pub(crate) mod sgi;
 #[cfg(feature = "tga")]
 pub(crate) mod tga;
-#[cfg(any(feature = "czi", feature = "nd2", feature = "lif"))]
+#[cfg(any(
+    feature = "czi",
+    feature = "nd2",
+    feature = "lif",
+    feature = "jpeg2000"
+))]
 pub(crate) mod xml;
 
 /// A top-down RGBA8 raster plus what the source file declared.
@@ -188,4 +220,19 @@ pub struct RgbaRaster {
     pub is_grey: bool,
     pub run_length: bool,
     pub has_alpha: bool,
+    /// Rows the file holds, in stored order; the others are black or, with
+    /// alpha, transparent.
+    pub rows_present: u32,
+    /// The first of them in `rgba`: not 0 when the bottom row is stored first.
+    pub first_row: u32,
 }
+#[cfg(feature = "heif")]
+pub(crate) mod light;
+#[cfg(feature = "heif")]
+pub(crate) mod yuv;
+#[cfg(feature = "zarr")]
+pub(crate) mod zarr;
+#[cfg(feature = "zarr")]
+mod zarr_codecs;
+#[cfg(feature = "zarr")]
+mod zarr_nodes;

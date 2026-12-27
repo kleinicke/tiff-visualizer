@@ -278,3 +278,10 @@ pub(crate) fn extract_geo_json(data: &[u8], page_index: u32) -> String {
         .and_then(|(page, full_image)| read_geo_reference(&full_image.unwrap_or(page)))
         .map_or_else(String::new, |geo| geo.to_json())
 }
+
+/// The georeferencing of the first page, for files that carry a GeoTIFF.
+#[cfg(feature = "jpeg2000")]
+pub(crate) fn geo_reference(data: &[u8]) -> Option<super::geokeys::GeoReference> {
+    let (page, _) = page_and_full_image(data, 0)?;
+    read_geo_reference(&page)
+}

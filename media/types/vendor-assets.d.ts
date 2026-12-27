@@ -37,8 +37,10 @@ declare module '*/wasm/tiff-wasm.js' {
     export const decode_sgi_fast: any;
     export const decode_tga_rgba: any;
     export const decode_bmp_rgba: any;
+    export const decode_icon: any;
     export const decode_sdt_fast: any;
     export function heic_plan(data: Uint8Array): string;
+    export function image_details(data: Uint8Array, format: string): string;
     export const decode_dicom_fast: any;
     export const dicom_jpeg2000_frame: any;
     export const decode_dicom_ranged: any;
@@ -79,7 +81,7 @@ declare module '*/wasm/tiff-wasm.js' {
         free(): void;
     }
     export class VolumeDataset {
-        constructor(data: Uint8Array);
+        constructor(data: Uint8Array, options?: string);
         decode(options: string): any;
         unpack_more(length: number): boolean;
         free(): void;
@@ -95,6 +97,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export const decode_png16_fast: any;
     export const decode_png_samples_fast: any;
     export const decode_png_low: any;
+    export const decode_png_index: any;
     export const decode_ppm_fast: any;
     export const decode_ppm_display_fast: any;
     export const RgbaLayerCompositor: any;
@@ -139,7 +142,14 @@ declare module '*/wasm/tiff-wasm.js' {
 	export function hdr_exponent_scales(): Float32Array;
 	export const psd_composite_plan: any;
 	export const decode_psd_composite_rows: any;
+	export const decode_psd_zip_layer: any;
+	export const yuv_rows_to_rgb16: any;
+	export const linear_rgb_to_srgb: any;
+	export const hdr_to_display: any;
+	export const hdr_pixel_nits: any;
 	export const decode_psd_composite: any;
+	export const psd_channels: any;
+	export const decode_psd_channel: any;
 	export const tiff_preview_header: any;
 	export const decode_tiff_preview_range: any;
 	export const tiff_strip_metadata: any;
@@ -206,6 +216,12 @@ declare module '*/wasm/codec-wasm.js' {
     export const decode_exr_channels: any;
     export const decode_netcdf_fast: any;
     export const decode_jpeg2000_fast: any;
+    export class ZarrDataset {
+        constructor(documentsJson: string);
+        describe(optionsJson: string): string;
+        region(optionsJson: string, partsJson: string, blob: Uint8Array): any;
+        free(): void;
+    }
     export class Jpeg2000Source {
         constructor(data: Uint8Array);
         layout(): Uint32Array;

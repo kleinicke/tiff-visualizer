@@ -4,6 +4,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::codestream::{Header, ProgressionOrder};
+use super::build::MAX_PRECINCTS;
 use super::tile::{ComponentTile, ResolutionTile, Tile};
 use crate::error::{DecodingError, Result};
 use core::cmp::Ordering;
@@ -299,6 +300,12 @@ fn position_progression_common<'a>(
 
         for resolution in input.min_resolution()..input.max_resolution(component_idx) {
             let resolution_tile = ResolutionTile::new(component_tile, resolution);
+            let total = resolution_tile
+                .num_precincts()
+                .saturating_add(elements.len() as u64);
+            if total > MAX_PRECINCTS as u64 {
+                return None;
+            }
 
             elements.extend(resolution_tile.precincts()?.map(|d| PrecinctStore {
                 precinct_y: d.r_y,

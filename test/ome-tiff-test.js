@@ -29,6 +29,7 @@ async function main() {
 		parseOmeXmlImages,
 		parseImageJMetadata,
 		parseImageJLabels,
+		parseImageJRanges,
 	} = await import(path.join('..', 'out', 'media', 'modules', 'ome-tiff.js').replace(/\\/g, '/'));
 	const imageJ = parseImageJMetadata('ImageJ=1.11a\nimages=120\nchannels=2\nslices=60\nhyperstack=true\n', 256, 256, 120);
 	assert.ok(imageJ);
@@ -62,6 +63,23 @@ async function main() {
 	}
 	assert.deepEqual(parseImageJLabels(imageJTags(['Ünï', ''], true)), ['Ünï', '']);
 	assert.deepEqual(parseImageJLabels([]), []);
+
+	// The display range an ImageJ file was saved with, one per channel of a composite.
+	const rangeTags = (littleEndian, ...ranges) => {
+		const head = Buffer.alloc(12 + ranges.length * 16);
+		head.write(littleEndian ? 'JIJIgnar' : 'IJIJrang');
+		head[littleEndian ? 'writeUInt32LE' : 'writeUInt32BE'](1, 8);
+		ranges.flat().forEach((value, i) => head[littleEndian ? 'writeDoubleLE' : 'writeDoubleBE'](value, 12 + i * 8));
+		return [{ tag: 50838, name: '', group: '', value: `12, ${ranges.length * 16}` }, { tag: 50839, name: '', group: '', value: [...head].join(', ') }];
+	};
+	const saved = 'ImageJ=1.54f\nmin=100.0\nmax=2500.5\n';
+	assert.deepEqual(parseImageJRanges(saved), [{ min: 100, max: 2500.5 }]);
+	for (const littleEndian of [true, false]) {
+		assert.deepEqual(parseImageJRanges(saved, rangeTags(littleEndian, [1, 9], [-2.5, 7], [4, 4])), [{ min: 1, max: 9 }, { min: -2.5, max: 7 }, null]);
+	}
+	for (const none of ['', 'min=1\nmax=5', 'ImageJ=1.54f\n', 'ImageJ=1.54f\nmin=0.0\nmax=0.0\n', 'ImageJ=1.54f\nmin=5\nmax=1\n', 'ImageJ=1.54f\nmin=NaN\nmax=3\n']) {
+		assert.deepEqual(parseImageJRanges(none), [], none);
+	}
 	assert.deepEqual(parseImageJLabels([{ tag: 50838, name: '', group: '', value: '4, 8' }, { tag: 50839, name: '', group: '', value: '1, 2, 3, 4' }]), [], 'wrong magic');
 	const truncated = imageJTags(['DAPI', 'CD44'], true);
 	truncated[1].value = truncated[1].value.split(', ').slice(0, 36).join(', ');

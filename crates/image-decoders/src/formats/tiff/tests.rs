@@ -338,6 +338,44 @@ fn old_style_jpeg_pages_match_their_jpeg() {
     }
 }
 
+/// The tags say RGB, but each tile is a JFIF file, which holds `YCbCr`.
+#[test]
+fn jpeg_that_states_ycc_overrides_an_rgb_tag() {
+    let samples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-samples/");
+    let file = std::fs::read(format!("{samples}jpeg_ycbcr_tagged_rgb.tif")).unwrap();
+    let decoded = decode_tiff_impl(&file, true, 0).unwrap();
+    assert!(decoded.mislabeled_jpeg);
+    assert_eq!(decoded.photometric_interpretation, 2);
+    let pixel = |x: usize, y: usize| &decoded.data[(y * 96 + x) * 3..][..3];
+    for (x, y) in [(5, 5), (40, 30), (90, 60)] {
+        let encoded = [x * 26 / 10, y * 4, 255 - x * 2];
+        for (&value, wanted) in pixel(x, y).iter().zip(encoded) {
+            assert!(usize::from(value).abs_diff(wanted) < 12, "{x},{y}");
+        }
+    }
+    // Regions and strips see the same.
+    let region = crate::decode_tiff_region(&file, 0, 40, 10, 20, 9).unwrap();
+    assert_eq!(region.data_f32[0], f32::from(pixel(40, 10)[0]));
+    let right = std::fs::read(format!("{samples}jpeg_ycbcr_tiled.tif")).unwrap();
+    assert!(!decode_tiff_impl(&right, false, 0).unwrap().mislabeled_jpeg);
+}
+
+/// A palette page gives its colours and, beside them, the stored indices.
+#[test]
+fn palette_pages_keep_their_indices() {
+    let samples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-samples/");
+    let file = std::fs::read(format!("{samples}palette_classes_nodata.tif")).unwrap();
+    let mut decoded = decode_tiff_impl(&file, true, 0).unwrap();
+    let indices = decoded.take_palette_index();
+    assert_eq!((decoded.channels, indices.len()), (3, 96 * 64));
+    for (at, &index) in indices.iter().enumerate() {
+        assert_eq!(usize::from(index), (at % 96 / 12 + at / 96 / 16) % 7);
+    }
+    let region = crate::decode_tiff_region(&file, 0, 30, 20, 7, 3).unwrap();
+    assert_eq!(region.palette_index.len(), 21);
+    assert_eq!(region.palette_index[8], indices[21 * 96 + 31]);
+}
+
 /// Damage anywhere in an old-style JPEG page is an error, never a crash.
 #[test]
 fn damaged_old_style_jpeg_pages_do_not_crash() {

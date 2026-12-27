@@ -60,6 +60,7 @@ heavy-codecs = [
     "codec-lzma",
     "codec-webp",
     "codec-hdf5",
+    "zarr",
 ]
 codec-jpeg2000 = ["dep:hayro-jpeg2000"]
 codec-jpegxr = ["dep:jpegxr-wasm"]
@@ -72,8 +73,10 @@ codec-webp = ["dep:image-webp"]
 # NetCDF-4, which is HDF5 underneath. About 400 KiB gzipped, so it rides in the
 # codec module; a classic CDF file never loads it.
 codec-hdf5 = ["netcdf", "dep:hdf5-pure", "dep:flate2", "dep:ruzstd"]
+# Zarr folders. They use the chunk filters of HDF5, so they ride along with it.
+zarr = ["codec-hdf5", "npy"]
 
-tiff = ["demosaic", "dep:tiff", "dep:ruzstd", "dep:weezl", "dep:flate2", "dep:zune-inflate", "dep:zune-jpeg", "dep:hayro-ccitt", "dep:png"]
+tiff = ["demosaic", "dep:tiff", "dep:ruzstd", "dep:zrip-decode", "dep:weezl", "dep:flate2", "dep:zune-inflate", "dep:zune-jpeg", "dep:hayro-ccitt", "dep:png"]
 exr = ["dep:exr", "dep:ruzstd", "dep:zune-inflate"]
 png = ["dep:png"]
 hdr = []
@@ -83,7 +86,8 @@ jpegxr = ["codec-jpegxr"]
 # Standalone `.jp2`/`.jpf`/`.jpx`/`.j2k`/`.j2c`/`.jpc` files. As with `jpegxr`,
 # the decoder itself is the heavy `codec-jpeg2000`; this only adds the mapping
 # a bare file needs. Sentinel-2 bands are the reason it exists.
-jpeg2000 = ["codec-jpeg2000"]
+# (`tiff` reads the GeoTIFF inside a GeoJP2 box)
+jpeg2000 = ["codec-jpeg2000", "tiff"]
 # Deliberately NOT in `all-formats`: jxl-rs is large enough that including it
 # would grow the main WebAssembly module by more than a megabyte, which every
 # TIFF open would pay for. `wasm/jxl-decoder` builds this feature on its own.
@@ -93,10 +97,10 @@ sgi = []
 bmp = []
 tga = []
 # The merged image of 8-bit RGB Photoshop documents, in parallel row ranges.
-psd = []
+psd = ["dep:flate2", "dep:zune-inflate"]
 pfm = []
 netpbm = []
-npy = ["dep:flate2", "dep:zune-inflate"]
+npy = ["dep:flate2", "dep:miniz_oxide", "dep:zune-inflate"]
 fits = ["dep:flate2", "dep:zune-inflate"]
 netcdf = []
 # `jpeg` is not optional here: DICOM's JPEG Baseline transfer syntax is decoded
@@ -118,6 +122,8 @@ exr = { version = "1.74", default-features = false, optional = true }
 zune-inflate = { version = "0.2.54", default-features = false, features = ["zlib"], optional = true }
 png = { version = "0.18", default-features = false, optional = true }
 ruzstd = { version = "0.9", optional = true }
+# Two to several times faster than ruzstd, which stays for what it refuses.
+zrip-decode = { version = "0.8", optional = true }
 xz4rust = { version = "0.2.1", default-features = false, features = ["alloc", "bcj", "crc64", "delta", "sha256", "std"], optional = true }
 # WebP in TIFF (compression 50001, and 34927 in old files).
 image-webp = { version = "0.2", default-features = false, optional = true }
@@ -146,6 +152,8 @@ pure_jpegls = { version = "=4.1.0", default-features = false, optional = true }
 pure_jpegli = { version = "=4.1.0", default-features = false, optional = true }
 weezl = { version = "0.1.12", optional = true }
 flate2 = { version = "1.1", optional = true }
+# The one inside flate2, whose own interface cannot copy a decoder's state.
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"], optional = true }
 zune-jpeg = { version = "0.5", optional = true }
 hayro-ccitt = { version = "0.6", default-features = false, optional = true }
 # Pure-Rust HDF5 reader (no libhdf5), for NetCDF-4. `deflate` uses the same

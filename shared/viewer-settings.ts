@@ -1,5 +1,5 @@
+import type { RememberedLayout } from './raw-layout';
 import type { DisplaySettings } from './display-settings';
-import type { Experiments } from './experiments';
 
 export type DebayerAlgorithm = 'nearest' | 'bilinear' | 'malvar';
 export type DebayerView = 'rgb' | 'r' | 'g' | 'b' | 'i' | 'mosaic';
@@ -45,12 +45,20 @@ export interface ImageSettings extends Partial<DisplaySettings> {
   showScaleBar?: boolean;
   /** `tiffVisualizer.scaleBar.anchorToImage`: the scale bar starts at the bottom of the image and a moved bar stays at its place in the image. */
   scaleBarAnchorToImage?: boolean;
+  /** Session-wide letters for the patient's sides at the edges of medical slices, owned by the host; shown unless false. */
+  showPatientSides?: boolean;
   /** Session-wide intensity color bar visibility, owned by the host. */
   showColorBar?: boolean;
   gpuAcceleration?: boolean;
   navigationShortcuts?: Record<string, string[]>;
   /** Wheel zooms about the cursor without a modifier key, and dragging the image pans it. */
   scrollToZoom?: boolean;
+  /** NetCDF maps stored from the south up are drawn with north at the top, and sideways ones upright; false keeps the stored order. */
+  netcdfNorthUp?: boolean;
+  /** Auto mode keeps the display range from one plane of a file or series to the next. */
+  keepPlaneRange?: boolean;
+  /** How files without a header were described before, the newest first. */
+  rawLayouts?: RememberedLayout[];
   /** Fit enlarges images smaller than the view; false keeps them at their natural size. */
   fitUpscale?: boolean;
   channelDefaults?: ChannelDefaults;
@@ -58,10 +66,6 @@ export interface ImageSettings extends Partial<DisplaySettings> {
   cellsAutoOpenPanel?: 'auto' | 'always' | 'never';
   /** `tiffVisualizer.cells.cellIdCol`: other names for the cell id column of cell tables. */
   cellIdCols?: string[];
-  /** Experimental: read rectangles out of large tiled TIFFs. See viewport-tiles.ts. */
-  experimentalRegionDecode?: boolean;
-  /** Design experiments, each off by default; see shared/experiments.ts. */
-  experiments?: Experiments;
   plyVisualizerInstalled?: boolean;
   /** The host can decode HEIC with a tool of its operating system (see system-decode.ts). */
   systemImageDecoder?: boolean;

@@ -5,6 +5,8 @@ import type { LayerInput } from './layer-manager';
 "use strict";
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator, packFloatRgb24, packRgb24 } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
+import { KEPT_RANGE } from './auto-ranges.js';
+import { HeldRange, planeQuantity } from './held-range.js';
 import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
 import { RangedFile, RangeUnavailable, readFileRange, readRange } from './ranged-source.js';
 import { selectedFile } from './selected-file.js';
@@ -265,7 +267,7 @@ export class NpyProcessor {
             const numericDomain = this._lastRaw.numericDomain;
             const isFloat = (numericDomain?.sampleFormat ?? 3) === 3;
             const rgbAs24BitMode = (settings.rgbAs24BitGrayscale ?? false) && channels === 3;
-            const stats = this._cachedStats || this._decodedStats || this._lastStatistics || { min: 0, max: 1 };
+            const stats = this._keptRange() || this._cachedStats || this._decodedStats || this._lastStatistics || { min: 0, max: 1 };
             return ImageRenderer.render(region.data, region.width, region.height, channels, isFloat, stats, settings, {
                 nanColor: this._getNanColor(settings),
                 rgbAs24BitGrayscale: rgbAs24BitMode,
@@ -310,8 +312,25 @@ export class NpyProcessor {
     this._lastRaw = null;
   }
 
+  /** The range kept from plane to plane (`keepPlaneRange`). */
+  heldRange = new HeldRange();
+  private _postedKeptRange = false;
+
+  setAutoRange(label: string): void {
+      if (label !== KEPT_RANGE) { this.heldRange.refit(); }
+  }
+
+  /** The range Auto mode keeps for the shown plane, null when it uses its own. */
+  private _keptRange(): { min: number, max: number } | null {
+      const { selectedIndices, projection } = this.metadata ?? {};
+      if (!selectedIndices) { return null; }
+      const settings = this.settingsManager.settings;
+      return NormalizationHelper.needsStats(settings) && !(settings.rgbAs24BitGrayscale && this._lastRaw?.channels === 3)
+          ? this.heldRange.at(JSON.stringify([selectedIndices, projection]), planeQuantity(this.metadata)) : null;
+  }
+
   get activeImage(): ActiveImage {
-      return { stats: this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this._lastRaw?.numericDomain?.typeMin, raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._lastRaw.exactData ?? this._lastRaw.data }, this._lastRaw?.numericDomain ? { isFloat: this._lastRaw.numericDomain.sampleFormat === 3, typeMax: this._lastRaw.numericDomain.typeMax, sourceNumericType: this._lastRaw.numericDomain.sourceNumericType as LayerInput['sourceNumericType'] } : npyTypeInfo(this._lastRaw?.dtype)),
+      return { stats: this._keptRange() ?? this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this._lastRaw?.numericDomain?.typeMin, raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._lastRaw.exactData ?? this._lastRaw.data }, this._lastRaw?.numericDomain ? { isFloat: this._lastRaw.numericDomain.sampleFormat === 3, typeMax: this._lastRaw.numericDomain.typeMax, sourceNumericType: this._lastRaw.numericDomain.sourceNumericType as LayerInput['sourceNumericType'] } : npyTypeInfo(this._lastRaw?.dtype)),
           ...(typeof this.metadata?.unit === 'string' && this.metadata.unit ? { unit: this.metadata.unit } : {}),
           readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'float' };
   }
@@ -419,8 +438,11 @@ export class NpyProcessor {
         const planeOf = decodeOptions.rawVolume ? (this._rangedFile?.src === src || this._workerCachedSource === src ? null : ciftiScenePlane)
             : decodeOptions.rangedNpy ? npyScenePlane : null;
         const scene = planeOf ? await this._openScene(src, planeOf, loadSignal) : null;
-        const { projection, ...planeOptions } = decodeOptions;
+        const { projection, carryPlane, ...planeOptions } = decodeOptions;
         let parsed = scene ? scene.parsed : await this._decode(src, planeOptions, loadSignal);
+        // The file's axes are known only now, so its own first plane was read before.
+        const carried = scene ? null : carryPlane?.(parsed.metadata);
+        if (carried) { parsed = await this._decode(src, { ...planeOptions, indices: { ...planeOptions.indices, ...carried } }, loadSignal); }
         if (projection && !scene) {
             const indices = parsed.metadata?.selectedIndices || {};
             parsed = await projectPlanes(parsed, projection,
@@ -499,6 +521,18 @@ export class NpyProcessor {
             if (this.vscode && stats) {
                 this.vscode.postMessage({ type: 'stats', value: stats });
             }
+        }
+
+        if (NormalizationHelper.needsStats(settings) && !rgbAs24BitMode) {
+            const kept = this._keptRange();
+            if (kept) {
+                this.vscode?.postMessage({ type: 'stats', value: { ...kept, label: KEPT_RANGE } });
+            } else if (this._postedKeptRange && stats) {
+                this.vscode?.postMessage({ type: 'stats', value: stats });
+            }
+            this._postedKeptRange = !!kept;
+            stats = kept ?? stats;
+            this.heldRange.drawn(stats);
         }
 
         const nanColor = this._getNanColor(settings);
@@ -666,7 +700,7 @@ export class NpyProcessor {
                 samplesPerPixel: channels,
                 bitsPerSample,
                 sampleFormat,
-                ...this.metadata,
+                ...this.metadata, sides: undefined,
                 typeMin: numericDomain?.typeMin, typeMax: numericDomain?.typeMax,
                 floatCarrier: this._lastRaw?.data instanceof Float32Array,
                 formatLabel,

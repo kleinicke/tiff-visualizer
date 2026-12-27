@@ -37,7 +37,7 @@ pub(super) struct FrameSequences {
     pub segments: Option<Nested>,
 }
 
-fn numbers<const N: usize>(text: Option<String>) -> Option<[f64; N]> {
+pub(super) fn numbers<const N: usize>(text: Option<String>) -> Option<[f64; N]> {
     let values: Vec<f64> = text?
         .split('\\')
         .map(|v| v.trim().parse().ok())
@@ -120,7 +120,8 @@ fn read_frames(data: &[u8], sequences: &FrameSequences, little: bool, count: usi
         .collect()
 }
 
-fn orientation(groups: &ItemFields) -> Option<[f64; 6]> {
+/// The directions of a frame's rows and columns.
+pub(super) fn orientation(groups: &ItemFields) -> Option<[f64; 6]> {
     numbers(groups.first_item(0x0020_9116)?.text(0x0020_0037))
 }
 
@@ -131,6 +132,16 @@ fn ranks(values: &[i64]) -> (Vec<usize>, usize) {
     distinct.dedup();
     let rank = |v: &i64| distinct.binary_search(v).unwrap_or(0);
     (values.iter().map(rank).collect(), distinct.len())
+}
+
+/// One frame's entry in the layout: its group, slice and repetition.
+#[allow(clippy::cast_precision_loss)] // frame counts are 32-bit
+pub(super) fn frame_position(group: usize, slice: usize, repeat: usize) -> JsonValue {
+    JsonValue::Arr(
+        [group, slice, repeat]
+            .map(|n| JsonValue::Num(n as f64))
+            .to_vec(),
+    )
 }
 
 /// The frames of a file grouped into named stacks, each with a slice and a
@@ -223,7 +234,6 @@ pub(super) fn frame_layout(
         .unwrap_or_default();
     let names = group_names(&frames, &groups, &segments);
     let text = |s: String| JsonValue::Str(s);
-    let number = |n: usize| JsonValue::Num(n as f64);
     let mut fields = vec![
         (
             "groups".to_string(),
@@ -234,7 +244,7 @@ pub(super) fn frame_layout(
             JsonValue::Arr(
                 cells
                     .iter()
-                    .map(|cell| JsonValue::Arr(cell.iter().map(|&n| number(n)).collect()))
+                    .map(|&[group, slice, repeat]| frame_position(group, slice, repeat))
                     .collect(),
             ),
         ),

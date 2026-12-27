@@ -346,36 +346,10 @@ pub(crate) fn ycc_to_rgb(samples: &mut [u16], precision: u8) {
 /// Adobe segment's transform flag decides, then JFIF, then component ids
 /// 'R', 'G', 'B' mean RGB; anything else is YCbCr.
 pub(crate) fn three_components_are_ycc(data: &[u8]) -> bool {
-    let mut at = 2;
-    let mut jfif = false;
-    while at + 4 <= data.len() {
-        if data[at] != 0xff || data[at + 1] == 0xff || data[at + 1] == 0x00 {
-            at += 1;
-            continue;
-        }
-        let marker = data[at + 1];
-        if (0xd0..=0xd8).contains(&marker) || marker == 0x01 {
-            at += 2;
-            continue;
-        }
-        let Ok(length) = be16(data, at + 2) else {
-            return true;
-        };
-        let body = data
-            .get(at + 4..(at + 2 + length.max(2)).min(data.len()))
-            .unwrap_or(&[]);
-        match marker {
-            0xe0 if body.starts_with(b"JFIF\0") => jfif = true,
-            0xee if body.len() >= 12 && body.starts_with(b"Adobe") => return body[11] != 0,
-            0xc0..=0xc2 if body.len() >= 15 && !jfif => {
-                return !(body[6] == b'R' && body[9] == b'G' && body[12] == b'B');
-            }
-            0xda => return true,
-            _ => {}
-        }
-        at += 2 + length.max(2);
-    }
-    true
+    let found = super::jpeg_markers::color_markers(data);
+    found
+        .adobe
+        .map_or(found.jfif || !found.rgb_ids, |transform| transform != 0)
 }
 
 fn be16(data: &[u8], at: usize) -> Result<usize, DecodeError> {

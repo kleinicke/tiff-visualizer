@@ -4,6 +4,8 @@
      strip; the extension host leaves the variable unset and keeps inset 0. */
   --measure-scale-bar-bottom-inset: 28px;
   --context-menu-bottom-inset: 28px;
+  /* Height of the legal links where they take a line of their own. */
+  --web-legal-line: 0px;
   --web-accent: #a7f36b;
   --web-accent-strong: #c4ff91;
   --web-on-accent: #10200b;
@@ -229,40 +231,44 @@ body.web-app {
   color: var(--vscode-editor-foreground);
 }
 
-.web-image-tab-select,
-.web-image-tab-close {
+.web-image-tab-select {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
+  padding: 2px 2px 2px 8px;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
+  text-align: left;
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.web-image-tab-select {
+.web-image-tab-name {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
-  padding: 7px 8px;
-  text-align: left;
+  padding: 5px 0;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
+/* The × is part of its tab button, not a second control. */
 .web-image-tab-close {
   flex: none;
   width: 25px;
   height: 25px;
-  margin-right: 2px;
-  padding: 0;
   border-radius: 5px;
   font-size: 16px;
-  line-height: 1;
+  line-height: 25px;
+  text-align: center;
 }
 
 .web-image-tab:hover,
 .web-image-tab:focus-within { background: rgba(127, 171, 104, 0.12); }
-.web-image-tab-select:focus-visible,
-.web-image-tab-close:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -2px; }
+.web-image-tab-select:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -2px; }
 .web-image-tab-close:hover { background: rgba(127, 171, 104, 0.18); }
 
 .web-actions {
@@ -306,8 +312,9 @@ body.web-app {
   background: var(--web-panel);
   box-shadow: 0 18px 45px rgba(0, 0, 0, 0.34);
   text-align: left;
-  /* A short window must still reach the last entry. */
-  max-height: calc(100dvh - 96px);
+  /* A short window must still reach the last entry, above the bottom bar. */
+  max-height: calc(100dvh - 124px - var(--web-legal-line));
+  box-sizing: border-box;
   overflow-y: auto;
 }
 
@@ -322,6 +329,21 @@ body.web-app {
   text-align: left;
   text-decoration: none;
 }
+
+/* The More menu in sections, each with a small heading and a line above it. */
+.web-more-heading {
+  margin-top: 5px;
+  padding: 8px 10px 3px;
+  border-top: 1px solid var(--web-border);
+  color: var(--web-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.web-more-heading:first-child { margin-top: 0; padding-top: 3px; border-top: 0; }
+/* Open URL sits in the toolbar, except on a phone with an image open (below). */
+.web-more-menu .web-more-open-url { display: none; }
 
 .web-log-panel {
   position: fixed;
@@ -633,7 +655,7 @@ body.web-app {
 .web-toast-region {
   position: fixed;
   right: 20px;
-  bottom: 54px;
+  bottom: calc(54px + var(--web-legal-line));
   z-index: 10020;
   display: grid;
   gap: 8px;
@@ -642,15 +664,15 @@ body.web-app {
 
 .web-legal-nav {
   position: fixed;
-  right: calc(16px + env(safe-area-inset-right, 0px));
-  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  right: calc(8px + env(safe-area-inset-right, 0px));
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
   z-index: 4100;
   display: flex;
-  gap: 10px;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .web-legal-nav a {
+  padding: 5px 9px;
   color: var(--web-muted);
   text-decoration: none;
 }
@@ -661,11 +683,36 @@ body.web-app {
   text-decoration: underline;
 }
 
-.web-app.web-has-image .web-legal-nav {
-  bottom: calc(37px + env(safe-area-inset-bottom, 0px));
-  /* Beside an image the links sit where the histogram and the other panels
-     open (z-index 1000); above them they were printed across panel text. */
-  z-index: 900;
+/* With an image open the links share the bottom bar with the status controls,
+   which scroll beside them when they do not all fit. */
+.web-app.web-has-image .web-bottom-bar {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 5200;
+  display: flex;
+  border-top: 1px solid var(--web-border);
+  background: var(--web-panel);
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.16);
+  backdrop-filter: blur(16px);
+}
+
+.web-app.web-has-image .web-bottom-bar .web-legal-nav {
+  position: static;
+  flex: none;
+  align-items: center;
+  padding-left: calc(6px + env(safe-area-inset-left, 0px));
+}
+
+.web-bottom-bar .web-status-bar {
+  position: static;
+  flex: 1 1 auto;
+  min-width: 0;
+  border-top: 0;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
 }
 
 /* iOS may ignore programmatic clicks on file inputs removed from rendering. */
@@ -691,12 +738,12 @@ body.web-app {
 
 .web-app.web-has-image {
   min-height: 100%;
-  padding: 58px 0 34px;
+  padding: 58px 0 calc(34px + var(--web-legal-line));
 }
 
 .web-app.web-has-image > canvas.scale-to-fit,
 .web-app.web-has-image > img.scale-to-fit {
-  max-height: calc(100vh - 98px) !important;
+  max-height: calc(100vh - 98px - var(--web-legal-line)) !important;
 }
 
 .web-app.web-has-image > canvas:not(.scale-to-fit),
@@ -713,6 +760,8 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 
 .web-app .tiff-page-overlay,
 .web-app .dataset-overlay { top: 58px; }
+.web-app .layered-preview-overlay { top: 58px; }
+.web-app:has(.layered-preview-overlay:not([hidden])) .dataset-overlay { top: 94px; }
 
 .web-status-bar {
   position: fixed;
@@ -761,7 +810,7 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 .web-control-popover {
   position: fixed;
   right: 12px;
-  bottom: 36px;
+  bottom: calc(36px + var(--web-legal-line));
   z-index: 5300;
   width: min(390px, calc(100vw - 24px));
   max-height: min(600px, calc(100vh - 120px));
@@ -817,6 +866,20 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
   .web-image-tabs-shell { align-self: stretch; }
   .web-empty-state { padding-top: 90px; }
   .web-status-bar { justify-content: flex-start; }
+
+  /* The controls need the whole width: the legal links get a line above. */
+  html:not(.jetbrains-host, .web-compare-pane) {
+    --web-legal-line: 27px;
+    --measure-scale-bar-bottom-inset: 55px;
+    --context-menu-bottom-inset: 55px;
+  }
+  .web-app.web-has-image .web-bottom-bar { flex-direction: column; }
+  .web-app.web-has-image .web-bottom-bar .web-legal-nav {
+    justify-content: center;
+    height: 27px;
+    box-sizing: border-box;
+    padding: 0;
+  }
 }
 
 @media (max-width: 520px) {
@@ -834,17 +897,20 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
   .web-empty-state { padding-inline: 22px; }
   .web-drop-zone { width: 100%; min-height: 55vh; padding: 28px 18px; }
   .web-log-panel { top: 58px; bottom: 8px; }
+  /* With an image open, Open URL moves into More so the image keeps the room. */
+  .web-app.web-has-image .web-actions [data-web-action="open-url"] { display: none; }
+  .web-app.web-has-image .web-more-menu .web-more-open-url { display: block; }
 }
 
 /* Where the start page has to scroll, its links get a strip of their own
    instead of being printed across the examples scrolling underneath. */
-@media (max-width: 520px), (max-height: 620px) {
+@media (max-width: 1040px), (max-height: 620px) {
   .web-app:not(.web-has-image) .web-legal-nav {
     left: 0;
     right: 0;
     bottom: 0;
-    justify-content: flex-end;
-    padding: 8px calc(16px + env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px));
+    justify-content: center;
+    padding: 4px 16px calc(4px + env(safe-area-inset-bottom, 0px));
     background: var(--web-bg);
   }
 }
@@ -876,11 +942,11 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 /* Keep shared viewer panels clear of the browser's fixed toolbar/status strip. */
 .web-app :is(.metadata-panel, .channels-panel, .layers-panel, .measure-panel) {
   top: var(--web-toolbar-bottom, 88px);
-  max-height: calc(100dvh - var(--web-toolbar-bottom, 88px) - 40px);
+  max-height: calc(100dvh - var(--web-toolbar-bottom, 88px) - 40px - var(--web-legal-line));
   max-width: calc(100vw - 40px);
 }
 .web-app :is(.histogram-overlay, .debayer-panel) {
-  bottom: 40px;
+  bottom: calc(40px + var(--web-legal-line));
   max-width: calc(100vw - 40px);
 }
 
@@ -949,8 +1015,7 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
   outline-offset: 2px;
 }
 .web-status-bar button:focus-visible,
-.web-image-tab-select:focus-visible,
-.web-image-tab-close:focus-visible {
+.web-image-tab-select:focus-visible {
   outline: 2px solid var(--vscode-focusBorder);
   outline-offset: -2px;
 }
@@ -979,63 +1044,8 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 .web-zoom-steps { display: flex; gap: 8px; }
 .web-zoom-steps button { flex: 1; }
 
-/* Design experiments (shared/experiments.ts). Nothing below applies while
-   every switch is off, except the Experiments dialog itself. */
-.web-more-menu [data-experiment-only][hidden] { display: none; }
-.web-more-menu .web-more-compact-url { display: none; }
-.web-more-menu kbd { float: right; opacity: 0.6; font: inherit; }
-.web-more-heading {
-  padding: 8px 10px 3px;
-  color: var(--web-muted);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-.web-more-heading:first-child { padding-top: 3px; }
-@media (max-width: 520px) {
-  :root[data-experiment-compact-phone-toolbar] .web-app.web-has-image .web-actions [data-web-action="open-url"] { display: none; }
-  :root[data-experiment-compact-phone-toolbar] .web-app.web-has-image .web-more-menu .web-more-compact-url { display: block; }
-}
-.web-image-tab-with-close { display: flex; align-items: center; gap: 4px; padding-right: 4px; }
-.web-image-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.web-image-tab-close-mark {
-  flex: none;
-  width: 21px;
-  border-radius: 5px;
-  font-size: 16px;
-  line-height: 21px;
-  text-align: center;
-}
-.web-image-tab-close-mark:hover { background: rgba(127, 171, 104, 0.18); }
-.web-experiments-dialog {
-  width: min(560px, calc(100vw - 32px));
-  max-height: calc(100vh - 64px);
-  padding: 18px;
-  border: 1px solid var(--web-border);
-  border-radius: 12px;
-  background: var(--vscode-editor-background);
-  color: var(--vscode-editor-foreground);
-  font: inherit;
-}
-.web-experiments-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
-.web-experiments-dialog > p { margin: 6px 0 12px; color: var(--web-muted); font-size: 12px; }
-.web-experiments-list { display: grid; gap: 4px; }
-.web-experiments-list label { display: flex; gap: 10px; align-items: flex-start; padding: 7px 6px; border-radius: 7px; cursor: pointer; }
-.web-experiments-list label:hover { background: rgba(127, 171, 104, 0.1); }
-.web-experiments-list input { margin-top: 3px; }
-.web-experiments-list span { display: grid; gap: 2px; }
-.web-experiments-list small { color: var(--web-muted); line-height: 1.4; }
-.web-experiments-dialog > button {
-  margin-top: 12px;
-  float: right;
-  padding: 7px 16px;
-  border: 0;
-  border-radius: 8px;
-  background: var(--vscode-button-background);
-  color: var(--vscode-button-foreground);
-  font: inherit;
-  font-weight: 700;
-  cursor: pointer;
-}
-:root[data-experiment-grouped-more-menu] .web-more-menu { max-height: calc(100vh - var(--web-toolbar-bottom, 80px) - 12px); overflow-y: auto; }
+/* Export popover: each format says what it keeps. */
+.web-export-choices .web-radio > span { display: grid; gap: 2px; }
+.web-export-choices .web-export-summary { font-size: 12px; }
+.web-export-choices small { color: var(--web-muted); font-size: 11px; line-height: 1.45; }
+.web-export-choices .web-radio:has(input:disabled) { opacity: 0.55; }

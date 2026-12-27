@@ -10,6 +10,8 @@ interface SampleFormatInfo {
 	sampleFormat?: number;
 	typeMin?: number;
 	typeMax?: number;
+	/** White of gamma mode where a camera fills only part of the sample type. */
+	gammaMax?: number;
 }
 
 /** Use decoder bounds when present. Other formats report TIFF sample codes. */
@@ -27,6 +29,9 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 	private _imageRealMin: number | undefined;
 	private _imageRealMax: number | undefined;
 
+	/** Names a displayed range that is not the image's minimum and maximum. */
+	private _rangeLabel: string | undefined;
+
 	private _normMin: number | undefined;
 	private _normMax: number | undefined;
 	private _rgbAs24BitMode: boolean = false;
@@ -34,6 +39,7 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 	private _sampleFormat: number | undefined;
 	private _typeMin: number | undefined;
 	private _typeMax: number | undefined;
+	private _gammaMax: number | undefined;
 
 	constructor() {
 		super(
@@ -81,10 +87,12 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 			}
 		}
 
+		if (autoNormalize && this._rangeLabel) { text = text.replace('Auto-Norm', this._rangeLabel); }
+
 		// Build tooltip with image range and normalization information
 		let tooltip = '';
 		if (this._imageRealMin !== undefined && this._imageRealMax !== undefined) {
-			tooltip = `Image Range: ${formatRange(this._imageRealMin, this._imageRealMax)}\n`;
+			tooltip = `${this._rangeLabel ? `Display range (${this._rangeLabel})` : 'Image Range'}: ${formatRange(this._imageRealMin, this._imageRealMax)}\n`;
 		}
 
 		// Add normalization range to tooltip
@@ -97,7 +105,7 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 			} else if (isFloat) {
 				tooltip += `Normalization: ${formatRange(typeMinValue, typeMaxValue)}\n`;
 			} else {
-				tooltip += `Normalization: [${typeMinValue}, ${typeMaxValue}]\n`;
+				tooltip += `Normalization: [${typeMinValue}, ${this._gammaMax ?? typeMaxValue}]\n`;
 			}
 		} else if (!autoNormalize && this._normMin !== undefined && this._normMax !== undefined) {
 			// For manual mode, show the normalization range in tooltip as well
@@ -117,7 +125,16 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 		this.entry.tooltip = tooltip;
 	}
 
-	public updateImageStats(min: number, max: number) {
+	/** The label of the range Auto mode shows, when it is not the minimum and maximum. */
+	public get rangeLabel(): string | undefined { return this._rangeLabel; }
+
+	/** The range Auto mode shows the image with. */
+	public get shownRange(): { min?: number; max?: number; label?: string } {
+		return { min: this._imageRealMin, max: this._imageRealMax, label: this._rangeLabel };
+	}
+
+	public updateImageStats(min: number, max: number, label?: string) {
+		this._rangeLabel = label;
 		this._imageRealMin = min;
 		this._imageRealMax = max;
 	}
@@ -135,10 +152,11 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 		this._normalizedFloatMode = enabled;
 	}
 
-	public updateFormatInfo(formatInfo: { bitsPerSample: number, sampleFormat: number, typeMin?: number, typeMax?: number }) {
+	public updateFormatInfo(formatInfo: { bitsPerSample: number, sampleFormat: number, typeMin?: number, typeMax?: number, gammaMax?: number }) {
 		const bounds = sampleBounds(formatInfo);
 		this._sampleFormat = formatInfo.sampleFormat;
 		this._typeMin = bounds.min;
 		this._typeMax = bounds.max;
+		this._gammaMax = formatInfo.gammaMax;
 	}
 }

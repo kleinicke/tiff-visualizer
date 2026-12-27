@@ -1,5 +1,3 @@
-import { experimentOn } from '../media/modules/experiment-flag.js';
-
 /**
  * Keep a corner panel out from under other floating panels.
  *
@@ -10,9 +8,8 @@ import { experimentOn } from '../media/modules/experiment-flag.js';
  * the two would overlap, and back when they no longer do. A panel the user has
  * dragged (an inline `left`) is left where they put it.
  *
- * With the design experiment `panelTiling` on, the panel also stops above the
- * panel named by `below` (the Histogram) instead of lying over it, wherever
- * either of them has been dragged. Its height follows every change: content
+ * The panel also stops above the panel named by `below` (the Histogram)
+ * instead of lying over it, wherever either of them has been dragged. Its height follows every change: content
  * (sections opened or closed, filtering), either panel being shown, hidden,
  * resized or dragged, and the window being resized. The panel's body keeps
  * scrolling, so nothing becomes unreachable.
@@ -89,7 +86,7 @@ export function clearOfOverlay(node: HTMLElement, options: Options) {
     frame = 0;
     track();
     const dragged = !!node.style.left;
-    const tiling = !!belowSelector && experimentOn('panelTiling');
+    const tiling = !!belowSelector;
     // Dragged: the user chose the position, and only tiling may limit it.
     if (dragged && !tiling) return;
     if (!shown(node)) { if (!dragged) write('', ''); return; }
@@ -107,7 +104,7 @@ export function clearOfOverlay(node: HTMLElement, options: Options) {
       }
     }
 
-    // Above the lower panel (design experiment `panelTiling`).
+    // Above the lower panel.
     if (tiling && shown(lower)) {
       const panel = node.getBoundingClientRect();
       const panelTop = top ? parseFloat(top) : panel.top;
@@ -129,9 +126,6 @@ export function clearOfOverlay(node: HTMLElement, options: Options) {
   // The other panels may mount after this one; body's direct children say when.
   const mounts = new MutationObserver(() => schedule());
   mounts.observe(document.body, { childList: true });
-  // The experiment switches live on <html> as data attributes.
-  const switches = new MutationObserver(() => schedule());
-  switches.observe(document.documentElement, { attributes: true });
   // The panel's own size: content opened, closed or filtered, or shown. A
   // limited panel does not grow with its content, which then scrolls.
   resize.observe(node);
@@ -158,7 +152,6 @@ export function clearOfOverlay(node: HTMLElement, options: Options) {
       resize.disconnect();
       attributes.disconnect();
       mounts.disconnect();
-      switches.disconnect();
       own.disconnect();
       node.removeEventListener('toggle', schedule, true);
       removeEventListener('resize', schedule);

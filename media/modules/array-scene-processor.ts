@@ -201,7 +201,8 @@ export abstract class ArraySceneProcessor extends ScientificArrayProcessor {
 			const region = await this._decodeLevelRegion(levelIndex, rect, signal);
 			if (!region || signal?.aborted) { return null; }
 			const settings = this.settingsManager.settings;
-			const stats = this._cachedStats || this._decodedStats || this._lastStatistics || undefined;
+			const suggested = NormalizationHelper.needsStats(settings) ? this._suggestedRange()?.range : undefined;
+			const stats = suggested || this._cachedStats || this._decodedStats || this._lastStatistics || undefined;
 			return ImageRenderer.render(
 				region.data, region.width, region.height, region.channels, true,
 				NormalizationHelper.needsStats(settings) && stats ? stats : (stats || { min: 0, max: 1 }),

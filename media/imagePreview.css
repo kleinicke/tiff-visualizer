@@ -459,6 +459,8 @@ body img {
 }
 
 .layered-preview-overlay[hidden] { display: none; }
+/* The channel control of a document sits below its preview bar. */
+body:has(.layered-preview-overlay:not([hidden])) .dataset-overlay { top: 48px; }
 
 .layered-preview-overlay button {
 	border: 0;
@@ -865,6 +867,36 @@ body img {
 .vscode-light .image-collection-overlay .toggle-hint {
 	color: var(--vscode-descriptionForeground, #666666);
 }
+
+/* Says that a nearly black or white picture is not empty. */
+.range-hint {
+	position: fixed;
+	top: calc(var(--web-toolbar-bottom, 8px) + 8px);
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 900;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	box-sizing: border-box;
+	width: max-content;
+	max-width: calc(100vw - 24px);
+	padding: 6px 6px 6px 14px;
+	border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #3c3c3c));
+	border-radius: 6px;
+	background: var(--vscode-editorWidget-background, #252526);
+	color: var(--vscode-editorWidget-foreground, #cccccc);
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
+	font-family: var(--vscode-font-family, system-ui, sans-serif);
+	font-size: 13px;
+	font-variant-numeric: tabular-nums;
+}
+
+.range-hint button { flex: none; border: 0; border-radius: 4px; font: inherit; cursor: pointer; }
+.range-hint-fit { padding: 4px 12px; background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #ffffff); }
+.range-hint-fit:hover { background: var(--vscode-button-hoverBackground, #1177bb); }
+.range-hint-close { width: 24px; height: 24px; background: transparent; color: inherit; font-size: 18px; line-height: 1; }
+.range-hint-close:hover { background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.25)); }
 
 /* Histogram Overlay */
 .histogram-overlay {
@@ -2234,6 +2266,58 @@ body img {
 	--scale-bar-reserved-height: 72px;
 }
 
+/* Notes stored in a DICOM file (image-notes.ts), right above the image. */
+.image-notes-overlay {
+	position: fixed;
+	z-index: 4;
+	pointer-events: none;
+}
+
+.image-notes-overlay[hidden] {
+	display: none;
+}
+
+.image-notes-overlay canvas {
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+
+/* Which side of the patient lies at each edge (patient-sides.ts). */
+.patient-sides-overlay {
+	position: fixed;
+	z-index: 5;
+	pointer-events: none;
+	font: 600 15px/1 var(--vscode-font-family, system-ui, sans-serif);
+	color: #fff;
+	text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 4px #000;
+}
+
+.patient-sides-overlay[hidden] {
+	display: none;
+}
+
+.patient-sides-overlay span {
+	position: absolute;
+}
+
+.patient-sides-overlay [data-edge='left'],
+.patient-sides-overlay [data-edge='right'] {
+	top: 50%;
+	transform: translateY(-50%);
+}
+
+.patient-sides-overlay [data-edge='top'],
+.patient-sides-overlay [data-edge='bottom'] {
+	left: 50%;
+	transform: translateX(-50%);
+}
+
+.patient-sides-overlay [data-edge='left'] { left: 0; }
+.patient-sides-overlay [data-edge='right'] { right: 0; }
+.patient-sides-overlay [data-edge='top'] { top: 0; }
+.patient-sides-overlay [data-edge='bottom'] { bottom: 0; }
+
 /* The intensity color bar beside the image (color-bar.ts): above the measurement
    overlay so it can be dragged, below the panels. */
 .color-bar-overlay {
@@ -2583,6 +2667,18 @@ body img {
 .measure-roi-row.selected .measure-roi-kind {
 	color: inherit;
 	opacity: 0.8;
+}
+
+.measure-stored-layer {
+	cursor: default;
+}
+
+.measure-stored-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .measure-roi-remove {
@@ -3696,8 +3792,8 @@ body img {
 	cursor: pointer;
 }
 
-/* Design experiments (shared/experiments.ts, media/modules/experiments-view.ts). */
-.experiment-visually-hidden {
+/* Read by screen readers, not shown (media/modules/page-landmarks.ts). */
+.visually-hidden {
 	position: absolute;
 	width: 1px;
 	height: 1px;

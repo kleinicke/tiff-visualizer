@@ -120,10 +120,11 @@ Lab for modes that normally do not, and the Erase, Merge and Split modes are
 badged **approximated**. Picking another blend mode in the Layers view returns
 the layer to the usual mixing of stored values.
 
-GIMP images in 16-bit, 32-bit, half-float, float or double precision, linear
-or not, open too, as do Krita layers in 16-bit integer and half or full float
-RGBA and grayscale. Their layers are shown and composited as 8-bit sRGB and are
-badged approximated, since the original samples are not kept.
+GIMP images of 16-bit whole numbers keep their samples. The other precisions of
+GIMP (32-bit, half-float, float and double, linear or not) are shown and
+composited as 16-bit sRGB, without values above white. Krita layers in 16-bit
+integer keep their samples, and those in half or full float are shown as 8-bit
+sRGB. Converted layers are badged approximated.
 
 If you are checking whether a composite matches what Photoshop shows, read the
 badges first. Broader layer reconstruction is tracked in the

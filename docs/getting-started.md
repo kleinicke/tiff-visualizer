@@ -32,7 +32,9 @@ the filename and browser-native fallback remain in effect.
 
 TIFF stays at its original URL and is read in ranges so large tiled files can
 stream only the required blocks. Other formats are fetched into the extension's
-own storage. Nothing is written into your workspace.
+own storage. Nothing is written into your workspace. These copies are deleted
+after 30 days, and the oldest earlier when they exceed 1 GB together. **Clear
+Downloaded Images…** deletes them at once. Files open in a tab are kept.
 
 The same works in the [browser version](https://images.f-kleinicke.de): paste a
 link into the box on the start screen, or append `?url=<link>` to the address,
@@ -79,14 +81,17 @@ rather than being blurred by interpolation.
 
 ## Keyboard shortcuts
 
-These are active when a Scientific Image Visualizer tab has focus:
+These are active when a Scientific Image Visualizer tab has focus. The single
+letters work the same in VS Code, on the website and in JetBrains, on any
+keyboard layout:
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl`/`Cmd` + `H` | Toggle histogram |
-| `Ctrl`/`Cmd` + `M` | Toggle metadata panel |
-| `Ctrl`/`Cmd` + `Shift` + `M` | Toggle measure panel |
-| `Ctrl`/`Cmd` + `Shift` + `I` | Copy image information to clipboard |
+| `G` | Toggle histogram (VS Code also: `Ctrl`/`Cmd` + `H`) |
+| `I` | Toggle metadata panel (VS Code also: `Ctrl`/`Cmd` + `M`) |
+| `A` | Toggle measure panel (VS Code also: `Ctrl`/`Cmd` + `Shift` + `M`) |
+| `Ctrl`/`Cmd` + `Shift` + `I` | Copy image information to clipboard (VS Code) |
+| `?` | List every shortcut |
 | `←` / `→` | Step through the dataset, collection, or TIFF pages (see below) |
 | `[` / `]` or `PageUp` / `PageDown` | Previous / next page of a multi-page TIFF, or CZI channel |
 

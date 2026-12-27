@@ -1,3 +1,4 @@
+import type { RememberedLayout } from './raw-layout';
 import type { DatasetManifest, DicomFrameLayout, ViewerDatasetPlane } from './dataset';
 import type { ImageSettings } from './viewer-settings';
 
@@ -21,6 +22,8 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   requestRobustRange: Empty;
   /** PNG bytes for a `systemDecodeRequest`, or why there are none; consumed by system-decode.ts. */
   systemDecodeResult: { id: string; bytes?: Uint8Array; error?: string };
+  /** The answer to `readZarrDocuments`: the text of each metadata file by path, or why there is none; consumed by zarr-files.ts. */
+  zarrDocuments: { resource: string; documents?: Record<string, string>; error?: string };
   /** The server's answer to a `remoteRangeRequest`, or why there is none; consumed by host-range.ts. */
   remoteRangeResult: { id: string; status?: number; statusText?: string; contentRange?: string; retryAfter?: string; bytes?: Uint8Array; error?: string };
   clearImage: Empty; setScale: { scale: number | string };
@@ -31,6 +34,8 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   'start-comparison': { peerUri: string }; showContextMenu: { x?: number; y?: number };
   pastePosition: { state?: CopiedPosition | null };
   updateSettings: { settings: ImageSettings; reason?: string; isInitialRender?: boolean };
+  /** Picks one of `autoRanges` (media/modules/auto-ranges.ts) for the shown image. */
+  setAutoRange: { label: string };
   updateLoadStartTime: { timestamp: number }; updateImageCollectionOverlay: { data: CollectionState };
   setDataset: { manifest: DatasetManifest<ViewerDatasetPlane> | null; seriesIndex?: number; coordinates?: Record<string, number> };
   getComparisonState: Empty;
@@ -42,6 +47,8 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
     sourceETag?: string;
     sourceHeader?: Uint8Array;
     rangedNpy?: boolean;
+    /** What `rawLayoutsChanged` told the host, perhaps from another page. */
+    rawLayouts?: RememberedLayout[];
     npyStats?: { float: boolean; uint: boolean };
     /** Known before decoding when the header determines the display format. */
     initialDisplay?: Pick<ImageSettings, 'normalization' | 'gamma' | 'brightness' | 'rgbAs24BitGrayscale' | 'scale24BitFactor' | 'normalizedFloatMode' | 'displayColormap'>;
@@ -50,7 +57,7 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   /** The collection's next image, pushed on request once the current one has loaded. */
   prefetchSource: { uri: string; token: string; size: number; mtime: number };
   switchToDatasetPlane: { uri: string; resourceUri: string; formatHint?: string; seriesIndex?: number; coordinates?: Record<string, number>; pageIndex?: number; frameIndex?: number };
-  toggleHistogram: Empty; toggleMetadata: Empty; toggleScaleBar: { shown?: boolean }; toggleColorBar: { shown: boolean }; toggleChannels: Empty; toggleCells: Empty; toggleMeasure: Empty;
+  toggleHistogram: Empty; toggleMetadata: Empty; toggleScaleBar: { shown?: boolean }; toggleColorBar: { shown: boolean }; toggleOrientationLetters: { shown: boolean }; toggleChannels: Empty; toggleCells: Empty; toggleMeasure: Empty;
   cellSource: { requestId: number; spec?: unknown; error?: string; cancelled?: boolean };
   configuredCellSources: { resource: string; specs: unknown[] };
   measureHint: { text: string }; measureImportResult: { kind: 'imagej' | 'sidecar'; bytes: number[]; fileName?: string; automatic?: boolean };
@@ -87,7 +94,13 @@ export type ViewerToHostMessage = MessageMap<{
   size: { value: string }; zoom: { value: number | string }; pixelFocus: { value: string }; pixelBlur: Empty;
   /** The range without the few lowest and highest samples; null when there is none. */
   robustRange: { value: { min: number; max: number } | null };
-  stats: { value: { min: number; max: number } }; 'refresh-status': Empty;
+  /**
+   * A range the user set on the image itself; `final` is false while a drag
+   * still moves. Null switches to `mode`, or without one to the format's own.
+   */
+  displayRange: { value: { min: number; max: number } | null; mode?: 'auto' | 'gamma'; final: boolean };
+  /** `label` names a range other than the image's minimum and maximum. */
+  stats: { value: { min: number; max: number; label?: string } }; 'refresh-status': Empty;
   executeCommand: { command: string }; toggleImage: Empty; toggleImageReverse: Empty;
   jumpToCollectionIndex: { index: number }; removeFromCollection: Empty;
   registerDicomFrames: { frames: number; frameLabels?: string[]; frameLayout?: DicomFrameLayout };
@@ -95,6 +108,10 @@ export type ViewerToHostMessage = MessageMap<{
   navigateDataset: { seriesIndex: number; coordinates: Record<string, number> };
   resolveLayerUris: { resourceUris: string[] };
   'show-error': { message: string }; showMessage: { message: string; level?: 'info' | 'warning' | 'error' };
+  /** How files without a header were described, for the host to keep; the newest first. */
+  rawLayoutsChanged: { layouts: RememberedLayout[] };
+  /** Ask for the metadata documents of the Zarr folder shown as `resource`. */
+  readZarrDocuments: { resource: string };
   positionCopied: { state: CopiedPosition }; layerModeChanged: { active: boolean };
   didGetLayerExportCompatibility: { options: { format: string; colorBar?: boolean; compatible: boolean; label?: string; description?: string; detail?: string }[] };
   didExportLayerDocument: { format?: string; payload?: string; error?: string; warnings?: string[] };

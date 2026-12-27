@@ -132,6 +132,11 @@ pub struct TiffResult {
     // report the exact value. Integer samples move here from `data` in
     // `take_data_as_f32`; float64 samples are kept by the decoder.
     exact: Vec<u8>,
+    // The index of every pixel of a palette page, one byte each or two
+    // little-endian ones. `data` holds their colours.
+    palette_index: Vec<u8>,
+    // The tags call the JPEG data RGB, but it states that it is YCbCr.
+    mislabeled_jpeg: bool,
     // How much of a damaged page could be read; `None` for a sound one.
     incomplete: Option<formats::tiff::partial::Incomplete>,
     // Computed statistics
@@ -232,6 +237,7 @@ pub struct PngResult {
     bit_depth: u32,
     color_type: u32,
     data_u16: Vec<u16>,
+    rows_present: u32,
     timing_read_info_ms: f64,
     timing_decode_ms: f64,
     timing_convert_ms: f64,
@@ -1079,6 +1085,11 @@ impl HdrResult {
 }
 
 impl PngResult {
+    /// Rows the file holds; the others are 0.
+    pub fn rows_present(&self) -> u32 {
+        self.rows_present
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }
@@ -1221,6 +1232,19 @@ impl ExrResult {
 }
 
 impl TiffResult {
+    /// Move out the index of every pixel of a palette page: one byte each, or
+    /// two little-endian ones. Empty for other pages.
+    pub fn take_palette_index(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.palette_index)
+    }
+
+    /// Whether the tags call the page's JPEG data RGB while the data states
+    /// that it is `YCbCr`, which it was then decoded as.
+    #[must_use]
+    pub fn mislabeled_jpeg(&self) -> bool {
+        self.mislabeled_jpeg
+    }
+
     /// How much of a damaged or cut page was read, as the JSON that every
     /// format reports it in; empty for a sound page. The rest is NaN or 0 and
     /// does not count for `min_value` and `max_value`.
@@ -1704,6 +1728,8 @@ fn tiff_preview_shell(data: &[u8], source: &PreviewSource) -> Result<TiffResult,
         data: Vec::new(),
         data_f32: Vec::new(),
         exact: Vec::new(),
+        palette_index: Vec::new(),
+        mislabeled_jpeg: meta.mislabeled_jpeg,
         incomplete: None,
         min_value: f64::INFINITY,
         max_value: f64::NEG_INFINITY,
@@ -1892,7 +1918,8 @@ pub fn decode_tiff_preview(data: &[u8]) -> Result<TiffResult, DecodeError> {
             .into_iter()
             .flat_map(|v| (v as u16).to_le_bytes())
             .collect();
-        result.data = formats::tiff::region::palette_colors(indices, &plan).0;
+        (result.data, _, result.palette_index) =
+            formats::tiff::region::palette_colors(indices, &plan);
         let (low, high) = raw_range_u8(&result.data);
         result.min_value = low;
         result.max_value = high;
@@ -2302,7 +2329,8 @@ pub fn decode_exr_planar_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
 
 #[cfg(feature = "png")]
 pub use formats::png::{
-    decode_png16_bands, decode_png8_bands, decode_png_low, LowBitPng, Png16Shape, PngRgba8,
+    decode_png16_bands, decode_png8_bands, decode_png_index, decode_png_low, LowBitPng, Png16Shape,
+    PngRgba8,
 };
 
 /// A PNG as 8-bit RGBA, identical to UPNG's `toRGBA8` for every PNG it
@@ -2392,21 +2420,48 @@ pub fn hdr_exponent_scales() -> [f32; 256] {
 
 #[cfg(feature = "psd")]
 pub use formats::psd::{PsdBytes, PsdComposite, PsdCompositePlan, PsdRowLayout};
+#[cfg(feature = "psd")]
+pub use formats::psd_channels::{PsdChannel, PsdChannelList};
 
-/// Where each row of an 8-bit RGB or grayscale Photoshop composite starts, for decoding
+/// The names of the channels stored in a PSD/PSB's merged image: the colour
+/// mode's, then saved selections and spot plates.
+///
+/// # Errors
+///
+/// Not a PSD/PSB, a bitmap document, or truncated.
+#[cfg(feature = "psd")]
+pub fn psd_channels<S: PsdBytes + ?Sized>(data: &S) -> Result<PsdChannelList, DecodeError> {
+    formats::psd_channels::psd_channels(data)
+}
+
+/// One stored channel of a PSD/PSB's merged image.
+///
+/// # Errors
+///
+/// No such channel, an unknown compression, or damaged rows.
+#[cfg(feature = "psd")]
+pub fn decode_psd_channel<S: PsdBytes + ?Sized>(
+    data: &S,
+    index: u32,
+) -> Result<PsdChannel, DecodeError> {
+    formats::psd_channels::decode_psd_channel(data, index as usize)
+}
+
+/// Where each row of an RGB or grayscale Photoshop composite starts, for decoding
 /// row ranges in parallel with `decode_psd_composite_rows`. Only the header,
 /// section lengths and row-length table are read from `data`.
 ///
 /// # Errors
 ///
-/// Not an 8-bit RGB or grayscale PSD/PSB with a raw or `PackBits` composite,
-/// or truncated.
+/// Not an RGB or grayscale PSD/PSB with a raw or `PackBits` composite, or
+/// truncated.
 #[cfg(feature = "psd")]
 pub fn psd_composite_plan<S: PsdBytes + ?Sized>(data: &S) -> Result<PsdCompositePlan, DecodeError> {
     formats::psd::psd_composite_plan(data)
 }
 
-/// Decode `rows` composite rows to RGBA, byte for byte what ag-psd produces.
+/// Decode `rows` composite rows to RGBA, byte for byte what ag-psd produces
+/// (16 and 32-bit samples little-endian).
 /// `blob` holds the rows of each planned channel in turn, `counts` their
 /// lengths in the same order.
 ///
@@ -2421,6 +2476,23 @@ pub fn decode_psd_composite_rows(
     layout: &PsdRowLayout,
 ) -> Result<Vec<u8>, DecodeError> {
     formats::psd::decode_psd_composite_rows(blob, counts, rows as usize, layout)
+}
+
+/// Decode a Photoshop layer whose channels are ZIP streams, `lengths` bytes
+/// each in `blob`, to RGBA, byte for byte what ag-psd produces.
+///
+/// # Errors
+///
+/// A stream that is damaged or does not hold exactly the layer's samples.
+#[cfg(feature = "psd")]
+pub fn decode_psd_zip_layer(
+    blob: &[u8],
+    lengths: &[u32],
+    rows: u32,
+    layout: &PsdRowLayout,
+    predicted: bool,
+) -> Result<Vec<u8>, DecodeError> {
+    formats::psd_deep::decode_zip_layer(blob, lengths, rows as usize, layout, predicted)
 }
 
 /// The whole composite of an 8-bit PSD/PSB as RGBA (width, height, bytes),
@@ -3163,8 +3235,23 @@ impl SdtViews {
 /// Where the HEVC data of a HEIC photo is and how to put its tiles together,
 /// as JSON. The pixels are decoded elsewhere: this crate has no HEVC decoder.
 #[cfg(feature = "heif")]
+#[cfg(feature = "heif")]
 pub fn heic_plan(data: &[u8]) -> Result<String, DecodeError> {
     formats::heif::heif_plan_json(data)
+}
+
+#[cfg(feature = "heif")]
+pub use formats::light::{
+    hdr_pixel_nits, hdr_to_display, linear_rgb_to_srgb, HdrEncoding, HdrTransfer,
+};
+#[cfg(feature = "heif")]
+pub use formats::yuv::{yuv_rows_to_rgb16, PlaneRows, YuvLayout};
+
+/// What the headers of a `webp`, `avif`, `heic`, `bmp`, `ico` or `tga` file say
+/// besides the pixels, as JSON for the Metadata panel.
+#[cfg(all(feature = "heif", feature = "bmp", feature = "png"))]
+pub fn image_details(data: &[u8], format: &str) -> Result<String, DecodeError> {
+    formats::image_details::image_details_json(data, format)
 }
 
 // Canonical Rust names. The `*_fast` spellings above are retained because the
@@ -3292,6 +3379,17 @@ pub use decode_pfm_fast as decode_pfm;
 pub use decode_png16_fast as decode_png16;
 #[cfg(feature = "netpbm")]
 pub use decode_ppm_fast as decode_netpbm;
+
+/// One band of a PAM with more than four, which `decode_netpbm` shows the
+/// first of; other files decode as they do there.
+///
+/// # Errors
+///
+/// As [`decode_netpbm`].
+#[cfg(feature = "netpbm")]
+pub fn decode_netpbm_band(data: &[u8], band: u32) -> Result<DecodedArray, DecodeError> {
+    formats::netpbm::decode_ppm_band(data, false, band as usize)
+}
 
 // ---------------------------------------------------------------------------
 // Strip-parallel decoding of predictor-3 float TIFFs.
@@ -3545,6 +3643,8 @@ pub struct TiffStripMetadata {
     pub rows_per_strip: u32,
     pub page_count: u32,
     pub photometric_interpretation: u32,
+    /// See [`TiffResult::mislabeled_jpeg`].
+    pub mislabeled_jpeg: bool,
     pub all_tags_json: String,
     pub ome_xml: String,
     pub geo_json: String,
@@ -3566,6 +3666,7 @@ pub fn tiff_strip_metadata_page(
         rows_per_strip: m.rows_per_strip,
         page_count: m.page_count,
         photometric_interpretation: m.photometric_interpretation,
+        mislabeled_jpeg: m.mislabeled_jpeg,
         all_tags_json: m.all_tags_json,
         ome_xml: m.ome_xml,
         geo_json: m.geo_json,
@@ -3796,6 +3897,14 @@ pub fn decode_bmp_rgba(data: &[u8]) -> Result<RgbaRaster, DecodeError> {
     formats::bmp::decode(data)
 }
 
+/// Decode one picture of an icon or cursor file, the largest without `index`.
+#[cfg(all(feature = "bmp", feature = "png"))]
+pub fn decode_icon(data: &[u8], index: Option<usize>) -> Result<IconPicture, DecodeError> {
+    formats::icon::decode(data, index)
+}
+
+#[cfg(all(feature = "bmp", feature = "png"))]
+pub use formats::icon::IconPicture;
 #[cfg(any(feature = "bmp", feature = "tga"))]
 pub use formats::RgbaRaster;
 
@@ -3895,6 +4004,8 @@ mod raw_range_tests {
 pub use formats::numpy_dataset::NumpyDataset;
 #[cfg(feature = "npy")]
 pub use formats::raw_volume::VolumeDataset;
+#[cfg(feature = "zarr")]
+pub use formats::zarr::ZarrDataset;
 
 #[cfg(all(test, feature = "npy"))]
 #[allow(clippy::cast_precision_loss)]

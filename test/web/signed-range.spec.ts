@@ -49,8 +49,10 @@ test('a range centered on zero draws zero in the middle of blue-white-red', asyn
   await page.goto('/');
   await page.locator('#web-file-input').setInputFiles(ramp);
   await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/);
-  page.once('dialog', dialog => dialog.accept('rdbu'));
   await run(page, 'tiffVisualizer.applyColormap');
+  await expect(page.locator('#web-control-popover')).toBeVisible();
+  await page.getByRole('combobox', { name: 'Colormap', exact: true }).selectOption('rdbu');
+  await page.getByRole('button', { name: 'Apply' }).click();
   await run(page, 'tiffVisualizer.setNormalizationRange');
   // The image opened in gamma mode, so its own range is not measured yet.
   await page.getByRole('radio', { name: /centered on zero/ }).check();

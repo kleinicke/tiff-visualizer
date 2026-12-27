@@ -41,6 +41,7 @@ export type DecoderKind =
 	| 'nd2'
 	| 'lif'
 	| 'sdt'
+	| 'zarr'
 	| 'layered';
 
 export interface FormatEntry {
@@ -79,7 +80,9 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'npy', label: 'safetensors', extensions: ['safetensors'], volume: true },
 	{ kind: 'npy', label: 'PyTorch', extensions: ['pt', 'pth'], volume: true },
 	{ kind: 'npy', label: 'MATLAB', extensions: ['mat'], volume: true },
-	{ kind: 'hdr', label: 'Radiance HDR', extensions: ['hdr'] },
+	// Samples without a header: the user says how they are laid out (raw-files.ts).
+	{ kind: 'npy', label: 'Raw data', extensions: ['raw'], volume: true },
+	{ kind: 'hdr', label: 'Radiance HDR', extensions: ['hdr', 'rgbe', 'xyze'] },
 	{ kind: 'sgi', label: 'SGI RGB', extensions: ['rgb', 'rgba', 'sgi', 'bw'] },
 	{ kind: 'tga', label: 'TGA', extensions: ['tga', 'icb', 'vda'] },
 	{ kind: 'web-image', label: 'Browser image', extensions: ['webp', 'avif', 'bmp', 'dib', 'ico', 'cur'] },
@@ -95,8 +98,10 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'netcdf', label: 'NetCDF', extensions: ['nc', 'nc4', 'cdf'] },
 	{ kind: 'czi', label: 'Zeiss CZI', extensions: ['czi'] },
 	{ kind: 'nd2', label: 'Nikon ND2', extensions: ['nd2'] },
-	{ kind: 'lif', label: 'Leica LIF', extensions: ['lif', 'lof'] },
+	{ kind: 'lif', label: 'Leica LIF', extensions: ['lif', 'lof', 'xlef', 'xlcf', 'xlif'] },
 	{ kind: 'sdt', label: 'Becker & Hickl SDT', extensions: ['sdt'] },
+	// A folder, which opens through its own command (zarr-source.ts).
+	{ kind: 'zarr', label: 'Zarr', extensions: ['zarr'] },
 	{ kind: 'layered', label: 'OpenRaster', extensions: ['ora'], layeredFormat: 'ora' },
 	{ kind: 'layered', label: 'Krita', extensions: ['kra', 'krz'], layeredFormat: 'kra' },
 	{ kind: 'layered', label: 'Photoshop', extensions: ['psd', 'pdd', 'psdt'], layeredFormat: 'psd' },
@@ -159,6 +164,14 @@ export function isImageFileName(name: string): boolean {
 	return !!gzippedFormat(name) || BY_EXTENSION.has(extensionOf(name));
 }
 
+/** Formats known by two to four small numbers, which also begin ordinary raw samples. */
+const WEAK_SIGNATURES: ReadonlySet<string> = new Set(['bmp', 'ico', 'jxl', 'rgb']);
+
+/** Whether a file found in a folder is taken along. Raw data is not: it has to be described first, and cameras put `.raw` beside their pictures. */
+export function isFolderImage(name: string): boolean {
+	return isImageFileName(name) && BY_EXTENSION.get(extensionOf(name))?.label !== 'Raw data';
+}
+
 /** Extension of `path` without the dot, lower-cased; '' when there is none. */
 export function extensionOf(path: string): string {
 	// URI queries carry Git revisions (or URL tokens), never file extensions.
@@ -192,7 +205,7 @@ export function resolveFormat(path: string, formatHint?: string): FormatEntry | 
 		// kind (`tiff` or `dicom`) and remain valid.
 		const hinted = BY_EXTENSION.get(normalizedHint)
 			|| FORMATS.find(entry => entry.kind === normalizedHint);
-		if (hinted) { return hinted; }
+		if (hinted && !(WEAK_SIGNATURES.has(normalizedHint) && extensionOf(path) === 'raw')) { return hinted; }
 	}
 	const pathname = path.split(/[?#]/, 1)[0].toLowerCase();
 	const gzipped = gzippedFormat(pathname);
@@ -227,8 +240,8 @@ export function isTensorFormat(label: string | null | undefined): boolean {
 
 /** Formats whose decoded data can be opened as a point cloud, by settings key. */
 export const POINT_CLOUD_FORMATS: readonly string[] = [
-	'tiff-float', 'tiff-int', 'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
-	'pfm', 'npy', 'npy-float', 'npy-uint', 'png',
+	'tiff-float', 'tiff-float-gray', 'tiff-int', 'tiff-int-saved-range', 'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
+	'pfm', 'pfm-gray', 'npy', 'npy-float', 'npy-uint', 'png',
 ];
 
 /**
@@ -271,6 +284,7 @@ export function processorModulesFor(kind: DecoderKind): readonly string[] {
 		case 'pfm': return ['pfm-processor'];
 		case 'netpbm': return ['ppm-processor'];
 		case 'hdr': return ['hdr-processor'];
+		case 'zarr': return ['zarr-processor'];
 		case 'sgi': case 'fits': case 'dicom': case 'netcdf': case 'czi': case 'nd2':
 		case 'lif': case 'sdt': case 'jxr': case 'jp2': case 'jxl':
 			return ['scientific-array-processor', 'czi-processor', 'main-thread-decode'];

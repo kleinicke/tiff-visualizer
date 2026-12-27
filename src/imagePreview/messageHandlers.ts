@@ -1,4 +1,6 @@
 import * as vscode from 'vscode';
+import { readZarrDocuments } from '../../media/modules/zarr-folder';
+import { zarrFolder } from './zarrFolder';
 import { Utils } from 'vscode-uri';
 import { answerCellRequest, configuredSources, imageSampleName, specFor } from '../cells/cellFiles';
 import { ImagePreview } from './imagePreview';
@@ -27,6 +29,7 @@ export class MessageRouter {
 		this.handlers.set('pixelBlur', new PixelBlurMessageHandler(this.sizeStatusBarEntry));
 		this.handlers.set('stats', new StatsMessageHandler());
 		this.handlers.set('robustRange', new RobustRangeMessageHandler());
+		this.handlers.set('displayRange', new DisplayRangeMessageHandler());
 		this.handlers.set('formatInfo', new FormatInfoMessageHandler());
 		this.handlers.set('didGetLayerExportCompatibility', new LayerExportCompatibilityMessageHandler());
 		this.handlers.set('didExportLayerDocument', new ExportLayerDocumentMessageHandler());
@@ -52,6 +55,8 @@ export class MessageRouter {
 		this.handlers.set('requestInitialLayers', new RequestInitialLayersMessageHandler());
 		this.handlers.set('log', new LogMessageHandler());
 		this.handlers.set('positionCopied', new PositionCopiedMessageHandler());
+		this.handlers.set('rawLayoutsChanged', new RawLayoutsMessageHandler());
+		this.handlers.set('readZarrDocuments', new ZarrDocumentsMessageHandler());
 		this.handlers.set('showMessage', new ShowMessageMessageHandler());
 		this.handlers.set('measureSaveText', new MeasureSaveTextMessageHandler());
 		this.handlers.set('measureSaveBinary', new MeasureSaveBinaryMessageHandler());
@@ -119,7 +124,7 @@ class StatsMessageHandler implements MessageHandler {
 		if (!message.value) { return; }
 		// Update stats for any image sending stats (TIFF and non-TIFF float sources)
 		preview.getManager().settingsManager.updateImageStats(message.value.min, message.value.max);
-		preview.getNormalizationStatusBarEntry().updateImageStats(message.value.min, message.value.max);
+		preview.getNormalizationStatusBarEntry().updateImageStats(message.value.min, message.value.max, message.value.label);
 		preview.updateStatusBar();
 	}
 }
@@ -136,6 +141,21 @@ class RobustRangeMessageHandler implements MessageHandler {
 		manager.setAutoNormalize(false);
 		manager.setGammaMode(false);
 		manager.setTempNormalization(message.value.min, message.value.max);
+		preview.updateStatusBar();
+	}
+}
+
+/** A range the user set on the image itself, or the switch to an automatic one. */
+class DisplayRangeMessageHandler implements MessageHandler {
+	handle(message: any, preview: ImagePreview): void {
+		if (!preview.isPreviewActive()) { return; }
+		if (message.value) {
+			const { min, max } = message.value;
+			if (!Number.isFinite(min) || !Number.isFinite(max) || min >= max) { return; }
+			preview.getManager().setDisplayRange(min, max, message.final !== false);
+		} else {
+			preview.getManager().resetDisplayRange(message.mode === 'auto' || message.mode === 'gamma' ? message.mode : undefined);
+		}
 		preview.updateStatusBar();
 	}
 }
@@ -190,6 +210,7 @@ class FormatInfoMessageHandler implements MessageHandler {
 		preview.getManager().appStateManager.setFormatInfo(message.value);
 
 		// Set the format type for per-format settings
+		preview.setImageDescription(message.value);
 		if (message.value && message.value.formatType) {
 			preview.getManager().appStateManager.setImageFormat(message.value.formatType);
 			// Track the format in this preview instance
@@ -392,6 +413,30 @@ class ResolveLayerUrisMessageHandler implements MessageHandler {
 class RequestInitialLayersMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
 		preview.sendInitialLayers();
+	}
+}
+
+/** How the user described a file without a header, for the next one. */
+class RawLayoutsMessageHandler implements MessageHandler {
+	handle(message: any, preview: ImagePreview): void {
+		preview.getManager().rememberRawLayouts(message.layouts);
+	}
+}
+
+/** The metadata of the Zarr folder a page shows; it reads the chunks itself. */
+class ZarrDocumentsMessageHandler implements MessageHandler {
+	handle(message: any, preview: ImagePreview): void {
+		const webview = preview.getWebview();
+		const { resource } = message;
+		void (async () => {
+			try {
+				const uri = vscode.Uri.parse(String(resource), true);
+				if (preview.getManager().getResourceFormatHint(uri) !== 'zarr' && !/\.zarr$/i.test(uri.path)) { throw new Error('This is no opened Zarr folder'); }
+				await webview.postMessage({ type: 'zarrDocuments', resource, documents: await readZarrDocuments(zarrFolder(uri)) });
+			} catch (error) {
+				await webview.postMessage({ type: 'zarrDocuments', resource, error: error instanceof Error ? error.message : String(error) });
+			}
+		})();
 	}
 }
 

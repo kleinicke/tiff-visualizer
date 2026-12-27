@@ -299,7 +299,7 @@ export function calibrationFromMicroscopy(metadata: {
 	scalingZUm?: unknown;
 	/** What the rows of the picture are when not Y: 'Z' or 'T' of a line scan. */
 	rowAxis?: unknown;
-} | null | undefined, origin: 'czi' | 'nd2' | 'lif'): Calibration | null {
+} | null | undefined, origin: 'czi' | 'nd2' | 'lif' | 'zarr'): Calibration | null {
 	if (!metadata) { return null; }
 	const positive = (raw: unknown): number | undefined => {
 		const value = typeof raw === 'number' ? raw : Number(raw);
@@ -318,6 +318,19 @@ export function calibrationFromMicroscopy(metadata: {
 		unit: 'µm',
 		origin,
 	};
+}
+
+/**
+ * The pixel size of a JPEG 2000 with a capture resolution box, which counts
+ * pixels per metre, in the unit that suits it: scans in micrometres, plans in
+ * millimetres, orthophotos in metres.
+ */
+export function calibrationFromJpeg2000(metadata: { pixelSizeMetres?: unknown } | null | undefined): Calibration | null {
+	const size = metadata?.pixelSizeMetres;
+	if (!Array.isArray(size) || size.length !== 2 || !size.every(value => Number.isFinite(value) && value > 0)) { return null; }
+	const larger = Math.max(...size);
+	const [unit, perMetre] = larger < 1e-3 ? ['µm', 1e6] as const : larger < 0.1 ? ['mm', 1e3] as const : ['m', 1] as const;
+	return { pixelWidth: size[0] * perMetre, pixelHeight: size[1] * perMetre, unit, origin: 'tiff-metadata', format: 'JPEG 2000' };
 }
 
 /**
@@ -395,7 +408,7 @@ export function describeCalibration(calibration: Calibration): string {
 			: calibration.origin === 'dicom' ? 'from DICOM Pixel Spacing'
 				: calibration.origin === 'dicom-detector' ? 'from DICOM Imager Pixel Spacing (detector plane)'
 				: calibration.origin === 'dicom-scanned' ? 'from DICOM Nominal Scanned Pixel Spacing (film plane)'
-					: calibration.origin === 'czi' || calibration.origin === 'nd2' || calibration.origin === 'lif'
+					: calibration.origin === 'czi' || calibration.origin === 'nd2' || calibration.origin === 'lif' || calibration.origin === 'zarr'
 						? `from ${calibration.origin.toUpperCase()} scaling metadata`
 						: calibration.origin === 'volume' ? `from ${calibration.format ?? 'volume'} voxel geometry`
 						: calibration.origin === 'imported' ? 'from the ROI file'

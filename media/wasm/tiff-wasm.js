@@ -784,6 +784,45 @@ export class ExactRgbaComposite {
         }
     }
     /**
+     * `add_blended_u8` for a 16-bit layer.
+     *
+     * # Errors
+     *
+     * Fails when the layer's length does not match `width` × `height` × 4.
+     * @param {Uint16Array | number[]} source
+     * @param {number} width
+     * @param {number} height
+     * @param {number} offset_x
+     * @param {number} offset_y
+     * @param {number} mode
+     * @param {number} opacity
+     * @param {number} value_scale
+     * @param {number} alpha_divisor
+     * @param {boolean} clipped
+     */
+    add_blended_u16(source, width, height, offset_x, offset_y, mode, opacity, value_scale, alpha_divisor, clipped) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        const val2 = +width;
+        const val3 = +height;
+        const val4 = +offset_x;
+        const val5 = +offset_y;
+        const val6 = +mode;
+        const val7 = +opacity;
+        const val8 = +value_scale;
+        const val9 = +alpha_divisor;
+        const val10 = +clipped;
+        const ptr0 = passArray16ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_add_blended_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9, val10);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * Blend an 8-bit layer that has a mask, a clipping base or a place of its own.
      *
      * # Errors
@@ -852,6 +891,35 @@ export class ExactRgbaComposite {
         }
     }
     /**
+     * `add_document_u8` for a 16-bit layer.
+     *
+     * # Errors
+     *
+     * Fails unless the layer is canvas-sized RGBA.
+     * @param {Uint16Array | number[]} source
+     * @param {number} mode
+     * @param {number} opacity
+     * @param {number} maximum
+     * @param {number} value_scale
+     */
+    add_document_u16(source, mode, opacity, maximum, value_scale) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        const val2 = +mode;
+        const val3 = +opacity;
+        const val4 = +maximum;
+        const val5 = +value_scale;
+        const ptr0 = passArray16ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_add_document_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * Composite a canvas-sized 8-bit layer with `compositeDocumentLayerFast`.
      * Modes: 0 normal, 1 multiply, 2 screen, 3 overlay, 4 darken, 5 lighten,
      * 6 difference, 7 exclusion.
@@ -913,6 +981,41 @@ export class ExactRgbaComposite {
         let ret;
         __wbg_call_guard();
         ret = wasm.exactrgbacomposite_add_normal_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Composite a 4-channel 16-bit layer with `compositeNormalLayerFast`.
+     *
+     * # Errors
+     *
+     * Fails when the layer's length does not match `width` × `height` × 4.
+     * @param {Uint16Array | number[]} source
+     * @param {number} width
+     * @param {number} height
+     * @param {number} offset_x
+     * @param {number} offset_y
+     * @param {number} opacity
+     * @param {number} value_scale
+     * @param {number} alpha_divisor
+     */
+    add_normal_u16(source, width, height, offset_x, offset_y, opacity, value_scale, alpha_divisor) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        const val2 = +width;
+        const val3 = +height;
+        const val4 = +offset_x;
+        const val5 = +offset_y;
+        const val6 = +opacity;
+        const val7 = +value_scale;
+        const val8 = +alpha_divisor;
+        const ptr0 = passArray16ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_add_normal_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2589,6 +2692,18 @@ export class LowBitPngJs {
     /**
      * @returns {number}
      */
+    get rows_present() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.__wbg_get_lowbitpngjs_rows_present(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
     get width() {
         if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
             throw new Error('Invalid stale object from previous Wasm instance');
@@ -2641,6 +2756,16 @@ export class LowBitPngJs {
         }
         __wbg_call_guard();
         wasm.__wbg_set_lowbitpngjs_height(this.__wbg_ptr, arg0);
+    }
+    /**
+     * @param {number} arg0
+     */
+    set rows_present(arg0) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        __wbg_call_guard();
+        wasm.__wbg_set_lowbitpngjs_rows_present(this.__wbg_ptr, arg0);
     }
     /**
      * @param {number} arg0
@@ -2776,6 +2901,19 @@ export class PngResult {
         let ret;
         __wbg_call_guard();
         ret = wasm.pngresult_height(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Rows the file holds; the others are 0.
+     * @returns {number}
+     */
+    get rows_present() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngresult_rows_present(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -2922,6 +3060,139 @@ export class PngRgba8Js {
 if (Symbol.dispose) PngRgba8Js.prototype[Symbol.dispose] = PngRgba8Js.prototype.free;
 
 /**
+ * One channel of a PSD/PSB's merged image, from `decode_psd_channel`.
+ */
+export class PsdChannelJs {
+    static __wrap(ptr) {
+        const obj = Object.create(PsdChannelJs.prototype);
+        obj.__wbg_ptr = ptr;
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        PsdChannelJsFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        PsdChannelJsFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_psdchanneljs_free(ptr, 0);
+
+    }
+    /**
+     * 8, 16 or 32: bytes, little-endian `u16`, or little-endian `f32`.
+     * @returns {number}
+     */
+    get depth() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdchanneljs_depth(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get height() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdchanneljs_height(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * The samples; empty once taken.
+     * @returns {Uint8Array}
+     */
+    take_data() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdchanneljs_take_data(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @returns {number}
+     */
+    get width() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdchanneljs_width(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) PsdChannelJs.prototype[Symbol.dispose] = PsdChannelJs.prototype.free;
+
+/**
+ * The channels stored in a PSD/PSB's merged image, from `psd_channels`.
+ */
+export class PsdChannelListJs {
+    static __wrap(ptr) {
+        const obj = Object.create(PsdChannelListJs.prototype);
+        obj.__wbg_ptr = ptr;
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        PsdChannelListJsFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        PsdChannelListJsFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_psdchannellistjs_free(ptr, 0);
+
+    }
+    /**
+     * How many channels are the picture's own colours and transparency.
+     * @returns {number}
+     */
+    get in_picture() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdchannellistjs_in_picture(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {string[]}
+     */
+    get names() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdchannellistjs_names(this.__wbg_ptr);
+        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+}
+if (Symbol.dispose) PsdChannelListJs.prototype[Symbol.dispose] = PsdChannelListJs.prototype.free;
+
+/**
  * A whole PSD/PSB composite from `decode_psd_composite`.
  */
 export class PsdCompositeJs {
@@ -2983,6 +3254,19 @@ export class PsdCompositeJs {
         return ret >>> 0;
     }
     /**
+     * How many inks of a multichannel document the picture is printed with.
+     * @returns {number}
+     */
+    get inks() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositejs_inks(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * @returns {boolean}
      */
     get lab() {
@@ -3025,7 +3309,7 @@ export class PsdCompositeJs {
 if (Symbol.dispose) PsdCompositeJs.prototype[Symbol.dispose] = PsdCompositeJs.prototype.free;
 
 /**
- * Composite row offsets of an 8-bit RGB or grayscale Photoshop document, for the
+ * Composite row offsets of an RGB or grayscale Photoshop document, for the
  * parallel decode.
  */
 export class PsdCompositePlanJs {
@@ -3061,6 +3345,19 @@ export class PsdCompositePlanJs {
         __wbg_call_guard();
         ret = wasm.psdcompositeplanjs_compression(this.__wbg_ptr);
         return ret >>> 0;
+    }
+    /**
+     * Bits per sample: 8, 16 or 32.
+     * @returns {number}
+     */
+    get depth() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositeplanjs_depth(this.__wbg_ptr);
+        return ret;
     }
     /**
      * @returns {boolean}
@@ -4221,6 +4518,19 @@ export class RgbaRasterResult {
 
     }
     /**
+     * The first of them in the raster.
+     * @returns {number}
+     */
+    get first_row() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbarasterresult_first_row(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * @returns {boolean}
      */
     get has_alpha() {
@@ -4266,6 +4576,19 @@ export class RgbaRasterResult {
         let ret;
         __wbg_call_guard();
         ret = wasm.rgbarasterresult_pixel_depth(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Rows the file holds, in stored order.
+     * @returns {number}
+     */
+    get rows_present() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbarasterresult_rows_present(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -5160,6 +5483,21 @@ export class TiffRegionJs {
         return v1;
     }
     /**
+     * See `core::TiffResult::take_palette_index`.
+     * @returns {Uint8Array}
+     */
+    take_palette_index() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregionjs_take_palette_index(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
      * @returns {number}
      */
     get width() {
@@ -5424,6 +5762,19 @@ export class TiffResult {
         return ret;
     }
     /**
+     * See `core::TiffResult::mislabeled_jpeg`.
+     * @returns {boolean}
+     */
+    get mislabeled_jpeg() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_mislabeled_jpeg(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {string}
      */
     get ome_xml() {
@@ -5652,6 +6003,21 @@ export class TiffResult {
         return v1;
     }
     /**
+     * See `core::TiffResult::take_palette_index`.
+     * @returns {Uint8Array}
+     */
+    take_palette_index() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_take_palette_index(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
      * @returns {number}
      */
     get tile_count() {
@@ -5826,6 +6192,18 @@ export class TiffStripMetadataJs {
         }
     }
     /**
+     * @returns {boolean}
+     */
+    get mislabeled_jpeg() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffstripmetadatajs_mislabeled_jpeg(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {string}
      */
     get ome_xml() {
@@ -5942,14 +6320,25 @@ export class VolumeDataset {
         return DecodedArray.__wrap(ret[0]);
     }
     /**
+     * `options_json` matters only for a file without a header: it holds the layout.
      * @param {Uint8Array | number[]} data
+     * @param {string | null} [options_json]
      */
-    constructor(data) {
-        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
+    constructor(data, options_json) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = isLikeNone(options_json) ? 0 : passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
         let ret;
         __wbg_call_guard();
-        ret = wasm.volumedataset_new(ptr0, len0);
+        ret = wasm.volumedataset_new(ptr0, len0, ptr1, len1);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -6854,6 +7243,27 @@ export function decode_hdr_rows(blob, width, rows) {
 }
 
 /**
+ * Decode one picture of an icon, the largest without `index`. `describe`
+ * first receives its index and the names of all pictures, one per line.
+ * @param {Uint8Array | number[]} data
+ * @param {number | null | undefined} index
+ * @param {Function} describe
+ * @returns {RgbaRasterResult}
+ */
+export function decode_icon(data, index, describe) {
+    const val2 = +(isLikeNone(index) ? Number.MAX_SAFE_INTEGER : (index) >>> 0);
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_icon(ptr0, len0, val2, describe);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return RgbaRasterResult.__wrap(ret[0]);
+}
+
+/**
  * Finish a JPEG 2000 decode from every worker's share, concatenated in
  * `part` order; the result equals `decode_jpeg2000_fast`'s.
  * @param {Uint8Array | number[]} data
@@ -7280,8 +7690,8 @@ export function decode_png16_fast(data) {
  * header, `allocate(width, height, channels, colorType)` returns a
  * `Uint16Array` of `width * height * channels` samples, which is filled a
  * band of rows at a time. The image is never held in this heap as a whole,
- * nor copied out of it afterwards. Returns `false`, without calling
- * `allocate`, for a PNG this cannot stream; decode that with
+ * nor copied out of it afterwards. Returns how many rows the file holds; the
+ * rest of the array is left alone. `undefined`, without calling `allocate`, is a PNG this cannot stream; decode that with
  * [`decode_png16_fast`].
  *
  * # Errors
@@ -7290,7 +7700,7 @@ export function decode_png16_fast(data) {
  * large enough `Uint16Array`.
  * @param {Uint8Array | number[]} data
  * @param {Function} allocate
- * @returns {boolean}
+ * @returns {number | undefined}
  */
 export function decode_png16_into(data, allocate) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
@@ -7301,7 +7711,7 @@ export function decode_png16_into(data, allocate) {
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
-    return ret[0] !== 0;
+    return ret[0] === Number.MAX_SAFE_INTEGER ? undefined : ret[0];
 }
 
 /**
@@ -7312,7 +7722,7 @@ export function decode_png16_into(data, allocate) {
  * As [`decode_png16_into`].
  * @param {Uint8Array | number[]} data
  * @param {Function} allocate
- * @returns {boolean}
+ * @returns {number | undefined}
  */
 export function decode_png8_into(data, allocate) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
@@ -7323,7 +7733,25 @@ export function decode_png8_into(data, allocate) {
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
-    return ret[0] !== 0;
+    return ret[0] === Number.MAX_SAFE_INTEGER ? undefined : ret[0];
+}
+
+/**
+ * # Errors
+ * Returns an error for invalid images or a PNG without a palette.
+ * @param {Uint8Array | number[]} data
+ * @returns {LowBitPngJs}
+ */
+export function decode_png_index(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_png_index(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return LowBitPngJs.__wrap(ret[0]);
 }
 
 /**
@@ -7383,15 +7811,18 @@ export function decode_png_samples_fast(data) {
 }
 
 /**
+ * `band` picks one of a PAM's more than four bands.
  * @param {Uint8Array | number[]} data
+ * @param {number | null} [band]
  * @returns {DecodedArray}
  */
-export function decode_ppm_display_fast(data) {
+export function decode_ppm_display_fast(data, band) {
+    const val2 = +(isLikeNone(band) ? Number.MAX_SAFE_INTEGER : (band) >>> 0);
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
     let ret;
     __wbg_call_guard();
-    ret = wasm.decode_ppm_display_fast(ptr0, len0);
+    ret = wasm.decode_ppm_display_fast(ptr0, len0, val2);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -7412,6 +7843,24 @@ export function decode_ppm_fast(data) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return DecodedArray.__wrap(ret[0]);
+}
+
+/**
+ * # Errors
+ *
+ * No such channel, an unknown compression, or damaged rows.
+ * @param {Uint8Array} data
+ * @param {number} index
+ * @returns {PsdChannelJs}
+ */
+export function decode_psd_channel(data, index) {
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_psd_channel(data, index);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return PsdChannelJs.__wrap(ret[0]);
 }
 
 /**
@@ -7450,15 +7899,19 @@ export function decode_psd_composite(data) {
  * @param {boolean} global_alpha
  * @param {boolean} grayscale
  * @param {boolean} lab
+ * @param {number} depth
+ * @param {boolean} skip_opaque_alpha
  * @returns {Uint8Array}
  */
-export function decode_psd_composite_rows(blob, counts, width, rows, targets, compression, global_alpha, grayscale, lab) {
+export function decode_psd_composite_rows(blob, counts, width, rows, targets, compression, global_alpha, grayscale, lab, depth, skip_opaque_alpha) {
     const val4 = +width;
     const val5 = +rows;
     const val6 = +compression;
     const val7 = +global_alpha;
     const val8 = +grayscale;
     const val9 = +lab;
+    const val10 = +depth;
+    const val11 = +skip_opaque_alpha;
     let ptr0, len0, ptr1, len1, ptr2, len2;
     try {
         ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
@@ -7475,13 +7928,60 @@ export function decode_psd_composite_rows(blob, counts, width, rows, targets, co
     }
     let ret;
     __wbg_call_guard();
-    ret = wasm.decode_psd_composite_rows(ptr0, len0, ptr1, len1, val4, val5, ptr2, len2, val6, val7, val8, val9);
+    ret = wasm.decode_psd_composite_rows(ptr0, len0, ptr1, len1, val4, val5, ptr2, len2, val6, val7, val8, val9, val10, val11);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
-    var v10 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    var v12 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v10;
+    return v12;
+}
+
+/**
+ * The RGBA samples of a layer with ZIP channels, `lengths` bytes each.
+ *
+ * # Errors
+ *
+ * A stream that is damaged or does not hold exactly the layer's samples.
+ * @param {Uint8Array | number[]} blob
+ * @param {Uint32Array | number[]} lengths
+ * @param {number} width
+ * @param {number} rows
+ * @param {Uint8Array | number[]} targets
+ * @param {boolean} grayscale
+ * @param {number} depth
+ * @param {boolean} predicted
+ * @returns {Uint8Array}
+ */
+export function decode_psd_zip_layer(blob, lengths, width, rows, targets, grayscale, depth, predicted) {
+    const val4 = +width;
+    const val5 = +rows;
+    const val6 = +grayscale;
+    const val7 = +depth;
+    const val8 = +predicted;
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray8ToWasm0(targets, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_psd_zip_layer(ptr0, len0, ptr1, len1, val4, val5, ptr2, len2, val6, val7, val8);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v9 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v9;
 }
 
 /**
@@ -8397,6 +8897,43 @@ export function hdr_exponent_scales() {
 }
 
 /**
+ * The luminance of one PQ or HLG pixel in nits.
+ *
+ * # Errors
+ *
+ * Unsupported transfers, depths, channel counts or primaries.
+ * @param {Uint16Array | number[]} pixel
+ * @param {number} transfer
+ * @param {Float32Array | number[]} primaries
+ * @param {number} bits
+ * @param {boolean} full_range
+ * @returns {number}
+ */
+export function hdr_pixel_nits(pixel, transfer, primaries, bits, full_range) {
+    const val3 = +transfer;
+    const val4 = +bits;
+    const val5 = +full_range;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray16ToWasm0(pixel, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF32ToWasm0(primaries, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 2, 2); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.hdr_pixel_nits(ptr0, len0, val3, ptr1, len1, val4, val5);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ret[0];
+}
+
+/**
  * # Errors
  *
  * The same header and RLE errors as `decode_hdr_fast`.
@@ -8413,6 +8950,48 @@ export function hdr_scanline_plan(data) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return HdrScanlinePlanJs.__wrap(ret[0]);
+}
+
+/**
+ * PQ (CICP transfer 16) or HLG (18) samples for the default display settings,
+ * 1 being white paper.
+ *
+ * # Errors
+ *
+ * Unsupported transfers, depths, channel counts or primaries.
+ * @param {Uint16Array | number[]} samples
+ * @param {number} channels
+ * @param {number} transfer
+ * @param {Float32Array | number[]} primaries
+ * @param {number} bits
+ * @param {boolean} full_range
+ * @returns {Float32Array}
+ */
+export function hdr_to_display(samples, channels, transfer, primaries, bits, full_range) {
+    const val3 = +channels;
+    const val4 = +transfer;
+    const val5 = +bits;
+    const val6 = +full_range;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray16ToWasm0(samples, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF32ToWasm0(primaries, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 2, 2); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.hdr_to_display(ptr0, len0, val3, val4, ptr1, len1, val5, val6);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v7 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v7;
 }
 
 /**
@@ -8440,6 +9019,44 @@ export function heic_plan(data) {
     } finally {
         __wbg_call_guard();
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * @param {Uint8Array | number[]} data
+ * @param {string} format
+ * @returns {string}
+ */
+export function image_details(data, format) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(format, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.image_details(ptr0, len0, ptr1, len1);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
 }
 
@@ -8515,6 +9132,42 @@ export function label_components_fast(mask, width, height, connectivity) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return LabelResult.__wrap(ret[0]);
+}
+
+/**
+ * Linear RGB or RGBA samples in other primaries (x and y of red, green, blue
+ * and white) as linear sRGB.
+ *
+ * # Errors
+ *
+ * Samples that are not RGB or RGBA, or primaries that span no colour space.
+ * @param {Float32Array | number[]} samples
+ * @param {number} channels
+ * @param {Float32Array | number[]} primaries
+ * @returns {Float32Array}
+ */
+export function linear_rgb_to_srgb(samples, channels, primaries) {
+    const val3 = +channels;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArrayF32ToWasm0(samples, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF32ToWasm0(primaries, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.linear_rgb_to_srgb(ptr0, len0, val3, ptr1, len1);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v4 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v4;
 }
 
 /**
@@ -8606,8 +9259,25 @@ export function local_threshold_mask_fast(plane, width, height, method, radius, 
 /**
  * # Errors
  *
- * Not an 8-bit RGB or grayscale PSD/PSB with a raw or `PackBits` composite,
- * or truncated.
+ * Not a PSD/PSB, a bitmap document, or truncated.
+ * @param {Uint8Array} data
+ * @returns {PsdChannelListJs}
+ */
+export function psd_channels(data) {
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.psd_channels(data);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return PsdChannelListJs.__wrap(ret[0]);
+}
+
+/**
+ * # Errors
+ *
+ * Not an RGB or grayscale PSD/PSB with a raw or `PackBits` composite, or
+ * truncated.
  * @param {Uint8Array} data
  * @returns {PsdCompositePlanJs}
  */
@@ -8941,6 +9611,15 @@ export function scalar_range_u8(data) {
 }
 
 /**
+ * Installed when the module starts: a first panic without the hook would leave
+ * the thread panicking, and installing it afterwards aborts every later call.
+ */
+export function start() {
+    __wbg_call_guard();
+    wasm.start();
+}
+
+/**
  * Background subtraction by morphological opening.
  * @param {Float32Array | number[]} plane
  * @param {number} width
@@ -9136,6 +9815,68 @@ export function tiff_strip_metadata_page(data, page_index) {
     }
     return TiffStripMetadataJs.__wrap(ret[0]);
 }
+
+/**
+ * Rows `first..end` of a 10 or 12-bit picture given as Y'CbCr planes, as RGB
+ * of the same depth. `y` starts at row `first`, `u` and `v` at `chroma_first`.
+ *
+ * # Errors
+ *
+ * An unsupported matrix, or planes without the rows this needs.
+ * @param {Uint16Array | number[]} y
+ * @param {Uint16Array | number[]} u
+ * @param {Uint16Array | number[]} v
+ * @param {Uint32Array | number[]} strides
+ * @param {number} first
+ * @param {number} end
+ * @param {number} chroma_first
+ * @param {number} width
+ * @param {number} height
+ * @param {boolean} halved_columns
+ * @param {boolean} halved_rows
+ * @param {number} bits
+ * @param {number} matrix
+ * @param {boolean} full_range
+ * @returns {Uint16Array}
+ */
+export function yuv_rows_to_rgb16(y, u, v, strides, first, end, chroma_first, width, height, halved_columns, halved_rows, bits, matrix, full_range) {
+    const val5 = +first;
+    const val6 = +end;
+    const val7 = +chroma_first;
+    const val8 = +width;
+    const val9 = +height;
+    const val10 = +halved_columns;
+    const val11 = +halved_rows;
+    const val12 = +bits;
+    const val13 = +matrix;
+    const val14 = +full_range;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray16ToWasm0(y, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray16ToWasm0(u, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray16ToWasm0(v, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArray32ToWasm0(strides, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 2, 2); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 2, 2); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 2, 2); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.yuv_rows_to_rgb16(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, val5, val6, val7, val8, val9, val10, val11, val12, val13, val14);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v15 = getArrayU16FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 2, 2);
+    return v15;
+}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
@@ -9154,6 +9895,10 @@ function __wbg_get_imports() {
         },
         __wbg_call_23089ef18de8d8c3: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4, arg5) {
             const ret = arg0.call(arg1, arg2, arg3, arg4, arg5);
+            return ret;
+        }, arguments); },
+        __wbg_call_fc92fee6137d452d: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+            const ret = arg0.call(arg1, arg2, arg3);
             return ret;
         }, arguments); },
         __wbg_error_757e9472f8410341: function(arg0, arg1) {
@@ -9370,6 +10115,16 @@ const PngRgba8JsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(({ ptr, instance }) => {
     if (instance === __wbg_instance_id) wasm.__wbg_pngrgba8js_free(ptr, 1);
+});
+const PsdChannelJsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_psdchanneljs_free(ptr, 1);
+});
+const PsdChannelListJsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_psdchannellistjs_free(ptr, 1);
 });
 const PsdCompositeJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }

@@ -3,6 +3,8 @@ import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } fr
 import type { LayerInput } from './layer-manager';
 import { mirrorDisplay, mirrorSamples } from './white-is-zero.js';
 "use strict";
+import { autoRanges, FIT_PLANE, KEPT_RANGE, type AutoRange } from './auto-ranges.js';
+import { hideMaskedPixels, MASKED_SAMPLES_MAX } from './tiff-mask.js';
 import { NormalizationHelper, ImageRenderer, packFloatRgb24, packRgb24 } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
 import { takeTiffRegion } from './wasm-decoders.js';
@@ -20,7 +22,7 @@ import { readFileRange } from './ranged-source.js';
 import { PerfTrace } from './perf-trace.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
 import { parseAllTagsJson, buildTagsFromGeotiffImage, parseGdalNodata, nodataForSamples, parseBitsPerSample, parseExtraSamplesAreAlpha, TagEntry } from './tiff-tag-utils.js';
-import { chooseOpenLevel, chooseRemoteOpenLevel, levelsForPage, overviewParent, pageOwningIfd, parsePageDirectory, tiffPlaneAxes, TiffPageEntry } from './tiff-pages.js';
+import { chooseOpenLevel, chooseRemoteOpenLevel, levelsForPage, overviewParent, pageOwningIfd, parsePageDirectory, spreadBlocks, tiffPlaneAxes, TiffPageEntry } from './tiff-pages.js';
 import type { TiffLevelHint } from './tiff-pages.js';
 import { applyBandScaling, bandDescription, hasBandScaling, parseGdalMetadata, GdalMetadata } from './gdal-metadata.js';
 import { parseGeoReference, type GeoReference } from './geo-reference.js';
@@ -29,12 +31,13 @@ import { DeferredRenderOptions, RenderOptions, Stats } from './types.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { crashMessage, decodeFailure, failureMessage } from './decode-failure.js';
 import { externalCodecName } from './external-codec.js';
-import { findOmeXmlInTags, OmeBinaryOnly, OmeMetadata, parseOmeBinaryOnly, parseOmeXml, parseImageJLabels, parseImageJMetadata } from './ome-tiff.js';
+import { findOmeXmlInTags, OmeBinaryOnly, OmeMetadata, parseOmeBinaryOnly, parseOmeXml, omeIfdToCoordinates, parseImageJLabels, parseImageJMetadata, parseImageJRanges, type SavedRange } from './ome-tiff.js';
 import { loadGeoTiff } from './lazy-vendor-loader.js';
-import { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin, type TiffExactSamples } from './tiff-format-utils.js';
+import { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin, type PaletteIndexPlane, type TiffExactSamples } from './tiff-format-utils.js';
 import { isPackedTiffRgb } from './native-tiff.js';
 import { projectPlanes, type PlaneProjection } from './plane-projection.js';
 import { finiteRange, mergeRanges } from './finite-range.js';
+import { HeldRange } from './held-range.js';
 export { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin } from './tiff-format-utils.js';
 
 interface VsCodeApi {
@@ -67,6 +70,8 @@ interface CachedRegionSamples {
 	exactData?: TiffExactSamples;
 	/** Native planar arrays returned by geotiff.js for remote COG regions. */
 	planes?: ArrayLike<number>[];
+	/** The class numbers behind the colours of a palette image. */
+	paletteIndex?: PaletteIndexPlane;
 	bytes: number;
 }
 
@@ -144,6 +149,16 @@ function formatStoredSample(value: number, sampleFormat: number, bitsPerSample: 
 	return sampleFormat === 3 && bitsPerSample !== 64 ? value.toPrecision(4) : String(value);
 }
 
+/** One channel of the rectangle `rect` out of samples that cover `part`. */
+function cropPlane(source: any, part: { x: number, y: number, width: number }, rect: { x: number, y: number, width: number, height: number }, stride = 1, channel = 0) {
+	const plane = new source.constructor(rect.width * rect.height);
+	for (let row = 0, to = 0; row < rect.height; row++) {
+		let from = ((rect.y - part.y + row) * part.width + rect.x - part.x) * stride + channel;
+		for (let column = 0; column < rect.width; column++, from += stride) { plane[to++] = source[from]; }
+	}
+	return plane;
+}
+
 /** The name a file is referred to by in OME-XML, from its URI. */
 function resourceFileName(uri: string | undefined): string | undefined {
 	const name = String(uri || '').split(/[?#]/)[0].split('/').pop();
@@ -166,7 +181,7 @@ export class TiffProcessor {
       _convertedFloatData: this._convertedFloatData, pageIndex: this.pageIndex, pageCount: this.pageCount,
       pageDirectory: this.pageDirectory, geoReference: this.geoReference, gdalMetadata: this.gdalMetadata,
       _lastAllTags: this._lastAllTags, _gdalNodata: this._gdalNodata, _extraSamplesAreAlpha: this._extraSamplesAreAlpha,
-      omeMetadata: this.omeMetadata, omeBinaryOnly: this.omeBinaryOnly, omeXml: this.omeXml,
+      omeMetadata: this.omeMetadata, omeBinaryOnly: this.omeBinaryOnly, omeXml: this.omeXml, _imageJRanges: this._imageJRanges, _rangeChoice: this._rangeChoice, _showsMasked: this._showsMasked,
       _scalarLayout: this._scalarLayout, _rawFileToken: this._rawFileToken, _fileStrips: this._fileStrips, _sourceBuffer: this._sourceBuffer, _sourceBufferSrc: this._sourceBufferSrc,
       projection: this.projection, projectionNotice: this.projectionNotice,
       _rangedTiff: this._rangedTiff, _rangedSrc: this._rangedSrc, _rangedRemotely: this._rangedRemotely,
@@ -185,6 +200,90 @@ export class TiffProcessor {
     } };
   }
 
+  /** Show the pixels that a mask page declares to be outside the scene, until the next file. */
+  private _showsMasked = false;
+
+  /** Whether the shown page has a mask that can hide pixels: 'hidden', 'shown', or null without one. */
+  get maskedPixels(): 'hidden' | 'shown' | null {
+    // A page shown block by block holds no samples of its own.
+    const samples = this.rawTiffData?.data?.length;
+    if (samples === undefined || this._maskPage(this.pageIndex, samples) === null) { return null; }
+    return this._showsMasked ? 'shown' : 'hidden';
+  }
+
+  /** Takes effect when the page is loaded again. */
+  showMaskedPixels(show: boolean): void {
+    this._showsMasked = show;
+    this._clearRegionSampleCache();
+    this._regionSourceGeneration++;
+  }
+
+  private _maskPage(pageIndex: number, samples: number): number | null {
+    return samples <= MASKED_SAMPLES_MAX ? this._rangedTiff?.maskOf(pageIndex) ?? null : null;
+  }
+
+  /** The mask of a page or of a rectangle in it, not 0 inside the scene; null when nothing is to be hidden. */
+  private async _readMask(pageIndex: number, rect: { x: number, y: number, width: number, height: number } | null, signal?: AbortSignal): Promise<ArrayLike<number> | null> {
+    const page = this.pageDirectory[pageIndex];
+    const { width, height } = rect ?? page ?? { width: 0, height: 0 };
+    const mask = this._showsMasked || !page ? null : this._maskPage(pageIndex, width * height * page.samplesPerPixel);
+    if (mask === null) { return null; }
+    try {
+      const part = await this._rangedTiff!.read(mask, rect, signal);
+      const decoded = await this._decodeTiffPart(part, signal);
+      return rect ? cropPlane(decoded.data, part, rect) : decoded.data;
+    } catch (error) {
+      signal?.throwIfAborted();
+      console.warn('[TiffProcessor] The mask could not be read, showing all pixels:', error);
+      return null;
+    }
+  }
+
+  /** The display range each channel of an ImageJ file was saved with (ome-tiff.ts). */
+  private _imageJRanges: (SavedRange | null)[] = [];
+  /** The label picked from `autoRanges`; empty is the first one. It belongs to the open file. */
+  private _rangeChoice = '';
+
+  /** The ranges Auto mode can use for the shown page, the default first. */
+  get autoRanges(): AutoRange[] {
+    return autoRanges(this._rangeInfo());
+  }
+
+  setAutoRange(label: string): void {
+    if (label === KEPT_RANGE) { return; }
+    if (label !== FIT_PLANE.label) { this._rangeChoice = label; }
+    this.heldRange.refit();
+  }
+
+  /** The saved range of the shown page, as the hosts get it to offer it. */
+  private _rangeInfo(): { imageJRange?: SavedRange } {
+    return this.rawTiffData?.savedRange ? { imageJRange: this.rawTiffData.savedRange } : {};
+  }
+
+  /** The saved range of page `pageIndex`, unless its samples are colours or another quantity. */
+  private _savedRange(channels: number): SavedRange | undefined {
+    const ranges = this._imageJRanges;
+    if (channels !== 1 || !ranges.length || (this.projection && !['max', 'min', 'mean'].includes(this.projection.method))) { return undefined; }
+    const page = pageOwningIfd(this.pageDirectory, this.pageIndex);
+    const channel = ranges.length > 1 && this.omeMetadata ? omeIfdToCoordinates(this.omeMetadata, page).c : 0;
+    return ranges[channel] ?? undefined;
+  }
+
+  /** The kept or picked range in place of the minimum and maximum, for Auto mode. */
+  private _suggestedRange(): AutoRange | null {
+    const kept = this._keptRange();
+    if (kept) { return { label: KEPT_RANGE, range: kept }; }
+    const ranges = this.autoRanges;
+    if (!ranges.length || !NormalizationHelper.needsStats(this.settingsManager.settings)) { return null; }
+    return ranges.find(range => range.label === this._rangeChoice) ?? ranges[0] ?? null;
+  }
+
+  /** The settings kept for the image. An 8-bit one opens in Auto mode when it has a range to show. */
+  private _formatType(sampleFormat: number | number[], bitsPerSample: number, channels: number) {
+    const type = tiffFormatTypeFor(sampleFormat, bitsPerSample, channels);
+    return type === 'tiff-int' && this.rawTiffData?.savedRange ? 'tiff-int-saved-range' : type;
+  }
+
   resetForNewFile(): void {
     this._isInitialLoad = true;
     this._pendingRenderData = null;
@@ -197,10 +296,27 @@ export class TiffProcessor {
     return raw ? this.renderTiffWithSettings(raw.image, raw.rasters, options) : null;
   }
 
+  /** The range kept from page to page (`keepPlaneRange`). */
+  heldRange = new HeldRange();
+
+  /** The range Auto mode keeps for the shown page and bands, null when it uses their own. */
+  private _keptRange(): Stats | null {
+    const settings = this.settingsManager.settings;
+    const ifd = this.rawTiffData?.ifd;
+    if (!ifd || !NormalizationHelper.needsStats(settings)) { return null; }
+    const page = pageOwningIfd(this.pageDirectory, this.pageIndex);
+    const entry = this.pageDirectory.find(candidate => candidate.index === page);
+    const bands = [this.displayBand, this.displayRgbBands, !!settings.rgbAs24BitGrayscale];
+    // A page of another size or sample type, or another channel, is another picture.
+    const channel = this.omeMetadata ? omeIfdToCoordinates(this.omeMetadata, page).c : 0;
+    return this.heldRange.at(JSON.stringify([settings.src, page, this.projection, bands]),
+      JSON.stringify([entry?.width, entry?.height, ifd.t277, ifd.t258, ifd.t339, bands, channel]));
+  }
+
   get activeImage(): ActiveImage {
       const ifd = this.rawTiffData?.ifd;
       return { typeMin: ifd && tiffTypeMin(ifd.t339, ifd.t258), nodataValue: this._gdalNodata,
-          stats: this._lastStatistics, histogram: this._lastRenderHistogram,
+          stats: this._suggestedRange()?.range ?? this._lastStatistics, histogram: this._lastRenderHistogram,
           display: ifd && { channels: this.selectableBandCount > 1 ? (this.displayRgbBands ? 3 : 1) : ifd.t277 || 1, inverted: this.paintsInverted() },
           planar: this.rawTiffData?.rasters?.length ? this.rawTiffData.rasters : undefined,
           page: this.rawTiffData?.ifd.pageIndex, pageCount: this.rawTiffData?.ifd.pageCount,
@@ -367,7 +483,7 @@ export class TiffProcessor {
 	projectionAxes(): string[] {
 		const raw = this.rawTiffData;
 		if (!this._rangedTiff || this._rangedRemotely || !raw?.data?.length || this.hasGeneratedPreview || this.hasLocalFilePreview
-			|| this._gdalNodata !== undefined || Number(raw.ifd?.t262) === 0) { return []; }
+			|| this._gdalNodata !== undefined || raw.masked || Number(raw.ifd?.t262) === 0) { return []; }
 		return tiffPlaneAxes(this.pageDirectory, this.omeMetadata, this.pageIndex, this.pageCount).map(axis => axis.name);
 	}
 
@@ -388,7 +504,8 @@ export class TiffProcessor {
 			if (page === null) { return { ...shown, metadata: { frameMissing: true } }; }
 			return asPlane(await this._decodeTiffPart(await this._rangedTiff!.read(page, null, signal), signal));
 		}, { signal, onProgress });
-		const { rasters: _rasters, exactData: _exactData, ...rest } = decoded;
+		// Colours of several planes have no palette index of their own.
+		const { rasters: _rasters, exactData: _exactData, paletteIndex: _paletteIndex, ...rest } = decoded;
 		const { bitsPerSample, sampleFormat } = projected.numericDomain;
 		// A maximum or minimum is one of the stored samples, so it keeps their type.
 		const keepsType = projection.method === 'max' || projection.method === 'min';
@@ -496,7 +613,8 @@ export class TiffProcessor {
 		const tiff = this._rangedTiff;
 		if (!tiff || this._rangedRemotely) { return null; }
 		try {
-			return await this._projectPage(await this._decodeTiffPart(await tiff.read(pageIndex, null)), pageIndex);
+			const [decoded, mask] = await Promise.all([this._decodeTiffPart(await tiff.read(pageIndex, null)), this._readMask(pageIndex, null)]);
+			return await this._projectPage(mask ? hideMaskedPixels(decoded, mask) : decoded, pageIndex);
 		} catch (error) {
 			console.warn('[TiffProcessor] Page could not be read:', error);
 			return null;
@@ -584,9 +702,10 @@ export class TiffProcessor {
 		const nativePlanes = sourceRasters.length === channels
 			&& sourceRasters.every(plane => ArrayBuffer.isView(plane));
 		const planes = nativePlanes ? sourceRasters : undefined;
-		const bytes = planes
+		const paletteIndex: PaletteIndexPlane | undefined = region.paletteIndex;
+		const bytes = (paletteIndex?.byteLength ?? 0) + (planes
 			? planes.reduce((total, plane) => total + (plane as ArrayBufferView).byteLength, 0)
-			: data.byteLength + (region.exactData?.byteLength || 0);
+			: data.byteLength + (region.exactData?.byteLength || 0));
 		if (!(bytes > 0) || bytes > this._regionSampleCacheMaxBytes) { return; }
 		const key = `${pageIndex}:${x}:${y}:${width}:${height}`;
 		const previous = this._regionSampleCache.get(key);
@@ -599,6 +718,7 @@ export class TiffProcessor {
 			data: planes ? undefined : data,
 			exactData: planes ? undefined : region.exactData,
 			planes,
+			paletteIndex,
 			bytes,
 		});
 		this._regionSampleCacheBytes += bytes;
@@ -628,7 +748,8 @@ export class TiffProcessor {
 		this._regionSampleCache.delete(cacheKey!);
 		this._regionSampleCache.set(cacheKey!, cached);
 		return { width: cached.width, height: cached.height, channels: cached.channels,
-			sampleFormat: cached.sampleFormat, bitsPerSample: cached.bitsPerSample, data: cached.data, exactData: cached.exactData };
+			sampleFormat: cached.sampleFormat, bitsPerSample: cached.bitsPerSample, data: cached.data, exactData: cached.exactData,
+			paletteIndex: cached.paletteIndex };
 	}
 
 	private _readCachedPagePixel(pageIndex: number, x: number, y: number): string | null {
@@ -658,7 +779,8 @@ export class TiffProcessor {
 		const declared = this._formatDeclaredSamples(samples, match.region.sampleFormat, match.region.bitsPerSample);
 		if (declared !== null) { return declared; }
 		const { sampleFormat, bitsPerSample } = match.region;
-		return samples.map(value => formatStoredSample(value, sampleFormat, bitsPerSample)).join(' ');
+		return this._withPaletteIndex(match.region.paletteIndex?.[pixelOffset],
+			samples.map(value => formatStoredSample(value, sampleFormat, bitsPerSample)).join(' '));
 	}
 
 	/** Return an exact stored value synchronously when its rendered full tile is resident. */
@@ -749,11 +871,12 @@ export class TiffProcessor {
 		return Math.min(Math.max(value, min), max);
 	}
 
-	private _setOmeXml(xml: string | undefined | null): void {
-		const description = xml || this._lastAllTags.find(tag => tag.tag === 270 || tag.name === 'ImageDescription')?.value || '';
+	/** `tags` are those of the page with the description, which is the first one of a stack. */
+	private _setOmeXml(xml: string | undefined | null, tags = this._lastAllTags): void {
+		const description = xml || tags.find(tag => tag.tag === 270 || tag.name === 'ImageDescription')?.value || '';
 		if (!description) { return; }
 		this.omeBinaryOnly = parseOmeBinaryOnly(description);
-		const dimension = (id: number, name: string) => Number(this._lastAllTags.find(tag => tag.tag === id || tag.name === name)?.value);
+		const dimension = (id: number, name: string) => Number(tags.find(tag => tag.tag === id || tag.name === name)?.value);
 		const ome = parseOmeXml(description, {
 			samplesPerPixel: dimension(277, 'SamplesPerPixel') || undefined,
 			fileName: resourceFileName(this.settingsManager.settings.resourceUri),
@@ -761,7 +884,8 @@ export class TiffProcessor {
 		if (ome) { this.omeXml = description; this.omeMetadata = ome; return; }
 		this.omeMetadata = this.omeMetadata || parseImageJMetadata(description,
 			dimension(256, 'ImageWidth'), dimension(257, 'ImageLength'), this.pageCount,
-			parseImageJLabels(this._lastAllTags));
+			parseImageJLabels(tags));
+		if (!this._imageJRanges.length) { this._imageJRanges = parseImageJRanges(description, tags); }
 	}
 
 	/**
@@ -786,7 +910,8 @@ export class TiffProcessor {
 		// A pixel holding the nodata sentinel has no measurement to report.
 		// Printing the sentinel scaled ("-32.768") reads as a real reading; the
 		// render already draws these in the nodata/NaN colour.
-		if (this._gdalNodata !== undefined && values[0] === this._gdalNodata) {
+		if ((this._gdalNodata !== undefined && values[0] === this._gdalNodata)
+			|| (Number.isNaN(values[0]) && this.maskedPixels === 'hidden')) {
 			return 'nodata';
 		}
 		if (!hasBandScaling(this.gdalMetadata)) {
@@ -901,6 +1026,9 @@ export class TiffProcessor {
 				this.omeMetadata = null;
 				this.omeBinaryOnly = null;
 				this.omeXml = null;
+				this._imageJRanges = [];
+				this._rangeChoice = '';
+				this._showsMasked = false;
 				this.geoReference = null;
 				// Whole-file facts: a new file has a different pyramid, or none.
 				this.pageDirectory = [];
@@ -1341,6 +1469,10 @@ export class TiffProcessor {
 			loadSignal?.throwIfAborted();
 			if (wasmResult) {
 				try {
+					if (this._rangedTiff) {
+						const mask = await this._readMask(Number(wasmResult.pageIndex ?? pageIndex), null, loadSignal);
+						if (mask) { wasmResult = hideMaskedPixels(wasmResult, mask); }
+					}
 					return await this._installDecoded(wasmResult, decodeInfo!, startTime, () => {
 						this.pageIndex = Number(wasmResult.pageIndex ?? pageIndex);
 						this.pageCount = this._rangedTiff?.chainLength ?? Math.max(1, Number(wasmResult.pageCount ?? 1));
@@ -1463,6 +1595,7 @@ export class TiffProcessor {
 			this._lastAllTags = buildTagsFromGeotiffImage(image, fullImage);
 			this._setOmeXml(findOmeXmlInTags(this._lastAllTags));
 			this.rawTiffData.ome = this.omeMetadata;
+			this.rawTiffData.savedRange = this._savedRange(samplesPerPixel);
 			this._gdalNodata = nodataForSamples(parseGdalNodata(this._lastAllTags), this.rawTiffData?.data);
 			this._extraSamplesAreAlpha = parseExtraSamplesAreAlpha(this._lastAllTags);
 			// geotiff.js exposes no NewSubfileType walk, so it cannot BUILD a page
@@ -1480,7 +1613,7 @@ export class TiffProcessor {
 			// Send format information to VS Code BEFORE rendering
 			// This allows the extension to apply format-specific settings first
 			if (this.vscode && this._isInitialLoad) {
-				const formatType = tiffFormatTypeFor(sampleFormat, bitsPerSample);
+				const formatType = this._formatType(sampleFormat, bitsPerSample, samplesPerPixel);
 				this._pendingRenderData = { image, rasters };
 
 				this.vscode.postMessage({
@@ -1501,7 +1634,7 @@ export class TiffProcessor {
 						decodedWith: use24BitMode ? 'geotiff.js (24-bit mode)' : 'geotiff.js',
 						pageIndex: this.pageIndex,
 						pageCount: this.pageCount,
-						...this._omeFormatInfo()
+						...this._omeFormatInfo(), ...this._rangeInfo()
 					}
 				});
 
@@ -1552,7 +1685,7 @@ export class TiffProcessor {
 		// off-thread; the local WASM path deinterleaves here.
 		let rasters: Array<Float32Array | Uint16Array | Uint8Array>;
 		if (isPackedTiffRgb(samplesPerPixel, wasmResult.photometricInterpretation, sampleFormat, bitsPerSample)
-			&& (wasmResult.data instanceof Uint8Array || wasmResult.data instanceof Uint16Array)) {
+			&& (wasmResult.masked || wasmResult.data instanceof Uint8Array || wasmResult.data instanceof Uint16Array)) {
 			// No duplicate channel buffers. The histogram, renderer and picker
 			// all accept the same interleaved RGB samples.
 			rasters = [];
@@ -1619,6 +1752,9 @@ export class TiffProcessor {
 			data: data,
 			// Stored samples the Float32 carrier rounds; see _storedSamplesAt.
 			...(wasmResult.exactData ? { exactData: wasmResult.exactData } : {}),
+			...(wasmResult.paletteIndex ? { paletteIndex: wasmResult.paletteIndex } : {}),
+			...(wasmResult.mislabeledJpeg ? { mislabeledJpeg: true } : {}),
+			...(wasmResult.masked ? { masked: true } : {}),
 			...(wasmResult.progressiveRemote ? { progressiveRemote: true } : {}),
 			...(wasmResult.incomplete ? { incomplete: wasmResult.incomplete } : {}),
 		};
@@ -1627,10 +1763,14 @@ export class TiffProcessor {
 			this._lastStatisticsRgb24Mode = false;
 		}
 		this._lastAllTags = parseAllTagsJson(wasmResult.allTagsJson);
-		this._setOmeXml(wasmResult.omeXml || findOmeXmlInTags(this._lastAllTags));
+		this._setOmeXml(wasmResult.omeXml || findOmeXmlInTags(this._lastAllTags),
+			wasmResult.firstTagsJson ? parseAllTagsJson(wasmResult.firstTagsJson) : this._lastAllTags);
 		this.geoReference = parseGeoReference((wasmResult as any).geoJson);
 		this.rawTiffData.ome = this.omeMetadata;
-		this._gdalNodata = nodataForSamples(parseGdalNodata(this._lastAllTags), this.rawTiffData?.data);
+		this.rawTiffData.savedRange = this._savedRange(samplesPerPixel);
+		// The sentinel of a palette image is an index, and these are its colours.
+		this._gdalNodata = this._showsPaletteColors(samplesPerPixel) ? undefined
+			: nodataForSamples(parseGdalNodata(this._lastAllTags), this.rawTiffData?.data);
 		this._extraSamplesAreAlpha = parseExtraSamplesAreAlpha(this._lastAllTags);
 		this.gdalMetadata = parseGdalMetadata(this._lastAllTags);
 		if (this.selectableBandCount > 1) { this._lastStatistics = null; }
@@ -1648,7 +1788,7 @@ export class TiffProcessor {
 		canvas.height = height;
 		// Send format information to VS Code
 		if (this.vscode && this._isInitialLoad) {
-			const formatType = tiffFormatTypeFor(sampleFormat, bitsPerSample);
+			const formatType = this._formatType(sampleFormat, bitsPerSample, samplesPerPixel);
 			this._pendingRenderData = { image, rasters, progressiveRemote: wasmResult.progressiveRemote };
 			reportIncompleteImage(this.vscode, wasmResult.incomplete);
 
@@ -1670,7 +1810,7 @@ export class TiffProcessor {
 					decodedWith: wasmResult.decodedWith || 'wasm',
 					pageIndex: this.pageIndex,
 					pageCount: this.pageCount,
-					...this._omeFormatInfo()
+					...this._omeFormatInfo(), ...this._rangeInfo()
 				}
 			});
 
@@ -1711,6 +1851,9 @@ export class TiffProcessor {
 		this.omeMetadata = null;
 		this.omeBinaryOnly = null;
 		this.omeXml = null;
+		this._imageJRanges = [];
+		this._rangeChoice = '';
+		this._showsMasked = false;
 		PerfTrace.note('tiff-byte-source', 'HTTP Range');
 	}
 
@@ -1771,16 +1914,19 @@ export class TiffProcessor {
 			? page.width * page.height > levelHint.pixelBudget : !canDisplay(page.width, page.height));
 		// A stack's OME description stands on its first page.
 		const describesItself = pageIndex === 0 || page.parent === 0;
-		const [metadata, first, decoded] = await Promise.all([
+		const [metadata, first, pixels, mask] = await Promise.all([
 			tiff.metadata(pageIndex, signal),
 			describesItself ? null : tiff.metadata(0, signal),
 			progressiveRemote ? null : this._decodeRangedPage(tiff, pageIndex, signal),
+			progressiveRemote ? null : this._readMask(pageIndex, null, signal),
 		]);
 		signal?.throwIfAborted();
+		const decoded = pixels && mask ? hideMaskedPixels(pixels, mask) : pixels;
 		let result = {
 			...(decoded ?? await this._describeProgressivePage(tiff, page, metadata.allTagsJson, signal)),
 			allTagsJson: metadata.allTagsJson,
 			omeXml: (first ?? metadata).omeXml,
+			firstTagsJson: first?.allTagsJson,
 			geoJson: metadata.geoJson,
 			progressiveRemote,
 		};
@@ -1789,7 +1935,7 @@ export class TiffProcessor {
 			this.pageCount = tiff.chainLength;
 			if (!this.omeMetadata) {
 				this._lastAllTags = parseAllTagsJson(result.allTagsJson);
-				this._setOmeXml(result.omeXml || findOmeXmlInTags(this._lastAllTags));
+				this._setOmeXml(result.omeXml || findOmeXmlInTags(this._lastAllTags), first ? parseAllTagsJson(first.allTagsJson) : this._lastAllTags);
 			}
 			result = await this._projectPage(result, pageIndex, (done, total) => this.onProjectionProgress?.(done, total), signal);
 		}
@@ -1972,7 +2118,7 @@ export class TiffProcessor {
 		// every plane is a genuine integer typed array, no element can be
 		// non-finite, so the scan is guaranteed to find nothing: skip it rather
 		// than walk every sample (54ms on a 5120x5120 RGB8 image).
-		const allIntegerCarriers = !!packedRgb || rastersCopy.length > 0 && rastersCopy.every(
+		const allIntegerCarriers = !!packedRgb || this.rawTiffData?.masked || rastersCopy.length > 0 && rastersCopy.every(
 			(plane: any) => ArrayBuffer.isView(plane)
 				&& !(plane instanceof Float32Array)
 				&& !(plane instanceof Float64Array));
@@ -2005,7 +2151,7 @@ export class TiffProcessor {
 
 		if (!stats && NormalizationHelper.needsStats(settings)) {
 			if (currentRgb24Mode && channels >= 3) {
-				const sixteenBit = (packedRgb ?? rastersCopy[0]) instanceof Uint16Array;
+				const sixteenBit = bitsPerSample > 8;
 				let min = Infinity, max = -Infinity;
 				for (let i = 0; i < width * height; i++) {
 					const r = packedRgb ? packedRgb[3 * i] : rastersCopy[0][i];
@@ -2035,9 +2181,16 @@ export class TiffProcessor {
 			PerfTrace.mark('stats');
 		}
 
+		// A range the file was saved with stands in for the minimum and maximum
+		// in Auto mode (auto-ranges.ts); 24-bit values are not its samples.
+		const offered = this._suggestedRange();
+		const suggested = currentRgb24Mode && offered?.label !== KEPT_RANGE ? null : offered;
+		stats = suggested?.range ?? stats;
+		if (NormalizationHelper.needsStats(settings)) { this.heldRange.drawn(stats); }
+
 		// Send stats to VS Code
 		if (this.vscode && stats) {
-			this.vscode.postMessage({ type: 'stats', value: stats });
+			this.vscode.postMessage({ type: 'stats', value: { ...stats, ...(suggested ? { label: suggested.label } : {}) } });
 		}
 
 		const nanColor = this._getNanColor(settings);
@@ -2053,7 +2206,7 @@ export class TiffProcessor {
 		const canUseStoredInterleaved =
 			storedData &&
 			storedData.length === len * channels &&
-			(isFloat
+			(isFloat || this.rawTiffData?.masked
 				? storedData instanceof Float32Array
 				: (bitsPerSample > 8
 					? storedData instanceof Uint16Array
@@ -2063,7 +2216,7 @@ export class TiffProcessor {
 			interleavedData = storedData;
 			PerfTrace.mark('interleave-skipped');
 		} else {
-			if (isFloat) {
+			if (isFloat || this.rawTiffData?.masked) {
 				interleavedData = new Float32Array(len * channels);
 			} else if (bitsPerSample > 8) {
 				interleavedData = new Uint16Array(len * channels);
@@ -2102,6 +2255,7 @@ export class TiffProcessor {
 		const options: RenderOptions = {
 			nanColor: nanColor,
 			rgbAs24BitGrayscale: settings.rgbAs24BitGrayscale,
+			uint16Samples: !!this.rawTiffData?.masked && !isFloat && bitsPerSample > 8,
 			typeMin, typeMax,
 			collectHistogram,
 			extraSamplesAreAlpha: bandCount > 1 ? false : this._extraSamplesAreAlpha,
@@ -2210,7 +2364,8 @@ export class TiffProcessor {
 			const declared = this._formatDeclaredSamples(samples, region.sampleFormat, region.bitsPerSample);
 			if (declared !== null) { return declared; }
 			const sampleFormat = Number(region.sampleFormat ?? this.rawTiffData?.ifd?.t339);
-			return samples.map(value => formatStoredSample(value, sampleFormat, region.bitsPerSample)).join(' ');
+			return this._withPaletteIndex(region.paletteIndex?.[offset / region.channels],
+				samples.map(value => formatStoredSample(value, sampleFormat, region.bitsPerSample)).join(' '));
 		} catch {
 			return null;
 		}
@@ -2334,9 +2489,13 @@ export class TiffProcessor {
 			if (signal?.aborted) { return null; }
 			const retained = this._regionSampleCache.get(`${pageIndex}:${x}:${y}:${width}:${height}`);
 			let planes = retained?.planes;
+			let paletteIndex = retained?.paletteIndex;
 			let bitsPerSample = Number(retained?.bitsPerSample);
 			let sampleFormat = Number(retained?.sampleFormat);
 			if (!planes) {
+				const reading = this._readMask(pageIndex, { x, y, width, height }, signal || this.loadSignal);
+				// Awaited below; a failure of the picture itself comes first.
+				reading.catch((): void => undefined);
 				const part = await tiff.read(pageIndex, { x, y, width, height }, signal || this.loadSignal);
 				const decoded = await this._decodeTiffPart(part, signal || this.loadSignal);
 				if (decoded.width !== part.width || decoded.height !== part.height) { throw new Error('TIFF region has an unexpected size'); }
@@ -2345,14 +2504,18 @@ export class TiffProcessor {
 				// Stored values, not the rounded float32 copy, are what the picker reads.
 				const samples = decoded.exactData ?? decoded.data;
 				const channels = Number(decoded.channels);
-				planes = Array.from({ length: channels }, (_, channel) => {
-					const plane = new samples.constructor(width * height);
-					for (let row = 0, to = 0; row < height; row++) {
-						let from = ((y - part.y + row) * part.width + x - part.x) * channels + channel;
-						for (let column = 0; column < width; column++, from += channels) { plane[to++] = samples[from]; }
-					}
-					return plane;
-				});
+				const shown = { x, y, width, height };
+				planes = Array.from({ length: channels }, (_, channel) => cropPlane(samples, part, shown, channels, channel));
+				if (decoded.paletteIndex) { paletteIndex = cropPlane(decoded.paletteIndex, part, shown); }
+				const mask = await reading;
+				if (mask) {
+					planes = planes.map(plane => {
+						const exact = samples instanceof Float32Array || samples.BYTES_PER_ELEMENT < 4 ? Float32Array.from(plane) : Float64Array.from(plane);
+						return exact.map((value, pixel) => mask[pixel] ? value : NaN);
+					});
+				}
+				// The metadata of an image shown block by block was read without its blocks.
+				if (decoded.mislabeledJpeg && this.rawTiffData) { this.rawTiffData.mislabeledJpeg = true; }
 			}
 			const channels = planes!.length;
 			const data = new Float32Array(width * height * channels);
@@ -2360,7 +2523,8 @@ export class TiffProcessor {
 				const plane = planes![channel];
 				for (let pixel = 0, to = channel; pixel < plane.length; pixel++, to += channels) { data[to] = plane[pixel]; }
 			}
-			return { width, height, channels, data, sourceRasters: planes, bitsPerSample, sampleFormat, blocksDecoded: undefined };
+			return { width, height, channels, data, sourceRasters: planes, bitsPerSample, sampleFormat, blocksDecoded: undefined,
+				...(paletteIndex ? { paletteIndex } : {}) };
 		} catch (error) {
 			if (!signal?.aborted && !this.loadSignal?.aborted) { console.warn('[TiffProcessor] Remote region could not be read:', error); }
 			return null;
@@ -2383,6 +2547,61 @@ export class TiffProcessor {
 		return this._renderRegion(pageIndex, rect, signal, true) as Promise<ImageData | HTMLCanvasElement | null>;
 	}
 
+	/** The bands of a region that are on display; its other bands stay in the picker's cache. */
+	private _shownBands(region: any): { channels: number, data: Float32Array } {
+		const channels = Number(region.channels);
+		const data = region.data as Float32Array;
+		if (!(this.selectableBandCount > 1 && channels > 1)) { return { channels, data }; }
+		const bands = this.displayRgbBands || [Math.min(channels - 1, Math.max(0, this.displayBand))];
+		const shown = new Float32Array(data.length / channels * bands.length);
+		for (let to = 0, from = 0; to < shown.length; from += channels) {
+			for (const band of bands) { shown[to++] = data[from + band]; }
+		}
+		return { channels: bands.length, data: shown };
+	}
+
+	/** The smallest and largest displayed value of a region, without nodata and non-finite ones. */
+	private _regionRange(region: any, rgb24: boolean, floatCarrier: boolean, uint16Samples: boolean): { min: number, max: number } {
+		const { channels, data } = this._shownBands(region);
+		const scanChannels = channels === 2 ? 1 : Math.min(channels, 3);
+		const nodata = this._gdalNodata;
+		let min = Infinity;
+		let max = -Infinity;
+		for (let i = 0; i < data.length; i += channels) {
+			if (rgb24) {
+				const r = data[i], g = data[i + 1], b = data[i + 2];
+				if (r === nodata || g === nodata || b === nodata) { continue; }
+				const value = floatCarrier ? packFloatRgb24(r, g, b) : packRgb24(r, g, b, uint16Samples);
+				if (value < min) { min = value; }
+				if (value > max) { max = value; }
+				continue;
+			}
+			for (let channel = 0; channel < scanChannels; channel++) {
+				const value = data[i + channel];
+				if (!Number.isFinite(value) || value === nodata) { continue; }
+				if (value < min) { min = value; }
+				if (value > max) { max = value; }
+			}
+		}
+		return { min, max };
+	}
+
+	/**
+	 * Stored blocks spread over a page besides `shown`, read at once. They stay in
+	 * the picker's cache, from which the view paints them later without another request.
+	 */
+	private async _spreadRegions(pageIndex: number, shown: { x: number, y: number }, signal?: AbortSignal): Promise<any[]> {
+		const page = this.pageDirectory[pageIndex];
+		if (!page) { return []; }
+		const blocks = spreadBlocks(page).filter(block => block.x !== shown.x || block.y !== shown.y);
+		const regions = await Promise.all(blocks.map(async rect => {
+			const region = await this._decodeRegionRaw(pageIndex, rect, signal);
+			if (region) { this._cacheRegionSamples(pageIndex, rect.x, rect.y, region); }
+			return region;
+		}));
+		return regions.filter(region => region?.data?.length);
+	}
+
 	private async _renderRegion(
 		pageIndex: number,
 		rect: { x: number, y: number, width: number, height: number },
@@ -2392,14 +2611,18 @@ export class TiffProcessor {
 		if (!this._sourceBuffer && !this._rangedTiff && !this.hasLocalFilePreview) { return null; }
 		try {
 			const generation = this._regionSourceGeneration;
+			// One block may be all water or cloud, so an image that is shown block
+			// by block takes its range from blocks across all of it. They are
+			// requested beside the first one, which waits for them.
+			const saved = this._suggestedRange();
+			const spread = !saved?.range && !this._lastStatistics && this.isProgressiveRemoteBase && NormalizationHelper.needsStats(this.settingsManager.settings)
+				? this._spreadRegions(pageIndex, rect, signal) : null;
 			const region = this._retainedRenderRegion(pageIndex, rect)
 				|| await this._decodeRegionRaw(pageIndex, rect, signal);
 			if (!region || signal?.aborted || generation !== this._regionSourceGeneration) { return null; }
 			const width = Number(region.width);
 			const height = Number(region.height);
-			const channels = Number(region.channels);
-			const data = region.data as Float32Array;
-			if (!data.length) { return null; }
+			if (!region.data.length) { return null; }
 			this._cacheRegionSamples(pageIndex, Math.floor(rect.x), Math.floor(rect.y), region);
 			if (!this._regionSampleCache.has(`${pageIndex}:${Math.floor(rect.x)}:${Math.floor(rect.y)}:${width}:${height}`)) {
 				this._regionRenderKeys.delete(`${pageIndex}:${rect.x}:${rect.y}:${rect.width}:${rect.height}`);
@@ -2413,54 +2636,31 @@ export class TiffProcessor {
 			const bitsPerSample = this.rawTiffData?.ifd?.t258 ?? region.bitsPerSample;
 			const sampleFormat = this.rawTiffData?.ifd?.t339 ?? region.sampleFormat;
 			const bandCount = this.selectableBandCount;
-			const selectedBand = bandCount > 1
-				? Math.min(channels - 1, Math.max(0, this.displayBand))
-				: 0;
-			let renderChannels = channels;
-			let renderData = data;
-			if (bandCount > 1 && channels > 1) {
-				// Region decoders return an interleaved Float32 carrier. Extract only
-				// the selected plane for display, while the all-band native planes stay
-				// resident in the picker cache above.
-				const bands = this.displayRgbBands || [selectedBand];
-				renderChannels = bands.length;
-				renderData = new Float32Array(width * height * renderChannels);
-				for (let pixel = 0; pixel < width * height; pixel++) {
-					for (let c = 0; c < renderChannels; c++) renderData[pixel * renderChannels + c] = data[pixel * channels + bands[c]];
-				}
-			}
+			const { channels: renderChannels, data: renderData } = this._shownBands(region);
 			const rgb24 = !!settings.rgbAs24BitGrayscale && renderChannels >= 3;
 			const floatCarrier = tiffNeedsFloatCarrier(sampleFormat, bitsPerSample);
 			const uint16Samples = !floatCarrier && bitsPerSample > 8;
 			if (rgb24 !== this._lastStatisticsRgb24Mode) { this._lastStatistics = null; }
-			if (!this._lastStatistics && NormalizationHelper.needsStats(settings)) {
-				// Freeze a representative viewport block as the provisional range.
-				// All later tiles use it, avoiding seams without a whole-scene stats
-				// pass before the first visible pixels.
-				const scanChannels = renderChannels === 2 ? 1 : Math.min(renderChannels, 3);
+			if (saved?.range) {
+				this.heldRange.drawn(saved.range);
+				this.vscode?.postMessage?.({ type: 'stats', value: { ...saved.range, label: saved.label } });
+			} else if (!this._lastStatistics && NormalizationHelper.needsStats(settings)) {
+				// Freeze a provisional range. All later tiles use it, avoiding seams
+				// without a whole-scene stats pass before the first visible pixels.
+				const sampled = [region, ...await spread ?? []];
+				if (signal?.aborted || generation !== this._regionSourceGeneration) { return null; }
 				let min = Infinity;
 				let max = -Infinity;
-				for (let pixel = 0; pixel < width * height; pixel++) {
-					if (rgb24) {
-						const i = pixel * renderChannels;
-						const r = renderData[i], g = renderData[i + 1], b = renderData[i + 2];
-						if (r === this._gdalNodata || g === this._gdalNodata || b === this._gdalNodata) { continue; }
-						const value = floatCarrier ? packFloatRgb24(r, g, b) : packRgb24(r, g, b, uint16Samples);
-						if (value < min) { min = value; }
-						if (value > max) { max = value; }
-						continue;
-					}
-					for (let channel = 0; channel < scanChannels; channel++) {
-						const value = renderData[pixel * renderChannels + channel];
-						if (!Number.isFinite(value) || value === this._gdalNodata) { continue; }
-						if (value < min) { min = value; }
-						if (value > max) { max = value; }
-					}
+				for (const part of sampled) {
+					const found = this._regionRange(part, rgb24, floatCarrier, uint16Samples);
+					min = Math.min(min, found.min);
+					max = Math.max(max, found.max);
 				}
 				if (Number.isFinite(min) && Number.isFinite(max)) {
 					this._lastStatistics = { min, max };
 					this._lastStatisticsRgb24Mode = rgb24;
-					this.vscode?.postMessage?.({ type: 'stats', value: this._lastStatistics });
+					this.heldRange.drawn({ min, max });
+					this.vscode?.postMessage?.({ type: 'stats', value: { min, max, ...(saved ? { label: saved.label } : {}) } });
 				}
 			}
 			if (signal?.aborted) { return null; }
@@ -2472,7 +2672,7 @@ export class TiffProcessor {
 			// A tile is mirrored like the picture around it (see renderTiffWithSettings).
 			const inverted = this.paintsInverted();
 			const pivot = typeMin + typeMax;
-			const range = this._lastStatistics;
+			const range = saved?.range ?? this._lastStatistics;
 			const display = inverted ? mirrorDisplay({ settings, stats: range, isFloat: floatSamples, pivot }) : { settings, stats: range };
 			const shaderMirrors = inverted && renderChannels === 1;
 			const gpuParams = { data: renderData, width, height, channels: renderChannels,
@@ -2537,6 +2737,23 @@ export class TiffProcessor {
 			|| x < 0 || y < 0 || x >= naturalWidth || y >= naturalHeight) {
 			return '';
 		}
+		return this._withPaletteIndex(this.rawTiffData.paletteIndex?.[y * naturalWidth + x],
+			this._samplesText(x, y, naturalWidth, naturalHeight));
+	}
+
+	/** Whether the samples are the colours that a palette gives the stored indices. */
+	private _showsPaletteColors(channels: number): boolean {
+		const photometric = this._lastAllTags.find(tag => tag.tag === 262)?.value;
+		return channels >= 3 && Number(/\d+/.exec(String(photometric ?? ''))?.[0]) === 3;
+	}
+
+	/** A palette pixel's colour with the class number that the file stores for it, as for a palette PNG. */
+	private _withPaletteIndex(index: number | undefined, color: string): string {
+		return index === undefined || !color || color === 'nodata' ? color : `index ${index} (${color})`;
+	}
+
+	/** The decoded samples of one pixel inside the image. */
+	private _samplesText(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
 
 		const ifd = this.rawTiffData.ifd;
 		const data = this.rawTiffData.data;

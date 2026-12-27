@@ -5,7 +5,7 @@ import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } fr
 
 import { PfmProcessor } from './pfm-processor.js';
 import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
-import { DecodeWorkerClient } from './decode-worker-client.js';
+import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
 import { DecoderVerdict, RangedFile } from './ranged-source.js';
 import { isSourceOffered } from './pushed-source.js';
 import { displayTransform } from './icc-display.js';
@@ -15,6 +15,9 @@ import type { SettingsManager } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
 import type { ScientificDecodedImage } from './types.js';
 import type { TagEntry } from './tiff-tag-utils.js';
+import { pictureFormat } from '../../shared/display-settings.js';
+import { autoRanges, KEPT_RANGE, FIT_PLANE, type AutoRange } from './auto-ranges.js';
+import { HeldRange, planeQuantity } from './held-range.js';
 
 /** The attributes a decoder reports with a plane: `[{ group, entries: [[name, value]] }]`. */
 function attributeTags(groups: unknown): TagEntry[] {
@@ -48,7 +51,7 @@ async function decodeJpeg2000Frame({ header, codestream, frameIndex }: Jpeg2000F
 }
 
 export interface ScientificArrayProcessorConfig {
-	workerFormat: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl';
+	workerFormat: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'zarr' | 'jxr' | 'jp2' | 'jxl' | 'jpeg';
 	/**
 	 * Keep the source bytes in the decode worker between requests. Worth it for
 	 * formats where one file is decoded repeatedly to show different planes, and
@@ -67,7 +70,7 @@ export interface ScientificArrayProcessorConfig {
 	 */
 	sharesJpeg2000?: boolean;
 	formatLabel: string;
-	formatType: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl';
+	formatType: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'zarr' | 'jxr' | 'jp2' | 'jxl' | 'jpg' | 'png';
 	/**
 	 * Report a different format type for some files. JPEG XL is the only user:
 	 * an 8-bit .jxl is a photograph and wants gamma mode, while a float .jxl
@@ -82,6 +85,19 @@ export interface ScientificArrayProcessorConfig {
 	 * while the panel is open, once per file; DICOM is the user.
 	 */
 	metadataTags?: (src: string) => Promise<{ tags: TagEntry[], note?: string }>;
+}
+
+/** Samples held with their rows in reverse of the stored order (`netcdfNorthUp`). */
+const reversedRows = new WeakSet<object>();
+
+/** Reverse the order of the rows in place. */
+function reverseRows(data: ScientificDecodedImage['data'] | Float64Array, rowLength: number): void {
+	const spare = data.slice(0, rowLength);
+	for (let top = 0, bottom = data.length - rowLength; top < bottom; top += rowLength, bottom -= rowLength) {
+		spare.set(data.subarray(top, top + rowLength));
+		data.copyWithin(top, bottom, bottom + rowLength);
+		data.set(spare, bottom);
+	}
 }
 
 /**
@@ -112,6 +128,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
               this.numericDomain = raw.numericDomain;
               this._decodedStats = decodedStats;
               this._displayTransform = displayTransform;
+              this._orientRows();
               this._cachedStats = undefined;
               this._isInitialLoad = true;
               this._pendingRenderData = { displayData: image.data, width: image.width, height: image.height, channels: image.channels };
@@ -122,18 +139,56 @@ export class ScientificArrayProcessor extends PfmProcessor {
     this._isInitialLoad = true;
     this._pendingRenderData = null;
     this._lastRaw = null;
+    this._postedRangeLabel = '';
+    if (!this._keepRangeChoice) { this._rangeChoice = ''; }
+  }
+
+  /** The label picked from `autoRanges`; empty is the first one. It belongs to the open file. */
+  _rangeChoice = '';
+  _keepRangeChoice = false;
+
+  /** The ranges Auto mode can use for the shown image, the default first. */
+  get autoRanges(): AutoRange[] {
+      return this._lastRaw ? autoRanges(this.metadata) : [];
+  }
+
+  setAutoRange(label: string): void {
+      if (label === KEPT_RANGE) { return; }
+      if (label !== FIT_PLANE.label) { this._rangeChoice = label; }
+      this.heldRange.refit();
+  }
+
+  /** The range kept from plane to plane (`keepPlaneRange`). */
+  heldRange = new HeldRange();
+
+  _rangeDrawn(range: { min: number, max: number } | undefined): void {
+      this.heldRange.drawn(range);
+  }
+
+  /** Runs `step`, which opens another slice of the same series, with the picked range kept. */
+  keepRangeChoice(step: () => void): void {
+      this._keepRangeChoice = true;
+      try { step(); } finally { this._keepRangeChoice = false; }
+  }
+
+  _suggestedRange(): AutoRange | null {
+      const { selectedIndices, frameIndex, variable, projection } = this.metadata;
+      const held = this._lastRaw && this.heldRange.at(JSON.stringify([this._loadedSrc, selectedIndices, frameIndex, variable, projection]), planeQuantity(this.metadata));
+      if (held) { return { label: KEPT_RANGE, range: held }; }
+      const ranges = this.autoRanges;
+      return ranges.find(range => range.label === this._rangeChoice) ?? ranges[0] ?? null;
   }
 
   get activeImage(): ActiveImage {
       // DICOM Pixel Padding: pixels outside the scanned area. The decoder leaves
       // them out of the value range; statistics and the histogram do so too.
       const { unit, uptake, paddingMin, paddingMax } = this.metadata;
-      return { stats: this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this.numericDomain.typeMin,
+      return { stats: this._suggestedRange()?.range ?? this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this.numericDomain.typeMin,
           ...(typeof unit === 'string' ? { unit } : {}),
           ...(typeof uptake?.factor === 'number' ? { uptakeFactor: uptake.factor } : {}),
           ...(typeof paddingMin === 'number' && paddingMin === paddingMax ? { nodataValue: paddingMin } : {}),
           // Every sample type is drawn through the float path; see _toImageDataFloat.
-          display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax) } : undefined,
+          display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax), gammaMax: this._gammaMaximum() } : undefined,
           ...(this._labels ? { labels: imageRaster({ ...this._lastRaw!, data: this._labels, channels: 1 }, { isFloat: false, typeMax: 65535, sourceNumericType: 'uint16' }) } : {}),
           raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._labels ? this._lastRaw.data : this._lastRaw.exactData ?? this._lastRaw.data }, { isFloat: true, typeMax: this.numericDomain.typeMax, sourceNumericType: this.numericDomain.sourceNumericType }),
           readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'float', cfaPattern: this.metadata.cfaPattern };
@@ -151,7 +206,13 @@ export class ScientificArrayProcessor extends PfmProcessor {
 
 	getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
 		const labels = this._labels;
-		if (!labels || !this._lastRaw) { return super.getColorAtPixel(x, y, naturalWidth, naturalHeight); }
+		if (!labels || !this._lastRaw) {
+			const value = super.getColorAtPixel(x, y, naturalWidth, naturalHeight);
+			// A turned map also names the row the value has in the file.
+			if (!value || !this.rowsReversed) { return value; }
+			const [rowAxis] = this.metadata.pictureAxes ?? [];
+			return `${value} (${rowAxis ? `${rowAxis} index` : 'stored row'} ${naturalHeight - 1 - y})`;
+		}
 		if (this._lastRaw.width !== naturalWidth || this._lastRaw.height !== naturalHeight) { return ''; }
 		const label = labels[y * naturalWidth + x];
 		if (label === undefined) { return ''; }
@@ -348,7 +409,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (this._rangedTried !== src) {
 			this._rangedTried = src;
 			// A file the host already sends whole needs no reads of its own.
-			this._rangedFile = this.config.ranged === 'nd2' || this.config.ranged === 'lif' ? await RangedFile.open(src, signal)
+			this._rangedFile = this.config.ranged === 'nd2' ? await RangedFile.open(src, signal)
+				: this.config.ranged === 'lif' ? await this._openLeica(src, worker, signal)
 				: isSourceOffered(src) ? null : await (this.config.ranged === 'dicom' ? RangedFile.openDicom(src, signal) : RangedFile.openDataset(src, signal));
 		}
 		const file = this._rangedFile;
@@ -376,6 +438,43 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		}
 	}
 
+	/** A LIF or LOF, or the files of a LAS X project, whose XML begins with none of the binary signatures. */
+	private async _openLeica(src: string, worker: DecodeWorkerLike, signal?: AbortSignal): Promise<RangedFile | null> {
+		const file = await RangedFile.open(src, signal);
+		if (!file || ![0x3c, 0xef, 0xfe, 0xff].includes(file.firstByte ?? 0)) { return file; }
+		const { openLasXProject } = await import('./las-x-project.js');
+		const { file: project, missing } = await openLasXProject(src, worker, signal);
+		if (missing.length) {
+			const more = missing.length > 3 ? ` and ${missing.length - 3} more` : '';
+			this.vscode.postMessage({ type: 'showMessage', level: 'warning',
+				message: `This LAS X project is shown without the images whose files could not be read: ${missing.slice(0, 3).join(', ')}${more}` });
+		}
+		return project;
+	}
+
+	/** Whether the shown rows are the stored ones in reverse order. */
+	get rowsReversed(): boolean { return !!this._lastRaw && reversedRows.has(this._lastRaw.data); }
+
+	/** `netcdfNorthUp` asks for other rows and columns than the decoder was asked for. */
+	get mapOutdated(): boolean {
+		return this.rowOrderOutdated || !!(this.settingsManager.settings.netcdfNorthUp === false ? this.metadata.pictureAxes : this.metadata.sidewaysMap);
+	}
+
+	/** A map stored from the south pole up is drawn with north at the top, unless `netcdfNorthUp` is off. */
+	get rowOrderOutdated(): boolean {
+		const reverse = this.metadata.rowsSouthFirst === true && this.settingsManager.settings.netcdfNorthUp !== false;
+		return !!this._lastRaw && reverse !== this.rowsReversed;
+	}
+
+	private _orientRows(): void {
+		if (!this._lastRaw || !this.rowOrderOutdated) { return; }
+		const { data, exactData, width, channels } = this._lastRaw;
+		const reversed = this.rowsReversed;
+		reverseRows(data, width * channels);
+		if (exactData) { reverseRows(exactData, width * channels); }
+		if (reversed) { reversedRows.delete(data); } else { reversedRows.add(data); }
+	}
+
 	/** Keep a decoded plane and hand the viewer its canvas (deferred on first load). */
 	_adoptDecoded(decoded: ScientificDecodedImage, formatInfoSize?: { width: number, height: number }) {
 		this._cachedStats = undefined;
@@ -391,6 +490,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			...(decoded.exactData ? { exactData: decoded.exactData } : {}),
 			channels: decoded.channels,
 		};
+		this._orientRows();
 
 		// A picture with missing parts must not pass for a complete one.
 		if (this.metadata.decodeWarning && this._warnedSrc !== this._loadedSrc) {
@@ -429,8 +529,10 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	}
 
 	_postScientificFormatInfo(decoded: Pick<ScientificDecodedImage, 'width' | 'height' | 'channels'> & { metadata?: Record<string, any> }) {
-		// The attributes and Exif tags are only for the metadata panel.
-		const { attributes: _attributes, tags: _tags, ...metadata } = decoded.metadata || this.metadata;
+		// The attributes, Exif tags and XML are only for the metadata panel, overlays and sides for the image.
+		const { overlays: _overlays, sides: _sides, attributes: _attributes, tags: _tags, xml: _xml, ...metadata } = decoded.metadata || this.metadata;
+		// More than four JPEG 2000 components, or a fourth that is not opacity: bands, not a colour picture.
+		const bands = metadata.extraSamplesAreAlpha === false || metadata.components > 4;
 		this.vscode.postMessage({
 			type: 'formatInfo',
 			value: {
@@ -444,10 +546,13 @@ export class ScientificArrayProcessor extends PfmProcessor {
 				sampleFormat: this.numericDomain.sampleFormat,
 				typeMin: this.numericDomain.typeMin,
 				typeMax: this.numericDomain.typeMax,
+				gammaMax: this._gammaMaximum(),
 				sourceNumericType: this.numericDomain.sourceNumericType,
 				floatCarrier: true,
 				formatLabel: this.config.formatLabel,
-				formatType: this.config.formatTypeFor?.(this.numericDomain) ?? this.config.formatType,
+				formatType: this.config.formatTypeFor?.(this.numericDomain) ?? pictureFormat(this.config.formatType, {
+					...this.numericDomain, channels: bands ? 1 : decoded.channels, hdrWhite: metadata.hdrWhite, palette: metadata.paletteEntries,
+				}),
 				isInitialLoad: this._isInitialLoad,
 				...metadata,
 			},
@@ -474,6 +579,26 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		return this._toImageDataFloat(data, width, height, channels, this._withNumericDomain(renderOptions));
 	}
 
+	/** The white of gamma mode where it is not the largest value of the sample type. */
+	_gammaMaximum(): number | undefined {
+		return typeof this.metadata.hdrWhite === 'number' ? this.metadata.hdrWhite : this._cameraMaximum();
+	}
+
+	/**
+	 * The largest value a 9 to 15-bit camera can store, for samples kept in 16
+	 * bits: the white of gamma mode. Undefined if a sample is above it, as some
+	 * processing leaves the camera's bit depth in the file, and for a scene,
+	 * whose samples are not all known.
+	 */
+	_cameraMaximum(): number | undefined {
+		const bits = Number(this.metadata.significantBits);
+		const { sampleFormat, bitsPerSample } = this.numericDomain;
+		if (sampleFormat !== 1 || bitsPerSample !== 16 || !(bits > 8 && bits < 16) || this.metadata.pyramidLevels) { return undefined; }
+		const maximum = 2 ** bits - 1;
+		const brightest = this._decodedStats?.max;
+		return brightest !== undefined && brightest <= maximum ? maximum : undefined;
+	}
+
 	/**
 	 * The samples display as float32 whatever type carries them (integers of up
 	 * to 16 bits may arrive as such), so nothing downstream infers the type
@@ -486,6 +611,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			...renderOptions,
 			typeMin: this.numericDomain.typeMin,
 			typeMax: this.numericDomain.typeMax,
+			gammaMax: this._gammaMaximum(),
 			// A band beyond the colours is opacity only if the file says so.
 			...(typeof this.metadata.extraSamplesAreAlpha === 'boolean'
 				? { extraSamplesAreAlpha: this.metadata.extraSamplesAreAlpha } : {}),
@@ -503,6 +629,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	 * hid the same omission.
 	 */
 	performDeferredRender(renderOptions: DeferredRenderOptions = {}): ImageData | null {
+		// The first image is decoded before the host has sent its settings.
+		this._orientRows();
 		return super.performDeferredRender(this._withNumericDomain(renderOptions));
 	}
 }

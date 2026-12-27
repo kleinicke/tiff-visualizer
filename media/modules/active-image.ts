@@ -1,3 +1,4 @@
+import type { ColorSwitch } from './light-view.js';
 import type { DeferredRenderOptions } from './types';
 import type { MeasurementSource } from './measure/types';
 import type { HistogramOptions, HistogramSnapshot } from './histogram-types';
@@ -40,9 +41,10 @@ export interface ActiveImage {
    * How the renderer paints `raster` where that differs from its layout: one
    * selected band of several is one channel, `inverted` paints the lowest value
    * lightest (WhiteIsZero, MONOCHROME1), and `isFloat` is the domain the display
-   * range is applied in.
+   * range is applied in. `gammaMax` is the white of gamma mode where a camera
+   * fills only part of the sample type.
    */
-  display?: { channels: number; inverted?: boolean; isFloat?: boolean };
+  display?: { channels: number; inverted?: boolean; isFloat?: boolean; gammaMax?: number };
 }
 
 export function imageRaster(
@@ -62,7 +64,7 @@ export function imageRaster(
 function withImpliedAlpha(image: ActiveImage): ActiveImage['raster'] {
   const raster = image.raster;
   const alpha = image.impliedAlpha;
-  if (!raster || alpha === undefined || raster.channels !== 3) return raster;
+  if (!raster?.data || alpha === undefined || raster.channels !== 3) return raster;
   const pixels = raster.width * raster.height;
   const rgb = raster.data;
   // Integer ids do not all fit a 32-bit float.
@@ -111,7 +113,7 @@ export interface DecodedSnapshot {
 /** Adapt source samples without allocating a second pixel buffer (except to add an implied alpha). */
 export function imageMeasurement(image: ActiveImage | null | undefined, fileName?: string): MeasurementSource | null {
   const raster = image?.labels ?? (image ? withImpliedAlpha(image) : null);
-  if (!raster?.width || !raster.height) return null;
+  if (!image || !raster?.width || !raster.height) return null;
   return { ...raster, data: raster.data, typeMin: image.typeMin, nodataValue: image.nodataValue, uptakeFactor: image.uptakeFactor,
     storedChannels: raster.channels === 4 ? image.storedChannels : undefined, fileName, page: image.page, pageCount: image.pageCount };
 }
@@ -121,7 +123,7 @@ export function imageHistogram(image: ActiveImage | null | undefined): Histogram
   if (!raster) return {};
   return { rawData: image.planar ? undefined : raster.data, planarData: image.planar,
     channels: raster.channels, isFloat: raster.sourceNumericType?.startsWith('float') ?? raster.isFloat,
-    nodataValue: image.nodataValue, typeMax: raster.typeMax,
+    nodataValue: image.nodataValue, typeMax: raster.typeMax, gammaMax: image.display?.gammaMax,
     typeMin: image.typeMin, stats: image.stats };
 }
 
@@ -131,7 +133,11 @@ export interface ActiveImageProcessor {
   captureDecoded?: () => DecodedSnapshot | null;
   config?: unknown;
   _lastRenderUsedWebGL?: boolean;
+  /** Picks one of the ranges the file suggests for Auto mode (auto-ranges.ts). */
+  setAutoRange?: (label: string) => void;
   renderWithSettings(options: DeferredRenderOptions): ImageData | null | Promise<ImageData | null>;
+  /** A switch of light-view.ts that this picture offers. */
+  colorSwitch?: ColorSwitch | null;
 }
 
 /**

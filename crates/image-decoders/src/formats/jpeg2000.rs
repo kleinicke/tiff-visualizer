@@ -14,13 +14,14 @@
 //! the TIFF strip path: the crate's `decode` scales everything to 8 bits for
 //! display, which would throw away half of a 12- or 16-bit scientific image.
 
+use super::jpeg2000_boxes::Boxes;
 use super::json_value::{to_json_string, JsonValue};
 use super::scientific_common::{cmyk_to_rgb, ScientificParsed};
 use crate::{DecodeError, Jpeg2000Request};
 use hayro_jpeg2000::{ChannelRole, ColorConversion, DecodeSettings, Image, RawBitmap};
 
 /// The JP2 signature box: a 12-byte box whose type is `jP  `.
-const JP2_MAGIC: &[u8] = b"\x00\x00\x00\x0C\x6A\x50\x20\x20";
+pub(super) const JP2_MAGIC: &[u8] = b"\x00\x00\x00\x0C\x6A\x50\x20\x20";
 /// A raw codestream instead of a JP2 container: SOC followed by SIZ.
 const CODESTREAM_MAGIC: &[u8] = b"\xFF\x4F\xFF\x51";
 /// The deepest samples accepted. The decoder computes in f32, whose 24-bit
@@ -114,6 +115,7 @@ impl ComponentView {
 /// An opened file and what will be shown of it.
 struct Source<'a> {
     image: Image<'a>,
+    data: &'a [u8],
     /// Set when the file has more components than one picture can show.
     view: Option<ComponentView>,
 }
@@ -161,7 +163,7 @@ impl<'a> Source<'a> {
             settings.components = Some(view.range());
             image = open(&settings)?;
         }
-        Ok(Self { image, view })
+        Ok(Self { image, data, view })
     }
 
     fn conversion(&self) -> ColorConversion {
@@ -382,6 +384,26 @@ impl<'a> Source<'a> {
         }
         if let Some(damage) = damage(raw) {
             text(&mut fields, "decodeWarning", damage);
+        }
+
+        let boxes = Boxes::read(self.data);
+        if let Some(geo) = &boxes.geo_reference {
+            if let Some(crs) = &geo.crs_label {
+                text(&mut fields, "coordinateSystem", crs.clone());
+            }
+            if let Ok(json) = super::json_value::parse(&geo.to_json()) {
+                fields.push(("geoReference".to_string(), json));
+            }
+        }
+        if let Some(size) = boxes.pixel_size {
+            let size = size.map(JsonValue::Num).to_vec();
+            fields.push(("pixelSizeMetres".to_string(), JsonValue::Arr(size)));
+        }
+        if let Some(tags) = boxes.exif_tags {
+            fields.push(("tags".to_string(), tags));
+        }
+        if !boxes.xml.is_empty() {
+            text(&mut fields, "xml", boxes.xml.join("\n\n"));
         }
 
         if let Some(view) = &self.view {

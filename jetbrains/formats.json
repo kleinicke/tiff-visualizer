@@ -93,6 +93,7 @@
     "qptiff",
     "rgb",
     "rgba",
+    "rgbe",
     "safetensors",
     "scn",
     "sdt",
@@ -111,6 +112,20 @@
     "wdp",
     "webp",
     "xcf",
-    "xcf.gz"
+    "xcf.gz",
+    "xlcf",
+    "xlef",
+    "xlif",
+    "xyze"
+  ],
+  "onRequest": [
+    "bin",
+    "dat",
+    "img",
+    "mat",
+    "nrrd",
+    "pt",
+    "pth",
+    "raw"
   ]
 }

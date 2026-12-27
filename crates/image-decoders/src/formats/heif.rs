@@ -6,6 +6,7 @@
 //! at byte ranges of the file, which the viewer hands to a decoder that is
 //! already on the computer.
 
+use super::image_details::Details;
 use super::json_value::{to_json_string, JsonValue};
 use crate::DecodeError;
 
@@ -117,6 +118,12 @@ struct Nclx {
 enum Property {
     Size(u32, u32),
     Hevc(Range),
+    /// AV1: bits per sample, whether it is grey, and the chroma halvings.
+    Av1 {
+        bits: u8,
+        gray: bool,
+        halved: (bool, bool),
+    },
     Nclx(Nclx),
     Icc(Range),
     /// Quarter turns anticlockwise.
@@ -247,6 +254,19 @@ fn read_property(kind: [u8; 4], mut r: Reader) -> Result<Property, DecodeError> 
             Property::Size(r.u32()?, r.u32()?)
         }
         b"hvcC" => Property::Hevc((r.pos, r.left())),
+        b"av1C" => {
+            let flags = r.take(4)?[2];
+            let bit = |shift: u8| flags >> shift & 1 != 0;
+            Property::Av1 {
+                bits: match (bit(6), bit(5)) {
+                    (false, _) => 8,
+                    (true, false) => 10,
+                    (true, true) => 12,
+                },
+                gray: bit(4),
+                halved: (bit(3), bit(2)),
+            }
+        }
         b"colr" => match r.take(4)? {
             b"nclx" => Property::Nclx(Nclx {
                 primaries: r.u16()?,
@@ -649,24 +669,124 @@ fn picture(file: &[u8], meta: &Meta, id: u32) -> Result<JsonValue, DecodeError> 
     ]))
 }
 
-/// Describe the main picture of a HEIC file, as JSON for the viewer.
-pub(crate) fn heif_plan_json(file: &[u8]) -> Result<String, DecodeError> {
+fn read_file_meta(file: &[u8]) -> Result<Meta, DecodeError> {
     let mut r = Reader {
         file,
         pos: 0,
         end: file.len(),
     };
+    while let Some((kind, payload)) = r.next_box()? {
+        if &kind == b"meta" {
+            return read_meta(payload);
+        }
+    }
+    Err(err("the file has no picture description"))
+}
+
+/// What the boxes of an AVIF or HEIC file say about its main picture.
+pub(super) fn image_details(file: &[u8]) -> Result<Details, DecodeError> {
+    let meta = read_file_meta(file)?;
+    let primary = meta
+        .primary
+        .ok_or_else(|| err("the file names no main picture"))?;
+    let mut details = Details::default();
+    // The tiles of a grid carry what the grid itself leaves out.
+    let tile = meta
+        .references_from(b"dimg", primary)
+        .and_then(|tiles| tiles.first().copied());
+    let properties = || {
+        meta.properties_of(primary)
+            .chain(tile.into_iter().flat_map(|id| meta.properties_of(id)))
+    };
+    let mut layout = None;
+    for property in properties() {
+        match property {
+            Property::Av1 { bits, gray, halved } if layout.is_none() => {
+                let chroma = match (gray, halved) {
+                    (true, _) => "gray",
+                    (false, (true, true)) => "4:2:0",
+                    (false, (true, false)) => "4:2:2",
+                    _ => "4:4:4",
+                };
+                layout = Some(("AV1", *bits, chroma));
+            }
+            Property::Hevc((at, length)) if layout.is_none() && *length >= 18 => {
+                let chroma = ["gray", "4:2:0", "4:2:2", "4:4:4"];
+                let setup = &file[*at..at + length];
+                layout = Some((
+                    "HEVC",
+                    (setup[17] & 7) + 8,
+                    chroma[usize::from(setup[16] & 3)],
+                ));
+            }
+            Property::Icc(range) => details.icc = details.icc.or(Some(*range)),
+            Property::Nclx(nclx) if details.cicp.is_none() => {
+                details.cicp = Some((nclx.primaries, nclx.transfer));
+                let range = if nclx.full_range { "Full" } else { "Limited" };
+                details.add("Value range", range);
+            }
+            _ => {}
+        }
+    }
+    if let Some((coding, bits, chroma)) = layout {
+        details.rows.insert(0, ("Coding", coding.to_owned()));
+        details
+            .rows
+            .insert(1, ("Bits per sample in the file", bits.to_string()));
+        details
+            .rows
+            .insert(2, ("Chroma subsampling", chroma.to_owned()));
+    }
+    for property in meta.properties_of(primary) {
+        match property {
+            Property::Rotate(turns @ 1..) => {
+                details.add(
+                    "Rotation",
+                    format!("{}° counterclockwise", u32::from(*turns) * 90),
+                );
+            }
+            Property::Mirror(axis) => details.add(
+                "Mirrored",
+                if *axis == 0 {
+                    "Top to bottom"
+                } else {
+                    "Left to right"
+                },
+            ),
+            _ => {}
+        }
+    }
+    if meta.items.iter().any(|item| &item.1 == b"tmap") {
+        details.add("Gain map", "Yes, not applied");
+    }
+    if file.get(8..12) == Some(b"avis") {
+        details.add("Animation", "First frame shown");
+    }
+    details.exif = meta
+        .items
+        .iter()
+        .find(|item| &item.1 == b"Exif")
+        .and_then(|item| meta.ranges(item.0, file.len()).ok())
+        .and_then(|ranges| exif_range(file, &ranges));
+    Ok(details)
+}
+
+/// An Exif item: the offset of its TIFF header, then the block itself.
+fn exif_range(file: &[u8], ranges: &[Range]) -> Option<Range> {
+    let &[(at, length)] = ranges else {
+        return None;
+    };
+    let item = file.get(at..at.checked_add(length)?)?;
+    let skip = 4 + u32::from_be_bytes(*item.first_chunk()?) as usize;
+    (skip < length).then(|| (at + skip, length - skip))
+}
+
+/// Describe the main picture of a HEIC file, as JSON for the viewer.
+pub(crate) fn heif_plan_json(file: &[u8]) -> Result<String, DecodeError> {
     if file.get(4..8) != Some(b"ftyp") {
         return Err(err("this is not a HEIF file"));
     }
-    let mut found = None;
-    while let Some((kind, payload)) = r.next_box()? {
-        if &kind == b"meta" {
-            found = Some(read_meta(payload)?);
-            break;
-        }
-    }
-    let meta = found.ok_or_else(|| err("the file has no picture description"))?;
+    let meta = read_file_meta(file)?;
     let primary = meta
         .primary
         .ok_or_else(|| err("the file names no main picture"))?;
@@ -816,5 +936,36 @@ mod tests {
         let crop = [(80, 1), (40, 1), (-10, 1), (0, 1)];
         assert_eq!(crop_pixels(&crop, 100, 60).unwrap(), [0, 10, 80, 40]);
         assert!(crop_pixels(&crop, 90, 60).is_err());
+    }
+
+    #[test]
+    fn details_name_the_coding_of_the_main_picture() {
+        let details = image_details(&grid_file(2)).unwrap();
+        assert!(details.rows.contains(&("Coding", "HEVC".to_owned())));
+        assert!(details
+            .rows
+            .contains(&("Rotation", "90° counterclockwise".to_owned())));
+
+        let sample = |name: &str| {
+            std::fs::read(format!(
+                "{}/../../test-samples/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap()
+        };
+        let deep = image_details(&sample("avif_rgb10.avif")).unwrap();
+        assert_eq!(deep.rows[0], ("Coding", "AV1".to_owned()));
+        assert_eq!(
+            deep.rows[1],
+            ("Bits per sample in the file", "10".to_owned())
+        );
+        let file = sample("avif_exif_icc.avif");
+        let details = image_details(&file).unwrap();
+        assert_eq!(details.rows[1].1, "8");
+        let (at, length) = details.icc.unwrap();
+        assert_eq!(&file[at + 36..at + 40], b"acsp");
+        assert!(length > 128);
+        let (at, _) = details.exif.unwrap();
+        assert!(matches!(&file[at..at + 2], b"II" | b"MM"));
     }
 }

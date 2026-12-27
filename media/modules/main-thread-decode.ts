@@ -22,7 +22,7 @@ import { initJxlDecoder } from './jxl-wasm-wrapper.js';
 import { isTensorFormat } from './format-registry.js';
 import {
 	decodeHdrWithWasm,
-	decodeRgbaRasterWithWasm,
+	decodeIconWithWasm, decodeRgbaRasterWithWasm,
 	decodeSgiWithWasm,
 	decodeCziWithWasm,
 	decodeLifWithWasm,
@@ -77,6 +77,12 @@ export async function decodeBmpLocal(buffer: ArrayBuffer) {
 	return decodeRgbaRasterWithWasm(wasm.decode_bmp_rgba, 'bmp', buffer, 'main');
 }
 
+/** One picture of an icon or cursor file, the largest without `picture`. */
+export async function decodeIconLocal(buffer: ArrayBuffer, picture?: number) {
+	const wasm = await requireWasm('ICO');
+	return decodeIconWithWasm(wasm.decode_icon, buffer, picture, 'main');
+}
+
 /** HTJ2K files need the codec module, which `withCodecFallback` loads. */
 export async function decodeExrLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	return withCodecFallback('exr', buffer, options, async () => {
@@ -86,9 +92,9 @@ export async function decodeExrLocal(buffer: ArrayBuffer, options: Record<string
 	});
 }
 
-export async function decodePpmLocal(buffer: ArrayBuffer) {
+export async function decodePpmLocal(buffer: ArrayBuffer, options: { band?: number } = {}) {
 	const wasm = await requireWasm('NetPBM');
-	return decodePpmWithWasm(wasm.decode_ppm_display_fast, buffer, 'main');
+	return decodePpmWithWasm(wasm.decode_ppm_display_fast, buffer, 'main', options);
 }
 
 export async function decodeNpyLocal(buffer: ArrayBuffer) {
@@ -162,7 +168,7 @@ export async function decodeJp2Local(buffer: ArrayBuffer, options: Record<string
 	const { initCodecDecoder } = await import('./codec-wasm-wrapper.js');
 	const { decodeJpeg2000BlocksParallel } = await import('./strip-parallel-decode.js');
 	const startedAt = performance.now();
-	const parallel = await decodeJpeg2000BlocksParallel(buffer, { view: jpeg2000View(options) });
+	const parallel = await decodeJpeg2000BlocksParallel(buffer, { view: jpeg2000View(options), signal: options.signal });
 	if (parallel) {
 		const { decoded } = parallel;
 		decoded.decodeTimings = [
@@ -250,10 +256,10 @@ export async function decodeSgiLocal(buffer: ArrayBuffer) {
 export async function decodeNumpySelectedLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
     const wasm = await requireWasm('NumPy');
     if (options.volumeFormat && !isTensorFormat(options.volumeFormat)) {
-        const dataset = new wasm.VolumeDataset(new Uint8Array(buffer));
+        const dataset = new wasm.VolumeDataset(new Uint8Array(buffer), options.rawLayout && JSON.stringify({ rawLayout: options.rawLayout }));
         try {
             // All of a compressed volume, so that damage anywhere is reported.
-            dataset.unpack_more(0xffffffff);
+            while (dataset.unpack_more(0xffffffff)) { /* above 4 GB, in parts */ }
             return decodeNumpySelectedWithWasm(json => dataset.decode(json), options, 'main');
         } finally { dataset.free(); }
     }
