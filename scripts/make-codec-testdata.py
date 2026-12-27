@@ -175,6 +175,17 @@ def main() -> None:
         (out / name).write_bytes(encoded)
         print(f"{name:32} {len(encoded):>7} bytes")
 
+    # High-throughput JPEG 2000 (HTJ2K, Part 15) codestreams, written by
+    # OpenJPH. Colour, so the reversible colour transform has to be undone,
+    # and 16x16 code blocks, so the code-block shares get several blocks each.
+    for name, data in [
+        ("standalone_rgb8_htj2k.j2k", rgb8),
+        ("standalone_rgb16_htj2k.j2k", rgb16),
+    ]:
+        encoded = imagecodecs.htj2k_encode(data, reversible=True, block_size=(16, 16))
+        (out / name).write_bytes(encoded)
+        print(f"{name:32} {len(encoded):>7} bytes")
+
     # An Aperio 33003 block holds YCbCr and says so through
     # PhotometricInterpretation 6. Nothing here writes that combination, so:
     # convert to YCbCr, store the planes as if they were RGB, then patch tag

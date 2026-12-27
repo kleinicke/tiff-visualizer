@@ -3,8 +3,12 @@
  * Rust: the whole-image path, the strip pool's tile-row ranges and the region
  * decode all complete each tile into a JPEG stream and decode it with
  * zune-jpeg. The whole image must match libjpeg-turbo's decode of the same file
- * (the .gt.u8.bin, written by tifffile/imagecodecs) to within IDCT and chroma
- * upsampling differences, and the three Rust paths must agree exactly.
+ * (the .gt.u8.bin, written by tifffile/imagecodecs) exactly, and the three Rust
+ * paths must agree exactly.
+ *
+ * A second strip-based file is 4:2:2 and 40 pixels wide, half an MCU short of
+ * a full one. zune-jpeg before 0.5.17 upsampled its last column's chroma from
+ * padding and was off by up to 13 levels there.
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -30,7 +34,21 @@ async function main() {
 		if (diff > maxDiff) maxDiff = diff;
 	}
 	const meanDiff = sumDiff / data.length;
-	assert.ok(maxDiff <= 8 && meanDiff <= 0.5, `differs from libjpeg: max ${maxDiff}, mean ${meanDiff.toFixed(3)}`);
+	assert.equal(maxDiff, 0, `differs from libjpeg: max ${maxDiff}, mean ${meanDiff.toFixed(3)}`);
+
+	const partial = wasm.decode_tiff_fast(new Uint8Array(fs.readFileSync('test-samples/jpeg_ycbcr_422_w40.tif')));
+	assert.equal(partial.width, 40);
+	assert.equal(partial.height, 16);
+	assert.equal(partial.channels, 3);
+	const partialData = partial.take_data_as_u8();
+	partial.free();
+	const partialReference = new Uint8Array(fs.readFileSync('test-samples/jpeg_ycbcr_422_w40.gt.u8.bin'));
+	for (let i = 0; i < partialReference.length; i++) {
+		if (partialData[i] !== partialReference[i]) {
+			const pixel = Math.floor(i / 3);
+			assert.fail(`4:2:2 pixel (${pixel % 40}, ${Math.floor(pixel / 40)}) channel ${i % 3} is ${partialData[i]}, libjpeg has ${partialReference[i]}`);
+		}
+	}
 
 	// The strip pool's path: every tile row as one range, from the plan.
 	const plan = wasm.tiff_float_strip_plan(bytes);
@@ -68,7 +86,7 @@ async function main() {
 			}
 		}
 	}
-	console.log(`Tiled JPEG YCbCr: matches libjpeg (max ${maxDiff}, mean ${meanDiff.toFixed(3)}); range and region decodes identical to the whole image`);
+	console.log(`Tiled and 4:2:2 partial-MCU JPEG YCbCr: identical to libjpeg; range and region decodes identical to the whole image`);
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

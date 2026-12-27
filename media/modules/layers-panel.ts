@@ -26,10 +26,10 @@ export interface LayersPanelOptions {
 }
 
 export { blendModePatch, adjustmentLabel, adjustmentSummary, clippingTarget, buildLayerDisplayTree } from './layer-panel-model.js';
-import { adjustmentSummary, clippingTarget, buildLayerDisplayTree, type DisplayItem, type LayerDisplayItem, type GroupDisplayItem } from './layer-panel-model.js';
+import { adjustmentSummary, clippingTarget, buildLayerDisplayTree, opaqueBounds, type PixelBounds, type DisplayItem, type LayerDisplayItem, type GroupDisplayItem } from './layer-panel-model.js';
 import Layers from '../../ui/components/Layers.svelte';
 import { mountView } from '../../ui/mount.js';
-const thumbnailBoundsCache = new WeakMap<object, { left: number; top: number; right: number; bottom: number }>();
+const thumbnailBoundsCache = new WeakMap<object, PixelBounds>();
 export interface LayersModel { host: LayersPanel; tree: DisplayItem[]; ui: { movingLayerId: string | null; pendingRemoveId: string | null; collapsedGroups: Set<string>; expandedEffectStacks: Set<string> }; backend: LayerCompositorBackendSelection; resolvedBackend: LayerCompositorBackend; selectBackend: (backend: LayerCompositorBackendSelection) => void; }
 export class LayersPanel {
   private view: ReturnType<typeof mountView<LayersModel>> | null = null;
@@ -243,17 +243,10 @@ export class LayersPanel {
 		const dataObject = layer.data as object;
 		let bounds = thumbnailBoundsCache.get(dataObject);
 		if (!bounds) {
-			let left = 0, top = 0, right = layer.width, bottom = layer.height;
-			if (layer.channels === 2 || layer.channels === 4) {
-				left = layer.width; top = layer.height; right = 0; bottom = 0;
-				for (let y = 0; y < layer.height; y++) for (let x = 0; x < layer.width; x++) {
-					const alpha = Number(layer.data![(y * layer.width + x) * layer.channels + layer.channels - 1]);
-					if (!(alpha > 0)) { continue; }
-					left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x + 1); bottom = Math.max(bottom, y + 1);
-				}
-				if (right <= left || bottom <= top) { left = 0; top = 0; right = layer.width; bottom = layer.height; }
-			}
-			bounds = { left, top, right, bottom }; thumbnailBoundsCache.set(dataObject, bounds);
+			bounds = (layer.channels === 2 || layer.channels === 4)
+				? opaqueBounds(layer.data, layer.width, layer.height, layer.channels)
+				: { left: 0, top: 0, right: layer.width, bottom: layer.height };
+			thumbnailBoundsCache.set(dataObject, bounds);
 		}
 		const cropWidth = Math.max(1, bounds.right - bounds.left), cropHeight = Math.max(1, bounds.bottom - bounds.top);
 		const scale = Math.min(44 / cropWidth, 44 / cropHeight);

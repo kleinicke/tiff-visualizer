@@ -91,7 +91,7 @@ within one window. That message means a layers window is active.
 
 **Formats**
 
-- NetCDF-4 / HDF5 is not supported; classic NetCDF only
+- NetCDF-4 files written with HDF5 2.0's new chunk layout are not read yet
 - DICOM JPEG XR and video (MPEG/HEVC) transfer syntaxes are not supported
 - No format is written back — this is a viewer. Export targets are listed in
   [export](./export.md)

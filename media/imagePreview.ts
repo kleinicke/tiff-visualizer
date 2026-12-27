@@ -76,7 +76,7 @@ import type {
 import { WebGL2LayerCompositor } from './modules/webgl2-layer-compositor.js';
 import { WebGPULayerCompositor } from './modules/webgpu-layer-compositor.js';
 import { PerfTrace } from './modules/perf-trace.js';
-import { canvasHolds2d, noteCanvas2d, setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
+import { canvasHolds2d, noteCanvas2d, readWebGLCanvasPixels, setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
 import { LayerManager, BLEND_MODES } from './modules/layer-manager.js';
 import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
@@ -2383,7 +2383,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const width = sourceCanvas.width;
 		const height = sourceCanvas.height;
 		const bottomUp = new Uint8Array(width * height * 4);
-		gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bottomUp);
+		readWebGLCanvasPixels(sourceCanvas, gl, 0, 0, width, height, bottomUp);
 		const topDown = new Uint8ClampedArray(bottomUp.length);
 		const rowBytes = width * 4;
 		for (let y = 0; y < height; y++) {
@@ -3148,7 +3148,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			void layerWebGpuCompositor.renderWithMetrics(
 				layerManager.layers, fullWidth, fullHeight, scale,
 				settingsManager.settings, getNanColorObj(), true,
-			).then(({ canvas: gpuSurface, timing }) => {
+			).then(({ canvas: gpuSurface, timing, display }) => {
 				if (!gpuSurface || stateRevision !== _layerStateRevision || !layerManager.active || !canvas) { return; }
 				const ctx = ensure2dCanvasContext();
 				if (!ctx) { return; }
@@ -3161,6 +3161,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				ctx.imageSmoothingEnabled = true;
 				ctx.drawImage(gpuSurface, 0, 0, fullWidth, fullHeight);
 				ctx.restore();
+				layerWebGpuCompositor.releaseDisplay(display);
 				scheduleLayerHistogramRefresh(stateRevision, interactive);
 				const displayedAt = performance.now();
 				if (interactive) {
@@ -6220,6 +6221,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const retained = { ...planeSelection.indices };
 			if (Array.isArray(resets)) { for (const name of resets) { delete retained[String(name)]; } }
 			planeSelection.indices = { ...retained, [selector.name]: index };
+			planeNavProcessor?.notePlanePick?.(selector.name, index, selector.labels);
 			requestPlaneReload();
 		});
 	}

@@ -1,4 +1,5 @@
 import { afterGpuWork } from './webgl-sync.js';
+import { readWebGLCanvasPixels } from './webgl2-float-renderer.js';
 
 /**
  * Keeps thin lines visible when a black-and-white scan or mask is shown much
@@ -176,7 +177,7 @@ function looksTwoTone(canvas: HTMLCanvasElement): boolean {
 		if (context) {
 			data = context.getImageData(0, y, canvas.width, 1).data;
 		} else if (gl) {
-			gl.readPixels(0, y, canvas.width, 1, gl.RGBA, gl.UNSIGNED_BYTE, buffer);
+			readWebGLCanvasPixels(canvas, gl, 0, y, canvas.width, 1, buffer);
 		} else {
 			return false;
 		}

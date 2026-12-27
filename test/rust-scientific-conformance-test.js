@@ -225,8 +225,11 @@ async function main() {
 			// Predictor 6, whose rounding the vendored decoder now follows.
 			'dicom-fixture-synthetic-ct-jpeglossless-predictor6-dcm:JPEG-LS',
 			'dicom-fixture-synthetic-ct-jpegls-dcm:JPEG-LS',
-		].join('\n'), 'exactly the JPEG 2000 / JPEG-LS DICOM fixtures should need the codec module');
-		console.log(`✅ ${heavyCodecCases.size} DICOM fixtures routed to the heavy codec module`);
+			// NetCDF-4 is HDF5 underneath; its reader is only in the codec module.
+			'netcdf-fixture-synthetic-temperature-nc4-nc:HDF5',
+			'netcdf-hdf5-signature-unsupported:HDF5',
+		].join('\n'), 'exactly the JPEG 2000 / JPEG-LS DICOM and NetCDF-4 fixtures should need the codec module');
+		console.log(`✅ ${heavyCodecCases.size} DICOM and NetCDF-4 fixtures routed to the heavy codec module`);
 	}
 	if (jxlMod) {
 		assert.deepStrictEqual([...jxlCodecCases].sort().join('\n'),

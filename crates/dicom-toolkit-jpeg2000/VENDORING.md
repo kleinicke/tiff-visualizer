@@ -35,13 +35,30 @@ entry point the published crate does not have.
   26-megapixel image peaked at 243 MB of WASM heap before, 43 MB after.
 - `src/lib.rs`: `Image::decode_code_block_part` and
   `Image::decode_native_from_parts`; `decode_native` shares its conversion
-  code with the latter. HTJ2K streams that go to OpenJPH are refused (the
-  caller decodes those whole).
+  code with the latter.
 - `src/error.rs`: the `CodeBlockPartMismatch` variant; `src/j2c/mod.rs`
   re-exports `CodeBlockSplit` within the crate.
 - `Cargo.toml`: the normalized crates.io manifest without the dev-dependencies
   on the other dicom-toolkit crates (the published package has no tests
-  that use them).
+  that use them), and without `openjph-htj2k` among the default features.
+- `src/lib.rs`, `src/j2c/mod.rs`, `src/jp2/mod.rs`, `src/openjph_htj2k.rs`:
+  decoding no longer routes HTJ2K codestreams to `openjph-core` 0.1.0, under
+  any feature set (the workspace's `--all-features` CI build turns the
+  feature on). That decoder never undoes the reversible or irreversible
+  colour transform (a colour image comes out as Y/Cb/Cr) and reconstructs
+  irreversible multi-level streams incorrectly. The crate's own HT block
+  decoder is exact on lossless streams, colour included, and within a few
+  codes of OpenJPEG on lossy ones, and it gives HTJ2K code-block shares too.
+  The feature now only selects OpenJPH for encoding, which the viewer does
+  not use. Test: `htj2k_colour_codestreams_decode_exactly` in
+  `crates/image-decoders/tests/public_api.rs`.
+- `src/j2c/mod.rs`: a bare codestream with five or more components gets no
+  assumed colour space (`ColorSpace::Unknown`, one channel per component).
+  Upstream assumed sRGB for every bare codestream of three or more
+  components and then refused five or more with `TooManyChannels`, which
+  failed OpenEXR HTJ2K chunks of five or more channels. Test:
+  `htj2k_chunks_decode_like_their_uncompressed_twins` in
+  `crates/image-decoders/src/formats/exr_zstd.rs`.
 - `src/j2c/bitplane.rs`: `add_reconstruction_midpoints`. A code block whose
   coding passes stop above its last bit-plane is reconstructed at the
   midpoint (T.800 E.1.1.2, r = 1/2), as OpenJPEG and Kakadu do; upstream
