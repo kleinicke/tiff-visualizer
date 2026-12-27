@@ -109,7 +109,10 @@ if (jetbrains && /https?:\/\//.test(html)) throw new Error('External link in emb
 // hydrates it. The IDE build mounts its own small component as before.
 const shell = jetbrains ? '' : await prerenderApp();
 const page = jetbrains ? html : html.replace(/(<body\b[^>]*)>/, (_, open) => `${open} data-prerendered="app">${shell}`);
-const websiteFiles = ['guide.html', 'manifest.webmanifest', 'robots.txt', 'sitemap.xml', 'plausible-init.js', 'og.png'];
+const websiteFiles = ['guide.html', 'manifest.webmanifest', 'robots.txt', 'sitemap.xml', 'plausible-init.js', 'og.png', 'og.jpg'];
+// og.jpg is the 1200x630 link preview (120 KB); link-preview crawlers such as
+// WhatsApp skip large images, and og.png is 1.5 MB. og.png stays as the
+// standalone suite's PNG-by-URL fixture.
 await Promise.all([
   ...(jetbrains ? [] : websiteFiles.map(name => cp(`web/${name}`, `${outputDirectory}/${name}`))),
   cp('web/vendor-assets.js', `${outputDirectory}/vendor-assets.js`),

@@ -76,7 +76,7 @@ export const FORMATS: readonly FormatEntry[] = [
 	// Both spellings: the boxed JP2/JPX container and the bare codestream.
 	// `.jp2` is how every Sentinel-2 band ships inside a .SAFE product.
 	{ kind: 'jp2', label: 'JPEG 2000', extensions: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc'] },
-	{ kind: 'fits', label: 'FITS', extensions: ['fits', 'fit', 'fts'] },
+	{ kind: 'fits', label: 'FITS', extensions: ['fits', 'fit', 'fts', 'fz'] },
 	{ kind: 'dicom', label: 'DICOM', extensions: ['dcm', 'dicom'] },
 	{ kind: 'netcdf', label: 'NetCDF', extensions: ['nc', 'cdf'] },
 	{ kind: 'czi', label: 'Zeiss CZI', extensions: ['czi'] },

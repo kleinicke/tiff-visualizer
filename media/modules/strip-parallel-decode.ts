@@ -1,5 +1,6 @@
 "use strict";
 
+import { releaseBuffer } from './release-buffer.js';
 import { sharedTiffModule } from './shared-tiff-module.js';
 /**
  * Parallel TIFF decoding across a pool of workers, one range of units each.
@@ -61,6 +62,67 @@ function carrierFor(bitsPerSample: number, sampleFormat: number): 'u8' | 'u16' |
 
 /** Below this the page faults are too cheap to be worth moving. */
 const PREFAULT_MIN_BYTES = 16 * 1024 * 1024;
+/** Decoded bytes per EXR ZIP pool job; see decodeExrZipBlocks. */
+const EXR_JOB_BYTES = 8 * 1024 * 1024;
+/** Decoded bytes per HDR scanline pool job; see poolLanes. */
+const HDR_JOB_BYTES = 8 * 1024 * 1024;
+
+interface RowJob { first: number; last: number }
+
+/** Split one worker's range into jobs of about `bytes` of output each. */
+function rowJobs(range: RowJob, outputBytes: (index: number) => number, bytes: number): RowJob[] {
+	const jobs: RowJob[] = [];
+	for (let first = range.first; first < range.last;) {
+		let last = first;
+		let total = 0;
+		do { total += outputBytes(last); last++; }
+		while (last < range.last && total < bytes);
+		jobs.push({ first, last });
+		first = last;
+	}
+	return jobs;
+}
+
+/**
+ * Run each worker's range as a lane of small jobs, two in flight, landing
+ * every part as it arrives. Compared with one job per range, a worker holds a
+ * few jobs' input and samples instead of its whole share twice over, and the
+ * main thread never holds every worker's samples next to the output. Input
+ * for a job is gathered only when it is dispatched. `onGathered` runs once
+ * every lane has dispatched or stopped. Rejects with the first failure after
+ * that lane's own jobs settle; other lanes stop dispatching.
+ */
+async function poolLanes(
+	lanes: RowJob[][],
+	dispatch: (job: RowJob, workerIndex: number) => Promise<any>,
+	land: (job: RowJob, part: any) => void,
+	onGathered?: () => void,
+): Promise<void> {
+	let open = lanes.length;
+	let failed = false;
+	const lane = async (queue: RowJob[], workerIndex: number) => {
+		const inFlight: { job: RowJob; part: Promise<any> }[] = [];
+		let gathered = false;
+		const gather = () => { if (!gathered) { gathered = true; if (--open === 0) { onGathered?.(); } } };
+		try {
+			while (queue.length || inFlight.length) {
+				while (!failed && queue.length && inFlight.length < 2) {
+					const job = queue.shift()!;
+					inFlight.push({ job, part: dispatch(job, workerIndex) });
+				}
+				if (!queue.length || failed) { gather(); }
+				if (!inFlight.length) { break; }
+				const { job, part } = inFlight.shift()!;
+				land(job, await part);
+			}
+		} catch (error) {
+			failed = true;
+			await Promise.allSettled(inFlight.map(entry => entry.part));
+			throw error;
+		} finally { gather(); }
+	};
+	await Promise.all(lanes.map((queue, index) => lane(queue, index)));
+}
 
 /** Commits a fresh buffer's pages by writing zero (its current value) once per page. */
 function prefaultPages(array: Float32Array | Uint16Array | Uint8Array): void {
@@ -445,6 +507,8 @@ export interface ExrZipBlockPlan {
 	 */
 	compressed: Uint8Array;
 	offsets?: Uint32Array;
+	/** Decoded bytes per pool job; tests shrink it to split ranges into several jobs. */
+	jobBytes?: number;
 	/** Each channel's pixel type in the blocks (0 u32, 1 half, 2 float); one float when absent. */
 	channelKinds?: Uint32Array;
 	/** Displayed channels as indices into the block's channels (-1: 1.0), interleaved per pixel. */
@@ -499,7 +563,9 @@ export interface ParallelHdrResult {
  * image is too small to be worth it or anything fails; the caller then
  * decodes the file whole.
  */
-export async function decodeHdrParallel(buffer: ArrayBuffer, wasm: any, packed = false, prepared?: HdrPlan): Promise<ParallelHdrResult | null> {
+export async function decodeHdrParallel(
+	buffer: ArrayBuffer, wasm: any, packed = false, prepared?: HdrPlan, jobBytes = HDR_JOB_BYTES,
+): Promise<ParallelHdrResult | null> {
 	const bytes = new Uint8Array(buffer);
 	const planStart = performance.now();
 	const plan = prepared ?? planHdr(bytes, wasm?.hdr_scanline_plan);
@@ -531,24 +597,28 @@ export async function decodeHdrParallel(buffer: ArrayBuffer, wasm: any, packed =
 	let min = Infinity, max = -Infinity;
 	const stride = packed ? 4 : 3;
 	const output = packed ? new Uint8Array(width * height * stride) : new Float32Array(width * height * stride);
-	const jobs = ranges.map(async (range, workerIndex) => {
-		const blob = bytes.slice(offsets[range.first], offsets[range.last]);
+	const dispatch = (job: RowJob, workerIndex: number) => {
+		const blob = bytes.slice(offsets[job.first], offsets[job.last]);
 		// Where each scanline starts within the blob, so the worker can decode
-		// a few rows per call instead of holding the whole range in WASM.
-		const rowOffsets = new Float64Array(range.last - range.first + 1);
-		for (let y = range.first; y <= range.last; y++) { rowOffsets[y - range.first] = offsets[y] - offsets[range.first]; }
-		const part = await pool.run({
-			kind: 'hdr-rows', packed, blob: blob.buffer, width, rows: range.last - range.first, rowOffsets: rowOffsets.buffer,
+		// a few rows per call instead of holding the whole job in WASM.
+		const rowOffsets = new Float64Array(job.last - job.first + 1);
+		for (let y = job.first; y <= job.last; y++) { rowOffsets[y - job.first] = offsets[y] - offsets[job.first]; }
+		return pool.run({
+			kind: 'hdr-rows', packed, blob: blob.buffer, width, rows: job.last - job.first, rowOffsets: rowOffsets.buffer,
 		}, [blob.buffer, rowOffsets.buffer], workerIndex);
-		if (part.samples.length !== (range.last - range.first) * width * stride ||
+	};
+	const rowBytes = width * stride * output.BYTES_PER_ELEMENT;
+	const running = poolLanes(ranges.map(range => rowJobs(range, () => rowBytes, jobBytes)), dispatch, (job, part) => {
+		if (part.samples.length !== (job.last - job.first) * width * stride ||
 			part.samples.constructor !== output.constructor) { throw new Error('Invalid HDR worker result'); }
 		if (packed) {
 			min = Math.min(min, part.min);
 			max = Math.max(max, part.max);
 		}
-		output.set(part.samples, range.first * width * stride);
+		output.set(part.samples, job.first * width * stride);
+		releaseBuffer(part.samples);
 	});
-	// Every range is dispatched and no result can arrive before this task
+	// The first jobs are dispatched and no part can land before this task
 	// ends, so commit the output's pages while the workers decode (see the
 	// TIFF strips' prefault).
 	if (output.byteLength >= PREFAULT_MIN_BYTES) {
@@ -557,7 +627,7 @@ export async function decodeHdrParallel(buffer: ArrayBuffer, wasm: any, packed =
 		timings.push({ name: 'hdr-prefault', durationMs: performance.now() - prefaultStart });
 	}
 	try {
-		await Promise.all(jobs);
+		await running;
 	} catch (error) {
 		console.warn('[StripPool] HDR scanline decode failed, falling back:', error);
 		return null;
@@ -667,6 +737,7 @@ export async function decodePsdCompositeParallel(
 			}, [job.blob.buffer, job.rangeCounts.buffer], workerIndex);
 			slowest = Math.max(slowest, Number(part.ms) || 0);
 			output.set(part.rgba, job.range.first * width * 4);
+			releaseBuffer(part.rgba);
 		}));
 	} catch (error) {
 		console.warn('[StripPool] PSD composite decode failed, falling back:', error);
@@ -877,6 +948,7 @@ async function decodePreviewPlan(
 			}, [blob.buffer, rangeCounts.buffer], index);
 			// This range's first preview row: the grid rows before its first source row.
 			data.set(part.samples, Math.ceil(range.first * rowsPerUnit / reduction) * previewWidth);
+			releaseBuffer(part.samples);
 			if (part.min < min) { min = part.min; }
 			if (part.max > max) { max = part.max; }
 		}));
@@ -994,51 +1066,57 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 		cursor = end;
 	}
 
-	const started = performance.now();
-	const jobs = ranges.map((range, workerIndex) => {
-		const blobStart = offsets[range.first];
-		const last = range.last - 1;
+	// Each worker takes its range in jobs of about EXR_JOB_BYTES of output
+	// (see poolLanes). The file stays until the last job has gathered its blocks.
+	const jobBytes = plan.jobBytes ?? EXR_JOB_BYTES;
+	const dispatch = (job: RowJob, workerIndex: number) => {
+		const blobStart = offsets[job.first];
+		const last = job.last - 1;
 		const blobEnd = offsets[last] + counts[last];
 		let blob: Uint8Array;
 		if (fileOffsets) {
-			// Gather this range's blocks out of the file, skipping the block
+			// Gather this job's blocks out of the file, skipping the block
 			// headers between them, into the same layout as a joined plan.
 			blob = new Uint8Array(blobEnd - blobStart);
-			for (let index = range.first; index <= last; index++) {
+			for (let index = job.first; index <= last; index++) {
 				const start = fileOffsets[index];
 				blob.set(compressed.subarray(start, start + counts[index]), offsets[index] - blobStart);
 			}
 		} else {
 			blob = compressed.slice(blobStart, blobEnd);
 		}
-		const rangeCounts = counts.slice(range.first, range.last);
-		const rangeRows = rows.slice(range.first, range.last);
+		const jobCounts = counts.slice(job.first, job.last);
+		const jobRows = rows.slice(job.first, job.last);
 		return pool.run({
 			kind: 'exr-zip',
 			blob: blob.buffer,
-			counts: rangeCounts.buffer,
-			rows: rangeRows.buffer,
+			counts: jobCounts.buffer,
+			rows: jobRows.buffer,
 			width,
 			kinds: selection ? Array.from(kinds) : undefined,
 			selection: selection ? Array.from(selection) : undefined,
-		}, [blob.buffer, rangeCounts.buffer, rangeRows.buffer], workerIndex);
-	});
+		}, [blob.buffer, jobCounts.buffer, jobRows.buffer], workerIndex);
+	};
 
-	compressed = plan.compressed = new Uint8Array(0);
-
+	const started = performance.now();
 	const output = new Float32Array(width * height * outChannels);
-	// Commit output pages while ZIP workers inflate, before any band is copied.
-	if (output.byteLength >= PREFAULT_MIN_BYTES) { prefaultPages(output); }
 	let min = Infinity;
 	let max = -Infinity;
-	try {
-		await Promise.all(jobs.map(async (job, index) => {
-			const part = await job;
-			const row = yCoordinates[ranges[index].first] - dataY;
-			output.set(part.samples, row * width * outChannels);
+	const running = poolLanes(
+		ranges.map(range => rowJobs(range, index => rows[index] * width * outChannels * 4, jobBytes)),
+		dispatch,
+		(job, part) => {
+			output.set(part.samples, (yCoordinates[job.first] - dataY) * width * outChannels);
+			releaseBuffer(part.samples);
 			if (part.min < min) { min = part.min; }
 			if (part.max > max) { max = part.max; }
-		}));
+		},
+		() => { compressed = plan.compressed = new Uint8Array(0); },
+	);
+	// Commit output pages while the first jobs inflate, before any part lands.
+	if (output.byteLength >= PREFAULT_MIN_BYTES) { prefaultPages(output); }
+	try {
+		await running;
 	} catch (error) {
 		console.warn('[StripPool] EXR ZIP range failed, falling back:', error);
 		return null;
@@ -1210,9 +1288,36 @@ export async function decodeCompleteTiffStrips(buffer: ArrayBuffer, metadata: Ui
 	const plan = wasm.tiff_float_strip_plan?.(metadata);
 	if (!plan) { return null; }
 	try {
-		const native = nativeTiffRaster(buffer, metadata, plan, wasm.tiff_strip_metadata, started, wasm.swap_sample_bytes);
+		// Page 0 of a multi-image file is copied out, as later pages are.
+		const native = nativeTiffRaster(buffer, metadata, plan, wasm.tiff_strip_metadata, started, wasm.swap_sample_bytes, 0);
 		if (native || !shouldUseParallelTiffPlan(plan, buffer.byteLength)) { return native; }
 		return await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started);
+	} finally { plan.free(); }
+}
+
+/**
+ * One page of a complete multi-image TIFF from that page's own blocks: copied
+ * straight out of the file when it is stored contiguous and uncompressed, or
+ * packed into ranges for the strip pool. The ordinary page decode hands the
+ * decode worker a copy of the whole file, which WebAssembly copies again into
+ * memory that never shrinks, for every page the viewer steps to. Null when the
+ * page has no strip plan or the pool would not pay; the caller then decodes it
+ * the ordinary way.
+ */
+export async function decodeTiffPageStrips(buffer: ArrayBuffer, metadata: Uint8Array, wasm: any, pageIndex: number) {
+	if (typeof wasm?.tiff_float_strip_plan_page !== 'function' || typeof wasm.tiff_strip_metadata_page !== 'function') { return null; }
+	const started = performance.now();
+	let plan: any;
+	try { plan = wasm.tiff_float_strip_plan_page(metadata, pageIndex); } catch { return null; }
+	if (!plan) { return null; }
+	try {
+		const readTags = (bytes: Uint8Array) => wasm.tiff_strip_metadata_page(bytes, pageIndex);
+		const native = nativeTiffRaster(buffer, metadata, plan, readTags, started, wasm.swap_sample_bytes, pageIndex);
+		if (native) { return native; }
+		let encoded = 0;
+		for (const count of plan.counts as Float64Array) { encoded += count; }
+		if (!shouldUseParallelTiffPlan(plan, encoded)) { return null; }
+		return await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started, undefined, undefined, pageIndex);
 	} finally { plan.free(); }
 }
 
@@ -1241,7 +1346,7 @@ export async function tryStripParallelDecode(
 
 async function decodeStripPlan(
 	bytes: Uint8Array, metadata: Uint8Array, wasm: any, plan: any, planStart: number,
-	stream?: TiffImageStream, onDispatched?: () => void,
+	stream?: TiffImageStream, onDispatched?: () => void, pageIndex = 0,
 ): Promise<StripParallelResult | null> {
 	const stripCount: number = plan.strip_count;
 	const width: number = plan.width;
@@ -1275,7 +1380,7 @@ async function decodeStripPlan(
 	const metaStart = performance.now();
 	let meta;
 	try {
-		const tags = wasm.tiff_strip_metadata(metadata);
+		const tags = pageIndex === 0 ? wasm.tiff_strip_metadata(metadata) : wasm.tiff_strip_metadata_page(metadata, pageIndex);
 		try {
 			meta = {
 				photometric_interpretation: tags.photometric_interpretation, page_count: tags.page_count,
@@ -1462,6 +1567,8 @@ async function decodeStripPlan(
 					}
 				}
 			}
+			releaseBuffer(part.samples);
+			releaseBuffer(part.planes);
 			copyMs += performance.now() - copyStart;
 			if (part.min < min) { min = part.min; }
 			if (part.max > max) { max = part.max; }

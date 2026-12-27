@@ -271,12 +271,13 @@ async function main() {
 		width: 2, height: 1, imageData,
 		children: [{
 			name: 'Colorize', clipping: true,
-			adjustment: { type: 'hue/saturation', master: { a: 256, b: -131, c: 100, d: -50, hue: 0, saturation: 0, lightness: 0 } },
+			adjustment: { type: 'hue/saturation', colorize: true, colorization: { hue: -131, saturation: 100, lightness: -50 }, master: { hue: 0, saturation: 0, lightness: 0 } },
 		}, { name: 'Pixels', left: 0, top: 0, imageData }],
 	}));
 	const colorizedPsd = decodeLayeredPreview('psd', asArrayBuffer(colorizedPsdBytes));
 	const colorizeAsset = colorizedPsd.layerAssets.find(asset => asset.kind === 'adjustment');
-	assert.deepStrictEqual(colorizeAsset.adjustment.colorize, { hue: -131, saturation: 100, lightness: -50 });
+	// PSD stores the colorize hue as -180..180; it reads back in Photoshop's 0..360 range.
+	assert.deepStrictEqual(colorizeAsset.adjustment.colorize, { hue: 229, saturation: 100, lightness: -50 });
 	assert.strictEqual(colorizeAsset.adjustment.colorizeEnabled, true);
 	assert.strictEqual(colorizeAsset.clipped, true);
 	const extendedAdjustmentsPsd = decodeLayeredPreview('psd', asArrayBuffer(new Uint8Array(writePsd({

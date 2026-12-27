@@ -15,7 +15,7 @@ import {
 import {
 	isAreaKind,
 	isLineKind,
-	sampleAt,
+	measuredSampleAt,
 	type Calibration,
 	type LineRoi,
 	type MeasurementRow,
@@ -37,7 +37,8 @@ import {
  *    in other tools.
  * 2. **Non-finite samples are excluded, not coerced.** NaN and ±Infinity are
  *    counted separately and reported, using the same `Number.isFinite` guard
- *    the render and histogram paths use. Treating NaN as 0 would quietly bias
+ *    the render and histogram paths use. A declared no-data value is excluded
+ *    and counted with them, as those paths also do. Treating NaN as 0 would quietly bias
  *    every mean in a float image.
  */
 
@@ -95,7 +96,7 @@ export function measureIntensity(
 		for (let col = 0; col < region.width; col++) {
 			if (!region.mask[row * region.width + col]) { continue; }
 			const imageX = region.x + col;
-			const value = sampleAt(source, imageX, imageY, channel);
+			const value = measuredSampleAt(source, imageX, imageY, channel);
 			if (!Number.isFinite(value)) { nonFinite++; continue; }
 
 			values[n] = value;
@@ -152,7 +153,7 @@ export function measureIntensity(
 			for (let col = 0; col < region.width; col++) {
 				if (!region.mask[row * region.width + col]) { continue; }
 				const imageX = region.x + col;
-				const value = sampleAt(source, imageX, imageY, channel);
+				const value = measuredSampleAt(source, imageX, imageY, channel);
 				if (!Number.isFinite(value)) { continue; }
 				const weight = value - min;
 				shiftedWeight += weight;
@@ -182,13 +183,16 @@ export function measureIntensity(
 }
 
 /**
- * Most frequent value, binned at 256 levels like ImageJ's mode. An exact mode
- * is meaningless for float data where no two samples repeat, so the binned
- * definition is both faster and more useful.
+ * Most frequent value. Whole-number samples (integer images, labels, counts)
+ * report the exact most frequent value, as ImageJ does for 8- and 16-bit
+ * images; ties go to the smallest value. Fractional data, where no two
+ * samples need repeat, is binned at 256 levels like ImageJ's float mode.
  */
 function estimateMode(sorted: Float64Array, n: number, min: number, max: number): number {
 	if (n === 0 || !Number.isFinite(min) || !Number.isFinite(max)) { return NaN; }
 	if (max === min) { return min; }
+	const exact = exactIntegerMode(sorted, n);
+	if (exact !== null) { return exact; }
 	const bins = 256;
 	const counts = new Int32Array(bins);
 	const scale = bins / (max - min);
@@ -201,6 +205,18 @@ function estimateMode(sorted: Float64Array, n: number, min: number, max: number)
 	let bestBin = 0;
 	for (let i = 1; i < bins; i++) { if (counts[i] > counts[bestBin]) { bestBin = i; } }
 	return min + (bestBin + 0.5) / scale;
+}
+
+/** The most frequent value of sorted whole numbers, or null if any is fractional. */
+function exactIntegerMode(sorted: Float64Array, n: number): number | null {
+	let best = sorted[0], bestRun = 0, run = 0;
+	for (let i = 0; i < n; i++) {
+		const value = sorted[i];
+		if (!Number.isInteger(value)) { return null; }
+		run = i > 0 && value === sorted[i - 1] ? run + 1 : 1;
+		if (run > bestRun) { bestRun = run; best = value; }
+	}
+	return best;
 }
 
 /**
@@ -283,13 +299,13 @@ export function sampleBilinear(source: MeasurementSource, x: number, y: number, 
 	const tx = fx - x0;
 	const ty = fy - y0;
 
-	const v00 = sampleAt(source, x0, y0, channel);
-	const v10 = sampleAt(source, x1, y0, channel);
-	const v01 = sampleAt(source, x0, y1, channel);
-	const v11 = sampleAt(source, x1, y1, channel);
+	const v00 = measuredSampleAt(source, x0, y0, channel);
+	const v10 = measuredSampleAt(source, x1, y0, channel);
+	const v01 = measuredSampleAt(source, x0, y1, channel);
+	const v11 = measuredSampleAt(source, x1, y1, channel);
 	// Interpolating across a NaN would spread it; fall back to nearest instead.
 	if (!Number.isFinite(v00) || !Number.isFinite(v10) || !Number.isFinite(v01) || !Number.isFinite(v11)) {
-		return sampleAt(source, Math.round(fx), Math.round(fy), channel);
+		return measuredSampleAt(source, Math.round(fx), Math.round(fy), channel);
 	}
 	const top = v00 + tx * (v10 - v00);
 	const bottom = v01 + tx * (v11 - v01);
@@ -335,7 +351,7 @@ export function measureRoi(
 				const px = Math.round(points[i * 2]);
 				const py = Math.round(points[i * 2 + 1]);
 				sumX += px; sumY += py;
-				const value = sampleAt(source, px, py, channel);
+				const value = measuredSampleAt(source, px, py, channel);
 				if (Number.isFinite(value)) {
 					intensitySum += value;
 					finite++;

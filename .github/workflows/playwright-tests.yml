@@ -6,6 +6,14 @@ on:
   pull_request:
     branches: [ main, 'dev-*' ]
 
+# One run per branch at a time: a running check always finishes, and of the
+# pushes that arrive meanwhile only the newest waits to run. Cancelling the
+# running check instead meant that, with several threads pushing every few
+# minutes, no 16-minute run ever completed.
+concurrency:
+  group: playwright-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   test:
     timeout-minutes: 60
@@ -43,6 +51,9 @@ jobs:
     - name: Format matrix in VS Code
       run: xvfb-run -a npm run test:vscode:formats
 
+    - name: Format matrix in VS Code for the Web
+      run: npm run test:vscode-web:formats
+
     - name: Check format registration parity (VS Code and JetBrains)
       run: |
         npm run test:format-registry
@@ -62,6 +73,16 @@ jobs:
         jetbrains/scripts/test-host.sh
       env:
         LANG: C.UTF-8
+
+    # The website format matrix through the plugin's real Java viewer server.
+    - name: Format matrix in the JetBrains host
+      run: npm run test:jetbrains:formats
+
+    # Short files served by the Java host must end in an image or an error.
+    - name: Truncated files in the JetBrains host
+      run: npm run test:jetbrains:truncated
+      env:
+        SKIP_VIEWER_BUILD: '1'
 
     - name: Test standalone website
       run: npm run test:web

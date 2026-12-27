@@ -406,6 +406,82 @@ export function decodeSdtWithWasm(
 	return assembleDecoded<Float32Array>(result, 'sdt', context, startedAt);
 }
 
+/**
+ * Radiance HDR to packed RGB float32. Shared by the decode worker and the
+ * main-thread fallback, so both report the same shape, metadata and timings.
+ */
+export function decodeHdrWithWasm(
+	decodeHdrFast: (bytes: Uint8Array) => any, buffer: ArrayBuffer, context: DecodeContext,
+) {
+	const timings = [];
+	let phaseStart = performance.now();
+	const result = decodeHdrFast(new Uint8Array(buffer));
+	try {
+		let now = performance.now();
+		timings.push({ name: 'decode-hdr-rust', durationMs: now - phaseStart });
+
+		phaseStart = now;
+		const data: Float32Array = result.take_data_as_f32();
+		const metadata: Float64Array = result.take_metadata_as_f64();
+		now = performance.now();
+		timings.push({ name: 'decode-hdr-transfer-f32', durationMs: now - phaseStart });
+		const [
+			width = 0,
+			height = 0,
+			exposure = 1,
+			gamma = 1,
+			timingHeader = NaN,
+			timingDecode = NaN,
+			timingConvert = NaN,
+		] = metadata;
+		if (Number.isFinite(timingHeader)) {
+			timings.push({ name: 'decode-hdr-header', durationMs: timingHeader });
+		}
+		if (Number.isFinite(timingDecode)) {
+			timings.push({ name: 'decode-hdr-rle', durationMs: timingDecode });
+		}
+		if (Number.isFinite(timingConvert)) {
+			timings.push({ name: 'decode-hdr-to-f32', durationMs: timingConvert });
+		}
+		return {
+			shape: [width, height],
+			channels: result.channels,
+			exposure,
+			gamma,
+			data,
+			allTagsJson: result.all_tags_json,
+			decodedWith: `rust-hdr-wasm (${context})`,
+			decodeTimings: timings,
+		};
+	} finally { result.free(); }
+}
+
+/**
+ * TGA to RGBA8 in Rust: every image type, depth, colour map and origin. The
+ * fast raw worker expands only the common uncompressed layouts itself
+ * (`tga-fast.ts`) and delegates the rest here.
+ */
+export function decodeTgaWithWasm(
+	decodeTgaRgba: (bytes: Uint8Array) => any, buffer: ArrayBuffer, context: DecodeContext,
+) {
+	const started = performance.now();
+	const result = decodeTgaRgba(new Uint8Array(buffer));
+	try {
+		const rgba: Uint8Array = result.take_rgba();
+		return {
+			width: result.width as number,
+			height: result.height as number,
+			data: new Uint8ClampedArray(rgba.buffer as ArrayBuffer, rgba.byteOffset, rgba.byteLength),
+			originalBitDepth: result.pixel_depth as number,
+			originalIsGrey: result.is_grey as boolean,
+			hasEncoding: result.run_length as boolean,
+			hasAlpha: result.has_alpha as boolean,
+			decodedWith: `rust-tga-wasm (${context})`,
+			decodeTimings: [{ name: 'decode-tga-rust', durationMs: performance.now() - started }],
+		};
+	} finally { result.free(); }
+}
+
 export function decodeSgiWithWasm(
 	decodeSgiFast: (bytes: Uint8Array) => any, buffer: ArrayBuffer, context: DecodeContext,
 ) {

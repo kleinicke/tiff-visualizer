@@ -1,6 +1,6 @@
 import { unzipSync } from 'fflate';
 import { initializeCanvas, readPsd } from 'ag-psd';
-import pako from 'pako';
+import { inflate } from 'pako';
 import UPNG from 'upng-js';
 import type { DecodedLayeredPreview, LayeredRasterAsset, LayerNodeKind, LayerNodeSummary, LayeredDocumentSummary, LayeredPixelArray } from './layered-document.js';
 import { composite as compositeLayers, type Layer, type LayerAdjustment } from './layer-compositor.js';
@@ -889,19 +889,42 @@ function psdMaskAsset(mask: any, layerLeft: number, layerTop: number, bitDepth: 
 	};
 }
 
+const PSD_NAMED_CHANNELS = ['rgb', 'red', 'green', 'blue'] as const;
+const PSD_DEFAULT_LEVELS = { shadowInput: 0, highlightInput: 255, shadowOutput: 0, highlightOutput: 255, midtoneInput: 1 };
+
+/**
+ * ag-psd lists Levels and Curves per channel (0 is the composite, then the
+ * document's colour channels); the layer model names the first four. Levels
+ * omits trailing default channels, which read as the default; an absent
+ * curve stays absent.
+ */
+function namedPsdChannels(value: any): any {
+	if (!Array.isArray(value.channels)) { return value; }
+	const { channels, ...named } = value;
+	PSD_NAMED_CHANNELS.forEach((name, index) => {
+		const channel = channels[index];
+		if (value.type === 'levels') { named[name] = channel ? { ...channel } : { ...PSD_DEFAULT_LEVELS }; }
+		else if (Array.isArray(channel) && channel.length) { named[name] = channel; }
+	});
+	return named;
+}
+
 function supportedPsdAdjustment(value: any): LayerAdjustment | undefined {
 	if (!value || !['levels', 'curves', 'hue/saturation', 'brightness/contrast', 'exposure', 'invert', 'channel mixer', 'color balance', 'black & white', 'threshold', 'posterize', 'gradient map'].includes(value.type)) { return undefined; }
-	if (value.type === 'hue/saturation' && Number(value.master?.a) === 256) {
-		// Legacy PSD hue2 stores the Colorize flag as a padded byte (read by
-		// ag-psd as 0x0100), followed by colorize hue/saturation/lightness in
-		// the otherwise range-boundary fields b/c/d.
+	// Curves drawn with the pencil tool are lookup tables, which the layer model cannot edit.
+	if (value.type === 'curves' && !value.channels && value.values) { return undefined; }
+	if (value.type === 'levels' || value.type === 'curves') { value = namedPsdChannels(value); }
+	if (value.type === 'hue/saturation') {
+		// ag-psd reports the Colorize checkbox as `colorize` and its values as
+		// `colorization`, with the hue in Photoshop's 0..360 range.
+		const { colorize, colorization, ...rest } = value;
 		return {
-			...value,
-			colorizeEnabled: true,
+			...rest,
+			colorizeEnabled: colorize === true,
 			colorize: {
-				hue: Number(value.master?.b || 0),
-				saturation: Number(value.master?.c || 0),
-				lightness: Number(value.master?.d || 0),
+				hue: Number(colorization?.hue || 0),
+				saturation: Number(colorization?.saturation ?? 100),
+				lightness: Number(colorization?.lightness || 0),
 			},
 		} as LayerAdjustment;
 	}
@@ -1311,7 +1334,7 @@ function decodeXcfTile(reader: XcfReader, pointer: number, pixelCount: number, b
 	if (compression === 2) {
 		const payloadEnd = nextPointer && nextPointer > pointer ? nextPointer : reader.view.byteLength;
 		reader.check(pointer, payloadEnd - pointer);
-		const inflated = pako.inflate(reader.bytes.subarray(pointer, payloadEnd));
+		const inflated = inflate(reader.bytes.subarray(pointer, payloadEnd));
 		if (inflated.length !== byteCount) { throw new Error('XCF zlib tile decoded to an unexpected size'); }
 		return inflated;
 	}

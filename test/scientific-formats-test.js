@@ -184,6 +184,24 @@ function testDicomFrameLabels() {
 	assert.deepStrictEqual(image.metadata.frameLabels, ['Series 4', 'Series 4', 'Series 6', 'Series 6']);
 }
 
+/** Uncompressed YBR_FULL_422 stores Y0 Y1 Cb Cr per pixel pair; it expands
+ * to full-rate YBR and converts to RGB like YBR_FULL (values from pydicom). */
+function testDicomYbr422() {
+	const bytes = buildDicom({
+		explicit: true, little: true, rows: 1, columns: 4, samples: 3, planar: 0,
+		bitsAllocated: 8, bitsStored: 8, signed: 0, frames: 2,
+		photometric: 'YBR_FULL_422', pixelDataVR: 'OB',
+		pixelBytes: Buffer.from([76, 150, 85, 255, 128, 0, 128, 128, 29, 29, 255, 107, 255, 255, 255, 255]),
+	});
+	const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+	const first = parseDicom(buffer, 0);
+	assert.strictEqual(first.channels, 3);
+	assert.strictEqual(first.metadata.photometric, 'RGB');
+	assert.deepStrictEqual(Array.from(first.data), [254, 0, 0, 255, 74, 74, 128, 128, 128, 0, 0, 0]);
+	const second = parseDicom(buffer, 1);
+	assert.deepStrictEqual(Array.from(second.data), [0, 0, 254, 0, 0, 254, 255, 121, 255, 255, 121, 255]);
+}
+
 /** Compressed CZI subblocks must decode to the same pixels as the
  * uncompressed twin. Zstd-1 optionally applies "hi-lo byte packing" — every
  * sample's low byte for the whole tile, then every high byte — and only the
@@ -288,6 +306,9 @@ function testDicomTransferSyntaxes() {
 		['synthetic-ct-jpeg2000.dcm', '1.2.840.10008.1.2.4.90', 'JPEG 2000 Lossless'],
 		['synthetic-ct-jpegls.dcm', '1.2.840.10008.1.2.4.80', 'JPEG-LS Lossless'],
 		['synthetic-ct-jpeglossless.dcm', '1.2.840.10008.1.2.4.70', 'JPEG Lossless SV1'],
+		// Predictor 6 rounds negative differences down (T.81 Table H.1); a
+		// truncating decoder drifts and returns a visibly wrong image.
+		['synthetic-ct-jpeglossless-predictor6.dcm', '1.2.840.10008.1.2.4.57', 'JPEG Lossless predictor 6'],
 		['synthetic-ct-rle.dcm', '1.2.840.10008.1.2.5', 'RLE Lossless'],
 	]) {
 		const image = parseDicom(arrayBuffer(file));
@@ -338,16 +359,6 @@ function testDicomTransferSyntaxes() {
 			`${label}: worst sample error ${worst} exceeds the IDCT tolerance ${JPEG_IDCT_TOLERANCE}`);
 		console.log(`  ✅ ${label} matches libjpeg's decode (worst error ${worst})`);
 	}
-
-	// A lossless-JPEG predictor the decoder reproduces incorrectly must be
-	// REFUSED, not returned as a plausible-looking wrong image. Predictor 6 is
-	// one of the two it gets wrong; the error has to name it.
-	assert.throws(
-		() => parseDicom(arrayBuffer('synthetic-ct-jpeglossless-predictor6.dcm')),
-		/predictor 6 is not supported/,
-		'an unsupported lossless-JPEG predictor must fail loudly',
-	);
-	console.log('  ✅ Lossless JPEG with an unsupported predictor is refused, not mis-decoded');
 }
 
 /** `decode_dicom_fast` decodes JPEG Baseline Pixel Data natively now (via
@@ -595,6 +606,7 @@ async function main() {
 	testFits();
 	testDicom();
 	testDicomFrameLabels();
+	testDicomYbr422();
 	testDicomTransferSyntaxes();
 	await testJpegBaselineDicom();
 	testNetCdf();

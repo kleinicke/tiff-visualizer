@@ -17,8 +17,11 @@ import { sharedTiffModule } from './shared-tiff-module.js';
 
 import { takePushedSource } from './pushed-source.js';
 import { PerfTrace } from './perf-trace.js';
+import { externalCodecName } from './external-codec.js';
 
 const DECODE_TIMEOUT_MS = 30000;
+/** How long a worker whose heap grew for a large input waits for another request. */
+const IDLE_RETIRE_MS = 5000;
 const WASM_FETCH_TIMEOUT_MS = 3000;
 
 export interface DecodeWorkerLike {
@@ -268,6 +271,7 @@ export class DecodeWorkerClient {
 	}
 
 	_codecModuleWorker: Worker | null = null;
+	_idleRetireTimer: ReturnType<typeof setTimeout> | null = null;
 
 	/**
 	 * Hand the heavy-codec module (JPEG XR, JPEG 2000, ...) to `worker`, once
@@ -295,6 +299,7 @@ export class DecodeWorkerClient {
 		}
 		const worker = this._worker as Worker;
 		const id = this._nextId++;
+		this._cancelIdleRetire();
 		return new Promise<any>(resolve => {
 			const timer = setTimeout(() => {
 				// A hung decode (e.g. a WASM panic loop) must not wedge image
@@ -338,6 +343,9 @@ export class DecodeWorkerClient {
 		const resolve = this._pending.get(msg?.id);
 		if (resolve) {
 			this._pending.delete(msg.id);
+			if (msg?.retireWhenIdle === true && this._pending.size === 0) {
+				this._scheduleIdleRetire();
+			}
 			if (msg?.retireWorker === true && this._pending.size === 0) {
 				// The result's transferable buffers have already arrived. Terminate
 				// before resolving so the old WASM heap is released before WebGL
@@ -362,6 +370,22 @@ export class DecodeWorkerClient {
 		this._teardown();
 	}
 
+	/**
+	 * Release a heap that grew for a large input once no decode has followed
+	 * for a while. A worker that is stepping through pages stays warm.
+	 */
+	_scheduleIdleRetire(): void {
+		this._cancelIdleRetire();
+		this._idleRetireTimer = setTimeout(() => {
+			this._idleRetireTimer = null;
+			if (this._pending.size === 0 && this._worker) { this.retireAfterDecode(); }
+		}, IDLE_RETIRE_MS);
+	}
+
+	_cancelIdleRetire(): void {
+		if (this._idleRetireTimer !== null) { clearTimeout(this._idleRetireTimer); this._idleRetireTimer = null; }
+	}
+
 	/** Release a WASM heap after a large decode result has safely transferred. */
 	retireAfterDecode(): void {
 		if (this._pending.size !== 0) { return; }
@@ -370,6 +394,7 @@ export class DecodeWorkerClient {
 	}
 
 	_teardown(): void {
+		this._cancelIdleRetire();
 		this._ready = false;
 		const worker = this._worker;
 		this._worker = null;
@@ -595,7 +620,22 @@ export class DecodeWorkerClient {
 			const refetched = await fetch(src, { signal });
 			localBuffer = await refetched.arrayBuffer();
 		}
-		const result = await parseLocal(localBuffer, options);
+		let result;
+		try {
+			result = await parseLocal(localBuffer, options);
+		} catch (error) {
+			// The Rust decoder usually knows why a file is unreadable (an
+			// unsupported compression, a truncated block); a fallback library
+			// that also fails tends to say something vaguer. Keep both.
+			const workerError = typeof response?.error === 'string' ? response.error : '';
+			if (!workerError || workerError === 'decode worker unavailable' || (error instanceof DOMException && error.name === 'AbortError')) { throw error; }
+			const localMessage = error instanceof Error ? error.message : String(error);
+			// When the worker only lacked a codec, the fallback is the decoder
+			// that has it, so its error is the one about the file. The marker is
+			// a protocol between modules, not a message for the user.
+			if (externalCodecName(workerError) || localMessage === workerError) { throw error; }
+			throw new Error(`${workerError} (the fallback decoder also failed: ${localMessage})`, { cause: error });
+		}
 		PerfTrace.mark(`decode-local(${decoder})`);
 		return result;
 	}

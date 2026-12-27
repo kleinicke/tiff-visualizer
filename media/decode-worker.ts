@@ -21,16 +21,15 @@ import { scalarRange } from './modules/scalar-range.js';
 import { tiffFormatTypeFor } from './modules/tiff-format-utils.js';
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
-import parseHdr from 'parse-hdr';
 import { planHdr } from './modules/hdr-plan.js';
-import initTiffWasm, { decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_fast, exr_zip_f32_plan, decode_fits_fast, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_tga_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_fast, decode_exr_planar_fast, exr_zip_f32_plan, decode_fits_fast, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
 // few KB of bundle; the ~2.2 MB payload is fetched by `initJxlWasm` below only
 // for standalone JXL worker jobs. Embedded JXL takes the main-thread module
 // retry path after the core container parser identifies it.
 import initJxlWasm, { decode_jxl_fast } from './wasm/jxl-wasm.js';
 import initCodecWasm, { czi_layout as codec_czi_layout, czi_region_plan as codec_czi_region_plan, decode_czi_region as codec_decode_czi_region } from './wasm/codec-wasm.js';
-import { takeTiffRegion, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeFitsWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm } from './modules/wasm-decoders.js';
+import { takeTiffRegion, decodeHdrWithWasm, decodeTgaWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeFitsWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm } from './modules/wasm-decoders.js';
 import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTiffPlan } from './modules/tiff-parallel-policy.js';
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
 
@@ -446,7 +445,9 @@ function decodeExrWasm(buffer: ArrayBuffer) {
 	}
 	const timings = [];
 	let phaseStart = performance.now();
-	const result = decode_exr_fast(new Uint8Array(buffer));
+	const result = typeof decode_exr_planar_fast === 'function'
+		? decode_exr_planar_fast(new Uint8Array(buffer))
+		: decode_exr_fast(new Uint8Array(buffer));
 	let now = performance.now();
 	timings.push({ name: 'decode-exr-rust', durationMs: now - phaseStart });
 	if (Number.isFinite(result.timing_read_ms)) {
@@ -457,13 +458,13 @@ function decodeExrWasm(buffer: ArrayBuffer) {
 	}
 
 	phaseStart = now;
-	const data = result.take_data_as_f32();
+	const data = result.planar ? interleaveExrInBands(result) : result.take_data_as_f32();
 	now = performance.now();
 	timings.push({ name: 'decode-exr-to-f32', durationMs: now - phaseStart });
 
 	const channelNames = String(result.channel_names_csv || '').split(',').filter(Boolean);
 	const displayedChannels = String(result.displayed_channels_csv || '').split(',').filter(Boolean);
-	return {
+	const decoded = {
 		width: result.width,
 		height: result.height,
 		data,
@@ -481,6 +482,30 @@ function decodeExrWasm(buffer: ArrayBuffer) {
 		decodedWith: 'rust-exr-wasm (worker)',
 		decodeTimings: timings,
 	};
+	// The decoded channels a planar result still holds go back to WASM now.
+	result.free?.();
+	return decoded;
+}
+
+/** Pixels interleaved per `pack_pixels` call. */
+const EXR_BAND_PIXELS = 256 * 1024;
+
+/**
+ * A planar EXR result interleaved band by band straight out of WASM memory.
+ * WASM memory never shrinks, so interleaving the whole image there (and then
+ * copying it out) held the image twice beside its decoded channels: 200 MB
+ * more at the peak of a 4096x4096 RGB file.
+ */
+function interleaveExrInBands(result: any): Float32Array {
+	const channels = result.channels;
+	const pixels = result.width * result.height;
+	const data = new Float32Array(pixels * channels);
+	for (let first = 0; first < pixels; first += EXR_BAND_PIXELS) {
+		const count = Math.min(EXR_BAND_PIXELS, pixels - first);
+		const at = result.pack_pixels(first, count);
+		data.set(new Float32Array(result.memory.buffer, at, count * channels), first * channels);
+	}
+	return data;
 }
 
 async function decodeExr(buffer: ArrayBuffer) {
@@ -526,79 +551,16 @@ function planExrZip(buffer: ArrayBuffer) {
 	};
 }
 
-function decodeHdrWasm(buffer: ArrayBuffer) {
-	if (!tiffWasmReady || typeof decode_hdr_fast !== 'function') {
-		throw new Error('HDR WASM decoder not initialized');
-	}
-	const timings = [];
-	let phaseStart = performance.now();
-	const result = decode_hdr_fast(new Uint8Array(buffer));
-	try {
-		let now = performance.now();
-		timings.push({ name: 'decode-hdr-rust', durationMs: now - phaseStart });
-
-		phaseStart = now;
-		const data = result.take_data_as_f32();
-		const metadata = result.take_metadata_as_f64();
-		now = performance.now();
-		timings.push({ name: 'decode-hdr-transfer-f32', durationMs: now - phaseStart });
-		const [
-			width = 0,
-			height = 0,
-			exposure = 1,
-			gamma = 1,
-			timingHeader = NaN,
-			timingDecode = NaN,
-			timingConvert = NaN,
-		] = metadata;
-		if (Number.isFinite(timingHeader)) {
-			timings.push({ name: 'decode-hdr-header', durationMs: timingHeader });
-		}
-		if (Number.isFinite(timingDecode)) {
-			timings.push({ name: 'decode-hdr-rle', durationMs: timingDecode });
-		}
-		if (Number.isFinite(timingConvert)) {
-			timings.push({ name: 'decode-hdr-to-f32', durationMs: timingConvert });
-		}
-		return {
-			shape: [width, height],
-			channels: result.channels,
-			exposure,
-			gamma,
-			data,
-			allTagsJson: result.all_tags_json,
-			decodedWith: 'rust-hdr-wasm (worker)',
-			decodeTimings: timings,
-		};
-	} finally { result.free(); }
-}
-
-function decodeHdrParseHdr(buffer: ArrayBuffer, wasmError = '') {
-	const phaseStart = performance.now();
-	// Cast to any: HdrResult (media/types/parse-hdr.d.ts) only describes the
-	// library's own output shape, not the decodedWith/wasmFallbackReason/
-	// decodeTimings fields this worker layers on top of it.
-	const result: any = parseHdr(buffer);
-	result.decodedWith = 'parse-hdr (worker)';
-	if (wasmError) {
-		result.wasmFallbackReason = wasmError;
-	}
-	result.decodeTimings = [{ name: 'decode-hdr-parse-hdr', durationMs: performance.now() - phaseStart }];
-	return result;
-}
-
 async function decodeHdr(buffer: ArrayBuffer) {
 	if (tiffWasmInitPromise) {
 		await withTimeout(tiffWasmInitPromise, TIFF_WASM_INIT_TIMEOUT_MS, 'WASM init wait timed out')
 			.catch(error => console.warn('[DecodeWorker]', error));
 	}
-	try {
-		return decodeHdrWasm(buffer);
-	} catch (error) {
-		const message = String((error instanceof Error ? error.message : error) || 'WASM HDR decode failed');
-		console.warn('[DecodeWorker] HDR WASM decode failed, using parse-hdr in worker:', message);
-		return decodeHdrParseHdr(buffer, message);
+	if (!tiffWasmReady || typeof decode_hdr_fast !== 'function') {
+		throw new Error('HDR WASM decoder not initialized');
 	}
+	// A file Rust rejects is reported as such; there is no second parser.
+	return decodeHdrWithWasm(decode_hdr_fast, buffer, 'worker');
 }
 
 function decodePng16Wasm(buffer: ArrayBuffer) {
@@ -903,6 +865,9 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 			return decodeNd2(buffer, options);
 		case 'lif':
 			return decodeLif(buffer, options);
+		case 'tga':
+			await requireWasm('TGA');
+			return decodeTgaWithWasm(decode_tga_rgba, buffer, 'worker');
 		case 'sgi':
 			await requireWasm('SGI RGB');
 			return decodeSgiWithWasm(decode_sgi_fast, buffer, 'worker');
@@ -1018,8 +983,13 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		// A request that left nothing cached (a NumPy array with no slices to
 		// choose) counts by the file it copied in as well as by its result.
 		const keepsSource = !!cacheKey && result?.sourceRetained !== false;
+		const largeInput = (buffer?.byteLength ?? 0) >= 64 * 1024 * 1024;
 		const retireWorker = !keepsSource && (transferables.some(item => item.byteLength >= 64 * 1024 * 1024)
-			|| (!!cacheKey && (buffer?.byteLength ?? 0) >= 64 * 1024 * 1024));
+			|| (!!cacheKey && largeInput));
+		// One page of a large multi-page file is a small result, but decoding it
+		// copied the whole file into this heap. Release that once the viewer
+		// stops asking, so stepping through pages keeps a warm worker.
+		const retireWhenIdle = !keepsSource && !retireWorker && largeInput;
 		// `sourceCached` tells the caller it may withhold the bytes next time.
 		// Decoders that opt in must copy out of the source rather than aliasing
 		// it, since the cached buffer outlives the response.
@@ -1029,7 +999,7 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		const returnSource = !!options?.returnSource && !cacheKey && !servedFromCache
 			&& buffer?.byteLength > 0 && (format === 'tiff' || !transferables.includes(buffer));
 		if (returnSource && !transferables.includes(buffer)) { transferables.push(buffer); }
-		self.postMessage({ id, ok: true, result, sourceCached: keepsSource, retireWorker, ...(returnSource ? { sourceBuffer: buffer } : {}) }, transferables);
+		self.postMessage({ id, ok: true, result, sourceCached: keepsSource, retireWorker, retireWhenIdle, ...(returnSource ? { sourceBuffer: buffer } : {}) }, transferables);
 	} catch (error) {
 		const message = String((error instanceof Error ? error.message : error) || 'decode failed');
 		// A failure involving the cache invalidates it: the caller has no bytes

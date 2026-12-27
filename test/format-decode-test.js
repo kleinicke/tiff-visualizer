@@ -214,6 +214,20 @@ async function testJpegXl() {
 		console.log(`✅ ${file} decodes to ${channels}-channel ${numericType} losslessly`);
 	}
 
+	// A strip written by libjxl <= 0.12, whose gradient-only fast path clamped
+	// the gradient property where the specification wraps it. It only decodes
+	// through the legacy retry; the Rust test checks every sample against djxl.
+	{
+		const file = 'jxl_legacy_gradient_f32.jxl';
+		const result = wasm.decode_jxl_fast(new Uint8Array(fs.readFileSync(path.join(samplesDir, file))));
+		assert.strictEqual(result.width, 5120, `${file} width`);
+		assert.strictEqual(result.height, 12, `${file} height`);
+		const data = result.take_data_as_f32();
+		const finite = data.reduce((count, value) => count + (Number.isFinite(value) ? 1 : 0), 0);
+		assert.strictEqual(finite, 11955, `${file} finite samples`);
+		console.log(`✅ ${file} decodes through the legacy libjxl gradient retry`);
+	}
+
 	// The lazy JXL module contains the same TIFF/DICOM parsers as the core
 	// module. Container retries therefore retain tags, pages, BitsStored and
 	// every other container rule while supplying only the missing codec.

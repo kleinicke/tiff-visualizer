@@ -28,6 +28,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export const decode_nd2_fast: any;
     export const decode_lif_fast: any;
     export const decode_sgi_fast: any;
+    export const decode_tga_rgba: any;
     export const decode_sdt_fast: any;
     export const decode_dicom_fast: any;
     export const label_components_fast: any;
@@ -44,6 +45,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export const demosaic: any;
     export const extract_exif_tags: any;
     export const decode_exr_fast: any;
+    export const decode_exr_planar_fast: any;
     export const decode_fits_fast: any;
     export const decode_hdr_fast: any;
     export const decode_jpeg_fast: any;
@@ -88,6 +90,7 @@ declare module '*/wasm/tiff-wasm.js' {
 	}
 	export const tiff_region_decode_available: any;
 	export const tiff_float_strip_plan: any;
+	export const tiff_float_strip_plan_page: any;
 	export const exr_zip_f32_plan: any;
 	export const decode_exr_zip_f32_blocks: any;
 	export const decode_exr_zip_f32_blocks_stats: any;
@@ -105,6 +108,7 @@ declare module '*/wasm/tiff-wasm.js' {
 	export const tiff_preview_header: any;
 	export const decode_tiff_preview_range: any;
 	export const tiff_strip_metadata: any;
+	export const tiff_strip_metadata_page: any;
 	export const compute_image_stats_f32: any;
 	export const compute_image_stats_u8: any;
 	export const compute_image_stats_u16: any;

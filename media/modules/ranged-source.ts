@@ -35,6 +35,18 @@ export async function readRange(src: string, position: number, length: number, s
 	return { bytes, total };
 }
 
+/**
+ * `length` bytes of `src` from `position`: through the selected file's own
+ * source when it has one (a browser File, the JetBrains editor source),
+ * otherwise as an HTTP Range read. Rejects when neither can serve it.
+ */
+export async function readFileRange(src: string, position: number, length: number, signal?: AbortSignal): Promise<{ bytes: Uint8Array, total: number }> {
+	const source = selectedFile(src)?.source;
+	return source
+		? { bytes: await source.read(position, length, signal), total: source.size }
+		: readRange(src, position, length, signal);
+}
+
 const NEED_RANGE = /\[need-range:(\d+):(\d+)\]/;
 /** Pieces up to this size are kept for later decodes of the same file. */
 const RETAINED_PIECE_BYTES = 4 * 1024 * 1024;
@@ -74,7 +86,9 @@ export class RangedFile {
 	static async openArray(src: string, format: 'npy' | 'nifti', signal?: AbortSignal): Promise<RangedFile | null> {
 		const { source, header } = selectedFile(src) || {};
 		const minimum = format === 'npy' ? NPY_RANGE_MIN_BYTES : 8 * 1024 * 1024;
-		const length = format === 'npy' ? 4096 : 352;
+		// 544 covers a NIfTI-2 header (540 bytes plus the extension flag), so
+		// neither version needs a second read for its header.
+		const length = format === 'npy' ? 4096 : 544;
 		if (source && source.size < minimum) { return null; }
 		const { bytes, total } = source
 			? { bytes: header && header.length >= length ? header.subarray(0, length) : await source.read(0, length, signal), total: source.size }

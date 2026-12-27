@@ -36,6 +36,7 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/jp2_rgb8.tif', note: 'heavy codec module' },
   { file: 'test-samples/jxl_u16.tif' },
   { file: 'test-samples/ome_3ch_z.ome.tif' },
+  { file: 'test-samples/e2e/geotiff_nodata_f32.tif', note: 'GDAL no-data and NaN excluded' },
   // Other HDR/scientific rasters.
   { file: 'test-samples/exr_zip_rgba_half_id.exr' },
   { file: 'test-samples/pfm_color.pfm' },
@@ -68,6 +69,7 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/standalone_gray8.j2k' },
   // Scientific containers.
   { file: 'test-samples/scientific/synthetic-gradient.fits' },
+  { file: 'test-samples/scientific/synthetic-gradient-rice.fits.fz' },
   { file: 'test-samples/scientific/synthetic-ct.dcm' },
   { file: 'test-samples/scientific/synthetic-ct-jpeg2000.dcm' },
   { file: 'test-samples/scientific/synthetic-temperature.nc' },

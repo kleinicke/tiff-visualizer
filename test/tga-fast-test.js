@@ -1,7 +1,8 @@
 /**
  * TGA pixels are expanded to RGBA by `media/modules/tga-fast.ts` for the
- * common layouts and by tga-js otherwise. The result must equal tga-js
- * `getImageData` byte for byte: random images of every image type (raw and
+ * common uncompressed layouts and by the Rust decoder otherwise. The fast
+ * path must equal Rust byte for byte, and the fast raw worker must hand every
+ * other layout back untouched: random images of every image type (raw and
  * RLE, colour, grey, palette), depth and origin, plus a real file when the
  * local benchmark corpus has one.
  */
@@ -10,7 +11,6 @@ const fs = require('node:fs');
 const { Worker } = require('node:worker_threads');
 const { once } = require('node:events');
 const path = require('node:path');
-const TgaLoader = require('tga-js').default || require('tga-js');
 
 function random(seed) {
 	let state = seed >>> 0 || 1;
@@ -49,20 +49,21 @@ function makeTga(rand, { imageType, pixelDepth, origin, width, height }) {
 	return new Uint8Array([...header, ...Array(idLength).fill(7), ...palette, ...body]);
 }
 
+async function loadWasm() {
+	const root = path.resolve(__dirname, '../media/wasm');
+	const wasm = await import(path.join(root, 'tiff-wasm.js').replace(/\\/g, '/'));
+	await wasm.default({ module_or_path: fs.readFileSync(path.join(root, 'tiff-wasm.wasm')) });
+	return wasm;
+}
+
 async function main(worker) {
-	const { expandTgaPixels } = await import('../out/media/modules/tga-fast.js');
-	const decode = (file, fast) => {
-		const tga = new TgaLoader();
-		tga.load(file);
-		const { width, height } = tga.header;
-		const out = { width, height, data: new Uint8ClampedArray(width * height * 4) };
-		const handled = fast && expandTgaPixels(tga.header, tga.imageData, out.data);
-		if (!handled) tga.getImageData(out);
-		return { data: out.data, handled };
-	};
+	const { decodeTgaFast } = await import('../out/media/modules/tga-fast.js');
+	const { decodeTgaWithWasm } = await import('../out/media/modules/wasm-decoders.js');
+	const wasm = await loadWasm();
+	const rust = file => decodeTgaWithWasm(wasm.decode_tga_rgba, file.slice().buffer, 'main');
 
 	const rand = random(4242);
-	let fast = 0, fallback = 0;
+	let fast = 0, delegated = 0;
 	const layouts = [
 		[2, 24], [2, 32], [2, 16], [10, 24], [10, 32], [10, 16],
 		[3, 8], [3, 16], [11, 8], [11, 16], [1, 8], [9, 8],
@@ -72,36 +73,45 @@ async function main(worker) {
 			for (let trial = 0; trial < 3; trial++) {
 				const width = 1 + Math.floor(rand() * 37), height = 1 + Math.floor(rand() * 29);
 				const file = makeTga(rand, { imageType, pixelDepth, origin, width, height });
-				const expected = decode(file, false).data;
-				const actual = decode(file, true);
-				assert.ok(Buffer.from(actual.data.buffer).equals(Buffer.from(expected.buffer)), `type ${imageType}, ${pixelDepth}-bit, origin ${origin}, ${width}x${height}`);
-				if (actual.handled) fast++; else fallback++;
+				const label = `type ${imageType}, ${pixelDepth}-bit, origin ${origin}, ${width}x${height}`;
+				const expected = rust(file);
+				const quick = decodeTgaFast(file.slice().buffer);
+				if (quick) {
+					fast++;
+					assert.deepEqual(quick.data, expected.data, label);
+					for (const key of ['width', 'height', 'originalBitDepth', 'originalIsGrey', 'hasEncoding', 'hasAlpha']) {
+						assert.equal(quick[key], expected[key], `${label}: ${key}`);
+					}
+				} else {
+					delegated++;
+				}
 				worker.postMessage({ id: trial, format: 'tga', buffer: file.buffer }, [file.buffer]);
 				const [response] = await once(worker, 'message');
-				assert.ok(response.ok, response.error);
-				assert.equal(response.result.originalBitDepth, pixelDepth);
-				assert.equal(response.result.hasEncoding, imageType >= 9);
-				assert.equal(response.result.originalIsGrey, imageType === 3 || imageType === 11);
-				assert.deepEqual(response.result.data, expected, 'transferred RGBA pixels');
+				if (quick) {
+					assert.ok(response.ok, response.error);
+					assert.deepEqual(response.result.data, expected.data, `${label}: transferred RGBA pixels`);
+				} else {
+					assert.ok(!response.ok && response.buffer?.byteLength > 0, `${label}: the worker must return the source for Rust`);
+				}
 			}
 		}
 	}
-	assert.ok(fast > 0 && fallback > 0, 'both paths exercised');
+	assert.ok(fast > 0 && delegated > 0, 'both paths exercised');
 
 	let real = '';
 	const corpusFile = path.resolve(__dirname, '../../test_data/nl_01_depth_norm.tga');
 	if (fs.existsSync(corpusFile)) {
 		const file = new Uint8Array(fs.readFileSync(corpusFile));
-		const startSlow = performance.now();
-		const expected = decode(file, false).data;
-		const slow = performance.now() - startSlow;
+		const startRust = performance.now();
+		const expected = rust(file);
+		const slow = performance.now() - startRust;
 		const startFast = performance.now();
-		const actual = decode(file, true);
+		const actual = decodeTgaFast(file.slice().buffer);
 		const quick = performance.now() - startFast;
-		assert.ok(actual.handled && Buffer.from(actual.data.buffer).equals(Buffer.from(expected.buffer)), 'nl_01_depth_norm.tga');
-		real = `; nl_01_depth_norm.tga identical (${slow.toFixed(0)} -> ${quick.toFixed(0)} ms)`;
+		assert.ok(actual && Buffer.from(actual.data.buffer).equals(Buffer.from(expected.data.buffer)), 'nl_01_depth_norm.tga');
+		real = `; nl_01_depth_norm.tga identical (Rust ${slow.toFixed(0)} ms, fast path ${quick.toFixed(0)} ms)`;
 	}
-	console.log(`TGA fast expansion: ${fast} images identical to tga-js, ${fallback} left to tga-js${real}`);
+	console.log(`TGA fast expansion: ${fast} images identical to Rust, ${delegated} handed to Rust${real}`);
 }
 
 const worker = new Worker(`

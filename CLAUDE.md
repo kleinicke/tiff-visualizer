@@ -96,6 +96,11 @@ npm run test:committed     # the same without external datasets (what CI runs)
 npm run test:web:formats   # every supported format opened and rendered against goldens
 npm run test:web:load-time # load-time budgets, one worker on an idle machine
 npm run test:vscode:formats # the same format matrix in a real VS Code editor (xvfb-run on Linux)
+npm run test:jetbrains:formats # the same matrix through the JetBrains Java host (JDK 21)
+npm run test:jetbrains:truncated # format-matrix files cut short, through the same host
+npm run test:vscode-web:formats # the same matrix in VS Code for the Web (headless Chromium)
+npm run test:python:formats # the same matrix through the Python session API (after build:python-viewer)
+npm run test:python:truncated # format-matrix files cut short, through the same API
 npm run test:web            # standalone build plus browser regressions
 npm run web:dev             # local standalone viewer
 ```
@@ -103,6 +108,8 @@ npm run web:dev             # local standalone viewer
 Rust lint/format commands cover the three project-owned crates. The vendored
 `jpegxr-wasm` crate is excluded from linting and formatting to preserve the
 upstream implementation and its small local patch; see `crates/jpegxr/VENDORING.md`.
+The vendored lossless JPEG codec in `crates/pure-jpegli` is excluded from Clippy
+for the same reason; see its `VENDORING.md`.
 These commands are explicit checks, separate from the JavaScript lint command.
 
 `npm run compile` also rebuilds all WASM modules. Rebuild them after Rust changes.

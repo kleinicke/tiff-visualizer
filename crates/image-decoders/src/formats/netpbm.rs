@@ -164,21 +164,24 @@ pub(crate) fn decode_ppm_impl(
     let pixel_data: PixelData;
 
     if is_pbm && is_ascii {
-        // PBM ASCII (P1): 0/1 tokens, polarity inverted for display.
+        // PBM ASCII (P1): one '0'/'1' character per pixel, polarity inverted
+        // for display. The format does not require whitespace between pixels
+        // (`0110` is four pixels), so read characters rather than tokens.
         let mut out = vec![0u8; total_values];
         for slot in out.iter_mut().take(total_values) {
-            let token = read_token(data, &mut offset);
-            let value = parse_int_js(&token);
-            match value {
-                Some(0) => *slot = 255,
-                Some(1) => *slot = 0,
+            skip_ws_and_comments(data, &mut offset);
+            match data.get(offset) {
+                Some(b'0') => *slot = 255,
+                Some(b'1') => *slot = 0,
                 _ => {
+                    let token = read_token(data, &mut offset);
                     return Err(DecodeError::new(format!(
                         "Invalid PBM pixel value: {} (must be 0 or 1)",
                         token
-                    )))
+                    )));
                 }
             }
+            offset += 1;
         }
         pixel_data = PixelData::U8(out);
     } else if is_pbm && !is_ascii {
@@ -272,7 +275,9 @@ pub(crate) fn decode_ppm_impl(
         bits_per_sample: if use16bit { 16 } else { 8 },
         sample_format: 1,
         type_min: 0.0,
-        type_max: maxval as f64,
+        // PBM bits are decoded to display bytes (0 black, 255 white), like
+        // 1-bit TIFF pages, so their range is that of the bytes, not maxval 1.
+        type_max: if is_pbm { 255.0 } else { maxval as f64 },
         source_numeric_type: if use16bit {
             "uint16".to_string()
         } else {
@@ -601,6 +606,18 @@ mod tests {
         let mut bytes = format!("P7\n{header}ENDHDR\n").into_bytes();
         bytes.extend_from_slice(raster);
         bytes
+    }
+
+    #[test]
+    fn plain_pbm_pixels_need_no_separators() {
+        // Netpbm allows `0110` for four pixels; comments may sit in the raster.
+        let packed = decode_ppm_impl(b"P1\n4 2\n0110\n# row two\n1 0 0 1\n", false).unwrap();
+        assert_eq!(packed.data_u8, vec![255, 0, 0, 255, 0, 255, 255, 0]);
+        // The range must describe those bytes, or a picker, histogram or
+        // manual normalisation in sample units sees 255 in a 0..1 domain.
+        assert_eq!(packed.type_max, 255.0);
+        assert!(decode_ppm_impl(b"P1\n2 1\n02\n", false).is_err());
+        assert!(decode_ppm_impl(b"P1\n3 1\n01", false).is_err());
     }
 
     #[test]

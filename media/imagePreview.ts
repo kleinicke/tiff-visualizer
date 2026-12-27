@@ -530,8 +530,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					channels: tiffProcessor.rawTiffData.ifd.t277 || 1,
 				};
 			} else {
+				// The open file's other pages decode from their own strips, with
+				// no second read of the file and no copy of it for the worker.
+				decoded = await tiffProcessor.decodeStoredPage(ifd);
+			}
+			if (!decoded) {
 				try {
 					if (!fileBytes) { fileBytes = await (await fetch(src)).arrayBuffer(); }
+					// The visible page may have been decoded without the worker.
+					if (!decodeWorkerClient.canDecode('tiff')) { await decodeWorkerClient.start(); }
 					const pending = decodeWorkerClient.decode('tiff', fileBytes, { pageIndex: ifd, returnSource: true });
 					fileBytes = null;
 					const result = pending ? await pending : null;
@@ -881,7 +888,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	function hasCompositableChannels(): boolean {
 		if (channelPlanes.length >= 2) { return true; }
 		const ome = tiffProcessor.rawTiffData?.ome || null;
-		const source = getMeasurementSource();
+		// The stored raster, not the measurement source: opening the context menu
+		// must not build a measurement copy (an RGB EXR gains its implied alpha there).
+		const source = getActiveImage()?.raster;
 		if (!source) { return false; }
 		const sourceChannels = source.channels || 1;
 		if ((ome?.sizeC || 0) > 1 && sourceChannels === 1) { return true; }
@@ -1027,11 +1036,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// `_lastRaw` is the gate rather than the metadata itself: a processor keeps
 		// the metadata of the file it decoded last, so without it a DICOM viewed
 		// earlier in the collection would go on calibrating a later TIFF in mm.
-		const dicom = dicomProcessor._lastRaw ? calibrationFromDicom(dicomProcessor.metadata) : null;
-		const czi = cziProcessor._lastRaw ? calibrationFromCzi(cziProcessor.metadata) : null;
+		// The displayed format gates each source as well: returning to a cached
+		// PNG after a TIFF, DICOM or CZI leaves that processor's state in place.
+		const dicom = dicomProcessor._lastRaw && currentLoadFormat === 'DICOM' ? calibrationFromDicom(dicomProcessor.metadata) : null;
+		const czi = cziProcessor._lastRaw && currentLoadFormat === 'CZI' ? calibrationFromCzi(cziProcessor.metadata) : null;
 		const nifti = npyProcessor._lastRaw && currentLoadFormat === 'NIfTI' ? calibrationFromNifti(npyProcessor.metadata) : null;
-		const ome = tiffProcessor.rawTiffData?.ome || null;
-		const fromTags = calibrationFromTagList(tiffProcessor._lastAllTags as TagEntry[] | null);
+		const tiff = currentLoadFormat === 'TIFF';
+		const ome = tiff ? tiffProcessor.rawTiffData?.ome || null : null;
+		const fromTags = tiff ? calibrationFromTagList(tiffProcessor._lastAllTags as TagEntry[] | null) : null;
 		measureCalibration = dicom || czi || nifti
 			|| (ome ? calibrationFromOme(ome) : null) || fromTags || { ...UNCALIBRATED };
 		roiOverlay.scheduleRedraw();
@@ -2449,6 +2461,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** Human-readable "this image is too big to display" message. */
 	function tooLargeMessage(width: number, height: number): string {
+		if (!(width >= 1 && height >= 1)) {
+			return `This image declares ${width} x ${height} pixels, so there is nothing to display; the file is likely damaged.`;
+		}
 		const megapixels = (width * height / 1e6).toFixed(1);
 		return `This image is ${width} x ${height} (${megapixels} megapixels), which exceeds the maximum canvas size this browser can allocate. `
 			+ `The file decoded correctly; it cannot be displayed at full resolution.`;
@@ -2472,7 +2487,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		container.classList.remove('loading');
 		const errorEl = container.querySelector('.image-load-error p');
 		if (errorEl) {
-			errorEl.textContent = message || 'An error occurred while loading the image.';
+			// Rust's I/O wording for a short read says nothing about the file.
+			errorEl.textContent = message.replace(/failed to fill whole buffer/g, 'the file ends early (it is truncated or damaged)')
+				|| 'An error occurred while loading the image.';
 		}
 	}
 
@@ -2568,7 +2585,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// so a failure here is about the specific file, not the codec:
 			// report what the decoder actually said instead of claiming the
 			// compression is unsupported.
-			if (msg.toLowerCase().includes('compression')) {
+			// Only the primary decoder's verdict decides: a fallback that lacks a
+			// codec says "unknown compression" about a file that is merely cut off.
+			if (msg.split(' (the geotiff.js fallback also failed')[0].toLowerCase().includes('compression')) {
 				onImageError(`Unsupported TIFF compression: ${msg}`);
 			} else {
 				onImageError(`Failed to load TIFF: ${msg}`);
@@ -3802,7 +3821,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			case 'automationRequest': {
 				try {
 					const deadline=performance.now()+14000;
-					while (_imageTransitionActive || !document.body.classList.contains('ready')) {
+					for (;;) {
+						// A failed open (or a failed page of a stack, which keeps 'ready')
+						// answers with the viewer's own message at once.
+						if (!_imageTransitionActive && document.body.classList.contains('error')) {
+							throw new Error(container.querySelector('.image-load-error p')?.textContent?.trim() || 'The image could not be opened');
+						}
+						if (!_imageTransitionActive && document.body.classList.contains('ready')) break;
 						if (performance.now()>deadline) throw new Error('Image is still loading; retry inspection after decoding completes');
 						await new Promise(resolve=>setTimeout(resolve,25));
 					}
@@ -4619,7 +4644,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			formatLabel = 'EXR';
 			fileFields = {
 				'Dimensions': `${width} x ${height}`,
-				'Channels': String(channels),
+				'Channels': String(r.impliedAlpha ? 4 : channels),
 				'Channel Names': (r.channelNames || []).join(', ') || 'n/a',
 				'Precision': r.type === 1016 ? 'half (float16)' : 'float32'
 			};

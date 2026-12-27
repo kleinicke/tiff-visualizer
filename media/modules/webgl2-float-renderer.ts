@@ -138,6 +138,9 @@ export class WebGL2FloatRenderer {
 		if (params.settings?.gpuAcceleration === false) { return false; }
 		if (this.failed) { return false; }
 		if (!ArrayBuffer.isView(params.data)) { return false; }
+		// A buffer shorter than the image cannot be uploaded; trying would fail
+		// and switch this texture path off for every later image too.
+		if (!params.rgbeScales && params.data.length < params.width * params.height * Math.max(1, params.channels ?? 1)) { return false; }
 		// Drawing pixels with no value as HOLES needs a canvas that can be
 		// transparent. The CPU path supplies the selected missing-value alpha.
 		if (nanIsTransparent(params.settings)) { return false; }

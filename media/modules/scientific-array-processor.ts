@@ -227,6 +227,20 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		});
 	}
 
+	/**
+	 * DICOM MONOCHROME1 means the lowest value is white. The decoder keeps the
+	 * stored (rescaled) samples so the picker and statistics report what the
+	 * file holds; only the display is inverted across the full value range.
+	 * A colormap is a value-to-colour key of its own and reads stored values.
+	 */
+	_displayMirror(typeMin: number, typeMax: number): { pivot: number, isFloat: boolean } | null {
+		if (this.metadata?.photometric !== 'MONOCHROME1') { return null; }
+		const colormap = this.settingsManager.settings.displayColormap;
+		if (colormap && colormap !== 'none') { return null; }
+		if (!Number.isFinite(typeMin) || !Number.isFinite(typeMax) || typeMax <= typeMin) { return null; }
+		return { pivot: typeMin + typeMax, isFloat: this.numericDomain.sampleFormat === 3 };
+	}
+
 	renderWithSettings(renderOptions: DeferredRenderOptions = {}): ImageData | null {
 		if (!this._lastRaw) { return null; }
 		const { width, height, data, channels } = this._lastRaw;

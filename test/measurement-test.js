@@ -84,6 +84,7 @@ async function main() {
 	const expression = await import(moduleUrl('expression.js'));
 	const roiIo = await import(moduleUrl('roi-io.js'));
 	const calibration = await import(moduleUrl('calibration.js'));
+	const types = await import(moduleUrl('types.js'));
 
 	const PIXELS = { pixelWidth: 1, pixelHeight: 1, unit: 'px', origin: 'none' };
 
@@ -190,6 +191,19 @@ async function main() {
 		assert.strictEqual(row.max, 42);
 	});
 
+	await test('mode of whole-number samples is the most frequent value, not a bin centre', () => {
+		const data = new Float32Array([0, 5, 5, 5, 7, 7, 254, 254, 254, 254, 1, 2]);
+		const source = { width: 4, height: 3, channels: 1, isFloat: false, typeMax: 255, data };
+		const row = statistics.measureRoi({ id: 'a', name: 'a', kind: 'rect', x: 0, y: 0, width: 4, height: 3 }, source, PIXELS, 0);
+		assert.strictEqual(row.mode, 254);
+		data[9] = 3; // now 5 and 254 tie at three each: the smaller wins, as in ImageJ
+		assert.strictEqual(statistics.measureRoi({ id: 'a', name: 'a', kind: 'rect', x: 0, y: 0, width: 4, height: 3 }, source, PIXELS, 0).mode, 5);
+		data[9] = 254;
+		const fractional = { ...source, isFloat: true, data: data.map((value, i) => value + i * 0.001) };
+		const binned = statistics.measureRoi({ id: 'a', name: 'a', kind: 'rect', x: 0, y: 0, width: 4, height: 3 }, fractional, PIXELS, 0).mode;
+		assert.ok(binned > 250 && binned < 256, `fractional data keeps the binned mode, got ${binned}`);
+	});
+
 	await test('NaN pixels are excluded from statistics, not treated as zero', () => {
 		const source = discImage(10, 10, 5, 5, 100, 10, 10);
 		source.data[0] = NaN;
@@ -200,6 +214,25 @@ async function main() {
 		close(row.mean, 10, 1e-9, 'mean with non-finite pixels');
 		assert.strictEqual(row.nonFiniteCount, 2);
 		assert.strictEqual(row.pixelCount, 100, 'area still counts every pixel in the ROI');
+	});
+
+	await test('the no-data value is excluded from statistics like NaN', () => {
+		const source = discImage(10, 10, 5, 5, 100, 10, 10);
+		source.data[0] = -9999;
+		source.data[1] = -9999;
+		source.data[2] = NaN;
+		source.nodataValue = -9999;
+		const rect = { id: 'a', name: 'a', kind: 'rect', x: 0, y: 0, width: 10, height: 10 };
+		const row = statistics.measureRoi(rect, source, PIXELS, 0);
+		close(row.mean, 10, 1e-9, 'mean without no-data pixels');
+		assert.strictEqual(row.min, 10);
+		assert.strictEqual(row.nonFiniteCount, 3);
+		const points = statistics.measureRoi({ id: 'p', name: 'p', kind: 'point', points: [0, 0, 3, 0] }, source, PIXELS, 0);
+		assert.strictEqual(points.mean, 10);
+		assert.strictEqual(points.nonFiniteCount, 1);
+		// Thresholds and the wand read the same exclusion from the scalar plane.
+		const plane = types.toScalarPlane(source);
+		assert.ok(Number.isNaN(plane[0]) && Number.isNaN(plane[1]) && plane[3] === 10);
 	});
 
 	await test('calibration scales area but never intensity', () => {

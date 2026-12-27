@@ -199,6 +199,22 @@ pub(super) fn extract_group(header: &str, key: &str, open: char, close: char) ->
     Some(after[..end].to_string())
 }
 
+/// A structured (record) dtype, `'descr': [('x', '<f4'), ...]`, names fields
+/// rather than one element type. Reading it as a quoted descr picked up the
+/// first field's name and reported "missing dtype" or "dtype x".
+pub(super) fn reject_structured_descr(header: &str) -> Result<(), DecodeError> {
+    let structured = header
+        .find("'descr':")
+        .or_else(|| header.find("\"descr\":"))
+        .is_some_and(|i| header[i + 8..].trim_start().starts_with('['));
+    if structured {
+        return Err(DecodeError::new(
+            "Structured NPY arrays (named record fields) are not images; numeric arrays only",
+        ));
+    }
+    Ok(())
+}
+
 fn oob() -> DecodeError {
     DecodeError::new("NPY: unexpected end of data while reading samples")
 }
@@ -370,6 +386,7 @@ pub(crate) fn decode_npy_single(
 
     let shape_str = extract_group(&header, "'shape':", '(', ')')
         .ok_or_else(|| DecodeError::new("NPY missing shape"))?;
+    reject_structured_descr(&header)?;
     let dtype = extract_group(&header, "'descr':", '\'', '\'')
         .ok_or_else(|| DecodeError::new("NPY missing dtype"))?;
 
@@ -385,6 +402,17 @@ pub(crate) fn decode_npy_single(
         // magnitude, real, imaginary and phase views.
         return Err(DecodeError::new(
             "Complex NPY arrays open through the NumPy dataset decoder",
+        ));
+    }
+    if header
+        .split("'fortran_order':")
+        .nth(1)
+        .is_some_and(|rest| rest.trim_start().starts_with("True"))
+    {
+        // Column-major samples read as rows would be scrambled; the dataset
+        // decoder reorders them.
+        return Err(DecodeError::new(
+            "Fortran-ordered NPY arrays open through the NumPy dataset decoder",
         ));
     }
     let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) =
@@ -637,6 +665,25 @@ pub(super) fn header_extent(data: &[u8], allow_v3: bool) -> Result<(usize, usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn npy(version: u8, header: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = b"\x93NUMPY".to_vec();
+        out.extend([version, 0]);
+        out.extend((header.len() as u16).to_le_bytes());
+        out.extend(header.as_bytes());
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn fortran_order_is_left_to_the_dataset_decoder() {
+        let body: Vec<u8> = (0u8..6).collect();
+        let c = "{'descr': '|u1', 'fortran_order': False, 'shape': (2, 3), }\n";
+        assert!(decode_npy_single(&npy(1, c, &body), false).is_ok());
+        let f = "{'descr': '|u1', 'fortran_order': True, 'shape': (2, 3), }\n";
+        let error = decode_npy_single(&npy(1, f, &body), false).err().unwrap();
+        assert!(error.to_string().contains("Fortran"), "{error}");
+    }
 
     #[test]
     fn corrupt_shapes_are_errors_before_allocating() {
