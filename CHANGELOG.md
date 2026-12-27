@@ -88,6 +88,9 @@
 - Draw the blend modes that layers used to lose: Color Burn, Linear Burn, Darker Color, Color Dodge, Linear Dodge, Lighter Color, Soft Light, Hard Light, Vivid Light, Linear Light, Pin Light, Hard Mix, Hue, Saturation, Color, Luminosity, and Photoshop's Subtract and Divide. They were shown as Normal. You can also choose them for your own layers.
 - Draw pass-through groups that have partial opacity or a mask as Photoshop and GIMP do. Adjustments in them used to have no effect, and blend modes ignored the layers below the group.
 - Fix edits to a layer inside a pass-through group, such as its opacity or blend mode, which did not change the picture.
+- Composite documents with layer masks, clipped layers or moved layers in a blend mode two to three times faster where WebAssembly does it.
+- Use less memory for documents with many groups or clipped layers: a group takes the size of its layers instead of the whole canvas.
+- Fix a group turning the whole picture invalid when it held only layers clipped to a hidden one.
 - Draw Photoshop's adjustment layers with Photoshop's own formulas. Levels, Curves, Exposure, Brightness/Contrast, Hue/Saturation, Black & White (now with its tint), Posterize and Threshold used to look clearly different; the filters you add yourself change in the same way.
 - Open GIMP files with a damaged or empty layer, and files of the newest GIMP versions. The first view of a GIMP file now blends pass-through groups as the Layers view does.
 - Keep blend modes the viewer cannot draw, such as Dissolve, when exporting layers to a format that has them, keep group masks in PSD and KRA, and name what is lost before and after the export.

@@ -188,6 +188,9 @@ export class WebGPULayerCompositor {
 		if (settings.gpuAcceleration === false) { return 'GPU acceleration is disabled in the image settings'; }
 		if (width <= 0 || height <= 0) { return `the document size ${width}×${height} is invalid`; }
 		if (!(navigator as any).gpu) { return 'WebGPU is unavailable in this webview'; }
+		if (settings.displayColormap === LABEL_COLORMAP && layers.some(layer => layer.data && (layer.typeMax || 1) !== 255)) {
+			return 'its half-float surfaces round label numbers above 2048';
+		}
 		for (const layer of layers) {
 			const label = layer.name || layer.id || 'unnamed layer';
 			if (layer.rasterMask && !this.isPixels(layer.rasterMask.data)) {

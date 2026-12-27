@@ -490,6 +490,74 @@ export class ExactRgbaComposite {
         wasm.__wbg_exactrgbacomposite_free(ptr, 0);
     }
     /**
+     * `add_blended_u8` for a float layer.
+     *
+     * # Errors
+     *
+     * Fails when the layer's length does not match `width` × `height` × 4.
+     * @param {Float32Array | number[]} source
+     * @param {number} width
+     * @param {number} height
+     * @param {number} offset_x
+     * @param {number} offset_y
+     * @param {number} mode
+     * @param {number} opacity
+     * @param {number} value_scale
+     * @param {number} alpha_divisor
+     * @param {boolean} clipped
+     */
+    add_blended_f32(source, width, height, offset_x, offset_y, mode, opacity, value_scale, alpha_divisor, clipped) {
+        const val2 = +width;
+        const val3 = +height;
+        const val4 = +offset_x;
+        const val5 = +offset_y;
+        const val6 = +mode;
+        const val7 = +opacity;
+        const val8 = +value_scale;
+        const val9 = +alpha_divisor;
+        const val10 = +clipped;
+        const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.exactrgbacomposite_add_blended_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9, val10);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Blend an 8-bit layer that has a mask, a clipping base or a place of its own.
+     *
+     * # Errors
+     *
+     * Fails when the layer's length does not match `width` × `height` × 4.
+     * @param {Uint8Array | number[]} source
+     * @param {number} width
+     * @param {number} height
+     * @param {number} offset_x
+     * @param {number} offset_y
+     * @param {number} mode
+     * @param {number} opacity
+     * @param {number} value_scale
+     * @param {number} alpha_divisor
+     * @param {boolean} clipped
+     */
+    add_blended_u8(source, width, height, offset_x, offset_y, mode, opacity, value_scale, alpha_divisor, clipped) {
+        const val2 = +width;
+        const val3 = +height;
+        const val4 = +offset_x;
+        const val5 = +offset_y;
+        const val6 = +mode;
+        const val7 = +opacity;
+        const val8 = +value_scale;
+        const val9 = +alpha_divisor;
+        const val10 = +clipped;
+        const ptr0 = passArray8ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.exactrgbacomposite_add_blended_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9, val10);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * `add_document_u8` for a float layer.
      *
      * # Errors
@@ -646,6 +714,12 @@ export class ExactRgbaComposite {
         wasm.exactrgbacomposite_clear_clip(this.__wbg_ptr);
     }
     /**
+     * The next layers have no mask.
+     */
+    clear_mask() {
+        wasm.exactrgbacomposite_clear_mask(this.__wbg_ptr);
+    }
+    /**
      * Make a float layer's alpha the clipping base.
      *
      * # Errors
@@ -754,6 +828,37 @@ export class ExactRgbaComposite {
         this.__wbg_ptr = ret[0];
         ExactRgbaCompositeFinalization.register(this, this.__wbg_ptr, this);
         return this;
+    }
+    /**
+     * The mask for the next layer or adjustment, until `clear_mask`. Its first
+     * channel counts.
+     *
+     * # Errors
+     *
+     * Fails when the mask is shorter than its size says.
+     * @param {Uint8Array | number[]} data
+     * @param {number} width
+     * @param {number} height
+     * @param {number} channels
+     * @param {number} type_max
+     * @param {number} offset_x
+     * @param {number} offset_y
+     * @param {boolean} invert
+     */
+    set_mask(data, width, height, channels, type_max, offset_x, offset_y, invert) {
+        const val2 = +width;
+        const val3 = +height;
+        const val4 = +channels;
+        const val5 = +type_max;
+        const val6 = +offset_x;
+        const val7 = +offset_y;
+        const val8 = +invert;
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.exactrgbacomposite_set_mask(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
     /**
      * The composite's samples (moved out; call once, after `finish`).
