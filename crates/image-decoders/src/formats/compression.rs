@@ -348,8 +348,8 @@ pub(crate) fn inflate_zlib_upto(
 
 /// Decode an LZ4 raw block (not an LZ4 frame) into its declared size.
 /// CZI CHUNKED stores independently compressed raw LZ4 blocks.
-#[cfg(feature = "czi")]
-fn decode_lz4_block(
+#[cfg(any(feature = "czi", feature = "codec-hdf5"))]
+pub(super) fn decode_lz4_block(
     input: &[u8],
     expected_len: usize,
     context: &str,

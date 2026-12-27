@@ -6,7 +6,7 @@
  * `RangedFile` drives decoders written against Rust's `SparseFile`
  * (formats/scientific_common.rs): the worker decodes from the pieces read so
  * far, and a decoder that needs more answers `[need-range:OFFSET:LENGTH]`,
- * which is read and the decode retried. Small pieces (headers, chunk maps,
+ * once or several times, which is read and the decode retried. Small pieces (headers, chunk maps,
  * metadata) stay cached per file, so a plane change usually costs one read.
  */
 import { NPY_RANGE_MIN_BYTES } from './npy-header.js';
@@ -51,7 +51,15 @@ export async function readFileRange(src: string, position: number, length: numbe
 		: readRange(src, position, length, signal);
 }
 
-const NEED_RANGE = /\[need-range:(\d+):(\d+)\]/;
+/** The first bytes of `src`, up to `limit` of them. */
+export async function readFileStart(src: string, limit: number, signal?: AbortSignal): Promise<Uint8Array> {
+	const size = selectedFile(src)?.source?.size;
+	return (await readFileRange(src, 0, Math.min(limit, size ?? limit), signal)).bytes;
+}
+
+const NEED_RANGE = /\[need-range:(\d+):(\d+)\]/g;
+/** Ranges of one request that are read at the same time. */
+const PARALLEL_READS = 8;
 /** Pieces up to this size are kept for later decodes of the same file. */
 const RETAINED_PIECE_BYTES = 4 * 1024 * 1024;
 const RETAINED_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -124,7 +132,7 @@ export class RangedFile {
 				? { bytes: await source.read(0, DATASET_PROBE_BYTES, signal), total: source.size }
 				: await readRange(src, 0, DATASET_PROBE_BYTES, signal);
 			if (!readsInRanges(bytes, total)) { return null; }
-			const file = new RangedFile(src, total, source, 256 * 1024);
+			const file = new RangedFile(src, total, source, 1024 * 1024);
 			file._retain({ offset: 0, bytes });
 			file.bytesRead = bytes.length;
 			return file;
@@ -132,6 +140,15 @@ export class RangedFile {
 			if (signal?.aborted) { throw error; }
 			return null;
 		}
+	}
+
+	private async _read(offset: number, length: number, signal?: AbortSignal): Promise<Piece> {
+		const { bytes, total } = this.source
+			? { bytes: await this.source.read(offset, length, signal), total: this.source.size }
+			: await readRange(this.src, offset, length, signal);
+		if (total !== this.size || bytes.length !== length) { throw new RangeUnavailable('File size changed'); }
+		this.bytesRead += bytes.length;
+		return { offset, bytes };
 	}
 
 	private _retain(piece: Piece): void {
@@ -171,7 +188,7 @@ export class RangedFile {
 			});
 			workerMs += performance.now() - started;
 			if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
-			if (!response) { throw new Error('Decode worker unavailable'); }
+			if (!response) { throw new RangeUnavailable('Decode worker unavailable'); }
 			if (response.ok) {
 				this.lastRoundTrips = trip;
 				this.lastWorkerMs = workerMs;
@@ -184,26 +201,22 @@ export class RangedFile {
 				}
 				return response.result;
 			}
-			const need = NEED_RANGE.exec(String(response.error || ''));
-			if (!need) { throw new DecoderVerdict(String(response.error || `${format} decode failed`)); }
-			const offset = Number(need[1]);
-			const length = Number(need[2]);
+			const needed = [...String(response.error || '').matchAll(NEED_RANGE)].map(need => ({ offset: Number(need[1]), length: Number(need[2]) }));
+			if (!needed.length) { throw new DecoderVerdict(String(response.error || `${format} decode failed`)); }
 			const large = this._lastLarge;
-			if (large && !fresh.includes(large) && offset >= large.offset && offset + length <= large.offset + large.bytes.length) {
-				fresh.push(large);
-				continue;
-			}
+			const inLarge = ({ offset, length }: { offset: number, length: number }): boolean =>
+				!!large && !fresh.includes(large) && offset >= large.offset && offset + length <= large.offset + large.bytes.length;
+			const missing = needed.filter(need => !inLarge(need));
+			if (missing.length < needed.length) { fresh.push(large!); }
 			// A decoder that searches the whole file would search it again for
 			// every plane; the whole-file path keeps it in the worker.
-			if (length === this.size && length > RETAINED_PIECE_BYTES) {
+			if (missing.some(({ length }) => length === this.size && length > RETAINED_PIECE_BYTES)) {
 				throw new RangeUnavailable(`${format} needs the whole file`);
 			}
-			const { bytes, total: size } = this.source
-				? { bytes: await this.source.read(offset, length, signal), total: this.source.size }
-				: await readRange(this.src, offset, length, signal);
-			if (size !== this.size || bytes.length !== length) { throw new RangeUnavailable('File size changed'); }
-			this.bytesRead += bytes.length;
-			fresh.push({ offset, bytes });
+			for (let first = 0; first < missing.length; first += PARALLEL_READS) {
+				fresh.push(...await Promise.all(missing.slice(first, first + PARALLEL_READS)
+					.map(({ offset, length }) => this._read(offset, length, signal))));
+			}
 		}
 		throw new RangeUnavailable(`${format} needed more than ${MAX_ROUND_TRIPS} reads`);
 	}

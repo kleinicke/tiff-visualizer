@@ -1,7 +1,1 @@
-{
-	"netcdf/*-i1*": "-127 is read as the default fill value; netCDF has no default fill for one-byte types",
-	"netcdf/*-u1*": "255 is read as the default fill value; netCDF has no default fill for one-byte types",
-	"netcdf/*-i8*#0": "the default fill value is compared in float64, so its 512 neighbours count as missing too",
-	"netcdf/*-u8*#0": "the default fill value is compared in float64, so its neighbours count as missing too",
-	"netcdf/nc4-*-zstd.nc*": "the HDF5 zstd filter (32015) is not supported yet"
-}
+{}

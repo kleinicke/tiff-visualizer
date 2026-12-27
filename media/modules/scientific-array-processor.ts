@@ -11,6 +11,13 @@ import type { DeferredRenderOptions } from './types.js';
 import type { ScientificDecodedImage } from './types.js';
 import type { TagEntry } from './tiff-tag-utils.js';
 
+/** The attributes a decoder reports with a plane: `[{ group, entries: [[name, value]] }]`. */
+function attributeTags(groups: unknown): TagEntry[] {
+	if (!Array.isArray(groups)) { return []; }
+	return groups.flatMap(({ group, entries }: { group: string, entries: [string, unknown][] }) =>
+		entries.map(([name, value]): TagEntry => ({ tag: null, name, group, value: Array.isArray(value) ? value.join(', ') : String(value) })));
+}
+
 type VsCodeApi = { postMessage: (msg: any) => any };
 
 export interface ScientificArrayProcessorConfig {
@@ -26,7 +33,7 @@ export interface ScientificArrayProcessorConfig {
 	 * `<ranged>-ranged` format: only the parts of the file a plane needs are
 	 * read. Falls back to reading the file whole when ranges are unavailable.
 	 */
-	ranged?: 'nd2' | 'lif' | 'fits';
+	ranged?: 'nd2' | 'lif' | 'fits' | 'netcdf';
 	formatLabel: string;
 	formatType: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl';
 	/**
@@ -45,9 +52,6 @@ export interface ScientificArrayProcessorConfig {
 	metadataTags?: (src: string) => Promise<{ tags: TagEntry[], note?: string }>;
 }
 
-/** Formats whose decoded image may be kept for the way back to a file. */
-const SNAPSHOT_FORMATS: ReadonlySet<string> = new Set(['dicom', 'jp2']);
-
 /**
  * Shared renderer/lifecycle adapter for self-describing arrays.
  *
@@ -58,10 +62,9 @@ const SNAPSHOT_FORMATS: ReadonlySet<string> = new Set(['dicom', 'jp2']);
  */
 export class ScientificArrayProcessor extends PfmProcessor {
   captureDecoded(): DecodedSnapshot | null {
-      // The cache is keyed by file and frame, so an image with positions to
-      // step to (`selectors`) cannot be told apart in it.
-      if (!SNAPSHOT_FORMATS.has(this.config.workerFormat) || !this._lastRaw?.data || this.metadata.selectors)
+      if (!this._lastRaw?.data)
           return null;
+      const loadedSrc = this._loadedSrc;
       const raw = { image: this._lastRaw, metadata: { ...this.metadata }, numericDomain: { ...this.numericDomain } };
       const { width, height } = raw.image;
       const decodedStats = this._decodedStats;
@@ -71,6 +74,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
                   return;
               }
               this._lastRaw = image;
+              this._loadedSrc = loadedSrc;
               this.metadata = raw.metadata;
               this.numericDomain = raw.numericDomain;
               this._decodedStats = decodedStats;
@@ -87,7 +91,12 @@ export class ScientificArrayProcessor extends PfmProcessor {
   }
 
   get activeImage(): ActiveImage {
+      // DICOM Pixel Padding: pixels outside the scanned area. The decoder leaves
+      // them out of the value range; statistics and the histogram do so too.
+      const { unit, paddingMin, paddingMax } = this.metadata;
       return { stats: this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this.numericDomain.typeMin,
+          ...(typeof unit === 'string' ? { unit } : {}),
+          ...(typeof paddingMin === 'number' && paddingMin === paddingMax ? { nodataValue: paddingMin } : {}),
           // Every sample type is drawn through the float path; see _toImageDataFloat.
           display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax) } : undefined,
           raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._lastRaw.exactData ?? this._lastRaw.data }, { isFloat: true, typeMax: this.numericDomain.typeMax, sourceNumericType: this.numericDomain.sourceNumericType }),
@@ -125,7 +134,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	metadataTags(onReady: () => void): { tags: TagEntry[], note?: string } {
 		const read = this.config.metadataTags;
 		const src = this._loadedSrc;
-		if (!read || !src) { return { tags: [] }; }
+		if (!read || !src) { return { tags: attributeTags(this.metadata.attributes) }; }
 		if (this._metadataTags?.src !== src) {
 			const entry: NonNullable<ScientificArrayProcessor['_metadataTags']> = { src };
 			this._metadataTags = entry;
@@ -195,7 +204,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (this._rangedTried !== src) {
 			this._rangedTried = src;
 			// A file the host already sends whole needs no reads of its own.
-			this._rangedFile = this.config.ranged !== 'fits' ? await RangedFile.open(src, signal)
+			this._rangedFile = this.config.ranged === 'nd2' || this.config.ranged === 'lif' ? await RangedFile.open(src, signal)
 				: isSourceOffered(src) ? null : await RangedFile.openDataset(src, signal);
 		}
 		const file = this._rangedFile;
@@ -259,7 +268,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	}
 
 	_postScientificFormatInfo(decoded: Pick<ScientificDecodedImage, 'width' | 'height' | 'channels'> & { metadata?: Record<string, any> }) {
-		const metadata = decoded.metadata || this.metadata;
+		// The attributes are only for the metadata panel.
+		const { attributes: _attributes, ...metadata } = decoded.metadata || this.metadata;
 		this.vscode.postMessage({
 			type: 'formatInfo',
 			value: {

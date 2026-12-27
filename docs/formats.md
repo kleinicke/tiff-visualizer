@@ -369,7 +369,9 @@ exactly carry no second copy.
   **HDU**. Whole files compressed with gzip (`.fits.gz`, `.fit.gz`, `.fts.gz`,
   `.ftz`) open directly. From 32 MB on, cubes and files with several images are
   read in parts: only the plane on screen is loaded, which also opens files
-  larger than memory.
+  larger than memory. Plane controls show the coordinate of a linear axis, such
+  as a frequency, or the Stokes parameter, and the Metadata panel lists the
+  header as written.
 - **DICOM** — series, slices, frames, echoes and time points. Use
   **Open Folder as DICOM Dataset** for extensionless studies; the viewer reads
   headers rather than filenames, searches subfolders (up to 10,000 files),
@@ -379,6 +381,13 @@ exactly carry no second copy.
   a control of their own. Every compression the viewer decodes works in
   folders too. The website offers the same as **More → Open DICOM folder…**
   or drop the folder on the page.
+  Values are the physical ones: Rescale Slope and Intercept, per frame in
+  enhanced multi-frame files, a Modality LUT, or the scaling of a dose grid.
+  The pixel readout adds the unit the file states, such as `HU`, `Bq/ml` or
+  `Gy`. Pixel Padding stays readable but does not count in the automatic range,
+  the histogram or measurements. Measurements take their scale from Pixel
+  Spacing, the 2D regions of an ultrasound image, or the detector or film
+  scanner spacing.
   `MONOCHROME1` images are painted inverted, while the pixel picker,
   histogram and measurements report the stored (rescaled) values.
   `PALETTE COLOR` images expand through their lookup tables (plain or
@@ -388,20 +397,30 @@ exactly carry no second copy.
 - **NetCDF** — classic (v3) format: CDF-1, 64-bit offset CDF-2 and 64-bit
   data CDF-5, including CDF-5's unsigned and 64-bit integer types. Samples are
   masked and unpacked as netCDF4-python does: `_FillValue` (or the type's
-  default fill), `missing_value`, `valid_range` / `valid_min` / `valid_max`,
-  `scale_factor` / `add_offset`, and `_Unsigned` bytes and shorts. Regular X/Y variables render as rasters;
-  MPAS `nCells` fields render on their unstructured cell polygons in an
-  equirectangular mesh view.
-- **NetCDF-4** (`.nc`, `.nc4`) — NetCDF-4 files are HDF5 underneath and are
-  read by a pure-Rust HDF5 reader (deflate, shuffle, Fletcher-32, LZF and
-  scale-offset filters; contiguous, compact and chunked storage). Variables,
-  dimensions and attributes map onto the classic model, so selection,
-  masking, scaling and planes behave the same; variables in groups are listed
-  as `group/name`. Plain HDF5 files without NetCDF conventions open too, with
-  `phony_dim_N` dimensions as netCDF-C names them. Only the plane shown is
-  decompressed. The reader ships in the separately loaded codec module, so a
-  classic file never downloads it. HDF5 2.0's new chunk layout (version 5),
-  compound, string and enum variables are not read.
+  default fill, except for bytes, which have none), `missing_value`,
+  `valid_range` / `valid_min` / `valid_max`, `scale_factor` / `add_offset`,
+  and `_Unsigned` integers. A file opens on its first field rather than on
+  coordinates, cell bounds or grid mappings, which are listed last. The plane
+  controls show the coordinate at each step, with times as dates in the
+  calendar the file names (`2000-02-15`, `850 hPa`). Regular X/Y variables
+  render as rasters; MPAS `nCells` fields render on their unstructured cell
+  polygons in an equirectangular mesh view. The variable's and the file's
+  attributes are listed in the Metadata panel. From 32 MB on, only the plane
+  on screen is read, so files larger than memory open.
+- **NetCDF-4 and HDF5** (`.nc`, `.nc4`) — NetCDF-4 files are HDF5 underneath and
+  are read by a pure-Rust HDF5 reader with contiguous, compact and chunked
+  storage and these filters: deflate, shuffle, Fletcher-32, LZF, SZIP,
+  scale-offset, Zstandard, LZ4, bitshuffle, Blosc (all codecs except Snappy)
+  and JPEG-LS. Another filter is named in the message. Variables, dimensions
+  and attributes map onto the classic model, so selection, masking, scaling
+  and planes behave the same; variables in groups are listed as `group/name`.
+  Integers, floats (half precision too), booleans and enums are read. Plain
+  HDF5 files without NetCDF conventions open too, with `phony_dim_N`
+  dimensions as netCDF-C names them. Only the plane shown is decompressed, and
+  from 128 MB on only its chunks are read from the file. The reader ships in
+  the separately loaded codec module, so a classic file never downloads it.
+  HDF5 2.0's new chunk layout (version 5), virtual and external datasets, and
+  compound and string variables are not read.
 - **ND2** — Nikon microscopy. Pixels live in one chunk per acquired frame,
   addressed by a flat sequence index; the multi-dimensional shape is
   reconstructed from the experiment loop descriptors, inner loops included, so
@@ -435,8 +454,11 @@ exactly carry no second copy.
   subblock, so the overlay gives one slider per non-spatial axis (Z, C, T, ...)
   and mosaic tiles are assembled into the full frame. Arrow keys step through Z
   and `[` / `]` through channels, as for a dataset. Channel sliders are
-  labelled with the dye name from the embedded metadata, and pixel scaling is
-  reported in micrometres. Uncompressed, JPEG, LZW, JPEG XR, Zstd-0/Zstd-1,
+  labelled with the dye name from the embedded metadata, scenes with their
+  names, and pixel scaling is reported in micrometres. A plane that was never
+  acquired is shown empty, and tiles that cannot be read are left out; the
+  overlay says so. Pixels without a tile read 0 but do not count towards the
+  value range. Line scans show one row per time point or slice. Uncompressed, JPEG, LZW, JPEG XR, Zstd-0/Zstd-1,
   and experimental CHUNKED subblocks decode. CHUNKED supports both zstd and
   LZ4 chunks plus the optional 16-bit hi-lo preprocessing.
   Only the file's directory and the subblocks a view needs are read, so a
@@ -535,12 +557,13 @@ one that looks plausible and is wrong.
 
 ## Not supported
 
-- HDF5 2.0 chunk layouts and compound, string or enum variables in NetCDF-4 files
+- HDF5 2.0 chunk layouts, virtual or external datasets, and compound or string
+  variables in NetCDF-4 and HDF5 files
 - Legacy (pre-2012) ND2 files, which use a different container entirely, and
   ND2 files written with Nikon's lossy compression
 - Multi-file CZI sets. CZI subblocks decode when uncompressed or compressed
   with JPEG, LZW, JPEG XR, Zstd-0/Zstd-1, or experimental CHUNKED
-- DICOM JPEG XR transfer syntaxes and the MPEG/HEVC video ones
+- DICOM videos (MPEG-2, MPEG-4 and HEVC transfer syntaxes)
 - Writing back to any scientific format — export targets are listed in
   [export](./export.md)
 

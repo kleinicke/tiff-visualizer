@@ -9,6 +9,8 @@
 - Open ND2 files with lossless compression, without their index, or with frames missing after an interrupted acquisition. Missing frames are shown empty and named as missing instead of shifting all later frames, and 16-bit colour camera images appear in colour.
 - Open LIF files that contain xz, xt or line scans, empty or aborted series, channels of different bit depths, or colour images stored as blue, green, red. Channels carry their dye names.
 - Open Becker & Hickl SDT files from FIFO imaging, with several detector channels in one block, with LZ4 compression, or that begin with a decay curve. Files that are cut short show the part that is there.
+- Open CZI files whose channels, slices or time points do not all exist, whose channels differ in bit depth, or that contain a damaged tile or a damaged directory. What is missing stays empty and is named instead of failing the file.
+- Fix CZI mosaics that drew overlapping tiles in the wrong order or lost the edge of a pyramid level, and channel names taken from the experiment settings instead of the image. Line scans show as an image, and scenes carry their names.
 - Take the pixel size of ND2 and LIF files for the scale bar and Measure.
 - Open `.geotiff` files as TIFFs in VS Code, the browser viewer and JetBrains IDEs.
 - Open JPEG XL images and JPEG XL-compressed TIFFs written by libjxl 0.12 or older that strictly conforming decoders reject, such as some lossless float32 depth maps.
@@ -75,10 +77,26 @@
 - Step through FITS cubes with the arrow keys without losing the slider.
 - Fix wrong values in some FITS files: unsigned 64-bit integers were rounded twice, PLIO-compressed masks and older `.fz` files with 8- or 16-bit GZIP or RICE tiles were misread, and `BLANK` was applied to floating-point images, where it has no meaning.
 - Open FITS files whose first extension is a spectrum or an unsupported table, and drop axes of length 1.
+- List the FITS header, and the attributes of NetCDF variables and files, in the Metadata panel.
+- Show the date, pressure level, frequency or other coordinate of each step beside the plane controls of NetCDF and FITS files.
+- Read only the plane on screen from classic NetCDF files of 32 MB and more and NetCDF-4 files of 128 MB and more, so files larger than 2 GB open.
+- Open NetCDF and HDF5 files on their first field instead of on cell bounds or coordinates, and list supporting variables last.
+- Open HDF5 and NetCDF-4 variables compressed with Zstandard, LZ4, bitshuffle, Blosc, SZIP or JPEG-LS, and half-precision, boolean and enum variables. A file with an unsupported filter now says which one.
+- Fix wrong values in some NetCDF files: bytes equal to -127 or 255 were hidden as missing, 64-bit fill values near other values hid those too, and files with a single record variable of an odd size were read with a shift.
+- Open NetCDF files that are still being written, use other calendars, or name their axes unusually.
 - Open DICOM folders with JPEG 2000, JPEG-LS, lossless JPEG, JPEG XL, RLE and deflated files, search their subfolders in VS Code too, and reach every volume, diffusion weighting and cardiac phase of a series instead of one image per slice position. Series show their description, and scanning reads only the file headers.
 - Add NIfTI files as layers, such as a segmentation over its scan, which used to fail. Volumes and NumPy stacks in the Layers view follow the slice of the image below them.
+- Show the real values of more DICOM files: enhanced CT, MR and PET used to ignore the rescale of their frames (air read 0 instead of -1000), dose files read raw integers instead of gray, and lookup tables, 64-bit integers, left-aligned samples and 10- to 16-bit YBR colour were read wrongly. The pixel readout adds the unit, such as HU.
+- Measure in millimetres in enhanced DICOM, ultrasound and scanned film, and leave the padding around a CT out of the automatic range.
+- Open more DICOM files: frames split into fragments without an offset table, the complete frames of a file that ends early, files without a preamble, and deflated, uncompressed-in-items and progressive JPEG frames. Files that hold no image, such as reports or PDFs, say what they are.
 - Leave an OME-TIFF channel out of the composite when the open file does not hold it, instead of drawing another plane under its name.
 - Show small float values such as `1.61e-17` in the pixel readout, which used to read `0`.
+- Report a damaged or unsupported file once instead of decoding it a second time on the viewer's own thread, which could freeze the tab, and let a slow decode of a large file finish instead of stopping it after 30 seconds and starting over.
+- Show an error when a decoder returns too few or too many samples for the image size, instead of a black or shifted picture.
+- Open local files in VS Code by their content when the name is wrong, such as a PNG called `scan.tif` or a FITS image called `frame.dat`, as the browser viewer already does. NIfTI, NetCDF-4 and DICOM files without a preamble are now recognised by content everywhere.
+- Say what a file really is when it is not an image: a Git LFS pointer that still needs `git lfs pull`, a web page saved by a failed download, a PDF, an archive or a raw photo.
+- Show the previous image at once when you switch back to a FITS, CZI, ND2, LIF, SDT, NetCDF, JPEG XL, JPEG XR, JPEG 2000 or SGI file, instead of reading and decoding it again.
+- Offer **Add Image to Visualizer Collection** and **Add Image as Layer** in the Explorer for every supported format; PGM, PBM, NIfTI, JPEG 2000, JPEG XR, SDT and others were missing. `.nc4`, ND2, LIF, SDT, JPEG XR and JPEG 2000 files open a little sooner in VS Code.
 - Apply brightness, gamma, normalisation and colour maps to WebP, AVIF, ICO and BMP images again. After the fast first display they were ignored.
 - Read PNG samples exactly in every variant: 8-bit files with a colour profile or gamma tag, sub-byte and palette images, `tRNS` keys and interlaced files. PNGs saved under a `.jpg` name open, rotated PNGs stand upright, and files with a wrong checksum or a missing end open.
 - Read BMPs with palettes, run lengths, 16-bit colour and channel masks in the background instead of through the browser. A grey-palette BMP reports one channel.

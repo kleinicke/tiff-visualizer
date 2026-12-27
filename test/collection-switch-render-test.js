@@ -433,6 +433,7 @@ function testContainerStateBelongsToTheCollectionEntry() {
 		const second = URI.file('/collection/second.dcm');
 		preview._imageCollection = [first, second];
 		preview._collectionDatasets = new Map();
+		preview._manager = { getResourceFormatHint: uri => uri === second ? 'png' : undefined };
 		preview._currentImageIndex = 0;
 		preview._webviewEditor = { webview: { asWebviewUri: uri => uri } };
 		preview.ensureLocalResourceRoots = () => {};
@@ -447,6 +448,7 @@ function testContainerStateBelongsToTheCollectionEntry() {
 		assert.equal(preview.datasetManifest, undefined);
 		assert.equal(preview.getCurrentImage().toString(), second.toString());
 		assert.equal(messages.at(-1).collection.totalImages, 2);
+		assert.equal(messages.at(-1).formatHint, 'png', 'a switch carries the format its content was recognised as');
 		preview.registerDicomFrames(5);
 		assert.equal(preview.datasetManifest.series[0].planes.length, 5);
 		assert.equal(preview.datasetManifest.series[0].planes[0].resourceUri, second.toString());

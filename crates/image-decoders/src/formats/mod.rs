@@ -8,6 +8,8 @@ pub(crate) mod dicom;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_dictionary;
 #[cfg(feature = "dicom")]
+pub(crate) mod dicom_items;
+#[cfg(feature = "dicom")]
 pub(crate) mod dicom_tags;
 #[cfg(feature = "exr")]
 pub(crate) mod exr;
@@ -27,8 +29,12 @@ pub(crate) mod fits_tiles;
 pub(crate) mod hdr;
 // Needed by both the TIFF strip decoders and the microscopy formats, with no
 // feature implying both; ungated so there is exactly one implementation.
+#[cfg(feature = "netcdf")]
+pub(crate) mod cf_time;
 pub(crate) mod external_codec;
 pub(crate) mod half;
+#[cfg(feature = "codec-hdf5")]
+pub(crate) mod hdf5_filters;
 #[cfg(feature = "heif")]
 pub(crate) mod heif;
 #[cfg(feature = "jpeg2000")]
@@ -125,6 +131,8 @@ pub(crate) mod tiff;
 pub(crate) mod sgi;
 #[cfg(feature = "tga")]
 pub(crate) mod tga;
+#[cfg(any(feature = "czi", feature = "nd2", feature = "lif"))]
+pub(crate) mod xml;
 
 /// A top-down RGBA8 raster plus what the source file declared.
 #[cfg(any(feature = "bmp", feature = "tga"))]

@@ -44,11 +44,11 @@ export function sharedPlaneIndices(base: PlaneGuide, own: PlaneGuide): Record<st
 const sameIndices = (a: Record<string, number>, b: Record<string, number>): boolean =>
 	Object.keys({ ...a, ...b }).every(name => (a[name] ?? 0) === (b[name] ?? 0));
 
-/** How the viewer opens an array file, by its name: the NIfTI reader or the NumPy one. */
-export function arrayDecodeOptions(resourceUri: string): { niftiDataset: boolean, rawNifti: boolean } {
+/** How the viewer opens an array file, by its content where that was recognised, else its name: the NIfTI reader or the NumPy one. */
+export function arrayDecodeOptions(resourceUri: string, formatHint?: string): { niftiDataset: boolean, rawNifti: boolean } {
 	return {
-		niftiDataset: /\.nii(?:\.gz)?(?:[?#]|$)/i.test(resourceUri),
-		rawNifti: /\.nii(?:[?#]|$)/i.test(resourceUri),
+		niftiDataset: formatHint === 'nii' || /\.nii(?:\.gz)?(?:[?#]|$)/i.test(resourceUri),
+		rawNifti: formatHint === 'nii' || /\.nii(?:[?#]|$)/i.test(resourceUri),
 	};
 }
 
