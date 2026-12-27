@@ -59,6 +59,20 @@ impl PageLayout {
         let compression = page.number(tag::COMPRESSION, 1);
         let codec = canonical_compression(compression);
 
+        // Without these the samples would be read as something else.
+        for (tag, name) in [
+            (tag::BITS_PER_SAMPLE, "BitsPerSample"),
+            (tag::SAMPLE_FORMAT, "SampleFormat"),
+        ] {
+            let lost = page
+                .entry(tag)
+                .is_some_and(|entry| page.stored(entry).is_none());
+            if lost {
+                return Err(DecodeError::new(format!(
+                    "The {name} of this TIFF page lies outside the file, which may be cut short"
+                )));
+            }
+        }
         let depths = page.uints(tag::BITS_PER_SAMPLE).unwrap_or_default();
         let bits = depths.first().copied().unwrap_or(1);
         if depths.iter().any(|&other| other != bits) {

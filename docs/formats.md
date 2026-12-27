@@ -121,6 +121,11 @@ Not decoded: lossless old-style JPEG stored as bare tables, and the legacy
 PixarLog, ThunderScan, NeXT and JBIG codecs. Files using any of these
 report the codec by name rather than failing silently.
 
+A TIFF that is cut short or has damaged strips or tiles shows the part that can
+be read. A notice and the Metadata panel say how much that is; the rest is NaN
+in float images and 0 in integer ones, and does not count for the display range.
+This needs the page directory, which some writers put at the end of the file.
+
 Multi-page files are navigable with `[` and `]`. OME-TIFF adds semantic
 dimensions and multi-file datasets — see [datasets](./datasets.md).
 A plane that the file set does not hold is marked as not available, and the

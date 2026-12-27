@@ -132,6 +132,8 @@ pub struct TiffResult {
     // report the exact value. Integer samples move here from `data` in
     // `take_data_as_f32`; float64 samples are kept by the decoder.
     exact: Vec<u8>,
+    // How much of a damaged page could be read; `None` for a sound one.
+    incomplete: Option<formats::tiff::partial::Incomplete>,
     // Computed statistics
     min_value: f64,
     max_value: f64,
@@ -1219,6 +1221,18 @@ impl ExrResult {
 }
 
 impl TiffResult {
+    /// How much of a damaged or cut page was read, as the JSON that every
+    /// format reports it in; empty for a sound page. The rest is NaN or 0 and
+    /// does not count for `min_value` and `max_value`.
+    pub fn incomplete_json(&self) -> String {
+        self.incomplete.map_or_else(String::new, |found| {
+            format!(
+                r#"{{"present":{},"total":{},"unit":"{}"}}"#,
+                found.present, found.total, found.unit
+            )
+        })
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }
@@ -1690,6 +1704,7 @@ fn tiff_preview_shell(data: &[u8], source: &PreviewSource) -> Result<TiffResult,
         data: Vec::new(),
         data_f32: Vec::new(),
         exact: Vec::new(),
+        incomplete: None,
         min_value: f64::INFINITY,
         max_value: f64::NEG_INFINITY,
         timing_metadata_ms: 0.0,
@@ -1993,7 +2008,7 @@ pub fn decode_tiff_preview_range(
                 blocks[0]
             } else {
                 integers.resize(pixels * pixel, 0);
-                decode_unit_into(&blocks, &inner, unit, rows, &mut integers, &mut scratch)?;
+                decode_unit_into(&blocks, &inner, rows, &mut integers, &mut scratch)?;
                 if size == 2 && !little_endian {
                     for pair in integers.as_chunks_mut::<2>().0 {
                         pair.swap(0, 1);
@@ -2059,7 +2074,7 @@ pub fn decode_tiff_preview_range(
             // Signed, 32- and 64-bit integer, half and double samples.
             let size = plan.bits_per_sample as usize / 8;
             integers.resize(pixels * size, 0);
-            decode_unit_into(&blocks, &inner, unit, rows, &mut integers, &mut scratch)?;
+            decode_unit_into(&blocks, &inner, rows, &mut integers, &mut scratch)?;
             let values = formats::tiff::strips::strip_bytes_to_f32(&integers, &inner);
             let (low, high, _) = pipeline::stats::finite_range_mono_f32(&values);
             min = min.min(low);
@@ -2101,7 +2116,7 @@ pub fn decode_tiff_preview_range(
                     std::mem::size_of_val(samples.as_slice()),
                 )
             };
-            decode_unit_into(&blocks, &inner, unit, rows, band, &mut scratch)?;
+            decode_unit_into(&blocks, &inner, rows, band, &mut scratch)?;
             if swap {
                 for sample in &mut samples {
                     *sample = f32::from_bits(sample.to_bits().swap_bytes());
