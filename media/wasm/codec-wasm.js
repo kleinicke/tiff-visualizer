@@ -3605,6 +3605,13 @@ export class TiffRegionJs {
         return ret >>> 0;
     }
     /**
+     * @returns {boolean}
+     */
+    get has_exact() {
+        const ret = wasm.tiffregionjs_has_exact(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {number}
      */
     get height() {
@@ -3627,6 +3634,16 @@ export class TiffRegionJs {
         const ret = wasm.tiffregionjs_take_data_as_f32(this.__wbg_ptr);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * The stored samples, as `TiffResult::take_exact_bytes`.
+     * @returns {Uint8Array}
+     */
+    take_exact_bytes() {
+        const ret = wasm.tiffregionjs_take_exact_bytes(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
     }
     /**

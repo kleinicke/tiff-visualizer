@@ -705,6 +705,14 @@ impl TiffRegionJs {
     pub fn take_data_as_f32(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.inner.data_f32)
     }
+    #[wasm_bindgen(getter)]
+    pub fn has_exact(&self) -> bool {
+        !self.inner.exact.is_empty()
+    }
+    /// The stored samples, as `TiffResult::take_exact_bytes`.
+    pub fn take_exact_bytes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.exact)
+    }
 }
 
 #[wasm_bindgen]

@@ -30,7 +30,7 @@ import { crashMessage, decodeFailure, failureMessage } from './decode-failure.js
 import { externalCodecName } from './external-codec.js';
 import { findOmeXmlInTags, OmeBinaryOnly, OmeMetadata, parseOmeBinaryOnly, parseOmeXml, parseImageJLabels, parseImageJMetadata } from './ome-tiff.js';
 import { loadGeoTiff } from './lazy-vendor-loader.js';
-import { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin } from './tiff-format-utils.js';
+import { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin, type TiffExactSamples } from './tiff-format-utils.js';
 import { isPackedTiffRgb } from './native-tiff.js';
 import { finiteRange, mergeRanges } from './finite-range.js';
 export { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin } from './tiff-format-utils.js';
@@ -61,6 +61,8 @@ interface CachedRegionSamples {
 	bitsPerSample?: number;
 	/** Interleaved float carrier used by the local WASM decoder. */
 	data?: Float32Array;
+	/** Interleaved stored samples, where the float carrier rounds some of them. */
+	exactData?: TiffExactSamples;
 	/** Native planar arrays returned by geotiff.js for remote COG regions. */
 	planes?: ArrayLike<number>[];
 	bytes: number;
@@ -132,6 +134,12 @@ export function missingUncompressedStripBytes(
 		held += Math.max(0, Math.min(Number(counts[i] ?? 0), fileLength - Number(offsets[i])));
 	}
 	return Math.max(0, needed - held);
+}
+
+/** A sample as the readout prints it. A float64 sample needs up to 17 digits;
+ * four would hide what the file stores. Float32 keeps the established four. */
+function formatStoredSample(value: number, sampleFormat: number, bitsPerSample: number | undefined): string {
+	return sampleFormat === 3 && bitsPerSample !== 64 ? value.toPrecision(4) : String(value);
 }
 
 /** The name a file is referred to by in OME-XML, from its URI. */
@@ -523,7 +531,7 @@ export class TiffProcessor {
 		const planes = nativePlanes ? sourceRasters : undefined;
 		const bytes = planes
 			? planes.reduce((total, plane) => total + (plane as ArrayBufferView).byteLength, 0)
-			: data.byteLength;
+			: data.byteLength + (region.exactData?.byteLength || 0);
 		if (!(bytes > 0) || bytes > this._regionSampleCacheMaxBytes) { return; }
 		const key = `${pageIndex}:${x}:${y}:${width}:${height}`;
 		const previous = this._regionSampleCache.get(key);
@@ -534,6 +542,7 @@ export class TiffProcessor {
 			sampleFormat: Number(region.sampleFormat),
 			bitsPerSample: Number(region.bitsPerSample),
 			data: planes ? undefined : data,
+			exactData: planes ? undefined : region.exactData,
 			planes,
 			bytes,
 		});
@@ -564,7 +573,7 @@ export class TiffProcessor {
 		this._regionSampleCache.delete(cacheKey!);
 		this._regionSampleCache.set(cacheKey!, cached);
 		return { width: cached.width, height: cached.height, channels: cached.channels,
-			sampleFormat: cached.sampleFormat, bitsPerSample: cached.bitsPerSample, data: cached.data };
+			sampleFormat: cached.sampleFormat, bitsPerSample: cached.bitsPerSample, data: cached.data, exactData: cached.exactData };
 	}
 
 	private _readCachedPagePixel(pageIndex: number, x: number, y: number): string | null {
@@ -588,14 +597,13 @@ export class TiffProcessor {
 		for (let channel = 0; channel < match.region.channels; channel++) {
 			const value = match.region.planes
 				? match.region.planes[channel]?.[pixelOffset]
-				: match.region.data?.[pixelOffset * match.region.channels + channel];
+				: (match.region.exactData ?? match.region.data)?.[pixelOffset * match.region.channels + channel];
 			samples.push(Number(value));
 		}
 		const declared = this._formatDeclaredSamples(samples, match.region.sampleFormat, match.region.bitsPerSample);
 		if (declared !== null) { return declared; }
-		return samples
-			.map(value => match!.region.sampleFormat === 3 ? value.toPrecision(4) : String(value))
-			.join(' ');
+		const { sampleFormat, bitsPerSample } = match.region;
+		return samples.map(value => formatStoredSample(value, sampleFormat, bitsPerSample)).join(' ');
 	}
 
 	/** Return an exact stored value synchronously when its rendered full tile is resident. */
@@ -2084,10 +2092,11 @@ export class TiffProcessor {
 	}
 
 	/** The stored samples in a rectangle of the full page, for measuring. */
-	async readFullRegion(rect: { x: number, y: number, width: number, height: number }): Promise<{ width: number, height: number, channels: number, data?: Float32Array, planar?: ArrayLike<number>[] } | null> {
+	async readFullRegion(rect: { x: number, y: number, width: number, height: number }): Promise<{ width: number, height: number, channels: number, data?: Float32Array | TiffExactSamples, planar?: ArrayLike<number>[] } | null> {
 		const region = await this._decodeRegionRaw(pageOwningIfd(this.pageDirectory, this.pageIndex), rect);
 		if (!region?.data?.length) { return null; }
-		const { width, height, channels, data, sourceRasters } = region;
+		const { width, height, channels, sourceRasters } = region;
+		const data = region.exactData ?? region.data;
 		return sourceRasters?.length === channels ? { width, height, channels, planar: sourceRasters } : { width, height, channels, data };
 	}
 
@@ -2124,14 +2133,12 @@ export class TiffProcessor {
 			if (retained !== null) { return retained; }
 			// A block too large for the cache still has a precise pixel offset.
 			const offset = ((storedY - rect.y) * region.width + storedX - rect.x) * region.channels;
-			const samples = Array.from((region.data as Float32Array).subarray(offset, offset + region.channels));
+			const samples = Array.from<number>((region.exactData ?? region.data).subarray(offset, offset + region.channels));
 			if (samples.length !== region.channels) { return null; }
 			const declared = this._formatDeclaredSamples(samples, region.sampleFormat, region.bitsPerSample);
 			if (declared !== null) { return declared; }
 			const sampleFormat = Number(region.sampleFormat ?? this.rawTiffData?.ifd?.t339);
-			return samples
-				.map(value => sampleFormat === 3 ? value.toPrecision(4) : String(value))
-				.join(' ');
+			return samples.map(value => formatStoredSample(value, sampleFormat, region.bitsPerSample)).join(' ');
 		} catch {
 			return null;
 		}
@@ -2470,9 +2477,7 @@ export class TiffProcessor {
 		const declared = this._formatDeclaredSamples(rawSamples, format, bitsPerSample);
 		if (declared !== null) { return declared; }
 
-		// A float64 sample needs up to 17 digits; four would hide what the
-		// file stores. Float32 keeps the established four.
-		const formatFloat = (value: number) => bitsPerSample === 64 ? String(value) : value.toPrecision(4);
+		const formatFloat = (value: number) => formatStoredSample(value, 3, bitsPerSample);
 		if (samples === 1) { // Grayscale
 			const value = rawSamples[0];
 

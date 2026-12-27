@@ -141,8 +141,8 @@ tifffile's `subifds` do. Large files that hold several pages or levels are read
 in parts, so only the image on screen is loaded.
 
 Large single-page grayscale TIFFs can open without stored overviews. The
-viewer generates a preview for supported unsigned 8-bit, unsigned 16-bit and
-float32 images when either side exceeds 32,767 pixels or the image exceeds
+viewer generates a preview for signed and unsigned integer and floating-point
+images of 8 to 64 bits when either side exceeds 32,767 pixels or the image exceeds
 268,435,456 pixels. Float32 images also use this path above 130 megapixels.
 This requires upright, black-is-zero data with independently decodable strips
 or tiles of at most 8 million pixels. Contiguous uncompressed strips can be
