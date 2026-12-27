@@ -55,21 +55,27 @@ export function setFastPngRgbaDecoder(decoder: PngRgbaDecoder | null): void {
 }
 
 /**
- * Decodes `rows` rows of one 8-bit PSD layer to RGBA (the Rust
+ * Decodes `rows` rows of one PSD layer to RGBA (the Rust
  * `decode_psd_composite_rows`): `blob` holds each channel's rows in turn,
  * row `y` of channel `c` being `counts[c * rows + y]` bytes, and channel `c`
- * lands in RGBA byte `targets[c]`. Throws when a row does not fill the width.
+ * lands in RGBA sample `targets[c]`. With compression 2 or 3 (ZIP, as
+ * Photoshop stores 16 and 32-bit layers; `decode_psd_zip_layer`) all rows of
+ * channel `c` are one stream of `counts[c]` bytes. Samples of `depth` bits
+ * come back as little-endian bytes. Throws when a row does not fill the width.
  */
 export type PsdRowsDecoder = (
 	blob: Uint8Array, counts: Uint32Array, width: number, rows: number,
-	targets: Uint8Array, compression: number, grayscale: boolean,
+	targets: Uint8Array, compression: number, grayscale: boolean, depth: PsdDepth,
 ) => Uint8Array;
+
+type PsdDepth = 8 | 16 | 32;
+type PsdLayerPixels = Uint8ClampedArray | Uint16Array | Float32Array;
 
 let psdRowsDecoder: PsdRowsDecoder | null = null;
 
 /**
  * Where the core WebAssembly is loaded (the layered decode worker), the
- * pixels of plain 8-bit RGB and grayscale PSD layers decode in Rust, byte for
+ * pixels of plain RGB and grayscale PSD layers decode in Rust, byte for
  * byte ag-psd's (`psdLayerRowPlan`), about ten times faster.
  */
 export function setPsdRowsDecoder(decoder: PsdRowsDecoder | null): void {
@@ -1342,29 +1348,34 @@ function flattenNodeCount(nodes: LayerNodeSummary[]): number {
 interface RowPlan {
 	width: number;
 	height: number;
-	/** RGBA byte each channel lands in. */
+	/** RGBA sample each channel lands in. */
 	targets: Uint8Array;
 	grayscale: boolean;
-	/** 0 raw, 1 PackBits. */
+	/**
+	 * 0 raw, 1 PackBits; 2 and 3 are ZIP without and with prediction, with
+	 * one offset and count per channel.
+	 */
 	compression: number;
+	depth: PsdDepth;
 	offsets: Float64Array;
 	counts: Uint32Array;
 }
 
 /**
  * The row plan of a layer read with `useRawData` whose pixels the Rust row
- * decoder reproduces exactly, or null for ag-psd to decode it: 8-bit RGB or
+ * decoder reproduces exactly, or null for ag-psd to decode it: RGB or
  * grayscale, non-empty bounds, every pixel channel a colour or transparency
- * channel at most once, stored raw at exactly the layer's size or as PackBits
- * whose row-length table and rows lie inside the channel. In those cases
- * ag-psd can neither fail nor warn; channels without data are skipped by
+ * channel at most once, all stored alike: raw at exactly the layer's size, as
+ * PackBits whose row-length table and rows lie inside the channel, or ZIP. In
+ * those cases ag-psd can neither fail nor warn; channels without data are skipped by
  * both, and the planes they would fill keep ag-psd's values (colour 0, alpha
- * 255 without a transparency channel). A row that does not fill the width
- * fails the Rust decode, and the viewer then decodes with ag-psd after all.
+ * 255 without a transparency channel). A row that does not fill the width,
+ * or a damaged ZIP stream, fails the Rust decode, and the viewer then decodes with ag-psd after all.
  */
 function psdLayerRowPlan(layer: any, buffer: ArrayBuffer): RowPlan | null {
 	const raw = layer.rawData;
-	if (!raw || raw.bitsPerChannel !== 8 || (raw.colorMode !== 3 && raw.colorMode !== 1)) { return null; }
+	const depth: PsdDepth = raw?.bitsPerChannel;
+	if (!raw || (depth !== 8 && depth !== 16 && depth !== 32) || (raw.colorMode !== 3 && raw.colorMode !== 1)) { return null; }
 	const width = Math.max(0, (layer.right || 0) - (layer.left || 0));
 	const height = Math.max(0, (layer.bottom || 0) - (layer.top || 0));
 	if (!width || !height) { return null; }
@@ -1374,7 +1385,7 @@ function psdLayerRowPlan(layer: any, buffer: ArrayBuffer): RowPlan | null {
 		.filter(channel => channel.id !== -2 && channel.id !== -3 && channel.data);
 	if (!pixelChannels.length) { return null; }
 	const compression = pixelChannels[0].compression;
-	if (compression !== 0 && compression !== 1) { return null; }
+	if (compression < 0 || compression > 3) { return null; }
 	const seen = new Set<number>();
 	for (const channel of pixelChannels) {
 		if (!allowed.includes(channel.id) || seen.has(channel.id) || channel.compression !== compression
@@ -1382,16 +1393,27 @@ function psdLayerRowPlan(layer: any, buffer: ArrayBuffer): RowPlan | null {
 		seen.add(channel.id);
 	}
 	const targets = new Uint8Array(pixelChannels.map(channel => channel.id === -1 ? 3 : channel.id));
+	if (compression >= 2) {
+		// One stream per channel, decoded in one call: keep that within what
+		// the WebAssembly heap can take.
+		if (width * height * depth / 2 > PSD_ZIP_LAYER_BYTES) { return null; }
+		return {
+			width, height, targets, grayscale, compression, depth,
+			offsets: Float64Array.from(pixelChannels, channel => channel.data!.byteOffset),
+			counts: Uint32Array.from(pixelChannels, channel => channel.data!.byteLength),
+		};
+	}
+	const rowBytes = width * depth / 8;
 	const offsets = new Float64Array(pixelChannels.length * height);
 	const counts = new Uint32Array(pixelChannels.length * height);
 	const lengthSize = raw.large ? 4 : 2;
 	for (let c = 0; c < pixelChannels.length; c++) {
 		const data = pixelChannels[c].data!;
 		if (compression === 0) {
-			if (data.byteLength !== width * height) { return null; }
+			if (data.byteLength !== rowBytes * height) { return null; }
 			for (let y = 0; y < height; y++) {
-				offsets[c * height + y] = data.byteOffset + y * width;
-				counts[c * height + y] = width;
+				offsets[c * height + y] = data.byteOffset + y * rowBytes;
+				counts[c * height + y] = rowBytes;
 			}
 			continue;
 		}
@@ -1407,22 +1429,37 @@ function psdLayerRowPlan(layer: any, buffer: ArrayBuffer): RowPlan | null {
 		}
 		if (position > data.byteLength) { return null; }
 	}
-	return { width, height, targets, grayscale, compression, offsets, counts };
+	return { width, height, targets, grayscale, compression, depth, offsets, counts };
 }
 
 /** Output rows per call of the row decoder: a few MB, so its heap stays small. */
 const PSD_ROW_BAND_BYTES = 4 * 1024 * 1024;
 
+/** Largest RGBA raster of a ZIP layer decoded in Rust. */
+const PSD_ZIP_LAYER_BYTES = 512 * 1024 * 1024;
+
 /**
  * A planned layer's RGBA pixels, decoded band by band from `buffer` by the
  * row decoder. Throws where ag-psd would have decoded a short row.
  */
-function decodePsdLayerRows(plan: RowPlan, buffer: ArrayBuffer, decoder: PsdRowsDecoder): Uint8ClampedArray {
-	const { width, height, targets, offsets, compression, grayscale } = plan;
+function decodePsdLayerRows(plan: RowPlan, buffer: ArrayBuffer, decoder: PsdRowsDecoder): PsdLayerPixels {
+	const { width, height, targets, offsets, compression, grayscale, depth } = plan;
 	const bytes = new Uint8Array(buffer);
-	const data = new Uint8ClampedArray(width * height * 4);
 	const channels = targets.length;
-	const rowsPerBand = Math.max(1, Math.floor(PSD_ROW_BAND_BYTES / (width * 4)));
+	const Samples = depth === 32 ? Float32Array : depth === 16 ? Uint16Array : Uint8ClampedArray;
+	const samples = (decoded: Uint8Array) =>
+		new Samples(decoded.buffer as ArrayBuffer, decoded.byteOffset, decoded.byteLength / Samples.BYTES_PER_ELEMENT);
+	if (compression >= 2) {
+		const blob = new Uint8Array(plan.counts.reduce((sum, count) => sum + count, 0));
+		let at = 0;
+		offsets.forEach((offset, c) => {
+			blob.set(bytes.subarray(offset, offset + plan.counts[c]), at);
+			at += plan.counts[c];
+		});
+		return samples(decoder(blob, plan.counts, width, height, targets, compression, grayscale, depth));
+	}
+	const data = new Samples(width * height * 4);
+	const rowsPerBand = Math.max(1, Math.floor(PSD_ROW_BAND_BYTES / (width * depth / 2)));
 	for (let first = 0; first < height; first += rowsPerBand) {
 		const rows = Math.min(rowsPerBand, height - first);
 		const counts = new Uint32Array(channels * rows);
@@ -1439,8 +1476,8 @@ function decodePsdLayerRows(plan: RowPlan, buffer: ArrayBuffer, decoder: PsdRows
 				at += count;
 			}
 		}
-		const band = decoder(blob, counts, width, rows, targets, compression, grayscale);
-		data.set(band, first * width * 4);
+		const band = decoder(blob, counts, width, rows, targets, compression, grayscale, depth);
+		data.set(samples(band), first * width * 4);
 		// Garbage once copied; free it now rather than at the next collection.
 		releaseBuffer(band);
 	}
@@ -1448,7 +1485,7 @@ function decodePsdLayerRows(plan: RowPlan, buffer: ArrayBuffer, decoder: PsdRows
 }
 
 /** Layer rasters decoded while the document arrived, by their first row's offset. */
-export type PsdPrefetchedRows = Map<number, { plan: RowPlan; data: Uint8ClampedArray }>;
+export type PsdPrefetchedRows = Map<number, { plan: RowPlan; data: PsdLayerPixels }>;
 
 function samePlan(a: RowPlan, b: RowPlan): boolean {
 	const same = (x: ArrayLike<number>, y: ArrayLike<number>) => {
@@ -1456,7 +1493,7 @@ function samePlan(a: RowPlan, b: RowPlan): boolean {
 		for (let i = 0; i < x.length; i++) { if (x[i] !== y[i]) { return false; } }
 		return true;
 	};
-	return a.width === b.width && a.height === b.height && a.grayscale === b.grayscale && a.compression === b.compression
+	return a.width === b.width && a.height === b.height && a.grayscale === b.grayscale && a.compression === b.compression && a.depth === b.depth
 		&& same(a.targets, b.targets) && same(a.offsets, b.offsets) && same(a.counts, b.counts);
 }
 
@@ -1697,7 +1734,8 @@ function decodePsdDocument(
 	}
 	if (!skipComposite && !psd.imageData?.data) { throw new Error('PSD contains no decodable composite image'); }
 	const bitDepth = Number(psd.bitsPerChannel || 8);
-	assertDimensions(psd.width, psd.height, bitDepth === 32 ? 16 : bitDepth === 16 ? 8 : 4);
+	// A composite decoded elsewhere has three deep samples where none is alpha.
+	assertDimensions(psd.width, psd.height, bitDepth === 32 ? (skipComposite ? 12 : 16) : bitDepth === 16 ? (skipComposite ? 6 : 8) : 4);
 	const data = skipComposite ? new Uint8Array() : psd.imageData.data as LayeredPixelArray;
 	const root = summarizePsdLayers(psd.children, Number(psd.colorMode), bitDepth);
 	const layerCount = flattenNodeCount(root);

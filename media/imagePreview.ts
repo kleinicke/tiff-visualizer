@@ -255,6 +255,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const zoomController = new ZoomController(settingsManager, vscode);
 	const twoToneDownscale = new TwoToneDownscale();
 	const mouseHandler = new MouseHandler(settingsManager, vscode, () => getActiveImage());
+	mouseHandler.formatPosition = (x, y) => currentLoadFormat === 'FITS' ? fitsProcessor.fitsPosition(x, y) : '';
 	let npyProcessor: any = dormantProcessor();
 	let pfmProcessor: any = dormantProcessor();
 	let ppmProcessor: any = dormantProcessor();
@@ -5798,8 +5799,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}, 'tiffVisualizer.copyImageInfo'));
 
 			if (hasCompositableChannels()) {
-				// Opens the panel at the Channels section, or unfolds it when the panel is already open.
-				displayItems.push(createMenuItem('Channels…', () => { channelsPanel.reveal('channels'); scheduleSaveState(); }));
+				// A closed panel opens at its Channels section.
+				const shown = channelsPanel.isVisible();
+				displayItems.push(createMenuItem(shown ? 'Hide Channels Panel' : 'Show Channels Panel', () => {
+					if (shown) { channelsPanel.hide(); } else { channelsPanel.reveal('channels'); }
+					scheduleSaveState();
+				}));
 			}
 
 			const photos = slidePhotos?.resource === currentResource() ? slidePhotos.photos : [];
@@ -5817,7 +5822,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}
 
 			if (decaySource()) {
-				inspectItems.push(createMenuItem(decayPanel.isVisible() ? 'Close Decay Curve' : 'Decay Curve…', () => decayPanel.toggle()));
+				inspectItems.push(createMenuItem(decayPanel.isVisible() ? 'Hide Decay Curve' : 'Show Decay Curve', () => decayPanel.toggle()));
 			}
 
 			if (planeNavProcessor?.metadata?.scenesTogether && planeSelection.indices.S !== ALL_SCENES) {
@@ -5836,7 +5841,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Measurement is one entry, not a submenu of eleven: the tools live
 			// inside the panel, so the menu stays as short as it is today.
 			measureItems.push(createMenuItem(
-				measurePanel.isVisible() ? 'Close Measure Panel' : 'Measure…',
+				measurePanel.isVisible() ? 'Hide Measure Panel' : 'Show Measure Panel',
 				() => { vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleMeasure' }); },
 				'tiffVisualizer.toggleMeasure',
 			));
@@ -6678,6 +6683,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return selectors.map(selector => ({
 			key: `${namespace}:${selector.name}`,
 			label: selector.label ?? selector.name,
+			letter: selector.label && selector.name.length === 1 ? selector.name : undefined,
 			reading: selector.reading,
 			size: Math.max(1, selector.size),
 			value: selector.value,
@@ -6728,7 +6734,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// A row of its own, so that one scene still opens with the usual control.
 			controls.unshift({
 				key: 'all-scenes',
-				label: 'S',
+				label: scenes.label ?? scenes.name,
+				letter: scenes.label ? scenes.name : undefined,
 				size: scenes.size + 1,
 				value: 0,
 				labels: ['All scenes', ...Array.from({ length: scenes.size }, (_, index) => scenes.labels?.[index] ?? `Scene ${index + 1}`)],
@@ -6979,6 +6986,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		/** Stable identity, used for row reuse and focus restoration. */
 		readonly key: string;
 		readonly label: string;
+		/** The axis letter of the file, where `label` is a word for it. */
+		readonly letter?: string;
 		readonly size: number;
 		readonly value: number;
 		/** Present => render a dropdown; absent => render a slider. */
@@ -7413,8 +7422,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					exactOnly: true,
 					// Stored pyramids report resident samples. Generated previews also
 					// request an original block on hover so decimation never replaces
-					// the exact scalar readout; later positions reuse that block.
-					upgradeApproximate: source.hasGeneratedPreview,
+					// the exact scalar readout; later positions reuse that block. So
+					// does a colour CZI that is a scene only to save memory.
+					upgradeApproximate: source.hasGeneratedPreview || !!source.readsExactOnHover,
 					immediateResolver: (x: number, y: number) =>
 						source.readCachedScenePixel(x, y),
 				},

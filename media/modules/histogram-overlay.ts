@@ -367,7 +367,7 @@ export class HistogramOverlay {
 		const typeMax = options.typeMax ?? (isFloat ? 1.0 : 255);
 		const nodata = options.nodataValue ?? NaN;
 		const { min: normMin, max: normMax } = NormalizationHelper.getNormalizationRange(
-			settings, options.stats, typeMax, isFloat, typeMin);
+			settings, options.stats, (isGammaMode && options.gammaMax) || typeMax, isFloat, typeMin);
 
 		this.valueRange = { min: normMin, max: normMax, isFloat: isFloat };
 

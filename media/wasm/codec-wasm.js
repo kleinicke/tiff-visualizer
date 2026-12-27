@@ -3383,7 +3383,7 @@ export class PsdCompositeJs {
 if (Symbol.dispose) PsdCompositeJs.prototype[Symbol.dispose] = PsdCompositeJs.prototype.free;
 
 /**
- * Composite row offsets of an 8-bit RGB or grayscale Photoshop document, for the
+ * Composite row offsets of an RGB or grayscale Photoshop document, for the
  * parallel decode.
  */
 export class PsdCompositePlanJs {
@@ -3419,6 +3419,19 @@ export class PsdCompositePlanJs {
         __wbg_call_guard();
         ret = wasm.psdcompositeplanjs_compression(this.__wbg_ptr);
         return ret >>> 0;
+    }
+    /**
+     * Bits per sample: 8, 16 or 32.
+     * @returns {number}
+     */
+    get depth() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositeplanjs_depth(this.__wbg_ptr);
+        return ret;
     }
     /**
      * @returns {boolean}
@@ -6326,14 +6339,25 @@ export class VolumeDataset {
         return DecodedArray.__wrap(ret[0]);
     }
     /**
+     * `options_json` matters only for a file without a header: it holds the layout.
      * @param {Uint8Array | number[]} data
+     * @param {string | null} [options_json]
      */
-    constructor(data) {
-        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
+    constructor(data, options_json) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = isLikeNone(options_json) ? 0 : passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
         let ret;
         __wbg_call_guard();
-        ret = wasm.volumedataset_new(ptr0, len0);
+        ret = wasm.volumedataset_new(ptr0, len0, ptr1, len1);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -7938,15 +7962,19 @@ export function decode_psd_composite(data) {
  * @param {boolean} global_alpha
  * @param {boolean} grayscale
  * @param {boolean} lab
+ * @param {number} depth
+ * @param {boolean} skip_opaque_alpha
  * @returns {Uint8Array}
  */
-export function decode_psd_composite_rows(blob, counts, width, rows, targets, compression, global_alpha, grayscale, lab) {
+export function decode_psd_composite_rows(blob, counts, width, rows, targets, compression, global_alpha, grayscale, lab, depth, skip_opaque_alpha) {
     const val4 = +width;
     const val5 = +rows;
     const val6 = +compression;
     const val7 = +global_alpha;
     const val8 = +grayscale;
     const val9 = +lab;
+    const val10 = +depth;
+    const val11 = +skip_opaque_alpha;
     let ptr0, len0, ptr1, len1, ptr2, len2;
     try {
         ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
@@ -7963,13 +7991,60 @@ export function decode_psd_composite_rows(blob, counts, width, rows, targets, co
     }
     let ret;
     __wbg_call_guard();
-    ret = wasm.decode_psd_composite_rows(ptr0, len0, ptr1, len1, val4, val5, ptr2, len2, val6, val7, val8, val9);
+    ret = wasm.decode_psd_composite_rows(ptr0, len0, ptr1, len1, val4, val5, ptr2, len2, val6, val7, val8, val9, val10, val11);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
-    var v10 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    var v12 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v10;
+    return v12;
+}
+
+/**
+ * The RGBA samples of a layer with ZIP channels, `lengths` bytes each.
+ *
+ * # Errors
+ *
+ * A stream that is damaged or does not hold exactly the layer's samples.
+ * @param {Uint8Array | number[]} blob
+ * @param {Uint32Array | number[]} lengths
+ * @param {number} width
+ * @param {number} rows
+ * @param {Uint8Array | number[]} targets
+ * @param {boolean} grayscale
+ * @param {number} depth
+ * @param {boolean} predicted
+ * @returns {Uint8Array}
+ */
+export function decode_psd_zip_layer(blob, lengths, width, rows, targets, grayscale, depth, predicted) {
+    const val4 = +width;
+    const val5 = +rows;
+    const val6 = +grayscale;
+    const val7 = +depth;
+    const val8 = +predicted;
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray8ToWasm0(targets, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_psd_zip_layer(ptr0, len0, ptr1, len1, val4, val5, ptr2, len2, val6, val7, val8);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v9 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v9;
 }
 
 /**
@@ -9149,8 +9224,8 @@ export function psd_channels(data) {
 /**
  * # Errors
  *
- * Not an 8-bit RGB or grayscale PSD/PSB with a raw or `PackBits` composite,
- * or truncated.
+ * Not an RGB or grayscale PSD/PSB with a raw or `PackBits` composite, or
+ * truncated.
  * @param {Uint8Array} data
  * @returns {PsdCompositePlanJs}
  */

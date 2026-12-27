@@ -1471,7 +1471,7 @@ impl core::PsdBytes for JsPsdBytes<'_> {
     }
 }
 
-/// Composite row offsets of an 8-bit RGB or grayscale Photoshop document, for the
+/// Composite row offsets of an RGB or grayscale Photoshop document, for the
 /// parallel decode.
 #[wasm_bindgen]
 pub struct PsdCompositePlanJs {
@@ -1512,6 +1512,12 @@ impl PsdCompositePlanJs {
     pub fn global_alpha(&self) -> bool {
         self.inner.global_alpha
     }
+    /// Bits per sample: 8, 16 or 32.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn depth(&self) -> u16 {
+        self.inner.depth
+    }
     /// 0 raw, 1 PackBits.
     #[wasm_bindgen(getter)]
     #[must_use]
@@ -1538,8 +1544,8 @@ impl PsdCompositePlanJs {
 
 /// # Errors
 ///
-/// Not an 8-bit RGB or grayscale PSD/PSB with a raw or `PackBits` composite,
-/// or truncated.
+/// Not an RGB or grayscale PSD/PSB with a raw or `PackBits` composite, or
+/// truncated.
 #[wasm_bindgen]
 pub fn psd_composite_plan(data: &js_sys::Uint8Array) -> Result<PsdCompositePlanJs, JsValue> {
     core::psd_composite_plan(&JsPsdBytes(data))
@@ -1562,6 +1568,8 @@ pub fn decode_psd_composite_rows(
     global_alpha: bool,
     grayscale: bool,
     lab: bool,
+    depth: u16,
+    skip_opaque_alpha: bool,
 ) -> Result<Vec<u8>, JsValue> {
     let layout = core::PsdRowLayout {
         width: width as usize,
@@ -1570,9 +1578,41 @@ pub fn decode_psd_composite_rows(
         global_alpha,
         grayscale,
         lab,
+        depth,
+        skip_opaque_alpha,
     };
     core::decode_psd_composite_rows(blob, counts, rows, &layout)
         .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// The RGBA samples of a layer with ZIP channels, `lengths` bytes each.
+///
+/// # Errors
+///
+/// A stream that is damaged or does not hold exactly the layer's samples.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)] // as `decode_psd_composite_rows`
+pub fn decode_psd_zip_layer(
+    blob: &[u8],
+    lengths: &[u32],
+    width: u32,
+    rows: u32,
+    targets: &[u8],
+    grayscale: bool,
+    depth: u16,
+    predicted: bool,
+) -> Result<Vec<u8>, JsValue> {
+    let layout = core::PsdRowLayout {
+        width: width as usize,
+        targets,
+        compression: 2,
+        global_alpha: false,
+        grayscale,
+        lab: false,
+        depth,
+        skip_opaque_alpha: false,
+    };
+    core::decode_psd_zip_layer(blob, lengths, rows, &layout, predicted).map_err(js_error)
 }
 
 /// A whole PSD/PSB composite from `decode_psd_composite`.

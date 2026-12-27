@@ -148,7 +148,7 @@ test('the light theme keeps panel text readable', async ({ page }) => {
   await page.getByRole('menuitem', { name: 'Show Histogram', exact: true }).click();
   await expect(page.locator('.histogram-overlay')).toBeVisible();
   await canvas(page).click({ button: 'right', position: { x: 5, y: 5 } });
-  await page.getByRole('menuitem', { name: 'Measure…', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Show Measure Panel', exact: true }).click();
   await expect(page.locator('.measure-panel')).toBeVisible();
   for (const selector of ['.measure-title', '.measure-tab.active', '.measure-tab:not(.active)', '.measure-tool:not(.active)',
     '.histogram-labels span', '.histogram-close']) {
@@ -162,7 +162,7 @@ test('status controls explain themselves and panel controls have names', async (
   await expect(page.locator('#web-status-normalization')).toHaveAttribute('title', /^Auto-normalize.*Click to change normalization settings\.$/);
   await expect(page.locator('#web-status-zoom')).toHaveAttribute('title', 'Click to choose a zoom level');
   await canvas(page).click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Measure…', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Show Measure Panel', exact: true }).click();
   const panel = page.locator('.measure-panel');
   await expect(panel.getByRole('tab', { name: 'Tools', exact: true })).toHaveAttribute('aria-selected', 'true');
   await panel.getByRole('tab', { name: 'ROIs', exact: true }).click();
@@ -214,27 +214,43 @@ test('the scale bar and wheel zoom can be switched without a command palette', a
   await expect.poll(overlayPixels).toBeGreaterThan(0);
 });
 
-test('the legal links do not print across an open panel', async ({ page }) => {
-  await open(page, SCALAR);
-  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
-  await canvas(page).click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Show Histogram', exact: true }).click();
-  const histogram = page.locator('.histogram-overlay');
-  await expect(histogram).toBeVisible();
-  // Wherever a link overlaps the histogram, the histogram is what is on top.
-  const covered = await page.evaluate(() => {
-    const panel = document.querySelector('.histogram-overlay')!;
-    const bounds = panel.getBoundingClientRect();
-    return Array.from(document.querySelectorAll('.web-legal-nav a')).map(link => {
+for (const [name, width, height] of [['wide', 1280, 720], ['tablet', 700, 600], ['phone', 390, 844]] as const) {
+  test(`Impressum and Datenschutz stay in reach in a ${name} window`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const legal = page.locator('.web-legal-nav a');
+    // A click in the middle of each link reaches that link, whatever is open.
+    const uncovered = () => legal.evaluateAll(links => links.map(link => {
       const box = link.getBoundingClientRect();
-      const x = box.left + box.width / 2, y = box.top + box.height / 2;
-      const overlaps = x > bounds.left && x < bounds.right && y > bounds.top && y < bounds.bottom;
-      return { overlaps, onTop: overlaps ? panel.contains(document.elementFromPoint(x, y)) : true };
-    });
+      return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === link;
+    }));
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await expect(legal).toHaveText(['Impressum', 'Datenschutz']);
+    expect(await uncovered()).toEqual([true, true]);
+
+    await page.locator('#web-file-input').setInputFiles(SCALAR);
+    await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+    expect(await uncovered()).toEqual([true, true]);
+    const bar = (await page.locator('.web-bottom-bar').boundingBox())!;
+    const image = (await canvas(page).boundingBox())!;
+    expect(image.y + image.height, 'the bar does not cover the fitted image').toBeLessThanOrEqual(bar.y);
+    expect((await page.locator('#web-status-bar').boundingBox())!.width > width - 200, 'the controls keep their room').toBe(true);
+
+    await canvas(page).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Show Histogram', exact: true }).click();
+    const histogram = (await page.locator('.histogram-overlay').boundingBox())!;
+    expect(histogram.y + histogram.height).toBeLessThanOrEqual(bar.y);
+    expect(await uncovered()).toEqual([true, true]);
+
+    // Help and About moved into the menu, whose last entry clears the bar.
+    await page.getByRole('button', { name: 'More', exact: true }).click();
+    const menu = page.locator('#web-more-menu');
+    await expect(menu.getByRole('link', { name: 'Help' })).toHaveAttribute('href', '/guide.html');
+    await expect(menu.getByRole('link', { name: 'About' })).toHaveAttribute('href', 'https://f-kleinicke.de/');
+    const box = (await menu.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(bar.y);
+    expect(await uncovered()).toEqual([true, true]);
   });
-  expect(covered.some(link => link.overlaps), 'the fixture overlaps at this window size').toBe(true);
-  expect(covered.every(link => link.onTop)).toBe(true);
-});
+}
 
 test('the link field says what is wrong with what was typed', async ({ page }) => {
   await page.route('https://pages.example/**', route => route.fulfill({
@@ -366,13 +382,17 @@ test('panels are named regions and their unlabeled controls have names', async (
   await expect(page.getByRole('region', { name: 'Histogram', exact: true })).toBeVisible();
   await imageMenu(page, 'Show Metadata Panel');
   await expect(page.getByRole('region', { name: 'Metadata', exact: true })).toBeVisible();
-  await imageMenu(page, 'Channels…');
+  await imageMenu(page, 'Show Channels Panel');
   const channels = page.getByRole('region', { name: 'Channels', exact: true });
   await expect(channels).toBeVisible();
   await expect(channels.getByRole('checkbox', { name: 'Include Red in the composite', exact: true })).toBeVisible();
   await expect(channels.locator('input[type="color"][aria-label="Red tint"]')).toBeVisible();
-  await imageMenu(page, 'Measure…');
+  await imageMenu(page, 'Show Measure Panel');
   await expect(page.getByRole('region', { name: 'Measure', exact: true })).toBeVisible();
+  await imageMenu(page, 'Hide Channels Panel');
+  await expect(channels).toBeHidden();
+  await imageMenu(page, 'Show Channels Panel');
+  await expect(channels).toBeVisible();
 });
 
 test('layer rows name their controls and keep their small print readable', async ({ page }) => {
@@ -457,7 +477,7 @@ test('a keyboard user keeps their place when menus, popovers and panels close', 
 test('arrow keys walk the Measure sections and the More menu', async ({ page }) => {
   await open(page, SCALAR);
   await ready(page);
-  await imageMenu(page, 'Measure…');
+  await imageMenu(page, 'Show Measure Panel');
   const panel = page.locator('.measure-panel');
   const tab = (name: string) => panel.getByRole('tab', { name, exact: true });
   await tab('Tools').focus();
@@ -539,6 +559,12 @@ test('menu entries name what they do next', async ({ page }) => {
   await imageMenu(page, 'Hide Histogram');
   await expect(page.locator('.histogram-overlay')).toBeHidden();
   expect(await entries()).toEqual(expect.arrayContaining(['Show Histogram', 'Show Metadata Panel']));
+
+  await imageMenu(page, 'Show Measure Panel');
+  await expect(page.locator('.measure-panel')).toBeVisible();
+  await imageMenu(page, 'Hide Measure Panel');
+  await expect(page.locator('.measure-panel')).toBeHidden();
+  expect(await entries()).toContain('Show Measure Panel');
 
   // Without a pixel size no bar is drawn, so the entry offers one and says why there is none.
   for (let attempt = 0; attempt < 2; attempt++) {

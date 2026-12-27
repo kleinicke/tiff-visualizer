@@ -38,6 +38,11 @@ const keybindings = contributes.keybindings || [];
 const config = (contributes.configuration || {}).properties || {};
 const editors = contributes.customEditors || [];
 
+/** A setting's text: setting references become plain names, links to our own guides become relative. */
+const settingText = prop => (prop.markdownDescription ?? prop.description ?? '')
+	.replace(/`#([^#`]+)#`/g, '`$1`')
+	.replaceAll('https://github.com/kleinicke/tiff-visualizer/blob/main/docs/', './');
+
 /** Keybindings indexed by command, formatted for a human. */
 const keysByCommand = new Map();
 for (const binding of keybindings) {
@@ -178,7 +183,7 @@ if (configKeys.length > 0) {
 	lines.push('| --- | --- | --- |');
 	for (const key of configKeys) {
 		const prop = config[key];
-		lines.push(`| \`${key}\` | \`${JSON.stringify(prop.default)}\` | ${prop.description || ''} |`);
+		lines.push(`| \`${key}\` | \`${JSON.stringify(prop.default)}\` | ${settingText(prop)} |`);
 	}
 } else {
 	lines.push('This extension contributes no settings.');

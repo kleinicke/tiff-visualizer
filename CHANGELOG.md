@@ -12,9 +12,13 @@
 - Open HEIC photos (`.heic`, `.heif`, `.hif`) with the HEVC decoder the computer already has; the viewer includes none because HEVC is patent-licensed. This works in the browser viewer where the browser offers HEVC, such as Chrome on a Mac, and in VS Code on Macs. Elsewhere the viewer says that no decoder was found and what to do. Photos are shown as 8-bit.
 - Open ND2 files with lossless compression, without their index, or with frames missing after an interrupted acquisition. Missing frames are shown empty and named as missing instead of shifting all later frames, and 16-bit colour camera images appear in colour.
 - Open LIF files that contain xz, xt or line scans, empty or aborted series, channels of different bit depths, or colour images stored as blue, green, red. Channels carry their dye names.
-- Show the channels of CZI, ND2 and LIF files together as a coloured composite. Open **Channels…** from the right-click menu; names and colours come from the file. Files still open on one channel unless `tiffVisualizer.channels.autoComposite` is on.
+- Show the channels of CZI, ND2 and LIF files together as a coloured composite. Choose **Show Channels Panel** in the right-click menu; names and colours come from the file. Files still open on one channel unless `tiffVisualizer.channels.autoComposite` is on.
 - Open single Leica images (`.lof`), which LAS X saves next to its projects. LIF files name the lifetime (FLIM) recordings the viewer cannot show instead of leaving them out silently.
 - Plot the decay curve of lifetime images (`.sdt`): the pixel under the pointer beside the selected ROIs or the whole image. Open **Decay Curve…** from the right-click menu.
+- Open large colour CZI images faster and in less memory: they load in tiles from 16.7 megapixels on, and pointing at a pixel still reads its exact value.
+- Use the real range of 12 and 14-bit cameras in gamma mode for CZI, ND2 and LIF files, instead of the full 16 bits, which showed them almost black.
+- Name the CZI sliders Scene, Phase, Illumination, View, Rotation and Block instead of single letters.
+- Plot the decay curve of lifetime images (`.sdt`): the pixel under the pointer beside the selected ROIs or the whole image. Choose **Show Decay Curve** in the right-click menu.
 - See all scenes of a CZI slide at their places on it, with **Show All Scenes Together** in the right-click menu.
 - Show the photos of the slide label and the whole slide that slide scanners store in CZI files, with **Slide Label and Overview…** in the right-click menu.
 - Find the right image in a LIF with many series, or an ND2 with many stage positions: **Overview of All Series…** in the right-click menu shows a small picture of each, and a click opens it.
@@ -132,6 +136,8 @@
 - Draw Photoshop fill layers and shapes whose pixels the file does not store: solid colours, gradients, vector masks and artboards with their background. They used to be missing or uncut.
 - Fix Photoshop gradient map layers, which were read and exported with their colours at the wrong positions.
 - Show Photoshop, Krita, OpenRaster and GIMP files in the colours of their embedded profile (Adobe RGB, Display P3 and similar), flattened and as layers. They used to look dull. The Metadata panel names the profile; pixel values stay the stored ones.
+- Open 16-bit Photoshop files of up to 100 megapixels (they stopped at 78), and decode 16 and 32-bit ones and their layers faster, on several processor cores.
+- Pick one EXR layer after another without reading the file again each time (files up to 128 MB).
 - View the saved selections, spot plates and other extra channels of Photoshop files one by one with the new **Channel** control, under the names they have in Photoshop. Multichannel files show their inks on white instead of only the first channel in gray.
 - Fix the browser viewer covering the bar with **Open Layers** and the preview choice of layered documents with its toolbar.
 - Open `.pdd`, `.psdt` and `.xcf.gz` files.
@@ -154,7 +160,7 @@
 - Open very large fax scans, such as A0 drawings at 600 dpi, as a preview that loads full detail when you zoom in.
 - Improve NumPy dataset loading and navigation.
 - Add an intensity color bar for single-channel images, with value labels that follow the display range, gamma and colormap. Turn it on with **Toggle Color Bar** or the right-click menu, and include it in PNG exports and copied images.
-- Name menu entries for what they do next: **Show Histogram** or **Hide Histogram** instead of **Toggle Histogram**, likewise for the metadata panel, scale bar and channels panel. On the website, **Scroll to zoom** and **Light theme** show a check mark while they are on.
+- Name menu entries for what they do next: **Show Histogram** or **Hide Histogram** instead of **Toggle Histogram**, likewise for the metadata, measure and channels panels, the scale bar and the decay curve. Commands in the Command Palette keep their **Toggle** names. On the website, **Scroll to zoom** and **Light theme** show a check mark while they are on.
 - Keep the digits of small display ranges in the VS Code status bar, its tooltip and the range menu: data between 0.0001 and 0.004 used to read `[0.00, 0.00]`.
 - Decode TIFFs with any combination of compression, sample size (1 to 32 and 64 bits), signedness, byte order, bit order, strips, tiles and planes. Many of these were refused, and some showed wrong pixels, such as 64-bit integers in LZMA and 2-bit samples in ZSTD.
 - Open SGI LogL and LogLuv TIFFs, L\*a\*b\* TIFFs in their colours, and uncompressed YCbCr TIFFs.
@@ -165,6 +171,7 @@
 - Fix swapped red and blue in some JPEG XR files, EXR files that mixed the channels of several layers, ND2 files whose dimensions were mislabelled, and the CZI pixel size of files that store it only in their image metadata.
 - Fix layers in the Layers view: later GIMP groups lost their children, moved Krita layers and masks were drawn at the wrong place, and masks on Photoshop groups were ignored.
 - Open gzip-compressed FITS files (`.fits.gz`, `.fit.gz`, `.fts.gz`, `.ftz`) directly.
+- Show where a pixel lies as DS9 counts it, from 1 at the bottom left, beside the position in FITS images.
 - Choose which image of a multi-extension FITS file to show, such as `SCI`, `ERR` and `DQ`, by name and size.
 - Read only the plane on screen from FITS cubes and multi-extension files of 32 MB and more, so files larger than 2 GB open and planes past 4 GB are reachable.
 - Step through FITS cubes with the arrow keys without losing the slider.
@@ -224,6 +231,7 @@
 - Show the readable part of TIFF files that are cut short or have damaged strips or tiles, and say how much is missing, instead of refusing them.
 - Open TIFF files in VS Code from servers that do not allow web pages to read them (no CORS headers).
 - Set Gamma and Set Brightness offer to switch to gamma mode when an automatic or manual range is active, instead of accepting a value that changes nothing.
+- Shorten the descriptions of the cell settings and link them to the guide, and remove the setting `experimentalRegionDecode`, which changed nothing.
 
 ## 1.11.0 (2026-09-06)
 

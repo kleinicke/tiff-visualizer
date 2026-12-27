@@ -8,12 +8,15 @@
  *
  * Documents come from ag-psd's own writer (RLE, global alpha with the white
  * matte, PSB) and from a minimal writer here for what it cannot produce (raw
- * and grayscale composites, extra channels, overlong and short rows).
+ * and grayscale composites, extra channels, overlong and short rows). 16 and
+ * 32-bit documents equal ag-psd sample for sample; without stored alpha the
+ * pool returns them as RGB.
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { Worker } = require('node:worker_threads');
 const { readPsd, writePsdBuffer, initializeCanvas } = require('ag-psd');
+const { writeDeepPsd } = require('./lib/deep-psd.cjs');
 
 const workers = [];
 const nativeFetch = global.fetch;
@@ -108,6 +111,50 @@ function buildPsd({ width, height, mode, headerChannels, listed, compression, ps
 	return new Uint8Array(Buffer.concat(parts));
 }
 
+/** 16 and 32-bit composites: RGB, RGBA with the matte, gray, PSB and extra channels. */
+async function deepDocuments(decode, wasm) {
+	const width = 1700, height = 1200;
+	const layer = { left: 0, top: 0, right: 4, bottom: 4, channels: [-1, 0, 1, 2], compression: 3, sample: () => 0.5 };
+	const variants = [
+		{ name: 'RGB', channels: 3 },
+		{ name: 'four channels, no alpha mark', channels: 4 },
+		{ name: 'transparency', channels: 4, alpha: true, layers: [layer], stored: 4 },
+		{ name: 'layers without transparency', channels: 3, layers: [layer] },
+		{ name: 'gray', channels: 1, mode: 1 },
+		{ name: 'five channels', channels: 5 },
+	];
+	for (const depth of [16, 32]) {
+		// Values outside 0 to 1 exist only as floats.
+		const sample = (c, x, y) => {
+			if (c === 3) { return [0, 1, 0.25, 0.7][(x >> 2) + y & 3]; }
+			const value = ((x * 37 + y * 101 + c * 4099) % 1009) / 1000;
+			return depth === 32 ? value * 3 - 0.5 : value;
+		};
+		for (const { name, channels, stored, ...document } of variants) {
+			for (const compression of [0, 1]) {
+				for (const psb of compression ? [false, true] : [false]) {
+					const label = `${depth}-bit ${name}, compression ${compression}${psb ? ', PSB' : ''}`;
+					const bytes = writeDeepPsd({ width, height, depth, psb, ...document, composite: { channels, compression, sample } });
+					const expected = agComposite(bytes);
+					const result = await decode(bytes.buffer, wasm);
+					assert.ok(result, `${label}: the pool declined`);
+					assert.equal(result.bitDepth, depth, label);
+					assert.equal(result.data.constructor, expected.constructor, `${label}: sample type`);
+					if (stored) { assert.equal(result.channels, stored, `${label}: channels`); }
+					assert.equal(result.data.length, width * height * result.channels, `${label}: size`);
+					const opaque = depth === 32 ? 1 : 65535;
+					for (let i = 0; i < width * height; i++) {
+						for (let c = 0; c < 4; c++) {
+							const value = c < result.channels ? result.data[i * result.channels + c] : opaque;
+							if (value !== expected[i * 4 + c]) { assert.fail(`${label}: pixel ${i} channel ${c} is ${value}, ag-psd ${expected[i * 4 + c]}`); }
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 async function main() {
 	global.Worker = BrowserWorker;
 	global.fetch = async url => String(url).endsWith('stripDecodeWorker.bundle.js')
@@ -165,12 +212,8 @@ async function main() {
 		rowBytes: (c, y) => packBits(c === 1 && y === 700 ? plane(c, y).subarray(1) : plane(c, y)),
 	});
 	assert.equal(await decodePsdCompositeParallel(short.slice().buffer, wasm), null, 'a short row must decline');
-	// Not eligible: 16-bit documents.
-	const sixteen = buildPsd({ width, height, mode: 3, headerChannels: 3, listed: 3, compression: 0, rowBytes: plane });
-	new DataView(sixteen.buffer).setUint16(22, 16);
-	assert.equal(await decodePsdCompositeParallel(sixteen.buffer, wasm), null, '16-bit must decline');
-
-	console.log(`PSD composite pool: identical to ag-psd for ${cases.join(', ')}; short rows and 16-bit decline`);
+	await deepDocuments(decodePsdCompositeParallel, wasm);
+	console.log(`PSD composite pool: identical to ag-psd for ${cases.join(', ')}, 16 and 32-bit documents; short rows decline`);
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {

@@ -12,7 +12,7 @@ for (const file of ['synthetic-flim.sdt', 'synthetic-flim-zip.sdt']) {
     const canvas = page.locator('body > canvas:not(.measure-overlay)').first();
     await expect(page.locator('.decay-panel')).toHaveCount(0);
     await canvas.click({ button: 'right' });
-    await page.getByRole('menuitem', { name: 'Decay Curve…' }).click();
+    await page.getByRole('menuitem', { name: 'Show Decay Curve' }).click();
     const panel = page.locator('.decay-panel');
     await expect(panel).toContainText('Whole image');
 

@@ -25,6 +25,8 @@ export interface HistogramOptions {
 	typeMin?: number;
 	nodataValue?: number;
 	typeMax?: number;
+	/** White of gamma mode where it is below `typeMax`. */
+	gammaMax?: number;
 	stats?: { min: number, max: number } | null;
 	lut?: Uint8Array | null;
 	sampleStep?: number;

@@ -62,8 +62,6 @@ export interface ImageSettings extends Partial<DisplaySettings> {
   cellsAutoOpenPanel?: 'auto' | 'always' | 'never';
   /** `tiffVisualizer.cells.cellIdCol`: other names for the cell id column of cell tables. */
   cellIdCols?: string[];
-  /** Experimental: read rectangles out of large tiled TIFFs. See viewport-tiles.ts. */
-  experimentalRegionDecode?: boolean;
   plyVisualizerInstalled?: boolean;
   /** The host can decode HEIC with a tool of its operating system (see system-decode.ts). */
   systemImageDecoder?: boolean;

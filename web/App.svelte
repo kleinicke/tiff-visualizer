@@ -33,6 +33,8 @@
       <button type="button" data-web-command="tiffVisualizer.resetAllSettings">Reset display settings…</button>
       <button type="button" data-web-action="theme">Light theme</button>
       <button type="button" data-web-action="loading-log">Loading log</button>
+      <a href="/guide.html" target="_blank" rel="noreferrer">Help</a>
+      <a href="https://f-kleinicke.de/" target="_blank" rel="noreferrer">About</a>
       <a href="https://github.com/kleinicke/tiff-visualizer" target="_blank" rel="noreferrer">Source and documentation</a>
     </div>
   </header>
@@ -109,12 +111,6 @@
     <span>Multiple files open as tabs</span>
   </div>
   <div class="web-toast-region" id="web-toast-region" aria-live="polite" aria-atomic="true"></div>
-  <nav class="web-legal-nav" aria-label="Legal and portfolio links">
-    <a href="/guide.html">Help</a>
-    <a href="https://f-kleinicke.de/">About</a>
-    <a href="https://f-kleinicke.de/impressum.html">Impressum</a>
-    <a href="https://f-kleinicke.de/datenschutz.html">Datenschutz</a>
-  </nav>
 
   <section class="web-compare" id="web-compare" aria-label="Side-by-side comparison" hidden>
     <header class="web-compare-bar">
