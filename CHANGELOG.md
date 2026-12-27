@@ -92,6 +92,7 @@
 - Open more NIfTI files: compressed with `bgzip`, complex voxels, and CIFTI-2 matrices, which used to show a single pixel. Scaled values match nibabel exactly, compressed volumes open about 30% faster, and the Metadata panel shows voxel size, axis directions, time step, intent and description.
 - Open more NumPy files: structured arrays one field at a time, dates and durations, `scipy.sparse` archives as their matrix, `(H, W, C)` arrays with any number of channels, stacks above 4 GB, and small but very long arrays such as point lists. Compressed archives open about 40% faster and Fortran-order arrays three times faster.
 - List every member of an NPZ archive in the Metadata panel, with the reason when one cannot be shown.
+- Adjust the range of inverted X-rays (`MONOCHROME1`) and WhiteIsZero TIFFs without copying and uploading the image again at every step.
 - Browse enhanced multi-frame DICOM by slice position, time, b-value or echo instead of by stored frame, and pick the segments of a segmentation by name.
 - Measure in millimetres in enhanced DICOM, ultrasound and scanned film, and leave the padding around a CT out of the automatic range.
 - Open more DICOM files: frames split into fragments without an offset table, the complete frames of a file that ends early, files without a preamble, and deflated, uncompressed-in-items and progressive JPEG frames. Files that hold no image, such as reports or PDFs, say what they are.

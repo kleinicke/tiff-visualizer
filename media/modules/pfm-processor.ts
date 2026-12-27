@@ -9,7 +9,7 @@ import { decodeNativePfmFast } from './fast-raw-decoders.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
-import { mirrorWhiteIsZero } from './white-is-zero.js';
+import { mirrorDisplay, mirrorSamples } from './white-is-zero.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
@@ -161,16 +161,14 @@ export class PfmProcessor {
             }
         }
 
-        // A display-only inversion (DICOM MONOCHROME1) paints a mirrored copy,
+        // A display-only inversion (DICOM MONOCHROME1) paints mirrored samples,
         // so the picker, statistics and measurements keep the stored values.
         const mirror = this._displayMirror(typeMin, typeMax);
         if (mirror) {
-            const mirrored = mirrorWhiteIsZero({
-                data, channels, isFloat: mirror.isFloat, pivot: mirror.pivot,
-                settings, stats: stats ?? null, nodata: undefined,
-            });
-            data = mirrored.data;
+            const mirrored = mirrorDisplay({ ...mirror, settings, stats: stats ?? null });
             settings = mirrored.settings;
+            // The shader mirrors one channel only.
+            if (channels !== 1) { data = mirrorSamples(data, channels, mirror.pivot); }
             stats = mirrored.stats ?? undefined;
         }
         // A render-time histogram would count the mirrored values.
@@ -200,6 +198,7 @@ export class PfmProcessor {
                 alphaMax,
                 settings,
                 nanColor,
+                mirrorPivot: channels === 1 ? mirror?.pivot : undefined,
                 channels
             });
             if (rendered) {
@@ -207,6 +206,8 @@ export class PfmProcessor {
                 return renderOptions.placeholderImageData || new ImageData(1, 1);
             }
         }
+
+        if (mirror && channels === 1) { data = mirrorSamples(data, channels, mirror.pivot); }
 
         // Use centralized ImageRenderer
         const options: { nanColor: { r: number, g: number, b: number }, collectHistogram: boolean, typeMin: number, typeMax: number, extraSamplesAreAlpha?: boolean, renderHistogramResult?: any } = {
