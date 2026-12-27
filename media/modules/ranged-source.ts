@@ -98,12 +98,22 @@ export class RangedFile {
 		return new RangedFile('', buffer.byteLength, source as unknown as RangeSource);
 	}
 
+	/** Bytes put together from several files (las-x-project.ts). */
+	static ofSource(src: string, source: RangeSource): RangedFile {
+		return new RangedFile(src, source.size, source);
+	}
+
+	/** The first byte, where `open` has read it. */
+	firstByte?: number;
+
 	/** Open `src` for ranged reads, or null when its host answers none. */
 	static async open(src: string, signal?: AbortSignal): Promise<RangedFile | null> {
 		try {
 			const { bytes, total } = await readRange(src, 0, 1, signal);
 			if (!(total > 0) || bytes.length !== 1) { return null; }
-			return new RangedFile(src, total);
+			const file = new RangedFile(src, total);
+			file.firstByte = bytes[0];
+			return file;
 		} catch (error) {
 			if (signal?.aborted) { throw error; }
 			return null;

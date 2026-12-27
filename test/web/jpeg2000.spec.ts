@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
 import { automation, captureViewerMessages, openInViewer } from './viewer-automation';
 
@@ -37,7 +37,18 @@ test('a JPEG 2000 that is cut short opens with a notice', async ({ page }) => {
 });
 
 /** The distinct opacities of the drawn picture. */
-async function alphas(page: import('@playwright/test').Page): Promise<number[]> {
+async function alphas(page: Page): Promise<number[]> {
+  return [...new Set((await drawn(page)).filter((_, i) => i % 4 === 3))].sort((a, b) => a - b);
+}
+
+/** The darkest and the brightest value drawn in any colour. */
+async function drawnRange(page: Page): Promise<number[]> {
+  const colors = (await drawn(page)).filter((_, i) => i % 4 !== 3);
+  return [Math.min(...colors), Math.max(...colors)];
+}
+
+/** The RGBA bytes of the drawn picture. */
+async function drawn(page: Page): Promise<number[]> {
   const { png } = await automation(page, 'capture');
   return page.evaluate(async source => {
     const image = new Image();
@@ -47,10 +58,53 @@ async function alphas(page: import('@playwright/test').Page): Promise<number[]> 
     canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
     const context = canvas.getContext('2d')!;
     context.drawImage(image, 0, 0);
-    const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
-    return [...new Set(data.filter((_, i) => i % 4 === 3))].sort((a, b) => a - b);
+    return [...context.getImageData(0, 0, canvas.width, canvas.height).data];
   }, png);
 }
+
+// The ranges are those OpenJPEG decodes, over all colours.
+for (const [file, range] of [['icc_srgb.jp2', [2, 249]], ['palette.jp2', [1, 243]], ['pil_YCbCr.jp2', [1, 247]]] as const) {
+  test(`8-bit colour JPEG 2000 opens with its stored colours: ${file}`, async ({ page }) => {
+    await captureViewerMessages(page);
+    await openInViewer(page, FILES + file);
+    const [darkest, brightest] = await drawnRange(page);
+    // One level for the rounding of lossy files.
+    expect(Math.abs(darkest - range[0])).toBeLessThanOrEqual(1);
+    expect(Math.abs(brightest - range[1])).toBeLessThanOrEqual(1);
+  });
+}
+
+test('gray and deep JPEG 2000 opens on its own range', async ({ page }) => {
+  await captureViewerMessages(page);
+  // 8-bit gray, 12-bit signed, colours of 8, 12 and 5 bits.
+  for (const file of ['ht_lossy_g_0.01.j2k', 'signed_12.jp2', 'mixed_prec.jp2']) {
+    await openInViewer(page, FILES + file);
+    expect(await drawnRange(page), file).toEqual([0, 255]);
+  }
+});
+
+test('a large 8-bit colour JPEG 2000 opens with its stored colours too, one with bands does not', async ({ page }) => {
+  await captureViewerMessages(page);
+  await page.addInitScript(() => {
+    (globalThis as any).__tiffVisualizerJp2SceneMinPixels = 1000;
+    window.addEventListener('__testViewerMessage', event => {
+      const { type, value } = (event as CustomEvent).detail;
+      if (type === 'formatInfo') { (globalThis as any).__formatType = value.formatType; }
+    });
+  });
+  const formatType = () => page.evaluate(() => (globalThis as any).__formatType);
+  await openInViewer(page, 'test-samples/standalone_rgb8.jp2');
+  await expect(page.locator('.pyramid-scene')).toHaveCount(1);
+  expect(await formatType()).toBe('jp2-color');
+  await openInViewer(page, 'test-samples/standalone_gray8.jp2');
+  await expect(page.locator('.pyramid-scene')).toHaveCount(1);
+  expect(await formatType()).toBe('jp2');
+  // Bands, of which the first three are not known to be colours.
+  for (const file of ['comps4_noalpha.jp2', 'comps5.jp2']) {
+    await openInViewer(page, FILES + file);
+    expect(await formatType(), file).toBe('jp2');
+  }
+});
 
 test('a large JPEG 2000 opens reduced and measures the stored samples', async ({ page }) => {
   await captureViewerMessages(page);

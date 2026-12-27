@@ -43,6 +43,8 @@ export interface IImagePreviewManager {
 	getGammaConfig(): any;
 	getBrightnessConfig(): any;
 	setTempNormalization(min: number, max: number): void;
+	setDisplayRange(min: number, max: number, final: boolean): void;
+	resetDisplayRange(mode?: 'auto' | 'gamma'): void;
 	setAutoNormalize(enabled: boolean): void;
 	setGammaMode(enabled: boolean): void;
 	setTempGamma(gammaIn: number, gammaOut: number): void;
@@ -103,4 +105,5 @@ export interface IImagePreview extends IViewerCommandTarget {
 	toggleCells(): void;
 	toggleScaleBar(): void;
 	toggleColorBar(): void;
+	toggleOrientationLetters(): void;
 }

@@ -41,6 +41,7 @@ pub(crate) mod fits_hcompress;
 pub(crate) mod fits_tiles;
 #[cfg(feature = "hdr")]
 pub(crate) mod hdr;
+mod patient_sides;
 // Needed by both the TIFF strip decoders and the microscopy formats, with no
 // feature implying both; ungated so there is exactly one implementation.
 #[cfg(feature = "netcdf")]

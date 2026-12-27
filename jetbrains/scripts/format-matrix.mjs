@@ -36,7 +36,7 @@ const classes = mkdtempSync(path.join(os.tmpdir(), 'jetbrains-format-matrix-'));
 const sources = ['ViewerServer', 'ViewerFormats', 'ViewerSessionState']
 	.map(name => path.join(root, 'src/main/java/de/kleinicke/visualizer', `${name}.java`));
 run(bin('javac'), ['-encoding', 'UTF-8', '--release', '21', '-d', classes, ...sources]);
-const classpath = [classes, path.join(root, 'build/viewer-resources')].join(path.delimiter);
+const classpath = [classes, path.join(root, 'build/viewer-resources'), path.join(root, 'src/main/resources')].join(path.delimiter);
 
 const goldens = JSON.parse(readFileSync(GOLDEN_PATH, 'utf8'));
 const filter = process.env.FORMAT_FILTER;
@@ -95,7 +95,7 @@ try {
 		const page = await browser.newPage({ viewport: { width: 856, height: 900 } });
 		const problems = [];
 		page.on('pageerror', error => problems.push(`pageerror: ${error.message}`));
-		page.on('response', response => { if (response.status() >= 400) problems.push(`${response.status()} ${response.url()}`); });
+		page.on('response', response => { if (response.status() >= 400 && !response.url().endsWith('/Lost.lof')) problems.push(`${response.status()} ${response.url()}`); });
 		try {
 			await page.addInitScript(captureViewerMessages);
 			await page.goto(host.url);
