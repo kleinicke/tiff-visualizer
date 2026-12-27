@@ -167,6 +167,7 @@ Each format starts from defaults that suit it:
   with signed or 16-bit and wider integers, NumPy, FITS,
   DICOM, NetCDF, microscopy formats, JPEG 2000, JPEG XR and float JPEG XL. These
   open on the image's own minimum and maximum.
+  A DICOM that stores a display window opens with that window instead.
 
 After that, your changes stick for every image in the window until you run
 **Reset All Settings to Defaults**.

@@ -4546,6 +4546,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				}
 				break;
 
+			case 'setAutoRange': {
+				const processor = activeProcessor();
+				if (!processor?.setAutoRange) { break; }
+				processor.setAutoRange(String(message.label || ''));
+				await updateImageWithNewSettings();
+				updateColorBar();
+				if (histogramOverlay.isVisible) { updateHistogramData(); }
+				break;
+			}
+
 			case 'updateLoadStartTime':
 				extensionLoadStartTime = message.timestamp;
 				break;
@@ -4655,11 +4665,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				// The step started here, not at the host's original open: time it from
 				// switchToNewImage instead of reporting the time since the file opened.
 				extensionLoadStartTime = 0;
-				switchToNewImage(message.uri, message.resourceUri, {
-					formatHint: message.formatHint,
-					pageIndex: message.pageIndex,
-					frameIndex: message.frameIndex,
-				});
+				{
+					const step = () => switchToNewImage(message.uri, message.resourceUri, {
+						formatHint: message.formatHint,
+						pageIndex: message.pageIndex,
+						frameIndex: message.frameIndex,
+					});
+					if (dicomProcessor.keepRangeChoice) { dicomProcessor.keepRangeChoice(step); } else { step(); }
+				}
 				break;
 
 			case 'toggleHistogram':

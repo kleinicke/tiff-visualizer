@@ -23,6 +23,7 @@ import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfFrame
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
 import { isNpyStack, NPZ_END_BYTES, NPZ_RANGE_MIN_BYTES, npzOpensInRanges } from '../../media/modules/npy-header';
 import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, DICOM_RANGE_MIN_BYTES, readsInRanges, TIFF_RANGE_MIN_BYTES, tiffReadsInRanges } from '../../media/modules/ranged-datasets';
+import { autoRanges, type AutoRange } from '../../media/modules/auto-ranges';
 import { isRawVolume, opensUnwrapped, processorModulesFor, resolveFormat, unwrappedPath, volumeFormatOf, type DecoderKind } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
 import { canPushSource, readLocalEnd, readLocalPrefix, withLocalFile, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
@@ -277,7 +278,11 @@ export class ImagePreview extends MediaPreview {
 
 		// Single unified settings update handler
 		const updateSettings = (reason: string) => {
-			// Get current settings from both managers
+			// Get current settings from both managers. A visible preview of another
+			// format than the active one keeps its own format's display settings.
+			const display = this._currentFormat
+				? this._manager.appStateManager.getSettingsForFormat(this._currentFormat)
+				: this._manager.appStateManager.imageSettings;
 			// Update status bar entries
 			this._gammaStatusBarEntry.updateGamma(this._manager.appStateManager.imageSettings.gamma.in, this._manager.appStateManager.imageSettings.gamma.out);
 			this._brightnessStatusBarEntry.updateBrightness(this._manager.appStateManager.imageSettings.brightness.offset);
@@ -286,12 +291,12 @@ export class ImagePreview extends MediaPreview {
 
 			// Create full settings object
 			const webviewSettings = {
-				normalization: this._manager.appStateManager.imageSettings.normalization,
-				gamma: this._manager.appStateManager.imageSettings.gamma,
-				brightness: this._manager.appStateManager.imageSettings.brightness,
-				rgbAs24BitGrayscale: this._manager.appStateManager.imageSettings.rgbAs24BitGrayscale,
-				scale24BitFactor: this._manager.appStateManager.imageSettings.scale24BitFactor,
-				normalizedFloatMode: this._manager.appStateManager.imageSettings.normalizedFloatMode,
+				normalization: display.normalization,
+				gamma: display.gamma,
+				brightness: display.brightness,
+				rgbAs24BitGrayscale: display.rgbAs24BitGrayscale,
+				scale24BitFactor: display.scale24BitFactor,
+				normalizedFloatMode: display.normalizedFloatMode,
 				colorPickerShowModified: this._manager.settingsManager.getColorPickerShowModified(),
 				nanColor: this._manager.settingsManager.getNanColor(),
 				showScaleBar: this._manager.settingsManager.getShowScaleBar(),
@@ -565,6 +570,22 @@ export class ImagePreview extends MediaPreview {
 
 	public setCurrentFormat(format: import('./appStateManager').ImageFormatType): void {
 		this._currentFormat = format;
+	}
+
+	/** What the viewer reported about the shown image (its `formatInfo`). */
+	private _imageDescription: Record<string, unknown> | undefined;
+
+	public setImageDescription(info: Record<string, unknown> | undefined): void {
+		this._imageDescription = info;
+	}
+
+	/** The ranges Auto mode can use for the shown image, the default first; empty when only its minimum and maximum. */
+	public getAutoRanges(): AutoRange[] {
+		return autoRanges(this._imageDescription);
+	}
+
+	public setAutoRange(label: string): void {
+		this.postViewerMessage({ type: 'setAutoRange', label });
 	}
 
 	public getCurrentFormat(): import('./appStateManager').ImageFormatType | undefined {

@@ -486,6 +486,10 @@ exactly carry no second copy.
   by body weight), as do the statistics of a selected ROI. The stored values stay
   as they are. The metadata panel shows the factor and what it was computed
   from, or what the file leaves out, which is common in anonymised files.
+  A greyscale image opens with the first window the file stores, as medical
+  viewers do. Click the range in the status bar to choose another stored window
+  or the full range; the choice stays while you step through the series and
+  ends with it. Files without a window open on their minimum and maximum.
   Pixel Padding stays readable but does not count in the automatic range,
   the histogram or measurements. Measurements take their scale from Pixel
   Spacing, the 2D regions of an ultrasound image, or the detector or film
