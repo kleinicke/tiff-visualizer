@@ -219,7 +219,7 @@ const FORMAT_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
 	nii: ['nii'], nc4: ['nc', 'nc4', 'cdf'],
 	jp2: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc', 'jph', 'jhc'], fits: ['fits', 'fit', 'fts', 'fz', 'ftz', 'fits.gz', 'fit.gz', 'fts.gz'],
 	dicom: ['dcm', 'dicom'], netcdf: ['nc', 'nc4', 'cdf'], czi: ['czi'], nd2: ['nd2'],
-	rgb: ['rgb', 'rgba', 'sgi', 'bw'], lif: ['lif'], ora: ['ora'], kra: ['kra'], psd: ['psd'], psb: ['psb'], xcf: ['xcf'],
+	rgb: ['rgb', 'rgba', 'sgi', 'bw'], lif: ['lif'], ora: ['ora'], kra: ['kra', 'krz'], psd: ['psd'], psb: ['psb'], xcf: ['xcf'],
 };
 
 export function filenameForDetectedFormat(name: string, format: DetectedImageFormat): string {

@@ -74,6 +74,10 @@ export interface IImagePreview extends IViewerCommandTarget {
 	exportLayerDocument(format: LayerExportFormat, colorBar?: boolean): Promise<LayerExportResult | undefined>;
 	startComparison(peerUri: vscode.Uri): void;
 	updateStatusBar(): void;
+	/** The range Auto mode draws this image over; undefined until its statistics are known. */
+	readonly imageRange: { min: number; max: number } | undefined;
+	/** Resolves with the range once Auto mode has measured it, or undefined when that takes too long. */
+	measuredImageRange(): Promise<{ min: number; max: number } | undefined>;
 	readonly imageCollection: readonly vscode.Uri[];
 	getCurrentImage(): vscode.Uri;
 	addToImageCollection(uri: vscode.Uri): Promise<boolean>;

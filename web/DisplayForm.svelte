@@ -1,8 +1,13 @@
 <script lang="ts">
-  let { kind, settings, zoom, isSingleChannelInteger, submit, step = () => {} }: {
+  let { kind, settings, zoom, isSingleChannelInteger, imageRange = null, canCenterOnZero = false, submit, step = () => {} }: {
     kind: 'normalization' | 'gamma' | 'exposure' | 'zoom';
     settings: { normalization: { autoNormalize: boolean; gammaMode: boolean; min: number; max: number }; gamma: { in: number; out: number }; brightness: { offset: number }; normalizedFloatMode: boolean };
-    zoom: number | 'fit'; isSingleChannelInteger: boolean; submit: (event: SubmitEvent) => void;
+    zoom: number | 'fit'; isSingleChannelInteger: boolean;
+    /** The image's own minimum and maximum, where a manual range can start from them. */
+    imageRange?: { min: number; max: number } | null;
+    /** Offer a range with zero in the middle; for images that hold negative values. */
+    canCenterOnZero?: boolean;
+    submit: (event: SubmitEvent) => void;
     /** Zoom one step in or out; the popover stays open for the next press. */
     step?: (direction: 'zoomIn' | 'zoomOut') => void;
   } = $props();
@@ -12,7 +17,13 @@
   // The form is mounted anew each time its popover opens, so this starts from
   // the current settings. Typing a range selects Manual: in the other modes the
   // two fields are not used, and the entry would be dropped without a word.
-  let mode = $state(currentMode());
+  let mode = $state<'auto' | 'gamma' | 'manual' | 'centered'>(currentMode());
+  // In auto mode the image is drawn over its own range, so a manual one starts there.
+  function shownRange(): { min: number; max: number } {
+    return settings.normalization.autoNormalize && imageRange ? imageRange : settings.normalization;
+  }
+  let minimum = $state<number | null>(shownRange().min);
+  let maximum = $state<number | null>(shownRange().max);
 </script>
 <form class="web-control-form" onsubmit={submit}>
   {#if kind === 'normalization'}
@@ -20,9 +31,10 @@
       <label class="web-radio"><input type="radio" name="mode" value="auto" bind:group={mode}><span>Auto-normalize to the image minimum and maximum</span></label>
       <label class="web-radio"><input type="radio" name="mode" value="gamma" bind:group={mode}><span>Gamma and exposure mode using the complete sample range</span></label>
       <label class="web-radio"><input type="radio" name="mode" value="manual" bind:group={mode}><span>Manual display range</span></label>
+      {#if canCenterOnZero}<label class="web-radio"><input type="radio" name="mode" value="centered" bind:group={mode}><span>Range centered on zero, for differences and other signed data</span></label>{/if}
     </fieldset>
-    <label>Minimum <input name="minimum" type="number" step="any" value={settings.normalization.min} oninput={() => mode = 'manual'}></label>
-    <label>Maximum <input name="maximum" type="number" step="any" value={settings.normalization.max} oninput={() => mode = 'manual'}></label>
+    <label>Minimum <input name="minimum" type="number" step="any" bind:value={minimum} oninput={() => mode = 'manual'}></label>
+    <label>Maximum <input name="maximum" type="number" step="any" bind:value={maximum} oninput={() => mode = 'manual'}></label>
     {#if isSingleChannelInteger}<label class="web-radio"><input name="normalizedFloat" type="checkbox" checked={settings.normalizedFloatMode}><span>Show unsigned integer values normalized to 0–1</span></label>{/if}
     <p class="web-control-note">Raw pixel values are preserved. These settings only change how the image is displayed.</p>
   {:else if kind === 'gamma'}
