@@ -61,6 +61,8 @@ exports.run = async () => {
 				}
 			}
 			const region = await automate(uri, 'region', { x: 0, y: 0, width: inspect.width, height: inspect.height });
+			// The goldens carry the original name; a disguised file reports its own.
+			for (const row of region.rows) { if (row.fileName === path.basename(location)) { row.fileName = path.basename(file); } }
 			// Take captures until two in a row agree, as the website matrix does.
 			let summary = blockMeans((await automate(uri, 'capture')).png);
 			for (let attempt = 0; attempt < 5; attempt++) {
