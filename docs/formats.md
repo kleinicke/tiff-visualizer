@@ -372,6 +372,11 @@ stack, and `(N, H, W, 3/4)` as an RGB/RGBA batch. A trailing dimension of 1, 3 o
 dimension instead. Choose **Channels first** for `(C, H, W)` or `(N, C, H, W)`, and
 **Channels last, one at a time** for any other number of trailing channels, such
 as `(H, W, 2)` flow fields or feature maps: a slider steps through them.
+The **Channels** dropdown shows all of them together instead: the index of the
+largest (argmax), the largest value, the mean, the norm, or the first 64 side by
+side, with their stored values or each scaled to 0..1. Two channels can also be
+shown as optical flow: colors as in the Middlebury benchmark, magnitude, or angle.
+It works for the slices of a stack, too, up to 256 MB.
 Axis numbers refer to the original NumPy shape and slice indices start at zero.
 
 C-order and Fortran-order arrays, little/big-endian samples, and NPY versions

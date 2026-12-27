@@ -5,6 +5,7 @@ use super::json_value::{self, to_json_string, JsonValue as J};
 use super::npy::{numeric_info_from_dtype, read_npy_exact, read_npy_samples};
 use super::npy_header::{date_unit, Field, Header};
 use super::npy_sparse::{Layout as SparseLayout, Sparse};
+use super::numpy_combine::{combine, views, CombinedSamples};
 use super::scientific_common::{SparseFile, NEED_RANGE_MARKER};
 use crate::{DecodeError, DecodedArray};
 use std::borrow::Cow;
@@ -46,6 +47,9 @@ fn number(value: usize) -> J {
 fn field(key: &str, value: J) -> (String, J) {
     (key.to_string(), value)
 }
+/// Views that need every channel at once are offered up to this many bytes.
+const COMBINED_MAX: usize = 256 << 20;
+
 fn index(options: &J, name: &str, size: usize, default: usize) -> usize {
     options
         .get("indices")
@@ -479,9 +483,29 @@ impl NumpyDataset {
         let Layout {
             x: x_axis,
             y: y_axis,
-            channel: channel_axis,
+            channel: color_axis,
             ..
         } = layouts[layout];
+        let complex_part = complex_part_bytes(&element.dtype);
+        // The axis whose planes the first slider steps through, and the views
+        // that show all of them together.
+        let feature_axis = (0..ndim)
+            .rev()
+            .find(|&axis| Some(axis) != x_axis && Some(axis) != y_axis)
+            .filter(|_| color_axis.is_none() && complex_part.is_none())
+            .filter(|_| date_unit(&element.dtype).is_none());
+        let combined_views = feature_axis
+            .filter(|&axis| {
+                [Some(axis), x_axis, y_axis]
+                    .iter()
+                    .flatten()
+                    .try_fold(element.size, |size, &a| size.checked_mul(shape[a]))
+                    .is_some_and(|size| size <= COMBINED_MAX)
+            })
+            .map_or_else(Vec::new, |axis| views(shape[axis]));
+        let view = index(&options, "Channels", combined_views.len() + 1, 0);
+        let combined = view.checked_sub(1).map(|i| combined_views[i].0);
+        let channel_axis = combined.map_or(color_axis, |_| feature_axis);
         let extent = |axis: Option<usize>| axis.map_or(1, |a| shape[a]);
         let (width, height, channels) = (extent(x_axis), extent(y_axis), extent(channel_axis));
         let mut coordinates = vec![0; ndim];
@@ -548,10 +572,20 @@ impl NumpyDataset {
             selectors.push(selector(&name, shape[axis], *coordinate, None));
             indices.push(field(&name, number(*coordinate)));
         }
+        // Last, so that the sliders keep their keyboard shortcuts.
+        if !combined_views.is_empty() {
+            let labels = std::iter::once("One at a time").chain(combined_views.iter().map(|v| v.1));
+            indices.push(field("Channels", number(view)));
+            selectors.push(selector(
+                "Channels",
+                combined_views.len() + 1,
+                view,
+                Some(labels.map(string).collect()),
+            ));
+        }
         // A complex array shows one real-valued view of each sample at a time;
         // the selector names which, so the plane is never mistaken for the
         // stored values.
-        let complex_part = complex_part_bytes(&element.dtype);
         let component = if complex_part.is_some() {
             let component = index(&options, "Component", COMPLEX_COMPONENTS.len(), 0);
             selectors.push(selector(
@@ -587,13 +621,19 @@ impl NumpyDataset {
         // fresh layout for the new member. Slice coordinates are independent:
         // preserve matching axes and let index() clamp to the new extent.
         // Layout changes likewise retain any axes that remain navigable.
-        let mut resets = vec![field(
-            "Array",
-            J::Arr(vec![string("Layout"), string("Field")]),
-        )];
+        let mut resets = vec![
+            field(
+                "Array",
+                J::Arr(vec![string("Layout"), string("Field"), string("Channels")]),
+            ),
+            field("Layout", J::Arr(vec![string("Channels")])),
+        ];
         // Fields with dimensions of their own have different layouts, too.
         if header.fields.iter().any(|f| f.shape != element.shape) {
-            resets.push(field("Field", J::Arr(vec![string("Layout")])));
+            resets.push(field(
+                "Field",
+                J::Arr(vec![string("Layout"), string("Channels")]),
+            ));
         }
         let mut metadata = vec![
             field("selectorResets", J::Obj(resets)),
@@ -743,7 +783,51 @@ impl NumpyDataset {
             non_finite_count: 0.0,
             valid_count: 0.0,
         };
-        if native_u8 {
+        if let Some(view) = combined {
+            let mut values = read_npy_exact(&samples, 0, count, dtype)?;
+            if values.is_empty() {
+                let rounded = read_npy_samples(&samples, 0, count, dtype)?;
+                values = rounded.into_iter().map(f64::from).collect();
+            }
+            let picture = combine(view, &values, [height, width, channels]);
+            result.width =
+                u32::try_from(picture.width).map_err(|_| error("NPY width too large"))?;
+            result.height =
+                u32::try_from(picture.height).map_err(|_| error("NPY height too large"))?;
+            result.channels = 1;
+            let shown = match picture.samples {
+                CombinedSamples::Float(values) => {
+                    result.data_f32 = values.iter().map(|v| *v as f32).collect();
+                    if matches!(
+                        numeric_dtype.trim_start_matches(['<', '>', '=']),
+                        "f2" | "f4"
+                    ) {
+                        "<f4"
+                    } else {
+                        result.data_exact = crate::exact_if_rounded(values, &result.data_f32);
+                        "<f8"
+                    }
+                }
+                CombinedSamples::Index(values) => {
+                    result.sample_kind = 2;
+                    result.data_u16 = values;
+                    "<u2"
+                }
+                CombinedSamples::Rgb(values) => {
+                    result.sample_kind = 1;
+                    result.channels = 3;
+                    result.data_u8 = values;
+                    "|u1"
+                }
+            };
+            let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) =
+                numeric_info_from_dtype(shown);
+            result.sample_format = sample_format;
+            result.bits_per_sample = bits_per_sample;
+            result.source_numeric_type = source_numeric_type;
+            result.type_min = type_min;
+            result.type_max = type_max;
+        } else if native_u8 {
             result.sample_kind = 1;
             result.data_u8 = samples.into_owned();
         } else if native_u16 {
@@ -1270,6 +1354,35 @@ mod tests {
             .unwrap();
         assert_eq!((channel.width, channel.height, channel.channels), (3, 2, 1));
         assert_eq!(channel.data_u8, vec![4, 9, 14, 19, 24, 29]);
+    }
+
+    #[test]
+    fn channels_can_be_shown_together() {
+        // Two channels of 2 x 2 pixels, in both memory layouts.
+        let (u, v) = ([3f32, 0.0, -1.0, 0.0], [4f32, 2.0, 0.0, 0.0]);
+        let first: Vec<u8> = u.iter().chain(&v).flat_map(|x| x.to_le_bytes()).collect();
+        let last: Vec<u8> = (0..4)
+            .flat_map(|i| [u[i].to_le_bytes(), v[i].to_le_bytes()].concat())
+            .collect();
+        for (file, layout) in [
+            (npy("<f4", "(2, 2, 2)", &first), 0),
+            (npy("<f4", "(2, 2, 2)", &last), 1),
+        ] {
+            let view = |choice: usize| {
+                let options = format!(r#"{{"indices":{{"Layout":{layout},"Channels":{choice}}}}}"#);
+                open(&file, &options).unwrap()
+            };
+            assert_eq!(view(0).data_f32, u);
+            let colors = view(1);
+            assert_eq!((colors.channels, colors.width, colors.height), (3, 2, 2));
+            assert_eq!(colors.data_u8[9..], [255, 255, 255]);
+            assert_eq!(view(2).data_f32, [5.0, 2.0, 1.0, 0.0]);
+            assert_eq!(view(3).data_f32[2], std::f32::consts::PI);
+            assert_eq!(view(4).data_u16, [1, 1, 1, 0]);
+            let grid = view(8);
+            assert_eq!((grid.width, grid.height), (4, 2));
+            assert_eq!(grid.data_f32, [3.0, 0.0, 4.0, 2.0, -1.0, 0.0, 0.0, 0.0]);
+        }
     }
 
     #[test]
