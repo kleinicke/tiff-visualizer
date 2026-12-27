@@ -42,6 +42,7 @@ async function main() {
 				blendMode: rand() < 0.5 ? 'normal' : pick(modes), clipped: i > 0 && rand() < 0.2,
 				offsetX: Math.floor(rand() * width) - Math.floor(width / 3), offsetY: Math.floor(rand() * height) - Math.floor(height / 3),
 				isFloat: false, typeMax: 255,
+				compositing: rand() < 0.2 ? { linearMix: true, unclamped: true, keepsAlpha: rand() < 0.5 } : undefined,
 			};
 			if (kind === 'group') {
 				layers.push({ ...base, width, height, channels: 4 });

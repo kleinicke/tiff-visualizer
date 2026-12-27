@@ -3,8 +3,8 @@
 import type { ImageSettings } from './settings-manager.js';
 import {
 	DOCUMENT_MODE_NUMBERS,
-	compositeRegion, resolvePassThroughGroups,
-	type Layer, type LayerAdjustment,
+	blendsUnclamped, compositeRegion, compositingFlags, resolvePassThroughGroups, shownValue,
+	type Layer, type LayerAdjustment, type LayerCompositing,
 } from './layer-compositor.js';
 import { LABEL_COLORMAP } from './colormap-choices.js';
 import { getColormapLut, labelColorIndex } from './colormaps.js';
@@ -73,8 +73,8 @@ const BLEND_MODES = new Map([
 	// Not a layer's mode: how a `mixesBackdrop` group returns to the stack.
 	['mix', 35],
 ]);
-/** The modes in this range are compiled into a pipeline of their own: their branches would slow every other blend down. */
-const FIRST_COSTLY_MODE = 17, LAST_COSTLY_MODE = 34;
+/** The modes from this one on, but for "mix", and GIMP's compositing are compiled into a pipeline of their own: their branches would slow every other blend down. */
+const FIRST_COSTLY_MODE = 17, MIX_MODE = 35;
 const ADJUSTMENTS = new Set([
 	'levels', 'curves', 'hue/saturation', 'brightness/contrast', 'exposure',
 	'invert', 'channel mixer', 'color balance', 'black & white', 'threshold',
@@ -302,7 +302,7 @@ export class WebGPULayerCompositor {
 		try {
 			const initializationStarted = performance.now();
 			await this.ensureDevice();
-			const usesFloat =
+			const usesFloat = layers.some(blendsUnclamped) ||
 				layers.some(layer => ['add', 'subtract', 'raw-difference', 'raw-multiply', 'divide', 'min', 'max', 'average'].includes(layer.blendMode || '')) ||
 				layers.some(layer => layer.data && (
 					!(layer.data instanceof Uint8Array || layer.data instanceof Uint8ClampedArray) ||
@@ -613,7 +613,7 @@ export class WebGPULayerCompositor {
 	}
 
 	private async ensureAllModes(layers: Layer[], format: string): Promise<void> {
-		if (this.allModesPipelines.has(format) || !layers.some(layer => (BLEND_MODES.get(layer.blendMode || 'normal') ?? 0) >= FIRST_COSTLY_MODE)) { return; }
+		if (this.allModesPipelines.has(format) || !layers.some(layer => !!compositingFlags(layer.compositing) || (BLEND_MODES.get(layer.blendMode || 'normal') ?? 0) >= FIRST_COSTLY_MODE)) { return; }
 		const generation = this.generation;
 		const [pipeline] = await this.createPipelines(BLEND_SHADER, 'blend', [format], { allModes: 1 });
 		if (generation !== this.generation) { throw new DOMException('Compositor initialization was reset', 'AbortError'); }
@@ -817,7 +817,7 @@ export class WebGPULayerCompositor {
 				const destination = previous === first ? second : first;
 				this.drawSurface(
 					encoder, buffers, this.surfaces[isolated], previous, destination,
-					width, height, base.opacity ?? 1, base.blendMode || 'normal', typeMax,
+					width, height, base.opacity ?? 1, base.blendMode || 'normal', typeMax, undefined, 1, base.compositing,
 				);
 				previous = destination;
 			} else {
@@ -858,7 +858,7 @@ export class WebGPULayerCompositor {
 		const destination = previous === first ? second : first;
 		this.drawSurface(
 			encoder, buffers, this.surfaces[isolated], previous, destination, width, height,
-			base.opacity ?? 1, base.blendMode || 'normal', typeMax, base, scale,
+			base.opacity ?? 1, base.blendMode || 'normal', typeMax, base, scale, base.compositing,
 		);
 		return destination;
 	}
@@ -896,6 +896,7 @@ export class WebGPULayerCompositor {
 			// texture is already RGBA; 1 = r32float (replicate red into rgb,
 			// alpha 1); 2 = rg32float (red into rgb, green into alpha).
 			source.shaderChannels,
+			options.blendMode ? 0 : compositingFlags(layer.compositing),
 		]);
 		this.runBlend(
 			encoder, buffers, this.surfaces[previous], source.texture,
@@ -907,7 +908,7 @@ export class WebGPULayerCompositor {
 	private drawSurface(
 		encoder: any, buffers: any[], source: any, previous: number, destination: number,
 		width: number, height: number, opacity: number, blendMode: string, typeMax: number,
-		maskOwner?: Layer, scale = 1,
+		maskOwner?: Layer, scale = 1, compositing?: LayerCompositing,
 	): void {
 		const mask = maskOwner?.rasterMask
 			? this.textureFor(
@@ -923,6 +924,7 @@ export class WebGPULayerCompositor {
 			Math.max(1, Math.round((maskOwner?.rasterMask?.height || 1) * scale)),
 			maskOwner?.rasterMask?.invert ? 1 : 0, 0,
 			BLEND_MODES.get(blendMode) || 0, Math.max(0, Math.min(1, opacity)), 0, 0, typeMax,
+			0, compositingFlags(compositing),
 		]);
 		this.runBlend(
 			encoder, buffers, this.surfaces[previous], source,
@@ -972,7 +974,7 @@ export class WebGPULayerCompositor {
 		destination: any, params: Float32Array,
 	): void {
 		const parameterBuffer = this.parameterBuffer(params, buffers);
-		const pipeline = params[17] >= FIRST_COSTLY_MODE && params[17] <= LAST_COSTLY_MODE ? this.allModesPipeline : this.blendPipeline;
+		const pipeline = params[23] > 0 || params[17] >= FIRST_COSTLY_MODE && params[17] !== MIX_MODE ? this.allModesPipeline : this.blendPipeline;
 		const bindGroup = this.device.createBindGroup({
 			layout: pipeline.getBindGroupLayout(0),
 			entries: [
@@ -1217,6 +1219,7 @@ export class WebGPULayerCompositor {
 			offsetY: layer.offsetY || 0,
 			opacity: layer.opacity ?? 1,
 			blendMode: layer.blendMode || 'normal',
+			compositing: compositingFlags(layer.compositing),
 			visible: layer.visible !== false,
 			clipped: !!layer.clipped,
 			mixesBackdrop: !!layer.mixesBackdrop,
@@ -1472,6 +1475,7 @@ export class WebGPULayerCompositor {
 	): Promise<void> {
 		await validation.buffer.mapAsync(MAP_MODE_READ);
 		const bytes = new Uint8Array(validation.buffer.getMappedRange());
+		const unclamped = layers.some(blendsUnclamped);
 		for (let index = 0; index < validation.coordinates.length; index++) {
 			const [x, y] = validation.coordinates[index];
 			const view = new DataView(bytes.buffer, bytes.byteOffset + index * 256, 8);
@@ -1486,7 +1490,7 @@ export class WebGPULayerCompositor {
 						: [exact.data[0] / maximum, exact.data[1] / maximum, exact.data[2] / maximum, exact.data[3] / maximum];
 			for (let channel = 0; channel < 4; channel++) {
 				const bothInvalid = !Number.isFinite(actual[channel]) && !Number.isFinite(expected[channel]);
-				if (!bothInvalid && Math.abs(actual[channel] - expected[channel]) > 0.006) {
+				if (!bothInvalid && Math.abs(shownValue(actual[channel], unclamped) - shownValue(expected[channel], unclamped)) > 0.006) {
 					validation.buffer.unmap(); validation.buffer.destroy();
 					throw new Error(`WebGPU parity mismatch at ${x},${y} channel ${channel}: ${actual[channel]} != ${expected[channel]}`);
 				}
@@ -1634,9 +1638,79 @@ fn invalid3(value: vec3f) -> bool {
 	let bits = bitcast<vec3u>(value) & vec3u(0x7f800000u);
 	return any(bits == vec3u(0x7f800000u));
 }
-${DOCUMENT_COLOR_SHADER}// One channel of the modes that divide or work by halves: blendUnitValue in layer-compositor.ts.
-fn blendUnit(b: f32, s: f32, mode: i32) -> f32 {
+${DOCUMENT_COLOR_SHADER}// GIMP's division: nothing stays nothing, and no result is infinite.
+fn safeDivide(a: f32, b: f32) -> f32 {
+	if (abs(a) <= 1e-6) { return 0.0; }
+	if (b == 0.0) { return sign(a) * 1e4; }
+	return clamp(a / b, -1e4, 1e4);
+}
+fn gimpLuminance(color: vec3f) -> f32 { return dot(color, vec3f(0.2224884, 0.71690369, 0.06060791)); }
+fn labCurve(v: vec3f) -> vec3f { return select((24389.0 / 27.0 * v + 16.0) / 116.0, pow(max(v, vec3f(0.0)), vec3f(1.0 / 3.0)), v > vec3f(216.0 / 24389.0)); }
+fn labCurveInverse(v: vec3f) -> vec3f { return select((116.0 * v - 16.0) * 27.0 / 24389.0, v * v * v, v > vec3f(6.0 / 29.0)); }
+fn linearToLab(c: vec3f) -> vec3f {
+	let f = labCurve(vec3f(dot(c, vec3f(0.4360747, 0.3850649, 0.1430804)) / 0.96422, dot(c, vec3f(0.2225045, 0.7168786, 0.0606169)), dot(c, vec3f(0.0139322, 0.0971045, 0.7141733)) / 0.82521));
+	return vec3f(116.0 * f.y - 16.0, 500.0 * (f.x - f.y), 200.0 * (f.y - f.z));
+}
+fn labToLinear(lab: vec3f) -> vec3f {
+	let fy = (lab.x + 16.0) / 116.0;
+	let xyz = labCurveInverse(vec3f(fy + lab.y / 500.0, fy, fy - lab.z / 200.0)) * vec3f(0.96422, 1.0, 0.82521);
+	return vec3f(dot(xyz, vec3f(3.1338561, -1.6168667, -0.4906146)), dot(xyz, vec3f(-0.9787684, 1.9161415, 0.033454)), dot(xyz, vec3f(0.0719453, -0.2289914, 1.4052427)));
+}
+// blendGimpColor in layer-compositor.ts.
+fn blendGimpColor(b: vec3f, s: vec3f, mode: i32, unclamped: bool) -> vec3f {
+	let bHigh = max(b.r, max(b.g, b.b)); let bLow = min(b.r, min(b.g, b.b));
+	let sHigh = max(s.r, max(s.g, s.b)); let sLow = min(s.r, min(s.g, s.b));
+	if (mode == 39) {
+		if (sHigh - sLow <= 1e-6) { return b; }
+		return (s - sHigh) * ((bHigh - bLow) / (sHigh - sLow)) + bHigh;
+	}
+	if (mode == 40) {
+		var saturation = 0.0;
+		if (sHigh > 0.0) { saturation = (sHigh - sLow) / sHigh; }
+		// GIMP 2.8 takes gray for red.
+		if (bHigh - bLow <= 1e-6) { return bHigh * select(vec3f(1.0, 1.0 - saturation, 1.0 - saturation), vec3f(1.0), unclamped); }
+		return (b - bHigh) * (saturation * bHigh / (bHigh - bLow)) + bHigh;
+	}
+	if (mode == 41) {
+		let bLight = (bHigh + bLow) / 2.0; let sLight = (sHigh + sLow) / 2.0;
+		if (sLight <= 1e-6 || 1.0 - sLight <= 1e-6) { return vec3f(bLight); }
+		return (s - sLight) * (min(bLight, 1.0 - bLight) / min(sLight, 1.0 - sLight)) + bLight;
+	}
+	if (mode == 42) { if (bHigh > 1e-6) { return b * (sHigh / bHigh); } return vec3f(sHigh); }
+	if (mode == 43) { return select(s, b, gimpLuminance(b) <= gimpLuminance(s)); }
+	if (mode == 44) { return select(s, b, gimpLuminance(b) >= gimpLuminance(s)); }
+	if (mode == 45) { return b * safeDivide(gimpLuminance(s), gimpLuminance(b)); }
+	let bLab = linearToLab(b); let sLab = linearToLab(s);
+	if (mode == 48) { return labToLinear(vec3f(bLab.x, sLab.yz)); }
+	if (mode == 49) { return labToLinear(vec3f(sLab.x, bLab.yz)); }
+	let bChroma = length(bLab.yz); let sChroma = length(sLab.yz);
+	if (mode == 46) { if (sChroma > 1e-3) { return labToLinear(vec3f(bLab.x, sLab.yz * (bChroma / sChroma))); } return b; }
+	if (bChroma > 1e-3) { return labToLinear(vec3f(bLab.x, bLab.yz * (sChroma / bChroma))); }
+	return b;
+}
+// One channel of the modes that divide or work by halves: blendUnitValue in layer-compositor.ts.
+fn blendUnit(b: f32, s: f32, mode: i32, unclamped: bool) -> f32 {
+	// blendUnclampedUnit in layer-compositor.ts.
+	if (unclamped) {
+		switch (mode) {
+			case 17: { return 1.0 - safeDivide(1.0 - b, s); }
+			case 18: { return b + s - 1.0; }
+			case 20: { return safeDivide(b, 1.0 - s); }
+			case 21: { return b + s; }
+			case 25: { if (s <= 0.5) { return max(0.0, 1.0 - safeDivide(1.0 - b, 2.0 * s)); } return min(1.0, safeDivide(b, 2.0 * (1.0 - s))); }
+			case 26: { return b + 2.0 * s - 1.0; }
+			case 28: { return select(1.0, 0.0, b + s < 1.0 - 1e-6); }
+			case 29: { return b - s; }
+			case 30: { return safeDivide(b, s); }
+			case 37: { return b - s + 0.5; }
+			case 38: { return b + s - 0.5; }
+			default: {}
+		}
+	}
 	switch (mode) {
+		case 36: { return (1.0 - b) * (b * s) + b * (1.0 - (1.0 - b) * (1.0 - s)); }
+		case 37: { return clamp(b - s + 128.0 / 255.0, 0.0, 1.0); }
+		case 38: { return clamp(b + s - 128.0 / 255.0, 0.0, 1.0); }
 		case 17: { if (b >= 1.0) { return 1.0; } if (s <= 0.0) { return 0.0; } return 1.0 - min(1.0, (1.0 - b) / s); }
 		case 18: { return max(0.0, b + s - 1.0); }
 		case 20: { if (b <= 0.0) { return 0.0; } if (s >= 1.0) { return 1.0; } return min(1.0, b / (1.0 - s)); }
@@ -1695,7 +1769,9 @@ fn blendValue(below: vec3f, source: vec3f, mode: i32) -> vec3f {
 		if (mode == 32) { return withLuminosity(withSaturation(below, saturationOf(source)), documentLuminosity(below)); }
 		if (mode == 33) { return withLuminosity(source, documentLuminosity(below)); }
 		if (mode == 34) { return withLuminosity(below, documentLuminosity(source)); }
-		return vec3f(blendUnit(below.r, source.r, mode), blendUnit(below.g, source.g, mode), blendUnit(below.b, source.b, mode));
+		let unclamped = (i32(p[23]) & 16) != 0;
+		if (mode >= 39) { return blendGimpColor(below, source, mode, unclamped); }
+		return vec3f(blendUnit(below.r, source.r, mode, unclamped), blendUnit(below.g, source.g, mode, unclamped), blendUnit(below.b, source.b, mode, unclamped));
 	}
 	return source;
 }
@@ -1710,6 +1786,8 @@ fn maskFactor(pixel: vec2i) -> f32 {
 	let factor = select(clamp(value, 0.0, 1.0), 0.0, invalidF(value));
 	return select(factor, 1.0 - factor, i32(p[15]) == 1);
 }
+fn toLight(v: vec3f) -> vec3f { return select(pow(max(v + 0.055, vec3f(0.0)) / 1.055, vec3f(2.4)), v / 12.92, v <= vec3f(0.04045)); }
+fn fromLight(v: vec3f) -> vec3f { return select(1.055 * pow(max(v, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055, v * 12.92, v <= vec3f(0.0031308)); }
 fn keepMask(value: f32, condition: i32) -> bool {
 	if (condition == 1) { return value > p[20]; }
 	if (condition == 2) { return value >= p[20]; }
@@ -1755,15 +1833,38 @@ fn keepMask(value: f32, condition: i32) -> bool {
 		let total = select(vec3f(0.0), below.rgb * kept, kept > 0.0) + select(vec3f(0.0), source.rgb * added, added > 0.0);
 		return vec4f(total / (kept + added), kept + added);
 	}
-	let sourceAlpha = clamp(source.a * p[18] * factor * clipAlpha, 0.0, 1.0);
+	var sourceAlpha = clamp(source.a * p[18] * factor * clipAlpha, 0.0, 1.0);
 	if (sourceAlpha <= 0.0) { return below; }
 	if (mode >= 8 && mode <= 15) {
 		if (below.a <= 0.0) { return vec4f(source.rgb, 1.0); }
 		return vec4f(mix(below.rgb, blendValue(below.rgb, source.rgb, mode), clamp(p[18] * factor * clipAlpha, 0.0, 1.0)), below.a);
 	}
-	let outputAlpha = sourceAlpha + below.a * (1.0 - sourceAlpha);
+	// p[23]: compositingFlags in layer-compositor.ts.
+	let compositing = i32(p[23]);
+	let keepsAlpha = (compositing & 4) != 0;
+	if (keepsAlpha && below.a <= 0.0) { return below; }
+	if ((compositing & 8) != 0) {
+		// legacyWeight in layer-compositor.ts.
+		let weight = sourceAlpha * min(1.0, below.a / source.a);
+		sourceAlpha = weight / (below.a + (1.0 - below.a) * weight);
+	}
+	let outputAlpha = select(sourceAlpha + below.a * (1.0 - sourceAlpha), below.a, keepsAlpha);
 	if (below.a <= 0.0 || (mode == 0 && sourceAlpha >= 1.0)) { return vec4f(source.rgb, outputAlpha); }
 	if (invalid3(source.rgb) || invalid3(below.rgb)) { return vec4f(vec3f(nanValue()), outputAlpha); }
+	if (allModes && compositing != 0) {
+		let linearMix = (compositing & 1) != 0; let linearBlend = (compositing & 2) != 0;
+		let lightBelow = toLight(below.rgb); let lightSource = toLight(source.rgb);
+		var result = blendValue(select(below.rgb, lightBelow, linearBlend), select(source.rgb, lightSource, linearBlend), mode);
+		if (linearMix && !linearBlend) { result = toLight(result); }
+		if (linearBlend && !linearMix) { result = fromLight(result); }
+		let under = select(below.rgb, lightBelow, linearMix); let over = select(source.rgb, lightSource, linearMix);
+		let mixed = select(
+			((1.0 - sourceAlpha) * below.a * under + (1.0 - below.a) * sourceAlpha * over + below.a * sourceAlpha * result) / outputAlpha,
+			mix(under, result, sourceAlpha),
+			keepsAlpha,
+		);
+		return vec4f(select(mixed, fromLight(mixed), linearMix), outputAlpha);
+	}
 	let blended = blendValue(below.rgb, source.rgb, mode);
 	let color = select(
 		((1.0 - sourceAlpha) * below.a * below.rgb + (1.0 - below.a) * sourceAlpha * source.rgb + below.a * sourceAlpha * blended) / outputAlpha,

@@ -97,6 +97,8 @@ interface OmePages {
 	pageDirectory: TiffPageEntry[];
 	pageCount: number;
 	rawTiffData?: { data?: ArrayLike<number>, ifd: { width: number, height: number, t277?: number } } | null;
+	projection?: { axis: string, method: string };
+	/** Projected as the page on screen is. */
 	decodeStoredPage(page: number): Promise<DecodedChannel | null>;
 }
 
@@ -125,7 +127,7 @@ export function omeChannelAxis(
 		current: at.c,
 		names: Array.from(ome.channels || [], channel => channel?.name || undefined),
 		colors: Array.from(ome.channels || [], channel => channel?.colorCss || undefined),
-		position: `z${at.z}|t${at.t}|level${Math.max(0, level)}`,
+		position: `z${at.z}|t${at.t}|level${Math.max(0, level)}${tiff.projection ? `|${tiff.projection.axis}-${tiff.projection.method}` : ''}`,
 		missing: c => pageOf(c) === null ? omeMissingPlaneMessage(ome, 'C', { ...at, c }) : null,
 		async decode(c) {
 			const page = pageOf(c)!;

@@ -587,11 +587,11 @@ async function main() {
 	// A linear float mask is coverage: 0.5 stays 0.5 rather than being sRGB-encoded.
 	const floatMask = decodeLayeredPreview('xcf', asArrayBuffer(maskedXcf(true, 600, 4, (v, at, x) => v.setFloat32(at, x))));
 	assert.deepStrictEqual(Array.from(floatMask.layerAssets.find(asset => asset.name === 'Masked').rasterMask.data), [128, 255]);
-	// GIMP 2.10+ layer modes keep their blend; only hard-edged Normal is exact.
+	// GIMP 2.10+ layer modes keep their blend, in linear light where alpha mixes.
 	const modernXcf = (mode, alpha) => {
 		const bytes = writeLayerStackAsXcf([
 			{ id: 'base', kind: 'raster', name: 'Base', data: new Uint8Array([200, 100, 50, 255, 20, 40, 60, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' },
-			{ id: 'top', kind: 'raster', name: 'Top', data: new Uint8Array([128, 128, 128, alpha, 255, 0, 0, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'multiply' },
+			{ id: 'top', kind: 'raster', name: 'Top', data: new Uint8Array([128, 128, 128, alpha, 255, 0, 0, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'multiply', compositing: { keepsAlpha: true, legacyAlpha: true } },
 		], 2, 1).data.slice();
 		// Rewrite the top layer's PROP_MODE (type 7, length 4, legacy multiply 3).
 		const view = new DataView(bytes.buffer);
@@ -600,12 +600,11 @@ async function main() {
 		}
 		throw new Error('PROP_MODE not found');
 	};
-	// A group's own GIMP mode is badged like a layer's: unknown modes render as
-	// normal and 2.10 modes composite in linear light.
+	// A group's own GIMP mode is badged like a layer's: unknown modes render as normal.
 	const groupModeXcf = (mode) => {
 		const bytes = writeLayerStackAsXcf([
 			{ id: 'base', kind: 'raster', name: 'Base', data: new Uint8Array([200, 100, 50, 255, 20, 40, 60, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' },
-			{ id: 'g', kind: 'group', name: 'Group', width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'multiply' },
+			{ id: 'g', kind: 'group', name: 'Group', width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'multiply', compositing: { keepsAlpha: true, legacyAlpha: true } },
 			{ id: 'inner', kind: 'raster', name: 'Inner', parentId: 'g', data: new Uint8Array([128, 128, 128, 255, 255, 0, 0, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' },
 		], 2, 1).data.slice();
 		const view = new DataView(bytes.buffer);
@@ -614,8 +613,10 @@ async function main() {
 		}
 		throw new Error('group PROP_MODE not found');
 	};
-	assert.strictEqual(decodeLayeredPreview('xcf', asArrayBuffer(groupModeXcf(3))).document.root.find(node => node.name === 'Group').support, 'native', 'legacy multiply group is exact');
-	for (const mode of [45, 30]) {
+	for (const mode of [3, 30, 45]) {
+		assert.strictEqual(decodeLayeredPreview('xcf', asArrayBuffer(groupModeXcf(mode))).document.root.find(node => node.name === 'Group').support, 'native', `group mode ${mode} is exact`);
+	}
+	for (const mode of [1, 58]) {
 		const decoded = decodeLayeredPreview('xcf', asArrayBuffer(groupModeXcf(mode)));
 		assert.strictEqual(decoded.document.root.find(node => node.name === 'Group').support, 'approximate', `group mode ${mode}`);
 		assert.strictEqual(decoded.layerAssets.find(asset => asset.name === 'Group').support, 'approximate', `group asset mode ${mode}`);
@@ -632,11 +633,11 @@ async function main() {
 		group('upper group', true), raster('upper child', 'upper group', [0, 0, 0, 0]),
 	], 2, 1).data.slice();
 	const twoGroupsView = new DataView(twoGroups.buffer);
-	let topLevelPaths = 0;
+	let paths = 0;
 	for (let offset = 0; offset + 12 <= twoGroups.length; offset++) {
-		if (twoGroupsView.getUint32(offset) === 30 && twoGroupsView.getUint32(offset + 4) === 4) { twoGroupsView.setUint32(offset, 9999); topLevelPaths++; }
+		if (twoGroupsView.getUint32(offset) === 30 && [4, 8].includes(twoGroupsView.getUint32(offset + 4))) { paths++; }
 	}
-	assert.strictEqual(topLevelPaths, 3, 'the base and both groups lose their item path, as in files from GIMP');
+	assert.strictEqual(paths, 2, 'only the children of groups have an item path, or GIMP turns the stack upside down');
 	const gimpGroups = decodeLayeredPreview('xcf', asArrayBuffer(twoGroups));
 	const gimpAsset = name => gimpGroups.layerAssets.find(asset => asset.name === name);
 	for (const position of ['upper', 'lower']) {
@@ -647,14 +648,15 @@ async function main() {
 	const linearMultiply = decodeLayeredPreview('xcf', asArrayBuffer(modernXcf(30, 255)));
 	const top = linearMultiply.layerAssets.find(asset => asset.name === 'Top');
 	assert.strictEqual(top.blendMode, 'multiply', 'GIMP 2.10 Multiply (30) is a multiply layer, not normal');
-	assert.strictEqual(top.support, 'approximate');
-	assert.ok(linearMultiply.document.warnings.some(warning => warning.includes('linear-light multiply')));
-	assert.deepStrictEqual(Array.from(linearMultiply.data.slice(0, 4)), [100, 50, 25, 255], 'multiplied in the preview');
+	assert.strictEqual(top.support, 'native');
+	assert.deepStrictEqual(linearMultiply.document.warnings, []);
+	assert.deepStrictEqual(Array.from(linearMultiply.data.slice(0, 4)), [99, 46, 20, 255], 'multiplied in linear light, as GIMP does');
 	const hardNormal = decodeLayeredPreview('xcf', asArrayBuffer(modernXcf(28, 255)));
 	assert.strictEqual(hardNormal.layerAssets.find(asset => asset.name === 'Top').support, 'native', 'opaque GIMP 2.10 Normal is exact');
 	assert.strictEqual(hardNormal.document.warnings.length, 0);
 	const softNormal = decodeLayeredPreview('xcf', asArrayBuffer(modernXcf(28, 128)));
-	assert.strictEqual(softNormal.layerAssets.find(asset => asset.name === 'Top').support, 'approximate', 'translucent GIMP 2.10 Normal composites in linear light');
+	assert.strictEqual(softNormal.layerAssets.find(asset => asset.name === 'Top').support, 'native');
+	assert.deepStrictEqual(Array.from(softNormal.data.slice(0, 4)), [169, 115, 99, 255], 'translucent GIMP 2.10 Normal composites in linear light');
 
 	const exportLayers = [
 		{ id: 'base', kind: 'raster', name: 'Base', data: new Uint8Array([30, 60, 90, 255, 100, 120, 140, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 0.5, blendMode: 'normal' },

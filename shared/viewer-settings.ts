@@ -62,6 +62,8 @@ export interface ImageSettings extends Partial<DisplaySettings> {
   plyVisualizerInstalled?: boolean;
   /** The host can decode HEIC with a tool of its operating system (see system-decode.ts). */
   systemImageDecoder?: boolean;
+  /** Whether this host answers `remoteRangeRequest`. */
+  remoteRangeHost?: boolean;
   resourceUri?: string;
   src?: string;
 	/** Original HTTP(S) TIFF URL; activates the range-backed byte source. */
