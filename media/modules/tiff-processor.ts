@@ -1,3 +1,4 @@
+import { reportIncompleteImage } from './incomplete-image.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 import type { LayerInput } from './layer-manager';
 import { mirrorDisplay, mirrorSamples } from './white-is-zero.js';
@@ -149,6 +150,8 @@ function resourceFileName(uri: string | undefined): string | undefined {
 	try { return name && decodeURIComponent(name); } catch { return name; }
 }
 
+/** Largest cut local file that is read whole to show the part it holds. */
+const PARTIAL_IMAGE_MAX_BYTES = 1024 ** 3;
 /** Largest raster the geotiff.js fallback decodes: Chromium's maximum canvas area. */
 const GEOTIFF_FALLBACK_MAX_PIXELS = 16384 * 16384;
 
@@ -1617,6 +1620,7 @@ export class TiffProcessor {
 			// Stored samples the Float32 carrier rounds; see _storedSamplesAt.
 			...(wasmResult.exactData ? { exactData: wasmResult.exactData } : {}),
 			...(wasmResult.progressiveRemote ? { progressiveRemote: true } : {}),
+			...(wasmResult.incomplete ? { incomplete: wasmResult.incomplete } : {}),
 		};
 		if (Number.isFinite(wasmResult.min) && Number.isFinite(wasmResult.max)) {
 			this._lastStatistics = { min: wasmResult.min, max: wasmResult.max };
@@ -1646,6 +1650,7 @@ export class TiffProcessor {
 		if (this.vscode && this._isInitialLoad) {
 			const formatType = tiffFormatTypeFor(sampleFormat, bitsPerSample);
 			this._pendingRenderData = { image, rasters, progressiveRemote: wasmResult.progressiveRemote };
+			reportIncompleteImage(this.vscode, wasmResult.incomplete);
 
 			this.vscode.postMessage({
 				type: 'formatInfo',
@@ -1716,8 +1721,10 @@ export class TiffProcessor {
 		} catch (error) {
 			if ((error as any)?.name === 'AbortError') { throw error; }
 			this.loadSignal?.throwIfAborted();
-			// The whole file has no more bytes than its parts.
-			if (/ends early/.test(String((error as any)?.message))) { throw error; }
+			// The whole file has no more bytes than its parts, but its decoder can
+			// show an image that is not all there. Too much to try for a huge file.
+			if (/ends early/.test(String((error as any)?.message))
+				&& !((this._rangedTiff?.fileSize ?? Infinity) <= PARTIAL_IMAGE_MAX_BYTES)) { throw error; }
 			console.warn('[TiffProcessor] The page cannot be read by its blocks, reading the whole file:', error);
 			this._lastWasmFailure = error instanceof Error ? error.message : String(error);
 			await this._closeRanged();

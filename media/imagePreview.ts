@@ -1,5 +1,6 @@
 import { robustRange } from './modules/robust-range.js';
 import { encodeDepthPlane } from './modules/depth-plane.js';
+import { extraMetadataFields } from './modules/incomplete-image.js';
 import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
@@ -4945,6 +4946,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (currentLoadDecodeInfo?.engine.startsWith('geotiff.js')) {
 				fileFields['Decoder'] = 'geotiff.js (fallback; colors, tags and pages may be incomplete)';
 			}
+			Object.assign(fileFields, extraMetadataFields({ incomplete: tiffProcessor.rawTiffData.incomplete }));
 			const ome = tiffProcessor.omeMetadata;
 			if (ome) {
 				const coordinates = omeIfdToCoordinates(ome, currentTiffPage());
