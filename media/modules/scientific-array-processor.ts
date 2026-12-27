@@ -123,9 +123,10 @@ export class ScientificArrayProcessor extends PfmProcessor {
   get activeImage(): ActiveImage {
       // DICOM Pixel Padding: pixels outside the scanned area. The decoder leaves
       // them out of the value range; statistics and the histogram do so too.
-      const { unit, paddingMin, paddingMax } = this.metadata;
+      const { unit, uptake, paddingMin, paddingMax } = this.metadata;
       return { stats: this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this.numericDomain.typeMin,
           ...(typeof unit === 'string' ? { unit } : {}),
+          ...(typeof uptake?.factor === 'number' ? { uptakeFactor: uptake.factor } : {}),
           ...(typeof paddingMin === 'number' && paddingMin === paddingMax ? { nodataValue: paddingMin } : {}),
           // Every sample type is drawn through the float path; see _toImageDataFloat.
           display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax) } : undefined,
@@ -383,9 +384,13 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		return { canvas, imageData };
 	}
 
-	/** The metadata panel lists `metadata` itself; only the incomplete report is worded here. */
+	/** The metadata panel lists `metadata` itself; only its objects are worded here. */
 	metadataFields(): Record<string, string> {
-		return extraMetadataFields({ incomplete: this.metadata.incomplete });
+		const { incomplete, uptake } = this.metadata;
+		return {
+			...extraMetadataFields({ incomplete }),
+			...(uptake ? { SUV: uptake.missing ? `not available: ${uptake.missing}` : `value × ${Number(uptake.factor.toPrecision(6))} (${uptake.basis})` } : {}),
+		};
 	}
 
 	_postScientificFormatInfo(decoded: Pick<ScientificDecodedImage, 'width' | 'height' | 'channels'> & { metadata?: Record<string, any> }) {

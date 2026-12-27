@@ -124,6 +124,48 @@ test('leaves padding out of the range and shows the unit', async ({ page }) => {
   await expect(page.locator('#web-status-size')).toContainText('-1024 HU');
 });
 
+/** F-18, 370 MBq injected one hour before the scan: at 70 kg, 10,000 Bq/ml is SUV 2.76. */
+const pet = (weight: string) => {
+  const tracer = Buffer.concat([
+    element(0x0018, 0x1072, 'TM', text('110000')), element(0x0018, 0x1074, 'DS', text('370000000')),
+    element(0x0018, 0x1075, 'DS', text('6586.2')),
+  ]);
+  const head = Buffer.alloc(8);
+  head.writeUInt16LE(0xfffe, 0); head.writeUInt16LE(0xe000, 2); head.writeUInt32LE(tracer.length, 4);
+  return halvesDicom('MONOCHROME2', 0, 10_000, [
+    element(0x0008, 0x0021, 'DA', text('20240301')), element(0x0008, 0x0022, 'DA', text('20240301')),
+    element(0x0008, 0x0031, 'TM', text('120000')), element(0x0008, 0x0032, 'TM', text('120010')),
+    element(0x0010, 0x1030, 'DS', text(weight)),
+    element(0x0028, 0x0051, 'CS', text('DECY\\ATTN')),
+    element(0x0054, 0x0016, 'SQ', Buffer.concat([head, tracer])),
+    element(0x0054, 0x1001, 'CS', text('BQML')), element(0x0054, 0x1102, 'CS', text('START')),
+  ], 'PT');
+};
+
+test('shows SUV beside the values of a PET image', async ({ page }) => {
+  const canvas = await open(page, pet('70'));
+  await hover(page, canvas, 0.75);
+  await expect(page.locator('#web-status-size')).toContainText(/10000\S* Bq\/ml\s+SUV 2\.76/);
+  await page.evaluate(() => window.postMessage({ type: 'toggleMeasure' }, '*'));
+  await page.locator('.measure-tool', { hasText: /^Rect/ }).first().click();
+  const box = (await canvas.boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.9, box.y + box.height * 0.7, { steps: 3 });
+  await page.mouse.up();
+  await expect(page.locator('body')).toContainText(/SUV mean \/ max\s*2\.763 \/ 2\.763/);
+});
+
+test('says why a PET image has no SUV', async ({ page }) => {
+  const canvas = await open(page, pet(''));
+  await hover(page, canvas, 0.75);
+  await expect(page.locator('#web-status-size')).toContainText('Bq/ml');
+  await expect(page.locator('#web-status-size')).not.toContainText('SUV');
+  await canvas.click({ button: 'right' });
+  await page.getByText('Show Metadata Panel', { exact: true }).click();
+  await expect(page.locator('.metadata-panel')).toContainText("not available: the patient's weight is missing");
+});
+
 test('reads label numbers and names in a palette segmentation', async ({ page }) => {
   const descriptor = Buffer.concat([us(3), us(0), us(16)]);
   const table = (...entries: number[]) => Buffer.concat(entries.map(us));
