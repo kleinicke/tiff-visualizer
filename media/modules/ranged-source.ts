@@ -9,10 +9,10 @@
  * once or several times, which is read and the decode retried. Small pieces (headers, chunk maps,
  * metadata) stay cached per file, so a plane change usually costs one read.
  */
-import { NPY_RANGE_MIN_BYTES } from './npy-header.js';
+import { NPY_RANGE_MIN_BYTES, NPZ_END_BYTES, NPZ_RANGE_MIN_BYTES, npzOpensInRanges } from './npy-header.js';
 import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, readsInRanges } from './ranged-datasets.js';
 import type { DecodeWorkerLike } from './decode-worker-client.js';
-import { selectedFile, type RangeSource } from './selected-file.js';
+import { selectedFile, selectedSourceReadStarted, type RangeSource } from './selected-file.js';
 
 export class RangeUnavailable extends Error {}
 
@@ -128,6 +128,29 @@ export class RangedFile {
 		return file;
 	}
 
+	/** Open the NPZ archive `src` when `npzOpensInRanges` says so, or null to read it whole. */
+	static async openArchive(src: string, signal?: AbortSignal): Promise<RangedFile | null> {
+		const source = selectedFile(src)?.source;
+		if ((source && source.size < NPZ_RANGE_MIN_BYTES) || selectedSourceReadStarted(src)) { return null; }
+		try {
+			const { bytes: start, total } = await readFileRange(src, 0, 4096, signal);
+			if (total < NPZ_RANGE_MIN_BYTES) { return null; }
+			// The directory of nearly every archive lies in its last 64 KB,
+			// which is what Rust searches for it.
+			const length = 65557;
+			const { bytes: end } = await readFileRange(src, total - length, length, signal);
+			if (!npzOpensInRanges(start, end.subarray(length - NPZ_END_BYTES), total)) { return null; }
+			const file = new RangedFile(src, total, source);
+			file._retain({ offset: 0, bytes: start });
+			file._retain({ offset: total - length, bytes: end });
+			file.bytesRead = start.length + end.length;
+			return file;
+		} catch (error) {
+			if (signal?.aborted) { throw error; }
+			return null;
+		}
+	}
+
 	/**
 	 * Open `src` when `readsInRanges` says so, or null to read it whole. Its
 	 * planes are read again when they are shown again; only headers and small
@@ -178,6 +201,7 @@ export class RangedFile {
 	 */
 	async decode(worker: DecodeWorkerLike, format: string, options: Record<string, any>, signal?: AbortSignal, keep = true): Promise<any> {
 		const fresh: Piece[] = [];
+		let beforeLastTrip = 0;
 		let workerMs = 0;
 		for (let trip = 0; trip <= MAX_ROUND_TRIPS; trip++) {
 			const pieces = [...this._retained, ...fresh];
@@ -202,9 +226,13 @@ export class RangedFile {
 			if (response.ok) {
 				this.lastRoundTrips = trip;
 				this.lastWorkerMs = workerMs;
-				// Keep only the header for arrays. Repacking earlier planes
-				// on every slider change would copy the entire volume.
-				if (keep && format !== 'nifti' && format !== 'npy') {
+				// Keep only the headers for arrays. Repacking earlier planes
+				// on every slider change would copy the entire volume. The
+				// last trip reads the samples, those before it an archive's
+				// directory and headers.
+				if (keep && format === 'npy') {
+					for (const piece of fresh.slice(0, beforeLastTrip)) { this._retain(piece); }
+				} else if (keep && format !== 'nifti') {
 					for (const piece of fresh) { this._retain(piece); }
 					const large = fresh.filter(piece => piece.bytes.length > RETAINED_PIECE_BYTES);
 					if (large.length) { this._lastLarge = large.length === 1 ? large[0] : null; }
@@ -223,6 +251,7 @@ export class RangedFile {
 			if (missing.some(({ length }) => length === this.size && length > RETAINED_PIECE_BYTES)) {
 				throw new RangeUnavailable(`${format} needs the whole file`);
 			}
+			beforeLastTrip = fresh.length;
 			for (let first = 0; first < missing.length; first += PARALLEL_READS) {
 				fresh.push(...await Promise.all(missing.slice(first, first + PARALLEL_READS)
 					.map(({ offset, length }) => this._read(offset, length, signal))));

@@ -1,5 +1,5 @@
 /**
- * Large FITS cubes, multi-extension files and NetCDF files open by range (Rust
+ * Large FITS cubes, multi-extension files, NetCDF files and NPZ archives open by range (Rust
  * `SparseFile`, driven by media/modules/ranged-source.ts). Every plane read
  * that way must equal the whole-file decode bit for bit, planes beyond 4 GB
  * must be reachable, and `readsInRanges` must keep single images on the
@@ -136,6 +136,87 @@ async function compareNetcdf(core, samples) {
 	return compared;
 }
 
+/** NPZ archives: every array read by range equals the whole-file decode, also past 4 GB. */
+function compareArchives(wasm, { npzOpensInRanges, NPZ_END_BYTES, NPZ_RANGE_MIN_BYTES }) {
+	const { npy, npz, researchEntries } = require('./lib/numpy-dataset-fixtures.cjs');
+	const samples = decoded => decoded.sample_kind === 1 ? decoded.take_data_as_u8()
+		: decoded.sample_kind === 2 ? decoded.take_data_as_u16() : decoded.take_data_as_f32();
+	const entries = [...researchEntries(120, 160), ['long', npy([2, 90, 100], { dtype: '>u2' })], ['fortran', npy([70, 80], { fortran: true })]];
+	let compared = 0;
+	for (const [label, variant] of Object.entries({ stored: {}, descriptor: { descriptor: true }, zip64: { zip64: true }, compressed: { compressed: true } })) {
+		const file = npz(entries, variant);
+		const whole = new wasm.NumpyDataset(file);
+		const count = JSON.parse(whole.decode('{}').metadata_json).selectors[0].size;
+		for (let array = 0; array < count; array++) {
+			const reader = rangedDecoder(wasm.decode_npy_ranged, (offset, length) => file.subarray(offset, offset + length), file.length);
+			for (const indices of [{ Array: array }, { Array: array, 'Axis 0': 1 }, { Array: array, Layout: 1 }]) {
+				const expected = whole.decode(JSON.stringify({ indices }));
+				const ranged = reader.decode({ indices });
+				for (const key of FIELDS) { assert.deepEqual(ranged[key], expected[key], `${label} ${array}: ${key}`); }
+				assert.deepEqual(samples(ranged), samples(expected), `${label} ${array}: samples`);
+				compared++;
+			}
+			if (!variant.compressed) { assert.ok(reader.stats.bytesRead < file.length, `${label} ${array}: read ${reader.stats.bytesRead} of ${file.length}`); }
+		}
+	}
+
+	// An archive of 9 GB, of which only headers and one plane exist. The second
+	// member's local header lies past 4 GB, so its offset is in ZIP64 fields.
+	const planeBytes = 1000 * 2000, planes = 2300;
+	const header = npy([0], { dtype: '|u1' });
+	const text = `{'descr': '|u1', 'fortran_order': False, 'shape': (${planes}, 1000, 2000), }`;
+	const array = Buffer.concat([header.subarray(0, 8), Buffer.from([118, 0]), Buffer.from(text.padEnd(117) + '\n', 'latin1')]);
+	const memberBytes = array.length + planes * planeBytes;
+	const parts = [];
+	const directory = [];
+	let at = 0;
+	for (const name of ['a.npy', 'b.npy']) {
+		const zip64 = Buffer.alloc(28);
+		zip64.writeUInt16LE(1); zip64.writeUInt16LE(24, 2);
+		zip64.writeBigUInt64LE(BigInt(memberBytes), 4); zip64.writeBigUInt64LE(BigInt(memberBytes), 12); zip64.writeBigUInt64LE(BigInt(at), 20);
+		const local = Buffer.alloc(30);
+		local.writeUInt32LE(0x04034b50); local.writeUInt16LE(name.length, 26); local.writeUInt16LE(28, 28);
+		const record = Buffer.alloc(46);
+		record.writeUInt32LE(0x02014b50); record.writeUInt32LE(0xffffffff, 20); record.writeUInt32LE(0xffffffff, 24);
+		record.writeUInt16LE(name.length, 28); record.writeUInt16LE(28, 30); record.writeUInt32LE(0xffffffff, 42);
+		const start = Buffer.concat([local, Buffer.from(name), zip64, array]);
+		parts.push({ at, bytes: start });
+		directory.push(record, Buffer.from(name), zip64);
+		at += start.length - array.length + memberBytes;
+	}
+	const end64 = Buffer.alloc(56 + 20 + NPZ_END_BYTES);
+	const records = Buffer.concat(directory);
+	end64.writeUInt32LE(0x06064b50); end64.writeBigUInt64LE(2n, 32);
+	end64.writeBigUInt64LE(BigInt(records.length), 40); end64.writeBigUInt64LE(BigInt(at), 48);
+	end64.writeUInt32LE(0x07064b50, 56); end64.writeBigUInt64LE(BigInt(at + records.length), 64);
+	end64.writeUInt32LE(0x06054b50, 76); end64.writeUInt16LE(0xffff, 86); end64.writeUInt32LE(0xffffffff, 88); end64.writeUInt32LE(0xffffffff, 92);
+	parts.push({ at, bytes: Buffer.concat([records, end64]) });
+	const size = at + records.length + end64.length;
+	const samplesAt = parts[1].at + parts[1].bytes.length;
+	const read = (offset, length) => {
+		const bytes = Buffer.alloc(length);
+		if (offset >= samplesAt && offset < at) { bytes.fill(Math.floor((offset - samplesAt) / planeBytes) % 251); }
+		for (const part of parts) {
+			const from = Math.max(offset, part.at), to = Math.min(offset + length, part.at + part.bytes.length);
+			if (from < to) { part.bytes.copy(bytes, from - offset, from - part.at, to - part.at); }
+		}
+		return bytes;
+	};
+	const huge = rangedDecoder(wasm.decode_npy_ranged, read, size);
+	const last = huge.decode({ indices: { Array: 1, 'Axis 0': planes - 1 } }).take_data_as_u8();
+	assert.ok(last.length === planeBytes && last.every(value => value === (planes - 1) % 251), 'the last plane of a 9 GB archive');
+	assert.ok(huge.stats.bytesRead < planeBytes + 100_000, `read ${huge.stats.bytesRead} bytes for one plane`);
+
+	const opens = (file, bytes) => npzOpensInRanges(file.subarray(0, 4096), file.subarray(-NPZ_END_BYTES), bytes);
+	const several = npz(entries), single = npz(entries.slice(0, 1));
+	assert.ok(opens(several, NPZ_RANGE_MIN_BYTES), 'several stored arrays');
+	assert.ok(!opens(several, NPZ_RANGE_MIN_BYTES - 1), 'a small archive');
+	assert.ok(!opens(single, 1e9) && opens(single, 3e9), 'one array: only when no page can hold the file');
+	assert.ok(!opens(npz(entries, { compressed: true }), 1e9) && opens(npz(entries, { compressed: true }), 3e9), 'compressed arrays likewise');
+	assert.ok(!opens(entries[0][1], 1e9), 'a plain array is no archive');
+	console.log(`✅ ranged NPZ: ${compared} planes identical; a plane past 4 GB took ${huge.stats.trips} reads`);
+}
+
 async function main() {
 	const { readsInRanges, DATASET_RANGE_MIN_BYTES, DATASET_PROBE_BYTES } = await import(path.join(root, 'out', 'media', 'modules', 'ranged-datasets.js'));
 	const wasm = await import(path.join(root, 'media', 'wasm', 'tiff-wasm.js'));
@@ -201,6 +282,7 @@ async function main() {
 	assert.ok(readsInRanges(mosaicHeader, mosaicSize), 'an image too large to show whole');
 
 	const netcdfPlanes = await compareNetcdf(wasm, samples);
+	compareArchives(wasm, require('../out/media/modules/npy-header.js'));
 
 	// Which files open by range.
 	assert.ok(readsInRanges(header, huge), 'a cube');
