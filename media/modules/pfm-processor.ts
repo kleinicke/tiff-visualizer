@@ -10,6 +10,7 @@ import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
 import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
+import type { AutoRange } from './auto-ranges.js';
 import { applyDisplayTransform, type DisplayTransform } from './icc-display.js';
 import { mirrorDisplay, mirrorSamples } from './white-is-zero.js';
 
@@ -158,6 +159,7 @@ export class PfmProcessor {
         const isGammaMode = settings.normalization?.gammaMode || false;
         const typeMin = renderOptions.typeMin ?? 0;
         const typeMax = renderOptions.typeMax ?? 1;
+        const gammaMax = isGammaMode ? renderOptions.gammaMax : undefined;
 
         // Calculate lazily only if the user selects a stats-based mode. The
         // calculator uses the shared Rust/WASM statistics kernel when ready.
@@ -170,6 +172,17 @@ export class PfmProcessor {
                 this.vscode.postMessage({ type: 'stats', value: stats });
             }
         }
+
+        // A range the file suggests (auto-ranges.ts) stands in for the minimum
+        // and maximum in Auto mode only.
+        const suggested = NormalizationHelper.needsStats(settings) ? this._suggestedRange() : null;
+        if (suggested || this._postedRangeLabel) {
+            const label = suggested?.label ?? '';
+            const shown = suggested?.range ?? stats;
+            if (shown) { this.vscode?.postMessage({ type: 'stats', value: { ...shown, ...(label ? { label } : {}) } }); }
+            this._postedRangeLabel = label;
+        }
+        stats = suggested?.range ?? stats;
 
         // A display-only inversion (DICOM MONOCHROME1) paints mirrored samples,
         // so the picker, statistics and measurements keep the stored values.
@@ -207,7 +220,7 @@ export class PfmProcessor {
                 min: (stats && Number.isFinite(stats.min)) ? stats.min : 0,
                 max: (stats && Number.isFinite(stats.max)) ? stats.max : 1,
                 typeMin,
-                typeMax,
+                typeMax: gammaMax ?? typeMax,
                 alphaMax,
                 settings,
                 nanColor,
@@ -224,11 +237,12 @@ export class PfmProcessor {
         if (mirror && channels === 1) { data = mirrorSamples(data, channels, mirror.pivot); }
 
         // Use centralized ImageRenderer
-        const options: { nanColor: { r: number, g: number, b: number }, collectHistogram: boolean, typeMin: number, typeMax: number, extraSamplesAreAlpha?: boolean, renderHistogramResult?: any } = {
+        const options: { nanColor: { r: number, g: number, b: number }, collectHistogram: boolean, typeMin: number, typeMax: number, gammaMax?: number, extraSamplesAreAlpha?: boolean, renderHistogramResult?: any } = {
             nanColor,
             collectHistogram,
             typeMin,
             typeMax,
+            gammaMax,
             extraSamplesAreAlpha,
         };
         const imageData = ImageRenderer.render(
@@ -246,6 +260,14 @@ export class PfmProcessor {
         const hasColormap = !!settings.displayColormap && settings.displayColormap !== 'none';
         if (display && !(settings.rgbAs24BitGrayscale && channels >= 3) && !(hasColormap && channels === 1)) { applyDisplayTransform(imageData.data, display); }
         return imageData;
+    }
+
+    /** The label of the suggested range the host was last told about. */
+    _postedRangeLabel = '';
+
+    /** Subclasses whose files suggest a display range answer with the one Auto mode uses. */
+    _suggestedRange(): AutoRange | null {
+        return null;
     }
 
     /**
@@ -309,7 +331,7 @@ export class PfmProcessor {
                 bitsPerSample,
                 sampleFormat: 3,
                 formatLabel,
-                formatType: 'pfm', // For per-format settings
+                formatType: channels === 1 ? 'pfm-gray' : 'pfm', // For per-format settings
                 isInitialLoad: this._isInitialLoad // Signal that this is the first load
             }
         });

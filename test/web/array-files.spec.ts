@@ -124,7 +124,7 @@ test('a NIfTI volume lists its geometry, scaling and description', async ({ page
   file[123] = 2 | 8; file.writeFloatLE(6, 124); file.writeFloatLE(-2, 128);
   file.write('FSL5.0', 148); file.writeInt16LE(4, 254);
   file.writeFloatLE(-0.7, 280); file.writeFloatLE(0.7, 300); file.writeFloatLE(2, 320);
-  file.write('n+1\0', 344, 'latin1'); file.writeInt16LE(10, 352);
+  file.write('n+1\0', 344, 'latin1'); file.writeInt16LE(10, 352 + 20 * 10 * 2 * 2); // the middle slice
   await open(page, 'zstat.nii', file);
   await expect.poll(() => pixel(page, 0, 0)).toEqual([2]);
   expect(await facts(page)).toMatchObject({

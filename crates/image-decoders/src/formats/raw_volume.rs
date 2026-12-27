@@ -1,5 +1,5 @@
 //! Volumes stored as one run of packed samples behind a header: NIfTI, NRRD,
-//! MetaImage and MRC. Each header module describes its file as a
+//! MetaImage and MRC, or behind none at all. Each header module describes its file as a
 //! [`RawVolume`]; this one reads the planes. The source is retained so
 //! navigating planes does not inflate a compressed volume or copy its samples
 //! again.
@@ -7,11 +7,13 @@ use std::borrow::Cow;
 use std::io::{BufRead, Cursor, Read};
 
 use super::gzip::{self, gunzip_single, is_gzip, read_members};
+use super::inflate_index::InflateIndex;
 use super::json_value::{self, JsonValue as J};
 use super::npy::{numeric_info_from_dtype, read_npy_exact, read_npy_samples};
 use super::numpy_dataset::{complex_part_bytes, complex_view, COMPLEX_COMPONENTS};
-use super::scientific_common::{needed_range, scaled_domain, SparseFile};
-use super::{metaimage, mrc, nifti, nrrd};
+use super::patient_sides::{sides, RIGHT_FRONT_UP};
+use super::scientific_common::{needed_range, needed_ranges, scaled_domain, SparseFile};
+use super::{headerless, metaimage, mrc, nifti, nrrd};
 use crate::{DecodeError, DecodedArray};
 
 pub(super) fn field(k: &str, v: J) -> (String, J) {
@@ -27,6 +29,14 @@ const VIEW: &str = "View";
 /// The dimensions shown as x and y in each view, the stored slices first, and
 /// the one stepped through.
 const VIEWS: [(usize, usize, usize); 3] = [(0, 1, 2), (0, 2, 1), (1, 2, 0)];
+/// Selector name of how a slice lies on screen, and its choices.
+const ORIENTATION: &str = "Orientation";
+const ORIENTATIONS: [&str; 3] = ["As stored", "Radiological", "Neurological"];
+/// How a stored slice becomes the picture: rows and columns are exchanged
+/// first, then the picture is mirrored.
+const TRANSPOSE: usize = 1;
+const MIRROR_X: usize = 2;
+const MIRROR_Y: usize = 4;
 /// A volume up to this size is read in one piece to cut it across its slices.
 const READ_WHOLE_VOLUME: usize = 16 << 20;
 
@@ -79,7 +89,22 @@ pub struct VolumeDataset {
     pub(super) volume: RawVolume,
     /// Set while only the start of a compressed volume is in `source`.
     unpacking: Option<Unpacking>,
+    /// Set for a compressed volume that is never unpacked as a whole.
+    indexed: Option<Indexed>,
 }
+
+/// A compressed volume above [`gzip::LIMIT`].
+struct Indexed {
+    index: InflateIndex,
+    /// The parts the last plane was made of; the next one is often in them.
+    parts: Vec<(u64, Vec<u8>)>,
+}
+
+/// Compressed volumes that need more memory than this are indexed.
+#[cfg(not(test))]
+const INDEX_ABOVE: u64 = gzip::LIMIT as u64;
+#[cfg(test)]
+const INDEX_ABOVE: u64 = 24 << 20;
 
 /// A gzip volume at least this large shows its first planes before all of it
 /// is unpacked.
@@ -116,13 +141,54 @@ fn volume_in_gzip(source: &[u8]) -> Option<(RawVolume, usize)> {
     (packing == Packing::Raw && fits).then_some((volume, total))
 }
 
+/// The volume in the gzip file `source`, if it is one to index.
+fn large_volume_in_gzip(source: &[u8]) -> Option<RawVolume> {
+    let mut start = Vec::with_capacity(4096);
+    read_members(source, 4096, &mut start).ok()?;
+    // The size is not known; the data ending early tells later on.
+    let file = SparseFile::new_wide(u64::MAX, vec![(0, &start)]);
+    let (volume, packing) = read_header(&file).ok()?;
+    let possible = volume.end / 1032 <= source.len() as u64;
+    (packing == Packing::Raw && volume.end > INDEX_ABOVE && possible).then_some(volume)
+}
+
+/// The layout the user gave for a file without a header, if `options_json`
+/// holds one.
+fn given_layout(options_json: &str, size: u64) -> Result<Option<RawVolume>, DecodeError> {
+    let options = json_value::parse(options_json).map_err(DecodeError::new)?;
+    options
+        .get(headerless::LAYOUT)
+        .map(|layout| headerless::parse(layout, size))
+        .transpose()
+}
+
 impl VolumeDataset {
+    /// Open a volume, or a file without a header that `options_json` describes.
+    ///
+    /// # Errors
+    ///
+    /// As [`VolumeDataset::new`], or when the description does not fit the file.
+    pub fn open(source: Vec<u8>, options_json: &str) -> Result<Self, DecodeError> {
+        match given_layout(options_json, source.len() as u64)? {
+            Some(volume) => Ok(Self {
+                source,
+                volume,
+                unpacking: None,
+                indexed: None,
+            }),
+            None => Self::new(source),
+        }
+    }
+
     /// # Errors
     ///
     /// Returns [`DecodeError`] for a file that is none of the volume formats,
     /// or whose header is damaged or describes more samples than it holds.
     pub fn new(mut source: Vec<u8>) -> Result<Self, DecodeError> {
         if is_gzip(&source) {
+            if let Some(volume) = large_volume_in_gzip(&source) {
+                return Self::by_index(source, 0, true, volume);
+            }
             if let Some((volume, total)) = volume_in_gzip(&source) {
                 return Self::in_parts(source, 0, volume, total);
             }
@@ -135,6 +201,7 @@ impl VolumeDataset {
                 source,
                 volume,
                 unpacking: None,
+                indexed: None,
             });
         }
         let mut volume = volume;
@@ -142,6 +209,13 @@ impl VolumeDataset {
         let packed = source.get(start..).unwrap_or(&[]);
         debug_assert!(volume.offset <= size);
         let needed = volume.end - volume.offset;
+        // Deflate shrinks at most 1032 times, so a larger claim is a short file.
+        let possible = needed / 1032 <= packed.len() as u64;
+        if needed > INDEX_ABOVE && possible && packing != Packing::Text {
+            volume.end = needed;
+            volume.offset = 0;
+            return Self::by_index(source, start, packing == Packing::Gzip, volume);
+        }
         if packing == Packing::Gzip && length_in_parts(packed).map(|n| n as u64) == Some(needed) {
             volume.end = needed;
             volume.offset = 0;
@@ -154,6 +228,7 @@ impl VolumeDataset {
             source,
             volume,
             unpacking: None,
+            indexed: None,
         })
     }
 
@@ -178,6 +253,27 @@ impl VolumeDataset {
                 start,
                 total,
             }),
+            indexed: None,
+        })
+    }
+
+    /// A volume of which only the planes shown are unpacked.
+    fn by_index(
+        packed: Vec<u8>,
+        start: usize,
+        gzip: bool,
+        volume: RawVolume,
+    ) -> Result<Self, DecodeError> {
+        let index = InflateIndex::new(packed, start, gzip, volume.end)
+            .ok_or_else(|| volume.error("voxel data is damaged"))?;
+        Ok(Self {
+            source: Vec::new(),
+            volume,
+            unpacking: None,
+            indexed: Some(Indexed {
+                index,
+                parts: Vec::new(),
+            }),
         })
     }
 
@@ -185,6 +281,9 @@ impl VolumeDataset {
         file: &SparseFile<'_>,
         options_json: &str,
     ) -> Result<DecodedArray, DecodeError> {
+        if let Some(volume) = given_layout(options_json, file.size())? {
+            return volume.decode_plane(file, options_json);
+        }
         let (volume, packing) = read_header(file)?;
         if packing != Packing::Raw {
             // Ask for all of it, which the page answers by reading the file whole.
@@ -201,6 +300,13 @@ impl VolumeDataset {
     /// Returns [`DecodeError`] for unparseable options, or when a compressed
     /// volume turns out damaged on the way to the plane.
     pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, DecodeError> {
+        // The user may correct the layout of an open file.
+        if let Some(volume) = given_layout(options_json, self.source.len() as u64)? {
+            self.volume = volume;
+        }
+        if let Some(indexed) = &mut self.indexed {
+            return indexed.decode(&self.volume, options_json);
+        }
         let Some(unpacking) = &self.unpacking else {
             return self
                 .volume
@@ -237,11 +343,14 @@ impl VolumeDataset {
     ///
     /// Returns [`DecodeError`] when the compressed data is damaged.
     pub fn unpack_more(&mut self, length: usize) -> Result<bool, DecodeError> {
+        let volume = &self.volume;
+        let damaged = |why: &str| volume.error(&format!("voxel data is damaged: {why}"));
+        if let Some(indexed) = &mut self.indexed {
+            return indexed.index.advance(length).map_err(damaged);
+        }
         let Some(unpacking) = &mut self.unpacking else {
             return Ok(false);
         };
-        let volume = &self.volume;
-        let damaged = |why: &str| volume.error(&format!("voxel data is damaged: {why}"));
         let length = length.min(unpacking.total - self.source.len());
         let read = (&mut unpacking.stream)
             .take(length as u64)
@@ -280,6 +389,47 @@ impl VolumeDataset {
             }
             None => Err(self.volume.error("voxel data is damaged")),
         }
+    }
+}
+
+impl Indexed {
+    /// Decode a plane, unpacking the parts of the volume it asks for.
+    fn decode(
+        &mut self,
+        volume: &RawVolume,
+        options_json: &str,
+    ) -> Result<DecodedArray, DecodeError> {
+        // A view may ask for its rows only after it could not have more.
+        let mut kept = !self.parts.is_empty();
+        for _ in 0..5 {
+            let parts = self.parts.iter().map(|(at, part)| (*at, &part[..]));
+            let file = SparseFile::new_wide(volume.end, parts.collect());
+            let ranges = match volume.decode_plane(&file, options_json) {
+                Err(reason) => {
+                    let ranges = needed_ranges(&reason);
+                    if ranges.is_empty() {
+                        return Err(reason);
+                    }
+                    ranges
+                }
+                plane => return plane,
+            };
+            if std::mem::take(&mut kept) {
+                // Ask again without them, for all that this plane needs.
+                self.parts.clear();
+                continue;
+            }
+            for range in ranges {
+                let length = usize::try_from(range.end - range.start)
+                    .map_err(|_| volume.error("volume is too large for this view"))?;
+                let part = self
+                    .index
+                    .read(range.start, length)
+                    .map_err(|why| volume.error(&format!("voxel data is damaged: {why}")))?;
+                self.parts.push((range.start, part));
+            }
+        }
+        Err(volume.error("volume is too large for this view"))
     }
 }
 
@@ -432,6 +582,48 @@ impl RawVolume {
         }))
     }
 
+    /// The turn that shows `axes` as brain viewers do: front or top of the head
+    /// up, and the patient's left on the right side of the picture
+    /// (radiological, sagittal slices facing left) or the other way around.
+    /// None when the header does not say how the patient lies.
+    fn turn(&self, axes: (usize, usize), radiological: bool) -> Option<usize> {
+        if self.axes != (0, 1) {
+            return None;
+        }
+        let directions: Vec<char> = orientation(&self.affine)?.chars().collect();
+        let (x, y) = (directions[axes.0], directions[axes.1]);
+        let is = |direction: char, ends: &str| ends.contains(direction);
+        // The head's height runs down the picture, else its length does.
+        let transposed = is(x, "SI") || (is(x, "AP") && !is(y, "SI"));
+        let (across, down) = if transposed { (y, x) } else { (x, y) };
+        let right = if radiological { "LP" } else { "RA" };
+        let mut turn = usize::from(transposed) * TRANSPOSE;
+        if !is(across, right) {
+            turn |= MIRROR_X;
+        }
+        if !is(down, "IP") {
+            turn |= MIRROR_Y;
+        }
+        Some(turn)
+    }
+
+    /// The sides of the patient around the displayed plane: `axes` count
+    /// along its rows and its columns, after `turn`.
+    fn sides(&self, axes: (usize, usize), turn: usize) -> Option<J> {
+        if self.axes != (0, 1) || self.affine.len() != 12 {
+            return None;
+        }
+        let along = |axis: usize, mirrored: bool| {
+            let sign = if mirrored { -1.0 } else { 1.0 };
+            [0, 1, 2].map(|row| self.affine[row * 4 + axis] * sign)
+        };
+        sides(
+            along(axes.0, turn & MIRROR_X > 0),
+            along(axes.1, turn & MIRROR_Y > 0),
+            RIGHT_FRONT_UP,
+        )
+    }
+
     /// The plane of `view` out of the volume whose first voxel is at `start`,
     /// `position` steps along the direction it steps in.
     fn cut<'a>(
@@ -511,13 +703,36 @@ impl RawVolume {
                 .filter(|n| n.is_finite() && *n >= 0.0)
                 .map(|n| (n as usize).min(size - 1))
         };
-        let coordinate = |name: &str, size: usize| chosen(name, size).unwrap_or(0);
+        // `"startSlice":"middle"`: without a chosen slice, show the middle of
+        // the Z axis, because the first slice of a scan is usually empty.
+        let start_middle =
+            matches!(options.get("startSlice"), Some(J::Str(start)) if start == "middle");
+        let coordinate = |name: &str, size: usize| {
+            chosen(name, size).unwrap_or(if start_middle && name == "Z" {
+                size / 2
+            } else {
+                0
+            })
+        };
         let views = self.view_names();
         let view = views.map_or(0, |names| coordinate(VIEW, names.len()));
         let axes = if view > 0 {
             (VIEWS[view].0, VIEWS[view].1)
         } else {
             self.axes
+        };
+        let can_turn = self.turn(axes, true).is_some();
+        let orientation = if can_turn {
+            coordinate(ORIENTATION, ORIENTATIONS.len())
+        } else {
+            0
+        };
+        // `"turn"` lays a mask as the scan under it lies, whatever its own
+        // header says.
+        let turn = match options.get("turn").and_then(J::as_num) {
+            Some(turn) => turn as usize & (TRANSPOSE | MIRROR_X | MIRROR_Y),
+            None if orientation > 0 => self.turn(axes, orientation == 1).unwrap_or(0),
+            None => 0,
         };
         let (width, height) = (dims[axes.0], dims[axes.1]);
         let count = width
@@ -560,6 +775,16 @@ impl RawVolume {
         } else {
             let context = format!("{} plane", self.format);
             Cow::Borrowed(file.slice_at(start, length, length, &context)?)
+        };
+        let stored = if turn > 0 {
+            Cow::Owned(turned(&stored, (width, height), size, turn))
+        } else {
+            stored
+        };
+        let (axes, width, height) = if turn & TRANSPOSE > 0 {
+            ((axes.1, axes.0), height, width)
+        } else {
+            (axes, width, height)
         };
         let plane = &stored[..];
         // One component of a vector volume, or every channel of a colour one.
@@ -646,6 +871,18 @@ impl RawVolume {
             ]));
             coordinates.push((COMPONENT, COMPLEX_COMPONENTS.len(), part));
         }
+        // Last, so that the other axes keep their keys.
+        if can_turn {
+            let labels = ORIENTATIONS.map(|name| J::Str(name.into())).to_vec();
+            selectors.push(J::Obj(vec![
+                field("name", J::Str(ORIENTATION.into())),
+                field("label", J::Str("Turn".into())),
+                field("size", J::Num(ORIENTATIONS.len() as f64)),
+                field("value", J::Num(orientation as f64)),
+                field("labels", J::Arr(labels)),
+            ]));
+            coordinates.push((ORIENTATION, ORIENTATIONS.len(), orientation));
+        }
         let mut metadata = vec![
             field("dtype", J::Str(self.shown_dtype.clone())),
             field(
@@ -672,11 +909,19 @@ impl RawVolume {
             ),
             field("spatialUnit", J::Str(self.spatial_unit.into())),
         ];
-        if view > 0 {
+        if let Some(sides) = self.sides(axes, turn) {
+            metadata.push(field("sides", sides));
+        }
+        if turn > 0 {
+            metadata.push(field("turn", J::Num(turn as f64)));
+        }
+        if view > 0 || turn & TRANSPOSE > 0 {
             metadata.push(field(
                 "displayAxes",
                 J::Arr(vec![J::Num(axes.0 as f64), J::Num(axes.1 as f64)]),
             ));
+        }
+        if view > 0 {
             // Slices are often much further apart than their pixels.
             if let (Some(x), Some(y)) = (self.spacing.get(axes.0), self.spacing.get(axes.1)) {
                 let aspect = (y / x).abs();
@@ -773,6 +1018,39 @@ impl RawVolume {
         }
         Ok(result.finalize_stats())
     }
+}
+
+/// A `width` x `height` plane of `voxel`-byte voxels, turned by [`TRANSPOSE`],
+/// [`MIRROR_X`] and [`MIRROR_Y`].
+fn turned(plane: &[u8], (width, height): (usize, usize), voxel: usize, turn: usize) -> Vec<u8> {
+    let transposed = turn & TRANSPOSE > 0;
+    let (columns, rows) = if transposed {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let mut out = Vec::with_capacity(plane.len());
+    for row in 0..rows {
+        let y = if turn & MIRROR_Y > 0 {
+            rows - 1 - row
+        } else {
+            row
+        };
+        for column in 0..columns {
+            let x = if turn & MIRROR_X > 0 {
+                columns - 1 - column
+            } else {
+                column
+            };
+            let index = if transposed {
+                x * width + y
+            } else {
+                y * width + x
+            };
+            out.extend_from_slice(&plane[index * voxel..][..voxel]);
+        }
+    }
+    out
 }
 
 /// `count` white-space separated numbers as little-endian samples of `dtype`.
@@ -982,6 +1260,64 @@ mod tests {
     }
 
     #[test]
+    fn a_volume_too_large_to_unpack_opens_part_by_part() {
+        const SIDE: usize = 256;
+        let raw: Vec<u8> = (0..210u16)
+            .flat_map(|z| (0..SIDE * SIDE).flat_map(move |i| (i as u16 % 251 + z).to_le_bytes()))
+            .collect();
+        assert!(raw.len() as u64 > INDEX_ABOVE);
+        let gz = |data: &[u8]| {
+            let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            out.write_all(data).unwrap();
+            out.finish().unwrap()
+        };
+        let header = format!("{NRRD}\n").replace("3 2 2", &format!("{SIDE} {SIDE} 210"));
+        let mut mrc = mrc(1, 210);
+        for (at, n) in [(0, 256i32), (4, 256), (8, 210)] {
+            mrc[at..at + 4].copy_from_slice(&n.to_le_bytes());
+        }
+        mrc.truncate(1024);
+        let mrc = [mrc, raw.clone()].concat();
+        let files = [
+            (
+                file(&header.replace("raw", "gzip"), &gz(&raw)),
+                file(&header, &raw),
+            ),
+            (gz(&mrc), mrc),
+        ];
+        for (packed, unpacked) in files {
+            let mut whole = VolumeDataset::new(unpacked).unwrap();
+            let mut parts = VolumeDataset::new(packed.clone()).unwrap();
+            assert!(parts.indexed.is_some());
+            // Each view, a far slice before a near one.
+            for indices in [
+                r#""Z":0"#,
+                r#""Z":209"#,
+                r#""Z":63"#,
+                r#""View":1,"Y":200"#,
+                r#""View":1,"Y":201"#,
+                r#""View":2,"X":17"#,
+                r#""Z":64"#,
+            ] {
+                let options = format!(r#"{{"indices":{{{indices}}}}}"#);
+                let shown = parts.decode(&options).unwrap();
+                let expected = whole.decode(&options).unwrap();
+                assert!(shown.data_f32 == expected.data_f32, "{indices}");
+                assert_eq!(shown.metadata_json, expected.metadata_json);
+            }
+            assert!(parts.source.is_empty());
+            assert!(!parts.unpack_more(usize::MAX).unwrap());
+            // Cut short, the first plane opens and the rest is reported.
+            let half = packed[..packed.len() / 2].to_vec();
+            let mut half = VolumeDataset::new(half).unwrap();
+            assert!(half.decode(r#"{"indices":{"Z":0}}"#).is_ok());
+            let error = half.unpack_more(usize::MAX).unwrap_err().to_string();
+            assert!(error.contains("ends early"), "{error}");
+            assert!(half.decode(r#"{"indices":{"Z":209}}"#).is_err());
+        }
+    }
+
+    #[test]
     fn a_volume_is_cut_in_three_directions() {
         // 5 x 4 x 3 voxels at 2 time points, value = x + 10 y + 100 z + 1000 t.
         let (nx, ny, nz) = (5usize, 4usize, 3usize);
@@ -1031,6 +1367,78 @@ mod tests {
         let stored = whole.decode("{}").unwrap();
         assert_eq!((stored.width, stored.height), (5, 4));
         assert!(!stored.metadata_json.contains("pixelAspect"));
+    }
+
+    #[test]
+    fn slices_turn_as_brain_viewers_show_them() {
+        // Every voxel holds where it is in the head: 1 left, 2 front, 4 top.
+        let head = |space: &str, directions: &str, code: &str| {
+            let mut samples = Vec::new();
+            for i in 0..8usize {
+                let at = [i & 1, i >> 1 & 1, i >> 2 & 1];
+                let value: i16 = code
+                    .chars()
+                    .zip(at)
+                    .map(|(direction, end)| match (direction, end) {
+                        ('L', 1) | ('R', 0) => 1,
+                        ('A', 1) | ('P', 0) => 2,
+                        ('S', 1) | ('I', 0) => 4,
+                        _ => 0,
+                    })
+                    .sum();
+                samples.extend(value.to_le_bytes());
+            }
+            let header = NRRD.replace("3 2 2", "2 2 2");
+            file(
+                &format!("{header}space: {space}\nspace directions: {directions}\n\n"),
+                &samples,
+            )
+        };
+        for (space, directions, code) in [
+            ("RAS", "(1,0,0) (0,1,0) (0,0,1)", "RAS"),
+            ("LPS", "(1,0,0) (0,1,0) (0,0,1)", "LPS"),
+            // Stored in sagittal and in coronal slices.
+            ("RAS", "(0,1,0) (0,0,-1) (1,0,0)", "AIR"),
+            ("RAS", "(0,0,1) (-1,0,0) (0,1,0)", "SLA"),
+        ] {
+            let mut volume = VolumeDataset::new(head(space, directions, code)).unwrap();
+            for view in 0..3 {
+                let mut show = |orientation: usize| {
+                    let options = format!(
+                        r#"{{"indices":{{"View":{view},"Orientation":{orientation},"X":0,"Y":0,"Z":0}}}}"#
+                    );
+                    volume.decode(&options).unwrap()
+                };
+                let shown = show(1);
+                let corner: Vec<i16> = shown.data_f32.iter().map(|&v| v as i16).collect();
+                let json = &shown.metadata_json;
+                let view_name = ["Axial", "Coronal", "Sagittal"].into_iter().find(|name| {
+                    let labels = json.split(r#""labels":["#).nth(1).unwrap();
+                    labels.split(',').nth(view).unwrap().contains(name)
+                });
+                // Top left, top right, bottom left and bottom right.
+                let (right, down) = match view_name.unwrap() {
+                    "Axial" => (1, -2),
+                    "Coronal" => (1, -4),
+                    _ => (-2, -4),
+                };
+                assert_eq!(corner[1] - corner[0], right, "{code} {view_name:?}");
+                assert_eq!(corner[2] - corner[0], down, "{code} {view_name:?}");
+                assert_eq!(corner[3] - corner[0], right + down);
+                let mirrored = show(2).data_f32;
+                let expected = [corner[1], corner[0], corner[3], corner[2]].map(f32::from);
+                assert_eq!(mirrored, expected, "{code} {view_name:?}");
+            }
+        }
+        // Without a transform there is nothing to turn by, except as told.
+        let plain = file(&format!("{NRRD}\n"), &samples());
+        let mut plain = VolumeDataset::new(plain).unwrap();
+        let stored = plain.decode(r#"{"indices":{"Orientation":1}}"#).unwrap();
+        assert!(!stored.metadata_json.contains("Orientation"));
+        assert_eq!(stored.data_f32, [0., 1., 2., 3., 4., 5.]);
+        let turned = plain.decode(r#"{"turn":3}"#).unwrap();
+        assert_eq!((turned.width, turned.height), (2, 3));
+        assert_eq!(turned.data_f32, [3., 0., 4., 1., 5., 2.]);
     }
 
     #[test]

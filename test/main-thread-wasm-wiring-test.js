@@ -30,8 +30,8 @@ const mainThreadDecoder = read('media/modules/main-thread-decode.ts');
 
 function moduleObjectOf(file) {
 	const source = read(file);
-	// Each wrapper caches its exports in a `<something>Module = { ... }` object.
-	const match = source.match(/\w*[Mm]odule\s*=\s*\{([\s\S]*?)\}/);
+	// Each wrapper lists its exports in the object it has watched for crashes.
+	const match = source.match(/recoverAfterFailure\(\{([\s\S]*?)\}/);
 	assert(match, `${file} must assemble a WASM module object`);
 	return match[1];
 }

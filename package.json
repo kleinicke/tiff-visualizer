@@ -70,6 +70,9 @@
     "nd2",
     "lif",
     "lof",
+    "xlef",
+    "xlcf",
+    "xlif",
     "zeiss",
     "microscopy",
     "openraster",
@@ -160,7 +163,7 @@
             "filenamePattern": "*.xcf.gz"
           },
           {
-            "filenamePattern": "*.{tif,tiff,tf2,tf8,btf,geotiff,svs,qptiff,scn,stk,lsm,exr,pfm,phm,pf4,npy,npz,nii,mha,mrc,mrcs,ccp4,safetensors,ppm,pgm,pbm,pnm,pam,hdr,tga,icb,vda,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,jph,jhc,jls,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,czi,nd2,lif,lof,sdt,ora,kra,krz,psd,pdd,psdt,psb,xcf,afphoto,afdesign,afpub,af}"
+            "filenamePattern": "*.{tif,tiff,tf2,tf8,btf,geotiff,svs,qptiff,scn,stk,lsm,exr,pfm,phm,pf4,npy,npz,nii,mha,mrc,mrcs,ccp4,safetensors,ppm,pgm,pbm,pnm,pam,hdr,tga,icb,vda,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,jph,jhc,jls,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,czi,nd2,lif,lof,xlef,xlcf,xlif,sdt,ora,kra,krz,psd,pdd,psdt,psb,xcf,afphoto,afdesign,afpub,af}"
           },
           {
             "filenamePattern": "*.{png,apng,jpeg,jpg,jpe,jfif,jif,jps,mpo,thm,bmp,dib,ico,cur,webp,avif,heic,heif,hif}"
@@ -182,6 +185,16 @@
       {
         "command": "tiffVisualizer.openImageFromUrl",
         "title": "Open Image from URL…",
+        "category": "Scientific Image Visualizer"
+      },
+      {
+        "command": "tiffVisualizer.clearDownloadedImages",
+        "title": "Clear Downloaded Images…",
+        "category": "Scientific Image Visualizer"
+      },
+      {
+        "command": "tiffVisualizer.openRawFile",
+        "title": "Open Raw Data File…",
         "category": "Scientific Image Visualizer"
       },
       {
@@ -285,6 +298,11 @@
         "category": "Scientific Image Visualizer"
       },
       {
+        "command": "tiffVisualizer.toggleNetcdfNorthUp",
+        "title": "Toggle North Up for NetCDF Maps",
+        "category": "Scientific Image Visualizer"
+      },
+      {
         "command": "tiffVisualizer.toggleHistogram",
         "title": "Toggle Histogram",
         "category": "Scientific Image Visualizer"
@@ -317,6 +335,11 @@
       {
         "command": "tiffVisualizer.toggleColorBar",
         "title": "Toggle Color Bar",
+        "category": "Scientific Image Visualizer"
+      },
+      {
+        "command": "tiffVisualizer.toggleOrientationLetters",
+        "title": "Toggle Orientation Letters",
         "category": "Scientific Image Visualizer"
       },
       {
@@ -412,7 +435,7 @@
         {
           "command": "tiffVisualizer.browseAndAddToCollection",
           "title": "Add Image to Visualizer Collection",
-          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|exr|pfm|phm|pf4|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|nrrd|mha|mrc|mrcs|ccp4|safetensors|pt|pth|mat|hdr|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|czi|nd2|lif|lof|sdt|ora|kra|krz|psd|pdd|psdt|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts|tiff?|exr|pfm|p[pgba]m|npy|nc|dcm|mrc|xcf)\\.gz)$/i && tiffVisualizer.activeMode != 'layers'",
+          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|exr|pfm|phm|pf4|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|nrrd|mha|mrc|mrcs|ccp4|safetensors|pt|pth|mat|raw|hdr|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|czi|nd2|lif|lof|xlef|xlcf|xlif|sdt|ora|kra|krz|psd|pdd|psdt|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts|tiff?|exr|pfm|p[pgba]m|npy|nc|dcm|mrc|xcf)\\.gz)$/i && tiffVisualizer.activeMode != 'layers'",
           "group": "1_image@1"
         },
         {
@@ -424,8 +447,14 @@
         {
           "command": "tiffVisualizer.addLayer",
           "title": "Add Image as Layer",
-          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|exr|pfm|phm|pf4|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|nrrd|mha|mrc|mrcs|ccp4|safetensors|pt|pth|mat|hdr|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|czi|nd2|lif|lof|sdt|ora|kra|krz|psd|pdd|psdt|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts|tiff?|exr|pfm|p[pgba]m|npy|nc|dcm|mrc|xcf)\\.gz)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
+          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|exr|pfm|phm|pf4|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|nrrd|mha|mrc|mrcs|ccp4|safetensors|pt|pth|mat|raw|hdr|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|czi|nd2|lif|lof|xlef|xlcf|xlif|sdt|ora|kra|krz|psd|pdd|psdt|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts|tiff?|exr|pfm|p[pgba]m|npy|nc|dcm|mrc|xcf)\\.gz)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
           "group": "1_image@3"
+        },
+        {
+          "command": "tiffVisualizer.openRawFile",
+          "title": "Open as Raw Data",
+          "when": "resourceExtname =~ /^\\.(raw|bin|dat|img)$/i",
+          "group": "1_image@4"
         }
       ],
       "explorer/context": [
@@ -503,6 +532,11 @@
           "type": "boolean",
           "default": false,
           "description": "Zoom with the mouse wheel or trackpad scroll about the cursor without holding a modifier key, and pan by dragging the image. Single clicks do not zoom; double-click fits the image. Off by default: the wheel scrolls the image and Option (macOS) or Ctrl zooms."
+        },
+        "tiffVisualizer.netcdfNorthUp": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show NetCDF maps with north at the top, also when the file stores its rows from south to north. The readout then adds the stored row. Turn it off to show every file in its stored row order."
         },
         "tiffVisualizer.scaleBar.anchorToImage": {
           "type": "boolean",
@@ -585,12 +619,12 @@
               "Object"
             ]
           ],
-          "description": "Other names for the column that identifies the cell in a cell table (.parquet, .csv or .tsv), besides cell_id, for example [\"Object\"] for the intensity tables steinbock writes. Matched without regard to case; cell_id is tried first, then these in order. The ids must match the values painted in the mask image or the cell_id of the cell set the table is added to."
+          "markdownDescription": "Other names for the cell id column of a cell table, tried in order after `cell_id`. Upper and lower case do not matter. Example: `[\"Object\"]` for steinbock tables."
         },
         "tiffVisualizer.cells.sampleNamePattern": {
           "type": "string",
           "default": "",
-          "description": "A regular expression with a named group sample_name that picks {sample_name} out of the folder name (Xenium bundles) or the file name without its extension (images). It applies to the paths in tiffVisualizer.cells.cellData, cellBoundaries and nucleusBoundaries and to paths typed into the Add field. The first match is used. For example (?<sample_name>sample[A-Z]\\d+) turns run001__sampleA1__20240101 into sampleA1. Empty uses the whole name. If the pattern is invalid or does not match, the whole name is used and a warning is shown. It takes effect for files opened afterwards."
+          "markdownDescription": "Regular expression with a named group `sample_name` that sets `{sample_name}` in the cell paths. Empty uses the whole folder or file name. [Paths, wildcards and examples](https://github.com/kleinicke/tiff-visualizer/blob/main/docs/xenium.md#more-than-one-cell-set)."
         },
         "tiffVisualizer.cells.cellData": {
           "type": "object",
@@ -612,7 +646,7 @@
               "parent"
             ]
           },
-          "description": "Extra cell tables, as name → {path, parent}, for example {\"xenium_segtraq\": {\"path\": \"segtraq/{sample_name}/{sample_name}.segtraq_cells.parquet\", \"parent\": \"Xenium cells\"}}. Each file is a .parquet, .csv or .tsv table with a cell id column (cell_id, or a name from tiffVisualizer.cells.cellIdCol). It is listed under its parent cell set only, and its columns are merged into that set by cell id when you click Load. The parent is Xenium cells (the bundle's own cells) or a name from tiffVisualizer.cells.cellBoundaries. {sample_name} is the name of the folder that holds experiment.xenium in a Xenium bundle, and the image's file name without its extension (a.ome.tif gives a) in the image viewer. Relative paths start at the workspace folder. Used by the Xenium viewer and by the Cells section of the image viewer. Replaces tiffVisualizer.cells.cellsParquet, which is still read. Paths support the same segment glob patterns as collections: *, ?, [abc] and {a,b}. Wildcards may appear in folder or file names; ** is not recursive. Substituted {sample_name} characters stay literal. If several files match, the newest modification time wins, with ascending path order breaking ties. The Cells panel shows the resolved path in its tooltip."
+          "markdownDescription": "Extra cell tables (`.parquet`, `.csv` or `.tsv`), as name → `{path, parent}`. `parent` is `Xenium cells` or a name from `#tiffVisualizer.cells.cellBoundaries#`. [Paths, wildcards and examples](https://github.com/kleinicke/tiff-visualizer/blob/main/docs/xenium.md#more-than-one-cell-set)."
         },
         "tiffVisualizer.transcripts.groups": {
           "type": "object",
@@ -653,7 +687,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Extra cell segmentations, as name → path, for example {\"sam2\": \"sam2/{sample_name}/cell_boundaries.parquet\", \"cellpose\": \"masks/{sample_name}_mask.tif\"}. Each file is a Xenium-style cell_boundaries.parquet (cell_id, vertex_x, vertex_y in microns), a .csv or .tsv of the same columns, or a .tif label mask (unsigned integers, objects numbered from 1). {sample_name} is the name of the folder that holds experiment.xenium in a Xenium bundle, and the image's file name without its extension (a.ome.tif gives a) in the image viewer. Relative paths start at the workspace folder. Used by the Xenium viewer and by the Cells section of the image viewer. Replaces tiffVisualizer.cells.cellBoundariesParquet, which is still read. Segmentations are listed in the Cells section and loaded when you click Load. Paths support the same segment glob patterns as collections: *, ?, [abc] and {a,b}. Wildcards may appear in folder or file names; ** is not recursive. Substituted {sample_name} characters stay literal. If several files match, the newest modification time wins, with ascending path order breaking ties. The Cells panel shows the resolved path in its tooltip."
+          "markdownDescription": "Extra cell outlines (`.parquet`, `.csv`, `.tsv` or a `.tif` label mask), as name → path. `{sample_name}` in a path stands for the current sample. [Paths, wildcards and examples](https://github.com/kleinicke/tiff-visualizer/blob/main/docs/xenium.md#more-than-one-cell-set)."
         },
         "tiffVisualizer.cells.nucleusBoundaries": {
           "type": "object",
@@ -675,17 +709,12 @@
               "parent"
             ]
           },
-          "description": "Extra nucleus outlines, as name → {path, parent}, for example {\"sam2_nuclei\": {\"path\": \"sam2/{sample_name}/nucleus_boundaries.parquet\", \"parent\": \"sam2\"}}. Each file is a Xenium-style nucleus_boundaries.parquet (cell_id, vertex_x, vertex_y in microns) whose cell ids match its parent. It is listed under its parent cell set only and loaded when you click Load; a cell set shows one nucleus file at a time, so loading one replaces the previous. {sample_name} is the name of the folder that holds experiment.xenium in a Xenium bundle, and the image's file name without its extension (a.ome.tif gives a) in the image viewer. Relative paths start at the workspace folder. Replaces tiffVisualizer.cells.nucleusBoundariesParquet, which is still read. Paths support the same segment glob patterns as collections: *, ?, [abc] and {a,b}. Wildcards may appear in folder or file names; ** is not recursive. Substituted {sample_name} characters stay literal. If several files match, the newest modification time wins, with ascending path order breaking ties. The Cells panel shows the resolved path in its tooltip."
+          "markdownDescription": "Extra nucleus outlines (`.parquet`), as name → `{path, parent}`. `parent` is the cell set they belong to. [Paths, wildcards and examples](https://github.com/kleinicke/tiff-visualizer/blob/main/docs/xenium.md#more-than-one-cell-set)."
         },
         "tiffVisualizer.gpuAcceleration": {
           "type": "boolean",
           "default": true,
           "description": "Use GPU acceleration via WebGPU or WebGL2 for supported image rendering paths. Disable this if a GPU/driver causes incorrect output or slower rendering."
-        },
-        "tiffVisualizer.experimentalRegionDecode": {
-          "type": "boolean",
-          "default": false,
-          "description": "Experimental: use rectangle reads for images that have NO resolution pyramid, so the cost of a view follows the window rather than the file. Pyramidal images (Cloud-Optimized GeoTIFF, whole-slide) do this already whenever their level is set to Auto, and are unaffected by this setting. Nothing uses it yet for images without a pyramid: drawing those a region at a time needs the canvas to become a window onto the image, which is not implemented."
         }
       }
     }
@@ -695,6 +724,7 @@
     "clean": "rimraf out",
     "build:wasm": "cd wasm/tiff-decoder && RUSTFLAGS=\"-C target-feature=+simd128\" wasm-pack build --target web --release && cd ../.. && mkdir -p media/wasm && cp wasm/tiff-decoder/pkg/tiff_wasm.js media/wasm/tiff-wasm.js && cp wasm/tiff-decoder/pkg/tiff_wasm_bg.wasm media/wasm/tiff-wasm.wasm && node -e \"const fs=require('fs');const f='media/wasm/tiff-wasm.js';fs.writeFileSync(f,fs.readFileSync(f,'utf8').replace(/tiff_wasm_bg\\.wasm/g,'wasm/tiff-wasm.wasm'))\" && node scripts/strip-wasm-names.mjs media/wasm/tiff-wasm.wasm",
     "build:wasm:codecs": "cd wasm/tiff-decoder && RUSTFLAGS=\"-C target-feature=+simd128\" wasm-pack build --target web --release --out-dir pkg-codecs --out-name tiff_wasm --features heavy-codecs && cd ../.. && mkdir -p media/wasm && cp wasm/tiff-decoder/pkg-codecs/tiff_wasm.js media/wasm/codec-wasm.js && cp wasm/tiff-decoder/pkg-codecs/tiff_wasm_bg.wasm media/wasm/codec-wasm.wasm && node -e \"const fs=require('fs');const f='media/wasm/codec-wasm.js';fs.writeFileSync(f,fs.readFileSync(f,'utf8').replace(/tiff_wasm_bg\\.wasm/g,'wasm/codec-wasm.wasm'))\" && node scripts/strip-wasm-names.mjs media/wasm/codec-wasm.wasm",
+    "build:wasm:checked": "bash scripts/build-wasm-checked.sh",
     "build:wasm:jxl": "cd wasm/jxl-decoder && RUSTFLAGS=\"-C target-feature=+simd128\" wasm-pack build --target web --release && cd ../.. && mkdir -p media/wasm && cp wasm/jxl-decoder/pkg/jxl_wasm.js media/wasm/jxl-wasm.js && cp wasm/jxl-decoder/pkg/jxl_wasm_bg.wasm media/wasm/jxl-wasm.wasm && node -e \"const fs=require('fs');const f='media/wasm/jxl-wasm.js';fs.writeFileSync(f,fs.readFileSync(f,'utf8').replace(/jxl_wasm_bg\\.wasm/g,'wasm/jxl-wasm.wasm'))\" && node scripts/strip-wasm-names.mjs media/wasm/jxl-wasm.wasm",
     "build:wasm:transcripts": "RUSTFLAGS=\"-C target-feature=+simd128\" CC_wasm32_unknown_unknown=\"${CC_wasm32_unknown_unknown:-$PWD/scripts/zig-cc-wasm32.sh}\" AR_wasm32_unknown_unknown=\"${AR_wasm32_unknown_unknown:-ar}\" cargo build --release --target wasm32-unknown-unknown -p transcripts-wasm --no-default-features --features c-zstd && mkdir -p media/wasm && cp target/wasm32-unknown-unknown/release/transcripts_wasm.wasm media/wasm/transcripts-wasm.wasm && node scripts/strip-wasm-names.mjs media/wasm/transcripts-wasm.wasm",
     "build:wasm:transcripts:portable": "RUSTFLAGS=\"-C target-feature=+simd128\" cargo build --release --target wasm32-unknown-unknown -p transcripts-wasm && mkdir -p media/wasm && cp target/wasm32-unknown-unknown/release/transcripts_wasm.wasm media/wasm/transcripts-wasm.wasm && node scripts/strip-wasm-names.mjs media/wasm/transcripts-wasm.wasm",
@@ -724,7 +754,7 @@
     "typecheck:web": "tsc -p web/tsconfig.json --noEmit",
     "test": "npm run test:committed && npm run test:xenium-cells",
     "test:jpegxr-formats": "node test/jpegxr-formats-test.js",
-    "test:committed": "npm run test:wasm-glue && npm run test:extension-web && npm run test:malformed-inputs && npm run test:sgi && npm run test:decoded-buffer-reuse && npm run test:format-registry && npm run test:load-error-message && npm run test:format-sniffer && npm run test:unreadable-file && npm run test:geotiff && npm run test:main-thread-wasm-wiring && npm run test:tiff-parallel-routing && npm run test:decode-worker-return-source && npm run test:decode-worker-failed-retire && npm run test:format-defaults && npm run test:session-settings && npm run test:source-push && npm run test:viewer-inbox && npm run test:pushed-source && npm run test:decode-worker-boot-race && npm run test:decode-failure && npm run test:sample-count && npm run test:web-host && npm run test:behavior && npm run test:visualization && npm run test:compositor && npm run test:layer-compositor-bands && npm run test:exact-rgba-compositor && npm run test:layers-panel && npm run test:control-behavior && npm run test:touch-pinch && npm run test:scroll-zoom && npm run test:fit-scale && npm run test:wasm && npm run test:strip-parallel && npm run test:tiff-detail-workers && npm run test:strip-pool-planes && npm run test:tiff-stream-decode && npm run test:tiff-result-planes && npm run test:exr-zip-pool && npm run test:exr-channels && npm run test:hdr-pool && npm run test:psd-composite-pool && npm run test:psd-layer-rows && npm run test:tiff-preview-pool && npm run test:tiff-color-preview && npm run test:npy-scene && npm run test:exr-worker-restart && npm run test:tiff-jpeg-tiled && npm run test:tiff-layout && npm run test:rust-netpbm && npm run test:rust-npy && npm run test:nifti && npm run test:fast-raw && npm run test:tga-fast && npm run test:bootstrap-image && npm run test:wasm-buffer-reuse && npm run test:rust-scientific && npm run test:rust-stats && npm run test:formats && npm run test:layered-formats && npm run test:layered-variants && npm run test:psd-adjustments && npm run test:psd-fills && npm run test:blend-modes && npm run test:gimp-blends && npm run test:png-rgba8 && npm run test:scientific-formats && npm run test:scientific-deferred-render && npm run test:microscopy-matrix && npm run test:czi-ranged && npm run test:jpegxr-formats && npm run test:ranged-microscopy && npm run test:ranged-datasets && npm run test:netcdf-variants && npm run test:dicom-dataset && npm run test:tiff-sample-formats && npm run test:tiff-exact-readout && npm run test:ome-tiff && npm run test:tiff-pages && npm run test:tiff-subifd-pyramid && npm run test:tiff-single-directory-stack && npm run test:region-decode && npm run test:tiff-preview && npm run test:viewport-tiles && npm run test:pyramid-scene && npm run test:pyramid-picker && npm run test:remote-cog-range && npm run test:remote-tiff-source && npm run test:request-scheduler && npm run test:gdal-metadata && npm run test:nan-color && npm run test:image-renderer-channels && npm run test:image-renderer-bytes && npm run test:active-image && npm run test:viewer-boundaries && npm run test:collection-switch && npm run test:debayer && npm run test:measurement && npm run test:scale-bar && npm run test:color-bar && npm run test:rust-measure && npm run test:channels && npm run test:plane-projection && npm run test:histogram-counts && npm run test:histogram-slices && npm run test:channel-fixtures && npm run test:xenium-scene && npm run test:cell-files && npm run test:cells-relevance && npm run test:cells-tables && npm run test:cells-sample-name && npm run test:xenium-transcripts",
+    "test:committed": "npm run test:wasm-glue && npm run test:extension-web && npm run test:malformed-inputs && npm run test:sgi && npm run test:decoded-buffer-reuse && npm run test:format-registry && npm run test:load-error-message && npm run test:format-sniffer && npm run test:unreadable-file && npm run test:url-downloads && npm run test:raw-layout && npm run test:geotiff && npm run test:main-thread-wasm-wiring && npm run test:tiff-parallel-routing && npm run test:decode-worker-return-source && npm run test:decode-worker-failed-retire && npm run test:format-defaults && npm run test:session-settings && npm run test:source-push && npm run test:viewer-inbox && npm run test:pushed-source && npm run test:decode-worker-boot-race && npm run test:decode-failure && npm run test:sample-count && npm run test:web-host && npm run test:behavior && npm run test:visualization && npm run test:compositor && npm run test:layer-compositor-bands && npm run test:exact-rgba-compositor && npm run test:layers-panel && npm run test:control-behavior && npm run test:touch-pinch && npm run test:scroll-zoom && npm run test:fit-scale && npm run test:wasm && npm run test:strip-parallel && npm run test:tiff-detail-workers && npm run test:strip-pool-planes && npm run test:tiff-stream-decode && npm run test:tiff-result-planes && npm run test:exr-zip-pool && npm run test:exr-channels && npm run test:hdr-pool && npm run test:psd-composite-pool && npm run test:psd-layer-rows && npm run test:tiff-preview-pool && npm run test:tiff-color-preview && npm run test:npy-scene && npm run test:exr-worker-restart && npm run test:tiff-jpeg-tiled && npm run test:tiff-layout && npm run test:rust-netpbm && npm run test:rust-npy && npm run test:nifti && npm run test:fast-raw && npm run test:tga-fast && npm run test:bootstrap-image && npm run test:wasm-buffer-reuse && npm run test:rust-scientific && npm run test:rust-stats && npm run test:formats && npm run test:layered-formats && npm run test:layered-variants && npm run test:psd-adjustments && npm run test:psd-fills && npm run test:blend-modes && npm run test:gimp-blends && npm run test:png-rgba8 && npm run test:scientific-formats && npm run test:scientific-deferred-render && npm run test:microscopy-matrix && npm run test:czi-ranged && npm run test:jpegxr-formats && npm run test:ranged-microscopy && npm run test:ranged-datasets && npm run test:netcdf-variants && npm run test:dicom-dataset && npm run test:tiff-sample-formats && npm run test:tiff-exact-readout && npm run test:ome-tiff && npm run test:tiff-pages && npm run test:tiff-subifd-pyramid && npm run test:tiff-single-directory-stack && npm run test:region-decode && npm run test:tiff-preview && npm run test:viewport-tiles && npm run test:pyramid-scene && npm run test:pyramid-picker && npm run test:remote-cog-range && npm run test:remote-tiff-source && npm run test:request-scheduler && npm run test:gdal-metadata && npm run test:nan-color && npm run test:image-renderer-channels && npm run test:image-renderer-bytes && npm run test:active-image && npm run test:viewer-boundaries && npm run test:collection-switch && npm run test:debayer && npm run test:measurement && npm run test:scale-bar && npm run test:color-bar && npm run test:rust-measure && npm run test:channels && npm run test:plane-projection && npm run test:histogram-counts && npm run test:histogram-slices && npm run test:channel-fixtures && npm run test:xenium-scene && npm run test:cell-files && npm run test:cells-relevance && npm run test:cells-tables && npm run test:cells-sample-name && npm run test:xenium-transcripts",
     "test:unit": "npm run test:compositor && npm run test:layer-compositor-bands && npm run test:layers-panel && npm run test:control-behavior",
     "test:integration": "npm run test:playwright",
     "test:reference-readers": "python3 scripts/differential/make.py test-results/reference-corpus && node scripts/differential/compare.mjs test-results/reference-corpus",
@@ -732,6 +762,8 @@
     "test:load-error-message": "node test/load-error-message-test.mjs",
     "test:format-defaults": "node test/format-defaults-test.js && node test/number-text-test.js",
     "test:format-registry": "node test/format-registry-test.js && node test/git-image-resource-test.js",
+    "test:url-downloads": "node test/url-downloads-test.js",
+    "test:raw-layout": "node test/raw-layout-test.js",
     "test:unreadable-file": "node test/unreadable-file-test.js",
     "test:format-sniffer": "node test/image-format-sniffer-test.js",
     "test:geotiff": "node test/geotiff-test.js",
@@ -739,7 +771,7 @@
     "test:tiff-parallel-routing": "node test/tiff-parallel-routing-test.js",
     "test:decode-worker-return-source": "node test/decode-worker-return-source-test.js",
     "test:decode-worker-failed-retire": "node test/decode-worker-failed-decode-retire-test.js",
-    "test:web-host": "node test/browser-dataset-test.js && node test/user-number-test.js && node test/number-format-test.js",
+    "test:web-host": "node test/browser-dataset-test.js && node test/user-number-test.js && node test/number-format-test.js && node test/gamma-commands-test.js",
     "test:behavior": "node test/simple-behavior-test.js",
     "test:scientific-formats": "node test/scientific-formats-test.js",
     "test:scientific-deferred-render": "node test/scientific-deferred-render-test.js",
@@ -764,12 +796,16 @@
     "test:cell-files": "node test/cell-files-test.js",
     "test:cell-files:vscode": "node test/cell-files-vscode-test.cjs",
     "test:wasm-glue": "node test/wasm-glue-match-test.js",
+    "test:wasm-recovery": "node test/wasm-recovery-test.mjs",
     "test:jetbrains:formats": "node jetbrains/scripts/format-matrix.mjs",
     "test:jetbrains:truncated": "node jetbrains/scripts/truncated-files.mjs",
     "test:vscode-web:formats": "node test/vscode-web-format-matrix.cjs",
     "test:python:formats": "node test/python-format-matrix.mjs",
     "test:python:truncated": "node test/python-truncated-files.mjs",
     "test:vscode:formats": "node test/vscode-format-matrix.cjs",
+    "test:vscode:raw-files": "node test/vscode-raw-files.cjs",
+    "test:vscode:display-defaults": "node test/vscode-display-defaults.cjs",
+    "test:vscode:range-hint": "node test/vscode-range-hint.cjs",
     "test:cells-relevance": "node test/cells-relevance-test.js",
     "test:cells-tables": "node test/cells-tables-test.js",
     "test:cells-sample-name": "node test/cells-sample-name-test.js",

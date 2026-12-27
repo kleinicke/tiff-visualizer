@@ -779,7 +779,7 @@ export class DecodeWorkerClient {
 		let result;
 		try {
 			result = await parseLocal(localBuffer, externalCodec ? {
-				...options, externalCodec,
+				...options, externalCodec, signal,
 				// For a file whose local path only wanted to try something first.
 				decodeInWorker: (bytes: ArrayBuffer) => client?.decode(format, bytes, { ...options, codec: true }) ?? null,
 			} : options);

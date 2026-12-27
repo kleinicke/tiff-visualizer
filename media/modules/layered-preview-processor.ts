@@ -22,6 +22,11 @@ function startPsdPool(): PsdPool {
 	return tools;
 }
 
+async function decoderModule(): Promise<any> {
+	const wrapper = await import('./tiff-wasm-wrapper.js');
+	return wrapper.getWasmModuleSync() || await wrapper.getWasmModule();
+}
+
 async function decodeLayeredLocally(format: LayeredDocumentFormat, buffer: ArrayBuffer, options?: Record<string, any>) {
 	const url = (window as any).__tiffVisualizerVendorAssets?.layeredPreviewFallback;
 	if (!url) { throw new Error('Layered preview fallback asset is unavailable'); }
@@ -77,7 +82,8 @@ export class LayeredPreviewProcessor {
   }
 
   get activeImage(): ActiveImage {
-      return { stats: this._cachedStats, raster: imageRaster(this._lastRaw ? { ...this._lastRaw, data: this.activeData() } : null, { isFloat: this._lastRaw?.sampleFormat === 3, typeMax: this._lastRaw?.sampleFormat === 3 ? 1 : this._lastRaw?.bitDepth === 16 ? 65535 : 255 }),
+      const raw = this.shownRaw;
+      return { stats: this._cachedStats, raster: imageRaster(raw ? { ...raw, data: this.activeData() } : null, { isFloat: raw?.sampleFormat === 3, typeMax: raw?.sampleFormat === 3 ? 1 : raw?.bitDepth === 16 ? 65535 : 255 }),
           readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'native' };
   }
 
@@ -93,6 +99,12 @@ export class LayeredPreviewProcessor {
 	metadata: Record<string, string | number | boolean> = {};
 	_cachedStats: { min: number; max: number } | undefined;
 	previewMode: 'integrated' | 'reconstructed' = 'integrated';
+	/** The names of a PSD/PSB's stored channels, when some of them do not show in its picture. */
+	channelNames: string[] = [];
+	/** The stored channel on screen; -1 is the picture. */
+	selectedChannel = -1;
+	private _channelRaw: DecodedLayeredPreview | null = null;
+	private _channelToken = 0;
 	private _previewDisplay: DisplayTransform | undefined;
 	/** The document's colours to sRGB, for what is drawn from its layers. */
 	layersDisplay: DisplayTransform | undefined;
@@ -118,11 +130,16 @@ export class LayeredPreviewProcessor {
 		const signal = this.loadSignal;
 		this._parkedLayerDecode = null;
 		const splitLayeredDecode = this.decodeEditableLayers &&
-			(format === 'psd' || format === 'psb' || format === 'ora' || format === 'kra');
+			(format === 'psd' || format === 'psb' || format === 'ora' || format === 'kra'
+				// An XCF's picture is its layers: decode them once if they are wanted now.
+				|| format === 'xcf' && !this.layersWanted());
 		// The composite of a PSD/PSB decodes on the strip pool; boot it (and the
 		// WebAssembly it plans with) while the file is read.
 		const psdPool = splitLayeredDecode && (format === 'psd' || format === 'psb') ? startPsdPool() : null;
 		let buffer = await DecodeWorkerClient.fetchArrayBuffer(src, signal, format);
+		if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+		this._showPicture();
+		this.channelNames = format === 'psd' || format === 'psb' ? await this._readChannelNames(buffer) : [];
 		if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 		let decoded: DecodedLayeredPreview | null = null;
 		if (psdPool) {
@@ -222,6 +239,7 @@ export class LayeredPreviewProcessor {
 				decoded: {
 					...parsed,
 					data: composite.data,
+					channels: composite.channels,
 					metadata: { ...parsed.metadata, decoder: `rust-psd-composite (${composite.workers} strip workers) + ag-psd` },
 				},
 			};
@@ -283,8 +301,7 @@ export class LayeredPreviewProcessor {
 		signal: AbortSignal | undefined,
 		reason: string,
 	): Promise<DecodedLayeredPreview> {
-		const wrapper = await import('./tiff-wasm-wrapper.js');
-		const wasm: any = wrapper.getWasmModuleSync() || await wrapper.getWasmModule();
+		const wasm = await decoderModule();
 		const bytes = new Uint8Array(await DecodeWorkerClient.fetchArrayBuffer(src, signal, format));
 		if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 		if (typeof wasm?.decode_psd_composite !== 'function') { throw new Error(reason); }
@@ -293,17 +310,20 @@ export class LayeredPreviewProcessor {
 		const bitDepth = composite.depth === 16 ? 16 : 8;
 		const lab = composite.lab === true;
 		const gray = composite.grayscale === true;
+		const inks: number = composite.inks;
 		const samples: Uint8Array = composite.take_data();
 		composite.free?.();
 		// 16-bit documents keep their samples: little-endian u16 RGBA.
 		const data = bitDepth === 16
 			? new Uint16Array(samples.buffer, samples.byteOffset, samples.byteLength / 2)
 			: new Uint8ClampedArray(samples.buffer, samples.byteOffset, samples.byteLength);
-		const colorMode = lab ? 'Lab' : gray ? 'Duotone / multichannel (first channel)' : 'RGB';
+		const colorMode = lab ? 'Lab' : inks ? 'Multichannel' : gray ? 'Duotone / multichannel (first channel)' : 'RGB';
 		const warnings = [
 			lab
 				? 'Lab composite converted to sRGB without the embedded profile; editable layers are unavailable for this colour mode'
-				: 'Shown as the first channel in gray; editable layers are unavailable for this colour mode',
+				: inks
+					? `Shown as its ${inks} inks printed on white; editable layers are unavailable for this colour mode`
+					: 'Shown as the first channel in gray; editable layers are unavailable for this colour mode',
 		];
 		const psb = format === 'psb';
 		return {
@@ -319,6 +339,58 @@ export class LayeredPreviewProcessor {
 			metadata: { colorMode, bitDepth, layerCount: 0, previewAuthoritative: true, decoder: 'rust-psd-composite' },
 		};
 	}
+
+	/** The stored channels of a PSD/PSB; empty when the picture already shows all of them. */
+	private async _readChannelNames(buffer: ArrayBuffer): Promise<string[]> {
+		try {
+			const list = (await decoderModule()).psd_channels(new Uint8Array(buffer));
+			const names: string[] = list.names;
+			const hidden = names.length > Math.max(1, list.in_picture);
+			list.free();
+			return hidden ? names : [];
+		} catch {
+			// The document itself may still open, or says what is wrong with it.
+			return [];
+		}
+	}
+
+	private _showPicture(): void {
+		this._channelToken++;
+		this.selectedChannel = -1;
+		this._channelRaw = null;
+	}
+
+	/** Shows one stored channel in gray, or the picture for -1; false when nothing changed. */
+	async selectChannel(index: number): Promise<boolean> {
+		if (index === this.selectedChannel) { return false; }
+		const raw = this._lastRaw, source = this._source;
+		if (!raw || !source || index >= this.channelNames.length) { return false; }
+		if (index < 0) {
+			this._showPicture();
+			this._cachedStats = undefined;
+			return true;
+		}
+		const previous = this.selectedChannel, token = ++this._channelToken;
+		this.selectedChannel = index;
+		try {
+			const [wasm, buffer] = await Promise.all([decoderModule(), DecodeWorkerClient.fetchArrayBuffer(source.src, source.signal, source.format)]);
+			if (token !== this._channelToken) { return false; }
+			const channel = wasm.decode_psd_channel(new Uint8Array(buffer), index);
+			const { width, height, depth } = channel as { width: number; height: number; depth: number };
+			const samples: Uint8Array = channel.take_data();
+			channel.free();
+			const data = depth === 32 ? new Float32Array(samples.buffer) : depth === 16 ? new Uint16Array(samples.buffer) : samples;
+			this._channelRaw = { ...raw, width, height, channels: 1, bitDepth: depth, sampleFormat: depth === 32 ? 3 : 1, data };
+			this._cachedStats = undefined;
+			return true;
+		} catch (error) {
+			if (token === this._channelToken) { this.selectedChannel = previous; }
+			throw error;
+		}
+	}
+
+	/** What is on screen: the picture, or the selected channel. */
+	get shownRaw(): DecodedLayeredPreview | null { return this._channelRaw || this._lastRaw; }
 
 	private _startDeferredLayerDecode(
 		src: string,
@@ -354,6 +426,7 @@ export class LayeredPreviewProcessor {
 			this._lastRaw = {
 				...decoded,
 				data: preview.data,
+				channels: preview.channels,
 				integratedData: preview.integratedData || preview.data,
 			};
 			this.document = decoded.document;
@@ -433,8 +506,8 @@ export class LayeredPreviewProcessor {
 	}
 
 	private _render(data: LayeredPixelArray, renderOptions: DeferredRenderOptions = {}): ImageData {
-		if (!this._lastRaw) { return new ImageData(1, 1); }
-		const raw = this._lastRaw;
+		const raw = this.shownRaw;
+		if (!raw) { return new ImageData(1, 1); }
 		const isFloat = raw.sampleFormat === 3;
 		let stats = this._cachedStats;
 		if (!stats && NormalizationHelper.needsStats(this.settingsManager.settings)) {
@@ -446,7 +519,7 @@ export class LayeredPreviewProcessor {
 		}
 		const typeMax = isFloat ? 1 : raw.bitDepth === 16 ? 65535 : 255;
 		const rgb24 = this.settingsManager.settings.rgbAs24BitGrayscale === true;
-		const display = rgb24 ? undefined : this.previewMode === 'reconstructed' ? this.layersDisplay : this._previewDisplay;
+		const display = rgb24 || this._channelRaw ? undefined : this.previewMode === 'reconstructed' ? this.layersDisplay : this._previewDisplay;
 		const normalization = this.settingsManager.settings.normalization;
 		const identityEightBitRgba =
 			raw.bitDepth === 8 && raw.channels === 4 &&
@@ -499,6 +572,7 @@ export class LayeredPreviewProcessor {
 
 	activeData(): LayeredPixelArray {
 		if (!this._lastRaw) { return new Uint8Array(); }
+		if (this._channelRaw) { return this._channelRaw.data; }
 		return this.previewMode === 'reconstructed' && this._lastRaw.reconstructedData
 			? this._lastRaw.reconstructedData
 			: this._lastRaw.integratedData || this._lastRaw.data;
@@ -522,6 +596,7 @@ export class LayeredPreviewProcessor {
 			this.onLayersReady?.(this._lastRaw);
 		}
 		this.previewMode = mode;
+		this._showPicture();
 		this._cachedStats = undefined;
 		return true;
 	}
@@ -536,7 +611,7 @@ export class LayeredPreviewProcessor {
 	}
 
 	getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
-		const raw = this._lastRaw;
+		const raw = this.shownRaw;
 		if (!raw || raw.width !== naturalWidth || raw.height !== naturalHeight || x < 0 || y < 0 || x >= raw.width || y >= raw.height) { return ''; }
 		const base = (y * raw.width + x) * raw.channels;
 		const values: number[] = [];
@@ -560,5 +635,7 @@ export class LayeredPreviewProcessor {
 		this._cachedStats = undefined;
 		this._isInitialLoad = true;
 		this.previewMode = 'integrated';
+		this._showPicture();
+		this.channelNames = [];
 	}
 }

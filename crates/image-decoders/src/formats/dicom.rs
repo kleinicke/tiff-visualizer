@@ -31,10 +31,14 @@
 //!
 //! Held equal to the frozen goldens by `test/rust-scientific-conformance-test.js`.
 
-use super::dicom_frames::{frame_layout, segment_names, FrameSequences};
+use super::dicom_frames::{frame_layout, numbers, orientation, segment_names, FrameSequences};
 use super::dicom_items::{items, ItemFields, Nested};
+use super::dicom_mosaic;
+use super::dicom_overlay::overlays;
+use super::dicom_slide::{self, Slide, Tiling};
 use super::dicom_uptake::{uptake, RADIOPHARMACEUTICALS};
 use super::json_value::{push_opt, to_json_string, JsonValue};
+use super::patient_sides::{sides, sides_from_letters, LEFT_BACK_HEAD};
 use super::scientific_common::{ascii, get_slice, js_number, scaled_domain, ScientificParsed};
 use crate::DecodeError;
 use std::collections::HashMap;
@@ -54,6 +58,7 @@ pub(super) struct TagEntry {
     pub(super) length: u32,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Encoding {
     explicit: bool,
     pub(super) little: bool,
@@ -89,6 +94,7 @@ pub(super) enum CompressedCodec {
     Deflated,
 }
 
+#[derive(Clone)]
 pub(super) struct DicomContext<'a> {
     pub(super) data: &'a [u8],
     pub(super) encoding: Encoding,
@@ -603,18 +609,20 @@ pub(super) struct DicomImageInfo {
     pub(super) samples: u32,
     planar: u32,
     pub(super) bits_allocated: u32,
-    bits_stored: u32,
+    pub(super) bits_stored: u32,
     signed: bool,
     pub(super) frames: u32,
     pub(super) photometric: String,
     /// The frame shown: the requested one, or the last.
     pub(super) frame: u32,
+    /// The slice of a Siemens mosaic shown in place of the whole image.
+    mosaic_tile: Option<dicom_mosaic::Tile>,
     slope: f64,
     intercept: f64,
     /// Modality LUT, which takes the place of slope and intercept.
     modality_lut: Option<LookupTable>,
     /// How far the samples sit above bit 0 by High Bit; see `left_aligned`.
-    high_shift: u32,
+    pub(super) high_shift: u32,
     /// Lowest and highest value that marks a pixel outside the image.
     padding: Option<(f32, f32)>,
     bits_per_sample: u32,
@@ -953,6 +961,22 @@ pub(super) fn dicom_image_info(
         in_group(&frame_window, 0x0028_1050).unwrap_or_else(|| decimal(0x0028_1050, f64::NAN));
     let window_width =
         in_group(&frame_window, 0x0028_1051).unwrap_or_else(|| decimal(0x0028_1051, f64::NAN));
+    let window_text = |tag: u32| -> String {
+        frame_window
+            .as_ref()
+            .and_then(|group| group.text(tag))
+            .unwrap_or_else(|| text(tag, ""))
+    };
+    let windows = if samples == 1 && photometric.starts_with("MONOCHROME") {
+        display_windows(
+            &window_text(0x0028_1050),
+            &window_text(0x0028_1051),
+            &window_text(0x0028_1055),
+            &window_text(0x0028_1056),
+        )
+    } else {
+        None
+    };
     let modality = text(0x0008_0060, "");
     let measured = |tag: u32| -> String {
         measures
@@ -1050,8 +1074,28 @@ pub(super) fn dicom_image_info(
             JsonValue::Arr(frame_labels.into_iter().map(JsonValue::Str).collect()),
         ));
     }
+    let raw = |tag: u32| {
+        let el = get(tag)?;
+        data.get(el.offset..el.offset.checked_add(el.length as usize)?)
+    };
+    let mosaic = (frames == 1)
+        .then(|| {
+            dicom_mosaic::grid(
+                &text(0x0008_0008, ""),
+                Some(uint16(0x0019_100a, 0)),
+                raw(0x0029_1010),
+                (columns, rows),
+            )
+        })
+        .flatten();
+    let mosaic_tile =
+        mosaic.and_then(|grid| dicom_mosaic::tile(grid, frame_index, (columns, rows)));
+    if let (0, Some((slices, _))) = (frame_index, mosaic) {
+        fields.push(("frameLayout".to_string(), dicom_mosaic::layout(slices)));
+    }
     // The viewer builds its slices from the first frame and keeps them, so
     // stepping through thousands of frames does not read the groups again.
+    let mut frame_positions = None;
     let frame_groups = context.sequences.get(&FRAME_GROUPS);
     if let (0, Some(&frame_groups)) = (frame_index, frame_groups) {
         let sequences = FrameSequences {
@@ -1059,10 +1103,16 @@ pub(super) fn dicom_image_info(
             frames: frame_groups,
             segments: context.sequences.get(&SEGMENTS).copied(),
         };
-        if let Some(layout) = frame_layout(data, &sequences, encoding.little, frames as usize) {
-            fields.push(("frameLayout".to_string(), layout));
+        frame_positions = frame_layout(data, &sequences, encoding.little, frames as usize);
+    }
+    if frame_index == 0 {
+        if let Some(slide) = slide(context, (columns, rows), frames) {
+            let known = frame_positions.take();
+            let pictures = slide.pictures.len();
+            frame_positions = Some(dicom_slide::extend_layout(known, frames, pictures));
         }
     }
+    push_opt(&mut fields, "frameLayout", frame_positions);
     fields.push(("rescaleSlope".to_string(), JsonValue::Num(slope)));
     fields.push(("rescaleIntercept".to_string(), JsonValue::Num(intercept)));
     // `windowCenter`/`windowWidth` are always present, even when absent from
@@ -1070,6 +1120,7 @@ pub(super) fn dicom_image_info(
     // *property value* into `null` (unlike `undefined`, which drops the key).
     fields.push(("windowCenter".to_string(), JsonValue::Num(window_center)));
     fields.push(("windowWidth".to_string(), JsonValue::Num(window_width)));
+    push_opt(&mut fields, "windows", windows);
     push_opt(
         &mut fields,
         "modality",
@@ -1162,6 +1213,7 @@ pub(super) fn dicom_image_info(
         signed,
         frames,
         frame,
+        mosaic_tile,
         photometric,
         slope,
         intercept,
@@ -1183,6 +1235,44 @@ pub(super) fn dicom_image_info(
         source_numeric_type,
         metadata_fields: fields,
     })
+}
+
+/// The display windows a greyscale image declares, as value ranges: Window
+/// Center and Width hold one or more values, each pair optionally named by
+/// Window Center & Width Explanation. The default LINEAR function reaches its
+/// ends half a step inside the width (PS3.3 C.11.2.1.2); `LINEAR_EXACT` spans it
+/// fully. A SIGMOID has no ends, so it is reported by its nominal width.
+fn display_windows(centers: &str, widths: &str, names: &str, function: &str) -> Option<JsonValue> {
+    let exact = matches!(function.trim(), "LINEAR_EXACT" | "SIGMOID");
+    let mut names = names.split('\\').map(str::trim);
+    let windows: Vec<JsonValue> = centers
+        .split('\\')
+        .zip(widths.split('\\'))
+        .filter_map(|(center, width)| {
+            let name = names.next().unwrap_or("");
+            if center.trim().is_empty() || width.trim().is_empty() {
+                return None;
+            }
+            let (center, width) = (js_number(center.trim()), js_number(width.trim()));
+            let (low, high) = if exact {
+                (center - width / 2.0, center + width / 2.0)
+            } else {
+                let half = (width - 1.0) / 2.0;
+                (center - 0.5 - half, center - 0.5 + half)
+            };
+            if !(low.is_finite() && high.is_finite() && high > low) {
+                return None;
+            }
+            Some(JsonValue::Obj(vec![
+                ("name".to_string(), JsonValue::Str(name.to_string())),
+                ("center".to_string(), JsonValue::Num(center)),
+                ("width".to_string(), JsonValue::Num(width)),
+                ("min".to_string(), JsonValue::Num(low)),
+                ("max".to_string(), JsonValue::Num(high)),
+            ]))
+        })
+        .collect();
+    (!windows.is_empty()).then_some(JsonValue::Arr(windows))
 }
 
 /// Mask applied to an unsigned sample narrower than its allocated width —
@@ -2728,6 +2818,9 @@ pub(crate) fn dicom_jpeg2000_frame_impl(
     if data.len() - context.pixel_offset.min(data.len()) < min_bytes {
         return Ok(None);
     }
+    if slide_picture(&context, frame_index).is_some() {
+        return Ok(None);
+    }
     let info = dicom_image_info(&context, frame_index)?;
     jpeg2000_frame(&context, &info, min_bytes)
 }
@@ -2754,6 +2847,95 @@ pub(super) fn jpeg2000_frame(
     }))
 }
 
+/// The tiles of a whole-slide image, when they can be put together.
+fn slide(context: &DicomContext, tile: (u32, u32), frames: u32) -> Option<Slide> {
+    let little = context.encoding.little;
+    let get = |tag: u32| context.tags.get(&tag);
+    let size = |tag: u32| {
+        read_u32(
+            context.data,
+            get(tag).filter(|el| el.length == 4)?.offset,
+            little,
+        )
+    };
+    let organization = get(0x0020_9311)
+        .map(|el| ascii(context.data, el.offset, el.length as usize))
+        .unwrap_or_default();
+    Tiling {
+        data: context.data,
+        little,
+        total: (size(0x0048_0006)?, size(0x0048_0007)?),
+        tile,
+        frames,
+        organization: trim_dicom_string(&organization).to_string(),
+        groups: context.sequences.get(&FRAME_GROUPS).copied(),
+    }
+    .slide()
+}
+
+/// Put the tiles of one picture of a slide together.
+fn decode_slide(
+    context: &DicomContext,
+    slide: &Slide,
+    picture: usize,
+    shown: u32,
+) -> Result<DicomImage, DecodeError> {
+    let (columns, rows) = (slide.columns as usize, slide.rows as usize);
+    let mut whole: Option<DicomImage> = None;
+    for &(frame, left, top) in &slide.pictures[picture] {
+        let info = dicom_image_info(context, frame)?;
+        let mut tile = decode_frame(context.clone(), info, shown, None)?;
+        let (width, samples) = (tile.image.width as usize, tile.image.channels as usize);
+        let at = (left, top);
+        let data = std::mem::take(&mut tile.image.data);
+        let exact = std::mem::take(&mut tile.image.exact);
+        let labels = std::mem::take(&mut tile.labels);
+        let whole = whole.get_or_insert_with(|| {
+            // A place without a tile is empty glass: white in a photograph.
+            #[allow(clippy::cast_possible_truncation)]
+            let empty = if samples == 3 && labels.is_empty() {
+                tile.image.type_max as f32
+            } else {
+                0.0
+            };
+            tile.image.width = slide.columns;
+            tile.image.height = slide.rows;
+            tile.image.data = vec![empty; columns * rows * samples];
+            tile
+        });
+        if whole.image.channels as usize != samples {
+            return Err(DecodeError::new("DICOM: the tiles of the slide differ"));
+        }
+        dicom_slide::place(&mut whole.image.data, columns, &data, width, at, samples);
+        if !exact.is_empty() {
+            let all = &mut whole.image.exact;
+            all.resize(columns * rows * samples, 0.0);
+            dicom_slide::place(all, columns, &exact, width, at, samples);
+        }
+        if !labels.is_empty() {
+            whole.labels.resize(columns * rows, 0.0);
+            dicom_slide::place(&mut whole.labels, columns, &labels, width, at, 1);
+        }
+    }
+    whole.ok_or_else(|| DecodeError::new("DICOM: the slide has no tiles"))
+}
+
+/// The picture of a slide that `frame_index`, past the last stored frame,
+/// stands for.
+fn slide_picture(context: &DicomContext, frame_index: u32) -> Option<(Slide, usize)> {
+    let tag = |tag: u32| context.tags.get(&tag);
+    let text = tag(0x0028_0008).map(|el| ascii(context.data, el.offset, el.length as usize))?;
+    let frames: u32 = trim_dicom_string(&text).trim().parse().ok()?;
+    let picture = frame_index.checked_sub(frames)? as usize;
+    let size = |id: u32| {
+        let el = tag(id).filter(|el| el.length >= 2)?;
+        read_u16(context.data, el.offset, context.encoding.little).map(u32::from)
+    };
+    let tile = (size(0x0028_0011)?, size(0x0028_0010)?);
+    let slide = slide(context, tile, frames)?;
+    (picture < slide.pictures.len()).then_some((slide, picture))
+}
+
 /// The code blocks of a [`DicomJpeg2000Frame`], already entropy-decoded.
 pub(crate) struct Jpeg2000Shares<'a> {
     pub(crate) codestream: &'a [u8],
@@ -2777,9 +2959,44 @@ pub(crate) fn decode_dicom_with(
     let data = inflated.as_deref().unwrap_or(data);
 
     let context = parse_dicom_context(data)?;
+    if let Some((slide, picture)) = slide_picture(&context, frame_index) {
+        return decode_slide(&context, &slide, picture, frame_index);
+    }
     let info = dicom_image_info(&context, frame_index)?;
     let shown = info.frame;
     decode_frame(context, info, shown, shares)
+}
+
+/// The sides of the patient around stored frame `frame`, when the file says how
+/// they lie: a slice by its directions, a radiograph by letters.
+fn patient_sides(context: &DicomContext, frame: usize) -> Option<JsonValue> {
+    let (data, little) = (context.data, context.encoding.little);
+    let text = |tag: u32| {
+        let el = context.tags.get(&tag)?;
+        let text = ascii(data, el.offset, el.length as usize);
+        Some(trim_dicom_string(&text).to_string())
+    };
+    // Four-legged animals have other names for their sides.
+    if text(0x0010_2210).is_some_and(|kind| kind == "QUADRUPED") {
+        return None;
+    }
+    let group = |sequence: u32, index: usize| {
+        let item = items(data, *context.sequences.get(&sequence)?, little).nth(index)?;
+        orientation(&ItemFields::read(data, item, little))
+    };
+    let direction = numbers::<6>(text(0x0020_0037))
+        .or_else(|| group(FRAME_GROUPS, frame))
+        .or_else(|| group(SHARED_GROUPS, 0));
+    let Some([rx, ry, rz, cx, cy, cz]) = direction else {
+        return sides_from_letters(&text(0x0020_0020)?);
+    };
+    // Rows and columns run across each other, or the numbers are none.
+    let length = |v: [f64; 3]| v.iter().map(|n| n * n).sum::<f64>().sqrt();
+    let across = (rx * cx + ry * cy + rz * cz).abs();
+    if across > 0.1 * length([rx, ry, rz]) * length([cx, cy, cz]) {
+        return None;
+    }
+    sides([rx, ry, rz], [cx, cy, cz], LEFT_BACK_HEAD)
 }
 
 /// Decode frame `info.frame` of `context`, which is frame `shown` of the file.
@@ -2789,6 +3006,12 @@ pub(super) fn decode_frame(
     shown: u32,
     shares: Option<Jpeg2000Shares>,
 ) -> Result<DicomImage, DecodeError> {
+    // A tile of a slide or mosaic is not the picture the planes were drawn on.
+    let overlays = if info.mosaic_tile.is_none() {
+        overlays(&context, &info)
+    } else {
+        Vec::new()
+    };
     let swapped = big_endian_ow_bytes(&context, &info);
     let context = match &swapped {
         Some(bytes) => DicomContext {
@@ -2902,6 +3125,17 @@ pub(super) fn decode_frame(
             (output, photometric)
         };
 
+    let (mut output, mut shown) = (output, shown);
+    if let Some(tile) = info.mosaic_tile {
+        let (columns, samples) = (info.columns as usize, info.samples as usize);
+        output = tile.cut(&output, columns, samples);
+        if !exact.is_empty() {
+            exact = tile.cut(&exact, columns, samples);
+        }
+        (info.columns, info.rows) = (tile.columns as u32, tile.rows as u32);
+        shown = tile.frame;
+    }
+
     // MONOCHROME1 (lowest value is white) is a display convention. The samples
     // stay as stored, so the picker, statistics and Hounsfield readouts match
     // the file; the viewer inverts only what it paints.
@@ -2910,6 +3144,14 @@ pub(super) fn decode_frame(
         entry.1 = JsonValue::Str(photometric.clone());
     }
     fields.push(("frameIndex".to_string(), JsonValue::Num(shown as f64)));
+    push_opt(
+        &mut fields,
+        "sides",
+        patient_sides(&context, safe_frame as usize),
+    );
+    if !overlays.is_empty() {
+        fields.push(("overlays".to_string(), JsonValue::Arr(overlays)));
+    }
     if missing_rows > 0 {
         fields.push((
             "decodeWarning".to_string(),
@@ -3001,6 +3243,20 @@ mod tests {
         reason = "test fixtures build synthetic bytes and indices from small counters"
     )]
     use super::*;
+
+    #[test]
+    fn windows_become_value_ranges() {
+        let json = |windows: Option<JsonValue>| to_json_string(&windows.unwrap());
+        let two = json(display_windows("40\\-600", "400\\1500", "SOFT\\LUNG", ""));
+        assert!(two.contains(r#""name":"SOFT","center":40,"width":400,"min":-160,"max":239"#));
+        assert!(two.contains(r#""name":"LUNG","center":-600,"width":1500,"min":-1350,"max":149"#));
+        let exact = json(display_windows("40", "400", "", "LINEAR_EXACT"));
+        assert!(exact.contains(r#""min":-160,"max":240"#));
+        // Missing, unreadable and zero-width windows are left out.
+        for (center, width) in [("", ""), ("40", ""), ("x", "400"), ("40", "0")] {
+            assert!(display_windows(center, width, "", "").is_none());
+        }
+    }
 
     struct Rng(u64);
     impl Rng {
@@ -3206,6 +3462,7 @@ mod tests {
             frames: 1,
             photometric: String::new(),
             frame: 0,
+            mosaic_tile: None,
             slope: 1.5,
             intercept: -3.25,
             modality_lut: None,
@@ -3430,6 +3687,115 @@ mod tests {
         }
         element(&mut out, 0x7fe0_0010, "OB", &pixels);
         out
+    }
+
+    #[test]
+    fn tiles_of_a_slide_make_one_picture() {
+        type Fields<'a> = &'a [(u32, &'a str, Vec<u8>)];
+        fn dataset(out: &mut Vec<u8>, fields: Fields) {
+            for (tag, vr, value) in fields {
+                out.extend_from_slice(&((tag >> 16) as u16).to_le_bytes());
+                out.extend_from_slice(&(*tag as u16).to_le_bytes());
+                out.extend_from_slice(vr.as_bytes());
+                if matches!(*vr, "OB" | "OW" | "SQ") {
+                    out.extend_from_slice(&[0, 0]);
+                    out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+                } else {
+                    out.extend_from_slice(&(value.len() as u16).to_le_bytes());
+                }
+                out.extend_from_slice(value);
+            }
+        }
+        fn item(fields: Fields) -> Vec<u8> {
+            let mut content = Vec::new();
+            dataset(&mut content, fields);
+            let mut out = vec![0xfe, 0xff, 0x00, 0xe0];
+            out.extend_from_slice(&(content.len() as u32).to_le_bytes());
+            out.extend(content);
+            out
+        }
+        let us = |v: u16| v.to_le_bytes().to_vec();
+        let ul = |v: u32| v.to_le_bytes().to_vec();
+        // A 7 x 5 colour picture in tiles of 4 x 2, so 2 x 3 of them.
+        let (columns, rows) = (7usize, 5usize);
+        let pixel = |x: usize, y: usize, c: usize| (x * 30 + y * 7 + c * 3) as u8;
+        let picture: Vec<f32> = (0..rows)
+            .flat_map(|y| (0..columns).flat_map(move |x| (0..3).map(move |c| pixel(x, y, c))))
+            .map(f32::from)
+            .collect();
+        let tile = |left: usize, top: usize| -> Vec<u8> {
+            (top..top + 2)
+                .flat_map(|y| {
+                    (left..left + 4).flat_map(move |x| (0..3).map(move |c| pixel(x, y, c)))
+                })
+                .collect()
+        };
+        let file = |organization: &str, order: &[usize]| {
+            let place = |i: usize| (i % 2 * 4, i / 2 * 2);
+            let groups: Vec<u8> = order
+                .iter()
+                .flat_map(|&i| {
+                    let (left, top) = place(i);
+                    item(&[(
+                        0x0048_021a,
+                        "SQ",
+                        item(&[
+                            (0x0048_021e, "SL", ul(left as u32 + 1)),
+                            (0x0048_021f, "SL", ul(top as u32 + 1)),
+                        ]),
+                    )])
+                })
+                .collect();
+            let pixels = order.iter().flat_map(|&i| tile(place(i).0, place(i).1));
+            let mut fields = vec![
+                (0x0002_0010, "UI", b"1.2.840.10008.1.2.1\0".to_vec()),
+                (0x0020_9311, "CS", organization.as_bytes().to_vec()),
+                (0x0028_0002, "US", us(3)),
+                (0x0028_0004, "CS", b"RGB ".to_vec()),
+                (0x0028_0006, "US", us(0)),
+                (0x0028_0008, "IS", format!("{} ", order.len()).into_bytes()),
+                (0x0028_0010, "US", us(2)),
+                (0x0028_0011, "US", us(4)),
+                (0x0028_0100, "US", us(8)),
+                (0x0028_0101, "US", us(8)),
+                (0x0028_0102, "US", us(7)),
+                (0x0028_0103, "US", us(0)),
+                (0x0048_0006, "UL", ul(columns as u32)),
+                (0x0048_0007, "UL", ul(rows as u32)),
+            ];
+            if organization != "TILED_FULL" {
+                fields.push((0x5200_9230, "SQ", groups));
+            }
+            fields.push((0x7fe0_0010, "OB", pixels.collect()));
+            let mut out = vec![0u8; 128];
+            out.extend_from_slice(b"DICM");
+            dataset(&mut out, &fields);
+            out
+        };
+        for (organization, order) in [
+            ("TILED_FULL", vec![0, 1, 2, 3, 4, 5]),
+            ("TILED_SPARSE", vec![4, 1, 0, 5, 3, 2]),
+        ] {
+            let data = file(organization, &order);
+            let first = decode_dicom_impl(&data, 0).unwrap().image;
+            assert_eq!((first.width, first.height), (4, 2));
+            for part in [r#""groups":["Tiles","Whole slide"]"#, r#"[0,5,0],[1,0,0]]"#] {
+                assert!(
+                    first.metadata_json.contains(part),
+                    "{}",
+                    first.metadata_json
+                );
+            }
+            let whole = decode_dicom_impl(&data, 6).unwrap().image;
+            assert_eq!((whole.width, whole.height, whole.channels), (7, 5, 3));
+            assert!(whole.metadata_json.contains(r#""frameIndex":6"#));
+            assert_eq!(whole.data, picture, "{organization}");
+        }
+        // Two tiles left out: empty glass.
+        let data = file("TILED_SPARSE", &[0, 1, 2, 3]);
+        let whole = decode_dicom_impl(&data, 4).unwrap().image;
+        assert_eq!(whole.data[..7 * 4 * 3], picture[..7 * 4 * 3]);
+        assert!(whole.data[7 * 4 * 3..].iter().all(|&v| v == 255.0));
     }
 
     /// An Explicit VR Big Endian greyscale file with 8-bit samples whose
@@ -3809,6 +4175,88 @@ mod tests {
         }
         out.extend_from_slice(pixels);
         out
+    }
+
+    fn overlay_group(group: u32, extra: &[Vec<u8>]) -> Vec<u8> {
+        let us = |v: u16| v.to_le_bytes().to_vec();
+        [
+            vec![
+                el(group | 0x10, "US", &us(3)),
+                el(group | 0x11, "US", &us(2)),
+            ],
+            extra.to_vec(),
+        ]
+        .concat()
+        .concat()
+    }
+
+    /// The `overlays` of the metadata of frame `frame`.
+    fn overlays_of(data: &[u8], frame: u32) -> String {
+        let json = decode_dicom_impl(data, frame).unwrap().image.metadata_json;
+        json.split_once("\"overlays\":")
+            .map_or(String::new(), |(_, rest)| rest.to_string())
+    }
+
+    #[test]
+    fn overlay_planes_are_listed_as_runs() {
+        // Pixels 1 and 2 of 3 x 2, then 5 in the second frame, eight bits on.
+        let drawn = overlay_group(
+            0x6000_0000,
+            &[
+                el(0x6000_0022, "LO", b"a note"),
+                el(0x6000_0040, "CS", b"G "),
+                el(0x6000_0050, "SS", &[2, 0, 0xff, 0xff]),
+                el(0x6000_3000, "OW", &[0b0000_0110, 0]),
+            ],
+        );
+        let pixels = el(PIXEL_DATA, "OW", &[0; 12]);
+        let file = grey_file(EXPLICIT, 3, &[], &[drawn, pixels].concat());
+        let shown = overlays_of(&file, 0);
+        assert!(
+            shown.starts_with(
+                r#"[{"name":"a note","region":false,"columns":2,"rows":3,"x":-2,"y":1,"runs":[1,2]}]"#
+            ),
+            "{shown}"
+        );
+        // Planes of a film: the second image frame is the first with one.
+        let film = overlay_group(
+            0x6002_0000,
+            &[
+                el(0x6002_0015, "IS", b"2 "),
+                el(0x6002_0051, "US", &[2, 0]),
+                el(0x6002_3000, "OW", &[0b0100_0001, 0]),
+            ],
+        );
+        let pixels = el(PIXEL_DATA, "OW", &[0; 36]);
+        let frames = el(0x0028_0008, "IS", b"3 ");
+        let film = grey_file(EXPLICIT, 3, &[frames], &[film, pixels].concat());
+        assert_eq!(overlays_of(&film, 0), "");
+        assert!(overlays_of(&film, 1).contains(r#""runs":[0,1]"#));
+        assert!(overlays_of(&film, 2).contains(r#""runs":[0,1]"#));
+        // Cut short, the plane is left out and the image still opens.
+        let short = overlay_group(0x6000_0000, &[el(0x6000_3000, "OW", &[])]);
+        let pixels = el(PIXEL_DATA, "OW", &[0; 12]);
+        let short = grey_file(EXPLICIT, 3, &[], &[short, pixels].concat());
+        assert_eq!(overlays_of(&short, 0), "");
+    }
+
+    #[test]
+    fn an_overlay_in_the_unused_bits_is_read_and_kept_out_of_the_values() {
+        let plane = overlay_group(
+            0x6000_0000,
+            &[
+                el(0x6000_0100, "US", &[16, 0]),
+                el(0x6000_0102, "US", &[12, 0]),
+            ],
+        );
+        let stored = [el(0x0028_0101, "US", &[12, 0]), plane].concat();
+        let words = [5u16, 0x1006, 0x1007, 8, 9, 0x100a];
+        let bytes: Vec<u8> = words.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let pixels = el(PIXEL_DATA, "OW", &bytes);
+        let file = grey_file(EXPLICIT, 3, &[], &[stored, pixels].concat());
+        let image = decode_dicom_impl(&file, 0).unwrap().image;
+        assert_eq!(image.data, [5., 6., 7., 8., 9., 10.]);
+        assert!(overlays_of(&file, 0).contains(r#""runs":[1,2,2,1]"#));
     }
 
     const EXPLICIT: &str = "1.2.840.10008.1.2.1";

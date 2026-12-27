@@ -194,3 +194,53 @@ fn htj2k_colour_codestreams_decode_exactly() {
         }
     }
 }
+
+/// A blank image of 576 tiles is a few bytes a tile, and opens. The same header
+/// over a single tile cannot be true, and takes no memory.
+#[test]
+#[cfg(feature = "codec-jpeg2000")]
+fn a_large_jpeg2000_needs_bytes_for_its_tiles() {
+    use scientific_image_decoders::{decode_jpeg2000_fast, jpeg2000_layout, Jpeg2000Request};
+
+    // OpenJPEG's headers and only tile of a 256x256 image of sevens.
+    const HEADER: &[u8] = &[
+        0xff, 0x4f, 0xff, 0x51, 0x00, 0x29, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x01,
+        0xff, 0x52, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x05, 0x04, 0x04, 0x00, 0x01, 0xff,
+        0x5c, 0x00, 0x13, 0x40, 0x40, 0x48, 0x48, 0x50, 0x48, 0x48, 0x50, 0x48, 0x48, 0x50, 0x48,
+        0x48, 0x50, 0x48, 0x48, 0x50,
+    ];
+    const TILE: &[u8] = &[
+        0xff, 0x90, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x29, 0x00, 0x01, 0xff, 0x93, 0xcf,
+        0xb4, 0x4c, 0x11, 0x50, 0x54, 0xaf, 0x85, 0x0d, 0x14, 0x00, 0x00, 0x00, 0x18, 0x48, 0x4b,
+        0xba, 0xf5, 0x80, 0x06, 0x12, 0x11, 0x80, 0x80, 0x80, 0x80, 0x80,
+    ];
+    const SIDE: u32 = 24 * 256;
+
+    let mut header = HEADER.to_vec();
+    for size in [8, 12] {
+        header[size..size + 4].copy_from_slice(&SIDE.to_be_bytes());
+    }
+    let with_tiles = |count: u16| {
+        let mut file = header.clone();
+        for index in 0..count {
+            let tile = file.len();
+            file.extend_from_slice(TILE);
+            file[tile + 4..tile + 6].copy_from_slice(&index.to_be_bytes());
+        }
+        file.extend_from_slice(&[0xff, 0xd9]);
+        file
+    };
+
+    for tiles in [576, 400] {
+        let mut image = decode_jpeg2000_fast(&with_tiles(tiles), Jpeg2000Request::default())
+            .expect("a blank or cut-short image opens");
+        assert_eq!((image.width(), image.height()), (SIDE, SIDE));
+        assert_eq!(image.take_data_as_f32().unwrap()[..3], [7.0, 7.0, 7.0]);
+    }
+    let damaged = with_tiles(1);
+    let error = decode_jpeg2000_fast(&damaged, Jpeg2000Request::default()).err();
+    assert!(error.is_some_and(|e| e.message().contains("may be damaged")));
+    assert!(jpeg2000_layout(&damaged).is_err());
+}

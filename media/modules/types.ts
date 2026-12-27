@@ -11,6 +11,8 @@ export interface RenderOptions {
   flipY?: boolean;
   typeMin?: number;
   typeMax?: number;
+  /** The sample gamma mode paints white, where that is not `typeMax`. */
+  gammaMax?: number;
   rgbAs24BitGrayscale?: boolean;
   /** A TIFF region can carry original 9–16 bit unsigned values in Float32Array. */
   uint16Samples?: boolean;
@@ -50,6 +52,7 @@ export interface DeferredRenderOptions {
   topDown?: boolean;
   typeMin?: number;
   typeMax?: number;
+  gammaMax?: number;
   /** Whether the sample after the colours is opacity; see RenderOptions. */
   extraSamplesAreAlpha?: boolean;
 }

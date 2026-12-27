@@ -184,7 +184,7 @@ test('serves the standalone scientific image viewer', async ({ page }) => {
   await expect(
     page.getByRole('button', { name: /Drop images here/ })
   ).toBeVisible();
-  await expect(page.getByRole('link', { name: 'About' })).toHaveAttribute(
+  await expect(page.locator('#web-more-menu a', { hasText: 'About' })).toHaveAttribute(
     'href',
     'https://f-kleinicke.de/'
   );
@@ -640,7 +640,7 @@ test('keeps band controls collapsible and stable while loading at full resolutio
 test('leaves an ordinary TIFF completely alone', async ({ page }) => {
   // The dynamic behaviour belongs to multi-resolution files. A plain image must
   // get no level control, no status line and no patch — the same viewer it was.
-  await page.goto('/?regionDecode=1');
+  await page.goto('/');
   await page
     .locator('#web-file-input')
     .setInputFiles(path.resolve('test-samples/house.tif'));

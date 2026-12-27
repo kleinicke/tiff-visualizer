@@ -25,6 +25,21 @@ Supported scalar tiles use the existing GPU renderer and are copied into the
 persistent overview or retained 2D detail canvases. Colormaps use the CPU path.
 Local TIFF loading and its 130 MP preview threshold are unchanged.
 
+An image whose smallest level is still too large to read at once gets its
+automatic display range from about nine blocks spread over it. They are requested
+beside the first block, which waits for them, and are painted later without
+another request. Large blocks reduce their number, to 16 million samples in all.
+
+Measured in Chromium in December 2026 with three Sentinel-2 bands (10980 x 10980,
+1024-pixel tiles, overviews cut off) from a server with a 100 ms round trip and
+10 MB/s per connection, medians of three:
+
+| Scene | First pixels, one block | First pixels, nine blocks | All tiles | Range, one block | Range, nine blocks | Range of the whole image |
+| --- | --- | --- | --- | --- | --- | --- |
+| Large clouds | 1.25 s | 1.56 s | 11.3 / 11.2 s | 54 to 6484 | 1 to 18920 | 1 to 18920 |
+| Half empty | 1.14 s | 1.34 s | 9.1 / 9.0 s | 63 to 12864 | 1 to 17208 | 1 to 17240 |
+| Small clouds | 1.26 s | 1.63 s | 11.6 / 11.6 s | 88 to 15120 | 1 to 17784 | 1 to 17816 |
+
 ## Measurement, September 2026
 
 Sample: `data.source.coop/luddaludwig/potential-agc-combustion-ssp585-v0/AGC_final.tif`
@@ -66,7 +81,9 @@ reports tile completion, so setup alone must not be presented as image load time
 - An opt-in browser test exercises the actual large remote file:
   set `TIFF_REMOTE_SAMPLE` and run the remote TIFF web spec.
 
-Servers must support HTTP byte ranges and browser CORS access. This change
+Servers must support HTTP byte ranges. The website also needs CORS access; in
+VS Code desktop the extension reads the ranges itself when a server refuses the
+viewer. This change
 cannot make a TIFF with no useful overviews cheap to decode at a distant zoom;
 the compressed source blocks still determine how much data must be fetched.
 

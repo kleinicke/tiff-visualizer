@@ -231,3 +231,23 @@ test('a large multi-extension FITS file reads only the image on screen', async (
   await expect.poll(() => pixel(page)).toEqual([3]);
   expect(await page.evaluate(() => (window as any).__read)).toBeLessThan(21e6);
 });
+
+test('the readout names the position as DS9 counts it, and only for FITS', async ({ page }) => {
+  await page.goto('/');
+  const readout = page.locator('#web-status-size');
+  const hoverCentre = async (file: string) => {
+    await page.mouse.move(1, 1);
+    await page.locator('#web-file-input').setInputFiles(file);
+    await expect(page.locator('#web-status-size')).toHaveText(/^\d+x\d+$/);
+    const box = (await page.locator('canvas:visible').first().boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2 + 3, box.y + box.height / 2 + 3);
+    await expect(readout).toHaveText(/^\d+x\d+ .+/);
+    return (await readout.textContent())!;
+  };
+  // 500 x 400 pixels.
+  const text = await hoverCentre('test-samples/display-defaults/galaxy-and-stars.fits');
+  const [, x, y, fitsX, fitsY] = /^(\d+)x(\d+) \(FITS (\d+),(\d+)\) \d+/.exec(text)!.map(Number);
+  expect([fitsX, fitsY]).toEqual([x + 1, 400 - y]);
+  await page.reload();
+  expect(await hoverCentre('test-samples/display-defaults/temperature-north-first.nc')).not.toContain('FITS');
+});

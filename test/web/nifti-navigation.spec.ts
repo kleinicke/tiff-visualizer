@@ -50,24 +50,25 @@ for (const compressed of [false, true]) {
     const timing = page.waitForEvent('console', message => message.text().includes('[Perf] NIfTI:'));
     const source = fixture(false);
     await page.locator('#web-file-input').setInputFiles({ name: compressed ? 'volume.nii.gz' : 'volume.nii', mimeType: 'application/octet-stream', buffer: compressed ? gzipSync(source) : source });
-    await expect.poll(() => pixel(page)).toEqual([-1]);
+    // Of two slices the second is the middle one.
+    await expect.poll(() => pixel(page)).toEqual([7]);
     const overlay = page.locator('.dataset-overlay');
     await expect(overlay.locator('.dataset-title-label')).toHaveText('NIfTI');
     expect((await timing).text()).toContain('[volume (worker)]');
     const z = overlay.locator('[data-axis="Z"] input[type=range]');
     const t = overlay.locator('[data-axis="T"] input[type=range]');
     await expect(z).toBeVisible(); await expect(t).toBeVisible();
-    await z.fill('1'); await z.dispatchEvent('input');
-    await expect.poll(() => pixel(page)).toEqual([7]);
+    await z.fill('0'); await z.dispatchEvent('input');
+    await expect.poll(() => pixel(page)).toEqual([-1]);
     await t.fill('1'); await t.dispatchEvent('input');
-    await expect.poll(() => pixel(page)).toEqual([23]);
+    await expect.poll(() => pixel(page)).toEqual([15]);
     const requests = await page.evaluate(() => (window as any).__numpyRequests);
     expect(requests.some((r: any) => r.bytes === 0)).toBe(true);
   });
 }
 
 for (const damaged of [false, true]) {
-  test(`a large compressed NIfTI ${damaged ? 'reports damage behind its first slice' : 'unpacks the rest after its first slice'}`, async ({ page }) => {
+  test(`a large compressed NIfTI ${damaged ? 'says that it is damaged' : 'unpacks the rest after its middle slice'}`, async ({ page }) => {
     const [side, slices] = [512, 80];
     const source = Buffer.alloc(352 + side * side * slices * 2);
     fixture(false).copy(source, 0, 0, 352);
@@ -79,13 +80,14 @@ for (const damaged of [false, true]) {
     if (damaged) packed[packed.length - 6] ^= 1;
     await page.goto('/');
     await page.locator('#web-file-input').setInputFiles({ name: 'large.nii.gz', mimeType: 'application/octet-stream', buffer: packed });
-    await expect.poll(() => pixel(page)).toEqual([100]);
+    // The middle slice is far enough in that the whole volume is unpacked, which finds the damage.
+    if (damaged) { await expect(page.getByText(/voxel data is damaged/).first()).toBeVisible(); return; }
+    await expect.poll(() => pixel(page)).toEqual([140]);
     const z = page.locator('.dataset-overlay [data-axis="Z"] input[type=range]');
     await expect(z).toBeVisible();
     await page.waitForTimeout(1500);
     await z.fill('79'); await z.dispatchEvent('input');
-    if (damaged) await expect(page.getByText(/voxel data is damaged/).first()).toBeVisible();
-    else await expect.poll(() => pixel(page)).toEqual([179]);
+    await expect.poll(() => pixel(page)).toEqual([179]);
   });
 }
 
@@ -102,14 +104,14 @@ test('large raw NIfTI transfers only the header and selected plane', async ({ pa
   } finally { await file.close(); }
   await page.goto('/');
   await page.locator('#web-file-input').setInputFiles(path);
-  await expect.poll(() => pixel(page)).toEqual([-1]);
-  for (const [axis, expected] of [['Z', 7], ['T', 23]] as const) {
+  await expect.poll(() => pixel(page)).toEqual([7]);
+  for (const [axis, value, expected] of [['Z', '0', -1], ['T', '1', 15]] as const) {
     const slider = page.locator(`.dataset-overlay [data-axis="${axis}"] input[type=range]`);
-    await slider.fill('1');
+    await slider.fill(value);
     await expect.poll(() => pixel(page)).toEqual([expected]);
   }
   const requests = await page.evaluate(() => (window as any).__numpyRequests);
-  expect(requests).toEqual([0,8,24].flatMap(delta => [
+  expect(requests).toEqual([8,0,16].flatMap(delta => [
     { bytes: 544, offsets: [0] }, { bytes: 552, offsets: [0, offset + delta] },
   ]));
 });
@@ -119,14 +121,15 @@ for (const big of [false, true]) {
     const { fixture2 } = require('../lib/nifti-fixtures.cjs');
     await page.goto('/');
     await page.locator('#web-file-input').setInputFiles({ name: 'volume2.nii', mimeType: 'application/octet-stream', buffer: fixture2(big) });
-    await expect.poll(() => pixel(page)).toEqual([-1]);
+    // Of two slices the second is the middle one.
+    await expect.poll(() => pixel(page)).toEqual([7]);
     const overlay = page.locator('.dataset-overlay');
     const z = overlay.locator('[data-axis="Z"] input[type=range]');
     const t = overlay.locator('[data-axis="T"] input[type=range]');
-    await z.fill('1'); await z.dispatchEvent('input');
-    await expect.poll(() => pixel(page)).toEqual([7]);
+    await z.fill('0'); await z.dispatchEvent('input');
+    await expect.poll(() => pixel(page)).toEqual([-1]);
     await t.fill('1'); await t.dispatchEvent('input');
-    await expect.poll(() => pixel(page)).toEqual([23]);
+    await expect.poll(() => pixel(page)).toEqual([15]);
   });
 }
 
@@ -153,10 +156,10 @@ test('large raw NIfTI-2 reads planes through the ranged path', async ({ page }, 
   } finally { await file.close(); }
   await page.goto('/');
   await page.locator('#web-file-input').setInputFiles(path);
-  await expect.poll(() => pixel(page)).toEqual([-1]);
+  await expect.poll(() => pixel(page)).toEqual([7]);
   const slider = page.locator('.dataset-overlay [data-axis="T"] input[type=range]');
   await slider.fill('1');
-  await expect.poll(() => pixel(page)).toEqual([15]);
+  await expect.poll(() => pixel(page)).toEqual([23]);
   const requests = await page.evaluate(() => (window as any).__numpyRequests);
   expect(requests.every((r: any) => r.bytes <= 552)).toBe(true);
 });

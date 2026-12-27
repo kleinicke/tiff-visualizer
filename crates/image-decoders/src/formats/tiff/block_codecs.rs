@@ -127,6 +127,23 @@ pub(crate) fn compression_name(code: u32) -> &'static str {
     }
 }
 
+/// The error for a codec that only another module contains.
+pub(crate) fn check_codec(compression: u32) -> Result<(), DecodeError> {
+    let (name, built) = match canonical_compression(compression) {
+        33003 | 34712 => ("JPEG 2000", cfg!(feature = "codec-jpeg2000")),
+        34887 => ("LERC", cfg!(feature = "codec-lerc")),
+        34925 => ("LZMA", cfg!(feature = "codec-lzma")),
+        34934 => ("JPEG XR", cfg!(feature = "codec-jpegxr")),
+        50001 => ("WebP", cfg!(feature = "codec-webp")),
+        50002 => ("JPEG XL", cfg!(feature = "jxl")),
+        _ => return Ok(()),
+    };
+    if built {
+        return Ok(());
+    }
+    Err(crate::formats::external_codec::needed(name, CTX))
+}
+
 /// Decompress one block into `expected` bytes. A codec may return more (a
 /// padded last strip), but never without bound.
 pub(crate) fn decompress_block(
@@ -135,6 +152,7 @@ pub(crate) fn decompress_block(
     expected: usize,
     layout: &BlockLayout,
 ) -> Result<Vec<u8>, DecodeError> {
+    check_codec(codec)?;
     match codec {
         1 => Ok(block[..block.len().min(expected)].to_vec()),
         5 => decode_lzw_block(block, expected),
@@ -149,8 +167,6 @@ pub(crate) fn decompress_block(
         50000 => decode_zstd_block(block, expected),
         #[cfg(feature = "codec-lzma")]
         34925 => decode_lzma_block(block, expected),
-        #[cfg(not(feature = "codec-lzma"))]
-        34925 => Err(crate::formats::external_codec::needed("LZMA", CTX)),
         34676 => Ok(super::sgilog::unpack(
             block,
             layout.width,
@@ -161,26 +177,16 @@ pub(crate) fn decompress_block(
         34933 => decode_png_block(block, layout),
         #[cfg(feature = "codec-lerc")]
         34887 => decode_lerc_block(block, expected, layout),
-        #[cfg(not(feature = "codec-lerc"))]
-        34887 => Err(crate::formats::external_codec::needed("LERC", CTX)),
         #[cfg(feature = "codec-webp")]
         50001 => decode_webp_block(block, layout),
-        #[cfg(not(feature = "codec-webp"))]
-        50001 => Err(crate::formats::external_codec::needed("WebP", CTX)),
         #[cfg(feature = "codec-jpegxr")]
         34934 => decode_jpegxr_block(block, layout),
-        #[cfg(not(feature = "codec-jpegxr"))]
-        34934 => Err(crate::formats::external_codec::needed("JPEG XR", CTX)),
         // 33003 is what Aperio scanners write when the components are YCbCr.
         #[cfg(feature = "codec-jpeg2000")]
         33003 | 34712 => decode_jpeg2000_block(block, layout, codec == 33003),
-        #[cfg(not(feature = "codec-jpeg2000"))]
-        33003 | 34712 => Err(crate::formats::external_codec::needed("JPEG 2000", CTX)),
         // JPEG XL lives in a module of its own that builds this same parser.
         #[cfg(feature = "jxl")]
         50002 => decode_jxl_block(block, layout),
-        #[cfg(not(feature = "jxl"))]
-        50002 => Err(crate::formats::external_codec::needed("JPEG XL", CTX)),
         _ => Err(unsupported(codec)),
     }
 }
@@ -303,16 +309,26 @@ fn decode_lzma_block(block: &[u8], expected: usize) -> Result<Vec<u8>, DecodeErr
     Ok(out)
 }
 
+/// Whether the tags call a JPEG block RGB while the JPEG itself states that it
+/// holds YCbCr.
+fn is_mislabeled_ycc(jpeg: &[u8], layout: &BlockLayout) -> bool {
+    layout.photometric == 2
+        && layout.channels == 3
+        && crate::formats::jpeg_markers::states_ycc(jpeg)
+}
+
 /// 8-bit JPEG through `zune-jpeg`; 12-bit and lossless JPEG through the
 /// decoders that DICOM uses. YCbCr becomes RGB only when the TIFF tags say
-/// that it is YCbCr: the component ids inside the stream are not reliable.
+/// that it is YCbCr, or the stream states it against a tag that says RGB: the
+/// component ids inside the stream are not reliable.
 fn decode_jpeg_block(block: &[u8], layout: &BlockLayout) -> Result<Vec<u8>, DecodeError> {
     let tables = layout.jpeg_tables;
     let complete = (!tables.is_empty()).then(|| super::codecs::build_jpeg(Some(tables), block));
     let jpeg = complete.as_deref().unwrap_or(block);
     let lossless = crate::formats::ljpeg::is_lossless(jpeg);
+    let ycc = layout.photometric == 6 || (!lossless && is_mislabeled_ycc(jpeg, layout));
     if lossless || crate::formats::ljpeg::huffman_dct_precision(jpeg).is_some_and(|p| p != 8) {
-        return decode_deep_jpeg(jpeg, lossless, layout);
+        return decode_deep_jpeg(jpeg, lossless, ycc, layout);
     }
     if layout.bits_per_sample != 8 {
         return Err(DecodeError::new(format!(
@@ -328,7 +344,7 @@ fn decode_jpeg_block(block: &[u8], layout: &BlockLayout) -> Result<Vec<u8>, Deco
         use zune_jpeg::zune_core::colorspace::ColorSpace;
         let wanted = match stored {
             ColorSpace::YCCK if layout.photometric == 5 => Some(ColorSpace::CMYK),
-            _ if layout.photometric == 6 => None,
+            _ if ycc => None,
             stored => Some(stored),
         };
         if let Some(wanted) = wanted {
@@ -357,9 +373,10 @@ fn decode_jpeg_block(block: &[u8], layout: &BlockLayout) -> Result<Vec<u8>, Deco
 fn decode_deep_jpeg(
     jpeg: &[u8],
     _lossless: bool,
+    ycc: bool,
     layout: &BlockLayout,
 ) -> Result<Vec<u8>, DecodeError> {
-    let image = crate::formats::ljpeg::decode_deep(jpeg, layout.photometric == 6)
+    let image = crate::formats::ljpeg::decode_deep(jpeg, ycc)
         .map_err(|e| DecodeError::new(format!("{CTX}: {e}")))?;
     let mut samples = image.samples;
     let found = (
@@ -400,7 +417,12 @@ fn decode_deep_jpeg(
 }
 
 #[cfg(not(feature = "codec-jpegls"))]
-fn decode_deep_jpeg(_: &[u8], lossless: bool, _: &BlockLayout) -> Result<Vec<u8>, DecodeError> {
+fn decode_deep_jpeg(
+    _: &[u8],
+    lossless: bool,
+    _: bool,
+    _: &BlockLayout,
+) -> Result<Vec<u8>, DecodeError> {
     let name = if lossless {
         "lossless JPEG"
     } else {
@@ -504,7 +526,14 @@ fn decode_lerc_block(
         }
     };
     let (info, bands, masks) = lerc_reader::decode_band_set(unwrapped.as_deref().unwrap_or(block))
-        .map_err(|e| DecodeError::new(format!("{CTX}: LERC decode failed: {e}")))?
+        .map_err(|e| {
+            let why = e.to_string();
+            DecodeError::new(if why.contains("floating-point Huffman") {
+                format!("{CTX}: LERC version 6 floating-point data is not supported yet")
+            } else {
+                format!("{CTX}: LERC decode failed: {why}")
+            })
+        })?
         .into_parts();
     let first = &info.bands()[0];
     let (width, rows) = (first.width as usize, first.height as usize);

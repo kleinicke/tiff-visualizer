@@ -1,15 +1,17 @@
 import { isNpyStack } from '../media/modules/npy-header.js';
-import { extensionOf, POINT_CLOUD_FORMATS, resolveFormat } from '../media/modules/format-registry.js';
+import { readRememberedLayouts, type RememberedLayout } from '../shared/raw-layout.js';
+import { isFolderImage, isImageFileName, POINT_CLOUD_FORMATS, resolveFormat } from '../media/modules/format-registry.js';
 import { nextNanColor } from '../media/modules/nan-color.js';
 import { COLORMAPS, DISPLAY_COLORMAPS } from '../media/modules/colormap-choices.js';
 import { positionOfFrame, withPlaneSources } from '../shared/dataset';
 import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
-import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
+import { defaultDisplayMode, defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
 import { formatNumber, formatRange } from '../shared/number-format';
-import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
+import { setSiblingLookup, startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { countTiffImages } from '../media/modules/ranged-datasets.js';
+import { autoRanges } from '../media/modules/auto-ranges.js';
 import { installPythonHost } from './python-host';
 import { flushSync, hydrate, mount } from 'svelte';
 import App from './App.svelte';
@@ -62,8 +64,8 @@ interface ViewerSettings extends DisplaySettings {
   colorPickerShowModified?: boolean;
   showScaleBar?: boolean;
   showColorBar?: boolean;
+  showPatientSides?: boolean;
   gpuAcceleration?: boolean;
-  experimentalRegionDecode?: boolean;
   resourceUri?: string;
   src?: string;
   [key: string]: any;
@@ -94,7 +96,11 @@ if (toolbar) toolbarObserver.observe(toolbar);
 const STORAGE_STATE = 'scientific-image-visualizer.webview-state';
 const STORAGE_THEME = 'scientific-image-visualizer.theme';
 const STORAGE_SCROLL_TO_ZOOM = 'scientific-image-visualizer.scroll-to-zoom';
+const STORAGE_NETCDF_NORTH_UP = 'scientific-image-visualizer.netcdf-north-up';
+const STORAGE_RAW_LAYOUTS = 'scientific-image-visualizer.raw-layouts';
 const STORAGE_URL_HISTORY = 'scientific-image-visualizer.url-history';
+/** Beside the formats' settings in a JetBrains session. */
+const RAW_LAYOUTS_KEY = 'raw-layouts';
 const POINT_CLOUD_URL = 'https://3d.f-kleinicke.de/';
 const POINT_CLOUD_ORIGIN = new URL(POINT_CLOUD_URL).origin;
 /** Files whose first bytes the page wants beside them, to read the rest plane by plane. */
@@ -154,6 +160,7 @@ let state: any = (ideInitialState ? ideInitialState.document : comparePane ? nul
 let compareBase: BrowserFileEntry | null = null;
 let showScaleBar = true;
 let showColorBar = false;
+let showPatientSides = true;
 let currentSettings = baseSettings();
 let pendingImportKind: 'imagej' | 'sidecar' = 'sidecar';
 let dragDepth = 0;
@@ -161,7 +168,7 @@ let currentSize = '';
 let currentPixel = '';
 let currentZoom: number | 'fit' = 'fit';
 let currentFormatInfo: any = null;
-let currentStats: { min: number; max: number } | null = null;
+let currentStats: { min: number; max: number; label?: string } | null = null;
 /** Set while Auto mode measures the image for a range centered on zero. */
 let centerWhenMeasured = false;
 let currentDataset: BrowserDatasetManifest | null = null;
@@ -180,11 +187,10 @@ function baseSettings(): ViewerSettings {
     colorPickerShowModified: false,
     showScaleBar,
     showColorBar,
+    showPatientSides,
     scrollToZoom: readScrollToZoom(),
+    netcdfNorthUp: readNetcdfNorthUp(),
     gpuAcceleration: true,
-    // Matches the extension's default: the region path is proven against the
-    // whole-image one by tests, but not yet the default anywhere.
-    experimentalRegionDecode: new URLSearchParams(window.location.search).has('regionDecode'),
     plyVisualizerInstalled: true,
     extensionVersion: 'web-1',
     vscodeVersion: 'browser',
@@ -195,6 +201,28 @@ function baseSettings(): ViewerSettings {
 /** The extension's `tiffVisualizer.scrollToZoom` preference, kept in this browser. */
 function readScrollToZoom(): boolean {
   try { return localStorage.getItem(STORAGE_SCROLL_TO_ZOOM) === 'true'; } catch { return false; }
+}
+
+/** The extension's `tiffVisualizer.netcdfNorthUp` preference, on unless turned off here. */
+function readNetcdfNorthUp(): boolean {
+  // JetBrains editors keep it with the NetCDF display settings of the IDE session.
+  if (embeddedIde) return formatSettings.get('netcdf')?.netcdfNorthUp !== false;
+  try { return localStorage.getItem(STORAGE_NETCDF_NORTH_UP) !== 'false'; } catch { return true; }
+}
+
+/** How files without a header were described before. */
+function readRawLayouts(): RememberedLayout[] {
+  // JetBrains editors keep it with the settings of the IDE session.
+  return readRememberedLayouts(embeddedIde ? formatSettings.get(RAW_LAYOUTS_KEY)?.rawLayouts : readJson(STORAGE_RAW_LAYOUTS));
+}
+
+function saveRawLayouts(layouts: RememberedLayout[]): void {
+  if (embeddedIde) {
+    formatSettings.set(RAW_LAYOUTS_KEY, { ...baseSettings(), rawLayouts: layouts });
+    saveIdeState('formats');
+  } else {
+    try { localStorage.setItem(STORAGE_RAW_LAYOUTS, JSON.stringify(layouts)); } catch { /* storage unavailable */ }
+  }
 }
 
 function defaultsForFormat(format: string): ViewerSettings {
@@ -315,7 +343,7 @@ function formatLogBytes(size: number): string {
 function normalizationLabel(): string {
   const normalization = currentSettings.normalization;
   if (normalization.autoNormalize) {
-    return currentStats ? `Auto-Norm: ${formatRange(currentStats.min, currentStats.max)}` : 'Auto-Norm';
+    return currentStats ? `${currentStats.label || 'Auto-Norm'}: ${formatRange(currentStats.min, currentStats.max)}` : 'Auto-Norm';
   }
   if (normalization.gammaMode) return 'Gamma-Norm';
   return `Norm: ${formatRange(normalization.min, normalization.max)}`;
@@ -343,7 +371,8 @@ function syncStatusBar(): void {
   if (zoom) zoom.textContent = currentZoom === 'fit' ? 'Whole Image' : `${Math.round(currentZoom * 100)}%`;
   if (normalization) {
     normalization.textContent = normalizationLabel();
-    const mode = currentSettings.normalization.autoNormalize ? 'Auto-normalize: the image minimum and maximum fill the display range'
+    const mode = currentSettings.normalization.autoNormalize ? currentStats?.label && currentStats.label !== 'Full range'
+        ? `Auto-normalize: the range "${currentStats.label}" fills the display range` : 'Auto-normalize: the image minimum and maximum fill the display range'
       : currentSettings.normalization.gammaMode ? 'Gamma and exposure mode: the complete sample range is displayed'
       : 'Manual display range';
     normalization.title = `${mode}. Click to change normalization settings.`;
@@ -521,6 +550,8 @@ function openControlPopover(kind: ControlPopoverKind): void {
         gammaMode: selectedMode === 'gamma',
       };
       if (isSingleChannelInteger) currentSettings.normalizedFloatMode = data.get('normalizedFloat') === 'on';
+      const range = data.get('autoRange');
+      if (selectedMode === 'auto' && range) sendToViewer({ type: 'setAutoRange', label: String(range) });
       sendCurrentSettings('browser-normalization');
       closeControlPopover(true);
     };
@@ -558,6 +589,7 @@ function openControlPopover(kind: ControlPopoverKind): void {
     };
   }
   controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, imageRange, canCenterOnZero, canSkipOutliers: !convertedValues, submit,
+    autoRanges: autoRanges(currentFormatInfo), autoRange: currentStats?.label,
     step: (direction: 'zoomIn' | 'zoomOut') => sendToViewer({ type: direction }) } }));
   popover.hidden = false;
   (content.querySelector('input, select') as HTMLElement | null)?.focus();
@@ -712,6 +744,7 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
     sourceHeader: entry.sourceHeader,
     rangedNpy: isNpyStack(entry.sourceHeader, entry.size || 0),
     sourceSize: entry.size ?? undefined,
+    rawLayouts: readRawLayouts(),
     npyStats: /\.npy$/i.test(entry.name) ? numpyRangeModes(format => formatSettings.get(format) || defaultsForFormat(format)) : undefined,
     initialDisplay: nativeDisplaySettings(entry.formatHint),
     zoomState: resetView ? { scale: 'fit', x: 0, y: 0 } : undefined,
@@ -721,7 +754,8 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
   });
   if (entry.dataset && !preserveDataset) {
     // A DICOM folder tab: its series navigation applies to the plane just requested.
-    setDataset(entry.dataset, 0, { ...entry.dataset.series[0]?.planes[0]?.coordinates });
+    const first = entry.dataset.initialSeriesIndex || 0;
+    setDataset(entry.dataset, first, { ...entry.dataset.series[first]?.planes[0]?.coordinates });
   }
   updateCollectionOverlay();
   syncStatusBar();
@@ -747,6 +781,8 @@ async function openFiles(selected: File[], sourceUrl?: string): Promise<void> {
     if (emptyNames.length === 0) showToast('No files were selected.');
     return;
   }
+  // A LAS X project opens as one dataset; the files it consists of come after it.
+  nextFiles.sort((a, b) => Number(/\.xlef$/i.test(b.name)) - Number(/\.xlef$/i.test(a.name)));
   const detected = await Promise.all(nextFiles.map(async file => {
     try {
       const prefix = new Uint8Array(await file.slice(0, IMAGE_HEADER_PROBE_BYTES).arrayBuffer());
@@ -840,6 +876,31 @@ function folderPath(file: File): string {
   return droppedPaths.get(file) || file.webkitRelativePath || file.name;
 }
 
+/** `path` read from the folder of the file at `base`; undefined above the top folder. */
+function pathFrom(base: string, path: string): string | undefined {
+  const parts = base.split('/').slice(0, -1);
+  for (const part of path.split('/')) {
+    if (part === '..') { if (!parts.length) return undefined; parts.pop(); }
+    else if (part && part !== '.') parts.push(part);
+  }
+  return parts.join('/');
+}
+
+/** The files a dataset names, among the opened ones or, in the IDE, beside the opened one. */
+setSiblingLookup((uri, path) => {
+  if (embeddedIde) {
+    const base = new URL('../sibling/', location.href).href;
+    const target = pathFrom(uri.startsWith(base) ? decodeURIComponent(uri.slice(base.length)) : '', path);
+    return target && base + target.split('/').map(encodeURIComponent).join('/');
+  }
+  const from = files.find(entry => entry.url === uri)?.file;
+  const lower = (text: string) => text.toLowerCase();
+  const target = from && pathFrom(folderPath(from), path);
+  const same = files.find(entry => entry.file && target && lower(folderPath(entry.file)) === lower(target));
+  // Files picked one by one have names only.
+  return (same ?? files.find(entry => entry.file && folderPath(entry.file) === entry.name && lower(entry.name) === lower(path.split('/').pop()!)))?.url;
+});
+
 /** Returns false when the folder holds no DICOM images, without reporting it. */
 async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promise<boolean> {
   const candidates = selected.filter(file => file.size > 132);
@@ -871,7 +932,7 @@ async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promis
   }
   const urls = new Map(images.map(image => [image.resourceUri, URL.createObjectURL(image.file)]));
   const dataset = withPlaneSources(manifest, resourceUri => urls.get(resourceUri)!);
-  const firstPlane = dataset.series[0].planes[0];
+  const firstPlane = dataset.series[dataset.initialSeriesIndex || 0].planes[0];
   const firstFile = images.find(image => image.resourceUri === firstPlane.resourceUri)!.file;
   files.push({
     name: `${folderName}/`,
@@ -933,8 +994,8 @@ async function openDrop(transfer: DataTransfer | null): Promise<void> {
   }
   if (folders.length === 1 && plainFiles.length === 0 && await openDicomFolder(contents, true)) return;
   // Extensionless names are left out here: inside a folder they are rarely images.
-  const images = [...plainFiles, ...contents].filter(file =>
-    extensionOf(file.name) !== '' && resolveFormat(file.name) !== null);
+  const images = [...plainFiles, ...contents.filter(file => isFolderImage(file.name))].filter(file =>
+    isImageFileName(file.name));
   if (images.length === 0) { showToast('The dropped folder contains no supported images.'); return; }
   await openFiles(images);
 }
@@ -950,7 +1011,7 @@ async function copyImageInfo(): Promise<void> {
     info.formatType ? `Format: ${info.formatType}` : '',
     info.samplesPerPixel ? `Channels: ${info.samplesPerPixel}` : '',
     info.bitsPerSample ? `Bits per sample: ${info.bitsPerSample}` : '',
-    currentStats ? `Value range: ${formatNumber(currentStats.min)} to ${formatNumber(currentStats.max)}` : '',
+    currentStats ? `${currentStats.label && currentStats.label !== 'Full range' ? `Display range (${currentStats.label})` : 'Value range'}: ${formatNumber(currentStats.min)} to ${formatNumber(currentStats.max)}` : '',
     entry.size !== null ? `File size: ${formatBytes(entry.size)}` : '',
   ].filter(Boolean);
   try {
@@ -1276,7 +1337,8 @@ function navigateDataset(seriesIndexValue: unknown, coordinatesValue: unknown): 
 
 function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatInfo' }>): void {
   const format = String(message.value?.formatType || 'unknown');
-  if (currentFormat && currentFormat !== format) {
+  const formatChanged = !!currentFormat && currentFormat !== format;
+  if (formatChanged) {
     formatSettings.set(currentFormat, structuredClone(currentSettings));
   }
   currentFormat = format;
@@ -1300,6 +1362,9 @@ function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatI
       reason: 'browser-format-settings',
       isInitialRender: true,
     });
+  } else if (formatChanged) {
+    // Another layer of an open EXR may have settings of its own (color or data).
+    sendCurrentSettings('browser-format-settings');
   }
   syncStatusBar();
 }
@@ -1348,6 +1413,11 @@ function executeCommand(command: string): void {
     currentSettings.showColorBar = showColorBar;
     for (const settings of formatSettings.values()) { settings.showColorBar = showColorBar; }
     sendToViewer({ type: 'toggleColorBar', shown: showColorBar });
+  } else if (command === 'tiffVisualizer.toggleOrientationLetters') {
+    showPatientSides = !showPatientSides;
+    currentSettings.showPatientSides = showPatientSides;
+    for (const settings of formatSettings.values()) { settings.showPatientSides = showPatientSides; }
+    sendToViewer({ type: 'toggleOrientationLetters', shown: showPatientSides });
   } else if (command === 'tiffVisualizer.browseAndAddToCollection') {
     document.getElementById('web-file-input')?.click();
   } else if (command === 'tiffVisualizer.addLayer') {
@@ -1406,6 +1476,13 @@ function executeCommand(command: string): void {
     for (const settings of formatSettings.values()) settings.scrollToZoom = enabled;
     sendCurrentSettings('browser-scroll-to-zoom');
     showToast(enabled ? 'Scroll to zoom on: the wheel zooms and dragging pans.' : 'Scroll to zoom off: hold Ctrl (⌥ on Mac) to zoom with the wheel.');
+  } else if (command === 'tiffVisualizer.toggleNetcdfNorthUp') {
+    const enabled = !currentSettings.netcdfNorthUp;
+    try { localStorage.setItem(STORAGE_NETCDF_NORTH_UP, String(enabled)); } catch { /* storage unavailable */ }
+    currentSettings.netcdfNorthUp = enabled;
+    for (const settings of formatSettings.values()) settings.netcdfNorthUp = enabled;
+    sendCurrentSettings('browser-netcdf-north-up');
+    showToast(enabled ? 'NetCDF maps are shown with north at the top.' : 'NetCDF maps are shown in their stored row order.');
   } else if (command === 'tiffVisualizer.resetAllSettings') {
     if (!window.confirm('Reset all display settings to defaults? This clears the normalization, gamma and brightness kept for every image format.')) return;
     formatSettings.clear();
@@ -1480,9 +1557,18 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
         sendCurrentSettings('browser-normalization');
       } else showToast('Almost all pixels have the same value, so the display range stays as it is.');
       break;
+    case 'displayRange': {
+      const range = message.value;
+      if (range) {
+        if (!(range.min < range.max)) break;
+        currentSettings.normalization = { min: range.min, max: range.max, autoNormalize: false, gammaMode: false };
+      } else setDisplayMode(currentSettings, message.mode ?? defaultDisplayMode(currentFormat));
+      sendCurrentSettings('browser-normalization');
+      break;
+    }
     case 'stats':
       currentStats = message.value && Number.isFinite(Number(message.value.min)) && Number.isFinite(Number(message.value.max))
-        ? { min: Number(message.value.min), max: Number(message.value.max) }
+        ? { min: Number(message.value.min), max: Number(message.value.max), label: message.value.label }
         : null;
       if (centerWhenMeasured) {
         centerWhenMeasured = false;
@@ -1529,6 +1615,9 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       break;
     case 'positionCopied':
       copiedPosition = message.state;
+      break;
+    case 'rawLayoutsChanged':
+      saveRawLayouts(readRememberedLayouts(message.layouts));
       break;
     case 'layerModeChanged':
       layersActive = !!message.active;
@@ -1588,6 +1677,8 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
     case 'restorePeerImage':
     case 'requestInitialLayers':
     case 'measureCheckSidecar':
+    case 'remoteRangeRequest': // Never sent: a web page has no host that could read more than it.
+    case 'remoteRangeCancel':
     case 'systemDecodeRequest': // Never sent: this host offers no system converter.
     case 'depthPlaneResult':
     case 'sourceRequest':
@@ -1779,6 +1870,8 @@ document.addEventListener('DOMContentLoaded', () => {
     moreMenu.hidden = !moreMenu.hidden;
     const scrollToZoom = moreMenu.querySelector('[data-web-command="tiffVisualizer.toggleScrollToZoom"]');
     if (scrollToZoom) scrollToZoom.textContent = readScrollToZoom() ? '✓ Scroll to zoom' : 'Scroll to zoom';
+    const northUp = moreMenu.querySelector('[data-web-command="tiffVisualizer.toggleNetcdfNorthUp"]');
+    if (northUp) northUp.textContent = `${readNetcdfNorthUp() ? '✓ ' : ''}North up for NetCDF maps`;
     moreButton.setAttribute('aria-expanded', String(!moreMenu.hidden));
   });
   document.querySelector('[data-web-action="close-compare"]')?.addEventListener('click', () => closeCompare?.());

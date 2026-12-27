@@ -159,6 +159,7 @@ impl BilevelPlan {
             sample_format: 1,
             data_f32: samples,
             exact: Vec::new(),
+            palette_index: Vec::new(),
             blocks_decoded,
         })
     }

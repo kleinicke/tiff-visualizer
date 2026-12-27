@@ -21,10 +21,12 @@
  * is what fetches the payload.
  */
 import initCodecWasm, {
+    initSync, reset_instance,
     decode_czi_fast, decode_dicom_fast, decode_exr_channels, decode_jpeg2000_fast, decode_netcdf_fast, decode_jpeg2000_from_parts, decode_jpeg_lossless_fast, decode_jpegxr_fast, decode_tiff,
     decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, tiff_page_count,
 } from '../wasm/codec-wasm.js';
 
+import { recoverAfterFailure } from './wasm-recovery.js';
 export { EXTERNAL_CODEC_PATTERN, externalCodecName } from './external-codec.js';
 
 /** The exports the fallback dispatch needs, all present in both builds. */
@@ -44,6 +46,16 @@ export interface CodecModule {
     decode_exr_channels: any;
 }
 
+
+/** Call after the module is initialized. */
+function codecExports(): CodecModule {
+    return recoverAfterFailure({
+        decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast,
+        tiff_page_count, decode_dicom_fast, decode_czi_fast, decode_jpegxr_fast,
+        decode_jpeg2000_fast, decode_jpeg2000_from_parts, decode_jpeg_lossless_fast,
+        decode_netcdf_fast, decode_exr_channels,
+    }, () => initSync().memory.buffer.byteLength, reset_instance);
+}
 
 let codecModule: CodecModule | null = null;
 let codecInitPromise: Promise<CodecModule> | null = null;
@@ -94,12 +106,7 @@ export async function initCodecDecoder(): Promise<CodecModule> {
 
     codecInitPromise = (async () => {
         await initCodecWasm({ module_or_path: await compileCodecWasm() });
-        codecModule = {
-            decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast,
-            tiff_page_count, decode_dicom_fast, decode_czi_fast, decode_jpegxr_fast,
-            decode_jpeg2000_fast, decode_jpeg2000_from_parts, decode_jpeg_lossless_fast,
-            decode_netcdf_fast, decode_exr_channels,
-        };
+        codecModule = codecExports();
         return codecModule;
     })();
     try {
@@ -127,12 +134,7 @@ export async function initCodecDecoderFrom(compiled: WebAssembly.Module): Promis
     if (!codecInitPromise) {
         codecInitPromise = (async () => {
             await initCodecWasm({ module_or_path: compiled });
-            codecModule = {
-                decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast,
-                tiff_page_count, decode_dicom_fast, decode_czi_fast, decode_jpegxr_fast,
-                decode_jpeg2000_fast, decode_jpeg2000_from_parts, decode_jpeg_lossless_fast,
-                decode_netcdf_fast, decode_exr_channels,
-            };
+            codecModule = codecExports();
             return codecModule;
         })().catch((error: unknown): never => {
             codecInitPromise = null;

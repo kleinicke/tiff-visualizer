@@ -13,8 +13,18 @@ import { automation, captureViewerMessages, collectProblems, openInViewer } from
 test('a multilayer EXR shows each layer and AOV from the Channels selector', async ({ page }) => {
   test.setTimeout(90_000);
   await captureViewerMessages(page);
+  await page.addInitScript(() => {
+    (window as any).fileReads = 0;
+    const read = FileReader.prototype.readAsArrayBuffer;
+    FileReader.prototype.readAsArrayBuffer = function (file) {
+      (window as any).fileReads++;
+      return read.call(this, file);
+    };
+  });
   const problems = collectProblems(page);
   const { inspect } = await openInViewer(page, 'test-samples/exr_multilayer_aovs.exr');
+  const fileReads = () => page.evaluate(() => (window as any).fileReads);
+  const readsToOpen = await fileReads();
   const overlay = page.locator('.dataset-overlay');
   const select = overlay.locator('label', { hasText: /^Channels\b/ }).locator('select');
   await expect(select).toBeVisible();
@@ -47,6 +57,8 @@ test('a multilayer EXR shows each layer and AOV from the Channels selector', asy
   // Back to the default display, the combined colour.
   await select.selectOption({ index: 0 });
   await expect.poll(async () => (await automation(page, 'inspect'))?.channels, { timeout: 20_000 }).toBe(4);
+  // Only the first pick reads the file again.
+  expect(await fileReads()).toBe(readsToOpen + 1);
   expect(problems).toEqual([]);
 });
 
@@ -187,7 +199,11 @@ test('the status bar shows the real range of an EXR in Auto mode', async ({ page
   await captureViewerMessages(page);
   await openInViewer(page, 'test-samples/exr_multilayer_aovs.exr');
   const select = page.locator('.dataset-overlay label', { hasText: /^Channels\b/ }).locator('select');
-  await expect(page.getByText(/^Auto-Norm: \[/)).toHaveText('Auto-Norm: [-7.5, 23.375]'); // without alpha
+  // The combined colour opens in gamma mode; Auto shows its range without alpha.
+  await page.locator('#web-status-normalization').click();
+  await page.locator('input[name=mode][value=auto]').check();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText(/^Auto-Norm: \[/)).toHaveText('Auto-Norm: [-7.5, 23.375]');
   await select.selectOption({ label: 'ViewLayer.Vector.W' });
   await expect(page.getByText(/^Auto-Norm: \[/)).toHaveText('Auto-Norm: [80, 85.875]');
 });

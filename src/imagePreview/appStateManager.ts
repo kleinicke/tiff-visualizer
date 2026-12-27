@@ -151,6 +151,16 @@ export class AppStateManager {
 		}
 	}
 
+	/** Switch to a manual range and set it, as one change. */
+	public setManualRange(min: number, max: number): void {
+		const { normalization } = this._imageSettings;
+		if (!normalization.autoNormalize && !normalization.gammaMode && normalization.min === min && normalization.max === max) { return; }
+		setDisplayMode(this._imageSettings, 'manual');
+		normalization.min = min;
+		normalization.max = max;
+		this._emitSettingsChanged();
+	}
+
 	public setAutoNormalize(enabled: boolean): void {
 		if (this._imageSettings.normalization.autoNormalize !== enabled) {
 			setDisplayMode(this._imageSettings, enabled ? 'auto' : 'manual');

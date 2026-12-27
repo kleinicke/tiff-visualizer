@@ -61,8 +61,10 @@ test('a huge FITS image opens as an overview and refines on zoom', async ({ page
     });
   }));
   await page.mouse.move(viewport.width / 2 + 5, viewport.height / 2 + 3);
-  const [, x, y, sample] = /(\d+)x(\d+)\s+(\S+)/.exec(await messages)!.map(Number);
+  const [, x, y, fitsX, fitsY, sample] = /(\d+)x(\d+) \(FITS (\d+),(\d+)\)\s+(\S+)/.exec(await messages)!.map(Number);
   expect(Math.abs(x - (viewport.width / 2 + 5 - box.x) * WIDTH / box.width)).toBeLessThan(2);
   expect(sample).toBe(value(x, y));
+  // As DS9 counts: from 1 at the bottom left of the whole picture.
+  expect([fitsX, fitsY]).toEqual([x + 1, HEIGHT - y]);
   expect(errors).toEqual([]);
 });

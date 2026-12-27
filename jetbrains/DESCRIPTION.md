@@ -24,7 +24,7 @@ an English summary; no marketing adjectives or unverifiable claims.
 
 Inspect scientific, HDR and standard images in editor tabs: exact pixel values, normalization, gamma and exposure. Decoding runs locally in Rust compiled to WebAssembly; image data is never uploaded.
 
-Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/NPZ, NIfTI-1/2, MetaImage, MRC, FITS, DICOM, NetCDF (classic and NetCDF-4), Zeiss CZI, Nikon ND2, Leica LIF and LOF, Becker & Hickl SDT, Radiance HDR, PFM, PPM/PGM/PBM/PAM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP and ICO. Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity are previewed too.
+Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/NPZ, NIfTI-1/2, MetaImage, MRC, FITS, DICOM, NetCDF (classic and NetCDF-4), Zeiss CZI, Nikon ND2, Leica LIF, LOF and LAS X projects (XLEF), Becker & Hickl SDT, Radiance HDR, PFM, PPM/PGM/PBM/PAM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP and ICO. Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity are previewed too.
 
 ## Sample types
 
@@ -69,7 +69,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 - **DICOM**: frames of multi-frame objects, including JPEG Baseline.
 - **CZI / ND2 / LIF**: arrow keys for Z, `[` and `]` for channels, or one slider per axis; channel sliders show the dye name. Mosaic tiles are assembled into the full frame. ND2 adds time and stage-position axes; LIF adds a series selector.
 - **SDT**: FLIM/TCSPC histograms as integrated intensity, mean photon arrival time in nanoseconds, or a single time bin.
-- **NetCDF**: pick a numeric variable and step through its non-spatial dimensions. X/Y grids render as rasters; MPAS `nCells` fields render as cell polygons.
+- **NetCDF**: pick a numeric variable and step through its non-spatial dimensions. X/Y grids render as rasters; MPAS `nCells` fields render as cell polygons. Maps open with north at the top; **North Up** in the right-click menu switches to the stored row order.
 
 ## Requirements and limitations
 

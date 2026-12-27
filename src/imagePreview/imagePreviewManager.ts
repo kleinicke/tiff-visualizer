@@ -1,3 +1,4 @@
+import { defaultDisplayMode } from '../../shared/display-settings';
 import * as vscode from 'vscode';
 import { Utils } from 'vscode-uri';
 import { BinarySizeStatusBarEntry } from '../binarySizeStatusBarEntry';
@@ -18,6 +19,9 @@ import { getOutputChannel } from '../extension';
 import { readLocalPrefix } from './source-push';
 import { contentFormatMismatch } from '../util/contentFormat';
 import { IMAGE_HEADER_PROBE_BYTES } from '../util/imageFormatSniffer';
+import { readRememberedLayouts, type RememberedLayout } from '../../shared/raw-layout';
+
+const RAW_LAYOUTS_STORAGE_KEY = 'rawLayouts';
 
 // Stored position state for cross-webview paste position feature
 export interface CopiedPositionState {
@@ -66,6 +70,7 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 		private readonly histogramStatusBarEntry: HistogramStatusBarEntry,
 		private readonly colorPickerModeStatusBarEntry: ColorPickerModeStatusBarEntry,
 		private readonly extensionVersion: string,
+		private readonly storage: vscode.Memento,
 	) {
 		// Listen for active editor changes to hide status bar items when switching away
 		// This handles text editors
@@ -104,6 +109,15 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 
 	public get settingsManager(): ImageSettingsManager {
 		return this._settingsManager;
+	}
+
+	/** How files without a header were described before, the newest first. */
+	public get rawLayouts(): RememberedLayout[] {
+		return readRememberedLayouts(this.storage.get(RAW_LAYOUTS_STORAGE_KEY));
+	}
+
+	public rememberRawLayouts(layouts: unknown): void {
+		void this.storage.update(RAW_LAYOUTS_STORAGE_KEY, readRememberedLayouts(layouts));
 	}
 
 	public setResourceFormatHint(uri: vscode.Uri, formatHint: string): void {
@@ -173,6 +187,22 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 		const format = this._appStateManager.currentFormat;
 		getOutputChannel().appendLine(`[${format}] Normalization: ${formatRange(min, max)}`);
 		this._appStateManager.updateNormalization(min, max);
+	}
+
+	/** Set a manual range in one step; only the last one of a drag is logged. */
+	public setDisplayRange(min: number, max: number, final: boolean) {
+		this.ensureActivePreviewFormat();
+		if (final) { getOutputChannel().appendLine(`[${this._appStateManager.currentFormat}] Normalization: ${formatRange(min, max)}`); }
+		this._appStateManager.setManualRange(min, max);
+	}
+
+	/** Leave a manual range for `mode`, or for the mode the format opens in. */
+	public resetDisplayRange(mode?: 'auto' | 'gamma') {
+		this.ensureActivePreviewFormat();
+		const format = this._appStateManager.currentFormat;
+		const target = mode ?? defaultDisplayMode(format);
+		getOutputChannel().appendLine(`[${format}] Display range reset: ${target}`);
+		if (target === 'auto') { this._appStateManager.setAutoNormalize(true); } else { this._appStateManager.setGammaMode(true); }
 	}
 
 	public setAutoNormalize(enabled: boolean) {

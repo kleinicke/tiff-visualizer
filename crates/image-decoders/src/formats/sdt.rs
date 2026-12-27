@@ -656,12 +656,20 @@ pub(crate) fn decode_sdt_impl(
         .map_err(|_| DecodeError::new("SDT: image is too large to allocate"))?;
     let mut missing_pixels = 0usize;
     if is_image {
-        let first_curve = channel * stored_width * stored_height;
+        // In u64: a damaged size must point past the data, not wrap into it.
+        let first_curve = (channel as u64)
+            .saturating_mul(stored_width as u64)
+            .saturating_mul(stored_height as u64);
         let curve_bytes = bins * item_size;
         for y in 0..height {
             for x in 0..width {
-                let start = (first_curve + y * stored_width + x) * curve_bytes;
-                let value = match raw.get(start..start + curve_bytes) {
+                let start = first_curve
+                    .saturating_add(y as u64 * stored_width as u64 + x as u64)
+                    .saturating_mul(curve_bytes as u64);
+                let curve = usize::try_from(start)
+                    .ok()
+                    .and_then(|start| raw.get(start..start.checked_add(curve_bytes)?));
+                let value = match curve {
                     Some(curve) => {
                         histogram_value(curve, item_size, mode, time_bin, shape.bin_width_ns)
                     }

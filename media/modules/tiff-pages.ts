@@ -16,6 +16,8 @@
  * was chosen for display speed.
  */
 
+import { omeCoordinatesToIfd, omeIfdToCoordinates, type OmeMetadata } from './ome-tiff.js';
+
 export type TiffPageKind = 'image' | 'overview' | 'mask';
 
 export interface TiffPageEntry {
@@ -246,6 +248,29 @@ export interface TiffLevelHint {
 	pixelBudget: number;
 }
 
+/** Samples that `spreadBlocks` may name in all, so that huge blocks stay few. */
+const SPREAD_SAMPLE_LIMIT = 16_000_000;
+
+/** About nine stored blocks spread evenly over a page, to judge its values by. */
+export function spreadBlocks(page: Pick<TiffPageEntry, 'width' | 'height' | 'blockWidth' | 'blockHeight' | 'samplesPerPixel'>): DisplayBlock[] {
+	const blockWidth = Math.min(page.blockWidth || page.width, page.width);
+	const blockHeight = Math.min(page.blockHeight || page.height, page.height);
+	const across = Math.ceil(page.width / blockWidth);
+	const down = Math.ceil(page.height / blockHeight);
+	const limit = Math.max(1, Math.min(9, Math.floor(SPREAD_SAMPLE_LIMIT / (blockWidth * blockHeight * Math.max(1, page.samplesPerPixel)))));
+	const columns = Math.min(across, limit < 9 ? Math.max(1, Math.floor(Math.sqrt(limit))) : 3);
+	const rows = Math.min(down, Math.floor(limit / columns));
+	const blocks: DisplayBlock[] = [];
+	for (let row = 0; row < rows; row++) {
+		const y = Math.floor((2 * row + 1) / (2 * rows) * down) * blockHeight;
+		for (let column = 0; column < columns; column++) {
+			const x = Math.floor((2 * column + 1) / (2 * columns) * across) * blockWidth;
+			blocks.push({ x, y, width: Math.min(blockWidth, page.width - x), height: Math.min(blockHeight, page.height - y) });
+		}
+	}
+	return blocks;
+}
+
 /** "Full", "1/2", "1/4" … — how a level is named in the UI and the log. */
 export function levelLabel(level: TiffPageEntry): string {
 	const scale = level.reduction <= 1 ? 'Full' : `1/${level.reduction}`;
@@ -358,4 +383,32 @@ export function scheduleDetailAfterGesture(delay: number, refine: () => void): (
 	const timer = window.setTimeout(run, delay);
 	if (delay <= 32) { frame = window.requestAnimationFrame(checkFrame); }
 	return cancel;
+}
+
+export interface TiffPlaneAxis {
+	name: string;
+	/** Position of the page on screen. */
+	current: number;
+	/** The page at each position; null where the file has none. */
+	pages: (number | null)[];
+}
+
+/**
+ * The axes along which the pages of a file are planes of one stack: Z and T as
+ * its OME or ImageJ description says, or the pages themselves when they are
+ * alike and hold one channel. Files with pyramid levels have none.
+ */
+export function tiffPlaneAxes(directory: TiffPageEntry[], ome: OmeMetadata | null, pageIndex: number, pageCount: number): TiffPlaneAxis[] {
+	if (pageCount < 2 || isPyramidal(directory)) { return []; }
+	if (ome) {
+		const at = omeIfdToCoordinates(ome, pageIndex);
+		return ([['Z', ome.sizeZ, at.z], ['T', ome.sizeT, at.t]] as const).filter(([, size]) => size > 1).map(([name, size, current]) => ({
+			name, current,
+			pages: Array.from({ length: size }, (_, index) => omeCoordinatesToIfd(ome, { ...at, [name.toLowerCase()]: index }, pageCount)),
+		}));
+	}
+	const first = directory[0];
+	const alike = directory.length === pageCount && directory.every(page => page.kind === 'image'
+		&& page.width === first.width && page.height === first.height && page.samplesPerPixel === 1);
+	return alike ? [{ name: 'Page', current: pageIndex, pages: directory.map(page => page.index) }] : [];
 }

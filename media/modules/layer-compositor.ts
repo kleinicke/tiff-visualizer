@@ -1360,12 +1360,15 @@ function compositeFlat(layers: Layer[], canvasWidth: number, canvasHeight: numbe
 export interface ExactRgbaComposite {
 	add_normal_u8(source: ArrayLike<number>, width: number, height: number, offsetX: number, offsetY: number, opacity: number, valueScale: number, alphaDivisor: number): void;
 	add_normal_f32(source: Float32Array, width: number, height: number, offsetX: number, offsetY: number, opacity: number, valueScale: number, alphaDivisor: number): void;
+	add_normal_u16(source: Uint16Array, width: number, height: number, offsetX: number, offsetY: number, opacity: number, valueScale: number, alphaDivisor: number): void;
 	add_document_u8(source: ArrayLike<number>, mode: number, opacity: number, maximum: number, valueScale: number): void;
 	add_document_f32(source: Float32Array, mode: number, opacity: number, maximum: number, valueScale: number): void;
+	add_document_u16(source: Uint16Array, mode: number, opacity: number, maximum: number, valueScale: number): void;
 	clip_to_u8(source: ArrayLike<number>, width: number, height: number, offsetX: number, offsetY: number, coverage: number, alphaDivisor: number): void;
 	clip_to_f32(source: Float32Array, width: number, height: number, offsetX: number, offsetY: number, coverage: number, alphaDivisor: number): void;
 	add_blended_u8(source: ArrayLike<number>, width: number, height: number, offsetX: number, offsetY: number, mode: number, opacity: number, valueScale: number, alphaDivisor: number, clipped: boolean): void;
 	add_blended_f32(source: Float32Array, width: number, height: number, offsetX: number, offsetY: number, mode: number, opacity: number, valueScale: number, alphaDivisor: number, clipped: boolean): void;
+	add_blended_u16(source: Uint16Array, width: number, height: number, offsetX: number, offsetY: number, mode: number, opacity: number, valueScale: number, alphaDivisor: number, clipped: boolean): void;
 	set_mask(data: ArrayLike<number>, width: number, height: number, channels: number, typeMax: number, offsetX: number, offsetY: number, invert: boolean): void;
 	clear_mask(): void;
 	clear_clip(): void;
@@ -1435,7 +1438,7 @@ function planExactRgba(visibleLayers: Layer[], canvasWidth: number, canvasHeight
 		}
 		const data = layer.data;
 		const bytes = data instanceof Uint8Array || data instanceof Uint8ClampedArray;
-		if (!(bytes || data instanceof Float32Array) || layer.channels !== 4
+		if (!(bytes || data instanceof Float32Array || data instanceof Uint16Array) || layer.channels !== 4
 			|| data.length !== layer.width * layer.height * 4) { return null; }
 		const { width, height } = layer;
 		const flags = compositingFlags(layer.compositing), plain = !mask && !clipped && !flags;
@@ -1443,11 +1446,13 @@ function planExactRgba(visibleLayers: Layer[], canvasWidth: number, canvasHeight
 			const valueScale = outputTypeMax / (layer.typeMax || outputTypeMax), alphaDivisor = layer.typeMax || 255;
 			steps.push(bytes
 				? target => target.add_normal_u8(data, width, height, offsetX, offsetY, opacity, valueScale, alphaDivisor)
+				: data instanceof Uint16Array ? target => target.add_normal_u16(data, width, height, offsetX, offsetY, opacity, valueScale, alphaDivisor)
 				: target => target.add_normal_f32(data as Float32Array, width, height, offsetX, offsetY, opacity, valueScale, alphaDivisor));
 		} else if (plain && DOCUMENT_MODE_NUMBERS.has(mode) && offsetX === 0 && offsetY === 0 && width === canvasWidth && height === canvasHeight) {
 			const maximum = layer.typeMax || outputTypeMax, valueScale = outputTypeMax / maximum, modeId = DOCUMENT_MODE_NUMBERS.get(mode)!;
 			steps.push(bytes
 				? target => target.add_document_u8(data, modeId, opacity, maximum, valueScale)
+				: data instanceof Uint16Array ? target => target.add_document_u16(data, modeId, opacity, maximum, valueScale)
 				: target => target.add_document_f32(data as Float32Array, modeId, opacity, maximum, valueScale));
 		} else if (DOCUMENT_MODE_NUMBERS.has(mode)) {
 			const valueScale = outputTypeMax / (layer.typeMax || outputTypeMax), alphaDivisor = layer.typeMax || 255, modeId = DOCUMENT_MODE_NUMBERS.get(mode)!;
@@ -1456,6 +1461,7 @@ function planExactRgba(visibleLayers: Layer[], canvasWidth: number, canvasHeight
 				const { decode, encode } = flags ? getLightTables() : NO_TABLES;
 				target.set_compositing(flags, decode, encode);
 				if (bytes) { target.add_blended_u8(data, width, height, offsetX, offsetY, modeId, opacity, valueScale, alphaDivisor, clipped); }
+				else if (data instanceof Uint16Array) { target.add_blended_u16(data, width, height, offsetX, offsetY, modeId, opacity, valueScale, alphaDivisor, clipped); }
 				else { target.add_blended_f32(data as Float32Array, width, height, offsetX, offsetY, modeId, opacity, valueScale, alphaDivisor, clipped); }
 			});
 		} else { return null; }

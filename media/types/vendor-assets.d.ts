@@ -10,9 +10,11 @@ declare module '*.min.js' {
 }
 
 declare module '*/wasm/tiff-wasm.js' {
+	/** The instance's exports; needs `module` only before it is initialized. */
+	export function initSync(module?: unknown): { memory: WebAssembly.Memory };
+	export function reset_instance(): void;
     const initTiffWasm: any;
     export default initTiffWasm;
-    export function initSync(input: { module: WebAssembly.Module | ArrayBuffer }): unknown;
     export function swap_sample_bytes(data: Uint8Array, width: number): void;
     export function scalar_range_f32(data: Float32Array): Float64Array;
     export function scalar_range_u16(data: Uint16Array): Float64Array;
@@ -35,8 +37,10 @@ declare module '*/wasm/tiff-wasm.js' {
     export const decode_sgi_fast: any;
     export const decode_tga_rgba: any;
     export const decode_bmp_rgba: any;
+    export const decode_icon: any;
     export const decode_sdt_fast: any;
     export function heic_plan(data: Uint8Array): string;
+    export function image_details(data: Uint8Array, format: string): string;
     export const decode_dicom_fast: any;
     export const dicom_jpeg2000_frame: any;
     export const decode_dicom_ranged: any;
@@ -77,7 +81,7 @@ declare module '*/wasm/tiff-wasm.js' {
         free(): void;
     }
     export class VolumeDataset {
-        constructor(data: Uint8Array);
+        constructor(data: Uint8Array, options?: string);
         decode(options: string): any;
         unpack_more(length: number): boolean;
         free(): void;
@@ -93,6 +97,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export const decode_png16_fast: any;
     export const decode_png_samples_fast: any;
     export const decode_png_low: any;
+    export const decode_png_index: any;
     export const decode_ppm_fast: any;
     export const decode_ppm_display_fast: any;
     export const RgbaLayerCompositor: any;
@@ -137,7 +142,11 @@ declare module '*/wasm/tiff-wasm.js' {
 	export function hdr_exponent_scales(): Float32Array;
 	export const psd_composite_plan: any;
 	export const decode_psd_composite_rows: any;
+	export const decode_psd_zip_layer: any;
+	export const yuv_rows_to_rgb16: any;
 	export const decode_psd_composite: any;
+	export const psd_channels: any;
+	export const decode_psd_channel: any;
 	export const tiff_preview_header: any;
 	export const decode_tiff_preview_range: any;
 	export const tiff_strip_metadata: any;
@@ -152,6 +161,9 @@ declare module '*/wasm/tiff-wasm.js' {
 // inlines the glue, but its ~2.8 MB payload is only fetched when `init` is
 // called for standalone or TIFF/DICOM-embedded JPEG XL.
 declare module '*/wasm/jxl-wasm.js' {
+	/** The instance's exports; needs `module` only before it is initialized. */
+	export function initSync(module?: unknown): { memory: WebAssembly.Memory };
+	export function reset_instance(): void;
     const initJxlWasm: any;
     export default initJxlWasm;
     export const decode_jxl_plane: any;
@@ -172,6 +184,9 @@ declare module '*/wasm/jxl-wasm.js' {
 // `heavy-codecs` feature on. Its exports are a superset of the core module's;
 // only the ones the fallback dispatch uses are declared here.
 declare module '*/wasm/codec-wasm.js' {
+	/** The instance's exports; needs `module` only before it is initialized. */
+	export function initSync(module?: unknown): { memory: WebAssembly.Memory };
+	export function reset_instance(): void;
     const initCodecWasm: any;
     export default initCodecWasm;
     export const decode_tiff: any;

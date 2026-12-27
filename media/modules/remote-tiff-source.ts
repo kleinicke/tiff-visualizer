@@ -1,5 +1,6 @@
 "use strict";
 import { CachedByteSource } from './tiff-byte-source.js';
+import { fetchRangeThroughHost, hostRangeAvailable } from './host-range.js';
 
 /** HTTP orchestration only. TIFF byte interpretation lives in the Rust core. */
 function aborted(signal?: AbortSignal): void {
@@ -24,6 +25,9 @@ function pause(ms: number, signal?: AbortSignal): Promise<void> {
 
 /** Partial HTTP responses; they never enter the disk cache. */
 export class TiffRangeSource extends CachedByteSource {
+	/** The server refuses this page (CORS); the host reads for it. */
+	private throughHost = false;
+
 	constructor(private readonly url: string, loadSignal?: AbortSignal,
 		private readonly retryDelays: readonly number[] = RETRY_DELAYS) { super(16, loadSignal); }
 
@@ -46,9 +50,24 @@ export class TiffRangeSource extends CachedByteSource {
 		}
 	}
 
+	private async ask(offset: number, length: number, signal?: AbortSignal): Promise<Response> {
+		if (this.throughHost) { return fetchRangeThroughHost(this.url, offset, length, signal); }
+		try {
+			return await fetch(this.url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` }, cache: 'no-store', signal });
+		} catch (error) {
+			// The page cannot tell a refusal from a lost connection. A server
+			// that answered before refuses nothing.
+			if (!(error instanceof TypeError) || this.size !== null || !hostRangeAvailable()) { throw error; }
+			aborted(signal);
+			const response = await fetchRangeThroughHost(this.url, offset, length, signal);
+			this.throughHost = true;
+			return response;
+		}
+	}
+
 	private async networkRequest(offset: number, length: number, signal?: AbortSignal): Promise<ArrayBuffer> {
 		aborted(signal);
-		const response = await fetch(this.url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` }, cache: 'no-store', signal });
+		const response = await this.ask(offset, length, signal);
 		if (response.status !== 206) {
 			await response.body?.cancel();
 			const message = `TIFF request failed: HTTP ${response.status} ${response.statusText}`;

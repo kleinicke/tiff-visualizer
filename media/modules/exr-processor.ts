@@ -12,6 +12,7 @@ import type { TagEntry } from './tiff-tag-utils.js';
 import type { DeferredRenderOptions, RenderOptions, Stats } from './types.js';
 import { incompleteImage, incompleteImageText, reportIncompleteImage } from './incomplete-image.js';
 import { decodeExrLocal } from './main-thread-decode.js';
+import { isColorPicture } from './exr-color.js';
 import { tryParallelExrDecode } from './exr-parallel-decode.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
@@ -51,6 +52,9 @@ function sampleTypeName(type: number | undefined): 'uint32' | 'float16' | 'float
 	return type === UINT_TYPE ? 'uint32' : type === HALF_TYPE ? 'float16' : 'float32';
 }
 
+/** Largest file kept in memory while its channels are browsed. */
+const MAX_KEPT_SOURCE_BYTES = 128 * 1024 * 1024;
+
 /**
  * EXR Processor Module
  * Handles OpenEXR image processing, normalization, and HDR tone mapping
@@ -87,6 +91,7 @@ export class ExrProcessor {
     this._pendingRenderData = null;
     this.rawExrData = undefined; this._cachedStats = undefined;
     this.metadata = {};
+    this._pickedSource = null;
   }
 
   renderWithSettings(options: DeferredRenderOptions = {}): ImageData | null {
@@ -130,6 +135,11 @@ export class ExrProcessor {
 		if (index <= 0) this.preferredChannelLabel = '';
 		else if (typeof labels?.[index] === 'string') this.preferredChannelLabel = labels[index];
 	}
+	/**
+	 * The open file's bytes, kept from the first channel picked by hand: who
+	 * picks one picks more, and need not wait for the file again each time.
+	 */
+	private _pickedSource: { src: string; bytes: ArrayBuffer } | null = null;
 	_lastRaw: any;
 	/** EXR header attributes, for the Metadata panel (Rust decode path only) */
 	_lastAllTags: TagEntry[];
@@ -211,10 +221,16 @@ export class ExrProcessor {
 			if (speculative?.ok) {
 				exrResult = speculative.result;
 			} else {
-				let buffer = speculative?.buffer instanceof ArrayBuffer
+				if (!picked) { this._pickedSource = null; }
+				// Decoding takes the buffer it is given, so the kept bytes are copied.
+				const kept = this._pickedSource?.src === src ? this._pickedSource.bytes.slice(0) : null;
+				let buffer = kept ?? (speculative?.buffer instanceof ArrayBuffer
 					? speculative.buffer
-					: await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'exr');
+					: await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'exr'));
 				if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+				if (picked && !kept && !this._isInitialLoad) {
+					this._pickedSource = buffer.byteLength <= MAX_KEPT_SOURCE_BYTES ? { src, bytes: buffer.slice(0) } : null;
+				}
 				let parallel: Awaited<ReturnType<typeof tryParallelExrDecode>> | null = null;
 				try {
 					parallel = await tryParallelExrDecode(buffer, this.decodeWorker, decodeOptions);
@@ -397,7 +413,7 @@ export class ExrProcessor {
 			...(type === UINT_TYPE ? { floatCarrier: true, typeMin: 0, typeMax: 1 } : {}),
 			isHdr: true,
 			formatLabel: 'EXR',
-			formatType: 'exr-float', // For per-format settings
+			formatType: isColorPicture(displayedChannels) ? 'exr-color' : 'exr-float', // For per-format settings
 			isInitialLoad, // The first load waits for the host's settings
 			channelNames: channelNames || [], // All channel names in file
 			displayedChannels: displayedChannels || [], // Channels actually being displayed

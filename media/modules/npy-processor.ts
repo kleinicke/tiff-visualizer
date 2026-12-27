@@ -419,8 +419,11 @@ export class NpyProcessor {
         const planeOf = decodeOptions.rawVolume ? (this._rangedFile?.src === src || this._workerCachedSource === src ? null : ciftiScenePlane)
             : decodeOptions.rangedNpy ? npyScenePlane : null;
         const scene = planeOf ? await this._openScene(src, planeOf, loadSignal) : null;
-        const { projection, ...planeOptions } = decodeOptions;
+        const { projection, carryPlane, ...planeOptions } = decodeOptions;
         let parsed = scene ? scene.parsed : await this._decode(src, planeOptions, loadSignal);
+        // The file's axes are known only now, so its own first plane was read before.
+        const carried = scene ? null : carryPlane?.(parsed.metadata);
+        if (carried) { parsed = await this._decode(src, { ...planeOptions, indices: { ...planeOptions.indices, ...carried } }, loadSignal); }
         if (projection && !scene) {
             const indices = parsed.metadata?.selectedIndices || {};
             parsed = await projectPlanes(parsed, projection,
@@ -666,7 +669,7 @@ export class NpyProcessor {
                 samplesPerPixel: channels,
                 bitsPerSample,
                 sampleFormat,
-                ...this.metadata,
+                ...this.metadata, sides: undefined,
                 typeMin: numericDomain?.typeMin, typeMax: numericDomain?.typeMax,
                 floatCarrier: this._lastRaw?.data instanceof Float32Array,
                 formatLabel,

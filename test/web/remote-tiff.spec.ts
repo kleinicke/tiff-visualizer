@@ -64,6 +64,40 @@ for (const name of ['house.tif', 'jpeg_ycbcr_tiled.tif', 'jpeg_ycbcr_422_w40.tif
   });
 }
 
+test('a host reads for the viewer from a server without CORS headers', async ({ page }) => {
+  const asked: string[] = [];
+  await page.route(REMOTE + '**', route => route.fulfill({ status: 206, body: 'x', headers: { 'access-control-allow-origin': 'https://elsewhere.test' } }));
+  // Stands in for the VS Code host, which answers with the file's own bytes.
+  await page.exposeFunction('__hostRange', (url: string, offset: number, length: number) => {
+    asked.push(url);
+    const source = fs.readFileSync(path.resolve('test-samples', path.basename(new URL(url).pathname)));
+    const part = source.subarray(offset, offset + length);
+    return { base64: part.toString('base64'), contentRange: `bytes ${offset}-${offset + part.length - 1}/${source.length}` };
+  });
+  await page.addInitScript(() => {
+    new MutationObserver((_records, observer) => {
+      const meta = document.getElementById('image-preview-settings');
+      if (!meta) { return; }
+      meta.dataset.settings = JSON.stringify({ ...JSON.parse(meta.dataset.settings!), remoteRangeHost: true });
+      observer.disconnect();
+    }).observe(document, { childList: true, subtree: true });
+    window.addEventListener('__testViewerMessage', async event => {
+      const message = (event as CustomEvent).detail;
+      if (message.type !== 'remoteRangeRequest') { return; }
+      const { base64, contentRange } = await (window as any).__hostRange(message.url, message.offset, message.length);
+      window.postMessage({ type: 'remoteRangeResult', id: message.id, status: 206, contentRange,
+        bytes: Uint8Array.from(atob(base64), c => c.charCodeAt(0)) }, location.origin);
+    });
+  });
+  await captureViewerMessages(page);
+  await openInViewer(page, 'test-samples/cog_utm_scaled.tif');
+  const local = await describeView(page);
+  await page.goto('/?source=' + encodeURIComponent(REMOTE + 'cog_utm_scaled.tif'), { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+  expect(await describeView(page)).toEqual(local);
+  expect(new Set(asked)).toEqual(new Set([REMOTE + 'cog_utm_scaled.tif']));
+});
+
 test('a saved measurement region does not stop a reloaded page', async ({ page }) => {
   await captureViewerMessages(page);
   const problems = collectProblems(page);
