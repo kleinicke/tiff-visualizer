@@ -49,6 +49,11 @@ def make(c):
         for name, data in (('noise', noise), ('ramp', ramp)):
             for near in (0, 2) if bits >= 8 else (0,):
                 write(f'u{bits}-{n}ch-{name}-near{near}.jls', 'jpeg-lossless', lambda: imagecodecs.jpegls_encode(data, level=near, bitspersample=bits), imagecodecs.jpegls_decode)
+    # 12-bit lossy JPEG by libjpeg-turbo.
+    for subsampling in (None, '444', '422', '420', '440', '411'):
+        data = (smooth('u2', H, W, 3) >> 4)[..., slice(None) if subsampling else 0]
+        write(f'u12-lossy-{subsampling or "grey"}.jpg', 'jpeg-lossless', lambda: imagecodecs.jpeg8_encode(
+            data, level=90, bitspersample=12, **(dict(subsampling=subsampling) if subsampling else {})), imagecodecs.jpeg8_decode)
     for spiff, planar in ((True, False), (False, True)):
         data = smooth('u1', H, W, 3)
         write(f'u8-3ch-{"spiff" if spiff else "planar"}.jls', 'jpeg-lossless', lambda: imagecodecs.jpegls_encode(
