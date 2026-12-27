@@ -264,6 +264,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		measurePanel.scheduleMeasure();
 		updateHistogramData();
 	};
+	pngProcessor.onPaletteIndexReady = () => mouseHandler.refreshAtPointer();
 	let hdrProcessor: any = dormantProcessor();
 	const tgaProcessor = new TgaProcessor(settingsManager, vscode);
 	const webImageProcessor = new WebImageProcessor(settingsManager, vscode);
@@ -5835,6 +5836,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				}));
 			}
 
+			if (currentLoadFormat === 'PNG/JPEG' && pngProcessor.hasPalette) {
+				const shown = pngProcessor.showsPaletteIndex;
+				displayItems.push(createMenuItem(shown ? '✓ Use Palette Index as Value' : 'Use Palette Index as Value', () => { void showPaletteIndex(!shown); }));
+			}
+
 			// "Apply Colormap" (pseudocolor): map a single-channel scalar to colors.
 			if (isSingleChannel) {
 
@@ -6489,7 +6495,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				finally { button.disabled = false; }
 				if (!changed) { return; }
 				updateLayeredPreviewOverlay();
-				await showChangedLayeredSamples();
+				await showChangedSamples();
 			});
 		});
 		const layersButton = overlay.querySelector<HTMLButtonElement>('button[data-layer-action]');
@@ -6526,11 +6532,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		catch (error) { console.warn('[LayeredPreview] The channel could not be read:', error); }
 		if (generation !== navigation.generation) { return; }
 		updateLayeredChannelOverlay();
-		if (changed) { await showChangedLayeredSamples(); }
+		if (changed) { await showChangedSamples(); }
 	}
 
-	/** Another picture of the open document took over: its layers composed, or one channel. */
-	async function showChangedLayeredSamples(): Promise<void> {
+	/** Read a palette PNG by its class numbers, or by its colours again. */
+	async function showPaletteIndex(show: boolean): Promise<void> {
+		if (await pngProcessor.showPaletteIndex(show)) { await showChangedSamples(); }
+	}
+
+	/** Another picture of the open file took over: its layers composed, one channel, or palette indices. */
+	async function showChangedSamples(): Promise<void> {
 		invalidateMeasurementForNewImage();
 		await updateImageWithNewSettings();
 		if (!layerManager.active) { syncBaseLayer(); }

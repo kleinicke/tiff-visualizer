@@ -11,7 +11,7 @@
  */
 import { decodeJpegSamplesWithWasm, decodePng16Into, decodePng8Into, decodePngSamples } from './modules/wasm-decoders.js';
 import { decodeFailure, failureMessage } from './modules/decode-failure.js';
-import initTiffWasm, { decode_jpeg_samples, decode_png16_fast, decode_png16_into, decode_png8_into, decode_png_low, decode_png_samples_fast } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_jpeg_samples, decode_png16_fast, decode_png16_into, decode_png8_into, decode_png_index, decode_png_low, decode_png_samples_fast } from './wasm/tiff-wasm.js';
 
 let wasmReady = false;
 let wasmMemory: WebAssembly.Memory | null = null;
@@ -25,20 +25,20 @@ let wasmMemory: WebAssembly.Memory | null = null;
 		} catch (error) {
 			console.warn('[PngDecodeWorker] WASM unavailable; the webview will load its fallback on demand:', error);
 		}
-		(self as any).postMessage({ type: 'ready', caps: { png16: wasmReady, png8: wasmReady, 'png-low': wasmReady, jpeg: wasmReady } });
+		(self as any).postMessage({ type: 'ready', caps: { png16: wasmReady, png8: wasmReady, 'png-low': wasmReady, 'png-index': wasmReady, jpeg: wasmReady } });
 		return;
 	}
 
 	const { id, format, buffer, options } = msg;
-	if (format !== 'jpeg' && format !== 'png16' && format !== 'png8' && format !== 'png-low') {
+	if (format !== 'jpeg' && format !== 'png16' && format !== 'png8' && format !== 'png-low' && format !== 'png-index') {
 		(self as any).postMessage({ id, ok: false, error: `Unsupported PNG worker format: ${format}`, buffer }, [buffer]);
 		return;
 	}
 	const memoryBefore = wasmMemory?.buffer.byteLength ?? 0;
 	try {
 		if (!wasmReady) throw new Error('PNG WASM decoder not initialized');
-		const packed = format === 'png-low';
-		const decode = packed ? decode_png_low : format === 'png8' ? decode_png_samples_fast : decode_png16_fast;
+		const packed = format === 'png-low' || format === 'png-index';
+		const decode = format === 'png-index' ? decode_png_index : packed ? decode_png_low : format === 'png8' ? decode_png_samples_fast : decode_png16_fast;
 		// An 8- or 16-bit PNG streams its rows into JS memory, so the heap holds only
 		// the file; tRNS, interlaced and indexed ones decode whole.
 		const result: any = (format === 'jpeg' && decodeJpegSamplesWithWasm(decode_jpeg_samples, buffer, options.channels, 'worker'))

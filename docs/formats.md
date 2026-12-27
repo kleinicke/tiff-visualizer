@@ -675,6 +675,13 @@ image. An AVIF with 10 or 12 bits per sample is named as such, because the
 browser rounds it to 8. The Metadata panel lists what these files say about
 themselves, such as Exif data, colour profile and coding.
 
+The pixels of a palette PNG are numbers that point into a table of colours, and
+segmentation masks keep their class numbers there. The readout shows the number
+before the colour, as in `index 1 (128 000 000)`. Choose **Use Palette Index as
+Value** in the right-click menu to make the histogram, measurements and
+colormaps (such as Labels) work on the numbers; the picture keeps its colours
+until you pick a colormap.
+
 The browser hands 8-bit PNG and JPEG pixels over as RGBA. Pixel values from the
 Python, REST and MCP session (and `inspect`'s channel count) still follow what
 the file stores: one value for a grey PNG, grey and alpha when a `tRNS` key
