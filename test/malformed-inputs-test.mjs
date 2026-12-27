@@ -235,6 +235,7 @@ const DECODERS = {
   pt: dataset("NumpyDataset"), pth: dataset("NumpyDataset"), mat: dataset("NumpyDataset"), safetensors: dataset("NumpyDataset"),
   raw, nii: volume, nrrd: volume, mha: volume, mrc: volume,
   fits, fz: fits,
+  gz: (w, d) => attempt(() => w.gunzip(d)),
   nc: (w, d) => {
     attempt(() => w.decode_netcdf_fast(d, "{}"));
     attempt(() => w.decode_netcdf_ranged(...start(d), "{}"));
