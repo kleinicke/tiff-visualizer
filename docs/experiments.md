@@ -45,11 +45,16 @@ walkthrough, which appears on the Welcome page once its setting is on.
 | `dicomFileWindow` | all | In Auto mode, DICOM images use the first window stored in the file. The file's other windows and the full range are in the normalization menu. | `ct-series/`. |
 | `netcdfNorthUp` | all | NetCDF maps stored from south to north are drawn with north at the top. The pixel readout adds the stored row. | `temperature-south-first.nc`; unchanged: `temperature-north-first.nc`. |
 | `niftiMiddleSlice` | all | NIfTI volumes open on the middle Z slice instead of the first. | `brain-phantom.nii.gz`. |
+| `netcdfMapAxes` | all | NetCDF maps stored as longitude by latitude are drawn with longitude across and latitude down, and so are maps with time as the last axis. Axes count as latitude and longitude by their units, `standard_name` or `axis`, or by name when they have no coordinate. Which way up the map then lies is the business of `netcdfNorthUp`. | `rain-lon-by-lat.nc`; unchanged: `temperature-south-first.nc`. |
+| `fitsColor` | all | A FITS image with three planes that are red, green and blue opens as one colour picture; the selector still shows each colour alone. The planes are colours when `CTYPE3` says RGB or the third axis has no name, value, step or unit. | `color-nebula.fits`; unchanged: `fading-star.fits`; downside: `three-exposures.fits`. |
+| `fitsCoordinates` | all | The pixel readout of FITS images adds the position DS9 shows, counted from 1 at the bottom left. | `galaxy-and-stars.fits`. |
+| `holdPlaneRange` | all | In Auto mode, stepping through the planes of a FITS, NetCDF, NIfTI, NumPy, DICOM or microscopy file keeps the range of the plane before. "Fit this plane" in the normalization menu uses the shown plane's own range and keeps that from there on. Another HDU, variable, channel or colour gets its own range. TIFF pages are not included. | `fading-star.fits`, `rain-lon-by-lat.nc`. |
 
-The last seven change what a file looks like when it opens, never its samples.
+The last eleven change what a file looks like, never its samples.
 Their sample files are in `test-samples/display-defaults/` (made by
 `scripts/make-display-default-samples.py`), and
-`test/display-defaults-common.cjs` lists what each one shows off and on.
+`test/display-defaults-common.cjs` lists what most of them show off and on; `test/web/plane-choices.spec.ts` covers the
+last four.
 
 ## Decisions that are not switches
 

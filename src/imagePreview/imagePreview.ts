@@ -26,7 +26,7 @@ import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, DICOM_
 import { isRawVolume, opensUnwrapped, processorModulesFor, resolveFormat, unwrappedPath, volumeFormatOf, type DecoderKind } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
 import { normalizeExperiments, type Experiments } from '../../shared/experiments';
-import { autoRanges, isGray16Png, settingsFormat, type AutoRange } from '../../shared/display-experiments';
+import { isGray16Png, offeredRanges, settingsFormat, type AutoRange } from '../../shared/display-experiments';
 import { canPushSource, readLocalEnd, readLocalPrefix, withLocalFile, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
 import { decodeWithSystem, hasSystemImageDecoder } from './system-image-decoder';
 
@@ -603,7 +603,7 @@ export class ImagePreview extends MediaPreview {
 
 	/** The ranges Auto mode can use for the shown image, the default first; empty when only its minimum and maximum. */
 	public getAutoRanges(): AutoRange[] {
-		return autoRanges(this._imageDescription, this.getExperiments());
+		return offeredRanges(this._imageDescription, this.getExperiments(), this._normalizationStatusBarEntry.shownRange);
 	}
 
 	public setAutoRange(label: string): void {

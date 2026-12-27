@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { loadSource } = require('./lib/load-source.cjs');
 
-const { settingsFormat, autoRanges, isGray16Png } = loadSource('shared/display-experiments.ts');
+const { settingsFormat, autoRanges, isGray16Png, offeredRanges, HELD_RANGE } = loadSource('shared/display-experiments.ts');
 const { defaultDisplaySettings } = loadSource('shared/display-settings.ts');
 const { EXPERIMENTS } = loadSource('shared/experiments.ts');
 const all = Object.fromEntries(EXPERIMENTS.map(({ key }) => [key, true]));
@@ -53,6 +53,11 @@ assert.deepEqual(autoRanges({ format: 'DICOM', windows }, { dicomFileWindow: tru
 	['Soft tissue 40/400', 'Window -600/1500', 'Full range'], 'the first window is the default and the whole range stays one click away');
 assert.deepEqual(autoRanges({ format: 'DICOM', windows: [windows[0], windows[0]] }, all).length, 2, 'repeated windows are listed once');
 assert.deepEqual(autoRanges(null, all), []);
+
+const held = { min: 1, max: 9, label: HELD_RANGE };
+assert.deepEqual(offeredRanges({ format: 'NetCDF' }, {}, { min: 1, max: 9 }), []);
+assert.deepEqual(offeredRanges({ format: 'NetCDF' }, {}, held), [{ label: HELD_RANGE, range: { min: 1, max: 9 } }, { label: 'Fit this plane' }]);
+assert.deepEqual(offeredRanges(fits, { fitsZscale: true }, held).map(range => range.label), [HELD_RANGE, 'zscale', 'Full range']);
 
 const ihdr = (bits, color) => { const head = new Uint8Array(33); head.set([0x89, 0x50, 0x4e, 0x47]); head[24] = bits; head[25] = color; return head; };
 assert.ok(isGray16Png(ihdr(16, 0)));

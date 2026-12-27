@@ -810,6 +810,30 @@
           "default": false,
           "order": 912,
           "description": "Display default to try: NIfTI volumes open on the middle slice. A NIfTI volume opens on the middle Z slice instead of the first one, which is often empty. Off keeps the current behaviour."
+        },
+        "tiffVisualizer.experiments.netcdfMapAxes": {
+          "type": "boolean",
+          "default": false,
+          "order": 913,
+          "description": "Display default to try: NetCDF maps are drawn with latitude down. Maps stored as longitude by latitude are drawn with longitude across and latitude down, instead of lying on their side. Works together with north up. Off keeps the current behaviour."
+        },
+        "tiffVisualizer.experiments.fitsColor": {
+          "type": "boolean",
+          "default": false,
+          "order": 914,
+          "description": "Display default to try: Colour FITS opens in colour. A FITS file with three planes for red, green and blue opens as one colour picture. A selector still shows each colour alone. Three frequencies or times stay a stack. Off keeps the current behaviour."
+        },
+        "tiffVisualizer.experiments.fitsCoordinates": {
+          "type": "boolean",
+          "default": false,
+          "order": 915,
+          "description": "Display default to try: FITS pixel readout as in DS9. The pixel readout of FITS images also names the FITS position, counted from 1 at the bottom left, as DS9 and other astronomy programs do. Off keeps the current behaviour."
+        },
+        "tiffVisualizer.experiments.holdPlaneRange": {
+          "type": "boolean",
+          "default": false,
+          "order": 916,
+          "description": "Display default to try: Keep the brightness range while stepping through planes. In Auto mode every plane of a FITS, NetCDF, NIfTI, NumPy, DICOM or microscopy file keeps the range of the plane before it, so brightness can be compared. The normalization menu fits the shown plane again. TIFF pages are not included. Off keeps the current behaviour."
         }
       }
     }

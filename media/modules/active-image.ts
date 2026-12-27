@@ -127,6 +127,8 @@ export function imageHistogram(image: ActiveImage | null | undefined): Histogram
 export interface ActiveImageProcessor {
   activeImage?: ActiveImage;
   captureDecoded?: () => DecodedSnapshot | null;
+  /** Picks one of the ranges Auto mode offers (`offeredRanges` in shared/display-experiments.ts). */
+  setAutoRange?(label: string): void;
   config?: unknown;
   _lastRenderUsedWebGL?: boolean;
   renderWithSettings(options: DeferredRenderOptions): ImageData | null | Promise<ImageData | null>;

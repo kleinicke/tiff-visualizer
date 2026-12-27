@@ -5,6 +5,8 @@ import type { LayerInput } from './layer-manager';
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator, packFloatRgb24, packRgb24 } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
 import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
+import { HELD_RANGE } from '../../shared/display-experiments.js';
+import { HeldRange } from './held-range.js';
 import { RangedFile, RangeUnavailable, readFileRange, readRange } from './ranged-source.js';
 import { selectedFile } from './selected-file.js';
 import { ciftiScenePlane, npyScenePlane, type NpyPlane } from './npy-header.js';
@@ -308,8 +310,18 @@ export class NpyProcessor {
     this._lastRaw = null;
   }
 
+  /** The range kept from plane to plane (`holdPlaneRange`). */
+  readonly heldRange = new HeldRange();
+  private _postedHeldRange = false;
+
+  forgetHeldRange(): void { this.heldRange.forget(); }
+
+  setAutoRange(label: string): void {
+      if (label !== HELD_RANGE) { this.heldRange.refit(); }
+  }
+
   get activeImage(): ActiveImage {
-      return { stats: this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this._lastRaw?.numericDomain?.typeMin, raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._lastRaw.exactData ?? this._lastRaw.data }, this._lastRaw?.numericDomain ? { isFloat: this._lastRaw.numericDomain.sampleFormat === 3, typeMax: this._lastRaw.numericDomain.typeMax, sourceNumericType: this._lastRaw.numericDomain.sourceNumericType as LayerInput['sourceNumericType'] } : npyTypeInfo(this._lastRaw?.dtype)),
+      return { stats: this.heldRange.range ?? this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this._lastRaw?.numericDomain?.typeMin, raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._lastRaw.exactData ?? this._lastRaw.data }, this._lastRaw?.numericDomain ? { isFloat: this._lastRaw.numericDomain.sampleFormat === 3, typeMax: this._lastRaw.numericDomain.typeMax, sourceNumericType: this._lastRaw.numericDomain.sourceNumericType as LayerInput['sourceNumericType'] } : npyTypeInfo(this._lastRaw?.dtype)),
           ...(typeof this.metadata?.unit === 'string' && this.metadata.unit ? { unit: this.metadata.unit } : {}),
           readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'float' };
   }
@@ -413,6 +425,7 @@ export class NpyProcessor {
         loadSignal?.throwIfAborted();
         this._clearScene();
         this.metadata = parsed.metadata || {};
+        this.heldRange.planeChanged(this.metadata);
         const { data, width, height, metadata, numericDomain, channels, stats } = parsed;
         // The numpy dtype string (e.g. "<f4") is user-visible display info,
         // not part of the DecodedArray schema — it travels through
@@ -482,6 +495,18 @@ export class NpyProcessor {
             if (this.vscode && stats) {
                 this.vscode.postMessage({ type: 'stats', value: stats });
             }
+        }
+
+        if (NormalizationHelper.needsStats(settings) && !rgbAs24BitMode) {
+            const held = this.heldRange.range;
+            if (held) {
+                this.vscode?.postMessage({ type: 'stats', value: { ...held, label: HELD_RANGE } });
+            } else if (this._postedHeldRange && stats) {
+                this.vscode?.postMessage({ type: 'stats', value: stats });
+            }
+            this._postedHeldRange = !!held;
+            stats = held ?? stats;
+            this.heldRange.drawn(stats, this.metadata);
         }
 
         const nanColor = this._getNanColor(settings);

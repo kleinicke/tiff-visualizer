@@ -179,6 +179,7 @@ export class PfmProcessor {
             this._postedRangeLabel = label;
         }
         stats = suggested?.range ?? stats;
+        if (NormalizationHelper.needsStats(settings)) { this._rangeDrawn(stats); }
 
         // A display-only inversion (DICOM MONOCHROME1) paints mirrored samples,
         // so the picker, statistics and measurements keep the stored values.
@@ -258,6 +259,9 @@ export class PfmProcessor {
     _suggestedRange(): AutoRange | null {
         return null;
     }
+
+    /** Auto mode draws with `range`; subclasses with planes may keep it for the next one. */
+    _rangeDrawn(_range: { min: number, max: number } | undefined): void { }
 
     /**
      * Subclasses whose source asks for an inverted display return the mirror

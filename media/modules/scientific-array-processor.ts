@@ -13,8 +13,9 @@ import type { SettingsManager } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
 import type { ScientificDecodedImage } from './types.js';
 import type { TagEntry } from './tiff-tag-utils.js';
-import { autoRanges, type AutoRange } from '../../shared/display-experiments.js';
+import { autoRanges, HELD_RANGE, withHeldRange, type AutoRange } from '../../shared/display-experiments.js';
 import { experimentOn } from './experiment-flag.js';
+import { HeldRange } from './held-range.js';
 
 /** The attributes a decoder reports with a plane: `[{ group, entries: [[name, value]] }]`. */
 function attributeTags(groups: unknown): TagEntry[] {
@@ -140,11 +141,27 @@ export class ScientificArrayProcessor extends PfmProcessor {
 
   /** The ranges Auto mode can use for the shown image, the default first. */
   get autoRanges(): AutoRange[] {
-      return this._lastRaw ? autoRanges(this.metadata, this.settingsManager?.settings.experiments ?? {}) : [];
+      if (!this._lastRaw) { return []; }
+      const ranges = autoRanges(this.metadata, this.settingsManager?.settings.experiments ?? {});
+      const held = this.heldRange.range;
+      return held ? withHeldRange(held, ranges) : ranges;
   }
 
   setAutoRange(label: string): void {
       this._rangeChoice = label;
+      if (label !== HELD_RANGE) { this.heldRange.refit(); }
+  }
+
+  /** The range kept from plane to plane (`holdPlaneRange`). */
+  readonly heldRange = new HeldRange();
+
+  /** Another file takes the place of the open one, unless it continues its series. */
+  forgetHeldRange(): void {
+      if (!this._keepRangeChoice) { this.heldRange.forget(); }
+  }
+
+  _rangeDrawn(range: { min: number, max: number } | undefined): void {
+      this.heldRange.drawn(range, this.metadata);
   }
 
   /** Runs `step`, which opens another slice of the same series, with the picked range kept. */
@@ -187,7 +204,9 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (!labels || !this._lastRaw) {
 			const value = super.getColorAtPixel(x, y, naturalWidth, naturalHeight);
 			// A turned map names the row the value has in the file.
-			return value && this._rowsReversed ? `${value} (stored row ${naturalHeight - 1 - y})` : value;
+			if (!value || !this._rowsReversed) { return value; }
+			const [rowAxis] = this.metadata.pictureAxes ?? [];
+			return `${value} (${rowAxis ? `${rowAxis} index` : 'stored row'} ${naturalHeight - 1 - y})`;
 		}
 		if (this._lastRaw.width !== naturalWidth || this._lastRaw.height !== naturalHeight) { return ''; }
 		const label = labels[y * naturalWidth + x];
@@ -392,6 +411,9 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		this._cachedStats = undefined;
 		this._decodedStats = decoded.stats;
 		this.metadata = decoded.metadata || {};
+		this.heldRange.planeChanged(this.metadata);
+		// What was picked before is the range now held.
+		if (this.heldRange.range) { this._rangeChoice = ''; }
 		// Stored from the south pole up: draw north at the top, as maps are read.
 		this._rowsReversed = this.metadata.rowsSouthFirst === true && experimentOn('netcdfNorthUp');
 		if (this._rowsReversed) {

@@ -204,6 +204,75 @@ def nifti():
     nibabel.save(image, OUT / 'brain-phantom.nii.gz')
 
 
-for make in (exr, gray16, float_gray, fits, dicom, netcdf, nifti):
-    make()
+def color_fits():
+    """Three 16-bit planes for red, green and blue, as Siril writes them, and
+    three exposures of one filter, which nothing in the file tells apart."""
+    from astropy.io import fits as pyfits
+    h, w = 260, 360
+    y, x = grid(h, w)
+    cloud = ndimage.gaussian_filter(rng.normal(size=(h, w)), 14)
+    cloud = (cloud - cloud.min()) / np.ptp(cloud)
+    glow = np.exp(-(((x - 190) / 110) ** 2 + ((y - 125) / 75) ** 2))
+    core = np.exp(-(((x - 175) / 42) ** 2 + ((y - 130) / 34) ** 2))
+    planes = np.stack([900 + 9000 * glow * cloud, 850 + 5200 * core * cloud + 900 * glow, 900 + 7600 * core * (1 - 0.6 * cloud)])
+    for _ in range(110):
+        cx, cy, bright = rng.uniform(0, w), rng.uniform(0, h), rng.pareto(1.6) * 2600
+        warm = rng.uniform(0.55, 1.0)
+        spot = np.exp(-((x - cx) ** 2 + (y - cy) ** 2) / 3.2) * min(bright, 8000)
+        planes += np.stack([spot * warm, spot * 0.85, spot * (1.55 - warm)])
+    planes += rng.normal(0, 60, planes.shape)
+    # FITS rows run upwards.
+    data = np.clip(planes, 0, 65535).astype(np.uint16)[:, ::-1]
+    pyfits.PrimaryHDU(data).writeto(OUT / 'color-nebula.fits', overwrite=True)
+    star = planes[0][::-1]
+    exposures = np.stack([np.roll(star * gain, shift, 1) for gain, shift in ((0.8, 0), (1.0, 3), (1.2, 6))])
+    pyfits.PrimaryHDU(np.clip(exposures, 0, 65535).astype(np.uint16)).writeto(OUT / 'three-exposures.fits', overwrite=True)
+
+
+def fading_star():
+    """Five nights of a star that fades, in one stack."""
+    from astropy.io import fits as pyfits
+    h, w = 200, 280
+    y, x = grid(h, w)
+    sky = 200 + rng.normal(0, 4, (5, h, w))
+    for _ in range(45):
+        cx, cy, bright = rng.uniform(0, w), rng.uniform(0, h), rng.uniform(60, 700)
+        sky += bright * np.exp(-((x - cx) ** 2 + (y - cy) ** 2) / 4)
+    nova = np.exp(-((x - 140) ** 2 + (y - 100) ** 2) / 22)
+    sky += np.array([2600, 1500, 850, 450, 150])[:, None, None] * nova
+    hdu = pyfits.PrimaryHDU(sky[:, ::-1].astype(np.float32))
+    hdu.header['CTYPE3'], hdu.header['CUNIT3'] = 'TIME', 'd'
+    hdu.header['CRPIX3'], hdu.header['CRVAL3'], hdu.header['CDELT3'] = 1, 0, 1
+    hdu.writeto(OUT / 'fading-star.fits', overwrite=True)
+
+
+def map_axes():
+    """Rain stored as (time, lon, lat), as GPM IMERG files are."""
+    import netCDF4
+    from global_land_mask import globe
+    lat, lon = np.arange(-89, 90, 2.0), np.arange(-179, 180, 2.0)
+    east, north = np.meshgrid(lon, lat, indexing='ij')
+    land = globe.is_land(north, east)
+    with netCDF4.Dataset(OUT / 'rain-lon-by-lat.nc', 'w', format='NETCDF4') as nc:
+        nc.createDimension('time', None)
+        for axis, values, unit in (('lon', lon, 'degrees_east'), ('lat', lat, 'degrees_north')):
+            nc.createDimension(axis, len(values))
+            variable = nc.createVariable(axis, 'f4', (axis,))
+            variable.units = unit
+            variable[:] = values
+        time = nc.createVariable('time', 'i4', ('time',))
+        time.units, time.calendar = 'days since 2024-01-15', 'standard'
+        time[:] = [0, 91, 182, 274]
+        rain = nc.createVariable('precipitation', 'f4', ('time', 'lon', 'lat'), zlib=True, chunksizes=(1, 180, 90))
+        rain.units, rain.long_name = 'mm/day', 'Rain'
+        for month, centre in enumerate((-8, 2, 12, 3)):
+            belt = np.exp(-((north - centre - 5 * np.sin(np.radians(east * 2))) / 9) ** 2)
+            storms = 0.35 * np.exp(-((np.abs(north) - 45) / 14) ** 2)
+            rain[month] = (6 + 3 * month) * (belt + storms) * np.where(land, 0.55, 1.0) + 0.4 * land
+
+
+for make in (exr, gray16, float_gray, fits, dicom, netcdf, nifti, color_fits, fading_star, map_axes):
+    # `... OUT color_fits map_axes` writes only those.
+    if len(sys.argv) < 3 or make.__name__ in sys.argv[2:]:
+        make()
 print(sum(1 for path in OUT.rglob('*') if path.is_file()), 'files in', OUT)

@@ -11,7 +11,7 @@ import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from 
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { countTiffImages } from '../media/modules/ranged-datasets.js';
 import { installPythonHost } from './python-host';
-import { autoRanges, isGray16Png, settingsFormat } from '../shared/display-experiments';
+import { isGray16Png, offeredRanges, settingsFormat } from '../shared/display-experiments';
 import { experiments, IDE_EXPERIMENTS_KEY, initExperiments, openExperimentsDialog, updateMoreMenu } from './experiments-host';
 import { experimentOn } from '../shared/experiments';
 import { showShortcutList } from '../media/modules/experiments-view.js';
@@ -633,7 +633,7 @@ function openControlPopover(kind: ControlPopoverKind): void {
   }
   controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, imageRange, canCenterOnZero, canSkipOutliers: !convertedValues, submit,
     colormaps: COLORMAP_CHOICES, activeColormap: currentSettings.displayColormap && currentSettings.displayColormap !== 'none' ? currentSettings.displayColormap : 'viridis',
-    exportOptions: pendingExportOptions, autoRanges: autoRanges(currentFormatInfo, experiments()), autoRange: currentStats?.label,
+    exportOptions: pendingExportOptions, autoRanges: offeredRanges(currentFormatInfo, experiments(), currentStats), autoRange: currentStats?.label,
     step: (direction: 'zoomIn' | 'zoomOut') => sendToViewer({ type: direction }) } }));
   popover.hidden = false;
   (content.querySelector('input, select') as HTMLElement | null)?.focus();

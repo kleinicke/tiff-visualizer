@@ -817,6 +817,8 @@ pub(crate) fn decode_fits_impl(data: &[u8]) -> Result<ScientificParsed, DecodeEr
 /// same for one sample if the picture is too large to decode whole.
 /// `"band": [k, n]` asks for the k-th of n parts of a tile-compressed picture,
 /// each made of whole tile rows, and reports its first row as `imageRow`.
+/// `"color": true` decodes three planes that are red, green and blue as one
+/// picture; a selector named `Color` then offers them one by one as well.
 pub(crate) fn decode_fits_with(
     data: &[u8],
     options_json: &str,
@@ -863,11 +865,171 @@ pub(crate) fn decode_fits_sparse(
         selected_hdu: selected,
         plane: &plane,
     };
-    if hdu.tiled {
-        decode_tiled_hdu(file, &picture)
-    } else {
-        decode_stored_hdu(file, &picture)
+    if matches!(options.get("color"), Some(JsonValue::Bool(true))) {
+        if let Some(axis) = color_axis(hdu) {
+            let shown = selected_index(&options, COLOR, COLOR_CHOICES.len());
+            return decode_color(file, &picture, axis, shown);
+        }
     }
+    decode_picture(file, &picture)
+}
+
+fn decode_picture(
+    file: &SparseFile<'_>,
+    picture: &Picture<'_>,
+) -> Result<ScientificParsed, DecodeError> {
+    if picture.hdus[picture.selected_hdu].tiled {
+        decode_tiled_hdu(file, picture)
+    } else {
+        decode_stored_hdu(file, picture)
+    }
+}
+
+/// The selector of a colour picture and its entries.
+const COLOR: &str = "Color";
+const COLOR_CHOICES: [&str; 4] = ["RGB", "Red", "Green", "Blue"];
+
+/// The position in `geometry.planes` of an axis whose three planes are red,
+/// green and blue, as Siril, `PixInsight` and `ASTAP` store colour pictures: the
+/// only further axis, named RGB or without any world coordinate. Three
+/// frequencies, times or Stokes parameters have a name or a value.
+fn color_axis(hdu: &PictureHdu) -> Option<usize> {
+    let Geometry { axes, planes, .. } = &hdu.geometry;
+    let mut long = (0..planes.len()).filter(|&i| axes[planes[i]] > 1.0);
+    let (at, None) = (long.next()?, long.next()) else {
+        return None;
+    };
+    #[allow(clippy::float_cmp)] // a whole number from the header
+    if axes[planes[at]] != 3.0 {
+        return None;
+    }
+    let n = planes[at] + 1;
+    let name = header_str(&hdu.header, &format!("CTYPE{n}")).unwrap_or_default();
+    let named = name.to_ascii_uppercase().contains("RGB");
+    let plain = name.is_empty()
+        && !["CRVAL", "CDELT", "CUNIT"]
+            .iter()
+            .any(|key| hdu.header.contains_key(&format!("{key}{n}")));
+    (named || plain).then_some(at)
+}
+
+/// Three planes along the plane axis at `at` as one RGB picture (`shown` 0),
+/// or the plane of one colour (1 to 3).
+fn decode_color(
+    file: &SparseFile<'_>,
+    picture: &Picture<'_>,
+    at: usize,
+    shown: usize,
+) -> Result<ScientificParsed, DecodeError> {
+    let wanted = if shown == 0 { 0..3 } else { shown - 1..shown };
+    let mut parts = Vec::new();
+    let mut needed = String::new();
+    for color in wanted {
+        let mut plane = picture.plane.to_vec();
+        plane[at] = color;
+        let one = Picture {
+            plane: &plane,
+            ..*picture
+        };
+        match decode_picture(file, &one) {
+            Ok(part) => parts.push(part),
+            // Ask for the bytes of all three planes at once.
+            Err(error) if is_need_range(&error) => needed.push_str(&error.to_string()),
+            Err(error) => return Err(error),
+        }
+    }
+    if !needed.is_empty() {
+        return Err(DecodeError::new(needed));
+    }
+    let axis = axis_name(picture.hdus[picture.selected_hdu].geometry.planes[at]);
+    let mut out = match <[ScientificParsed; 3]>::try_from(parts) {
+        Ok([mut red, green, blue]) => {
+            // One plane may hold only values float32 represents.
+            if [&red, &green, &blue].iter().any(|p| !p.exact.is_empty()) {
+                let wide = |p: &ScientificParsed| {
+                    if p.exact.is_empty() {
+                        p.data.iter().map(|&v| f64::from(v)).collect()
+                    } else {
+                        p.exact.clone()
+                    }
+                };
+                red.exact = interleave(&wide(&red), &wide(&green), &wide(&blue));
+            }
+            red.data = interleave(&red.data, &green.data, &blue.data);
+            red.channels = 3;
+            red
+        }
+        Err(mut one) => one.remove(0),
+    };
+    let zscale = (out.channels == 3)
+        .then(|| super::zscale::zscale(&out.data, out.width as usize * 3))
+        .flatten();
+    out.metadata_json = color_metadata(&out.metadata_json, &axis, shown, zscale)?;
+    Ok(out)
+}
+
+fn interleave<T: Copy>(red: &[T], green: &[T], blue: &[T]) -> Vec<T> {
+    let mut out = Vec::with_capacity(red.len() * 3);
+    for ((&r, &g), &b) in red.iter().zip(green).zip(blue) {
+        out.extend([r, g, b]);
+    }
+    out
+}
+
+/// The metadata of one plane with the selector of `axis` replaced by the
+/// colour choice, and the `zscale` range of all three colours.
+#[allow(clippy::cast_precision_loss)] // small numbers
+fn color_metadata(
+    json: &str,
+    axis: &str,
+    shown: usize,
+    zscale: Option<(f64, f64)>,
+) -> Result<String, DecodeError> {
+    let parsed = super::json_value::parse(json).map_err(DecodeError::new)?;
+    let JsonValue::Obj(mut fields) = parsed else {
+        return Ok(json.to_string());
+    };
+    let labels = COLOR_CHOICES.map(|name| JsonValue::Str(name.to_string()));
+    for (key, value) in &mut fields {
+        match (key.as_str(), value) {
+            ("selectors", JsonValue::Arr(selectors)) => {
+                for selector in selectors {
+                    if selector.get("name").and_then(JsonValue::as_str) == Some(axis) {
+                        *selector = JsonValue::Obj(vec![
+                            ("name".to_string(), JsonValue::Str(COLOR.to_string())),
+                            (
+                                "size".to_string(),
+                                JsonValue::Num(COLOR_CHOICES.len() as f64),
+                            ),
+                            ("value".to_string(), JsonValue::Num(shown as f64)),
+                            ("labels".to_string(), JsonValue::Arr(labels.to_vec())),
+                        ]);
+                    }
+                }
+            }
+            ("selectedIndices", JsonValue::Obj(indices)) => {
+                for entry in indices {
+                    if entry.0 == axis {
+                        *entry = (COLOR.to_string(), JsonValue::Num(shown as f64));
+                    }
+                }
+            }
+            ("selectorResets", JsonValue::Obj(resets)) => {
+                for (_, names) in resets {
+                    if let JsonValue::Arr(names) = names {
+                        names.push(JsonValue::Str(COLOR.to_string()));
+                    }
+                }
+            }
+            ("zscale", value) => {
+                if let Some((low, high)) = zscale {
+                    *value = JsonValue::Arr(vec![JsonValue::Num(low), JsonValue::Num(high)]);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(to_json_string(&JsonValue::Obj(fields)))
 }
 
 /// Pictures above this many pixels, or wider or higher than a canvas may be,
@@ -1013,6 +1175,7 @@ fn selected_index(options: &JsonValue, name: &str, size: usize) -> usize {
 }
 
 /// What to decode: one plane of one of the file's pictures.
+#[derive(Clone, Copy)]
 struct Picture<'a> {
     hdus: &'a [PictureHdu],
     /// The cards of a primary HDU that holds no picture.
@@ -1610,6 +1773,76 @@ fn decode_samples(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 2 x 2 x 3 image of bytes counting up from 0, with `extra` cards.
+    fn three_planes(extra: &[&str]) -> Vec<u8> {
+        let mut f = Vec::new();
+        let head = [
+            "SIMPLE  =                    T",
+            "BITPIX  =                    8",
+            "NAXIS   =                    3",
+            "NAXIS1  =                    2",
+            "NAXIS2  =                    2",
+            "NAXIS3  =                    3",
+        ];
+        for text in head.iter().chain(extra).chain(&["END"]) {
+            f.extend(card(text));
+        }
+        f.resize(2880, b' ');
+        f.extend(0..12u8);
+        f.resize(5760, 0);
+        f
+    }
+
+    #[test]
+    fn three_colour_planes_open_as_one_picture_on_request() {
+        let color = r#"{"color":true}"#;
+        for extra in [&[][..], &["CTYPE3  = 'RGB     '", "CRVAL3  = 1.0"]] {
+            let file = three_planes(extra);
+            // The top row is stored last.
+            let all = decode_fits_with(&file, color).unwrap();
+            assert_eq!((all.width, all.height, all.channels), (2, 2, 3));
+            let want = [2, 6, 10, 3, 7, 11, 0, 4, 8, 1, 5, 9].map(|v: u8| f32::from(v));
+            assert_eq!(all.data, want);
+            assert!(all
+                .metadata_json
+                .contains(r#""selectedIndices":{"Color":0}"#));
+            assert!(!all.metadata_json.contains("Axis 3"));
+            let green = decode_fits_with(&file, r#"{"color":true,"indices":{"Color":2}}"#).unwrap();
+            assert_eq!(
+                (green.channels, &green.data[..]),
+                (1, &[6.0, 7.0, 4.0, 5.0][..])
+            );
+            // Without the option the planes stay a stack.
+            let plain = decode_fits_with(&file, "{}").unwrap();
+            assert_eq!(plain.channels, 1);
+            assert!(plain.metadata_json.contains("Axis 3"));
+        }
+    }
+
+    #[test]
+    fn three_frequencies_are_no_colours() {
+        for extra in [
+            &["CTYPE3  = 'FREQ    '"][..],
+            &["CRVAL3  = 1.42E+09"],
+            &["CDELT3  = 1000.0"],
+        ] {
+            let cube = decode_fits_with(&three_planes(extra), r#"{"color":true}"#).unwrap();
+            assert_eq!(cube.channels, 1);
+            assert!(cube.metadata_json.contains("Axis 3"));
+        }
+    }
+
+    #[test]
+    fn colour_regions_are_parts_of_the_whole_picture() {
+        let part = decode_fits_with(
+            &three_planes(&[]),
+            r#"{"color":true,"region":{"x":1,"y":0,"width":1,"height":2,"factor":1}}"#,
+        )
+        .unwrap();
+        assert_eq!((part.width, part.height, part.channels), (1, 2, 3));
+        assert_eq!(part.data, [3.0, 7.0, 11.0, 1.0, 5.0, 9.0]);
+    }
 
     // Slow oracle: the previous per-pixel implementation of the generic path.
     fn read_stored(data: &[u8], offset: usize, bitpix: i64) -> Result<f64, DecodeError> {

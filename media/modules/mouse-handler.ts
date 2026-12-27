@@ -45,6 +45,8 @@ export class MouseHandler {
 	geoReference: GeoReference | null;
 	/** See setCoordinateScale. */
 	coordinateScale: number = 1;
+	/** The position in the counting of the file's format, for the readout. */
+	formatPosition: (x: number, y: number) => string = () => '';
 	/**
 	 * Set when a stored-value read comes back empty — the file's layout cannot
 	 * be read a rectangle at a time — which is the only case where the readout
@@ -393,7 +395,7 @@ export class MouseHandler {
 		// Positions are the image's, not the decoded level's.
 		x = Math.round(x * this.coordinateScale);
 		y = Math.round(y * this.coordinateScale);
-		const mapPosition = formatMapPosition(this.geoReference, x, y);
+		const mapPosition = formatMapPosition(this.geoReference, x, y) || this.formatPosition(x, y);
 		if (mapPosition) {
 			return `${x}x${y} (${mapPosition}) ${value}`;
 		}

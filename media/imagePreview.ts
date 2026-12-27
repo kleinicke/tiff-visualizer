@@ -241,6 +241,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const zoomController = new ZoomController(settingsManager, vscode);
 	const twoToneDownscale = new TwoToneDownscale();
 	const mouseHandler = new MouseHandler(settingsManager, vscode, () => getActiveImage());
+	mouseHandler.formatPosition = (x, y) => currentLoadFormat === 'FITS' && experimentOn('fitsCoordinates') ? fitsProcessor.fitsPosition(x, y) : '';
 	let npyProcessor: any = dormantProcessor();
 	let pfmProcessor: any = dormantProcessor();
 	let ppmProcessor: any = dormantProcessor();
@@ -1911,6 +1912,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let planeLoadPending = false;
 	/** The same for NetCDF's variable and dimension controls. */
 	let netcdfLoadInFlight = false;
+	/** Whether the shown NetCDF picture was read with `netcdfMapAxes`. */
+	let netcdfMapAxes = false;
 	let netcdfLoadPending = false;
 	let datasetManifest: DatasetManifest<ViewerDatasetPlane> | null = null;
 	let datasetSeriesIndex = 0;
@@ -4462,7 +4465,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						scientificProcessors.some(processor => !!processor._pendingRenderData);
 
 					if (hasLoadedImage && !hasPendingRender && switchesChanged && reloadForDisplayDefaults()) { break; }
-					const suggestedRangeChanged = switchesChanged && scientificProcessors.includes(activeProcessor());
+					const suggestedRangeChanged = switchesChanged && !!activeProcessor()?.setAutoRange;
 					if (hasLoadedImage && !hasPendingRender && (changes.changed || suggestedRangeChanged)) {
 						const startTime = performance.now();
 						await updateImageWithNewSettings();
@@ -4475,9 +4478,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				break;
 
 			case 'setAutoRange': {
-				const active = activeProcessor();
-				const processor = scientificProcessors.find(candidate => candidate === active);
-				if (!processor) { break; }
+				const processor = activeProcessor();
+				if (!processor?.setAutoRange) { break; }
 				processor.setAutoRange(String(message.label || ''));
 				await updateImageWithNewSettings();
 				updateColorBar();
@@ -6878,10 +6880,21 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * reload started.
 	 */
 	function reloadForDisplayDefaults(): boolean {
-		if (currentLoadFormat === 'NetCDF' && netcdfProcessor.metadata.rowsSouthFirst === true
-			&& netcdfProcessor._rowsReversed !== experimentOn('netcdfNorthUp')) {
+		if (currentLoadFormat === 'NetCDF' && (netcdfMapAxes !== experimentOn('netcdfMapAxes')
+			|| (netcdfProcessor.metadata.rowsSouthFirst === true && netcdfProcessor._rowsReversed !== experimentOn('netcdfNorthUp')))) {
 			reloadNetCdfSelection();
 			return true;
+		}
+		if (currentLoadFormat === 'FITS') {
+			const selectors = readSelectors(fitsProcessor.metadata);
+			const color = selectors.some(selector => selector.name === 'Color');
+			if (color !== experimentOn('fitsColor') && (color || selectors.some(selector => selector.size === 3))) {
+				// The other setting numbers the planes in another way.
+				const { HDU } = planeSelection.indices;
+				planeSelection.indices = HDU === undefined ? {} : { HDU };
+				reloadPlaneSelection();
+				return true;
+			}
 		}
 		if (currentLoadFormat === 'NIfTI') {
 			const z = npyProcessor.metadata?.selectors?.find((selector: { name: string }) => selector.name === 'Z');
@@ -7920,6 +7933,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			planeLoadPending = false;
 			planeLoadInFlight = false;
 			planeNavProcessor = null;
+			for (const processor of [npyProcessor, ...scientificProcessors]) { processor.forgetHeldRange?.(); }
 		}
 		// Any other load supersedes a NetCDF step, which then never settles.
 		netcdfLoadInFlight = !!options.netcdfOptions;
@@ -8104,7 +8118,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'dicom') {
 			handleScientificArray(dicomProcessor, uri, gen, { frameIndex: Number(frameIndex || 0) });
 		} else if (format?.kind === 'netcdf') {
-			handleScientificArray(netcdfProcessor, uri, gen, netcdfOptions || netcdfSelection);
+			netcdfMapAxes = experimentOn('netcdfMapAxes');
+			handleScientificArray(netcdfProcessor, uri, gen, { ...(netcdfOptions || netcdfSelection), ...(netcdfMapAxes ? { mapAxes: true } : {}) });
 		} else if (format?.kind === 'czi') {
 			handleScientificArray(cziProcessor, uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'nd2') {

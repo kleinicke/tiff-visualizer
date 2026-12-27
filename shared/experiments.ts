@@ -85,6 +85,18 @@ export const EXPERIMENTS = [
   { key: 'niftiMiddleSlice', title: 'NIfTI volumes open on the middle slice',
     summary: 'A NIfTI volume opens on the middle Z slice instead of the first one, which is often empty.',
     hosts: ['vscode', 'web', 'jetbrains'] },
+  { key: 'netcdfMapAxes', title: 'NetCDF maps are drawn with latitude down',
+    summary: 'Maps stored as longitude by latitude are drawn with longitude across and latitude down, instead of lying on their side. Works together with north up.',
+    hosts: ['vscode', 'web', 'jetbrains'] },
+  { key: 'fitsColor', title: 'Colour FITS opens in colour',
+    summary: 'A FITS file with three planes for red, green and blue opens as one colour picture. A selector still shows each colour alone. Three frequencies or times stay a stack.',
+    hosts: ['vscode', 'web', 'jetbrains'] },
+  { key: 'fitsCoordinates', title: 'FITS pixel readout as in DS9',
+    summary: 'The pixel readout of FITS images also names the FITS position, counted from 1 at the bottom left, as DS9 and other astronomy programs do.',
+    hosts: ['vscode', 'web', 'jetbrains'] },
+  { key: 'holdPlaneRange', title: 'Keep the brightness range while stepping through planes',
+    summary: 'In Auto mode every plane of a FITS, NetCDF, NIfTI, NumPy, DICOM or microscopy file keeps the range of the plane before it, so brightness can be compared. The normalization menu fits the shown plane again. TIFF pages are not included.',
+    hosts: ['vscode', 'web', 'jetbrains'] },
 ] as const satisfies readonly ExperimentDefinition[];
 
 export type ExperimentKey = typeof EXPERIMENTS[number]['key'];

@@ -67,6 +67,21 @@ export interface AutoRange {
 
 export const FULL_RANGE: AutoRange = { label: 'Full range' };
 
+export const HELD_RANGE = 'Held range';
+
+/** `ranges` of a plane that is shown with the range of the plane before it. */
+export function withHeldRange(held: { min: number; max: number }, ranges: AutoRange[]): AutoRange[] {
+  return [{ label: HELD_RANGE, range: { min: held.min, max: held.max } }, ...(ranges.length ? ranges : [{ label: 'Fit this plane' }])];
+}
+
+/** The ranges a host offers for the image it shows with the range `shown`. */
+export function offeredRanges(metadata: Record<string, unknown> | null | undefined, experiments: Experiments,
+  shown?: { min?: number; max?: number; label?: string } | null): AutoRange[] {
+  const ranges = autoRanges(metadata, experiments);
+  return shown?.label === HELD_RANGE && shown.min !== undefined && shown.max !== undefined
+    ? withHeldRange({ min: shown.min, max: shown.max }, ranges) : ranges;
+}
+
 /**
  * The ranges Auto mode can use for this image, the default first; empty when
  * only the minimum and maximum apply. `metadata` is what the decoder reports.
