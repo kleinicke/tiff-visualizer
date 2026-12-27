@@ -46,12 +46,12 @@ interface WebviewImageSettings extends ImageSettings {
 }
 
 function nativeFormatForPath(path: string): ImageFormatType | undefined {
-	if (/\.png$/i.test(path)) { return 'png'; }
+	if (/\.a?png$/i.test(path)) { return 'png'; }
 	if (/\.jpe?g$/i.test(path)) { return 'jpg'; }
 	if (/\.webp$/i.test(path)) { return 'webp'; }
 	if (/\.avif$/i.test(path)) { return 'avif'; }
-	if (/\.bmp$/i.test(path)) { return 'bmp'; }
-	if (/\.ico$/i.test(path)) { return 'ico'; }
+	if (/\.(?:bmp|dib)$/i.test(path)) { return 'bmp'; }
+	if (/\.(?:ico|cur)$/i.test(path)) { return 'ico'; }
 	return undefined;
 }
 
@@ -1371,7 +1371,6 @@ export class ImagePreview extends MediaPreview {
 		).join('\n\t');
 		const geotiffUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'geotiff.min.js'));
 		const pakoUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'pako.min.js'));
-		const upngUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'upng.min.js'));
 		const parseExrUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'parse-exr.js'));
 		const layeredPreviewFallbackUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'layeredPreviewFallback.bundle.js'));
 		const layerDocumentWriterUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'layerDocumentWriter.bundle.js'));
@@ -1399,7 +1398,6 @@ export class ImagePreview extends MediaPreview {
 			codecWasm: codecWasmUri.toString(),
 			geotiff: geotiffUri.toString(),
 			pako: pakoUri.toString(),
-			upng: upngUri.toString(),
 			parseExr: parseExrUri.toString(),
 			layeredPreviewFallback: layeredPreviewFallbackUri.toString(),
 			layerDocumentWriter: layerDocumentWriterUri.toString(),

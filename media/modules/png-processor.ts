@@ -7,8 +7,8 @@ import { WebGL2FloatRenderer, noteCanvas2d } from './webgl2-float-renderer.js';
 import { PerfTrace } from './perf-trace.js';
 import { findJpegExifBlob, parsePngChunks, TagEntry } from './tiff-tag-utils.js';
 import { DeferredRenderOptions } from './types.js';
-import { decodePngSamples } from './wasm-decoders.js';
-import { loadUpng } from './lazy-vendor-loader.js';
+import { decodePng16Into, decodePng8Into, decodePngSamples } from './wasm-decoders.js';
+import { exifOrientation, orientSamples } from './exif-orientation.js';
 import { decodeStraightAlpha } from './straight-alpha-decode.js';
 import { JPEG_HEAD_BYTES, jpegProcess, readResourceHead, type JpegProcess } from './jpeg-process.js';
 import { jpegReadbackOffThreadExact, readJpegPixelsOffThread } from './jpeg-readback.js';
@@ -28,6 +28,13 @@ interface RawImageData {
     hasAlpha?: boolean;
     /** Original ImageData from getImageData for zero-copy fast path */
     originalImageData?: ImageData;
+}
+
+/** Stored channels by PNG colour type. */
+const CHANNELS_BY_COLOR_TYPE: Record<number, number> = { 0: 1, 2: 3, 4: 2, 6: 4 };
+
+function isPngSignature(bytes: Uint8Array): boolean {
+    return bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
 }
 
 interface LazyNativeReadback {
@@ -63,8 +70,8 @@ function nativePixels(lazy: LazyNativeReadback): RawImageData {
 }
 
 /**
- * PNG Processor for TIFF Visualizer using UPNG.js
- * Supports proper uint16 PNG handling and grayscale/RGB channel detection
+ * PNG and JPEG. The browser decodes 8-bit files; the Rust decoder reads
+ * 16-bit, packed and colour-tagged PNGs, whose stored samples it would change.
  */
 export class PngProcessor {
   captureDecoded(): DecodedSnapshot | null {
@@ -159,7 +166,7 @@ export class PngProcessor {
     }
 
     /**
-     * Process PNG/JPEG file - uses native API for 8-bit PNGs and all JPEGs, UPNG for 16-bit PNGs
+     * Process PNG/JPEG file - uses native API for 8-bit PNGs and all JPEGs, Rust for the others
      * Note: JPEG handling is included here since JPEGs are always 8-bit and use the same native Image API path
      * @param src - Source URI
      */
@@ -175,14 +182,17 @@ export class PngProcessor {
             // the native decode below still gets the resource to itself.
             const head = await readResourceHead(src, JPEG_HEAD_BYTES, loadSignal);
             loadSignal?.throwIfAborted();
-            const process = jpegProcess(head);
-            if (process.kind !== 'native') { return this._loadNonNativeJpeg(src, process); }
-            // Give the visible native decode first access to the resource.
-            // Starting an independent full-file Exif fetch first made the two
-            // reads contend and delayed first paint for large JPEGs.
-            const result = await this._processWithNativeAPI(src, { isJpeg: true });
-            if (!loadSignal?.aborted) { this._scheduleJpegExifTags(src, loadSignal); }
-            return result;
+            // A PNG with a .jpg name may hold 16-bit samples: decode it as a PNG.
+            if (!isPngSignature(head)) {
+                const process = jpegProcess(head);
+                if (process.kind !== 'native') { return this._loadNonNativeJpeg(src, process); }
+                // Give the visible native decode first access to the resource.
+                // Starting an independent full-file Exif fetch first made the two
+                // reads contend and delayed first paint for large JPEGs.
+                const result = await this._processWithNativeAPI(src, { isJpeg: true });
+                if (!loadSignal?.aborted) { this._scheduleJpegExifTags(src, loadSignal); }
+                return result;
+            }
         }
 
         // For PNG files, detect bit depth and choose appropriate loader
@@ -218,14 +228,16 @@ export class PngProcessor {
 				// is otherwise an unnecessary startup dependency for ordinary PNGs.
 				this._scheduleEmbeddedExifTags(exifBlob.slice(), loadSignal, true);
             }
+            // The browser turns its decode upright; the exact samples follow it.
+            const orientation = exifOrientation(exifBlob);
             if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 
             // Quick bit depth detection from PNG IHDR chunk (just reads byte 24)
             const bitDepth = this._detectPngBitDepth(arrayBuffer);
             // For 8-bit images, use native browser API for better performance.
-            // Not when the file carries gAMA, cHRM or iCCP: the browser converts
-            // those samples (a stored 1 reads back as 13 with gAMA 1.0), and the
-            // picker, histogram and exports must see what the file stores.
+            // Not when the browser would convert the samples to sRGB (a stored 1
+            // reads back as 13 with gAMA 1.0): the picker, histogram and
+            // exports must see what the file stores.
             const exactEight = bitDepth === 8 && colorManaged === true && !animated;
             if ((bitDepth === 8 || bitDepth === null) && !exactEight) {
                 // The bytes are already resident for IHDR/metadata inspection.
@@ -233,7 +245,7 @@ export class PngProcessor {
                 // the Image element fetch the same resource a second time.
                 const channels = this._detectPngChannels(arrayBuffer);
                 const opaque = bitDepth === 8 && (channels === 1 || channels === 3) && !hasTransparency && !animated;
-                return this._processWithNativeAPI(src, { encodedBytes: arrayBuffer, encodedChannels: channels, opaquePng: opaque, straightAlpha: bitDepth === 8 && !opaque && !animated });
+                return this._processWithNativeAPI(src, { encodedBytes: arrayBuffer, encodedChannels: channels, opaquePng: opaque, straightAlpha: bitDepth === 8 && !opaque && !animated, orientation });
             }
 
 			// Ordinary 8-bit PNGs never pay for the multi-megabyte decode worker.
@@ -241,106 +253,29 @@ export class PngProcessor {
 			await this.decodeWorker?.start();
 			if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 
-			// Decode with the precise Rust worker. Only a rejected/unsupported
-			// 16-bit PNG loads UPNG locally as the compatibility fallback.
-            const packed = bitDepth < 8;
+			// Decode with the precise Rust worker, or the same decoder here when
+			// the worker could not start. Palettes expand to RGB(A) bytes.
+            const packed = bitDepth < 8 || bytes[25] === 3;
             const png = await DecodeWorkerClient.decodeWithFallback(
                 this.decodeWorker, packed ? 'png-low' : exactEight ? 'png8' : 'png16', arrayBuffer, src, loadSignal,
                 async (b) => {
-                    if (!packed) return (await loadUpng()).decode(b);
-                    // UPNG returns packed bytes, including row padding. Never
-                    // expose those bytes as if each one represented a pixel.
                     const { getWasmModule } = await import('./tiff-wasm-wrapper.js');
                     const wasm = await getWasmModule();
                     loadSignal?.throwIfAborted();
-                    return decodePngSamples(b, wasm.decode_png_low, true, 'main');
-                });
+                    if (packed) return decodePngSamples(b, wasm.decode_png_low, true, 'main');
+                    return (exactEight ? decodePng8Into(b, wasm.decode_png8_into, 'main') : decodePng16Into(b, wasm.decode_png16_into, 'main'))
+                        ?? decodePngSamples(b, exactEight ? wasm.decode_png_samples_fast : wasm.decode_png16_fast, false, 'main');
+                }, { skipLocalWhenDamaged: true });
             loadSignal?.throwIfAborted();
-            if (png.wasmFallbackReason) {
-                console.warn('[PngProcessor] Rust PNG decoder fell back to UPNG:', png.wasmFallbackReason);
-            }
 
-            /*
-            png = {
-                width: number,
-                height: number,
-                depth: 1 | 2 | 4 | 8 | 16,  // Bit depth!
-                ctype: 0 | 2 | 3 | 4 | 6,   // Color type
-                data: ArrayBuffer,           // Raw pixel data
-                tabs: {...}                  // Metadata chunks
-            }
-
-            Color types:
-            0 = Grayscale
-            2 = RGB
-            3 = Palette (we'll convert to RGB)
-            4 = Grayscale + Alpha
-            6 = RGBA
-            */
-
-            const width = png.width;
-            const height = png.height;
-            let pngBitDepth = png.depth;
-            const colorType = png.ctype;
-
-            // Determine channels
-            let channels;
-            switch (colorType) {
-                case 0: channels = 1; break; // Grayscale
-                case 2: channels = 3; break; // RGB
-                case 3: channels = 3; break; // Palette → RGB
-                case 4: channels = 2; break; // Gray + Alpha
-                case 6: channels = 4; break; // RGBA
-                default: channels = 3;
-            }
-
-            // Convert palette images to RGBA8
-            let rawData;
-            if (png.decodedData instanceof Uint8Array) {
-                rawData = png.decodedData;
-            } else if (png.decodedData instanceof Uint16Array && pngBitDepth === 8) {
-                // The exact 8-bit path shares the 16-bit carrier; keep uint8.
-                rawData = Uint8Array.from(png.decodedData);
-            } else if (colorType === 3) {
-				const rgba = (await loadUpng()).toRGBA8(png);
-                loadSignal?.throwIfAborted();
-                rawData = new Uint8Array(rgba[0]); // First frame
-                channels = 4;
-                pngBitDepth = 8;
-            } else {
-                // Use raw data - may be uint8 or uint16!
-                if (pngBitDepth === 16) {
-                    if (png.decodedData instanceof Uint16Array) {
-                        rawData = png.decodedData;
-                    } else {
-                        const swapStart = performance.now();
-                        // PNG stores uint16 in big-endian format, need to swap bytes
-                        const uint8Data = new Uint8Array(png.data);
-                        const uint16Data = new Uint16Array(uint8Data.length / 2);
-
-                        // Swap bytes from big-endian to little-endian
-                        let src = 0;
-                        for (let i = 0; i < uint16Data.length; i++, src += 2) {
-                            uint16Data[i] = (uint8Data[src] << 8) | uint8Data[src + 1];
-                        }
-                        PerfTrace.detail('png16-main-byte-swap', performance.now() - swapStart);
-                        rawData = uint16Data;
-                    }
-                } else {
-                    rawData = new Uint8Array(png.data);
-                }
-            }
-
-            // A decoder that stops at a truncated or corrupt stream (the UPNG
-            // fallback does) returns fewer samples than the header promises.
-            // Report it rather than showing a blank image as if it were valid.
-            const expectedSamples = width * height * channels;
-            if (rawData.length < expectedSamples) {
-                const reason = png.wasmFallbackReason ? ` (${png.wasmFallbackReason})` : '';
-                const truncated = new Error(`The PNG image data ends early: ${rawData.length.toLocaleString()} of ${expectedSamples.toLocaleString()} samples${reason}`);
-                truncated.name = 'TruncatedPngError';
-                throw truncated;
-            }
+            const pngBitDepth: number = png.depth;
+            // Colour types 0, 2, 4 and 6; the decoder has expanded palettes (3).
+            const channels = CHANNELS_BY_COLOR_TYPE[png.ctype] ?? 3;
+            const samples: Uint8Array | Uint16Array = pngBitDepth <= 8 && png.decodedData instanceof Uint16Array
+                // The whole-frame 8-bit path shares the 16-bit carrier; keep uint8.
+                ? Uint8Array.from(png.decodedData)
+                : png.decodedData;
+            const { data: rawData, width, height } = orientSamples(samples, png.width, png.height, channels, orientation);
 
             // Store raw data
             this._lastRaw = {
@@ -350,7 +285,7 @@ export class PngProcessor {
                 channels,
                 bitDepth: pngBitDepth,
                 maxValue: 2 ** pngBitDepth - 1,
-                isRgbaFormat: false  // UPNG path stores raw channel format
+                isRgbaFormat: false
             };
 
             const canvas = document.createElement('canvas');
@@ -371,7 +306,7 @@ export class PngProcessor {
 
             // Send format info BEFORE rendering (for deferred rendering)
             if (this._isInitialLoad) {
-                this._postFormatInfo(width, height, channels, bitDepth, 'PNG');
+                this._postFormatInfo(width, height, channels, pngBitDepth, 'PNG');
                 this._pendingRenderData = true; // Flag that _lastRaw is ready for deferred render
                 // Return placeholder
                 const placeholderImageData = new ImageData(1, 1);
@@ -387,7 +322,7 @@ export class PngProcessor {
             loadSignal?.throwIfAborted();
             // The browser decodes PNG to 8 bits and stops at the same missing
             // bytes, so it cannot rescue a truncated file; report why instead.
-            if ((error as Error)?.name === 'AbortError' || (error as Error)?.name === 'TruncatedPngError' || nonNativeJpeg) throw error;
+            if ((error as Error)?.name === 'AbortError' || /unexpected end of file/i.test(String((error as Error)?.message)) || nonNativeJpeg) throw error;
             console.error('PNG processing failed, falling back to browser Image API:', error);
             return this._processWithNativeAPI(src);
         }
@@ -514,8 +449,8 @@ export class PngProcessor {
      * @param src - Source URI
      */
     async _processWithNativeAPI(src: string, {
-        encodedBytes, encodedChannels, opaquePng = false, isJpeg = false, straightAlpha = false
-    }: { encodedBytes?: ArrayBuffer, encodedChannels?: number | null, opaquePng?: boolean, isJpeg?: boolean, straightAlpha?: boolean } = {}): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData | null, canvasAlreadyRendered?: boolean, lazyPixelData?: boolean, displayElement?: HTMLElement }> {
+        encodedBytes, encodedChannels, opaquePng = false, isJpeg = false, straightAlpha = false, orientation = 1
+    }: { orientation?: number, encodedBytes?: ArrayBuffer, encodedChannels?: number | null, opaquePng?: boolean, isJpeg?: boolean, straightAlpha?: boolean } = {}): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData | null, canvasAlreadyRendered?: boolean, lazyPixelData?: boolean, displayElement?: HTMLElement }> {
         const signal = this.loadSignal;
         signal?.throwIfAborted();
         const bootstrapImage = bootstrapImageFor(src);
@@ -584,7 +519,8 @@ export class PngProcessor {
                         return;
                     }
 
-                    const straight = straightPixels ? await straightPixels : null;
+                    const stored = straightPixels ? await straightPixels : null;
+                    const straight = stored && orientSamples(stored.data, stored.width, stored.height, 4, orientation);
                     if (signal?.aborted) throw new DOMException('Load superseded', 'AbortError');
                     let imageData: ImageData;
                     if (straight && straight.width === canvas.width && straight.height === canvas.height) {

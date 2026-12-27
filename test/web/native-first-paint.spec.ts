@@ -278,3 +278,31 @@ test('a first-paint PNG is not painted before it has loaded', async ({ page }) =
   });
   expect(visibility).toEqual({ loading: ['hidden', 'visible'], loaded: ['visible', 'visible'] });
 });
+
+test('settings change the picture behind a native first paint', async ({ browser }) => {
+  const samples = path.resolve('test-samples');
+  const files = {
+    'photo.webp': fs.readFileSync(path.join(samples, 'webp_rgba8_partial_alpha.webp')),
+    'photo.avif': fs.readFileSync(path.join(samples, 'avif_rgb8.avif')),
+    'icon.ico': fs.readFileSync(path.join(samples, 'ico_rgba8_partial_alpha.ico')),
+    'rgba.bmp': fs.readFileSync(path.join(samples, 'bmp_rgba32_partial_alpha.bmp')),
+  };
+  for (const [name, buffer] of Object.entries(files)) {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await captureViewerMessages(page);
+    await simulateNativeFirstPaint(page);
+    await page.goto('/');
+    await page.locator('#web-file-input').setInputFiles({ name, mimeType: '', buffer });
+    await expect(page.locator('body')).toHaveClass(/ready/);
+    const native = page.locator('img#native-fast-preview');
+    await expect(native, name).toBeVisible();
+    const before = (await request(page, 'capture')).result.png;
+    const pixel = (await request(page, 'pixel', { x: 2, y: 1 })).result.values;
+    expect((await request(page, 'display', { settings: { gamma: { in: 1, out: 2.2 } } })).error, name).toBeUndefined();
+    await expect(native, name).toHaveCount(0);
+    expect((await request(page, 'capture')).result.png, name).not.toBe(before);
+    expect((await request(page, 'pixel', { x: 2, y: 1 })).result.values, name).toEqual(pixel);
+    await context.close();
+  }
+});

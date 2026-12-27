@@ -1,6 +1,6 @@
 "use strict";
 
-type VendorName = 'geotiff' | 'pako' | 'upng' | 'parseExr';
+type VendorName = 'geotiff' | 'pako' | 'parseExr';
 type VendorAssets = Partial<Record<VendorName, string>> & { nonce?: string };
 
 const loads = new Map<VendorName, Promise<void>>();
@@ -44,15 +44,6 @@ export async function loadGeoTiff(): Promise<any> {
 export async function loadPako(): Promise<any> {
 	if (!(window as any).pako) { await loadScript('pako'); }
 	return (window as any).pako;
-}
-
-export async function loadUpng(): Promise<any> {
-	if (!(window as any).UPNG) {
-		// The vendored UPNG build obtains its inflater from window.pako.
-		await loadPako();
-		await loadScript('upng');
-	}
-	return (window as any).UPNG;
 }
 
 export async function loadParseExr(): Promise<(buffer: ArrayBuffer, type: number) => any> {

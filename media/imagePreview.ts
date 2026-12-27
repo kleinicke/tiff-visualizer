@@ -267,6 +267,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const layeredDecodeWorkerClient = new DecodeWorkerClient('layeredDecodeWorker.bundle.js', false);
 	const fastRawWorkerClient = new FastRawWorkerClient(decodeWorkerClient);
 	tgaProcessor.decodeWorker = fastRawWorkerClient;
+	webImageProcessor.decodeWorker = decodeWorkerClient;
 	const processorFamilyLoads = new Map<string, Promise<void>>();
 	const installProcessor = (processor: any, worker: DecodeWorkerClient | FastRawWorkerClient = decodeWorkerClient) => {
 		processor.decodeWorker = worker;
@@ -5306,8 +5307,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * Update image rendering with new settings
 	 */
 	async function updateImageWithNewSettings() {
+		const processor = activeProcessor();
 		const canRenderLazyPng = pngProcessor && pngProcessor.hasLazyNativeReadback();
-		if (!canvas || (!primaryImageData && !canRenderLazyPng && !pngProcessor._lastRaw)) {
+		// Behind a native first paint there is no ImageData yet, only samples.
+		if (!canvas || (!primaryImageData && !canRenderLazyPng && !processor?.activeImage?.raster)) {
 			return;
 		}
 		if (canRenderLazyPng && pngProcessor.canUseLazyNativeCanvasForSettings(settingsManager.settings)) {
@@ -5336,7 +5339,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			return;
 		}
 
-		const processor = activeProcessor();
 		if (!processor) return;
 		const renderGeneration = navigation.generation;
 		const renderCanvas = canvas;
@@ -5390,7 +5392,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				await renderImageDataToCanvas(newImageData, ctx);
 				if (renderGeneration !== navigation.generation) return;
 			}
-			if (processor === ppmProcessor || processor === pngProcessor) swapImageElementToCanvas();
+			if (processor === ppmProcessor || imageElement instanceof HTMLImageElement) swapImageElementToCanvas();
 			primaryImageData = newImageData;
 			updateHistogramData();
 			if (processor === tiffProcessor) void updateDetailPatch();

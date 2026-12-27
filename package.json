@@ -118,10 +118,10 @@
             "filenamePattern": "*.fts.gz"
           },
           {
-            "filenamePattern": "*.{tif,tiff,tf2,tf8,btf,geotiff,exr,pfm,npy,npz,nii,ppm,pgm,pbm,pam,hdr,tga,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,czi,nd2,lif,sdt,ora,kra,psd,psb,xcf,afphoto,af}"
+            "filenamePattern": "*.{tif,tiff,tf2,tf8,btf,geotiff,exr,pfm,npy,npz,nii,ppm,pgm,pbm,pam,hdr,tga,icb,vda,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,czi,nd2,lif,sdt,ora,kra,psd,psb,xcf,afphoto,af}"
           },
           {
-            "filenamePattern": "*.{png,jpeg,jpg,bmp,ico,webp,avif,heic,heif,hif}"
+            "filenamePattern": "*.{png,apng,jpeg,jpg,bmp,dib,ico,cur,webp,avif,heic,heif,hif}"
           }
         ]
       },
@@ -370,7 +370,7 @@
         {
           "command": "tiffVisualizer.browseAndAddToCollection",
           "title": "Add Image to Visualizer Collection",
-          "when": "resourceExtname =~ /^\\.(png|jpe?g|tiff?|exr|pfm|npy|npz|pp[mgb]|hdr|tga|rgb|rgba|sgi|bw|webp|avif|hei[cf]|hif|bmp|ico|jxl|fits?|fts|fz|ftz|dcm|dicom|nc4?|cdf|czi|nd2|lif|ora|kra|psd|psb|xcf|afphoto|af)$/i && tiffVisualizer.activeMode != 'layers'",
+          "when": "resourceExtname =~ /^\\.(a?png|jpe?g|tiff?|exr|pfm|npy|npz|pp[mgb]|hdr|tga|icb|vda|rgb|rgba|sgi|bw|webp|avif|hei[cf]|hif|bmp|dib|ico|cur|jxl|fits?|fts|fz|ftz|dcm|dicom|nc4?|cdf|czi|nd2|lif|ora|kra|psd|psb|xcf|afphoto|af)$/i && tiffVisualizer.activeMode != 'layers'",
           "group": "1_image@1"
         },
         {
@@ -382,7 +382,7 @@
         {
           "command": "tiffVisualizer.addLayer",
           "title": "Add Image as Layer",
-          "when": "resourceExtname =~ /^\\.(png|jpe?g|tiff?|exr|pfm|npy|npz|pp[mgb]|hdr|tga|rgb|rgba|sgi|bw|webp|avif|hei[cf]|hif|bmp|ico|jxl|fits?|fts|fz|ftz|dcm|dicom|nc4?|cdf|czi|nd2|lif|ora|kra|psd|psb|xcf|afphoto|af)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
+          "when": "resourceExtname =~ /^\\.(a?png|jpe?g|tiff?|exr|pfm|npy|npz|pp[mgb]|hdr|tga|icb|vda|rgb|rgba|sgi|bw|webp|avif|hei[cf]|hif|bmp|dib|ico|cur|jxl|fits?|fts|fz|ftz|dcm|dicom|nc4?|cdf|czi|nd2|lif|ora|kra|psd|psb|xcf|afphoto|af)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
           "group": "1_image@3"
         }
       ],
