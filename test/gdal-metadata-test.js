@@ -85,6 +85,24 @@ async function main() {
 		console.log('✅ Missing, malformed and unrecognized metadata are handled without throwing');
 	}
 
+	{
+		const escaped = parseGdalMetadataXml(`<GDALMetadata>
+			<!-- <Item name="DESCRIPTION" sample="0" role="description">old name</Item> -->
+			<Item name="DESCRIPTION" sample="0" role="description">B4 &amp; B8 &lt;10m&gt;</Item>
+			<Item name='UNITTYPE' sample='0' role='unittype'>W/m&#178;</Item>
+			<Item name="long_name" sample="0">not used</Item>
+			<Item name="standard_name" sample="1">sea_ice</Item>
+			<Item name="long_name" sample="1">Sea ice</Item>
+			<Item name="standard_name" sample="2">air_temperature</Item>
+		</GDALMetadata>`);
+		assert.deepStrictEqual(escaped.bands, [
+			{ sample: 0, description: 'B4 & B8 <10m>', unit: 'W/m²' },
+			{ sample: 1, description: 'Sea ice' },
+			{ sample: 2, description: 'air_temperature' },
+		]);
+		console.log('✅ Entities, single quotes, comments and netCDF names are read');
+	}
+
 	// 5. Found by tag id on the Rust path and by name on the geotiff.js one,
 	//    matching how the nodata tag is located.
 	{

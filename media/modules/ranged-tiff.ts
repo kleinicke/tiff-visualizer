@@ -19,7 +19,13 @@ interface DirectoryPlan {
 	facts: number[];
 }
 
-interface Page { ifd: Uint8Array; plan: DirectoryPlan; parent: number }
+interface Page {
+	ifd: Uint8Array;
+	plan: DirectoryPlan;
+	parent: number;
+	/** For a plane of a stack behind a single directory: where its strips stand. */
+	plane?: { offset: number, bytes: number, stripBytes: number };
+}
 
 export interface Rect { x: number; y: number; width: number; height: number }
 
@@ -158,7 +164,28 @@ export class RangedTiff {
 			}
 		}));
 		console.log(`[RangedTIFF] Read ${pages.length} pages and ${nested.flat().length} nested levels`);
-		return new RangedTiff(source, wasm, header, layout.littleEndian, [...pages, ...nested.flat()]);
+		const tiff = new RangedTiff(source, wasm, header, layout.littleEndian, [...pages, ...nested.flat()]);
+		if (tiff.pages.length > 1) { return tiff; }
+		const planes = await tiff.planesBehindPage(signal);
+		return planes.length > 1 ? new RangedTiff(source, wasm, header, layout.littleEndian, planes) : tiff;
+	}
+
+	/** The planes of a stack that has a directory for the first one only, as ImageJ writes large ones. */
+	private async planesBehindPage(signal?: AbortSignal): Promise<Page[]> {
+		const [page] = this.pages;
+		const size = this.source.fileSize;
+		const index = (tag: number) => page.plan.tables.find(table => table.tag === tag);
+		if (!size || !index(273) || !index(279)) { return []; }
+		const stack: Float64Array = this.wasm.remote_tiff_stack_planes(this.fileHeader, page.ifd, await this.values(page, signal));
+		if (!stack.length) { return []; }
+		const [offsets, counts] = await Promise.all([273, 279].map(async tag => {
+			const { offset, count, itemBytes } = index(tag)!;
+			return this.wasm.remote_tiff_index_values(
+				new Uint8Array(await this.source.header(offset, count * itemBytes, signal)), itemBytes, this.littleEndian) as Float64Array;
+		}));
+		const held: number = this.wasm.remote_tiff_stack_planes_held(stack, offsets, counts, size);
+		const [, stripBytes, bytes] = stack;
+		return Array.from({ length: held }, (_, plane) => ({ ...page, plane: { offset: offsets[0] + plane * bytes, bytes, stripBytes } }));
 	}
 
 	get inMemory(): boolean { return this.source instanceof MemoryByteSource; }
@@ -242,9 +269,15 @@ export class RangedTiff {
 			if (!found) { throw new Error('TIFF page has no block index'); }
 			return found;
 		};
+		const strips = ({ offset, bytes, stripBytes }: NonNullable<Page['plane']>) => {
+			const starts = Float64Array.from({ length: rows }, (_, i) => (row + i) * stripBytes);
+			return { offsets: starts.map(start => offset + start), counts: starts.map(start => Math.min(stripBytes, bytes - start)) };
+		};
 		const [offsets, counts, values] = await Promise.all([
-			this.index(table([273, 324]), { column, row, columns, rows, across, down, planes: page.plan.planes }, signal),
-			this.index(table([279, 325]), { column, row, columns, rows, across, down, planes: page.plan.planes }, signal),
+			page.plane ? strips(page.plane).offsets
+				: this.index(table([273, 324]), { column, row, columns, rows, across, down, planes: page.plan.planes }, signal),
+			page.plane ? strips(page.plane).counts
+				: this.index(table([279, 325]), { column, row, columns, rows, across, down, planes: page.plan.planes }, signal),
 			this.values(page, signal),
 		]);
 		signal?.throwIfAborted();

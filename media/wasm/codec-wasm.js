@@ -6780,6 +6780,66 @@ export function remote_tiff_page_head(header, ifd, values, window, counts) {
 }
 
 /**
+ * Planes that follow a single directory: how many it says there are, and the
+ * bytes of a strip and of a plane. Empty for an ordinary page.
+ * @param {Uint8Array | number[]} header
+ * @param {Uint8Array | number[]} ifd
+ * @param {Uint8Array | number[]} values
+ * @returns {Float64Array}
+ */
+export function remote_tiff_stack_planes(header, ifd, values) {
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(ifd, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray8ToWasm0(values, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.remote_tiff_stack_planes(ptr0, len0, ptr1, len1, ptr2, len2);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v4 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+    return v4;
+}
+
+/**
+ * How many planes of that stack the file holds, or 0 when they are not there.
+ * @param {Float64Array | number[]} stack
+ * @param {Float64Array | number[]} offsets
+ * @param {Float64Array | number[]} counts
+ * @param {number} file_size
+ * @returns {number}
+ */
+export function remote_tiff_stack_planes_held(stack, offsets, counts, file_size) {
+    const val4 = +file_size;
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArrayF64ToWasm0(stack, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArrayF64ToWasm0(counts, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 8, 8); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
+        throw e;
+    }
+    const ret = wasm.remote_tiff_stack_planes_held(ptr0, len0, ptr1, len1, ptr2, len2, val4);
+    return ret;
+}
+
+/**
  * Range-only scans for bounded chunks of a native scalar raster. Each chunk
  * uses a bounded copy in linear memory and needs no dataset object.
  * Counts are exact for the entire wasm32 address space.

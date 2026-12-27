@@ -1,3 +1,5 @@
+import { stripXmlComments, xmlElements, xmlStartTags } from '../../media/modules/xml-tags';
+
 /** Read the first IFD's ImageDescription without decoding TIFF pixels. */
 export function tiffImageDescription(bytes: Uint8Array): string | undefined {
 	if (bytes.byteLength < 16) { return undefined; }
@@ -47,7 +49,6 @@ export function tiffImageDescription(bytes: Uint8Array): string | undefined {
 	return undefined;
 }
 
-type Attributes = Record<string, string>;
 type OmeAxis = 'C' | 'Z' | 'T';
 
 export interface OmeDatasetDescription {
@@ -63,27 +64,6 @@ export interface OmeDatasetDescription {
 	}>;
 }
 
-function xmlAttributes(source: string): Attributes {
-	const attributes: Attributes = {};
-	const pattern = /([\w:.-]+)\s*=\s*(["'])([\s\S]*?)\2/g;
-	let match: RegExpExecArray | null;
-	while ((match = pattern.exec(source))) {
-		const name = match[1].split(':').pop()!;
-		attributes[name] = match[3]
-			.replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
-			.replace(/&quot;/gi, '"').replace(/&apos;/gi, "'");
-	}
-	return attributes;
-}
-
-function xmlElements(source: string, name: string): Array<{ attributes: Attributes; body: string }> {
-	const pattern = new RegExp(`<(?:[\\w.-]+:)?${name}\\b([^>]*?)(?:\\/\\s*>|>([\\s\\S]*?)<\\/(?:[\\w.-]+:)?${name}\\s*>)`, 'gi');
-	const found: Array<{ attributes: Attributes; body: string }> = [];
-	let match: RegExpExecArray | null;
-	while ((match = pattern.exec(source))) { found.push({ attributes: xmlAttributes(match[1]), body: match[2] || '' }); }
-	return found;
-}
-
 /** The most planes one dataset series lists, as `ome-tiff.ts` bounds its map. */
 const MAX_DATASET_PLANES = 1 << 18;
 
@@ -94,10 +74,9 @@ function positiveInt(value: string | undefined, fallback: number): number {
 
 /** Parse only the OME fields required to assemble externally referenced TIFF planes. */
 export function parseOmeDatasetXml(xml: string | undefined): OmeDatasetDescription | null {
-	const source = String(xml || '').replace(/^\uFEFF/, '').trim();
-	const omeMatch = /<(?:[\w.-]+:)?OME\b([^>]*)>/i.exec(source);
-	if (!omeMatch) { return null; }
-	const ome = xmlAttributes(omeMatch[1]);
+	const source = stripXmlComments(String(xml || '')).replace(/^\uFEFF/, '').trim();
+	const ome = xmlStartTags(source, 'OME')[0];
+	if (!ome) { return null; }
 	const series = xmlElements(source, 'Image').flatMap(imageElement => {
 		const pixelsElement = xmlElements(imageElement.body, 'Pixels')[0];
 		if (!pixelsElement) { return []; }
