@@ -13,6 +13,8 @@
 - Open Becker & Hickl SDT files from FIFO imaging, with several detector channels in one block, with LZ4 compression, or that begin with a decay curve. Files that are cut short show the part that is there.
 - Open CZI files whose channels, slices or time points do not all exist, whose channels differ in bit depth, or that contain a damaged tile or a damaged directory. What is missing stays empty and is named instead of failing the file.
 - Fix CZI mosaics that drew overlapping tiles in the wrong order or lost the edge of a pyramid level, and channel names taken from the experiment settings instead of the image. Line scans show as an image, and scenes carry their names.
+- Open more JPEG XR files: fixed-point, RGBE, 5:5:5, 5:6:5, 10:10:10, black-and-white, and files with five to eight channels. Fix scrambled pixels in formats with an unused fourth channel (32-bit BGR, 64-bit half, 128-bit float), invisible images whose alpha is stored inside the image, and wrong CMYK colours.
+- Show the rows a cut JPEG XR file holds, and say how many are missing, instead of filling the rest with invented pixels. JPEG XR tiles in TIFF and CZI files are checked in the same way.
 - Take the pixel size of ND2 and LIF files for the scale bar and Measure.
 - Open `.geotiff` files as TIFFs in VS Code, the browser viewer and JetBrains IDEs.
 - Open JPEG XL images and JPEG XL-compressed TIFFs written by libjxl 0.12 or older that strictly conforming decoders reject, such as some lossless float32 depth maps.
@@ -27,6 +29,11 @@
 - Open JPEG 2000 files that used to fail: files that are cut short (with a message that parts are missing), images with more than four components (a **Component** selector switches between them), 17 to 20 bits per sample, unusual colour spaces, more than 32 quality layers, changed progression orders and very wide images. `.jph` and `.jhc` files (HTJ2K) open too.
 - Show JPEG 2000 colours correctly: palette images in their colours, sYCC and CMYK as RGB, and a fourth component as transparency only when the file says so. Lossy files are up to a few brightness levels closer to the original, and files with a region of interest, mixed bit depths or settings that change between tiles show their correct values.
 - Decode JPEG 2000 about a quarter faster.
+- Open JPEG-LS files (`.jls`), with the largest error of near-lossless files in the Metadata panel, and JPEGs named `.jfif`, `.jpe`, `.jif`, `.jps`, `.mpo` or `.thm`.
+- Open lossless JPEGs that used to fail, such as files with separate scans per colour or subsampled components, and show the readable part of files that are cut short. Lossless JPEG, also inside DICOM, decodes about three times faster and no longer blocks the viewer. A fourth component is no longer drawn as transparency.
+- Open TIFFs whose blocks are lossless JPEG or 12-bit JPEG, as scanners, DNG converters and GDAL (`NBITS=12`) write them.
+- Apply colormaps to 8-bit grey JPEG and PNG images, which also take a quarter of the memory once their pixels are read.
+- Name Exif and GPS tags of photos and show their values in readable form.
 - Convert Aperio slides with compression 33003 from YCbCr whatever their photometric tag says, and refuse JPEG 2000 TIFF blocks that do not match the TIFF's own tags instead of showing noise.
 - Decode 16-bit and float64 TIFFs, FITS, NumPy, NetCDF, SGI and uncompressed CZI files faster.
 - Decode DICOM, Becker & Hickl SDT, ND2, LIF, EXR, MPAS NetCDF meshes and 16-bit PGM/PPM files faster.
@@ -55,6 +62,9 @@
 - Add optional scroll-to-zoom and drag-to-pan controls.
 - Zoom about the cursor with modifier-wheel and trackpad pinch
 - Improve Fit for small images and window resizing.
+- Show the readable part of HDR, PFM, PGM, PPM, PBM, PAM and SGI files that are cut off or still being written, with a note of how many rows are there, instead of only an error. Missing rows do not count for the display range.
+- Open `.pnm`, `.phm` (half-float) and `.pf4` (RGB with alpha) files, PGM and PPM files redirected to a file in Windows PowerShell as text, and more header variants of NetPBM, PFM and Radiance HDR files. PAM files whose last band is not transparency are no longer shown partly transparent, and CMYK ones appear in colour.
+- Say more about simple image files in the Metadata panel: a PFM scale factor (which is not applied to the values), samples outside the range a PGM or PPM header declares, and how many images a file holds. An `.hdr` file that is really an ENVI, ESRI or NIfTI header is named as such.
 - Add SGI RGB image support.
 - Open TIFFs from a URL with the same decoder as local files. Remote JPEG, ZSTD, WebP, LERC, JPEG 2000, JPEG XL, LZMA, palette, CMYK, sparse and rotated TIFFs used to fail or show wrong colours or values, and placement in the metadata now matches too. A busy server is asked again instead of leaving the image or a tile empty.
 - Recognize the levels of slide scans that do not mark them as reduced (Aperio SVS and similar layouts), so the thumbnail, label and overview photo stay separate pages.
@@ -79,9 +89,22 @@
 - Step through FITS cubes with the arrow keys without losing the slider.
 - Fix wrong values in some FITS files: unsigned 64-bit integers were rounded twice, PLIO-compressed masks and older `.fz` files with 8- or 16-bit GZIP or RICE tiles were misread, and `BLANK` was applied to floating-point images, where it has no meaning.
 - Open FITS files whose first extension is a spectrum or an unsupported table, and drop axes of length 1.
+- List the FITS header, and the attributes of NetCDF variables and files, in the Metadata panel.
+- Show the date, pressure level, frequency or other coordinate of each step beside the plane controls of NetCDF and FITS files.
+- Read only the plane on screen from classic NetCDF files of 32 MB and more and NetCDF-4 files of 128 MB and more, so files larger than 2 GB open.
+- Open NetCDF and HDF5 files on their first field instead of on cell bounds or coordinates, and list supporting variables last.
+- Open HDF5 and NetCDF-4 variables compressed with Zstandard, LZ4, bitshuffle, Blosc, SZIP or JPEG-LS, and half-precision, boolean and enum variables. A file with an unsupported filter now says which one.
+- Fix wrong values in some NetCDF files: bytes equal to -127 or 255 were hidden as missing, 64-bit fill values near other values hid those too, and files with a single record variable of an odd size were read with a shift.
+- Open NetCDF files that are still being written, use other calendars, or name their axes unusually.
 - Open DICOM folders with JPEG 2000, JPEG-LS, lossless JPEG, JPEG XL, RLE and deflated files, search their subfolders in VS Code too, and reach every volume, diffusion weighting and cardiac phase of a series instead of one image per slice position. Series show their description, and scanning reads only the file headers.
 - Add NIfTI files as layers, such as a segmentation over its scan, which used to fail. Volumes and NumPy stacks in the Layers view follow the slice of the image below them.
 - Show the real values of more DICOM files: enhanced CT, MR and PET used to ignore the rescale of their frames (air read 0 instead of -1000), dose files read raw integers instead of gray, and lookup tables, 64-bit integers, left-aligned samples and 10- to 16-bit YBR colour were read wrongly. The pixel readout adds the unit, such as HU.
+- Open more NIfTI files: compressed with `bgzip`, complex voxels, and CIFTI-2 matrices, which used to show a single pixel. Scaled values match nibabel exactly, compressed volumes open about 30% faster, and the Metadata panel shows voxel size, axis directions, time step, intent and description.
+- Open more NumPy files: structured arrays one field at a time, dates and durations, `scipy.sparse` archives as their matrix, `(H, W, C)` arrays with any number of channels, stacks above 4 GB, and small but very long arrays such as point lists. Compressed archives open about 40% faster and Fortran-order arrays three times faster.
+- List every member of an NPZ archive in the Metadata panel, with the reason when one cannot be shown.
+- Adjust the range of inverted X-rays (`MONOCHROME1`) and WhiteIsZero TIFFs without copying and uploading the image again at every step.
+- Read and measure label numbers in DICOM label map segmentations, with the segment's name, instead of the palette colour.
+- Browse enhanced multi-frame DICOM by slice position, time, b-value or echo instead of by stored frame, and pick the segments of a segmentation by name.
 - Measure in millimetres in enhanced DICOM, ultrasound and scanned film, and leave the padding around a CT out of the automatic range.
 - Open more DICOM files: frames split into fragments without an offset table, the complete frames of a file that ends early, files without a preamble, and deflated, uncompressed-in-items and progressive JPEG frames. Files that hold no image, such as reports or PDFs, say what they are.
 - Leave an OME-TIFF channel out of the composite when the open file does not hold it, instead of drawing another plane under its name.
@@ -96,6 +119,9 @@
 - Read PNG samples exactly in every variant: 8-bit files with a colour profile or gamma tag, sub-byte and palette images, `tRNS` keys and interlaced files. PNGs saved under a `.jpg` name open, rotated PNGs stand upright, and files with a wrong checksum or a missing end open.
 - Read BMPs with palettes, run lengths, 16-bit colour and channel masks in the background instead of through the browser. A grey-palette BMP reports one channel.
 - Show 32-bit TGAs whose alpha channel is unused, which opened as an empty picture, and open run-length and palette TGAs without waiting for a second decoder to start.
+- Show the readable part of EXR files that are cut off, damaged in places or still being rendered, and say how much of the image is missing. They used to fail.
+- Decode tiled, DWAA, DWAB, ZSTD and multi-part EXR files across the parallel workers as well, and open files with deep parts beside ordinary ones, unusual header attributes or rows stored bottom to top.
+- Find EXR channels by name in any case (`r`, `Red`), read integer ids exactly, and list the header in the Metadata panel in plain words: windows, compression, channel types, time code, frame rate and colour primaries.
 - Open `.apng`, `.dib`, `.cur`, `.icb` and `.vda` files.
 
 ## 1.11.0 (2026-09-06)

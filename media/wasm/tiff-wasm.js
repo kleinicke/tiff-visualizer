@@ -791,6 +791,17 @@ export class ExrResult {
         return v1;
     }
     /**
+     * The exact samples of an integer image with values an f32 rounds;
+     * empty otherwise.
+     * @returns {Uint32Array}
+     */
+    take_exact_u32() {
+        const ret = wasm.exrresult_take_exact_u32(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
      * @returns {number}
      */
     get timing_pack_ms() {
@@ -859,6 +870,14 @@ export class ExrZipPlanJs {
         }
     }
     /**
+     * Blocks side by side: 1, or the tiles in a row of tiles.
+     * @returns {number}
+     */
+    get blocks_across() {
+        const ret = wasm.exrzipplanjs_blocks_across(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * Each channel's pixel type: 0 u32, 1 half, 2 float.
      * @returns {Uint32Array}
      */
@@ -894,9 +913,9 @@ export class ExrZipPlanJs {
         return v1;
     }
     /**
-     * The OpenEXR compression id of the blocks: 3 for ZIP16, whose blocks
-     * `decode_exr_zip_f32_blocks_*` inflate; any other goes to
-     * `decode_exr_blocks_selected` with `take_header`.
+     * The OpenEXR compression id of the blocks. ZIP16 (3) scanline blocks,
+     * which come without a header, go to `decode_exr_zip_f32_blocks_*`, all
+     * others to `decode_exr_blocks_selected` with `take_header`.
      * @returns {number}
      */
     get compression() {
@@ -959,8 +978,7 @@ export class ExrZipPlanJs {
         }
     }
     /**
-     * Each block's start in the planned file; empty when the blocks were
-     * joined into `take_compressed` instead.
+     * Each block's start in the planned file.
      * @returns {Uint32Array}
      */
     get offsets() {
@@ -980,18 +998,7 @@ export class ExrZipPlanJs {
         return v1;
     }
     /**
-     * Move the compressed payload into JavaScript without retaining a second
-     * copy in the plan object.
-     * @returns {Uint8Array}
-     */
-    take_compressed() {
-        const ret = wasm.exrzipplanjs_take_compressed(this.__wbg_ptr);
-        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-        return v1;
-    }
-    /**
-     * The file's header bytes, empty for ZIP16.
+     * The shown part's header bytes, empty for ZIP16 scanlines.
      * @returns {Uint8Array}
      */
     take_header() {
@@ -4698,6 +4705,41 @@ export function decode_netcdf_fast(data, options_json) {
         throw e;
     }
     const ret = wasm.decode_netcdf_fast(ptr0, len0, ptr1, len1);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return DecodedArray.__wrap(ret[0]);
+}
+
+/**
+ * `decode_netcdf_fast` on a partially read file; see `decode_nd2_ranged`.
+ * @param {Uint8Array | number[]} blob
+ * @param {Float64Array | number[]} offsets
+ * @param {Uint32Array | number[]} lengths
+ * @param {number} file_size
+ * @param {string} options_json
+ * @returns {DecodedArray}
+ */
+export function decode_netcdf_ranged(blob, offsets, lengths, file_size, options_json) {
+    const val5 = +file_size;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.decode_netcdf_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }

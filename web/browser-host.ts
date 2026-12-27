@@ -2,7 +2,7 @@ import { isNpyStack } from '../media/modules/npy-header.js';
 import { extensionOf, POINT_CLOUD_FORMATS, resolveFormat } from '../media/modules/format-registry.js';
 import { nextNanColor } from '../media/modules/nan-color.js';
 import { COLORMAPS } from '../media/modules/colormap-choices.js';
-import { withPlaneSources } from '../shared/dataset';
+import { positionOfFrame, withPlaneSources } from '../shared/dataset';
 import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
@@ -1189,11 +1189,14 @@ function setDataset(manifest: BrowserDatasetManifest, seriesIndex = 0, coordinat
   sendToViewer({ type: 'setDataset', manifest, seriesIndex, coordinates });
 }
 
-function registerDicomFrames(frameCountValue: unknown, frameLabelsValue?: unknown): void {
+function registerDicomFrames(frameCount: unknown, frameLabels?: unknown, frameLayout?: unknown): void {
   const entry = files[fileIndex];
   if (!entry) return;
-  const manifest = createDicomFrameDataset({ name: entry.name, url: entry.url }, frameCountValue, frameLabelsValue);
-  if (manifest) setDataset(manifest, 0, { frame: 0 });
+  const manifest = createDicomFrameDataset({ name: entry.name, url: entry.url }, frameCount, frameLabels, frameLayout);
+  if (!manifest) return;
+  // The file opened on its first stored frame, which may be any slice.
+  const { seriesIndex, coordinates } = positionOfFrame(manifest.series, 0);
+  setDataset(manifest, seriesIndex, coordinates);
 }
 
 /**
@@ -1487,7 +1490,7 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       break;
     }
     case 'registerDicomFrames':
-      registerDicomFrames(message.frames, message.frameLabels);
+      registerDicomFrames(message.frames, message.frameLabels, message.frameLayout);
       break;
     case 'registerOmeDataset':
       registerOmeDataset(message.dataset);

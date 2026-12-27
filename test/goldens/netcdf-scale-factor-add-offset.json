@@ -35,6 +35,21 @@
       }
     ],
     "selectors": [],
+    "attributes": [
+      {
+        "group": "Variable attributes",
+        "entries": [
+          [
+            "scale_factor",
+            0.01
+          ],
+          [
+            "add_offset",
+            5
+          ]
+        ]
+      }
+    ],
     "selectedIndices": {
       "x": 0,
       "y": 0

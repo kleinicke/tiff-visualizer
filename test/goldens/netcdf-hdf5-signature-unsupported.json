@@ -1,5 +1,5 @@
 {
   "id": "netcdf-hdf5-signature-unsupported",
   "format": "netcdf",
-  "error": "NetCDF-4/HDF5: HDF5 format error: HDF5 signature not found at any valid offset"
+  "error": "NetCDF-4/HDF5: HDF5 format error: unexpected source EOF: need end position 15, source extent is 8"
 }

@@ -453,7 +453,10 @@ pub(crate) fn decode_tiff_impl(
     // tiff crate applies a YCbCr->RGB conversion on top of zune-jpeg's already
     // converted RGB output (a double conversion), which tints grayscale-stored
     // images. Decode the JPEG strips directly with zune-jpeg, which is correct.
-    if compression == 7 && photometric_interpretation == 6 {
+    if compression == 7
+        && photometric_interpretation == 6
+        && !strips::has_deep_jpeg_blocks(data, &mut decoder, compression)
+    {
         let mut result =
             decode_jpeg_ycbcr(data, &mut decoder, width, height, orientation, page_index)?;
         result.all_tags_json = extract_page_tags_json(data, page_index);

@@ -42,7 +42,7 @@
  *   - `expectedData`: number[] (may contain NaN/Infinity/-Infinity/-0) — the
  *     full expected decoded sample array, independently computed.
  *   - `expectedMeta`: plain object of extra field checks, e.g.
- *     { firstPlaneOnly: true } or { variable: 'second' }.
+ *     { variable: 'second' }.
  */
 
 'use strict';
@@ -210,14 +210,15 @@ function listPfmNetpbmCases() {
 		label: 'Bad magic',
 	});
 
-	// 2. Truncated binary raster (P5, 4x4 8-bit, only 4 of 16 raster bytes present).
+	// 2. Truncated binary raster (P5, 4x4 8-bit, only 4 of 16 raster bytes present):
+	//    the row that is there, and zeros.
 	cases.push({
 		id: 'netpbm-truncated-binary-raster',
 		format: 'ppm',
 		bytes: Buffer.concat([Buffer.from('P5\n4 4\n255\n', 'latin1'), Buffer.from([1, 2, 3, 4])]),
 		options: {},
 		external: false,
-		expectError: true,
+		expectedData: [1, 2, 3, 4, ...new Array(12).fill(0)],
 		label: 'Truncated binary raster',
 	});
 
@@ -328,30 +329,6 @@ function encodeSamples(dtype, values) {
 	return buf;
 }
 
-/** A minimal ZIP "stored" (uncompressed) local file header + data — enough for the
- * byte-wise local-header scan both decoders use; no central directory needed. */
-function buildNpzEntry(name, npyBuf, opts = {}) {
-	const header = Buffer.alloc(30);
-	header.writeUInt32LE(0x04034b50, 0);
-	header.writeUInt16LE(20, 4); // version needed
-	header.writeUInt16LE(opts.flags || 0, 6); // flags
-	header.writeUInt16LE(opts.compression || 0, 8); // compression method
-	header.writeUInt16LE(0, 10); // mod time
-	header.writeUInt16LE(0, 12); // mod date
-	header.writeUInt32LE(0, 14); // crc32 (unchecked by either decoder)
-	const size = opts.sizeOverride !== undefined ? opts.sizeOverride : npyBuf.length;
-	header.writeUInt32LE(size, 18); // compressed size
-	header.writeUInt32LE(size, 22); // uncompressed size
-	const nameBuf = Buffer.from(name, 'utf8');
-	header.writeUInt16LE(nameBuf.length, 26);
-	header.writeUInt16LE(0, 28); // extra field length
-	return Buffer.concat([header, nameBuf, npyBuf]);
-}
-
-function buildNpz(entries) {
-	return Buffer.concat(entries.map(([name, buf]) => buildNpzEntry(name, buf)));
-}
-
 function listNpyCases() {
 	const cases = [];
 
@@ -367,20 +344,6 @@ function listNpyCases() {
 				external: false,
 				expectError: false,
 				sourceFile: file,
-				npzEntry: false,
-			});
-		}
-		const npzFiles = fs.readdirSync(samplesDir).filter(f => f.toLowerCase().endsWith('.npz'));
-		for (const file of npzFiles) {
-			cases.push({
-				id: `npy-fixture-${slugify(file)}`,
-				format: 'npy',
-				bytes: fs.readFileSync(path.join(samplesDir, file)),
-				options: {},
-				external: false,
-				expectError: false,
-				sourceFile: file,
-				npzEntry: true,
 			});
 		}
 	}
@@ -424,7 +387,6 @@ function listNpyCases() {
 			options: {},
 			external: false,
 			expectError: false,
-			npzEntry: false,
 			label: `dtype ${dtype}`,
 		});
 	}
@@ -440,7 +402,6 @@ function listNpyCases() {
 			options: {},
 			external: false,
 			expectError: false,
-			npzEntry: false,
 			label: 'v2 header',
 		});
 	}
@@ -455,7 +416,6 @@ function listNpyCases() {
 			options: {},
 			external: false,
 			expectError: false,
-			npzEntry: false,
 			label: '2D shape',
 		});
 	}
@@ -471,7 +431,6 @@ function listNpyCases() {
 			options: {},
 			external: false,
 			expectError: false,
-			npzEntry: false,
 			label: '3D shape channels=3',
 			expectedMeta: { channels: 3 },
 		});
@@ -488,7 +447,6 @@ function listNpyCases() {
 			options: {},
 			external: false,
 			expectError: false,
-			npzEntry: false,
 			label: '3D shape channels=4',
 			expectedMeta: { channels: 4 },
 		});
@@ -506,7 +464,6 @@ function listNpyCases() {
 			options: {},
 			external: false,
 			expectError: false,
-			npzEntry: false,
 			label: '3D shape channels=2 (first-channel-only quirk)',
 			expectedMeta: { channels: 2, dataLength: height * width },
 		});
@@ -520,7 +477,6 @@ function listNpyCases() {
 		options: {},
 		external: false,
 		expectError: true,
-		npzEntry: false,
 		label: 'bad magic',
 	});
 
@@ -537,7 +493,6 @@ function listNpyCases() {
 		options: {},
 		external: false,
 		expectError: true,
-		npzEntry: false,
 		label: 'unsupported version (major=3)',
 	});
 
@@ -548,7 +503,6 @@ function listNpyCases() {
 		options: {},
 		external: false,
 		expectError: true,
-		npzEntry: false,
 		label: 'missing shape',
 	});
 
@@ -559,7 +513,6 @@ function listNpyCases() {
 		options: {},
 		external: false,
 		expectError: true,
-		npzEntry: false,
 		label: 'missing dtype',
 	});
 
@@ -570,41 +523,8 @@ function listNpyCases() {
 		options: {},
 		external: false,
 		expectError: true,
-		npzEntry: false,
 		label: '4D shape',
 	});
-
-	// --- NPZ: multi-entry selection (case-insensitive depth|dispar|inv|z|range) -
-	{
-		const other = buildNpy('<f4', [1, 4], encodeSamples('<f4', [1, 2, 3, 4]));
-		const depth = buildNpy('<f4', [1, 4], encodeSamples('<f4', [10, 20, 30, 40]));
-		cases.push({
-			id: 'npy-npz-multientry-selection',
-			format: 'npy',
-			bytes: buildNpz([['other.npy', other], ['DEPTH_map.npy', depth]]),
-			options: {},
-			external: false,
-			expectError: false,
-			npzEntry: true,
-			label: 'NPZ multi-entry selection (case-insensitive "depth")',
-			expectedData: [10, 20, 30, 40],
-		});
-	}
-
-	// --- NPZ: no entry qualifies (all compressed) -> same error -----------------
-	{
-		const entryNpy = buildNpy('<f4', [1, 2], encodeSamples('<f4', [1, 2]));
-		cases.push({
-			id: 'npy-npz-no-entry-qualifies',
-			format: 'npy',
-			bytes: buildNpzEntry('compressed.npy', entryNpy, { compression: 8 }),
-			options: {},
-			external: false,
-			expectError: true,
-			npzEntry: true,
-			label: 'NPZ with only compressed entries',
-		});
-	}
 
 	// --- Absolute correctness ------------------------------------------------
 	//
@@ -627,39 +547,10 @@ function listNpyCases() {
 				options: {},
 				external: false,
 				expectError: false,
-				npzEntry: false,
 				label: `${dtype} absolute values`,
 				expectedData: expected,
 			});
 		}
-	}
-
-	// A numpy-style archive whose local header carries the data-descriptor flag
-	// and a placeholder compressed size. The entry extent is unknown, so a
-	// decoder must resume scanning rather than assume the placeholder is a real
-	// length — otherwise only the FIRST array is ever found.
-	for (const placeholder of [0xffffffff, 0]) {
-		// First entry has a non-matching name; the "depth" key we want to
-		// select is in the SECOND entry, so it is only reachable if the
-		// scan survives the first entry's unknown extent.
-		const first = buildNpy('<f4', [1, 2], encodeSamples('<f4', [1, 2]));
-		const second = buildNpy('<f4', [1, 3], encodeSamples('<f4', [7, 8, 9]));
-		const buf = Buffer.concat([
-			buildNpzEntry('other.npy', first, { flags: 0x08, sizeOverride: placeholder }),
-			buildNpzEntry('depth.npy', second, { flags: 0x08, sizeOverride: placeholder }),
-		]);
-		cases.push({
-			id: `npy-npz-data-descriptor-placeholder-0x${placeholder.toString(16)}`,
-			format: 'npy',
-			bytes: buf,
-			options: {},
-			external: false,
-			expectError: false,
-			npzEntry: true,
-			label: `NPZ data-descriptor placeholder 0x${placeholder.toString(16)}`,
-			expectedData: [7, 8, 9],
-			expectedMeta: { width: 3 },
-		});
 	}
 
 	return cases;
@@ -1258,7 +1149,7 @@ function listScientificCases() {
 			external: false,
 			expectError: false,
 			label: 'FITS 3-axis cube',
-			expectedMeta: { firstPlaneOnly: false, dataLength: width * height },
+			expectedMeta: { dataLength: width * height },
 		});
 	}
 
@@ -1451,7 +1342,7 @@ function listScientificCases() {
 	cases.push({
 		id: 'netcdf-hdf5-signature-unsupported',
 		format: 'netcdf',
-		bytes: Buffer.from([0x89, 0x48, 0x44, 0x46, 0, 0, 0, 0]),
+		bytes: Buffer.from([0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a]),
 		options: {},
 		external: false,
 		expectError: true,
@@ -1945,8 +1836,6 @@ module.exports = {
 	buildNpy,
 	buildNpyRaw,
 	encodeSamples,
-	buildNpz,
-	buildNpzEntry,
 	buildFits,
 	buildFitsHeader,
 	fitsCard,

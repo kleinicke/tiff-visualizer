@@ -31,6 +31,7 @@
 //!
 //! Held equal to the frozen goldens by `test/rust-scientific-conformance-test.js`.
 
+use super::dicom_frames::{frame_layout, segment_names, FrameSequences};
 use super::dicom_items::{items, ItemFields, Nested};
 use super::json_value::{push_opt, to_json_string, JsonValue};
 use super::scientific_common::{ascii, get_slice, js_number, scaled_domain, ScientificParsed};
@@ -108,12 +109,15 @@ const FRAME_GROUPS: u32 = 0x5200_9230;
 const MODALITY_LUT: u32 = 0x0028_3000;
 const ULTRASOUND_REGIONS: u32 = 0x0018_6011;
 
+const SEGMENTS: u32 = 0x0062_0002;
+
 /// The sequences whose items say something about the pixels.
-const SEQUENCES_READ: [u32; 4] = [
+const SEQUENCES_READ: [u32; 5] = [
     SHARED_GROUPS,
     FRAME_GROUPS,
     MODALITY_LUT,
     ULTRASOUND_REGIONS,
+    SEGMENTS,
 ];
 
 pub(super) struct RawElement {
@@ -1036,6 +1040,19 @@ fn dicom_image_info(
             JsonValue::Arr(frame_labels.into_iter().map(JsonValue::Str).collect()),
         ));
     }
+    // The viewer builds its slices from the first frame and keeps them, so
+    // stepping through thousands of frames does not read the groups again.
+    let frame_groups = context.sequences.get(&FRAME_GROUPS);
+    if let (0, Some(&frame_groups)) = (frame_index, frame_groups) {
+        let sequences = FrameSequences {
+            shared: context.sequences.get(&SHARED_GROUPS).copied(),
+            frames: frame_groups,
+            segments: context.sequences.get(&SEGMENTS).copied(),
+        };
+        if let Some(layout) = frame_layout(data, &sequences, encoding.little, frames as usize) {
+            fields.push(("frameLayout".to_string(), layout));
+        }
+    }
     fields.push(("rescaleSlope".to_string(), JsonValue::Num(slope)));
     fields.push(("rescaleIntercept".to_string(), JsonValue::Num(intercept)));
     // `windowCenter`/`windowWidth` are always present, even when absent from
@@ -1947,50 +1964,19 @@ fn decode_own_codec_frame(
         }
         #[cfg(feature = "codec-jpegls")]
         CompressedCodec::JpegLs | CompressedCodec::JpegLossless => {
-            let (samples, _, _) = if codec == CompressedCodec::JpegLs && info.samples == 1 {
-                jpegls::decode(&encoded, width, height)
-                    .map_err(|e| DecodeError::new(format!("DICOM JPEG-LS decode: {:?}", e)))?
-            } else if codec == CompressedCodec::JpegLs {
-                // Colour: planar (one scan per component), by line or by
-                // sample. The codec returns planes; frames are interleaved.
-                let pixels = (width as usize) * (height as usize);
-                let options = jpegls::DecodeImageOptions {
-                    max_decoded_bytes: pixels.saturating_mul(info.samples as usize) * 2,
-                };
-                let image = jpegls::decode_image_with_options(&encoded, &options)
-                    .map_err(|e| DecodeError::new(format!("DICOM JPEG-LS decode: {:?}", e)))?;
-                if image.width != width
-                    || image.height != height
-                    || u32::from(image.components) != info.samples
-                {
-                    return Err(DecodeError::new(format!(
-                        "DICOM JPEG-LS: codestream is {}x{}x{}, dataset says {width}x{height}x{}",
-                        image.width, image.height, image.components, info.samples
-                    )));
-                }
-                let components = usize::from(image.components);
-                let mut interleaved = vec![0u16; image.samples.len()];
-                for (c, plane) in image.samples.chunks_exact(pixels).enumerate() {
-                    for (i, value) in plane.iter().enumerate() {
-                        interleaved[i * components + c] = *value;
-                    }
-                }
-                (interleaved, width, height)
+            let image = if codec == CompressedCodec::JpegLs {
+                crate::formats::ljpeg::decode_jpegls(&encoded)
             } else {
-                // Colour frames are one interleaved scan; samples come back
-                // pixel-interleaved, as the other codecs return them.
-                let (samples, w, h, components) =
-                    jpegli::decode_interleaved(&encoded, width, height).map_err(|e| {
-                        DecodeError::new(format!("DICOM lossless JPEG decode: {:?}", e))
-                    })?;
-                if u32::from(components) != info.samples {
-                    return Err(DecodeError::new(format!(
-                        "DICOM lossless JPEG: codestream has {components} components, dataset says {}",
-                        info.samples
-                    )));
-                }
-                (samples, w, h)
-            };
+                crate::formats::ljpeg::decode_lossless(&encoded, false)
+            }
+            .map_err(|e| DecodeError::new(format!("DICOM {}", e.message())))?;
+            if (image.width, image.height, image.components) != (width, height, info.samples) {
+                return Err(DecodeError::new(format!(
+                    "DICOM: the codestream is {}x{}x{}, the dataset says {width}x{height}x{}",
+                    image.width, image.height, image.components, info.samples
+                )));
+            }
+            let samples = image.samples;
             if bytes_per_sample == 1 {
                 samples.iter().map(|v| *v as u8).collect()
             } else {
@@ -2327,6 +2313,8 @@ pub(super) fn inflate_deflated_dataset(data: &[u8]) -> Option<Vec<u8>> {
 pub(crate) struct DicomImage {
     pub(crate) image: ScientificParsed,
     pub(crate) padding: Option<(f32, f32)>,
+    /// The label numbers of a palette segmentation, one per pixel.
+    pub(crate) labels: Vec<f64>,
 }
 
 /// Decode one DICOM frame — native (uncompressed) or compressed (JPEG
@@ -2806,6 +2794,27 @@ pub(crate) fn decode_dicom_impl(data: &[u8], frame_index: u32) -> Result<DicomIm
             JsonValue::Num(palette.channels[0].len() as f64),
         ));
         let depth = palette.depth;
+        // In a segmentation the number is the data and the palette only its
+        // key, so the numbers go along for the readout and measurements.
+        let modality = context.tags.get(&0x0008_0060);
+        let modality = modality
+            .map(|el| ascii(context.data, el.offset, el.length as usize))
+            .unwrap_or_default();
+        let mut labels = Vec::new();
+        if trim_dicom_string(&modality) == "SEG" {
+            labels = output.iter().map(|&index| f64::from(index)).collect();
+            let little = context.encoding.little;
+            let names = context
+                .sequences
+                .get(&SEGMENTS)
+                .map(|&sequence| segment_names(context.data, sequence, little));
+            let mut names: Vec<_> = names.unwrap_or_default().into_iter().collect();
+            names.sort();
+            let names = names
+                .into_iter()
+                .map(|(number, name)| (number.to_string(), JsonValue::Str(name)));
+            fields.push(("labelNames".to_string(), JsonValue::Obj(names.collect())));
+        }
         let image = ScientificParsed {
             width: info.columns,
             height: info.rows,
@@ -2822,6 +2831,7 @@ pub(crate) fn decode_dicom_impl(data: &[u8], frame_index: u32) -> Result<DicomIm
         return Ok(DicomImage {
             image,
             padding: None,
+            labels,
         });
     }
     let metadata_json = to_json_string(&JsonValue::Obj(fields));
@@ -2842,6 +2852,7 @@ pub(crate) fn decode_dicom_impl(data: &[u8], frame_index: u32) -> Result<DicomIm
     Ok(DicomImage {
         image,
         padding: info.padding,
+        labels: Vec::new(),
     })
 }
 
@@ -3702,6 +3713,92 @@ mod tests {
         assert!(!spacing(&[region(0.05, 1, 2), region(0.04, 1, 2)]));
         assert!(!spacing(&[region(0.05, 3, 4)]));
         assert!(!spacing(&[region(0.05, 1, 1)]));
+    }
+
+    /// The frame layout of a file whose frames hold `content`, as JSON.
+    fn layout(content: &[Vec<u8>], extra: &[Vec<u8>]) -> Option<String> {
+        let frames: Vec<u8> = content.iter().flat_map(|c| item_of(c)).collect();
+        let count = format!("{:<4}", content.len());
+        let mut extra = extra.to_vec();
+        extra.push(el(0x0028_0008, "IS", count.as_bytes()));
+        extra.push(el(FRAME_GROUPS, "SQ", &frames));
+        let pixels = el(PIXEL_DATA, "OW", &vec![0; 8 * content.len()]);
+        let json = decode_dicom_impl(&grey_file(EXPLICIT, 2, &extra, &pixels), 0)
+            .unwrap()
+            .image
+            .metadata_json;
+        let start = json.find(r#""frameLayout":"#)? + 14;
+        let end = start + json[start..].find('}')? + 1;
+        Some(json[start..end].to_string())
+    }
+
+    fn position(z: f64) -> Vec<u8> {
+        let text = format!("{:<14}", format!("0\\0\\{z}"));
+        let position = el(0x0020_0032, "DS", text.as_bytes());
+        let axial = el(0x0020_0037, "DS", b"1\\0\\0\\0\\1\\0 ");
+        [
+            el(0x0020_9113, "SQ", &item_of(&position)),
+            el(0x0020_9116, "SQ", &item_of(&axial)),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn frames_are_ordered_by_position() {
+        let at = |positions: &[f64]| {
+            let content: Vec<_> = positions.iter().map(|&z| position(z)).collect();
+            layout(&content, &[])
+        };
+        assert_eq!(at(&[0.0, 2.0, 4.0, 6.0]), None);
+        assert_eq!(
+            at(&[6.0, 0.0, 4.0, 2.0]).unwrap(),
+            r#"{"groups":[""],"frames":[[0,3,0],[0,0,0],[0,2,0],[0,1,0]]}"#
+        );
+        // Without positions the stored order stays.
+        assert_eq!(layout(&[vec![], vec![], vec![]], &[]), None);
+    }
+
+    #[test]
+    fn repeated_slices_get_an_axis_of_what_differs() {
+        let weighted = |z: f64, b: f64| {
+            let value = el(0x0018_9087, "FD", &b.to_le_bytes());
+            let diffusion = el(0x0018_9117, "SQ", &item_of(&value));
+            [diffusion, position(z)].concat()
+        };
+        let content = [
+            weighted(0.0, 1000.0),
+            weighted(0.0, 0.0),
+            weighted(3.0, 1000.0),
+            weighted(3.0, 0.0),
+        ];
+        assert_eq!(
+            layout(&content, &[]).unwrap(),
+            r#"{"groups":[""],"frames":[[0,0,1],[0,0,0],[0,1,1],[0,1,0]],"repeat":"b-value","repeatValues":["0","1000"]}"#
+        );
+        let same = [position(0.0), position(0.0), position(3.0)];
+        assert_eq!(
+            layout(&same, &[]).unwrap(),
+            r#"{"groups":[""],"frames":[[0,0,0],[0,0,1],[0,1,0]],"repeat":"Repetition"}"#
+        );
+    }
+
+    #[test]
+    fn segments_are_groups_with_their_names() {
+        let segment = |number: u16, z: f64| {
+            let reference = el(0x0062_000b, "US", &number.to_le_bytes());
+            let identification = el(0x0062_000a, "SQ", &item_of(&reference));
+            [position(z), identification].concat()
+        };
+        let described = |number: u16, name: &str| {
+            let number = el(0x0062_0004, "US", &number.to_le_bytes());
+            item_of(&[number, el(0x0062_0005, "LO", name.as_bytes())].concat())
+        };
+        let names = [described(1, "Liver "), described(2, "Tumor ")].concat();
+        let content = [segment(2, 3.0), segment(1, 0.0), segment(1, 3.0)];
+        assert_eq!(
+            layout(&content, &[el(SEGMENTS, "SQ", &names)]).unwrap(),
+            r#"{"groups":["1: Liver","2: Tumor"],"frames":[[1,0,0],[0,0,0],[0,1,0]]}"#
+        );
     }
 
     #[test]

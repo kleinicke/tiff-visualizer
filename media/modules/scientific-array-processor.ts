@@ -2,6 +2,7 @@ import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } fr
 "use strict";
 
 import { PfmProcessor } from './pfm-processor.js';
+import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { DecoderVerdict, RangedFile } from './ranged-source.js';
 import { isSourceOffered } from './pushed-source.js';
@@ -10,6 +11,13 @@ import type { SettingsManager } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
 import type { ScientificDecodedImage } from './types.js';
 import type { TagEntry } from './tiff-tag-utils.js';
+
+/** The attributes a decoder reports with a plane: `[{ group, entries: [[name, value]] }]`. */
+function attributeTags(groups: unknown): TagEntry[] {
+	if (!Array.isArray(groups)) { return []; }
+	return groups.flatMap(({ group, entries }: { group: string, entries: [string, unknown][] }) =>
+		entries.map(([name, value]): TagEntry => ({ tag: null, name, group, value: Array.isArray(value) ? value.join(', ') : String(value) })));
+}
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
@@ -26,7 +34,7 @@ export interface ScientificArrayProcessorConfig {
 	 * `<ranged>-ranged` format: only the parts of the file a plane needs are
 	 * read. Falls back to reading the file whole when ranges are unavailable.
 	 */
-	ranged?: 'nd2' | 'lif' | 'fits';
+	ranged?: 'nd2' | 'lif' | 'fits' | 'netcdf';
 	formatLabel: string;
 	formatType: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl';
 	/**
@@ -92,12 +100,31 @@ export class ScientificArrayProcessor extends PfmProcessor {
           ...(typeof paddingMin === 'number' && paddingMin === paddingMax ? { nodataValue: paddingMin } : {}),
           // Every sample type is drawn through the float path; see _toImageDataFloat.
           display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax) } : undefined,
-          raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._lastRaw.exactData ?? this._lastRaw.data }, { isFloat: true, typeMax: this.numericDomain.typeMax, sourceNumericType: this.numericDomain.sourceNumericType }),
+          ...(this._labels ? { labels: imageRaster({ ...this._lastRaw!, data: this._labels, channels: 1 }, { isFloat: false, typeMax: 65535, sourceNumericType: 'uint16' }) } : {}),
+          raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._labels ? this._lastRaw.data : this._lastRaw.exactData ?? this._lastRaw.data }, { isFloat: true, typeMax: this.numericDomain.typeMax, sourceNumericType: this.numericDomain.sourceNumericType }),
           readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'float' };
   }
 
 	config: ScientificArrayProcessorConfig;
 	metadata: Record<string, any> = {};
+	/**
+	 * The label numbers of a palette segmentation (DICOM label map), which the
+	 * decoder hands over beside the colours it paints them with.
+	 */
+	get _labels(): Float64Array | undefined {
+		return this.metadata.labelNames ? this._lastRaw?.exactData : undefined;
+	}
+
+	getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
+		const labels = this._labels;
+		if (!labels || !this._lastRaw) { return super.getColorAtPixel(x, y, naturalWidth, naturalHeight); }
+		if (this._lastRaw.width !== naturalWidth || this._lastRaw.height !== naturalHeight) { return ''; }
+		const label = labels[y * naturalWidth + x];
+		if (label === undefined) { return ''; }
+		const name = this.metadata.labelNames[label];
+		return name ? `${label} (${name})` : String(label);
+	}
+
 	/** Source key the decode worker is believed to still hold, if any. */
 	_workerCachedSource = '';
 	numericDomain: ScientificDecodedImage['numericDomain'] = {
@@ -127,7 +154,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	metadataTags(onReady: () => void): { tags: TagEntry[], note?: string } {
 		const read = this.config.metadataTags;
 		const src = this._loadedSrc;
-		if (!read || !src) { return { tags: [] }; }
+		if (!read || !src) { return { tags: attributeTags(this.metadata.attributes) }; }
 		if (this._metadataTags?.src !== src) {
 			const entry: NonNullable<ScientificArrayProcessor['_metadataTags']> = { src };
 			this._metadataTags = entry;
@@ -197,7 +224,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (this._rangedTried !== src) {
 			this._rangedTried = src;
 			// A file the host already sends whole needs no reads of its own.
-			this._rangedFile = this.config.ranged !== 'fits' ? await RangedFile.open(src, signal)
+			this._rangedFile = this.config.ranged === 'nd2' || this.config.ranged === 'lif' ? await RangedFile.open(src, signal)
 				: isSourceOffered(src) ? null : await RangedFile.openDataset(src, signal);
 		}
 		const file = this._rangedFile;
@@ -238,6 +265,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (this.metadata.decodeWarning && this._warnedSrc !== this._loadedSrc) {
 			this.vscode.postMessage({ type: 'showMessage', level: 'warning', message: this.metadata.decodeWarning });
 		}
+		if (this._warnedSrc !== this._loadedSrc) { reportIncompleteImage(this.vscode, this.metadata.incomplete); }
 		this._warnedSrc = this._loadedSrc;
 
 		const canvas = document.createElement('canvas');
@@ -260,8 +288,14 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		return { canvas, imageData };
 	}
 
+	/** The metadata panel lists `metadata` itself; only the incomplete report is worded here. */
+	metadataFields(): Record<string, string> {
+		return extraMetadataFields({ incomplete: this.metadata.incomplete });
+	}
+
 	_postScientificFormatInfo(decoded: Pick<ScientificDecodedImage, 'width' | 'height' | 'channels'> & { metadata?: Record<string, any> }) {
-		const metadata = decoded.metadata || this.metadata;
+		// The attributes are only for the metadata panel.
+		const { attributes: _attributes, ...metadata } = decoded.metadata || this.metadata;
 		this.vscode.postMessage({
 			type: 'formatInfo',
 			value: {

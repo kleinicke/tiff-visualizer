@@ -25,8 +25,9 @@ the fix cannot live outside the crate.
 
 ## Changes from upstream
 
-Two in service of decoding from memory, one bounds check, and the alpha plane. Everything
-else, including the encoder, is untouched.
+Two in service of decoding from memory, the others fix decoding errors or keep
+damaged files from doing harm. Everything else, including the encoder, is
+untouched.
 
 1. **`src/api.rs` — decode from memory instead of a temp file.**
    `DecoderInput` gains a `Memory(Box<[u8]>)` variant; `Decoder::from_bytes`
@@ -60,13 +61,38 @@ else, including the encoder, is untouched.
    has one. The library API never set it, so every RGBA file decoded with an
    alpha of zero. `test/web/jpegxr-alpha-half.spec.ts` covers it.
 
-All four are worth sending upstream; with the first two the crate needs no
+5. **`src/api.rs` - alpha inside the colour codestream.** `decode_into` also asks
+   for alpha when the pixel format has it and the container has no separate
+   plane, as `JxrDecApp.c` does. Such files decoded with an alpha of zero.
+   `Decoder::alpha_decoded` tells whether the file held the channel at all.
+
+6. **`src/api.rs`, `src/jxrgluelib/jxrglue_jxr.rs` - the pixel format must fit the
+   codestream.** The buffer is measured by the container's pixel format, while
+   the decoder writes the channels and depth of the codestream through raw
+   pointers. `validate_codestream` refuses files in which they disagree, and the
+   alpha plane must have the size and depth of the image.
+
+7. **`src/image/decode/strdec.rs` - `icc_cmyk`.** The translation had an inverse
+   CMYK transform of its own in six places; it is now jxrlib's `_ICC_CMYK`.
+
+8. **`src/image/decode/strdec.rs` - rows decoded from data that exists.** The bit
+   reader goes on with its old buffer content at the end of the data. The
+   decoder now compares its position with the stream's size after every
+   macroblock row (`read_past_end`), and `Decoder::complete_rows` reports how
+   many image rows precede that point.
+
+9. **`src/jxrgluelib/jxrglue_jxr.rs` - one bit per pixel.** The buffer check
+   rounded a pixel up to a byte and refused every black-and-white file.
+
+`npm run test:jpegxr-formats` covers 5 to 9 with files written by jxrlib.
+
+All of them are worth sending upstream; with the first two the crate needs no
 filesystem at all for decoding.
 
 ## Re-syncing with upstream
 
 Copy `src/` and `LICENSE.md` over, keep this repo's `Cargo.toml` (the package
 is renamed to `jpegxr-wasm` and is `publish = false`, with the library still
-named `jpegxr`), then re-apply the four changes above. `npm run test:wasm`
+named `jpegxr`), then re-apply the changes above. `npm run test:wasm`
 covers the result: `jxr_*.tif` in `test-samples/` decode through this crate,
 and the fixtures' pixels are checked against jxrlib's own output.

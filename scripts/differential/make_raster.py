@@ -32,8 +32,26 @@ def make(c):
         data = samples(dt, H, W, n)
         netpbm(f'P7-{n}ch-{dt}.pam', data, int(np.iinfo(dt).max), magicnumber='P7', tupltype=tuple_type, expected=data)
 
-    for n, order in itertools.product([1, 3], '<>'):
-        name = f'{n}ch-{"le" if order == "<" else "be"}.pfm'
+    for dt in ('u1', 'u2'):
+        name = f'P7-cmyk-{dt}.pam'
+        with c.variant(name):
+            ink = samples(dt, H, W, 4)
+            full = int(np.iinfo(dt).max)
+            c.path(name).write_bytes(f'P7\nWIDTH {W}\nHEIGHT {H}\nDEPTH 4\nMAXVAL {full}\nTUPLTYPE CMYK\nENDHDR\n'.encode()
+                                     + ink.astype(np.dtype(dt).newbyteorder('>')).tobytes())
+            light = full - ink.astype('i8')
+            c.add(name, ((light[..., :3] * light[..., 3:] + full // 2) // full).astype(dt), decoder='ppm')
+
+    for n, order, half in itertools.product([1, 3, 4], '<>', [False, True]):
+        name = f'{n}ch-{"half-" if half else ""}{"le" if order == "<" else "be"}.pfm'
+        if n == 4 or half:
+            with c.variant(name):
+                data = samples('f2' if half else 'f4', H, W, n)
+                magic = {1: 'Pf', 3: 'PF', 4: 'PF4'}[n].replace('F', 'H' if half else 'F').replace('f', 'h' if half else 'f')
+                c.path(name).write_bytes(f'{magic}\n{W} {H}\n{"-1.0" if order == "<" else "1.0"}\n'.encode()
+                                         + data[::-1].astype(order + ('f2' if half else 'f4')).tobytes())
+                c.add(name, data.astype('f4'), decoder='pfm')
+            continue
         with c.variant(name):
             data = samples('f4', H, W, n)
             # Rows run from the bottom up.
@@ -71,6 +89,15 @@ def make(c):
             if bpc == 1:
                 assert np.array_equal(np.asarray(Image.open(c.path(name))).reshape(data.shape), data)
             c.add(name, data, decoder='sgi')
+
+    # Run-length rows without the closing zero, as FFmpeg writes them.
+    with c.variant('rle-unterminated.sgi'):
+        data = samples('u1', H, W, 1).reshape(H, W)
+        rows = [b''.join(bytes([128 | len(part)]) + part for part in (row[i:i + 100].tobytes() for i in range(0, W, 100))) for row in data[::-1]]
+        starts = 512 + 8 * H + np.cumsum([0] + [len(row) for row in rows[:-1]])
+        head = struct.pack('>HBBHHHHii', 474, 1, 1, 2, W, H, 1, 0, 255).ljust(512, b'\0')
+        c.path('rle-unterminated.sgi').write_bytes(head + starts.astype('>u4').tobytes() + np.array([len(row) for row in rows], '>u4').tobytes() + b''.join(rows))
+        c.add('rle-unterminated.sgi', data, decoder='sgi')
 
     # PNG: every colour type and depth, each row with another filter, plain and interlaced.
     for (kind, n), depth, interlace in itertools.product({0: 1, 2: 3, 4: 2, 6: 4}.items(), [1, 2, 4, 8, 16], [0, 1]):

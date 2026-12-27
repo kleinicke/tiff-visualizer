@@ -98,7 +98,7 @@ export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null 
 	if (ascii(bytes, 0, 10) === '#?RADIANCE' || ascii(bytes, 0, 6) === '#?RGBE') {
 		return detected('hdr', 'hdr', 'Radiance HDR');
 	}
-	if ((ascii(bytes, 0, 2) === 'PF' || ascii(bytes, 0, 2) === 'Pf') && /\s/.test(ascii(bytes, 2, 1))) {
+	if (/^P(?:[FH]4?|[fh])\s/.test(ascii(bytes, 0, 4))) {
 		return detected('pfm', 'pfm', 'PFM');
 	}
 	if (bytes[0] === 0x50 && bytes[1] >= 0x31 && bytes[1] <= 0x37 && /\s/.test(ascii(bytes, 2, 1))) {
@@ -135,7 +135,8 @@ export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null 
 	if (ascii(bytes, 0, 3) === 'CDF' && [1, 2, 5].includes(bytes[3])) {
 		return detected('netcdf', 'nc', 'NetCDF');
 	}
-	if (has(bytes, 0, [0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a])) {
+	// HDF5, which NetCDF-4 is; a user block (MATLAB 7.3) moves the signature.
+	if ([0, 512, 1024, 2048].some(at => has(bytes, at, [0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a]))) {
 		return detected('nc4', 'nc4', 'HDF5 / NetCDF-4');
 	}
 	if (ascii(bytes, 344, 4) === 'n+1\0' || ascii(bytes, 4, 8) === 'n+2\0\r\n\x1a\n') {
@@ -211,9 +212,9 @@ export async function probeRemoteImage(url: string, signal?: AbortSignal): Promi
 }
 
 const FORMAT_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
-	tiff: ['tif', 'tiff', 'tf2', 'tf8', 'btf', 'geotiff'], png: ['png', 'apng'], jpg: ['jpg', 'jpeg'],
-	exr: ['exr'], npy: ['npy'], npz: ['npz'], hdr: ['hdr'], pfm: ['pfm'],
-	ppm: ['ppm'], pgm: ['pgm'], pbm: ['pbm'], pam: ['pam'], bmp: ['bmp', 'dib'], ico: ['ico', 'cur'],
+	tiff: ['tif', 'tiff', 'tf2', 'tf8', 'btf', 'geotiff'], png: ['png', 'apng'], jpg: ['jpg', 'jpeg', 'jpe', 'jfif', 'jif', 'jps', 'mpo', 'thm', 'jls'],
+	exr: ['exr'], npy: ['npy'], npz: ['npz'], hdr: ['hdr'], pfm: ['pfm', 'phm', 'pf4'],
+	ppm: ['ppm', 'pnm'], pgm: ['pgm', 'pnm'], pbm: ['pbm', 'pnm'], pam: ['pam', 'pnm'], bmp: ['bmp', 'dib'], ico: ['ico', 'cur'],
 	webp: ['webp'], avif: ['avif'], heic: ['heic', 'heif', 'hif'], jxl: ['jxl'], jxr: ['jxr', 'wdp', 'hdp'],
 	nii: ['nii'], nc4: ['nc', 'nc4', 'cdf'],
 	jp2: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc', 'jph', 'jhc'], fits: ['fits', 'fit', 'fts', 'fz', 'ftz', 'fits.gz', 'fit.gz', 'fts.gz'],

@@ -19,9 +19,9 @@ import { ColorPickerModeStatusBarEntry } from './colorPickerModeStatusBarEntry';
 import { MessageRouter } from './messageHandlers';
 import type { IImagePreviewManager, LayerExportFormat, LayerExportOption, LayerExportResult } from './types';
 import type { ImageFormatType, ImageSettings } from './appStateManager';
-import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfPage, withPlaneSources, type DatasetManifest, type DatasetPlane } from '../../shared/dataset';
+import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfFrame, positionOfPage, withPlaneSources, type DatasetManifest, type DatasetPlane } from '../../shared/dataset';
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
-import { isNpyStack, NPY_RANGE_MIN_BYTES } from '../../media/modules/npy-header';
+import { isNpyStack } from '../../media/modules/npy-header';
 import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, readsInRanges } from '../../media/modules/ranged-datasets';
 import { processorModulesFor, resolveFormat, type DecoderKind } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
@@ -54,7 +54,7 @@ const READ_WHOLE_KINDS: ReadonlySet<DecoderKind> = new Set<DecoderKind>([
 
 function nativeFormatForPath(path: string): ImageFormatType | undefined {
 	if (/\.a?png$/i.test(path)) { return 'png'; }
-	if (/\.jpe?g$/i.test(path)) { return 'jpg'; }
+	if (/\.(?:jpe?g|jpe|jfif|jif|jps|mpo|thm|jls)$/i.test(path)) { return 'jpg'; }
 	if (/\.webp$/i.test(path)) { return 'webp'; }
 	if (/\.avif$/i.test(path)) { return 'avif'; }
 	if (/\.(?:bmp|dib)$/i.test(path)) { return 'bmp'; }
@@ -733,18 +733,20 @@ export class ImagePreview extends MediaPreview {
 	}
 
 	/** Promote a directly opened multi-frame DICOM object to the shared dataset UI. */
-	public registerDicomFrames(frameCount: number, frameLabelsValue?: unknown): void {
+	public registerDicomFrames(frameCount: number, frameLabels?: unknown, frameLayout?: unknown): void {
 		if (this._datasetManifest) { return; }
 		const resource = this.getCurrentImage();
-		const series = dicomFrameSeries(resource.toString(), frameCount, frameLabelsValue);
+		const series = dicomFrameSeries(resource.toString(), frameCount, frameLabels, frameLayout);
 		if (!series) { return; }
+		// The file opened on its first stored frame, which may be any slice.
+		const { seriesIndex, coordinates } = positionOfFrame(series, 0);
 		this.setDatasetManifest({
 			id: `dicom-frames-${resource.toString()}`,
 			kind: 'dicom',
 			label: Utils.basename(resource),
 			series,
-			initialSeriesIndex: 0,
-			initialCoordinates: { frame: 0 },
+			initialSeriesIndex: seriesIndex,
+			initialCoordinates: coordinates,
 		});
 	}
 
@@ -1314,6 +1316,7 @@ export class ImagePreview extends MediaPreview {
 			? this.resource.toString()
 			: undefined;
 		const isPfm = kind === 'pfm';
+		const isNetpbm = /\.(?:ppm|pbm|pnm|pam)$/.test(lower);
 		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower);
 		const isExr = kind === 'exr';
 		const isHdr = kind === 'hdr';
@@ -1402,7 +1405,6 @@ export class ImagePreview extends MediaPreview {
 		).join('\n\t');
 		const geotiffUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'geotiff.min.js'));
 		const pakoUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'pako.min.js'));
-		const parseExrUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'parse-exr.js'));
 		const layeredPreviewFallbackUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'layeredPreviewFallback.bundle.js'));
 		const layerDocumentWriterUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'layerDocumentWriter.bundle.js'));
 		const imagejRoiUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'imagejRoi.bundle.js'));
@@ -1429,7 +1431,6 @@ export class ImagePreview extends MediaPreview {
 			codecWasm: codecWasmUri.toString(),
 			geotiff: geotiffUri.toString(),
 			pako: pakoUri.toString(),
-			parseExr: parseExrUri.toString(),
 			layeredPreviewFallback: layeredPreviewFallbackUri.toString(),
 			layerDocumentWriter: layerDocumentWriterUri.toString(),
 			imagejRoi: imagejRoiUri.toString(),
@@ -1437,14 +1438,15 @@ export class ImagePreview extends MediaPreview {
 		};
 		// An NPZ is usually one stored array, which the fast raw worker views in
 		// place; the page starts the Rust worker for other archives.
-		const warmFastRawDecoder = lower.endsWith('.tga') || lower.endsWith('.ppm') || isPfm || lower.endsWith('.npy') || lower.endsWith('.npz');
-		const warmGeneralDecoder = isTiff || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower) || isExr || isHdr || isScientificArray;
+		const warmFastRawDecoder = lower.endsWith('.tga') || /\.p[pna]m$/.test(lower) || /\.pf[m4]$/.test(lower) || lower.endsWith('.npy') || lower.endsWith('.npz');
+		// Bitmaps and half floats have no in-place view.
+		const warmGeneralDecoder = isTiff || /\.(?:pbm|phm)$/.test(lower) || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower) || isExr || isHdr || isScientificArray;
 		const warmDecoderUri = isLayeredDocument ? layeredDecodeWorkerUri : warmFastRawDecoder ? fastRawWorkerUri : warmGeneralDecoder ? decodeWorkerUri : null;
 		const warmDecoderBundleName = !warmDecoderUri ? null : isLayeredDocument ? 'layeredDecodeWorker.bundle.js'
 			: warmFastRawDecoder ? 'fastRawWorker.bundle.js' : 'decodeWorker.bundle.js';
 		const speculativeDecodeFormat = isTiff ? 'tiff'
 			: lower.endsWith('.tga') ? 'tga'
-			: lower.endsWith('.ppm') ? 'ppm'
+			: isNetpbm ? 'ppm'
 			: isPfm ? 'pfm'
 				: lower.endsWith('.npy') || lower.endsWith('.npz') ? 'npy'
 					: isHdr ? 'hdr'
@@ -2046,10 +2048,10 @@ export class ImagePreview extends MediaPreview {
 
 	/** Whether the page reads this file in ranges, one plane at a time, so the host must not push it whole. */
 	private async opensInRanges(resource: vscode.Uri, size: number): Promise<boolean> {
-		if (size >= DATASET_RANGE_MIN_BYTES && /\.(?:fits|fit|fts|fz)$/i.test(resource.path)) {
+		if (size >= DATASET_RANGE_MIN_BYTES && /\.(?:fits|fit|fts|fz|nc|nc4|cdf)$/i.test(resource.path)) {
 			return readsInRanges(await readLocalPrefix(resource, DATASET_PROBE_BYTES), size);
 		}
-		if (size < NPY_RANGE_MIN_BYTES || !/\.npy$/i.test(resource.path)) { return false; }
+		if (!/\.npy$/i.test(resource.path)) { return false; }
 		return isNpyStack(await readLocalPrefix(resource, 4096), size);
 	}
 

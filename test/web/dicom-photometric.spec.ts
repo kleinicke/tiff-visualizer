@@ -16,7 +16,7 @@ const uid = (value: string) => Buffer.from(value.length % 2 ? `${value}\0` : val
 const us = (value: number) => { const b = Buffer.alloc(2); b.writeUInt16LE(value); return b; };
 
 /** A 16-bit DICOM whose left half stores `left` and right half `right`. */
-function halvesDicom(photometric: string, left: number, right: number, extra: Buffer[] = []): Buffer {
+function halvesDicom(photometric: string, left: number, right: number, extra: Buffer[] = [], modality = 'OT'): Buffer {
   const pixels = Buffer.alloc(SIZE * SIZE * 2);
   for (let y = 0; y < SIZE; y++) {
     for (let x = 0; x < SIZE; x++) { pixels.writeUInt16LE(x < SIZE / 2 ? left : right, (y * SIZE + x) * 2); }
@@ -30,6 +30,7 @@ function halvesDicom(photometric: string, left: number, right: number, extra: Bu
   return Buffer.concat([
     Buffer.alloc(128), Buffer.from('DICM', 'latin1'),
     element(0x0002, 0x0000, 'UL', groupLength), meta,
+    element(0x0008, 0x0060, 'CS', text(modality)),
     element(0x0028, 0x0002, 'US', us(1)),
     element(0x0028, 0x0004, 'CS', text(photometric)),
     element(0x0028, 0x0010, 'US', us(SIZE)),
@@ -121,4 +122,28 @@ test('leaves padding out of the range and shows the unit', async ({ page }) => {
   await expect(page.locator('#web-status-size')).toContainText('976 HU');
   await hover(page, canvas, 0.25);
   await expect(page.locator('#web-status-size')).toContainText('-1024 HU');
+});
+
+test('reads label numbers and names in a palette segmentation', async ({ page }) => {
+  const descriptor = Buffer.concat([us(3), us(0), us(16)]);
+  const table = (...entries: number[]) => Buffer.concat(entries.map(us));
+  const segment = Buffer.concat([element(0x0062, 0x0004, 'US', us(2)), element(0x0062, 0x0005, 'LO', text('Tumor'))]);
+  const item = Buffer.concat([Buffer.from([0xfe, 0xff, 0x00, 0xe0, segment.length, 0, 0, 0]), segment]);
+  const canvas = await open(page, halvesDicom('PALETTE COLOR', 1, 2, [
+    element(0x0028, 0x1101, 'US', descriptor),
+    element(0x0028, 0x1102, 'US', descriptor),
+    element(0x0028, 0x1103, 'US', descriptor),
+    element(0x0028, 0x1201, 'OW', table(0, 65535, 0)),
+    element(0x0028, 0x1202, 'OW', table(0, 0, 0)),
+    element(0x0028, 0x1203, 'OW', table(0, 0, 65535)),
+    element(0x0062, 0x0002, 'SQ', item),
+  ], 'SEG'));
+  // The palette still paints the labels.
+  await expect.poll(async () => JSON.stringify(await painted(canvas)))
+    .toBe(JSON.stringify([[255, 0, 0, 255], [0, 0, 255, 255]]));
+  const status = page.locator('#web-status-size');
+  await hover(page, canvas, 0.75);
+  await expect(status).toContainText('2 (Tumor)');
+  await hover(page, canvas, 0.25);
+  await expect(status).toHaveText(/(^|\s)1$/);
 });

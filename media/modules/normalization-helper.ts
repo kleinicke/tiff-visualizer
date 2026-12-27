@@ -474,7 +474,7 @@ export class ImageStatsCalculator {
      * when the panel is opened, using the same first-3-channels scan
      * convention as calculateFloatStats/calculateIntegerStats above.
      */
-    static calculateExtendedStats(data: ArrayLike<number>, width: number, height: number, channels: number): { min: number, max: number, mean: number, std: number, validCount: number, nonFiniteCount: number, totalCount: number } {
+    static calculateExtendedStats(data: ArrayLike<number>, width: number, height: number, channels: number, rgbeScales?: Float32Array): { min: number, max: number, mean: number, std: number, validCount: number, nonFiniteCount: number, totalCount: number } {
         let minVal = Infinity;
         let maxVal = -Infinity;
         let sum = 0;
@@ -485,10 +485,13 @@ export class ImageStatsCalculator {
         const len = width * height;
         // channels === 2 is gray+alpha: scan only the gray sample (channel 0).
         const scanChannels = (channels === 1 || channels === 2) ? 1 : Math.min(channels, 3);
+        // Packed RGBE holds three mantissas and their shared exponent per pixel.
+        const stride = rgbeScales ? 4 : channels;
         for (let i = 0; i < len; i++) {
-            const base = i * channels;
+            const base = i * stride;
+            const scale = rgbeScales ? rgbeScales[data[base + 3]] : 1;
             for (let c = 0; c < scanChannels; c++) {
-                const val = data[base + c];
+                const val = data[base + c] * scale;
                 if (Number.isFinite(val)) {
                     if (val < minVal) minVal = val;
                     if (val > maxVal) maxVal = val;

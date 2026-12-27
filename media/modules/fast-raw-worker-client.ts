@@ -24,7 +24,7 @@ export class FastRawWorkerClient implements DecodeWorkerLike {
 		this.statsSource = uri;
 		this.statsModes = modes;
 		if (!this.module && size && size >= 16 * 1024 * 1024 &&
-			(/\.ppm$/i.test(name) || modes?.float || modes?.uint)) {
+			(/\.p[pna]m$/i.test(name) || modes?.float || modes?.uint)) {
 			void sharedTiffModule().then(module => { this.module = module; });
 		}
 	}
@@ -108,6 +108,10 @@ export class FastRawWorkerClient implements DecodeWorkerLike {
 		// the fast path views in place instead of copying it into a WASM heap.
 		if (options.numpyDataset && this.fallback && (options.niftiDataset || !buffer.byteLength
 			|| (new Uint8Array(buffer)[0] === 0x50 && !storedNpzMember(buffer)))) {
+			return this.fallback.start().then(() => this.fallback!.decode(format, buffer, options));
+		}
+		// Text and bitmap NetPBM never take the fast path; skip starting a second worker for it.
+		if (format === 'ppm' && this.fallback && buffer.byteLength > 1 && !(new Uint8Array(buffer)[1] >= 0x35)) {
 			return this.fallback.start().then(() => this.fallback!.decode(format, buffer, options));
 		}
 		if (!this.ready || !this.worker) {
