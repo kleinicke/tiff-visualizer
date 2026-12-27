@@ -17,7 +17,7 @@ import { takeTiffExactSamples, type TiffExactSamples } from './tiff-format-utils
 import initTiffWasm, {
 	heic_plan, decode_czi_fast, decode_dicom_fast, dicom_tags, dicom_tag_value, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, SdtViews, label_components_fast, fill_mask_holes_fast, distance_transform_fast, gaussian_blur_fast, subtract_background_fast, decode_fits_plane, gunzip, decode_netcdf_fast, decode_npy_display_fast, decode_numpy_selected, VolumeDataset,
     decode_sgi_fast, decode_pfm_display_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_page,
-    demosaic, extract_exif_tags, jpeg_damage_note, tiff_page_count, tiff_page_directory,
+    demosaic, extract_exif_tags, jpeg_damage_note, decode_jpeg_samples, tiff_page_count, tiff_page_directory,
     decode_png_low, decode_tiff_region, tiff_region_decode_available, decode_tiff_preview, tiff_preview_reduction,
     remote_tiff_header, remote_tiff_ifd, remote_tiff_index_values, remote_tiff_page_directory, remote_tiff_page_head, remote_tiff_metadata_file,
     compute_image_stats_f32, compute_image_stats_u8, compute_image_stats_u16, scalar_range_f32,
@@ -66,7 +66,7 @@ async function initWasm(): Promise<any> {
             // than initializing a second copy.
             wasmModule = {
                 heic_plan,
-                decode_tiff, decode_tiff_page, tiff_page_count, tiff_page_directory, extract_exif_tags, jpeg_damage_note, demosaic,
+                decode_tiff, decode_tiff_page, tiff_page_count, tiff_page_directory, extract_exif_tags, jpeg_damage_note, decode_jpeg_samples, demosaic,
                 // Rectangle reads: the cost of a view follows the window, not the file.
                 decode_png_low, decode_tiff_region, tiff_region_decode_available, decode_tiff_preview, tiff_preview_reduction,
     remote_tiff_header, remote_tiff_ifd, remote_tiff_index_values, remote_tiff_page_directory, remote_tiff_page_head, remote_tiff_metadata_file,

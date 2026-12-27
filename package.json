@@ -775,7 +775,7 @@
     "test:touch-pinch": "node test/touch-pinch-test.cjs",
     "test:scroll-zoom": "node test/scroll-zoom-test.cjs",
     "test:fit-scale": "node test/fit-scale-test.cjs",
-    "test:control-behavior": "node test/control-behavior-test.js && node test/channel-controls-test.js && node test/navigation-shortcuts-test.mjs",
+    "test:control-behavior": "node test/control-behavior-test.js && node test/channel-controls-test.js && node test/navigation-shortcuts-test.mjs && node test/axis-playback-test.mjs",
     "test:wasm": "node test/wasm-tiff-decode-test.js",
     "test:tiff-detail-workers": "node test/tiff-detail-workers-test.js",
     "test:strip-pool-planes": "node test/strip-pool-planes-test.js",

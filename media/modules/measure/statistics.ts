@@ -13,6 +13,7 @@ import {
 	rasterizeRoi,
 	roiOutline,
 } from './geometry.js';
+import { EXACT_MAX_PIXELS, roiReach, scaleRoi } from './reduced.js';
 import {
 	channelSamples,
 	isAreaKind,
@@ -381,6 +382,13 @@ export function sampleLineProfile(
 	const points = roi.points || [];
 	const n = Math.floor(points.length / 2);
 	if (n < 2) { return { distance: new Float64Array(0), value: new Float64Array(0) }; }
+	if (source.fullSize) {
+		const { width, height } = source.fullSize;
+		const line = scaleRoi(roi, source.width / width, source.height / height) as LineRoi;
+		const profile = sampleLineProfile({ ...source, fullSize: undefined }, line, channel);
+		const toImage = polylineLength(points) / (polylineLength(line.points) || 1);
+		return { ...profile, distance: profile.distance.map(distance => distance * toImage) };
+	}
 
 	const lineWidth = Math.max(1, Math.round(roi.lineWidth || 1));
 	const totalLength = polylineLength(points);
@@ -540,6 +548,7 @@ export function measureRoi(
 	/** Shared across the channels of one ROI so its geometry is computed once. */
 	shared?: { shape?: { region: RoiMask; geometry: Partial<MeasurementRow> } },
 ): MeasurementRow {
+	if (source.fullSize) { return measureReduced(roi, source, source.fullSize, calibration, channel); }
 	const pixelWidth = calibration.pixelWidth || 1;
 	const pixelHeight = calibration.pixelHeight || 1;
 
@@ -649,6 +658,56 @@ export function measureRoi(
 
 	return row;
 }
+
+/** Measure an ROI of an image of which only a smaller level is decoded; see `reduced.ts`. */
+function measureReduced(
+	roi: Roi, level: MeasurementSource, full: { width: number; height: number }, calibration: Calibration, channel: number,
+): MeasurementRow {
+	const pixelWidth = calibration.pixelWidth || 1;
+	const pixelHeight = calibration.pixelHeight || 1;
+	const sx = level.width / full.width, sy = level.height / full.height;
+	const plain: MeasurementSource = { ...level, fullSize: undefined };
+	const scaled = scaleRoi(roi, sx, sy);
+	const row = measureRoi(scaled, plain, { ...calibration, pixelWidth: pixelWidth / sx, pixelHeight: pixelHeight / sy }, channel);
+	row.roiKind = roi.kind;
+	const stored = (samples: number | undefined) => Math.round((samples ?? 0) / (sx * sy));
+	if (roi.kind === 'point') {
+		const count = row.pixelCount ?? 0;
+		const mean = (axis: number) => roi.points.reduce((sum, value, i) => i % 2 === axis && i < count * 2 ? sum + Math.round(value) : sum, 0) / count;
+		if (count) {
+			row.centroidX = (mean(0) + 0.5) * pixelWidth;
+			row.centroidY = (mean(1) + 0.5) * pixelHeight;
+		}
+	} else if (isLineKind(roi.kind)) {
+		row.pixelCount = Math.round(polylineLength((roi as LineRoi).points || [])) + 1;
+		row.rawIntegratedDensity = (row.mean ?? NaN) * row.pixelCount;
+	} else {
+		const reach = roiReach(roi, full);
+		if (!reach || reach.width * reach.height <= EXACT_MAX_PIXELS) {
+			Object.assign(row, measureAreaGeometry(roi, { ...plain, ...full }, pixelWidth, pixelHeight).geometry);
+		} else {
+			row.pixelCount = stored(row.pixelCount);
+		}
+		if (row.mean === undefined && row.pixelCount && reach) {
+			// Smaller than one pixel of the level: the one that covers it.
+			const x = Math.floor((reach.x + reach.width / 2) * sx), y = Math.floor((reach.y + reach.height / 2) * sy);
+			row.mean = row.min = row.max = row.median = row.mode = measuredSampleAt(plain, x, y, channel);
+			row.stdDev = 0;
+		}
+		row.nonFiniteCount = stored(row.nonFiniteCount);
+		row.integratedDensity = (row.area ?? NaN) * (row.mean ?? NaN);
+		row.rawIntegratedDensity = (row.mean ?? NaN) * (row.pixelCount ?? NaN);
+	}
+	row.intensityReduction = Math.round(1 / Math.sqrt(sx * sy));
+	if (!channelSamples(plain, channel).array?.length) {
+		// Nothing decoded yet: the image is shown block by block.
+		for (const key of INTENSITY_KEYS) { delete row[key]; }
+	}
+	return row;
+}
+
+const INTENSITY_KEYS: (keyof MeasurementRow)[] = ['mean', 'stdDev', 'min', 'max', 'median', 'mode', 'skewness', 'kurtosis',
+	'integratedDensity', 'rawIntegratedDensity', 'nonFiniteCount', 'centerOfMassX', 'centerOfMassY'];
 
 /** Measure every ROI against every requested channel. */
 export function measureAll(

@@ -5,9 +5,11 @@ import { NormalizationHelper, ImageRenderer, packRgb24, ImageStatsCalculator } f
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { WebGL2FloatRenderer, noteCanvas2d } from './webgl2-float-renderer.js';
 import { PerfTrace } from './perf-trace.js';
+import { applyDisplayTransform, displayTransform, type DisplayTransform } from './icc-display.js';
+import { jpegTags, readJpegIccProfile } from './jpeg-info.js';
 import { findJpegExifBlob, parsePngChunks, TagEntry } from './tiff-tag-utils.js';
 import { DeferredRenderOptions } from './types.js';
-import { decodeCodedJpegWithWasm, decodePng16Into, decodePng8Into, decodePngSamples } from './wasm-decoders.js';
+import { decodeCodedJpegWithWasm, decodeJpegSamplesWithWasm, decodePng16Into, decodePng8Into, decodePngSamples } from './wasm-decoders.js';
 import { exifOrientation, orientSamples } from './exif-orientation.js';
 import { decodeStraightAlpha } from './straight-alpha-decode.js';
 import { JPEG_HEAD_BYTES, jpegProcess, readResourceHead, type JpegProcess } from './jpeg-process.js';
@@ -30,6 +32,8 @@ interface RawImageData {
     precision?: number;
     /** How a JPEG the browser cannot draw is coded, for the Metadata panel. */
     coding?: string;
+    /** Turns rendered samples into sRGB when a colour profile says they are something else. */
+    display?: DisplayTransform;
     /** Original ImageData from getImageData for zero-copy fast path */
     originalImageData?: ImageData;
 }
@@ -57,6 +61,10 @@ interface LazyNativeReadback {
     format: string;
     /** The worker readback (jpeg-readback.ts) while it runs; it fills `raw`. */
     prefetch?: Promise<void>;
+    /** Set for a file whose colour profile the browser applies: `raw` then waits for the stored samples. */
+    display?: DisplayTransform;
+    /** Ends `prefetch` when the stored samples have arrived or cannot. */
+    settle?: () => void;
 }
 
 /**
@@ -71,6 +79,13 @@ function greySamples(rgba: Uint8ClampedArray): Uint8Array | null {
         grey[i] = value;
     }
     return grey;
+}
+
+/** Set when the browser converts this JPEG's colours; CMYK stays its business. */
+function jpegDisplay(bytes: Uint8Array, components: number | undefined): DisplayTransform | undefined {
+    if (components !== 1 && components !== 3) return undefined;
+    const profile = readJpegIccProfile(bytes);
+    return (profile && displayTransform(profile, components)) ?? undefined;
 }
 
 function rawFromReadback(lazy: LazyNativeReadback, originalImageData: ImageData): RawImageData {
@@ -91,7 +106,9 @@ function nativePixels(lazy: LazyNativeReadback): RawImageData {
     const { ctx, image, width, height } = lazy;
     const startedAt = performance.now();
     ctx.drawImage(image, 0, 0);
-    const raw = lazy.raw = rawFromReadback(lazy, ctx.getImageData(0, 0, width, height));
+    const raw = rawFromReadback(lazy, ctx.getImageData(0, 0, width, height));
+    // While the stored samples are on their way, converted ones only stand in.
+    if (!lazy.settle) lazy.raw = raw;
     PerfTrace.detail('native-readback-main', performance.now() - startedAt);
     return raw;
 }
@@ -128,7 +145,7 @@ export class PngProcessor {
       const lazy = this._lazyNativeReadback;
       return {
           stats: this._cachedStats,
-          sampleHistogram: () => lazy?.format === 'JPEG' ? this.getLazyNativeHistogramImageData(1_000_000) : null,
+          sampleHistogram: () => lazy?.format === 'JPEG' && !(lazy.display && lazy.raw) ? this.getLazyNativeHistogramImageData(1_000_000) : null,
           // Mouse movement needs just one pixel. Analysis, layers and the
           // PNG histogram still receive the complete original raster.
           get raster() {
@@ -175,6 +192,8 @@ export class PngProcessor {
     _lastAllTags: TagEntry[];
     /** Set by imagePreview.js; called when an async embedded-metadata fetch (JPEG Exif) resolves after the image is already displayed */
     onMetadataTagsReady: (() => void) | null;
+    /** Called when the stored samples replace the browser's colour-converted ones. */
+    onStoredSamplesReady: (() => void) | null;
 
     constructor(settingsManager: any, vscode: any) {
         this.settingsManager = settingsManager;
@@ -193,6 +212,7 @@ export class PngProcessor {
         this.codecWorker = null;
         this._lastAllTags = [];
         this.onMetadataTagsReady = null;
+        this.onStoredSamplesReady = null;
     }
 
     /**
@@ -226,7 +246,7 @@ export class PngProcessor {
                 // Give the visible native decode first access to the resource.
                 // Starting an independent full-file Exif fetch first made the two
                 // reads contend and delayed first paint for large JPEGs.
-                const result = await this._processWithNativeAPI(src, { isJpeg: true, encodedChannels: process.components === 1 ? 1 : 3 });
+                const result = await this._processWithNativeAPI(src, { isJpeg: true, encodedChannels: process.components === 1 ? 1 : 3, display: jpegDisplay(encoded ? new Uint8Array(encoded) : head, process.components) });
                 if (!loadSignal?.aborted) { this._scheduleJpegExifTags(src, loadSignal); }
                 return result;
             }
@@ -254,8 +274,9 @@ export class PngProcessor {
                 }
                 void this._reportCutJpeg(bytes, loadSignal);
                 const exif = findJpegExifBlob(bytes);
-                if (exif) this._scheduleEmbeddedExifTags(exif.slice(), loadSignal, false);
-                return this._processWithNativeAPI(src, { isJpeg: true, encodedBytes: arrayBuffer, encodedChannels: process.components === 1 ? 1 : 3 });
+                this._lastAllTags = jpegTags(bytes);
+                if (exif) this._scheduleEmbeddedExifTags(exif.slice(), loadSignal, true);
+                return this._processWithNativeAPI(src, { isJpeg: true, encodedBytes: arrayBuffer, encodedChannels: process.components === 1 ? 1 : 3, display: jpegDisplay(bytes, process.components) });
             }
             const { exifBlob, textEntries, hasTransparency, animated, colorManaged } = await parsePngChunks(bytes);
             loadSignal?.throwIfAborted();
@@ -388,6 +409,7 @@ export class PngProcessor {
         loadSignal?.throwIfAborted();
         // The worker takes the bytes over; keep the small Exif block.
         const exif = findJpegExifBlob(new Uint8Array(arrayBuffer))?.slice();
+        this._lastAllTags = jpegTags(new Uint8Array(arrayBuffer));
         await this.codecWorker?.start();
         if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
         const decoded = await DecodeWorkerClient.decodeWithFallback(
@@ -411,7 +433,7 @@ export class PngProcessor {
             // No JPEG process has opacity: further components are plain samples.
             maxValue: typeMax, isRgbaFormat: false, hasAlpha: false,
         };
-        if (exif) { this._scheduleEmbeddedExifTags(exif, loadSignal, false); }
+        if (exif) { this._scheduleEmbeddedExifTags(exif, loadSignal, true); }
         if (metadata.decodeWarning) {
             this.vscode.postMessage({ type: 'showMessage', level: 'warning', message: metadata.decodeWarning });
         }
@@ -498,11 +520,14 @@ export class PngProcessor {
             const arrayBuffer = await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'jpeg-exif');
             if (loadSignal?.aborted) { return; }
             const exifBlob = findJpegExifBlob(new Uint8Array(arrayBuffer));
-            if (exifBlob) { this._scheduleEmbeddedExifTags(exifBlob.slice(), loadSignal, false); }
+            this._lastAllTags = jpegTags(new Uint8Array(arrayBuffer));
+            this.onMetadataTagsReady?.();
+            if (exifBlob) { this._scheduleEmbeddedExifTags(exifBlob.slice(), loadSignal, true); }
             await this._reportCutJpeg(new Uint8Array(arrayBuffer), loadSignal);
             // The same bytes feed the worker readback; the Exif payload is a copy.
             if (lazy && lazy === this._lazyNativeReadback) { this._prefetchNativePixels(lazy, arrayBuffer, loadSignal); }
         } catch (error) {
+            this._lazyNativeReadback?.settle?.();
             console.warn('[PngProcessor] Failed to read JPEG Exif tags:', error);
         }
     }
@@ -512,8 +537,8 @@ export class PngProcessor {
      * @param src - Source URI
      */
     async _processWithNativeAPI(src: string, {
-        encodedBytes, encodedChannels, opaquePng = false, isJpeg = false, straightAlpha = false, orientation = 1
-    }: { orientation?: number, encodedBytes?: ArrayBuffer, encodedChannels?: number | null, opaquePng?: boolean, isJpeg?: boolean, straightAlpha?: boolean } = {}): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData | null, canvasAlreadyRendered?: boolean, lazyPixelData?: boolean, displayElement?: HTMLElement }> {
+        encodedBytes, encodedChannels, opaquePng = false, isJpeg = false, straightAlpha = false, orientation = 1, display
+    }: { orientation?: number, display?: DisplayTransform, encodedBytes?: ArrayBuffer, encodedChannels?: number | null, opaquePng?: boolean, isJpeg?: boolean, straightAlpha?: boolean } = {}): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData | null, canvasAlreadyRendered?: boolean, lazyPixelData?: boolean, displayElement?: HTMLElement }> {
         const signal = this.loadSignal;
         signal?.throwIfAborted();
         const bootstrapImage = bootstrapImageFor(src);
@@ -565,13 +590,19 @@ export class PngProcessor {
                     // Keep the native image on screen. Avoid copying four bytes
                     // per pixel until a full-resolution consumer needs them.
                     const lazyPng = opaquePng && this.canDisplayNativeForSettings(this.settingsManager.settings);
-                    if ((lazyPng || isJpeg) && (bootstrapImage || canvas.width * canvas.height > NATIVE_ELEMENT_PIXELS)) {
+                    if ((lazyPng || isJpeg) && (bootstrapImage || display || canvas.width * canvas.height > NATIVE_ELEMENT_PIXELS)) {
                         image.classList.add('scale-to-fit');
                         this._lastRaw = null;
                         this._cachedStats = undefined;
                         this._cachedStatsRgb24Mode = false;
                         const sourceChannels = encodedChannels ?? 3;
-                        const lazy: LazyNativeReadback = { image, canvas, ctx, width: canvas.width, height: canvas.height, format, sourceChannels };
+                        const lazy: LazyNativeReadback = { image, canvas, ctx, width: canvas.width, height: canvas.height, format, sourceChannels, display };
+                        if (display) {
+                            lazy.prefetch = new Promise(resolvePrefetch => {
+                                lazy.settle = () => { lazy.prefetch = lazy.settle = undefined; resolvePrefetch(); };
+                                signal?.addEventListener('abort', () => lazy.settle?.(), { once: true });
+                            });
+                        }
                         this._lazyNativeReadback = lazy;
                         // The object URL's Blob holds its own copy of these bytes.
                         if (isJpeg && encodedBytes) { this._schedulePrefetchNativePixels(lazy, encodedBytes, signal); }
@@ -675,7 +706,7 @@ export class PngProcessor {
         this._lastRenderReusedOriginalImageData = false;
         this._lastRenderUsedWebGL = false;
 
-        const { width, height, data, channels, bitDepth, maxValue, originalImageData } = this._lastRaw;
+        const { width, height, data, channels, bitDepth, maxValue, originalImageData, display } = this._lastRaw;
         const settings = this.settingsManager.settings;
         const isFloat = false; // PNG is always integer
 
@@ -737,7 +768,8 @@ export class PngProcessor {
             isFloat: false,
             settings,
             alphaMax,
-            exactColorTable
+            exactColorTable,
+            displayTransform: display
         })) {
             const rendered = this._webglRenderer.render(renderOptions.targetCanvas, {
                 data: data as Uint16Array,
@@ -750,6 +782,7 @@ export class PngProcessor {
                 typeMax,
                 alphaMax,
                 exactColorTable,
+                displayTransform: display,
                 settings,
                 nanColor: { r: 0, g: 0, b: 0 }
             });
@@ -759,7 +792,7 @@ export class PngProcessor {
             }
         }
 
-        return ImageRenderer.render(
+        const rendered = ImageRenderer.render(
             data,
             width,
             height,
@@ -769,6 +802,9 @@ export class PngProcessor {
             settings,
             options
         );
+        // Not a colormap's colours, nor a packed value shown as grey.
+        if (display && !rgbAs24BitMode && !(hasColormap && channels === 1)) applyDisplayTransform(rendered.data, display);
+        return rendered;
     }
     /**
      * Read a large JPEG's pixels in a worker (see jpeg-readback.ts) so that
@@ -777,6 +813,7 @@ export class PngProcessor {
      * failure leaves the main-thread readback in place. Takes `buffer`.
      */
     _prefetchNativePixels(lazy: LazyNativeReadback, buffer: ArrayBuffer, signal: AbortSignal | undefined): void {
+        if (lazy.settle) { void this._readStoredSamples(lazy, buffer, signal); return; }
         if (lazy.raw || lazy.prefetch || lazy.format !== 'JPEG' || signal?.aborted) return;
         if (!jpegReadbackOffThreadExact(new Uint8Array(buffer))) return;
         const startedAt = performance.now();
@@ -786,6 +823,34 @@ export class PngProcessor {
             lazy.raw = rawFromReadback(lazy, imageData);
             PerfTrace.detail('native-readback-worker', performance.now() - startedAt);
         });
+    }
+
+    /**
+     * Decode what the file stores where the browser shows, and reads back,
+     * colours converted from the file's profile. Takes `buffer`.
+     */
+    async _readStoredSamples(lazy: LazyNativeReadback, buffer: ArrayBuffer, signal: AbortSignal | undefined): Promise<void> {
+        const startedAt = performance.now();
+        const channels = lazy.sourceChannels === 1 ? 1 : 3;
+        try {
+            await this.decodeWorker?.start();
+            const { data, width, height } = await DecodeWorkerClient.decodeWithFallback(
+                this.decodeWorker, 'jpeg', buffer, lazy.image.src, signal,
+                async (bytes) => {
+                    const { getWasmModule } = await import('./tiff-wasm-wrapper.js');
+                    const wasm = await getWasmModule();
+                    signal?.throwIfAborted();
+                    return decodeJpegSamplesWithWasm(wasm.decode_jpeg_samples, bytes, channels, 'main');
+                }, { channels });
+            if (signal?.aborted || width !== lazy.width || height !== lazy.height) return;
+            lazy.raw = { width, height, data, channels, bitDepth: 8, maxValue: 255, isRgbaFormat: false, display: lazy.display };
+            PerfTrace.detail('stored-jpeg-samples', performance.now() - startedAt);
+        } catch (error) {
+            if (!signal?.aborted) console.warn('[PngProcessor] Showing the browser\'s colour-converted JPEG values:', error);
+        } finally {
+            lazy.settle?.();
+        }
+        if (lazy.raw && lazy === this._lazyNativeReadback) this.onStoredSamplesReady?.();
     }
 
     /** After first paint, as the Exif read does in the extension host. */

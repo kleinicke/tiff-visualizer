@@ -191,6 +191,13 @@ export interface MeasurementSource {
 	fileName?: string;
 	page?: number;
 	pageCount?: number;
+	/**
+	 * Size of the whole image when these samples are a smaller level of it.
+	 * ROIs are always in pixels of the whole image.
+	 */
+	fullSize?: { width: number; height: number };
+	/** The stored samples in a rectangle of the whole image, or null when they cannot be read. */
+	readFull?(rect: { x: number; y: number; width: number; height: number }): Promise<Pick<MeasurementSource, 'width' | 'height' | 'channels' | 'data' | 'planar'> | null>;
 }
 
 /**
@@ -336,6 +343,8 @@ export interface MeasurementRow {
 	rawIntegratedDensity?: number;
 	/** Pixels excluded from intensity statistics because they were not finite. */
 	nonFiniteCount?: number;
+	/** Set when intensities come from a smaller level: it holds one pixel for this many along each axis. */
+	intensityReduction?: number;
 
 	[extra: string]: unknown;
 }

@@ -17,7 +17,7 @@
 </Section>{/if}
 {#if viewData.tool==='brush'}<Section title="Brush"><Field label="Radius (px)" value={viewData.brushRadius} min={1} step="1" change={value=>overlay.setBrushRadius(value)} /><div class="measure-note">Paints into the selected object. Alt-drag erases, scroll resizes.</div></Section>{/if}
 <Section title="Overlay"><Field type="checkbox" label="Show all ROI names" value={false} change={value=>overlay.setShowLabels(value)} title="Off by default: only the object you point at or have selected is named, so a segmented field stays readable." /><div class="measure-note">Mask and ROIs toggle from the header, or with M and O. The scale bar toggles from the image right-click menu. Hold H to hide everything and look at the raw image.</div></Section>
-{#if line}<Section title={`Profile — ${line.name}`}>
+{#if line}<Section title={`Profile — ${line.name}`}>{#if viewData.reduced}<div class="measure-note">Values come from the smaller version of the image on screen.</div>{/if}
   {#if viewData.hasSource}<canvas class="measure-profile" width="460" height="150" use:profile={line}></canvas><div class="measure-row"><Field label="Line width (px)" value={line.lineWidth||1} min={1} step="1" change={value=>panel.host.manager.update(line!.id,current=>({...current,lineWidth:Math.max(1,Math.round(value))} as Roi))} /></div><button class="measure-button" onclick={()=>panel.exportProfile(line!)}>Export profile as CSV</button>
   {:else}<div class="measure-note">No image loaded.</div>{/if}
 </Section>

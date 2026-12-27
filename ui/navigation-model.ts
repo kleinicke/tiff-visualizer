@@ -19,6 +19,12 @@ export interface NavigationModel {
   resolution?: { preview: string; detail: string; description: string };
   ready: (node: HTMLDivElement) => void;
   toggle: () => void;
+  /** The axis that plays as a film, and its speed in planes per second. */
+  playing: string | null;
+  rate: number;
+  rates: readonly number[];
+  play: (key: string) => void;
+  setRate: (rate: number) => void;
   held: () => boolean;
   hold: () => void;
 }

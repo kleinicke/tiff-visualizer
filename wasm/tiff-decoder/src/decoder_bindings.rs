@@ -623,6 +623,15 @@ pub fn jpeg_damage_note(data: &[u8]) -> String {
     core::jpeg_damage_note(data)
 }
 
+/// The stored samples of a grey (1 channel) or colour (3) JPEG.
+#[wasm_bindgen]
+pub fn decode_jpeg_samples(data: &[u8], channels: u32) -> Result<JpegResult, JsValue> {
+    prepare();
+    core::decode_jpeg_with_channels(data, channels)
+        .map(|inner| JpegResult { inner })
+        .map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn decode_jpeg_fast(data: &[u8]) -> Result<JpegResult, JsValue> {
     prepare();

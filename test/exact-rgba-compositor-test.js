@@ -42,10 +42,18 @@ function buildStack(seed, eligibleOnly) {
 	const pick = list => list[Math.floor(rand() * list.length)];
 	const width = 9 + Math.floor(rand() * 40), height = 7 + Math.floor(rand() * 40);
 	const floatStack = rand() < 0.3, typeMax = floatStack ? pick([1, 255]) : 255;
+	/** Of its own size and place, now and then with more channels or inverted. */
+	const mask = () => {
+		if (rand() >= 0.3) { return undefined; }
+		const w = 1 + Math.floor(rand() * width * 1.2), h = 1 + Math.floor(rand() * height * 1.2), channels = rand() < 0.2 ? 4 : 1;
+		const place = rand() < 0.3 ? {} : { offsetX: Math.floor(rand() * 9) - 4, offsetY: Math.floor(rand() * 9) - 4 };
+		return { data: Uint8Array.from({ length: w * h * channels }, () => pick([0, 255, Math.floor(rand() * 256)])), width: w, height: h, channels, typeMax: pick([255, 200, undefined]), invert: rand() < 0.3, ...place };
+	};
 	const layers = [];
 	const count = 1 + Math.floor(rand() * 9);
 	for (let i = 0; i < count; i++) {
 		const base = {
+			rasterMask: mask(),
 			id: `l${i}`, visible: rand() > 0.08, opacity: rand() < 0.3 ? rand() : 1, clipped: i > 0 && rand() < 0.35,
 			isFloat: floatStack, typeMax,
 		};
@@ -55,7 +63,7 @@ function buildStack(seed, eligibleOnly) {
 			continue;
 		}
 		const full = rand() < 0.5;
-		const mode = full && rand() < 0.6 ? pick(DOCUMENT_MODES) : 'normal';
+		const mode = rand() < 0.5 ? pick(DOCUMENT_MODES) : 'normal';
 		const w = full ? width : 1 + Math.floor(rand() * width * 1.2), h = full ? height : 1 + Math.floor(rand() * height * 1.2);
 		const channels = !eligibleOnly && rand() < 0.08 ? 3 : 4;
 		const data = floatStack ? new Float32Array(w * h * channels) : new Uint8Array(w * h * channels);
@@ -71,7 +79,7 @@ function buildStack(seed, eligibleOnly) {
 		};
 		if (!eligibleOnly && rand() < 0.08) { layer.blendMode = 'add'; }
 		if (!eligibleOnly && rand() < 0.08) {
-			layer.rasterMask = { data: Uint8Array.from({ length: w * h }, () => Math.floor(rand() * 256)), width: w, height: h, channels: 1, typeMax: 255 };
+			layer.rasterMask = { data: Float32Array.from({ length: w * h }, () => rand()), width: w, height: h, channels: 1, typeMax: 1 };
 		}
 		layers.push(layer);
 	}
