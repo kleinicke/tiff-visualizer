@@ -24,10 +24,12 @@ import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import { planHdr } from './modules/hdr-plan.js';
 import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, gunzip, decode_netcdf_ranged, decode_npy_ranged, decode_volume_ranged, decode_lif_ranged, czi_layout, czi_attachments, czi_region_plan, decode_czi_region, decode_czi_tile, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, dicom_jpeg2000_frame, dicom_jpeg2000_frame_ranged, decode_dicom_ranged, decode_exr_channels, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, VolumeDataset, SdtViews, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
-// few KB of bundle; the ~2.2 MB payload is fetched by `initJxlWasm` below only
-// for standalone JXL worker jobs. Embedded JXL takes the main-thread module
-// retry path after the core container parser identifies it.
-import initJxlWasm, { decode_jxl_fast } from './wasm/jxl-wasm.js';
+// few KB of bundle; the ~2.8 MB payload is only handed over for a .jxl file or
+// for a TIFF or DICOM file with JPEG XL inside it.
+import initJxlWasm, {
+	decode_dicom_fast as jxl_decode_dicom_fast, decode_dicom_ranged as jxl_decode_dicom_ranged, decode_jxl_plane,
+	decode_tiff_fast as jxl_decode_tiff_fast, decode_tiff_page_fast as jxl_decode_tiff_page_fast, tiff_page_count as jxl_tiff_page_count,
+} from './wasm/jxl-wasm.js';
 import initCodecWasm, {
 	czi_layout as codec_czi_layout, czi_region_plan as codec_czi_region_plan, decode_czi_region as codec_decode_czi_region, decode_czi_tile as codec_decode_czi_tile,
 	decode_czi_fast as codec_decode_czi_fast, decode_dicom_fast as codec_decode_dicom_fast, decode_dicom_ranged as codec_decode_dicom_ranged,
@@ -74,11 +76,12 @@ const TIFF_WASM_INIT_TIMEOUT_MS = 3000;
  * JPEG XL lives in a separate module, so unlike the TIFF one it is NOT
  * initialized when the worker starts. The main thread compiles it — blob
  * workers cannot fetch webview-resource URLs — and sends it in a `jxl-module`
- * message immediately before the first standalone JXL decode. Embedded JXL
- * uses the whole-container main-thread retry, so an ordinary worker never
- * receives this module.
+ * message immediately before the first standalone JXL decode, or when a TIFF
+ * or DICOM file turns out to need it (`need-jxl-module`).
  */
 let jxlWasmModule: WebAssembly.Module | null = null;
+/** Decodes waiting for the page to hand over the JPEG XL module. */
+let jxlModuleWaiters: Array<() => void> = [];
 let jxlWasmInitPromise: Promise<void> | null = null;
 const JXL_WASM_INIT_TIMEOUT_MS = 15000;
 
@@ -197,19 +200,22 @@ interface TiffLevelHint {
 	pixelBudget: number;
 }
 
-function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLevelHint, metadata: Uint8Array = new Uint8Array(buffer), codec = false) {
-	if (!codec && !tiffWasmReady) {
+function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLevelHint, metadata: Uint8Array = new Uint8Array(buffer), module: 'core' | 'codec' | 'jxl' = 'core') {
+	if (module === 'core' && !tiffWasmReady) {
 		throw new DecoderUnavailableError('TIFF WASM decoder not initialized');
 	}
-	const tiffPageCount = codec ? codec_tiff_page_count : tiff_page_count;
+	const codec = module === 'codec';
+	const jxl = module === 'jxl';
+	const tiffPageCount = jxl ? jxl_tiff_page_count : codec ? codec_tiff_page_count : tiff_page_count;
 	// The codec module's files have always reported a range over every stored
 	// sample, alpha included. The fast variants leave it to the viewer.
-	const tiffPageFast = codec ? codec_decode_tiff_page : decode_tiff_page_fast;
+	const tiffPageFast = jxl ? jxl_decode_tiff_page_fast : codec ? codec_decode_tiff_page : decode_tiff_page_fast;
 	const tiffPage = codec ? codec_decode_tiff_page : decode_tiff_page;
-	const tiffFast = codec ? codec_decode_tiff : decode_tiff_fast;
+	const tiffFast = jxl ? jxl_decode_tiff_fast : codec ? codec_decode_tiff : decode_tiff_fast;
 	const tiffPlain = codec ? codec_decode_tiff : decode_tiff;
 	const tiffPreview = codec ? codec_decode_tiff_preview : decode_tiff_preview;
-	const previewReduction = codec ? codec_tiff_preview_reduction : tiff_preview_reduction;
+	// Its previews read regions, which JPEG XL blocks do not have.
+	const previewReduction = jxl ? () => 0 : codec ? codec_tiff_preview_reduction : tiff_preview_reduction;
 	const timings = [];
 	let phaseStart = performance.now();
 	const bytes = new Uint8Array(buffer);
@@ -624,9 +630,9 @@ async function decodeNpy(buffer: ArrayBuffer) {
 	return decodeNpyWithWasm(decode_npy_display_fast, buffer, 'worker');
 }
 
-async function decodeJxl(buffer: ArrayBuffer) {
+async function decodeJxl(buffer: ArrayBuffer, options: Record<string, any>) {
 	await requireJxlWasm();
-	return decodeJxlWithWasm(decode_jxl_fast, buffer, 'worker');
+	return decodeJxlWithWasm(decode_jxl_plane, buffer, 'worker', options);
 }
 
 /**
@@ -795,7 +801,7 @@ function isHdf5(source: ArrayBuffer): boolean {
 async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, options: Record<string, any> = {}): Promise<any> {
 	await requireCodecWasm();
 	switch (format) {
-		case 'tiff': return decodeTiffWasm(buffer, Number(options.pageIndex || 0), options.levelHint, await tiffMetadataBytes(new Uint8Array(buffer)), true);
+		case 'tiff': return decodeTiffWasm(buffer, Number(options.pageIndex || 0), options.levelHint, await tiffMetadataBytes(new Uint8Array(buffer)), 'codec');
 		case 'exr': return decodeExrWithWasm(codec_decode_exr_channels, buffer, options, 'worker');
 		case 'dicom': return decodeDicomWithWasm(codec_decode_dicom_fast, buffer, Number(options.frameIndex || 0), 'worker');
 		case 'dicom-ranged': return decodeRangedWithWasm(codec_decode_dicom_ranged, 'dicom', buffer, options, 'worker');
@@ -828,6 +834,9 @@ async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, o
 		catch (error) {
 			const codec = externalCodecName(error);
 			// JPEG XL has a module of its own.
+			if (codec === 'JPEG XL' && suppliesCodec && JXL_FORMATS.has(format)) {
+				return decodeWithJxlModule(id, format, source, options, error);
+			}
 			if (!codec || codec === 'JPEG XL' || !suppliesCodec || !CODEC_FORMATS.has(format)) { throw error; }
 			if (codec === 'JPEG 2000' && (format === 'dicom' || format === 'dicom-ranged') && options?.jpeg2000SharesMinBytes !== undefined) {
 				const frame = dicomJpeg2000Frame(source, options);
@@ -858,9 +867,36 @@ async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, o
 		codecSourceKey = '';
 		// It may ask for more of the file, which is no verdict.
 		if (ranged) { throw error; }
-		// JPEG XL is in neither module; the page has a path for it.
+		// Pages or frames of one file may use different codecs.
+		if (externalCodecName(error) === 'JPEG XL' && JXL_FORMATS.has(format)) {
+			return decodeWithJxlModule(id, format, source, options, error);
+		}
 		if (externalCodecName(error)) { throw missing ?? error; }
 		throw error;
+	}
+}
+
+/** Containers whose blocks or frames may be JPEG XL. */
+const JXL_FORMATS = new Set(['tiff', 'dicom', 'dicom-ranged']);
+
+/** Finish a file that failed with `missing` for want of the JPEG XL module. */
+async function decodeWithJxlModule(id: number, format: string, buffer: ArrayBuffer, options: Record<string, any> = {}, missing: unknown): Promise<any> {
+	if (!jxlWasmModule) {
+		await new Promise<void>(resolve => {
+			jxlModuleWaiters.push(resolve);
+			self.postMessage({ type: 'need-jxl-module', id });
+		});
+	}
+	try {
+		await requireJxlWasm();
+	} catch (error) {
+		console.warn('[DecodeWorker] JPEG XL module unavailable:', error);
+		throw missing;
+	}
+	switch (format) {
+		case 'tiff': return decodeTiffWasm(buffer, Number(options.pageIndex || 0), options.levelHint, await tiffMetadataBytes(new Uint8Array(buffer)), 'jxl');
+		case 'dicom': return decodeDicomWithWasm(jxl_decode_dicom_fast, buffer, Number(options.frameIndex || 0), 'worker');
+		default: return decodeRangedWithWasm(jxl_decode_dicom_ranged, 'dicom', buffer, options, 'worker');
 	}
 }
 
@@ -935,7 +971,7 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 			}
 			return decodeHdr(buffer);
 		case 'jxl':
-			return decodeJxl(buffer);
+			return decodeJxl(buffer, options);
 		case 'jxr':
 			return decodeJxr(buffer);
 		case 'jp2':
@@ -1081,7 +1117,9 @@ self.onmessage = async (event: MessageEvent<any>) => {
 	// Set synchronously, before this handler yields: the decode message for the
 	// .jxl that prompted it is already queued behind this one.
 	if (msg.type === 'jxl-module') {
+		// Null when the page could not load it: the waiting decodes then fail.
 		jxlWasmModule = msg.jxlModule;
+		for (const resolve of jxlModuleWaiters.splice(0)) { resolve(); }
 		return;
 	}
 	if (msg.type === 'codec-module') {

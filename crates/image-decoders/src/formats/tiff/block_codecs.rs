@@ -641,43 +641,81 @@ fn decode_jpegxr_block(block: &[u8], layout: &BlockLayout) -> Result<Vec<u8>, De
     Ok(data)
 }
 
+/// A codestream holds the first or the first three samples of a pixel as its
+/// colour and every further one as an extra channel.
 #[cfg(feature = "jxl")]
 fn decode_jxl_block(block: &[u8], layout: &BlockLayout) -> Result<Vec<u8>, DecodeError> {
-    let decoded = crate::formats::jxl::decode_jxl_impl(block)?;
-    let samples = layout.width * layout.rows * layout.channels;
-    if decoded.data.len() != samples
-        || decoded.sample_format != layout.sample_format
-        || sample_bytes(decoded.bits_per_sample) != sample_bytes(layout.bits_per_sample)
-    {
+    use crate::formats::jxl::{decode, Samples, Wanted};
+
+    /// The declared part of the picture as bytes. libjxl 0.13 leaves out an
+    /// alpha channel that is opaque everywhere, which `opaque` then restores.
+    fn declared<T: Copy, const N: usize>(
+        samples: &[T],
+        (width, channels): (usize, usize),
+        layout: &BlockLayout,
+        opaque: Option<T>,
+        bytes: impl Fn(T) -> [u8; N],
+    ) -> Vec<u8> {
+        let mut out = Vec::with_capacity(layout.width * layout.rows * layout.channels * N);
+        for row in samples.chunks_exact(width * channels).take(layout.rows) {
+            for pixel in row.chunks_exact(channels).take(layout.width) {
+                for &sample in pixel.iter().take(layout.channels).chain(&opaque) {
+                    out.extend_from_slice(&bytes(sample));
+                }
+            }
+        }
+        out
+    }
+
+    let image = decode(block, Wanted::Stored)?;
+    if image.cut {
         return Err(DecodeError::new(format!(
-            "{CTX}: the JPEG XL data holds {} samples of format {} with {} bits, but the tags declare {samples} of format {} with {} bits",
-            decoded.data.len(),
-            decoded.sample_format,
-            decoded.bits_per_sample,
-            layout.sample_format,
-            layout.bits_per_sample
+            "{CTX}: the JPEG XL data is cut short"
         )));
     }
+    let found = (
+        image.width as usize,
+        image.height as usize,
+        image.channels as usize,
+    );
+    let adds_alpha = matches!((found.2, layout.channels), (1, 2) | (3, 4));
+    if found.0 < layout.width || found.1 < layout.rows || (found.2 < layout.channels && !adds_alpha)
+    {
+        return Err(mismatch("JPEG XL", found, layout));
+    }
+    let shape = (found.0, found.2);
+    let max = image.type_max;
     let little = layout.little_endian;
-    match (layout.sample_format, layout.bits_per_sample) {
-        (1, ..=8) => Ok(decoded.data.into_iter().map(|value| value as u8).collect()),
-        (1, ..=16) => {
-            let samples = decoded.data.into_iter().map(|value| value as u16).collect();
-            Ok(in_file_order(
-                samples,
-                little,
-                u16::to_le_bytes,
-                u16::to_be_bytes,
-            ))
+    match (
+        &image.samples,
+        layout.sample_format,
+        sample_bytes(layout.bits_per_sample),
+    ) {
+        (Samples::U8(samples), 1, 1) => {
+            let opaque = adds_alpha.then_some(max as u8);
+            Ok(declared(samples, shape, layout, opaque, |value| [value]))
         }
-        (3, 32) => Ok(in_file_order(
-            decoded.data,
-            little,
-            f32::to_le_bytes,
-            f32::to_be_bytes,
-        )),
-        (format, bits) => Err(DecodeError::new(format!(
-            "{CTX}: JPEG XL with sample format {format} at {bits} bits is not supported"
+        (Samples::U16(samples), 1, 2) => {
+            let opaque = adds_alpha.then_some(max as u16);
+            let bytes = if little { u16::to_le_bytes } else { u16::to_be_bytes };
+            Ok(declared(samples, shape, layout, opaque, bytes))
+        }
+        (Samples::F32(samples), 3, 4) if image.sample_format == 3 => {
+            let opaque = adds_alpha.then_some(1.0);
+            let bytes = if little { f32::to_le_bytes } else { f32::to_be_bytes };
+            Ok(declared(samples, shape, layout, opaque, bytes))
+        }
+        (Samples::F32(samples), 3, 2) if image.sample_format == 3 => {
+            let opaque = adds_alpha.then_some(1.0);
+            let bytes = |value| {
+                let half = crate::formats::half::f32_to_f16(value);
+                if little { half.to_le_bytes() } else { half.to_be_bytes() }
+            };
+            Ok(declared(samples, shape, layout, opaque, bytes))
+        }
+        _ => Err(DecodeError::new(format!(
+            "{CTX}: the JPEG XL data has {}-bit samples of format {}, but the tags declare {} bits of format {}",
+            image.bits_per_sample, image.sample_format, layout.bits_per_sample, layout.sample_format
         ))),
     }
 }

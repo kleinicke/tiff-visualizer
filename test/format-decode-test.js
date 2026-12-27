@@ -1,7 +1,7 @@
 /**
  * Decode smoke-test for PNG (16-bit + 8-bit via UPNG.decode — the worker's
  * png path), standalone JPEG XR (`decode_jpegxr_fast`) and standalone JPEG XL
- * (`decode_jxl_fast`, which lives in its own WebAssembly module), exercising
+ * (`decode_jxl_plane`, which lives in its own WebAssembly module), exercising
  * the real decoders the extension uses.
  *
  * NumPy and PFM used to be covered here against their TypeScript parsers.
@@ -247,7 +247,7 @@ async function testJpeg2000() {
 }
 
 /**
- * Standalone JPEG XL, decoded by jxl-rs through `decode_jxl_fast`. This module
+ * Standalone JPEG XL, decoded by jxl-rs through `decode_jxl_plane`. This module
  * is built SEPARATELY from tiff-wasm (see wasm/jxl-decoder), which is why this
  * loads a second module rather than reusing the one testJpegXr initialized.
  *
@@ -260,10 +260,7 @@ async function testJpeg2000() {
 async function testJpegXl() {
 	const wasmJs = path.join(__dirname, '..', 'media', 'wasm', 'jxl-wasm.js');
 	const wasmBin = path.join(__dirname, '..', 'media', 'wasm', 'jxl-wasm.wasm');
-	if (!fs.existsSync(wasmBin)) {
-		console.log('⚠️  media/wasm/jxl-wasm.wasm not found — run `npm run build:wasm:jxl` first. Skipping JPEG XL.');
-		return;
-	}
+	assert.ok(fs.existsSync(wasmBin), 'media/wasm/jxl-wasm.wasm not found; run `npm run build:wasm:jxl` first');
 	const wasm = await import(wasmJs.replace(/\\/g, '/'));
 	await wasm.default({ module_or_path: fs.readFileSync(wasmBin) });
 
@@ -275,7 +272,7 @@ async function testJpegXl() {
 		['standalone_f32.jxl', 1, 32, 3, 'float32', 1],
 	]) {
 		const bytes = new Uint8Array(fs.readFileSync(path.join(samplesDir, file)));
-		const result = wasm.decode_jxl_fast(bytes);
+		const result = wasm.decode_jxl_plane(bytes, '{}');
 		assert.strictEqual(result.width, 64, `${file} width`);
 		assert.strictEqual(result.height, 48, `${file} height`);
 		assert.strictEqual(result.channels, channels, `${file} channels`);
@@ -283,7 +280,10 @@ async function testJpegXl() {
 		assert.strictEqual(result.sample_format, sampleFormat, `${file} sample format`);
 		assert.strictEqual(result.source_numeric_type, numericType, `${file} numeric type`);
 
-		const data = result.take_data_as_f32();
+		// The samples arrive in the type the file stores.
+		const kind = { uint8: 1, uint16: 2, float32: 0 }[numericType];
+		assert.strictEqual(result.sample_kind, kind, `${file} carrier`);
+		const data = kind === 1 ? result.take_data_as_u8() : kind === 2 ? result.take_data_as_u16() : result.take_data_as_f32();
 		assert.strictEqual(data.length, 64 * 48 * channels, `${file} sample count`);
 		let worst = 0;
 		for (let y = 0; y < 48; y++) {
@@ -308,7 +308,7 @@ async function testJpegXl() {
 	// through the legacy retry; the Rust test checks every sample against djxl.
 	{
 		const file = 'jxl_legacy_gradient_f32.jxl';
-		const result = wasm.decode_jxl_fast(new Uint8Array(fs.readFileSync(path.join(samplesDir, file))));
+		const result = wasm.decode_jxl_plane(new Uint8Array(fs.readFileSync(path.join(samplesDir, file))), '{}');
 		assert.strictEqual(result.width, 5120, `${file} width`);
 		assert.strictEqual(result.height, 12, `${file} height`);
 		const data = result.take_data_as_f32();
@@ -353,9 +353,32 @@ async function testJpegXl() {
 		console.log('✅ JPEG XL Lossless transfer syntax decodes losslessly inside DICOM');
 	}
 
+	// What libtiff and libjxl make of blocks that do not say what the tags say:
+	// an alpha channel that is opaque everywhere is left out of the codestream.
+	for (const [file, bits, format] of [['rgba_opaque_lossy.tif', 8, 1], ['rgba_partly_opaque_lossy_tiled.tif', 8, 1], ['f16.tif', 16, 3]]) {
+		const result = wasm.decode_tiff(new Uint8Array(fs.readFileSync(path.join(samplesDir, 'jxl', file))));
+		assert.deepStrictEqual([result.width, result.height, result.bits_per_sample, result.sample_format], [200, 150, bits, format], file);
+		const data = format === 3 ? result.take_data_as_f32() : result.take_data_as_u8();
+		if (file === 'f16.tif') {
+			assert.strictEqual(data.reduce((max, value) => Math.max(max, value), 0), 1, `${file} maximum`);
+			continue;
+		}
+		const alpha = data.filter((_, i) => i % 4 === 3);
+		assert.strictEqual(alpha.length, 200 * 150, `${file} pixels`);
+		assert.strictEqual(alpha.every(value => value === 255), file === 'rgba_opaque_lossy.tif', `${file} alpha`);
+	}
+	console.log('✅ JPEG XL TIFF blocks with left-out alpha and half floats decode');
+
+	// A header may claim any size. Refusing it must not take the memory first.
+	for (const file of ['huge_20000.jxl', 'huge_60000.jxl']) {
+		assert.throws(() => wasm.decode_jxl_plane(new Uint8Array(fs.readFileSync(path.join(samplesDir, 'jxl', file))), '{}'),
+			/cut short|too large/, file);
+	}
+	console.log('✅ A claimed size without the data is refused');
+
 	// A file that is not JPEG XL must be refused by signature rather than fed
 	// to the codec.
-	assert.throws(() => wasm.decode_jxl_fast(new Uint8Array(12)),
+	assert.throws(() => wasm.decode_jxl_plane(new Uint8Array(12), '{}'),
 		/Not a JPEG XL file/, 'a non-JPEG XL buffer must be rejected by signature');
 	console.log('✅ Non-JPEG XL bytes are rejected by signature');
 }

@@ -8,6 +8,7 @@ import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.j
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { DecoderVerdict, RangedFile } from './ranged-source.js';
 import { isSourceOffered } from './pushed-source.js';
+import { displayTransform } from './icc-display.js';
 import { PerfTrace } from './perf-trace.js';
 import { decodeJpeg2000BlocksParallel, minParallelJpeg2000Bytes } from './strip-parallel-decode.js';
 import type { SettingsManager } from './settings-manager.js';
@@ -99,6 +100,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
       const raw = { image: this._lastRaw, metadata: { ...this.metadata }, numericDomain: { ...this.numericDomain } };
       const { width, height } = raw.image;
       const decodedStats = this._decodedStats;
+      const displayTransform = this._displayTransform;
       return { width, height, bytes: retainedBytes(raw, decodedStats), restore: () => {
               const image = raw.image;
               if (!image?.data) {
@@ -109,6 +111,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
               this.metadata = raw.metadata;
               this.numericDomain = raw.numericDomain;
               this._decodedStats = decodedStats;
+              this._displayTransform = displayTransform;
               this._cachedStats = undefined;
               this._isInitialLoad = true;
               this._pendingRenderData = { displayData: image.data, width: image.width, height: image.height, channels: image.channels };
@@ -296,6 +299,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		const reuseWorkerSource = !!cacheKey
 			&& this._workerCachedSource === cacheKey
 			&& !!this.decodeWorker?.canDecode(this.config.workerFormat);
+		this.decodeWorker?.prepare?.(this.config.workerFormat);
 		const buffer = reuseWorkerSource
 			? new ArrayBuffer(0)
 			: await DecodeWorkerClient.fetchArrayBuffer(src, signal, this.config.workerFormat);
@@ -378,6 +382,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		this._decodedStats = decoded.stats;
 		this.metadata = decoded.metadata || {};
 		this.numericDomain = decoded.numericDomain;
+		this._displayTransform = decoded.displayProfile
+			? displayTransform(decoded.displayProfile, decoded.channels === 4 ? 3 : decoded.channels) ?? undefined : undefined;
 		this._lastRaw = {
 			width: decoded.width,
 			height: decoded.height,

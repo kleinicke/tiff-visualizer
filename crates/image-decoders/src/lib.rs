@@ -2639,12 +2639,61 @@ pub fn decode_jpeg2000_from_parts(
     }
 }
 
-/// Standalone JPEG XL (`.jxl`). Built only into the separate `jxl-decoder`
-/// WebAssembly module — see `formats::jxl` for why it is not part of
-/// `all-formats`.
+/// A decoded frame or channel of a JPEG XL file.
 #[cfg(feature = "jxl")]
-pub fn decode_jxl_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
-    Ok(formats::jxl::decode_jxl_impl(data)?.into())
+pub struct JxlPlane {
+    pub image: DecodedArray,
+    /// The ICC profile to show the samples with; empty for sRGB and for
+    /// everything that is no colour picture of integers.
+    pub display_profile: Vec<u8>,
+}
+
+/// Standalone JPEG XL (`.jxl`) at the frame and channel that `options_json`
+/// selects (`{"indices":{"Frame":2,"Channel":1}}`); the metadata lists what
+/// there is to choose as `selectors`. Built only into the separate
+/// `jxl-decoder` WebAssembly module; see `formats::jxl` for why it is not part
+/// of `all-formats`.
+#[cfg(feature = "jxl")]
+pub fn decode_jxl_plane(data: &[u8], options_json: &str) -> Result<JxlPlane, DecodeError> {
+    use formats::jxl::Samples;
+    let mut image = formats::jxl::decode_shown(data, options_json)?;
+    let metadata_json = image.metadata_json();
+    let (sample_kind, data_u8, data_u16, data_f32) = match image.samples {
+        Samples::U8(samples) => (1, samples, Vec::new(), Vec::new()),
+        Samples::U16(samples) => (2, Vec::new(), samples, Vec::new()),
+        Samples::F32(samples) => (0, Vec::new(), Vec::new(), samples),
+    };
+    let display_profile = image.display_profile;
+    let image = DecodedArray {
+        width: image.width,
+        height: image.height,
+        channels: image.channels,
+        bits_per_sample: image.bits_per_sample,
+        sample_format: image.sample_format,
+        type_min: 0.0,
+        type_max: image.type_max,
+        source_numeric_type: image.source_numeric_type.into(),
+        sample_kind,
+        format_label: String::new(),
+        metadata_json,
+        data_f32,
+        data_u8,
+        data_u16,
+        data_exact: Vec::new(),
+        packed_len: None,
+        source_data_offset: 0,
+        can_reuse_source: false,
+        taken: false,
+        data_min: 0.0,
+        data_max: 0.0,
+        non_finite_count: 0.0,
+        valid_count: 0.0,
+    }
+    .finalize_stats();
+    Ok(JxlPlane {
+        image,
+        display_profile,
+    })
 }
 
 /// Standalone lossless JPEG (`SOF3`), which browsers cannot decode. The core
