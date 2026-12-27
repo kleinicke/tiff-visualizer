@@ -7,6 +7,7 @@
 
 use super::codecs::CcittCoding;
 use super::directory::{self as tag, TiffFile};
+use super::fax::Rows;
 use super::layout::PageLayout;
 use super::region::{TiffRegion, TiffRegionResult};
 use crate::DecodeError;
@@ -94,50 +95,14 @@ impl BilevelPlan {
             .ok_or_else(|| DecodeError::new("CCITT: block byte range out of bounds"))
     }
 
-    /// Decode one block into `pixels` (0 or 255, `block_width` per row).
-    fn block(&self, data: &[u8], index: usize, pixels: &mut Vec<u8>) -> Result<(), DecodeError> {
-        let rows = self.block_rows_in(index);
-        pixels.clear();
-        // A byte count of zero marks a block that was never written.
-        if let Some(stream) = self.stream(data, index)? {
-            self.coding
-                .decode(stream, self.block_width, rows, pixels)
-                .map_err(|e| DecodeError::new(format!("CCITT block {index} failed: {e:?}")))?;
-        }
-        pixels.resize(
-            self.block_width as usize * rows as usize,
-            self.coding.zero_sample(),
-        );
-        Ok(())
-    }
-
-    /// Call `visit(x, y, row)` for the part of every block row inside `region`.
-    fn for_each_row(
-        &self,
-        data: &[u8],
-        region: TiffRegion,
-        mut visit: impl FnMut(u32, u32, &[u8]),
-    ) -> Result<u32, DecodeError> {
-        let across = self.width.div_ceil(self.block_width);
-        let (right, bottom) = (region.x + region.width, region.y + region.height);
-        let mut pixels = Vec::new();
-        let mut blocks = 0;
-        for block_row in region.y / self.block_height..=(bottom - 1) / self.block_height {
-            for block_col in region.x / self.block_width..=(right - 1) / self.block_width {
-                let index = block_row as usize * across as usize + block_col as usize;
-                self.block(data, index, &mut pixels)?;
-                blocks += 1;
-                let (left, top) = (block_col * self.block_width, block_row * self.block_height);
-                let x = left.max(region.x);
-                let end = left.saturating_add(self.block_width).min(right);
-                for y in top.max(region.y)..top.saturating_add(self.block_height).min(bottom) {
-                    let start = (y - top) as usize * self.block_width as usize;
-                    let row = &pixels[start + (x - left) as usize..start + (end - left) as usize];
-                    visit(x, y, row);
-                }
-            }
-        }
-        Ok(blocks)
+    /// Unwritten blocks have no transitions and read as the zero sample.
+    fn block(&self, data: &[u8], index: usize) -> Result<Rows, DecodeError> {
+        let Some(stream) = self.stream(data, index)? else {
+            return Ok(Rows::default());
+        };
+        self.coding
+            .decode_changes(stream, self.block_width, self.block_rows_in(index))
+            .map_err(|e| DecodeError::new(format!("CCITT block {index} failed: {e:?}")))
     }
 
     pub fn region(&self, data: &[u8], region: TiffRegion) -> Result<TiffRegionResult, DecodeError> {
@@ -145,13 +110,33 @@ impl BilevelPlan {
             .clamped_to(self.width, self.height)
             .ok_or_else(|| DecodeError::new("Region decode: the region is outside the image"))?;
         let width = region.width as usize;
-        let mut samples = vec![0.0f32; width * region.height as usize];
-        let blocks_decoded = self.for_each_row(data, region, |x, y, row| {
-            let start = (y - region.y) as usize * width + (x - region.x) as usize;
-            for (out, &value) in samples[start..start + row.len()].iter_mut().zip(row) {
-                *out = f32::from(value);
+        let zero = self.coding.zero_sample();
+        let black = f32::from(255 - zero);
+        let mut samples = vec![f32::from(zero); width * region.height as usize];
+        let across = self.width.div_ceil(self.block_width);
+        let (right, bottom) = (region.x + region.width, region.y + region.height);
+        let mut blocks_decoded = 0;
+        for block_row in region.y / self.block_height..=(bottom - 1) / self.block_height {
+            for block_col in region.x / self.block_width..=(right - 1) / self.block_width {
+                let index = block_row as usize * across as usize + block_col as usize;
+                let rows = self.block(data, index)?;
+                blocks_decoded += 1;
+                // Clip runs to the viewport without expanding the whole tile
+                // or strip. Rows missing at the end stay at the zero sample.
+                let (left, top) = (block_col * self.block_width, block_row * self.block_height);
+                let x = left.max(region.x);
+                let end = left.saturating_add(self.block_width).min(right);
+                for y in top.max(region.y)..top.saturating_add(self.block_height).min(bottom) {
+                    let row = (y - top) as usize;
+                    if row >= rows.len() {
+                        break;
+                    }
+                    let start = (y - region.y) as usize * width + (x - region.x) as usize;
+                    let dst = &mut samples[start..start + (end - x) as usize];
+                    rows.paint_row(row, x - left, dst, black);
+                }
             }
-        })?;
+        }
         Ok(TiffRegionResult {
             region,
             channels: 1,
@@ -173,30 +158,35 @@ impl BilevelPlan {
         if reduction == 0 {
             return Err(DecodeError::new("CCITT: invalid overview reduction"));
         }
-        let mut overview = Overview::new(self, reduction);
+        if reduction <= 15 {
+            self.overview_with::<u8>(data, reduction)
+        } else {
+            self.overview_with::<i64>(data, reduction)
+        }
+    }
+
+    fn overview_with<D: Delta>(
+        &self,
+        data: &[u8],
+        reduction: u32,
+    ) -> Result<(Vec<u8>, u8, u8), DecodeError> {
+        let mut overview = Overview::<D>::new(self, reduction);
         let across = self.width.div_ceil(self.block_width);
         for block_row in 0..self.height.div_ceil(self.block_height) {
             let top = block_row * self.block_height;
             let bottom = top.saturating_add(self.block_height).min(self.height);
             for block_col in 0..across {
                 let index = block_row as usize * across as usize + block_col as usize;
-                let rows = match self.stream(data, index)? {
-                    Some(stream) => Some(
-                        self.coding
-                            .decode_changes(stream, self.block_width, self.block_rows_in(index))
-                            .map_err(|e| {
-                                DecodeError::new(format!("CCITT block {index} failed: {e:?}"))
-                            })?,
-                    ),
-                    None => None,
-                };
+                let rows = self.block(data, index)?;
                 let left = block_col * self.block_width;
                 let columns = self.block_width.min(self.width - left);
                 for y in top..bottom {
-                    let changes = rows
-                        .as_ref()
-                        .filter(|rows| ((y - top) as usize) < rows.len())
-                        .map_or(&[][..], |rows| rows.row((y - top) as usize));
+                    let index = (y - top) as usize;
+                    let changes = if index < rows.len() {
+                        rows.row(index)
+                    } else {
+                        &[]
+                    };
                     overview.add_row(y, left, columns, changes);
                 }
             }
@@ -206,8 +196,59 @@ impl BilevelPlan {
     }
 }
 
+/// The prefix sum at each cell is its exact black pixel count. For cells
+/// up to 15x15 this fits in a byte, so signed differences and their sums
+/// can use arithmetic modulo 256 without losing any information.
+trait Delta: Copy + Default + Into<i64> {
+    fn add(&mut self, change: i64);
+    fn emit_whole(deltas: &[Self], out: &mut [u8], lut: &[u8]) -> Self;
+}
+
+impl Delta for i64 {
+    fn add(&mut self, change: i64) {
+        *self += change;
+    }
+
+    fn emit_whole(deltas: &[Self], out: &mut [u8], lut: &[u8]) -> Self {
+        let mut count = 0;
+        for (pixel, delta) in out.iter_mut().zip(deltas) {
+            count += *delta;
+            *pixel = lut[usize::try_from(count).unwrap()];
+        }
+        count
+    }
+}
+
+impl Delta for u8 {
+    fn add(&mut self, change: i64) {
+        *self = self.wrapping_add(change.to_le_bytes()[0]);
+    }
+
+    fn emit_whole(deltas: &[Self], out: &mut [u8], lut: &[u8]) -> Self {
+        let mut count = 0u8;
+        let (groups, rest) = deltas.as_chunks::<8>();
+        let (pixels, tail) = out.as_chunks_mut::<8>();
+        for (pixels, group) in pixels.iter_mut().zip(groups) {
+            if *group == [0; 8] {
+                // Lines and margins often span many cells with equal counts.
+                pixels.fill(lut[usize::from(count)]);
+            } else {
+                for (pixel, delta) in pixels.iter_mut().zip(group) {
+                    count = count.wrapping_add(*delta);
+                    *pixel = lut[usize::from(count)];
+                }
+            }
+        }
+        for (pixel, delta) in tail.iter_mut().zip(rest) {
+            count = count.wrapping_add(*delta);
+            *pixel = lut[usize::from(count)];
+        }
+        count
+    }
+}
+
 /// The running state of `BilevelPlan::overview`.
-struct Overview {
+struct Overview<D> {
     width: u32,
     height: u32,
     reduction: u32,
@@ -217,7 +258,7 @@ struct Overview {
     black: u8,
     /// Differences in black pixel count between adjacent cells, plus two
     /// spare entries for a run ending exactly at the right image edge.
-    deltas: Vec<i64>,
+    deltas: Vec<D>,
     touched: Vec<bool>,
     /// The first output line of the window.
     first_line: u32,
@@ -228,7 +269,7 @@ struct Overview {
     has_white: bool,
 }
 
-impl Overview {
+impl<D: Delta> Overview<D> {
     fn new(plan: &BilevelPlan, reduction: u32) -> Self {
         let cells_wide = plan.width.div_ceil(reduction) as usize;
         let cells_high = plan.height.div_ceil(reduction);
@@ -251,7 +292,7 @@ impl Overview {
             cells_high,
             white,
             black,
-            deltas: vec![0; (cells_wide + 2) * window],
+            deltas: vec![D::default(); (cells_wide + 2) * window],
             touched: vec![false; window],
             first_line: 0,
             lut,
@@ -289,10 +330,10 @@ impl Overview {
             let last = base + (end / reduction) as usize;
             let from = i64::from(start % reduction);
             let to = i64::from(end % reduction);
-            self.deltas[first] += i64::from(reduction) - from;
-            self.deltas[first + 1] += from;
-            self.deltas[last] -= i64::from(reduction) - to;
-            self.deltas[last + 1] -= to;
+            self.deltas[first].add(i64::from(reduction) - from);
+            self.deltas[first + 1].add(from);
+            self.deltas[last].add(to - i64::from(reduction));
+            self.deltas[last + 1].add(-to);
         }
         if black_total > 0 {
             self.touched[slot] = true;
@@ -320,19 +361,15 @@ impl Overview {
             0
         };
         let deltas = &self.deltas[base..base + wide];
-        let mut count = 0i64;
-        for (pixel, delta) in out[..whole].iter_mut().zip(deltas) {
-            count += *delta;
-            *pixel = self.lut[usize::try_from(count).unwrap()];
-        }
+        let mut count = D::emit_whole(&deltas[..whole], &mut out[..whole], &self.lut);
         for cell in whole..wide {
-            count += deltas[cell];
+            count.add(deltas[cell].into());
             let column = u32::try_from(cell).unwrap_or(u32::MAX);
             let columns = reduction.min(self.width - column * reduction);
             out[cell] = Self::average(
                 self.white,
                 self.black,
-                count.cast_unsigned(),
+                count.into().cast_unsigned(),
                 u64::from(columns) * u64::from(tall),
             );
         }
@@ -360,7 +397,7 @@ impl Overview {
                     .copy_within(emitted * stride..(emitted + 1) * stride, 0);
                 self.touched[0] = self.touched[emitted];
             }
-            self.deltas[keep * stride..].fill(0);
+            self.deltas[keep * stride..].fill(D::default());
             self.touched[keep..].fill(false);
             self.first_line = complete;
         }
@@ -426,7 +463,7 @@ mod tests {
                 }
             }
 
-            for reduction in [2u32, 3, 4, 8, 257, 65536] {
+            for reduction in [1u32, 2, 3, 4, 8, 15, 16, 257, 65536] {
                 let (pixels, min, max) = plan.overview(&data, reduction).expect(name);
                 let step = reduction as usize;
                 let columns = width.div_ceil(step);
