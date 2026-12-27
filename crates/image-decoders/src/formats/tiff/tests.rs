@@ -250,6 +250,48 @@ fn every_integer_depth_and_layout_keeps_its_samples() {
 }
 
 #[test]
+fn packed_words_carry_across_groups_and_ignore_row_padding() {
+    // Every tail length, including rows shorter than a group. The high bit
+    // and all-ones deltas exercise sign extension and wrapping at each depth.
+    for bits in 9..=15usize {
+        let mask = (1u64 << bits) - 1;
+        for width in 1..=24usize {
+            let mut file = page(false, (width as u64, 2), 1, bits as u64);
+            file.set(259, 3, &[8]);
+            file.set(278, 4, &[2]);
+            file.set(317, 3, &[2]);
+            file.set(339, 3, &[2]);
+            let rows: Vec<Vec<u64>> = [mask, mask >> 1]
+                .iter()
+                .map(|&start| {
+                    (0..width)
+                        .map(|x| [start, mask, 1, 2, mask ^ (mask >> 1)][x % 5])
+                        .collect()
+                })
+                .collect();
+            let mut bytes = pack(&rows, bits, false);
+            let pad = (8 - width * bits % 8) % 8;
+            for row in bytes.chunks_exact_mut((width * bits).div_ceil(8)) {
+                *row.last_mut().unwrap() |= (1 << pad) - 1;
+            }
+            file.blocks.push(deflate(&bytes));
+            let result = decode_tiff_impl(&file.bytes(273, 279), true, 0).unwrap();
+            let mut expected = Vec::new();
+            for row in rows {
+                let mut sum = 0;
+                for delta in row {
+                    sum = (sum + delta) & mask;
+                    let shift = 16 - bits;
+                    let signed = ((sum as i16) << shift) >> shift;
+                    expected.extend(signed.to_le_bytes());
+                }
+            }
+            assert_eq!(result.data, expected, "{bits} bits, width {width}");
+        }
+    }
+}
+
+#[test]
 fn packed_deflate_rows_ignore_unused_bits_in_the_last_byte() {
     for bits in [1usize, 2, 4] {
         let group = 8 / bits;

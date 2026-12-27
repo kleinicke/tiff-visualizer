@@ -13,6 +13,47 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Packed integer TIFFs, 27 December 2026
+
+Compared with `61276797`. Grouping eight samples lets the compiler use
+constant shifts on 9–15 bit integers. For horizontal differencing, unpack
+the whole row first, then accumulate one component at a time, including
+the partial group at the end. For 24-bit values without differencing only
+the most significant byte of the widened word needs filling.
+
+Synthetic strips, 3,403 × 4,400, 128 rows per strip, including row padding.
+The mostly repeating input makes the Deflate files small. Generate byte
+`x` in row `y` as `(((x >> 5) * 36 + (y >> 4)) ^ y) & 255`. Compress each
+strip separately at level 1. The signed 12-bit case uses big-endian tags.
+The LZW control is the small `shapes_lzw_12bps.tif` fixture.
+
+All times are in ms. Node alternated two preloaded modules, timing
+`decode_tiff_fast` with the whole file in memory. The first call per file
+and the median of nine warm calls exclude extracting the samples into JS.
+The web column measures local file selection through a WebGL fence and
+the next animation frame in Chromium, median of seven warm page reloads
+with `scripts/benchmark-web.mjs`.
+The VS Code column uses four separate windows in ABBA order and the
+median of eight warm opens per build per file. The first open of each
+file in each window is excluded. It uses total time through rendering,
+since some visible events used a timer instead of an animation frame.
+
+| Input | First WASM call | Warm WASM | Web frame | VS Code total |
+| --- | ---: | ---: | ---: | ---: |
+| 10-bit raw | 136.6 → 17.4 | 122.4 → 6.8 | 217 → 121 | 350.5 → 215.5 |
+| 12-bit raw | 98.4 → 7.2 | 98.2 → 7.4 | 189 → 111 | 328 → 208 |
+| 12-bit Deflate | 110.4 → 20.2 | 110.7 → 20.0 | 202 → 95 | 276.5 → 149 |
+| Signed 12-bit raw | 116.4 → 7.7 | 116.6 → 7.6 | 225 → 161 | 412.5 → 265 |
+| 14-bit raw | 129.1 → 8.6 | 129.0 → 8.2 | 227 → 119 | 335 → 187.5 |
+| 24-bit raw | 128.8 → 9.5 | 128.2 → 9.6 | 305 → 186 | 435 → 349.5 |
+| Small 12-bit LZW | 1.2 → 0.8 | 0.27 → 0.10 | 69 → 70 | 119.5 → 124 |
+
+The 10-bit file opened first among the large files. Its first browser
+frame took 262 → 265 ms despite the much faster decode. A 2,049 × 1,024
+12-bit Deflate file with Predictor 2 took 26.5 → 13.0 ms warm in WASM.
+Original sample bytes and metadata matched across 7,680 generated cases
+and all eleven large fixtures, including RGB and signed values.
+
 ## JetBrains startup, 27 December 2026
 
 A fresh editor has its own origin. JCEF fetched 27 static imports of

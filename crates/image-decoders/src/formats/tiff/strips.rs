@@ -478,6 +478,59 @@ fn unpack_byte_groups<const N: usize>(row: &[u8], out: &mut [u8]) {
     }
 }
 
+/// Eight packed samples take exactly BITS bytes. With a fixed width the
+/// shifts are constants, and the next group always starts at a byte boundary.
+/// Keep the high bits first even in little-endian files. Only the widened
+/// samples use the file's byte order.
+fn unpack_packed_u16<const BITS: usize>(row: &[u8], out: &mut [u8], plan: &FloatStripPlan) {
+    let mask = (1u16 << BITS) - 1;
+    let sign = if plan.sample_format == 2 {
+        1u16 << (BITS - 1)
+    } else {
+        0
+    };
+
+    let little = plan.little_endian;
+    let (outputs, tail) = out.as_chunks_mut::<16>();
+    let (inputs, remaining) = row.as_chunks::<BITS>();
+    for (input, output) in inputs.iter().zip(outputs) {
+        let mut bytes = [0; 16];
+        bytes[..BITS].copy_from_slice(input);
+        let packed = u128::from_be_bytes(bytes);
+        for (i, dst) in output.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let code = (packed >> (128 - (i + 1) * BITS)) as u16 & mask;
+            // Flipping and subtracting the sign bit sign-extends the sample.
+            let value = (code ^ sign).wrapping_sub(sign);
+            *dst = if little {
+                value.to_le_bytes()
+            } else {
+                value.to_be_bytes()
+            };
+        }
+    }
+    if !tail.is_empty() {
+        // Restore the predictor across the whole row after the tail.
+        unpack_scalar(remaining, plan, 0, tail);
+    }
+}
+
+/// Whole-byte 24-bit values need only one extra byte, at the high end.
+fn unpack_24(row: &[u8], out: &mut [u8], signed: bool, little: bool) {
+    let extend = |high: u8| if signed { ((high as i8) >> 7) as u8 } else { 0 };
+    for (&[a, b, c], target) in row
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(out.as_chunks_mut::<4>().0)
+    {
+        *target = if little {
+            [a, b, c, extend(c)]
+        } else {
+            [extend(a), a, b, c]
+        };
+    }
+}
+
 /// Widen one row of samples that do not fill an integer type to the next one
 /// that holds them, in the file's byte order. Such samples are packed from the
 /// most significant bit on, except that whole bytes (24-bit samples) follow the
@@ -485,22 +538,72 @@ fn unpack_byte_groups<const N: usize>(row: &[u8], out: &mut [u8]) {
 /// the sample's own width.
 fn unpack_row(row: &[u8], plan: &FloatStripPlan, components: usize, out: &mut [u8]) {
     let bits = plan.bits_per_sample;
-    if plan.predictor == 1 && plan.sample_format == 1 {
-        match bits {
-            1 => return unpack_byte_groups::<8>(row, out),
-            2 => return unpack_byte_groups::<4>(row, out),
-            4 => return unpack_byte_groups::<2>(row, out),
-            _ => {}
+    let signed = plan.sample_format == 2;
+    let stride = if plan.predictor == 2 { components } else { 0 };
+    match bits {
+        1 if plan.sample_format == 1 && stride == 0 => return unpack_byte_groups::<8>(row, out),
+        2 if plan.sample_format == 1 && stride == 0 => return unpack_byte_groups::<4>(row, out),
+        4 if plan.sample_format == 1 && stride == 0 => return unpack_byte_groups::<2>(row, out),
+        24 if stride == 0 => return unpack_24(row, out, signed, plan.little_endian),
+        9 => unpack_packed_u16::<9>(row, out, plan),
+        10 => unpack_packed_u16::<10>(row, out, plan),
+        11 => unpack_packed_u16::<11>(row, out, plan),
+        12 => unpack_packed_u16::<12>(row, out, plan),
+        13 => unpack_packed_u16::<13>(row, out, plan),
+        14 => unpack_packed_u16::<14>(row, out, plan),
+        15 => unpack_packed_u16::<15>(row, out, plan),
+        _ => return unpack_scalar(row, plan, stride, out),
+    }
+    if stride > 0 {
+        restore_packed_differences(out, stride, bits, signed, plan.little_endian);
+    }
+}
+
+/// Predictor 2 accumulates independently per component. Wrapping the
+/// running sum at 16 bits preserves all the low bits of the original
+/// sample, even for signed deltas. Mask before extending the sign.
+fn restore_packed_differences(
+    row: &mut [u8],
+    stride: usize,
+    bits: u32,
+    signed: bool,
+    little: bool,
+) {
+    let mask = (1u16 << bits) - 1;
+    let sign = if signed { 1u16 << (bits - 1) } else { 0 };
+    let read = |s| {
+        if little {
+            u16::from_le_bytes(s)
+        } else {
+            u16::from_be_bytes(s)
+        }
+    };
+    let samples = row.as_chunks_mut::<2>().0;
+    for channel in 0..stride {
+        let mut sum = 0u16;
+        for sample in samples.iter_mut().skip(channel).step_by(stride) {
+            sum = sum.wrapping_add(read(*sample));
+            let value = ((sum & mask) ^ sign).wrapping_sub(sign);
+            *sample = if little {
+                value.to_le_bytes()
+            } else {
+                value.to_be_bytes()
+            };
         }
     }
+}
+
+/// General widths and a final partial group. A zero stride reads literal samples.
+fn unpack_scalar(row: &[u8], plan: &FloatStripPlan, stride: usize, out: &mut [u8]) {
+    let bits = plan.bits_per_sample;
+    let signed = plan.sample_format == 2;
     let size = plan.sample_bytes();
     let mask = (1u64 << bits) - 1;
     let sign = 1u64 << (bits - 1);
-    let signed = plan.sample_format == 2;
-    let mut previous = vec![0u64; if plan.predictor == 2 { components } else { 0 }];
+    let mut previous = vec![0u64; stride];
     let mut finish = |index: usize, mut value: u64| {
         if !previous.is_empty() {
-            let sum = &mut previous[index % components];
+            let sum = &mut previous[index % stride];
             *sum = sum.wrapping_add(value) & mask;
             value = *sum;
         }
