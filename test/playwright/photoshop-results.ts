@@ -3,6 +3,7 @@ import { buildSync } from 'esbuild';
 import fs from 'fs';
 import path from 'path';
 import { composite, type Layer } from '../../media/modules/layer-compositor';
+import { gimpBlendMode, gimpCompositing, importedBlendMode } from '../../media/modules/document-blend-modes';
 
 type Stack = Record<string, unknown>[];
 const COMMON = { height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' };
@@ -27,21 +28,23 @@ async function renderStacks(page: Page, module: string, compositorClass: string,
 		const width = stacks[0][0].width as number;
 		const context = new OffscreenCanvas(width, 1).getContext('2d', { willReadFrequently: true })!;
 		const outputs: number[][] = [];
-		for (const stack of stacks) {
-			const layers = stack.map(layer => {
-				if (!layer.pixels) { return layer; }
-				const data = new Uint8Array(width * 4).fill(255);
-				(layer.pixels as number[]).forEach((value, index) => { data[Math.floor(index / 3) * 4 + index % 3] = value; });
-				return { ...layer, data };
-			}).map(layer => layer.rasterMask ? { ...layer, rasterMask: { ...layer.rasterMask as object, data: Uint8Array.from((layer.rasterMask as any).data) } } : layer);
-			const compositor = new (window as any).PhotoshopTest[compositorClass]();
-			try {
+		const compositor = new (window as any).PhotoshopTest[compositorClass]();
+		try {
+			for (const stack of stacks) {
+				const layers = stack.map(layer => {
+					if (layer.rgba) { return { ...layer, data: Uint8Array.from(layer.rgba as number[]) }; }
+					if (!layer.pixels) { return layer; }
+					const data = new Uint8Array(width * 4).fill(255);
+					(layer.pixels as number[]).forEach((value, index) => { data[Math.floor(index / 3) * 4 + index % 3] = value; });
+					return { ...layer, data };
+				}).map(layer => layer.rasterMask ? { ...layer, rasterMask: { ...layer.rasterMask as object, data: Uint8Array.from((layer.rasterMask as any).data) } } : layer);
 				context.drawImage(await compositor.render(layers, width, 1, 1, settings, { r: 0, g: 0, b: 0 }, true), 0, 0);
 				outputs.push(Array.from(context.getImageData(0, 0, width, 1).data));
-			} catch (error) {
-				return error instanceof Error ? error.message : String(error);
-			} finally { compositor.dispose(); }
-		}
+				context.clearRect(0, 0, width, 1);
+			}
+		} catch (error) {
+			return error instanceof Error ? error.message : String(error);
+		} finally { compositor.dispose(); }
 		return outputs;
 	}, { stacks, compositorClass });
 }
@@ -94,6 +97,38 @@ export async function expectGroupParity(page: Page, module: string, compositorCl
 	stacks.forEach((stack, index) => {
 		const layers = stack.map(layer => layer.pixels ? { ...layer, data: Uint8Array.from({ length: width * 4 }, (_, i) => i % 4 === 3 ? 255 : (layer.pixels as number[])[Math.floor(i / 4) * 3 + i % 4]) } : layer);
 		expectClose(rendered[index], Array.from(composite(layers as unknown as Layer[], width, 1).data).filter((_, i) => i % 4 !== 3), `group stack ${index}`);
+	});
+	return undefined;
+}
+
+/**
+ * Compare a GPU compositor with test/goldens/gimp-blends.json, as
+ * gimp-blends-test.js does with the CPU ones. The canvas stores premultiplied
+ * colors, so only solid pixels tell.
+ */
+export async function expectGimpResults(page: Page, module: string, compositorClass: string): Promise<string | undefined> {
+	const golden = readGolden('gimp-blends.json'), width = golden.width * golden.height;
+	const bytes = (text: string) => Array.from(Buffer.from(text, 'base64')), below = bytes(golden.below), above = bytes(golden.layer);
+	const layer = { ...COMMON, kind: 'raster', width };
+	const rendered = await renderStacks(page, module, compositorClass, golden.cases.map(({ mode, opacity, compositeSpace, blendSpace, compositeMode }: any) => {
+		const source = gimpBlendMode(mode), compositing = gimpCompositing(mode)!;
+		if (compositeSpace) { compositing.linearMix = compositeSpace === 1; }
+		if (blendSpace) { compositing.linearBlend = blendSpace === 1; }
+		if (compositeMode) { compositing.keepsAlpha = compositeMode === 2; }
+		return [{ ...layer, id: 'below', rgba: below }, { ...layer, id: 'layer', rgba: above, opacity: opacity / 100, blendMode: importedBlendMode(source), compositing }];
+	}));
+	if (typeof rendered === 'string') { return rendered; }
+	const isGray = (data: number[], at: number) => data[at] === data[at + 1] && data[at] === data[at + 2];
+	golden.cases.forEach(({ result, ...settings }: any, index: number) => {
+		const expected = bytes(result), LCh = settings.mode === 24 || settings.mode === 25;
+		let worst = 0, compared = 0;
+		for (let at = 0; at < expected.length; at += 4) {
+			if (expected[at + 3] < 255 || LCh && (isGray(below, at) || isGray(above, at))) { continue; }
+			compared++;
+			for (let channel = 0; channel < 3; channel++) { worst = Math.max(worst, Math.abs(rendered[index][at + channel] - expected[at + channel])); }
+		}
+		expect(compared).toBeGreaterThan(40);
+		expect(worst, JSON.stringify(settings)).toBeLessThanOrEqual(2);
 	});
 	return undefined;
 }

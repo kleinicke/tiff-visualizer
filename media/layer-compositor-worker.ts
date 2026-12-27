@@ -1,8 +1,8 @@
 "use strict";
 
-import { composite, compositeRegion, DOCUMENT_MODE_NUMBERS, mixPassThrough, type CompositeResult, type Layer, type LayerAdjustment } from './modules/layer-compositor.js';
+import { composite, compositeRegion, compositingFlags, DOCUMENT_MODE_NUMBERS, mixPassThrough, setExactRgbaCompositor, type CompositeResult, type Layer, type LayerAdjustment } from './modules/layer-compositor.js';
 import { adjustmentTables, adjustmentTableSize, directAdjustment, packHueAdjustment, prepareHueAdjustment } from './modules/layer-adjustment-math.js';
-import initTiffWasm, { RgbaLayerCompositor } from './wasm/tiff-wasm.js';
+import initTiffWasm, { ExactRgbaComposite, RgbaLayerCompositor } from './wasm/tiff-wasm.js';
 
 declare const self: any;
 
@@ -332,6 +332,12 @@ function rustComposite(layers: Layer[], width: number, height: number, strict = 
 	if (unsupported) {
 		if (strict) { throw new Error(`Rust/Wasm compositor cannot render this document: ${unsupported}`); }
 		return null;
+	}
+	// The fast compositor has no linear light; the exact one does.
+	if (layers.some(layer => compositingFlags(layer.compositing))) {
+		setExactRgbaCompositor(ExactRgbaComposite);
+		try { return composite(layers, width, height); }
+		finally { setExactRgbaCompositor(null); }
 	}
 	const visible = layers.filter(layer => layer.visible !== false && (layer.opacity ?? 1) > 0);
 	const typeMax = visible.find(layer => !!layer.data)?.typeMax || 1;

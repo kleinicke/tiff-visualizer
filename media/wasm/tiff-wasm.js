@@ -830,6 +830,35 @@ export class ExactRgbaComposite {
         return this;
     }
     /**
+     * `compositingFlags` for the next blended layers; without flags the tables
+     * may be empty.
+     *
+     * # Errors
+     *
+     * Fails when the flags need tables that are not there.
+     * @param {number} flags
+     * @param {Float64Array | number[]} decode
+     * @param {Float64Array | number[]} encode
+     */
+    set_compositing(flags, decode, encode) {
+        const val3 = +flags;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArrayF64ToWasm0(decode, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArrayF64ToWasm0(encode, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
+            throw e;
+        }
+        const ret = wasm.exactrgbacomposite_set_compositing(this.__wbg_ptr, val3, ptr0, len0, ptr1, len1);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * The mask for the next layer or adjustment, until `clear_mask`. Its first
      * channel counts.
      *

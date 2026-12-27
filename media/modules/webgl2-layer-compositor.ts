@@ -3,7 +3,7 @@
 import type { ImageSettings } from './settings-manager.js';
 import { LABEL_COLORMAP } from './colormap-choices.js';
 import { adjustmentTables, adjustmentTableSize, directAdjustment, gradientTables } from './layer-adjustment-math.js';
-import { compositeRegion, DOCUMENT_MODE_NUMBERS, resolvePassThroughGroups, type Layer, type LayerAdjustment } from './layer-compositor.js';
+import { blendsUnclamped, compositeRegion, compositingFlags, DOCUMENT_MODE_NUMBERS, resolvePassThroughGroups, shownValue, type Layer, type LayerAdjustment, type LayerCompositing } from './layer-compositor.js';
 import { getColormapLut } from './colormaps.js';
 
 type SupportedPixels =
@@ -31,6 +31,8 @@ type IsolatedStackCacheEntry = {
 	usesFloat: boolean;
 };
 
+/** The modes from here on are only in the shader with GIMP's compositing. */
+const FIRST_GIMP_MODE = 36;
 const GPU_BLEND_MODES = new Map<string, number>([
 	...DOCUMENT_MODE_NUMBERS,
 	['add', 8],
@@ -57,6 +59,8 @@ export class WebGL2LayerCompositor {
 	private canvas: HTMLCanvasElement | null = null;
 	private gl: WebGL2RenderingContext | null = null;
 	private blendProgram: WebGLProgram | null = null;
+	/** `blendProgram` with GIMP's compositing, compiled for the first layer that has it. */
+	private gimpBlendProgram: WebGLProgram | null = null;
 	private adjustmentProgram: WebGLProgram | null = null;
 	private displayProgram: WebGLProgram | null = null;
 	private reductionProgram: WebGLProgram | null = null;
@@ -190,7 +194,7 @@ export class WebGL2LayerCompositor {
 					);
 				}
 			}
-			const usesFloat =
+			const usesFloat = renderLayers.some(blendsUnclamped) ||
 				renderLayers.some(layer => ['add', 'subtract', 'raw-difference', 'raw-multiply', 'divide', 'min', 'max', 'average'].includes(layer.blendMode || '')) ||
 				renderLayers.some(layer => layer.data && (
 				!(layer.data instanceof Uint8Array || layer.data instanceof Uint8ClampedArray) ||
@@ -376,7 +380,7 @@ export class WebGL2LayerCompositor {
 		this.drawSurfaceLayer(
 			(this.outputTextures as WebGLTexture[])[scratchPrevious],
 			main, destination, 1, base.blendMode || 'normal',
-			Math.round((base.offsetX || 0) * scale), Math.round((base.offsetY || 0) * scale),
+			Math.round((base.offsetX || 0) * scale), Math.round((base.offsetY || 0) * scale), undefined, 1, base.compositing,
 		);
 		return destination;
 	}
@@ -390,6 +394,7 @@ export class WebGL2LayerCompositor {
 			}
 			for (const framebuffer of this.cachedFramebuffers) { gl.deleteFramebuffer(framebuffer); }
 			if (this.blendProgram) { gl.deleteProgram(this.blendProgram); }
+			if (this.gimpBlendProgram) { gl.deleteProgram(this.gimpBlendProgram); }
 			if (this.adjustmentProgram) { gl.deleteProgram(this.adjustmentProgram); }
 			if (this.displayProgram) { gl.deleteProgram(this.displayProgram); }
 			if (this.reductionProgram) { gl.deleteProgram(this.reductionProgram); }
@@ -399,6 +404,7 @@ export class WebGL2LayerCompositor {
 		this.canvas = null;
 		this.gl = null;
 		this.blendProgram = null;
+		this.gimpBlendProgram = null;
 		this.adjustmentProgram = null;
 		this.displayProgram = null;
 		this.reductionProgram = null;
@@ -639,7 +645,7 @@ export class WebGL2LayerCompositor {
 		const cached = this.isolatedStackCache.get(base as object)?.get(cacheKey);
 		if (cached?.signature === signature) {
 			const destination = main % 2 === 0 ? main + 1 : main - 1;
-			this.drawSurfaceLayer(cached.texture, main, destination, base.opacity ?? 1, base.blendMode || 'normal');
+			this.drawSurfaceLayer(cached.texture, main, destination, base.opacity ?? 1, base.blendMode || 'normal', 0, 0, undefined, 1, base.compositing);
 			return destination;
 		}
 		const scratchFirst = (this.outputTextures as WebGLTexture[]).length - 3;
@@ -675,6 +681,7 @@ export class WebGL2LayerCompositor {
 			destination,
 			base.opacity ?? 1,
 			base.blendMode || 'normal',
+			0, 0, undefined, 1, base.compositing,
 		);
 		return destination;
 	}
@@ -695,6 +702,7 @@ export class WebGL2LayerCompositor {
 			offsetY: layer.offsetY || 0,
 			opacity: layer.opacity ?? 1,
 			blendMode: layer.blendMode || 'normal',
+			compositing: compositingFlags(layer.compositing),
 			visible: layer.visible !== false,
 			clipped: !!layer.clipped,
 			mixesBackdrop: !!layer.mixesBackdrop,
@@ -727,7 +735,7 @@ export class WebGL2LayerCompositor {
 			width: layer.width, height: layer.height, channels: layer.channels, typeMax: layer.typeMax,
 			offsetX: includePlacement ? Math.round((layer.offsetX || 0) * scale) : 0,
 			offsetY: includePlacement ? Math.round((layer.offsetY || 0) * scale) : 0,
-			opacity: layer.opacity ?? 1, blendMode: layer.blendMode || 'normal',
+			opacity: layer.opacity ?? 1, blendMode: layer.blendMode || 'normal', compositing: compositingFlags(layer.compositing),
 			visible: layer.visible !== false, clipped: !!layer.clipped,
 			mask: layer.rasterMask ? {
 				data: this.objectId(layer.rasterMask.data as object),
@@ -742,6 +750,7 @@ export class WebGL2LayerCompositor {
 		// into its parent stack, so those UI edits can reuse the cached filters.
 		baseDescription.opacity = 1;
 		baseDescription.blendMode = 'normal';
+		baseDescription.compositing = 0;
 		return JSON.stringify([scale, baseDescription, ...effects.map(effect => describe(effect, true))]);
 	}
 
@@ -785,7 +794,8 @@ export class WebGL2LayerCompositor {
 		clipTexture?: WebGLTexture,
 	): void {
 		const gl = this.gl as WebGL2RenderingContext;
-		const program = this.blendProgram as WebGLProgram;
+		const mode = overrides.blendMode ?? layer.blendMode ?? 'normal', compositing = overrides.blendMode ? 0 : compositingFlags(layer.compositing);
+		const program = this.blendProgramFor(mode, compositing);
 		const source = this.textureFor(layer.data as SupportedPixels, layer.width, layer.height, layer.channels);
 		const mask = layer.rasterMask && this.isSupportedPixels(layer.rasterMask.data)
 			? this.textureFor(layer.rasterMask.data, layer.rasterMask.width, layer.rasterMask.height, Math.max(1, layer.rasterMask.channels ?? 1))
@@ -839,7 +849,8 @@ export class WebGL2LayerCompositor {
 		gl.uniform1f(gl.getUniformLocation(program, 'u_valueScale'), valueScale);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_outputMaximum'), this.compositionTypeMax);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_opacity'), Math.max(0, Math.min(1, overrides.opacity ?? layer.opacity ?? 1)));
-		gl.uniform1i(gl.getUniformLocation(program, 'u_blendMode'), GPU_BLEND_MODES.get(overrides.blendMode ?? layer.blendMode ?? 'normal') || 0);
+		gl.uniform1i(gl.getUniformLocation(program, 'u_blendMode'), GPU_BLEND_MODES.get(mode) || 0);
+		gl.uniform1i(gl.getUniformLocation(program, 'u_compositing'), compositing);
 		const maskCondition = layer.maskCondition;
 		gl.uniform1i(gl.getUniformLocation(program, 'u_maskCondition'), ['gt', 'ge', 'lt', 'le', 'eq', 'isfinite', 'isnan'].indexOf(maskCondition?.op || '') + 1);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_maskThreshold'), (maskCondition?.threshold || 0) / (layer.typeMax || this.compositionTypeMax));
@@ -851,9 +862,10 @@ export class WebGL2LayerCompositor {
 		offsetX = 0, offsetY = 0,
 		maskOwner?: Layer,
 		scale = 1,
+		compositing?: LayerCompositing,
 	): void {
 		const gl = this.gl as WebGL2RenderingContext;
-		const program = this.blendProgram as WebGLProgram;
+		const program = this.blendProgramFor(blendMode, compositingFlags(compositing));
 		const mask = maskOwner?.rasterMask && this.isSupportedPixels(maskOwner.rasterMask.data)
 			? this.textureFor(
 				maskOwner.rasterMask.data, maskOwner.rasterMask.width, maskOwner.rasterMask.height,
@@ -905,6 +917,7 @@ export class WebGL2LayerCompositor {
 		gl.uniform1f(gl.getUniformLocation(program, 'u_outputMaximum'), this.compositionTypeMax);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_opacity'), Math.max(0, Math.min(1, opacity)));
 		gl.uniform1i(gl.getUniformLocation(program, 'u_blendMode'), GPU_BLEND_MODES.get(blendMode) || 0);
+		gl.uniform1i(gl.getUniformLocation(program, 'u_compositing'), compositingFlags(compositing));
 		gl.uniform1i(gl.getUniformLocation(program, 'u_maskCondition'), 0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_maskThreshold'), 0);
 		gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -1044,6 +1057,7 @@ export class WebGL2LayerCompositor {
 			[0, Math.floor(height / 2)], [Math.floor(width / 2), Math.floor(height / 2)], [width - 1, Math.floor(height / 2)],
 			[0, height - 1], [Math.floor(width / 2), height - 1], [width - 1, height - 1],
 		];
+		const unclamped = layers.some(blendsUnclamped);
 		gl.bindFramebuffer(gl.FRAMEBUFFER, (this.framebuffers as WebGLFramebuffer[])[surface]);
 		for (const [x, y] of coordinates) {
 			const gpu = this.outputUsesFloat ? new Float32Array(4) : new Uint8Array(4);
@@ -1060,8 +1074,8 @@ export class WebGL2LayerCompositor {
 						? [exact.data[0] / maximum, exact.data[1] / maximum, exact.data[2] / maximum, 1]
 						: [exact.data[0] / maximum, exact.data[1] / maximum, exact.data[2] / maximum, exact.data[3] / maximum];
 			for (let channel = 0; channel < 4; channel++) {
-				const actual = Number(gpu[channel]) / (this.outputUsesFloat ? 1 : 255);
-				const wanted = expected[channel];
+				const actual = shownValue(Number(gpu[channel]) / (this.outputUsesFloat ? 1 : 255), unclamped);
+				const wanted = shownValue(expected[channel], unclamped);
 				const bothInvalid = !Number.isFinite(actual) && !Number.isFinite(wanted);
 				if (!bothInvalid && (!Number.isFinite(actual) || !Number.isFinite(wanted) || Math.abs(actual - wanted) > (this.outputUsesFloat ? 0.004 : 3 / 255))) {
 					throw new Error(`GPU parity mismatch at ${x},${y} channel ${channel}: ${actual} != ${wanted}`);
@@ -1250,6 +1264,11 @@ export class WebGL2LayerCompositor {
 		gl.uniform1i(gl.getUniformLocation(program, uniform), unit);
 	}
 
+	private blendProgramFor(blendMode: string, compositing: number): WebGLProgram {
+		if (!compositing && (GPU_BLEND_MODES.get(blendMode) || 0) < FIRST_GIMP_MODE) { return this.blendProgram as WebGLProgram; }
+		return this.gimpBlendProgram ??= this.createProgram(this.gl as WebGL2RenderingContext, BLEND_FRAGMENT_SHADER.replace('\n', '\n#define GIMP\n')) as WebGLProgram;
+	}
+
 	private createProgram(gl: WebGL2RenderingContext, fragmentSource: string): WebGLProgram | null {
 		const vertex = this.compile(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
 		const fragment = this.compile(gl, gl.FRAGMENT_SHADER, fragmentSource);
@@ -1328,6 +1347,10 @@ uniform ivec2 u_maskOffset;
 uniform ivec2 u_maskLayerSize;
 uniform float u_maskValueScale;
 uniform int u_blendMode;
+#ifdef GIMP
+// compositingFlags in layer-compositor.ts.
+uniform int u_compositing;
+#endif
 uniform int u_maskCondition;
 uniform float u_valueScale;
 uniform float u_outputMaximum;
@@ -1365,8 +1388,76 @@ float maskFactor(ivec2 outputPixel, int logicalY) {
 	float factor = isinf(value.r) || isnan(value.r) ? 0.0 : clamp(value.r * u_maskValueScale, 0.0, 1.0);
 	return u_maskInvert == 1 ? 1.0 - factor : factor;
 }
-${DOCUMENT_COLOR_SHADER}// One channel of the modes that divide or work by halves: blendUnitValue in layer-compositor.ts.
+${DOCUMENT_COLOR_SHADER}#ifdef GIMP
+// GIMP's division: nothing stays nothing, and no result is infinite.
+float safeDivide(float a, float b) { return abs(a) <= 1e-6 ? 0.0 : b == 0.0 ? sign(a) * 1e6 : clamp(a / b, -1e6, 1e6); }
+float gimpLuminance(vec3 color) { return dot(color, vec3(0.2224884, 0.71690369, 0.06060791)); }
+vec3 labCurve(vec3 v) { return mix((24389.0 / 27.0 * v + 16.0) / 116.0, pow(max(v, 0.0), vec3(1.0 / 3.0)), greaterThan(v, vec3(216.0 / 24389.0))); }
+vec3 labCurveInverse(vec3 v) { return mix((116.0 * v - 16.0) * 27.0 / 24389.0, v * v * v, greaterThan(v, vec3(6.0 / 29.0))); }
+vec3 linearToLab(vec3 c) {
+	vec3 f = labCurve(vec3(dot(c, vec3(0.4360747, 0.3850649, 0.1430804)) / 0.96422, dot(c, vec3(0.2225045, 0.7168786, 0.0606169)), dot(c, vec3(0.0139322, 0.0971045, 0.7141733)) / 0.82521));
+	return vec3(116.0 * f.y - 16.0, 500.0 * (f.x - f.y), 200.0 * (f.y - f.z));
+}
+vec3 labToLinear(vec3 lab) {
+	float fy = (lab.x + 16.0) / 116.0;
+	vec3 xyz = labCurveInverse(vec3(fy + lab.y / 500.0, fy, fy - lab.z / 200.0)) * vec3(0.96422, 1.0, 0.82521);
+	return vec3(dot(xyz, vec3(3.1338561, -1.6168667, -0.4906146)), dot(xyz, vec3(-0.9787684, 1.9161415, 0.033454)), dot(xyz, vec3(0.0719453, -0.2289914, 1.4052427)));
+}
+// blendGimpColor in layer-compositor.ts.
+vec3 blendGimpColor(vec3 b, vec3 s) {
+	float bHigh = max(b.r, max(b.g, b.b)), bLow = min(b.r, min(b.g, b.b)), sHigh = max(s.r, max(s.g, s.b)), sLow = min(s.r, min(s.g, s.b));
+	if (u_blendMode == 39) {
+		if (sHigh - sLow <= 1e-6) { return b; }
+		return (s - sHigh) * ((bHigh - bLow) / (sHigh - sLow)) + bHigh;
+	}
+	if (u_blendMode == 40) {
+		float saturation = sHigh > 0.0 ? (sHigh - sLow) / sHigh : 0.0;
+		// GIMP 2.8 takes gray for red.
+		if (bHigh - bLow <= 1e-6) { return (u_compositing & 16) != 0 ? vec3(bHigh) : bHigh * vec3(1.0, 1.0 - saturation, 1.0 - saturation); }
+		return (b - bHigh) * (saturation * bHigh / (bHigh - bLow)) + bHigh;
+	}
+	if (u_blendMode == 41) {
+		float bLight = (bHigh + bLow) / 2.0, sLight = (sHigh + sLow) / 2.0;
+		if (sLight <= 1e-6 || 1.0 - sLight <= 1e-6) { return vec3(bLight); }
+		return (s - sLight) * (min(bLight, 1.0 - bLight) / min(sLight, 1.0 - sLight)) + bLight;
+	}
+	if (u_blendMode == 42) { return bHigh > 1e-6 ? b * (sHigh / bHigh) : vec3(sHigh); }
+	if (u_blendMode == 43) { return gimpLuminance(b) <= gimpLuminance(s) ? b : s; }
+	if (u_blendMode == 44) { return gimpLuminance(b) >= gimpLuminance(s) ? b : s; }
+	if (u_blendMode == 45) { return b * safeDivide(gimpLuminance(s), gimpLuminance(b)); }
+	vec3 bLab = linearToLab(b), sLab = linearToLab(s);
+	if (u_blendMode == 48) { return labToLinear(vec3(bLab.x, sLab.yz)); }
+	if (u_blendMode == 49) { return labToLinear(vec3(sLab.x, bLab.yz)); }
+	float bChroma = length(bLab.yz), sChroma = length(sLab.yz);
+	if (u_blendMode == 46) { return sChroma > 1e-3 ? labToLinear(vec3(bLab.x, sLab.yz * (bChroma / sChroma))) : b; }
+	return bChroma > 1e-3 ? labToLinear(vec3(bLab.x, bLab.yz * (sChroma / bChroma))) : b;
+}
+vec3 toLight(vec3 v) { return mix(v / 12.92, pow(max(v + 0.055, 0.0) / 1.055, vec3(2.4)), greaterThan(v, vec3(0.04045))); }
+vec3 fromLight(vec3 v) { return mix(v * 12.92, 1.055 * pow(max(v, 0.0), vec3(1.0 / 2.4)) - 0.055, greaterThan(v, vec3(0.0031308))); }
+#endif
+// One channel of the modes that divide or work by halves: blendUnitValue in layer-compositor.ts.
 float blendUnit(float b, float s) {
+#ifdef GIMP
+	// blendUnclampedUnit in layer-compositor.ts.
+	if ((u_compositing & 16) != 0) switch (u_blendMode) {
+		case 17: return 1.0 - safeDivide(1.0 - b, s);
+		case 18: return b + s - 1.0;
+		case 20: return safeDivide(b, 1.0 - s);
+		case 21: return b + s;
+		case 25: return s <= 0.5 ? max(0.0, 1.0 - safeDivide(1.0 - b, 2.0 * s)) : min(1.0, safeDivide(b, 2.0 * (1.0 - s)));
+		case 26: return b + 2.0 * s - 1.0;
+		case 28: return b + s < 1.0 - 1e-6 ? 0.0 : 1.0;
+		case 29: return b - s;
+		case 30: return safeDivide(b, s);
+		case 37: return b - s + 0.5;
+		case 38: return b + s - 0.5;
+	}
+	switch (u_blendMode) {
+		case 36: return (1.0 - b) * (b * s) + b * (1.0 - (1.0 - b) * (1.0 - s));
+		case 37: return clamp(b - s + 128.0 / 255.0, 0.0, 1.0);
+		case 38: return clamp(b + s - 128.0 / 255.0, 0.0, 1.0);
+	}
+#endif
 	switch (u_blendMode) {
 		case 17: return b >= 1.0 ? 1.0 : s <= 0.0 ? 0.0 : 1.0 - min(1.0, (1.0 - b) / s);
 		case 18: return max(0.0, b + s - 1.0);
@@ -1426,6 +1517,9 @@ vec3 blendValue(vec3 below, vec3 source) {
 	if (u_blendMode == 32) { return withLuminosity(withSaturation(below, saturationOf(source)), documentLuminosity(below)); }
 	if (u_blendMode == 33) { return withLuminosity(source, documentLuminosity(below)); }
 	if (u_blendMode == 34) { return withLuminosity(below, documentLuminosity(source)); }
+#ifdef GIMP
+	if (u_blendMode >= 39) { return blendGimpColor(below, source); }
+#endif
 	if (u_blendMode >= 17) { return vec3(blendUnit(below.r, source.r), blendUnit(below.g, source.g), blendUnit(below.b, source.b)); }
 	return source;
 }
@@ -1481,6 +1575,17 @@ void main() {
 		return;
 	}
 	float outputAlpha = sourceAlpha + destinationAlpha * (1.0 - sourceAlpha);
+#ifdef GIMP
+	if ((u_compositing & 4) != 0) {
+		if (destinationAlpha <= 0.0) { outColor = below; return; }
+		outputAlpha = destinationAlpha;
+	}
+	if ((u_compositing & 8) != 0) {
+		// legacyWeight in layer-compositor.ts.
+		float weight = sourceAlpha * min(1.0, destinationAlpha / source.a);
+		sourceAlpha = weight / (destinationAlpha + (1.0 - destinationAlpha) * weight);
+	}
+#endif
 	if (destinationAlpha <= 0.0 || (u_blendMode == 0 && sourceAlpha >= 1.0)) {
 		outColor = vec4(source.rgb, outputAlpha);
 		return;
@@ -1489,6 +1594,20 @@ void main() {
 		outColor = vec4(vec3(nanValue()), outputAlpha);
 		return;
 	}
+#ifdef GIMP
+	if (u_compositing != 0) {
+		bool linearMix = (u_compositing & 1) != 0, linearBlend = (u_compositing & 2) != 0;
+		vec3 lightBelow = toLight(below.rgb), lightSource = toLight(source.rgb);
+		vec3 blended = linearBlend ? blendValue(lightBelow, lightSource) : blendValue(below.rgb, source.rgb);
+		if (linearBlend != linearMix) { blended = linearMix ? toLight(blended) : fromLight(blended); }
+		vec3 under = linearMix ? lightBelow : below.rgb, over = linearMix ? lightSource : source.rgb;
+		vec3 mixed = (u_compositing & 4) != 0 ? mix(under, blended, sourceAlpha)
+			: ((1.0 - sourceAlpha) * destinationAlpha * under + (1.0 - destinationAlpha) * sourceAlpha * over
+				+ destinationAlpha * sourceAlpha * blended) / outputAlpha;
+		outColor = vec4(linearMix ? fromLight(mixed) : mixed, outputAlpha);
+		return;
+	}
+#endif
 	vec3 blended = blendValue(below.rgb, source.rgb);
 	vec3 color = u_blendMode == 0
 		? (source.rgb * sourceAlpha + below.rgb * destinationAlpha * (1.0 - sourceAlpha)) / outputAlpha

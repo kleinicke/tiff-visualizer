@@ -20,6 +20,11 @@ function random(seed) {
 }
 
 let DOCUMENT_MODES;
+/** GIMP's combinations: those of 2.8, those of 2.10, and some that a layer chooses itself. */
+const COMPOSITING = [
+	{ keepsAlpha: true, legacyAlpha: true }, { linearMix: true, unclamped: true }, { linearMix: true, keepsAlpha: true, unclamped: true },
+	{ linearMix: true, linearBlend: true, keepsAlpha: true, unclamped: true }, { linearBlend: true, unclamped: true }, { linearMix: true }, { keepsAlpha: true },
+];
 const ADJUSTMENTS = [
 	{ type: 'levels', rgb: { shadowInput: 10, highlightInput: 240, midtoneInput: 1.3, shadowOutput: 0, highlightOutput: 255 } },
 	{ type: 'levels', rgb: { shadowInput: 0, highlightInput: 62.00000010430813 }, red: { shadowInput: 5, highlightInput: 250 } },
@@ -77,6 +82,7 @@ function buildStack(seed, eligibleOnly) {
 			...base, kind: 'raster', width: w, height: h, channels, data, blendMode: mode,
 			offsetX: full ? 0 : Math.floor(rand() * width) - Math.floor(width / 3), offsetY: full ? 0 : Math.floor(rand() * height) - Math.floor(height / 3),
 		};
+		if (rand() < 0.3) { layer.compositing = pick(COMPOSITING); }
 		if (!eligibleOnly && rand() < 0.08) { layer.blendMode = 'add'; }
 		if (!eligibleOnly && rand() < 0.08) {
 			layer.rasterMask = { data: Float32Array.from({ length: w * h }, () => rand()), width: w, height: h, channels: 1, typeMax: 1 };

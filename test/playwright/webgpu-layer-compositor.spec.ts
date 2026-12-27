@@ -3,7 +3,7 @@ import { buildSync } from 'esbuild';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import path from 'path';
-import { expectGroupParity, expectPhotoshopResults } from './photoshop-results';
+import { expectGimpResults, expectGroupParity, expectPhotoshopResults } from './photoshop-results';
 
 // Headless CI runners (GitHub ubuntu-latest) have no usable WebGPU: with
 // --enable-unsafe-webgpu they still hand out an adapter, then Dawn fails at
@@ -307,6 +307,21 @@ test('WebGPU composites groups like the TypeScript compositor', async ({ page })
 		await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
 		test.skip(!(await hasWebGpuAdapter(page)), 'This runner exposes no WebGPU adapter');
 		const error = await expectGroupParity(page, 'webgpu-layer-compositor', 'WebGPULayerCompositor');
+		skipWhenGpuDied(error);
+		expect(error).toBeUndefined();
+	} finally { server.close(); }
+});
+
+test('WebGPU blends GIMP layers as GIMP does', async ({ page }) => {
+	const server = http.createServer((_request, response) => {
+		response.setHeader('Content-Type', 'text/html');
+		response.end('<!doctype html><meta charset="utf-8">');
+	});
+	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+	try {
+		await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+		test.skip(!(await hasWebGpuAdapter(page)), 'This runner exposes no WebGPU adapter');
+		const error = await expectGimpResults(page, 'webgpu-layer-compositor', 'WebGPULayerCompositor');
 		skipWhenGpuDied(error);
 		expect(error).toBeUndefined();
 	} finally { server.close(); }
