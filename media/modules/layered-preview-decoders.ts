@@ -3,13 +3,17 @@ import { decodeLayerPixels, getLayerMaskImageData, getLayerRealMaskImageData, in
 import { Inflate } from 'pako';
 import UPNG from 'upng-js';
 import type { DecodedLayeredPreview, LayeredRasterAsset, LayerNodeKind, LayerNodeSummary, LayeredDocumentSummary, LayeredPixelArray } from './layered-document.js';
-import { blendModeStandIn, drawsBlendModeExactly, importedBlendMode } from './document-blend-modes.js';
-import { composite as compositeLayers, type Layer, type LayerAdjustment } from './layer-compositor.js';
+import { blendModeStandIn, drawsBlendModeExactly, gimpBlendMode, gimpCompositing, importedBlendMode } from './document-blend-modes.js';
+import { composite as compositeLayers, type Layer, type LayerAdjustment, type LayerCompositing } from './layer-compositor.js';
+import { decodeKritaPaintDevice, fillWithPixel, KRITA_MASK, kritaColorSpaceLoss, kritaPixel } from './krita-paint-device.js';
+import { paintPsdFill, psdFillColor, rasterizeVectorMask, vectorMaskBounds } from './psd-fills.js';
 import { releaseBuffer } from './release-buffer.js';
 
 const MAX_PREVIEW_PIXELS = 150_000_000;
 const MAX_PREVIEW_BYTES = 600 * 1024 * 1024;
 const MAX_ZIP_ENTRY_BYTES = 512 * 1024 * 1024;
+/** Real profiles stay below 4 MB; a damaged one must not fill the memory. */
+const MAX_ICC_BYTES = 16 * 1024 * 1024;
 /** The layer rasters of one document; past it the browser's tab would run out of memory. */
 const MAX_LAYER_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_PSD_MEMORY_BYTES = 768 * 1024 * 1024;
@@ -115,6 +119,34 @@ function decodePngRgba(bytes: Uint8Array): { width: number; height: number; data
 	}
 	if (!frames?.[0] || frames[0].byteLength < png.width * png.height * 4) { throw new Error('Embedded PNG contains no decodable frame'); }
 	return { width: png.width, height: png.height, data: new Uint8Array(frames[0], 0, png.width * png.height * 4) };
+}
+
+/** The ICC profile of a PNG file (`iCCP`), if it has one that unpacks. */
+function pngIccProfile(png: Uint8Array): Uint8Array | undefined {
+	const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+	for (let at = 8; at + 12 <= png.length;) {
+		const length = view.getUint32(at), type = view.getUint32(at + 4), end = at + 8 + length;
+		if (end > png.length || type === 0x49444154) { return undefined; } // 'IDAT'
+		if (type === 0x69434350) { // 'iCCP': name, 0, method, zlib data
+			const name = png.subarray(at + 8, end).indexOf(0);
+			if (name < 0) { return undefined; }
+			const inflater = new Inflate({ chunkSize: 65536 });
+			const chunks: Uint8Array[] = [];
+			let size = 0;
+			inflater.onData = chunk => {
+				if ((size += (chunk as Uint8Array).length) > MAX_ICC_BYTES) { throw new Error('ICC profile is too large'); }
+				chunks.push(chunk as Uint8Array);
+			};
+			try { inflater.push(png.subarray(at + 10 + name, end), true); } catch { return undefined; }
+			if (inflater.err) { return undefined; }
+			const profile = new Uint8Array(size);
+			let offset = 0;
+			for (const chunk of chunks) { profile.set(chunk, offset); offset += chunk.length; }
+			return profile;
+		}
+		at = end + 4;
+	}
+	return undefined;
 }
 
 function xmlAttribute(source: string, name: string): string | undefined {
@@ -455,166 +487,6 @@ function kraAdjustment(filterName: string | undefined, xml: string): LayerAdjust
 	return undefined;
 }
 
-/** Standard LZF decoder used by Krita's version-2 tile stream. */
-function decodeKraLzf(input: Uint8Array, expectedLength: number): Uint8Array {
-	const output = new Uint8Array(expectedLength);
-	let ip = 0, op = 0;
-	while (ip < input.length && op < output.length) {
-		const control = input[ip++];
-		if (control < 32) {
-			const length = control + 1;
-			if (ip + length > input.length || op + length > output.length) { throw new Error('Invalid Krita LZF literal'); }
-			output.set(input.subarray(ip, ip + length), op); ip += length; op += length;
-			continue;
-		}
-		let length = control >> 5;
-		let reference = op - ((control & 0x1f) << 8) - 1;
-		if (length === 7) { if (ip >= input.length) { throw new Error('Invalid Krita LZF length'); } length += input[ip++]; }
-		if (ip >= input.length) { throw new Error('Invalid Krita LZF back-reference'); }
-		reference -= input[ip++]; length += 2;
-		if (reference < 0 || op + length > output.length) { throw new Error('Invalid Krita LZF range'); }
-		for (let i = 0; i < length; i++) { output[op++] = output[reference++]; }
-	}
-	if (op !== expectedLength) { throw new Error(`Krita LZF tile decoded to ${op} bytes instead of ${expectedLength}`); }
-	return output;
-}
-
-// One decoder for every line: Krita streams have a header line per tile.
-const ASCII_DECODER = new TextDecoder('ascii');
-
-function readAsciiLine(bytes: Uint8Array, state: { offset: number }): string {
-	const start = state.offset;
-	while (state.offset < bytes.length && bytes[state.offset] !== 10) { state.offset++; }
-	const line = ASCII_DECODER.decode(bytes.subarray(start, state.offset)).replace(/\r$/, '');
-	if (state.offset < bytes.length) { state.offset++; }
-	return line;
-}
-
-/**
- * How a Krita colour space stores a pixel. `order` lists the sample index of
- * R, G, B and A (or gray and alpha). U8/U16 RGB is BGRA, float RGB is RGBA;
- * samples are little-endian. Float spaces default to a linear profile.
- */
-interface KraPixelFormat { id: string; bytes: 1 | 2 | 4; float: boolean; order: number[]; linear: boolean }
-
-const KRA_PIXEL_FORMATS: Record<string, KraPixelFormat> = {
-	RGBA: { id: 'RGBA', bytes: 1, float: false, order: [2, 1, 0, 3], linear: false },
-	RGBA16: { id: 'RGBA16', bytes: 2, float: false, order: [2, 1, 0, 3], linear: false },
-	RGBAF16: { id: 'RGBAF16', bytes: 2, float: true, order: [0, 1, 2, 3], linear: true },
-	RGBAF32: { id: 'RGBAF32', bytes: 4, float: true, order: [0, 1, 2, 3], linear: true },
-	GRAYA: { id: 'GRAYA', bytes: 1, float: false, order: [0, 1], linear: false },
-	GRAYAU16: { id: 'GRAYAU16', bytes: 2, float: false, order: [0, 1], linear: false },
-	GRAYAF16: { id: 'GRAYAF16', bytes: 2, float: true, order: [0, 1], linear: true },
-	GRAYAF32: { id: 'GRAYAF32', bytes: 4, float: true, order: [0, 1], linear: true },
-};
-/** Selections and transparency masks: one 8-bit sample. */
-const KRA_MASK_FORMAT: KraPixelFormat = { id: 'mask', bytes: 1, float: false, order: [0], linear: false };
-
-/** One stored sample as a display byte (alpha and masks stay linear). */
-function kraSampleByte(view: DataView, at: number, format: KraPixelFormat, colour: boolean): number {
-	let value: number;
-	if (format.bytes === 1) { return view.getUint8(at); }
-	if (format.float) { value = format.bytes === 2 ? halfBitsToFloat(view.getUint16(at, true)) : view.getFloat32(at, true); }
-	else { value = view.getUint16(at, true) / 65535; }
-	if (format.linear && colour && value > 0) { value = linearToSrgb(value); }
-	return Number.isFinite(value) ? Math.max(0, Math.min(255, Math.round(value * 255))) : 0;
-}
-
-/**
- * A Krita paint device as 8-bit RGBA, or one byte per pixel for masks. Krita
- * compresses a tile after splitting it into byte planes (every pixel's first
- * byte, then every second byte, ...), but stores a tile it could not shrink as
- * the plain interleaved pixels (KisTileCompressor2). Tile coordinates count from
- * the device's own origin, which `at` places on the canvas.
- */
-function decodeKraPaintDevice(bytes: Uint8Array, width: number, height: number, format: KraPixelFormat, at: { x: number; y: number }, defaultPixel?: Uint8Array): Uint8Array {
-	const state = { offset: 0 };
-	const versionLine = readAsciiLine(bytes, state);
-	if (versionLine !== 'VERSION 2') { throw new Error(`Unsupported Krita tile stream: ${versionLine || 'missing version'}`); }
-	const tileWidth = Number(readAsciiLine(bytes, state).split(/\s+/)[1]);
-	const tileHeight = Number(readAsciiLine(bytes, state).split(/\s+/)[1]);
-	const pixelSize = Number(readAsciiLine(bytes, state).split(/\s+/)[1]);
-	const tileCount = Number(readAsciiLine(bytes, state).split(/\s+/)[1]);
-	const expectedPixelSize = format.order.length * format.bytes;
-	if (tileWidth !== 64 || tileHeight !== 64 || pixelSize !== expectedPixelSize || !Number.isSafeInteger(tileCount) || tileCount < 0 || tileCount > 1_000_000) {
-		throw new Error(`Unsupported Krita tile geometry or pixel size (${tileWidth}x${tileHeight}, ${pixelSize} B)`);
-	}
-	const mask = format.order.length === 1;
-	const outputChannels = mask ? 1 : 4;
-	const gray = format.order.length === 2;
-	const toOutput = (pixel: Uint8Array, at: number, output: Uint8Array, destination: number): void => {
-		const view = new DataView(pixel.buffer, pixel.byteOffset + at, expectedPixelSize);
-		if (mask) { output[destination] = kraSampleByte(view, 0, format, false); return; }
-		const order = format.order, size = format.bytes;
-		if (gray) {
-			const v = kraSampleByte(view, order[0] * size, format, true);
-			output[destination] = v; output[destination + 1] = v; output[destination + 2] = v;
-			output[destination + 3] = kraSampleByte(view, order[1] * size, format, false);
-			return;
-		}
-		output[destination] = kraSampleByte(view, order[0] * size, format, true);
-		output[destination + 1] = kraSampleByte(view, order[1] * size, format, true);
-		output[destination + 2] = kraSampleByte(view, order[2] * size, format, true);
-		output[destination + 3] = kraSampleByte(view, order[3] * size, format, false);
-	};
-	const output = new Uint8Array(width * height * outputChannels);
-	if (defaultPixel && defaultPixel.length >= expectedPixelSize) {
-		// Every pixel starts as the device's default: written once, then
-		// doubled. Zero needs no writing.
-		const pixel = new Uint8Array(outputChannels);
-		toOutput(defaultPixel, 0, pixel, 0);
-		if (output.length && pixel.some(value => value)) {
-			output.set(pixel, 0);
-			for (let filled = pixel.length; filled < output.length; filled *= 2) {
-				output.copyWithin(filled, 0, Math.min(filled, output.length - filled));
-			}
-		}
-	}
-	const pixelCount = tileWidth * tileHeight, tileBytes = pixelCount * pixelSize;
-	const interleaved = new Uint8Array(tileBytes);
-	for (let tile = 0; tile < tileCount; tile++) {
-		const parts = readAsciiLine(bytes, state).split(',');
-		if (parts.length !== 4 || parts[2] !== 'LZF') { throw new Error('Invalid Krita tile header'); }
-		const tileX = Number(parts[0]) + at.x, tileY = Number(parts[1]) + at.y, payloadSize = Number(parts[3]);
-		if (!Number.isSafeInteger(tileX) || !Number.isSafeInteger(tileY) || !Number.isSafeInteger(payloadSize) || payloadSize < 1 || state.offset + payloadSize > bytes.length) {
-			throw new Error('Invalid Krita tile payload size');
-		}
-		const payload = bytes.subarray(state.offset, state.offset + payloadSize); state.offset += payloadSize;
-		let pixels: Uint8Array;
-		if (payload[0] === 0) {
-			if (payload.length !== tileBytes + 1) { throw new Error('Invalid raw Krita tile size'); }
-			pixels = payload.subarray(1);
-		} else if (payload[0] === 1) {
-			const planes = decodeKraLzf(payload.subarray(1), tileBytes);
-			if (pixelSize === 1) { pixels = planes; }
-			else {
-				for (let plane = 0; plane < pixelSize; plane++) {
-					const base = plane * pixelCount;
-					for (let pixel = 0, at = plane; pixel < pixelCount; pixel++, at += pixelSize) { interleaved[at] = planes[base + pixel]; }
-				}
-				pixels = interleaved;
-			}
-		} else { throw new Error(`Unsupported Krita tile compression flag: ${payload[0]}`); }
-		// The tile's columns that land on the image, the same for every row.
-		const firstX = Math.max(0, -tileX), lastX = Math.min(tileWidth, width - tileX);
-		const fast = format === KRA_PIXEL_FORMATS.RGBA || format === KRA_MASK_FORMAT;
-		for (let y = 0; y < tileHeight; y++) {
-			const dy = tileY + y;
-			if (dy < 0 || dy >= height) { continue; }
-			for (let x = firstX; x < lastX; x++) {
-				const source = (y * tileWidth + x) * pixelSize, destination = (dy * width + tileX + x) * outputChannels;
-				if (!fast) { toOutput(pixels, source, output, destination); }
-				else if (pixelSize === 4) {
-					// RGBA/U8 is stored as BGRA.
-					output[destination] = pixels[source + 2]; output[destination + 1] = pixels[source + 1];
-					output[destination + 2] = pixels[source]; output[destination + 3] = pixels[source + 3];
-				} else { output[destination] = pixels[source]; }
-			}
-		}
-	}
-	return output;
-}
-
 /** Where a layer's or mask's paint device starts on the canvas; whole pixels in Krita. */
 function kraNodePosition(attrs: Record<string, string | undefined>): { x: number; y: number } {
 	return { x: Math.trunc(oraNumber(attrs.x, 0)), y: Math.trunc(oraNumber(attrs.y, 0)) };
@@ -629,6 +501,74 @@ function kraInheritsAlpha(attrs: Record<string, string | undefined>): boolean {
 	return (flags.length > 1 && flags[flags.length - 1] === '0') || attrs.alphainheritance === '1' || attrs.inheritalpha === '1' || attrs.clipping === '1';
 }
 
+/** `nodetype` since syntax version 2; version 1 has `layertype`, empty for paint layers. */
+function kraNodeType(attrs: Record<string, string | undefined>): string {
+	return (attrs.nodetype ?? (attrs.layertype || 'paintlayer')).toLowerCase();
+}
+
+/** A solid fill layer, the one generator drawn here. */
+function kraIsFill(attrs: Record<string, string | undefined>): boolean {
+	return kraNodeType(attrs) === 'generatorlayer' && attrs.generatorname === 'color';
+}
+
+function kraHasPixels(attrs: Record<string, string | undefined>): boolean {
+	return kraNodeType(attrs) === 'paintlayer' || kraIsFill(attrs);
+}
+
+interface KraFrame { file: string; x: number; y: number }
+
+/**
+ * The frame an animated layer or mask shows at `time`: the last key at or
+ * before it, with the frame's own file and offset (KisRasterKeyframeChannel).
+ */
+function kraFrameAt(keyframes: string, time: number): KraFrame | undefined {
+	let current: KraFrame | undefined, frame: KraFrame | undefined, frameTime = -Infinity;
+	for (const { tag, closing, attrs } of xmlTags(keyframes, 'keyframe|offset')) {
+		if (closing) { continue; }
+		if (tag === 'offset') { if (current) { Object.assign(current, kraNodePosition(attrs)); } continue; }
+		current = attrs.frame ? { file: attrs.frame, x: 0, y: 0 } : undefined;
+		const at = oraNumber(attrs.time, 0);
+		// Files begin with a key at 0; without one, the first key is shown early.
+		if (current && (!frame || (at <= time ? at > frameTime || frameTime > time : at < frameTime))) { frame = current; frameTime = at; }
+	}
+	return frame;
+}
+
+/** The colour of a solid fill layer (generator "color") as R, G and B from 0 to 1. */
+function kraFillColor(config: string): [number, number, number] | undefined {
+	const attrs = parseXmlAttributes(/<(?:s?RGB|Gray)\b([^>]*)>/.exec(config)?.[1] || '');
+	const gray = Number(attrs.g);
+	const color = [attrs.r ?? gray, gray, attrs.b ?? gray].map(Number);
+	return attrs.g !== undefined && color.every(Number.isFinite) ? color.map(value => Math.max(0, Math.min(1, value))) as [number, number, number] : undefined;
+}
+
+type RasterMask = NonNullable<LayeredRasterAsset['rasterMask']>;
+
+/** Two masks as one: their product where both have pixels. */
+function multiplyMasks(a: RasterMask, b: RasterMask): RasterMask {
+	const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
+	const width = Math.max(1, Math.min(a.x + a.width, b.x + b.width) - x), height = Math.max(1, Math.min(a.y + a.height, b.y + b.height) - y);
+	const data = new Uint8Array(width * height);
+	const sample = (mask: RasterMask, column: number, row: number) =>
+		column < mask.width && row < mask.height ? mask.data[row * mask.width + column] : 0;
+	for (let row = 0, target = 0; row < height; row++) {
+		for (let column = 0; column < width; column++, target++) {
+			data[target] = Math.round(sample(a, x - a.x + column, y - a.y + row) * sample(b, x - b.x + column, y - b.y + row) / 255);
+		}
+	}
+	return { data, width, height, channels: 1, typeMax: 255, x, y };
+}
+
+/** `ProjectionBackgroundColor`, which Krita paints below all layers, unless it is transparent. */
+function kraCanvasBackground(xml: string, colorSpace: string): ReturnType<typeof kritaPixel> {
+	const encoded = /<ProjectionBackgroundColor\b[^>]*\bColorData="([^"]*)"/.exec(xml)?.[1];
+	if (!encoded) { return undefined; }
+	let bytes: Uint8Array;
+	try { bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0)); } catch { return undefined; }
+	const pixel = kritaPixel(bytes, colorSpace);
+	return pixel?.data[3] ? pixel : undefined;
+}
+
 function decodeKraResult(
 	buffer: ArrayBuffer,
 	previewName: string,
@@ -641,54 +581,132 @@ function decodeKraResult(
 	const roots = parseKraTree(xml);
 	const documentName = xmlAttribute(xml, 'name') || '';
 	const imageColorSpace = xmlAttribute(xml, 'colorspacename') || 'RGBA';
-	const deepColorSpaces = new Set<string>();
-	const filenames = new Set<string>();
-	const collect = (nodes: KraXmlNode[]) => nodes.forEach(node => {
-		if (node.attrs.filename) { filenames.add(node.attrs.filename); }
-		for (const mask of node.masks) if (mask.filename) { filenames.add(mask.filename); }
-		collect(node.children);
-	});
+	const lossyColorSpaces = new Set<string>();
+	const entries: Record<string, string>[] = [];
+	const collect = (nodes: KraXmlNode[]) => nodes.forEach(node => { entries.push(node.attrs, ...node.masks); collect(node.children); });
 	collect(roots);
-	const files = unzipSelected(buffer, name => name.startsWith('tiff-visualizer/') || [...filenames].some(filename => {
-		const base = name.endsWith(`/layers/${filename}`) || name === `layers/${filename}`;
-		return base || name.endsWith(`/layers/${filename}.defaultpixel`) || name === `layers/${filename}.defaultpixel`
-			|| name.endsWith(`/layers/${filename}.filterconfig`) || name === `layers/${filename}.filterconfig`
-			|| name.endsWith(`/layers/${filename}.pixelselection`) || name === `layers/${filename}.pixelselection`
-			|| name.endsWith(`/layers/${filename}.pixelselection.defaultpixel`) || name === `layers/${filename}.pixelselection.defaultpixel`;
-	}));
+
+	// The keyframe lists come first: only the frames on display are unpacked.
+	const layerEntry = (name: string) => /(?:^|\/)layers\/([^/]+)$/.exec(name)?.[1];
+	const keyframeFiles = new Set(entries.map(attrs => attrs.keyframes).filter(Boolean));
+	const animation = keyframeFiles.size ? unzipSelected(buffer, name => keyframeFiles.has(layerEntry(name) || '') || name.endsWith('/animation/index.xml')) : {};
+	const animationIndex = Object.keys(animation).find(name => name.endsWith('/animation/index.xml'));
+	const currentTime = [xml, animationIndex ? decodeXml(animation[animationIndex]) : '']
+		.map(source => /<currentTime\b[^>]*\bvalue="(-?\d+)"/.exec(source)?.[1]).find(value => value !== undefined);
+	const frames = new Map<Record<string, string>, KraFrame>();
+	for (const attrs of entries) {
+		const keyframePath = attrs.keyframes && kraEntryPath(animation, documentName, attrs.keyframes);
+		const frame = keyframePath ? kraFrameAt(decodeXml(animation[keyframePath]), Number(currentTime ?? 0)) : undefined;
+		if (frame) { frames.set(attrs, frame); }
+	}
+	const wanted = new Set<string>();
+	for (const attrs of entries) {
+		const frame = frames.get(attrs);
+		if (frame) { wanted.add(frame.file).add(`${frame.file}.defaultpixel`); }
+		if (!attrs.filename) { continue; }
+		for (const suffix of ['', '.pixelselection']) if (!frame || !frame.file.startsWith(attrs.filename + suffix)) {
+			wanted.add(attrs.filename + suffix).add(`${attrs.filename + suffix}.defaultpixel`);
+		}
+		wanted.add(`${attrs.filename}.filterconfig`);
+	}
+	const files = unzipSelected(buffer, name => name.startsWith('tiff-visualizer/') || name.endsWith('/annotations/icc') || wanted.has(layerEntry(name) || ''));
+	// The layers are in the document's colours. The merged image says its own.
+	const documentProfile = layersOnly && /^(RGBA|GRAYA)(16)?$/.test(imageColorSpace) ? files[Object.keys(files).find(name => name.endsWith('/annotations/icc')) || ''] : undefined;
+	const profile = layersOnly ? { iccProfile: documentProfile, iccChannels: imageColorSpace.startsWith('GRAY') ? 1 as const : 3 as const } : {};
+
 	const assets: LayeredRasterAsset[] = [], warnings: string[] = [];
 	const reserve = layerBudget();
+	/** The stored pixels of a node, at the frame on display; undefined without any. */
+	const readDevice = (attrs: Record<string, string>, colorSpace: string) => {
+		const suffix = colorSpace === KRITA_MASK ? '.pixelselection' : '';
+		const frame = frames.get(attrs);
+		const path = attrs.filename && (frame ? kraEntryPath(files, documentName, frame.file) : kraEntryPath(files, documentName, attrs.filename, suffix));
+		if (!path) { return undefined; }
+		const defaultPath = kraEntryPath(files, documentName, frame ? frame.file : attrs.filename + suffix, '.defaultpixel');
+		return { path, ...decodeKritaPaintDevice(files[path], declaredWidth, declaredHeight, colorSpace, frame ?? kraNodePosition(attrs), defaultPath ? files[defaultPath] : undefined, reserve) };
+	};
+	const readMask = (attrs: Record<string, string>): RasterMask | undefined => {
+		const device = readDevice(attrs, KRITA_MASK);
+		return device && { data: device.data as Uint8Array, width: device.width, height: device.height, channels: 1, typeMax: 255, x: device.x, y: device.y };
+	};
+	const maskType = (mask: Record<string, string>) => (mask.nodetype || '').toLowerCase();
+	const canvasFill = (pixel: ArrayLike<number>, typeMax: number) => {
+		reserve(declaredWidth * declaredHeight * (typeMax === 255 ? 4 : 8));
+		const data = typeMax === 255 ? new Uint8Array(declaredWidth * declaredHeight * 4) : new Uint16Array(declaredWidth * declaredHeight * 4);
+		fillWithPixel(data, pixel);
+		return { data, typeMax, x: 0, y: 0, width: declaredWidth, height: declaredHeight };
+	};
+
+	/** The visible transparency masks of a node, multiplied into its own. */
+	const applyTransparencyMasks = (asset: LayeredRasterAsset, node: KraXmlNode): void => {
+		for (const mask of node.masks) {
+			if (maskType(mask) !== 'transparencymask' || mask.visible === '0' || !mask.filename) { continue; }
+			const owner = asset.kind === 'group' ? `group “${asset.name}”` : `“${asset.name}”`;
+			try {
+				const raster = readMask(mask);
+				if (!raster) { warnings.push(`Transparency mask for ${owner} has no pixel data`); continue; }
+				asset.rasterMask = asset.rasterMask ? multiplyMasks(asset.rasterMask, raster) : raster;
+			} catch (error) { warnings.push(`Transparency mask for ${owner} could not be decoded: ${error instanceof Error ? error.message : String(error)}`); }
+		}
+	};
+	/** The visible filter masks of a layer, as adjustments clipped to it. */
+	const filterMasks = (node: KraXmlNode, owner: LayeredRasterAsset): LayeredRasterAsset[] => {
+		const filters: LayeredRasterAsset[] = [];
+		node.masks.forEach((mask, index) => {
+			if (maskType(mask) !== 'filtermask' || mask.visible === '0' || !mask.filename) { return; }
+			const configPath = kraEntryPath(files, documentName, mask.filename, '.filterconfig');
+			const adjustment = configPath ? kraAdjustment(mask.filtername, decodeXml(files[configPath])) : undefined;
+			if (!adjustment) {
+				warnings.push(`Krita filter mask “${mask.name || mask.filename}” uses unsupported filter “${mask.filtername || 'unknown'}”`);
+				return;
+			}
+			filters.push({
+				nodeId: mask.uuid || `${owner.nodeId}-filter-${index}`, name: mask.name || mask.filtername || `Filter ${index + 1}`,
+				sourcePath: configPath || '', kind: 'adjustment', adjustment, parentId: owner.parentId,
+				width: declaredWidth, height: declaredHeight, x: 0, y: 0, opacity: 1, visible: true, blendMode: 'normal',
+				groupPath: owner.groupPath, groupIds: owner.groupIds, support: 'approximate', clipped: true, rasterMask: readMask(mask),
+			});
+		});
+		return filters;
+	};
+
+	/** Assets of a node before its transparency masks, for clones of it: its filter masks, then itself. */
+	const sources = new Map<string, { asset: LayeredRasterAsset; filters: LayeredRasterAsset[] }>();
+	const clones: { node: KraXmlNode; asset: LayeredRasterAsset; summary: LayerNodeSummary }[] = [];
 	let sequence = 0;
 	const build = (nodes: KraXmlNode[], parentId?: string, groupPath: string[] = [], groupIds: string[] = [], passedOpacity = 1): LayerNodeSummary[] => nodes.map((node, nodeIndex) => {
 		const attrs = node.attrs, id = attrs.uuid || `kra-node-${sequence++}`, name = attrs.name || `Layer ${sequence}`;
 		const { x, y } = kraNodePosition(attrs);
-		const nodeType = (attrs.nodetype || '').toLowerCase();
-		const kind: LayerNodeKind = nodeType === 'grouplayer' ? 'group' : nodeType === 'paintlayer' ? 'raster' : nodeType.includes('vector') ? 'vector' : nodeType === 'adjustmentlayer' ? 'adjustment' : 'unknown';
+		const nodeType = kraNodeType(attrs);
+		const isFill = kraIsFill(attrs), isClone = nodeType === 'clonelayer';
+		const kind: LayerNodeKind = nodeType === 'grouplayer' ? 'group' : kraHasPixels(attrs) || isClone ? 'raster' : nodeType === 'shapelayer' || nodeType.includes('vector') ? 'vector' : nodeType === 'adjustmentlayer' ? 'adjustment' : 'unknown';
 		const visible = attrs.visible !== '0';
 		const passThrough = kind === 'group' && attrs.passthrough === '1';
 		// Krita gives the opacity of a pass-through group to each of its
 		// children and ignores its masks (KisProjectionLeaf).
 		const ownOpacity = passedOpacity * Math.max(0, Math.min(1, oraNumber(attrs.opacity, 255) / 255)), opacity = passThrough ? 1 : ownOpacity;
 		const blendMode = passThrough ? PASS_THROUGH : editableBlendMode(attrs.compositeop);
-		let support: LayerNodeSummary['support'] = kind === 'group' || kind === 'raster' ? (drawsBlendModeExactly(blendMode) ? 'native' : 'approximate') : 'unsupported';
+		const support: LayerNodeSummary['support'] = kind === 'group' || kind === 'raster' ? (drawsBlendModeExactly(blendMode) ? 'native' : 'approximate') : 'unsupported';
 		const summary: LayerNodeSummary = { id, name, kind, support, visible, opacity, blendMode, left: x, top: y };
 		if ((kind === 'group' || kind === 'raster') && !drawsBlendModeExactly(blendMode)) { warnings.push(`“${name}” uses Krita's ${blendMode}; reconstruction currently approximates it as ${blendModeStandIn(blendMode)}`); }
-		if (kind === 'group') {
-			const groupMask = node.masks.find(mask => (mask.nodetype || '').toLowerCase() === 'transparencymask' && mask.visible !== '0' && mask.filename);
-			if (passThrough && ownOpacity < 1) { warnings.push(`The opacity of pass-through group “${name}” is given to its layers, as Krita does`); }
-			if (passThrough && groupMask) { warnings.push(`The mask of pass-through group “${name}” is ignored, as in Krita`); }
-			// Every surface is decoded at document size with the node's position already
-			// applied, so the assets themselves sit at 0, 0.
-			const groupAsset: LayeredRasterAsset = { nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: declaredWidth, height: declaredHeight, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support };
-			if (groupMask?.filename && !passThrough) {
-				try {
-					const maskPath = kraEntryPath(files, documentName, groupMask.filename, '.pixelselection');
-					if (!maskPath) { throw new Error('missing pixel data'); }
-					const defaultMaskPath = kraEntryPath(files, documentName, groupMask.filename, '.pixelselection.defaultpixel');
-					groupAsset.rasterMask = { data: decodeKraPaintDevice(files[maskPath], declaredWidth, declaredHeight, KRA_MASK_FORMAT, kraNodePosition(groupMask), defaultMaskPath ? files[defaultMaskPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
-				} catch (error) { warnings.push(`Transparency mask for group “${name}” could not be decoded: ${error instanceof Error ? error.message : String(error)}`); }
+		for (const mask of node.masks) {
+			const type = maskType(mask);
+			if (mask.visible !== '0' && (type === 'transformmask' || type === 'colorizemask' || (type === 'filtermask' && kind === 'group'))) {
+				warnings.push(`The ${type.replace('mask', ' mask')} of “${name}” is not applied`);
 			}
-			assets.push(groupAsset);
+		}
+		// Every surface has its position on the canvas already applied, and a
+		// layer without pixels of its own covers the canvas.
+		const asset: LayeredRasterAsset = {
+			nodeId: id, name, sourcePath: '', kind: kind === 'group' || kind === 'adjustment' ? kind : 'raster', parentId,
+			width: declaredWidth, height: declaredHeight, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support,
+		};
+		if (kind === 'group') {
+			if (passThrough && ownOpacity < 1) { warnings.push(`The opacity of pass-through group “${name}” is given to its layers, as Krita does`); }
+			if (passThrough && node.masks.some(mask => maskType(mask) === 'transparencymask' && mask.visible !== '0')) { warnings.push(`The mask of pass-through group “${name}” is ignored, as in Krita`); }
+			if (!passThrough) { applyTransparencyMasks(asset, node); }
+			assets.push(asset);
+			sources.set(id, { asset, filters: [] });
 			summary.children = build(node.children, id, [...groupPath, name], [...groupIds, id], passThrough ? ownOpacity : 1);
 			return summary;
 		}
@@ -697,99 +715,141 @@ function decodeKraResult(
 			const adjustment = configPath ? kraAdjustment(attrs.filtername, decodeXml(files[configPath])) : undefined;
 			if (adjustment) {
 				summary.support = 'approximate';
-				const asset: LayeredRasterAsset = {
-					nodeId: id, name, sourcePath: configPath || '', kind: 'adjustment', adjustment, parentId,
-					width: declaredWidth, height: declaredHeight, x: 0, y: 0, opacity, visible, blendMode,
-					groupPath, groupIds, support: 'approximate',
-				};
-				const selectionPath = kraEntryPath(files, documentName, attrs.filename, '.pixelselection');
-				if (selectionPath) {
-					const defaultSelectionPath = kraEntryPath(files, documentName, attrs.filename, '.pixelselection.defaultpixel');
-					asset.rasterMask = { data: decodeKraPaintDevice(files[selectionPath], declaredWidth, declaredHeight, KRA_MASK_FORMAT, { x, y }, defaultSelectionPath ? files[defaultSelectionPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
-				}
-				assets.push(asset);
+				assets.push({ ...asset, sourcePath: configPath || '', adjustment, support: 'approximate', rasterMask: readMask(attrs) });
 			} else {
-				summary.support = 'unsupported';
 				warnings.push(`Krita adjustment layer “${name}” uses unsupported filter “${attrs.filtername || 'unknown'}”`);
 			}
 			return summary;
 		}
-		if (kind !== 'raster' || !attrs.filename) {
+		if (kind !== 'raster' || (!attrs.filename && !isClone)) {
 			warnings.push(`Krita ${nodeType || 'unknown'} node “${name}” is not an ordinary paint layer`);
 			return summary;
 		}
-		const path = kraEntryPath(files, documentName, attrs.filename);
-		try {
-			if (!path) { throw new Error(`Missing paint data for ${attrs.filename}`); }
-			const defaultPath = kraEntryPath(files, documentName, attrs.filename, '.defaultpixel');
-			const colorSpace = attrs.colorspacename || imageColorSpace;
-			const pixelFormat = KRA_PIXEL_FORMATS[colorSpace];
-			if (!pixelFormat) { throw new Error(`colour space ${colorSpace} is not supported`); }
-			reserve(declaredWidth * declaredHeight * 4);
-			const pixels = decodeKraPaintDevice(files[path], declaredWidth, declaredHeight, pixelFormat, { x, y }, defaultPath ? files[defaultPath] : undefined);
-			if (pixelFormat.bytes > 1 || pixelFormat.order.length === 2) {
-				// High bit depth and gray layers are reduced to 8-bit RGBA here.
-				if (pixelFormat.bytes > 1) { support = 'approximate'; summary.support = 'approximate'; }
-				deepColorSpaces.add(colorSpace);
-			}
-			const asset: LayeredRasterAsset = { nodeId: id, name, sourcePath: path, kind: 'raster', parentId, data: pixels, width: declaredWidth, height: declaredHeight, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support, clipped: kraInheritsAlpha(attrs) };
-			if (asset.clipped && nodes.slice(nodeIndex + 1).filter(sibling => !kraInheritsAlpha(sibling.attrs)).length > 1) {
+		if (kraInheritsAlpha(attrs)) {
+			asset.clipped = true;
+			if (nodes.slice(nodeIndex + 1).filter(sibling => !kraInheritsAlpha(sibling.attrs)).length > 1) {
 				// Krita clips to everything below in the group, not to the nearest layer.
 				asset.support = 'approximate'; summary.support = 'approximate';
 				warnings.push(`Krita layer “${name}” inherits alpha from several layers and is clipped to the nearest one`);
 			}
-			const transparencyMask = node.masks.find(mask => (mask.nodetype || '').toLowerCase() === 'transparencymask' && mask.visible !== '0' && mask.filename);
-			if (transparencyMask?.filename) {
-				const maskPath = kraEntryPath(files, documentName, transparencyMask.filename, '.pixelselection');
-				if (maskPath) {
-					const defaultMaskPath = kraEntryPath(files, documentName, transparencyMask.filename, '.pixelselection.defaultpixel');
-					asset.rasterMask = { data: decodeKraPaintDevice(files[maskPath], declaredWidth, declaredHeight, KRA_MASK_FORMAT, kraNodePosition(transparencyMask), defaultMaskPath ? files[defaultMaskPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
-				} else { warnings.push(`Transparency mask for “${name}” has no pixel data`); }
-			}
-			const filterAssets: LayeredRasterAsset[] = [];
-			for (let maskIndex = 0; maskIndex < node.masks.length; maskIndex++) {
-				const filterMask = node.masks[maskIndex];
-				if ((filterMask.nodetype || '').toLowerCase() !== 'filtermask' || filterMask.visible === '0' || !filterMask.filename) { continue; }
-				const configPath = kraEntryPath(files, documentName, filterMask.filename, '.filterconfig');
-				const adjustment = configPath ? kraAdjustment(filterMask.filtername, decodeXml(files[configPath])) : undefined;
-				if (!adjustment) {
-					warnings.push(`Krita filter mask “${filterMask.name || filterMask.filename}” uses unsupported filter “${filterMask.filtername || 'unknown'}”`);
-					continue;
+		}
+		if (isClone) {
+			assets.push(asset);
+			clones.push({ node, asset, summary });
+			return summary;
+		}
+		try {
+			if (isFill) {
+				const configPath = kraEntryPath(files, documentName, attrs.filename, '.filterconfig');
+				const color = configPath && kraFillColor(decodeXml(files[configPath]));
+				if (!color) { throw new Error('its colour could not be read'); }
+				const typeMax = imageColorSpace.endsWith('16') && !imageColorSpace.endsWith('F16') ? 65535 : 255;
+				Object.assign(asset, canvasFill([...color, 1].map(value => Math.round(value * typeMax)), typeMax), { sourcePath: configPath, rasterMask: readMask(attrs) });
+			} else {
+				const colorSpace = attrs.colorspacename || imageColorSpace;
+				const device = readDevice(attrs, colorSpace);
+				if (!device) { throw new Error(`Missing paint data for ${attrs.filename}`); }
+				const { path, ...raster } = device;
+				Object.assign(asset, raster, { sourcePath: path });
+				if (kritaColorSpaceLoss(colorSpace)) {
+					lossyColorSpaces.add(colorSpace);
+					asset.support = 'approximate'; summary.support = 'approximate';
 				}
-				const filterAsset: LayeredRasterAsset = {
-					nodeId: filterMask.uuid || `${id}-filter-${maskIndex}`, name: filterMask.name || filterMask.filtername || `Filter ${maskIndex + 1}`,
-					sourcePath: configPath || '', kind: 'adjustment', adjustment, parentId,
-					width: declaredWidth, height: declaredHeight, x: 0, y: 0, opacity: 1, visible: true, blendMode: 'normal',
-					groupPath, groupIds, support: 'approximate', clipped: true,
-				};
-				const selectionPath = kraEntryPath(files, documentName, filterMask.filename, '.pixelselection');
-				if (selectionPath) {
-					const defaultSelectionPath = kraEntryPath(files, documentName, filterMask.filename, '.pixelselection.defaultpixel');
-					filterAsset.rasterMask = { data: decodeKraPaintDevice(files[selectionPath], declaredWidth, declaredHeight, KRA_MASK_FORMAT, kraNodePosition(filterMask), defaultSelectionPath ? files[defaultSelectionPath] : undefined), width: declaredWidth, height: declaredHeight, channels: 1, typeMax: 255, x: 0, y: 0 };
-				}
-				filterAssets.push(filterAsset);
 			}
+			const filters = filterMasks(node, asset);
+			sources.set(id, { asset: { ...asset }, filters });
+			applyTransparencyMasks(asset, node);
 			// layerAssets are source-order (top-to-bottom), so attached filter
 			// masks precede the paint layer they affect.
-			assets.push(...filterAssets, asset);
+			assets.push(...filters, asset);
 		} catch (error) {
-			support = 'unsupported'; summary.support = support;
+			summary.support = 'unsupported';
 			summary.warnings = [error instanceof Error ? error.message : String(error)];
-			warnings.push(`Krita paint layer “${name}” could not be decoded: ${summary.warnings[0]}`);
+			warnings.push(`Krita ${isFill ? 'fill' : 'paint'} layer “${name}” could not be decoded: ${summary.warnings[0]}`);
 		}
 		return summary;
 	});
 	const root = build(roots);
-	const deep = [...deepColorSpaces].filter(id => KRA_PIXEL_FORMATS[id].bytes > 1);
-	if (deep.length) { warnings.push(`Krita ${deep.join(', ')} layers are shown and composited as 8-bit sRGB; their original samples are not kept`); }
+	resolveKraClones(clones, assets, sources, applyTransparencyMasks, filterMasks, warnings);
+
+	const reduced = [...lossyColorSpaces].filter(id => kritaColorSpaceLoss(id) === 'reduced');
+	const converted = [...lossyColorSpaces].filter(id => kritaColorSpaceLoss(id) === 'converted');
+	if (reduced.length) { warnings.push(`Krita ${reduced.join(', ')} layers are shown and composited as 8-bit sRGB; their original samples are not kept`); }
+	if (converted.length) { warnings.push(`Krita ${converted.join(', ')} layers are converted to RGB without their colour profile and composited as RGB`); }
+	const layerCount = flattenNodeCount(root);
+	const background = kraCanvasBackground(xml, imageColorSpace);
+	if (background) {
+		const id = 'kra-canvas-background', name = 'Canvas background';
+		assets.push({ nodeId: id, name, sourcePath: '', kind: 'raster', ...canvasFill(background.data, background.typeMax), opacity: 1, visible: true, blendMode: 'normal', groupPath: [], groupIds: [], support: 'native' });
+		root.push({ id, name, kind: 'raster', support: 'native', visible: true, opacity: 1, blendMode: 'normal', left: 0, top: 0 });
+	}
 	restoreNumericLayerSidecars(files, assets, warnings);
 	const document: LayeredDocumentSummary = {
 		format: 'kra', width: declaredWidth, height: declaredHeight, bitDepth: 8, colorMode: xmlAttribute(xml, 'colorspacename') || 'RGBA',
 		previewKind: 'merged', previewIsAuthoritative: previewName === MERGED_IMAGE && (layersOnly || decoded.width === declaredWidth && decoded.height === declaredHeight),
-		previewWidth: decoded.width, previewHeight: decoded.height, layerCount: flattenNodeCount(root), rasterLayerCount: rasterAssetCount(assets), root, warnings,
+		previewWidth: decoded.width, previewHeight: decoded.height, layerCount, rasterLayerCount: rasterAssetCount(assets), root, warnings,
 		...(previewName === MERGED_IMAGE ? {} : { compositeMissing: true }),
 	};
-	return { ...decoded, channels: 4, bitDepth: 8, sampleFormat: 1, layerAssets: assets, formatLabel: 'Krita integrated preview', formatType: 'kra', document, metadata: { container: 'ZIP', previewEntry: previewName, previewAuthoritative: document.previewIsAuthoritative, layerCount: document.layerCount, editableNodeCount: assets.length, documentWidth: declaredWidth, documentHeight: declaredHeight, layersOnly } };
+	return { ...decoded, ...profile, channels: 4, bitDepth: 8, sampleFormat: 1, layerAssets: assets, formatLabel: 'Krita integrated preview', formatType: 'kra', document, metadata: { container: 'ZIP', previewEntry: previewName, previewAuthoritative: document.previewIsAuthoritative, layerCount: document.layerCount, editableNodeCount: assets.length, documentWidth: declaredWidth, documentHeight: declaredHeight, layersOnly } };
+}
+
+/**
+ * Gives each clone layer the pixels of its source, moved by its own position.
+ * A clone draws its source before (clonetype 1) or after its masks (0), but
+ * never its opacity or blend mode (KisCloneLayer::original). The buffers are
+ * shared. A cloned group brings a copy of the layers in it.
+ */
+function resolveKraClones(
+	clones: { node: KraXmlNode; asset: LayeredRasterAsset; summary: LayerNodeSummary }[],
+	assets: LayeredRasterAsset[],
+	sources: Map<string, { asset: LayeredRasterAsset; filters: LayeredRasterAsset[] }>,
+	applyTransparencyMasks: (asset: LayeredRasterAsset, node: KraXmlNode) => void,
+	filterMasks: (node: KraXmlNode, owner: LayeredRasterAsset) => LayeredRasterAsset[],
+	warnings: string[],
+): void {
+	const pending = new Map(clones.map(clone => [clone.asset.nodeId, clone]));
+	// Groups and adjustments cover the canvas; only their masks have a place.
+	const moved = (asset: LayeredRasterAsset, { x, y }: { x: number; y: number }): LayeredRasterAsset => ({
+		...asset, ...(asset.data && { x: asset.x + x, y: asset.y + y }),
+		rasterMask: asset.rasterMask && { ...asset.rasterMask, x: asset.rasterMask.x + x, y: asset.rasterMask.y + y },
+	});
+	const resolve = (clone: typeof clones[number]): void => {
+		const { node, asset, summary } = clone, { attrs } = node, id = asset.nodeId;
+		pending.delete(id);
+		const sourceId = attrs.clonefromuuid && !/^\{?[0-]*\}?$/.test(attrs.clonefromuuid)
+			? attrs.clonefromuuid : assets.find(candidate => candidate.name === attrs.clonefrom && candidate.kind !== 'adjustment')?.nodeId ?? '';
+		const waiting = pending.get(sourceId);
+		if (waiting) { resolve(waiting); }
+		const source = sources.get(sourceId), index = assets.indexOf(asset);
+		if (!source || source.asset.groupIds.includes(id) || asset.groupIds.includes(sourceId)) {
+			assets.splice(index, 1);
+			summary.support = 'unsupported';
+			warnings.push(`Krita clone layer “${asset.name}” is not shown because its source “${attrs.clonefrom || 'unknown'}” is missing or not supported`);
+			return;
+		}
+		const offset = kraNodePosition(attrs), masked = attrs.clonetype !== '1';
+		const drawn = masked ? assets.find(candidate => candidate.nodeId === sourceId) || source.asset : source.asset;
+		const { data, typeMax, width, height, x, y, rasterMask, kind, sourcePath } = moved(drawn, offset);
+		Object.assign(asset, { data, typeMax, width, height, x, y, rasterMask: masked || kind !== 'group' ? rasterMask : undefined, kind, sourcePath: kind === 'group' ? '' : `${sourcePath}#${id}` });
+		if (source.asset.support === 'approximate') { asset.support = 'approximate'; summary.support = 'approximate'; }
+		const own = { parentId: asset.parentId, groupPath: asset.groupPath, groupIds: asset.groupIds };
+		const inherited = masked ? source.filters.map(filter => ({ ...moved(filter, offset), ...own, nodeId: `${id}/${filter.nodeId}` })) : [];
+		const filters = [...filterMasks(node, asset), ...inherited];
+		sources.set(id, { asset: { ...asset }, filters });
+		applyTransparencyMasks(asset, node);
+		const children: LayeredRasterAsset[] = kind !== 'group' ? [] : assets.filter(candidate => candidate.groupIds.includes(sourceId)).map(child => {
+			const depth = child.groupIds.indexOf(sourceId);
+			const renamed = (value: string) => value === sourceId ? id : `${id}/${value}`;
+			return {
+				...moved(child, offset), nodeId: `${id}/${child.nodeId}`, sourcePath: child.sourcePath && `${child.sourcePath}#${id}`,
+				parentId: child.parentId && renamed(child.parentId),
+				groupIds: [...asset.groupIds, ...child.groupIds.slice(depth).map(renamed)],
+				groupPath: [...asset.groupPath, asset.name, ...child.groupPath.slice(depth + 1)],
+			};
+		});
+		assets.splice(index, 1, ...filters, asset, ...children);
+	};
+	for (const clone of clones) { if (pending.has(clone.asset.nodeId)) { resolve(clone); } }
 }
 
 function unzipSelected(buffer: ArrayBuffer, wanted: (name: string) => boolean): Record<string, Uint8Array> {
@@ -820,7 +880,7 @@ const MERGED_IMAGE = 'mergedimage.png';
 function countArchiveRasterLayers(format: 'ora' | 'kra', xml: string): number {
 	let count = 0;
 	for (const { tag, closing, attrs } of xmlTags(xml, 'layer')) {
-		if (tag === 'layer' && !closing && (format === 'ora' ? !!attrs.src : (attrs.nodetype || '').toLowerCase() === 'paintlayer')) { count++; }
+		if (tag === 'layer' && !closing && (format === 'ora' ? !!attrs.src : kraHasPixels(attrs))) { count++; }
 	}
 	return count;
 }
@@ -847,6 +907,8 @@ function archivePreviewResult(
 		throw new Error(`${format.toUpperCase()} contains no integrated preview image`);
 	}
 	const decodedPreview = previewBytes && !layersOnly ? decodePngRgba(previewBytes) : undefined;
+	const profile = previewBytes && pngIccProfile(previewBytes);
+	const previewProfile = profile ? { iccProfile: profile, iccChannels: 3 as const } : {};
 	const declaredWidth = Number(xmlAttribute(xml, 'w') || xmlAttribute(xml, 'width') || decodedPreview?.width);
 	const declaredHeight = Number(xmlAttribute(xml, 'h') || xmlAttribute(xml, 'height') || decodedPreview?.height);
 	assertDimensions(declaredWidth, declaredHeight, 4);
@@ -865,7 +927,7 @@ function archivePreviewResult(
 			? decodeOraResult(buffer, previewName, decoded, xml, declaredWidth, declaredHeight, layersOnly)
 			: decodeKraResult(buffer, previewName, decoded, xml, declaredWidth, declaredHeight, layersOnly);
 		result.document.warnings.unshift(...containerWarnings);
-		return result;
+		return { ...previewProfile, ...result };
 	}
 	const warnings = [...containerWarnings];
 	if (!xml.trim()) { warnings.unshift(`${format === 'ora' ? 'OpenRaster stack.xml' : 'Krita maindoc.xml'} is missing; only the integrated preview is available`); }
@@ -878,7 +940,7 @@ function archivePreviewResult(
 		...(previewName === MERGED_IMAGE ? {} : { compositeMissing: true }),
 	};
 	return {
-		...decoded, channels: 4, bitDepth: 8, sampleFormat: 1, layerAssets: [],
+		...decoded, ...previewProfile, channels: 4, bitDepth: 8, sampleFormat: 1, layerAssets: [],
 		formatLabel: format === 'ora' ? 'OpenRaster integrated preview' : 'Krita integrated preview',
 		formatType: format, document,
 		metadata: {
@@ -943,17 +1005,17 @@ class LayerNotes {
 	}
 }
 
-function summarizePsdLayers(layers: any[] | undefined, colorMode: number, path = 'layer'): LayerNodeSummary[] {
+function summarizePsdLayers(layers: any[] | undefined, colorMode: number, bitDepth: number, path = 'layer'): LayerNodeSummary[] {
 	if (!Array.isArray(layers)) { return []; }
 	return layers.map((layer, index) => {
-		const kind = psdLayerKind(layer);
+		const kind = psdLayerKind(layer), filled = drawablePsdFill(layer, bitDepth);
 		const adjustmentSupported = !!supportedPsdAdjustment(layer.adjustment, colorMode);
-		const children = summarizePsdLayers(layer.children, colorMode, `${path}-${index}`);
+		const children = summarizePsdLayers(layer.children, colorMode, bitDepth, `${path}-${index}`);
 		const node: LayerNodeSummary = {
 			id: `${path}-${index}`,
 			name: String(layer.name || `Layer ${index + 1}`),
 			kind,
-			support: (psdFillApproximated(layer) || !drawsBlendModeExactly(editableBlendMode(layer.blendMode))) && (kind === 'group' || kind === 'raster') ? 'approximate' : kind === 'group' ? 'native' : kind === 'adjustment' ? (adjustmentSupported ? 'approximate' : 'unsupported') : layer.imageData?.data ? (kind === 'raster' ? 'native' : 'cached-raster') : 'unsupported',
+			support: (psdFillApproximated(layer) || !drawsBlendModeExactly(editableBlendMode(layer.blendMode))) && (kind === 'group' || kind === 'raster') ? 'approximate' : kind === 'group' ? 'native' : kind === 'adjustment' ? (adjustmentSupported ? 'approximate' : 'unsupported') : layer.imageData?.data ? (kind === 'raster' ? 'native' : 'cached-raster') : filled ? 'approximate' : 'unsupported',
 			visible: !layer.hidden,
 			opacity: psdLayerOpacity(layer),
 			blendMode: layer.blendMode || 'normal',
@@ -1031,6 +1093,50 @@ function psdMaskAsset(layer: any, layerLeft: number, layerTop: number, bitDepth:
 	return { data, width: fullWidth, height: fullHeight, channels: 1, typeMax: 255, x: left, y: top };
 }
 
+/** Whether Photoshop stored the vector mask of a layer as pixels, on its own or combined with the pixel mask. */
+function hasRenderedVectorMask(layer: any): boolean {
+	return !!layer.mask?.imageData?.data && !layer.mask.disabled && !!(layer.mask.fromVectorData || layer.realMask);
+}
+
+function intersectRects(a: PixelRect, b: PixelRect): PixelRect {
+	const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
+	return { x, y, width: Math.max(0, Math.min(a.x + a.width, b.x + b.width) - x), height: Math.max(0, Math.min(a.y + a.height, b.y + b.height) - y) };
+}
+
+/** The mask of a layer with its vector mask, which is drawn here where the file holds no rendered version. */
+function psdLayerMask(layer: any, left: number, top: number, bitDepth: number, cover: PixelRect): RasterMask | undefined {
+	const stored = psdMaskAsset(layer, left, top, bitDepth, cover), vectorMask = layer.vectorMask;
+	// The cached pixels of a shape already have its outline.
+	if (!vectorMask || vectorMask.disable || hasRenderedVectorMask(layer) || (layer.vectorFill && layer.imageData?.data)) { return stored; }
+	const density = layer.mask?.vectorMaskDensity ?? 1, bounds = vectorMaskBounds(vectorMask);
+	const first = vectorMask.paths?.[0]?.operation, inside = !vectorMask.invert && density === 1 && first !== 'subtract' && first !== 'intersect';
+	const limit = inside && bounds ? {
+		x: Math.floor(bounds.x), y: Math.floor(bounds.y),
+		width: Math.ceil(bounds.x + bounds.width) - Math.floor(bounds.x), height: Math.ceil(bounds.y + bounds.height) - Math.floor(bounds.y),
+	} : cover;
+	const rect = intersectRects(cover, limit);
+	if (!rect.width || !rect.height) { return { ...solidMask({ x: cover.x, y: cover.y, width: 1, height: 1 }, 0), channels: 1, typeMax: 255 }; }
+	const data = rasterizeVectorMask(vectorMask, rect);
+	if (!data) { return stored; }
+	if (density < 1) { data.forEach((value, index) => { data[index] = Math.round(255 - density * (255 - value)); }); }
+	const drawn: RasterMask = { data, ...rect, channels: 1, typeMax: 255 };
+	return stored ? multiplyMasks(stored, drawn) : drawn;
+}
+
+/** The rectangle a gradient fill is laid out in: the shape's outline, the black mask around the fill, or the canvas. */
+function psdFillAnchor(layer: any, canvas: PixelRect): PixelRect {
+	const outline = layer.vectorMask && !layer.vectorMask.disable && vectorMaskBounds(layer.vectorMask);
+	if (outline) { return outline; }
+	const mask = layer.mask;
+	return mask && !mask.disabled && Number(mask.defaultColor) === 0 && mask.right > mask.left && mask.bottom > mask.top
+		? { x: mask.left, y: mask.top, width: mask.right - mask.left, height: mask.bottom - mask.top } : canvas;
+}
+
+/** A shape or fill layer the viewer can draw, with its fill switched on. */
+function drawablePsdFill(layer: any, bitDepth: number): boolean {
+	return !!layer.vectorFill && bitDepth !== 32 && layer.vectorFill.type !== 'pattern' && layer.vectorFill.type !== 'noise' && layer.vectorStroke?.fillEnabled !== false;
+}
+
 const PSD_NAMED_CHANNELS = ['rgb', 'red', 'green', 'blue'] as const;
 const PSD_DEFAULT_LEVELS = { shadowInput: 0, highlightInput: 255, shadowOutput: 0, highlightOutput: 255, midtoneInput: 1 };
 
@@ -1100,7 +1206,7 @@ function supportedPsdAdjustment(value: any, colorMode: number): LayerAdjustment 
 		return {
 			type: 'gradient map', reverse: !!value.reverse,
 			stops: Array.isArray(value.colorStops) ? value.colorStops.map((stop: any) => ({
-				position: Math.max(0, Math.min(1, Number(stop.location || 0) / 4096)), color: toRgb(stop.color),
+				position: Math.max(0, Math.min(1, Number(stop.location || 0))), color: toRgb(stop.color),
 			})) : undefined,
 		};
 	}
@@ -1115,7 +1221,28 @@ function hasPsdBlendIf(ranges: any): boolean {
 		|| (ranges.ranges || []).some((range: any) => moved(range.sourceRange) || moved(range.destRange));
 }
 
-function buildPsdAssets(layers: any[] | undefined, notes: LayerNotes, bitDepth: number, colorMode: number, canvas: PixelRect, parentId?: string, groupPath: string[] = [], groupIds: string[] = [], path = 'psd'): LayeredRasterAsset[] {
+/** Clips an artboard's group to its rectangle and returns its background, unless that is transparent. */
+function psdArtboard(artboard: any, group: LayeredRasterAsset, canvas: PixelRect, bitDepth: number, colorMode: number, reserve: (bytes: number) => void): LayeredRasterAsset | undefined {
+	const { left, top, right, bottom } = artboard.rect;
+	const rect = intersectRects({ x: Math.round(left), y: Math.round(top), width: Math.round(right - left), height: Math.round(bottom - top) }, canvas);
+	if (!rect.width || !rect.height) { return undefined; }
+	const clip: RasterMask = { ...solidMask(rect, 255), channels: 1, typeMax: 255 };
+	group.rasterMask = group.rasterMask ? multiplyMasks(group.rasterMask, clip) : clip;
+	const white = { r: 255, g: 255, b: 255 }, black = { r: 0, g: 0, b: 0 };
+	// As scripts recorded in Photoshop set them: 1 white, 2 black, 3 transparent, 4 other.
+	const color = artboard.backgroundType === 1 ? white : artboard.backgroundType === 2 ? black : artboard.backgroundType === 3 ? undefined : artboard.color;
+	if (!psdFillColor(color) || bitDepth === 32) { return undefined; }
+	const typeMax = bitDepth === 16 ? 65535 : 255;
+	reserve(rect.width * rect.height * (typeMax === 255 ? 4 : 8));
+	return {
+		nodeId: `${group.nodeId}-background`, name: 'Artboard background', sourcePath: '', kind: 'raster', parentId: group.nodeId,
+		data: paintPsdFill({ type: 'color', color }, rect, rect, typeMax, colorMode), ...rect, channels: 4, isFloat: false, typeMax,
+		sourceNumericType: typeMax === 255 ? 'uint8' : 'uint16', opacity: 1, visible: true, blendMode: 'normal',
+		groupPath: [...group.groupPath, group.name], groupIds: [...group.groupIds, group.nodeId], support: 'native',
+	};
+}
+
+function buildPsdAssets(layers: any[] | undefined, notes: LayerNotes, bitDepth: number, colorMode: number, canvas: PixelRect, reserve: (bytes: number) => void, parentId?: string, groupPath: string[] = [], groupIds: string[] = [], path = 'psd'): LayeredRasterAsset[] {
 	if (!Array.isArray(layers)) { return []; }
 	const assets: LayeredRasterAsset[] = [];
 	for (let index = 0; index < layers.length; index++) {
@@ -1130,16 +1257,19 @@ function buildPsdAssets(layers: any[] | undefined, notes: LayerNotes, bitDepth: 
 		if (psdFillApproximated(layer)) { notes.add(name, subject => `The fill opacity of ${subject} is applied like the ordinary opacity`); }
 		const activeMask = activePsdMask(layer), maskParameters = layer.mask || activeMask;
 		if (maskParameters?.userMaskFeather || maskParameters?.vectorMaskFeather) { notes.add(name, subject => `PSD mask feathering on ${subject} is not reconstructed`); }
-		if (layer.vectorMask && !layer.vectorMask.disable && !layer.vectorFill && !activeMask?.imageData?.data) { notes.add(name, subject => `The vector mask of ${subject} is not applied`); }
-		if (layer.artboard) { notes.add(name, subject => `The artboard background and clipping of ${subject} are not reconstructed`); }
 		if (hasPsdBlendIf(layer.blendingRanges)) { notes.add(name, subject => `The "Blend If" ranges of ${subject} are not applied`); }
 		if (layer.channelBlendingRestrictions?.length) { notes.add(name, subject => `The channel restrictions of ${subject} are not applied`); }
 		if (layer.blendClippendElements === false && layers[index + 1]?.clipping) { notes.add(name, subject => `Layers clipped to ${subject} blend individually in Photoshop, but as a group here`); }
 		const effectNames = activePsdEffects(layer);
 		if (effectNames.length) { notes.add(name, subject => `PSD layer effects on ${subject} (${effectNames.join(', ')}) are not reconstructed; cached pixels or the integrated preview may include them`); }
 		if (kind === 'group') {
-			assets.push({ nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: !modeExact ? 'approximate' : 'native', clipped: !!layer.clipping, rasterMask: psdMaskAsset(layer, 0, 0, bitDepth, canvas) });
-			assets.push(...buildPsdAssets(layer.children, notes, bitDepth, colorMode, canvas, id, [...groupPath, name], [...groupIds, id], id));
+			const group: LayeredRasterAsset = { nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: !modeExact ? 'approximate' : 'native', clipped: !!layer.clipping, rasterMask: psdLayerMask(layer, 0, 0, bitDepth, canvas) };
+			assets.push(group);
+			if (layer.artboard?.rect) {
+				const background = psdArtboard(layer.artboard, group, canvas, bitDepth, colorMode, reserve);
+				if (background) { assets.push(background); }
+			}
+			assets.push(...buildPsdAssets(layer.children, notes, bitDepth, colorMode, canvas, reserve, id, [...groupPath, name], [...groupIds, id], id));
 			continue;
 		}
 		const left = Math.trunc(Number(layer.left || 0)), top = Math.trunc(Number(layer.top || 0));
@@ -1147,8 +1277,25 @@ function buildPsdAssets(layers: any[] | undefined, notes: LayerNotes, bitDepth: 
 		if (layer.adjustment) {
 			const supported = !!adjustment;
 			if (!supported) { notes.add(name, (subject, plural) => `PSD ${plural ? 'adjustments' : 'adjustment'} ${subject} (${layer.adjustment.type || 'unknown'}) ${plural ? 'are' : 'is'} inspect-only`); }
-			assets.push({ nodeId: id, name, sourcePath: '', kind: 'adjustment', adjustment, parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: supported ? 'approximate' : 'unsupported', clipped: !!layer.clipping, rasterMask: psdMaskAsset(layer, left, top, bitDepth, canvas) });
+			assets.push({ nodeId: id, name, sourcePath: '', kind: 'adjustment', adjustment, parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: supported ? 'approximate' : 'unsupported', clipped: !!layer.clipping, rasterMask: psdLayerMask(layer, left, top, bitDepth, canvas) });
 			continue;
+		}
+		if (!layer.imageData?.data && drawablePsdFill(layer, bitDepth)) {
+			const rasterMask = psdLayerMask(layer, left, top, bitDepth, canvas);
+			const rect = rasterMask ? intersectRects(rasterMask, canvas) : canvas, typeMax = bitDepth === 16 ? 65535 : 255;
+			if (!rect.width || !rect.height) { continue; }
+			reserve(rect.width * rect.height * (typeMax === 255 ? 4 : 8));
+			const data = paintPsdFill(layer.vectorFill, rect, psdFillAnchor(layer, canvas), typeMax, colorMode);
+			if (data) {
+				if (layer.vectorStroke?.strokeEnabled) { notes.add(name, subject => `The stroke of ${subject} is not drawn`); }
+				const exact = modeExact && layer.vectorFill.type === 'color' && colorMode === 3 && !layer.vectorStroke?.strokeEnabled;
+				assets.push({
+					nodeId: id, name, sourcePath: '', kind: 'raster', parentId, data, ...rect, channels: 4, isFloat: false, typeMax,
+					sourceNumericType: typeMax === 255 ? 'uint8' : 'uint16', opacity, visible, blendMode, groupPath, groupIds,
+					support: exact ? 'native' : 'approximate', clipped: !!layer.clipping, rasterMask,
+				});
+				continue;
+			}
 		}
 		if (!layer.imageData?.data) { notes.add(name, (subject, plural) => `PSD ${kind} ${plural ? 'layers' : 'layer'} ${subject} ${plural ? 'have' : 'has'} no cached raster pixels`); continue; }
 		const data = layer.imageData.data as LayeredPixelArray;
@@ -1159,7 +1306,7 @@ function buildPsdAssets(layers: any[] | undefined, notes: LayerNotes, bitDepth: 
 			sourceNumericType: bitDepth === 32 ? 'float32' : bitDepth === 16 ? 'uint16' : 'uint8',
 			x: left, y: top, opacity, visible, blendMode, groupPath, groupIds,
 			support: !modeExact ? 'approximate' : kind === 'raster' ? 'native' : 'cached-raster', clipped: !!layer.clipping,
-			rasterMask: psdMaskAsset(layer, left, top, bitDepth, { x: left, y: top, width: layer.imageData.width, height: layer.imageData.height }),
+			rasterMask: psdLayerMask(layer, left, top, bitDepth, { x: left, y: top, width: layer.imageData.width, height: layer.imageData.height }),
 		});
 	}
 	return assets;
@@ -1168,15 +1315,15 @@ function buildPsdAssets(layers: any[] | undefined, notes: LayerNotes, bitDepth: 
 /**
  * The layers `buildPsdAssets` will return with pixels, from a structure read
  * with `skipLayerImageData`: ag-psd decodes a layer's image only for
- * non-empty bounds, and adjustments carry none.
+ * non-empty bounds, adjustments carry none, and fills are drawn here.
  */
-function countPsdRasterLayers(layers: any[] | undefined): number {
+function countPsdRasterLayers(layers: any[] | undefined, bitDepth: number): number {
 	if (!Array.isArray(layers)) { return 0; }
 	let count = 0;
 	for (const layer of layers) {
-		if (Array.isArray(layer.children)) { count += countPsdRasterLayers(layer.children); continue; }
+		if (Array.isArray(layer.children)) { count += countPsdRasterLayers(layer.children, bitDepth); continue; }
 		if (layer.adjustment) { continue; }
-		if (Number(layer.right || 0) > Number(layer.left || 0) && Number(layer.bottom || 0) > Number(layer.top || 0)) { count++; }
+		if (Number(layer.right || 0) > Number(layer.left || 0) && Number(layer.bottom || 0) > Number(layer.top || 0)) { count++; } else if (drawablePsdFill(layer, bitDepth)) { count++; }
 	}
 	return count;
 }
@@ -1552,7 +1699,7 @@ function decodePsdDocument(
 	const bitDepth = Number(psd.bitsPerChannel || 8);
 	assertDimensions(psd.width, psd.height, bitDepth === 32 ? 16 : bitDepth === 16 ? 8 : 4);
 	const data = skipComposite ? new Uint8Array() : psd.imageData.data as LayeredPixelArray;
-	const root = summarizePsdLayers(psd.children, Number(psd.colorMode));
+	const root = summarizePsdLayers(psd.children, Number(psd.colorMode), bitDepth);
 	const layerCount = flattenNodeCount(root);
 	const colorModes: Record<number, string> = { 0: 'Bitmap', 1: 'Grayscale', 2: 'Indexed', 3: 'RGB', 4: 'CMYK', 7: 'Multichannel', 8: 'Duotone', 9: 'Lab' };
 	const colorMode = colorModes[Number(psd.colorMode)] || `Mode ${psd.colorMode}`;
@@ -1561,7 +1708,7 @@ function decodePsdDocument(
 	if (Number(psd.colorMode) !== 3) { warnings.push(`${colorMode} is converted to RGB by the PSD decoder; exact Photoshop color-management parity is unavailable`); }
 	if (bitDepth !== 8) { warnings.push(`${bitDepth}-bit PSD layers depend on decoder conversion and may not match Photoshop exactly`); }
 	const notes = new LayerNotes();
-	const layerAssets = previewOnly ? [] : buildPsdAssets(psd.children, notes, bitDepth, Number(psd.colorMode), { x: 0, y: 0, width: psd.width, height: psd.height });
+	const layerAssets = previewOnly ? [] : buildPsdAssets(psd.children, notes, bitDepth, Number(psd.colorMode), { x: 0, y: 0, width: psd.width, height: psd.height }, layerBudget());
 	warnings.push(...notes.lines());
 	// Saved without "Maximize Compatibility": the stored composite is a
 	// placeholder, white or a note saying so, and VersionInfo tells.
@@ -1571,7 +1718,7 @@ function decodePsdDocument(
 		previewKind: 'integrated', previewIsAuthoritative: !compositeMissing,
 		previewWidth: psd.width, previewHeight: psd.height,
 		layerCount, root, warnings,
-		...(previewOnly ? { rasterLayerCount: countPsdRasterLayers(psd.children) } : {}),
+		...(previewOnly ? { rasterLayerCount: countPsdRasterLayers(psd.children, bitDepth) } : {}),
 		...(compositeMissing ? { compositeMissing: true } : {}),
 	};
 	return {
@@ -1585,6 +1732,9 @@ function decodePsdDocument(
 		formatLabel: `${psb ? 'Photoshop PSB' : 'Photoshop PSD'} composite`,
 		formatType: psb ? 'psb' : 'psd',
 		document,
+		// A copy: ag-psd's is a view of the whole file.
+		iccProfile: psd.imageResources?.iccProfile?.slice(),
+		iccChannels: colorMode === 'Grayscale' || colorMode === 'Duotone' ? 1 : 3,
 		metadata: {
 			colorMode, bitDepth, layerCount, editableNodeCount: layerAssets.length,
 			previewAuthoritative: !compositeMissing,
@@ -1689,6 +1839,12 @@ interface XcfProperties {
 	group?: boolean;
 	itemPath?: number[];
 	colormap?: Uint8Array;
+	iccProfile?: Uint8Array;
+	/** PROP_COMPOSITE_MODE: 1 union, 2 clip to backdrop, 3 clip to layer, 4 intersection. */
+	compositeMode?: number;
+	/** GimpLayerColorSpace: 1 linear, 2 as stored, 3 Lab. */
+	compositeSpace?: number;
+	blendSpace?: number;
 	/** PROP_APPLY_MASK: whether the layer mask takes effect. */
 	applyMask?: boolean;
 }
@@ -1716,9 +1872,20 @@ function readXcfProperties(reader: XcfReader, start: number): XcfProperties {
 		else if (type === 7 && length >= 4) { out.mode = reader.u32(offset); }
 		else if (type === 29) { out.group = true; }
 		else if (type === 11 && length >= 4) { out.applyMask = reader.u32(offset) !== 0; }
+		else if (type === 35 && length >= 4) { out.compositeMode = reader.i32(offset); }
+		else if (type === 36 && length >= 4) { out.compositeSpace = reader.i32(offset); }
+		else if (type === 37 && length >= 4) { out.blendSpace = reader.i32(offset); }
 		else if (type === 30 && length % 4 === 0) {
 			out.itemPath = [];
 			for (let i = 0; i < length; i += 4) { out.itemPath.push(reader.u32(offset + i)); }
+		}
+		else if (type === 21) { // PROP_PARASITES
+			for (let at = offset; at < offset + length;) {
+				const parasite = reader.string(at), size = reader.u32(parasite.next + 4), data = parasite.next + 8;
+				reader.check(data, size);
+				if (parasite.value === 'icc-profile') { out.iccProfile = reader.bytes.slice(data, data + size); }
+				at = data + size;
+			}
 		}
 		else if (type === 1 && length >= 4) {
 			const countColors = Math.min(256, reader.u32(offset));
@@ -1942,6 +2109,7 @@ function compositorStack(bottomToTop: LayeredRasterAsset[]): Layer[] {
 		visible: asset.visible,
 		blendMode: importedBlendMode(asset.blendMode),
 		sourceBlendMode: asset.blendMode,
+		compositing: asset.compositing,
 		kind: asset.kind,
 		adjustment: asset.adjustment,
 		parentId: asset.parentId,
@@ -1976,22 +2144,17 @@ function rasterAssetCount(assets: LayeredRasterAsset[] | undefined): number {
 	return assets?.filter(asset => asset.kind !== 'group' && !!asset.data).length ?? 0;
 }
 
-/**
- * GIMP 2.10+ layer modes with a blend this compositor has. GIMP composites them
- * in linear light (and blends most of them perceptually), so only Normal over
- * hard-edged, fully opaque pixels is exact; the rest are close approximations.
- */
-const XCF_LINEAR_MODES: Record<number, string> = { 23: 'overlay', 28: 'normal', 30: 'multiply', 31: 'screen', 32: 'difference', 35: 'darken', 36: 'lighten', 52: 'exclusion', 33: 'gimp-33', 34: 'gimp-34', 41: 'gimp-41' };
-
-function hasOnlyHardAlpha(rgba: Uint8Array): boolean {
-	for (let i = 3; i < rgba.length; i += 4) { if (rgba[i] !== 0 && rgba[i] !== 255) { return false; } }
-	return true;
-}
-
-function xcfBlendMode(mode: number): string {
-	// 61 is GimpLayerMode PASS_THROUGH, the default for new groups since GIMP 2.10.
-	const legacy: Record<number, string> = { 0: 'normal', 3: 'multiply', 4: 'screen', 5: 'overlay', 6: 'difference', 9: 'darken', 10: 'lighten', 61: PASS_THROUGH };
-	return legacy[mode] || XCF_LINEAR_MODES[mode] || `gimp-${mode}`;
+/** The layer's own composite settings, where GIMP lets it have some; a negative one repeats the mode's default. */
+function xcfCompositing(mode: number, props: XcfProperties): LayerCompositing | undefined {
+	const defaults = gimpCompositing(mode);
+	if (mode < 23 || !defaults) { return defaults; }
+	const space = Math.abs(props.compositeSpace ?? 0), blendSpace = Math.abs(props.blendSpace ?? 0), region = Math.abs(props.compositeMode ?? 0);
+	return {
+		...defaults,
+		linearMix: space ? space !== 2 : defaults.linearMix,
+		linearBlend: blendSpace ? blendSpace !== 2 : defaults.linearBlend,
+		keepsAlpha: region ? region === 2 : defaults.keepsAlpha,
+	};
 }
 
 type CompositeLayers = typeof compositeLayers;
@@ -2174,7 +2337,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		layerPointers.push(pointer);
 	}
 	// Skip the channel pointer list for this first raster-preview implementation.
-	const layers: { node: LayerNodeSummary; pixels?: Uint8Array; mask?: Uint8Array; effects: XcfEffect[]; type: number; opacity: number; x: number; y: number; width: number; height: number; mode: number; parentId?: string; groupPath: string[]; groupIds: string[] }[] = [];
+	const layers: { node: LayerNodeSummary; pixels?: Uint8Array; mask?: Uint8Array; effects: XcfEffect[]; type: number; opacity: number; x: number; y: number; width: number; height: number; mode: number; compositing?: LayerCompositing; parentId?: string; groupPath: string[]; groupIds: string[] }[] = [];
 	const warnings: string[] = [...precisionWarning];
 	// Newer versions only add properties, which carry their length, and
 	// pointers after the ones read here.
@@ -2209,7 +2372,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		const itemPath = props.itemPath || [topLevelCount++];
 		const parentPath = itemPath.slice(0, -1).join('/');
 		const parent = groupsByPath.get(parentPath);
-		const blendMode = xcfBlendMode(mode);
+		const blendMode = gimpBlendMode(mode);
 		const node: LayerNodeSummary = {
 			id: `xcf-layer-${index}`, name: name.value || `Layer ${index + 1}`,
 			kind: props.group ? 'group' : 'raster', support: props.group || drawsBlendModeExactly(blendMode) ? 'native' : 'approximate',
@@ -2232,21 +2395,18 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 			}
 		}
 		if (!displayBytes && !props.group && pixels) { node.support = 'approximate'; }
-		if (mode === 5 && !props.group) {
+		if (mode !== 61 && Math.abs(props.compositeMode ?? 0) > 2) {
 			node.support = 'approximate';
-			warnings.push(`Layer “${node.name}” uses GIMP's legacy Overlay, which GIMP renders as soft light; it is approximated as Overlay`);
+			warnings.push(`${props.group ? 'Group' : 'Layer'} “${node.name}” hides what lies outside it below (“${Math.abs(props.compositeMode!) === 3 ? 'Clip to layer' : 'Intersection'}”), which is not drawn`);
 		}
-		const linearMode = !props.group && XCF_LINEAR_MODES[mode] !== undefined;
-		if (linearMode && !(mode === 28 && (props.opacity ?? 1) >= 1 && (!pixels || hasOnlyHardAlpha(pixels)))) {
+		if (Math.abs(props.blendSpace ?? 0) === 3 && (mode < 24 || mode > 27)) {
 			node.support = 'approximate';
-			warnings.push(`Layer “${node.name}” uses GIMP's linear-light ${blendModeStandIn(blendMode)} mode, composited here in perceptual sRGB`);
+			warnings.push(`${props.group ? 'Group' : 'Layer'} “${node.name}” blends in Lab, which is approximated in linear light`);
 		}
 		if (!drawsBlendModeExactly(blendMode) && !props.group) { warnings.push(`Layer “${node.name}” blend mode ${mode} is approximated as ${blendModeStandIn(blendMode)}`); }
-		else if (mode !== 0 && !props.group && !linearMode) { warnings.push(`Layer “${node.name}” uses ${blendModeStandIn(blendMode)}; the quick preview is flattened normally, while Layers View preserves the blend mode`); }
 		if (props.group && blendMode !== PASS_THROUGH) { warnings.push(`Group “${node.name}” is composited as an isolated editable surface after opening Layers View`); }
-		// A group's own mode blends its isolated result like a layer's would:
-		// unknown modes fall back to normal and GIMP 2.10 modes run in linear light.
-		if (props.group && (!drawsBlendModeExactly(blendMode) || mode === 5 || (XCF_LINEAR_MODES[mode] !== undefined && (mode !== 28 || (props.opacity ?? 1) < 1)))) {
+		// A group's own mode blends its isolated result like a layer's would.
+		if (props.group && !drawsBlendModeExactly(blendMode)) {
 			node.support = 'approximate';
 			warnings.push(`Group “${node.name}” uses GIMP mode ${mode}, approximated here as ${blendModeStandIn(blendMode)}`);
 		}
@@ -2261,7 +2421,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		for (const effect of effects) if (!effect.adjustment) { warnings.push(`Layer effect “${effect.name}” (${effect.operation}) on “${node.name}” is not supported by the compositor`); }
 		if (!props.group && !hierarchyPointer) { warnings.push(`Layer “${node.name}” has no decodable raster payload`); }
 		const groupPath = parent?.names || [], groupIds = parent?.ids || [];
-		layers.push({ node, pixels, mask, effects, type, opacity: props.opacity ?? 1, x: props.offsetX || 0, y: props.offsetY || 0, width: layerWidth, height: layerHeight, mode, parentId: parent?.id, groupPath, groupIds });
+		layers.push({ node, pixels, mask, effects, type, compositing: xcfCompositing(mode, props), opacity: props.opacity ?? 1, x: props.offsetX || 0, y: props.offsetY || 0, width: layerWidth, height: layerHeight, mode, parentId: parent?.id, groupPath, groupIds });
 		if (props.group) { groupsByPath.set(itemPath.join('/'), { id: node.id, names: [...groupPath, node.name], ids: [...groupIds, node.id] }); }
 	}
 	// Nothing readable: the file is damaged rather than partly so.
@@ -2283,14 +2443,14 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		if (layer.node.kind === 'group') {
 			layerAssets.push({
 				nodeId: layer.node.id, name: layer.node.name, sourcePath: '', kind: 'group', parentId: layer.parentId,
-				width, height, x: 0, y: 0, opacity: layer.opacity, visible: layer.node.visible, blendMode: layer.node.blendMode || 'normal',
+				width, height, x: 0, y: 0, opacity: layer.opacity, visible: layer.node.visible, blendMode: layer.node.blendMode || 'normal', compositing: layer.compositing,
 				groupPath: layer.groupPath, groupIds: layer.groupIds, support: layer.node.support, rasterMask,
 			});
 		} else if (layer.pixels) {
 			layerAssets.push({
 				nodeId: layer.node.id, name: layer.node.name, sourcePath: `xcf-layer-${index}`, kind: 'raster', parentId: layer.parentId,
 				data: layer.pixels, width: layer.width, height: layer.height, x: layer.x, y: layer.y,
-				opacity: layer.opacity, visible: layer.node.visible, blendMode: layer.node.blendMode || 'normal',
+				opacity: layer.opacity, visible: layer.node.visible, blendMode: layer.node.blendMode || 'normal', compositing: layer.compositing,
 				groupPath: layer.groupPath, groupIds: layer.groupIds, support: layer.node.support, rasterMask,
 			});
 		}
@@ -2318,6 +2478,8 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 			width, height, channels: 4, bitDepth: 8, sampleFormat: 1, data: reconstructed,
 			formatLabel: 'GIMP XCF reconstructed preview', formatType: 'xcf', document, layerAssets,
 			layerOrder: 'bottom-to-top',
+			// Linear and perceptual images use the profile's primaries with other curves.
+			iccProfile: sampleFormat.linear || precision % 100 === 75 ? undefined : imageProps.iccProfile, iccChannels: baseType === 1 ? 1 : 3,
 			metadata: { xcfVersion: version, colorMode, precision, sampleFormat: sampleFormat.label, compression, layerCount: layers.length, previewAuthoritative: document.previewIsAuthoritative },
 		};
 	};
@@ -2359,13 +2521,16 @@ function reconstructionStack(result: DecodedLayeredPreview, options: LayeredDeco
 }
 
 function withReconstruction(result: DecodedLayeredPreview, rendered: ReturnType<CompositeLayers>): DecodedLayeredPreview {
-	const raster = compositeRaster(rendered, result.bitDepth), { document } = result;
-	if (!document.compositeMissing) { return { ...result, reconstructedData: raster }; }
+	const { document } = result;
+	if (!document.compositeMissing) { return { ...result, reconstructedData: compositeRaster(rendered, result.bitDepth) }; }
+	// The picture is all layers, so it has their precision.
+	const bitDepth = rendered.typeMax === 65535 && !rendered.isFloat ? 16 : result.bitDepth;
+	const raster = compositeRaster(rendered, bitDepth);
 	const label = result.formatLabel.replace(/(composite|integrated preview)$/, 'layers');
 	return {
-		...result, data: raster, width: document.width, height: document.height, formatLabel: label,
+		...result, data: raster, bitDepth, width: document.width, height: document.height, formatLabel: label,
 		document: {
-			...document, previewKind: 'reconstructed', previewIsAuthoritative: false,
+			...document, bitDepth, previewKind: 'reconstructed', previewIsAuthoritative: false,
 			previewWidth: document.width, previewHeight: document.height,
 			warnings: ['Saved without a flattened image; the picture is composed from the layers', ...document.warnings.filter(warning => !warning.startsWith('Embedded preview is '))],
 		},

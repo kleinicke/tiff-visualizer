@@ -33,6 +33,7 @@
 
 use super::dicom_frames::{frame_layout, segment_names, FrameSequences};
 use super::dicom_items::{items, ItemFields, Nested};
+use super::dicom_uptake::{uptake, RADIOPHARMACEUTICALS};
 use super::json_value::{push_opt, to_json_string, JsonValue};
 use super::scientific_common::{ascii, get_slice, js_number, scaled_domain, ScientificParsed};
 use crate::DecodeError;
@@ -112,12 +113,13 @@ const ULTRASOUND_REGIONS: u32 = 0x0018_6011;
 const SEGMENTS: u32 = 0x0062_0002;
 
 /// The sequences whose items say something about the pixels.
-const SEQUENCES_READ: [u32; 5] = [
+const SEQUENCES_READ: [u32; 6] = [
     SHARED_GROUPS,
     FRAME_GROUPS,
     MODALITY_LUT,
     ULTRASOUND_REGIONS,
     SEGMENTS,
+    RADIOPHARMACEUTICALS,
 ];
 
 pub(super) struct RawElement {
@@ -1104,6 +1106,15 @@ pub(super) fn dicom_image_info(
             Some(JsonValue::Str(scanned_pixel_spacing))
         },
     );
+    if unit.as_deref() == Some("Bq/ml") {
+        let tracer = context
+            .sequences
+            .get(&RADIOPHARMACEUTICALS)
+            .and_then(|&sequence| items(data, sequence, encoding.little).next())
+            .map(|item| ItemFields::read(data, item, encoding.little));
+        let uptake = uptake(&|tag| text(tag, ""), tracer.as_ref());
+        fields.push(("uptake".to_string(), uptake));
+    }
     push_opt(&mut fields, "unit", unit.map(JsonValue::Str));
     if let Some((low, high)) = padding {
         fields.push(("paddingMin".to_string(), JsonValue::Num(f64::from(low))));
@@ -1126,6 +1137,19 @@ pub(super) fn dicom_image_info(
         } else {
             Some(JsonValue::Str(spacing_between_slices))
         },
+    );
+    // Recommended Display Frame Rate, Cine Rate, or Frame Time in ms.
+    let frame_rate = [
+        decimal(0x0008_2144, 0.0),
+        decimal(0x0018_0040, 0.0),
+        1000.0 / decimal(0x0018_1063, 0.0),
+    ]
+    .into_iter()
+    .find(|rate| (0.1..=1000.0).contains(rate));
+    push_opt(
+        &mut fields,
+        "frameRate",
+        frame_rate.filter(|_| frames > 1).map(JsonValue::Num),
     );
 
     Ok(DicomImageInfo {
@@ -1952,7 +1976,8 @@ fn decode_own_codec_frame(
         }
         #[cfg(feature = "jxl")]
         CompressedCodec::JpegXl => {
-            let decoded = crate::formats::jxl::decode_jxl_impl(&encoded)?;
+            use crate::formats::jxl::{decode, Samples, Wanted};
+            let decoded = decode(&encoded, Wanted::Stored)?;
             if decoded.width != width
                 || decoded.height != height
                 || decoded.channels != info.samples
@@ -1974,14 +1999,17 @@ fn decode_own_codec_frame(
                     decoded.bits_per_sample, info.bits_allocated
                 )));
             }
-            if bytes_per_sample == 1 {
-                decoded.data.into_iter().map(|value| value as u8).collect()
-            } else {
-                decoded
-                    .data
+            if decoded.cut {
+                return Err(DecodeError::new("DICOM: the JPEG XL data is cut short"));
+            }
+            match decoded.samples {
+                Samples::U8(samples) if bytes_per_sample == 1 => samples,
+                Samples::U8(samples) => samples
                     .into_iter()
-                    .flat_map(|value| (value as u16).to_le_bytes())
-                    .collect()
+                    .flat_map(|value| u16::from(value).to_le_bytes())
+                    .collect(),
+                Samples::U16(samples) => samples.into_iter().flat_map(u16::to_le_bytes).collect(),
+                Samples::F32(_) => unreachable!("integers of up to 16 bits, as checked above"),
             }
         }
         #[cfg(feature = "codec-jpegls")]
@@ -3821,6 +3849,31 @@ mod tests {
         assert!(!spacing(&[region(0.05, 1, 2), region(0.04, 1, 2)]));
         assert!(!spacing(&[region(0.05, 3, 4)]));
         assert!(!spacing(&[region(0.05, 1, 1)]));
+    }
+
+    #[test]
+    fn a_film_says_how_fast_it_plays() {
+        let rate = |frames: &str, extra: &[Vec<u8>]| {
+            let mut elements = extra.to_vec();
+            elements.push(el(0x0028_0008, "IS", frames.as_bytes()));
+            let pixels = el(PIXEL_DATA, "OW", &[0; 32]);
+            let json = decode_dicom_impl(&grey_file(EXPLICIT, 4, &elements, &pixels), 0)
+                .unwrap()
+                .image
+                .metadata_json;
+            let at = json.find(r#""frameRate":"#)?;
+            json[at + 12..]
+                .split([',', '}'])
+                .next()?
+                .parse::<f64>()
+                .ok()
+        };
+        let time = el(0x0018_1063, "DS", b"40");
+        let cine = el(0x0018_0040, "IS", b"15");
+        assert_eq!(rate("2 ", std::slice::from_ref(&time)), Some(25.0));
+        assert_eq!(rate("2 ", &[cine, time.clone()]), Some(15.0));
+        assert_eq!(rate("2 ", &[]), None);
+        assert_eq!(rate("1 ", &[time]), None);
     }
 
     /// The frame layout of a file whose frames hold `content`, as JSON.

@@ -18,7 +18,7 @@ async function main() {
 	await wasm.default({ module_or_path: fs.readFileSync('media/wasm/tiff-wasm.wasm') });
 	const { composite, setExactRgbaCompositor, DOCUMENT_MODE_NUMBERS } = await import('../out/media/modules/layer-compositor.js');
 	const golden = JSON.parse(fs.readFileSync('test/goldens/blend-modes.json', 'utf8'));
-	assert.deepStrictEqual(Object.keys(golden.modes).sort(), [...DOCUMENT_MODE_NUMBERS.keys()].sort(), 'every document mode has a reference');
+	assert.deepStrictEqual(Object.keys(golden.modes).sort(), [...DOCUMENT_MODE_NUMBERS.keys()].filter(mode => !mode.startsWith('gimp ')).sort(), 'every mode of Photoshop has a reference');
 	const below = rgba(golden.below), layer = rgba(golden.layer), width = below.length / 4;
 	const common = { kind: 'raster', width, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1 };
 

@@ -65,7 +65,9 @@ loopback URL without an appropriate local forwarding setup.
 Display modes are explicit: gamma/exposure, a fixed range, or automatic range.
 These modes cannot be mixed in one call. Zoom accepts `'fit'` or a scale factor.
 Pixel and rectangle coordinates are zero-based **decoded-image** coordinates;
-large-file previews can have different dimensions from the full source. Values
+large-file previews can have different dimensions from the full source. For such
+a preview `inspect` also reports `fullWidth` and `fullHeight`, and measured
+positions and sizes are in pixels of the full source. Values
 NaN, Infinity and -Infinity cross JSON as strings with those exact names.
 
 `capture()` returns PNG bytes when no path is given. It never overwrites an

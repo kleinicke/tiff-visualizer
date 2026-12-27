@@ -78,6 +78,7 @@ pub fn ifd_json(header: &[u8], data: &[u8], offset: u64) -> Result<String, Decod
     let mut separate_planes = false;
     let mut sub_ifds = String::from("null");
     let mut orientation = 1;
+    let mut scattered = false;
     let mut facts = TiffPageFacts {
         samples_per_pixel: 1,
         bits_per_sample: 1,
@@ -101,6 +102,8 @@ pub fn ifd_json(header: &[u8], data: &[u8], offset: u64) -> Result<String, Decod
             256 => facts.width = first() as u32,
             257 => facts.height = first() as u32,
             258 => facts.bits_per_sample = first() as u32,
+            // The tags of an old-style JPEG point at tables all over the file.
+            259 => scattered = first() == 6 && !big,
             262 => facts.photometric = first() as u32,
             274 => orientation = first(),
             277 => facts.samples_per_pixel = first() as u32,
@@ -174,7 +177,7 @@ pub fn ifd_json(header: &[u8], data: &[u8], offset: u64) -> Result<String, Decod
         1
     };
     Ok(format!(
-        "{{\"length\":{length},\"nextOffset\":{next},\"planes\":{planes},\"tables\":[{}],\"patches\":[{}],\"values\":[{}],\"subIfds\":{sub_ifds},\"orientation\":{orientation},\"facts\":{:?}}}",
+        "{{\"length\":{length},\"nextOffset\":{next},\"planes\":{planes},\"tables\":[{}],\"patches\":[{}],\"values\":[{}],\"subIfds\":{sub_ifds},\"orientation\":{orientation},\"scattered\":{scattered},\"facts\":{:?}}}",
         tables.join(","),
         patches.join(","),
         values.join(","),
@@ -315,6 +318,114 @@ pub struct BlockWindow {
     pub row: u32,
     pub columns: u32,
     pub rows: u32,
+}
+
+/// The planes of a stack that stands behind a single directory: ImageJ writes
+/// stacks above 4 GB so, MetaMorph and volumetric files always, and tifffile
+/// on request. Only a chunky, uncompressed page can be followed by others.
+///
+/// `ifd` and `values` are those of `page_head`. Returns the number of planes
+/// the file says it has, and the bytes of one strip and of one plane; nothing
+/// for an ordinary page.
+pub fn stack_planes(
+    header: &[u8],
+    ifd: &[u8],
+    values: &[u8],
+) -> Result<Option<[f64; 3]>, DecodeError> {
+    let (little, big, _) = layout(header)?;
+    let (count_size, entry_size) = if big { (8, 20) } else { (2, 12) };
+    let entries = uint(ifd, 0, count_size, little)? as usize;
+    let mut value_at = 0usize;
+    let mut number = [0u64; 324];
+    let (mut depth, mut metamorph, mut bits) = (1, 1, 1);
+    let mut description = Vec::new();
+    for i in 0..entries.min(65536) {
+        let entry = Entry::read(ifd, count_size + i * entry_size, big, little)?;
+        let external = entry.external(ifd, big, little)?;
+        if (256..324).contains(&entry.tag) {
+            number[entry.tag as usize] = entry.first_inline(ifd, big, little);
+        }
+        match entry.tag {
+            32997 => depth = entry.first_inline(ifd, big, little),
+            33629 => metamorph = entry.count,
+            _ => {}
+        }
+        if let (Some((_, size)), true) = (external, entry.belongs_to_page()) {
+            let value = values.get(value_at..value_at + size as usize);
+            match (entry.tag, value) {
+                (258, Some(value)) => bits = uint(value, 0, 2, little)?,
+                (270, Some(value)) => description = value.to_vec(),
+                _ => {}
+            }
+            value_at += size as usize;
+        }
+    }
+    let (width, height, samples) = (number[256], number[257], number[277].max(1));
+    if number[258] > 0 {
+        bits = number[258];
+    }
+    let compressed = number[259] > 1;
+    if compressed || number[322] > 0 || (number[284] == 2 && samples > 1) {
+        return Ok(None);
+    }
+    let description = String::from_utf8_lossy(&description);
+    let described = if description.starts_with("ImageJ=") {
+        description
+            .lines()
+            .find_map(|line| line.strip_prefix("images=")?.trim().parse().ok())
+    } else if description.starts_with("{\"shape\"") && description.contains("\"truncated\": true") {
+        shape_product(&description).and_then(|total| total.checked_div(width * height * samples))
+    } else {
+        None
+    };
+    let planes = described.unwrap_or(1).max(depth).max(metamorph);
+    let row = (width * samples * bits).div_ceil(8);
+    let rows = if number[278] == 0 {
+        height
+    } else {
+        number[278].min(height)
+    };
+    Ok((planes > 1 && row * height > 0).then(|| {
+        [planes.min(MAX_STACK_PLANES), row * rows, row * height].map(|value| value as f64)
+    }))
+}
+
+const MAX_STACK_PLANES: u64 = 1 << 16;
+
+/// The number of samples in tifffile's `{"shape": [6, 512, 512], ...}`.
+fn shape_product(description: &str) -> Option<u64> {
+    let start = description.find('[')? + 1;
+    let end = start + description[start..].find(']')?;
+    description[start..end]
+        .split(',')
+        .try_fold(1u64, |total, axis| {
+            total.checked_mul(axis.trim().parse().ok()?)
+        })
+}
+
+/// How many of the `planes` of a stack the file holds, or 0 when they do not
+/// follow each other from the first block on without gaps. `offsets` and
+/// `counts` are the block index of the page.
+pub fn stack_planes_held(
+    [planes, _, plane]: [f64; 3],
+    offsets: &[f64],
+    counts: &[f64],
+    file_size: f64,
+) -> f64 {
+    let Some(&first) = offsets.first() else {
+        return 0.0;
+    };
+    let mut end = first;
+    for (&offset, &count) in offsets.iter().zip(counts) {
+        if offset != end {
+            return 0.0;
+        }
+        end = offset + count;
+    }
+    if end - first < plane {
+        return 0.0;
+    }
+    ((file_size - first) / plane).floor().min(planes)
 }
 
 /// Everything of a TIFF of its own that comes before its pixel data.

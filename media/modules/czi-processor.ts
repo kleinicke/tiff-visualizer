@@ -7,6 +7,7 @@
  */
 import { ArraySceneProcessor, type SceneRect, type SceneRegion } from './array-scene-processor.js';
 import { CziSource, type CziLayout } from './czi-source.js';
+import { photoCanvas, type SlidePhoto } from './czi-photos.js';
 import { DecoderVerdict } from './ranged-source.js';
 import { PerfTrace } from './perf-trace.js';
 
@@ -14,6 +15,8 @@ import { PerfTrace } from './perf-trace.js';
 const SCENE_MIN_PIXELS = 50_000_000;
 /** The overview: the finest level whose plane stays within this many pixels. */
 const OVERVIEW_MAX_PIXELS = 8_000_000;
+
+const PHOTO_NAMES: Record<string, string> = { label: 'Label', slidepreview: 'Whole slide', prescan: 'Prescan' };
 
 /** Reads a pixel of a level from the subblocks at hand; null when its subblock is not. */
 type CachedLevel = (x: number, y: number) => number[] | null;
@@ -63,15 +66,28 @@ export class CziProcessor extends ArraySceneProcessor {
 		}
 	}
 
+	/** The slide's label and overview photos, as pictures; empty for most files. */
+	async slidePhotos(): Promise<SlidePhoto[]> {
+		// An image restored from the cache was not opened through a source.
+		const source = this._source?.src === this._loadedSrc ? this._source : await CziSource.open(this._loadedSrc, this.decodeWorker);
+		if (!source) { return []; }
+		return (await source.slidePhotos()).map(attachment => ({
+			name: PHOTO_NAMES[attachment.name.toLowerCase()] || attachment.name,
+			read: async () => photoCanvas(await source.readPhoto(attachment)),
+		}));
+	}
+
 	channelAxis() {
 		return this.isScene ? null : super.channelAxis();
 	}
 
 	async _decodePlane(src: string, decodeOptions: Record<string, any>) {
 		const source = this._sourceTried === src ? this._source : null;
-		return source
-			? await source.region({ indices: decodeOptions.indices || {}, factor: 1 }, this.loadSignal)
-			: super._decodePlane(src, decodeOptions);
+		if (!source) { return super._decodePlane(src, decodeOptions); }
+		const indices = decodeOptions.indices || {};
+		const decoded = await source.region({ indices, factor: 1 }, this.loadSignal);
+		decoded.metadata = { ...JSON.parse((await source.layout(indices)).metadataJson || '{}'), ...decoded.metadata };
+		return decoded;
 	}
 
 	private async _loadCziRanged(source: CziSource, src: string, decodeOptions: Record<string, any>) {
@@ -85,12 +101,16 @@ export class CziProcessor extends ArraySceneProcessor {
 		const sceneFactors = full > SCENE_MIN_PIXELS ? sceneLevels(layout.width, layout.height, factors) : [1];
 		const overview = sceneFactors.find(factor => (layout.width / factor) * (layout.height / factor) <= OVERVIEW_MAX_PIXELS)
 			?? sceneFactors[sceneFactors.length - 1];
-		const decoded = sceneFactors.length > 1
+		let decoded = sceneFactors.length > 1
 			? await this._decodeOverview(source, layout, indices, overview, signal)
 			: await source.region({ indices, factor: 1 }, signal);
 		if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 		PerfTrace.detail('czi-ranged-read+decode', performance.now() - started);
 		PerfTrace.note('czi-ranged-bytes', `${(source.bytesRead / 1048576).toFixed(1)}MB of ${(source.size / 1048576).toFixed(0)}MB`);
+		if (decodeOptions.projection && sceneFactors.length === 1) {
+			decoded.metadata = { ...metadata, ...(decoded.metadata || {}) };
+			decoded = await this._project(src, decoded, decodeOptions.projection);
+		}
 
 		this.clearScene();
 		this._indices = indices;

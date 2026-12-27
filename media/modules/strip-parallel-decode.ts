@@ -358,7 +358,7 @@ function isColorPreviewPlan(plan: any): boolean {
 function detailPlan(plan: any, offsets: Float64Array, counts: Float64Array) {
 	if (plan && plan.planar_configuration === 1 && plan.orientation === 1
 		&& ((plan.channels === 1 && ((plan.bits_per_sample === 32 && plan.sample_format === 3)
-			|| (plan.sample_format === 1 && [8, 16].includes(plan.bits_per_sample) && plan.photometric_interpretation === 1)))
+			|| (plan.sample_format === 1 && [8, 16].includes(plan.bits_per_sample) && plan.photometric_interpretation <= 1)))
 			|| isColorPreviewPlan(plan))
 		&& (plan.tile_width || plan.width) * (plan.tile_length || Math.min(plan.rows_per_strip, plan.height)) <= 8_000_000) {
 		return {
@@ -431,7 +431,7 @@ export async function tryParallelTiffDetail(
 	// into a standalone result so neither the cache nor a transfer can
 	// mutate or detach the original file. Byte copies preserve NaN payloads.
 	if (!file && blocks === 1 && job.compression === 1 && job.predictor === 1 && job.littleEndian &&
-		job.channels === 1 && job.photometricInterpretation === 1 && new Uint8Array(Uint16Array.of(1).buffer)[0] === 1 &&
+		job.channels === 1 && job.photometricInterpretation <= 1 && new Uint8Array(Uint16Array.of(1).buffer)[0] === 1 &&
 		count === width * (job.tileWidth ? height : Math.min(height, job.height - row * height)) * size) {
 		const bytes = new Uint8Array(buffer);
 		const data = new Carrier(rect.width * rect.height);
@@ -959,7 +959,7 @@ async function decodePreviewPlan(
 	}
 	const previewWidth: number = header.width;
 	const previewHeight: number = header.height;
-	const Carrier = previewCarrier(plan.bits_per_sample);
+	const Carrier = previewCarrier(plan.bits_per_sample, plan.sample_format);
 	const previewChannels: number = header.channels || 1;
 	const data = new Carrier(previewWidth * previewHeight * previewChannels);
 	const tables = plan.compression === 7 ? plan.jpeg_tables : undefined;
@@ -1267,12 +1267,18 @@ export function minParallelJpeg2000Bytes(): number {
  * decodes in one call. What the decoder itself refuses is thrown, because the
  * one call would only refuse it again.
  */
-export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, view?: number, dicom?: { header: Uint8Array; frameIndex: number }): Promise<{
+export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, options: {
+	view?: number;
+	/** Halvings of the picture. */
+	reduction?: number;
+	dicom?: { header: Uint8Array; frameIndex: number };
+} = {}): Promise<{
 	decoded: any;
 	workers: number;
 	slowestWorkerMs: number;
 	finishMs: number;
 } | null> {
+	const { view, reduction, dicom } = options;
 	if (buffer.byteLength < minParallelJpeg2000Bytes()) { return null; }
 	try {
 		const { codecWasmModule } = await import('./codec-wasm-wrapper.js');
@@ -1285,7 +1291,7 @@ export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, view?: n
 		// Every worker reads the whole codestream; each gets its own copy.
 		shares = await Promise.all(Array.from({ length: parts }, (_, part) => {
 			const blob = buffer.slice(0);
-			return codecPool.run({ kind: 'jp2-blocks', blob, part, parts, view }, [blob], part);
+			return codecPool.run({ kind: 'jp2-blocks', blob, part, parts, view, reduction }, [blob], part);
 		}));
 	} catch (error) {
 		if (isJpeg2000Refusal(error)) { throw error; }
@@ -1307,7 +1313,7 @@ export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, view?: n
 		// The shares move on to the finishing worker without a copy here.
 		const blob = buffer.slice(0);
 		const shareBuffers = shares.map(share => share.coefficients.buffer);
-		finished = await codecPool.run({ kind: 'jp2-finish', blob, parts: shareBuffers, view, dicom }, [blob, ...shareBuffers], 0);
+		finished = await codecPool.run({ kind: 'jp2-finish', blob, parts: shareBuffers, view, reduction, dicom }, [blob, ...shareBuffers], 0);
 	} catch (error) {
 		if (isJpeg2000Refusal(error)) { throw error; }
 		console.warn('[StripPool] JPEG 2000 finish failed, decoding in one call:', error);
@@ -1348,7 +1354,7 @@ export async function tryStreamingStripParallelDecode(
 			try {
 				if (!header) { return null; }
 				if (header.compression !== 1) { warmDetailPool(); }
-				const Carrier = previewCarrier(header.bits_per_sample);
+				const Carrier = previewCarrier(header.bits_per_sample, header.sample_format);
 				const size = Carrier.BYTES_PER_ELEMENT;
 				if (pixels.byteLength !== header.width * header.height * (header.channels || 1) * size) { return null; }
 				const data = pixels.byteOffset % size || !(pixels.buffer instanceof ArrayBuffer) ? new Carrier(pixels.slice().buffer)

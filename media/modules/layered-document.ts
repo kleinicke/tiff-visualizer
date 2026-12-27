@@ -1,6 +1,6 @@
 /** Shared, format-neutral description of a layered creative document. */
 
-import type { LayerAdjustment } from './layer-compositor.js';
+import type { LayerAdjustment, LayerCompositing } from './layer-compositor.js';
 
 export type LayerSupportState = 'native' | 'cached-raster' | 'approximate' | 'inspect-only' | 'unsupported';
 
@@ -72,6 +72,8 @@ export interface LayeredRasterAsset {
 	opacity: number;
 	visible: boolean;
 	blendMode: string;
+	/** How a GIMP layer meets the ones below; absent for the usual blending of stored values. */
+	compositing?: LayerCompositing;
 	groupPath: string[];
 	groupIds: string[];
 	support: LayerSupportState;
@@ -103,5 +105,8 @@ export interface DecodedLayeredPreview {
 	formatType: LayeredDocumentFormat;
 	document: LayeredDocumentSummary;
 	metadata: Record<string, string | number | boolean>;
+	/** The ICC profile of `data` and the layers, and the components it describes (1 gray, 3 RGB). */
+	iccProfile?: Uint8Array;
+	iccChannels?: 1 | 3;
 	decodeTimings?: { name: string; durationMs: number }[];
 }

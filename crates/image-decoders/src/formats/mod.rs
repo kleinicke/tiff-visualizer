@@ -15,6 +15,8 @@ pub(crate) mod dicom_items;
 pub(crate) mod dicom_ranged;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_tags;
+#[cfg(feature = "dicom")]
+pub(crate) mod dicom_uptake;
 pub(crate) mod exif;
 #[cfg(feature = "exr")]
 pub(crate) mod exr;
@@ -84,12 +86,16 @@ pub(crate) mod jpegxr;
 pub(crate) mod json_value;
 #[cfg(feature = "jxl")]
 pub(crate) mod jxl;
+#[cfg(feature = "jxl")]
+pub(crate) mod jxl_header;
 #[cfg(feature = "lif")]
 pub(crate) mod lif;
 #[cfg(any(feature = "png", feature = "dicom", feature = "tiff"))]
 pub(crate) mod ljpeg;
 #[cfg(feature = "codec-jpegls")]
 pub(crate) mod ljpeg_fast;
+#[cfg(feature = "npy")]
+pub(crate) mod mat_files;
 #[cfg(any(
     feature = "tiff",
     feature = "exr",
@@ -130,6 +136,8 @@ pub(crate) mod npy_sparse;
 #[cfg(feature = "npy")]
 pub(crate) mod nrrd;
 #[cfg(feature = "npy")]
+pub(crate) mod numpy_combine;
+#[cfg(feature = "npy")]
 pub(crate) mod numpy_dataset;
 #[cfg(any(feature = "netpbm", feature = "pfm", feature = "hdr", feature = "sgi"))]
 pub(crate) mod partial;
@@ -157,6 +165,8 @@ pub(crate) mod raw_volume;
 pub(crate) mod scientific_common;
 #[cfg(feature = "sdt")]
 pub(crate) mod sdt;
+#[cfg(feature = "npy")]
+pub(crate) mod tensor_files;
 #[cfg(feature = "tiff")]
 pub(crate) mod tiff;
 

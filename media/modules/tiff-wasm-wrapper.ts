@@ -3,6 +3,7 @@
 import { sharedTiffModule } from './shared-tiff-module.js';
 
 import { parseAllTagsJson, TagEntry } from './tiff-tag-utils.js';
+import type { IncompleteImage } from './incomplete-image.js';
 import { requireSampleCount } from './sample-count.js';
 import { takeTiffExactSamples, type TiffExactSamples } from './tiff-format-utils.js';
 // Imported STATICALLY, exactly as media/decode-worker.ts does it, so esbuild
@@ -15,11 +16,12 @@ import { takeTiffExactSamples, type TiffExactSamples } from './tiff-format-utils
 // `media/wasm/` and the payload resolve to `media/wasm/wasm/…` (404).
 // Importing the module does not instantiate wasm; `init()` below does.
 import initTiffWasm, {
-	heic_plan, decode_czi_fast, decode_dicom_fast, dicom_tags, dicom_tag_value, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, label_components_fast, fill_mask_holes_fast, distance_transform_fast, gaussian_blur_fast, subtract_background_fast, decode_fits_plane, gunzip, decode_netcdf_fast, decode_npy_display_fast, decode_numpy_selected, VolumeDataset,
+	heic_plan, decode_czi_fast, decode_dicom_fast, dicom_tags, dicom_tag_value, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, SdtViews, label_components_fast, fill_mask_holes_fast, distance_transform_fast, gaussian_blur_fast, subtract_background_fast, decode_fits_plane, gunzip, decode_netcdf_fast, decode_npy_display_fast, decode_numpy_selected, VolumeDataset,
     decode_sgi_fast, decode_pfm_display_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_page,
-    demosaic, extract_exif_tags, jpeg_damage_note, tiff_page_count, tiff_page_directory,
+    demosaic, extract_exif_tags, jpeg_damage_note, decode_jpeg_samples, tiff_page_count, tiff_page_directory,
     decode_png_low, decode_tiff_region, tiff_region_decode_available, decode_tiff_preview, tiff_preview_reduction,
     remote_tiff_header, remote_tiff_ifd, remote_tiff_index_values, remote_tiff_page_directory, remote_tiff_page_head, remote_tiff_metadata_file,
+    remote_tiff_stack_planes, remote_tiff_stack_planes_held,
     compute_image_stats_f32, compute_image_stats_u8, compute_image_stats_u16, scalar_range_f32,
     build_histogram_fast, auto_threshold_bin_fast, global_threshold_mask_fast,
     local_threshold_mask_fast, local_auto_threshold_mask_fast, compute_stability_curve_fast,
@@ -66,12 +68,13 @@ async function initWasm(): Promise<any> {
             // than initializing a second copy.
             wasmModule = {
                 heic_plan,
-                decode_tiff, decode_tiff_page, tiff_page_count, tiff_page_directory, extract_exif_tags, jpeg_damage_note, demosaic,
+                decode_tiff, decode_tiff_page, tiff_page_count, tiff_page_directory, extract_exif_tags, jpeg_damage_note, decode_jpeg_samples, demosaic,
                 // Rectangle reads: the cost of a view follows the window, not the file.
                 decode_png_low, decode_tiff_region, tiff_region_decode_available, decode_tiff_preview, tiff_preview_reduction,
     remote_tiff_header, remote_tiff_ifd, remote_tiff_index_values, remote_tiff_page_directory, remote_tiff_page_head, remote_tiff_metadata_file,
+    remote_tiff_stack_planes, remote_tiff_stack_planes_held,
                 decode_sgi_fast, decode_pfm_display_fast, decode_ppm_display_fast, decode_npy_display_fast, decode_numpy_selected, VolumeDataset, decode_fits_plane, gunzip,
-				decode_netcdf_fast, decode_dicom_fast, dicom_tags, dicom_tag_value, decode_czi_fast, decode_nd2_fast, decode_lif_fast, decode_sdt_fast,
+				decode_netcdf_fast, decode_dicom_fast, dicom_tags, dicom_tag_value, decode_czi_fast, decode_nd2_fast, decode_lif_fast, decode_sdt_fast, SdtViews,
                 compute_image_stats_f32, compute_image_stats_u8, compute_image_stats_u16, scalar_range_f32,
                 label_components_fast, fill_mask_holes_fast, distance_transform_fast, gaussian_blur_fast, subtract_background_fast,
                 build_histogram_fast, auto_threshold_bin_fast, global_threshold_mask_fast,
@@ -154,6 +157,8 @@ export interface TiffDecodeResult {
     data: Float32Array | Uint16Array | Uint8Array;
     /** The stored int32/uint32/float64 samples, present only where `data` rounds one. */
     exactData?: TiffExactSamples;
+	/** What a damaged file lacks; see incomplete-image.ts. */
+	incomplete?: IncompleteImage;
     /** Minimum value */
     min: number;
     /** Maximum value */
@@ -284,6 +289,7 @@ export class TiffWasmProcessor {
             directDecode: result.direct_decode,
 			data,
 			...(exactData ? { exactData } : {}),
+			...(result.incomplete_json ? { incomplete: JSON.parse(result.incomplete_json) } : {}),
             min: result.min_value,
             max: result.max_value,
             allTagsJson: result.all_tags_json,

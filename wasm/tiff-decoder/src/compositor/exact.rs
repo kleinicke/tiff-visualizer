@@ -11,7 +11,9 @@
 //! TypeScript for everything else (arithmetic and mask modes, other channel
 //! counts, the remaining adjustments).
 
-use super::document::{blend_document_color, blend_document_unit, is_whole_color};
+use super::document::{
+    blend_document_color, blend_document_unit, blend_unclamped_unit, is_whole_color, root_of,
+};
 use wasm_bindgen::prelude::*;
 
 /// `Math.max(a, b)`: NaN if either is NaN, and +0 above -0.
@@ -106,7 +108,7 @@ fn compose_whole_color(
     if !below.iter().chain(&source).all(|value| value.is_finite()) {
         return [f64::NAN; 3];
     }
-    let blended = blend_document_color(below, source, mode, type_max);
+    let blended = blend_document_color(below, source, mode, type_max, false);
     std::array::from_fn(|channel| {
         ((1.0 - sa) * da * below[channel]
             + (1.0 - da) * sa * source[channel]
@@ -449,6 +451,143 @@ impl Mask {
     }
 }
 
+/// `compositingFlags`: mix by alpha, or blend, in linear light; keep the alpha below.
+const LINEAR_MIX: u32 = 1;
+const LINEAR_BLEND: u32 = 2;
+const KEEP_ALPHA: u32 = 4;
+const LEGACY_ALPHA: u32 = 8;
+const UNCLAMPED: u32 = 16;
+
+/// `legacyWeight`: the share GIMP 2.8 gives a layer over an alpha below.
+fn legacy_weight(weight: f64, alpha: f64, below: f64) -> f64 {
+    let shared = if below < alpha {
+        weight / alpha * below
+    } else {
+        weight
+    };
+    shared / (below + (1.0 - below) * shared)
+}
+
+/// `LayerCompositing` of the next blended layers, with the light tables.
+#[derive(Default)]
+struct Compositing {
+    flags: u32,
+    decode: Vec<f64>,
+    encode: Vec<f64>,
+}
+
+impl Compositing {
+    fn has(&self, flag: u32) -> bool {
+        self.flags & flag != 0
+    }
+
+    /// `lookUpLight`.
+    // The caller passes values from 0 to 1, so the index is in the table.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    fn look_up(table: &[f64], value: f64) -> f64 {
+        let steps = table.len() - 1;
+        let position = value * steps as f64;
+        let i = (position as usize).min(steps - 1);
+        table[i] + (table[i + 1] - table[i]) * (position - i as f64)
+    }
+
+    fn decode_light(&self, value: f64, type_max: f64) -> f64 {
+        let unit = value / type_max;
+        type_max
+            * if value < 0.0 {
+                unit / 12.92
+            } else if value <= type_max {
+                Self::look_up(&self.decode, unit)
+            } else {
+                // `brightToLinear`
+                let x = (unit + 0.055) / 1.055;
+                let root = root_of(x, 5);
+                x * x * root * root
+            }
+    }
+
+    fn encode_light(&self, value: f64, type_max: f64) -> f64 {
+        let unit = value / type_max;
+        type_max
+            * if value < 0.0 {
+                unit * 12.92
+            } else if value <= type_max {
+                Self::look_up(&self.encode, unit)
+            } else {
+                // `brightToSrgb`
+                let root = root_of(unit, 3);
+                1.055 * root * root.sqrt().sqrt() - 0.055
+            }
+    }
+
+    /// `compositeWithLight`.
+    fn compose(
+        &self,
+        below: [f64; 3],
+        source: [f64; 3],
+        mode: u32,
+        (sa, da): (f64, f64),
+        type_max: f64,
+    ) -> [f64; 3] {
+        if !below.iter().chain(&source).all(|value| value.is_finite()) {
+            return [f64::NAN; 3];
+        }
+        let (linear_mix, linear_blend) = (self.has(LINEAR_MIX), self.has(LINEAR_BLEND));
+        let light = |color: [f64; 3]| color.map(|value| self.decode_light(value, type_max));
+        let encoded = |color: [f64; 3]| color.map(|value| self.encode_light(value, type_max));
+        let unclamped = self.has(UNCLAMPED);
+        let channel = |b: f64, s: f64| {
+            if !unclamped {
+                return blend_document_value(b, s, mode, type_max);
+            }
+            let (b, s) = (b / type_max, s / type_max);
+            type_max
+                * blend_unclamped_unit(b, s, mode)
+                    .unwrap_or_else(|| blend_document_value(b, s, mode, 1.0))
+        };
+        let blend = |b: [f64; 3], s: [f64; 3]| {
+            if is_whole_color(mode) {
+                blend_document_color(b, s, mode, type_max, unclamped)
+            } else {
+                std::array::from_fn(|i| channel(b[i], s[i]))
+            }
+        };
+        let (light_below, light_source) = (light(below), light(source));
+        let blended = if linear_blend {
+            blend(light_below, light_source)
+        } else {
+            blend(below, source)
+        };
+        let blended = match (linear_blend, linear_mix) {
+            (false, true) => light(blended),
+            (true, false) => encoded(blended),
+            _ => blended,
+        };
+        let (under, over) = if linear_mix {
+            (light_below, light_source)
+        } else {
+            (below, source)
+        };
+        let oa = sa + da * (1.0 - sa);
+        let mixed = std::array::from_fn(|i| {
+            if self.has(KEEP_ALPHA) {
+                under[i] * (1.0 - sa) + blended[i] * sa
+            } else {
+                ((1.0 - sa) * da * under[i] + (1.0 - da) * sa * over[i] + da * sa * blended[i]) / oa
+            }
+        });
+        if linear_mix {
+            encoded(mixed)
+        } else {
+            mixed
+        }
+    }
+}
+
 /// One RGBA `compositePrepared` call: the canvas accumulates layer by layer.
 #[wasm_bindgen]
 pub struct ExactRgbaComposite {
@@ -461,6 +600,7 @@ pub struct ExactRgbaComposite {
     /// The clipping base's alpha (`clippingBase`), for clipped layers.
     clip: Option<Vec<f32>>,
     mask: Option<Mask>,
+    compositing: Compositing,
     min: f64,
     max: f64,
 }
@@ -487,6 +627,7 @@ impl ExactRgbaComposite {
             covered_count: 0.0,
             clip: None,
             mask: None,
+            compositing: Compositing::default(),
             min: 0.0,
             max: 0.0,
         })
@@ -624,19 +765,29 @@ impl ExactRgbaComposite {
                     self.cover_invalid(pixel);
                     continue;
                 }
-                let sa = own * clip;
+                let mut sa = own * clip;
                 if sa <= 0.0 {
                     continue;
                 }
                 let da = f64::from(self.covered[pixel]);
-                let oa = sa + da * (1.0 - sa);
+                let keep_alpha = self.compositing.has(KEEP_ALPHA);
+                if js_falsy(da) && keep_alpha {
+                    continue;
+                }
+                if self.compositing.has(LEGACY_ALPHA) {
+                    sa = legacy_weight(sa, source[si + 3].value() / alpha_divisor, da);
+                }
+                let oa = if keep_alpha { da } else { sa + da * (1.0 - sa) };
                 // `sampleLayer` goes through a `Float32Array`.
                 let color: [f64; 3] = std::array::from_fn(|channel| {
                     f64::from(store(source[si + channel].value() * value_scale))
                 });
                 let below: [f64; 3] =
                     std::array::from_fn(|channel| f64::from(self.data[di + channel]));
-                let result = if whole_color && da > 0.0 {
+                let result = if self.compositing.flags != 0 && da > 0.0 {
+                    self.compositing
+                        .compose(below, color, mode, (sa, da), self.type_max)
+                } else if whole_color && da > 0.0 {
                     compose_whole_color(below, color, mode, (sa, da, oa), self.type_max)
                 } else {
                     std::array::from_fn(|channel| {
@@ -906,6 +1057,29 @@ impl ExactRgbaComposite {
             alpha_divisor,
             clipped,
         )
+    }
+
+    /// `compositingFlags` for the next blended layers; without flags the tables
+    /// may be empty.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the flags need tables that are not there.
+    pub fn set_compositing(
+        &mut self,
+        flags: u32,
+        decode: Vec<f64>,
+        encode: Vec<f64>,
+    ) -> Result<(), JsValue> {
+        if flags != 0 && (decode.len() < 2 || encode.len() < 2) {
+            return Err(JsValue::from_str("Linear compositing needs its tables"));
+        }
+        self.compositing = Compositing {
+            flags,
+            decode,
+            encode,
+        };
+        Ok(())
     }
 
     /// The mask for the next layer or adjustment, until `clear_mask`. Its first

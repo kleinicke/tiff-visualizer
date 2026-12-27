@@ -1,4 +1,5 @@
 import { distinctChannelColors, type ChannelAxis } from './channel-axis.js';
+import { projectableAxes, projectPlanes, type PlaneProjection } from './plane-projection.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
 
@@ -7,6 +8,7 @@ import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.j
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { DecoderVerdict, RangedFile } from './ranged-source.js';
 import { isSourceOffered } from './pushed-source.js';
+import { displayTransform } from './icc-display.js';
 import { PerfTrace } from './perf-trace.js';
 import { decodeJpeg2000BlocksParallel, minParallelJpeg2000Bytes } from './strip-parallel-decode.js';
 import type { SettingsManager } from './settings-manager.js';
@@ -32,7 +34,7 @@ interface Jpeg2000Frame { header: Uint8Array; codestream: Uint8Array; frameIndex
 async function decodeJpeg2000Frame({ header, codestream, frameIndex }: Jpeg2000Frame): Promise<ScientificDecodedImage | null> {
 	const started = performance.now();
 	try {
-		const parallel = await decodeJpeg2000BlocksParallel(codestream.buffer as ArrayBuffer, undefined, { header, frameIndex });
+		const parallel = await decodeJpeg2000BlocksParallel(codestream.buffer as ArrayBuffer, { dicom: { header, frameIndex } });
 		if (!parallel) { return null; }
 		PerfTrace.mark('decode-dicom-jp2-shares');
 		PerfTrace.detail(`decode-dicom-jp2-${parallel.workers}-workers`, performance.now() - started);
@@ -98,6 +100,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
       const raw = { image: this._lastRaw, metadata: { ...this.metadata }, numericDomain: { ...this.numericDomain } };
       const { width, height } = raw.image;
       const decodedStats = this._decodedStats;
+      const displayTransform = this._displayTransform;
       return { width, height, bytes: retainedBytes(raw, decodedStats), restore: () => {
               const image = raw.image;
               if (!image?.data) {
@@ -108,6 +111,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
               this.metadata = raw.metadata;
               this.numericDomain = raw.numericDomain;
               this._decodedStats = decodedStats;
+              this._displayTransform = displayTransform;
               this._cachedStats = undefined;
               this._isInitialLoad = true;
               this._pendingRenderData = { displayData: image.data, width: image.width, height: image.height, channels: image.channels };
@@ -123,9 +127,10 @@ export class ScientificArrayProcessor extends PfmProcessor {
   get activeImage(): ActiveImage {
       // DICOM Pixel Padding: pixels outside the scanned area. The decoder leaves
       // them out of the value range; statistics and the histogram do so too.
-      const { unit, paddingMin, paddingMax } = this.metadata;
+      const { unit, uptake, paddingMin, paddingMax } = this.metadata;
       return { stats: this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this.numericDomain.typeMin,
           ...(typeof unit === 'string' ? { unit } : {}),
+          ...(typeof uptake?.factor === 'number' ? { uptakeFactor: uptake.factor } : {}),
           ...(typeof paddingMin === 'number' && paddingMin === paddingMax ? { nodataValue: paddingMin } : {}),
           // Every sample type is drawn through the float path; see _toImageDataFloat.
           display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax) } : undefined,
@@ -183,7 +188,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	metadataTags(onReady: () => void): { tags: TagEntry[], note?: string } {
 		const read = this.config.metadataTags;
 		const src = this._loadedSrc;
-		if (!read || !src) { return { tags: attributeTags(this.metadata.attributes) }; }
+		if (!read || !src) { return { tags: Array.isArray(this.metadata.tags) ? this.metadata.tags : attributeTags(this.metadata.attributes) }; }
 		if (this._metadataTags?.src !== src) {
 			const entry: NonNullable<ScientificArrayProcessor['_metadataTags']> = { src };
 			this._metadataTags = entry;
@@ -201,9 +206,34 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	_rangedTried = '';
 
 	async load(src: string, decodeOptions: Record<string, any> = {}) {
-		const decoded = await this._decodePlane(src, decodeOptions);
+		const { projection, ...planeOptions } = decodeOptions;
+		const decoded = await this._project(src, await this._decodePlane(src, planeOptions), projection);
 		this._loadedSrc = src;
 		return this.finishLoad(decoded, decodeOptions);
+	}
+
+	/** Told which plane a projection is reading. */
+	onProjectionProgress: ((done: number, total: number) => void) | null = null;
+
+	/** The axes whose planes can be shown as one picture. */
+	projectionAxes(): string[] {
+		// The time bins of a lifetime histogram have their own modes.
+		return this._lastRaw && this.config.workerFormat !== 'sdt' ? projectableAxes(this.metadata) : [];
+	}
+
+	/** SDT: photon counts per time bin at the shown block and channel, summed over rows of pixels (`y, x, length`). */
+	async decayCurve(curveSpans: Uint32Array): Promise<Float64Array> {
+		const decoded = await this.decodeAgain({ indices: this.metadata.selectedIndices, curveSpans });
+		return (decoded as unknown as { curve: Float64Array }).curve;
+	}
+
+	/** `shown` with its siblings along the projected axis, or `shown` itself without a projection. */
+	protected async _project(src: string, shown: ScientificDecodedImage, projection?: PlaneProjection): Promise<ScientificDecodedImage> {
+		if (!projection) { return shown; }
+		const indices = shown.metadata?.selectedIndices as Record<string, number> || {};
+		return projectPlanes(shown, projection,
+			index => this._decodePlane(src, { indices: { ...indices, [projection.axis]: index } }),
+			{ signal: this.loadSignal, onProgress: (done, total) => this.onProjectionProgress?.(done, total) });
 	}
 
 	/**
@@ -217,15 +247,18 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		const selector = this.metadata.selectors?.find((entry: { name: string }) => entry.name === 'C');
 		if (!raw || !src || raw.channels !== 1 || !(selector?.size > 1)) { return null; }
 		const { C: current = 0, ...position } = this.metadata.selectedIndices as Record<string, number> || {};
+		const projection: PlaneProjection | undefined = this.metadata.projection;
+		// Any plane of the projected axis stands for all of them.
+		if (projection) { delete position[projection.axis]; }
 		return {
 			count: selector.size,
 			current,
 			names: this.metadata.channelNames || selector.labels || [],
 			colors: distinctChannelColors((this.metadata.channelColors || []).map((color: string) => color || undefined)),
-			position: JSON.stringify(position),
+			position: JSON.stringify({ ...position, projection }),
 			decode: async channel => {
 				const decoded = channel === current ? { ...raw, metadata: this.metadata }
-					: await this._decodePlane(src, { indices: { ...position, C: channel } });
+					: await this._project(src, await this._decodePlane(src, { indices: { ...position, C: channel } }), projection);
 				return { data: decoded.data, width: decoded.width, height: decoded.height, channels: decoded.channels, notice: decoded.metadata?.notice };
 			},
 		};
@@ -266,6 +299,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		const reuseWorkerSource = !!cacheKey
 			&& this._workerCachedSource === cacheKey
 			&& !!this.decodeWorker?.canDecode(this.config.workerFormat);
+		this.decodeWorker?.prepare?.(this.config.workerFormat);
 		const buffer = reuseWorkerSource
 			? new ArrayBuffer(0)
 			: await DecodeWorkerClient.fetchArrayBuffer(src, signal, this.config.workerFormat);
@@ -348,6 +382,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		this._decodedStats = decoded.stats;
 		this.metadata = decoded.metadata || {};
 		this.numericDomain = decoded.numericDomain;
+		this._displayTransform = decoded.displayProfile
+			? displayTransform(decoded.displayProfile, decoded.channels === 4 ? 3 : decoded.channels) ?? undefined : undefined;
 		this._lastRaw = {
 			width: decoded.width,
 			height: decoded.height,
@@ -383,14 +419,18 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		return { canvas, imageData };
 	}
 
-	/** The metadata panel lists `metadata` itself; only the incomplete report is worded here. */
+	/** The metadata panel lists `metadata` itself; only its objects are worded here. */
 	metadataFields(): Record<string, string> {
-		return extraMetadataFields({ incomplete: this.metadata.incomplete });
+		const { incomplete, uptake } = this.metadata;
+		return {
+			...extraMetadataFields({ incomplete }),
+			...(uptake ? { SUV: uptake.missing ? `not available: ${uptake.missing}` : `value × ${Number(uptake.factor.toPrecision(6))} (${uptake.basis})` } : {}),
+		};
 	}
 
 	_postScientificFormatInfo(decoded: Pick<ScientificDecodedImage, 'width' | 'height' | 'channels'> & { metadata?: Record<string, any> }) {
-		// The attributes are only for the metadata panel.
-		const { attributes: _attributes, ...metadata } = decoded.metadata || this.metadata;
+		// The attributes and Exif tags are only for the metadata panel.
+		const { attributes: _attributes, tags: _tags, ...metadata } = decoded.metadata || this.metadata;
 		this.vscode.postMessage({
 			type: 'formatInfo',
 			value: {

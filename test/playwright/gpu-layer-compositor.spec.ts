@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { buildSync } from 'esbuild';
 import path from 'path';
-import { expectGroupParity, expectPhotoshopResults } from './photoshop-results';
+import { expectGimpResults, expectGroupParity, expectPhotoshopResults } from './photoshop-results';
 
 const MODES = ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion'];
 
@@ -373,6 +373,10 @@ test('WebGL2 adjustments and blend modes give what Photoshop gives', async ({ pa
 
 test('WebGL2 composites groups like the TypeScript compositor', async ({ page }) => {
 	expect(await expectGroupParity(page, 'webgl2-layer-compositor', 'WebGL2LayerCompositor')).toBeUndefined();
+});
+
+test('WebGL2 blends GIMP layers as GIMP does', async ({ page }) => {
+	expect(await expectGimpResults(page, 'webgl2-layer-compositor', 'WebGL2LayerCompositor')).toBeUndefined();
 });
 
 test('WebGL2 preserves nested isolated groups, group offsets, and group adjustments', async ({ page }) => {

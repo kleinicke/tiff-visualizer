@@ -125,6 +125,50 @@ function tagTextNumber(text: string): number | undefined {
 }
 
 /**
+ * The pixel size that slide scanners and microscopes write into their own
+ * metadata, in micrometres. Their resolution tags are missing or describe a
+ * printed page.
+ */
+function calibrationFromInstrument(tags: { tag?: number | null; name?: string; value?: unknown }[]): Calibration | null {
+	const text = (id: number) => String(tags.find(tag => tag?.tag === id)?.value ?? '');
+	const description = text(270);
+	const measured = (format: string, x: unknown, y: unknown = x, z?: unknown): Calibration | null => {
+		const [pixelWidth, pixelHeight, depth] = [x, y, z].map(Number);
+		return pixelWidth > 0 && pixelHeight > 0 && Number.isFinite(pixelWidth * pixelHeight)
+			? { pixelWidth, pixelHeight, pixelDepth: depth > 0 ? depth : undefined, unit: 'µm', origin: 'tiff-metadata', format } : null;
+	};
+	const number = (pattern: string) => new RegExp(`${pattern}\\s*(${NUMBER})`, 'i').exec(description)?.[1];
+	if (/^Aperio/i.test(description)) { return measured('Aperio', number('\\|\\s*MPP\\s*=')); }
+	if (/<MetaData>[^]*<PlaneInfo>/.test(description)) {
+		const property = (id: string) => new RegExp(`<prop [^>]*id="${id}"[^>]*value="([^"]*)"`).exec(description)?.[1];
+		return property('spatial-calibration-state') === 'on' && /^(?:um|µm|microns?)$/i.test(property('spatial-calibration-units') ?? '')
+			? measured('MetaMorph', property('spatial-calibration-x'), property('spatial-calibration-y')) : null;
+	}
+	if (/<scn\b/.test(description)) {
+		// Sizes in nanometres. The file holds several images; this is the one with a level of the size shown.
+		const width = Number.parseInt(text(256));
+		for (const [image] of description.matchAll(/<image\b[^]*?<\/image>/g)) {
+			const size = (tag: string) => {
+				const found = new RegExp(`<${tag}\\b[^>]*>`).exec(image)?.[0] ?? '';
+				return ['sizeX', 'sizeY'].map(axis => Number(new RegExp(`${axis}="([^"]*)"`).exec(found)?.[1]));
+			};
+			if (![...image.matchAll(/<(?:pixels|dimension)\b[^>]*sizeX="(\d+)"/g)].some(match => Number(match[1]) === width)) { continue; }
+			const [pixels, view] = [size('pixels'), size('view')];
+			return measured('Leica SCN', view[0] / pixels[0] / 1000, view[1] / pixels[1] / 1000);
+		}
+		return null;
+	}
+	if (/<DataObject\b[^>]*DPUfsImport/.test(description)) {
+		// Rows, then columns, in millimetres; the first entry is the scan itself.
+		const spacing = [...(/Name="DICOM_PIXEL_SPACING"[^>]*>([^<]*)</.exec(description)?.[1] ?? '').matchAll(new RegExp(NUMBER, 'gi'))];
+		return measured('Philips', Number(spacing[1]?.[0]) * 1000, Number(spacing[0]?.[0]) * 1000);
+	}
+	const lsm = text(34412);
+	const voxel = (axis: string) => Number(new RegExp(`VoxelSize${axis} = (${NUMBER}) m`, 'i').exec(lsm)?.[1]) * 1e6;
+	return lsm ? measured('Zeiss LSM', voxel('X'), voxel('Y'), voxel('Z')) : null;
+}
+
+/**
  * Derive calibration from the flat tag list the metadata panel already builds.
  *
  * The WASM decoder and the geotiff.js fallback expose resolution tags under
@@ -136,6 +180,8 @@ export function calibrationFromTagList(
 	tags: { tag?: number | null; name?: string; value?: unknown }[] | null | undefined,
 ): Calibration | null {
 	if (!Array.isArray(tags)) { return null; }
+	const fromInstrument = calibrationFromInstrument(tags);
+	if (fromInstrument) { return fromInstrument; }
 	const find = (pattern: RegExp): number | undefined => {
 		for (const tag of tags) {
 			if (!tag?.name || !pattern.test(String(tag.name))) { continue; }
@@ -317,14 +363,17 @@ export function calibrationFromVolume(metadata: any, format: string): Calibratio
 	if (!metadata || !['m', 'mm', 'µm', 'nm'].includes(metadata.spatialUnit)) { return null; }
 	const spacing = metadata.spacing;
 	if (!Array.isArray(spacing) || spacing.length < 2) { return null; }
-	let x = Number(spacing[0]), y = Number(spacing[1]);
-	let z = Number(spacing[2]);
+	// The voxel axes shown as x and y; a coronal or sagittal view names them.
+	const [i, j]: number[] = metadata.displayAxes ?? [0, 1];
+	const k = 3 - i - j;
+	let x = Number(spacing[i]), y = Number(spacing[j]);
+	let z = Number(spacing[k]);
 	const a = metadata.voxelToWorld;
 	if (Array.isArray(a) && a.length === 12) {
-		const vx = [Number(a[0]), Number(a[4]), Number(a[8])];
-		const vy = [Number(a[1]), Number(a[5]), Number(a[9])];
+		const column = (axis: number): number[] => [Number(a[axis]), Number(a[4 + axis]), Number(a[8 + axis])];
+		const [vx, vy] = [column(i), column(j)];
 		x = Math.hypot(...vx); y = Math.hypot(...vy);
-		z = Math.hypot(Number(a[2]), Number(a[6]), Number(a[10]));
+		z = Math.hypot(...column(k));
 		const dot = vx[0] * vy[0] + vx[1] * vy[1] + vx[2] * vy[2];
 		if (!Number.isFinite(dot) || Math.abs(dot) > 1e-5 * x * y) { return null; }
 	}
@@ -342,6 +391,7 @@ export function describeCalibration(calibration: Calibration): string {
 		: `${formatNumber(calibration.pixelWidth)} × ${formatNumber(calibration.pixelHeight)} ${calibration.unit}/px`;
 	const sourceLabel = calibration.origin === 'ome' ? 'from OME metadata'
 		: calibration.origin === 'tiff-resolution' ? 'from TIFF resolution tags'
+		: calibration.origin === 'tiff-metadata' ? `from ${calibration.format} metadata`
 			: calibration.origin === 'dicom' ? 'from DICOM Pixel Spacing'
 				: calibration.origin === 'dicom-detector' ? 'from DICOM Imager Pixel Spacing (detector plane)'
 				: calibration.origin === 'dicom-scanned' ? 'from DICOM Nominal Scanned Pixel Spacing (film plane)'

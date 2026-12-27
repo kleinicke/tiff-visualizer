@@ -10,6 +10,8 @@
  * decoded samples only. A subclass supplies `readSceneRegion`, and may keep the
  * loaded samples itself (`keepRegion`, `loadedSamples`).
  */
+import type { ScientificDecodedImage } from './types.js';
+import type { PlaneProjection } from './plane-projection.js';
 import { ScientificArrayProcessor } from './scientific-array-processor.js';
 import { ImageRenderer, NormalizationHelper } from './normalization-helper.js';
 import type { DecodedSnapshot } from './active-image.js';
@@ -44,6 +46,15 @@ export abstract class ArraySceneProcessor extends ScientificArrayProcessor {
 	_lastStatistics: { min: number, max: number } | null = null;
 
 	get isScene(): boolean { return this.pageDirectory.length > 1; }
+
+	/** Only planes held whole can be put together. */
+	projectionAxes(): string[] {
+		return this.isScene ? [] : super.projectionAxes();
+	}
+
+	protected async _project(src: string, shown: ScientificDecodedImage, projection?: PlaneProjection): Promise<ScientificDecodedImage> {
+		return Array.isArray(shown.metadata?.imageSize) ? shown : super._project(src, shown, projection);
+	}
 
 	/** A scene holds one level and its loaded regions, not the whole plane. */
 	captureDecoded(): DecodedSnapshot | null {
@@ -168,9 +179,10 @@ export abstract class ArraySceneProcessor extends ScientificArrayProcessor {
 		return region ? this._readCached(0, storedX, storedY) : null;
 	}
 
-	async readStoredPixel(x: number, y: number): Promise<string | null> {
-		const reduction = this.pageDirectory[this.pageIndex]?.reduction ?? 1;
-		return this.isScene ? this.readFullResolutionPixel(x * reduction, y * reduction) : null;
+	/** The stored samples in a rectangle of the full plane, for measuring. */
+	async readFullRegion(rect: SceneRect) {
+		const region = await this._decodeLevelRegion(0, rect);
+		return region && { ...region, data: region.exactData ?? region.data };
 	}
 
 	private async _decodeLevelRegion(levelIndex: number, rect: SceneRect, signal?: AbortSignal): Promise<SceneRegion | null> {

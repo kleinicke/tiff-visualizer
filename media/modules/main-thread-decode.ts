@@ -19,6 +19,7 @@
  */
 import { initWasm } from './tiff-wasm-wrapper.js';
 import { initJxlDecoder } from './jxl-wasm-wrapper.js';
+import { isTensorFormat } from './format-registry.js';
 import {
 	decodeHdrWithWasm,
 	decodeRgbaRasterWithWasm,
@@ -99,9 +100,9 @@ export async function decodeNpyLocal(buffer: ArrayBuffer) {
  * JPEG XL. This one does NOT go through `requireWasm`: its decoder is a
  * separate module (see `jxl-wasm-wrapper.ts`), initialized on first use.
  */
-export async function decodeJxlLocal(buffer: ArrayBuffer) {
+export async function decodeJxlLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	const wasm = await initJxlDecoder();
-	return decodeJxlWithWasm(wasm.decode_jxl_fast, buffer, 'main');
+	return decodeJxlWithWasm(wasm.decode_jxl_plane, buffer, 'main', options);
 }
 
 /**
@@ -161,7 +162,7 @@ export async function decodeJp2Local(buffer: ArrayBuffer, options: Record<string
 	const { initCodecDecoder } = await import('./codec-wasm-wrapper.js');
 	const { decodeJpeg2000BlocksParallel } = await import('./strip-parallel-decode.js');
 	const startedAt = performance.now();
-	const parallel = await decodeJpeg2000BlocksParallel(buffer, jpeg2000View(options));
+	const parallel = await decodeJpeg2000BlocksParallel(buffer, { view: jpeg2000View(options) });
 	if (parallel) {
 		const { decoded } = parallel;
 		decoded.decodeTimings = [
@@ -227,6 +228,10 @@ export async function decodeLifLocal(buffer: ArrayBuffer, options: Record<string
 
 export async function decodeSdtLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	const wasm = await requireWasm('SDT');
+	if (options.curveSpans) {
+		const views = new wasm.SdtViews();
+		try { return { curve: views.curve(new Uint8Array(buffer), JSON.stringify({ indices: options.indices }), options.curveSpans) } as any; } finally { views.free(); }
+	}
 	return decodeSdtWithWasm(wasm.decode_sdt_fast, buffer, options, 'main');
 }
 
@@ -244,7 +249,7 @@ export async function decodeSgiLocal(buffer: ArrayBuffer) {
 
 export async function decodeNumpySelectedLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
     const wasm = await requireWasm('NumPy');
-    if (options.volumeFormat) {
+    if (options.volumeFormat && !isTensorFormat(options.volumeFormat)) {
         const dataset = new wasm.VolumeDataset(new Uint8Array(buffer));
         try {
             // All of a compressed volume, so that damage anywhere is reported.

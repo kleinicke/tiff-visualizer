@@ -205,7 +205,7 @@ self.onmessage = async (event: MessageEvent) => {
 		}
 		if (job.kind === 'jp2-blocks') {
 			// This worker's share of a JPEG 2000's code blocks (codec module only).
-			const coefficients = jpeg2000_code_block_part(new Uint8Array(job.blob), job.part, job.parts, job.view);
+			const coefficients = jpeg2000_code_block_part(new Uint8Array(job.blob), job.part, job.parts, job.view, job.reduction);
 			(self as any).postMessage({ id: job.id, coefficients, ms: performance.now() - started }, [coefficients.buffer]);
 			return;
 		}
@@ -220,7 +220,7 @@ self.onmessage = async (event: MessageEvent) => {
 			parts.length = 0;
 			const decoded = job.dicom
 				? decodeDicomFromPartsWithWasm(decode_dicom_from_parts, job.dicom, job.blob, coefficients, lengths, 'worker', started)
-				: decodeJpeg2000FromPartsWithWasm(decode_jpeg2000_from_parts, job.blob, coefficients, lengths, 'worker', started, job.view);
+				: decodeJpeg2000FromPartsWithWasm(decode_jpeg2000_from_parts, job.blob, coefficients, lengths, 'worker', started, job.view, job.reduction);
 			(self as any).postMessage({ id: job.id, decoded, ms: performance.now() - started },
 				[decoded.data.buffer, ...(decoded.exactData ? [decoded.exactData.buffer] : [])]);
 			return;

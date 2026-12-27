@@ -75,7 +75,12 @@ async function main() {
 		const declared = selectorExtensions(packageJson);
 		const registered = new Set(allExtensions());
 
-		const missingFromPackage = [...registered].filter(e => !declared.has(e)).sort();
+		// NRRD is left to the 3D viewer, which opens it by default; two defaults would make
+		// VS Code ask. `.pt`, `.pth` and `.mat` are also text files, of Zope, Python and Unity.
+		// The browser viewer and the Explorer entries still take them.
+		const NOT_BY_DEFAULT = ['nrrd', 'pt', 'pth', 'mat'];
+		const missingFromPackage = [...registered].filter(e => !declared.has(e) && !NOT_BY_DEFAULT.includes(e)).sort();
+		assert.ok(NOT_BY_DEFAULT.every(e => !declared.has(e)));
 		assert.deepStrictEqual(missingFromPackage, [],
 			`the registry decodes these but package.json never opens them: ${missingFromPackage.join(', ')}`);
 
@@ -112,6 +117,7 @@ async function main() {
 		for (const name of ['scan.BTF', 'photo.sgi', 'brain.nii.gz', 'm31.FITS.gz', 'm31.fit.gz', 'm31.ftz', 'a.b.tif', 'stack.ome.TIF.gz', 'x.npy.gz']) { assert.ok(isImageFileName(name), `${name} is collected from a folder`); }
 		for (const name of ['IM000001', 'notes.txt', 'data.gz', 'tif']) { assert.ok(!isImageFileName(name), `${name} is not collected from a folder`); }
 		assert.ok(isTiffPath('/x/dem.GeoTIFF'), 'the .geotiff suffix opens as TIFF');
+		for (const name of ['slide.svs', 'panel.qptiff', 'slide.scn', 'cells.STK', 'cells.lsm']) { assert.ok(isTiffPath(name), `${name} opens as TIFF`); }
 		assert.strictEqual(resolveFormat('/x/m31.fits.gz').kind, 'fits', 'a compressed FITS file opens as FITS');
 		assert.deepStrictEqual(COMPOUND_EXTENSIONS.filter(suffix => !packageJson.contributes.customEditors.some(editor =>
 			editor.selector.some(({ filenamePattern }) => filenamePattern === `*.${suffix}`))), [], 'package.json opens every compound suffix');

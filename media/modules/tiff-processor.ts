@@ -1,3 +1,4 @@
+import { reportIncompleteImage } from './incomplete-image.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 import type { LayerInput } from './layer-manager';
 import { mirrorDisplay, mirrorSamples } from './white-is-zero.js';
@@ -26,9 +27,11 @@ import { parseGeoReference, type GeoReference } from './geo-reference.js';
 import { SettingsManager, ImageSettings } from './settings-manager.js';
 import { DeferredRenderOptions, RenderOptions, Stats } from './types.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
+import { crashMessage, decodeFailure, failureMessage } from './decode-failure.js';
+import { externalCodecName } from './external-codec.js';
 import { findOmeXmlInTags, OmeBinaryOnly, OmeMetadata, parseOmeBinaryOnly, parseOmeXml, parseImageJLabels, parseImageJMetadata } from './ome-tiff.js';
 import { loadGeoTiff } from './lazy-vendor-loader.js';
-import { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin } from './tiff-format-utils.js';
+import { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin, type TiffExactSamples } from './tiff-format-utils.js';
 import { isPackedTiffRgb } from './native-tiff.js';
 import { finiteRange, mergeRanges } from './finite-range.js';
 export { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin } from './tiff-format-utils.js';
@@ -59,6 +62,8 @@ interface CachedRegionSamples {
 	bitsPerSample?: number;
 	/** Interleaved float carrier used by the local WASM decoder. */
 	data?: Float32Array;
+	/** Interleaved stored samples, where the float carrier rounds some of them. */
+	exactData?: TiffExactSamples;
 	/** Native planar arrays returned by geotiff.js for remote COG regions. */
 	planes?: ArrayLike<number>[];
 	bytes: number;
@@ -132,6 +137,20 @@ export function missingUncompressedStripBytes(
 	return Math.max(0, needed - held);
 }
 
+/** A sample as the readout prints it. A float64 sample needs up to 17 digits;
+ * four would hide what the file stores. Float32 keeps the established four. */
+function formatStoredSample(value: number, sampleFormat: number, bitsPerSample: number | undefined): string {
+	return sampleFormat === 3 && bitsPerSample !== 64 ? value.toPrecision(4) : String(value);
+}
+
+/** The name a file is referred to by in OME-XML, from its URI. */
+function resourceFileName(uri: string | undefined): string | undefined {
+	const name = String(uri || '').split(/[?#]/)[0].split('/').pop();
+	try { return name && decodeURIComponent(name); } catch { return name; }
+}
+
+/** Largest cut local file that is read whole to show the part it holds. */
+const PARTIAL_IMAGE_MAX_BYTES = 1024 ** 3;
 /** Largest raster the geotiff.js fallback decodes: Chromium's maximum canvas area. */
 const GEOTIFF_FALLBACK_MAX_PIXELS = 16384 * 16384;
 
@@ -515,7 +534,7 @@ export class TiffProcessor {
 		const planes = nativePlanes ? sourceRasters : undefined;
 		const bytes = planes
 			? planes.reduce((total, plane) => total + (plane as ArrayBufferView).byteLength, 0)
-			: data.byteLength;
+			: data.byteLength + (region.exactData?.byteLength || 0);
 		if (!(bytes > 0) || bytes > this._regionSampleCacheMaxBytes) { return; }
 		const key = `${pageIndex}:${x}:${y}:${width}:${height}`;
 		const previous = this._regionSampleCache.get(key);
@@ -526,6 +545,7 @@ export class TiffProcessor {
 			sampleFormat: Number(region.sampleFormat),
 			bitsPerSample: Number(region.bitsPerSample),
 			data: planes ? undefined : data,
+			exactData: planes ? undefined : region.exactData,
 			planes,
 			bytes,
 		});
@@ -556,7 +576,7 @@ export class TiffProcessor {
 		this._regionSampleCache.delete(cacheKey!);
 		this._regionSampleCache.set(cacheKey!, cached);
 		return { width: cached.width, height: cached.height, channels: cached.channels,
-			sampleFormat: cached.sampleFormat, bitsPerSample: cached.bitsPerSample, data: cached.data };
+			sampleFormat: cached.sampleFormat, bitsPerSample: cached.bitsPerSample, data: cached.data, exactData: cached.exactData };
 	}
 
 	private _readCachedPagePixel(pageIndex: number, x: number, y: number): string | null {
@@ -580,14 +600,13 @@ export class TiffProcessor {
 		for (let channel = 0; channel < match.region.channels; channel++) {
 			const value = match.region.planes
 				? match.region.planes[channel]?.[pixelOffset]
-				: match.region.data?.[pixelOffset * match.region.channels + channel];
+				: (match.region.exactData ?? match.region.data)?.[pixelOffset * match.region.channels + channel];
 			samples.push(Number(value));
 		}
 		const declared = this._formatDeclaredSamples(samples, match.region.sampleFormat, match.region.bitsPerSample);
 		if (declared !== null) { return declared; }
-		return samples
-			.map(value => match!.region.sampleFormat === 3 ? value.toPrecision(4) : String(value))
-			.join(' ');
+		const { sampleFormat, bitsPerSample } = match.region;
+		return samples.map(value => formatStoredSample(value, sampleFormat, bitsPerSample)).join(' ');
 	}
 
 	/** Return an exact stored value synchronously when its rendered full tile is resident. */
@@ -656,6 +675,22 @@ export class TiffProcessor {
 	}
 
 	/**
+	 * Keep why the Rust decoder refused a file: when geotiff.js then fails too,
+	 * its message explains the file less well. A decoder that stopped or ran
+	 * out of memory is not followed by a slower one; the error ends the load.
+	 */
+	private _noteLocalFailure(error: unknown): void {
+		if (error instanceof DOMException && error.name === 'AbortError') { throw error; }
+		if (decodeFailure(error) === 'crashed') {
+			// A panic can leave the module in an indeterminate state.
+			this._wasmAvailable = false;
+			throw new Error(crashMessage(error), { cause: error });
+		}
+		console.warn('[TiffProcessor] WASM decoding failed, falling back to geotiff.js:', error);
+		if (!externalCodecName(error)) { this._lastWasmFailure = failureMessage(error); }
+	}
+
+	/**
 	 * Clamp a value between min and max
 	 */
 	clamp(value: number, min: number, max: number): number {
@@ -666,9 +701,12 @@ export class TiffProcessor {
 		const description = xml || this._lastAllTags.find(tag => tag.tag === 270 || tag.name === 'ImageDescription')?.value || '';
 		if (!description) { return; }
 		this.omeBinaryOnly = parseOmeBinaryOnly(description);
-		const ome = parseOmeXml(description);
-		if (ome) { this.omeXml = description; this.omeMetadata = ome; return; }
 		const dimension = (id: number, name: string) => Number(this._lastAllTags.find(tag => tag.tag === id || tag.name === name)?.value);
+		const ome = parseOmeXml(description, {
+			samplesPerPixel: dimension(277, 'SamplesPerPixel') || undefined,
+			fileName: resourceFileName(this.settingsManager.settings.resourceUri),
+		});
+		if (ome) { this.omeXml = description; this.omeMetadata = ome; return; }
 		this.omeMetadata = this.omeMetadata || parseImageJMetadata(description,
 			dimension(256, 'ImageWidth'), dimension(257, 'ImageLength'), this.pageCount,
 			parseImageJLabels(this._lastAllTags));
@@ -996,11 +1034,11 @@ export class TiffProcessor {
 					&& width * height <= levelHint.maxArea
 					&& width * height * 4 <= levelHint.maxBytes);
 			// Pages and levels of a file with several images are read one by one,
-			// unless the bootstrap already decoded the one to show.
-			if (buffer.byteLength && !streamed && !streamedPreview) {
+			// unless the one to show is already decoded.
+			if (buffer.byteLength && !streamedPreview) {
 				await this._openBufferRanges(src, buffer);
 				if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
-				const shown = bootstrapWasmResult && withinDisplayLimits(Number(bootstrapWasmResult.width), Number(bootstrapWasmResult.height));
+				const shown = streamed || (bootstrapWasmResult && withinDisplayLimits(Number(bootstrapWasmResult.width), Number(bootstrapWasmResult.height)));
 				if (this._rangedTiff && !shown) {
 					const result = await this._tryRanged(pageIndex, levelHint, startTime);
 					if (result) {
@@ -1161,7 +1199,12 @@ export class TiffProcessor {
 			loadSignal?.throwIfAborted();
 			if (!wasmResult && this.decodeWorker?.canDecode('tiff')) {
 				const workerStart = performance.now();
-				const workerResponse = await this.decodeWorker.decode('tiff', buffer.slice(0), { pageIndex });
+				let workerResponse = await this.decodeWorker.decode('tiff', buffer.slice(0), { pageIndex });
+				if (workerResponse?.reason === 'crashed' && workerResponse.workerWasUsed && !loadSignal?.aborted) {
+					// Earlier files may have filled that worker's memory.
+					await this.decodeWorker.start();
+					workerResponse = await this.decodeWorker.decode('tiff', buffer.slice(0), { pageIndex });
+				}
 				if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 				if (workerResponse?.ok) {
 					wasmResult = workerResponse.result;
@@ -1179,14 +1222,7 @@ export class TiffProcessor {
 					const decodedWith = wasmResult.decodedWith || 'wasm (worker)';
 					decodeInfo = { engine: decodedWith, durationMs: performance.now() - workerStart };
 					console.log(`[TiffProcessor] Worker TIFF decode time: ${decodeInfo.durationMs.toFixed(2)}ms (${decodedWith})`);
-					if (wasmResult.wasmFallbackReason) {
-						console.warn('[TiffProcessor] Worker used geotiff.js because WASM rejected the TIFF:', wasmResult.wasmFallbackReason);
-						this.vscode?.postMessage({
-							type: 'log',
-							value: `[TiffProcessor] WASM rejected TIFF; using geotiff.js worker fallback: ${wasmResult.wasmFallbackReason}`,
-						});
-					}
-					PerfTrace.mark(decodedWith.startsWith('geotiff.js') ? 'decode-geotiff-worker' : 'decode-wasm-worker');
+					PerfTrace.mark('decode-wasm-worker');
 					if (Array.isArray(wasmResult.decodeTimings)) {
 						let measuredWorkerTime = 0;
 						for (const timing of wasmResult.decodeTimings) {
@@ -1198,7 +1234,9 @@ export class TiffProcessor {
 						PerfTrace.detail('decode-worker-transfer+overhead', decodeInfo.durationMs - measuredWorkerTime);
 					}
 				} else {
+					// geotiff.js would take longer and more memory, on this thread.
 					if (workerResponse?.reason === 'timeout') { throw new Error(workerResponse.error); }
+					if (workerResponse?.reason === 'crashed') { throw new Error(crashMessage(workerResponse.error)); }
 					workerTiffFailed = true;
 					localBuffer = (workerResponse?.buffer && workerResponse.buffer.byteLength > 0) ? workerResponse.buffer : null;
 					// A codec the core module does not carry is NOT a reason to
@@ -1243,15 +1281,7 @@ export class TiffProcessor {
 					console.log(`[TiffProcessor] WASM decode time: ${decodeTime.toFixed(2)}ms`);
 					PerfTrace.mark('decode-wasm-local');
 				} catch (wasmError) {
-					console.warn('[TiffProcessor] WASM decoding failed, falling back to geotiff.js:', wasmError);
-					// Disable WASM for the rest of the session — a failure can leave
-					// the module in an indeterminate state after a panic. A missing
-					// codec is the exception: nothing is wrong with the module, the
-					// file simply needs one this build does not have, and the next
-					// file may well decode fine.
-					if (!/\[external-codec:/.test(String((wasmError as any)?.message ?? wasmError))) {
-						this._wasmAvailable = false;
-					}
+					this._noteLocalFailure(wasmError);
 					wasmResult = null;
 				}
 			}
@@ -1261,7 +1291,7 @@ export class TiffProcessor {
 				try {
 					return await this._installDecoded(wasmResult, decodeInfo!, startTime, () => {
 						this.pageIndex = Number(wasmResult.pageIndex ?? pageIndex);
-						this.pageCount = Math.max(1, Number(wasmResult.pageCount ?? 1));
+						this.pageCount = this._rangedTiff?.chainLength ?? Math.max(1, Number(wasmResult.pageCount ?? 1));
 						if (this._rangedTiff) {
 							void this._releaseRangedBuffer(src, buffer.byteLength);
 						} else {
@@ -1270,16 +1300,7 @@ export class TiffProcessor {
 						}
 					});
 				} catch (wasmError) {
-					console.warn('[TiffProcessor] WASM decoding failed, falling back to geotiff.js:', wasmError);
-					// Keep WHY the real decoder refused the file. If geotiff.js
-					// then fails too, the Rust message is the one that actually
-					// explains the file ("invalid code in LZW stream"), while
-					// geotiff.js tends to fail later and less informatively —
-					// reporting only the fallback's error told the user nothing.
-					this._lastWasmFailure = String(wasmError instanceof Error ? wasmError.message : wasmError);
-					// Disable WASM for the rest of the session — a failure can leave
-					// the module in an indeterminate state after a panic.
-					this._wasmAvailable = false;
+					this._noteLocalFailure(wasmError);
 					// Fall through to geotiff.js implementation below
 				}
 			}
@@ -1543,6 +1564,7 @@ export class TiffProcessor {
 			// Stored samples the Float32 carrier rounds; see _storedSamplesAt.
 			...(wasmResult.exactData ? { exactData: wasmResult.exactData } : {}),
 			...(wasmResult.progressiveRemote ? { progressiveRemote: true } : {}),
+			...(wasmResult.incomplete ? { incomplete: wasmResult.incomplete } : {}),
 		};
 		if (Number.isFinite(wasmResult.min) && Number.isFinite(wasmResult.max)) {
 			this._lastStatistics = { min: wasmResult.min, max: wasmResult.max };
@@ -1572,6 +1594,7 @@ export class TiffProcessor {
 		if (this.vscode && this._isInitialLoad) {
 			const formatType = tiffFormatTypeFor(sampleFormat, bitsPerSample);
 			this._pendingRenderData = { image, rasters, progressiveRemote: wasmResult.progressiveRemote };
+			reportIncompleteImage(this.vscode, wasmResult.incomplete);
 
 			this.vscode.postMessage({
 				type: 'formatInfo',
@@ -1642,8 +1665,10 @@ export class TiffProcessor {
 		} catch (error) {
 			if ((error as any)?.name === 'AbortError') { throw error; }
 			this.loadSignal?.throwIfAborted();
-			// The whole file has no more bytes than its parts.
-			if (/ends early/.test(String((error as any)?.message))) { throw error; }
+			// The whole file has no more bytes than its parts, but its decoder can
+			// show an image that is not all there. Too much to try for a huge file.
+			if (/ends early/.test(String((error as any)?.message))
+				&& !((this._rangedTiff?.fileSize ?? Infinity) <= PARTIAL_IMAGE_MAX_BYTES)) { throw error; }
 			console.warn('[TiffProcessor] The page cannot be read by its blocks, reading the whole file:', error);
 			this._lastWasmFailure = error instanceof Error ? error.message : String(error);
 			await this._closeRanged();
@@ -2073,37 +2098,13 @@ export class TiffProcessor {
 		return imageData;
 	}
 
-	/**
-	 * The value stored at one pixel of the FULL-resolution page, read directly
-	 * from the file.
-	 *
-	 * While a pyramid's reduced level is on screen, every value the viewer can
-	 * show comes from that level — an average of several stored pixels. That is
-	 * fine for finding your way around and wrong for reading a measurement off
-	 * the screen; the image overlay reports the display resolution.
-	 * A rectangle read makes the true value affordable: one block, a couple of
-	 * milliseconds, however large the page is.
-	 *
-	 * `x`/`y` are in the coordinates of the level currently displayed; they are
-	 * scaled up by that level's reduction. Returns null when the file's layout
-	 * is not one that can be read a region at a time, or when anything fails —
-	 * a caveated value is better than a wrong one, and the caller keeps what it
-	 * already had.
-	 */
-	async readStoredPixel(x: number, y: number): Promise<string | null> {
-		if (!this._sourceBuffer && !this._rangedTiff && !this.hasLocalFilePreview) { return null; }
-		const current = this.pageDirectory.find(entry => entry.index === this.pageIndex);
-		if (!current || current.reduction <= 1 || !Number.isFinite(x) || !Number.isFinite(y)
-			|| x < 0 || y < 0 || x >= current.width || y >= current.height) { return null; }
-		const full = this.pageDirectory.find(entry => entry.index === (current.parent ?? 0));
-		if (!full) { return null; }
-		// Choose the centre of the represented block. A partial final block
-		// can be narrower than half the reduction, even just one pixel.
-		const centre = (coord: number, extent: number) => {
-			const first = Math.floor(coord) * current.reduction;
-			return Math.floor(first + Math.min(current.reduction, extent - first) / 2);
-		};
-		return this.readFullResolutionPixel(centre(x, full.width), centre(y, full.height));
+	/** The stored samples in a rectangle of the full page, for measuring. */
+	async readFullRegion(rect: { x: number, y: number, width: number, height: number }): Promise<{ width: number, height: number, channels: number, data?: Float32Array | TiffExactSamples, planar?: ArrayLike<number>[] } | null> {
+		const region = await this._decodeRegionRaw(pageOwningIfd(this.pageDirectory, this.pageIndex), rect);
+		if (!region?.data?.length) { return null; }
+		const { width, height, channels, sourceRasters } = region;
+		const data = region.exactData ?? region.data;
+		return sourceRasters?.length === channels ? { width, height, channels, planar: sourceRasters } : { width, height, channels, data };
 	}
 
 	/** Exact full-resolution value for a stable pyramid-scene coordinate. */
@@ -2139,14 +2140,12 @@ export class TiffProcessor {
 			if (retained !== null) { return retained; }
 			// A block too large for the cache still has a precise pixel offset.
 			const offset = ((storedY - rect.y) * region.width + storedX - rect.x) * region.channels;
-			const samples = Array.from((region.data as Float32Array).subarray(offset, offset + region.channels));
+			const samples = Array.from<number>((region.exactData ?? region.data).subarray(offset, offset + region.channels));
 			if (samples.length !== region.channels) { return null; }
 			const declared = this._formatDeclaredSamples(samples, region.sampleFormat, region.bitsPerSample);
 			if (declared !== null) { return declared; }
 			const sampleFormat = Number(region.sampleFormat ?? this.rawTiffData?.ifd?.t339);
-			return samples
-				.map(value => sampleFormat === 3 ? value.toPrecision(4) : String(value))
-				.join(' ');
+			return samples.map(value => formatStoredSample(value, sampleFormat, region.bitsPerSample)).join(' ');
 		} catch {
 			return null;
 		}
@@ -2405,10 +2404,17 @@ export class TiffProcessor {
 			const typeMin = rgb24 ? 0 : tiffTypeMin(sampleFormat, bitsPerSample);
 			const typeMax = rgb24 ? 0xffffff : tiffTypeMax(sampleFormat, bitsPerSample);
 			const floatSamples = (Array.isArray(sampleFormat) ? sampleFormat[0] : sampleFormat) === 3;
+			// A tile is mirrored like the picture around it (see renderTiffWithSettings).
+			const inverted = this.paintsInverted();
+			const pivot = typeMin + typeMax;
+			const range = this._lastStatistics;
+			const display = inverted ? mirrorDisplay({ settings, stats: range, isFloat: floatSamples, pivot }) : { settings, stats: range };
+			const shaderMirrors = inverted && renderChannels === 1;
 			const gpuParams = { data: renderData, width, height, channels: renderChannels,
-				isFloat: floatSamples, settings, typeMin, typeMax,
-				min: this._lastStatistics?.min ?? 0, max: this._lastStatistics?.max ?? 1,
-				nanColor: this._getNanColor(settings), nodataValue: this._gdalNodata };
+				isFloat: floatSamples, settings: display.settings, typeMin, typeMax,
+				min: display.stats?.min ?? 0, max: display.stats?.max ?? 1,
+				nanColor: this._getNanColor(settings), nodataValue: this._gdalNodata,
+				mirrorPivot: shaderMirrors ? pivot : undefined };
 			// The CPU colormap works on quantized grayscale bytes; preserve that
 			// exact mapping until the shared GPU colormap has the same contract.
 			if (preferCanvas && renderChannels === 1
@@ -2427,19 +2433,19 @@ export class TiffProcessor {
 				}
 			}
 			return ImageRenderer.render(
-				renderData, width, height, renderChannels,
+				inverted ? mirrorSamples(renderData, renderChannels, pivot) : renderData, width, height, renderChannels,
 				floatSamples,
 				// The whole image's statistics, not this rectangle's: auto-
 				// normalizing a patch to its own range would make it disagree
 				// with the image it sits on.
-				this._lastStatistics || { min: 0, max: 1 },
-				settings,
+				display.stats || { min: 0, max: 1 },
+				display.settings,
 				{
 					nanColor: this._getNanColor(settings),
 					uint16Samples, rgbAs24BitGrayscale: rgb24,
 					typeMin, typeMax,
 					extraSamplesAreAlpha: bandCount > 1 ? false : this._extraSamplesAreAlpha,
-					nodataValue: this._gdalNodata,
+					nodataValue: inverted && this._gdalNodata !== undefined ? pivot - this._gdalNodata : this._gdalNodata,
 				},
 			);
 		} catch {
@@ -2485,9 +2491,7 @@ export class TiffProcessor {
 		const declared = this._formatDeclaredSamples(rawSamples, format, bitsPerSample);
 		if (declared !== null) { return declared; }
 
-		// A float64 sample needs up to 17 digits; four would hide what the
-		// file stores. Float32 keeps the established four.
-		const formatFloat = (value: number) => bitsPerSample === 64 ? String(value) : value.toPrecision(4);
+		const formatFloat = (value: number) => formatStoredSample(value, 3, bitsPerSample);
 		if (samples === 1) { // Grayscale
 			const value = rawSamples[0];
 

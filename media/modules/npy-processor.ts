@@ -1,3 +1,4 @@
+import { projectableAxes, projectPlanes } from './plane-projection.js';
 import { sampleText } from './number-text.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 import type { LayerInput } from './layer-manager';
@@ -229,6 +230,12 @@ export class NpyProcessor {
         return null;
     }
 
+    /** The stored samples in a rectangle of the full array, for measuring. */
+    async readFullRegion(rect: NpyRect) {
+        const region = await this._decodeSceneRegion(0, rect);
+        return region && { ...region, channels: this._lastRaw?.channels || 1 };
+    }
+
     /** The stored value at a full-resolution coordinate; reads and keeps the block around it. */
     async readFullResolutionPixel(x: number, y: number): Promise<string | null> {
         const storedX = Math.floor(x);
@@ -246,11 +253,6 @@ export class NpyProcessor {
             console.warn('[NPY] region read failed:', error);
             return null;
         }
-    }
-
-    async readStoredPixel(x: number, y: number): Promise<string | null> {
-        const reduction = this.pageDirectory[this.pageIndex]?.reduction ?? 1;
-        return this.isScene ? this.readFullResolutionPixel(x * reduction, y * reduction) : null;
     }
 
     /** A level rectangle rendered with the statistics of the overview, as the scene paints it. */
@@ -351,6 +353,14 @@ export class NpyProcessor {
         this.decodeWorker = null;
     }
 
+    /** Told which plane a projection is reading. */
+    onProjectionProgress: ((done: number, total: number) => void) | null = null;
+
+    /** The axes whose planes can be shown as one picture. */
+    projectionAxes(): string[] {
+        return this._lastRaw && !this.isScene ? projectableAxes(this.metadata) : [];
+    }
+
     private async _decode(src: string, decodeOptions: Record<string, any>, loadSignal?: AbortSignal) {
         const computeStats = NormalizationHelper.needsStats(this.settingsManager.settings);
         const rangedWorker = this.archiveWorker ?? (decodeOptions.rawVolume || decodeOptions.rangedNpy ? this.decodeWorker : null);
@@ -409,7 +419,14 @@ export class NpyProcessor {
         const planeOf = decodeOptions.rawVolume ? (this._rangedFile?.src === src || this._workerCachedSource === src ? null : ciftiScenePlane)
             : decodeOptions.rangedNpy ? npyScenePlane : null;
         const scene = planeOf ? await this._openScene(src, planeOf, loadSignal) : null;
-        const parsed = scene ? scene.parsed : await this._decode(src, decodeOptions, loadSignal);
+        const { projection, ...planeOptions } = decodeOptions;
+        let parsed = scene ? scene.parsed : await this._decode(src, planeOptions, loadSignal);
+        if (projection && !scene) {
+            const indices = parsed.metadata?.selectedIndices || {};
+            parsed = await projectPlanes(parsed, projection,
+                index => this._decode(src, { ...planeOptions, indices: { ...indices, [projection.axis]: index } }, loadSignal),
+                { signal: loadSignal, onProgress: (done, total) => this.onProjectionProgress?.(done, total) });
+        }
         loadSignal?.throwIfAborted();
         this._clearScene();
         this.metadata = parsed.metadata || {};
