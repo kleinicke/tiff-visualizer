@@ -17,6 +17,9 @@ checks plus parser regression tests:
   `scripts/make-fits-tile-testdata.py`, which needs astropy.
 - `synthetic-object.lof`: the pixels of `synthetic-stack.lif` as a single Leica
   image file, whose description follows the pixels. `liffile` reads it.
+- `las-x-project/`: a Leica LAS X project with an image in a `.lof`, one in TIFF
+  files and one whose `.lof` is missing on purpose, written by
+  `scripts/generate-las-x-project.mjs`. `liffile` reads the same samples.
 - `synthetic-ct.dcm`: uncompressed Explicit VR Little Endian DICOM with 12-bit
   grayscale pixels, rescale slope/intercept, and window metadata. It contains
   no patient, study, institution, or device identifiers.

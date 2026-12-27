@@ -2236,6 +2236,23 @@ body:has(.layered-preview-overlay:not([hidden])) .dataset-overlay { top: 48px; }
 	--scale-bar-reserved-height: 72px;
 }
 
+/* Notes stored in a DICOM file (image-notes.ts), right above the image. */
+.image-notes-overlay {
+	position: fixed;
+	z-index: 4;
+	pointer-events: none;
+}
+
+.image-notes-overlay[hidden] {
+	display: none;
+}
+
+.image-notes-overlay canvas {
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+
 /* The intensity color bar beside the image (color-bar.ts): above the measurement
    overlay so it can be dragged, below the panels. */
 .color-bar-overlay {

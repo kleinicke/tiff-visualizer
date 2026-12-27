@@ -29,7 +29,7 @@ use crate::{swap_sample_bytes, DecodeError, TiffResult};
 pub(crate) use color::convert_cmyk_u8_to_rgb;
 use directory::{self as tag, Directory, TiffFile};
 pub(crate) use layout::{float_strip_plan_for_page, region_plan_for_page};
-use layout::{PageLayout, MAX_BUFFER};
+use layout::{PageLayout, PagePlan, MAX_BUFFER};
 use orientation::{apply_orientation, TiffOrientation};
 use partial::Gaps;
 use strips::{decode_unit_into, BlockScratch, FloatStripPlan};
@@ -44,6 +44,8 @@ struct Samples {
     floats: Vec<f32>,
     /// See [`TiffResult::exact`].
     exact: Vec<u8>,
+    /// See [`TiffResult::take_palette_index`].
+    palette_index: Vec<u8>,
     channels: u32,
     bits: u32,
     /// 1 = unsigned, 2 = signed, 3 = floating point.
@@ -223,6 +225,7 @@ fn decode_samples(
         bytes: Vec::new(),
         floats: Vec::new(),
         exact: Vec::new(),
+        palette_index: Vec::new(),
         channels: layout.channels,
         bits: layout.bits,
         format: layout.sample_format,
@@ -266,8 +269,18 @@ fn decode_samples(
             }
             let size = block_codecs::sample_bytes(samples.bits);
             let channels = samples.channels as usize;
+            let stored = std::mem::take(&mut samples.bytes);
             (samples.bytes, samples.channels) =
-                color::palette_to_rgb(&samples.bytes, size, channels, &map);
+                color::palette_to_rgb(&stored, size, channels, &map);
+            samples.palette_index = if channels == 1 {
+                stored
+            } else {
+                stored
+                    .chunks_exact(size * channels)
+                    .flat_map(|pixel| &pixel[..size])
+                    .copied()
+                    .collect()
+            };
             (samples.bits, samples.format, samples.photometric) = (8, 1, 2);
         }
         5 if samples.channels >= 4 => {
@@ -423,6 +436,7 @@ fn decode_ycbcr(
         bytes,
         floats: Vec::new(),
         exact: Vec::new(),
+        palette_index: Vec::new(),
         channels: 3,
         bits: 8,
         format: 1,
@@ -475,6 +489,7 @@ fn decode_sgilog(
         bytes: Vec::new(),
         floats,
         exact: Vec::new(),
+        palette_index: Vec::new(),
         channels: if color { 3 } else { 1 },
         bits: 32,
         format: 3,
@@ -518,6 +533,7 @@ pub(crate) fn decode_tiff_impl(
         };
         turn(&mut samples.bytes);
         turn(&mut samples.exact);
+        turn(&mut samples.palette_index);
         if !samples.floats.is_empty() {
             let channels = samples.channels as usize;
             samples.floats =
@@ -557,6 +573,8 @@ pub(crate) fn decode_tiff_impl(
         data: samples.bytes,
         data_f32: samples.floats,
         exact: samples.exact,
+        palette_index: samples.palette_index,
+        mislabeled_jpeg: has_mislabeled_jpeg(data, &page, &layout),
         incomplete,
         min_value,
         max_value,
@@ -575,6 +593,35 @@ pub(crate) fn decode_tiff_impl(
     Ok(result)
 }
 
+/// Whether the first stored block of a page is JPEG data whose own markers
+/// contradict a tag that says RGB. The blocks are then decoded as `YCbCr`.
+fn has_mislabeled_jpeg(data: &[u8], page: &Directory, layout: &PageLayout) -> bool {
+    if (
+        layout.codec(),
+        layout.photometric,
+        layout.channels,
+        layout.planar,
+    ) != (7, 2, 3, 1)
+    {
+        return false;
+    }
+    let Ok(PagePlan { plan, .. }) = layout.plan(page) else {
+        return false;
+    };
+    let block = (plan.offsets.iter().zip(&plan.counts))
+        .find(|(_, count)| **count > 0)
+        .and_then(|(&start, &count)| {
+            let start = usize::try_from(start).ok()?;
+            data.get(start..start.checked_add(usize::try_from(count).ok()?)?)
+        });
+    let tables = plan.jpeg_tables.as_slice();
+    block.is_some_and(|block| {
+        let jpeg = codecs::build_jpeg((!tables.is_empty()).then_some(tables), block);
+        !crate::formats::ljpeg::is_lossless(&jpeg)
+            && crate::formats::jpeg_markers::states_ycc(&jpeg)
+    })
+}
+
 /// Metadata for a strip-parallel decode: everything the worker result needs
 /// that the strip plan does not already carry. Deliberately does NOT decode
 /// pixels, which the strip workers produce.
@@ -582,6 +629,8 @@ pub(crate) struct StripMetadata {
     pub page_count: u32,
     pub rows_per_strip: u32,
     pub photometric_interpretation: u32,
+    /// See [`TiffResult::mislabeled_jpeg`].
+    pub mislabeled_jpeg: bool,
     pub all_tags_json: String,
     pub ome_xml: String,
     pub geo_json: String,
@@ -598,6 +647,8 @@ pub(crate) fn strip_metadata_for(
         page_count: file.page_count(),
         rows_per_strip: page.number(tag::ROWS_PER_STRIP, page.number(tag::IMAGE_LENGTH, 0)),
         photometric_interpretation: page.number(tag::PHOTOMETRIC, 1),
+        mislabeled_jpeg: PageLayout::read(&page)
+            .is_ok_and(|layout| has_mislabeled_jpeg(data, &page, &layout)),
         all_tags_json: extract_page_tags_json(data, page_index),
         ome_xml: extract_ome_xml(data),
         geo_json: extract_geo_json(data, page_index),

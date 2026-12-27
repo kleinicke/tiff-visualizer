@@ -98,7 +98,7 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'netcdf', label: 'NetCDF', extensions: ['nc', 'nc4', 'cdf'] },
 	{ kind: 'czi', label: 'Zeiss CZI', extensions: ['czi'] },
 	{ kind: 'nd2', label: 'Nikon ND2', extensions: ['nd2'] },
-	{ kind: 'lif', label: 'Leica LIF', extensions: ['lif', 'lof'] },
+	{ kind: 'lif', label: 'Leica LIF', extensions: ['lif', 'lof', 'xlef', 'xlcf', 'xlif'] },
 	{ kind: 'sdt', label: 'Becker & Hickl SDT', extensions: ['sdt'] },
 	// A folder, which opens through its own command (zarr-source.ts).
 	{ kind: 'zarr', label: 'Zarr', extensions: ['zarr'] },

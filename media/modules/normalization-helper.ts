@@ -708,6 +708,7 @@ export class ImageRenderer {
 
         // Check mode first
         const isGammaMode = settings.normalization?.gammaMode || false;
+        const whiteLevel = rgb24 ? typeMax : options.gammaMax ?? typeMax;
 
         // Early optimization: In gamma mode with identity transform, skip stats calculation
         // and use full type range directly (no need for actual data min/max)
@@ -717,11 +718,11 @@ export class ImageRenderer {
         if (isGammaMode && isIdentity) {
             // Gamma mode + identity: use full type range, no stats needed
             min = typeMin;
-            max = typeMax;
+            max = whiteLevel;
         } else {
             // Other modes: need to calculate proper normalization range from stats
             const range = NormalizationHelper.getNormalizationRange(
-                settings, stats, typeMax, isFloat && !rgb24, typeMin
+                settings, stats, isGammaMode ? whiteLevel : typeMax, isFloat && !rgb24, typeMin
             );
             min = range.min;
             max = range.max;

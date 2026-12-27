@@ -293,17 +293,21 @@ public final class ViewerServer implements AutoCloseable {
      * A multi-file OME-TIFF names its other members by plain file name. Serve only
      * those: a regular file in the opened file's own directory, with a registered
      * image suffix, reached without following a link out of that directory.
+     * The images of a LAS X project lie in folders beside its .xlef file, so only
+     * for such a file the name may be a path to somewhere below that directory.
      */
     Path sibling(String name) {
-        if (name.isEmpty() || name.startsWith(".") || name.contains("/") || name.contains("\\")
+        boolean project = file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".xlef");
+        if (name.isEmpty() || name.startsWith(".") || name.contains("/.") || (!project && name.contains("/")) || name.contains("\\")
                 || name.contains("\0") || ViewerFormats.kindForName(name) == null) return null;
         Path directory = file.getParent();
         if (directory == null) return null;
         try {
             Path candidate = directory.resolve(name);
-            if (!directory.equals(candidate.getParent())) return null;
+            if (project ? !candidate.startsWith(directory) : !directory.equals(candidate.getParent())) return null;
             Path real = candidate.toRealPath();
-            if (!directory.equals(real.getParent()) || !Files.isRegularFile(real)) return null;
+            if (project ? !real.startsWith(directory) : !directory.equals(real.getParent())) return null;
+            if (!Files.isRegularFile(real)) return null;
             return real;
         } catch (IOException | InvalidPathException error) {
             return null;

@@ -121,6 +121,27 @@ async function main() {
 			'progressive bootstrap must not allocate a full-size empty RGBA placeholder');
 		console.log('✅ Oversized remote bootstrap returns metadata without decoding the whole overview');
 
+		// The first block alone would set the contrast of the whole image.
+		const { settings } = processor.settingsManager;
+		const { normalization } = settings;
+		settings.normalization = { autoNormalize: true, gammaMode: false };
+		const blocks = new Map([['0:0', 100], ['0:20', 900], ['10:10', 50]]);
+		const decodeRegion = processor._decodeRegionRaw;
+		const level = processor.pageDirectory[0];
+		const bootstrap = processor.rawTiffData;
+		processor.pageDirectory[0] = { ...level, width: 30, height: 30, blockWidth: 10, blockHeight: 10 };
+		processor.rawTiffData = { ...bootstrap, ifd: { ...bootstrap.ifd, t258: 16, t339: 1, t277: 1 } };
+		processor._decodeRegionRaw = async (_page, rect) => ({ width: 10, height: 10, channels: 1, sampleFormat: 1, bitsPerSample: 16,
+			data: new Float32Array(100).fill(blocks.get(`${rect.x}:${rect.y}`) ?? 200) });
+		processor._lastStatistics = null;
+		await processor.renderRegion(0, { x: 10, y: 10, width: 10, height: 10 });
+		assert.deepStrictEqual(processor._lastStatistics, { min: 50, max: 900 }, 'the first range covers blocks across the image');
+		processor._decodeRegionRaw = decodeRegion;
+		processor.pageDirectory[0] = level;
+		processor.rawTiffData = bootstrap;
+		settings.normalization = normalization;
+		console.log('✅ The first range of a large remote image comes from blocks across it');
+
 		// A zoom transition may retain old and new detail concurrently, but the
 		// overview remains visible around both. Detail eviction must therefore not
 		// leave those lower-resolution areas without an immediate picker value.

@@ -5,7 +5,8 @@ write RGB order without padding. On Debian and Ubuntu:
 
     apt install libjxr-dev && python3 scripts/jpegxr-samples/generate.py
 
-Every sample follows from its position (`value` below), and
+It also writes test-samples/standalone_hdr_screenshot.jxr, laid out like the
+HDR screenshots of Windows. Every sample follows from its position (`value` below), and
 test/jpegxr-formats-test.js computes the same values, so no expected samples
 are stored.
 """
@@ -42,6 +43,16 @@ def fixed(channels, dtype, one):
     return ((value(channels) // 8 - 63) * (one // 32)).astype(dtype)
 
 
+def screenshot():
+    """Linear light where 1.0 is 80 nits: a white desktop at 200, a dark window and a 1000 nit lamp."""
+    image = np.ones((64, 96, 4), '<f2')
+    image[..., :3] = 2.5
+    image[10:40, 10:60, :3] = 0.5
+    image[50:54, 80:84, :3] = 12.5
+    image[60, 90, :3] = 2.5, -0.125, -0.0625
+    return image
+
+
 def main():
     OUT.mkdir(exist_ok=True)
     bgr = u8(4)[..., [2, 1, 0, 3]]
@@ -70,11 +81,15 @@ def main():
         encode = f'{work}/encode'
         subprocess.run(['cc', '-w', '-D__ANSI__', '-DDISABLE_PERF_MEASUREMENT', '-I/usr/include/jxrlib',
                         str(pathlib.Path(__file__).with_name('encode.c')), '-o', encode, '-ljxrglue', '-ljpegxr', '-lm'], check=True)
-        for name, samples, guid, alpha, color, *frequency in files:
+        def write(path, samples, width, height, guid, alpha, color, frequency=0):
             raw = samples.tobytes()
             pathlib.Path(f'{work}/raw').write_bytes(raw)
-            subprocess.run([encode, f'{work}/raw', str(OUT / f'{name}.jxr'), guid if len(guid) == 32 else FAMILY + guid,
-                            str(W), str(H), str(len(raw) // H), str(alpha), str(color), str(*frequency or [0])], check=True)
+            subprocess.run([encode, f'{work}/raw', str(path), guid if len(guid) == 32 else FAMILY + guid,
+                            str(width), str(height), str(len(raw) // height), str(alpha), str(color), str(frequency)], check=True)
+
+        for name, samples, guid, alpha, color, *frequency in files:
+            write(OUT / f'{name}.jxr', samples, W, H, guid, alpha, color, *frequency)
+        write(OUT.parent / 'standalone_hdr_screenshot.jxr', screenshot(), 96, 64, '3a', PLANAR, YUV444)
 
 
 if __name__ == '__main__':

@@ -309,16 +309,26 @@ fn decode_lzma_block(block: &[u8], expected: usize) -> Result<Vec<u8>, DecodeErr
     Ok(out)
 }
 
+/// Whether the tags call a JPEG block RGB while the JPEG itself states that it
+/// holds YCbCr.
+fn is_mislabeled_ycc(jpeg: &[u8], layout: &BlockLayout) -> bool {
+    layout.photometric == 2
+        && layout.channels == 3
+        && crate::formats::jpeg_markers::states_ycc(jpeg)
+}
+
 /// 8-bit JPEG through `zune-jpeg`; 12-bit and lossless JPEG through the
 /// decoders that DICOM uses. YCbCr becomes RGB only when the TIFF tags say
-/// that it is YCbCr: the component ids inside the stream are not reliable.
+/// that it is YCbCr, or the stream states it against a tag that says RGB: the
+/// component ids inside the stream are not reliable.
 fn decode_jpeg_block(block: &[u8], layout: &BlockLayout) -> Result<Vec<u8>, DecodeError> {
     let tables = layout.jpeg_tables;
     let complete = (!tables.is_empty()).then(|| super::codecs::build_jpeg(Some(tables), block));
     let jpeg = complete.as_deref().unwrap_or(block);
     let lossless = crate::formats::ljpeg::is_lossless(jpeg);
+    let ycc = layout.photometric == 6 || (!lossless && is_mislabeled_ycc(jpeg, layout));
     if lossless || crate::formats::ljpeg::huffman_dct_precision(jpeg).is_some_and(|p| p != 8) {
-        return decode_deep_jpeg(jpeg, lossless, layout);
+        return decode_deep_jpeg(jpeg, lossless, ycc, layout);
     }
     if layout.bits_per_sample != 8 {
         return Err(DecodeError::new(format!(
@@ -334,7 +344,7 @@ fn decode_jpeg_block(block: &[u8], layout: &BlockLayout) -> Result<Vec<u8>, Deco
         use zune_jpeg::zune_core::colorspace::ColorSpace;
         let wanted = match stored {
             ColorSpace::YCCK if layout.photometric == 5 => Some(ColorSpace::CMYK),
-            _ if layout.photometric == 6 => None,
+            _ if ycc => None,
             stored => Some(stored),
         };
         if let Some(wanted) = wanted {
@@ -363,9 +373,10 @@ fn decode_jpeg_block(block: &[u8], layout: &BlockLayout) -> Result<Vec<u8>, Deco
 fn decode_deep_jpeg(
     jpeg: &[u8],
     _lossless: bool,
+    ycc: bool,
     layout: &BlockLayout,
 ) -> Result<Vec<u8>, DecodeError> {
-    let image = crate::formats::ljpeg::decode_deep(jpeg, layout.photometric == 6)
+    let image = crate::formats::ljpeg::decode_deep(jpeg, ycc)
         .map_err(|e| DecodeError::new(format!("{CTX}: {e}")))?;
     let mut samples = image.samples;
     let found = (
@@ -406,7 +417,12 @@ fn decode_deep_jpeg(
 }
 
 #[cfg(not(feature = "codec-jpegls"))]
-fn decode_deep_jpeg(_: &[u8], lossless: bool, _: &BlockLayout) -> Result<Vec<u8>, DecodeError> {
+fn decode_deep_jpeg(
+    _: &[u8],
+    lossless: bool,
+    _: bool,
+    _: &BlockLayout,
+) -> Result<Vec<u8>, DecodeError> {
     let name = if lossless {
         "lossless JPEG"
     } else {

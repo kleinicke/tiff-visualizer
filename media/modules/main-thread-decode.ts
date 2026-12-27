@@ -92,9 +92,9 @@ export async function decodeExrLocal(buffer: ArrayBuffer, options: Record<string
 	});
 }
 
-export async function decodePpmLocal(buffer: ArrayBuffer) {
+export async function decodePpmLocal(buffer: ArrayBuffer, options: { band?: number } = {}) {
 	const wasm = await requireWasm('NetPBM');
-	return decodePpmWithWasm(wasm.decode_ppm_display_fast, buffer, 'main');
+	return decodePpmWithWasm(wasm.decode_ppm_display_fast, buffer, 'main', options);
 }
 
 export async function decodeNpyLocal(buffer: ArrayBuffer) {

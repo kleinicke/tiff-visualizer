@@ -416,7 +416,7 @@ export function registerImagePreviewCommands(
 		const { min: gammaMin, max: gammaMax } = normalizedFloatModeEnabled || !formatInfo
 			? { min: 0, max: 1 } : sampleBounds(formatInfo);
 		const gammaRangeLabel = formatInfo
-			? `[${gammaMin}, ${gammaMax}]`
+			? `[${gammaMin}, ${(!normalizedFloatModeEnabled && formatInfo.gammaMax) || gammaMax}]`
 			: '0-1 (float) or 0-255/0-65535 (integer)';
 
 		// In these two modes a range is in converted units, not the image's own values.
