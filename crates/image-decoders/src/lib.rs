@@ -2595,11 +2595,16 @@ pub fn dicom_tag_value(data: &[u8], index: usize) -> String {
 
 #[cfg(feature = "dicom")]
 pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, DecodeError> {
+    Ok(dicom_array(decode_dicom_impl(data, frame_index)?))
+}
+
+#[cfg(feature = "dicom")]
+fn dicom_array(decoded: formats::dicom::DicomImage) -> DecodedArray {
     let formats::dicom::DicomImage {
         image,
         padding,
         labels,
-    } = decode_dicom_impl(data, frame_index)?;
+    } = decoded;
     let mut decoded = DecodedArray::from(image);
     if let Some((low, high)) = padding {
         decoded.leave_out_of_range(low, high);
@@ -2607,7 +2612,48 @@ pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, 
     if !labels.is_empty() {
         decoded.data_exact = labels;
     }
-    Ok(decoded)
+    decoded
+}
+
+#[cfg(feature = "dicom")]
+pub use formats::dicom::DicomJpeg2000Frame;
+
+/// The codestream of a DICOM frame worth decoding in several workers: JPEG
+/// 2000 of at least `min_bytes`. The workers each take a share of it with
+/// [`jpeg2000_code_block_part`] and [`decode_dicom_from_parts`] finishes.
+///
+/// # Errors
+///
+/// As [`decode_dicom_fast`] for a file whose header or frame cannot be read.
+#[cfg(feature = "dicom")]
+pub fn dicom_jpeg2000_frame(
+    data: &[u8],
+    frame_index: u32,
+    min_bytes: usize,
+) -> Result<Option<DicomJpeg2000Frame>, DecodeError> {
+    formats::dicom::dicom_jpeg2000_frame_impl(data, frame_index, min_bytes)
+}
+
+/// Finish a [`DicomJpeg2000Frame`] from every worker's share, concatenated in
+/// `part` order; the result equals [`decode_dicom_fast`]'s.
+///
+/// # Errors
+///
+/// As [`decode_dicom_fast`], and when the shares do not fit the codestream.
+#[cfg(feature = "dicom")]
+pub fn decode_dicom_from_parts(
+    header: &[u8],
+    codestream: &[u8],
+    frame_index: u32,
+    coefficients: Vec<f32>,
+    part_lengths: &[usize],
+) -> Result<DecodedArray, DecodeError> {
+    let shares = formats::dicom::Jpeg2000Shares {
+        codestream,
+        coefficients,
+        part_lengths,
+    };
+    formats::dicom::decode_dicom_with(header, frame_index, Some(shares)).map(dicom_array)
 }
 
 /// Decode a Zeiss CZI plane. `options_json` is the JSON-serialized

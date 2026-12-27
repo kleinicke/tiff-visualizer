@@ -212,6 +212,25 @@ async function testJpeg2000() {
 		/code-block shares do not fit/, 'shares that do not fit the codestream must be rejected');
 	console.log('✅ JPEG 2000 code-block shares finish to the single-call samples');
 
+	// The same for the frame of a DICOM file, whose header is read apart.
+	{
+		const read = name => new Uint8Array(fs.readFileSync(path.join(samplesDir, 'scientific', name)));
+		const bytes = read('synthetic-ct-jpeg2000.dcm');
+		const expected = wasm.decode_dicom_fast(bytes, 0);
+		const frame = wasm.dicom_jpeg2000_frame(bytes, 0, 0);
+		const [header, codestream] = [frame.take_header(), frame.take_codestream()];
+		const shares = [0, 1, 2].map(part => wasm.jpeg2000_code_block_part(codestream, part, 3));
+		const result = wasm.decode_dicom_from_parts(header, codestream, 0,
+			Float32Array.from(shares.flatMap(share => [...share])), Uint32Array.from(shares, share => share.length));
+		assert.strictEqual(result.metadata_json, expected.metadata_json, 'the header alone describes the frame');
+		assert.deepStrictEqual([result.data_min, result.data_max], [expected.data_min, expected.data_max]);
+		assert.deepStrictEqual(result.take_data_as_f32(), expected.take_data_as_f32());
+		assert.strictEqual(wasm.dicom_jpeg2000_frame(bytes, 0, bytes.length), undefined, 'a small frame is not split');
+		assert.strictEqual(wasm.dicom_jpeg2000_frame(read('synthetic-ct-htj2k.dcm'), 0, 0), undefined, 'HTJ2K is not split');
+		assert.strictEqual(wasm.dicom_jpeg2000_frame(read('synthetic-ct.dcm'), 0, 0), undefined, 'native pixels are not split');
+		console.log('✅ DICOM JPEG 2000 shares finish to the single-call samples');
+	}
+
 	// The core module carries the share export the strip workers' glue calls,
 	// but only as the external-codec marker.
 	const coreJs = path.join(__dirname, '..', 'media', 'wasm', 'tiff-wasm.js');
