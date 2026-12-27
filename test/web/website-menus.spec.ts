@@ -110,3 +110,20 @@ test('G, I and A show and hide the panels, but not while typing', async ({ page 
   await page.keyboard.press('?');
   await expect(page.locator('.shortcut-list')).toContainText('Toggle Histogram');
 });
+
+test('the toolbar keeps one line at any width, and the tabs give way', async ({ page }) => {
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await page.locator('#web-file-input').setInputFiles(['one', 'two', 'three']
+    .map(name => ({ name: `a-long-file-name-${name}.tif`, mimeType: '', buffer: fs.readFileSync(SCALAR) })));
+  await expect(page.locator('.web-image-tab')).toHaveCount(3);
+  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+  const box = async (selector: string) => (await page.locator(selector).boundingBox())!;
+  for (const width of [1400, 1000, 900, 780, 760, 600, 521, 520, 375]) {
+    await page.setViewportSize({ width, height: 700 });
+    await expect.poll(async () => (await box('.web-toolbar')).height, `height at ${width}`).toBeLessThanOrEqual(52);
+    const [mark, tabs, actions] = [await box('.web-brand'), await box('.web-image-tabs-shell'), await box('.web-actions')];
+    expect(mark.x + mark.width, `logo at ${width}`).toBeLessThanOrEqual(tabs.x);
+    expect(tabs.x + tabs.width, `tabs at ${width}`).toBeLessThanOrEqual(actions.x);
+    expect(tabs.width, `room for a tab at ${width}`).toBeGreaterThan(120);
+  }
+});
