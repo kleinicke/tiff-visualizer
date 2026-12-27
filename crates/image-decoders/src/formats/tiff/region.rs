@@ -65,6 +65,9 @@ pub struct TiffRegionResult {
     /// Interleaved samples for the region, row-major, `region.width *
     /// region.height * channels` long.
     pub data_f32: Vec<f32>,
+    /// The stored samples as little-endian bytes when `data_f32` rounds any of
+    /// them, as `TiffResult::take_exact_bytes` gives them; otherwise empty.
+    pub exact: Vec<u8>,
     /// Which blocks were read, for the caller's own accounting. This is the
     /// number that should stay flat as the image grows.
     pub blocks_decoded: u32,
@@ -302,6 +305,7 @@ pub fn decode_region(
     // determines the sample count, so even a one-pixel crop can borrow
     // the page plan without duplicating its entire tile index.
     let data_f32 = strip_bytes_to_f32(&raster, plan);
+    let exact = crate::strip_exact_bytes(raster, plan, &data_f32);
 
     Ok(TiffRegionResult {
         region,
@@ -309,6 +313,7 @@ pub fn decode_region(
         bits_per_sample: plan.bits_per_sample,
         sample_format: plan.sample_format,
         data_f32,
+        exact,
         blocks_decoded,
     })
 }

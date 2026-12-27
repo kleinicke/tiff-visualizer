@@ -10,6 +10,7 @@ import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
 import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
+import { applyDisplayTransform, type DisplayTransform } from './icc-display.js';
 import { mirrorDisplay, mirrorSamples } from './white-is-zero.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
@@ -82,6 +83,8 @@ export class PfmProcessor {
     _webglRenderer: WebGL2FloatRenderer;
     /** Set before each load; aborts the fetch when a newer image switch supersedes it */
     loadSignal: AbortSignal | undefined;
+    /** How to show samples whose file carries another colour profile than sRGB. */
+    _displayTransform: DisplayTransform | undefined;
     /** Off-thread decoder, set by imagePreview.js; null falls back to local decoding */
     decodeWorker: DecodeWorkerLike | null;
 
@@ -182,6 +185,7 @@ export class PfmProcessor {
         const collectHistogram = renderOptions.collectHistogram === true && !mirror;
 
         const nanColor = this._getNanColor(settings);
+        const display = this._displayTransform;
         // Coverage when the file declares its fourth sample as opacity.
         const extraSamplesAreAlpha = renderOptions.extraSamplesAreAlpha ?? this._lastRaw?.lastBandIsAlpha;
         const alphaMax = channels === 4 && extraSamplesAreAlpha === true ? typeMax : undefined;
@@ -193,7 +197,8 @@ export class PfmProcessor {
             isFloat: true,
             settings,
             alphaMax,
-            collectHistogram
+            collectHistogram,
+            displayTransform: display
         })) {
             const rendered = this._webglRenderer.render(renderOptions.targetCanvas, {
                 data,
@@ -206,6 +211,7 @@ export class PfmProcessor {
                 alphaMax,
                 settings,
                 nanColor,
+                displayTransform: display,
                 mirrorPivot: channels === 1 ? mirror?.pivot : undefined,
                 channels
             });
@@ -236,6 +242,9 @@ export class PfmProcessor {
             options
         );
         this._lastRenderHistogram = options.renderHistogramResult || null;
+        // Not a colormap's colours, nor a packed value shown as grey.
+        const hasColormap = !!settings.displayColormap && settings.displayColormap !== 'none';
+        if (display && !(settings.rgbAs24BitGrayscale && channels >= 3) && !(hasColormap && channels === 1)) { applyDisplayTransform(imageData.data, display); }
         return imageData;
     }
 

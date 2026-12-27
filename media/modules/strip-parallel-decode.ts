@@ -959,7 +959,7 @@ async function decodePreviewPlan(
 	}
 	const previewWidth: number = header.width;
 	const previewHeight: number = header.height;
-	const Carrier = previewCarrier(plan.bits_per_sample);
+	const Carrier = previewCarrier(plan.bits_per_sample, plan.sample_format);
 	const previewChannels: number = header.channels || 1;
 	const data = new Carrier(previewWidth * previewHeight * previewChannels);
 	const tables = plan.compression === 7 ? plan.jpeg_tables : undefined;
@@ -1348,7 +1348,7 @@ export async function tryStreamingStripParallelDecode(
 			try {
 				if (!header) { return null; }
 				if (header.compression !== 1) { warmDetailPool(); }
-				const Carrier = previewCarrier(header.bits_per_sample);
+				const Carrier = previewCarrier(header.bits_per_sample, header.sample_format);
 				const size = Carrier.BYTES_PER_ELEMENT;
 				if (pixels.byteLength !== header.width * header.height * (header.channels || 1) * size) { return null; }
 				const data = pixels.byteOffset % size || !(pixels.buffer instanceof ArrayBuffer) ? new Carrier(pixels.slice().buffer)

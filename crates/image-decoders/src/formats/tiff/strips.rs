@@ -69,7 +69,7 @@ impl FloatStripPlan {
             && self.photometric_interpretation == 1
             && match (self.sample_format, self.bits_per_sample) {
                 (3, 32) => oversized || pixels > 130_000_000,
-                (1, 8 | 16) => oversized,
+                (1..=3, 8 | 16 | 32 | 64) => oversized,
                 _ => false,
             }
     }
