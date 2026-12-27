@@ -105,6 +105,7 @@ hayro-ccitt 0.6.0
 hayro-jpeg2000 0.6.0
   License: Apache-2.0 OR MIT
   Source: https://github.com/LaurenzV/hayro
+  Changed for this extension: crates/hayro-jpeg2000/VENDORING.md
 hdf5-pure 0.48.0
   License: MIT OR Apache-2.0
   Source: https://github.com/CramBL/hdf5-pure
@@ -129,6 +130,7 @@ image-webp 0.2.5
 jpegxr-wasm 0.1.0
   License: BSD-3-Clause
   Source: not stated
+  Changed for this extension: crates/jpegxr/VENDORING.md
 js-sys 0.3.107
   License: MIT OR Apache-2.0
   Source: https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys
@@ -205,7 +207,7 @@ smallvec 1.16.6
 svelte 5.61.0
   License: MIT
   Source: git+https://github.com/sveltejs/svelte.git
-tapirscan 1.8.0
+tapirscan 2.0.1
   License: MIT OR Apache-2.0
   Source: git+https://github.com/kleinicke/tapirscan.git
 thiserror 2.0.21
@@ -2893,7 +2895,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ==============================================================================
 
-tapirscan 1.8.0
+tapirscan 2.0.1
 
 Tapirscan is licensed under either of the following, at your option:
 
