@@ -22,7 +22,7 @@ import type { ImageFormatType, ImageSettings } from './appStateManager';
 import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfFrame, positionOfPage, withPlaneSources, type DatasetManifest, type DatasetPlane } from '../../shared/dataset';
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
 import { isNpyStack, NPZ_END_BYTES, NPZ_RANGE_MIN_BYTES, npzOpensInRanges } from '../../media/modules/npy-header';
-import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, readsInRanges, TIFF_RANGE_MIN_BYTES, tiffReadsInRanges } from '../../media/modules/ranged-datasets';
+import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, DICOM_RANGE_MIN_BYTES, readsInRanges, TIFF_RANGE_MIN_BYTES, tiffReadsInRanges } from '../../media/modules/ranged-datasets';
 import { opensUnwrapped, processorModulesFor, resolveFormat, unwrappedPath, type DecoderKind } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
 import { canPushSource, readLocalEnd, readLocalPrefix, withLocalFile, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
@@ -2057,6 +2057,10 @@ export class ImagePreview extends MediaPreview {
 		}
 		if (size >= TIFF_RANGE_MIN_BYTES && resolveFormat(resource.path, this._manager.getResourceFormatHint(resource))?.kind === 'tiff') {
 			return await withLocalFile(resource, read => tiffReadsInRanges(read, size)) ?? false;
+		}
+		// DICOM files often have no extension, or another one.
+		if (size >= DICOM_RANGE_MIN_BYTES && resolveFormat(resource.path, this._manager.getResourceFormatHint(resource))?.kind === 'dicom') {
+			return readsInRanges(await readLocalPrefix(resource, DICOM_PROBE_BYTES), size);
 		}
 		if (/\.npz$/i.test(resource.path)) {
 			return size >= NPZ_RANGE_MIN_BYTES

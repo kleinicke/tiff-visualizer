@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises';
 import { test, expect, type Page } from '@playwright/test';
 
 /**
@@ -89,4 +90,38 @@ test('lists the segments of a segmentation by name', async ({ page }) => {
   await expect.poll(() => valueShown(page)).toBe('11');
   await page.locator('.dataset-overlay input[type=range]').press('ArrowRight');
   await expect.poll(() => valueShown(page)).toBe('12');
+});
+
+test('reads a large file one frame at a time', async ({ page }, testInfo) => {
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    (window as any).sentToDecoder = [];
+    window.Worker = class extends NativeWorker {
+      postMessage(message: any, transfer: any) {
+        if (/^dicom/.test(message?.format)) { (window as any).sentToDecoder.push([message.format, message.buffer?.byteLength]); }
+        super.postMessage(message, transfer);
+      }
+    };
+  });
+  const [side, frames] = [1024, 34];
+  const pixels = Buffer.alloc(side * side * 2 * frames);
+  for (let i = 0; i < frames; i++) { pixels.fill(us(i * 3 + 1), i * side * side * 2, (i + 1) * side * side * 2); }
+  const path = testInfo.outputPath('large.dcm');
+  await writeFile(path, Buffer.concat([Buffer.alloc(128), Buffer.from('DICM'),
+    element(0x00020010, 'UI', Buffer.from('1.2.840.10008.1.2.1\0', 'latin1')),
+    element(0x00280002, 'US', us(1)), element(0x00280004, 'CS', text('MONOCHROME2')), element(0x00280008, 'IS', text(String(frames))),
+    element(0x00280010, 'US', us(side)), element(0x00280011, 'US', us(side)),
+    element(0x00280100, 'US', us(16)), element(0x00280101, 'US', us(16)), element(0x00280102, 'US', us(15)), element(0x00280103, 'US', us(0)),
+    element(0x7fe00010, 'OW', pixels)]));
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles(path);
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  await expect.poll(() => valueShown(page)).toBe('1');
+  const slider = page.locator('.dataset-overlay input[type=range]').last();
+  await slider.fill('33');
+  await slider.dispatchEvent('input');
+  await expect.poll(() => valueShown(page)).toBe('100');
+  const sent: [string, number][] = await page.evaluate(() => (window as any).sentToDecoder);
+  expect(sent.length).toBeGreaterThan(0);
+  expect(sent.every(([format, bytes]) => format === 'dicom-ranged' && bytes < 4_000_000)).toBe(true);
 });
