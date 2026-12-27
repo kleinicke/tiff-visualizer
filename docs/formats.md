@@ -577,6 +577,11 @@ header is reserved by the format, and the browser shows those images opaque. JPE
 WebP are shown in the orientation their Exif data asks for (the browser turns
 JPEG and PNG; the viewer turns WebP, which the browser leaves as stored).
 
+The browser converts colours to sRGB by the file's colour profile. For JPEGs
+with a Display P3, Adobe RGB, camera, scanner or grey profile the viewer reads
+the stored values itself and uses the profile only for display. CMYK JPEGs and
+profiles built from lookup tables still show the browser's converted values.
+
 ### How the decoder is packaged
 
 Most of what the viewer decodes lives in one WebAssembly module that every

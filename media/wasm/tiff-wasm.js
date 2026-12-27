@@ -4851,6 +4851,23 @@ export function decode_jpeg_lossless_fast(data) {
 }
 
 /**
+ * The stored samples of a grey (1 channel) or colour (3) JPEG.
+ * @param {Uint8Array | number[]} data
+ * @param {number} channels
+ * @returns {JpegResult}
+ */
+export function decode_jpeg_samples(data, channels) {
+    const val2 = +channels;
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_jpeg_samples(ptr0, len0, val2);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return JpegResult.__wrap(ret[0]);
+}
+
+/**
  * @param {Uint8Array | number[]} data
  * @param {string} options_json
  * @returns {DecodedArray}

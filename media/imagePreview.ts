@@ -244,6 +244,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let ppmProcessor: any = dormantProcessor();
 	const pngProcessor = new PngProcessor(settingsManager, vscode);
 	pngProcessor.onMetadataTagsReady = () => updateMetadataData();
+	pngProcessor.onStoredSamplesReady = () => {
+		if (activeProcessor() !== pngProcessor || decodedColormapSource) { return; }
+		measurementSourceCache = null;
+		scalarPlaneCache = null;
+		measurePanel.scheduleMeasure();
+		updateHistogramData();
+	};
 	let hdrProcessor: any = dormantProcessor();
 	const tgaProcessor = new TgaProcessor(settingsManager, vscode);
 	const webImageProcessor = new WebImageProcessor(settingsManager, vscode);
@@ -771,8 +778,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** The channels of an image that stores each one as its own plane, else null. */
 	function channelAxis(): ChannelAxis | null {
 		if (planeNavProcessor) { return planeNavProcessor.channelAxis?.() ?? null; }
-		// Only then the raster: asking for it reads a PNG or JPEG back in full.
 		const axis = omeChannelAxis(tiffProcessor, imageSource(), decodeWorkerClient);
+		// Asked last: the raster of a browser-drawn photo is a full readback.
 		return axis && (getActiveImage()?.raster?.channels || 1) === 1 ? axis : null;
 	}
 

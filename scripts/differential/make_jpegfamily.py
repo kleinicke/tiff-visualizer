@@ -8,11 +8,11 @@ from corpus import H, W, rng, samples, smooth
 
 
 def make(c):
-    def write(name, decoder, encoded, decode, tolerance=0):
+    def write(name, decoder, encoded, decode, tolerance=0, **options):
         with c.variant(name):
             data = encoded()
             c.path(name).write_bytes(data)
-            c.add(name, decode(data), decoder=decoder, tolerance=tolerance)
+            c.add(name, decode(data), decoder=decoder, tolerance=tolerance, options=options)
 
     for bits, n, container, signed in itertools.product([8, 10, 12, 16], [1, 3, 4], ['jp2', 'j2k'], [False, True]):
         dt = ('i' if signed else 'u') + ('1' if bits == 8 else '2')
@@ -49,6 +49,13 @@ def make(c):
         for name, data in (('noise', noise), ('ramp', ramp)):
             for near in (0, 2) if bits >= 8 else (0,):
                 write(f'u{bits}-{n}ch-{name}-near{near}.jls', 'jpeg-lossless', lambda: imagecodecs.jpegls_encode(data, level=near, bitspersample=bits), imagecodecs.jpegls_decode)
+    # Ordinary JPEG, as decoded when its colour profile rules the browser out.
+    for n, subsampling, quality in itertools.product((1, 3), ('444', '422', '420', '440', '411'), (30, 90, 100)):
+        if n == 1 and subsampling != '444':
+            continue
+        data = smooth('u1', H, W, n) if quality < 100 else samples('u1', H, W, n)
+        write(f'u8-lossy-{n}ch-{subsampling}-q{quality}.jpg', 'jpeg', lambda: imagecodecs.jpeg8_encode(
+            data if n > 1 else data[..., 0], level=quality, **(dict(subsampling=subsampling) if n > 1 else {})), imagecodecs.jpeg8_decode, channels=n)
     # 12-bit lossy JPEG by libjpeg-turbo.
     for subsampling in (None, '444', '422', '420', '440', '411'):
         data = np.ascontiguousarray((smooth('u2', H, W, 3) >> 4)[..., slice(None) if subsampling else 0])
