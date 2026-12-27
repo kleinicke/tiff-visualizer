@@ -25,6 +25,8 @@ pub(crate) struct ExtendedJpeg {
     pub precision: u8,
     pub components: u8,
     pub samples: Vec<u16>,
+    /// Rows from the first one the data ends in or is damaged at.
+    pub missing_rows: u32,
 }
 
 /// Frames above this many samples are refused before any allocation.
@@ -102,6 +104,8 @@ struct Bits<'a> {
     acc: u64,
     count: u32,
     marker: bool,
+    /// Zero bits supplied past the end of the data.
+    invented: u32,
 }
 
 impl<'a> Bits<'a> {
@@ -112,13 +116,16 @@ impl<'a> Bits<'a> {
             acc: 0,
             count: 0,
             marker: false,
+            invented: 0,
         }
     }
 
     fn fill(&mut self) {
         while self.count <= 56 {
             let mut byte = 0u8;
-            if !self.marker && self.pos < self.data.len() {
+            if self.marker || self.pos >= self.data.len() {
+                self.invented += 8;
+            } else {
                 byte = self.data[self.pos];
                 if byte == 0xff {
                     let next = self.data.get(self.pos + 1).copied().unwrap_or(0);
@@ -127,6 +134,7 @@ impl<'a> Bits<'a> {
                     } else {
                         // A marker: stop here and feed zeros.
                         self.marker = true;
+                        self.invented += 8;
                         byte = 0;
                     }
                 } else {
@@ -180,11 +188,17 @@ impl<'a> Bits<'a> {
         )))
     }
 
+    /// Whether bits that stand for missing data were used.
+    fn exhausted(&self) -> bool {
+        self.invented > self.count
+    }
+
     /// Discard the partial byte and step over an expected RSTn marker.
     fn restart(&mut self) -> Result<(), DecodeError> {
         self.acc = 0;
         self.count = 0;
         self.marker = false;
+        self.invented = 0;
         while self.pos + 1 < self.data.len() {
             if self.data[self.pos] == 0xff && (0xd0..=0xd7).contains(&self.data[self.pos + 1]) {
                 self.pos += 2;
@@ -381,6 +395,8 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
     let mut restart_interval = 0usize;
     let mut at = 2usize;
     let mut scans = 0usize;
+    let mut whole_rows = usize::MAX;
+    let mut coded = [false; 4];
     loop {
         // Next marker, skipping fill bytes and stray data.
         while at < data.len() && data[at] != 0xff {
@@ -398,10 +414,17 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
             0xd0..=0xd7 | 0x01 => continue,
             _ => {}
         }
-        let length = be16(data, at)?;
-        let body = data
-            .get(at + 2..at + length.max(2))
-            .ok_or_else(|| DecodeError::new("JPEG: truncated marker segment"))?;
+        let segment = be16(data, at).and_then(|length| {
+            data.get(at + 2..at + length.max(2))
+                .map(|body| (length, body))
+                .ok_or_else(|| DecodeError::new("JPEG: truncated marker segment"))
+        });
+        let (length, body) = match segment {
+            Ok(segment) => segment,
+            // Cut between scans: the ones before it still show.
+            Err(_) if scans > 0 => break,
+            Err(error) => return Err(error),
+        };
         at += length.max(2);
         match marker {
             0xdb => {
@@ -524,7 +547,9 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
                         (mcus_w * component.h, mcus_h * component.v)
                     };
                     component.stride = component.blocks_w * 8;
-                    component.plane = vec![0u16; component.stride * component.blocks_h * 8];
+                    // Mid grey wherever no data arrives, as decoders usually show it.
+                    component.plane =
+                        vec![1 << (precision - 1); component.stride * component.blocks_h * 8];
                 }
             }
             0xc2 | 0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
@@ -562,6 +587,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
                         .and_then(Option::as_ref)
                         .ok_or_else(|| DecodeError::new("JPEG: missing AC Huffman table"))?
                         .clone();
+                    coded[index] = true;
                     scan.push((index, dc, ac));
                 }
                 let quants: Vec<[i64; 64]> = components.iter().map(|c| quant[c.quant]).collect();
@@ -575,6 +601,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
                     width,
                     height,
                     restart_interval,
+                    &mut whole_rows,
                 )?;
             }
             _ => {}
@@ -586,6 +613,12 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
     let count = components.len();
     let h_max = components.iter().map(|c| c.h).max().unwrap_or(1);
     let v_max = components.iter().map(|c| c.v).max().unwrap_or(1);
+    if !coded[..count].iter().all(|&coded| coded) {
+        whole_rows = 0;
+    } else if whole_rows < height && components.iter().any(|c| c.v < v_max) {
+        // Upsampling mixed the first missing chroma row into the one above.
+        whole_rows = whole_rows.saturating_sub(1);
+    }
     let mut samples = vec![0u16; width * height * count];
     for (c, component) in components.iter().enumerate() {
         let full = upsample(component, h_max / component.h, v_max / component.v);
@@ -605,6 +638,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
         precision,
         components: count as u8,
         samples,
+        missing_rows: height.saturating_sub(whole_rows) as u32,
     })
 }
 
@@ -699,6 +733,7 @@ fn decode_scan(
     width: usize,
     height: usize,
     restart_interval: usize,
+    whole_rows: &mut usize,
 ) -> Result<usize, DecodeError> {
     let mut bits = Bits::new(data, start);
     let mut predictors = vec![0i32; scan.len()];
@@ -715,8 +750,14 @@ fn decode_scan(
     };
     let mut coef = [0i32; 64];
     let mut block = [0i64; 64];
-    for mcu in 0..mcus_w * mcus_h {
-        if restart_interval > 0 && mcu > 0 && mcu % restart_interval == 0 {
+    // Rows of the image one row of MCUs covers.
+    let mcu_rows = if single {
+        8 * v_max / components[scan[0].0].v
+    } else {
+        8 * v_max
+    };
+    let mut decode_mcu = |mcu: usize| -> Result<bool, DecodeError> {
+        if restart_interval > 0 && mcu > 0 && mcu.is_multiple_of(restart_interval) {
             bits.restart()?;
             predictors.fill(0);
         }
@@ -772,6 +813,20 @@ fn decode_scan(
                     }
                 }
             }
+        }
+        Ok(!bits.exhausted())
+    };
+    for mcu in 0..mcus_w * mcus_h {
+        // The decoded rows stay; the caller says how many are missing.
+        if !decode_mcu(mcu).unwrap_or(false) {
+            // Nothing at all is an error, not an empty picture.
+            if mcu == 0 {
+                return Err(DecodeError::new(
+                    "JPEG: the image data is missing or damaged",
+                ));
+            }
+            *whole_rows = (*whole_rows).min(mcu / mcus_w * mcu_rows);
+            break;
         }
     }
     // The scan ends at the next marker that is not a restart.
@@ -882,6 +937,26 @@ mod tests {
             ];
             assert_eq!(sequential_precision(&header), None);
             assert!(decode(&header).is_err());
+        }
+    }
+
+    #[test]
+    fn a_cut_stream_keeps_its_whole_rows_and_counts_the_others() {
+        for data in [
+            include_bytes!("../../../../test-samples/extended-12bit.jpg").as_slice(),
+            include_bytes!("../../../../test-samples/extended-12bit-420.jpg").as_slice(),
+        ] {
+            let whole = decode(data).unwrap();
+            assert_eq!(whole.missing_rows, 0);
+            let row = whole.width as usize * usize::from(whole.components);
+            for percent in [60, 75, 95] {
+                let cut = decode(&data[..data.len() * percent / 100]).unwrap();
+                let rows = (cut.height - cut.missing_rows) as usize;
+                assert!(cut.missing_rows > 0);
+                assert_eq!(cut.samples[..rows * row], whole.samples[..rows * row]);
+            }
+            // Only the end marker is missing.
+            assert_eq!(decode(&data[..data.len() - 2]).unwrap().missing_rows, 0);
         }
     }
 }

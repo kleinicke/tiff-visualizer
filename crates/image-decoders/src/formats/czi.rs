@@ -392,9 +392,14 @@ fn decode_czi_subblock(
                 pixel_type.channels
             )));
         }
+        let width = image.width() as usize;
+        let rows = (image.height() - image.missing_rows) as usize;
+        let mut pixels = image.take_data_as_u8();
+        // Rows a cut-off stream lacks are missing, not grey.
+        pixels.truncate(rows * width * pixel_type.channels as usize);
         return Ok(DecodedCziSubblock {
-            width: image.width() as usize,
-            pixels: image.take_data_as_u8(),
+            width,
+            pixels,
             rgb_order: pixel_type.channels >= 3,
         });
     }
