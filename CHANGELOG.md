@@ -35,6 +35,11 @@
 - Show the names of ND2 stage positions in their selector, and the depth, time or delay of the current plane beside the sliders of ND2, LIF, CZI and SDT files.
 - Open `.geotiff` files as TIFFs in VS Code, the browser viewer and JetBrains IDEs.
 - Open JPEG XL images and JPEG XL-compressed TIFFs written by libjxl 0.12 or older that strictly conforming decoders reject, such as some lossless float32 depth maps.
+- Step through the frames of JPEG XL animations and multi-page files, and look at the depth, thermal, mask and other extra channels of a JPEG XL file with the new **Frame** and **Channel** controls.
+- Open JPEG XL files that are cut short, showing what is there; files with more than four extra channels; CMYK files; and integers of 17 to 24 bits with their stored values.
+- Show JPEG XL pictures in Display P3, Adobe RGB and other profiles in their right colours, and fix colours that were too dark at the edges of images with premultiplied alpha.
+- Decode JPEG XL faster and with far less memory for 8- and 16-bit pictures. TIFF and DICOM files with JPEG XL inside no longer freeze the viewer while they decode.
+- Open more JPEG XL-compressed TIFFs: extra bands, half floats, 9 to 15 bits, and files whose opaque alpha channel the encoder left out.
 - Add optional barcode and QR code scanning with Tapirscan. Turn on **Scan Barcodes** in the image's right-click menu to scan every image you view; each code shows its type and text on the image, ready to select or copy.
 - Group the Explorer right-click entries in a **Visualizer** submenu, shared with the 3D Visualizer.
 - Show the stored values in 8- and 16-bit `WhiteIsZero` TIFFs and invert only what is painted. Compressed and tiled files used to report inverted values, and uncompressed ones were not painted inverted.

@@ -367,7 +367,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				fitsProcessor = installProcessor(new FitsProcessor(settingsManager, vscode, { workerFormat: 'fits', formatLabel: 'FITS', formatType: 'fits', cacheSourceInWorker: true, ranged: 'fits', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeFitsLocal(buffer, options || {}) }));
 				jxrProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxr', formatLabel: 'JPEG XR', formatType: 'jxr', parse: decoders.decodeJxrLocal }));
 				jp2Processor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jp2', formatLabel: 'JPEG 2000', formatType: 'jp2', parse: decoders.decodeJp2Local }));
-				jxlProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxl', formatLabel: 'JPEG XL', formatType: 'jxl', formatTypeFor: domain => (domain.sampleFormat === 3 ? 'jxl-float' : 'jxl'), parse: decoders.decodeJxlLocal }));
+				jxlProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxl', formatLabel: 'JPEG XL', formatType: 'jxl', cacheSourceInWorker: true, formatTypeFor: domain => (domain.sampleFormat === 3 ? 'jxl-float' : 'jxl'), parse: (buffer: ArrayBuffer, options: any) => decoders.decodeJxlLocal(buffer, options || {}) }));
 				dicomProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'dicom', formatLabel: 'DICOM', formatType: 'dicom', cacheSourceInWorker: true, ranged: 'dicom', sharesJpeg2000: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeDicomLocal(buffer, { frameIndex: Number(options?.frameIndex || 0) }), metadataTags: async (src: string) => (await import('./modules/dicom-tags.js')).loadDicomHeader(src, decoders.dicomTagsLocal, decoders.dicomTagValueLocal) }));
 				netcdfProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'netcdf', formatLabel: 'NetCDF', formatType: 'netcdf', cacheSourceInWorker: true, ranged: 'netcdf', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeNetcdfLocal(buffer, options || {}) }));
 				cziProcessor = installProcessor(new CziProcessor(settingsManager, vscode, { workerFormat: 'czi', formatLabel: 'CZI', formatType: 'czi', cacheSourceInWorker: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeCziLocal(buffer, options || {}) }));
@@ -378,7 +378,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				for (const processor of [cziProcessor, nd2Processor, lifProcessor, fitsProcessor]) { processor!.onProjectionProgress = showProjectionProgress; }
 				scientificProcessors = [sgiProcessor, fitsProcessor, jxrProcessor, jp2Processor, jxlProcessor, dicomProcessor, netcdfProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor];
 
-				planeNavProcessors = [npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor, jp2Processor, jxrProcessor];
+				planeNavProcessors = [npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor, jp2Processor, jxrProcessor, jxlProcessor];
 			}
 		})();
 		processorFamilyLoads.set(family, load);
@@ -6786,7 +6786,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
       playing: null, rate: axisPlayback.rate, rates: PLAYBACK_RATES,
       play: key => {
         // A film usually says how fast it was recorded.
-        const recorded = currentLoadFormat === 'DICOM' ? Number(dicomProcessor.metadata?.frameRate) : 0;
+        const film = currentLoadFormat === 'DICOM' ? dicomProcessor : currentLoadFormat === 'JPEG XL' && key === 'Frame' ? jxlProcessor : null;
+        const recorded = Number(film?.metadata?.frameRate);
         axisPlayback.toggle(key, recorded > 0 ? recorded : undefined);
       }, setRate: rate => axisPlayback.setRate(rate),
       ready: node => { navOverlay = node; }, toggle,
@@ -7885,7 +7886,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'heic') {
 			handleImageLoad(heicProcessor, 'HEIC', uri, gen);
 		} else if (format?.kind === 'jxl') {
-			handleScientificArray(jxlProcessor, uri, gen);
+			handleScientificArray(jxlProcessor, uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'jxr') {
 			handleScientificArray(jxrProcessor, uri, gen);
 		} else if (format?.kind === 'jp2') {

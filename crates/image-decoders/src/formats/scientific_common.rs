@@ -62,6 +62,46 @@ pub(crate) fn cmyk_to_rgb(samples: &mut Vec<f32>, channels: usize, max: f32) -> 
     kept
 }
 
+#[cfg(any(feature = "jpeg2000", feature = "jxl"))]
+/// The profile's name out of its description tag.
+pub(crate) fn icc_description(profile: &[u8]) -> Option<String> {
+    let word = |at: usize| -> Option<usize> {
+        let bytes = profile.get(at..at + 4)?;
+        Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize)
+    };
+    let count = word(128)?.min(100);
+    let entry = (0..count)
+        .map(|i| 132 + i * 12)
+        .find(|&at| profile.get(at..at + 4) == Some(b"desc"))?;
+    let start = word(entry + 4)?;
+    let name = match profile.get(start..start.checked_add(4)?)? {
+        // Version 2: a length and ASCII.
+        b"desc" => {
+            let length = word(start + 8)?;
+            let from = start + 12;
+            let bytes = profile.get(from..from.checked_add(length)?)?;
+            bytes.iter().map(|b| *b as char).collect::<String>()
+        }
+        // Version 4: records of UTF-16, of which the first will do.
+        b"mluc" => {
+            let length = word(start + 20)?;
+            let from = start.checked_add(word(start + 24)?)?;
+            let bytes = profile.get(from..from.checked_add(length)?)?;
+            let units: Vec<u16> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| u16::from_be_bytes(*b))
+                .collect();
+            String::from_utf16_lossy(&units)
+        }
+        _ => return None,
+    };
+    let name = name.trim_end_matches('\0').trim();
+    let printable = !name.is_empty() && name.chars().all(|c| !c.is_control());
+    printable.then(|| name.chars().take(100).collect())
+}
+
 /// `Math.min(first, last)` / `max` of `offset + scale * storedMin/Max` —
 /// mirrors the TS `scaledDomain` helper exactly.
 pub(crate) fn scaled_domain(

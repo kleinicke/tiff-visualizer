@@ -48,6 +48,8 @@ export interface DecodeWorkerLike {
 	whenBooting?(): Promise<void> | null;
 	canDecode(format: string): boolean;
 	decode(format: string, buffer: ArrayBuffer, options?: Record<string, any>): Promise<any> | null;
+	/** Fetch the module `format` needs while its file is still being read. */
+	prepare?(format: string): void;
 	retireAfterDecode?(): void;
 }
 
@@ -270,8 +272,26 @@ export class DecodeWorkerClient {
 	 */
 	async _ensureExtraModule(kind: 'jxl', worker: Worker): Promise<boolean> {
 		if (this._extraModuleWorkers[kind] === worker) { return true; }
+		const compiled = await this._extraModule(kind);
+		if (!compiled) { return false; }
+		if (this._worker !== worker) { return false; }
+		worker.postMessage({ type: 'jxl-module', jxlModule: compiled });
+		this._extraModuleWorkers[kind] = worker;
+		return true;
+	}
+
+	/** Fetch the module a format needs while its file is still being read. */
+	prepare(format: string): void {
+		if (format !== 'jxl') { return; }
+		// The URLs are known once the worker has booted.
+		void Promise.resolve(this.whenBooting()).then(() => {
+			if (this.canDecode(format)) { void this._extraModule('jxl'); }
+		});
+	}
+
+	_extraModule(kind: 'jxl'): Promise<WebAssembly.Module | null> {
 		if (!this._extraModulePromises[kind]) {
-			this._extraModulePromises[kind] = (async () => {
+			this._extraModulePromises[kind] = (async (): Promise<WebAssembly.Module | null> => {
 				for (const url of this._extraWasmUrls[kind]) {
 					try {
 						const response = await fetch(url);
@@ -282,12 +302,7 @@ export class DecodeWorkerClient {
 				return null;
 			})();
 		}
-		const compiled = await this._extraModulePromises[kind];
-		if (!compiled) { return false; }
-		if (this._worker !== worker) { return false; }
-		worker.postMessage({ type: 'jxl-module', jxlModule: compiled });
-		this._extraModuleWorkers[kind] = worker;
-		return true;
+		return this._extraModulePromises[kind]!;
 	}
 
 	_codecModuleWorker: Worker | null = null;
@@ -317,6 +332,18 @@ export class DecodeWorkerClient {
 		catch (error) {
 			console.warn('[DecodeWorker] Codec module unavailable for the worker:', error);
 			if (this._worker === worker) { worker.postMessage({ type: 'codec-module', codecModule: null }); }
+		}
+		if (this._pending.has(id)) { timer?.start(); }
+	}
+
+	/** A TIFF or DICOM file turned out to hold JPEG XL. */
+	async _supplyJxlModule(id: number): Promise<void> {
+		const worker = this._worker;
+		if (!worker) { return; }
+		const timer = this._decodeTimers.get(id);
+		timer?.stop();
+		if (!await this._ensureExtraModule('jxl', worker) && this._worker === worker) {
+			worker.postMessage({ type: 'jxl-module', jxlModule: null });
 		}
 		if (this._pending.has(id)) { timer?.start(); }
 	}
@@ -423,6 +450,10 @@ export class DecodeWorkerClient {
 		}
 		if (msg?.type === 'need-codec-module') {
 			void this._supplyCodecModule(msg.id);
+			return;
+		}
+		if (msg?.type === 'need-jxl-module') {
+			void this._supplyJxlModule(msg.id);
 			return;
 		}
 		const resolve = this._pending.get(msg?.id);

@@ -147,12 +147,12 @@ declare module '*/wasm/tiff-wasm.js' {
 
 // The JPEG XL decoder is a SEPARATE wasm-pack module (media/wasm/jxl-wasm.js),
 // built by `npm run build:wasm:jxl`. It is imported statically so esbuild
-// inlines the glue, but its ~2.2 MB payload is only fetched when `init` is
+// inlines the glue, but its ~2.8 MB payload is only fetched when `init` is
 // called for standalone or TIFF/DICOM-embedded JPEG XL.
 declare module '*/wasm/jxl-wasm.js' {
     const initJxlWasm: any;
     export default initJxlWasm;
-    export const decode_jxl_fast: any;
+    export const decode_jxl_plane: any;
     export const decode_dicom_fast: any;
     export const dicom_jpeg2000_frame: any;
     export const decode_dicom_ranged: any;
