@@ -52,6 +52,8 @@ pub(crate) mod hdf5_filters;
 pub(crate) mod heif;
 #[cfg(feature = "jpeg2000")]
 pub(crate) mod jpeg2000;
+#[cfg(feature = "jpeg2000")]
+mod jpeg2000_boxes;
 #[cfg(all(
     feature = "codec-jpeg2000",
     any(feature = "tiff", feature = "dicom", feature = "exr")
@@ -174,7 +176,12 @@ pub(crate) mod tiff;
 pub(crate) mod sgi;
 #[cfg(feature = "tga")]
 pub(crate) mod tga;
-#[cfg(any(feature = "czi", feature = "nd2", feature = "lif"))]
+#[cfg(any(
+    feature = "czi",
+    feature = "nd2",
+    feature = "lif",
+    feature = "jpeg2000"
+))]
 pub(crate) mod xml;
 
 /// A top-down RGBA8 raster plus what the source file declared.

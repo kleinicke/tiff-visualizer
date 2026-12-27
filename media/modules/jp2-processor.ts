@@ -43,7 +43,7 @@ export class Jp2Processor extends ArraySceneProcessor {
 			if (reduction === 0 || !fitsOverview(width, height, 2 ** reduction, pixels)) { return null; }
 			const factor = 2 ** reduction;
 			const started = performance.now();
-			const parallel = await decodeJpeg2000BlocksParallel(buffer, { view: jpeg2000View(options), reduction });
+			const parallel = await decodeJpeg2000BlocksParallel(buffer, { view: jpeg2000View(options), reduction, signal });
 			signal?.throwIfAborted();
 			const overview = parallel?.decoded ?? await this._ask(src, new ArrayBuffer(0),
 				{ reduction, region: [0, 0, Math.ceil(width / factor), Math.ceil(height / factor)] }, signal, options);

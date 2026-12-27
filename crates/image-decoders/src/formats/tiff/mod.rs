@@ -31,6 +31,8 @@ pub(crate) use layout::{float_strip_plan_for_page, region_plan_for_page};
 use layout::{PageLayout, MAX_BUFFER};
 use orientation::{apply_orientation, TiffOrientation};
 use strips::{decode_unit_into, BlockScratch, FloatStripPlan};
+#[cfg(feature = "jpeg2000")]
+pub(crate) use tags::geo_reference;
 use tags::{extract_geo_json, extract_ome_xml, extract_page_tags_json};
 
 /// The samples of a page, ready to be shown.
