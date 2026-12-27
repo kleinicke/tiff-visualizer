@@ -335,6 +335,26 @@ pub(crate) fn inflate_zlib_upto(
     Ok(out)
 }
 
+/// A raw Deflate stream of known length and CRC-32 (a ZIP member or gzip
+/// body) through the whole-buffer decoder. `None` when it does not produce
+/// exactly those bytes; the caller then decides with the streaming decoder.
+#[cfg(feature = "npy")]
+pub(crate) fn inflate_checked(stream: &[u8], size: usize, crc: u32) -> Option<Vec<u8>> {
+    // A Deflate stream expands at most 1032 times.
+    if size > stream.len().saturating_mul(1032).saturating_add(64) {
+        return None;
+    }
+    let options = zune_inflate::DeflateOptions::default()
+        .set_size_hint(size)
+        .set_limit(size.saturating_add(1));
+    let out = zune_inflate::DeflateDecoder::new_with_options(stream, options)
+        .decode_deflate()
+        .ok()?;
+    let mut sum = flate2::Crc::new();
+    sum.update(&out);
+    (out.len() == size && sum.sum() == crc).then_some(out)
+}
+
 /// Decode an LZ4 raw block (not an LZ4 frame) into its declared size.
 /// CZI CHUNKED stores independently compressed raw LZ4 blocks.
 #[cfg(any(feature = "czi", feature = "codec-hdf5"))]

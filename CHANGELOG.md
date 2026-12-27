@@ -56,6 +56,9 @@
 - Add optional scroll-to-zoom and drag-to-pan controls.
 - Zoom about the cursor with modifier-wheel and trackpad pinch
 - Improve Fit for small images and window resizing.
+- Show the readable part of HDR, PFM, PGM, PPM, PBM, PAM and SGI files that are cut off or still being written, with a note of how many rows are there, instead of only an error. Missing rows do not count for the display range.
+- Open `.pnm`, `.phm` (half-float) and `.pf4` (RGB with alpha) files, PGM and PPM files redirected to a file in Windows PowerShell as text, and more header variants of NetPBM, PFM and Radiance HDR files. PAM files whose last band is not transparency are no longer shown partly transparent, and CMYK ones appear in colour.
+- Say more about simple image files in the Metadata panel: a PFM scale factor (which is not applied to the values), samples outside the range a PGM or PPM header declares, and how many images a file holds. An `.hdr` file that is really an ENVI, ESRI or NIfTI header is named as such.
 - Add SGI RGB image support.
 - Open TIFFs from a URL with the same decoder as local files. Remote JPEG, ZSTD, WebP, LERC, JPEG 2000, JPEG XL, LZMA, palette, CMYK, sparse and rotated TIFFs used to fail or show wrong colours or values, and placement in the metadata now matches too. A busy server is asked again instead of leaving the image or a tile empty.
 - Recognize the levels of slide scans that do not mark them as reduced (Aperio SVS and similar layouts), so the thumbnail, label and overview photo stay separate pages.
@@ -90,6 +93,9 @@
 - Open DICOM folders with JPEG 2000, JPEG-LS, lossless JPEG, JPEG XL, RLE and deflated files, search their subfolders in VS Code too, and reach every volume, diffusion weighting and cardiac phase of a series instead of one image per slice position. Series show their description, and scanning reads only the file headers.
 - Add NIfTI files as layers, such as a segmentation over its scan, which used to fail. Volumes and NumPy stacks in the Layers view follow the slice of the image below them.
 - Show the real values of more DICOM files: enhanced CT, MR and PET used to ignore the rescale of their frames (air read 0 instead of -1000), dose files read raw integers instead of gray, and lookup tables, 64-bit integers, left-aligned samples and 10- to 16-bit YBR colour were read wrongly. The pixel readout adds the unit, such as HU.
+- Open more NIfTI files: compressed with `bgzip`, complex voxels, and CIFTI-2 matrices, which used to show a single pixel. Scaled values match nibabel exactly, compressed volumes open about 30% faster, and the Metadata panel shows voxel size, axis directions, time step, intent and description.
+- Open more NumPy files: structured arrays one field at a time, dates and durations, `scipy.sparse` archives as their matrix, `(H, W, C)` arrays with any number of channels, stacks above 4 GB, and small but very long arrays such as point lists. Compressed archives open about 40% faster and Fortran-order arrays three times faster.
+- List every member of an NPZ archive in the Metadata panel, with the reason when one cannot be shown.
 - Measure in millimetres in enhanced DICOM, ultrasound and scanned film, and leave the padding around a CT out of the automatic range.
 - Open more DICOM files: frames split into fragments without an offset table, the complete frames of a file that ends early, files without a preamble, and deflated, uncompressed-in-items and progressive JPEG frames. Files that hold no image, such as reports or PDFs, say what they are.
 - Leave an OME-TIFF channel out of the composite when the open file does not hold it, instead of drawing another plane under its name.
@@ -104,6 +110,9 @@
 - Read PNG samples exactly in every variant: 8-bit files with a colour profile or gamma tag, sub-byte and palette images, `tRNS` keys and interlaced files. PNGs saved under a `.jpg` name open, rotated PNGs stand upright, and files with a wrong checksum or a missing end open.
 - Read BMPs with palettes, run lengths, 16-bit colour and channel masks in the background instead of through the browser. A grey-palette BMP reports one channel.
 - Show 32-bit TGAs whose alpha channel is unused, which opened as an empty picture, and open run-length and palette TGAs without waiting for a second decoder to start.
+- Show the readable part of EXR files that are cut off, damaged in places or still being rendered, and say how much of the image is missing. They used to fail.
+- Decode tiled, DWAA, DWAB, ZSTD and multi-part EXR files across the parallel workers as well, and open files with deep parts beside ordinary ones, unusual header attributes or rows stored bottom to top.
+- Find EXR channels by name in any case (`r`, `Red`), read integer ids exactly, and list the header in the Metadata panel in plain words: windows, compression, channel types, time code, frame rate and colour primaries.
 - Open `.apng`, `.dib`, `.cur`, `.icb` and `.vda` files.
 
 ## 1.11.0 (2026-09-06)

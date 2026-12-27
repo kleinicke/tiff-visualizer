@@ -21,7 +21,7 @@ import type { IImagePreviewManager, LayerExportFormat, LayerExportOption, LayerE
 import type { ImageFormatType, ImageSettings } from './appStateManager';
 import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfPage, withPlaneSources, type DatasetManifest, type DatasetPlane } from '../../shared/dataset';
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
-import { isNpyStack, NPY_RANGE_MIN_BYTES } from '../../media/modules/npy-header';
+import { isNpyStack } from '../../media/modules/npy-header';
 import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, readsInRanges } from '../../media/modules/ranged-datasets';
 import { processorModulesFor, resolveFormat, type DecoderKind } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
@@ -1292,6 +1292,7 @@ export class ImagePreview extends MediaPreview {
 			? this.resource.toString()
 			: undefined;
 		const isPfm = kind === 'pfm';
+		const isNetpbm = /\.(?:ppm|pbm|pnm|pam)$/.test(lower);
 		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower);
 		const isExr = kind === 'exr';
 		const isHdr = kind === 'hdr';
@@ -1380,7 +1381,6 @@ export class ImagePreview extends MediaPreview {
 		).join('\n\t');
 		const geotiffUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'geotiff.min.js'));
 		const pakoUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'pako.min.js'));
-		const parseExrUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'parse-exr.js'));
 		const layeredPreviewFallbackUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'layeredPreviewFallback.bundle.js'));
 		const layerDocumentWriterUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'layerDocumentWriter.bundle.js'));
 		const imagejRoiUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'imagejRoi.bundle.js'));
@@ -1407,7 +1407,6 @@ export class ImagePreview extends MediaPreview {
 			codecWasm: codecWasmUri.toString(),
 			geotiff: geotiffUri.toString(),
 			pako: pakoUri.toString(),
-			parseExr: parseExrUri.toString(),
 			layeredPreviewFallback: layeredPreviewFallbackUri.toString(),
 			layerDocumentWriter: layerDocumentWriterUri.toString(),
 			imagejRoi: imagejRoiUri.toString(),
@@ -1415,14 +1414,15 @@ export class ImagePreview extends MediaPreview {
 		};
 		// An NPZ is usually one stored array, which the fast raw worker views in
 		// place; the page starts the Rust worker for other archives.
-		const warmFastRawDecoder = lower.endsWith('.tga') || lower.endsWith('.ppm') || isPfm || lower.endsWith('.npy') || lower.endsWith('.npz');
-		const warmGeneralDecoder = isTiff || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower) || isExr || isHdr || isScientificArray;
+		const warmFastRawDecoder = lower.endsWith('.tga') || /\.p[pna]m$/.test(lower) || /\.pf[m4]$/.test(lower) || lower.endsWith('.npy') || lower.endsWith('.npz');
+		// Bitmaps and half floats have no in-place view.
+		const warmGeneralDecoder = isTiff || /\.(?:pbm|phm)$/.test(lower) || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower) || isExr || isHdr || isScientificArray;
 		const warmDecoderUri = isLayeredDocument ? layeredDecodeWorkerUri : warmFastRawDecoder ? fastRawWorkerUri : warmGeneralDecoder ? decodeWorkerUri : null;
 		const warmDecoderBundleName = !warmDecoderUri ? null : isLayeredDocument ? 'layeredDecodeWorker.bundle.js'
 			: warmFastRawDecoder ? 'fastRawWorker.bundle.js' : 'decodeWorker.bundle.js';
 		const speculativeDecodeFormat = isTiff ? 'tiff'
 			: lower.endsWith('.tga') ? 'tga'
-			: lower.endsWith('.ppm') ? 'ppm'
+			: isNetpbm ? 'ppm'
 			: isPfm ? 'pfm'
 				: lower.endsWith('.npy') || lower.endsWith('.npz') ? 'npy'
 					: isHdr ? 'hdr'
@@ -2027,7 +2027,7 @@ export class ImagePreview extends MediaPreview {
 		if (size >= DATASET_RANGE_MIN_BYTES && /\.(?:fits|fit|fts|fz|nc|nc4|cdf)$/i.test(resource.path)) {
 			return readsInRanges(await readLocalPrefix(resource, DATASET_PROBE_BYTES), size);
 		}
-		if (size < NPY_RANGE_MIN_BYTES || !/\.npy$/i.test(resource.path)) { return false; }
+		if (!/\.npy$/i.test(resource.path)) { return false; }
 		return isNpyStack(await readLocalPrefix(resource, 4096), size);
 	}
 

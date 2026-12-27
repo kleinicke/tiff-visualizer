@@ -224,8 +224,9 @@ function assembleDecoded<
 		},
 		// Array/scientific decoders compute this eagerly. PFM/NetPBM's display
 		// entry points skip it because their initial gamma mode does not consume
-		// stats; those processors calculate it lazily if the mode changes.
-		stats: statsReady ? { min: result.data_min as number, max: result.data_max as number } : undefined,
+		// stats; those processors calculate it lazily if the mode changes. A
+		// range that leaves out a cut file's missing rows only the decoder knows.
+		stats: statsReady || metadata.incomplete ? { min: result.data_min as number, max: result.data_max as number } : undefined,
 		nonFiniteCount: result.non_finite_count as number,
 		validCount: result.valid_count as number,
 		formatLabel: result.format_label as string,
@@ -572,8 +573,7 @@ function interleaveExrInBands(result: any): Float32Array {
 
 /**
  * Decode an EXR with `decode_exr_channels` of the core module (in the decode
- * worker) or of the codec module (HTJ2K files, on the main thread), returning
- * a parse-exr-compatible shape for the EXR processor.
+ * worker) or of the codec module (HTJ2K files).
  */
 export function decodeExrWithWasm(
 	decodeExrChannels: (bytes: Uint8Array, group: number, label: string, planar: boolean) => any,
@@ -601,18 +601,22 @@ export function decodeExrWithWasm(
 
 	const channelNames = String(result.channel_names_csv || '').split(',').filter(Boolean);
 	const displayedChannels = String(result.displayed_channels_csv || '').split(',').filter(Boolean);
+	const metadata = parseExrChannelMetadata(result.metadata_json);
+	const exactData: Uint32Array = result.take_exact_u32();
 	const decoded = {
 		width: result.width,
 		height: result.height,
 		data,
 		format: result.format,
+		// Integer ids too large for the f32 samples; see ExrImageData.
+		...(exactData.length ? { exactData } : {}),
 		type: result.data_type,
 		channelNames,
 		displayedChannels,
 		shape: [result.width, result.height],
-		flipY: false,
 		allTagsJson: result.all_tags_json,
-		metadata: parseExrChannelMetadata(result.metadata_json),
+		metadata,
+		incomplete: metadata?.incomplete,
 		// Range computed by the Rust pack pass; the processor uses it instead of
 		// re-scanning every sample in JavaScript.
 		stats: { min: result.data_min, max: result.data_max },
@@ -648,6 +652,8 @@ export function decodeHdrWithWasm(
 			timingHeader = NaN,
 			timingDecode = NaN,
 			timingConvert = NaN,
+			present = 0,
+			total = 0,
 		] = metadata;
 		requireSampleCount('hdr', data.length, width, height, result.channels);
 		if (Number.isFinite(timingHeader)) {
@@ -666,6 +672,7 @@ export function decodeHdrWithWasm(
 			gamma,
 			data,
 			allTagsJson: result.all_tags_json,
+			...(present < total ? { incomplete: { present, total, unit: 'rows' as const } } : {}),
 			decodedWith: `rust-hdr-wasm (${context})`,
 			decodeTimings: timings,
 		};

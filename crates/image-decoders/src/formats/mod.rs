@@ -18,6 +18,10 @@ pub(crate) mod exr_htj2k;
 #[cfg(feature = "exr")]
 pub(crate) mod exr_subsampled;
 #[cfg(feature = "exr")]
+pub(crate) mod exr_table;
+#[cfg(feature = "exr")]
+pub(crate) mod exr_tags;
+#[cfg(feature = "exr")]
 pub(crate) mod exr_zstd;
 #[cfg(feature = "fits")]
 pub(crate) mod fits;
@@ -84,6 +88,7 @@ pub(crate) mod ljpeg;
     feature = "nd2",
     feature = "lif",
     feature = "sdt",
+    feature = "sgi",
     feature = "heif"
 ))]
 pub(crate) mod metadata;
@@ -98,7 +103,13 @@ pub(crate) mod nifti;
 #[cfg(feature = "npy")]
 pub(crate) mod npy;
 #[cfg(feature = "npy")]
+pub(crate) mod npy_header;
+#[cfg(feature = "npy")]
+pub(crate) mod npy_sparse;
+#[cfg(feature = "npy")]
 pub(crate) mod numpy_dataset;
+#[cfg(any(feature = "netpbm", feature = "pfm", feature = "hdr", feature = "sgi"))]
+pub(crate) mod partial;
 #[cfg(feature = "pfm")]
 pub(crate) mod pfm;
 #[cfg(feature = "png")]

@@ -166,15 +166,6 @@ Used for zlib/deflate decompression.
 
 ---
 
-## parse-exr
-
-Used for decoding OpenEXR images.
-
-- **Homepage**: https://github.com/nicktindall/parse-exr
-- **License**: MIT
-
----
-
 ## UPNG.js
 
 Used for decoding 16-bit PNG images.

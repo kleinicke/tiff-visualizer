@@ -57,10 +57,13 @@ function decodeExrZipRange(job: any): { samples: Float32Array, min: number, max:
 	const width = Number(job.width);
 	const kinds = job.selection ? new Uint32Array(job.kinds) : null;
 	const selection = job.selection ? new Int32Array(job.selection) : null;
-	// Codecs other than ZIP16 decode with the file's headers and block rows.
+	// All but ZIP16 scanlines decode with the part's header and block rows.
 	const header = job.header ? new Uint8Array(job.header) : null;
 	const yCoordinates = job.yCoordinates ? new Int32Array(job.yCoordinates) : null;
 	if (header && (!selection || !yCoordinates || yCoordinates.length !== counts.length)) { throw new Error('EXR block job without its headers'); }
+	// `rows` has one entry per row of tiles, `counts` one per tile.
+	const across = counts.length / rows.length;
+	if (!Number.isInteger(across)) { throw new Error('EXR block job with an incomplete row of tiles'); }
 	const rowValues = width * (selection ? selection.length : 1);
 	let totalRows = 0;
 	for (const count of rows) { totalRows += count; }
@@ -70,19 +73,19 @@ function decodeExrZipRange(job: any): { samples: Float32Array, min: number, max:
 	let first = 0;
 	let blobAt = 0;
 	let rowAt = 0;
-	while (first < counts.length) {
+	while (first < rows.length) {
 		let last = first;
 		let chunkBytes = 0;
 		let chunkRows = 0;
 		do {
-			chunkBytes += counts[last];
+			for (let block = last * across; block < (last + 1) * across; block++) { chunkBytes += counts[block]; }
 			chunkRows += rows[last];
 			last++;
-		} while (last < counts.length && chunkRows < EXR_CHUNK_ROWS && chunkRows * rowValues * 4 < EXR_CHUNK_BYTES);
+		} while (last < rows.length && chunkRows < EXR_CHUNK_ROWS && chunkRows * rowValues * 4 < EXR_CHUNK_BYTES);
 		const part = blob.subarray(blobAt, blobAt + chunkBytes);
 		const target = samples.subarray(rowAt * rowValues, (rowAt + chunkRows) * rowValues);
 		const decoded = header
-			? decode_exr_blocks_selected(header, part, counts.subarray(first, last), yCoordinates!.subarray(first, last), width, kinds!, selection!)
+			? decode_exr_blocks_selected(header, part, counts.subarray(first * across, last * across), yCoordinates!.subarray(first * across, last * across), width, kinds!, selection!)
 			: selection
 			? decode_exr_zip_f32_blocks_selected(part, counts.subarray(first, last), rows.subarray(first, last), width, kinds!, selection)
 			: decode_exr_zip_f32_blocks_stats(part, counts.subarray(first, last), rows.subarray(first, last), width);

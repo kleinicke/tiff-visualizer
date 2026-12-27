@@ -16,13 +16,12 @@
  * transferred back so the caller can decode locally without refetching.
  */
 
-import './modules/worker-shims.js';
 import { scalarRange } from './modules/scalar-range.js';
 import { takeTiffExactSamples, tiffFormatTypeFor } from './modules/tiff-format-utils.js';
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import { planHdr } from './modules/hdr-plan.js';
-import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, decode_netcdf_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_czi_tile, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_channels, exr_zip_f32_plan, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, decode_netcdf_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_czi_tile, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_channels, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
 // few KB of bundle; the ~2.2 MB payload is fetched by `initJxlWasm` below only
 // for standalone JXL worker jobs. Embedded JXL takes the main-thread module
@@ -415,8 +414,9 @@ async function decodeTiffRegion(buffer: ArrayBuffer, options: Record<string, any
  */
 function hdrWorthParallel(buffer: ArrayBuffer): boolean {
 	const head = new TextDecoder('latin1').decode(new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 8192)));
-	const match = /^-Y (\d+) \+X (\d+)\s*$/m.exec(head);
-	if (!match) { return false; }
+	const match = /^-Y\s+(\d+)\s+\+X\s+(\d+)\s*$/m.exec(head);
+	// The pool's plan refuses XYZ colours; do not send the file to the page for that.
+	if (!match || /^FORMAT=\s*32-bit_rle_xyze/m.test(head)) { return false; }
 	const height = Number(match[1]), width = Number(match[2]);
 	return height >= MIN_PARALLEL_TIFF_STRIPS && width * height >= MIN_PARALLEL_TIFF_PIXELS;
 }
@@ -489,14 +489,12 @@ async function decodeExr(buffer: ArrayBuffer, options: Record<string, any> = {})
 }
 
 function planExrZip(buffer: ArrayBuffer, options: Record<string, any> = {}) {
-	if (!tiffWasmReady || typeof exr_zip_f32_plan !== 'function') {
+	if (!tiffWasmReady || typeof exr_zip_f32_plan_channels !== 'function') {
 		throw new DecoderUnavailableError('EXR ZIP planner is not initialized');
 	}
 	const started = performance.now();
 	const group = exrChannelGroup(options);
-	const plan = typeof exr_zip_f32_plan_channels === 'function'
-		? exr_zip_f32_plan_channels(new Uint8Array(buffer), group, exrChannelLabel(options))
-		: group === 0 && !exrChannelLabel(options) ? exr_zip_f32_plan(new Uint8Array(buffer)) : null;
+	const plan = exr_zip_f32_plan_channels(new Uint8Array(buffer), group, exrChannelLabel(options));
 	if (!plan) {
 		return { supported: false, source: buffer };
 	}
@@ -515,14 +513,12 @@ function planExrZip(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 		yCoordinates: plan.y_coordinates,
 		allTagsJson: plan.all_tags_json,
 		metadata: parseExrChannelMetadata(plan.metadata_json),
-		// Empty when `offsets` locates every block in `source` instead.
 		offsets: plan.offsets,
-		compressed: plan.take_compressed(),
-		// 3 (ZIP16) or another scanline codec the workers decode with the
-		// file's headers (PIZ, RLE, ZIP1, PXR24, B44).
-		compression: plan.compression ?? 3,
-		linesPerBlock: plan.lines_per_block ?? 16,
-		header: typeof plan.take_header === 'function' ? plan.take_header() : new Uint8Array(0),
+		compression: plan.compression,
+		linesPerBlock: plan.lines_per_block,
+		blocksAcross: plan.blocks_across,
+		// Empty for ZIP16 scanlines, which decode without it.
+		header: plan.take_header(),
 		planMs: performance.now() - started,
 	};
 }

@@ -68,6 +68,7 @@ import { largeTiffSource, smallTiffSource, selectFile } from './modules/selected
 import { DecodeWorkerClient } from './modules/decode-worker-client.js';
 import { FastRawWorkerClient } from './modules/fast-raw-worker-client.js';
 import { arrayDecodeOptions, VolumeLayers, type VolumeProcessor } from './modules/volume-layers.js';
+import { arrayFacts } from './modules/array-facts.js';
 import {
 	LayerCompositorWorkerClient,
 	layerDisplayScale,
@@ -4818,6 +4819,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		let tags: TagEntry[] = [];
 		let data: ArrayLike<number> | null = null;
 		let width = 0, height = 0, channels = 1;
+		let ownStats: MetadataInfo['stats'] = null;
 
 		if (tiffProcessor.rawTiffData) {
 			const ifd = tiffProcessor.rawTiffData.ifd;
@@ -4860,12 +4862,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const r = exrProcessor.rawExrData;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = 'EXR';
-			fileFields = {
-				'Dimensions': `${width} x ${height}`,
-				'Channels': String(r.impliedAlpha ? 4 : channels),
-				'Channel Names': (r.channelNames || []).join(', ') || 'n/a',
-				'Precision': r.type === 1016 ? 'half (float16)' : 'float32'
-			};
+			fileFields = exrProcessor.metadataFields();
 			tags = exrProcessor._lastAllTags || [];
 			data = r.data;
 		} else if (layeredPreviewProcessor._lastRaw) {
@@ -4895,20 +4892,20 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const r = npyProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = currentLoadFormat === 'NIfTI' ? 'NIfTI' : 'NPY/NPZ';
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Dtype': r.dtype || 'n/a' };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Dtype': r.dtype || 'n/a', ...arrayFacts(npyProcessor.metadata) };
 			data = r.data;
 		} else if (pfmProcessor._lastRaw) {
 			const r = pfmProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = 'PFM';
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), ...pfmProcessor.metadataFields() };
 			data = r.data;
 		} else if (scientificProcessors.some(processor => !!processor._lastRaw)) {
 			const processor = scientificProcessors.find(candidate => !!candidate._lastRaw)!;
 			const r = processor._lastRaw!;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = processor.config.formatLabel;
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), ...processor.metadataFields() };
 			for (const [key, value] of Object.entries(processor.metadata)) {
 				if (value === undefined || value === null || typeof value === 'object') { continue; }
 				fileFields[key.replace(/([a-z])([A-Z])/g, '$1 $2')] = String(value);
@@ -4921,14 +4918,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const r = hdrProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 3;
 			formatLabel = 'HDR (Radiance)';
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), ...hdrProcessor.metadataFields() };
 			tags = hdrProcessor._lastAllTags || [];
-			data = r.data;
+			ownStats = hdrProcessor.extendedStats();
 		} else if (ppmProcessor._lastRaw) {
 			const r = ppmProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = r.format || 'PPM/PGM/PBM';
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Max Value': String(r.maxval) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Max Value': String(r.maxval), ...ppmProcessor.metadataFields() };
 			data = r.data;
 		} else if (pngProcessor._lastRaw || pngProcessor._lazyNativeReadback) {
 			const r = pngProcessor.rawForMetadata;
@@ -4942,7 +4939,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			return null;
 		}
 
-		let stats: MetadataInfo['stats'] = null;
+		let stats: MetadataInfo['stats'] = ownStats;
 		if (data && width && height) {
 			try {
 				stats = ImageStatsCalculator.calculateExtendedStats(data, width, height, channels || 1);
@@ -6979,7 +6976,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** The array processor showing the current image as a scene, if one is. */
 	function arrayScene(processor?: any): any {
-		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' ? npyProcessor : null;
+		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' || currentLoadFormat === 'NIfTI' ? npyProcessor : null;
 		return current?.isScene && (!processor || processor === current) ? current : null;
 	}
 

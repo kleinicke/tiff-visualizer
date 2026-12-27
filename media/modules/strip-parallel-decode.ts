@@ -551,7 +551,9 @@ export interface ExrZipBlockPlan {
 	compression?: number;
 	/** Scanlines per block; 16 (ZIP16) when absent. */
 	linesPerBlock?: number;
-	/** The file's headers, which workers need to decode any codec but ZIP16. */
+	/** Blocks side by side: the tiles in a row of tiles, 1 when absent. */
+	blocksAcross?: number;
+	/** The shown part's header; without one the blocks are ZIP16 scanlines. */
 	header?: Uint8Array;
 }
 
@@ -1055,7 +1057,7 @@ export function previewResult(header: any, data: Float32Array | Uint8Array | Uin
 	return result;
 }
 
-/** Decode independently compressed EXR ZIP16 blocks across the shared pool. */
+/** Decode independently compressed EXR blocks across the shared pool. */
 export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 	data: Float32Array;
 	min: number;
@@ -1064,12 +1066,25 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 	durationMs: number;
 	channels: number;
 } | null> {
-	const { width, height, dataY, counts, yCoordinates } = plan;
-	// ZIP16 blocks are inflated by our own Rust code; other codecs by the exr
-	// crate's block decoder, which needs the file's headers in every job.
-	const zip16 = (plan.compression ?? 3) === 3;
+	const { width, height, dataY } = plan;
+	// ZIP16 scanline blocks need nothing but their bytes; every other block
+	// needs the part's header in its job.
+	const zip16 = !plan.header?.length;
+	if (zip16 && (plan.compression ?? 3) !== 3) { return null; }
 	const lines = plan.linesPerBlock ?? 16;
-	if (!zip16 && !plan.header?.length) { return null; }
+	// A row of tiles covers whole rows of the image, so it is handed out as one
+	// block here; `chunkCounts` still has each tile's size.
+	const across = plan.blocksAcross ?? 1;
+	const chunkCounts = plan.counts;
+	if (chunkCounts.length % across !== 0 || chunkCounts.length !== plan.yCoordinates.length) { return null; }
+	const counts = across === 1 ? chunkCounts : new Uint32Array(chunkCounts.length / across);
+	const yCoordinates = across === 1 ? plan.yCoordinates : new Int32Array(counts.length);
+	if (across > 1) {
+		for (let index = 0; index < counts.length; index++) {
+			yCoordinates[index] = plan.yCoordinates[index * across];
+			for (let tile = 0; tile < across; tile++) { counts[index] += chunkCounts[index * across + tile]; }
+		}
+	}
 	let compressed = plan.compressed;
 	const fileOffsets = plan.offsets?.length ? plan.offsets : null;
 	const kinds = plan.channelKinds ?? Uint32Array.of(2);
@@ -1081,7 +1096,8 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 	const rowBytes = Array.from(kinds).reduce((sum, kind) => sum + (kind === 1 ? 2 : 4), 0) * width;
 	const outChannels = selection ? selection.length : 1;
 	// Work follows the stored samples: every channel of every pixel is inflated.
-	if (counts.length < MIN_PARALLEL_TIFF_STRIPS || counts.length !== yCoordinates.length
+	// A few tall blocks (DWAB holds 256 rows) are worth splitting as well.
+	if (counts.length < 2 || counts.length * lines < MIN_PARALLEL_TIFF_STRIPS * 16
 		|| width * height * (plan.channelKinds?.length ?? 1) < MIN_PARALLEL_TIFF_PIXELS) { return null; }
 	if (!await pool.ensure() || pool.size < 2) { return null; }
 
@@ -1096,9 +1112,9 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 		totalCompressed += counts[index];
 	}
 	if (fileOffsets) {
-		if (fileOffsets.length !== counts.length) { return null; }
-		for (let index = 0; index < counts.length; index++) {
-			if (fileOffsets[index] + counts[index] > compressed.byteLength) { return null; }
+		if (fileOffsets.length !== chunkCounts.length) { return null; }
+		for (let index = 0; index < chunkCounts.length; index++) {
+			if (fileOffsets[index] + chunkCounts[index] > compressed.byteLength) { return null; }
 		}
 	} else if (totalCompressed !== compressed.byteLength) { return null; }
 
@@ -1133,17 +1149,18 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 			// Gather this job's blocks out of the file, skipping the block
 			// headers between them, into the same layout as a joined plan.
 			blob = new Uint8Array(blobEnd - blobStart);
-			for (let index = job.first; index <= last; index++) {
+			for (let index = job.first * across, at = 0; index < job.last * across; index++) {
 				const start = fileOffsets[index];
-				blob.set(compressed.subarray(start, start + counts[index]), offsets[index] - blobStart);
+				blob.set(compressed.subarray(start, start + chunkCounts[index]), at);
+				at += chunkCounts[index];
 			}
 		} else {
 			blob = compressed.slice(blobStart, blobEnd);
 		}
-		const jobCounts = counts.slice(job.first, job.last);
+		const jobCounts = chunkCounts.slice(job.first * across, job.last * across);
 		const jobRows = rows.slice(job.first, job.last);
 		const header = zip16 ? undefined : plan.header!.slice();
-		const jobY = zip16 ? undefined : yCoordinates.slice(job.first, job.last);
+		const jobY = zip16 ? undefined : plan.yCoordinates.slice(job.first * across, job.last * across);
 		return pool.run({
 			kind: 'exr-zip',
 			blob: blob.buffer,

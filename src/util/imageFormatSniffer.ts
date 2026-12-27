@@ -98,7 +98,7 @@ export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null 
 	if (ascii(bytes, 0, 10) === '#?RADIANCE' || ascii(bytes, 0, 6) === '#?RGBE') {
 		return detected('hdr', 'hdr', 'Radiance HDR');
 	}
-	if ((ascii(bytes, 0, 2) === 'PF' || ascii(bytes, 0, 2) === 'Pf') && /\s/.test(ascii(bytes, 2, 1))) {
+	if (/^P(?:[FH]4?|[fh])\s/.test(ascii(bytes, 0, 4))) {
 		return detected('pfm', 'pfm', 'PFM');
 	}
 	if (bytes[0] === 0x50 && bytes[1] >= 0x31 && bytes[1] <= 0x37 && /\s/.test(ascii(bytes, 2, 1))) {
@@ -213,8 +213,8 @@ export async function probeRemoteImage(url: string, signal?: AbortSignal): Promi
 
 const FORMAT_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
 	tiff: ['tif', 'tiff', 'tf2', 'tf8', 'btf', 'geotiff'], png: ['png', 'apng'], jpg: ['jpg', 'jpeg'],
-	exr: ['exr'], npy: ['npy'], npz: ['npz'], hdr: ['hdr'], pfm: ['pfm'],
-	ppm: ['ppm'], pgm: ['pgm'], pbm: ['pbm'], pam: ['pam'], bmp: ['bmp', 'dib'], ico: ['ico', 'cur'],
+	exr: ['exr'], npy: ['npy'], npz: ['npz'], hdr: ['hdr'], pfm: ['pfm', 'phm', 'pf4'],
+	ppm: ['ppm', 'pnm'], pgm: ['pgm', 'pnm'], pbm: ['pbm', 'pnm'], pam: ['pam', 'pnm'], bmp: ['bmp', 'dib'], ico: ['ico', 'cur'],
 	webp: ['webp'], avif: ['avif'], heic: ['heic', 'heif', 'hif'], jxl: ['jxl'], jxr: ['jxr', 'wdp', 'hdp'],
 	nii: ['nii'], nc4: ['nc', 'nc4', 'cdf'],
 	jp2: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc', 'jph', 'jhc'], fits: ['fits', 'fit', 'fts', 'fz', 'ftz', 'fits.gz', 'fit.gz', 'fts.gz'],

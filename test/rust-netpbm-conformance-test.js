@@ -191,7 +191,9 @@ async function main() {
 		});
 		assertExpectedData(kase, rustData);
 		if (ImageStatsCalculator) {
-			assertDecoderStats(rust, rustData, rust.width, rust.height, rust.channels, kase.id, ImageStatsCalculator);
+			// The missing rows of a cut file hold zeros that are not measured.
+			const rows = JSON.parse(rust.metadata_json).incomplete?.present ?? rust.height;
+			assertDecoderStats(rust, rustData.subarray(0, rust.width * rows * rust.channels), rust.width, rows, rust.channels, kase.id, ImageStatsCalculator);
 		}
 
 		console.log(`✅ ${rust.format_label} ${kase.id} -> ${rust.width}x${rust.height} ch=${rust.channels} maxval=${rust.type_max}`);
