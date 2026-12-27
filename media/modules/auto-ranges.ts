@@ -10,12 +10,26 @@ export interface AutoRange {
 }
 
 export const FULL_RANGE: AutoRange = { label: 'Full range' };
+/** The range of the plane before, which `keepPlaneRange` draws this one with. */
+export const KEPT_RANGE = 'Kept range';
+/** The shown plane's own range, for the planes after it as well. */
+export const FIT_PLANE: AutoRange = { label: 'Fit this plane' };
+
+/**
+ * The ranges to offer for the shown image; `shown` is what the viewer reported
+ * it is drawn with.
+ */
+export function offeredRanges(metadata: Record<string, any> | null | undefined, shown?: { min?: number; max?: number; label?: string } | null): AutoRange[] {
+	const ranges = autoRanges(metadata);
+	return shown?.label === KEPT_RANGE && shown.min !== undefined && shown.max !== undefined
+		? [{ label: KEPT_RANGE, range: { min: shown.min, max: shown.max } }, FIT_PLANE, ...ranges] : ranges;
+}
 
 /**
  * The ranges Auto mode can use for this image, the default first; empty when
  * only the minimum and maximum apply. `metadata` is what the decoder reports:
- * a CZI has the range last set in ZEN, a DICOM lists the windows stored in the file, and the viewer adds the zscale
- * range of a FITS image (zscale.ts).
+ * a CZI has the range last set in ZEN, a DICOM lists the windows stored in the file, a TIFF from ImageJ has the range
+ * it was saved with, and the viewer adds the zscale range of a FITS image (zscale.ts).
  */
 export function autoRanges(metadata: Record<string, any> | null | undefined): AutoRange[] {
 	if (metadata?.format === 'FITS' && metadata.zscale) {
@@ -23,6 +37,9 @@ export function autoRanges(metadata: Record<string, any> | null | undefined): Au
 	}
 	if (metadata?.format === 'CZI' && metadata.savedRange?.max > metadata.savedRange?.min) {
 		return [FULL_RANGE, { label: 'Saved in ZEN', range: metadata.savedRange }];
+	}
+	if (metadata?.imageJRange) {
+		return [{ label: 'Saved in ImageJ', range: metadata.imageJRange }, FULL_RANGE];
 	}
 	if (metadata?.format !== 'DICOM' || !Array.isArray(metadata.windows)) { return []; }
 	const ranges: AutoRange[] = [];

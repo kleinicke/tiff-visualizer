@@ -1,3 +1,4 @@
+import type { ColorSwitch } from './light-view.js';
 import type { DeferredRenderOptions } from './types';
 import type { MeasurementSource } from './measure/types';
 import type { HistogramOptions, HistogramSnapshot } from './histogram-types';
@@ -135,6 +136,8 @@ export interface ActiveImageProcessor {
   /** Picks one of the ranges the file suggests for Auto mode (auto-ranges.ts). */
   setAutoRange?: (label: string) => void;
   renderWithSettings(options: DeferredRenderOptions): ImageData | null | Promise<ImageData | null>;
+  /** A switch of light-view.ts that this picture offers. */
+  colorSwitch?: ColorSwitch | null;
 }
 
 /**

@@ -135,6 +135,27 @@ export function setWebGLLateFailureHandler(handler: (() => void) | null): void {
 	lateFailureHandler = handler;
 }
 
+let contextLostHandler: ((canvas: HTMLCanvasElement) => void) | null = null;
+/** Called when the browser or the GPU took away a canvas's WebGL context. */
+export function setWebGLContextLostHandler(handler: ((canvas: HTMLCanvasElement) => void) | null): void {
+	contextLostHandler = handler;
+}
+
+/** Whether a canvas drawn here lost its context, and with it its pixels. */
+export function canvasContextLost(canvas: HTMLCanvasElement | null | undefined): boolean {
+	return !!canvas && !!renderersByCanvas.get(canvas)?.gl?.isContextLost();
+}
+
+/** Free the GPU memory of a canvas drawn here. It can only be replaced then. */
+export function releaseCanvasContext(canvas: HTMLCanvasElement | null | undefined): void {
+	const gl = canvas && renderersByCanvas.get(canvas)?.gl;
+	if (gl && !gl.isContextLost()) { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
+}
+
+let webGLGivenUp = false;
+/** Draw every later image of this page on the CPU. */
+export function giveUpWebGL(): void { webGLGivenUp = true; }
+
 /**
  * Small WebGL2 renderer for the hot scientific-image paths:
  * scalar/float RGB/uint16 data rendered directly to the visible canvas.
@@ -231,7 +252,7 @@ export class WebGL2FloatRenderer {
 	canRender(params: CanRenderParams): boolean {
 		if (params.settings?.gpuAcceleration === false) { return false; }
 		if (softwareRasterizer && !softwareWebGLAllowed()) { return false; }
-		if (this.failed) { return false; }
+		if (this.failed || webGLGivenUp) { return false; }
 		if (!ArrayBuffer.isView(params.data)) { return false; }
 		// A buffer shorter than the image cannot be uploaded; trying would fail
 		// and switch this texture path off for every later image too.
@@ -408,6 +429,7 @@ export class WebGL2FloatRenderer {
 			return false;
 		}
 
+		canvas.addEventListener('webglcontextlost', () => contextLostHandler?.(canvas), { once: true });
 		if (softwareRasterizer === null) {
 			softwareRasterizer = isSoftwareRasterizer(gl);
 			if (softwareRasterizer && !softwareWebGLAllowed()) {

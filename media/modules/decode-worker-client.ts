@@ -74,6 +74,16 @@ async function fetchFirstArrayBuffer(urls: string[]): Promise<ArrayBuffer | null
 	return null;
 }
 
+/**
+ * The bootstrap's globals live as long as the page. Keeping the claimed
+ * promises there kept the whole file in memory beside the decoded samples.
+ * Other modules only ask whether there were such promises.
+ */
+function dropClaimedSource(warmup: { speculativeDecodePromise?: Promise<any>; imageBufferPromise?: Promise<ArrayBuffer> }): void {
+	if (warmup.speculativeDecodePromise) { warmup.speculativeDecodePromise = Promise.resolve(null); }
+	if (warmup.imageBufferPromise) { warmup.imageBufferPromise = Promise.resolve(new ArrayBuffer(0)); }
+}
+
 export class DecodeWorkerClient {
 	_workerBundleName: string;
 	_needsWasm: boolean;
@@ -554,6 +564,7 @@ export class DecodeWorkerClient {
 			speculativeDecodePromise?: Promise<any>;
 			speculativeDecodeMetrics?: { durationMs?: number; fileBytes?: number };
 			speculativeDecodeClaimed?: boolean;
+			imageBufferPromise?: Promise<ArrayBuffer>;
 			imageBufferClaimed?: boolean;
 			releaseImageStream?: () => void;
 		} | undefined;
@@ -571,7 +582,9 @@ export class DecodeWorkerClient {
 		warmup.imageBufferClaimed = true;
 		let response: any;
 		try {
-			response = await warmup.speculativeDecodePromise;
+			const decode = warmup.speculativeDecodePromise;
+			dropClaimedSource(warmup);
+			response = await decode;
 		} catch {
 			// Bootstrap work is optional. Let the caller claim the prefetched source
 			// bytes or use its ordinary fetch/decode fallback.
@@ -613,7 +626,9 @@ export class DecodeWorkerClient {
 			warmup.imageBufferClaimed = true;
 			try {
 				const waitStart = performance.now();
-				const buffer = await warmup.imageBufferPromise;
+				const source = warmup.imageBufferPromise;
+				dropClaimedSource(warmup);
+				const buffer = await source;
 				if (signal?.aborted) { throw new DOMException('The operation was aborted.', 'AbortError'); }
 				const waitDuration = performance.now() - waitStart;
 				const responseDuration = Number(warmup.sourceReadMetrics?.responseMs || 0);

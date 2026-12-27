@@ -149,6 +149,6 @@ export class RangeHintOverlay {
 		const raster = image?.raster;
 		if (!image || !raster?.width || !raster.height) { return null; }
 		const isFloat = image.display?.isFloat ?? raster.isFloat;
-		return suggestRange({ ...raster, isFloat, nodataValue: image.nodataValue, storedChannels: image.storedChannels }, image.typeMin ?? 0, settings);
+		return suggestRange({ ...raster, typeMax: image.display?.gammaMax ?? raster.typeMax, isFloat, nodataValue: image.nodataValue, storedChannels: image.storedChannels }, image.typeMin ?? 0, settings);
 	}
 }

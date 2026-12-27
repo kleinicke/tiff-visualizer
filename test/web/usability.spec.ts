@@ -60,7 +60,7 @@ test('Escape closes the More menu and returns focus to its button', async ({ pag
   await page.keyboard.press('Enter');
   await expect(page.locator('#web-more-menu')).toBeVisible();
   await page.keyboard.press('Tab');
-  await expect(page.locator('#web-more-menu button').first()).toBeFocused();
+  await expect(page.locator('#web-more-menu button:visible').first()).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.locator('#web-more-menu')).toBeHidden();
   await expect(more).toHaveAttribute('aria-expanded', 'false');
@@ -96,24 +96,36 @@ test('typing a display range selects Manual and applies it', async ({ page }) =>
   await expect(status).not.toContainText('Auto-Norm');
 });
 
-test('a mistyped colormap name is refused and a valid one is applied', async ({ page }) => {
+test('colormaps are chosen from a list, and none removes the colormap', async ({ page }) => {
   await open(page, SCALAR);
   await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
-  const answers = ['virdis', ' Viridis '];
   const prompts: string[] = [];
-  page.on('dialog', dialog => { prompts.push(dialog.message()); void dialog.accept(answers.shift()); });
+  page.on('dialog', dialog => { prompts.push(dialog.message()); void dialog.dismiss(); });
   const applyItem = async () => {
     await canvas(page).click({ button: 'right' });
     return page.getByRole('menuitem', { name: /^Apply Colormap…/ });
   };
   await (await applyItem()).click();
-  await expect(page.locator('.web-toast-region')).toContainText('"virdis" is not a colormap');
-  expect(prompts[0]).toContain('hot');
-  expect(prompts[0]).toContain('none');
-  await expect(await applyItem()).toHaveText('Apply Colormap…');
+  const list = page.getByRole('combobox', { name: 'Colormap', exact: true });
+  await expect(list.locator('option')).toContainText(['Viridis', 'Hot', 'Labels', 'None (remove the colormap)']);
+  await expect(list).toHaveValue('viridis');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(await applyItem()).toHaveText('Apply Colormap… (viridis)');
   await page.keyboard.press('Escape');
   await (await applyItem()).click();
-  await expect(await applyItem()).toHaveText('Apply Colormap… (viridis)');
+  await page.getByRole('combobox', { name: 'Colormap', exact: true }).selectOption('none');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(await applyItem()).toHaveText('Apply Colormap…');
+  await page.keyboard.press('Escape');
+
+  // Decoding a colour-mapped image back to values asks everything in one form.
+  await page.evaluate(() => (window as any).acquireVsCodeApi().postMessage({ type: 'executeCommand', command: 'tiffVisualizer.convertColormapToFloat' }));
+  await expect(page.locator('#web-control-title')).toHaveText('Decode colormap to values');
+  await page.getByLabel('Value at the start of the colormap').fill('5');
+  await page.getByLabel('Value at the end of the colormap').fill('2');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.locator('.web-toast-region')).toContainText('must be greater');
+  expect(prompts, 'no browser prompt is used').toEqual([]);
 });
 
 /** WCAG contrast of an element's text against the first opaque background behind it. */
@@ -179,14 +191,20 @@ test('the scale bar and wheel zoom can be switched without a command palette', a
   await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
   const zoom = page.locator('#web-status-zoom');
   const box = (await canvas(page).boundingBox())!;
+  // Scrolling zooms on the website until it is turned off under More. The
+  // menu scrolls on a short window, so its last entries stay reachable.
+  const toggleWheelZoom = async (name: string) => {
+    await page.getByRole('button', { name: 'More', exact: true }).click();
+    const toggle = page.getByRole('button', { name, exact: true });
+    await toggle.scrollIntoViewIfNeeded();
+    await toggle.click();
+  };
+  await toggleWheelZoom('✓ Scroll to zoom');
+  await expect(page.locator('.web-toast-region')).toContainText('Scroll to zoom off');
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.wheel(0, -200);
   await expect(zoom).toHaveText('Whole Image');
-  // The menu scrolls on a short window, so its last entries stay reachable.
-  await page.getByRole('button', { name: 'More', exact: true }).click();
-  const toggle = page.getByRole('button', { name: 'Scroll to zoom', exact: true });
-  await toggle.scrollIntoViewIfNeeded();
-  await toggle.click();
+  await toggleWheelZoom('Scroll to zoom');
   await expect(page.locator('.web-toast-region')).toContainText('Scroll to zoom on');
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.wheel(0, -200);
@@ -237,6 +255,7 @@ for (const [name, width, height] of [['wide', 1280, 720], ['tablet', 700, 600], 
 
     await canvas(page).click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Show Histogram', exact: true }).click();
+    await expect(page.locator('.histogram-overlay')).toBeVisible();
     const histogram = (await page.locator('.histogram-overlay').boundingBox())!;
     expect(histogram.y + histogram.height).toBeLessThanOrEqual(bar.y);
     expect(await uncovered()).toEqual([true, true]);
@@ -309,7 +328,8 @@ test('an export is named after the image it came from', async ({ page }) => {
   await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'More', exact: true }).click();
-  await page.getByRole('button', { name: 'Export current view', exact: true }).click();
+  await page.getByRole('button', { name: 'Export current view…', exact: true }).click();
+  await page.locator('#web-control-popover').getByRole('button', { name: 'Export' }).click();
   expect((await download).suggestedFilename()).toBe('codec_ref_u16-export.png');
 });
 
@@ -494,7 +514,7 @@ test('arrow keys walk the Measure sections and the More menu', async ({ page }) 
   const more = page.getByRole('button', { name: 'More', exact: true });
   await more.focus();
   await page.keyboard.press('Enter');
-  const entries = page.locator('#web-more-menu > :not([hidden])');
+  const entries = page.locator('#web-more-menu > :is(button, a):visible');
   await page.keyboard.press('ArrowDown');
   await expect(entries.first()).toBeFocused();
   await page.keyboard.press('ArrowUp');
@@ -545,7 +565,9 @@ test('menu entries name what they do next', async ({ page }) => {
   const entries = async () => {
     await page.locator('#web-status-options').click();
     await expect(page.getByRole('menu')).toBeVisible();
-    const names = await page.getByRole('menuitem').allTextContents();
+    // The shortcut beside an entry is not part of its name.
+    const names = await page.getByRole('menuitem').evaluateAll(items => items.map(item =>
+      Array.from(item.childNodes).filter(node => !(node instanceof HTMLElement && node.tagName === 'KBD')).map(node => node.textContent).join('')));
     await page.keyboard.press('Escape');
     await expect(page.getByRole('menu')).toHaveCount(0);
     return names;
@@ -574,8 +596,10 @@ test('menu entries name what they do next', async ({ page }) => {
 
   // Modes show or hide nothing; a check mark says they are on.
   const more = page.getByRole('button', { name: 'More', exact: true });
-  for (const mode of ['Scroll to zoom', 'Light theme']) {
-    for (const [before, after] of [[mode, `✓ ${mode}`], [`✓ ${mode}`, mode]]) {
+  // Scroll to zoom starts on, the light theme off.
+  for (const [mode, on] of [['Scroll to zoom', true], ['Light theme', false]] as const) {
+    const steps = [[mode, `✓ ${mode}`], [`✓ ${mode}`, mode]];
+    for (const [before, after] of on ? steps.reverse() : steps) {
       await more.click();
       await page.getByRole('button', { name: before, exact: true }).click();
       await more.click();

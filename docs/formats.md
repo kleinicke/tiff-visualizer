@@ -14,6 +14,7 @@
 | MATLAB (`.mat`) | Yes | Yes | No | Yes | Every numeric variable, also float64 and integers up to 64 bit; see [MATLAB files](#matlab) |
 | NRRD / MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.nrrd`, `.mha`, `.mrc`, `.mrcs`, `.ccp4`; see [volumes](#nrrd-metaimage-and-mrc) |
 | Raw data without a header (`.raw`, or any file) | Yes | Yes | Yes | Yes | Also float64 and integers up to 64 bit; you enter the size, see [raw data](#raw-data) |
+| Zarr / OME-Zarr (folders) | Yes | Yes | Yes | Yes | Versions 2 and 3, also float64 and integers up to 64 bit; opened with a command, see [Zarr folders](#zarr-folders) |
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed and lossless frames, T/P/Z/C plane selection |
@@ -31,8 +32,8 @@
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 safetensors ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
-jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
+`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 safetensors ppm pgm pbm pnm pam hdr rgbe xyze tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
+jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif lof xlef xlcf xlif sdt ora
 kra krz psd pdd psdt psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
 `tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz xcf.gz` (up to 1 GiB unpacked) and
 `png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
@@ -136,12 +137,24 @@ be read. A notice and the Metadata panel say how much that is; the rest is NaN
 in float images and 0 in integer ones, and does not count for the display range.
 This needs the page directory, which some writers put at the end of the file.
 
+Pixels that a mask page declares to be outside the scene, as GDAL writes them
+for aerial images, are hidden: they have the no-value colour, read `nodata` and
+do not count in the automatic range, the histogram and measurements. **Show
+Masked Pixels** in the right-click menu shows them as they are stored, until the
+next file is opened. A picture of more than 300 million samples (100 megapixels in
+RGB) without smaller levels opens without its mask.
+
 Multi-page files are navigable with `[` and `]`. OME-TIFF adds semantic
 dimensions and multi-file datasets — see [datasets](./datasets.md).
 A plane that the file set does not hold is marked as not available, and the
 channel composite leaves it out and says so.
 ImageJ TIFF hyperstacks also expose separate channel (C), slice (Z), and time
 (T) controls when their declared dimensions match the stored pages.
+A TIFF from ImageJ opens with the display range it was saved with, for each
+channel of a composite. In the range menu it is called **Saved in ImageJ**, and
+**Full range** beside it uses the minimum and maximum of the image. An 8-bit
+image has a saved range only when its contrast was changed in ImageJ. Minimum
+and maximum values that GDAL notes in a file are not used for display.
 
 Scientific TIFFs with multiple data bands show a **Band** selector alongside
 the page controls and automatic resolution readout. GDAL band names appear when available, and
@@ -331,6 +344,12 @@ separately loaded codec module, fetched only for such a file. HTJ2K on 32-bit
 or subsampled channels, and ZSTD or HTJ2K on deep data, are reported by name
 but cannot be decoded yet.
 
+A colour picture whose header names other primaries than those of the screen,
+such as ACES, opens with its stored numbers as they are. **Convert Colors to
+sRGB** in the right-click menu shows it in the colours it was made with. Only
+the picture changes, not the values. The choice stays for the files opened next,
+in VS Code until it is closed, and leaves tabs that are already open as they are.
+
 A file that is cut off, damaged in places or still being written shows the
 blocks that are there. The missing ones are NaN, do not count for the range,
 and a message says how many rows or tiles could be read. Integer channels, such
@@ -406,7 +425,8 @@ says so (or, in MetaImage, when there are three or four unsigned 8- or 16-bit
 ones) and otherwise get a **Component** control.
 
 - **NRRD** (`.nrrd`): VS Code and JetBrains IDEs leave this type to the 3D viewer;
-  open it here through the Explorer's **Visualizer** menu, or in the browser viewer. Raw, gzip and text encoding, either byte order. Positions
+  open it here through the Explorer's **Visualizer** menu, with **Open in Scientific Image Visualizer**
+  in the project view of a JetBrains IDE, or in the browser viewer. Raw, gzip and text encoding, either byte order. Positions
   are shown as right, anterior, superior; patient spaces without a unit are in
   millimetres. bzip2 encoding is not supported.
 - **MetaImage** (`.mha`): raw, zlib-compressed and text samples, either byte order.
@@ -435,6 +455,9 @@ the same layout.
 - **VS Code:** run **Open Raw Data File…**, or choose **Visualizer → Open as Raw Data**
   on a `.raw`, `.bin`, `.dat` or `.img` file in the Explorer. VS Code itself does not
   open `.raw` files in this viewer by default, because many are something else.
+- **JetBrains IDEs:** right-click such a file in the project view and choose
+  **Open in Scientific Image Visualizer**. For files with other endings, find the same
+  action with **Find Action**.
 - **Browser version:** open or drop the `.raw` file. Any other file the viewer does not
   recognise offers **Open as raw data…** below its message.
 
@@ -525,7 +548,28 @@ files are HDF5, where MATLAB exchanges rows and columns, and open that way with 
 files from before MATLAB 5 (1996) are not supported.
 
 VS Code leaves `.mat` to other tools, such as Unity's materials: open these files through
-the Explorer's **Visualizer** menu, or in the browser version.
+the Explorer's **Visualizer** menu, or in the browser version. JetBrains IDEs open them, and
+`.pt` and `.pth` files, with **Open in Scientific Image Visualizer** in the project view.
+
+### Zarr folders
+
+A Zarr dataset is usually a folder with many small files. Run **Open Folder as
+Zarr Dataset** from the command palette, or right-click a `.zarr` folder in
+the Explorer and choose **Open as Zarr Dataset**. On the website, choose
+**More → Open Zarr folder…** or drop the folder on the page. In a JetBrains IDE,
+right-click the folder in the project view and choose
+**Open in Scientific Image Visualizer**.
+
+Versions 2 and 3 open, with sharding and consolidated metadata, compressed with
+zlib, gzip, Zstandard, LZ4 or Blosc. A folder with several arrays lists them;
+extra dimensions get plane controls. OME-Zarr (versions 0.1 to 0.5) names the
+axes and channels and sets the pixel size for the scale bar and measurements.
+Outside OME-Zarr, `scale_factor`, `add_offset` and `_FillValue` are applied as
+xarray does.
+
+Only the chunks on screen are read. Planes above 50 million samples open on a
+reduced overview and load the stored values as you zoom. Damaged chunks stay
+empty and are named in a warning.
 
 ### FITS, DICOM, NetCDF, CZI, ND2, LIF and SDT
 
@@ -558,6 +602,11 @@ exactly carry no second copy.
   Images open on the zscale range known from DS9 and IRAF, so a few bright stars
   do not turn the sky black. Click the range in the status bar to choose the full
   range or set your own.
+  Three planes that are red, green and blue, as Siril, PixInsight and ASTAP
+  store them, open as one color picture. **Color** in the plane control, or
+  `[` and `]`, switches between RGB, Red, Green and Blue and back. Planes count as
+  colors when the third axis is named RGB, or has no name, value, step or unit;
+  three separate exposures stored without any of these open in color as well.
   For raw images from colour cameras, the debayer panel starts with the
   pattern in the header (`BAYERPAT`, `XBAYROFF`, `YBAYROFF`, `ROWORDER`).
 - **DICOM** — series, slices, frames, echoes and time points. Use
@@ -621,9 +670,11 @@ exactly carry no second copy.
   attributes are listed in the Metadata panel. From 32 MB on, only the plane
   on screen is read, so files larger than memory open. Maps whose rows are stored
   from south to north are turned so that north is at the top, and the readout adds
-  the stored row. If you work with row numbers, turn off
+  the stored row. Maps stored on their side (longitude by latitude, or with time as
+  the last axis) are turned upright. If you work with row numbers, turn off
   `tiffVisualizer.netcdfNorthUp`, or **North Up** in the right-click menu of such
-  a map (**More > North up for NetCDF maps** on the website); JetBrains keeps the
+  a map (**More > North up for NetCDF maps** on the website), which shows rows and
+  columns as they are stored; JetBrains keeps the
   choice until the IDE is closed.
 - **NetCDF-4 and HDF5** (`.nc`, `.nc4`) — NetCDF-4 files are HDF5 underneath and
   are read by a pure-Rust HDF5 reader with contiguous, compact and chunked
@@ -652,7 +703,9 @@ exactly carry no second copy.
   decode. A frame that was never written stays selectable, is empty, and the
   controls say that it is missing. A run stopped early ends at its last stored
   step. A file that lost its index, for example because the acquisition
-  crashed, is searched for its frames.
+  crashed, is searched for its frames. **Regions and binary layers** that
+  NIS-Elements stored are offered in the ROIs tab of the
+  [Measure panel](./measure.md).
 
 - **LIF** — Leica microscopy. One file holds many image series of different
   shapes, selected with the `S` slider. Addressing is entirely stride-driven
@@ -766,6 +819,15 @@ image. An AVIF with 10 or 12 bits per sample keeps them, unless it has
 transparency, an animation, or HDR or wide-gamut colours: the browser rounds
 those to 8 bits, and the format label says so. The Metadata panel lists what these files say about
 themselves, such as Exif data, colour profile and coding.
+
+An HDR PNG, or an HDR AVIF of 10 or 12 bits, stores brightness on the PQ or HLG
+scale. **Interpret as Light (HDR)** in the right-click menu turns it into the
+light it stands for: 203 nits, the level of white paper, is shown as white,
+exposure brings back what is brighter, and the readout adds the pixel's
+brightness in nits. HLG is shown as on a display with a peak of 1000 nits. An
+AVIF also reads out its stored values while this is on. Ranges and colormaps
+keep working on the stored values. The choice stays for the files opened next, in
+VS Code until it is closed, and leaves tabs that are already open as they are.
 
 Icon and cursor files hold the same picture in several sizes. The largest opens,
 and the **Picture** control shows the others.

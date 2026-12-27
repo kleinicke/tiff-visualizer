@@ -1,4 +1,6 @@
 import { expandGlobPatternAsync as expandFilePattern, hasGlob, pathModuleFor, pathToUri, readDirPath, resolveWildcardDirsAsync, segmentToRegex, statPath } from '../util/globPaths';
+import { findZarrFolders } from '../../media/modules/zarr-folder';
+import { zarrFolder } from './zarrFolder';
 import { openSelectedDepth } from './pointCloud';
 import type { AutomationArguments, AutomationOperation } from '../../shared/viewer-protocol';
 import { COLORMAPS, DISPLAY_COLORMAPS } from '../../media/modules/colormap-choices';
@@ -7,7 +9,9 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { Utils } from 'vscode-uri';
 import { BinarySizeStatusBarEntry } from '../binarySizeStatusBarEntry';
+import { FIT_PLANE } from '../../media/modules/auto-ranges';
 import { sampleBounds } from './normalizationStatusBarEntry';
+import { focusViewerFirst } from '../ownedStatusBarEntry';
 import { formatRange } from '../../shared/number-format';
 import { SizeStatusBarEntry } from './sizeStatusBarEntry';
 import type { ImagePreview } from './imagePreview';
@@ -402,6 +406,7 @@ export function registerImagePreviewCommands(
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.setNormalizationRange', async () => {
 		logCommand('setNormalizationRange', 'start');
+		await focusViewerFirst();
 		const currentConfig = previewManager.getNormalizationConfig();
 		const activePreview = previewManager.activePreview;
 
@@ -477,7 +482,7 @@ export function registerImagePreviewCommands(
 		if (ranges.length > 0) {
 			options.splice(1, 1, ...ranges.map(({ label, range }) => ({
 				label: `${currentConfig.autoNormalize && label === rangeLabel ? '$(check)' : '$(square)'} Auto: ${label}`,
-				description: range ? formatRange(range.min, range.max) : 'From the image minimum to its maximum',
+				description: range ? formatRange(range.min, range.max) : label === FIT_PLANE.label ? 'Its own range, kept for the next planes' : 'From the image minimum to its maximum',
 				action: 'auto',
 				range: label,
 			})));
@@ -652,6 +657,7 @@ export function registerImagePreviewCommands(
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.setGamma', async () => {
 		logCommand('setGamma', 'start');
+		await focusViewerFirst();
 		const currentPreview = previewManager.activePreview;
 		if (!await offerGammaMode('setGamma')) {
 			return;
@@ -693,6 +699,7 @@ export function registerImagePreviewCommands(
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.setBrightness', async () => {
 		logCommand('setBrightness', 'start');
+		await focusViewerFirst();
 		if (!await offerGammaMode('setBrightness')) {
 			return;
 		}
@@ -1243,6 +1250,37 @@ export function registerImagePreviewCommands(
 		logCommand('openRawFile', preview ? 'success' : 'error', preview ? undefined : 'the viewer did not open');
 	}));
 
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.openZarrFolder', async (resource?: vscode.Uri) => {
+		logCommand('openZarrFolder', 'start');
+		let folder = resource;
+		if (folder) {
+			try {
+				// One of its metadata files stands for the folder.
+				if (((await vscode.workspace.fs.stat(folder)).type & vscode.FileType.Directory) === 0) { folder = Utils.dirname(folder); }
+			} catch { folder = undefined; }
+		}
+		folder ??= (await vscode.window.showOpenDialog({
+			canSelectFiles: false,
+			canSelectFolders: true,
+			canSelectMany: false,
+			openLabel: 'Open as Zarr Dataset',
+			title: 'Select a Zarr or OME-Zarr folder',
+		}))?.[0];
+		if (!folder) { logCommand('openZarrFolder', 'success', 'cancelled'); return; }
+		try {
+			const found = await findZarrFolders(zarrFolder(folder));
+			if (!found.length) { throw new Error('the folder holds no Zarr metadata (zarr.json, .zgroup or .zarray).'); }
+			const name = found.length === 1 ? found[0] : await vscode.window.showQuickPick(found, { placeHolder: 'Zarr dataset to open' });
+			if (name === undefined) { logCommand('openZarrFolder', 'success', 'cancelled'); return; }
+			const target = name ? vscode.Uri.joinPath(folder, name) : folder;
+			if (!await openPreviewForResource(target, 'zarr')) { throw new Error('the viewer did not open.'); }
+			logCommand('openZarrFolder', 'success');
+		} catch (error) {
+			vscode.window.showErrorMessage(`Could not open the Zarr dataset: ${error instanceof Error ? error.message : String(error)}`);
+			logCommand('openZarrFolder', 'error', String(error));
+		}
+	}));
+
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.openDicomFolder', async (resource?: vscode.Uri) => {
 		logCommand('openDicomFolder', 'start');
 		let folder = resource;
@@ -1460,6 +1498,7 @@ export function registerImagePreviewCommands(
 	};
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleScrollToZoom', () => toggleSetting('scrollToZoom', false)));
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleNetcdfNorthUp', () => toggleSetting('netcdfNorthUp', true)));
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleKeepPlaneRange', () => toggleSetting('keepPlaneRange', false)));
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleHistogram', () => {
 		logCommand('toggleHistogram', 'start');

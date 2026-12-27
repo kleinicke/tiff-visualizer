@@ -58,13 +58,14 @@ test('website runs the extension commands that only needed a host handler', asyn
   expect(copied).toContain('File: slice.dcm');
   expect(copied).toContain('Size: 8 × 8');
 
+  // On by default on the website; the choice is kept across reloads.
   await run(page, 'tiffVisualizer.toggleScrollToZoom');
-  await expect(toast).toContainText('Scroll to zoom on');
+  await expect(toast).toContainText('Scroll to zoom off');
   await page.reload();
   await page.locator('#web-file-input').setInputFiles(file);
   await expect(page.locator('body')).toHaveClass(/ready/);
   await run(page, 'tiffVisualizer.toggleScrollToZoom');
-  await expect(toast).toContainText('Scroll to zoom off');
+  await expect(toast).toContainText('Scroll to zoom on');
 
   await run(page, 'tiffVisualizer.setGamma');
   await expect(page.locator('#web-control-popover')).toBeVisible();

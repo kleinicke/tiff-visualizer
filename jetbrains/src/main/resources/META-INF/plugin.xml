@@ -8,8 +8,9 @@
   <depends optional="true" config-file="jcef.xml">com.intellij.modules.jcef</depends>
   <extensions defaultExtensionNs="com.intellij">
     <!-- generated file types -->
-    <fileType name="Scientific Image" implementationClass="de.kleinicke.visualizer.ScientificImageFileType" fieldName="INSTANCE" extensions="af;afdesign;afphoto;afpub;apng;btf;bw;ccp4;cdf;cur;czi;dcm;dib;dicom;exr;fit;fits;fts;ftz;fz;geotiff;hdp;hdr;heic;heif;hif;icb;j2c;j2k;jfif;jhc;jif;jls;jp2;jpc;jpe;jpf;jph;jps;jpx;jxl;jxr;kra;krz;lif;lof;lsm;mha;mpo;mrc;mrcs;nc;nc4;nd2;nii;npy;npz;ora;pam;pbm;pdd;pf4;pfm;pgm;phm;pnm;ppm;psb;psd;psdt;qptiff;rgb;rgba;safetensors;scn;sdt;sgi;stk;svs;tf2;tf8;tga;thm;vda;wdp;xcf;xlcf;xlef;xlif" patterns="*.dcm.gz;*.exr.gz;*.fit.gz;*.fits.gz;*.fts.gz;*.mrc.gz;*.nc.gz;*.nii.gz;*.npy.gz;*.pam.gz;*.pbm.gz;*.pfm.gz;*.pgm.gz;*.ppm.gz;*.tif.gz;*.tiff.gz;*.xcf.gz"/>
+    <fileType name="Scientific Image" implementationClass="de.kleinicke.visualizer.ScientificImageFileType" fieldName="INSTANCE" extensions="af;afdesign;afphoto;afpub;apng;btf;bw;ccp4;cdf;cur;czi;dcm;dib;dicom;exr;fit;fits;fts;ftz;fz;geotiff;hdp;hdr;heic;heif;hif;icb;j2c;j2k;jfif;jhc;jif;jls;jp2;jpc;jpe;jpf;jph;jps;jpx;jxl;jxr;kra;krz;lif;lof;lsm;mha;mpo;mrc;mrcs;nc;nc4;nd2;nii;npy;npz;ora;pam;pbm;pdd;pf4;pfm;pgm;phm;pnm;ppm;psb;psd;psdt;qptiff;rgb;rgba;rgbe;safetensors;scn;sdt;sgi;stk;svs;tf2;tf8;tga;thm;vda;wdp;xcf;xlcf;xlef;xlif;xyze" patterns="*.dcm.gz;*.exr.gz;*.fit.gz;*.fits.gz;*.fts.gz;*.mrc.gz;*.nc.gz;*.nii.gz;*.npy.gz;*.pam.gz;*.pbm.gz;*.pfm.gz;*.pgm.gz;*.ppm.gz;*.tif.gz;*.tiff.gz;*.xcf.gz"/>
     <!-- end generated file types -->
+    <editorTabTitleProvider implementation="de.kleinicke.visualizer.ZarrTabTitle"/>
     <fileEditorProvider implementation="de.kleinicke.visualizer.VisualizerEditorProvider"/>
     <statusBarWidgetFactory id="ScientificImage.zoom" implementation="de.kleinicke.visualizer.ImageStatusWidgetFactory$Zoom"/>
     <statusBarWidgetFactory id="ScientificImage.size" implementation="de.kleinicke.visualizer.ImageStatusWidgetFactory$Size" order="after ScientificImage.zoom"/>
@@ -18,4 +19,11 @@
     <statusBarWidgetFactory id="ScientificImage.exposure" implementation="de.kleinicke.visualizer.ImageStatusWidgetFactory$Exposure" order="after ScientificImage.gamma"/>
     <statusBarWidgetFactory id="ScientificImage.bytes" implementation="de.kleinicke.visualizer.ImageStatusWidgetFactory$Bytes" order="after ScientificImage.exposure"/>
   </extensions>
+  <actions>
+    <action id="ScientificImage.open" class="de.kleinicke.visualizer.OpenInViewerAction"
+            text="Open in Scientific Image Visualizer"
+            description="Open a Zarr folder, NRRD, MATLAB or PyTorch file, or raw data in the image viewer">
+      <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+    </action>
+  </actions>
 </idea-plugin>

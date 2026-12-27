@@ -24,7 +24,7 @@ import { automation, captureViewerMessages, collectProblems, openInViewer } from
  *   UPDATE_FORMAT_GOLDENS=1 npx playwright test --config web/playwright.config.ts format-matrix
  */
 
-type Case = { file: string; note?: string; split?: 'jp2' | 'fits'; /** Files it refers to, which other hosts find in its folder. */ beside?: string[] };
+type Case = { file: string; note?: string; split?: 'jp2' | 'fits' };
 
 const FORMAT_CASES: Case[] = [
   // TIFF family: core decoder, float, palette, BigTIFF, and the heavy codec module.
@@ -56,7 +56,10 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/volumes/pattern_i16_gzip.nrrd' },
   { file: 'test-samples/volumes/pattern_f32_zlib.mha' },
   { file: 'test-samples/volumes/pattern_f32.mrc' },
+  { file: 'test-samples/volumes/pattern_f32.mrc.gz', note: 'any format in a gzip file' },
   { file: 'test-samples/tensors/tensors.safetensors' },
+  { file: 'test-samples/tensors/tensor.pt' },
+  { file: 'test-samples/tensors/variables.mat' },
   // Browser-decoded and simple raster formats.
   { file: 'test-samples/png_u8_rgb.png' },
   { file: 'test-samples/png_u16_gray.png' },
@@ -93,8 +96,7 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/scientific/synthetic-stack.nd2' },
   { file: 'test-samples/scientific/synthetic-stack.lif' },
   { file: 'test-samples/scientific/synthetic-object.lof' },
-  { file: 'test-samples/scientific/las-x-project/project.xlef', note: 'a project of several files',
-    beside: ['Metadata/Stack 1.xlif', 'Stack 1.lof'].map(name => `test-samples/scientific/las-x-project/${name}`) },
+  { file: 'test-samples/scientific/las-x-project/project.xlef', note: 'a project of several files' },
   { file: 'test-samples/scientific/synthetic-flim.sdt' },
   // Layered documents.
   { file: 'test-samples/e2e/pattern.psd' },
@@ -188,7 +190,7 @@ test.describe('format matrix', () => {
         });
         page.on('console', message => { if (/JPEG 2000 code blocks decoded|FITS tiles decoded in/.test(message.text())) shareLogs.push(message.text()); });
       }
-      const { inspect } = await openInViewer(page, testCase.file, testCase.beside);
+      const { inspect } = await openInViewer(page, testCase.file);
       if (testCase.split) expect(shareLogs, 'the pool path ran').toHaveLength(1);
       const region = await automation(page, 'region', { x: 0, y: 0, width: inspect.width, height: inspect.height });
       // A capture taken while a second render pass is pending can differ; take
