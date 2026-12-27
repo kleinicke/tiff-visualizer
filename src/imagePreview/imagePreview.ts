@@ -1277,7 +1277,8 @@ export class ImagePreview extends MediaPreview {
 		const remoteTiffUrl = isTiff && /^(?:https?)$/.test(this.resource.scheme)
 			? this.resource.toString()
 			: undefined;
-		const isPfm = lower.endsWith('.pfm');
+		const isPfm = /\.(?:pfm|phm|pf4)$/.test(lower);
+		const isNetpbm = /\.(?:ppm|pbm|pnm|pam)$/.test(lower);
 		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower);
 		const isExr = lower.endsWith('.exr');
 		const isHdr = lower.endsWith('.hdr');
@@ -1404,14 +1405,15 @@ export class ImagePreview extends MediaPreview {
 		};
 		// An NPZ is usually one stored array, which the fast raw worker views in
 		// place; the page starts the Rust worker for other archives.
-		const warmFastRawDecoder = lower.endsWith('.tga') || lower.endsWith('.ppm') || isPfm || lower.endsWith('.npy') || lower.endsWith('.npz');
-		const warmGeneralDecoder = isTiff || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower) || isExr || isHdr || isScientificArray;
+		const warmFastRawDecoder = lower.endsWith('.tga') || /\.p[pna]m$/.test(lower) || /\.pf[m4]$/.test(lower) || lower.endsWith('.npy') || lower.endsWith('.npz');
+		// Bitmaps and half floats have no in-place view.
+		const warmGeneralDecoder = isTiff || /\.(?:pbm|phm)$/.test(lower) || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower) || isExr || isHdr || isScientificArray;
 		const warmDecoderUri = isLayeredDocument ? layeredDecodeWorkerUri : warmFastRawDecoder ? fastRawWorkerUri : warmGeneralDecoder ? decodeWorkerUri : null;
 		const warmDecoderBundleName = !warmDecoderUri ? null : isLayeredDocument ? 'layeredDecodeWorker.bundle.js'
 			: warmFastRawDecoder ? 'fastRawWorker.bundle.js' : 'decodeWorker.bundle.js';
 		const speculativeDecodeFormat = isTiff ? 'tiff'
 			: lower.endsWith('.tga') ? 'tga'
-			: lower.endsWith('.ppm') ? 'ppm'
+			: isNetpbm ? 'ppm'
 			: isPfm ? 'pfm'
 				: lower.endsWith('.npy') || lower.endsWith('.npz') ? 'npy'
 					: isHdr ? 'hdr'
@@ -2011,7 +2013,7 @@ export class ImagePreview extends MediaPreview {
 		}
 		// Raw NIfTI, CZI, ND2 and LIF are absent: the page reads only the parts of them a
 		// plane needs (czi-source.ts, ranged-source.ts), never the whole file.
-		return /\.(?:ppm|pgm|pbm|pam|pfm|npy|npz|nii\.gz|exr|hdr|tga)$/.test(lower)
+		return /\.(?:ppm|pgm|pbm|pnm|pam|pfm|phm|pf4|npy|npz|nii\.gz|exr|hdr|tga)$/.test(lower)
 			|| /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|fits\.gz|fit\.gz|fts\.gz|fz|ftz|dcm|dicom|nc|nc4|cdf|sdt)$/.test(lower)
 			|| /\.(?:jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc)$/.test(lower)
 			|| /\.(?:ora|kra|psd|psb|xcf|afphoto|af)$/.test(lower);

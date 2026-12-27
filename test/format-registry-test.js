@@ -87,6 +87,22 @@ async function main() {
 		count++;
 	}
 
+	// --- the explorer menu offers the same files -------------------------------
+	{
+		const conditions = packageJson.contributes.menus['visualizer.submenu'].map(item => item.when).filter(when => /=~/.test(when));
+		assert.strictEqual(conditions.length, 2, 'adding to a collection and adding as a layer');
+		for (const when of conditions) {
+			const [, source, flags] = /^resourceFilename =~ \/(.*?)\$\/(i)/.exec(when) ?? [];
+			assert.ok(source, `the menu condition starts with the file name pattern: ${when}`);
+			const pattern = new RegExp(`${source}$`, flags);
+			const missing = [...allExtensions(), ...COMPOUND_EXTENSIONS].filter(extension => !pattern.test(`image.${extension}`));
+			assert.deepStrictEqual(missing, [], `the explorer menu does not offer: ${missing.join(', ')}`);
+			for (const name of ['notes.txt', 'data.gz', 'tif', 'readme.pdf', 'a.tif.txt']) { assert.ok(!pattern.test(name), `${name} is no image`); }
+		}
+		console.log('✅ the explorer menu offers every registered extension');
+		count++;
+	}
+
 	// --- resolution behaviour -------------------------------------------------
 	{
 		assert.strictEqual(resolveFormat('/x/a.TIF').kind, 'tiff', 'extension match is case-insensitive');

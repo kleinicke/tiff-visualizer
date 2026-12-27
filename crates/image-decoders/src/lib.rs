@@ -729,7 +729,7 @@ impl DecodedArray {
         }
     }
 
-    #[cfg(feature = "npy")]
+    #[cfg(any(feature = "npy", feature = "netpbm"))]
     fn with_precomputed_range(mut self, stats: pipeline::stats::ImageRange) -> Self {
         self.data_min = stats.min;
         self.data_max = stats.max;

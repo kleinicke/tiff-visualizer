@@ -4880,7 +4880,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const r = pfmProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = 'PFM';
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), ...pfmProcessor.metadataFields() };
 			data = r.data;
 		} else if (scientificProcessors.some(processor => !!processor._lastRaw)) {
 			const processor = scientificProcessors.find(candidate => !!candidate._lastRaw)!;
@@ -4907,7 +4907,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const r = ppmProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = r.format || 'PPM/PGM/PBM';
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Max Value': String(r.maxval) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Max Value': String(r.maxval), ...ppmProcessor.metadataFields() };
 			data = r.data;
 		} else if (pngProcessor._lastRaw || pngProcessor._lazyNativeReadback) {
 			const r = pngProcessor.rawForMetadata;

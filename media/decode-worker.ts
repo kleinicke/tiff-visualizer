@@ -411,8 +411,9 @@ async function decodeTiffRegion(buffer: ArrayBuffer, options: Record<string, any
  */
 function hdrWorthParallel(buffer: ArrayBuffer): boolean {
 	const head = new TextDecoder('latin1').decode(new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 8192)));
-	const match = /^-Y (\d+) \+X (\d+)\s*$/m.exec(head);
-	if (!match) { return false; }
+	const match = /^-Y\s+(\d+)\s+\+X\s+(\d+)\s*$/m.exec(head);
+	// The pool's plan refuses XYZ colours; do not send the file to the page for that.
+	if (!match || /^FORMAT=\s*32-bit_rle_xyze/m.test(head)) { return false; }
 	const height = Number(match[1]), width = Number(match[2]);
 	return height >= MIN_PARALLEL_TIFF_STRIPS && width * height >= MIN_PARALLEL_TIFF_PIXELS;
 }

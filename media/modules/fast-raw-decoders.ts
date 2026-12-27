@@ -12,52 +12,92 @@ const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
  */
 
 function isWhitespace(byte: number): boolean {
-	return byte === 9 || byte === 10 || byte === 13 || byte === 32;
+	return byte === 32 || (byte >= 9 && byte <= 13);
 }
 
-function netpbmTokens(bytes: Uint8Array): { tokens: string[], rasterOffset: number } | null {
+const isLineEnd = (byte: number) => byte === 10 || byte === 13;
+
+/**
+ * The first `count` header tokens and the offset behind the last one, or null
+ * when the file ends first. Whitespace and `#` comments separate them.
+ */
+function headerTokens(bytes: Uint8Array, count: number): { tokens: string[], offset: number } | null {
 	const tokens: string[] = [];
 	let offset = 0;
-	while (tokens.length < 4) {
+	while (tokens.length < count) {
 		while (offset < bytes.length) {
 			if (bytes[offset] === 35) {
-				while (offset < bytes.length && bytes[offset] !== 10 && bytes[offset] !== 13) offset++;
+				while (offset < bytes.length && !isLineEnd(bytes[offset])) offset++;
 			} else if (isWhitespace(bytes[offset])) offset++;
 			else break;
 		}
 		const start = offset;
 		while (offset < bytes.length && !isWhitespace(bytes[offset]) && bytes[offset] !== 35) offset++;
-		if (start === offset) throw new Error('Invalid NetPBM header');
+		// Longer than any number a header holds: not a header.
+		if (start === offset || offset - start > 64) return null;
 		tokens.push(String.fromCharCode(...bytes.subarray(start, offset)));
 	}
-	// Binary NetPBM has exactly one whitespace separator after maxval. CRLF is
-	// one logical separator and is common in files produced on Windows.
-	if (bytes[offset] === 13 && bytes[offset + 1] === 10) offset += 2;
-	else if (isWhitespace(bytes[offset])) offset++;
-	else return null;
-	return { tokens, rasterOffset: offset };
+	return { tokens, offset };
 }
 
+interface NetpbmHeader { width: number; height: number; channels: number; maxval: number; rasterOffset: number; formatLabel: string }
+
+/** The header of an ordinary P5 or P6 file; null leaves it to the Rust decoder. */
+function netpbmHeader(bytes: Uint8Array): NetpbmHeader | null {
+	const header = headerTokens(bytes, 4);
+	if (!header) return null;
+	const [magic, width, height, maxval] = header.tokens;
+	if ((magic !== 'P5' && magic !== 'P6') || !isWhitespace(bytes[header.offset])) return null;
+	const channels = magic === 'P6' ? 3 : 1;
+	let rasterOffset = header.offset + 1;
+	// CRLF is one separator, common in files produced on Windows, unless the
+	// LF is needed as the first sample.
+	if (bytes[header.offset] === 13 && bytes[rasterOffset] === 10
+		&& bytes.length - rasterOffset !== Number(width) * Number(height) * channels * (Number(maxval) > 255 ? 2 : 1)) rasterOffset++;
+	return { width: Number(width), height: Number(height), channels, maxval: Number(maxval), rasterOffset,
+		formatLabel: magic === 'P6' ? 'PPM (Binary)' : 'PGM (Binary)' };
+}
+
+const PAM_CHANNELS: Readonly<Record<string, number>> = {
+	BLACKANDWHITE: 1, GRAYSCALE: 1, RGB: 3, BLACKANDWHITE_ALPHA: 2, GRAYSCALE_ALPHA: 2, RGB_ALPHA: 4,
+};
+
+/** The header of a P7 file with a standard tuple type; null leaves it to the Rust decoder. */
+function pamHeader(bytes: Uint8Array): NetpbmHeader | null {
+	const text = String.fromCharCode(...bytes.subarray(0, 1024));
+	const end = /\nENDHDR[ \t\r]*\n/.exec(text);
+	if (!end || !/^P7\s/.test(text)) return null;
+	const fields = new Map<string, string>();
+	for (const line of text.slice(3, end.index).split('\n')) {
+		if (!line.trim() || line.trimStart().startsWith('#')) continue;
+		const field = /^\s*(WIDTH|HEIGHT|DEPTH|MAXVAL|TUPLTYPE)\s+(\w+)\s*$/.exec(line);
+		if (!field || fields.has(field[1])) return null;
+		fields.set(field[1], field[2]);
+	}
+	const type = fields.get('TUPLTYPE') ?? '';
+	const channels = PAM_CHANNELS[type];
+	if (!channels || Number(fields.get('DEPTH')) !== channels) return null;
+	return { width: Number(fields.get('WIDTH')), height: Number(fields.get('HEIGHT')), channels, maxval: Number(fields.get('MAXVAL')),
+		rasterOffset: end.index + end[0].length, formatLabel: `PAM (${type})` };
+}
+
+/** Binary NetPBM viewed in place. Null leaves the unusual, damaged and multi-image files to the Rust decoder. */
 export function decodeBinaryNetpbmFast(buffer: ArrayBuffer, swap?: SwapBytes) {
 	if (!IS_LITTLE_ENDIAN) return null;
 	const started = performance.now();
 	const bytes = new Uint8Array(buffer);
-	if (bytes.length < 2 || bytes[0] !== 80 || (bytes[1] !== 53 && bytes[1] !== 54)) return null;
-	const header = netpbmTokens(bytes);
+	if (bytes[0] !== 80 || bytes[1] < 53 || bytes[1] > 55) return null;
+	const header = bytes[1] === 55 ? pamHeader(bytes) : netpbmHeader(bytes);
 	if (!header) return null;
-	const { tokens, rasterOffset } = header;
-	const [magic, widthText, heightText, maxText] = tokens;
-	if (magic !== 'P5' && magic !== 'P6') return null;
-	const width = Number(widthText), height = Number(heightText), maxval = Number(maxText);
-	const channels = magic === 'P6' ? 3 : 1;
-	if (!Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0 ||
-		!Number.isInteger(maxval) || maxval < 1 || maxval > 65535) throw new Error('Invalid NetPBM dimensions or maxval');
+	const { width, height, channels, maxval, rasterOffset, formatLabel } = header;
 	const samples = width * height * channels;
 	const bytesPerSample = maxval > 255 ? 2 : 1;
 	const rasterBytes = samples * bytesPerSample;
-	if (!Number.isSafeInteger(rasterBytes) || rasterOffset + rasterBytes > buffer.byteLength) {
-		throw new Error('Insufficient data for binary PPM/PGM');
-	}
+	if (!Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0 ||
+		!Number.isInteger(maxval) || maxval < 1 || maxval > 65535 ||
+		!Number.isSafeInteger(rasterBytes) || rasterOffset + rasterBytes > bytes.length) return null;
+	// Another image follows; Rust counts them.
+	if (bytes[rasterOffset + rasterBytes] === 80) return null;
 	let data: Uint8Array | Uint16Array;
 	if (bytesPerSample === 1) {
 		data = bytes.subarray(rasterOffset, rasterOffset + rasterBytes);
@@ -95,7 +135,8 @@ export function decodeBinaryNetpbmFast(buffer: ArrayBuffer, swap?: SwapBytes) {
 			sourceNumericType: maxval > 255 ? 'uint16' : 'uint8',
 		},
 		stats: undefined as { min: number, max: number } | undefined,
-		formatLabel: magic === 'P6' ? 'PPM (Binary)' : 'PGM (Binary)',
+		metadata: {},
+		formatLabel,
 		decodedWith: 'javascript-zero-copy (worker)',
 		decodeTimings: [{ name: swap && bytesPerSample === 2 ? 'decode-ppm-wasm-swap' : 'decode-ppm-js-zero-copy', durationMs: performance.now() - started }],
 	};
@@ -285,51 +326,32 @@ function narrowFloat64InPlace(buffer: ArrayBuffer, dataOffset: number, samples: 
 	return target.slice();
 }
 
-function readPfmLine(bytes: Uint8Array, state: { offset: number }): string {
-	while (state.offset < bytes.length && (bytes[state.offset] === 10 || bytes[state.offset] === 13)) state.offset++;
-	const start = state.offset;
-	while (state.offset < bytes.length && bytes[state.offset] !== 10 && bytes[state.offset] !== 13) state.offset++;
-	let end = state.offset;
-	while (end > start && (bytes[end - 1] === 9 || bytes[end - 1] === 32)) end--;
-	const line = new TextDecoder('latin1').decode(bytes.subarray(start, end)).trim();
-	// Only consume the line terminator. The first raster byte may itself
-	// equal CR or LF. Leading blank lines are skipped on the next call.
-	if (bytes[state.offset] === 13 && bytes[state.offset + 1] === 10) state.offset += 2;
-	else if (state.offset < bytes.length) state.offset++;
-	return line;
-}
+const PFM_CHANNELS: Readonly<Record<string, number>> = { Pf: 1, PF: 3, PF4: 4 };
 
 /**
- * Fast display path for ordinary little-endian PFM files. PFM stores rows
- * bottom-up. Swap raw words to preserve signed zero and NaN payload bits
- * without row scratch space or per-row views. Big-endian and unusual
- * headers remain the Rust decoder's responsibility.
+ * Fast display path for ordinary float32 PFM files. PFM stores rows bottom-up.
+ * Swap raw words to preserve signed zero and NaN payload bits without row
+ * scratch space or per-row views. Half-float files, unusual headers and
+ * damaged files remain the Rust decoder's responsibility.
  */
 export function decodeNativePfmFast(buffer: ArrayBuffer) {
 	if (!IS_LITTLE_ENDIAN) return null;
 	const started = performance.now();
 	const bytes = new Uint8Array(buffer);
-	const state = { offset: 0 };
-	let magic = readPfmLine(bytes, state);
-	while (!magic && state.offset < bytes.length) magic = readPfmLine(bytes, state);
-	if (magic !== 'PF' && magic !== 'Pf') return null;
-	let dimensions = readPfmLine(bytes, state);
-	while ((!dimensions || dimensions.startsWith('#')) && state.offset < bytes.length) dimensions = readPfmLine(bytes, state);
-	const match = /^(\d+)\s+(\d+)$/.exec(dimensions);
-	if (!match) return null;
-	const width = Number(match[1]), height = Number(match[2]);
-	let scaleLine = readPfmLine(bytes, state);
-	while ((!scaleLine || scaleLine.startsWith('#')) && state.offset < bytes.length) scaleLine = readPfmLine(bytes, state);
-	const scale = Number(scaleLine);
-	// A negative scale denotes little-endian samples. The current display
-	// contract, like the complete Rust decoder, does not multiply by |scale|.
-	if (!Number.isFinite(scale) || scale >= 0) return null;
-	const channels = magic === 'PF' ? 3 : 1;
+	const header = headerTokens(bytes, 4);
+	const channels = header && PFM_CHANNELS[header.tokens[0]];
+	if (!header || !channels) return null;
+	const [width, height, scale] = header.tokens.slice(1).map(token => /^[-+.\deE]+$/.test(token) ? Number(token) : NaN);
+	let offset = header.offset;
+	if (bytes[offset] === 13 && bytes[offset + 1] === 10) offset += 2;
+	else if (isLineEnd(bytes[offset])) offset++;
+	else return null;
 	const samples = width * height * channels;
 	const rasterBytes = samples * 4;
-	if (!Number.isSafeInteger(samples) || width < 1 || height < 1 || state.offset + rasterBytes > bytes.length) return null;
-	const aligned = state.offset % 4 === 0 ? state.offset : 0;
-	if (!aligned) { bytes.copyWithin(0, state.offset, state.offset + rasterBytes); }
+	if (!Number.isFinite(scale) || scale === 0 || !Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1
+		|| !Number.isSafeInteger(rasterBytes) || offset + rasterBytes > bytes.length) return null;
+	const aligned = offset % 4 === 0 ? offset : 0;
+	if (!aligned) { bytes.copyWithin(0, offset, offset + rasterBytes); }
 	const words = new Uint32Array(buffer, aligned, samples);
 	const stride = width * channels;
 	for (let top = 0, bottom = samples - stride; top < bottom; top += stride, bottom -= stride) {
@@ -339,8 +361,20 @@ export function decodeNativePfmFast(buffer: ArrayBuffer) {
 			words[bottom + x] = value;
 		}
 	}
+	// A positive scale means big-endian samples.
+	const bigEndian = scale > 0;
+	if (bigEndian) {
+		for (let i = 0; i < samples; i++) {
+			const value = words[i];
+			const pairs = ((value & 0x00ff00ff) << 8) | ((value >>> 8) & 0x00ff00ff);
+			words[i] = (pairs << 16) | (pairs >>> 16);
+		}
+	}
+	const metadata: Record<string, string> = {};
+	if (Math.abs(scale) !== 1) metadata['Scale'] = `${Math.abs(scale)} (not applied)`;
+	if (bigEndian) metadata['Byte Order'] = 'big endian';
 	return {
-		width, height, channels,
+		width, height, channels, metadata,
 		data: new Float32Array(buffer, aligned, samples),
 		numericDomain: { bitsPerSample: 32, sampleFormat: 3, typeMin: 0, typeMax: 1, sourceNumericType: 'float32' },
 		stats: undefined as { min: number, max: number } | undefined,

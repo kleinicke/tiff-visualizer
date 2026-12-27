@@ -77,6 +77,7 @@ export class HdrProcessor {
     _lastAllTags: TagEntry[];
     _pendingRenderData: HdrRaster | null;
     _isInitialLoad: boolean;
+    _incomplete: IncompleteImage | undefined;
     _cachedStats: Stats | undefined;
     _lastRenderHistogram: any;
     _lastRenderUsedWebGL: boolean;
@@ -158,7 +159,9 @@ export class HdrProcessor {
         canvas.width = width;
         canvas.height = height;
 
+        this._incomplete = parsed.incomplete;
         if (this._isInitialLoad) {
+            reportIncompleteImage(this.vscode, parsed.incomplete);
             this._postFormatInfo(width, height, channels, 'HDR');
             this._pendingRenderData = this._lastRaw;
             return { canvas, imageData: new ImageData(1, 1) };
@@ -292,6 +295,21 @@ export class HdrProcessor {
         );
         this._lastRenderHistogram = options.renderHistogramResult || null;
         return imageData;
+    }
+
+    /** What the metadata panel adds to the header lines. */
+    metadataFields(): Record<string, string> {
+        return extraMetadataFields({ incomplete: this._incomplete });
+    }
+
+    /** Statistics for the metadata panel, without expanding packed pixels to floats for them. */
+    extendedStats() {
+        const raw = this._lastRaw;
+        if (!raw) return null;
+        const { rgbe, scales, width, height, channels } = raw;
+        return rgbe && scales
+            ? ImageStatsCalculator.calculateExtendedStats(rgbe, width, height, channels, scales)
+            : ImageStatsCalculator.calculateExtendedStats(raw.data, width, height, channels);
     }
 
     _getNanColor(settings: ImageSettings): { r: number; g: number; b: number } {

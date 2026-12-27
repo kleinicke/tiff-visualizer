@@ -23,7 +23,10 @@ async function main() {
 	assert.equal(sniffImageFormat(bytes(0xff, 0xd8, 0xff)).hint, 'jpg');
 	assert.equal(sniffImageFormat(bytes(0x76, 0x2f, 0x31, 0x01)).hint, 'exr');
 	assert.equal(sniffImageFormat(bytes(0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59)).hint, 'npy');
-	assert.equal(sniffImageFormat(text('PF\n4 3\n-1.0\n')).hint, 'pfm');
+	for (const magic of ['PF', 'Pf', 'PF4', 'PH', 'Ph', 'PH4']) {
+		assert.equal(sniffImageFormat(text(`${magic}\n4 3\n-1.0\n`)).hint, 'pfm', magic);
+	}
+	assert.equal(sniffImageFormat(text('PF5\n4 3\n')), null);
 	assert.equal(sniffImageFormat(text('P6\n4 3\n255\n')).hint, 'ppm');
 	for (const [file, hint] of [['synthetic-stack.lif', 'lif'], ['synthetic-flim.sdt', 'sdt']]) {
 		const header = fs.readFileSync(`test-samples/scientific/${file}`).subarray(0, 4096);

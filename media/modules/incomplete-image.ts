@@ -39,3 +39,17 @@ export function reportIncompleteImage(host: { postMessage: (message: any) => any
 		message: `${incompleteImageText(report)}. The file may be cut off or still being written; the rest of the image is empty.`,
 	});
 }
+
+/**
+ * What a decoder's metadata adds to the metadata panel: its text and numbers
+ * under their own names, and the report of an incomplete image as a sentence.
+ */
+export function extraMetadataFields(metadata: Record<string, any> | null | undefined): Record<string, string> {
+	const fields: Record<string, string> = {};
+	const incomplete = incompleteImage(metadata?.incomplete);
+	if (incomplete) { fields['Incomplete'] = incompleteImageText(incomplete); }
+	for (const [name, value] of Object.entries(metadata ?? {})) {
+		if (typeof value === 'string' || typeof value === 'number') { fields[name] = String(value); }
+	}
+	return fields;
+}

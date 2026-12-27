@@ -220,8 +220,9 @@ function assembleDecoded<
 		},
 		// Array/scientific decoders compute this eagerly. PFM/NetPBM's display
 		// entry points skip it because their initial gamma mode does not consume
-		// stats; those processors calculate it lazily if the mode changes.
-		stats: statsReady ? { min: result.data_min as number, max: result.data_max as number } : undefined,
+		// stats; those processors calculate it lazily if the mode changes. A
+		// range that leaves out a cut file's missing rows only the decoder knows.
+		stats: statsReady || metadata.incomplete ? { min: result.data_min as number, max: result.data_max as number } : undefined,
 		nonFiniteCount: result.non_finite_count as number,
 		validCount: result.valid_count as number,
 		formatLabel: result.format_label as string,
@@ -627,6 +628,9 @@ export function decodeHdrWithWasm(
 			timingHeader = NaN,
 			timingDecode = NaN,
 			timingConvert = NaN,
+			,
+			present = 0,
+			total = 0,
 		] = metadata;
 		if (Number.isFinite(timingHeader)) {
 			timings.push({ name: 'decode-hdr-header', durationMs: timingHeader });
@@ -644,6 +648,7 @@ export function decodeHdrWithWasm(
 			gamma,
 			data,
 			allTagsJson: result.all_tags_json,
+			...(present < total ? { incomplete: { present, total, unit: 'rows' as const } } : {}),
 			decodedWith: `rust-hdr-wasm (${context})`,
 			decodeTimings: timings,
 		};
