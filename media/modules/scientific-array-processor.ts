@@ -3,7 +3,7 @@ import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } fr
 
 import { PfmProcessor } from './pfm-processor.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
-import { RangedFile } from './ranged-source.js';
+import { DecoderVerdict, RangedFile } from './ranged-source.js';
 import { PerfTrace } from './perf-trace.js';
 import type { SettingsManager } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
@@ -200,6 +200,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			return decoded;
 		} catch (error) {
 			if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) { throw error; }
+			// The same decoder gives the same answer for the whole file.
+			if (error instanceof DecoderVerdict) { throw error; }
 			console.warn(`[${this.config.formatLabel}] ranged read failed, reading the file whole:`, error);
 			this._rangedFile = null;
 			return null;

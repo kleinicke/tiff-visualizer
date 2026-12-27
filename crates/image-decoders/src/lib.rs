@@ -2629,11 +2629,13 @@ fn sparse_pieces<'a>(
     lengths: &[u32],
     file_size: f64,
 ) -> Result<formats::scientific_common::SparseFile<'a>, DecodeError> {
-    let as_usize = |value: f64, what: &str| -> Result<usize, DecodeError> {
-        if value.is_finite() && value >= 0.0 && value <= usize::MAX as f64 && value.fract() == 0.0 {
-            // Checked just above: a non-negative integer within usize.
+    /// The largest integer JavaScript passes exactly.
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    let as_offset = |value: f64, what: &str| -> Result<u64, DecodeError> {
+        if (0.0..=MAX_SAFE_INTEGER).contains(&value) && value.fract() == 0.0 {
+            // Checked just above: a non-negative integer within u64.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            Ok(value as usize)
+            Ok(value as u64)
         } else {
             Err(DecodeError::new(format!(
                 "Ranged read: invalid {what} {value}"
@@ -2654,11 +2656,11 @@ fn sparse_pieces<'a>(
             .checked_add(length)
             .filter(|&end| end <= blob.len())
             .ok_or_else(|| DecodeError::new("Ranged read: pieces exceed the buffer"))?;
-        pieces.push((as_usize(offset, "offset")?, &blob[at..end]));
+        pieces.push((as_offset(offset, "offset")?, &blob[at..end]));
         at = end;
     }
     Ok(formats::scientific_common::SparseFile::new(
-        as_usize(file_size, "file size")?,
+        as_offset(file_size, "file size")?,
         pieces,
     ))
 }

@@ -28,8 +28,9 @@
 
 use super::half::f16_to_f32;
 use super::json_value::{push_opt, to_json_string, JsonValue};
-use super::scientific_common::{get_slice, ScientificParsed, SparseFile};
+use super::scientific_common::{get_slice, tag_end, unescape_xml, ScientificParsed, SparseFile};
 use crate::DecodeError;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 const TEST_CODE: u32 = 0x70;
@@ -43,12 +44,12 @@ const HEADER_WANT: usize = 4096;
 /// files, the whole XML header.
 const PREFETCH: usize = 64 * 1024;
 
-fn u32_le(data: &SparseFile<'_>, offset: usize) -> Result<u32, DecodeError> {
+fn u32_le(data: &SparseFile<'_>, offset: u64) -> Result<u32, DecodeError> {
     let bytes = data.slice_want(offset, 4, HEADER_WANT, "LIF")?;
     Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
-fn u64_le(data: &SparseFile<'_>, offset: usize) -> Result<u64, DecodeError> {
+fn u64_le(data: &SparseFile<'_>, offset: u64) -> Result<u64, DecodeError> {
     let bytes = data.slice_want(offset, 8, HEADER_WANT, "LIF")?;
     Ok(u64::from_le_bytes([
         bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
@@ -57,6 +58,13 @@ fn u64_le(data: &SparseFile<'_>, offset: usize) -> Result<u64, DecodeError> {
 
 fn add(a: usize, b: usize) -> Result<usize, DecodeError> {
     a.checked_add(b)
+        .ok_or_else(|| DecodeError::new("LIF offset arithmetic overflowed"))
+}
+
+/// A position in the file, which may lie beyond the 32-bit address space.
+fn advance(offset: u64, bytes: u64) -> Result<u64, DecodeError> {
+    offset
+        .checked_add(bytes)
         .ok_or_else(|| DecodeError::new("LIF offset arithmetic overflowed"))
 }
 
@@ -70,7 +78,7 @@ fn u64_to_usize(value: u64, what: &str) -> Result<usize, DecodeError> {
 }
 
 /// Read `units` UTF-16LE code units as a `String`.
-fn utf16_at(data: &SparseFile<'_>, offset: usize, units: usize) -> Result<String, DecodeError> {
+fn utf16_at(data: &SparseFile<'_>, offset: u64, units: usize) -> Result<String, DecodeError> {
     let len = mul(units, 2)?;
     // Ask for the header that follows the text too: for the XML that is the
     // first memory block's header, for a block name nothing is wasted.
@@ -93,6 +101,8 @@ struct Node {
     name: String,
     attributes: Vec<(String, String)>,
     children: Vec<Node>,
+    /// The element's own text. Only channel properties use it.
+    text: String,
 }
 
 impl Node {
@@ -128,17 +138,6 @@ impl Node {
             .iter()
             .filter(move |c| c.name.eq_ignore_ascii_case(name))
     }
-}
-
-fn unescape_xml(text: &str) -> String {
-    if !text.contains('&') {
-        return text.to_string();
-    }
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
 }
 
 /// Parse a tag's attribute list (`a="1" b="2"`).
@@ -184,78 +183,82 @@ fn parse_attributes(body: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Recursive-descent XML reader, tolerant enough for the Leica header and
-/// deliberately ignorant of text content (the LIF header carries data only in
-/// attributes).
-fn parse_xml(text: &str) -> Option<Node> {
+/// Nesting beyond this is damage, not a folder structure, and would overflow
+/// the stack of the functions that walk (and drop) the tree.
+const MAX_XML_DEPTH: usize = 256;
+
+/// XML reader, tolerant enough for the Leica header.
+fn parse_xml(text: &str) -> Result<Node, DecodeError> {
     let bytes = text.as_bytes();
     let mut cursor = 0usize;
     let mut stack: Vec<Node> = Vec::new();
     let mut root: Option<Node> = None;
-    while cursor < bytes.len() {
-        let Some(open_rel) = bytes[cursor..].iter().position(|&b| b == b'<') else {
-            break;
-        };
-        let open = cursor + open_rel;
-        let Some(close_rel) = bytes[open..].iter().position(|&b| b == b'>') else {
-            break;
-        };
-        let close = open + close_rel;
-        let tag = &text[open + 1..close];
-        cursor = close + 1;
-        if tag.starts_with('?') || tag.starts_with('!') {
-            continue;
-        }
-        if let Some(name) = tag.strip_prefix('/') {
-            let name = name.trim();
-            // Close the innermost matching element.
-            if let Some(done) = stack.pop() {
-                if !done.name.eq_ignore_ascii_case(name) {
-                    // Mismatched close: keep the element anyway rather than
-                    // discarding a whole subtree over one bad tag.
-                }
-                match stack.last_mut() {
-                    Some(parent) => parent.children.push(done),
-                    None => root = Some(done),
-                }
-            }
-            continue;
-        }
-        let self_closing = tag.ends_with('/');
-        let body = tag.trim_end_matches('/');
-        let name_end = body.find(|c: char| c.is_whitespace()).unwrap_or(body.len());
-        let name = body[..name_end].to_string();
-        let attributes = parse_attributes(&body[name_end..]);
-        let node = Node {
-            name,
-            attributes,
-            children: Vec::new(),
-        };
-        if self_closing {
+    let close = |stack: &mut Vec<Node>, root: &mut Option<Node>| {
+        if let Some(done) = stack.pop() {
             match stack.last_mut() {
-                Some(parent) => parent.children.push(node),
-                None => root = Some(node),
+                Some(parent) => parent.children.push(done),
+                None => *root = Some(done),
             }
-        } else {
-            stack.push(node);
+        }
+    };
+    while let Some(open) = text[cursor..].find('<').map(|at| cursor + at) {
+        if let Some(node) = stack.last_mut() {
+            let content = text[cursor..open].trim();
+            if !content.is_empty() {
+                node.text.push_str(&unescape_xml(content));
+            }
+        }
+        if text[open..].starts_with("<!--") {
+            let Some(end) = text[open..].find("-->") else {
+                break;
+            };
+            cursor = open + end + 3;
+            continue;
+        }
+        let Some(end) = tag_end(bytes, open) else {
+            break;
+        };
+        let tag = &text[open + 1..end];
+        cursor = end + 1;
+        if tag.starts_with(['?', '!']) {
+            continue;
+        }
+        if tag.starts_with('/') {
+            // Close the innermost element, whatever its name: a mismatched
+            // close must not discard a whole subtree.
+            close(&mut stack, &mut root);
+            continue;
+        }
+        let body = tag.trim_end_matches('/');
+        let name_end = body.find(char::is_whitespace).unwrap_or(body.len());
+        stack.push(Node {
+            name: body[..name_end].to_string(),
+            attributes: parse_attributes(&body[name_end..]),
+            children: Vec::new(),
+            text: String::new(),
+        });
+        if stack.len() > MAX_XML_DEPTH {
+            return Err(DecodeError::new("LIF header XML is nested too deeply"));
+        }
+        if tag.ends_with('/') {
+            close(&mut stack, &mut root);
         }
     }
     // Unwind anything left open by a truncated document.
-    while let Some(done) = stack.pop() {
-        match stack.last_mut() {
-            Some(parent) => parent.children.push(done),
-            None => root = Some(done),
-        }
+    while !stack.is_empty() {
+        close(&mut stack, &mut root);
     }
-    root
+    root.ok_or_else(|| DecodeError::new("LIF header XML is unreadable"))
 }
 
 // ---------------------------------------------------------------------------
 // Series model
 // ---------------------------------------------------------------------------
 
-/// Leica dimension identifiers, as written in `DimensionDescription/DimID`.
-fn dimension_name(id: i64) -> &'static str {
+/// Name of a Leica dimension identifier, as written in
+/// `DimensionDescription/DimID`. Every identifier has its own name: axes are
+/// selected by name, so two that shared one could only move together.
+fn dimension_name(id: i64) -> String {
     match id {
         1 => "X",
         2 => "Y",
@@ -265,19 +268,31 @@ fn dimension_name(id: i64) -> &'static str {
         6 => "R",
         7 => "XT",
         8 => "TS",
+        9 => "Excitation",
         10 => "M",
-        _ => "?",
+        11 => "Loop",
+        other => return format!("Dim{other}"),
     }
+    .to_string()
 }
 
 struct Dimension {
-    name: &'static str,
+    name: String,
     size: usize,
-    bytes_inc: usize,
+    bytes_inc: u64,
+    /// Distance between neighbouring elements, when the header records one.
+    step: Option<Step>,
+}
+
+/// The physical step along a dimension.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Step {
+    Micrometres(f64),
+    Seconds(f64),
 }
 
 struct Channel {
-    bytes_inc: usize,
+    bytes_inc: u64,
     resolution: u32,
     /// Leica `DataType`: 0 = integer, 1 = floating point. Ignoring it makes a
     /// 32-bit integer channel decode as garbage floats (and vice versa), so it
@@ -292,9 +307,45 @@ struct Series {
     dimensions: Vec<Dimension>,
     channels: Vec<Channel>,
     memory_block: String,
-    /// Micrometres per pixel along X, when the header records a real length.
-    scaling_x_um: Option<f64>,
-    scaling_y_um: Option<f64>,
+}
+
+impl Series {
+    fn dimension(&self, name: &str) -> Option<&Dimension> {
+        self.dimensions.iter().find(|d| d.name == name)
+    }
+
+    /// The dimension drawn as rows. Scans without Y (xz sections, line scans
+    /// over time) are pictures too: their rows are the next axis they have.
+    fn row_dimension(&self) -> Option<&Dimension> {
+        let scanned = |d: &&Dimension| d.name != "X" && d.size > 1;
+        self.dimension("Y")
+            .or_else(|| self.dimension("Z").filter(scanned))
+            .or_else(|| self.dimension("T").filter(scanned))
+            .or_else(|| self.dimensions.iter().find(scanned))
+    }
+
+    /// The channels of each selectable picture. Three channels tagged red,
+    /// green and blue, in any order, are one colour picture; anything else is
+    /// independent measurements, presented one at a time so the pixel
+    /// inspector reports real values.
+    fn channel_groups(&self) -> Vec<Vec<usize>> {
+        let rgb: Option<Vec<Vec<usize>>> = self
+            .channels
+            .chunks(3)
+            .enumerate()
+            .map(|(group, channels)| {
+                (1..=3)
+                    .map(|tag| {
+                        let at = channels.iter().position(|c| c.tag == tag)?;
+                        let same = channels[at].resolution == channels[0].resolution
+                            && channels[at].data_type == channels[0].data_type;
+                        same.then_some(group * 3 + at)
+                    })
+                    .collect()
+            })
+            .collect();
+        rgb.unwrap_or_else(|| (0..self.channels.len()).map(|c| vec![c]).collect())
+    }
 }
 
 /// Walk the `Element` tree, collecting every node that carries image data.
@@ -333,10 +384,19 @@ fn build_series(element: &Node, image: &Node, path: &str) -> Option<Series> {
             if size <= 0 || !bytes_inc.is_finite() || bytes_inc < 0.0 {
                 continue;
             }
+            let name = dimension_name(id);
+            let repeats = dimensions
+                .iter()
+                .filter(|d: &&Dimension| d.name.trim_end_matches(char::is_numeric) == name)
+                .count();
             dimensions.push(Dimension {
-                name: dimension_name(id),
+                name: match repeats {
+                    0 => name,
+                    _ => format!("{name}{}", repeats + 1),
+                },
                 size: size as usize,
-                bytes_inc: bytes_inc as usize,
+                bytes_inc: bytes_inc as u64,
+                step: dimension_step(dim),
             });
         }
     }
@@ -346,17 +406,14 @@ fn build_series(element: &Node, image: &Node, path: &str) -> Option<Series> {
             let bytes_inc = channel.number("BytesInc").unwrap_or(0.0);
             channels.push(Channel {
                 bytes_inc: if bytes_inc.is_finite() && bytes_inc >= 0.0 {
-                    bytes_inc as usize
+                    bytes_inc as u64
                 } else {
                     0
                 },
                 resolution: channel.number("Resolution").unwrap_or(8.0) as u32,
                 data_type: channel.number("DataType").unwrap_or(0.0) as i64,
                 tag: channel.number("ChannelTag").unwrap_or(0.0) as i64,
-                name: channel
-                    .attribute("LUTName")
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string()),
+                name: channel_name(channel),
             });
         }
     }
@@ -364,41 +421,213 @@ fn build_series(element: &Node, image: &Node, path: &str) -> Option<Series> {
         return None;
     }
 
-    // `Length` is the physical extent in metres over `NumberOfElements - 1`
-    // steps; report micrometres per pixel, the working unit in this viewer.
-    let physical = |axis: &str| -> Option<f64> {
-        let dims = description.child("Dimensions")?;
-        for dim in dims.children_named("DimensionDescription") {
-            let id = dim.number("DimID").unwrap_or(-1.0) as i64;
-            if dimension_name(id) != axis {
-                continue;
-            }
-            let count = dim.number("NumberOfElements").unwrap_or(0.0);
-            let length = dim.number("Length").unwrap_or(f64::NAN);
-            if count > 1.0 && length.is_finite() && length > 0.0 {
-                return Some(length / (count - 1.0) * 1e6);
-            }
-        }
-        None
-    };
-
+    number_repeated_names(&mut channels);
     Some(Series {
         name: path.to_string(),
         dimensions,
         channels,
         memory_block,
-        scaling_x_um: physical("X"),
-        scaling_y_um: physical("Y"),
     })
+}
+
+/// `Length` is the physical extent over `NumberOfElements - 1` steps, in
+/// metres unless `Unit` says otherwise. Negative for a stack scanned downwards.
+fn dimension_step(dim: &Node) -> Option<Step> {
+    let count = dim.number("NumberOfElements")?;
+    let length = dim.number("Length")?.abs();
+    let step = length / (count - 1.0);
+    if count <= 1.0 || !step.is_finite() || step <= 0.0 {
+        return None;
+    }
+    match dim.attribute("Unit").unwrap_or("m").trim() {
+        "m" | "" => Some(Step::Micrometres(step * 1e6)),
+        "mm" => Some(Step::Micrometres(step * 1e3)),
+        "um" | "\u{b5}m" | "\u{3bc}m" => Some(Step::Micrometres(step)),
+        "nm" => Some(Step::Micrometres(step * 1e-3)),
+        "s" => Some(Step::Seconds(step)),
+        "ms" => Some(Step::Seconds(step * 1e-3)),
+        _ => None,
+    }
+}
+
+/// The dye a channel records, else its lookup table: a colour name such as
+/// "Green" says only how LAS X draws the channel.
+fn channel_name(channel: &Node) -> Option<String> {
+    let text = |node: &Node, name: &str| node.child(name).map(|n| n.text.trim().to_string());
+    channel
+        .children_named("ChannelProperty")
+        .find(|property| text(property, "Key").is_some_and(|key| key == "DyeName"))
+        .and_then(|property| text(property, "Value"))
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            channel
+                .attribute("LUTName")
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+        })
+}
+
+/// Number the channels that share a name ("Gray", "Gray 2"), so that a list of
+/// them tells them apart.
+fn number_repeated_names(channels: &mut [Channel]) {
+    let names: Vec<Option<String>> = channels.iter().map(|c| c.name.clone()).collect();
+    for (index, channel) in channels.iter_mut().enumerate() {
+        if let Some(name) = &mut channel.name {
+            let earlier = names[..index]
+                .iter()
+                .filter(|other| other.as_ref() == Some(name))
+                .count();
+            if earlier > 0 {
+                *name = format!("{name} {}", earlier + 1);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Memory blocks
+// ---------------------------------------------------------------------------
+
+/// Where a memory block's bytes are: offset and declared size.
+type Blocks = HashMap<String, (u64, u64)>;
+
+/// A block header read from the file: name, payload offset and size.
+struct BlockHeader {
+    name: String,
+    offset: u64,
+    size: u64,
+}
+
+/// Read the block header at `cursor`, or `None` when there is none.
+///
+/// `[u32 testcode][u32 length][u8 0x2A][size][u8 0x2A][u32 name_units][name]`,
+/// where `size` is a u32 in version 1 of the container and a u64 since.
+fn block_header(
+    data: &SparseFile<'_>,
+    cursor: u64,
+    version: i64,
+) -> Result<Option<BlockHeader>, DecodeError> {
+    if advance(cursor, 13)? >= data.len() || u32_le(data, cursor)? != TEST_CODE {
+        return Ok(None);
+    }
+    let marker = |offset: u64| -> Result<bool, DecodeError> {
+        Ok(data.slice_want(offset, 1, HEADER_WANT, "LIF block")?[0] == MARKER)
+    };
+    if !marker(cursor + 8)? {
+        return Ok(None);
+    }
+    let (size, offset) = if version >= 2 {
+        (u64_le(data, cursor + 9)?, cursor + 17)
+    } else {
+        (u64::from(u32_le(data, cursor + 9)?), cursor + 13)
+    };
+    if !marker(offset)? {
+        return Ok(None);
+    }
+    let units = u32_le(data, offset + 1)?;
+    let name_at = offset + 5;
+    let name = utf16_at(
+        data,
+        name_at,
+        u64_to_usize(u64::from(units), "block name length")?,
+    )?;
+    Ok(Some(BlockHeader {
+        name,
+        offset: advance(name_at, 2 * u64::from(units))?,
+        size,
+    }))
+}
+
+/// Every memory block from `cursor` on, following one header to the next.
+fn walk_blocks(
+    data: &SparseFile<'_>,
+    mut cursor: u64,
+    version: i64,
+) -> Result<Blocks, DecodeError> {
+    let mut blocks = Blocks::new();
+    while let Some(block) = block_header(data, cursor, version)? {
+        cursor = advance(block.offset, block.size)?;
+        blocks.insert(block.name, (block.offset, block.size));
+    }
+    Ok(blocks)
+}
+
+/// Where the blocks are if they follow each other in the order the XML lists
+/// them, which spares a read per block. The caller must check the header of a
+/// block before it uses the position. `None` when the XML does not fit the
+/// file, e.g. because its end is missing.
+fn predicted_blocks(
+    data: &SparseFile<'_>,
+    root: &Node,
+    start: u64,
+    version: i64,
+) -> Result<Option<Blocks>, DecodeError> {
+    fn collect<'a>(node: &'a Node, out: &mut Vec<(&'a str, u64)>) {
+        for child in &node.children {
+            if child.name.eq_ignore_ascii_case("Memory") {
+                if let Some(id) = child.attribute("MemoryBlockID") {
+                    let size = child.attribute("Size").and_then(|v| v.trim().parse().ok());
+                    out.push((id, size.unwrap_or(0)));
+                }
+            }
+            collect(child, out);
+        }
+    }
+    let mut listed = Vec::new();
+    collect(root, &mut listed);
+    let Some(first) = block_header(data, start, version)? else {
+        return Ok(None);
+    };
+    // Folders list an empty block, which some files store and others leave out.
+    if listed.first().map(|(id, _)| *id) != Some(first.name.as_str()) {
+        listed.retain(|(_, size)| *size > 0);
+    }
+    let header_bytes = if version >= 2 { 22 } else { 18 };
+    let mut blocks = Blocks::new();
+    let mut cursor = start;
+    for (id, size) in listed {
+        let offset = advance(
+            advance(cursor, header_bytes)?,
+            2 * id.encode_utf16().count() as u64,
+        )?;
+        blocks.insert(id.to_string(), (offset, size));
+        cursor = advance(offset, size)?;
+    }
+    Ok((cursor == data.len()).then_some(blocks))
+}
+
+/// Whether the header in front of `block` says what the prediction assumed.
+fn block_is_at(
+    data: &SparseFile<'_>,
+    name: &str,
+    block: (u64, u64),
+    version: i64,
+) -> Result<bool, DecodeError> {
+    let header = if version >= 2 { 22 } else { 18 } + 2 * name.encode_utf16().count() as u64;
+    let found = block_header(data, block.0.saturating_sub(header), version)?;
+    Ok(found.is_some_and(|found| found.name == name && (found.offset, found.size) == block))
 }
 
 // ---------------------------------------------------------------------------
 // Options
 // ---------------------------------------------------------------------------
 
+#[derive(Default)]
 struct DecodeOptions {
     indices: HashMap<String, f64>,
     series: Option<usize>,
+}
+
+/// The coordinate `options` asks for on the axis `name`, clamped to its size.
+fn requested_index(options: &DecodeOptions, name: &str, size: usize) -> usize {
+    options
+        .indices
+        .get(name)
+        .copied()
+        .filter(|v| v.is_finite())
+        .map_or(0, |v| v.round() as i64)
+        .max(0)
+        .min(size as i64 - 1) as usize
 }
 
 fn parse_options(options_json: &str) -> DecodeOptions {
@@ -425,6 +654,206 @@ fn parse_options(options_json: &str) -> DecodeOptions {
         }
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// Plane selection
+// ---------------------------------------------------------------------------
+
+/// How the samples of a channel are stored.
+#[derive(Clone, Copy)]
+struct SampleFormat {
+    /// Significant bits (12-bit cameras are common); the stored sample is the
+    /// next whole number of bytes up.
+    resolution: u32,
+    bytes_per_sample: usize,
+    is_float: bool,
+    type_max: f64,
+    source_numeric_type: &'static str,
+}
+
+impl SampleFormat {
+    fn of(channel: &Channel) -> Result<Self, DecodeError> {
+        let resolution = channel.resolution.max(1);
+        let bytes_per_sample = resolution.div_ceil(8) as usize;
+        let is_float = channel.data_type == 1;
+        let (type_max, source_numeric_type) = match (is_float, bytes_per_sample) {
+            (false, 1) => (255.0, "uint8"),
+            (false, 2) => (65535.0, "uint16"),
+            (false, 4) => (4294967295.0, "uint32"),
+            (true, 2) => (1.0, "float16"),
+            (true, 4) => (1.0, "float32"),
+            _ => {
+                return Err(DecodeError::new(format!(
+                    "Unsupported LIF channel format: {} bits, DataType {}",
+                    resolution, channel.data_type
+                )))
+            }
+        };
+        Ok(Self {
+            resolution,
+            bytes_per_sample,
+            is_float,
+            type_max,
+            source_numeric_type,
+        })
+    }
+}
+
+/// One picture of a series: which samples it needs and where they are.
+struct PlaneRequest<'a> {
+    width: usize,
+    height: usize,
+    /// Index into [`Series::channel_groups`].
+    group: usize,
+    group_count: usize,
+    format: SampleFormat,
+    /// The axes that are neither columns nor rows, and the position on each.
+    axes: Vec<(&'a Dimension, usize)>,
+    row_stride: usize,
+    column_stride: usize,
+    /// Offset of the plane's first byte inside the series' memory block.
+    start: u64,
+    /// Bytes from there to the plane's last one.
+    length: usize,
+    /// Offset of each output channel from `start`.
+    channel_offsets: Vec<usize>,
+}
+
+impl<'a> PlaneRequest<'a> {
+    fn new(series: &'a Series, options: &DecodeOptions) -> Result<Self, DecodeError> {
+        let columns = series
+            .dimension("X")
+            .ok_or_else(|| DecodeError::new("LIF series has no X dimension"))?;
+        let rows = series.row_dimension();
+        let width = columns.size;
+        let height = rows.map_or(1, |rows| rows.size);
+
+        let groups = series.channel_groups();
+        let group = requested_index(options, "C", groups.len());
+        // Channels are decoded one at a time, so each has its own format.
+        let channels: Vec<&Channel> = groups[group].iter().map(|&c| &series.channels[c]).collect();
+        let format = SampleFormat::of(channels[0])?;
+
+        // Everything that is not a column or a row is navigable.
+        let mut start = 0u64;
+        let mut axes = Vec::new();
+        for axis in &series.dimensions {
+            if axis.size > 1 && axis.name != "X" && rows.is_none_or(|rows| rows.name != axis.name) {
+                let index = requested_index(options, &axis.name, axis.size);
+                let offset = axis.bytes_inc.checked_mul(index as u64);
+                start = advance(start, offset.unwrap_or(u64::MAX))?;
+                axes.push((axis, index));
+            }
+        }
+        // A sample's offset is affine in (row, column) with non-negative
+        // strides, so the plane spans from its first sample to its last.
+        let first_channel = channels.iter().map(|c| c.bytes_inc).min().unwrap_or(0);
+        let start = advance(start, first_channel)?;
+        let channel_offsets = channels
+            .iter()
+            .map(|c| u64_to_usize(c.bytes_inc - first_channel, "channel offset"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let row_stride = u64_to_usize(rows.map_or(0, |rows| rows.bytes_inc), "row stride")?;
+        let column_stride = u64_to_usize(columns.bytes_inc, "column stride")?;
+        if width > 1 && column_stride < format.bytes_per_sample {
+            return Err(DecodeError::new(format!(
+                "LIF channel stores {} bytes per sample but declares a step of {}",
+                format.bytes_per_sample, column_stride
+            )));
+        }
+        let length = add(
+            add(mul(height - 1, row_stride)?, mul(width - 1, column_stride)?)?,
+            add(
+                channel_offsets.iter().copied().max().unwrap_or(0),
+                format.bytes_per_sample,
+            )?,
+        )?;
+        Ok(Self {
+            width,
+            height,
+            group,
+            group_count: groups.len(),
+            format,
+            axes,
+            row_stride,
+            column_stride,
+            start,
+            length,
+            channel_offsets,
+        })
+    }
+
+    /// How many of the plane's bytes exist, given its memory block's position
+    /// and declared size. Fewer than `length` when the scan was stopped or the
+    /// end of the file is missing.
+    fn stored_bytes(&self, (offset, size): (u64, u64), file_size: u64) -> usize {
+        let available = size
+            .min(file_size.saturating_sub(offset))
+            .saturating_sub(self.start);
+        usize::try_from(available).map_or(self.length, |bytes| bytes.min(self.length))
+    }
+}
+
+/// Largest plane shown although parts of it are missing. A bigger one is more
+/// likely a damaged size than a picture.
+const MAX_INCOMPLETE_SAMPLES: usize = 1 << 28;
+
+/// The memory blocks of the file, its series with pixels, and the one to show.
+fn choose_series<'a>(
+    data: &SparseFile<'_>,
+    root: &Node,
+    first_block: u64,
+    version: i64,
+    all_series: &'a [Series],
+    options: &DecodeOptions,
+) -> Result<(Blocks, Vec<&'a Series>, usize), DecodeError> {
+    let mut predicted = predicted_blocks(data, root, first_block, version)?;
+    loop {
+        let is_prediction = predicted.is_some();
+        let blocks = match predicted.take() {
+            Some(blocks) => blocks,
+            None => walk_blocks(data, first_block, version)?,
+        };
+        // Only series whose pixels are actually in this file are offered.
+        let offered: Vec<&Series> = all_series
+            .iter()
+            .filter(|series| blocks.contains_key(&series.memory_block))
+            .collect();
+        if offered.is_empty() {
+            return Err(DecodeError::new(
+                "LIF file contains no image series with pixel data",
+            ));
+        }
+        let chosen = options
+            .indices
+            .get("S")
+            .copied()
+            .filter(|v| v.is_finite())
+            .map(|v| v.round() as i64)
+            .or(options.series.map(|v| v as i64))
+            .map(|v| v.max(0).min(offered.len() as i64 - 1) as usize);
+        // A file opens on the first series that can be shown: an aborted scan
+        // in front must not hide the good ones behind it.
+        let index = chosen.unwrap_or_else(|| {
+            let shown = |needed: fn(&PlaneRequest<'_>) -> usize| {
+                offered.iter().position(|series| {
+                    PlaneRequest::new(series, &DecodeOptions::default()).is_ok_and(|plane| {
+                        plane.stored_bytes(blocks[&series.memory_block], data.len())
+                            >= needed(&plane)
+                    })
+                })
+            };
+            shown(|plane| plane.length)
+                .or_else(|| shown(|_| 1))
+                .unwrap_or(0)
+        });
+        let block = &offered[index].memory_block;
+        if !is_prediction || block_is_at(data, block, blocks[block], version)? {
+            return Ok((blocks, offered, index));
+        }
+        // Not where the XML order puts it: follow the headers instead.
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -460,266 +889,97 @@ pub(crate) fn decode_lif_sparse(
         return Err(DecodeError::new("LIF header is missing its 0x2A marker"));
     }
     let xml_units = u64_to_usize(u32_le(data, 9)? as u64, "header length")?;
-    let xml_text = utf16_at(data, 13, xml_units)?;
-    let root =
-        parse_xml(&xml_text).ok_or_else(|| DecodeError::new("LIF header XML is unreadable"))?;
+    let root = parse_xml(&utf16_at(data, 13, xml_units)?)?;
 
     // The container version decides the width of every memory block's size
     // field: version 1 wrote a u32, version 2 a u64. Guessing wrong desynchronises
     // the whole block chain, so it is read from the header rather than sniffed.
     let version = root.number("Version").unwrap_or(2.0) as i64;
 
-    let mut blocks: HashMap<String, (usize, usize)> = HashMap::new();
-    let mut cursor = add(13, mul(xml_units, 2)?)?;
-    while cursor + 13 < data.len() {
-        if u32_le(data, cursor)? != TEST_CODE {
-            break;
-        }
-        // [u32 testcode][u32 length][u8 0x2A][size][u8 0x2A][u32 name_units][name]
-        let mut offset = add(cursor, 8)?;
-        if *data
-            .slice_want(offset, 1, HEADER_WANT, "LIF block")?
-            .first()
-            .unwrap_or(&0)
-            != MARKER
-        {
-            break;
-        }
-        offset = add(offset, 1)?;
-        let size = if version >= 2 {
-            let value = u64_to_usize(u64_le(data, offset)?, "block size")?;
-            offset = add(offset, 8)?;
-            value
-        } else {
-            let value = u64_to_usize(u32_le(data, offset)? as u64, "block size")?;
-            offset = add(offset, 4)?;
-            value
-        };
-        if *data
-            .slice_want(offset, 1, HEADER_WANT, "LIF block")?
-            .first()
-            .unwrap_or(&0)
-            != MARKER
-        {
-            break;
-        }
-        offset = add(offset, 1)?;
-        let name_units = u64_to_usize(u32_le(data, offset)? as u64, "block name length")?;
-        offset = add(offset, 4)?;
-        let name = utf16_at(data, offset, name_units)?;
-        offset = add(offset, mul(name_units, 2)?)?;
-        blocks.insert(name, (offset, size));
-        cursor = add(offset, size)?;
-    }
-
-    let mut series_list: Vec<Series> = Vec::new();
+    let mut all_series: Vec<Series> = Vec::new();
     if let Some(element) = root.child("Element") {
         // The outermost Element is the file itself; its children are the series.
         let name = element.attribute("Name").unwrap_or_default().to_string();
         if let Some(image) = element.path(&["Data", "Image"]) {
             if let Some(series) = build_series(element, image, &name) {
-                series_list.push(series);
+                all_series.push(series);
             }
         }
         if let Some(children) = element.child("Children") {
-            collect_series(children, "", &mut series_list);
+            collect_series(children, "", &mut all_series);
         }
-    }
-    // Only series whose pixels are actually in this file are offered.
-    series_list.retain(|series| blocks.contains_key(&series.memory_block));
-    if series_list.is_empty() {
-        return Err(DecodeError::new(
-            "LIF file contains no image series with pixel data",
-        ));
     }
 
     let options = parse_options(options_json);
+    let first_block = advance(13, 2 * xml_units as u64)?;
+    let (blocks, series_list, series_index) =
+        choose_series(data, &root, first_block, version, &all_series, &options)?;
     let series_count = series_list.len();
-    let series_index = options
-        .indices
-        .get("S")
-        .copied()
-        .filter(|v| v.is_finite())
-        .map(|v| v.round() as i64)
-        .or(options.series.map(|v| v as i64))
-        .unwrap_or(0)
-        .max(0)
-        .min(series_count as i64 - 1) as usize;
-    let series = &series_list[series_index];
+    let series = series_list[series_index];
 
-    // --- Geometry --------------------------------------------------------
-    let width_dim = series
-        .dimensions
-        .iter()
-        .find(|d| d.name == "X")
-        .ok_or_else(|| DecodeError::new("LIF series has no X dimension"))?;
-    let height_dim = series
-        .dimensions
-        .iter()
-        .find(|d| d.name == "Y")
-        .ok_or_else(|| DecodeError::new("LIF series has no Y dimension"))?;
-    let width = width_dim.size;
-    let height = height_dim.size;
-    if width == 0 || height == 0 {
-        return Err(DecodeError::new("LIF series has an empty extent"));
-    }
-
-    let resolution = series.channels[0].resolution.max(1);
-    if series
-        .channels
-        .iter()
-        .any(|c| c.resolution != series.channels[0].resolution)
-    {
-        return Err(DecodeError::new(
-            "Mixed channel bit depths in one LIF series are not supported",
-        ));
-    }
-    // Leica records significant bits (12-bit cameras are common); the stored
-    // sample is the next whole number of bytes up.
-    // Resolution comes from metadata and may reach usize::MAX on 32-bit targets.
-    #[allow(clippy::manual_div_ceil)]
-    let bytes_per_sample = ((resolution as usize) + 7) / 8;
-    let is_float = series.channels[0].data_type == 1;
-    if series
-        .channels
-        .iter()
-        .any(|c| c.data_type != series.channels[0].data_type)
-    {
-        return Err(DecodeError::new(
-            "Mixed integer and float channels in one LIF series are not supported",
-        ));
-    }
-    let (sample_format, type_max, source_numeric_type, bits_per_sample) =
-        match (is_float, bytes_per_sample) {
-            (false, 1) => (1u32, 255.0f64, "uint8", 8u32),
-            (false, 2) => (1, 65535.0, "uint16", 16),
-            (false, 4) => (1, 4294967295.0, "uint32", 32),
-            (true, 2) => (3, 1.0, "float16", 16),
-            (true, 4) => (3, 1.0, "float32", 32),
-            _ => {
-                return Err(DecodeError::new(format!(
-                    "Unsupported LIF channel format: {} bits, DataType {}",
-                    resolution, series.channels[0].data_type
-                )))
-            }
-        };
-
-    // A three-channel series tagged red/green/blue is a colour image; anything
-    // else is independent measurements, presented one channel at a time so the
-    // pixel inspector reports real values.
-    let is_rgb = series.channels.len() == 3
-        && series.channels.iter().map(|c| c.tag).collect::<Vec<_>>() == vec![1, 2, 3];
-    let output_channels = if is_rgb { 3 } else { 1 };
-    let channel_count = series.channels.len();
-    let requested_channel = options
-        .indices
-        .get("C")
-        .copied()
-        .filter(|v| v.is_finite())
-        .map(|v| v.round() as i64)
-        .unwrap_or(0)
-        .max(0)
-        .min(channel_count as i64 - 1) as usize;
-
-    // --- Plane axes ------------------------------------------------------
-    // Everything that is not X or Y is navigable.
-    let plane_axes: Vec<&Dimension> = series
-        .dimensions
-        .iter()
-        .filter(|d| d.name != "X" && d.name != "Y" && d.size > 1)
-        .collect();
-    let mut plane_offset = 0usize;
-    let mut selected: Vec<usize> = Vec::new();
-    for axis in &plane_axes {
-        let requested = options
-            .indices
-            .get(axis.name)
-            .copied()
-            .filter(|v| v.is_finite())
-            .map(|v| v.round() as i64)
-            .unwrap_or(0)
-            .max(0)
-            .min(axis.size as i64 - 1) as usize;
-        selected.push(requested);
-        plane_offset = add(plane_offset, mul(requested, axis.bytes_inc)?)?;
-    }
-
-    let (block_offset, block_size) = *blocks
-        .get(&series.memory_block)
-        .ok_or_else(|| DecodeError::new("LIF series references a missing memory block"))?;
-    // The memory block must lie inside the file, as for a whole-file slice.
-    if block_offset
-        .checked_add(block_size)
-        .is_none_or(|end| end > data.len())
-    {
-        data.slice(block_offset, block_size, "LIF memory block")?;
-    }
-
-    // --- Assemble --------------------------------------------------------
-    let row_stride = height_dim.bytes_inc;
-    let column_stride = width_dim.bytes_inc;
-    let used_channels: Vec<usize> = if is_rgb {
-        vec![0, 1, 2]
-    } else {
-        vec![requested_channel]
-    };
-
-    // A sample's block offset is affine in (row, column) with non-negative
-    // strides, so the plane touches [first, last + width of a sample) with the
-    // extremes at the corners of the coordinate box and the channel offsets.
-    let channel_offsets = used_channels.iter().map(|&c| series.channels[c].bytes_inc);
-    let extent = (|| -> Result<(usize, usize), DecodeError> {
-        let far = add(
-            add(plane_offset, mul(height - 1, row_stride)?)?,
-            mul(width - 1, column_stride)?,
-        )?;
-        let low = add(plane_offset, channel_offsets.clone().min().unwrap_or(0))?;
-        let high = add(far, channel_offsets.clone().max().unwrap_or(0))?;
-        Ok((low, add(high, bytes_per_sample)?))
-    })();
-    let (base_offset, plane_bytes) = match extent {
-        Ok((_, end)) if end > block_size => {
-            // The farthest sample is outside the block: the first such sample
-            // fails with the pixel-bounds error.
-            return Err(get_slice(&[], 0, 1, "LIF pixel").unwrap_err());
-        }
-        Ok((low, end)) => (low, end - low),
-        // Offset arithmetic overflows: read the whole block and let the
-        // per-sample loop report whichever error it reaches first.
-        Err(_) => (0, block_size),
-    };
-    let block = data.slice(
-        add(block_offset, base_offset)?,
-        plane_bytes,
-        "LIF memory block",
-    )?;
-    // `read_sample` addresses the fetched piece, so rebase every offset.
-    let layout = PlaneLayout {
-        width,
-        height,
-        plane_offset,
-        row_stride,
-        column_stride,
-        channel_offsets: &used_channels
-            .iter()
-            .map(|&c| series.channels[c].bytes_inc)
-            .collect::<Vec<_>>(),
-        base_offset,
+    let plane = PlaneRequest::new(series, &options)?;
+    let SampleFormat {
+        resolution,
         bytes_per_sample,
         is_float,
-    };
-    // Allocated only now that the block is known to hold the plane, and
-    // fallibly: the size comes from the XML, which a damaged file can set to
-    // terabytes.
+        type_max,
+        source_numeric_type,
+    } = plane.format;
+    let (width, height) = (plane.width, plane.height);
+    let output_channels = plane.channel_offsets.len();
+
+    // --- Assemble --------------------------------------------------------
+    let block = blocks[&series.memory_block];
+    let stored = plane.stored_bytes(block, data.len());
+    // Allocated fallibly: the size comes from the XML, which a damaged file
+    // can set to terabytes.
     let samples = mul(mul(width, height)?, output_channels)?;
+    let incomplete = stored < plane.length;
+    if incomplete
+        && (samples > MAX_INCOMPLETE_SAMPLES || (stored == 0 && options.indices.is_empty()))
+    {
+        return Err(DecodeError::new(format!(
+            "LIF file is incomplete: it holds {stored} of the {} bytes of \"{}\"",
+            plane.length, series.name
+        )));
+    }
     let mut out = Vec::new();
     out.try_reserve_exact(samples).map_err(|_| {
         DecodeError::new(format!(
             "LIF plane {width}x{height} does not fit in memory; the header may be damaged"
         ))
     })?;
-    out.resize(samples, 0f32);
-    fill_rows(block, &layout, &mut out)?;
+    let mut exact = Vec::new();
+    if stored == 0 {
+        // The header describes the plane but the scan or the file ended before
+        // it. It stays selectable and empty, so that the planes and series
+        // around it stay reachable.
+        out.resize(samples, if is_float { f32::NAN } else { 0.0 });
+    } else {
+        let bytes = data.slice(advance(block.0, plane.start)?, stored, "LIF memory block")?;
+        let bytes = if incomplete {
+            let mut padded = bytes.to_vec();
+            padded.resize(plane.length, 0);
+            Cow::Owned(padded)
+        } else {
+            Cow::Borrowed(bytes)
+        };
+        let layout = PlaneLayout {
+            width,
+            height,
+            row_stride: plane.row_stride,
+            column_stride: plane.column_stride,
+            channel_offsets: &plane.channel_offsets,
+            bytes_per_sample,
+            is_float,
+        };
+        out.resize(samples, 0f32);
+        fill_rows(&bytes, &layout, &mut out)?;
+        // float32 rounds integers beyond 2^24; the readout needs them exact.
+        if bytes_per_sample == 4 && !is_float && out.iter().any(|&v| v >= 16_777_216.0) {
+            exact = exact_integers(&bytes, &layout)?;
+        }
+    }
 
     // --- Metadata --------------------------------------------------------
     // Only names the FILE supplied. A synthesized "Channel 3" is not a name —
@@ -748,21 +1008,35 @@ pub(crate) fn decode_lif_sparse(
             series_index,
             // The series names are what make this a dropdown rather than a
             // scrub: "Region 2_Merged" is not the fifth step of anything.
-            Some(series_list.iter().map(|item| item.name.clone()).collect()),
+            Some(
+                series_list
+                    .iter()
+                    .map(|item| {
+                        let (offset, size) = blocks[&item.memory_block];
+                        if size == 0 {
+                            format!("{} (empty)", item.name)
+                        } else if offset.saturating_add(size) > data.len() {
+                            format!("{} (incomplete)", item.name)
+                        } else {
+                            item.name.clone()
+                        }
+                    })
+                    .collect(),
+            ),
         ));
     }
-    for (axis, value) in plane_axes.iter().zip(selected.iter()) {
-        selectors.push((axis.name.to_string(), axis.size, *value, None));
+    for (axis, value) in &plane.axes {
+        selectors.push((axis.name.clone(), axis.size, *value, None));
     }
-    if channel_count > 1 && !is_rgb {
+    if plane.group_count > 1 {
         // Same rule as every other selector and every other decoder: names
         // present => a choice, names absent => an axis.
-        let labels = if channel_names.len() == channel_count {
+        let labels = if channel_names.len() == plane.group_count {
             Some(channel_names.clone())
         } else {
             None
         };
-        selectors.push(("C".to_string(), channel_count, requested_channel, labels));
+        selectors.push(("C".to_string(), plane.group_count, plane.group, labels));
     }
 
     let mut fields: Vec<(String, JsonValue)> = vec![
@@ -788,16 +1062,38 @@ pub(crate) fn decode_lif_sparse(
             JsonValue::Num(resolution as f64),
         ));
     }
+    // Micrometres per pixel, the working unit in this viewer.
+    let step = |dimension: Option<&Dimension>| dimension.and_then(|d| d.step);
+    let micrometres = |dimension: Option<&Dimension>| match step(dimension) {
+        Some(Step::Micrometres(value)) => Some(JsonValue::Num(value)),
+        _ => None,
+    };
+    let row_axis = series.row_dimension();
     push_opt(
         &mut fields,
         "scalingXUm",
-        series.scaling_x_um.map(JsonValue::Num),
+        micrometres(series.dimension("X")),
     );
+    push_opt(&mut fields, "scalingYUm", micrometres(row_axis));
     push_opt(
         &mut fields,
-        "scalingYUm",
-        series.scaling_y_um.map(JsonValue::Num),
+        "scalingZUm",
+        micrometres(series.dimension("Z")),
     );
+    if let Some(row_axis) = row_axis.filter(|axis| axis.name != "Y") {
+        fields.push(("rowAxis".to_string(), JsonValue::Str(row_axis.name.clone())));
+    }
+    if let Some(Step::Seconds(value)) = step(series.dimension("T")) {
+        fields.push(("timeStepSeconds".to_string(), JsonValue::Num(value)));
+    }
+    if incomplete {
+        let notice = if stored == 0 {
+            "This plane is missing from the file"
+        } else {
+            "The file ends inside this plane; the missing part is empty"
+        };
+        fields.push(("notice".to_string(), JsonValue::Str(notice.to_string())));
+    }
     if !channel_names.is_empty() {
         fields.push((
             "channelNames".to_string(),
@@ -848,30 +1144,27 @@ pub(crate) fn decode_lif_sparse(
         width: width as u32,
         height: height as u32,
         channels: output_channels as u32,
-        bits_per_sample,
-        sample_format,
+        bits_per_sample: bytes_per_sample as u32 * 8,
+        sample_format: if is_float { 3 } else { 1 },
         type_min: 0.0,
         type_max,
         source_numeric_type: source_numeric_type.to_string(),
         metadata_json,
         data: out,
-        exact: Vec::new(),
+        exact,
     })
 }
 
-/// Where a plane's samples sit in the fetched `block`, which starts
-/// `base_offset` bytes into the series' memory block. Output pixel
+/// Where a plane's samples sit in the fetched `block`. Output pixel
 /// `(row, column)` holds one sample per entry of `channel_offsets` (one for a
-/// single channel, three for RGB), at block offset
-/// `plane_offset + row * row_stride + column * column_stride + channel offset`.
+/// single channel, three for RGB), at offset
+/// `row * row_stride + column * column_stride + channel offset`.
 struct PlaneLayout<'a> {
     width: usize,
     height: usize,
-    plane_offset: usize,
     row_stride: usize,
     column_stride: usize,
     channel_offsets: &'a [usize],
-    base_offset: usize,
     bytes_per_sample: usize,
     is_float: bool,
 }
@@ -932,17 +1225,13 @@ fn fill_rows(block: &[u8], layout: &PlaneLayout, out: &mut [f32]) -> Result<(), 
 /// Start offsets (into `block`) of each channel's first sample in `row`, when
 /// every sample of the row lies inside `block` and no offset overflows.
 fn row_windows(block: &[u8], layout: &PlaneLayout, row: usize) -> Option<Vec<usize>> {
-    let row_base = layout
-        .plane_offset
-        .checked_add(row.checked_mul(layout.row_stride)?)?;
+    let row_base = row.checked_mul(layout.row_stride)?;
     let span = (layout.width - 1).checked_mul(layout.column_stride)?;
     layout
         .channel_offsets
         .iter()
         .map(|&channel| {
-            let start = row_base
-                .checked_add(channel)?
-                .checked_sub(layout.base_offset)?;
+            let start = row_base.checked_add(channel)?;
             let end = start
                 .checked_add(span)?
                 .checked_add(layout.bytes_per_sample)?;
@@ -982,20 +1271,36 @@ fn fill_row_per_sample(
     target: &mut [f32],
 ) -> Result<(), DecodeError> {
     let channels = layout.channel_offsets.len();
-    let row_base = add(layout.plane_offset, mul(row, layout.row_stride)?)?;
+    let row_base = mul(row, layout.row_stride)?;
     for column in 0..layout.width {
         let base = add(row_base, mul(column, layout.column_stride)?)?;
         for (channel, &channel_offset) in layout.channel_offsets.iter().enumerate() {
             let offset = add(base, channel_offset)?;
-            target[column * channels + channel] = read_sample(
-                block,
-                offset - layout.base_offset,
-                layout.bytes_per_sample,
-                layout.is_float,
-            )?;
+            target[column * channels + channel] =
+                read_sample(block, offset, layout.bytes_per_sample, layout.is_float)?;
         }
     }
     Ok(())
+}
+
+/// The uint32 samples of the plane as f64, in output order.
+fn exact_integers(block: &[u8], layout: &PlaneLayout) -> Result<Vec<f64>, DecodeError> {
+    let mut out = Vec::new();
+    let count = layout.width * layout.height * layout.channel_offsets.len();
+    if out.try_reserve_exact(count).is_err() {
+        return Ok(out);
+    }
+    for row in 0..layout.height {
+        for column in 0..layout.width {
+            for &channel in layout.channel_offsets {
+                let offset = row * layout.row_stride + column * layout.column_stride + channel;
+                let bytes = get_slice(block, offset, 4, "LIF pixel")?;
+                let value = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                out.push(f64::from(value));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn read_sample(
@@ -1129,16 +1434,14 @@ mod tests {
                     for height in [1usize, 3] {
                         for column_stride in [0usize, 1, bytes, bytes * 3, bytes * 3 + 1] {
                             for row_stride in [0usize, width * column_stride + 5, 1000] {
-                                for (plane_offset, base_offset) in [(0, 0), (7, 7), (7, 3)] {
+                                {
                                     for block_len in [block.len(), 90, 40, 5, 0] {
                                         let layout = PlaneLayout {
                                             width,
                                             height,
-                                            plane_offset,
                                             row_stride,
                                             column_stride,
                                             channel_offsets: &channel_offsets,
-                                            base_offset,
                                             bytes_per_sample: bytes,
                                             is_float,
                                         };
@@ -1193,8 +1496,11 @@ mod tests {
         let mut fetched = 0usize;
         for iteration in 0..256 {
             let result = {
-                let refs = pieces.iter().map(|(o, b)| (*o, b.as_slice())).collect();
-                decode_lif_sparse(&SparseFile::new(file.len(), refs), options)
+                let refs = pieces
+                    .iter()
+                    .map(|(o, b)| (*o as u64, b.as_slice()))
+                    .collect();
+                decode_lif_sparse(&SparseFile::new(file.len() as u64, refs), options)
             };
             match result {
                 Err(error) if super::super::scientific_common::is_need_range(&error) => {

@@ -57,7 +57,7 @@ import {
 } from './modules/channel-composite.js';
 import { RoiManager } from './modules/measure/roi-manager.js';
 import { RoiOverlay } from './modules/measure/roi-overlay.js';
-import { calibrationFromOme, calibrationFromCzi, calibrationFromDicom, calibrationFromNifti, calibrationFromTagList } from './modules/measure/calibration.js';
+import { calibrationFromOme, calibrationFromMicroscopy, calibrationFromDicom, calibrationFromNifti, calibrationFromTagList } from './modules/measure/calibration.js';
 import { deserializeRoi, parseSidecar, serializeRoi } from './modules/measure/roi-io.js';
 import { toScalarPlane, UNCALIBRATED, type Calibration, type MeasurementSource } from './modules/measure/types.js';
 import type { TagEntry } from './modules/tiff-tag-utils.js';
@@ -1099,12 +1099,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// The displayed format gates each source as well: returning to a cached
 		// PNG after a TIFF, DICOM or CZI leaves that processor's state in place.
 		const dicom = dicomProcessor._lastRaw && currentLoadFormat === 'DICOM' ? calibrationFromDicom(dicomProcessor.metadata) : null;
-		const czi = cziProcessor._lastRaw && currentLoadFormat === 'CZI' ? calibrationFromCzi(cziProcessor.metadata) : null;
+		const microscopy = currentLoadFormat === 'CZI' && cziProcessor._lastRaw ? calibrationFromMicroscopy(cziProcessor.metadata, 'czi')
+			: currentLoadFormat === 'ND2' && nd2Processor._lastRaw ? calibrationFromMicroscopy(nd2Processor.metadata, 'nd2')
+				: currentLoadFormat === 'LIF' && lifProcessor._lastRaw ? calibrationFromMicroscopy(lifProcessor.metadata, 'lif')
+					: null;
 		const nifti = npyProcessor._lastRaw && currentLoadFormat === 'NIfTI' ? calibrationFromNifti(npyProcessor.metadata) : null;
 		const tiff = currentLoadFormat === 'TIFF';
 		const ome = tiff ? tiffProcessor.rawTiffData?.ome || null : null;
 		const fromTags = tiff ? calibrationFromTagList(tiffProcessor._lastAllTags as TagEntry[] | null) : null;
-		measureCalibration = dicom || czi || nifti
+		measureCalibration = dicom || microscopy || nifti
 			|| (ome ? calibrationFromOme(ome) : null) || fromTags || { ...UNCALIBRATED };
 		roiOverlay.scheduleRedraw();
 	}
@@ -6694,6 +6697,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			title: currentLoadFormat === 'NIfTI' ? 'NIfTI' : planeNavProcessor?.config.formatLabel || 'Image',
 			controls: planeControlsFromSelectors(metadata),
 			loading,
+			note: metadata.notice || '',
 		});
 	}
 

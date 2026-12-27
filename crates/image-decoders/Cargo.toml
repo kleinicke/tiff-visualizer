@@ -101,7 +101,7 @@ netcdf = []
 # by the same zune-jpeg the TIFF path uses, rather than by a second JPEG crate.
 dicom = ["jpeg", "dep:flate2"]
 czi = ["dep:ruzstd", "dep:weezl", "jpeg"]
-nd2 = []
+nd2 = ["dep:flate2", "dep:zune-inflate"]
 lif = []
 sdt = ["dep:flate2"]
 # HEIC container reading only: the HEVC picture data is decoded by the

@@ -15,6 +15,9 @@ import { selectedFile, type RangeSource } from './selected-file.js';
 
 export class RangeUnavailable extends Error {}
 
+/** The decoder has read what it needed and refuses the file: reading more does not help. */
+export class DecoderVerdict extends Error {}
+
 export async function readRange(src: string, position: number, length: number, signal?: AbortSignal): Promise<{ bytes: Uint8Array, total: number }> {
 	const response = await fetch(src, { headers: { Range: `bytes=${position}-${position + length - 1}` }, signal });
 	if (response.status !== 206) {
@@ -51,7 +54,7 @@ const NEED_RANGE = /\[need-range:(\d+):(\d+)\]/;
 /** Pieces up to this size are kept for later decodes of the same file. */
 const RETAINED_PIECE_BYTES = 4 * 1024 * 1024;
 const RETAINED_TOTAL_BYTES = 64 * 1024 * 1024;
-const MAX_ROUND_TRIPS = 256;
+const MAX_ROUND_TRIPS = 1024;
 
 interface Piece { offset: number, bytes: Uint8Array }
 
@@ -59,6 +62,12 @@ export class RangedFile {
 	readonly src: string;
 	readonly size: number;
 	private _retained: Piece[] = [];
+	/**
+	 * The last piece too large to retain. It is sent along only when a decode
+	 * asks for bytes inside it: channels interleaved in one frame need no
+	 * second read, and other planes do not pay for the copy.
+	 */
+	private _lastLarge: Piece | null = null;
 	/** Bytes read so far, for the load's `[Perf]` line. */
 	bytesRead = 0;
 	/** Round trips of the last decode. */
@@ -111,9 +120,9 @@ export class RangedFile {
 
 	/**
 	 * Decode with `format` in the worker (`<format>-ranged`), reading what the
-	 * decoder asks for. Resolves to the worker's result; rejects with the
-	 * decoder's error, or when the decode needs more round trips than any
-	 * supported file does.
+	 * decoder asks for. Resolves to the worker's result. Rejects with a
+	 * `DecoderVerdict` when the decoder refuses the file, and with
+	 * `RangeUnavailable` when the file should be read whole instead.
 	 */
 	async decode(worker: DecodeWorkerLike, format: string, options: Record<string, any>, signal?: AbortSignal): Promise<any> {
 		const fresh: Piece[] = [];
@@ -145,13 +154,25 @@ export class RangedFile {
 				// on every slider change would copy the entire volume.
 				if (format !== 'nifti' && format !== 'npy') {
 					for (const piece of fresh) { this._retain(piece); }
+					const large = fresh.filter(piece => piece.bytes.length > RETAINED_PIECE_BYTES);
+					if (large.length) { this._lastLarge = large.length === 1 ? large[0] : null; }
 				}
 				return response.result;
 			}
 			const need = NEED_RANGE.exec(String(response.error || ''));
-			if (!need) { throw new Error(String(response.error || `${format} decode failed`)); }
+			if (!need) { throw new DecoderVerdict(String(response.error || `${format} decode failed`)); }
 			const offset = Number(need[1]);
 			const length = Number(need[2]);
+			const large = this._lastLarge;
+			if (large && !fresh.includes(large) && offset >= large.offset && offset + length <= large.offset + large.bytes.length) {
+				fresh.push(large);
+				continue;
+			}
+			// A decoder that searches the whole file would search it again for
+			// every plane; the whole-file path keeps it in the worker.
+			if (length === this.size && length > RETAINED_PIECE_BYTES) {
+				throw new RangeUnavailable(`${format} needs the whole file`);
+			}
 			const { bytes, total: size } = this.source
 				? { bytes: await this.source.read(offset, length, signal), total: this.source.size }
 				: await readRange(this.src, offset, length, signal);
@@ -159,6 +180,6 @@ export class RangedFile {
 			this.bytesRead += bytes.length;
 			fresh.push({ offset, bytes });
 		}
-		throw new Error(`${format} needed more than ${MAX_ROUND_TRIPS} reads`);
+		throw new RangeUnavailable(`${format} needed more than ${MAX_ROUND_TRIPS} reads`);
 	}
 }
