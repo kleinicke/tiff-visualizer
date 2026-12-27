@@ -9,7 +9,7 @@
 
 use super::compression::decode_lz4_frame;
 use super::json_value::{to_json_string, JsonValue};
-use super::scientific_common::ScientificParsed;
+use super::scientific_common::{rounded, ScientificParsed};
 use crate::DecodeError;
 use std::borrow::Cow;
 use std::io::Read;
@@ -644,7 +644,15 @@ pub(crate) fn decode_sdt_impl(
         ));
         // The other two views use all bins.
         if mode == 2 {
-            selectors.push(selector("T", bins, time_bin, None));
+            let mut axis = selector("T", bins, time_bin, None);
+            if let JsonValue::Obj(fields) = &mut axis {
+                let start = time_bin as f64 * shape.bin_width_ns;
+                if shape.bin_width_ns > 0.0 && start.is_finite() {
+                    let text = format!("{} ns", rounded(start));
+                    fields.push(("valueLabel".to_string(), JsonValue::Str(text)));
+                }
+            }
+            selectors.push(axis);
         }
     }
     let mut metadata = vec![
