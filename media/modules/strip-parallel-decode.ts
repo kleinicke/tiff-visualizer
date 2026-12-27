@@ -29,7 +29,7 @@ import { sharedTiffModule } from './shared-tiff-module.js';
 import { planHdr, type HdrPlan } from './hdr-plan.js';
 import { cropDetailSamples, isPackedTiffRgb, nativeTiffLayout, nativeTiffRaster, previewCarrier, sampleRawPreview } from './native-tiff.js';
 import { tiffFirstIfdPrefix, tiffMetadataBytes, type TiffImageStream } from './tiff-stream-prefix.js';
-import { cziTileJobs, mergeCziTile } from './czi-tile-merge.js';
+import type { CziTile } from './czi-tiles.js';
 import {
 	MAX_PARALLEL_TIFF_WORKERS,
 	MIN_PARALLEL_TIFF_PIXELS,
@@ -289,10 +289,13 @@ class StripDecodePool {
 		return true;
 	}
 
-	async run(job: Record<string, unknown>, transfer: Transferable[], index: number): Promise<any> {
+	/** Run `job` on worker `index`, or on the one with the least to do. */
+	async run(job: Record<string, unknown>, transfer: Transferable[], index?: number): Promise<any> {
 		// Another load can retire the pool while this range waits for bytes.
 		if (!this.size && !await this.ensure()) { throw new Error('Strip pool unavailable'); }
-		const entry = this._workers[index % this._workers.length];
+		const entry = index === undefined
+			? this._workers.reduce((least, worker) => worker.pending.size < least.pending.size ? worker : least)
+			: this._workers[index % this._workers.length];
 		const id = this._nextId++;
 		return new Promise((resolve, reject) => {
 			entry.pending.set(id, { resolve, reject });
@@ -1185,63 +1188,23 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 }
 
 /**
- * The tiles of one CZI region (czi-source.ts) decoded one per job across the
- * pool. Each job decodes a single subblock into exactly the output pixels it
- * covers; copying them into the region in plan (directory) order lets later
- * tiles overwrite earlier ones where a mosaic overlaps, as the single-worker
- * composition does, so the result is identical. Null when the pool is not
- * worth it or unavailable; the caller then decodes in one worker.
+ * A decoder for single CZI subblocks (czi-source.ts) on the pool, or null
+ * where no pool of at least two workers can run. `decode` takes the bytes over.
  */
-export async function decodeCziTilesParallel(request: {
-	directory: ArrayBuffer;
-	options: Record<string, any>;
-	codec: boolean;
-	region: { x: number; y: number };
-	factor: number;
-	width: number;
-	height: number;
-	tiles: { position: number; bytes: Uint8Array; rect: [number, number, number, number] }[];
-}): Promise<{ data: Float32Array; channels: number; workers: number } | null> {
-	const { tiles, factor, width, height, region } = request;
-	if (tiles.length < 2) { return null; }
-	let activePool = pool;
+export async function cziTilePool(codec: boolean): Promise<{ size: number, decode: (optionsJson: string, bytes: Uint8Array) => Promise<CziTile> } | null> {
+	const activePool = codec ? codecPool : pool;
 	try {
-		if (request.codec) {
-			const { codecWasmModule } = await import('./codec-wasm-wrapper.js');
-			activePool = codecPool;
-			if (!await activePool.ensure(await codecWasmModule())) { return null; }
-		} else if (!await activePool.ensure()) { return null; }
+		const module = codec ? await (await import('./codec-wasm-wrapper.js')).codecWasmModule() : undefined;
+		if (!await activePool.ensure(module)) { return null; }
 	} catch { return null; }
 	if (activePool.size < 2) { return null; }
-
-	const tileJobs = cziTileJobs(region, factor, width, height, tiles.map(tile => tile.rect));
-	const jobs = tiles.map((tile, index) => {
-		const job = tileJobs[index];
-		if (!job) { return null; }
-		const options = { ...request.options, factor, rect: job.rect, positions: [tile.position] };
-		const blob = tile.bytes.slice().buffer;
-		return { job, result: activePool.run({ kind: 'czi-tile', directory: request.directory, optionsJson: JSON.stringify(options), blob }, [blob], index) };
-	});
-	let output: Float32Array | null = null;
-	let channels = 0;
-	try {
-		// Settle all, then merge strictly in plan order.
-		const parts = await Promise.all(jobs.map(entry => entry?.result ?? null));
-		for (let index = 0; index < parts.length; index++) {
-			const part = parts[index];
-			const entry = jobs[index];
-			if (!part || !entry) { continue; }
-			if (!output) {
-				channels = part.channels;
-				output = new Float32Array(width * height * channels);
-			}
-			if (!mergeCziTile(output, width, channels, entry.job, part)) { return null; }
-		}
-	} catch (error) {
-		console.warn('[StripPool] CZI tile failed, decoding in one worker:', error);
-		return null;
-	}
-	return output ? { data: output, channels, workers: Math.min(activePool.size, tiles.length) } : null;
+	return {
+		size: activePool.size,
+		decode: async (optionsJson, bytes) => {
+			const blob = (bytes.byteLength === bytes.buffer.byteLength ? bytes : bytes.slice()).buffer;
+			return (await activePool.run({ kind: 'czi-tile', optionsJson, blob }, [blob])).tile;
+		},
+	};
 }
 
 /** Whether the JPEG 2000 decoder named a reason, rather than its worker failing. */

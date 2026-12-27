@@ -34,6 +34,7 @@
 
 export type DecodeTiming = { name: string, durationMs: number };
 
+import type { CziTile } from './czi-tiles.js';
 import { requireSampleCount } from './sample-count.js';
 
 /** Where the decode ran, used only for the human-readable `decodedWith` tag. */
@@ -461,6 +462,25 @@ export function decodeCziRegionWithWasm(
 	const startedAt = performance.now();
 	const result = decodeCziRegion(directory, JSON.stringify(options || {}), new Uint8Array(blob), offsets);
 	return assembleDecoded<Float32Array>(result, 'czi', context, startedAt);
+}
+
+/** One subblock of a CZI scene (czi-tiles.ts), by itself. */
+export function decodeCziTileWithWasm(
+	decodeCziTile: (optionsJson: string, blob: Uint8Array) => any,
+	optionsJson: string,
+	blob: ArrayBuffer,
+): CziTile {
+	const tile = decodeCziTile(optionsJson, new Uint8Array(blob));
+	try {
+		const bytes: Uint8Array = tile.take_bytes();
+		const samples = tile.bytes_per_sample === 1 ? bytes
+			: tile.bytes_per_sample === 2 ? new Uint16Array(bytes.buffer) : new Float32Array(bytes.buffer);
+		requireSampleCount('czi', samples.length, tile.width, tile.height, tile.channels);
+		return {
+			x: tile.x, y: tile.y, width: tile.width, height: tile.height, channels: tile.channels,
+			samples, min: tile.min, max: tile.max, complete: tile.complete,
+		};
+	} finally { tile.free(); }
 }
 
 /**

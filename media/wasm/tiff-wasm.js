@@ -1,5 +1,101 @@
 /* @ts-self-types="./tiff_wasm.d.ts" */
 
+/**
+ * One subblock of a CZI plane; see `scientific_image_decoders::CziTile`.
+ */
+export class CziTile {
+    static __wrap(ptr) {
+        const obj = Object.create(CziTile.prototype);
+        obj.__wbg_ptr = ptr;
+        CziTileFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        CziTileFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_czitile_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    get bytes_per_sample() {
+        const ret = wasm.czitile_bytes_per_sample(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get channels() {
+        const ret = wasm.czitile_channels(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    get complete() {
+        const ret = wasm.czitile_complete(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get height() {
+        const ret = wasm.czitile_height(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get max() {
+        const ret = wasm.czitile_max(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get min() {
+        const ret = wasm.czitile_min(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * The samples, little-endian. A one-shot move.
+     * @returns {Uint8Array}
+     */
+    take_bytes() {
+        const ret = wasm.czitile_take_bytes(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @returns {number}
+     */
+    get width() {
+        const ret = wasm.czitile_width(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get x() {
+        const ret = wasm.czitile_x(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get y() {
+        const ret = wasm.czitile_y(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) CziTile.prototype[Symbol.dispose] = CziTile.prototype.free;
+
 export class DecodedArray {
     static __wrap(ptr) {
         const obj = Object.create(DecodedArray.prototype);
@@ -4140,6 +4236,30 @@ export function decode_czi_region(directory, options_json, blob, offsets) {
 }
 
 /**
+ * @param {string} options_json
+ * @param {Uint8Array | number[]} blob
+ * @returns {CziTile}
+ */
+export function decode_czi_tile(options_json, blob) {
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.decode_czi_tile(ptr0, len0, ptr1, len1);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return CziTile.__wrap(ret[0]);
+}
+
+/**
  * @param {Uint8Array | number[]} data
  * @param {number} frame_index
  * @returns {DecodedArray}
@@ -6558,6 +6678,9 @@ function __wbg_get_imports() {
     };
 }
 
+const CziTileFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_czitile_free(ptr, 1));
 const DecodedArrayFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_decodedarray_free(ptr, 1));
