@@ -20,6 +20,7 @@
         feature = "nd2",
         feature = "lif",
         feature = "npy",
+        feature = "pfm",
         feature = "codec-hdf5"
     )),
     allow(dead_code)

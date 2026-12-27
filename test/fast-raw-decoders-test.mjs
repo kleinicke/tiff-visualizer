@@ -167,6 +167,42 @@ for (const magic of ['P5', 'P6']) {
 	}
 }
 
+// The in-place paths and the Rust decoder give the same image and the same
+// metadata, and files with anything unusual are left to Rust.
+{
+	const wasm = await import(pathToFileURL(path.resolve('media/wasm/tiff-wasm.js')).href);
+	const fs = await import('node:fs');
+	await wasm.default({ module_or_path: fs.readFileSync('media/wasm/tiff-wasm.wasm') });
+	const { decodePfmWithWasm, decodePpmWithWasm } = await import(new URL('./wasm-decoders.js', moduleUrl));
+	const raster = size => Buffer.from(Uint8Array.from({ length: size }, (_, i) => (i * 37 + 9) & 63));
+	const file = (header, size) => bufferToArrayBuffer(Buffer.concat([Buffer.from(header, 'latin1'), raster(size)]));
+	const pam = (type, depth, maxval) => `P7\n# note\nWIDTH 5\nHEIGHT 3\nDEPTH ${depth}\nMAXVAL ${maxval}\nTUPLTYPE ${type}\nENDHDR\n`;
+	const compare = (label, fast, rust) => {
+		assert.ok(fast, `${label}: decoded in place`);
+		for (const field of ['width', 'height', 'channels', 'formatLabel', 'metadata', 'numericDomain']) { assert.deepEqual(fast[field], rust[field], `${label}: ${field}`); }
+		assert.deepEqual(new Uint8Array(fast.data.buffer, fast.data.byteOffset, fast.data.byteLength),
+			new Uint8Array(rust.data.buffer, rust.data.byteOffset, rust.data.byteLength), `${label}: samples`);
+	};
+	for (const [header, size] of [
+		...[['BLACKANDWHITE', 1, 1], ['GRAYSCALE', 1, 255], ['GRAYSCALE_ALPHA', 2, 65535], ['RGB', 3, 255], ['RGB', 3, 4095], ['RGB_ALPHA', 4, 65535]]
+			.map(([type, depth, maxval]) => [pam(type, depth, maxval), 15 * depth * (maxval > 255 ? 2 : 1)]),
+		['P5\x0b5\x0c3 255\n', 15], ['P6 5 3 65535\r\n', 90],
+	]) {
+		compare(JSON.stringify(header), decodeBinaryNetpbmFast(file(header, size)), decodePpmWithWasm(wasm.decode_ppm_display_fast, file(header, size), 'test'));
+	}
+	for (const [header, size] of [['PF4\n5 3\n-1\n', 240], ['PF\n5 3\n1.0\n', 180], ['Pf 5 3 # w h\n0.25\n', 60], ['Pf\n5 3\n-255\n', 60]]) {
+		compare(JSON.stringify(header), decodeNativePfmFast(file(header, size)), decodePfmWithWasm(wasm.decode_pfm_display_fast, file(header, size), 'test'));
+	}
+	for (const [label, header, size] of [
+		['one byte short', 'P5 5 3 255\n', 14], ['another image follows', 'P5 5 3 255\n' + '.'.repeat(15) + 'P5 5 3 255\n', 15],
+		['maxval too large', 'P5 5 3 70000\n', 60], ['ink', pam('CMYK', 4, 255), 60], ['unknown bands', pam('RGBN', 4, 255), 60],
+		['depth disagrees', pam('RGB', 4, 255), 60], ['no size', pam('RGB', 3, 255).replace('WIDTH 5\n', ''), 45], ['text', 'P2 5 3 255\n', 60],
+	]) { assert.equal(decodeBinaryNetpbmFast(file(header, size)), null, label); }
+	for (const [label, header, size] of [['one byte short', 'Pf\n5 3\n-1\n', 59], ['half floats', 'Ph\n5 3\n-1\n', 30], ['no scale', 'Pf\n5 3\n0\n', 60]]) {
+		assert.equal(decodeNativePfmFast(file(header, size)), null, `PFM ${label}`);
+	}
+}
+
 const lazyStatsCase = listCases().find(testCase => testCase.id === 'npy-dtype-le-f4');
 assert.ok(lazyStatsCase, 'Expected native float32 NPY fixture');
 const lazyStatsDecoded = decodeNativeNpyFast(bufferToArrayBuffer(lazyStatsCase.bytes), false);

@@ -76,10 +76,6 @@ async function main() {
 	} finally { globalThis.setTimeout = realSetTimeout; }
 	assert.ok(limits.length && limits.every(ms => ms === DECODE_TIMEOUT_MS), 'nothing gives up on a slow decode earlier');
 
-	const refusedExr = await run('exr', [{ ok: false, error: 'bad chunk', reason: 'refused' }]);
-	assert.deepEqual([refusedExr.result, refusedExr.local], ['local', 1], 'EXR has another decoder on the page');
-	const codecExr = await run('exr', [{ ok: false, error: 'damaged codestream', reason: 'refused', codecModule: true }]);
-	assert.deepEqual([codecExr.error, codecExr.local], ['damaged codestream', 0], 'which does not have the codec module\'s codecs');
 	const missing = await run('fits', [{ ok: false, error: 'the Rust/WASM decoder failed to initialize' }]);
 	assert.deepEqual([missing.result, missing.local], ['local', 1], 'a decoder that never saw the file leaves it to the page');
 

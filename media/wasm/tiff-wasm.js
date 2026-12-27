@@ -791,6 +791,17 @@ export class ExrResult {
         return v1;
     }
     /**
+     * The exact samples of an integer image with values an f32 rounds;
+     * empty otherwise.
+     * @returns {Uint32Array}
+     */
+    take_exact_u32() {
+        const ret = wasm.exrresult_take_exact_u32(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
      * @returns {number}
      */
     get timing_pack_ms() {
@@ -859,6 +870,14 @@ export class ExrZipPlanJs {
         }
     }
     /**
+     * Blocks side by side: 1, or the tiles in a row of tiles.
+     * @returns {number}
+     */
+    get blocks_across() {
+        const ret = wasm.exrzipplanjs_blocks_across(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * Each channel's pixel type: 0 u32, 1 half, 2 float.
      * @returns {Uint32Array}
      */
@@ -894,9 +913,9 @@ export class ExrZipPlanJs {
         return v1;
     }
     /**
-     * The OpenEXR compression id of the blocks: 3 for ZIP16, whose blocks
-     * `decode_exr_zip_f32_blocks_*` inflate; any other goes to
-     * `decode_exr_blocks_selected` with `take_header`.
+     * The OpenEXR compression id of the blocks. ZIP16 (3) scanline blocks,
+     * which come without a header, go to `decode_exr_zip_f32_blocks_*`, all
+     * others to `decode_exr_blocks_selected` with `take_header`.
      * @returns {number}
      */
     get compression() {
@@ -959,8 +978,7 @@ export class ExrZipPlanJs {
         }
     }
     /**
-     * Each block's start in the planned file; empty when the blocks were
-     * joined into `take_compressed` instead.
+     * Each block's start in the planned file.
      * @returns {Uint32Array}
      */
     get offsets() {
@@ -980,18 +998,7 @@ export class ExrZipPlanJs {
         return v1;
     }
     /**
-     * Move the compressed payload into JavaScript without retaining a second
-     * copy in the plan object.
-     * @returns {Uint8Array}
-     */
-    take_compressed() {
-        const ret = wasm.exrzipplanjs_take_compressed(this.__wbg_ptr);
-        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-        return v1;
-    }
-    /**
-     * The file's header bytes, empty for ZIP16.
+     * The shown part's header bytes, empty for ZIP16 scanlines.
      * @returns {Uint8Array}
      */
     take_header() {

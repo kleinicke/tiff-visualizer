@@ -25,7 +25,7 @@ import type { DecodeFailure } from './decode-failure.js';
  * Worker errors that are a verdict on the file rather than on the decoder: it
  * stops before its data does, the exr crate found it invalid (its
  * unsupported features say "not supported" instead), or its header declares
- * more pixels than its bytes can hold (parse-exr would allocate them all).
+ * more pixels than its bytes can hold.
  */
 const DAMAGED_FILE = /reference to missing bytes|failed to fill whole buffer|unexpected end of file|EXR[^:]*: invalid:|header is likely damaged/i;
 
@@ -38,8 +38,6 @@ const SOURCE_NOT_CACHED = /not cached in the decode worker/;
  */
 export const DECODE_TIMEOUT_MS = 5 * 60_000;
 export const DECODE_TIMEOUT_MESSAGE = 'Decoding took longer than 5 minutes and was stopped. The file may be damaged.';
-/** Formats whose decoder on the page is another library than the worker's. */
-const LOCAL_DECODER_DIFFERS = new Set(['exr']);
 /** How long a worker whose heap grew for a large input waits for another request. */
 const IDLE_RETIRE_MS = 5000;
 const WASM_FETCH_TIMEOUT_MS = 3000;
@@ -713,7 +711,6 @@ export class DecodeWorkerClient {
 					measuredWorkerTime += durationMs;
 					if (
 						name === `decode-${decoder}-rust` ||
-						name === `decode-${decoder}-parse-exr` ||
 						name === `decode-${decoder}-upng` ||
 						name === `decode-${decoder}-parse`
 					) {
@@ -728,10 +725,11 @@ export class DecodeWorkerClient {
 		if (response && options.skipLocalWhenDamaged && typeof response.error === 'string' && DAMAGED_FILE.test(response.error)) {
 			// A short or corrupt file stays so for every decoder, and a
 			// fallback without bounds checks can hang the page instead of
-			// failing (parse-exr did on cut and on corrupted EXRs).
+			// failing.
 			throw new Error(response.error);
 		}
-		if (response?.reason && (response.reason === 'timeout' || response.codecModule || !LOCAL_DECODER_DIFFERS.has(format))) {
+		// The page runs the same decoder, so what the worker found stands.
+		if (response?.reason) {
 			throw new Error(response.reason === 'crashed'
 				? `The decoder stopped unexpectedly on this file, which may be damaged or need more memory than is available (${response.error})`
 				: response.error);
