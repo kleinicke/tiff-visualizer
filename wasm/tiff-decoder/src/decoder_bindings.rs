@@ -1852,6 +1852,56 @@ pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, 
         .map_err(js_error)
 }
 
+/// A JPEG 2000 frame of a DICOM file to decode in several workers; see
+/// `core::dicom_jpeg2000_frame`.
+#[wasm_bindgen]
+pub struct DicomJpeg2000Frame {
+    inner: core::DicomJpeg2000Frame,
+}
+
+#[wasm_bindgen]
+impl DicomJpeg2000Frame {
+    /// The file up to its Pixel Data. One-shot.
+    pub fn take_header(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.header)
+    }
+
+    /// One-shot.
+    pub fn take_codestream(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.codestream)
+    }
+}
+
+/// Undefined for frames that are not JPEG 2000 or are below `min_bytes`.
+#[wasm_bindgen]
+pub fn dicom_jpeg2000_frame(
+    data: &[u8],
+    frame_index: u32,
+    min_bytes: usize,
+) -> Result<Option<DicomJpeg2000Frame>, JsValue> {
+    prepare();
+    core::dicom_jpeg2000_frame(data, frame_index, min_bytes)
+        .map(|frame| frame.map(|inner| DicomJpeg2000Frame { inner }))
+        .map_err(js_error)
+}
+
+/// Finish such a frame from every worker's share, concatenated in `part`
+/// order; the result equals `decode_dicom_fast`'s. Codec module only.
+#[wasm_bindgen]
+pub fn decode_dicom_from_parts(
+    header: &[u8],
+    codestream: &[u8],
+    frame_index: u32,
+    coefficients: Vec<f32>,
+    part_lengths: &[u32],
+) -> Result<DecodedArray, JsValue> {
+    prepare();
+    let lengths: Vec<usize> = part_lengths.iter().map(|&length| length as usize).collect();
+    core::decode_dicom_from_parts(header, codestream, frame_index, coefficients, &lengths)
+        .map(Into::into)
+        .map_err(js_error)
+}
+
 /// Every data element of a DICOM file as JSON, for the Metadata panel. Runs
 /// only when the panel asks; see `formats/dicom_tags.rs` for the shape.
 #[wasm_bindgen]

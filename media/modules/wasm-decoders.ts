@@ -420,6 +420,20 @@ export function decodeDicomWithWasm(
 	return assembleDecoded<ScientificSamples>(result, 'dicom', context, startedAt);
 }
 
+/** Finishes a JPEG 2000 frame whose code blocks other workers decoded. */
+export function decodeDicomFromPartsWithWasm(
+	decodeFromParts: (header: Uint8Array, codestream: Uint8Array, frameIndex: number, coefficients: Float32Array, lengths: Uint32Array) => any,
+	frame: { header: Uint8Array; frameIndex: number },
+	codestream: ArrayBuffer,
+	coefficients: Float32Array,
+	lengths: Uint32Array,
+	context: DecodeContext,
+	startedAt: number,
+) {
+	const result = decodeFromParts(frame.header, new Uint8Array(codestream), frame.frameIndex, coefficients, lengths);
+	return assembleDecoded<ScientificSamples>(result, 'dicom', context, startedAt);
+}
+
 /**
  * Zeiss CZI. `decode_czi_fast` walks the subblock directory (falling back to
  * a full segment scan) and assembles the plane matching `options.indices`
