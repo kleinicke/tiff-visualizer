@@ -14,6 +14,7 @@ pub(crate) mod dicom_items;
 mod dicom_mosaic;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_ranged;
+mod dicom_slide;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_tags;
 #[cfg(feature = "dicom")]

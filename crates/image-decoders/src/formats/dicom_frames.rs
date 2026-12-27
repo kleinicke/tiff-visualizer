@@ -133,6 +133,16 @@ fn ranks(values: &[i64]) -> (Vec<usize>, usize) {
     (values.iter().map(rank).collect(), distinct.len())
 }
 
+/// One frame's entry in the layout: its group, slice and repetition.
+#[allow(clippy::cast_precision_loss)] // frame counts are 32-bit
+pub(super) fn frame_position(group: usize, slice: usize, repeat: usize) -> JsonValue {
+    JsonValue::Arr(
+        [group, slice, repeat]
+            .map(|n| JsonValue::Num(n as f64))
+            .to_vec(),
+    )
+}
+
 /// The frames of a file grouped into named stacks, each with a slice and a
 /// repetition: `{"groups": [name], "frames": [[group, slice, repeat]],
 /// "repeat": axis name, "repeatValues": [text]}`, one entry per stored
@@ -223,7 +233,6 @@ pub(super) fn frame_layout(
         .unwrap_or_default();
     let names = group_names(&frames, &groups, &segments);
     let text = |s: String| JsonValue::Str(s);
-    let number = |n: usize| JsonValue::Num(n as f64);
     let mut fields = vec![
         (
             "groups".to_string(),
@@ -234,7 +243,7 @@ pub(super) fn frame_layout(
             JsonValue::Arr(
                 cells
                     .iter()
-                    .map(|cell| JsonValue::Arr(cell.iter().map(|&n| number(n)).collect()))
+                    .map(|&[group, slice, repeat]| frame_position(group, slice, repeat))
                     .collect(),
             ),
         ),

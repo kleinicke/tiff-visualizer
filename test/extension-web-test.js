@@ -6,7 +6,7 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { build } = require('esbuild');
-const { URI } = require('vscode-uri');
+const { URI, Utils } = require('vscode-uri');
 const config = require('../scripts/extension-web-build.cjs');
 const manifest = require('../package.json');
 
@@ -19,7 +19,7 @@ async function main() {
 	const errors = [];
 	const disposable = () => ({ dispose() {} });
 	const vscode = {
-		Uri: URI,
+		Uri: Object.assign(Object.create(URI), { joinPath: Utils.joinPath }),
 		StatusBarAlignment: { Right: 2 },
 		Disposable: { from: (...items) => ({ dispose: () => items.forEach(item => item.dispose()) }) },
 		EventEmitter: class { event = disposable; fire() {} dispose() {} },
@@ -38,7 +38,7 @@ async function main() {
 			createOutputChannel: () => ({ ...disposable(), appendLine() {} }),
 			createStatusBarItem: () => ({ ...disposable(), show() {}, hide() {} }),
 			onDidChangeActiveTextEditor: disposable,
-			tabGroups: { onDidChangeTabs: disposable, onDidChangeTabGroups: disposable },
+			tabGroups: { all: [], onDidChangeTabs: disposable, onDidChangeTabGroups: disposable },
 			registerCustomEditorProvider(id, provider) { providers.set(id, provider); return disposable(); },
 			registerWebviewPanelSerializer: disposable,
 			showQuickPick: async options => options[0],
@@ -66,6 +66,7 @@ async function main() {
 	}
 	const context = {
 		subscriptions: [], extensionUri: URI.parse('https://example.test/extension'),
+		globalStorageUri: URI.parse('vscode-userdata:/storage'),
 		extension: { packageJSON: manifest },
 	};
 	await module.exports.activate(context);

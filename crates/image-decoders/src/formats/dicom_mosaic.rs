@@ -2,6 +2,7 @@
 //! from the top left, in a square grid. The file says so in Image Type and
 //! gives the number of slices in a private element or in its CSA header.
 
+use super::dicom_frames::frame_position;
 use super::json_value::JsonValue;
 
 /// One slice of a mosaic, as a rectangle of it.
@@ -84,14 +85,8 @@ pub(super) fn tile(
 /// The mosaic and its slices as two groups, in the form of
 /// [`super::dicom_frames::frame_layout`].
 pub(super) fn layout(slices: u32) -> JsonValue {
-    let cell = |group: u32, slice: u32| {
-        JsonValue::Arr(
-            [group, slice, 0]
-                .map(|n| JsonValue::Num(f64::from(n)))
-                .to_vec(),
-        )
-    };
-    let frames = std::iter::once(cell(0, 0)).chain((0..slices).map(|slice| cell(1, slice)));
+    let slices = (0..slices as usize).map(|slice| frame_position(1, slice, 0));
+    let frames = std::iter::once(frame_position(0, 0, 0)).chain(slices);
     let groups = ["Mosaic", "Single slices"].map(|name| JsonValue::Str(name.to_string()));
     JsonValue::Obj(vec![
         ("groups".to_string(), JsonValue::Arr(groups.to_vec())),

@@ -257,6 +257,27 @@ function testMosaics({ parseDicomImageHeader, buildDicomManifest }, findDatasetP
 	const { plane } = findDatasetPlane(manifest, 1, { z: 5, repeat: 2 });
 	assert.deepStrictEqual([plane.resourceUri, plane.frameIndex], ['v3', 6]);
 	console.log('✅ Siemens mosaics offer their single slices');
+
+	const ul = value => words(value);
+	const slide = (columns, rows, frames, organization) => parseDicomImageHeader(Buffer.concat([
+		Buffer.alloc(128), Buffer.from('DICM'), element(0x00020010, 'UI', Buffer.from('1.2.840.10008.1.2.1\0')),
+		element(0x00209311, 'CS', Buffer.from(organization)), element(0x00280008, 'IS', Buffer.from(String(frames).padStart(6))),
+		element(0x00280010, 'US', us(256)), element(0x00280011, 'US', us(256)),
+		element(0x00480006, 'UL', ul(columns)), element(0x00480007, 'UL', ul(rows)), element(0x7fe00010, 'OW', Buffer.alloc(2)),
+	]));
+	assert.deepStrictEqual(slide(1000, 700, 12, 'TILED_FULL').slideSize, [1000, 700]);
+	assert.strictEqual(slide(1000, 700, 11, 'TILED_FULL').slideSize, undefined);
+	assert.deepStrictEqual(slide(1000, 700, 11, 'TILED_SPARSE').slideSize, [1000, 700]);
+	assert.strictEqual(slide(60000, 50000, 46060, 'TILED_FULL').slideSize, undefined);
+	const levels = [[60000, 50000, 46060], [1000, 700, 12], [4000, 2800, 176]].map(([columns, rows, frames], index) => ({
+		resourceUri: `l${index}`, path: `l${index}`,
+		header: { ...slide(columns, rows, frames, 'TILED_FULL'), seriesUid: 'a', sopUid: `i${index}`, seriesNumber: 3 },
+	}));
+	const pyramid = buildDicomManifest(levels, 'x', 'x').series;
+	assert.deepStrictEqual(pyramid.map(series => series.label), ['Series 3', 'Series 3 · whole slide']);
+	assert.deepStrictEqual(pyramid[1].axes, [{ key: 'level', label: 'Zoom level', size: 2, valueLabels: ['4000 × 2800', '1000 × 700'] }]);
+	assert.deepStrictEqual(pyramid[1].planes.map(plane => [plane.resourceUri, plane.frameIndex]), [['l2', 176], ['l1', 12]]);
+	console.log('✅ Zoom levels of a whole-slide image are offered as pictures');
 }
 
 async function main() {

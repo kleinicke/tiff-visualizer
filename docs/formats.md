@@ -508,7 +508,10 @@ exactly carry no second copy.
   a control of their own. Enhanced multi-frame files are ordered the same way
   by what they say about each frame, and the segments of a segmentation are
   listed by name. A Siemens mosaic, which holds all slices of a volume in one
-  image, opens as stored; **Series** also offers its single slices. Every compression the viewer decodes works in
+  image, opens as stored; **Series** also offers its single slices. A whole-slide microscopy image opens on
+  its tiles; **Series** also offers **Whole slide**, the tiles put together, for
+  zoom levels of up to 25 megapixels, and in a folder all such levels of the
+  slide. Every compression the viewer decodes works in
   folders too. The website offers the same as **More → Open DICOM folder…**
   or drop the folder on the page.
   Values are the physical ones: Rescale Slope and Intercept, per frame in
