@@ -12,7 +12,7 @@
 | NIfTI-1/2 | Yes | Yes | No | Yes | Scalar and RGB(A) `.nii` and `.nii.gz`; Z and time navigation |
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
-| ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed frames, T/P/Z/C plane selection |
+| ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed and lossless frames, T/P/Z/C plane selection |
 | LIF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
 | SDT | No | Yes | No | Yes | uint16/uint32/float64 source histograms; intensity, mean-arrival, and raw time-bin views |
 | HDR | No | No | No | Yes | Radiance RGBE or XYZE (converted to RGB), decoded to float32; all eight scanline orientations |
@@ -28,7 +28,7 @@
 
 File extensions registered by the extension:
 `tif tiff tf2 tf8 btf geotiff exr pfm npy npz nii nii.gz ppm pgm pbm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
-jp2 jpf jpx j2k j2c jpc fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
+jp2 jpf jpx j2k j2c jpc jph jhc fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
 kra psd psb xcf afphoto af` open automatically, as do
 `png apng jpeg jpg bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
@@ -87,8 +87,8 @@ a sparse GeoTIFF never wrote read as zeros.
 Compression: none, LZW, Deflate, PackBits, Zstd, LZMA, LERC (including GDAL's
 LERC_DEFLATE and LERC_ZSTD), PNG-in-TIFF, JPEG, JPEG 2000 (including the
 Aperio 33003/33004/33005 codes slide scanners write), JPEG XR (34934, and the
-22610 code Hamamatsu NDPI files use), JPEG XL (50002), WebP, and CCITT Group 3/4 and Modified
-Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so they
+22610 code Hamamatsu NDPI files use), JPEG XL (50002, and the 52546 that DNG 1.7
+defines), WebP, and CCITT Group 3/4 and Modified Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so they
 work the same in VS Code Web as on the desktop. LERC is lossy when it was
 written that way; the decoder reproduces the reconstruction its own encoder
 defines. Pixels a LERC blob marks invalid read as NaN in float rasters, as
@@ -209,12 +209,12 @@ geographic do read out as lon/lat, because no projection is involved.
 
 ### JPEG 2000
 
-Standalone `.jp2`, `.jpf`, `.jpx`, `.j2k`, `.j2c` and `.jpc` files, decoded by
-the same Rust codec that handles JPEG 2000 inside TIFF (compression 34712 and
-Aperio's 33003/33004/33005). Both spellings open: the boxed JP2/JPX container
-and the bare SOC/SIZ codestream a `.j2k` holds. High-throughput JPEG 2000
-(HTJ2K, Part 15) codestreams decode through the same path; lossless ones,
-colour included, match the encoder's samples exactly.
+Standalone `.jp2`, `.jpf`, `.jpx`, `.j2k`, `.j2c`, `.jpc`, `.jph` and `.jhc`
+files, decoded by the same Rust codec that handles JPEG 2000 inside TIFF
+(compression 34712 and Aperio's 33003/33004/33005). Both spellings open: the
+boxed JP2/JPX container and the bare SOC/SIZ codestream a `.j2k` holds.
+High-throughput JPEG 2000 (HTJ2K, Part 15) codestreams decode through the same
+path; lossless ones, colour included, match the encoder's samples exactly.
 
 This exists mostly for remote sensing. Every Sentinel-2 L1C/L2A band inside a
 `.SAFE` product is a standalone `.jp2`, and those files carry no wrapper to
@@ -228,9 +228,18 @@ brightness. The viewer normalizes against 4095 instead, and defaults such files
 to auto-normalize, because reflectance values occupy only the low end of even
 the 12-bit range.
 
-Signed codestreams are not supported: the decoder clamps negative samples to
-zero, so a signed image would already have lost them. They are vanishingly rare
-outside specialist medical data.
+Samples of 1 to 20 bits decode, signed or unsigned, and components may differ in
+both. Deeper ones are refused with a message.
+
+Colours are shown as the file describes them: palette indices are looked up,
+sYCC and YCCK are converted to RGB, and CMYK is shown as RGB without a colour
+profile. The last of two or four components is transparency only if the file
+says so; otherwise the picture is drawn opaque and the pixel readout lists the
+component as another band. A file with more than four components gets a
+**Component** selector: components 1 to 3 as RGB, or one at a time.
+
+A file that is cut short opens as far as its data goes, with a message that
+parts are missing. JPEG 2000 inside TIFF, DICOM and EXR is refused in that case.
 
 ### EXR
 
@@ -400,15 +409,21 @@ exactly carry no second copy.
   `P` and `Z` sliders, and channels carry their dye or filter names. Where a
   loop is present in the data but absent from the header, the leftover factor
   of the frame count is recovered as an extra innermost `Frame` axis rather
-  than collapsing the file into an undifferentiated list of frames. An 8-bit three-component
-  frame is treated as a colour image; other multi-component frames are
-  fluorescence channels and are shown one at a time behind a `C` selector.
+  than collapsing the file into an undifferentiated list of frames. A colour
+  camera's plane is shown in colour at any bit depth; fluorescence channels are
+  shown one at a time behind a `C` selector. Uncompressed and lossless frames
+  decode. A frame that was never written stays selectable, is empty, and the
+  controls say that it is missing. A run stopped early ends at its last stored
+  step. A file that lost its index, for example because the acquisition
+  crashed, is searched for its frames.
 
 - **LIF** — Leica microscopy. One file holds many image series of different
   shapes, selected with the `S` slider. Addressing is entirely stride-driven
   (each channel and each dimension carries its own byte increment), so planar
   and interleaved layouts, Z stacks, time series and mosaics all decode
-  through the same arithmetic. `.lifext` sidecars hold derived data such as
+  through the same arithmetic. Scans without a Y axis (xz, xt) show Z or time
+  as rows. Series whose data was never written are marked `(empty)`, and one
+  the file ends in is marked `(incomplete)`. `.lifext` sidecars hold derived data such as
   histograms and are not needed to read pixels.
 
   ND2 and LIF files are read in parts: the chunk map, the metadata and the
@@ -434,8 +449,10 @@ exactly carry no second copy.
   a photon-arrival histogram rather than one intensity. The `Mode` control
   shows integrated intensity, a photon-weighted mean arrival time in
   nanoseconds, or one raw time bin selected with `T`; multi-block files add a
-  `B` control. Uncompressed and ZIP-compressed uint16/uint32 histogram blocks
-  are supported. Mean arrival is an exploratory visualization, not a fitted
+  `B` control and open on their first image, and blocks that hold several
+  detector channels add `C`. Decay curves and other blocks without an image
+  are drawn as one row per curve. Uncompressed, ZIP- and LZ4-compressed blocks
+  are supported. Pixels without photons have no mean arrival time (NaN). Mean arrival is an exploratory visualization, not a fitted
   fluorescence lifetime.
 
 See [datasets](./datasets.md) for navigation.
@@ -497,7 +514,7 @@ Its decoder is a **separate WebAssembly module** from the one every other
 format shares, downloaded the first time you open a `.jxl` or a TIFF/DICOM
 declaring JPEG XL, and never otherwise
 — it is large enough that carrying it in the main module would slow down every
-TIFF open to no purpose. TIFF compression 50002 and DICOM transfer syntaxes
+TIFF open to no purpose. TIFF compressions 50002 and 52546 and DICOM transfer syntaxes
 `.4.110`, `.4.111`, and `.4.112` retry the complete container through this
 module, preserving page, metadata, sample-type, and Bits Stored handling.
 
@@ -520,10 +537,9 @@ one that looks plausible and is wrong.
 
 - HDF5 2.0 chunk layouts and compound, string or enum variables in NetCDF-4 files
 - Legacy (pre-2012) ND2 files, which use a different container entirely, and
-  ND2 files written with Nikon's lossless or lossy compression
+  ND2 files written with Nikon's lossy compression
 - Multi-file CZI sets. CZI subblocks decode when uncompressed or compressed
   with JPEG, LZW, JPEG XR, Zstd-0/Zstd-1, or experimental CHUNKED
-- SDT LZ4-frame-compressed blocks and non-image curve-only measurements
 - DICOM JPEG XR transfer syntaxes and the MPEG/HEVC video ones
 - Writing back to any scientific format — export targets are listed in
   [export](./export.md)

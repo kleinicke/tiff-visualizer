@@ -68,14 +68,17 @@ without a filesystem; they are listed in `crates/jpegxr/VENDORING.md`.
 
 ---
 
-## dicom-toolkit-jpeg2000 (Rust crate)
+## hayro-jpeg2000 (vendored at crates/hayro-jpeg2000)
 
-Pure-Rust JPEG 2000 decoder for JP2-compressed TIFF strips and tiles
-(compressions 34712 and Aperio's 33003/33004/33005), used through its
-native-bit-depth entry point.
+Pure-Rust JPEG 2000 decoder for standalone files, TIFF strips and tiles
+(compressions 34712 and Aperio's 33003/33004/33005), DICOM frames and EXR
+HTJ2K chunks. Its HTJ2K block decoder comes from `dicom-toolkit-jpeg2000`
+0.5.0.
 
-- **Homepage**: https://crates.io/crates/dicom-toolkit-jpeg2000
+- **Homepage**: https://crates.io/crates/hayro-jpeg2000 and
+  https://crates.io/crates/dicom-toolkit-jpeg2000
 - **License**: MIT OR Apache-2.0
+- **Modified**: the changes are listed in `crates/hayro-jpeg2000/VENDORING.md`.
 
 ---
 

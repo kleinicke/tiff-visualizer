@@ -1,5 +1,6 @@
 const assert = require('assert');
 const { buildSync } = require('esbuild');
+const fs = require('fs');
 
 const bundle = buildSync({
 	entryPoints: ['src/util/imageFormatSniffer.ts'],
@@ -24,6 +25,10 @@ async function main() {
 	assert.equal(sniffImageFormat(bytes(0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59)).hint, 'npy');
 	assert.equal(sniffImageFormat(text('PF\n4 3\n-1.0\n')).hint, 'pfm');
 	assert.equal(sniffImageFormat(text('P6\n4 3\n255\n')).hint, 'ppm');
+	for (const [file, hint] of [['synthetic-stack.lif', 'lif'], ['synthetic-flim.sdt', 'sdt']]) {
+		const header = fs.readFileSync(`test-samples/scientific/${file}`).subarray(0, 4096);
+		assert.equal(sniffImageFormat(new Uint8Array(header)).hint, hint, `${file} is recognised by content`);
+	}
 	assert.equal(sniffImageFormat(text('RIFF1234WEBP')).hint, 'webp');
 	assert.equal(sniffImageFormat(text('\0\0\0\x18ftypheic\0\0\0\0mif1heic')).hint, 'heic');
 	assert.equal(sniffImageFormat(text('\0\0\0\x18ftypmif1\0\0\0\0mif1avif')).hint, 'avif', 'an AVIF that names the general HEIF brand first');

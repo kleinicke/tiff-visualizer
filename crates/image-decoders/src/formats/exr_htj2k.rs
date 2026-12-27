@@ -146,12 +146,7 @@ pub(crate) fn decode_chunk(
     }
     let codestream = without_nlt(&chunk[codestream_at..])?;
 
-    let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
-    let image = dicom_toolkit_jpeg2000::Image::new(&codestream, &settings)
-        .map_err(|e| invalid(&format!("a chunk's codestream: {e:?}")))?;
-    let mut raw = image
-        .decode_native()
-        .map_err(|e| invalid(&format!("a chunk's codestream: {e:?}")))?;
+    let (raw, _) = super::jpeg2000_embedded::decode_embedded(&codestream, "EXR: a chunk")?;
     if raw.width as usize != width
         || raw.height as usize != lines
         || usize::from(raw.num_components) != channels
@@ -163,7 +158,7 @@ pub(crate) fn decode_chunk(
     if raw.bytes_per_sample != 2 || raw.bit_depth != 16 || raw.data.len() != total {
         return Err(invalid("a chunk's codestream does not hold 16-bit samples"));
     }
-    if !crate::formats::jpeg2000_signed::restore_signed_components(&codestream, &mut raw) {
+    if !raw.signed {
         return Err(invalid("a chunk's half samples are not coded as signed"));
     }
 

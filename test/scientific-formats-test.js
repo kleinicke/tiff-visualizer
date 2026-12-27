@@ -594,6 +594,11 @@ function testLif() {
 
 	assert.deepStrictEqual(first.metadata.channelNames, ['Ch0', 'Ch1']);
 
+	// A file cut short shows what is there and says so.
+	const cut = parseLif(buffer.slice(0, buffer.byteLength - 10), { indices: { Z: first.metadata.selectors.find(s => s.name === 'Z').size - 1, C: 1 } });
+	assert.match(cut.metadata.notice, /ends inside this plane/);
+	assert.strictEqual(cut.data[0], both.data[0] - 100 + 100 * cut.metadata.selectedIndices.Z);
+
 	const bad = new Uint8Array(64);
 	assert.throws(() => wasm.decode_lif_fast(bad, '{}'), /LIF/i);
 }
@@ -604,16 +609,21 @@ function testSdt() {
 		assert.deepStrictEqual([first.width, first.height, first.channels], [5, 4, 1]);
 		assert.strictEqual(first.data[0], 28, `${file}: integrated first histogram`);
 		assert.strictEqual(first.data[19], 8 * (30 + 12) + 28, `${file}: padded data is cropped`);
-		assert.deepStrictEqual(first.metadata.selectors.map(s => s.name), ['Mode', 'T']);
+		assert.deepStrictEqual(first.metadata.selectors.map(s => s.name), ['Mode'], `${file}: sums use every bin`);
 		assert.strictEqual(first.metadata.histogramBins, 8);
 		assert.ok(Math.abs(first.metadata.binWidthNanoseconds - 0.8) < 1e-6);
 
 		const bin = parseSdt(arrayBuffer(file), { indices: { Mode: 2, T: 3 } });
+		assert.deepStrictEqual(bin.metadata.selectors.map(s => s.name), ['Mode', 'T']);
 		assert.strictEqual(bin.data[0], 3, `${file}: raw bin 3`);
 		assert.strictEqual(bin.data[19], 45, `${file}: last pixel raw bin 3`);
 		const mean = parseSdt(arrayBuffer(file), { indices: { Mode: 1 } });
 		assert.ok(Math.abs(mean.data[0] - 4) < 1e-6, `${file}: weighted mean arrival time`);
 	}
+	const whole = arrayBuffer('synthetic-flim.sdt');
+	const cut = parseSdt(whole.slice(0, whole.byteLength - 60));
+	assert.match(cut.metadata.notice, /cut short/);
+	assert.strictEqual(cut.data[0], 28);
 	console.log('✅ SDT: integrated intensity, mean-arrival and time-bin views (raw + ZIP)');
 }
 

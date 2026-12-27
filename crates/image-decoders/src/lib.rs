@@ -2468,9 +2468,13 @@ pub fn decode_jpegxr_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
 /// it, and because its precision has to be read off the codestream: a
 /// Sentinel-2 band is 12 bits stored in 16, and normalizing it against the
 /// storage width would render it at a sixteenth brightness.
+///
+/// A file with more than four components is shown a part at a time: `view` 0
+/// is components 1 to 3 as colours, `view` n component n, and `None` whichever
+/// suits the file. The metadata's selector lists them. Others ignore `view`.
 #[cfg(feature = "jpeg2000")]
-pub fn decode_jpeg2000_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
-    Ok(formats::jpeg2000::decode_jpeg2000_impl(data)?.into())
+pub fn decode_jpeg2000_fast(data: &[u8], view: Option<u32>) -> Result<DecodedArray, DecodeError> {
+    Ok(formats::jpeg2000::decode_jpeg2000_impl(data, view)?.into())
 }
 
 /// One share of a standalone JPEG 2000 file's code blocks, entropy-decoded:
@@ -2485,21 +2489,21 @@ pub fn decode_jpeg2000_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
 ///
 /// # Errors
 ///
-/// When the file is not JPEG 2000, `part` is not below `parts`, the
-/// codestream is damaged or HTJ2K (decoded whole), or this build has no
-/// JPEG 2000 decoder.
+/// When the file is not JPEG 2000 or cannot be shown, `part` is not below
+/// `parts`, or this build has no JPEG 2000 decoder.
 pub fn jpeg2000_code_block_part(
     data: &[u8],
     part: u32,
     parts: u32,
+    view: Option<u32>,
 ) -> Result<Vec<f32>, DecodeError> {
     #[cfg(feature = "jpeg2000")]
     {
-        formats::jpeg2000::jpeg2000_code_block_part_impl(data, part, parts)
+        formats::jpeg2000::jpeg2000_code_block_part_impl(data, part, parts, view)
     }
     #[cfg(not(feature = "jpeg2000"))]
     {
-        let _ = (data, part, parts);
+        let _ = (data, part, parts, view);
         Err(formats::external_codec::needed(
             "JPEG 2000",
             "A JPEG 2000 file",
@@ -2519,17 +2523,21 @@ pub fn decode_jpeg2000_from_parts(
     data: &[u8],
     coefficients: Vec<f32>,
     part_lengths: &[usize],
+    view: Option<u32>,
 ) -> Result<DecodedArray, DecodeError> {
     #[cfg(feature = "jpeg2000")]
     {
-        Ok(
-            formats::jpeg2000::decode_jpeg2000_from_parts_impl(data, coefficients, part_lengths)?
-                .into(),
-        )
+        Ok(formats::jpeg2000::decode_jpeg2000_from_parts_impl(
+            data,
+            coefficients,
+            part_lengths,
+            view,
+        )?
+        .into())
     }
     #[cfg(not(feature = "jpeg2000"))]
     {
-        let _ = (data, coefficients, part_lengths);
+        let _ = (data, coefficients, part_lengths, view);
         Err(formats::external_codec::needed(
             "JPEG 2000",
             "A JPEG 2000 file",
@@ -3379,8 +3387,10 @@ fn raw_range_f32_le(raster: &[u8]) -> (f64, f64) {
 
 #[cfg(feature = "tiff")]
 pub use formats::tiff::remote::{
-    header_json as remote_tiff_header, ifd_json as remote_tiff_ifd,
-    index_values as remote_tiff_index_values,
+    directory_json as remote_tiff_page_directory, header_json as remote_tiff_header,
+    ifd_json as remote_tiff_ifd, index_values as remote_tiff_index_values,
+    metadata_file as remote_tiff_metadata_file, page_head as remote_tiff_page_head,
+    BlockWindow as RemoteTiffWindow,
 };
 
 /// Decode a Truevision TGA to a top-down RGBA8 raster.

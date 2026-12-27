@@ -105,8 +105,13 @@ export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null 
 	}
 	if (ascii(bytes, 0, 10) === 'ZISRAWFILE') { return detected('czi', 'czi', 'Zeiss CZI'); }
 	if (has(bytes, 0, [0xda, 0xce, 0xbe, 0x0a])) { return detected('nd2', 'nd2', 'Nikon ND2'); }
-	if (has(bytes, 0, [0x70, 0x00, 0x00, 0x00, 0x2a, 0x00, 0x00, 0x00])) {
+	// Bytes 4-7 hold the length of the XML header block, which begins with 0x2a.
+	if (has(bytes, 0, [0x70, 0x00, 0x00, 0x00]) && bytes[8] === 0x2a) {
 		return detected('lif', 'lif', 'Leica LIF');
+	}
+	// SDT: the header marker, and an information text right behind the 42-byte header.
+	if (has(bytes, 32, [0x55, 0x55]) && has(bytes, 2, [42, 0, 0, 0])) {
+		return detected('sdt', 'sdt', 'Becker & Hickl SDT');
 	}
 	if (ascii(bytes, 0, 4) === '8BPS' && (has(bytes, 4, [0x00, 0x01]) || has(bytes, 4, [0x00, 0x02]))) {
 		return bytes[5] === 0x02 ? detected('psb', 'psb', 'Photoshop Large') : detected('psd', 'psd', 'Photoshop');
@@ -172,7 +177,7 @@ const FORMAT_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
 	exr: ['exr'], npy: ['npy'], npz: ['npz'], hdr: ['hdr'], pfm: ['pfm'],
 	ppm: ['ppm'], pgm: ['pgm'], pbm: ['pbm'], pam: ['pam'], bmp: ['bmp', 'dib'], ico: ['ico', 'cur'],
 	webp: ['webp'], avif: ['avif'], heic: ['heic', 'heif', 'hif'], jxl: ['jxl'], jxr: ['jxr', 'wdp', 'hdp'],
-	jp2: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc'], fits: ['fits', 'fit', 'fts', 'fz', 'ftz', 'fits.gz', 'fit.gz', 'fts.gz'],
+	jp2: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc', 'jph', 'jhc'], fits: ['fits', 'fit', 'fts', 'fz', 'ftz', 'fits.gz', 'fit.gz', 'fts.gz'],
 	dicom: ['dcm', 'dicom'], netcdf: ['nc', 'nc4', 'cdf'], czi: ['czi'], nd2: ['nd2'],
 	rgb: ['rgb', 'rgba', 'sgi', 'bw'], lif: ['lif'], ora: ['ora'], kra: ['kra'], psd: ['psd'], psb: ['psb'], xcf: ['xcf'],
 };

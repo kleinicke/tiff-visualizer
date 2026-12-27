@@ -1,0 +1,419 @@
+{
+ "mixed_prec.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint16",
+  "range": [
+   0,
+   4095
+  ],
+  "sha256": "8c036a5c4ef53b32de09dc0761d21da032feb9b6a03f194533fed567fcece408",
+  "colorSpace": "sRGB"
+ },
+ "mixed_sign.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 2,
+  "type": "int16",
+  "range": [
+   -128,
+   255
+  ],
+  "sha256": "741e894fb4537eaa6c6174c32992a394d34ffcbcdad7c3eb5e841bdbd5b2f7c1",
+  "colorSpace": "grayscale",
+  "extraSamplesAreAlpha": false
+ },
+ "signed_12.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 1,
+  "type": "int16",
+  "range": [
+   -2048,
+   2047
+  ],
+  "sha256": "f3aeff385999f10038dd6ec2eb4a7065cc459995edd5e4f329ba38d6b6dfc829",
+  "colorSpace": "grayscale"
+ },
+ "bits_01.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 1,
+  "type": "uint8",
+  "range": [
+   0,
+   1
+  ],
+  "sha256": "c14fb0cd8623b511bf84a34785925dbbc467ded5992e66f8de403e79eb11e41c",
+  "colorSpace": "grayscale"
+ },
+ "bits_20.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 1,
+  "type": "uint32",
+  "range": [
+   0,
+   1048575
+  ],
+  "sha256": "15724b1d2050ae8184eb4e4d923da30c2f0115c67babf49f35603837d32c3184",
+  "colorSpace": "grayscale"
+ },
+ "mixed_prec_rgb_a1.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 4,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "16394cc69b43c7cd39db7c526c65e90ce8b267f3ba0190d861a6c28e81c4f7b9",
+  "colorSpace": "sRGB",
+  "extraSamplesAreAlpha": true
+ },
+ "offset_img_tiles.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "c23433b303fd72c99b08d56bd4c25b4fa3f0fb821a20da076b88539a4ae306c7",
+  "colorSpace": "sRGB"
+ },
+ "prog_sub420_PCRL.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "8cde7fbcda60c2a1b2811ed5125a8eb17c5ae60b9979d951bc95f99d828896d4",
+  "colorSpace": "sYCC, converted to RGB"
+ },
+ "cmyk.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "1da91919daa8cb73e538ad574d70eb20dab39f4bd2eabf33904896bc445fbfe7",
+  "colorSpace": "CMYK, shown as RGB without a colour profile"
+ },
+ "comps5.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "f6a107ec5de9524269685245585ae5963e3d5f507c92f954a597a2b75ace810d",
+  "colorSpace": "sRGB",
+  "components": 5
+ },
+ "comps12_u16.j2k": {
+  "width": 61,
+  "height": 45,
+  "channels": 1,
+  "type": "uint16",
+  "range": [
+   0,
+   65535
+  ],
+  "sha256": "8a64d20f54fe476719118d56e1ed2222ffbe3b161050a7409e472578406e56aa",
+  "colorSpace": "not specified",
+  "components": 12
+ },
+ "layers40.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 1,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "d4fbf7f6975c676f64c2636c7d0ec736bd652209286067c4755758acd5fab582",
+  "colorSpace": "grayscale"
+ },
+ "alpha_first.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 4,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "f02ac964e1ee04d9272eec51ccb1f13c5bc2adeb20e1a55c36ae519f1d009820",
+  "colorSpace": "sRGB",
+  "extraSamplesAreAlpha": false
+ },
+ "cb_all_layers.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 1,
+  "type": "uint16",
+  "range": [
+   0,
+   65535
+  ],
+  "sha256": "f6ea33cfc667a14516fc579759cc420d298cbf300e5e5abc55bde15c8dbaee46",
+  "colorSpace": "grayscale"
+ },
+ "comps4_noalpha.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 4,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "380eb2bda9cd00db0821260e5e648363c07c6324901ad1bd889c5ae1564d56a2",
+  "colorSpace": "sRGB",
+  "extraSamplesAreAlpha": false
+ },
+ "ht_lossy_g_0.01.j2k": {
+  "width": 61,
+  "height": 45,
+  "channels": 1,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "6d726f85d0cd7438d29bc613e93905261324873137c9d337ef852de79473449c",
+  "colorSpace": "not specified"
+ },
+ "ht_tile64_50.j2k": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "cec6939ae77923882aca5b72b398750272b6e2904a5cc1ef86dc6c772648795f",
+  "colorSpace": "not specified"
+ },
+ "ht_i16.j2k": {
+  "width": 61,
+  "height": 45,
+  "channels": 1,
+  "type": "int16",
+  "range": [
+   -32768,
+   32767
+  ],
+  "sha256": "ffcb970853940f747b4c4abe266fe14c54a722faa7f9a6824530b94bf65e1a36",
+  "colorSpace": "not specified"
+ },
+ "palette.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "79156c56bf9247bd1f8233b61db93c88c7291935c5b03244c5df349f006ed613",
+  "colorSpace": "sRGB"
+ },
+ "enumcs_24.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "c8911cf718f653a6ded178021b3bd9b0ca757540779591d9baa5113d5f64b15c",
+  "colorSpace": "e-sYCC"
+ },
+ "cdef_bgr.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "f7e8daa2fef8104b61599c1fd9e6d8416c240161d90ce9d32106e4c0b550fea3",
+  "colorSpace": "sRGB"
+ },
+ "icc_srgb.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "c8911cf718f653a6ded178021b3bd9b0ca757540779591d9baa5113d5f64b15c",
+  "colorSpace": "ICC profile (sRGB built-in)"
+ },
+ "two_codestreams.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 1,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "ea3abdd012e8781ce70251e8a945609dd53aa1ff340315fa08b553a018ad2f04",
+  "colorSpace": "grayscale"
+ },
+ "pil_YCbCr.jp2": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "dd1653be4e54d4406bb91881a270f0f5f4d984b7ac22c56db61ea9a1b69ffb94",
+  "colorSpace": "sYCC, converted to RGB"
+ },
+ "trunc_50.j2k": {
+  "width": 61,
+  "height": 45,
+  "channels": 1,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "4198b36d04dfbca416276aa0492e5bf6b777b94f90b2b29f1d4c0ba271c7efaa",
+  "colorSpace": "not specified",
+  "decodeWarning": "The file is cut short or damaged: parts of the image are missing or less sharp."
+ },
+ "trunc_tiles_60.j2k": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "d9165b4a7cb61c91fa724cd012c032a2aed1b4ff2c919dd73dabcb5d7ebeb713",
+  "colorSpace": "not specified",
+  "decodeWarning": "The file is cut short or damaged: 2 of 4 tiles are incomplete."
+ },
+ "ppt_two_split_anywhere.j2k": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "cec6939ae77923882aca5b72b398750272b6e2904a5cc1ef86dc6c772648795f",
+  "colorSpace": "not specified"
+ },
+ "ppm_two_split_anywhere.j2k": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "cec6939ae77923882aca5b72b398750272b6e2904a5cc1ef86dc6c772648795f",
+  "colorSpace": "not specified"
+ },
+ "plm.j2k": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "cec6939ae77923882aca5b72b398750272b6e2904a5cc1ef86dc6c772648795f",
+  "colorSpace": "not specified"
+ },
+ "poc_main.j2k": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "cec6939ae77923882aca5b72b398750272b6e2904a5cc1ef86dc6c772648795f",
+  "colorSpace": "not specified"
+ },
+ "roi_maxshift.j2k": {
+  "width": 61,
+  "height": 45,
+  "channels": 1,
+  "type": "int8",
+  "range": [
+   -128,
+   127
+  ],
+  "sha256": "8dfbd6418f29a26dbbba4b99344cd3f4cdd6b67f885ec303d23540e8805016d4",
+  "colorSpace": "not specified"
+ },
+ "mct_not_in_tile0.j2k": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "cec6939ae77923882aca5b72b398750272b6e2904a5cc1ef86dc6c772648795f",
+  "colorSpace": "not specified"
+ },
+ "tile_97_in_53.j2k": {
+  "width": 61,
+  "height": 45,
+  "channels": 3,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "17239b4acefd4961bb8611b2e0a3630126f00cf447414a06837d30be80438889",
+  "colorSpace": "not specified"
+ },
+ "coc_LRCP_43_l2.j2k": {
+  "width": 61,
+  "height": 45,
+  "channels": 2,
+  "type": "uint8",
+  "range": [
+   0,
+   255
+  ],
+  "sha256": "22c797cebefb582e8fb35f9f17eea6d3f0cac539fe6aa4bbbda419e0c53b409e",
+  "colorSpace": "not specified",
+  "extraSamplesAreAlpha": false
+ }
+}

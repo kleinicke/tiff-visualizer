@@ -3,11 +3,14 @@
 No library writes the first three, so these are minimal files of our own that
 czifile, readlif and nd2 open; what those readers return is the reference.
 """
+import io
 import itertools
 import struct
+import zlib
 
 import czifile
 import imagecodecs
+import liffile
 import nd2
 import numpy as np
 import sdtfile
@@ -84,6 +87,25 @@ def make_czi(c):
 
 # ---- LIF ----
 
+def lif_channel(bits=16, tag=0, at=0):
+    return (f'<ChannelDescription DataType="0" ChannelTag="{tag}" Resolution="{bits}" NameOfMeasuredQuantity="" Min="0" Max="1" Unit="" '
+            f'LUTName="Gray" IsLUTInverted="0" BytesInc="{at}" BitInc="0"/>')
+
+
+def lif_file(channels, dims, block):
+    """`dims`: (dimension id, count, bytes between steps); ids 1-4 are X Y Z T."""
+    xml = ('<LMSDataContainerHeader Version="2"><Element Name="corpus.lif"><Memory Size="0" MemoryBlockID="MemBlock_0"/><Children>'
+           '<Element Name="series" UniqueID="u"><Data><Image TextDescription=""><ImageDescription><Channels>' + ''.join(channels)
+           + '</Channels><Dimensions>'
+           + ''.join(f'<DimensionDescription DimID="{d}" NumberOfElements="{n}" Origin="0" Length="1e-5" Unit="m" BitInc="0" BytesInc="{inc}"/>' for d, n, inc in dims)
+           + f'</Dimensions></ImageDescription></Image></Data><Memory Size="{len(block)}" MemoryBlockID="MemBlock_1"/><Children/></Element>'
+           '</Children></Element></LMSDataContainerHeader>')
+    name = 'MemBlock_1'
+    text = xml.encode('utf-16-le')
+    return (struct.pack('<IIBI', 0x70, len(text) + 5, 0x2A, len(xml)) + text
+            + struct.pack('<IIBQBI', 0x70, 14 + 2 * len(name), 0x2A, len(block), 0x2A, len(name)) + name.encode('utf-16-le') + block)
+
+
 def make_lif(c):
     for dt, channels in itertools.product(['u1', 'u2'], [1, 2]):
         name = f'{dt}-{channels}ch.lif'
@@ -91,25 +113,37 @@ def make_lif(c):
             a = samples(dt, 2, 3, channels, H, W)  # T, Z, C, Y, X
             size = a.itemsize
             plane = H * W * size
-            dims = [(1, W, size), (2, H, W * size), (3, 3, plane * channels), (4, 2, 3 * plane * channels)]
-            xml = ('<LMSDataContainerHeader Version="2"><Element Name="corpus.lif"><Memory Size="0" MemoryBlockID="MemBlock_0"/><Children>'
-                   '<Element Name="series" UniqueID="u"><Data><Image TextDescription=""><ImageDescription><Channels>'
-                   + ''.join(f'<ChannelDescription DataType="0" ChannelTag="0" Resolution="{size * 8}" NameOfMeasuredQuantity="" Min="0" Max="1" Unit="" '
-                             f'LUTName="Gray" IsLUTInverted="0" BytesInc="{i * plane}" BitInc="0"/>' for i in range(channels))
-                   + '</Channels><Dimensions>'
-                   + ''.join(f'<DimensionDescription DimID="{d}" NumberOfElements="{n}" Origin="0" Length="1e-5" Unit="m" BitInc="0" BytesInc="{inc}"/>' for d, n, inc in dims)
-                   + f'</Dimensions></ImageDescription></Image></Data><Memory Size="{a.nbytes}" MemoryBlockID="MemBlock_1"/><Children/></Element>'
-                   '</Children></Element></LMSDataContainerHeader>')
-            block = 'MemBlock_1'
-            text = xml.encode('utf-16-le')
-            c.path(name).write_bytes(
-                struct.pack('<IIBI', 0x70, len(text) + 5, 0x2A, len(xml)) + text
-                + struct.pack('<IIBQBI', 0x70, 14 + 2 * len(block), 0x2A, a.nbytes, 0x2A, len(block)) + block.encode('utf-16-le') + a.tobytes())
+            c.path(name).write_bytes(lif_file(
+                [lif_channel(size * 8, at=i * plane) for i in range(channels)],
+                [(1, W, size), (2, H, W * size), (3, 3, plane * channels), (4, 2, 3 * plane * channels)], a.tobytes()))
             image = LifFile(str(c.path(name))).get_image(0)
             for t, z, ch in itertools.product([0, 1], [0, 2], range(channels)):
                 read = np.asarray(image.get_frame(z=z, t=t, c=ch))
                 assert np.array_equal(read, a[t, z, ch]), 'readlif reads other samples'
                 c.add(name, read, decoder='lif', label=f'{name}#t{t}z{z}c{ch}', options={'indices': {'S': 0, 'T': t, 'Z': z, 'C': ch}})
+
+    # Layouts readlif does not know; liffile is the reference.
+    def add(name, channels, dims, block, planes):
+        with c.variant(name):
+            c.path(name).write_bytes(lif_file(channels, dims, block))
+            with liffile.LifFile(c.path(name)) as f:
+                read = f.images[0].asarray()
+            for label, index, options in planes:
+                c.add(name, read[index], decoder='lif', label=name + label, options={'indices': options} if options else None)
+
+    colour = samples('u1', H, W, 3, seed='colour').tobytes()
+    size = [(1, W, 3), (2, H, 3 * W)]
+    # Red, green and blue have the tags 1, 2 and 3, wherever they are stored.
+    add('rgb.lif', [lif_channel(8, tag, at) for at, tag in enumerate((1, 2, 3))], size, colour, [('', ..., None)])
+    add('bgr.lif', [lif_channel(8, tag, at) for at, tag in enumerate((3, 2, 1))], size, colour, [('', ..., None)])
+    lines = samples('u2', H, W, seed='lines').tobytes()
+    add('xz.lif', [lif_channel()], [(1, W, 2), (3, H, 2 * W)], lines, [('', ..., None)])
+    add('xt.lif', [lif_channel()], [(1, W, 2), (4, H, 2 * W)], lines, [('', ..., None)])
+    stack = samples('u2', 2, 3, H, W, seed='loops')
+    add('excitation-loop.lif', [lif_channel()], [(1, W, 2), (2, H, 2 * W), (9, 3, 2 * W * H), (11, 2, 6 * W * H)], stack.tobytes(),
+        [(f'#l{loop}e{e}', (loop, e), {'Loop': loop, 'Excitation': e}) for loop, e in itertools.product(range(2), range(3))])
+    add('10-and-12-bit.lif', [lif_channel(10), lif_channel(12, at=2 * W * H)], [(1, W, 2), (2, H, 2 * W)],
+        (stack[0, :2] & 1023).tobytes(), [(f'#c{i}', i, {'C': i}) for i in range(2)])
 
 
 # ---- ND2 ----
@@ -142,7 +176,8 @@ def nd2_loop(kind, parameters, inner=None):
     return items + ([level('ppNextLevelEx', [level('', inner)])] if inner else [])
 
 
-def nd2_file(frames, experiment, significant):
+def nd2_file(frames, experiment, significant, *, missing=(), lossless=False, colour=False):
+    """`missing`: frames that were never written; `colour`: one plane of three components."""
     count, h, w, n = frames.shape
     bits = frames.itemsize * 8
     out = bytearray(struct.pack('<IIQ', 0x0ABECEDA, 32, 64) + b'ND2 FILE SIGNATURE CHUNK NAME01!' + b'Ver3.0'.ljust(64, b'\0'))
@@ -157,15 +192,18 @@ def nd2_file(frames, experiment, significant):
     add('ImageAttributesLV!', level('SLxImageAttributes', [
         u32('uiWidth', w), u32('uiWidthBytes', w * n * bits // 8), u32('uiHeight', h), u32('uiComp', n), u32('uiBpcInMemory', bits),
         u32('uiBpcSignificant', significant), u32('uiSequenceCount', count), u32('uiTileWidth', w), u32('uiTileHeight', h),
-        lv(2, 'eCompression', struct.pack('<i', 2)), f64('dCompressionParam', -1), u32('uiVirtualComponents', n),
+        lv(2, 'eCompression', struct.pack('<i', 0 if lossless else 2)), f64('dCompressionParam', -1), u32('uiVirtualComponents', n),
         u32('ePixelType', 2 if frames.dtype.kind == 'f' else 1)]))
     for i, frame in enumerate(frames):
-        add(f'ImageDataSeq|{i}!', struct.pack('<d', 1000 * i) + frame.tobytes(), padded=True)
-    planes = [level(f'a{i}', [u32('uiCompCount', 1), u32('uiSampleIndex', i), u32('uiColor', 0xff << 8 * i), text('sDescription', f'Ch{i}'),
+        if i not in missing:
+            stored = zlib.compress(frame.tobytes()) if lossless else frame.tobytes()
+            add(f'ImageDataSeq|{i}!', struct.pack('<d', 1000 * i) + stored, padded=True)
+    components, n = (n, 1) if colour else (1, n)
+    planes = [level(f'a{i}', [u32('uiCompCount', components), u32('uiSampleIndex', i), u32('uiColor', 0xff << 8 * i), text('sDescription', f'Ch{i}'),
                               text('sOpticalConfigName', f'Ch{i}')]) for i in range(n)]
     add('ImageMetadataSeqLV|0!', level('SLxPictureMetadata', [
         f64('dTimeMSec', 0), f64('dTimeAbsolute', 2459000.5), lv(1, 'bCalibrated', b'\1'), f64('dCalibration', 0.5), f64('dAspect', 1),
-        level('sPicturePlanes', [u32('uiCount', n), u32('uiCompCount', n), level('sPlaneNew', planes)])]))
+        level('sPicturePlanes', [u32('uiCount', n), u32('uiCompCount', n * components), level('sPlaneNew', planes)])]))
     add('ImageMetadataLV!', level('SLxExperiment', experiment))
     out.extend(bytes(-len(out) % 4096))
     at = len(out)
@@ -194,8 +232,49 @@ def make_nd2(c):
             for t, z, ch in itertools.product([0, 1], [0, 2], range(n)):
                 c.add(name, read[t, z, ch], decoder='nd2', label=f'{name}#t{t}z{z}c{ch}', options={'indices': {'T': t, 'Z': z, 'C': ch}})
 
+    for name, options in {'lossless.nd2': dict(lossless=True), 'missing-frame.nd2': dict(missing=[2]), 'stopped-early.nd2': dict(missing=[3, 4, 5])}.items():
+        with c.variant(name):
+            frames = samples('u2', 6, H, W, 2, seed=name)
+            c.path(name).write_bytes(nd2_file(frames, experiment, 16, **options))
+            with nd2.ND2File(c.path(name)) as f:
+                sizes, read = dict(f.sizes), f.asarray()
+            read = read.reshape(-1, 3, 2, H, W)
+            if name == 'stopped-early.nd2':
+                # The viewer ends the time axis at the last stored step instead of offering empty ones.
+                read = read[:1]
+            for t, z in itertools.product(range(len(read)), range(3)):
+                c.add(name, read[t, z, 1], decoder='nd2', label=f'{name}#t{t}z{z}', options={'indices': {'T': t, 'Z': z, 'C': 1}})
+    for dt in ['u1', 'u2']:
+        name = f'colour-{dt}.nd2'
+        with c.variant(name):
+            frames = samples(dt, 6, H, W, 3, seed=name)
+            c.path(name).write_bytes(nd2_file(frames, experiment, 8 * frames.itemsize, colour=True))
+            with nd2.ND2File(c.path(name)) as f:
+                assert f.sizes.get('S') == 3, f'nd2 reads the axes as {dict(f.sizes)}'
+                read = f.asarray()
+            c.add(name, read[1, 2], decoder='nd2', options={'indices': {'T': 1, 'Z': 2}})
+
 
 # ---- SDT ----
+
+# Fields of the measurement description: width and height, then the routing columns and rows.
+SDT_SCAN, SDT_IMAGE = 173, 309
+
+
+def sdt_file(counts, fields, blocks):
+    """`fields`: {offset: values} of the measurement description; `blocks`: (type, channel, stored bytes, unpacked size)."""
+    out = io.BytesIO()
+    sdtfile.sdtwrite(out, counts, 12.5e-9)
+    out = bytearray(out.getvalue())
+    measurement, = struct.unpack_from('<i', out, 24)
+    for at, values in fields.items():
+        struct.pack_into(f'<{len(values)}i', out, measurement + at, *values)
+    del out[struct.unpack_from('<i', out, 14)[0]:]
+    struct.pack_into('<H', out, 18, len(blocks))
+    for kind, channel, stored, size in blocks:
+        at = len(out) + 22
+        out += struct.pack('<BBIIHhII', 0, 0, at, at + len(stored), kind, 0, channel, size) + stored
+    return bytes(out)
 
 def make_sdt(c):
     for dt, compress in itertools.product(['u2', 'u4'], [False, True]):
@@ -207,3 +286,24 @@ def make_sdt(c):
                 read = np.asarray(f.blocks[0].asarray()).reshape(H, W, 16)
             # The view it opens on: photons per pixel.
             c.add(name, read.sum(-1), decoder='sdt')
+    counts = samples('u2', H, W, 16, seed='sdt') % 200
+    raw = counts.tobytes()
+    block = (0x13, 0, raw, len(raw))
+    routed = samples('u2', 3, H, W, 16, seed='routed') % 200
+    decay = counts.sum((0, 1)).astype('u2')
+    photons = counts.sum(-1).astype('u4')
+    for name, fields, blocks, planes in [
+        # In FIFO image mode the scan size is left at 1 x 1.
+        ('fifo.sdt', {SDT_SCAN: (1, 1, 1, 1), SDT_IMAGE: (W, H, 1, 1)}, [block], [('', 0, ..., None)]),
+        ('lz4.sdt', {}, [(0x4013, 0, imagecodecs.lz4f_encode(raw), len(raw))], [('', 0, ..., None)]),
+        ('routed.sdt', {SDT_SCAN: (W, H, 3, 1)}, [(0x13, 0, routed.tobytes(), routed.nbytes)], [(f'#c{i}', 0, i, {'C': i}) for i in range(3)]),
+        # Opens on the image; the decay in front of it is one curve.
+        ('decay-first.sdt', {}, [(0x03, 0, decay.tobytes(), decay.nbytes), block], [('', 1, ..., None)]),
+        ('photons.sdt', {}, [(0x1a3, 0, photons.tobytes(), photons.nbytes), block], [('#image', 1, ..., None)]),
+    ]:
+        with c.variant(name):
+            c.path(name).write_bytes(sdt_file(counts, fields, blocks))
+            with sdtfile.SdtFile(c.path(name)) as f:
+                for label, index, part, options in planes:
+                    read = np.asarray(f.blocks[index].asarray())[part]
+                    c.add(name, read.reshape(H, W, 16).sum(-1), decoder='sdt', label=name + label, options={'indices': options} if options else None)

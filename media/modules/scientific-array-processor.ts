@@ -3,7 +3,7 @@ import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } fr
 
 import { PfmProcessor } from './pfm-processor.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
-import { RangedFile } from './ranged-source.js';
+import { DecoderVerdict, RangedFile } from './ranged-source.js';
 import { isSourceOffered } from './pushed-source.js';
 import { PerfTrace } from './perf-trace.js';
 import type { SettingsManager } from './settings-manager.js';
@@ -45,6 +45,9 @@ export interface ScientificArrayProcessorConfig {
 	metadataTags?: (src: string) => Promise<{ tags: TagEntry[], note?: string }>;
 }
 
+/** Formats whose decoded image may be kept for the way back to a file. */
+const SNAPSHOT_FORMATS: ReadonlySet<string> = new Set(['dicom', 'jp2']);
+
 /**
  * Shared renderer/lifecycle adapter for self-describing arrays.
  *
@@ -55,7 +58,9 @@ export interface ScientificArrayProcessorConfig {
  */
 export class ScientificArrayProcessor extends PfmProcessor {
   captureDecoded(): DecodedSnapshot | null {
-      if (this.config.workerFormat !== 'dicom' || !this._lastRaw?.data)
+      // The cache is keyed by file and frame, so an image with positions to
+      // step to (`selectors`) cannot be told apart in it.
+      if (!SNAPSHOT_FORMATS.has(this.config.workerFormat) || !this._lastRaw?.data || this.metadata.selectors)
           return null;
       const raw = { image: this._lastRaw, metadata: { ...this.metadata }, numericDomain: { ...this.numericDomain } };
       const { width, height } = raw.image;
@@ -108,6 +113,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 
 	/** The file the current plane was decoded from. */
 	_loadedSrc = '';
+	/** The file whose `decodeWarning` was shown last. */
+	_warnedSrc = '';
 	_metadataTags: { src: string, header?: { tags: TagEntry[], note?: string }, error?: string } | null = null;
 
 	/**
@@ -203,6 +210,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			return decoded;
 		} catch (error) {
 			if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) { throw error; }
+			// The same decoder gives the same answer for the whole file.
+			if (error instanceof DecoderVerdict) { throw error; }
 			console.warn(`[${this.config.formatLabel}] ranged read failed, reading the file whole:`, error);
 			this._rangedFile = null;
 			return null;
@@ -223,6 +232,12 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			channels: decoded.channels,
 		};
 
+		// A picture with missing parts must not pass for a complete one.
+		if (this.metadata.decodeWarning && this._warnedSrc !== this._loadedSrc) {
+			this.vscode.postMessage({ type: 'showMessage', level: 'warning', message: this.metadata.decodeWarning });
+		}
+		this._warnedSrc = this._loadedSrc;
+
 		const canvas = document.createElement('canvas');
 		canvas.width = decoded.width;
 		canvas.height = decoded.height;
@@ -238,10 +253,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			return { canvas, imageData: new ImageData(1, 1) };
 		}
 
-		const imageData = this._toImageDataFloat(decoded.data, decoded.width, decoded.height, decoded.channels, {
-			typeMin: this.numericDomain.typeMin,
-			typeMax: this.numericDomain.typeMax,
-		});
+		const imageData = this._toImageDataFloat(decoded.data, decoded.width, decoded.height, decoded.channels, this._withNumericDomain({}));
 		this.vscode.postMessage({ type: 'refresh-status' });
 		return { canvas, imageData };
 	}
@@ -303,6 +315,9 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			...renderOptions,
 			typeMin: this.numericDomain.typeMin,
 			typeMax: this.numericDomain.typeMax,
+			// A band beyond the colours is opacity only if the file says so.
+			...(typeof this.metadata.extraSamplesAreAlpha === 'boolean'
+				? { extraSamplesAreAlpha: this.metadata.extraSamplesAreAlpha } : {}),
 		};
 	}
 
