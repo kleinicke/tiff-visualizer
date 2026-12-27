@@ -42,6 +42,7 @@ import { setHostRangeChannel } from './modules/host-range.js';
 import { ZoomController } from './modules/zoom-controller.js';
 import { MouseHandler } from './modules/mouse-handler.js';
 import { HistogramOverlay } from './modules/histogram-overlay.js';
+import { RangeHintOverlay, looksEmpty } from './modules/range-hint.js';
 import { DebayerPanel } from './modules/debayer-panel.js';
 import { DEFAULT_DEBAYER, invalidateDebayerCache, shouldDebayer, CFA_DETECTED_EVENT, getLastDebayerGains, getDebayeredPixel, type DebayerSettings } from './modules/debayer.js';
 import { MetadataPanel } from './modules/metadata-panel.js';
@@ -430,6 +431,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	pngProcessor.codecWorker = decodeWorkerClient;
 	layeredPreviewProcessor.decodeWorker = layeredDecodeWorkerClient;
 	const histogramOverlay = new HistogramOverlay(settingsManager, vscode);
+	const rangeHint = new RangeHintOverlay(() => settingsManager.settings, () => {
+		if (!container.classList.contains('ready') || layerManager.active || compositeEnabled || isShowingPeer) { return null; }
+		// Photos never get the hint; asking for their samples may read them back.
+		if ((currentFormatInfo?.samplesPerPixel ?? 1) >= 3 && (currentFormatInfo?.bitsPerSample ?? 8) <= 8) { return null; }
+		return looksEmpty(imageElement) ? getActiveImage() : null;
+	}, message => vscode.postMessage(message));
 	installShortcutListKey();
 	const metadataPanel = new MetadataPanel(settingsManager, vscode);
 	const debayerPanel = new DebayerPanel(settings => { void handleDebayerSettingsChanged(settings); });
@@ -4056,6 +4063,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * finalizeImageSetup (no deferred render) or after performDeferredRender completes.
 	 */
 	function clearCollectionLoadingState() {
+		rangeHint.update();
 		if (overlayElement) {
 			if (imageCollection.show) {
 				const counter = overlayElement.querySelector('.image-counter');
@@ -4401,6 +4409,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const updateApplyStart = performance.now();
 				const fitUpscaleBefore = zoomController.fitUpscale;
 				const changes = settingsManager.updateSettings(message.settings);
+				if (changes.changed) { rangeHint.update(); }
 				barcodes.setEnabled(!!settingsManager.settings.scanBarcodes);
 				zoomController.applyInteractionSettings();
 				if (zoomController.fitUpscale !== fitUpscaleBefore && zoomController.scale === 'fit') { zoomController.updateScale('fit'); }
@@ -8002,6 +8011,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		let switchName = resourceUri.split('/').pop() || 'image';
 		try { switchName = decodeURIComponent(switchName); } catch { /* keep encoded name */ }
 		PerfTrace.begin(planeChange ? `plane ${switchName}` : `switch ${switchName}`);
+		rangeHint.hide();
 		const gen = planeChange ? navigation.changePlane() : navigation.openFile(options.netcdfOptions ? null : captureCurrentDecodedImage());
 		if (!planeChange) beginSeamlessImageTransition(true);
 		// Known by its old layout until the outgoing image was captured.

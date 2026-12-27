@@ -48,6 +48,16 @@ For integer images there is also **RGB as 24-bit grayscale**
 Depth maps are sometimes packed this way; without it they look like colourful
 noise.
 
+**The "Fit range" hint.** In gamma mode, an image whose values fill only a small
+part of the type's range opens nearly black or white, for example 12-bit camera
+data in a 16-bit PNG or a mask with class numbers 0 to 3. A line at the top of
+the image then names the real range and offers **Fit range**. Nothing changes
+until you click it. It switches to the automatic range, or, where a few outliers
+would keep the picture flat, to the range that holds all but the lowest and
+highest 0.1% of the values. The hint stays away from 8-bit color pictures, from
+images with a single value and from images that already use another range. The ×
+closes it for the other images in that viewer too.
+
 ## Gamma
 
 Two separate values, and the distinction matters:

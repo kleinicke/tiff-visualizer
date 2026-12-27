@@ -92,6 +92,11 @@ export type ViewerToHostMessage = MessageMap<{
   size: { value: string }; zoom: { value: number | string }; pixelFocus: { value: string }; pixelBlur: Empty;
   /** The range without the few lowest and highest samples; null when there is none. */
   robustRange: { value: { min: number; max: number } | null };
+  /**
+   * A range the user set on the image itself; `final` is false while a drag
+   * still moves. Null switches to `mode`, or without one to the format's own.
+   */
+  displayRange: { value: { min: number; max: number } | null; mode?: 'auto' | 'gamma'; final: boolean };
   /** `label` names a range other than the image's minimum and maximum. */
   stats: { value: { min: number; max: number; label?: string } }; 'refresh-status': Empty;
   executeCommand: { command: string }; toggleImage: Empty; toggleImageReverse: Empty;

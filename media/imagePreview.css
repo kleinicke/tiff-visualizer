@@ -868,6 +868,36 @@ body:has(.layered-preview-overlay:not([hidden])) .dataset-overlay { top: 48px; }
 	color: var(--vscode-descriptionForeground, #666666);
 }
 
+/* Says that a nearly black or white picture is not empty. */
+.range-hint {
+	position: fixed;
+	top: calc(var(--web-toolbar-bottom, 8px) + 8px);
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 900;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	box-sizing: border-box;
+	width: max-content;
+	max-width: calc(100vw - 24px);
+	padding: 6px 6px 6px 14px;
+	border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #3c3c3c));
+	border-radius: 6px;
+	background: var(--vscode-editorWidget-background, #252526);
+	color: var(--vscode-editorWidget-foreground, #cccccc);
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
+	font-family: var(--vscode-font-family, system-ui, sans-serif);
+	font-size: 13px;
+	font-variant-numeric: tabular-nums;
+}
+
+.range-hint button { flex: none; border: 0; border-radius: 4px; font: inherit; cursor: pointer; }
+.range-hint-fit { padding: 4px 12px; background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #ffffff); }
+.range-hint-fit:hover { background: var(--vscode-button-hoverBackground, #1177bb); }
+.range-hint-close { width: 24px; height: 24px; background: transparent; color: inherit; font-size: 18px; line-height: 1; }
+.range-hint-close:hover { background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.25)); }
+
 /* Histogram Overlay */
 .histogram-overlay {
 	position: fixed;
