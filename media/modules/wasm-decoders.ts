@@ -58,31 +58,40 @@ export function decodePngSamples(
 	} finally { result.free(); }
 }
 
+type PngDecodeInto<T> = (bytes: Uint8Array, allocate: (width: number, height: number, channels: number, colorType: number) => T) => boolean;
+
 /**
- * `decodePngSamples` for a 16-bit PNG, with the samples written by Rust into
- * a Uint16Array allocated here a band of rows at a time: the image is never
- * held in the WebAssembly heap, which cannot shrink, nor copied out of it.
- * Returns null, having decoded nothing, for a PNG Rust streams only whole
- * (tRNS, interlaced, indexed): pass that to `decodePngSamples`.
+ * `decodePngSamples` with the samples written by Rust into an array allocated
+ * here a band of rows at a time: the image is never held in the WebAssembly
+ * heap, which cannot shrink, nor copied out of it. Returns null, having
+ * decoded nothing, for a PNG Rust streams only whole (tRNS, interlaced,
+ * indexed): pass that to `decodePngSamples`.
  */
-export function decodePng16Into(
-	buffer: ArrayBuffer,
-	decodeInto: (bytes: Uint8Array, allocate: (width: number, height: number, channels: number, colorType: number) => Uint16Array) => boolean,
-	context: DecodeContext,
+function decodePngInto<T extends Uint8Array | Uint16Array>(
+	buffer: ArrayBuffer, decodeInto: PngDecodeInto<T>, Samples: new (length: number) => T, depth: 8 | 16, context: DecodeContext,
 ) {
 	const started = performance.now();
-	let shape: { width: number, height: number, ctype: number, decodedData: Uint16Array } | undefined;
+	let shape: { width: number, height: number, ctype: number, decodedData: T } | undefined;
 	const streamed = decodeInto(new Uint8Array(buffer), (width, height, channels, ctype) => {
-		shape = { width, height, ctype, decodedData: new Uint16Array(width * height * channels) };
+		shape = { width, height, ctype, decodedData: new Samples(width * height * channels) };
 		return shape.decodedData;
 	});
 	if (!streamed || !shape) return null;
 	return {
-		width: shape.width, height: shape.height, depth: 16, ctype: shape.ctype,
+		width: shape.width, height: shape.height, depth, ctype: shape.ctype,
 		decodedData: shape.decodedData,
 		decodedWith: tag('png', context),
-		decodeTimings: [{ name: 'decode-png16-rust', durationMs: performance.now() - started }],
+		decodeTimings: [{ name: `decode-png${depth}-rust`, durationMs: performance.now() - started }],
 	};
+}
+
+export function decodePng16Into(buffer: ArrayBuffer, decodeInto: PngDecodeInto<Uint16Array>, context: DecodeContext) {
+	return decodePngInto(buffer, decodeInto, Uint16Array, 16, context);
+}
+
+/** As {@link decodePng16Into}, for 8-bit samples. */
+export function decodePng8Into(buffer: ArrayBuffer, decodeInto: PngDecodeInto<Uint8Array>, context: DecodeContext) {
+	return decodePngInto(buffer, decodeInto, Uint8Array, 8, context);
 }
 
 function timing(format: string, startedAt: number): DecodeTiming[] {

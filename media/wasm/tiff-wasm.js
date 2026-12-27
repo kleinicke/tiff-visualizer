@@ -4848,6 +4848,26 @@ export function decode_png16_into(data, allocate) {
 }
 
 /**
+ * As [`decode_png16_into`], for an 8-bit PNG and a `Uint8Array`.
+ *
+ * # Errors
+ *
+ * As [`decode_png16_into`].
+ * @param {Uint8Array | number[]} data
+ * @param {Function} allocate
+ * @returns {boolean}
+ */
+export function decode_png8_into(data, allocate) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_png8_into(ptr0, len0, allocate);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ret[0] !== 0;
+}
+
+/**
  * # Errors
  * Returns an error for invalid images or a PNG with a depth above four.
  * @param {Uint8Array | number[]} data
@@ -6249,6 +6269,16 @@ function __wbg_get_imports() {
             let result;
             try {
                 result = arg0 instanceof Uint16Array;
+            } catch (_) {
+                result = false;
+            }
+            const ret = result;
+            return ret;
+        },
+        __wbg_instanceof_Uint8Array_d7aeb0dcb3108fea: function(arg0) {
+            let result;
+            try {
+                result = arg0 instanceof Uint8Array;
             } catch (_) {
                 result = false;
             }
