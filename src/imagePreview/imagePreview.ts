@@ -27,6 +27,7 @@ import { isRawVolume, opensUnwrapped, processorModulesFor, resolveFormat, unwrap
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
 import { canPushSource, readLocalEnd, readLocalPrefix, withLocalFile, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
 import { decodeWithSystem, hasSystemImageDecoder } from './system-image-decoder';
+import { fetchRemoteRange } from './remoteRange';
 
 // Extended settings for webview (includes preview-local display settings).
 interface WebviewImageSettings extends ImageSettings {
@@ -116,6 +117,7 @@ export class ImagePreview extends MediaPreview {
 
 	// Image collection management
 	private _imageCollection: vscode.Uri[] = [];
+	private readonly _remoteRanges = new Map<string, AbortController>();
 	private _currentImageIndex: number = 0;
 	// True while the Layers compositing panel is active for this view. A view is
 	// either a layer view or a collection, never both.
@@ -227,6 +229,14 @@ export class ImagePreview extends MediaPreview {
 				void decodeWithSystem(new Uint8Array(message.bytes)).then(
 					bytes => this.postViewerMessage({ type: 'systemDecodeResult', id, bytes }),
 					error => this.postViewerMessage({ type: 'systemDecodeResult', id, error: error instanceof Error ? error.message : String(error) }));
+				return;
+			}
+			if (message?.type === 'remoteRangeRequest') {
+				void this.onRemoteRangeRequest(message);
+				return;
+			}
+			if (message?.type === 'remoteRangeCancel') {
+				this._remoteRanges.get(String(message.id))?.abort();
 				return;
 			}
 			if (message?.type === 'sourceRequest') {
@@ -1353,6 +1363,7 @@ export class ImagePreview extends MediaPreview {
 			showColorBar: this._manager.settingsManager.getShowColorBar(),
 			scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 			systemImageDecoder: hasSystemImageDecoder(),
+			remoteRangeHost: true,
 			plyVisualizerInstalled: !!vscode.extensions.getExtension('kleinicke.ply-visualizer'),
 			navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 			gpuAcceleration: this.getGpuAccelerationEnabled(),
@@ -2024,6 +2035,22 @@ export class ImagePreview extends MediaPreview {
 		}
 		const current = () => generation === this._rangePushGeneration && this.previewState !== PreviewState.Disposed;
 		void pushSourceRange(webview, source.resource, source.size, token, id, offset, length, current);
+	}
+
+	/** Reads a range of an image that is open here; the page cannot send the host anywhere else. */
+	private async onRemoteRangeRequest(message: { id?: unknown; url?: unknown; offset?: unknown; length?: unknown }): Promise<void> {
+		const id = String(message.id);
+		const resource = [this.resource, ...this._imageCollection].find(uri =>
+			/^https?$/.test(uri.scheme) && uri.toString() === message.url);
+		const controller = new AbortController();
+		this._remoteRanges.set(id, controller);
+		const answer = resource
+			? await fetchRemoteRange(resource.toString(), Number(message.offset), Number(message.length), controller.signal)
+			: { error: 'this image is not open' };
+		this._remoteRanges.delete(id);
+		if (!controller.signal.aborted && this.previewState !== PreviewState.Disposed) {
+			void this.postViewerMessage({ type: 'remoteRangeResult', id, ...answer });
+		}
 	}
 
 	private registerPushableSource(token: string, resource: vscode.Uri, size: number, warmPreview = false): void {

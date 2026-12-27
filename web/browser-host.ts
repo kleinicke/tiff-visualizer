@@ -1588,6 +1588,8 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
     case 'restorePeerImage':
     case 'requestInitialLayers':
     case 'measureCheckSidecar':
+    case 'remoteRangeRequest': // Never sent: a web page has no host that could read more than it.
+    case 'remoteRangeCancel':
     case 'systemDecodeRequest': // Never sent: this host offers no system converter.
     case 'depthPlaneResult':
     case 'sourceRequest':

@@ -477,3 +477,21 @@ fn a_damaged_tile_is_empty_in_its_own_place() {
         }
     }
 }
+
+/// Deflate blocks that a writer wrapped as gzip files.
+#[test]
+fn gzip_blocks_open_like_zlib_blocks() {
+    let whole: Vec<u8> = (0..16).collect();
+    let decoded = gray8(|file| {
+        file.set(259, 3, &[8]);
+        file.blocks = (whole.chunks(8))
+            .map(|rows| {
+                let mut encoder =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                encoder.write_all(rows).unwrap();
+                encoder.finish().unwrap()
+            })
+            .collect();
+    });
+    assert_eq!(decoded.unwrap(), whole);
+}
