@@ -4,6 +4,7 @@ export const COLORMAPS: readonly { value: string; label: string; description: st
 	{ value: 'plasma', label: 'Plasma', description: 'Purple-pink-orange perceptually uniform colormap' },
 	{ value: 'inferno', label: 'Inferno', description: 'Black-purple-orange-yellow perceptually uniform colormap' },
 	{ value: 'magma', label: 'Magma', description: 'Black-purple-pink-yellow perceptually uniform colormap' },
+	{ value: 'rdbu', label: 'Blue-white-red', description: 'Diverging colormap for differences and other signed data (RdBu_r)' },
 	{ value: 'jet', label: 'Jet', description: 'Rainbow colormap (blue-cyan-green-yellow-red)' },
 	{ value: 'hot', label: 'Hot', description: 'Black-red-orange-yellow-white colormap' },
 	{ value: 'cool', label: 'Cool', description: 'Cyan-magenta colormap' },

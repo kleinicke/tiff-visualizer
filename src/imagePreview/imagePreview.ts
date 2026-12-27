@@ -1221,6 +1221,28 @@ export class ImagePreview extends MediaPreview {
 		}
 	}
 
+	private _imageRange: { min: number; max: number } | undefined;
+
+	public get imageRange() {
+		return this._imageRange;
+	}
+
+	public setImageStats(stats: { min: number; max: number } | null | undefined) {
+		this._imageRange = stats && stats.min < stats.max ? { min: stats.min, max: stats.max } : undefined;
+		if (!stats) { return; }
+		for (const resolve of this._imageRangeWaiters.splice(0)) { resolve(this._imageRange); }
+	}
+
+	private readonly _imageRangeWaiters: ((range: { min: number; max: number } | undefined) => void)[] = [];
+
+	public measuredImageRange(): Promise<{ min: number; max: number } | undefined> {
+		if (this._imageRange) { return Promise.resolve(this._imageRange); }
+		return new Promise(resolve => {
+			const timer = setTimeout(() => resolve(undefined), 15000);
+			this._imageRangeWaiters.push(range => { clearTimeout(timer); resolve(range); });
+		});
+	}
+
 	public updateStatusBar() {
 		if (this.previewState !== PreviewState.Active) {
 			this._sizeStatusBarEntry.hide(this);
