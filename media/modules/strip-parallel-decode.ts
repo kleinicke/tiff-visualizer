@@ -165,7 +165,7 @@ export interface StripParallelResult {
 
 type PoolWorker = {
 	worker: Worker;
-	pending: Map<number, { resolve(value: any): void; reject(error: Error): void }>;
+	pending: Map<number, { resolve(value: any): void; reject(error: Error): void; signal?: AbortSignal }>;
 };
 
 class StripDecodePool {
@@ -289,18 +289,36 @@ class StripDecodePool {
 		return true;
 	}
 
-	/** Run `job` on worker `index`, or on the one with the least to do. */
-	async run(job: Record<string, unknown>, transfer: Transferable[], index?: number): Promise<any> {
+	/** Run `job` on worker `index`, or on the one with the least to do, until `signal` ends it. */
+	async run(job: Record<string, unknown>, transfer: Transferable[], index?: number, signal?: AbortSignal): Promise<any> {
 		// Another load can retire the pool while this range waits for bytes.
 		if (!this.size && !await this.ensure()) { throw new Error('Strip pool unavailable'); }
 		const entry = index === undefined
 			? this._workers.reduce((least, worker) => worker.pending.size < least.pending.size ? worker : least)
 			: this._workers[index % this._workers.length];
+		signal?.throwIfAborted();
+		signal?.addEventListener('abort', () => this._stop(signal), { once: true });
 		const id = this._nextId++;
 		return new Promise((resolve, reject) => {
-			entry.pending.set(id, { resolve, reject });
+			entry.pending.set(id, { resolve, reject, signal });
 			try { entry.worker.postMessage({ id, ...job }, transfer); }
 			catch (error) { entry.pending.delete(id); reject(error); }
+		});
+	}
+
+	/**
+	 * End the jobs of a load nobody waits for any more. WebAssembly cannot be
+	 * interrupted, so their workers are terminated, except those that also
+	 * hold a job of another load; `ensure` replaces them.
+	 */
+	private _stop(signal: AbortSignal) {
+		this._workers = this._workers.filter(entry => {
+			const requests = [...entry.pending.values()];
+			if (!requests.length || requests.some(request => request.signal !== signal)) { return true; }
+			entry.worker.terminate();
+			entry.pending.clear();
+			for (const request of requests) { request.reject(signal.reason); }
+			return false;
 		});
 	}
 
@@ -1272,13 +1290,15 @@ export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, options:
 	/** Halvings of the picture. */
 	reduction?: number;
 	dicom?: { header: Uint8Array; frameIndex: number };
+	/** Ends the decode, whose workers are replaced for the next one. */
+	signal?: AbortSignal;
 } = {}): Promise<{
 	decoded: any;
 	workers: number;
 	slowestWorkerMs: number;
 	finishMs: number;
 } | null> {
-	const { view, reduction, dicom } = options;
+	const { view, reduction, dicom, signal } = options;
 	if (buffer.byteLength < minParallelJpeg2000Bytes()) { return null; }
 	try {
 		const { codecWasmModule } = await import('./codec-wasm-wrapper.js');
@@ -1291,10 +1311,10 @@ export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, options:
 		// Every worker reads the whole codestream; each gets its own copy.
 		shares = await Promise.all(Array.from({ length: parts }, (_, part) => {
 			const blob = buffer.slice(0);
-			return codecPool.run({ kind: 'jp2-blocks', blob, part, parts, view, reduction }, [blob], part);
+			return codecPool.run({ kind: 'jp2-blocks', blob, part, parts, view, reduction }, [blob], part, signal);
 		}));
 	} catch (error) {
-		if (isJpeg2000Refusal(error)) { throw error; }
+		if (signal?.aborted || isJpeg2000Refusal(error)) { throw error; }
 		console.warn('[StripPool] JPEG 2000 code-block share failed, decoding in one call:', error);
 		return null;
 	}
@@ -1313,9 +1333,9 @@ export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, options:
 		// The shares move on to the finishing worker without a copy here.
 		const blob = buffer.slice(0);
 		const shareBuffers = shares.map(share => share.coefficients.buffer);
-		finished = await codecPool.run({ kind: 'jp2-finish', blob, parts: shareBuffers, view, reduction, dicom }, [blob, ...shareBuffers], 0);
+		finished = await codecPool.run({ kind: 'jp2-finish', blob, parts: shareBuffers, view, reduction, dicom }, [blob, ...shareBuffers], 0, signal);
 	} catch (error) {
-		if (isJpeg2000Refusal(error)) { throw error; }
+		if (signal?.aborted || isJpeg2000Refusal(error)) { throw error; }
 		console.warn('[StripPool] JPEG 2000 finish failed, decoding in one call:', error);
 		return null;
 	} finally {

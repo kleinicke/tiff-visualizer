@@ -1,5 +1,6 @@
 import { robustRange } from './modules/robust-range.js';
 import { encodeDepthPlane } from './modules/depth-plane.js';
+import { installShortcutListKey, menuShortcut, showShortcutList } from './modules/keyboard-shortcuts.js';
 import { extraMetadataFields } from './modules/incomplete-image.js';
 import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
@@ -61,7 +62,7 @@ import {
 } from './modules/channel-composite.js';
 import { RoiManager } from './modules/measure/roi-manager.js';
 import { RoiOverlay } from './modules/measure/roi-overlay.js';
-import { calibrationFromOme, calibrationFromMicroscopy, calibrationFromDicom, calibrationFromVolume, calibrationFromTagList } from './modules/measure/calibration.js';
+import { calibrationFromOme, calibrationFromJpeg2000, calibrationFromMicroscopy, calibrationFromDicom, calibrationFromVolume, calibrationFromTagList } from './modules/measure/calibration.js';
 import { deserializeRoi, parseSidecar, serializeRoi } from './modules/measure/roi-io.js';
 import { toScalarPlane, UNCALIBRATED, type Calibration, type MeasurementSource } from './modules/measure/types.js';
 import type { TagEntry } from './modules/tiff-tag-utils.js';
@@ -418,6 +419,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	pngProcessor.codecWorker = decodeWorkerClient;
 	layeredPreviewProcessor.decodeWorker = layeredDecodeWorkerClient;
 	const histogramOverlay = new HistogramOverlay(settingsManager, vscode);
+	installShortcutListKey();
 	const metadataPanel = new MetadataPanel(settingsManager, vscode);
 	const debayerPanel = new DebayerPanel(settings => { void handleDebayerSettingsChanged(settings); });
 	// Do not initialize the multi-megabyte WASM module merely because the
@@ -1201,10 +1203,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				: currentLoadFormat === 'LIF' && lifProcessor._lastRaw ? calibrationFromMicroscopy(lifProcessor.metadata, 'lif')
 					: null;
 		const volume = npyProcessor._lastRaw && isVolumeFormat(currentLoadFormat) ? calibrationFromVolume(npyProcessor.metadata, currentLoadFormat!) : null;
+		const jp2 = currentLoadFormat === 'JPEG 2000' && jp2Processor._lastRaw ? calibrationFromJpeg2000(jp2Processor.metadata) : null;
 		const tiff = currentLoadFormat === 'TIFF';
 		const ome = tiff ? tiffProcessor.rawTiffData?.ome || null : null;
 		const fromTags = tiff ? calibrationFromTagList(tiffProcessor._lastAllTags as TagEntry[] | null) : null;
-		measureCalibration = dicom || microscopy || volume
+		measureCalibration = dicom || microscopy || volume || jp2
 			|| (ome ? calibrationFromOme(ome) : null) || fromTags || { ...UNCALIBRATED };
 		roiOverlay.scheduleRedraw();
 	}
@@ -2876,6 +2879,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		try {
 			const result = await processor.load(src, decodeOptions);
 			if (gen !== navigation.generation) { return; }
+			mouseHandler.setGeoReference(processor.metadata.geoReference || null);
 			if (decodeOptions.volumeFormat) {
 				const scale = calibrationFromVolume(processor.metadata, decodeOptions.volumeFormat);
 				mouseHandler.setPhysicalPixelSize(scale ? { x: scale.pixelWidth, y: scale.pixelHeight, xUnit: scale.unit, yUnit: scale.unit } : null);
@@ -5100,6 +5104,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 									currentLoadFormat === 'HDR' ? hdrProcessor :
 										currentLoadFormat === 'TGA' ? tgaProcessor :
 											currentLoadFormat === 'JPEG XL' ? jxlProcessor :
+												currentLoadFormat === 'JPEG 2000' ? jp2Processor :
 												currentLoadFormat === 'FITS' ? fitsProcessor :
 													currentLoadFormat === 'DICOM' ? dicomProcessor :
 														currentLoadFormat === 'NetCDF' ? netcdfProcessor :
@@ -5664,12 +5669,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			e.preventDefault();
 
 			const fileItems: MenuItem[] = [], displayItems: MenuItem[] = [], inspectItems: MenuItem[] = [], measureItems: MenuItem[] = [];
-			const createMenuItem = (label: string, action: () => void): MenuItem => ({ label, action: () => { setTimeout(action, 0); } });
+			const createMenuItem = (label: string, action: () => void, command?: string): MenuItem => ({ label, shortcut: command ? menuShortcut(command) : undefined, action: () => { setTimeout(action, 0); } });
 
 			// Add Copy option (triggers command via extension for logging)
 			fileItems.push(createMenuItem('Copy Image and Position', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.copyImage' });
-			}));
+			}, 'tiffVisualizer.copyImage'));
 
 			if (settingsManager.settings.showColorBar && currentColorBar()) {
 				fileItems.push(createMenuItem('Copy Image with Color Bar', () => { void copyImageWithColorBar(); }));
@@ -5678,7 +5683,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Add Paste Position option (uses extension command for cross-webview support)
 			fileItems.push(createMenuItem('Paste Position', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.pastePosition' });
-			}));
+			}, 'tiffVisualizer.pastePosition'));
 
 			// The unified exporter evaluates compatibility before choosing a format.
 			fileItems.push(createMenuItem('Export…', () => {
@@ -5695,13 +5700,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Show or hide the histogram (triggers command via extension for logging)
 			inspectItems.push(createMenuItem(histogramOverlay.getVisibility() ? 'Hide Histogram' : 'Show Histogram', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleHistogram' });
-			}));
+			}, 'tiffVisualizer.toggleHistogram'));
 
 			// Size, type and the current display settings as text, for notes and
 			// bug reports; outside VS Code there is no command palette to find it in.
 			inspectItems.push(createMenuItem('Copy Image Information', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.copyImageInfo' });
-			}));
+			}, 'tiffVisualizer.copyImageInfo'));
 
 			if (hasCompositableChannels()) {
 				// Opens the panel at the Channels section, or unfolds it when the panel is already open.
@@ -5744,6 +5749,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			measureItems.push(createMenuItem(
 				measurePanel.isVisible() ? 'Close Measure Panel' : 'Measure…',
 				() => { vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleMeasure' }); },
+				'tiffVisualizer.toggleMeasure',
 			));
 
 			// The command palette exists only in VS Code; on the website and in
@@ -5854,7 +5860,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 			inspectItems.push(createMenuItem(metadataPanel.getVisibility() ? 'Hide Metadata Panel' : 'Show Metadata Panel', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleMetadata' });
-			}));
+			}, 'tiffVisualizer.toggleMetadata'));
 
 			// Open as Point Cloud — only when ply-visualizer is installed and format is supported
 			if (settingsManager.settings.plyVisualizerInstalled && currentFormatInfo && POINT_CLOUD_FORMATS.includes(currentFormatInfo.formatType ?? '')) {
@@ -5866,6 +5872,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				{ heading: true, label: 'Display' }, ...displayItems,
 				{ heading: true, label: 'Inspect' }, ...inspectItems, ...measureItems,
 				{ heading: true, label: 'File' }, ...fileItems,
+				{ separator: true }, { ...createMenuItem('Keyboard Shortcuts', showShortcutList), shortcut: '?' },
 			];
 
 			openContextMenu(items, e.clientX, e.clientY);
@@ -7802,6 +7809,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			mouseHandler.setGeoReference(tiffProcessor.geoReference);
 			updateTiffPageOverlay();
 		}
+		if (cache.label === 'JPEG 2000') { mouseHandler.setGeoReference(jp2Processor.metadata.geoReference || null); }
 		if (isVolumeFormat(cache.label)) {
 			const scale = calibrationFromVolume(npyProcessor.metadata, cache.label);
 			mouseHandler.setPhysicalPixelSize(scale ? { x: scale.pixelWidth, y: scale.pixelHeight, xUnit: scale.unit, yUnit: scale.unit } : null);

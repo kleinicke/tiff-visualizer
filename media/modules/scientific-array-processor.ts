@@ -429,8 +429,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	}
 
 	_postScientificFormatInfo(decoded: Pick<ScientificDecodedImage, 'width' | 'height' | 'channels'> & { metadata?: Record<string, any> }) {
-		// The attributes and Exif tags are only for the metadata panel.
-		const { attributes: _attributes, tags: _tags, ...metadata } = decoded.metadata || this.metadata;
+		// The attributes, Exif tags and XML are only for the metadata panel.
+		const { attributes: _attributes, tags: _tags, xml: _xml, ...metadata } = decoded.metadata || this.metadata;
 		this.vscode.postMessage({
 			type: 'formatInfo',
 			value: {

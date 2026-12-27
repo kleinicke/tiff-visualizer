@@ -13,6 +13,10 @@ to a floating-point conversion of OpenJPEG's samples for the YCbCr and CMYK
 files. `trunc_tiles_60` differs in the missing tiles, which are mid-gray here and
 black there. Checked by `test/jpeg2000-variants-test.mjs`.
 
+The `geo_*.jp2` files are written by GDAL 3 (rasterio): `geo_utm` with a GeoJP2
+box, the others with GMLJP2 only, one in degrees and one in a system that puts
+the northing first. Checked in `jpeg2000_boxes.rs`.
+
 The `tiff_*.tif` files hold one JPEG 2000 strip each that differs from what the
 TIFF tags declare: a fourth component, a block wider than the image, 16-bit
 samples in an 8-bit file, YCbCr under Aperio's compression 33003 with an RGB
