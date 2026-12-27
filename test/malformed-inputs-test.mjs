@@ -437,6 +437,27 @@ if (replay) {
 // and must fail on the float copy instead. Only traps are judged here: the
 // second legitimately grows memory while it decodes.
 async function declaredSizes() {
+// JPEG 2000 images a damaged byte makes a gigabyte wide, in the codestream and
+// in the TIFF tags around it. These are refused before memory is taken, by the
+// module without the codec as well.
+for (const [relative, at, value, module] of [
+  ["jpeg2000/palette.jp2", 176, 0x38, "codec"],
+  ["jp2_rgb8.tif", 20, 0xc0, "codec"],
+  ["jp2_aperio_rgb8.tif", 20, 0xc0, "codec"],
+  ["jp2_aperio_rgb8.tif", 20, 0xc0, "tiff"],
+]) {
+  const wasm = loadWasm(module);
+  const bytes = new Uint8Array(fs.readFileSync(path.join(samples, relative)));
+  bytes[at] = value;
+  inputs += 1;
+  decoded = 0;
+  const before = wasm.memorySize();
+  const problem = judge(wasm, path.extname(relative).slice(1), bytes);
+  const grown = wasm.memorySize() - before;
+  if (problem || grown > 64 * 2 ** 20) {
+    problems.push(`${relative} (${module}) with a damaged width: ${problem || `memory grew by ${grown >> 20} MB`}`);
+  }
+}
 for (const [relative, at, patch] of [
   ["standalone_f32.jxr", 146, [0x80, 0x80, 0x80, 0x80]],
   ["standalone_rgb8.jxr", 145, [0x60, 0x72, 0x49, 0x3c]],

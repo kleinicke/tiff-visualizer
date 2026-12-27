@@ -600,12 +600,12 @@
               "Object"
             ]
           ],
-          "description": "Other names for the column that identifies the cell in a cell table (.parquet, .csv or .tsv), besides cell_id, for example [\"Object\"] for the intensity tables steinbock writes. Matched without regard to case; cell_id is tried first, then these in order. The ids must match the values painted in the mask image or the cell_id of the cell set the table is added to."
+          "markdownDescription": "Other names for the cell id column of a cell table, tried in order after `cell_id`. Upper and lower case do not matter. Example: `[\"Object\"]` for steinbock tables."
         },
         "tiffVisualizer.cells.sampleNamePattern": {
           "type": "string",
           "default": "",
-          "description": "A regular expression with a named group sample_name that picks {sample_name} out of the folder name (Xenium bundles) or the file name without its extension (images). It applies to the paths in tiffVisualizer.cells.cellData, cellBoundaries and nucleusBoundaries and to paths typed into the Add field. The first match is used. For example (?<sample_name>sample[A-Z]\\d+) turns run001__sampleA1__20240101 into sampleA1. Empty uses the whole name. If the pattern is invalid or does not match, the whole name is used and a warning is shown. It takes effect for files opened afterwards."
+          "markdownDescription": "Regular expression with a named group `sample_name` that sets `{sample_name}` in the cell paths. Empty uses the whole folder or file name. [Paths, wildcards and examples](https://github.com/kleinicke/tiff-visualizer/blob/main/docs/xenium.md#more-than-one-cell-set)."
         },
         "tiffVisualizer.cells.cellData": {
           "type": "object",
@@ -627,7 +627,7 @@
               "parent"
             ]
           },
-          "description": "Extra cell tables, as name → {path, parent}, for example {\"xenium_segtraq\": {\"path\": \"segtraq/{sample_name}/{sample_name}.segtraq_cells.parquet\", \"parent\": \"Xenium cells\"}}. Each file is a .parquet, .csv or .tsv table with a cell id column (cell_id, or a name from tiffVisualizer.cells.cellIdCol). It is listed under its parent cell set only, and its columns are merged into that set by cell id when you click Load. The parent is Xenium cells (the bundle's own cells) or a name from tiffVisualizer.cells.cellBoundaries. {sample_name} is the name of the folder that holds experiment.xenium in a Xenium bundle, and the image's file name without its extension (a.ome.tif gives a) in the image viewer. Relative paths start at the workspace folder. Used by the Xenium viewer and by the Cells section of the image viewer. Replaces tiffVisualizer.cells.cellsParquet, which is still read. Paths support the same segment glob patterns as collections: *, ?, [abc] and {a,b}. Wildcards may appear in folder or file names; ** is not recursive. Substituted {sample_name} characters stay literal. If several files match, the newest modification time wins, with ascending path order breaking ties. The Cells panel shows the resolved path in its tooltip."
+          "markdownDescription": "Extra cell tables (`.parquet`, `.csv` or `.tsv`), as name → `{path, parent}`. `parent` is `Xenium cells` or a name from `#tiffVisualizer.cells.cellBoundaries#`. [Paths, wildcards and examples](https://github.com/kleinicke/tiff-visualizer/blob/main/docs/xenium.md#more-than-one-cell-set)."
         },
         "tiffVisualizer.transcripts.groups": {
           "type": "object",
@@ -668,7 +668,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Extra cell segmentations, as name → path, for example {\"sam2\": \"sam2/{sample_name}/cell_boundaries.parquet\", \"cellpose\": \"masks/{sample_name}_mask.tif\"}. Each file is a Xenium-style cell_boundaries.parquet (cell_id, vertex_x, vertex_y in microns), a .csv or .tsv of the same columns, or a .tif label mask (unsigned integers, objects numbered from 1). {sample_name} is the name of the folder that holds experiment.xenium in a Xenium bundle, and the image's file name without its extension (a.ome.tif gives a) in the image viewer. Relative paths start at the workspace folder. Used by the Xenium viewer and by the Cells section of the image viewer. Replaces tiffVisualizer.cells.cellBoundariesParquet, which is still read. Segmentations are listed in the Cells section and loaded when you click Load. Paths support the same segment glob patterns as collections: *, ?, [abc] and {a,b}. Wildcards may appear in folder or file names; ** is not recursive. Substituted {sample_name} characters stay literal. If several files match, the newest modification time wins, with ascending path order breaking ties. The Cells panel shows the resolved path in its tooltip."
+          "markdownDescription": "Extra cell outlines (`.parquet`, `.csv`, `.tsv` or a `.tif` label mask), as name → path. `{sample_name}` in a path stands for the current sample. [Paths, wildcards and examples](https://github.com/kleinicke/tiff-visualizer/blob/main/docs/xenium.md#more-than-one-cell-set)."
         },
         "tiffVisualizer.cells.nucleusBoundaries": {
           "type": "object",
@@ -690,17 +690,12 @@
               "parent"
             ]
           },
-          "description": "Extra nucleus outlines, as name → {path, parent}, for example {\"sam2_nuclei\": {\"path\": \"sam2/{sample_name}/nucleus_boundaries.parquet\", \"parent\": \"sam2\"}}. Each file is a Xenium-style nucleus_boundaries.parquet (cell_id, vertex_x, vertex_y in microns) whose cell ids match its parent. It is listed under its parent cell set only and loaded when you click Load; a cell set shows one nucleus file at a time, so loading one replaces the previous. {sample_name} is the name of the folder that holds experiment.xenium in a Xenium bundle, and the image's file name without its extension (a.ome.tif gives a) in the image viewer. Relative paths start at the workspace folder. Replaces tiffVisualizer.cells.nucleusBoundariesParquet, which is still read. Paths support the same segment glob patterns as collections: *, ?, [abc] and {a,b}. Wildcards may appear in folder or file names; ** is not recursive. Substituted {sample_name} characters stay literal. If several files match, the newest modification time wins, with ascending path order breaking ties. The Cells panel shows the resolved path in its tooltip."
+          "markdownDescription": "Extra nucleus outlines (`.parquet`), as name → `{path, parent}`. `parent` is the cell set they belong to. [Paths, wildcards and examples](https://github.com/kleinicke/tiff-visualizer/blob/main/docs/xenium.md#more-than-one-cell-set)."
         },
         "tiffVisualizer.gpuAcceleration": {
           "type": "boolean",
           "default": true,
           "description": "Use GPU acceleration via WebGPU or WebGL2 for supported image rendering paths. Disable this if a GPU/driver causes incorrect output or slower rendering."
-        },
-        "tiffVisualizer.experimentalRegionDecode": {
-          "type": "boolean",
-          "default": false,
-          "description": "Experimental: use rectangle reads for images that have NO resolution pyramid, so the cost of a view follows the window rather than the file. Pyramidal images (Cloud-Optimized GeoTIFF, whole-slide) do this already whenever their level is set to Auto, and are unaffected by this setting. Nothing uses it yet for images without a pyramid: drawing those a region at a time needs the canvas to become a window onto the image, which is not implemented."
         }
       }
     }

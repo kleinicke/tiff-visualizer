@@ -52,7 +52,9 @@ pub(crate) mod half;
 pub(crate) mod hdf5_filters;
 #[cfg(feature = "heif")]
 pub(crate) mod heif;
-#[cfg(feature = "heif")]
+#[cfg(all(feature = "bmp", feature = "png"))]
+pub(crate) mod icon;
+#[cfg(all(feature = "heif", feature = "bmp", feature = "png"))]
 pub(crate) mod image_details;
 #[cfg(feature = "npy")]
 mod inflate_index;

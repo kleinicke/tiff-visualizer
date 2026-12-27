@@ -499,6 +499,10 @@ fn plan_for_page(data: &[u8], page_index: u32, with_palette: bool) -> Option<Flo
     if found.guessed_counts {
         return None;
     }
+    // The whole-page path says what is wrong with these.
+    if let Ok(blocks) = found.plan.blocks_in(data) {
+        super::check_jpeg2000_sizes(&blocks, &found.plan).ok()?;
+    }
     // Lossless JPEG needs a module that is chosen when the whole page fails.
     if codec == 7 {
         let first = found.plan.offsets.iter().zip(&found.plan.counts).next()?;

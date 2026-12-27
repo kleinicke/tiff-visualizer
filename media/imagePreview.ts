@@ -252,6 +252,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const zoomController = new ZoomController(settingsManager, vscode);
 	const twoToneDownscale = new TwoToneDownscale();
 	const mouseHandler = new MouseHandler(settingsManager, vscode, () => getActiveImage());
+	mouseHandler.formatPosition = (x, y) => currentLoadFormat === 'FITS' ? fitsProcessor.fitsPosition(x, y) : '';
 	let npyProcessor: any = dormantProcessor();
 	let pfmProcessor: any = dormantProcessor();
 	let ppmProcessor: any = dormantProcessor();
@@ -402,7 +403,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				nativeSceneProcessor = installProcessor(new NativeSceneProcessor(settingsManager, vscode, { workerFormat: 'jpeg', formatLabel: 'JPEG', formatType: 'jpg', parse: () => { throw new Error('The browser decodes this format'); } }));
 				scientificProcessors = [nativeSceneProcessor, sgiProcessor, fitsProcessor, jxrProcessor, jp2Processor, jxlProcessor, dicomProcessor, netcdfProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor];
 
-				planeNavProcessors = [npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor, jp2Processor, jxrProcessor, jxlProcessor];
+				planeNavProcessors = [...planeNavProcessors, npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor, jp2Processor, jxrProcessor, jxlProcessor];
 			}
 		})();
 		processorFamilyLoads.set(family, load);
@@ -2017,7 +2018,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * coalescing reload serve all three; only the title differs. Adding a
 	 * fourth such format means adding it to this list and nothing else here.
 	 */
-	let planeNavProcessors: any[] = [];
+	// Icons hold several pictures; other browser images have nothing to choose.
+	let planeNavProcessors: any[] = [webImageProcessor];
 	/** Whichever of the above produced the image on screen, if any. */
 	let planeNavProcessor: any = null;
 	const isPlaneNavProcessor = (p: unknown) => planeNavProcessors.includes(p);
@@ -5759,8 +5761,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}, 'tiffVisualizer.copyImageInfo'));
 
 			if (hasCompositableChannels()) {
-				// Opens the panel at the Channels section, or unfolds it when the panel is already open.
-				displayItems.push(createMenuItem('Channels…', () => { channelsPanel.reveal('channels'); scheduleSaveState(); }));
+				// A closed panel opens at its Channels section.
+				const shown = channelsPanel.isVisible();
+				displayItems.push(createMenuItem(shown ? 'Hide Channels Panel' : 'Show Channels Panel', () => {
+					if (shown) { channelsPanel.hide(); } else { channelsPanel.reveal('channels'); }
+					scheduleSaveState();
+				}));
 			}
 
 			const photos = slidePhotos?.resource === currentResource() ? slidePhotos.photos : [];
@@ -5778,7 +5784,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}
 
 			if (decaySource()) {
-				inspectItems.push(createMenuItem(decayPanel.isVisible() ? 'Close Decay Curve' : 'Decay Curve…', () => decayPanel.toggle()));
+				inspectItems.push(createMenuItem(decayPanel.isVisible() ? 'Hide Decay Curve' : 'Show Decay Curve', () => decayPanel.toggle()));
 			}
 
 			if (planeNavProcessor?.metadata?.scenesTogether && planeSelection.indices.S !== ALL_SCENES) {
@@ -5797,7 +5803,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Measurement is one entry, not a submenu of eleven: the tools live
 			// inside the panel, so the menu stays as short as it is today.
 			measureItems.push(createMenuItem(
-				measurePanel.isVisible() ? 'Close Measure Panel' : 'Measure…',
+				measurePanel.isVisible() ? 'Hide Measure Panel' : 'Show Measure Panel',
 				() => { vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleMeasure' }); },
 				'tiffVisualizer.toggleMeasure',
 			));
@@ -8115,7 +8121,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'tga') {
 			handleImageLoad(tgaProcessor, 'TGA', uri, gen);
 		} else if (format?.kind === 'web-image') {
-			handleImageLoad(webImageProcessor, 'Web Image', uri, gen);
+			handleImageLoad(webImageProcessor, 'Web Image', uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'heic') {
 			handleImageLoad(heicProcessor, 'HEIC', uri, gen);
 		} else if (format?.kind === 'jxl') {

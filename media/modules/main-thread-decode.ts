@@ -22,7 +22,7 @@ import { initJxlDecoder } from './jxl-wasm-wrapper.js';
 import { isTensorFormat } from './format-registry.js';
 import {
 	decodeHdrWithWasm,
-	decodeRgbaRasterWithWasm,
+	decodeIconWithWasm, decodeRgbaRasterWithWasm,
 	decodeSgiWithWasm,
 	decodeCziWithWasm,
 	decodeLifWithWasm,
@@ -75,6 +75,12 @@ export async function decodeTgaLocal(buffer: ArrayBuffer) {
 export async function decodeBmpLocal(buffer: ArrayBuffer) {
 	const wasm = await requireWasm('BMP');
 	return decodeRgbaRasterWithWasm(wasm.decode_bmp_rgba, 'bmp', buffer, 'main');
+}
+
+/** One picture of an icon or cursor file, the largest without `picture`. */
+export async function decodeIconLocal(buffer: ArrayBuffer, picture?: number) {
+	const wasm = await requireWasm('ICO');
+	return decodeIconWithWasm(wasm.decode_icon, buffer, picture, 'main');
 }
 
 /** HTJ2K files need the codec module, which `withCodecFallback` loads. */

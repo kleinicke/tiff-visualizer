@@ -8,7 +8,11 @@ use alloc::vec;
 use core::iter;
 use core::ops::Range;
 
-const MAX_LAYER_RECORDS: usize = 1 << 26;
+const MAX_LAYER_RECORDS: usize = 1 << 25;
+/// Code-blocks and precincts of one tile. Real ones need this many beyond a
+/// gigapixel; a damaged header asks for them by declaring tiny ones.
+const MAX_CODE_BLOCKS: usize = 1 << 22;
+pub(crate) const MAX_PRECINCTS: usize = 1 << 22;
 
 pub(crate) fn build(
     tile: &Tile<'_>,
@@ -138,6 +142,10 @@ fn build_precincts(
     {
         cancel.check()?;
 
+        if storage.precincts.len() >= MAX_PRECINCTS {
+            bail!(ValidationError::ImageTooLarge);
+        }
+
         let precinct_rect = precinct_data.rect;
 
         let cb_width = resolution_tile.code_block_width();
@@ -207,6 +215,14 @@ fn build_code_blocks(
     let code_block_height = tile_instance.code_block_height();
 
     let start = storage.code_blocks.len();
+    let added = (code_blocks_x as usize).saturating_mul(code_blocks_y as usize);
+    // Hostile headers can ask for 65535 layers of a million blocks.
+    let records = added.saturating_mul(tile.num_layers as usize);
+    if start.saturating_add(added) > MAX_CODE_BLOCKS
+        || storage.layers.len().saturating_add(records) > MAX_LAYER_RECORDS
+    {
+        bail!(ValidationError::ImageTooLarge);
+    }
 
     for y_idx in 0..code_blocks_y {
         cancel.check()?;
@@ -216,11 +232,6 @@ fn build_code_blocks(
         for x_idx in 0..code_blocks_x {
             let area = IntRect::from_xywh(x, y, code_block_width, code_block_height)
                 .intersect(sub_band_rect);
-
-            // Hostile headers can ask for 65535 layers of a million blocks.
-            if storage.layers.len() > MAX_LAYER_RECORDS {
-                bail!(ValidationError::ImageTooLarge);
-            }
 
             let start = storage.layers.len();
             storage.layers.extend(iter::repeat_n(

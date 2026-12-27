@@ -755,7 +755,7 @@ export function decodeHdrWithWasm(
  * raw worker, `bmp-fast.ts`) and delegate the rest here.
  */
 export function decodeRgbaRasterWithWasm(
-	decode: (bytes: Uint8Array) => any, format: 'tga' | 'bmp', buffer: ArrayBuffer, context: DecodeContext,
+	decode: (bytes: Uint8Array) => any, format: 'tga' | 'bmp' | 'icon', buffer: ArrayBuffer, context: DecodeContext,
 ) {
 	const started = performance.now();
 	const result = decode(new Uint8Array(buffer));
@@ -776,6 +776,18 @@ export function decodeRgbaRasterWithWasm(
 			decodeTimings: [{ name: `decode-${format}-rust`, durationMs: performance.now() - started }],
 		};
 	} finally { result.free(); }
+}
+
+/** One picture of an icon file, the largest when `index` is undefined, and the names of all. */
+export function decodeIconWithWasm(
+	decodeIcon: (bytes: Uint8Array, index: number | undefined, describe: (index: number, names: string) => void) => any,
+	buffer: ArrayBuffer, index: number | undefined, context: DecodeContext,
+) {
+	let picture = 0;
+	let names: string[] = [];
+	const raster = decodeRgbaRasterWithWasm(
+		bytes => decodeIcon(bytes, index, (at, text) => { picture = at; names = text.split('\n'); }), 'icon', buffer, context);
+	return { ...raster, picture, names };
 }
 
 export function decodeSgiWithWasm(
