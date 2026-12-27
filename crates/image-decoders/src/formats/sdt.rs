@@ -11,7 +11,6 @@ use super::compression::decode_lz4_frame;
 use super::json_value::{to_json_string, JsonValue};
 use super::scientific_common::{rounded, ScientificParsed};
 use crate::DecodeError;
-use std::borrow::Cow;
 use std::io::Read;
 
 #[derive(Clone, Copy)]
@@ -157,6 +156,13 @@ const BLOCK_LZ4: u16 = 0x4000;
 /// Largest picture shown although some of it is missing. A bigger one is more
 /// likely a damaged size than an image.
 const MAX_INCOMPLETE_PIXELS: usize = 1 << 26;
+
+/// A compressed block after decompression. Every view of a block needs all of
+/// it, so a caller that shows several passes the same one again.
+pub(crate) struct UnpackedBlock {
+    index: usize,
+    samples: Vec<u8>,
+}
 
 /// How the samples of a block are arranged.
 struct BlockShape {
@@ -412,6 +418,7 @@ fn serial_value(curve: &[u8], item_size: usize, mode: usize, bin_width_ns: f64) 
 pub(crate) fn decode_sdt_impl(
     data: &[u8],
     options_json: &str,
+    unpacked: &mut Option<UnpackedBlock>,
 ) -> Result<ScientificParsed, DecodeError> {
     if data.len() < 42 {
         return Err(DecodeError::new("SDT: file is shorter than its header"));
@@ -540,12 +547,28 @@ pub(crate) fn decode_sdt_impl(
         .get(block.data_offset..payload_end)
         .filter(|payload| !payload.is_empty())
         .ok_or_else(|| DecodeError::new("SDT: data block is truncated"))?;
-    let raw = if block.block_type & BLOCK_LZ4 != 0 {
-        Cow::Owned(decode_lz4_frame(payload, block.byte_length, "SDT")?)
-    } else if block.block_type & BLOCK_ZIP != 0 {
-        Cow::Owned(zip_entry(payload, block.byte_length)?)
+    let raw = if compressed {
+        if unpacked
+            .as_ref()
+            .is_none_or(|kept| kept.index != block_index)
+        {
+            // Let go of the last one first: two may not fit in memory.
+            *unpacked = None;
+            let samples = if block.block_type & BLOCK_LZ4 != 0 {
+                decode_lz4_frame(payload, block.byte_length, "SDT")?
+            } else {
+                zip_entry(payload, block.byte_length)?
+            };
+            *unpacked = Some(UnpackedBlock {
+                index: block_index,
+                samples,
+            });
+        }
+        unpacked
+            .as_ref()
+            .map_or(&[][..], |kept| kept.samples.as_slice())
     } else {
-        Cow::Borrowed(payload)
+        payload
     };
 
     // A block with one value per pixel has nothing to integrate.
@@ -591,7 +614,7 @@ pub(crate) fn decode_sdt_impl(
             let stored = raw.len() / item_size > index;
             missing_pixels += usize::from(!stored);
             out.push(if stored {
-                sample_at(&raw, item_size, index) as f32
+                sample_at(raw, item_size, index) as f32
             } else {
                 f32::NAN
             });
@@ -861,7 +884,7 @@ mod tests {
 
     #[test]
     fn integrated_intensity_crops_padded_histograms() {
-        let decoded = super::decode_sdt_impl(RAW, "{}").unwrap();
+        let decoded = super::decode_sdt_impl(RAW, "{}", &mut None).unwrap();
         assert_eq!((decoded.width, decoded.height, decoded.channels), (5, 4, 1));
         assert_eq!(decoded.data.len(), 20);
         for y in 0..4 {
@@ -876,12 +899,33 @@ mod tests {
     fn raw_time_bin_and_zip_match_reference_values() {
         let options = r#"{"indices":{"Mode":2,"T":3}}"#;
         for bytes in [RAW, ZIP] {
-            let decoded = super::decode_sdt_impl(bytes, options).unwrap();
+            let decoded = super::decode_sdt_impl(bytes, options, &mut None).unwrap();
             for y in 0..4 {
                 for x in 0..5 {
                     assert_eq!(decoded.data[y * 5 + x], (10 * y + 3 * x + 3) as f32);
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_kept_block_gives_the_same_views() {
+        let mut kept = None;
+        for options in [
+            "{}",
+            r#"{"indices":{"Mode":1}}"#,
+            r#"{"indices":{"Mode":2,"T":3}}"#,
+            r#"{"indices":{"Mode":2,"T":5}}"#,
+        ] {
+            let again = super::decode_sdt_impl(ZIP, options, &mut kept).unwrap();
+            let fresh = super::decode_sdt_impl(ZIP, options, &mut None).unwrap();
+            assert!(kept.is_some());
+            assert_eq!(again.data, fresh.data);
+            assert_eq!(again.metadata_json, fresh.metadata_json);
+        }
+        // An uncompressed block needs no copy.
+        let mut kept = None;
+        super::decode_sdt_impl(RAW, "{}", &mut kept).unwrap();
+        assert!(kept.is_none());
     }
 }

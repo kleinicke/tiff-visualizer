@@ -332,6 +332,8 @@ export class NpyProcessor {
     loadSignal: AbortSignal | undefined;
     /** Off-thread decoder, set by imagePreview.js; null falls back to local decoding */
     decodeWorker: DecodeWorkerLike | null;
+    /** Set for an NPZ archive that may open by range; it decodes the ranges. */
+    archiveWorker: DecodeWorkerLike | null = null;
 
     constructor(settingsManager: SettingsManager, vscode: VsCodeApi) {
         this.settingsManager = settingsManager;
@@ -351,17 +353,19 @@ export class NpyProcessor {
 
     private async _decode(src: string, decodeOptions: Record<string, any>, loadSignal?: AbortSignal) {
         const computeStats = NormalizationHelper.needsStats(this.settingsManager.settings);
-        if ((decodeOptions.rawVolume || decodeOptions.rangedNpy) && this.decodeWorker && this._workerCachedSource !== src) {
+        const rangedWorker = this.archiveWorker ?? (decodeOptions.rawVolume || decodeOptions.rangedNpy ? this.decodeWorker : null);
+        if (rangedWorker && this._workerCachedSource !== src) {
             const format = decodeOptions.rawVolume ? 'volume' : 'npy';
             const cached = this._rangedFile?.src === src ? this._rangedFile : undefined;
             const before = cached?.bytesRead || 0;
             try {
-                const file = cached || await RangedFile.openArray(src, format, loadSignal);
+                const file = cached || (this.archiveWorker ? await RangedFile.openArchive(src, loadSignal)
+                    : await RangedFile.openArray(src, format, loadSignal));
                 if (file) {
-                    await this.decodeWorker.start();
+                    await rangedWorker.start();
                     loadSignal?.throwIfAborted();
-                    if (this.decodeWorker.canDecode(`${format}-ranged`)) {
-                        const result = await file.decode(this.decodeWorker, format, { ...decodeOptions, computeStats }, loadSignal);
+                    if (rangedWorker.canDecode(`${format}-ranged`)) {
+                        const result = await file.decode(rangedWorker, format, { ...decodeOptions, computeStats }, loadSignal);
                         this._rangedFile = file;
                         this._workerCachedSource = '';
                         PerfTrace.note(`${format}-ranged-bytes`, String(file.bytesRead - before));

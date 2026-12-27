@@ -2965,7 +2965,23 @@ pub fn decode_lif_ranged(
 /// the data block, visualization mode, and raw time bin.
 #[cfg(feature = "sdt")]
 pub fn decode_sdt_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, DecodeError> {
-    Ok(decode_sdt_impl(data, options_json)?.into())
+    Ok(decode_sdt_impl(data, options_json, &mut None)?.into())
+}
+
+/// An SDT file viewed several times: the block shown last stays decompressed,
+/// so that another time bin or mode costs only its own pass over the samples.
+#[cfg(feature = "sdt")]
+#[derive(Default)]
+pub struct SdtViews {
+    unpacked: Option<formats::sdt::UnpackedBlock>,
+}
+
+#[cfg(feature = "sdt")]
+impl SdtViews {
+    /// `decode_sdt_fast`; `data` must be the same file on every call.
+    pub fn decode(&mut self, data: &[u8], options_json: &str) -> Result<DecodedArray, DecodeError> {
+        Ok(decode_sdt_impl(data, options_json, &mut self.unpacked)?.into())
+    }
 }
 
 /// Where the HEVC data of a HEIC photo is and how to put its tiles together,

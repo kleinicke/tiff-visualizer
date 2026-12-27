@@ -7,6 +7,7 @@ import io
 import itertools
 import struct
 import zlib
+from pathlib import PurePath
 
 import czifile
 import imagecodecs
@@ -47,7 +48,7 @@ def czi(tiles):
         dims = [('X', x, columns), ('Y', y, rows)] + [(axis, index, 1) for axis, index in axes.items()]
         if stack:
             dims.append(('Z', 0, data.shape[0]))
-        entry = b'DV' + struct.pack('<iqii', PIXEL_TYPES[data.dtype.str[1:], n], at, 0, compression) + bytes(6) + struct.pack('<i', len(dims))
+        entry = b'DV' + struct.pack('<iqii', {**PIXEL_TYPES, ('c8', 1): 10}[data.dtype.str[1:], n], at, 0, compression) + bytes(6) + struct.pack('<i', len(dims))
         for axis, start, size in dims:
             entry += axis.encode().ljust(4, b'\0') + struct.pack('<iifi', start, size, float(start), size)
         entries.append(entry)
@@ -126,6 +127,15 @@ def make_czi(c):
         low, high = a[0, 0], a[1, 0]
         c.path(name).write_bytes(czi([tile(high, x=20, C=0, M=1), tile(low, C=0, M=0)]))
         c.add(name, np.concatenate([low[:, :20], high], axis=1), decoder='czi', label=name)
+    # Complex samples are shown by their magnitude, to the last float32 digit.
+    with c.variant('complex.czi'):
+        name = 'complex.czi'
+        wave = (samples('f4', H, W, seed='real') + 1j * samples('f4', H, W, seed='imaginary')).astype('c8')
+        c.path(name).write_bytes(czi([(wave, 0, 0, {}, 0, wave.tobytes())]))
+        with czifile.CziFile(c.path(name)) as f:
+            read = np.squeeze(f.asarray())
+        assert np.array_equal(read, wave, equal_nan=True), 'czifile reads other samples'
+        c.add(name, np.abs(read), decoder='czi', label=name, tolerance=5e-4)
 
 
 # ---- LIF ----
@@ -183,7 +193,7 @@ def make_lif(c):
     # Layouts readlif does not know; liffile is the reference.
     def add(name, channels, dims, block, planes):
         with c.variant(name):
-            write = {'.lif': lif_file, '.lof': object_file}.get(Path(name).suffix)
+            write = {'.lif': lif_file, '.lof': object_file}.get(PurePath(name).suffix)
             c.path(name).write_bytes(write(channels, dims, block))
             with liffile.LifFile(c.path(name)) as f:
                 read = f.images[0].asarray()
