@@ -7,6 +7,8 @@ import { PerfTrace } from './perf-trace.js';
 import { getIntegerCounts, hasIntegerCounts, signedPlaneCounts, isCountable, type CountableArray } from './histogram-counts.js';
 import { ImageRenderer, NormalizationHelper } from './normalization-helper.js';
 import type { SettingsManager } from './settings-manager.js';
+import { HistogramRange, type RangeHandles } from './histogram-range.js';
+import type { HistogramHighlight } from './histogram-highlight.js';
 
 interface VsCodeApi {
 	postMessage: (msg: any) => any;
@@ -25,10 +27,12 @@ export interface HistogramUi {
   tooltipRows: { text: string; color: string | null }[];
   statsRows: { text: string; color?: string }[];
   nanCount: number;
+  handles: RangeHandles | null;
+  highlighting: boolean;
 }
 export class HistogramOverlay {
   private view!: ReturnType<typeof mountView<HistogramUi>>;
-  private ui: HistogramUi = { host: this, tooltipTitle: '', tooltipRows: [], statsRows: [], nanCount: 0 };
+  private ui: HistogramUi = { host: this, tooltipTitle: '', tooltipRows: [], statsRows: [], nanCount: 0, handles: null, highlighting: false };
 	settingsManager: SettingsManager;
 	vscode: VsCodeApi;
 	overlay: HTMLDivElement | null;
@@ -45,12 +49,17 @@ export class HistogramOverlay {
 	minLabel: HTMLSpanElement | null;
 	maxLabel: HTMLSpanElement | null;
 	themeObserver!: MutationObserver;
+	/** The two handles that set the display range. */
+	readonly range: HistogramRange;
+	/** Lights up the pixels of the bar under the pointer. */
+	highlight: HistogramHighlight | null = null;
 
 	/**
 	 * @param settingsManager
 	 * @param vscode
+	 * @param onRangeSettled Bin the image again after a handle was released.
 	 */
-	constructor(settingsManager: SettingsManager, vscode: VsCodeApi) {
+	constructor(settingsManager: SettingsManager, vscode: VsCodeApi, onRangeSettled: () => void = () => {}) {
 		this.settingsManager = settingsManager;
 		this.vscode = vscode;
 
@@ -74,6 +83,8 @@ export class HistogramOverlay {
 		this.minLabel = null;
 		this.maxLabel = null;
 
+		this.range = new HistogramRange(() => this.settingsManager.settings, message => this.vscode.postMessage(message),
+			() => { this.showHandles(); this.updateRangeLabels(); }, onRangeSettled);
 		this.createOverlay();
 	}
 
@@ -120,6 +131,8 @@ export class HistogramOverlay {
 			this.render();
 		}
 
+		this.highlight?.point(this.channelHistograms.length ? -1 : binIndex, this.range.handles?.axis);
+
 		// Update tooltip
 		this.updateTooltip(e.clientX, e.clientY, binIndex);
 	}
@@ -128,6 +141,7 @@ export class HistogramOverlay {
 	 * Handle mouse leave canvas
 	 */
 	handleMouseLeave(): void {
+		this.highlight?.point(-1);
 		this.hoveredBin = -1;
 		if (this.tooltip) this.tooltip.style.display = 'none';
 		this.render();
@@ -240,6 +254,7 @@ export class HistogramOverlay {
 	 * @param skipNotification - Skip sending visibility notification (used when restoring state)
 	 */
 	hide(skipNotification = false): void {
+		this.highlight?.clear();
 		this.isVisible = false;
 		if (this.overlay) this.overlay.style.display = 'none';
 		if (!skipNotification) {
@@ -258,6 +273,13 @@ export class HistogramOverlay {
 		}
 	}
 
+	toggleHighlight(): void {
+		if (!this.highlight) { return; }
+		this.highlight.setEnabled(!this.highlight.enabled);
+		this.ui = { ...this.ui, highlighting: this.highlight.enabled };
+		this.view.update(this.ui);
+	}
+
 	/**
 	 * Toggle between linear and sqrt scale
 	 */
@@ -269,7 +291,7 @@ export class HistogramOverlay {
 		let label = 'Linear';
 		if (this.scaleMode === 'sqrt') label = 'Sqrt';
 
-		button.textContent = `${label} Mode`;
+		button.textContent = label;
 		this.render();
 		
 		// Notify extension of scale mode change for global persistence
@@ -366,8 +388,9 @@ export class HistogramOverlay {
 		const typeMin = options.typeMin ?? 0;
 		const typeMax = options.typeMax ?? (isFloat ? 1.0 : 255);
 		const nodata = options.nodataValue ?? NaN;
-		const { min: normMin, max: normMax } = NormalizationHelper.getNormalizationRange(
+		let { min: normMin, max: normMax } = NormalizationHelper.getNormalizationRange(
 			settings, options.stats, (isGammaMode && options.gammaMax) || typeMax, isFloat, typeMin);
+		if (options.axis) { ({ min: normMin, max: normMax } = options.axis); }
 
 		this.valueRange = { min: normMin, max: normMax, isFloat: isFloat };
 
@@ -766,6 +789,7 @@ export class HistogramOverlay {
 	 * @param options
 	 */
 	update(imageData: ImageData | null, options: HistogramOptions = {}): void {
+		if (!options.axis) { this.range.handles = null; }
 		this.histogramData = this.computeHistogram(imageData, options);
 		if (this.isVisible) {
 			this.render();
@@ -814,6 +838,13 @@ export class HistogramOverlay {
 			this.render();
 		}
 		return true;
+	}
+
+	/** Rendering bins over the display range; the handles may need a wider axis. */
+	canUsePrecomputed({ valueRange }: HistogramSnapshot, axis: { min: number, max: number } | null | undefined): boolean {
+		if (!axis || !valueRange) { return true; }
+		const tolerance = (axis.max - axis.min) * 1e-6;
+		return Math.abs(valueRange.min - axis.min) <= tolerance && Math.abs(valueRange.max - axis.max) <= tolerance;
 	}
 
 	/**
@@ -974,7 +1005,7 @@ export class HistogramOverlay {
 	 * Render the histogram to canvas
 	 */
 	render(): void {
-		if (this.renderChannelHistograms()) { return; }
+		if (this.renderChannelHistograms()) { this.range.handles = null; this.showHandles(); return; }
 		if (!this.histogramData || !this.ctx || !this.canvas) return;
 
 		const width = this.canvas.width;
@@ -1198,7 +1229,7 @@ export class HistogramOverlay {
 				`B: ${stats.b.minBin}-${stats.b.maxBin} μ=${formatStat(stats.b.meanBin)}`
 			], HISTOGRAM_STAT_COLORS);
 		}
-		this.ui = { ...this.ui, statsRows, nanCount: this.histogramData.nanCount };
+		this.ui = { ...this.ui, statsRows, nanCount: this.histogramData.nanCount, handles: this.range.handles };
     this.view.update(this.ui);
 
 		// Update picker background and position
@@ -1229,34 +1260,50 @@ export class HistogramOverlay {
 		this.updateRangeLabels();
 	}
 
-	/**
-	 * Update the min/max labels below the histogram to show actual value range
-	 */
-	updateRangeLabels(): void {
-		if (!this.minLabel || !this.maxLabel) return;
-
+	/** A limit of the display range as the labels show it. */
+	formatLimit(value: number): string {
 		const { min, max, isFloat } = this.valueRange;
-
-		if (isFloat) {
-			// For float, show with appropriate precision
-			if (Math.abs(min) < 0.001 && Math.abs(max) < 10) {
-				this.minLabel.textContent = min.toPrecision(3);
-				this.maxLabel.textContent = max.toPrecision(3);
-			} else if (Math.abs(max) >= 10000 || Math.abs(min) >= 10000) {
-				this.minLabel.textContent = min.toExponential(1);
-				this.maxLabel.textContent = max.toExponential(1);
-			} else {
-				this.minLabel.textContent = min.toPrecision(4);
-				this.maxLabel.textContent = max.toPrecision(4);
-			}
-		} else {
-			// For integers, show as integers
-			this.minLabel.textContent = Math.round(min).toString();
-			this.maxLabel.textContent = Math.round(max).toString();
-		}
+		if (!isFloat) { return Math.round(value).toString(); }
+		if (Math.abs(min) < 0.001 && Math.abs(max) < 10) { return value.toPrecision(3); }
+		return Math.abs(max) >= 10000 || Math.abs(min) >= 10000 ? value.toExponential(1) : value.toPrecision(4);
 	}
 
-  dispose(): void { this.themeObserver.disconnect(); this.view.dispose(); }
+	/**
+	 * Show the display range below the histogram, each limit under its handle.
+	 * Without handles the plot spans exactly that range.
+	 */
+	updateRangeLabels(): void {
+		const { minLabel, maxLabel } = this;
+		if (!minLabel || !maxLabel) return;
+		const { min, max } = this.valueRange;
+		const { handles } = this.range;
+		minLabel.textContent = this.formatLimit(handles?.low ?? min);
+		maxLabel.textContent = this.formatLimit(handles?.high ?? max);
+		const width = minLabel.parentElement?.clientWidth ?? 0;
+		const at = (value: number) => (value - min) / (max - min || 1) * width;
+		const low = handles ? at(handles.low) : 0, high = handles ? at(handles.high) : width;
+		const lowWidth = minLabel.offsetWidth, highWidth = maxLabel.offsetWidth;
+		// Centred on the handles, inside the panel and clear of each other.
+		const gap = 8;
+		let left = Math.max(0, Math.min(low - lowWidth / 2, width - lowWidth - gap - highWidth));
+		let right = Math.min(width - highWidth, Math.max(high - highWidth / 2, lowWidth + gap));
+		const overlap = left + lowWidth + gap - right;
+		if (overlap > 0) {
+			left = Math.max(0, left - overlap / 2);
+			right = Math.min(width - highWidth, left + lowWidth + gap);
+			left = right - gap - lowWidth;
+		}
+		minLabel.style.transform = `translateX(${left}px)`;
+		maxLabel.style.transform = `translateX(${right - (width - highWidth)}px)`;
+	}
+
+	private showHandles(): void {
+		if (this.ui.handles === this.range.handles) { return; }
+		this.ui = { ...this.ui, handles: this.range.handles };
+		this.view.update(this.ui);
+	}
+
+  dispose(): void { this.highlight?.dispose(); this.range.dispose(); this.themeObserver.disconnect(); this.view.dispose(); }
 
 	/**
 	 * Get current visibility state
@@ -1298,9 +1345,9 @@ export class HistogramOverlay {
 		if (mode === 'linear' || mode === 'sqrt') {
 			this.scaleMode = mode;
 			// Update button text
-			const button = this.overlay?.querySelector('.histogram-button');
+			const button = this.overlay?.querySelector('.histogram-scale');
 			if (button) {
-				button.textContent = mode === 'sqrt' ? 'Sqrt Mode' : 'Linear Mode';
+				button.textContent = mode === 'sqrt' ? 'Sqrt' : 'Linear';
 			}
 			this.render();
 		}

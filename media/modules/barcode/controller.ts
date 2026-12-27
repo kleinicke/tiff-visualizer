@@ -5,7 +5,7 @@
  * running worker (the scan itself is synchronous and cannot be interrupted), so
  * skipping quickly through images never builds a queue.
  *
- * The scan reads the rendered canvas, so it sees what the user sees, including
+ * The scan reads the displayed picture, so it sees what the user sees, including
  * the current range and gamma of float or 16-bit data. It never touches the
  * decoded samples.
  */
@@ -16,7 +16,8 @@ const SETTLE_MS = 300;
 const MAX_SCAN_PIXELS = 40_000_000;
 
 export interface BarcodeHost {
-	getCanvas(): HTMLCanvasElement | null;
+	/** What is on screen, in full resolution. */
+	getPicture(): HTMLCanvasElement | HTMLImageElement | null;
 	getImageElement(): HTMLElement | null;
 	getAssets(): { worker?: string; wasm?: string };
 	notify(message: string, type: 'success' | 'error'): void;
@@ -87,19 +88,23 @@ export class BarcodeController {
 	}
 
 	private async scan(generation: number): Promise<void> {
-		const canvas = this.host.getCanvas();
-		if (!canvas || !canvas.width || !canvas.height) { return; }
+		const picture = this.host.getPicture();
+		if (!picture) { return; }
+		// An <img> reports its size on the page as width and height.
+		const [fullWidth, fullHeight] = picture instanceof HTMLImageElement
+			? [picture.naturalWidth, picture.naturalHeight] : [picture.width, picture.height];
+		if (!fullWidth || !fullHeight) { return; }
 
-		const scale = Math.min(1, Math.sqrt(MAX_SCAN_PIXELS / (canvas.width * canvas.height)));
-		const width = Math.max(1, Math.round(canvas.width * scale));
-		const height = Math.max(1, Math.round(canvas.height * scale));
+		const scale = Math.min(1, Math.sqrt(MAX_SCAN_PIXELS / (fullWidth * fullHeight)));
+		const width = Math.max(1, Math.round(fullWidth * scale));
+		const height = Math.max(1, Math.round(fullHeight * scale));
 		const copy = new OffscreenCanvas(width, height);
 		const context = copy.getContext('2d', { willReadFrequently: true });
 		if (!context) { throw new Error('No 2D context for scanning'); }
 		// Transparent pixels must read as paper, not as black bars.
 		context.fillStyle = '#fff';
 		context.fillRect(0, 0, width, height);
-		context.drawImage(canvas, 0, 0, width, height);
+		context.drawImage(picture, 0, 0, width, height);
 		const pixels = context.getImageData(0, 0, width, height).data.buffer as ArrayBuffer;
 
 		const assets = this.host.getAssets();

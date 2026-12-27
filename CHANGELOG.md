@@ -2,6 +2,25 @@
 
 ## 1.12.0
 
+### What works differently now
+
+- **Keys on a Mac:** `Cmd+H` and `Cmd+M` hide and minimize the window again. Press `G` for the histogram and `I` for the metadata; both keys work on Windows and Linux too, beside `Ctrl+H` and `Ctrl+M`. `?` lists all keys.
+- **Explorer menu:** the right-click entries are in a **Visualizer** submenu, shared with the 3D Visualizer.
+- **Color EXR, HDR and color PFM** open as linear light with a gamma of 2.2, so that one very bright pixel no longer turns a render black. Choose the automatic range in the status bar for the old view of an EXR.
+- **Gray float TIFF and PFM**, such as depth or elevation, open on their own minimum and maximum instead of 0 to 1.
+- **FITS** images open on the zscale range astronomers use, instead of minimum to maximum.
+- **DICOM** images open with the window stored in the file, such as "Soft tissue 40/400". Color DICOM opens in its recorded colors.
+- **NetCDF** maps open with north at the top. Turn off **North Up** in the right-click menu, or the setting `tiffVisualizer.netcdfNorthUp`, for the stored order.
+- **CZI, ND2, LIF, JPEG XR and JPEG 2000** pictures with 8 bits per color open in their stored colors instead of stretched.
+- **ImageJ TIFFs** open with the range they were saved with, and pixels outside a GeoTIFF's mask are hidden.
+
+The stored values, the pixel readout and measurements do not depend on these defaults.
+
+### All changes
+
+- Open NIfTI-1 and NIfTI-2 volumes (`.nii`, `.nii.gz`), including `bgzip` files, complex voxels and CIFTI-2 matrices. They open on the middle slice, scaled values match nibabel exactly, and the Metadata panel shows voxel size, axis directions, time step, intent and description.
+- Open NetCDF-4 and HDF5 files, beside classic NetCDF.
+- Open tile-compressed FITS files (`.fits.fz`), decoded on several processor cores from 6 MB on.
 - Keep more large images open in VS Code before memory runs out. An image tab in the background gives its graphics memory back after 10 seconds, and an open image no longer keeps its whole file, or a second copy of the picture, beside its values.
 - Fix image tabs that stayed blank after many others were opened, or after the graphics driver restarted. They are drawn again when shown.
 - See HDR PNG and 10-bit AVIF pictures (PQ and HLG) by the light they stand for: **Interpret as Light (HDR)** in the right-click menu, off by default. Exposure then works on real light, and the pixel readout adds the brightness in nits beside the stored values.
@@ -21,6 +40,8 @@
 - Keep the same brightness range while stepping through pages, slices or time points: **Keep Brightness Range Between Planes** in the right-click menu, off by default. **Fit this plane** in the range menu sets a new range.
 - Show the brightness range and the image information of the tab you are in, also after switching between tabs in VS Code. They used to describe the file opened last.
 - Name the real range on images that open nearly black or white, such as 12-bit data in a 16-bit PNG or a mask, with a **Fit range** button that shows them. Nothing changes until it is clicked.
+- Drag two handles on the histogram to set the darkest and brightest value while watching the image. **Reset range** goes back to the automatic range.
+- Press **Find pixels** in the histogram and point at a bar to light up its pixels in the image, for example one class of a mask or one distance in a depth image. It is off until you press it.
 - Start a manual display range from the range on screen instead of 0 to 1.
 - Click a metadata row to read its whole value, wrapped and selectable, instead of a value cut off with "…". Long DICOM values are read in full when opened.
 - Keep the Metadata panel open for files opened in new VS Code tabs once it is turned on, like the histogram.
@@ -72,7 +93,7 @@
 - Open files that are both DICOM and TIFF as DICOM, also when their name ends in `.tif`.
 - Show standardised uptake values (SUV) beside the stored values of PET images in DICOM files.
 - Plot an ROI along the slices, frames or time points of a file, such as the time course of a region, and export it as CSV.
-- Show the first slice of large compressed NIfTI, NRRD and MRC volumes several times sooner, and unpack the rest while you look at it.
+- Show the first slice of large compressed NIfTI, NRRD and MRC volumes at once, and unpack the rest while you look at it.
 - Open Becker & Hickl SDT files from FIFO imaging, with several detector channels in one block, with LZ4 compression, or that begin with a decay curve. Files that are cut short show the part that is there.
 - Open CZI files whose channels, slices or time points do not all exist, whose channels differ in bit depth, or that contain a damaged tile or a damaged directory. What is missing stays empty and is named instead of failing the file.
 - Fix CZI mosaics that drew overlapping tiles in the wrong order or lost the edge of a pyramid level, and channel names taken from the experiment settings instead of the image. Line scans show as an image, and scenes carry their names.
@@ -93,11 +114,10 @@
 - List the Exif data, colour space and coding of JPEG XL files in the Metadata panel.
 - Decode JPEG XL faster and with far less memory for 8- and 16-bit pictures. TIFF and DICOM files with JPEG XL inside no longer freeze the viewer while they decode.
 - Open more JPEG XL-compressed TIFFs: extra bands, half floats, 9 to 15 bits, and files whose opaque alpha channel the encoder left out.
-- Add optional barcode and QR code scanning with Tapirscan. Turn on **Scan Barcodes** in the image's right-click menu to scan every image you view; each code shows its type and text on the image, ready to select or copy.
-- Group the Explorer right-click entries in a **Visualizer** submenu, shared with the 3D Visualizer.
+- Add optional barcode and QR code scanning with Tapirscan. Turn on **Scan Barcodes** in the image's right-click menu to scan every image you view; each code shows its type and text on the image, ready to select or copy. It reads QR Code, Data Matrix, PDF417, Aztec, MaxiCode, EAN, UPC, Code 128, Code 39, Code 93, ITF, Codabar and DataBar.
 - Show the stored values in 8- and 16-bit `WhiteIsZero` TIFFs and invert only what is painted. Compressed and tiled files used to report inverted values, and uncompressed ones were not painted inverted.
-- Step through the planes of FITS cubes, compressed TIFF stacks and NetCDF-4 files several times faster and with less memory, and open integer FITS images about twice as fast. NetCDF-4 variables too large to load whole now open too.
-- Keep the viewer responsive while files in JPEG 2000, JPEG-LS, JPEG XR, LERC, LZMA or NetCDF-4 decode, and step through NetCDF-4 files without reading them again.
+- Step through the planes of FITS cubes and compressed TIFF stacks several times faster and with less memory, and open integer FITS images about twice as fast.
+- Keep the viewer responsive while files in JPEG 2000, JPEG XR, LERC or LZMA decode.
 - Use less memory for 8- and 16-bit DICOM, FITS, ND2, LIF, JPEG 2000 and JPEG XR images.
 - Decode small or few-strip floating-point TIFFs faster.
 - Decode CCITT fax TIFFs (Group 3, Group 4 and Modified Huffman) faster: an A0 drawing at 600 dpi now builds its preview about 14 times faster.
@@ -194,7 +214,7 @@
 - Keep thin lines and small text visible when a black-and-white scan or mask is zoomed far out.
 - Open very large fax scans, such as A0 drawings at 600 dpi, as a preview that loads full detail when you zoom in.
 - Improve NumPy dataset loading and navigation.
-- Add an intensity color bar for single-channel images, with value labels that follow the display range, gamma and colormap. Turn it on with **Toggle Color Bar** or the right-click menu, and include it in PNG exports and copied images.
+- Add an intensity color bar for single-channel images, with value labels that follow the display range, gamma and colormap. Turn it on with **Toggle Color Bar** or the right-click menu, and include it in PNG exports and copied images. A fitted image leaves room for the bar.
 - Name menu entries for what they do next: **Show Histogram** or **Hide Histogram** instead of **Toggle Histogram**, likewise for the metadata, measure and channels panels, the scale bar and the decay curve. Commands in the Command Palette keep their **Toggle** names. On the website, **Scroll to zoom** and **Light theme** show a check mark while they are on.
 - Keep the digits of small display ranges in the VS Code status bar, its tooltip and the range menu: data between 0.0001 and 0.004 used to read `[0.00, 0.00]`.
 - Decode TIFFs with any combination of compression, sample size (1 to 32 and 64 bits), signedness, byte order, bit order, strips, tiles and planes. Many of these were refused, and some showed wrong pixels, such as 64-bit integers in LZMA and 2-bit samples in ZSTD.
@@ -215,7 +235,6 @@
 - Open FITS images too large to show whole, such as survey mosaics, on an overview that loads the stored values as you zoom.
 - Show the readable part of FITS files that are cut short or have damaged compressed tiles, with a warning, instead of failing.
 - Start the debayer panel with the colour filter pattern a FITS file from an astronomy camera names.
-- Decode tile-compressed FITS files (`.fits.fz`) faster, and those of 6 MB and more on several processor cores.
 - List the FITS header, and the attributes of NetCDF variables and files, in the Metadata panel.
 - Show the date, pressure level, frequency or other coordinate of each step beside the plane controls of NetCDF and FITS files.
 - Read only the plane on screen from classic NetCDF files of 32 MB and more and NetCDF-4 files of 128 MB and more, so files larger than 2 GB open.
@@ -224,9 +243,8 @@
 - Fix wrong values in some NetCDF files: bytes equal to -127 or 255 were hidden as missing, 64-bit fill values near other values hid those too, and files with a single record variable of an odd size were read with a shift.
 - Open NetCDF files that are still being written, use other calendars, or name their axes unusually.
 - Open DICOM folders with JPEG 2000, JPEG-LS, lossless JPEG, JPEG XL, RLE and deflated files, search their subfolders in VS Code too, and reach every volume, diffusion weighting and cardiac phase of a series instead of one image per slice position. Series show their description, and scanning reads only the file headers.
-- Add NIfTI files as layers, such as a segmentation over its scan, which used to fail. Volumes and NumPy stacks in the Layers view follow the slice of the image below them.
+- Add NIfTI files as layers, such as a segmentation over its scan. Volumes and NumPy stacks in the Layers view follow the slice of the image below them.
 - Show the real values of more DICOM files: enhanced CT, MR and PET used to ignore the rescale of their frames (air read 0 instead of -1000), dose files read raw integers instead of gray, and lookup tables, 64-bit integers, left-aligned samples and 10- to 16-bit YBR colour were read wrongly. The pixel readout adds the unit, such as HU.
-- Open more NIfTI files: compressed with `bgzip`, complex voxels, and CIFTI-2 matrices, which used to show a single pixel. Scaled values match nibabel exactly, compressed volumes open about 30% faster, and the Metadata panel shows voxel size, axis directions, time step, intent and description.
 - Open more NumPy files: structured arrays one field at a time, dates and durations, `scipy.sparse` archives as their matrix, `(H, W, C)` arrays with any number of channels, stacks above 4 GB, and small but very long arrays such as point lists. Compressed archives open about 40% faster and Fortran-order arrays three times faster.
 - List every member of an NPZ archive in the Metadata panel, with the reason when one cannot be shown.
 - Adjust the range of inverted X-rays (`MONOCHROME1`) and WhiteIsZero TIFFs without copying and uploading the image again at every step.

@@ -66,12 +66,31 @@ or variable starts with its own range.
 
 ## Histogram
 
-`Ctrl`/`Cmd` + `H`, or **Toggle Histogram**, or the status bar entry.
+`G` (also `Ctrl` + `H` on Windows and Linux), or **Toggle Histogram**, or the status bar entry.
 
 The histogram is a draggable overlay showing the distribution of the current
 image. It is computed from raw sample values, and it updates as you change the
 display settings so you can see where your normalization range sits relative to
 the actual data.
+
+- **Drag the two handles** to set the lowest value shown (black) and the highest
+  value shown (white) while you watch the image. The numbers under the handles
+  are the current range. Values outside it stay in the plot, dimmed.
+- **Only a handle can be dragged**, and a small movement or a click does
+  nothing. `Escape` during a drag puts the previous range back.
+- **Reset range**, or a double-click on a handle, goes back to the automatic
+  range the image had. The button appears once a range was set by hand.
+- **With the keyboard**, `Tab` to a handle and use the arrow keys; `Shift` takes
+  steps ten times as large.
+- **Exact numbers** are still typed under the normalization entry in the status
+  bar.
+- **A very narrow range** zooms the plot to its surroundings, so the handles
+  stay apart.
+
+The handles are absent where the plot does not show the image's own values: with
+a gamma curve or brightness applied, in the layers view, in channel composites
+(use the sliders in the Channels panel), and in the 24-bit grayscale and
+normalized float modes.
 
 - **Scale toggle** switches between linear and square-root vertical scale.
   Sqrt is the default because scientific images are usually dominated by a huge
@@ -79,9 +98,14 @@ the actual data.
 - **Per-channel display** — grayscale images show one distribution, RGB images
   show three.
 - **Hover a bin** to read its value range and count.
+- **Find pixels** lights up the pixels of the bar you point at and dims the rest
+  of the image: one class of a mask, one distance in a depth image, or the
+  outliers in the last bar. In a color image, a pixel lights up when any of its
+  channels has the value. It is off until you press it, and does nothing in the
+  layers view, in channel composites and in the 24-bit grayscale mode.
 
-The practical use: open the histogram, see two clusters, set the normalization
-range around the one you care about.
+The practical use: open the histogram, see two clusters, drag the handles around
+the one you care about.
 
 When a histogram is visible in the layers view it follows your layer edits using
 a bounded sample of the composite. A hidden histogram costs nothing — no
@@ -89,7 +113,7 @@ readback and no scheduled work.
 
 ## Metadata panel
 
-`Ctrl`/`Cmd` + `M`, or **Toggle Metadata Panel**.
+`I` (also `Ctrl` + `M` on Windows and Linux), or **Toggle Metadata Panel**.
 
 Three collapsible sections:
 

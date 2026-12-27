@@ -1,6 +1,6 @@
 # Scientific Image Visualizer for JetBrains
 
-Standalone image plugin, version 0.4.4, ID `imagevisualizer`.
+Standalone image plugin, version 0.5.0, ID `imagevisualizer`.
 Builds solely from this repository. The independent 3D plugin lives in
 `ply-visualizer/jetbrains`; neither plugin requires the other at build time.
 
