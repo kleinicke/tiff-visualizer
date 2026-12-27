@@ -2065,10 +2065,10 @@ function decodeXcfTile(reader: XcfReader, pointer: number, pixelCount: number, b
 /**
  * A decoded tile's pixels as RGBA in the layer: RGB(A) (types 0, 1), gray
  * (2, 3) or indexed (4, 5; missing colormap entries are black), with alpha
- * from the odd types and 255 otherwise.
+ * from the odd types and full otherwise.
  */
-function writeXcfTileRgba(pixels: Uint8Array, raw: Uint8Array, tx: number, ty: number, tw: number, th: number, layerWidth: number, bpp: number, type: number, colormap?: Uint8Array): void {
-	const hasAlpha = type === 1 || type === 3 || type === 5;
+function writeXcfTileRgba(pixels: Uint8Array | Uint16Array, raw: Uint8Array | Uint16Array, tx: number, ty: number, tw: number, th: number, layerWidth: number, bpp: number, type: number, colormap?: Uint8Array): void {
+	const hasAlpha = type === 1 || type === 3 || type === 5, opaque = pixels instanceof Uint16Array ? 65535 : 255;
 	if (type === 1 && bpp === 4) {
 		// RGBA already: copy whole rows.
 		for (let y = 0; y < th; y++) { pixels.set(raw.subarray(y * tw * 4, (y + 1) * tw * 4), ((ty + y) * layerWidth + tx) * 4); }
@@ -2079,15 +2079,15 @@ function writeXcfTileRgba(pixels: Uint8Array, raw: Uint8Array, tx: number, ty: n
 		for (let x = 0; x < tw; x++, source += bpp, dest += 4) {
 			if (type === 0 || type === 1) {
 				pixels[dest] = raw[source]; pixels[dest + 1] = raw[source + 1]; pixels[dest + 2] = raw[source + 2];
-				pixels[dest + 3] = hasAlpha ? raw[source + 3] : 255;
+				pixels[dest + 3] = hasAlpha ? raw[source + 3] : opaque;
 			} else if (type === 2 || type === 3) {
 				const v = raw[source];
 				pixels[dest] = v; pixels[dest + 1] = v; pixels[dest + 2] = v;
-				pixels[dest + 3] = hasAlpha ? raw[source + 1] : 255;
+				pixels[dest + 3] = hasAlpha ? raw[source + 1] : opaque;
 			} else {
 				const index = raw[source] * 3;
 				pixels[dest] = colormap?.[index] || 0; pixels[dest + 1] = colormap?.[index + 1] || 0; pixels[dest + 2] = colormap?.[index + 2] || 0;
-				pixels[dest + 3] = hasAlpha ? raw[source + 1] : 255;
+				pixels[dest + 3] = hasAlpha ? raw[source + 1] : opaque;
 			}
 		}
 	}
@@ -2164,7 +2164,7 @@ interface PreparedXcf {
 	stack: Layer[];
 	width: number;
 	height: number;
-	finish(rendered: ReturnType<CompositeLayers>): DecodedLayeredPreview;
+	finish(rendered: ReturnType<CompositeLayers> | null): DecodedLayeredPreview;
 }
 
 /** How an XCF stores each channel sample, from the header's precision field. */
@@ -2205,38 +2205,53 @@ function halfBitsToFloat(bits: number): number {
 	return sign * (1 + fraction / 1024) * 2 ** (exponent - 15);
 }
 
-function linearToSrgb(value: number): number {
-	return value <= 0.0031308 ? value * 12.92 : 1.055 * value ** (1 / 2.4) - 0.055;
+/** Samples from 0 to 1 as 16 bits, for color encoded to sRGB if it is linear. */
+function sixteenBits(value: number, linear: boolean): number {
+	// Not a number is black, as a missing sample is.
+	if (!(value > 0)) { return 0; }
+	if (value >= 1) { return 65535; }
+	return Math.round((linear ? value <= 0.0031308 ? value * 12.92 : 1.055 * value ** (1 / 2.4) - 0.055 : value) * 65535);
 }
 
-/**
- * A high-precision tile (big-endian samples) as display bytes, one per channel.
- * Linear colour is encoded to sRGB for display; alpha is always linear.
- */
-function xcfTileToBytes(raw: Uint8Array, channels: number, hasAlpha: boolean, format: XcfSampleFormat): Uint8Array {
-	const count = raw.length / format.bytes, output = new Uint8Array(count);
-	const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
-	for (let i = 0; i < count; i++) {
-		const at = i * format.bytes;
-		let value: number;
-		if (format.float) {
-			value = format.bytes === 2 ? halfBitsToFloat(view.getUint16(at)) : format.bytes === 4 ? view.getFloat32(at) : view.getFloat64(at);
-		} else {
-			value = format.bytes === 1 ? raw[at] / 255 : format.bytes === 2 ? view.getUint16(at) / 65535 : view.getUint32(at) / 4294967295;
+let linearSamples: Uint16Array | null = null;
+/** `sixteenBits` of each linear 16-bit sample; between two of them the curve is straight. */
+function linearSixteenBits(): Uint16Array {
+	return linearSamples ??= Uint16Array.from({ length: 65537 }, (_, i) => sixteenBits(i / 65535, true));
+}
+
+/** Converts a tile's big-endian samples to 16-bit sRGB; alpha is always linear. */
+function xcfSampleConverter(format: XcfSampleFormat): (raw: Uint8Array, channels: number, hasAlpha: boolean) => Uint16Array {
+	const { bytes, float, linear } = format;
+	const steps = linear ? linearSixteenBits() : null;
+	const encode = (value: number) => {
+		if (!(value > 0)) { return 0; }
+		if (value >= 1) { return 65535; }
+		const position = value * 65535, i = Math.floor(position);
+		return Math.round(steps ? steps[i] + (steps[i + 1] - steps[i]) * (position - i) : position);
+	};
+	const halves = float && bytes === 2 ? [false, true].map(coded => Uint16Array.from({ length: 65536 }, (_, bits) => sixteenBits(halfBitsToFloat(bits), linear && coded))) : null;
+	return (raw, channels, hasAlpha) => {
+		const count = raw.length / bytes, output = new Uint16Array(count), view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+		for (let i = 0; i < count; i++) {
+			const color = !hasAlpha || i % channels !== channels - 1;
+			if (bytes === 2) {
+				const bits = raw[2 * i] << 8 | raw[2 * i + 1];
+				output[i] = halves ? halves[color ? 1 : 0][bits] : color && steps ? steps[bits] : bits;
+				continue;
+			}
+			const value = bytes === 1 ? raw[i] / 255 : !float ? view.getUint32(4 * i) / 4294967295 : bytes === 4 ? view.getFloat32(4 * i) : view.getFloat64(8 * i);
+			output[i] = color ? encode(value) : sixteenBits(value, false);
 		}
-		const isAlpha = hasAlpha && i % channels === channels - 1;
-		if (format.linear && !isAlpha && value > 0) { value = linearToSrgb(value); }
-		output[i] = Number.isFinite(value) ? Math.max(0, Math.min(255, Math.round(value * 255))) : 0;
-	}
-	return output;
+		return output;
+	};
 }
 
 /** The newest XCF version checked against GIMP's loader. */
 const NEWEST_KNOWN_XCF = 27;
 
-function decodeXcfPreview(buffer: ArrayBuffer): DecodedLayeredPreview {
-	const prepared = prepareXcfPreview(buffer);
-	return prepared.finish(compositeLayers(prepared.stack, prepared.width, prepared.height));
+function decodeXcfPreview(buffer: ArrayBuffer, options: LayeredDecodeOptions): DecodedLayeredPreview {
+	const prepared = prepareXcfPreview(buffer, options);
+	return prepared.finish(options.layersOnly ? null : compositeLayers(prepared.stack, prepared.width, prepared.height));
 }
 
 function readXcfLayerHeader(reader: XcfReader, start: number) {
@@ -2249,7 +2264,11 @@ function readXcfLayerHeader(reader: XcfReader, start: number) {
 	return { width, height, type, name, props, hierarchyPointer, maskPointer, next: props.next + 2 * reader.pointerBytes };
 }
 
-function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
+/**
+ * `previewOnly` reads the layers that show, for the picture alone;
+ * `layersOnly` reads all of them and leaves the picture out.
+ */
+function prepareXcfPreview(buffer: ArrayBuffer, options: LayeredDecodeOptions = {}): PreparedXcf {
 	const signature = new TextDecoder('ascii').decode(new Uint8Array(buffer, 0, Math.min(14, buffer.byteLength)));
 	if (!signature.startsWith('gimp xcf ')) { throw new Error('Invalid XCF signature'); }
 	const tag = signature.slice(9, 13);
@@ -2262,7 +2281,9 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 	if (version >= 4) { offset += 4; }
 	assertDimensions(width, height, 4);
 	const sampleFormat = xcfSampleFormat(version, precision);
-	const displayBytes = sampleFormat.bytes === 1 && !sampleFormat.linear;
+	const displayBytes = sampleFormat.bytes === 1 && !sampleFormat.linear || baseType === 2;
+	const toSixteenBits = displayBytes ? null : xcfSampleConverter(sampleFormat), bitDepth = displayBytes ? 8 : 16;
+	const reserve = layerBudget();
 	const imageProps = readXcfProperties(reader, offset); offset = imageProps.next;
 	/**
 	 * A layer mask channel as one byte per layer pixel. Its samples use the
@@ -2288,7 +2309,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 			const tx = (tile % tilesAcross) * 64, ty = Math.floor(tile / tilesAcross) * 64;
 			const tw = Math.min(64, maskWidth - tx), th = Math.min(64, maskHeight - ty);
 			const raw = decodeXcfTile(reader, pointers[tile], tw * th, sampleFormat.bytes, compression, pointers[tile + 1]);
-			const bytes = sampleFormat.bytes === 1 ? raw : xcfTileToBytes(raw, 1, true, sampleFormat);
+			const bytes = sampleFormat.bytes === 1 ? raw : Uint8Array.from(toSixteenBits!(raw, 1, true), value => Math.round(value / 257));
 			for (let y = 0; y < th; y++) { output.set(bytes.subarray(y * tw, y * tw + tw), (ty + y) * maskWidth + tx); }
 		}
 		return output;
@@ -2297,7 +2318,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 	 * A raster layer's pixels as RGBA. A level without tiles is an empty layer
 	 * and stays transparent; after a damaged tile the ones before it are kept.
 	 */
-	const readXcfLayerPixels = (hierarchyPointer: number, layerWidth: number, layerHeight: number, type: number): { pixels: Uint8Array; tiles: number; present: number; damaged?: unknown } => {
+	const readXcfLayerPixels = (hierarchyPointer: number, layerWidth: number, layerHeight: number, type: number): { pixels: Uint8Array | Uint16Array; tiles: number; present: number; damaged?: unknown } => {
 		const hierarchyWidth = reader.u32(hierarchyPointer), hierarchyHeight = reader.u32(hierarchyPointer + 4), bpp = reader.u32(hierarchyPointer + 8);
 		const channels = [3, 4, 1, 2, 1, 2][type] ?? 0, sampleBytes = type === 4 || type === 5 ? 1 : sampleFormat.bytes;
 		if (hierarchyWidth !== layerWidth || hierarchyHeight !== layerHeight || !channels || bpp !== channels * sampleBytes) { throw new Error('Unsupported XCF layer hierarchy'); }
@@ -2309,7 +2330,9 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		for (let cursor = levelPointer + 8; tilePointers.length <= tiles && cursor + reader.pointerBytes <= buffer.byteLength; cursor += reader.pointerBytes) {
 			const pointer = reader.pointer(cursor); if (!pointer) { break; } tilePointers.push(pointer);
 		}
-		const pixels = new Uint8Array(layerWidth * layerHeight * 4);
+		const samples = layerWidth * layerHeight * 4;
+		reserve(samples * bitDepth / 8);
+		const pixels = displayBytes ? new Uint8Array(samples) : new Uint16Array(samples);
 		if (!tilePointers.length) { return { pixels, tiles, present: 0 }; }
 		if (tilePointers.length > tiles) { throw new Error('XCF tile count does not match layer dimensions'); }
 		let damaged: unknown = tilePointers.length < tiles ? new Error('XCF tile count does not match layer dimensions') : undefined;
@@ -2320,14 +2343,15 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 			let raw: Uint8Array;
 			try { raw = decodeXcfTile(reader, tilePointers[tile], tw * th, bpp, compression, tilePointers[tile + 1]); }
 			catch (error) { damaged = error; break; }
-			const bytes = displayBytes || sampleBytes === 1 && type >= 4 ? raw : xcfTileToBytes(raw, channels, type % 2 === 1, sampleFormat);
-			writeXcfTileRgba(pixels, bytes, tx, ty, tw, th, layerWidth, channels, type, imageProps.colormap);
+			writeXcfTileRgba(pixels, toSixteenBits?.(raw, channels, type % 2 === 1) ?? raw, tx, ty, tw, th, layerWidth, channels, type, imageProps.colormap);
 			present++;
 		}
 		if (!present) { throw damaged; }
 		return { pixels, tiles, present, ...(damaged === undefined ? {} : { damaged }) };
 	};
-	const precisionWarning = displayBytes ? [] : [`GIMP ${sampleFormat.label} layers are shown and composited as 8-bit sRGB; their original samples are not kept`];
+	// Whole numbers of 16 bits stay as they are.
+	const converted = !displayBytes && (sampleFormat.linear || sampleFormat.bytes !== 2 || sampleFormat.float);
+	const precisionWarning = converted ? [`GIMP ${sampleFormat.label} layers are shown and composited as 16-bit sRGB; their original samples are not kept`] : [];
 	const compression = imageProps.compression ?? 1;
 	const layerPointers: number[] = [];
 	let listCut = false;
@@ -2337,7 +2361,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		layerPointers.push(pointer);
 	}
 	// Skip the channel pointer list for this first raster-preview implementation.
-	const layers: { node: LayerNodeSummary; pixels?: Uint8Array; mask?: Uint8Array; effects: XcfEffect[]; type: number; opacity: number; x: number; y: number; width: number; height: number; mode: number; compositing?: LayerCompositing; parentId?: string; groupPath: string[]; groupIds: string[] }[] = [];
+	const layers: { node: LayerNodeSummary; pixels?: Uint8Array | Uint16Array; mask?: Uint8Array; effects: XcfEffect[]; type: number; opacity: number; x: number; y: number; width: number; height: number; mode: number; compositing?: LayerCompositing; parentId?: string; groupPath: string[]; groupIds: string[] }[] = [];
 	const warnings: string[] = [...precisionWarning];
 	// Newer versions only add properties, which carry their length, and
 	// pointers after the ones read here.
@@ -2345,7 +2369,8 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 	if (listCut) { warnings.push('The file ends inside its layer list; later layers are missing'); }
 	let firstLayerError: unknown;
 	const groupsByPath = new Map<string, { id: string; names: string[]; ids: string[] }>();
-	let topLevelCount = 0;
+	const hiddenGroups = new Set<string>();
+	let topLevelCount = 0, rasterLayerCount = 0, unread = 0;
 	for (let index = 0; index < layerPointers.length; index++) {
 		let header: ReturnType<typeof readXcfLayerHeader>;
 		try { header = readXcfLayerHeader(reader, layerPointers[index]); }
@@ -2379,8 +2404,13 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 			visible: props.visible !== false, opacity: props.opacity ?? 1, blendMode,
 			left: props.offsetX || 0, top: props.offsetY || 0, width: layerWidth, height: layerHeight,
 		};
-		let pixels: Uint8Array | undefined;
-		if (!props.group && hierarchyPointer) {
+		const hidden = !node.visible || !!parent && hiddenGroups.has(parent.id);
+		if (props.group && hidden) { hiddenGroups.add(node.id); }
+		let pixels: Uint8Array | Uint16Array | undefined;
+		if (!props.group && hierarchyPointer) { rasterLayerCount++; }
+		if (!props.group && hierarchyPointer && options.previewOnly && hidden) {
+			unread++;
+		} else if (!props.group && hierarchyPointer) {
 			try {
 				const layer = readXcfLayerPixels(hierarchyPointer, layerWidth, layerHeight, type);
 				pixels = layer.pixels;
@@ -2394,7 +2424,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 				warnings.push(`Layer “${node.name}” could not be decoded: ${error instanceof Error ? error.message : String(error)}`);
 			}
 		}
-		if (!displayBytes && !props.group && pixels) { node.support = 'approximate'; }
+		if (converted && !props.group && pixels) { node.support = 'approximate'; }
 		if (mode !== 61 && Math.abs(props.compositeMode ?? 0) > 2) {
 			node.support = 'approximate';
 			warnings.push(`${props.group ? 'Group' : 'Layer'} “${node.name}” hides what lies outside it below (“${Math.abs(props.compositeMode!) === 3 ? 'Clip to layer' : 'Intersection'}”), which is not drawn`);
@@ -2411,7 +2441,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 			warnings.push(`Group “${node.name}” uses GIMP mode ${mode}, approximated here as ${blendModeStandIn(blendMode)}`);
 		}
 		let mask: Uint8Array | undefined;
-		if (maskPointer && props.applyMask) {
+		if (maskPointer && props.applyMask && !(options.previewOnly && hidden)) {
 			try { mask = readXcfMask(maskPointer, layerWidth, layerHeight); }
 			catch (error) {
 				node.support = 'approximate';
@@ -2425,7 +2455,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		if (props.group) { groupsByPath.set(itemPath.join('/'), { id: node.id, names: [...groupPath, node.name], ids: [...groupIds, node.id] }); }
 	}
 	// Nothing readable: the file is damaged rather than partly so.
-	if (firstLayerError !== undefined && !layers.some(layer => layer.pixels)) { throw firstLayerError; }
+	if (firstLayerError !== undefined && !unread && !layers.some(layer => layer.pixels)) { throw firstLayerError; }
 	const colorMode = baseType === 0 ? 'RGB' : baseType === 1 ? 'Grayscale' : 'Indexed';
 	const nodesByParent = new Map<string | undefined, LayerNodeSummary[]>();
 	for (const layer of layers) {
@@ -2449,10 +2479,13 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		} else if (layer.pixels) {
 			layerAssets.push({
 				nodeId: layer.node.id, name: layer.node.name, sourcePath: `xcf-layer-${index}`, kind: 'raster', parentId: layer.parentId,
-				data: layer.pixels, width: layer.width, height: layer.height, x: layer.x, y: layer.y,
+				data: layer.pixels, typeMax: displayBytes ? 255 : 65535, width: layer.width, height: layer.height, x: layer.x, y: layer.y,
 				opacity: layer.opacity, visible: layer.node.visible, blendMode: layer.node.blendMode || 'normal', compositing: layer.compositing,
 				groupPath: layer.groupPath, groupIds: layer.groupIds, support: layer.node.support, rasterMask,
 			});
+		} else {
+			// Its effects would find the layer below.
+			continue;
 		}
 		for (let effectIndex = 0; effectIndex < layer.effects.length; effectIndex++) {
 			const effect = layer.effects[effectIndex];
@@ -2466,17 +2499,16 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		}
 	}
 	const document: LayeredDocumentSummary = {
-		format: 'xcf', width, height, bitDepth: 8, colorMode,
+		format: 'xcf', width, height, bitDepth, colorMode,
 		previewKind: 'reconstructed', previewIsAuthoritative: warnings.length === 0,
-		previewWidth: width, previewHeight: height, layerCount: layers.length, root, warnings,
+		previewWidth: width, previewHeight: height, layerCount: layers.length, rasterLayerCount, root, warnings,
 	};
 	// XCF has no flattened image. Its initial view is the composite of the
 	// stack that Layers opens, including imported effects, groups and clipping.
-	const finish = (rendered: ReturnType<CompositeLayers>): DecodedLayeredPreview => {
-		const reconstructed = compositeRaster(rendered, 8);
+	const finish = (rendered: ReturnType<CompositeLayers> | null): DecodedLayeredPreview => {
 		return {
-			width, height, channels: 4, bitDepth: 8, sampleFormat: 1, data: reconstructed,
-			formatLabel: 'GIMP XCF reconstructed preview', formatType: 'xcf', document, layerAssets,
+			width, height, channels: 4, bitDepth, sampleFormat: 1, data: rendered ? compositeRaster(rendered, bitDepth) : new Uint8Array(),
+			formatLabel: 'GIMP XCF reconstructed preview', formatType: 'xcf', document, layerAssets: options.previewOnly ? [] : layerAssets,
 			layerOrder: 'bottom-to-top',
 			// Linear and perceptual images use the profile's primaries with other curves.
 			iccProfile: sampleFormat.linear || precision % 100 === 75 ? undefined : imageProps.iccProfile, iccChannels: baseType === 1 ? 1 : 3,
@@ -2551,9 +2583,9 @@ export async function decodeLayeredPreviewAsync(format: string, buffer: ArrayBuf
 		complete.decodeTimings = [{ name: `decode-${format}-preview`, durationMs: performance.now() - started }];
 		return complete;
 	}
-	const prepared = prepareXcfPreview(buffer);
+	const prepared = prepareXcfPreview(buffer, options);
 	const prepareMs = performance.now() - started;
-	const result = prepared.finish(await run(prepared.stack, prepared.width, prepared.height));
+	const result = prepared.finish(options.layersOnly ? null : await run(prepared.stack, prepared.width, prepared.height));
 	result.decodeTimings = [
 		{ name: 'decode-xcf-preview', durationMs: performance.now() - started },
 		{ name: 'decode-xcf-layers', durationMs: prepareMs },
@@ -2567,7 +2599,7 @@ function decodeDocument(format: string, buffer: ArrayBuffer, options: LayeredDec
 		case 'kra': return archivePreviewResult('kra', buffer, options);
 		case 'psd': return decodePsdPreview(buffer, false, options);
 		case 'psb': return decodePsdPreview(buffer, true, options);
-		case 'xcf': return decodeXcfPreview(buffer);
+		case 'xcf': return decodeXcfPreview(buffer, options);
 		case 'affinity': return decodeAffinityPreview(buffer);
 		default: throw new Error(`Unknown layered document format: ${format}`);
 	}

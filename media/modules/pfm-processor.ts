@@ -10,6 +10,7 @@ import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
 import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
+import type { AutoRange } from './auto-ranges.js';
 import { applyDisplayTransform, type DisplayTransform } from './icc-display.js';
 import { mirrorDisplay, mirrorSamples } from './white-is-zero.js';
 
@@ -171,6 +172,17 @@ export class PfmProcessor {
             }
         }
 
+        // A range the file suggests (auto-ranges.ts) stands in for the minimum
+        // and maximum in Auto mode only.
+        const suggested = NormalizationHelper.needsStats(settings) ? this._suggestedRange() : null;
+        if (suggested || this._postedRangeLabel) {
+            const label = suggested?.label ?? '';
+            const shown = suggested?.range ?? stats;
+            if (shown) { this.vscode?.postMessage({ type: 'stats', value: { ...shown, ...(label ? { label } : {}) } }); }
+            this._postedRangeLabel = label;
+        }
+        stats = suggested?.range ?? stats;
+
         // A display-only inversion (DICOM MONOCHROME1) paints mirrored samples,
         // so the picker, statistics and measurements keep the stored values.
         const mirror = this._displayMirror(typeMin, typeMax);
@@ -248,6 +260,14 @@ export class PfmProcessor {
         return imageData;
     }
 
+    /** The label of the suggested range the host was last told about. */
+    _postedRangeLabel = '';
+
+    /** Subclasses whose files suggest a display range answer with the one Auto mode uses. */
+    _suggestedRange(): AutoRange | null {
+        return null;
+    }
+
     /**
      * Subclasses whose source asks for an inverted display return the mirror
      * pivot (the sum of the type range ends) here; null paints stored values.
@@ -309,7 +329,7 @@ export class PfmProcessor {
                 bitsPerSample,
                 sampleFormat: 3,
                 formatLabel,
-                formatType: 'pfm', // For per-format settings
+                formatType: channels === 1 ? 'pfm-gray' : 'pfm', // For per-format settings
                 isInitialLoad: this._isInitialLoad // Signal that this is the first load
             }
         });

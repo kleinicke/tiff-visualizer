@@ -399,6 +399,12 @@ impl Sample for u8 {
     }
 }
 
+impl Sample for u16 {
+    fn value(self) -> f64 {
+        f64::from(self)
+    }
+}
+
 impl Sample for f32 {
     fn value(self) -> f64 {
         f64::from(self)
@@ -959,6 +965,35 @@ impl ExactRgbaComposite {
         )
     }
 
+    /// Composite a 4-channel 16-bit layer with `compositeNormalLayerFast`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the layer's length does not match `width` × `height` × 4.
+    #[allow(clippy::too_many_arguments)] // Mirrors the TypeScript parameters.
+    pub fn add_normal_u16(
+        &mut self,
+        source: &[u16],
+        width: usize,
+        height: usize,
+        offset_x: i32,
+        offset_y: i32,
+        opacity: f64,
+        value_scale: f64,
+        alpha_divisor: f64,
+    ) -> Result<(), JsValue> {
+        self.normal(
+            source,
+            width,
+            height,
+            offset_x,
+            offset_y,
+            opacity,
+            value_scale,
+            alpha_divisor,
+        )
+    }
+
     /// Composite a canvas-sized 8-bit layer with `compositeDocumentLayerFast`.
     /// Modes: 0 normal, 1 multiply, 2 screen, 3 overlay, 4 darken, 5 lighten,
     /// 6 difference, 7 exclusion.
@@ -985,6 +1020,22 @@ impl ExactRgbaComposite {
     pub fn add_document_f32(
         &mut self,
         source: &[f32],
+        mode: u32,
+        opacity: f64,
+        maximum: f64,
+        value_scale: f64,
+    ) -> Result<(), JsValue> {
+        self.document(source, mode, opacity, maximum, value_scale)
+    }
+
+    /// `add_document_u8` for a 16-bit layer.
+    ///
+    /// # Errors
+    ///
+    /// Fails unless the layer is canvas-sized RGBA.
+    pub fn add_document_u16(
+        &mut self,
+        source: &[u16],
         mode: u32,
         opacity: f64,
         maximum: f64,
@@ -1035,6 +1086,39 @@ impl ExactRgbaComposite {
     pub fn add_blended_f32(
         &mut self,
         source: &[f32],
+        width: usize,
+        height: usize,
+        offset_x: i32,
+        offset_y: i32,
+        mode: u32,
+        opacity: f64,
+        value_scale: f64,
+        alpha_divisor: f64,
+        clipped: bool,
+    ) -> Result<(), JsValue> {
+        self.blended(
+            source,
+            width,
+            height,
+            offset_x,
+            offset_y,
+            mode,
+            opacity,
+            value_scale,
+            alpha_divisor,
+            clipped,
+        )
+    }
+
+    /// `add_blended_u8` for a 16-bit layer.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the layer's length does not match `width` × `height` × 4.
+    #[allow(clippy::too_many_arguments)] // Mirrors the TypeScript parameters.
+    pub fn add_blended_u16(
+        &mut self,
+        source: &[u16],
         width: usize,
         height: usize,
         offset_x: i32,

@@ -784,6 +784,45 @@ export class ExactRgbaComposite {
         }
     }
     /**
+     * `add_blended_u8` for a 16-bit layer.
+     *
+     * # Errors
+     *
+     * Fails when the layer's length does not match `width` × `height` × 4.
+     * @param {Uint16Array | number[]} source
+     * @param {number} width
+     * @param {number} height
+     * @param {number} offset_x
+     * @param {number} offset_y
+     * @param {number} mode
+     * @param {number} opacity
+     * @param {number} value_scale
+     * @param {number} alpha_divisor
+     * @param {boolean} clipped
+     */
+    add_blended_u16(source, width, height, offset_x, offset_y, mode, opacity, value_scale, alpha_divisor, clipped) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        const val2 = +width;
+        const val3 = +height;
+        const val4 = +offset_x;
+        const val5 = +offset_y;
+        const val6 = +mode;
+        const val7 = +opacity;
+        const val8 = +value_scale;
+        const val9 = +alpha_divisor;
+        const val10 = +clipped;
+        const ptr0 = passArray16ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_add_blended_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9, val10);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * Blend an 8-bit layer that has a mask, a clipping base or a place of its own.
      *
      * # Errors
@@ -852,6 +891,35 @@ export class ExactRgbaComposite {
         }
     }
     /**
+     * `add_document_u8` for a 16-bit layer.
+     *
+     * # Errors
+     *
+     * Fails unless the layer is canvas-sized RGBA.
+     * @param {Uint16Array | number[]} source
+     * @param {number} mode
+     * @param {number} opacity
+     * @param {number} maximum
+     * @param {number} value_scale
+     */
+    add_document_u16(source, mode, opacity, maximum, value_scale) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        const val2 = +mode;
+        const val3 = +opacity;
+        const val4 = +maximum;
+        const val5 = +value_scale;
+        const ptr0 = passArray16ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_add_document_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * Composite a canvas-sized 8-bit layer with `compositeDocumentLayerFast`.
      * Modes: 0 normal, 1 multiply, 2 screen, 3 overlay, 4 darken, 5 lighten,
      * 6 difference, 7 exclusion.
@@ -913,6 +981,41 @@ export class ExactRgbaComposite {
         let ret;
         __wbg_call_guard();
         ret = wasm.exactrgbacomposite_add_normal_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Composite a 4-channel 16-bit layer with `compositeNormalLayerFast`.
+     *
+     * # Errors
+     *
+     * Fails when the layer's length does not match `width` × `height` × 4.
+     * @param {Uint16Array | number[]} source
+     * @param {number} width
+     * @param {number} height
+     * @param {number} offset_x
+     * @param {number} offset_y
+     * @param {number} opacity
+     * @param {number} value_scale
+     * @param {number} alpha_divisor
+     */
+    add_normal_u16(source, width, height, offset_x, offset_y, opacity, value_scale, alpha_divisor) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        const val2 = +width;
+        const val3 = +height;
+        const val4 = +offset_x;
+        const val5 = +offset_y;
+        const val6 = +opacity;
+        const val7 = +value_scale;
+        const val8 = +alpha_divisor;
+        const ptr0 = passArray16ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_add_normal_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2996,6 +3099,139 @@ export class PngRgba8Js {
 if (Symbol.dispose) PngRgba8Js.prototype[Symbol.dispose] = PngRgba8Js.prototype.free;
 
 /**
+ * One channel of a PSD/PSB's merged image, from `decode_psd_channel`.
+ */
+export class PsdChannelJs {
+    static __wrap(ptr) {
+        const obj = Object.create(PsdChannelJs.prototype);
+        obj.__wbg_ptr = ptr;
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        PsdChannelJsFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        PsdChannelJsFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_psdchanneljs_free(ptr, 0);
+
+    }
+    /**
+     * 8, 16 or 32: bytes, little-endian `u16`, or little-endian `f32`.
+     * @returns {number}
+     */
+    get depth() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdchanneljs_depth(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get height() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdchanneljs_height(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * The samples; empty once taken.
+     * @returns {Uint8Array}
+     */
+    take_data() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdchanneljs_take_data(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @returns {number}
+     */
+    get width() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdchanneljs_width(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) PsdChannelJs.prototype[Symbol.dispose] = PsdChannelJs.prototype.free;
+
+/**
+ * The channels stored in a PSD/PSB's merged image, from `psd_channels`.
+ */
+export class PsdChannelListJs {
+    static __wrap(ptr) {
+        const obj = Object.create(PsdChannelListJs.prototype);
+        obj.__wbg_ptr = ptr;
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        PsdChannelListJsFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        PsdChannelListJsFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_psdchannellistjs_free(ptr, 0);
+
+    }
+    /**
+     * How many channels are the picture's own colours and transparency.
+     * @returns {number}
+     */
+    get in_picture() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdchannellistjs_in_picture(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {string[]}
+     */
+    get names() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdchannellistjs_names(this.__wbg_ptr);
+        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+}
+if (Symbol.dispose) PsdChannelListJs.prototype[Symbol.dispose] = PsdChannelListJs.prototype.free;
+
+/**
  * A whole PSD/PSB composite from `decode_psd_composite`.
  */
 export class PsdCompositeJs {
@@ -3054,6 +3290,19 @@ export class PsdCompositeJs {
         let ret;
         __wbg_call_guard();
         ret = wasm.psdcompositejs_height(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * How many inks of a multichannel document the picture is printed with.
+     * @returns {number}
+     */
+    get inks() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositejs_inks(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -7536,6 +7785,24 @@ export function decode_ppm_fast(data) {
 }
 
 /**
+ * # Errors
+ *
+ * No such channel, an unknown compression, or damaged rows.
+ * @param {Uint8Array} data
+ * @param {number} index
+ * @returns {PsdChannelJs}
+ */
+export function decode_psd_channel(data, index) {
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_psd_channel(data, index);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return PsdChannelJs.__wrap(ret[0]);
+}
+
+/**
  * The whole composite of an 8- or 16-bit RGB, grayscale, duotone,
  * multichannel or Lab PSD/PSB as RGBA: the path for the colour modes
  * ag-psd refuses.
@@ -8727,6 +8994,23 @@ export function local_threshold_mask_fast(plane, width, height, method, radius, 
 /**
  * # Errors
  *
+ * Not a PSD/PSB, a bitmap document, or truncated.
+ * @param {Uint8Array} data
+ * @returns {PsdChannelListJs}
+ */
+export function psd_channels(data) {
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.psd_channels(data);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return PsdChannelListJs.__wrap(ret[0]);
+}
+
+/**
+ * # Errors
+ *
  * Not an 8-bit RGB or grayscale PSD/PSB with a raw or `PackBits` composite,
  * or truncated.
  * @param {Uint8Array} data
@@ -9059,6 +9343,15 @@ export function scalar_range_u8(data) {
     var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
     return v2;
+}
+
+/**
+ * Installed when the module starts: a first panic without the hook would leave
+ * the thread panicking, and installing it afterwards aborts every later call.
+ */
+export function start() {
+    __wbg_call_guard();
+    wasm.start();
 }
 
 /**
@@ -9496,6 +9789,16 @@ const PngRgba8JsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(({ ptr, instance }) => {
     if (instance === __wbg_instance_id) wasm.__wbg_pngrgba8js_free(ptr, 1);
+});
+const PsdChannelJsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_psdchanneljs_free(ptr, 1);
+});
+const PsdChannelListJsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_psdchannellistjs_free(ptr, 1);
 });
 const PsdCompositeJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }

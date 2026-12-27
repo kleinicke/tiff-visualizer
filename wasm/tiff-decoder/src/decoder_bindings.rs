@@ -1582,10 +1582,87 @@ impl PsdCompositeJs {
     pub fn grayscale(&self) -> bool {
         self.inner.grayscale
     }
+    /// How many inks of a multichannel document the picture is printed with.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn inks(&self) -> u32 {
+        self.inner.inks
+    }
     /// The RGBA samples; empty once taken.
     pub fn take_data(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.inner.data)
     }
+}
+
+/// The channels stored in a PSD/PSB's merged image, from `psd_channels`.
+#[wasm_bindgen]
+pub struct PsdChannelListJs {
+    inner: core::PsdChannelList,
+}
+
+#[wasm_bindgen]
+impl PsdChannelListJs {
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        self.inner.names.clone()
+    }
+    /// How many channels are the picture's own colours and transparency.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn in_picture(&self) -> usize {
+        self.inner.in_picture
+    }
+}
+
+/// # Errors
+///
+/// Not a PSD/PSB, a bitmap document, or truncated.
+#[wasm_bindgen]
+pub fn psd_channels(data: &js_sys::Uint8Array) -> Result<PsdChannelListJs, JsValue> {
+    core::psd_channels(&JsPsdBytes(data))
+        .map(|inner| PsdChannelListJs { inner })
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// One channel of a PSD/PSB's merged image, from `decode_psd_channel`.
+#[wasm_bindgen]
+pub struct PsdChannelJs {
+    inner: core::PsdChannel,
+}
+
+#[wasm_bindgen]
+impl PsdChannelJs {
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.inner.width
+    }
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.inner.height
+    }
+    /// 8, 16 or 32: bytes, little-endian `u16`, or little-endian `f32`.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn depth(&self) -> u16 {
+        self.inner.depth
+    }
+    /// The samples; empty once taken.
+    pub fn take_data(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.data)
+    }
+}
+
+/// # Errors
+///
+/// No such channel, an unknown compression, or damaged rows.
+#[wasm_bindgen]
+pub fn decode_psd_channel(data: &js_sys::Uint8Array, index: u32) -> Result<PsdChannelJs, JsValue> {
+    core::decode_psd_channel(&JsPsdBytes(data), index)
+        .map(|inner| PsdChannelJs { inner })
+        .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// The whole composite of an 8- or 16-bit RGB, grayscale, duotone,

@@ -1,3 +1,5 @@
+import { MAX_CANVAS_AREA } from './canvas-limits.js';
+
 const LONG_DTYPES = new Map(Object.entries({
 	bool: 'b1', int8: 'i1', int16: 'i2', int32: 'i4', int64: 'i8', uint8: 'u1', uint16: 'u2', uint32: 'u4', uint64: 'u8',
 	float16: 'f2', float32: 'f4', float64: 'f8',
@@ -61,7 +63,6 @@ export function npzOpensInRanges(start: Uint8Array | undefined, end: Uint8Array 
 
 /** Samples above which a matrix opens as a scene (the float TIFF limit). */
 export const NPY_SCENE_MIN_SAMPLES = 130_000_000;
-const MAX_CANVAS_AREA = 268_435_456;
 const MAX_CANVAS_SIDE = 32_767;
 export interface NpyPlane {
 	dtype: string;

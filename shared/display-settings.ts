@@ -25,19 +25,20 @@ export interface DisplaySettings {
 }
 
 // Image format types for per-format settings
-export type ImageFormatType = 'png' | 'jpg' | 'ppm' | 'tiff-float' | 'tiff-int' | 'tiff-int-signed' | 'tiff-int-wide' | 'tiff-uint16' | 'exr-float' | 'pfm' | 'hdr' | 'npy-float' | 'npy-uint' | 'sgi' | 'tga' | 'webp' | 'avif' | 'heic' | 'bmp' | 'ico' | 'jxl' | 'jxl-float' | 'jxr' | 'jp2' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'ora' | 'kra' | 'psd' | 'psb' | 'xcf' | 'affinity';
+export type ImageFormatType = 'png' | 'jpg' | 'ppm' | 'tiff-float' | 'tiff-float-gray' | 'tiff-int' | 'tiff-int-signed' | 'tiff-int-wide' | 'tiff-uint16' | 'exr-float' | 'exr-color' | 'pfm' | 'pfm-gray' | 'hdr' | 'npy-float' | 'npy-uint' | 'sgi' | 'tga' | 'webp' | 'avif' | 'heic' | 'bmp' | 'ico' | 'jxl' | 'jxl-float' | 'jxr' | 'jp2' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'ora' | 'kra' | 'psd' | 'psb' | 'xcf' | 'affinity';
 
 /** Authored images retain their display range; scientific arrays use their data range. */
 const GAMMA_FORMATS: ReadonlySet<string> = new Set([
   'tiff-int', 'ppm', 'png', 'jpg', 'sgi', 'tga', 'webp', 'avif', 'heic', 'bmp', 'ico', 'jxl',
-  'ora', 'kra', 'psd', 'psb', 'xcf', 'affinity', 'tiff-float', 'pfm', 'hdr',
+  'ora', 'kra', 'psd', 'psb', 'xcf', 'affinity', 'tiff-float', 'pfm', 'hdr', 'exr-color',
 ]);
 
 export function defaultDisplaySettings(format?: string): DisplaySettings {
   const gammaMode = format !== undefined && GAMMA_FORMATS.has(format);
   return {
     normalization: { min: 0, max: 1, autoNormalize: format !== undefined && !gammaMode, gammaMode },
-    gamma: { in: 2.2, out: 2.2 },
+    // EXR stores its colors as linear light; the screen does not.
+    gamma: { in: format === 'exr-color' ? 1 : 2.2, out: 2.2 },
     brightness: { offset: 0 },
     rgbAs24BitGrayscale: false,
     scale24BitFactor: 1000,

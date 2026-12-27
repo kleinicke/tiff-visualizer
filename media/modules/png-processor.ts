@@ -7,6 +7,8 @@ import { WebGL2FloatRenderer, noteCanvas2d } from './webgl2-float-renderer.js';
 import { PerfTrace } from './perf-trace.js';
 import { applyDisplayTransform, displayTransform, type DisplayTransform } from './icc-display.js';
 import { jpegTags, readJpegIccProfile } from './jpeg-info.js';
+import { canvasAreaLimit } from './canvas-limits.js';
+import type { ImageLoadResult } from './image-load.js';
 import { findJpegExifBlob, parsePngChunks, TagEntry } from './tiff-tag-utils.js';
 import { DeferredRenderOptions } from './types.js';
 import { decodeCodedJpegWithWasm, decodeJpegSamplesWithWasm, decodePng16Into, decodePng8Into, decodePngSamples } from './wasm-decoders.js';
@@ -220,7 +222,7 @@ export class PngProcessor {
      * Note: JPEG handling is included here since JPEGs are always 8-bit and use the same native Image API path
      * @param src - Source URI
      */
-    async load(src: string): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData | null, canvasAlreadyRendered?: boolean, lazyPixelData?: boolean, displayElement?: HTMLElement }> {
+    async load(src: string): Promise<ImageLoadResult> {
         const loadSignal = this.loadSignal;
         loadSignal?.throwIfAborted();
         // JPEG files always use native browser Image API (they don't support 16-bit)
@@ -538,7 +540,7 @@ export class PngProcessor {
      */
     async _processWithNativeAPI(src: string, {
         encodedBytes, encodedChannels, opaquePng = false, isJpeg = false, straightAlpha = false, orientation = 1, display
-    }: { orientation?: number, display?: DisplayTransform, encodedBytes?: ArrayBuffer, encodedChannels?: number | null, opaquePng?: boolean, isJpeg?: boolean, straightAlpha?: boolean } = {}): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData | null, canvasAlreadyRendered?: boolean, lazyPixelData?: boolean, displayElement?: HTMLElement }> {
+    }: { orientation?: number, display?: DisplayTransform, encodedBytes?: ArrayBuffer, encodedChannels?: number | null, opaquePng?: boolean, isJpeg?: boolean, straightAlpha?: boolean } = {}): Promise<ImageLoadResult> {
         const signal = this.loadSignal;
         signal?.throwIfAborted();
         const bootstrapImage = bootstrapImageFor(src);
@@ -582,6 +584,10 @@ export class PngProcessor {
             };
             const finishLoad = async () => {
                 try {
+                    if ((isJpeg || opaquePng) && image.naturalWidth * image.naturalHeight > canvasAreaLimit()) {
+                        resolve({ canvas, imageData: null, oversized: { image, channels: encodedChannels ?? 3, format: isJpeg ? 'JPEG' : 'PNG', tags: this._lastAllTags } });
+                        return;
+                    }
                     canvas.width = image.naturalWidth;
                     canvas.height = image.naturalHeight;
 

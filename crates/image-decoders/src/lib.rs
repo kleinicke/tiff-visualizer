@@ -2392,6 +2392,32 @@ pub fn hdr_exponent_scales() -> [f32; 256] {
 
 #[cfg(feature = "psd")]
 pub use formats::psd::{PsdBytes, PsdComposite, PsdCompositePlan, PsdRowLayout};
+#[cfg(feature = "psd")]
+pub use formats::psd_channels::{PsdChannel, PsdChannelList};
+
+/// The names of the channels stored in a PSD/PSB's merged image: the colour
+/// mode's, then saved selections and spot plates.
+///
+/// # Errors
+///
+/// Not a PSD/PSB, a bitmap document, or truncated.
+#[cfg(feature = "psd")]
+pub fn psd_channels<S: PsdBytes + ?Sized>(data: &S) -> Result<PsdChannelList, DecodeError> {
+    formats::psd_channels::psd_channels(data)
+}
+
+/// One stored channel of a PSD/PSB's merged image.
+///
+/// # Errors
+///
+/// No such channel, an unknown compression, or damaged rows.
+#[cfg(feature = "psd")]
+pub fn decode_psd_channel<S: PsdBytes + ?Sized>(
+    data: &S,
+    index: u32,
+) -> Result<PsdChannel, DecodeError> {
+    formats::psd_channels::decode_psd_channel(data, index as usize)
+}
 
 /// Where each row of an 8-bit RGB or grayscale Photoshop composite starts, for decoding
 /// row ranges in parallel with `decode_psd_composite_rows`. Only the header,

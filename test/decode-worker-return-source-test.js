@@ -232,7 +232,7 @@ async function main() {
 			assert.deepEqual(native, reference, file);
 			if (tiled) assert.deepEqual(Buffer.from(native.data.buffer), Buffer.from(reference.data.buffer), file);
 			if (direct || tiled) {
-				const ranged = await decode(true, ['tiff-int', 'tiff-uint16', 'tiff-float']);
+				const ranged = await decode(true, ['tiff-int', 'tiff-uint16', 'tiff-float', 'tiff-float-gray']);
 				let min = Infinity, max = -Infinity;
 				for (const v of native.data) {
 					if (!Number.isFinite(v)) continue;

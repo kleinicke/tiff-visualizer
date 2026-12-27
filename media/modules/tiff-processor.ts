@@ -1480,7 +1480,7 @@ export class TiffProcessor {
 			// Send format information to VS Code BEFORE rendering
 			// This allows the extension to apply format-specific settings first
 			if (this.vscode && this._isInitialLoad) {
-				const formatType = tiffFormatTypeFor(sampleFormat, bitsPerSample);
+				const formatType = tiffFormatTypeFor(sampleFormat, bitsPerSample, image.getSamplesPerPixel());
 				this._pendingRenderData = { image, rasters };
 
 				this.vscode.postMessage({
@@ -1648,7 +1648,7 @@ export class TiffProcessor {
 		canvas.height = height;
 		// Send format information to VS Code
 		if (this.vscode && this._isInitialLoad) {
-			const formatType = tiffFormatTypeFor(sampleFormat, bitsPerSample);
+			const formatType = tiffFormatTypeFor(sampleFormat, bitsPerSample, samplesPerPixel);
 			this._pendingRenderData = { image, rasters, progressiveRemote: wasmResult.progressiveRemote };
 			reportIncompleteImage(this.vscode, wasmResult.incomplete);
 

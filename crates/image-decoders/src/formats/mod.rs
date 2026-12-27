@@ -11,8 +11,10 @@ pub(crate) mod dicom_dictionary;
 pub(crate) mod dicom_frames;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_items;
+mod dicom_mosaic;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_ranged;
+mod dicom_slide;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_tags;
 #[cfg(feature = "dicom")]
@@ -50,6 +52,8 @@ pub(crate) mod half;
 pub(crate) mod hdf5_filters;
 #[cfg(feature = "heif")]
 pub(crate) mod heif;
+#[cfg(feature = "npy")]
+mod inflate_index;
 #[cfg(feature = "jpeg2000")]
 pub(crate) mod jpeg2000;
 #[cfg(feature = "jpeg2000")]
@@ -149,6 +153,8 @@ pub(crate) mod pfm;
 pub(crate) mod png;
 #[cfg(feature = "psd")]
 pub(crate) mod psd;
+#[cfg(feature = "psd")]
+pub(crate) mod psd_channels;
 #[cfg(feature = "npy")]
 pub(crate) mod raw_volume;
 #[cfg(any(

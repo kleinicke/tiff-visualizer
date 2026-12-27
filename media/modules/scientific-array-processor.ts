@@ -15,6 +15,7 @@ import type { SettingsManager } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
 import type { ScientificDecodedImage } from './types.js';
 import type { TagEntry } from './tiff-tag-utils.js';
+import { autoRanges, type AutoRange } from './auto-ranges.js';
 
 /** The attributes a decoder reports with a plane: `[{ group, entries: [[name, value]] }]`. */
 function attributeTags(groups: unknown): TagEntry[] {
@@ -48,7 +49,7 @@ async function decodeJpeg2000Frame({ header, codestream, frameIndex }: Jpeg2000F
 }
 
 export interface ScientificArrayProcessorConfig {
-	workerFormat: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl';
+	workerFormat: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl' | 'jpeg';
 	/**
 	 * Keep the source bytes in the decode worker between requests. Worth it for
 	 * formats where one file is decoded repeatedly to show different planes, and
@@ -67,7 +68,7 @@ export interface ScientificArrayProcessorConfig {
 	 */
 	sharesJpeg2000?: boolean;
 	formatLabel: string;
-	formatType: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl';
+	formatType: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl' | 'jpg' | 'png';
 	/**
 	 * Report a different format type for some files. JPEG XL is the only user:
 	 * an 8-bit .jxl is a photograph and wants gamma mode, while a float .jxl
@@ -122,13 +123,39 @@ export class ScientificArrayProcessor extends PfmProcessor {
     this._isInitialLoad = true;
     this._pendingRenderData = null;
     this._lastRaw = null;
+    this._postedRangeLabel = '';
+    if (!this._keepRangeChoice) { this._rangeChoice = ''; }
+  }
+
+  /** The label picked from `autoRanges`; empty is the first one. It belongs to the open file. */
+  _rangeChoice = '';
+  _keepRangeChoice = false;
+
+  /** The ranges Auto mode can use for the shown image, the default first. */
+  get autoRanges(): AutoRange[] {
+      return this._lastRaw ? autoRanges(this.metadata) : [];
+  }
+
+  setAutoRange(label: string): void {
+      this._rangeChoice = label;
+  }
+
+  /** Runs `step`, which opens another slice of the same series, with the picked range kept. */
+  keepRangeChoice(step: () => void): void {
+      this._keepRangeChoice = true;
+      try { step(); } finally { this._keepRangeChoice = false; }
+  }
+
+  _suggestedRange(): AutoRange | null {
+      const ranges = this.autoRanges;
+      return ranges.find(range => range.label === this._rangeChoice) ?? ranges[0] ?? null;
   }
 
   get activeImage(): ActiveImage {
       // DICOM Pixel Padding: pixels outside the scanned area. The decoder leaves
       // them out of the value range; statistics and the histogram do so too.
       const { unit, uptake, paddingMin, paddingMax } = this.metadata;
-      return { stats: this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this.numericDomain.typeMin,
+      return { stats: this._suggestedRange()?.range ?? this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this.numericDomain.typeMin,
           ...(typeof unit === 'string' ? { unit } : {}),
           ...(typeof uptake?.factor === 'number' ? { uptakeFactor: uptake.factor } : {}),
           ...(typeof paddingMin === 'number' && paddingMin === paddingMax ? { nodataValue: paddingMin } : {}),

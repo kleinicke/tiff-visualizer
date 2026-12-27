@@ -259,6 +259,8 @@ async function main() {
 	assert.strictEqual(tiffFormatTypeFor(1), 'tiff-int');
 	assert.strictEqual(tiffFormatTypeFor(2), 'tiff-int-signed');
 	assert.strictEqual(tiffFormatTypeFor(3), 'tiff-float');
+	assert.strictEqual(tiffFormatTypeFor(3, 32, 3), 'tiff-float');
+	assert.strictEqual(tiffFormatTypeFor(3, 32, 1), 'tiff-float-gray', 'one channel of floats opens on its own range');
 	console.log('✅ tiffTypeMax / tiffFormatTypeFor: 2^bits - 1 per depth, signed → tiff-int-signed');
 
 	// Wide (>16-bit) unsigned integer: its own routing key ('tiff-int-wide'),
