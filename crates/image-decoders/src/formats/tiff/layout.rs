@@ -5,7 +5,9 @@ use super::block_codecs::{
 };
 use super::codecs::CcittCoding;
 use super::directory::{self as tag, Directory};
+use super::ojpeg;
 use super::strips::FloatStripPlan;
+use crate::formats::compression::{DEFLATE_MAX_RATIO, LARGE_IMAGE_BYTES};
 use crate::DecodeError;
 
 /// The most bytes one buffer can have in 32-bit WebAssembly, where an
@@ -107,7 +109,7 @@ impl PageLayout {
         let tile_width = page.number(tag::TILE_WIDTH, 0);
         let tile_length = page.number(tag::TILE_LENGTH, 0);
         let tiled = tile_width > 0 && tile_length > 0;
-        Ok(Self {
+        let mut layout = Self {
             width,
             height,
             channels,
@@ -134,7 +136,11 @@ impl PageLayout {
             tile_width: if tiled { tile_width } else { 0 },
             tile_length: if tiled { tile_length } else { 0 },
             fill_order: page.number(tag::FILL_ORDER, 1),
-        })
+        };
+        if codec == 6 {
+            ojpeg::repair_layout(&mut layout, page);
+        }
+        Ok(layout)
     }
 
     pub fn codec(&self) -> u32 {
@@ -251,6 +257,7 @@ impl PageLayout {
             codec == 1,
             |index| raw_size(((index as u64 / u64::from(across)) % u64::from(down)) as u32),
         );
+        self.check_data_size(&counts, guessed_counts, raw_size(0), blocks)?;
 
         if planes > 1 {
             // TIFF stores all blocks of each plane together. Reorder only the
@@ -291,6 +298,7 @@ impl PageLayout {
                 7 => page.bytes(tag::JPEG_TABLES).unwrap_or_default().to_vec(),
                 _ => Vec::new(),
             },
+            palette: Vec::new(),
             // JPEG streams are always written most significant bit first.
             reverse_bits: self.fill_order == 2 && !fax && codec != 7,
             fax: fax.then(|| {
@@ -302,6 +310,49 @@ impl PageLayout {
             plan,
             guessed_counts,
         })
+    }
+}
+
+impl PageLayout {
+    /// Refuse a large page whose blocks could not hold it at the best ratio of
+    /// its codec, before memory is reserved for it. Pages with blocks that were
+    /// never written, and codecs without such a limit, are left alone.
+    fn check_data_size(
+        &self,
+        counts: &[u64],
+        guessed_counts: bool,
+        block_size: Option<u64>,
+        blocks: u64,
+    ) -> Result<(), DecodeError> {
+        let ratio = match self.codec() {
+            // A 12-bit code stands for at most 3840 bytes.
+            5 => 2560,
+            8 => DEFLATE_MAX_RATIO,
+            // Two PackBits bytes repeat one 128 times. Uncompressed data gets
+            // the same room, as cut-off files are shown as far as they go.
+            1 | 32773 => 64,
+            // LZMA and Zstandard have no exact limit; real ones stay far below.
+            34925 | 50000 => 100_000,
+            _ => return Ok(()),
+        };
+        // The last strip may be shorter, which one block of slack covers.
+        let declared = block_size
+            .unwrap_or(u64::MAX)
+            .saturating_mul(blocks.saturating_sub(1).max(1));
+        let stored: u64 = counts
+            .iter()
+            .fold(0, |sum, &count| sum.saturating_add(count));
+        if guessed_counts
+            || declared <= LARGE_IMAGE_BYTES
+            || counts.contains(&0)
+            || declared / ratio <= stored
+        {
+            return Ok(());
+        }
+        Err(DecodeError::new(format!(
+            "This TIFF page declares {}x{} pixels with {} channels, far more than its {stored} bytes of data can hold; the header may be damaged",
+            self.width, self.height, self.channels
+        )))
     }
 }
 
@@ -370,6 +421,16 @@ fn repair_counts(
 /// that unit's compressed bytes can return rows the caller drops in at one
 /// offset. `data` may be the start of a file that ends after its directories.
 pub(crate) fn float_strip_plan_for_page(data: &[u8], page_index: u32) -> Option<FloatStripPlan> {
+    plan_for_page(data, page_index, false)
+}
+
+/// As [`float_strip_plan_for_page`], and for palette pages too: their blocks
+/// hold indices, which the caller turns into colours with `palette`.
+pub(crate) fn region_plan_for_page(data: &[u8], page_index: u32) -> Option<FloatStripPlan> {
+    plan_for_page(data, page_index, true)
+}
+
+fn plan_for_page(data: &[u8], page_index: u32, with_palette: bool) -> Option<FloatStripPlan> {
     let file = tag::TiffFile::open(data).ok()?;
     let page = file.page(page_index).ok()?;
     let layout = PageLayout::read(&page).ok()?;
@@ -385,15 +446,26 @@ pub(crate) fn float_strip_plan_for_page(data: &[u8], page_index: u32) -> Option<
     ) || !matches!(bits, 8 | 16 | 32 | 64)
         || layout.fill_order == 2
         || (codec == 32773 && layout.predictor != 1)
-        || page.entry(tag::COLOR_MAP).is_some()
     {
         return None;
     }
+    let palette = page.uints(tag::COLOR_MAP);
+    if palette.is_some() && !(with_palette && layout.photometric == 3) {
+        return None;
+    }
     let supported = match layout.photometric {
-        1 | 2 if codec == 7 => {
-            chunky_bytes && channels == if layout.photometric == 1 { 1 } else { 3 }
+        0..=2 if codec == 7 => {
+            chunky_bytes && channels == if layout.photometric == 2 { 3 } else { 1 }
         }
-        1 | 2 => true,
+        0..=2 => true,
+        3 => {
+            matches!(codec, 1 | 5 | 8 | 32773 | 34925 | 50000)
+                && (channels, layout.sample_format) == (1, 1)
+                && matches!(bits, 8 | 16)
+                && palette
+                    .as_ref()
+                    .is_some_and(|map| !map.is_empty() && map.len().is_multiple_of(3))
+        }
         // Each worker applies the same CMYK conversion to its own rows.
         5 => codec != 7 && channels == 4 && chunky_bytes,
         // A JPEG codec converts to RGB itself.
@@ -408,7 +480,8 @@ pub(crate) fn float_strip_plan_for_page(data: &[u8], page_index: u32) -> Option<
     {
         return None;
     }
-    let found = layout.plan(&page).ok()?;
+    let mut found = layout.plan(&page).ok()?;
+    found.plan.palette = palette.unwrap_or_default();
     if found.guessed_counts {
         return None;
     }

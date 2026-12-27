@@ -10,6 +10,7 @@
 | EXR | No | No | Yes | Yes | HDR floating-point |
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
 | NIfTI-1/2 | Yes | Yes | No | Yes | Scalar and RGB(A) `.nii` and `.nii.gz`; Z and time navigation |
+| safetensors / PyTorch (`.pt`, `.pth`) | Yes | Yes | Yes | Yes | Also bfloat16 and integers up to 64 bit; see [tensor files](#safetensors-and-pytorch) |
 | NRRD / MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.nrrd`, `.mha`, `.mrc`, `.mrcs`, `.ccp4`; see [volumes](#nrrd-metaimage-and-mrc) |
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
@@ -28,10 +29,10 @@
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 safetensors ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
-kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
-`tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz` (up to 1 GiB unpacked) and
+kra krz psd pdd psdt psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
+`tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz xcf.gz` (up to 1 GiB unpacked) and
 `png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
 Scientific Image Visualizer** (see [Getting started](./getting-started.md)).
@@ -111,7 +112,12 @@ JPEG 2000, JPEG XR, LERC, LZMA, WebP and lossless or 12-bit JPEG are decoded by
 a second WebAssembly module downloaded only when a file declares one of them —
 see "How the decoder is packaged" below.
 
-Not decoded: old-style JPEG (compression 6), and the legacy
+Old-style JPEG (compression 6) opens in the forms found in scanner archives: a
+complete JPEG inside the file, a separate header, or bare tables with the image
+in strips. Three-channel pages are read as YCbCr even where the file says RGB,
+as libtiff does.
+
+Not decoded: lossless old-style JPEG stored as bare tables, and the legacy
 PixarLog, ThunderScan, NeXT and JBIG codecs. Files using any of these
 report the codec by name rather than failing silently.
 
@@ -144,7 +150,8 @@ Large single-page grayscale TIFFs can open without stored overviews. The
 viewer generates a preview for signed and unsigned integer and floating-point
 images of 8 to 64 bits when either side exceeds 32,767 pixels or the image exceeds
 268,435,456 pixels. Float32 images also use this path above 130 megapixels.
-This requires upright, black-is-zero data with independently decodable strips
+WhiteIsZero images and 8- or 16-bit palette images such as land-cover maps are
+included. This requires upright data with independently decodable strips
 or tiles of at most 8 million pixels. Contiguous uncompressed strips can be
 split into smaller bands, even when the file contains only one strip.
 
@@ -372,6 +379,11 @@ stack, and `(N, H, W, 3/4)` as an RGB/RGBA batch. A trailing dimension of 1, 3 o
 dimension instead. Choose **Channels first** for `(C, H, W)` or `(N, C, H, W)`, and
 **Channels last, one at a time** for any other number of trailing channels, such
 as `(H, W, 2)` flow fields or feature maps: a slider steps through them.
+The **Channels** dropdown shows all of them together instead: the index of the
+largest (argmax), the largest value, the mean, the norm, or the first 64 side by
+side, with their stored values or each scaled to 0..1. Two channels can also be
+shown as optical flow: colors as in the Middlebury benchmark, magnitude, or angle.
+It works for the slices of a stack, too, up to 256 MB.
 Axis numbers refer to the original NumPy shape and slice indices start at zero.
 
 C-order and Fortran-order arrays, little/big-endian samples, and NPY versions
@@ -407,6 +419,23 @@ their range. Stacks keep plane navigation and read one plane at a time, also
 from files above 4 GB.
 
 See [multi-dimensional datasets](./datasets.md#numpy-npy--npz) for an example.
+
+### safetensors and PyTorch
+
+`.safetensors` files and the files `torch.save` writes (`.pt`, `.pth`) open like an NPZ
+archive: **Array** lists every tensor by name, such as `model.0.weight`, with its shape
+and type, and the same **Layout**, **Channels** and axis controls apply. bfloat16
+values are shown exactly. Large files are read one tensor and plane at a time.
+
+A PyTorch file describes its tensors in a pickle. The viewer reads that description as
+data and never executes anything in it. Tensors in dictionaries, lists, whole pickled
+modules and optimizer states are found; views such as a transposed tensor are shown as
+PyTorch would. Quantized and sparse tensors are not supported, nor are files from before
+PyTorch 1.6 (2020), which need to be saved again.
+
+VS Code opens `.safetensors` by itself. `.pt` and `.pth` are also used by other tools, so
+open them through the Explorer's **Visualizer** menu, or in the
+browser version.
 
 ### FITS, DICOM, NetCDF, CZI, ND2, LIF and SDT
 
@@ -658,13 +687,20 @@ blocks with extra bands, half floats and 9 to 15 bits are read as well.
 
 ### Layered documents
 
-OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity files open
+OpenRaster, Krita, Photoshop PSD/PSB (also `.pdd` and `.psdt`), GIMP XCF and Affinity files open
 through their saved or embedded preview, and — where the format's layer data is
 readable — can be composed layer by layer in the [layers view](./layers.md).
 8- and 16-bit Lab, duotone and multichannel PSD/PSB documents, whose layers
 the PSD reader cannot parse, open as their composite only: Lab converted to
 sRGB (without the embedded profile), duotone and multichannel as their first
 channel in gray. 16-bit documents keep 16-bit samples.
+
+Documents with an RGB or gray colour profile made of curves and a matrix, such
+as Adobe RGB or Display P3, are shown in those colours, flattened and as
+layers; the pixel values stay the stored ones. The Metadata panel names the
+profile and says when it is not applied: CMYK and table-based profiles, and
+32-bit documents. OpenRaster and Krita use the profile of the merged image for
+the flattened view.
 
 The rule this follows: an operation that cannot be reproduced exactly is
 reported as approximated or unsupported rather than silently skipped. A

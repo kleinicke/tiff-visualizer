@@ -2462,10 +2462,17 @@ export class TiffProcessor {
 			const typeMin = rgb24 ? 0 : tiffTypeMin(sampleFormat, bitsPerSample);
 			const typeMax = rgb24 ? 0xffffff : tiffTypeMax(sampleFormat, bitsPerSample);
 			const floatSamples = (Array.isArray(sampleFormat) ? sampleFormat[0] : sampleFormat) === 3;
+			// A tile is mirrored like the picture around it (see renderTiffWithSettings).
+			const inverted = this.paintsInverted();
+			const pivot = typeMin + typeMax;
+			const range = this._lastStatistics;
+			const display = inverted ? mirrorDisplay({ settings, stats: range, isFloat: floatSamples, pivot }) : { settings, stats: range };
+			const shaderMirrors = inverted && renderChannels === 1;
 			const gpuParams = { data: renderData, width, height, channels: renderChannels,
-				isFloat: floatSamples, settings, typeMin, typeMax,
-				min: this._lastStatistics?.min ?? 0, max: this._lastStatistics?.max ?? 1,
-				nanColor: this._getNanColor(settings), nodataValue: this._gdalNodata };
+				isFloat: floatSamples, settings: display.settings, typeMin, typeMax,
+				min: display.stats?.min ?? 0, max: display.stats?.max ?? 1,
+				nanColor: this._getNanColor(settings), nodataValue: this._gdalNodata,
+				mirrorPivot: shaderMirrors ? pivot : undefined };
 			// The CPU colormap works on quantized grayscale bytes; preserve that
 			// exact mapping until the shared GPU colormap has the same contract.
 			if (preferCanvas && renderChannels === 1
@@ -2484,19 +2491,19 @@ export class TiffProcessor {
 				}
 			}
 			return ImageRenderer.render(
-				renderData, width, height, renderChannels,
+				inverted ? mirrorSamples(renderData, renderChannels, pivot) : renderData, width, height, renderChannels,
 				floatSamples,
 				// The whole image's statistics, not this rectangle's: auto-
 				// normalizing a patch to its own range would make it disagree
 				// with the image it sits on.
-				this._lastStatistics || { min: 0, max: 1 },
-				settings,
+				display.stats || { min: 0, max: 1 },
+				display.settings,
 				{
 					nanColor: this._getNanColor(settings),
 					uint16Samples, rgbAs24BitGrayscale: rgb24,
 					typeMin, typeMax,
 					extraSamplesAreAlpha: bandCount > 1 ? false : this._extraSamplesAreAlpha,
-					nodataValue: this._gdalNodata,
+					nodataValue: inverted && this._gdalNodata !== undefined ? pivot - this._gdalNodata : this._gdalNodata,
 				},
 			);
 		} catch {

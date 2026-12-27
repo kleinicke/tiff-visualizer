@@ -43,7 +43,7 @@ async function describeView(page: Page) {
 }
 
 // One file per codec module, colour layout and page structure.
-for (const name of ['house.tif', 'jpeg_ycbcr_tiled.tif', 'jpeg_ycbcr_422_w40.tif', 'jpeg_rgb_nir_tiled.tif', 'palette_zstd.tif', 'palette_lzw_tiled.tif',
+for (const name of ['house.tif', 'jpeg_ycbcr_tiled.tif', 'jpeg_ycbcr_422_w40.tif', 'jpeg_rgb_nir_tiled.tif', 'ojpeg_tables.tif', 'palette_zstd.tif', 'palette_lzw_tiled.tif',
   'cmyk.tif', 'ccitt_tiled_g4.tif', 'webp_rgb.tif', 'jxl_u16.tif', 'jp2_aperio_ycbcr.tif', 'lerc_masked_f32.tif', 'lzma_rgba_u16_pages.tif',
   'zstd_tiled_sparse_u16.tif', 'gray_u32.tif', 'orientation_tag6.tif', 'subifd_pyramid_rgb8_bigtiff.tif', 'cog_utm_scaled.tif', 'ome_3ch_z.ome.tif']) {
   test(`${name} looks the same from a URL as from disk`, async ({ page }) => {

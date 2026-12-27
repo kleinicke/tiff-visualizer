@@ -19,6 +19,7 @@
  */
 import { initWasm } from './tiff-wasm-wrapper.js';
 import { initJxlDecoder } from './jxl-wasm-wrapper.js';
+import { isTensorFormat } from './format-registry.js';
 import {
 	decodeHdrWithWasm,
 	decodeRgbaRasterWithWasm,
@@ -248,7 +249,7 @@ export async function decodeSgiLocal(buffer: ArrayBuffer) {
 
 export async function decodeNumpySelectedLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
     const wasm = await requireWasm('NumPy');
-    if (options.volumeFormat) {
+    if (options.volumeFormat && !isTensorFormat(options.volumeFormat)) {
         const dataset = new wasm.VolumeDataset(new Uint8Array(buffer));
         try {
             // All of a compressed volume, so that damage anywhere is reported.

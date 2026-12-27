@@ -83,6 +83,8 @@ import type {
 import { WebGL2LayerCompositor } from './modules/webgl2-layer-compositor.js';
 import { WebGPULayerCompositor } from './modules/webgpu-layer-compositor.js';
 import { PerfTrace } from './modules/perf-trace.js';
+import { applyDisplayTransform } from './modules/icc-display.js';
+import { ProfileSurface } from './modules/profile-surface.js';
 import { canvasHolds2d, noteCanvas2d, readWebGLCanvasPixels, setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
 import { LayerManager } from './modules/layer-manager.js';
 import { importedBlendMode } from './modules/document-blend-modes.js';
@@ -398,6 +400,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	// bundle, a worker and WebAssembly while the first image was decoding.
 	const layerCompositorWorker = new LayerCompositorWorkerClient();
 	const layerGpuCompositor = new WebGL2LayerCompositor();
+	const profileSurface = new ProfileSurface();
+	/** The colours of an expanded document's layers to sRGB, where its profile needs that. */
+	const layersDisplay = () => layerManager.documentExpanded && !settingsManager.settings.rgbAs24BitGrayscale
+		? layeredPreviewProcessor.layersDisplay : undefined;
+	const showLayerColours = <T extends HTMLCanvasElement | OffscreenCanvas>(surface: T) => {
+		const display = layersDisplay();
+		return display ? profileSurface.convert(surface, display) : surface;
+	};
 	const layerWebGpuCompositor = new WebGPULayerCompositor();
 	pngProcessor.decodeWorker = pngDecodeWorkerClient;
 	pngProcessor.codecWorker = decodeWorkerClient;
@@ -2340,6 +2350,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		layerCompositorWorker.dispose();
 		layerGpuCompositor.dispose();
 		layerWebGpuCompositor.dispose();
+		profileSurface.dispose();
 		layerManager.invalidateComposite();
 	}
 
@@ -3350,7 +3361,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				ctx.save();
 				ctx.globalCompositeOperation = 'copy';
 				ctx.imageSmoothingEnabled = true;
-				ctx.drawImage(gpuSurface, 0, 0, fullWidth, fullHeight);
+				ctx.drawImage(showLayerColours(gpuSurface), 0, 0, fullWidth, fullHeight);
 				ctx.restore();
 				layerWebGpuCompositor.releaseDisplay(display);
 				scheduleLayerHistogramRefresh(stateRevision, interactive);
@@ -3421,7 +3432,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			ctx.save();
 			ctx.globalCompositeOperation = 'copy';
 			ctx.imageSmoothingEnabled = true;
-			ctx.drawImage(gpuSurface, 0, 0, fullWidth, fullHeight);
+			ctx.drawImage(showLayerColours(gpuSurface), 0, 0, fullWidth, fullHeight);
 			ctx.restore();
 			scheduleLayerHistogramRefresh(stateRevision, interactive);
 			const displayedAt = performance.now();
@@ -3459,6 +3470,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					nanColor: getNanColorObj(),
 					cache: scale === 1,
 				});
+				const display = layersDisplay();
+				if (display) { applyDisplayTransform(imageData.data, display); }
 				const ctx = ensure2dCanvasContext();
 				if (!ctx) { return; }
 				if (scale < 1) {
@@ -8019,6 +8032,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				? layerManager.renderCompositeToImageData(workerComposite, settingsManager.settings, { nanColor: getNanColorObj() })
 				: layerManager.renderToImageData(settingsManager.settings, { nanColor: getNanColorObj() });
 			if (rendered) {
+				const display = layersDisplay();
+				if (display) { applyDisplayTransform(rendered.data, display); }
 				const exportCanvas = document.createElement('canvas');
 				exportCanvas.width = rendered.width; exportCanvas.height = rendered.height;
 				const exportContext = exportCanvas.getContext('2d');
@@ -8313,6 +8328,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const savedExrStats = exrProcessor._cachedStats;
 				const savedExrMetadata = exrProcessor.metadata;
 				const savedExrTags = exrProcessor._lastAllTags;
+				const savedExrStatsUnreported = exrProcessor._statsUnreported;
 
 				result = await exrProcessor.load(peerUri);
 				peerImageData = result.imageData;
@@ -8321,6 +8337,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				peerExrStats = exrProcessor._cachedStats;
 				exrProcessor.rawExrData = savedExrData;
 				exrProcessor._cachedStats = savedExrStats;
+				exrProcessor._statsUnreported = savedExrStatsUnreported;
 				exrProcessor.metadata = savedExrMetadata;
 				exrProcessor._lastAllTags = savedExrTags;
 			} else {
