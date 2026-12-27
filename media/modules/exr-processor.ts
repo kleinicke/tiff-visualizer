@@ -52,9 +52,13 @@ export class ExrProcessor {
           return null;
       const { width, height } = raw;
       const tags = this._lastAllTags;
-      return { width, height, restore: () => {
+      const metadata = this.metadata;
+      const preferred = this.preferredChannelLabel;
+      // Picking another layer since makes a decode show that layer instead.
+      return { width, height, stillCurrent: () => this.preferredChannelLabel === preferred, restore: () => {
               this.rawExrData = raw;
               this._lastAllTags = tags;
+              this.metadata = metadata;
               this._cachedStats = undefined;
               this._isInitialLoad = true;
               this._pendingRenderData = {
@@ -72,6 +76,7 @@ export class ExrProcessor {
     this._isInitialLoad = true;
     this._pendingRenderData = null;
     this.rawExrData = undefined; this._cachedStats = undefined;
+    this.metadata = {};
   }
 
   renderWithSettings(options: DeferredRenderOptions = {}): ImageData | null {
@@ -88,6 +93,20 @@ export class ExrProcessor {
 
 	settingsManager: SettingsManager;
 	vscode: VsCodeApi;
+	/** Title of the plane-navigation overlay, which drives the "Channels" selector. */
+	readonly config = { formatLabel: 'EXR' } as const;
+	/**
+	 * The Rust decoder's "Channels" selector (`selectors` / `selectedIndices`,
+	 * the contract CZI/ND2/LIF/SDT share): the default display first, then
+	 * each other layer or channel of the file. Empty from the parse-exr
+	 * fallback, which only shows the default display.
+	 */
+	metadata: Record<string, any> = {};
+	/**
+	 * The "Channels" label last picked (empty: the default display), shown
+	 * by name in the next file that has it. It lives as long as the viewer.
+	 */
+	preferredChannelLabel = '';
 	_lastRaw: any;
 	/** EXR header attributes, for the Metadata panel (Rust decode path only) */
 	_lastAllTags: TagEntry[];
@@ -138,8 +157,20 @@ export class ExrProcessor {
 	/**
 	 * Process EXR file from URL
 	 */
-	async load(src: string): Promise<{ canvas: HTMLCanvasElement; imageData: ImageData; exrData: ExrImageData }> {
+	async load(src: string, options: { indices?: Record<string, number> } = {}): Promise<{ canvas: HTMLCanvasElement; imageData: ImageData; exrData: ExrImageData }> {
 		const loadSignal = this.loadSignal;
+		// Which "Channels" group to show; 0 is the file's default display.
+		const requestedGroup = Number(options.indices?.Channels ?? 0);
+		const channelGroup = Number.isInteger(requestedGroup) && requestedGroup > 0 ? requestedGroup : 0;
+		// A picked group is shown as asked. Opening another file (the next
+		// frame of a render sequence) shows the layer last picked, by name,
+		// when that file has it.
+		const picked = options.indices?.Channels !== undefined;
+		const channelLabel = picked ? '' : this.preferredChannelLabel;
+		// The parse-exr fallback has no bounds checks and can loop forever on a
+		// cut or corrupt file, so it only runs for what the Rust decoder does
+		// not support, not for a file it found damaged.
+		const decodeOptions = { channelGroup, channelLabel, skipLocalWhenDamaged: true };
 		try {
 			this._lastDecodeInfo = null;
 			// Invalidate stats cache for new image
@@ -150,7 +181,10 @@ export class ExrProcessor {
 			// Use FloatType (1015) to get Float32Array with decoded float values
 			// HalfFloatType (1016) returns Uint16Array with raw bytes which need decoding
 			const FloatType = 1015;
-			const speculative = await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'exr');
+			// The page bootstrap's speculative decode shows the default group.
+			const speculative = channelGroup === 0 && !channelLabel
+				? await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'exr')
+				: null;
 			let exrResult: any;
 			if (speculative?.ok) {
 				exrResult = speculative.result;
@@ -161,7 +195,7 @@ export class ExrProcessor {
 				if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 				let parallel: Awaited<ReturnType<typeof tryParallelExrDecode>> | null = null;
 				try {
-					parallel = await tryParallelExrDecode(buffer, this.decodeWorker);
+					parallel = await tryParallelExrDecode(buffer, this.decodeWorker, decodeOptions);
 				} catch (error) {
 					console.warn('[ExrProcessor] Parallel ZIP path failed, using the full decoder:', error);
 				}
@@ -174,7 +208,7 @@ export class ExrProcessor {
 						: buffer.byteLength ? buffer : await (await fetch(src, { signal: loadSignal })).arrayBuffer();
 					exrResult = await DecodeWorkerClient.decodeWithFallback(
 						this.decodeWorker, 'exr', buffer, src, loadSignal,
-						async (b) => (await loadParseExr())(b, FloatType));
+						async (b) => (await loadParseExr())(b, FloatType), decodeOptions);
 				}
 			}
 			if (exrResult.wasmFallbackReason) {
@@ -192,6 +226,11 @@ export class ExrProcessor {
 			const { width, height, data, format, type, channelNames, displayedChannels } = exrResult;
 			const flipY = exrResult.flipY !== false;
 			this._lastAllTags = parseAllTagsJson(exrResult.allTagsJson);
+			this.metadata = exrResult.metadata && typeof exrResult.metadata === 'object' ? exrResult.metadata : {};
+			if (picked) {
+				const shown = Number(this.metadata.selectedIndices?.Channels ?? 0);
+				this.preferredChannelLabel = shown > 0 && typeof this.metadata.channelGroup === 'string' ? this.metadata.channelGroup : '';
+			}
 
 			// Determine channels based on format
 			// RGBAFormat = 1023, RedFormat = 1028
@@ -246,26 +285,16 @@ export class ExrProcessor {
 				impliedAlpha
 			};
 
-			// Send format information to VS Code BEFORE rendering
+			// Send format information to VS Code BEFORE rendering. A "Channels"
+			// change re-sends it (not as an initial load) so the status bar
+			// follows the shown channels, as other plane-navigated formats do.
+			// A comparison peer (loaded without a selection) reports nothing.
+			const channelChange = !this._isInitialLoad && options.indices !== undefined;
+			if (this.vscode && channelChange) {
+				this.vscode.postMessage({ type: 'formatInfo', value: this._formatInfo(width, height, shownChannels, type, channelNames, displayedChannels, false) });
+			}
 			if (this.vscode && this._isInitialLoad) {
-				this.vscode.postMessage({
-					type: 'formatInfo',
-					value: {
-						width: width,
-						height: height,
-						channels: shownChannels,
-						samplesPerPixel: shownChannels,
-						bitsPerSample: type === 1016 ? 16 : 32,
-						sampleFormat: 3,
-						dataType: type === 1016 ? 'float16' : 'float32',
-						isHdr: true,
-						formatLabel: 'EXR',
-						formatType: 'exr-float', // For per-format settings
-						isInitialLoad: true, // Signal that this is the first load
-						channelNames: channelNames || [], // All channel names in file
-						displayedChannels: displayedChannels || [] // Channels actually being displayed
-					}
-				});
+				this.vscode.postMessage({ type: 'formatInfo', value: this._formatInfo(width, height, shownChannels, type, channelNames, displayedChannels, true) });
 
 				// Store pending render data - will render when settings are updated
 				this._pendingRenderData = { width, height, data, channels, type, format };
@@ -281,6 +310,7 @@ export class ExrProcessor {
 
 			// If not initial load, render immediately with current settings
 			const imageData = this.renderExrToCanvas(this.settingsManager.settings);
+			if (channelChange) { this.vscode?.postMessage({ type: 'refresh-status' }); }
 
 			return {
 				canvas: canvas,
@@ -294,6 +324,25 @@ export class ExrProcessor {
 			}
 			throw error;
 		}
+	}
+
+	/** The `formatInfo` the host's status bar and per-format settings read. */
+	_formatInfo(width: number, height: number, channels: number, type: number, channelNames: string[] | undefined, displayedChannels: string[] | undefined, isInitialLoad: boolean) {
+		return {
+			width,
+			height,
+			channels,
+			samplesPerPixel: channels,
+			bitsPerSample: type === 1016 ? 16 : 32,
+			sampleFormat: 3,
+			dataType: type === 1016 ? 'float16' : 'float32',
+			isHdr: true,
+			formatLabel: 'EXR',
+			formatType: 'exr-float', // For per-format settings
+			isInitialLoad, // The first load waits for the host's settings
+			channelNames: channelNames || [], // All channel names in file
+			displayedChannels: displayedChannels || [], // Channels actually being displayed
+		};
 	}
 
 	/**

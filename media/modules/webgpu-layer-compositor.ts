@@ -2,7 +2,7 @@
 
 import type { ImageSettings } from './settings-manager.js';
 import {
-	compositeRegion, evaluateCurvePoints,
+	compositeRegion, evaluateCurvePoints, resolvePassThroughGroups,
 	type AdjustmentChannel, type Layer, type LayerAdjustment,
 } from './layer-compositor.js';
 import { getColormapLut } from './colormaps.js';
@@ -283,7 +283,7 @@ export class WebGPULayerCompositor {
 			for (const layer of layers) if (layer.data && (layer.width > maximum || layer.height > maximum)) {
 				throw new Error(`layer "${layer.name || layer.id}" exceeds maxTextureDimension2D ${maximum}`);
 			}
-			const renderLayers = this.foldGroupOffsets(layers);
+			const renderLayers = this.foldGroupOffsets(resolvePassThroughGroups(layers));
 			this.pruneTextureCache(new Set(renderLayers.flatMap(layer => [
 				...(layer.data && this.isPixels(layer.data) ? [layer.data as object] : []),
 				...(layer.rasterMask?.data && this.isPixels(layer.rasterMask.data)

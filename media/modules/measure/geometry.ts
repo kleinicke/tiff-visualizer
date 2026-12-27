@@ -233,6 +233,22 @@ function clipMask(
  * them a polygon form for hull-based descriptors.
  */
 export function maskContour(m: { x: number; y: number; width: number; height: number; mask: Uint8Array }): number[] {
+	// The overlay traces every mask on each redraw and hover hit-test, which
+	// after particle analysis means thousands per frame. Masks are replaced,
+	// never written, once they belong to an ROI, so the trace is kept per mask
+	// array and box. Frozen so a caller cannot alter the shared result.
+	const cached = contourCache.get(m.mask);
+	if (cached && cached.x === m.x && cached.y === m.y && cached.width === m.width && cached.height === m.height) {
+		return cached.contour;
+	}
+	const contour = Object.freeze(traceMaskContour(m)) as number[];
+	contourCache.set(m.mask, { x: m.x, y: m.y, width: m.width, height: m.height, contour });
+	return contour;
+}
+
+const contourCache = new WeakMap<Uint8Array, { x: number; y: number; width: number; height: number; contour: number[] }>();
+
+function traceMaskContour(m: { x: number; y: number; width: number; height: number; mask: Uint8Array }): number[] {
 	const { width, height, mask } = m;
 	const inside = (cx: number, cy: number) =>
 		cx >= 0 && cy >= 0 && cx < width && cy < height && mask[cy * width + cx] !== 0;

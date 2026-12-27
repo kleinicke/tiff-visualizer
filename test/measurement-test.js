@@ -1110,6 +1110,111 @@ async function main() {
 		assert.ok(/^(1|2|5)0*(\.\d+)? µm$/.test(bar.label), `scale bar label "${bar.label}" is not a round number`);
 	});
 
+
+	await test('median and mode match a full sort exactly, signed zeros included', () => {
+		// The reference is the sort-based implementation medianAndMode replaced.
+		const reference = (input, n) => {
+			let min = Infinity, max = -Infinity;
+			for (let i = 0; i < n; i++) { if (input[i] < min) min = input[i]; if (input[i] > max) max = input[i]; }
+			const sorted = input.slice(0, n).sort();
+			const median = n % 2 === 1 ? sorted[(n - 1) / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+			let mode;
+			if (max === min) mode = min;
+			else {
+				let best = sorted[0], bestRun = 0, run = 0, integral = true;
+				for (let i = 0; i < n; i++) {
+					if (!Number.isInteger(sorted[i])) { integral = false; break; }
+					run = i > 0 && sorted[i] === sorted[i - 1] ? run + 1 : 1;
+					if (run > bestRun) { bestRun = run; best = sorted[i]; }
+				}
+				if (integral) mode = best;
+				else {
+					const counts = new Int32Array(256), scale = 256 / (max - min);
+					for (let i = 0; i < n; i++) counts[Math.min(255, Math.max(0, Math.floor((sorted[i] - min) * scale)))]++;
+					let bestBin = 0;
+					for (let i = 1; i < 256; i++) if (counts[i] > counts[bestBin]) bestBin = i;
+					mode = min + (bestBin + 0.5) / scale;
+				}
+			}
+			return { median, mode, min, max };
+		};
+		let seed = 7;
+		const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+		const generators = [
+			() => Math.floor(random() * 65536),
+			() => Math.floor(random() * 7) - 3,
+			() => [0, -0, 1, -1][Math.floor(random() * 4)],
+			() => [0, -0][Math.floor(random() * 2)],
+			() => (random() < 0.5 ? -0 : 0) + (random() < 0.3 ? 2 : 0),
+			() => Math.floor(random() * 4e9) - 2e9,
+			() => (random() - 0.5) * 1e3,
+			() => [-0, 0, 0.5, -0.25][Math.floor(random() * 4)],
+			() => Math.round(random() * 10) / 4,
+			() => 42,
+		];
+		let cases = 0;
+		for (const generate of generators) {
+			for (const n of [1, 2, 3, 4, 5, 31, 32, 33, 100, 1001, 4096, 50000]) {
+				const input = Float64Array.from({ length: n }, generate);
+				const expected = reference(input, n);
+				const actual = statistics.medianAndMode(input.slice(), n, expected.min, expected.max);
+				assert.ok(Object.is(actual.median, expected.median), `median of n=${n} from ${generate}: ${actual.median} != ${expected.median}`);
+				assert.ok(Object.is(actual.mode, expected.mode), `mode of n=${n} from ${generate}: ${actual.mode} != ${expected.mode}`);
+				cases++;
+			}
+		}
+		// Sorted and reverse-sorted input must not degrade selection into quadratic time.
+		const ramp = Float64Array.from({ length: 200001 }, (_, i) => i + 0.5);
+		for (const input of [ramp, ramp.slice().reverse()]) {
+			const started = performance.now();
+			const actual = statistics.medianAndMode(input.slice(), input.length, 0.5, 200000.5);
+			assert.strictEqual(actual.median, 100000.5);
+			assert.ok(performance.now() - started < 1000, 'selection stays linear on ordered input');
+		}
+		assert.ok(cases === generators.length * 12);
+	});
+
+
+	await test('shared ROI geometry across channels gives the same rows as measuring each alone', () => {
+		const width = 40, height = 30, channels = 3;
+		const data = new Float32Array(width * height * channels);
+		for (let i = 0; i < data.length; i++) data[i] = ((i * 2654435761) >>> 20) / 7 - 100;
+		data[5] = NaN; data[17] = -0;
+		const source = { width, height, channels, data, isFloat: true, typeMax: 1, page: 0, fileName: 'f' };
+		const mask = new Uint8Array(12 * 8); for (let i = 0; i < mask.length; i += 3) mask[i] = 1;
+		const rois = [
+			{ id: 'r', kind: 'rect', name: 'r', x: 2, y: 3, width: 20, height: 10 },
+			{ id: 'e', kind: 'ellipse', name: 'e', x: 5, y: 4, width: 25, height: 18, angle: 0.4 },
+			{ id: 'p', kind: 'polygon', name: 'p', points: [1, 1, 30, 4, 22, 25, 3, 20] },
+			{ id: 'm', kind: 'mask', name: 'm', x: 10, y: 10, width: 12, height: 8, mask },
+			{ id: 'z', kind: 'rect', name: 'z', x: 39, y: 29, width: 0, height: 0 },
+			{ id: 'l', kind: 'line', name: 'l', points: [0, 0, 30, 20] },
+			{ id: 't', kind: 'point', name: 't', points: [3, 4, 10, 11] },
+		];
+		const calibration = { pixelWidth: 0.5, pixelHeight: 2, unit: 'um', origin: 'none' };
+		const together = statistics.measureAll(rois, source, calibration, [0, 1, 2]);
+		const alone = rois.flatMap(roi => [0, 1, 2].map(channel => statistics.measureRoi(roi, source, calibration, channel)));
+		const spell = rows => JSON.stringify(rows, (key, value) => typeof value === 'number' && (Object.is(value, -0) || !Number.isFinite(value)) ? `#${Object.is(value, -0) ? '-0' : value}` : value);
+		assert.strictEqual(spell(together), spell(alone));
+		assert.ok(together.some(row => row.roiId === 'e' && row.channel === 2 && Number.isFinite(row.major)));
+	});
+
+
+	await test('mask contours are traced once per mask array and box', async () => {
+		const { maskContour } = await import(moduleUrl('geometry.js'));
+		const mask = new Uint8Array(6 * 5); for (const i of [7, 8, 9, 13, 14, 15, 20]) mask[i] = 1;
+		const roi = { x: 3, y: 4, width: 6, height: 5, mask };
+		const first = maskContour(roi);
+		assert.ok(first.length >= 8 && Object.isFrozen(first));
+		assert.strictEqual(maskContour({ ...roi }), first, 'same mask and box reuse the trace');
+		const moved = maskContour({ ...roi, x: 4 });
+		assert.notStrictEqual(moved, first);
+		assert.deepStrictEqual(moved.filter((_, i) => i % 2 === 0), first.filter((_, i) => i % 2 === 0).map(x => x + 1));
+		const copy = maskContour({ ...roi, mask: mask.slice() });
+		assert.notStrictEqual(copy, moved);
+		assert.deepStrictEqual([...copy], [...first], 'a new array traces to the same outline');
+	});
+
 	console.log('\n' + '─'.repeat(60));
 	if (failed === 0) {
 		console.log(`🎉 All ${passed} measurement tests passed.`);

@@ -10,7 +10,10 @@ checks plus parser regression tests:
   `synthetic-float.fits` is a float32 image with a NaN; `-gzip2.fits.fz` holds
   it losslessly under GZIP_2 in 16 x 8 tiles and `-dither.fits.fz` quantized
   with SUBTRACTIVE_DITHER_1, whose decoded values astropy recorded in
-  `synthetic-float-dither.expected.txt`. All four are written by
+  `synthetic-float-dither.expected.txt`. `synthetic-cube.fits` is a 5-plane
+  int16 cube, `synthetic-cube-rice.fits.fz` the same under RICE_1 in tiles two
+  planes deep, and `synthetic-cube-dither.fits.fz` a dithered float cube with
+  astropy's decode in `-dither-decompressed.fits`. All of these are written by
   `scripts/make-fits-tile-testdata.py`, which needs astropy.
 - `synthetic-ct.dcm`: uncompressed Explicit VR Little Endian DICOM with 12-bit
   grayscale pixels, rescale slope/intercept, and window metadata. It contains

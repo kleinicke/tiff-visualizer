@@ -142,9 +142,19 @@ function oraBlendMode(value: string | undefined): string {
 	const aliases: Record<string, string> = {
 		'multiply': 'multiply', 'screen': 'screen', 'overlay': 'overlay',
 		'darken': 'darken', 'darken-only': 'darken', 'lighten': 'lighten', 'lighten-only': 'lighten',
-		'difference': 'difference', 'exclusion': 'exclusion',
+		'difference': 'difference', 'diff': 'difference', 'exclusion': 'exclusion',
 	};
 	return aliases[normalized] || value;
+}
+
+/** Source blend mode of a group whose children composite onto the stack below it. */
+const PASS_THROUGH = 'pass through';
+/** Blend modes the layer compositors reproduce for imported documents. */
+const DOCUMENT_BLEND_MODE_SET = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion', PASS_THROUGH]);
+
+/** Pass-through is exact at full opacity without a group mask; otherwise an isolated surface approximates it. */
+function psdPassThroughApproximated(layer: any): boolean {
+	return layer.blendMode === PASS_THROUGH && ((Number.isFinite(layer.opacity) && layer.opacity < 1) || !!(layer.realMask || layer.mask));
 }
 
 function editableBlendMode(value: string | undefined): string {
@@ -294,7 +304,7 @@ function decodeOraResult(
 	const warnings: string[] = [];
 	if (!xml.trim()) { warnings.push('OpenRaster stack.xml is missing; only the integrated preview is available'); }
 	let nodeSequence = 0;
-	const supportedBlendModes = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion']);
+	const supportedBlendModes = DOCUMENT_BLEND_MODE_SET;
 	const buildNodes = (nodes: OraXmlNode[], groupPath: string[] = [], groupIds: string[] = [], parentId: string | undefined = undefined, inheritedX = 0, inheritedY = 0): LayerNodeSummary[] => nodes.map(node => {
 		const id = `ora-node-${nodeSequence++}`;
 		const name = node.attrs.name || (node.tag === 'stack' ? 'Group' : `Layer ${nodeSequence}`);
@@ -302,7 +312,12 @@ function decodeOraResult(
 		const y = inheritedY + Math.trunc(oraNumber(node.attrs.y, 0));
 		const opacity = Math.max(0, Math.min(1, oraNumber(node.attrs.opacity, 1)));
 		const visible = oraVisible(node.attrs.visibility);
-		const blendMode = oraBlendMode(node.attrs['composite-op']);
+		const sourceMode = oraBlendMode(node.attrs['composite-op']);
+		// OpenRaster's default isolation="auto" isolates a stack only when its
+		// opacity or composite-op needs it; otherwise its children blend
+		// straight onto the layers below (pass-through).
+		const blendMode = node.tag === 'stack' && sourceMode === 'normal' && opacity >= 1 && (node.attrs.isolation || 'auto') !== 'isolate'
+			? PASS_THROUGH : sourceMode;
 		const support = supportedBlendModes.has(blendMode) ? 'native' : 'approximate';
 		if (!supportedBlendModes.has(blendMode)) { warnings.push(`“${name}” uses ${blendMode}; reconstruction currently approximates it as normal`); }
 		const summary: LayerNodeSummary = { id, name, kind: node.tag === 'stack' ? 'group' : 'raster', support, visible, opacity, blendMode, left: x, top: y };
@@ -331,18 +346,18 @@ function decodeOraResult(
 	const root = buildNodes(xmlRoots);
 	restoreNumericLayerSidecars(layerFiles, assets, warnings);
 	const assetByNode = new Map(assets.map(asset => [asset.nodeId, asset]));
-	const renderNodes = (nodes: LayerNodeSummary[]): Uint8Array => {
-		const output = new Uint8Array(declaredWidth * declaredHeight * 4);
+	const renderNodes = (nodes: LayerNodeSummary[], output = new Uint8Array(declaredWidth * declaredHeight * 4)): Uint8Array => {
 		// ORA stores the visual top node first; composite bottom-to-top.
 		for (const node of [...nodes].reverse()) {
 			if (!node.visible || node.opacity <= 0) { continue; }
+			if (node.kind === 'group' && node.blendMode === PASS_THROUGH) { renderNodes(node.children || [], output); continue; }
 			const source = node.kind === 'group'
 				? renderNodes(node.children || [])
 				: (() => {
 					const asset = assetByNode.get(node.id);
 					return asset ? placeOraLayer(output, declaredWidth, declaredHeight, asset) : new Uint8Array(output.length);
 				})();
-			compositeRgbaOver(output, source, node.opacity, supportedBlendModes.has(node.blendMode || 'normal') ? node.blendMode : 'normal');
+			compositeRgbaOver(output, source, node.opacity, node.blendMode && supportedBlendModes.has(node.blendMode) ? node.blendMode : 'normal');
 		}
 		return output;
 	};
@@ -574,6 +589,15 @@ function decodeKraPaintDevice(bytes: Uint8Array, width: number, height: number, 
 	return output;
 }
 
+/**
+ * Krita's "inherit alpha" disables the alpha channel in `channelflags`, a
+ * '1'/'0' string per colour-space channel with alpha last (BGRA, GrayA, CMYKA).
+ */
+function kraInheritsAlpha(attrs: Record<string, string | undefined>): boolean {
+	const flags = attrs.channelflags || '';
+	return (flags.length > 1 && flags[flags.length - 1] === '0') || attrs.alphainheritance === '1' || attrs.inheritalpha === '1' || attrs.clipping === '1';
+}
+
 function decodeKraResult(
 	buffer: ArrayBuffer,
 	previewName: string,
@@ -601,19 +625,24 @@ function decodeKraResult(
 	}));
 	const assets: LayeredRasterAsset[] = [], warnings: string[] = [];
 	let sequence = 0;
-	const supportedBlendModes = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion']);
-	const build = (nodes: KraXmlNode[], parentId?: string, groupPath: string[] = [], groupIds: string[] = []): LayerNodeSummary[] => nodes.map(node => {
+	const supportedBlendModes = DOCUMENT_BLEND_MODE_SET;
+	const build = (nodes: KraXmlNode[], parentId?: string, groupPath: string[] = [], groupIds: string[] = []): LayerNodeSummary[] => nodes.map((node, nodeIndex) => {
 		const attrs = node.attrs, id = attrs.uuid || `kra-node-${sequence++}`, name = attrs.name || `Layer ${sequence}`;
 		const x = Math.trunc(oraNumber(attrs.x, 0)), y = Math.trunc(oraNumber(attrs.y, 0));
 		const nodeType = (attrs.nodetype || '').toLowerCase();
 		const kind: LayerNodeKind = nodeType === 'grouplayer' ? 'group' : nodeType === 'paintlayer' ? 'raster' : nodeType.includes('vector') ? 'vector' : nodeType === 'adjustmentlayer' ? 'adjustment' : 'unknown';
 		const opacity = Math.max(0, Math.min(1, oraNumber(attrs.opacity, 255) / 255));
 		const visible = attrs.visible !== '0';
-		const blendMode = editableBlendMode(attrs.compositeop);
+		const passThrough = kind === 'group' && attrs.passthrough === '1';
+		const blendMode = passThrough ? PASS_THROUGH : editableBlendMode(attrs.compositeop);
 		let support: LayerNodeSummary['support'] = kind === 'group' || kind === 'raster' ? (supportedBlendModes.has(blendMode) ? 'native' : 'approximate') : 'unsupported';
 		const summary: LayerNodeSummary = { id, name, kind, support, visible, opacity, blendMode, left: x, top: y };
+		if ((kind === 'group' || kind === 'raster') && !supportedBlendModes.has(blendMode)) { warnings.push(`“${name}” uses Krita's ${blendMode}; reconstruction currently approximates it as normal`); }
 		if (kind === 'group') {
-			if (attrs.passthrough === '1') { support = 'approximate'; summary.support = support; warnings.push(`Pass-through group “${name}” is currently reconstructed as an isolated group`); }
+			if (passThrough && (opacity < 1 || node.masks.some(mask => (mask.nodetype || '').toLowerCase() === 'transparencymask' && mask.visible !== '0'))) {
+				support = 'approximate'; summary.support = support;
+				warnings.push(`Pass-through group “${name}” has partial opacity or a mask and is reconstructed as an isolated group`);
+			}
 			// KRA tile coordinates are already in document space. The XML position is
 			// descriptive metadata here; applying it again to a document-sized surface
 			// would shift the layer twice and clip its right and bottom edges.
@@ -662,7 +691,12 @@ function decodeKraResult(
 			if (!path) { throw new Error(`Missing paint data for ${attrs.filename}`); }
 			const defaultPath = kraEntryPath(files, documentName, attrs.filename, '.defaultpixel');
 			const pixels = decodeKraPaintDevice(files[path], declaredWidth, declaredHeight, 4, defaultPath ? files[defaultPath] : undefined);
-			const asset: LayeredRasterAsset = { nodeId: id, name, sourcePath: path, kind: 'raster', parentId, data: pixels, width: declaredWidth, height: declaredHeight, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support, clipped: attrs.alphainheritance === '1' || attrs.inheritalpha === '1' || attrs.clipping === '1' };
+			const asset: LayeredRasterAsset = { nodeId: id, name, sourcePath: path, kind: 'raster', parentId, data: pixels, width: declaredWidth, height: declaredHeight, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support, clipped: kraInheritsAlpha(attrs) };
+			if (asset.clipped && nodes.slice(nodeIndex + 1).filter(sibling => !kraInheritsAlpha(sibling.attrs)).length > 1) {
+				// Krita clips to everything below in the group, not to the nearest layer.
+				asset.support = 'approximate'; summary.support = 'approximate';
+				warnings.push(`Krita layer “${name}” inherits alpha from several layers and is clipped to the nearest one`);
+			}
 			const transparencyMask = node.masks.find(mask => (mask.nodetype || '').toLowerCase() === 'transparencymask' && mask.visible !== '0' && mask.filename);
 			if (transparencyMask?.filename) {
 				const maskPath = kraEntryPath(files, documentName, transparencyMask.filename, '.pixelselection');
@@ -858,7 +892,7 @@ function summarizePsdLayers(layers: any[] | undefined, path = 'layer'): LayerNod
 			id: `${path}-${index}`,
 			name: String(layer.name || `Layer ${index + 1}`),
 			kind,
-			support: kind === 'group' ? (layer.blendMode === 'pass through' ? 'approximate' : 'native') : kind === 'adjustment' ? (adjustmentSupported ? 'approximate' : 'unsupported') : layer.imageData?.data ? (kind === 'raster' ? 'native' : 'cached-raster') : 'unsupported',
+			support: !DOCUMENT_BLEND_MODE_SET.has(editableBlendMode(layer.blendMode)) && (kind === 'group' || kind === 'raster') ? 'approximate' : kind === 'group' ? (psdPassThroughApproximated(layer) ? 'approximate' : 'native') : kind === 'adjustment' ? (adjustmentSupported ? 'approximate' : 'unsupported') : layer.imageData?.data ? (kind === 'raster' ? 'native' : 'cached-raster') : 'unsupported',
 			visible: !layer.hidden,
 			opacity: Number.isFinite(layer.opacity) ? Math.max(0, Math.min(1, layer.opacity)) : 1,
 			blendMode: layer.blendMode || 'normal',
@@ -872,21 +906,39 @@ function summarizePsdLayers(layers: any[] | undefined, path = 'layer'): LayerNod
 	});
 }
 
-function psdMaskAsset(mask: any, layerLeft: number, layerTop: number, bitDepth: number): LayeredRasterAsset['rasterMask'] | undefined {
+interface PixelRect { x: number; y: number; width: number; height: number }
+
+/**
+ * A PSD user mask stores only its bounding rectangle; everything outside it
+ * takes the mask's default colour. Where that colour is not black, the mask
+ * is widened to `cover` (the layer's pixels, or the canvas for an adjustment)
+ * so the area outside the stored rectangle stays visible.
+ */
+function psdMaskAsset(mask: any, layerLeft: number, layerTop: number, bitDepth: number, cover: PixelRect): LayeredRasterAsset['rasterMask'] | undefined {
 	if (!mask?.imageData?.data || mask.disabled) { return undefined; }
-	const source = mask.imageData.data as ArrayLike<number>, pixels = mask.imageData.width * mask.imageData.height;
+	const source = mask.imageData.data as ArrayLike<number>, width = mask.imageData.width, height = mask.imageData.height, pixels = width * height;
 	const channels = Math.max(1, Math.floor(source.length / Math.max(1, pixels)));
-	const data = new Uint8Array(pixels);
 	const maximum = bitDepth === 32 ? 1 : bitDepth === 16 ? 65535 : 255;
-	for (let pixel = 0; pixel < pixels; pixel++) {
-		data[pixel] = Math.max(0, Math.min(255, Math.round(Number(source[pixel * channels]) * 255 / maximum)));
-	}
 	const relative = !!mask.positionRelativeToLayer;
-	return {
-		data, width: mask.imageData.width, height: mask.imageData.height, channels: 1, typeMax: 255,
-		x: Math.trunc(Number(mask.left || 0) + (relative ? layerLeft : 0)),
-		y: Math.trunc(Number(mask.top || 0) + (relative ? layerTop : 0)),
-	};
+	const x = Math.trunc(Number(mask.left || 0) + (relative ? layerLeft : 0));
+	const y = Math.trunc(Number(mask.top || 0) + (relative ? layerTop : 0));
+	const outside = Math.max(0, Math.min(255, Math.round(Number(mask.defaultColor) || 0)));
+	const left = outside ? Math.min(x, cover.x) : x, top = outside ? Math.min(y, cover.y) : y;
+	const right = outside ? Math.max(x + width, cover.x + cover.width) : x + width;
+	const bottom = outside ? Math.max(y + height, cover.y + cover.height) : y + height;
+	const fullWidth = right - left, fullHeight = bottom - top;
+	// An empty black mask hides the whole layer: one black sample does that too.
+	if (fullWidth <= 0 || fullHeight <= 0) { return { data: new Uint8Array(1), width: 1, height: 1, channels: 1, typeMax: 255, x, y }; }
+	assertDimensions(fullWidth, fullHeight, 1);
+	const data = new Uint8Array(fullWidth * fullHeight);
+	if (outside) { data.fill(outside); }
+	for (let row = 0; row < height; row++) {
+		const target = (row + y - top) * fullWidth + (x - left);
+		for (let column = 0; column < width; column++) {
+			data[target + column] = Math.max(0, Math.min(255, Math.round(Number(source[(row * width + column) * channels]) * 255 / maximum)));
+		}
+	}
+	return { data, width: fullWidth, height: fullHeight, channels: 1, typeMax: 255, x: left, y: top };
 }
 
 const PSD_NAMED_CHANNELS = ['rgb', 'red', 'green', 'blue'] as const;
@@ -945,7 +997,7 @@ function supportedPsdAdjustment(value: any): LayerAdjustment | undefined {
 	return value as LayerAdjustment;
 }
 
-function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth: number, parentId?: string, groupPath: string[] = [], groupIds: string[] = [], path = 'psd'): LayeredRasterAsset[] {
+function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth: number, canvas: PixelRect, parentId?: string, groupPath: string[] = [], groupIds: string[] = [], path = 'psd'): LayeredRasterAsset[] {
 	if (!Array.isArray(layers)) { return []; }
 	const assets: LayeredRasterAsset[] = [];
 	for (let index = 0; index < layers.length; index++) {
@@ -953,9 +1005,13 @@ function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth:
 		const name = String(layer.name || `Layer ${index + 1}`), kind = psdLayerKind(layer);
 		const opacity = Number.isFinite(layer.opacity) ? Math.max(0, Math.min(1, Number(layer.opacity))) : 1;
 		const visible = !layer.hidden, blendMode = editableBlendMode(layer.blendMode);
+		// Photoshop modes the compositors lack (dodge, burn, light, HSL, ...)
+		// render as normal; say so instead of badging the layer exact.
+		const modeExact = DOCUMENT_BLEND_MODE_SET.has(blendMode);
+		if (!modeExact) { warnings.push(`“${name}” uses ${blendMode}; reconstruction currently approximates it as normal`); }
 		if (kind === 'group') {
-			assets.push({ nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: layer.blendMode === 'pass through' ? 'approximate' : 'native' });
-			assets.push(...buildPsdAssets(layer.children, warnings, bitDepth, id, [...groupPath, name], [...groupIds, id], id));
+			assets.push({ nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: !modeExact || psdPassThroughApproximated(layer) ? 'approximate' : 'native', clipped: !!layer.clipping });
+			assets.push(...buildPsdAssets(layer.children, warnings, bitDepth, canvas, id, [...groupPath, name], [...groupIds, id], id));
 			continue;
 		}
 		const left = Math.trunc(Number(layer.left || 0)), top = Math.trunc(Number(layer.top || 0));
@@ -968,7 +1024,7 @@ function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth:
 		if (layer.adjustment) {
 			const supported = !!adjustment;
 			if (!supported) { warnings.push(`PSD adjustment “${name}” (${layer.adjustment.type || 'unknown'}) is inspect-only`); }
-			assets.push({ nodeId: id, name, sourcePath: '', kind: 'adjustment', adjustment, parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: supported ? 'approximate' : 'unsupported', clipped: !!layer.clipping, rasterMask: psdMaskAsset(layer.realMask || layer.mask, left, top, bitDepth) });
+			assets.push({ nodeId: id, name, sourcePath: '', kind: 'adjustment', adjustment, parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: supported ? 'approximate' : 'unsupported', clipped: !!layer.clipping, rasterMask: psdMaskAsset(layer.realMask || layer.mask, left, top, bitDepth, canvas) });
 			continue;
 		}
 		if (!layer.imageData?.data) { warnings.push(`PSD ${kind} layer “${name}” has no cached raster pixels`); continue; }
@@ -979,8 +1035,8 @@ function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth:
 			isFloat: bitDepth === 32, typeMax: bitDepth === 32 ? 1 : bitDepth === 16 ? 65535 : 255,
 			sourceNumericType: bitDepth === 32 ? 'float32' : bitDepth === 16 ? 'uint16' : 'uint8',
 			x: left, y: top, opacity, visible, blendMode, groupPath, groupIds,
-			support: kind === 'raster' ? 'native' : 'cached-raster', clipped: !!layer.clipping,
-			rasterMask: psdMaskAsset(layer.realMask || layer.mask, left, top, bitDepth),
+			support: !modeExact ? 'approximate' : kind === 'raster' ? 'native' : 'cached-raster', clipped: !!layer.clipping,
+			rasterMask: psdMaskAsset(layer.realMask || layer.mask, left, top, bitDepth, { x: left, y: top, width: layer.imageData.width, height: layer.imageData.height }),
 		});
 	}
 	return assets;
@@ -1031,7 +1087,7 @@ function decodePsdPreview(
 	if (layerDecodeWarning) { warnings.push(layerDecodeWarning); }
 	if (Number(psd.colorMode) !== 3) { warnings.push(`${colorMode} is converted to RGB by the PSD decoder; exact Photoshop color-management parity is unavailable`); }
 	if (bitDepth !== 8) { warnings.push(`${bitDepth}-bit PSD layers depend on decoder conversion and may not match Photoshop exactly`); }
-	const layerAssets = previewOnly ? [] : buildPsdAssets(psd.children, warnings, bitDepth);
+	const layerAssets = previewOnly ? [] : buildPsdAssets(psd.children, warnings, bitDepth, { x: 0, y: 0, width: psd.width, height: psd.height });
 	const document: LayeredDocumentSummary = {
 		format: psb ? 'psb' : 'psd', width: psd.width, height: psd.height, bitDepth, colorMode,
 		previewKind: 'integrated', previewIsAuthoritative: true,
@@ -1372,9 +1428,22 @@ function compositeByte(value: number): number {
 	return Number.isFinite(value) ? Math.max(0, Math.min(255, Math.round(value))) : 0;
 }
 
+/**
+ * GIMP 2.10+ layer modes with a blend this compositor has. GIMP composites them
+ * in linear light (and blends most of them perceptually), so only Normal over
+ * hard-edged, fully opaque pixels is exact; the rest are close approximations.
+ */
+const XCF_LINEAR_MODES: Record<number, string> = { 23: 'overlay', 28: 'normal', 30: 'multiply', 31: 'screen', 32: 'difference', 35: 'darken', 36: 'lighten', 52: 'exclusion' };
+
+function hasOnlyHardAlpha(rgba: Uint8Array): boolean {
+	for (let i = 3; i < rgba.length; i += 4) { if (rgba[i] !== 0 && rgba[i] !== 255) { return false; } }
+	return true;
+}
+
 function xcfBlendMode(mode: number): string {
-	const legacy: Record<number, string> = { 0: 'normal', 3: 'multiply', 4: 'screen', 5: 'overlay', 6: 'difference', 9: 'darken', 10: 'lighten' };
-	return legacy[mode] || `gimp-${mode}`;
+	// 61 is GimpLayerMode PASS_THROUGH, the default for new groups since GIMP 2.10.
+	const legacy: Record<number, string> = { 0: 'normal', 3: 'multiply', 4: 'screen', 5: 'overlay', 6: 'difference', 9: 'darken', 10: 'lighten', 61: PASS_THROUGH };
+	return legacy[mode] || XCF_LINEAR_MODES[mode] || `gimp-${mode}`;
 }
 
 type CompositeLayers = typeof compositeLayers;
@@ -1442,7 +1511,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		const blendMode = xcfBlendMode(mode);
 		const node: LayerNodeSummary = {
 			id: `xcf-layer-${index}`, name: name.value || `Layer ${index + 1}`,
-			kind: props.group ? 'group' : 'raster', support: props.group || blendMode !== `gimp-${mode}` ? 'native' : 'approximate',
+			kind: props.group ? 'group' : 'raster', support: props.group ? (blendMode === PASS_THROUGH && (props.opacity ?? 1) < 1 ? 'approximate' : 'native') : blendMode !== `gimp-${mode}` ? 'native' : 'approximate',
 			visible: props.visible !== false, opacity: props.opacity ?? 1, blendMode,
 			left: props.offsetX || 0, top: props.offsetY || 0, width: layerWidth, height: layerHeight,
 		};
@@ -1470,9 +1539,24 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 				writeXcfTileRgba(pixels, raw, tx, ty, tw, th, layerWidth, bpp, type, imageProps.colormap);
 			}
 		}
+		if (mode === 5 && !props.group) {
+			node.support = 'approximate';
+			warnings.push(`Layer “${node.name}” uses GIMP's legacy Overlay, which GIMP renders as soft light; it is approximated as Overlay`);
+		}
+		const linearMode = !props.group && XCF_LINEAR_MODES[mode] !== undefined;
+		if (linearMode && !(mode === 28 && (props.opacity ?? 1) >= 1 && (!pixels || hasOnlyHardAlpha(pixels)))) {
+			node.support = 'approximate';
+			warnings.push(`Layer “${node.name}” uses GIMP's linear-light ${blendMode} mode, composited here in perceptual sRGB`);
+		}
 		if (blendMode.startsWith('gimp-') && !props.group) { warnings.push(`Layer “${node.name}” blend mode ${mode} is approximated as normal`); }
-		else if (mode !== 0 && !props.group) { warnings.push(`Layer “${node.name}” uses ${blendMode}; the quick preview is flattened normally, while Layers View preserves the blend mode`); }
-		if (props.group) { warnings.push(`Group “${node.name}” is composited as an isolated editable surface after opening Layers View`); }
+		else if (mode !== 0 && !props.group && !linearMode) { warnings.push(`Layer “${node.name}” uses ${blendMode}; the quick preview is flattened normally, while Layers View preserves the blend mode`); }
+		if (props.group && (blendMode !== PASS_THROUGH || (props.opacity ?? 1) < 1)) { warnings.push(`Group “${node.name}” is composited as an isolated editable surface after opening Layers View`); }
+		// A group's own mode blends its isolated result like a layer's would:
+		// unknown modes fall back to normal and GIMP 2.10 modes run in linear light.
+		if (props.group && (blendMode.startsWith('gimp-') || mode === 5 || (XCF_LINEAR_MODES[mode] !== undefined && (mode !== 28 || (props.opacity ?? 1) < 1)))) {
+			node.support = 'approximate';
+			warnings.push(`Group “${node.name}” uses GIMP mode ${mode} (${blendMode}), approximated here`);
+		}
 		if (maskPointer) { warnings.push(`Layer mask on “${node.name}” is present but is not yet decoded by the XCF importer`); }
 		for (const effect of effects) if (!effect.adjustment) { warnings.push(`Layer effect “${effect.name}” (${effect.operation}) on “${node.name}” is not supported by the compositor`); }
 		if (!props.group && !pixels) { warnings.push(`Layer “${node.name}” has no decodable raster payload`); }
@@ -1539,6 +1623,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		opacity: asset.opacity,
 		visible: asset.visible,
 		blendMode: asset.blendMode,
+		sourceBlendMode: asset.blendMode,
 		kind: asset.kind,
 		adjustment: asset.adjustment,
 		parentId: asset.parentId,

@@ -19,6 +19,13 @@ import { takePushedSource } from './pushed-source.js';
 import { PerfTrace } from './perf-trace.js';
 import { externalCodecName } from './external-codec.js';
 
+/**
+ * Worker errors that are a verdict on the file rather than on the decoder: it
+ * stops before its data does, or the exr crate found it invalid (its
+ * unsupported features say "not supported" instead).
+ */
+const DAMAGED_FILE = /reference to missing bytes|failed to fill whole buffer|unexpected end of file|EXR[^:]*: invalid:/i;
+
 const DECODE_TIMEOUT_MS = 30000;
 /** How long a worker whose heap grew for a large input waits for another request. */
 const IDLE_RETIRE_MS = 5000;
@@ -611,6 +618,12 @@ export class DecodeWorkerClient {
 				PerfTrace.detail(`decode-${decoder}-worker-transfer+overhead`, workerDuration - (topLevelDecodeTime || measuredWorkerTime));
 			}
 			return response.result;
+		}
+		if (response && options.skipLocalWhenDamaged && typeof response.error === 'string' && DAMAGED_FILE.test(response.error)) {
+			// A short or corrupt file stays so for every decoder, and a
+			// fallback without bounds checks can hang the page instead of
+			// failing (parse-exr did on cut and on corrupted EXRs).
+			throw new Error(response.error);
 		}
 		if (response) {
 			console.warn(`[DecodeWorker] ${decoder} worker decode failed, decoding locally:`, response.error);

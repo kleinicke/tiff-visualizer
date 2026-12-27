@@ -314,6 +314,12 @@ impl ExrResult {
     pub fn all_tags_json(&self) -> String {
         self.inner.all_tags_json()
     }
+    /// The "Channels" selector in the plane-navigation `selectors` /
+    /// `selectedIndices` shape, plus the shown group's `channelGroup` label.
+    #[wasm_bindgen(getter)]
+    pub fn metadata_json(&self) -> String {
+        self.inner.metadata_json()
+    }
     pub fn take_data_as_f32(&mut self) -> Vec<f32> {
         self.inner.take_data_as_f32()
     }
@@ -906,6 +912,25 @@ pub fn decode_exr_planar_fast(data: &[u8]) -> Result<ExrResult, JsValue> {
         .map_err(js_error)
 }
 
+/// `decode_exr_planar_fast` (or, without `planar`, `decode_exr_fast`) showing
+/// channel group `group` of the result's "Channels" selector, or the group
+/// labelled `label` when the file has one ("" for none).
+#[wasm_bindgen]
+pub fn decode_exr_channels(
+    data: &[u8],
+    group: u32,
+    label: &str,
+    planar: bool,
+) -> Result<ExrResult, JsValue> {
+    prepare();
+    core::decode_exr_channels_fast(data, group, label, planar)
+        .map(|inner| ExrResult {
+            inner,
+            scratch: Vec::new(),
+        })
+        .map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn decode_exr_fast(data: &[u8]) -> Result<ExrResult, JsValue> {
     prepare();
@@ -980,6 +1005,11 @@ impl ExrZipPlanJs {
     pub fn all_tags_json(&self) -> String {
         self.inner.all_tags_json.clone()
     }
+    /// As `ExrResult.metadata_json`.
+    #[wasm_bindgen(getter)]
+    pub fn metadata_json(&self) -> String {
+        self.inner.metadata_json.clone()
+    }
     /// Move the compressed payload into JavaScript without retaining a second
     /// copy in the plan object.
     pub fn take_compressed(&mut self) -> Vec<u8> {
@@ -991,6 +1021,20 @@ impl ExrZipPlanJs {
 pub fn exr_zip_f32_plan(data: &[u8]) -> Result<Option<ExrZipPlanJs>, JsValue> {
     prepare();
     core::exr_zip_f32_plan(data)
+        .map(|plan| plan.map(|inner| ExrZipPlanJs { inner }))
+        .map_err(js_error)
+}
+
+/// `exr_zip_f32_plan` for channel group `group` (as `decode_exr_channels`
+/// numbers them).
+#[wasm_bindgen]
+pub fn exr_zip_f32_plan_channels(
+    data: &[u8],
+    group: u32,
+    label: &str,
+) -> Result<Option<ExrZipPlanJs>, JsValue> {
+    prepare();
+    core::exr_zip_f32_plan_channels(data, group, label)
         .map(|plan| plan.map(|inner| ExrZipPlanJs { inner }))
         .map_err(js_error)
 }
@@ -1447,6 +1491,15 @@ pub fn decode_jpeg2000_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 pub fn decode_fits_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
     prepare();
     core::decode_fits_fast(data)
+        .map(Into::into)
+        .map_err(js_error)
+}
+
+/// A FITS cube's plane: `{"indices":{"Axis 3":k,...}}`.
+#[wasm_bindgen]
+pub fn decode_fits_plane(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
+    prepare();
+    core::decode_fits_plane_fast(data, options_json)
         .map(Into::into)
         .map_err(js_error)
 }

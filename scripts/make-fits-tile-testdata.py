@@ -19,6 +19,11 @@ can be compared sample for sample:
 - synthetic-mask-plio.fits.fz: an integer mask with runs, single pixels and
   values above 4095 under PLIO_1; expected values in
   synthetic-mask-plio.expected.txt.
+- synthetic-cube-rice.fits.fz: synthetic-cube.fits (a 24 x 20 x 5 int16
+  cube) under RICE_1 in 16 x 10 x 2 tiles, so planes share tiles.
+- synthetic-cube-dither.fits.fz: a 16 x 12 x 4 float32 cube quantized with
+  SUBTRACTIVE_DITHER_1 in tiles three planes deep; astropy's decode is
+  synthetic-cube-dither-decompressed.fits.
 """
 import warnings
 from pathlib import Path
@@ -81,6 +86,22 @@ def main():
     mask[0, 0] = 1
     mask[20, 44] = 4096
     write_expected("synthetic-mask-plio", compressed(mask, compression_type="PLIO_1"))
+    write_cubes()
+
+
+def write_cubes():
+    rng = np.random.default_rng(7)
+    planes = np.arange(5)[:, None, None] * 5000
+    cube = (rng.integers(0, 3000, size=(5, 20, 24)) + planes).astype(np.int16)
+    fits.PrimaryHDU(cube).writeto(OUT / "synthetic-cube.fits", overwrite=True)
+    compressed(cube, compression_type="RICE_1", tile_shape=(2, 10, 16)).writeto(
+        OUT / "synthetic-cube-rice.fits.fz", overwrite=True)
+    floats = rng.normal(100, 10, size=(4, 12, 16)).astype(np.float32)
+    path = OUT / "synthetic-cube-dither.fits.fz"
+    compressed(floats, compression_type="RICE_1", tile_shape=(3, 12, 16), quantize_level=8,
+               quantize_method=1, dither_seed=3).writeto(path, overwrite=True)
+    decoded = fits.getdata(path, 1).astype(np.float32)
+    fits.PrimaryHDU(decoded).writeto(OUT / "synthetic-cube-dither-decompressed.fits", overwrite=True)
 
 
 def write_expected(name, hdus):

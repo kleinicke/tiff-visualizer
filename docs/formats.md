@@ -19,7 +19,7 @@
 | PFM | No | No | No | Yes | Portable Float Map |
 | PPM / PGM / PBM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha |
 | SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`) | Yes | Yes | No | No | Uncompressed and RLE; grayscale, grayscale-alpha, RGB and RGBA. Obsolete colormap modes are unsupported. |
-| PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGBA |
+| PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
 | JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit |
 | Lossless JPEG (`.jpg`, greyscale) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit); arithmetic-coded, hierarchical and 12-bit lossy JPEG report an error instead of a blank image |
 | JPEG XL (`.jxl`) | Yes | Yes | No | Yes | Decoded in Rust; 8/16-bit and float, greyscale or RGB(A) |
@@ -190,9 +190,27 @@ outside specialist medical data.
 
 Half and full float, grayscale, RGB and RGBA, scanline or tiled, with any of
 the classic compressions (none, RLE, ZIP, ZIPS, PIZ, PXR24, B44, B44A, DWAA,
-DWAB). Layered files show their RGB(A) group; a file with only an alpha channel
-or with custom channel names (render AOVs) shows its first channel as
-grayscale. The HTJ2K and ZSTD compressions added in OpenEXR 3.4 are reported by
+DWAB). A file opens on its RGB(A) group; a file with only an alpha channel
+or with custom channel names (render AOVs) opens on its first channel as
+grayscale. When a file holds more than that, a **Channels** selector in the
+navigation overlay lists everything else: the `Z` of an RGBA+Z render, each
+layer of a Blender multilayer file (`ViewLayer.Depth.Z`, `ViewLayer.Normal.XYZ`
+as colour, and so on), and each named AOV on its own. A layer with R, G and B
+channels, or with three one-letter components such as X/Y/Z, is shown as one
+colour image; any other channel is shown alone as grayscale. The shortcut shown
+beside the selector steps through the list. A multi-part file lists every
+part's channels the same way, named by part (`beauty.RGBA`, `depth.Z`), and
+decodes only the part being shown; deep parts are skipped. A picked layer
+carries over by name: the next file you open (the next frame of a render, say)
+opens on the same layer when it has one, and on its default view otherwise.
+Picking the default view again stops carrying a layer over.
+Luminance/chroma files (`Y` with `RY` and `BY` at half resolution, as
+OpenEXR's `RgbaOutputFile` writes them with `WRITE_YC`/`WRITE_YCA`) open as
+colour, converted exactly as OpenEXR's own RGBA reader converts them, with the
+luminance alone as a second choice; this works with every compression above,
+and matches OpenEXR bit for bit except for the lossy DWA methods, which can
+differ in the last bit of a half. Any other channel stored at a coarser
+sampling is shown with each sample covering the pixels it stands for. The HTJ2K and ZSTD compressions added in OpenEXR 3.4 are reported by
 name but cannot be decoded yet. EXR stores rows bottom-up, so the
 viewer flips the Y axis on load; the pixel coordinates you see are ordinary
 top-left-origin image coordinates.
@@ -259,7 +277,9 @@ holds, let you pick one, then treat it as an image with extra dimensions.
 - **FITS** — numeric HDUs from astronomy pipelines, including tile-compressed
   images (`.fits.fz` from fpack/CFITSIO) with RICE, GZIP, HCOMPRESS (lossless
   or scaled, with or without smoothing), PLIO or no compression and dithered
-  or plain float quantization.
+  or plain float quantization. Data cubes (NAXIS3 and beyond, such as
+  spectral or time axes), tile-compressed ones too, step through their planes
+  with the plane control.
 - **DICOM** — series, slices, frames, echoes and time points. Use
   **Open Folder as DICOM Dataset** for extensionless studies; the viewer reads
   headers rather than filenames, groups by series, drops duplicate SOP
@@ -335,6 +355,18 @@ being crushed to 8. JPEG, WebP, AVIF, BMP, ICO and TGA are decoded as 8-bit
 image data. These formats are worth opening here mainly when you want pixel
 inspection, the histogram, measurement, or comparison against a scientific
 image.
+
+The browser hands 8-bit PNG and JPEG pixels over as RGBA. Pixel values from the
+Python, REST and MCP session (and `inspect`'s channel count) still follow what
+the file stores: one value for a grey PNG, grey and alpha when a `tRNS` key
+makes it transparent, RGB for JPEG and opaque RGB or palette PNG. Targa
+reports grey, grey and alpha, RGB or RGBA from its header. WebP, AVIF, BMP and
+ICO report RGB, or RGBA when any pixel is transparent; the browser does not say
+whether they were grey. A 16-bit PNG `tRNS` key is not applied; such pixels
+report their stored RGB. The alpha byte of a 32-bit BMP without a bitfield
+header is reserved by the format, and the browser shows those images opaque. JPEG, PNG and
+WebP are shown in the orientation their Exif data asks for (the browser turns
+JPEG and PNG; the viewer turns WebP, which the browser leaves as stored).
 
 ### How the decoder is packaged
 
