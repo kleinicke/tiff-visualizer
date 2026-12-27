@@ -84,6 +84,8 @@ pub(crate) mod nd2;
 pub(crate) mod netcdf;
 #[cfg(feature = "netpbm")]
 pub(crate) mod netpbm;
+#[cfg(any(feature = "fits", feature = "npy"))]
+pub(crate) mod gzip;
 #[cfg(feature = "npy")]
 pub(crate) mod nifti;
 #[cfg(feature = "npy")]

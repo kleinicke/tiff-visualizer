@@ -136,28 +136,8 @@ pub struct NiftiDataset {
 }
 impl NiftiDataset {
     pub fn new(mut source: Vec<u8>) -> Result<Self, DecodeError> {
-        if source.starts_with(&[0x1f, 0x8b]) {
-            // Bound decompression before allocating an attacker-controlled volume.
-            const LIMIT: u64 = 1024 * 1024 * 1024;
-            let mut out = Vec::new();
-            // ISIZE is only a hint. Bound both the absolute reservation and
-            // amplification, and leave room for read_to_end to probe EOF.
-            // GzDecoder still verifies the actual length and CRC.
-            if source.len() >= 18 {
-                let tail = &source[source.len() - 4..];
-                let hint = u32::from_le_bytes(tail.try_into().unwrap()) as usize;
-                if hint <= (256 << 20) && hint <= source.len().saturating_mul(256) {
-                    let _ = out.try_reserve_exact(hint + 32);
-                }
-            }
-            flate2::read::GzDecoder::new(source.as_slice())
-                .take(LIMIT + 1)
-                .read_to_end(&mut out)
-                .map_err(|_| err("Invalid NIfTI gzip stream"))?;
-            if out.len() as u64 > LIMIT {
-                return Err(err("NIfTI volume exceeds 1 GiB decompression limit"));
-            }
-            source = out;
+        if super::gzip::is_gzip(&source) {
+            source = super::gzip::gunzip(&source)?;
         }
         let size = source.len();
         Self::parse(source, size)

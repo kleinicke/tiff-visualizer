@@ -91,7 +91,8 @@ import type { LayerExportFormat } from './modules/layer-document-writers.js';
 import { LayeredPreviewProcessor } from './modules/layered-preview-processor.js';
 import { offerPrefetch, offerPushedSource, setPushedSourceChannel, startPrefetch } from './modules/pushed-source.js';
 import type { LayeredDocumentFormat } from './modules/layered-document.js';
-import { isTiffPath, layeredFormatOf, POINT_CLOUD_FORMATS, resolveFormat, undecodableImageMessage } from './modules/format-registry.js';
+import { isTiffPath, layeredFormatOf, opensUnwrapped, POINT_CLOUD_FORMATS, resolveFormat, undecodableImageMessage, unwrappedPath } from './modules/format-registry.js';
+import type { GzipSources } from './modules/gzip-source.js';
 import { describeLoadError, emptyFileMessage } from './modules/load-error-message.js';
 import { PyramidScene } from './modules/pyramid-scene.js';
 import { TwoToneDownscale } from './modules/two-tone-downscale.js';
@@ -263,6 +264,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	// need it; eagerly compiling the full WASM module made native JPEG/PNG/WebP
 	// loads compete with a decoder they never use.
 	const decodeWorkerClient = new DecodeWorkerClient();
+	let gzipSources: Promise<GzipSources> | undefined;
+	const unpackedSources = () => gzipSources ??= import('./modules/gzip-source.js').then(({ GzipSources }) => new GzipSources(decodeWorkerClient));
 	const pngDecodeWorkerClient = new DecodeWorkerClient('pngDecodeWorker.bundle.js');
 	const layeredDecodeWorkerClient = new DecodeWorkerClient('layeredDecodeWorker.bundle.js', false);
 	const fastRawWorkerClient = new FastRawWorkerClient(decodeWorkerClient);
@@ -1501,6 +1504,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const parsed = new URL(resourceUri);
 			const hintedTiff = resolveFormat('', formatHint)?.kind === 'tiff';
 			return /^(?:http|https):$/.test(parsed.protocol)
+				&& !opensUnwrapped(parsed.pathname)
 				&& (hintedTiff || isTiffExtension(parsed.pathname.toLowerCase()))
 				? resourceUri : undefined;
 		} catch { return undefined; }
@@ -3060,11 +3064,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	async function decodeLayer(src: string, resourceUri: string): Promise<LayerInput | null> {
 		const name = layerBaseName(resourceUri || src);
 		const format = resolveFormat(resourceUri || src);
+		let unpacked = '';
 		const noop = { postMessage() {}, setState() {}, getState: (): undefined => undefined };
 		try {
 			if (!format) return decodeViaImage(src, name, resourceUri);
+			if (opensUnwrapped(resourceUri)) {
+				unpacked = await (await unpackedSources()).unpack(src);
+				src = unpacked;
+			}
 			await ensureProcessorFamily(format.kind, src);
 			if (format.kind === 'npy') {
+				unpacked = ''; // A volume may be read again for another slice.
 				const image = await volumeLayers.load(src, resourceUri, planeNavProcessor?.metadata);
 				return imageLayer(image, name, resourceUri) || decodeViaImage(src, name, resourceUri);
 			}
@@ -3086,6 +3096,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} catch (error) {
 			console.error('Failed to decode layer', resourceUri, error);
 			return null;
+		} finally {
+			if (unpacked) { URL.revokeObjectURL(unpacked); }
 		}
 	}
 
@@ -7893,7 +7905,18 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 		if (gen !== navigation.generation) { return; }
 		PerfTrace.mark(shouldYieldForLoadingUi ? 'paint-yield' : 'load-start');
-		const lower = resourceUri.toLowerCase();
+		if (opensUnwrapped(resourceUri)) {
+			try {
+				uri = await (await unpackedSources()).forImage(uri, resourceUri, navigation.signal);
+			} catch (error) {
+				if (gen === navigation.generation) { onImageError(`Failed to unpack the file: ${error instanceof Error ? error.message : String(error)}`); }
+				return;
+			}
+			if (gen !== navigation.generation) { return; }
+			// Pages, channels and levels are read from the file inside too.
+			settingsManager.settings.src = uri;
+		}
+		const lower = unwrappedPath(resourceUri).toLowerCase();
 		const format = resolveFormat(resourceUri, formatHint);
 		const layeredFormat = (format?.kind === 'layered' ? format.layeredFormat : null)
 			|| layeredFormatForPath(lower);
