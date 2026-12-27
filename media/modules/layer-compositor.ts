@@ -129,6 +129,24 @@ export const BLEND_MODES: { id: string; label: string; arithmetic: boolean; mask
 	{ id: 'lighten', label: 'Lighten', arithmetic: false },
 	{ id: 'difference', label: 'Difference', arithmetic: false },
 	{ id: 'exclusion', label: 'Exclusion', arithmetic: false },
+	{ id: 'color burn', label: 'Color Burn', arithmetic: false },
+	{ id: 'linear burn', label: 'Linear Burn', arithmetic: false },
+	{ id: 'darker color', label: 'Darker Color', arithmetic: false },
+	{ id: 'color dodge', label: 'Color Dodge', arithmetic: false },
+	{ id: 'linear dodge', label: 'Linear Dodge', arithmetic: false },
+	{ id: 'lighter color', label: 'Lighter Color', arithmetic: false },
+	{ id: 'soft light', label: 'Soft Light', arithmetic: false },
+	{ id: 'hard light', label: 'Hard Light', arithmetic: false },
+	{ id: 'vivid light', label: 'Vivid Light', arithmetic: false },
+	{ id: 'linear light', label: 'Linear Light', arithmetic: false },
+	{ id: 'pin light', label: 'Pin Light', arithmetic: false },
+	{ id: 'hard mix', label: 'Hard Mix', arithmetic: false },
+	{ id: 'photoshop-subtract', label: 'Subtract (Photoshop)', arithmetic: false },
+	{ id: 'photoshop-divide', label: 'Divide (Photoshop)', arithmetic: false },
+	{ id: 'hue', label: 'Hue', arithmetic: false },
+	{ id: 'saturation', label: 'Saturation', arithmetic: false },
+	{ id: 'color', label: 'Color', arithmetic: false },
+	{ id: 'luminosity', label: 'Luminosity', arithmetic: false },
 	{ id: 'add', label: 'Add', arithmetic: true },
 	{ id: 'subtract', label: 'Subtract', arithmetic: true },
 	{ id: 'raw-difference', label: 'Difference (raw)', arithmetic: true },
@@ -142,19 +160,23 @@ export const BLEND_MODES: { id: string; label: string; arithmetic: boolean; mask
 
 const BLEND_MODE_IDS = new Set(BLEND_MODES.map(m => m.id));
 const ARITHMETIC_MODES = new Set(BLEND_MODES.filter(m => m.arithmetic).map(m => m.id));
-const DOCUMENT_MODES = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion']);
+/**
+ * The document modes, as Photoshop names them, with the numbers the Rust,
+ * WebGL2 and WebGPU compositors know them by (8 to 16 are the raw arithmetic
+ * and mask modes). Photoshop's Subtract and Divide have ids of their own
+ * because the raw modes had the plain names first.
+ */
+export const DOCUMENT_MODE_NUMBERS = new Map<string, number>([
+	['normal', 0], ['multiply', 1], ['screen', 2], ['overlay', 3], ['darken', 4], ['lighten', 5], ['difference', 6], ['exclusion', 7],
+	['color burn', 17], ['linear burn', 18], ['darker color', 19], ['color dodge', 20], ['linear dodge', 21], ['lighter color', 22],
+	['soft light', 23], ['hard light', 24], ['vivid light', 25], ['linear light', 26], ['pin light', 27], ['hard mix', 28],
+	['photoshop-subtract', 29], ['photoshop-divide', 30], ['hue', 31], ['saturation', 32], ['color', 33], ['luminosity', 34],
+]);
+/** Modes that choose or mix whole colors, not channels. */
+const WHOLE_COLOR_MODES = new Set(['darker color', 'lighter color', 'hue', 'saturation', 'color', 'luminosity']);
 
 /** Whether every compositor draws this document mode as it is meant. */
-export function isDocumentBlendMode(mode: string): boolean { return DOCUMENT_MODES.has(mode); }
-
-/**
- * The mode an imported layer is drawn with: document modes only, since a PSD
- * "subtract" or "divide" is Photoshop's blend and not the viewer's raw
- * arithmetic mode of the same id. The original stays in `sourceBlendMode`.
- */
-export function importedBlendMode(mode: string | undefined): string {
-	return mode && DOCUMENT_MODES.has(mode) ? mode : 'normal';
-}
+export function isDocumentBlendMode(mode: string): boolean { return DOCUMENT_MODE_NUMBERS.has(mode); }
 
 /** Mask condition operators shown in the UI. */
 export const MASK_CONDITIONS = [
@@ -227,9 +249,62 @@ export function blendDocumentValue(below: number, src: number, mode: string, typ
 		case 'lighten': return Math.max(below, src);
 		case 'difference': return Math.abs(below - src);
 		case 'exclusion': return below + src - 2 * below * src / max;
-		case 'normal':
-		default: return src;
+		case 'normal': return src;
+		default: return blendUnitValue(below / max, src / max, mode) * max;
 	}
+}
+
+/**
+ * The modes that brighten and darken by dividing or by halves, on the unit
+ * range. They follow Photoshop, also where its rounding decides:
+ * `blend_document_unit` in document.rs is the same, term for term.
+ */
+function blendUnitValue(b: number, s: number, mode: string): number {
+	switch (mode) {
+		case 'color burn': return b >= 1 ? 1 : s <= 0 ? 0 : 1 - Math.min(1, (1 - b) / s);
+		case 'linear burn': return Math.max(0, b + s - 1);
+		case 'color dodge': return b <= 0 ? 0 : s >= 1 ? 1 : Math.min(1, b / (1 - s));
+		case 'linear dodge': return Math.min(1, b + s);
+		case 'soft light': {
+			if (s <= 0.5) { return b - (1 - 2 * s) * b * (1 - b); }
+			const lifted = b <= 0.25 ? ((16 * b - 12) * b + 4) * b : Math.sqrt(b);
+			return b + (2 * s - 1) * (lifted - b);
+		}
+		case 'hard light': return s <= 0.5 ? 2 * b * s : 1 - 2 * (1 - b) * (1 - s);
+		// Unlike Color Burn and Color Dodge, black and white of the layer win here.
+		case 'vivid light': return s <= 0 ? 0 : s >= 1 ? 1
+			: s <= 0.5 ? 1 - Math.min(1, (1 - b) / (2 * s)) : Math.min(1, b / (2 * (1 - s)));
+		case 'linear light': return Math.max(0, Math.min(1, b + 2 * s - 1));
+		case 'pin light': return s <= 0.5 ? Math.min(b, 2 * s) : Math.max(b, 2 * s - 1);
+		// A sum of exactly one is white only over the lighter half.
+		case 'hard mix': return b + s > 1 + 1e-5 || b + s >= 1 - 1e-5 && b > 0.5 ? 1 : 0;
+		case 'photoshop-subtract': return Math.max(0, b - s);
+		case 'photoshop-divide': return s <= 0 ? (b <= 0 ? 0 : 1) : Math.min(1, b / s);
+		default: return s;
+	}
+}
+
+type Color = [number, number, number];
+
+/** A color with its spread of channels set, darkest channel at zero. */
+function withSaturation(color: Color, saturation: number): Color {
+	const low = Math.min(color[0], color[1], color[2]), high = Math.max(color[0], color[1], color[2]);
+	const scale = high > low ? saturation / (high - low) : 0;
+	return [(color[0] - low) * scale, (color[1] - low) * scale, (color[2] - low) * scale];
+}
+
+function saturationOf(color: Color): number { return Math.max(color[0], color[1], color[2]) - Math.min(color[0], color[1], color[2]); }
+
+/** `blend_document_color` in document.rs, term for term; values in the type range. */
+export function blendDocumentColor(below: Color, src: Color, mode: string, typeMax = 1): Color {
+	const max = Number.isFinite(typeMax) && typeMax > 0 ? typeMax : 1;
+	if (mode === 'darker color') { return documentLuminosity(src) < documentLuminosity(below) ? src : below; }
+	if (mode === 'lighter color') { return documentLuminosity(src) > documentLuminosity(below) ? src : below; }
+	const b: Color = [below[0] / max, below[1] / max, below[2] / max], s: Color = [src[0] / max, src[1] / max, src[2] / max];
+	const result = mode === 'hue' ? withLuminosity(withSaturation(s, saturationOf(b)), documentLuminosity(b))
+		: mode === 'saturation' ? withLuminosity(withSaturation(b, saturationOf(s)), documentLuminosity(b))
+			: mode === 'color' ? withLuminosity(s, documentLuminosity(b)) : withLuminosity(b, documentLuminosity(s));
+	return [result[0] * max, result[1] * max, result[2] * max];
 }
 
 /**
@@ -255,10 +330,24 @@ function compositeDocumentChannel(below: number, src: number, mode: string, sour
 	if (destinationAlpha <= 0) { return src; }
 	if (mode === 'normal') { return compositeNormalChannel(below, src, sourceAlpha, destinationAlpha, outputAlpha); }
 	if (!Number.isFinite(below) || !Number.isFinite(src)) { return NaN; }
-	const blended = blendDocumentValue(below, src, mode, typeMax);
+	return compositeBlended(below, src, blendDocumentValue(below, src, mode, typeMax), sourceAlpha, destinationAlpha, outputAlpha);
+}
+
+function compositeBlended(below: number, src: number, blended: number, sourceAlpha: number, destinationAlpha: number, outputAlpha: number): number {
 	return ((1 - sourceAlpha) * destinationAlpha * below
 		+ (1 - destinationAlpha) * sourceAlpha * src
 		+ destinationAlpha * sourceAlpha * blended) / outputAlpha;
+}
+
+/** `compositeDocumentChannel` for one of `WHOLE_COLOR_MODES`; one invalid channel leaves no color to compare. */
+function compositeWholeColor(data: Float32Array, at: number, src: Color, channels: number, mode: string, sourceAlpha: number, destinationAlpha: number, outputAlpha: number, typeMax: number): void {
+	const single = channels < 3;
+	const below: Color = [data[at], data[at + (single ? 0 : 1)], data[at + (single ? 0 : 2)]];
+	const valid = below.every(Number.isFinite) && src.every(Number.isFinite);
+	const blended = valid ? blendDocumentColor(below, src, mode, typeMax) : src;
+	for (let channel = 0; channel < (single ? 1 : 3); channel++) {
+		data[at + channel] = valid ? compositeBlended(below[channel], src[channel], blended[channel], sourceAlpha, destinationAlpha, outputAlpha) : NaN;
+	}
 }
 
 /** Store an invalid, visibly covered pixel. Returns one when coverage is new. */
@@ -484,7 +573,7 @@ function compositeNormalLayerFast(layer: Layer, data: Float32Array, covered: Flo
 
 /** Fast path for full-document RGBA creative layers using common blend modes. */
 function compositeDocumentLayerFast(layer: Layer, data: Float32Array, covered: Float32Array, mode: string, opacity: number, coveredCount: number, outputTypeMax: number): number {
-	const source = layer.data!, maximum = layer.typeMax || outputTypeMax, valueScale = outputTypeMax / maximum;
+	const source = layer.data!, maximum = layer.typeMax || outputTypeMax, valueScale = outputTypeMax / maximum, wholeColor = WHOLE_COLOR_MODES.has(mode);
 	for (let pixel = 0, offset = 0; pixel < covered.length; pixel++, offset += 4) {
 		const sourceAlpha = Math.max(0, Math.min(1, Number(source[offset + 3]) / maximum * opacity));
 		if (!Number.isFinite(sourceAlpha)) {
@@ -497,6 +586,9 @@ function compositeDocumentLayerFast(layer: Layer, data: Float32Array, covered: F
 		if (destinationAlpha <= 0) {
 			data[offset] = source[offset] * valueScale; data[offset + 1] = source[offset + 1] * valueScale; data[offset + 2] = source[offset + 2] * valueScale;
 			coveredCount++;
+		} else if (wholeColor) {
+			compositeWholeColor(data, offset, [Number(source[offset]) * valueScale, Number(source[offset + 1]) * valueScale, Number(source[offset + 2]) * valueScale],
+				4, mode, sourceAlpha, destinationAlpha, outputAlpha, outputTypeMax);
 		} else {
 			for (let channel = 0; channel < 3; channel++) {
 				const foreground = Number(source[offset + channel]) * valueScale, background = data[offset + channel];
@@ -944,7 +1036,6 @@ export function setExactRgbaCompositor(implementation: ExactRgbaCompositeClass |
 }
 
 /** `blend.rs` mode numbers of the document modes. */
-const EXACT_DOCUMENT_MODES = ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion'];
 
 /**
  * `compositePrepared`'s steps for `ExactRgbaComposite`, or null when a layer
@@ -987,8 +1078,8 @@ function planExactRgba(visibleLayers: Layer[], canvasWidth: number, canvasHeight
 			steps.push(bytes
 				? target => target.add_normal_u8(data, width, height, offsetX, offsetY, opacity, valueScale, alphaDivisor)
 				: target => target.add_normal_f32(data as Float32Array, width, height, offsetX, offsetY, opacity, valueScale, alphaDivisor));
-		} else if (DOCUMENT_MODES.has(mode) && offsetX === 0 && offsetY === 0 && width === canvasWidth && height === canvasHeight) {
-			const maximum = layer.typeMax || outputTypeMax, valueScale = outputTypeMax / maximum, modeId = EXACT_DOCUMENT_MODES.indexOf(mode);
+		} else if (DOCUMENT_MODE_NUMBERS.has(mode) && offsetX === 0 && offsetY === 0 && width === canvasWidth && height === canvasHeight) {
+			const maximum = layer.typeMax || outputTypeMax, valueScale = outputTypeMax / maximum, modeId = DOCUMENT_MODE_NUMBERS.get(mode)!;
 			steps.push(bytes
 				? target => target.add_document_u8(data, modeId, opacity, maximum, valueScale)
 				: target => target.add_document_f32(data as Float32Array, modeId, opacity, maximum, valueScale));
@@ -1056,8 +1147,8 @@ function compositePrepared(layers: Layer[], canvasWidth: number, canvasHeight: n
 		const opacity = Math.max(0, Math.min(1, layer.opacity ?? 1));
 		const mode = BLEND_MODE_IDS.has(layer.blendMode ?? 'normal') ? (layer.blendMode ?? 'normal') : 'normal';
 		const arithmetic = ARITHMETIC_MODES.has(mode);
-		const documentBlend = DOCUMENT_MODES.has(mode);
-		const isMask = mode === 'mask';
+		const documentBlend = DOCUMENT_MODE_NUMBERS.has(mode);
+		const isMask = mode === 'mask', wholeColor = WHOLE_COLOR_MODES.has(mode);
 		const xStart = Math.max(0, offsetX), yStart = Math.max(0, offsetY);
 		const xEnd = Math.min(canvasWidth, offsetX + layer.width), yEnd = Math.min(canvasHeight, offsetY + layer.height);
 		const clipSurface = layer.clipped ? clippingBase : null;
@@ -1131,7 +1222,10 @@ function compositePrepared(layers: Layer[], canvasWidth: number, canvasHeight: n
 					const destinationAlpha = covered[pixel];
 					const outputAlpha = sourceAlpha + destinationAlpha * (1 - sourceAlpha);
 					const colorChannels = outChannels === 4 ? 3 : outChannels;
-					for (let c = 0; c < colorChannels; c++) {
+					if (wholeColor && destinationAlpha > 0) {
+						const second = colorChannels < 3 ? 0 : 1;
+						compositeWholeColor(data, di, [src[0], src[second], src[2 * second]], outChannels, mode, sourceAlpha, destinationAlpha, outputAlpha, outputTypeMax);
+					} else for (let c = 0; c < colorChannels; c++) {
 						const s = src[c], below = data[di + c];
 						data[di + c] = compositeDocumentChannel(
 							below, s, mode, sourceAlpha, destinationAlpha, outputAlpha, outputTypeMax);

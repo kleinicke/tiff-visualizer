@@ -1,6 +1,6 @@
 "use strict";
 
-import { composite, compositeRegion, type CompositeResult, type Layer, type LayerAdjustment } from './modules/layer-compositor.js';
+import { composite, compositeRegion, DOCUMENT_MODE_NUMBERS, type CompositeResult, type Layer, type LayerAdjustment } from './modules/layer-compositor.js';
 import { adjustmentTables, adjustmentTableSize, directAdjustment, packHueAdjustment, prepareHueAdjustment } from './modules/layer-adjustment-math.js';
 import initTiffWasm, { RgbaLayerCompositor } from './wasm/tiff-wasm.js';
 
@@ -22,8 +22,7 @@ const rustMaskFloatCache = new WeakMap<object, Float32Array>();
 let rustCompositorReady = false;
 
 const RUST_BLEND_MODES = new Map<string, number>([
-	['normal', 0], ['multiply', 1], ['screen', 2], ['overlay', 3],
-	['darken', 4], ['lighten', 5], ['difference', 6], ['exclusion', 7],
+	...DOCUMENT_MODE_NUMBERS,
 	['add', 8], ['subtract', 9], ['raw-difference', 10], ['raw-multiply', 11],
 	['divide', 12], ['min', 13], ['max', 14], ['average', 15], ['mask', 16],
 ]);
