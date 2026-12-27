@@ -1143,6 +1143,10 @@ export function registerImagePreviewCommands(
 		return previewManager.getPreviewFor(uri);
 	}
 
+	const cleanDownloads = (keep?: vscode.Uri) => pruneDownloads(context, keep).catch(error => {
+		getOutputChannel().appendLine(`[URL] Old downloads were not deleted (${String(error)})`);
+	});
+
 	/**
 	 * Open an image straight from an https:// link.
 	 *
@@ -1234,7 +1238,7 @@ export function registerImagePreviewCommands(
 				// workspace: nothing appears in their source tree, and the folder
 				// is the one place to look when clearing them out.
 				const uri = await storeDownload(context, parsed.toString(), detected ? filenameForDetectedFormat(name, detected) : name, bytes);
-				void pruneDownloads(context, uri);
+				void cleanDownloads(uri);
 				return uri;
 			});
 
@@ -1250,7 +1254,7 @@ export function registerImagePreviewCommands(
 		}
 	}));
 
-	void pruneDownloads(context);
+	void cleanDownloads();
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.clearDownloadedImages', async () => {
 		logCommand('clearDownloadedImages', 'start');
 		logCommand('clearDownloadedImages', 'success', await clearDownloads(context));
