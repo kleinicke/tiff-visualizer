@@ -76,7 +76,11 @@ pub(super) fn undo(
 
 /// Everything `reader` yields, which may not exceed `limit` bytes by much: a
 /// chunk's size is known, so more is damage.
-fn read_limited(filter: &str, reader: impl Read, limit: usize) -> Result<Vec<u8>, DecodeError> {
+pub(super) fn read_limited(
+    filter: &str,
+    reader: impl Read,
+    limit: usize,
+) -> Result<Vec<u8>, DecodeError> {
     let mut out = Vec::new();
     reader
         .take((limit + SLACK) as u64)
@@ -85,18 +89,18 @@ fn read_limited(filter: &str, reader: impl Read, limit: usize) -> Result<Vec<u8>
     Ok(out)
 }
 
-fn inflate(input: &[u8], limit: usize) -> Result<Vec<u8>, DecodeError> {
+pub(super) fn inflate(input: &[u8], limit: usize) -> Result<Vec<u8>, DecodeError> {
     read_limited("deflate", flate2::read::ZlibDecoder::new(input), limit)
 }
 
-fn unzstd(input: &[u8], limit: usize) -> Result<Vec<u8>, DecodeError> {
+pub(super) fn unzstd(input: &[u8], limit: usize) -> Result<Vec<u8>, DecodeError> {
     let decoder =
         ruzstd::decoding::StreamingDecoder::new(input).map_err(|e| fail("Zstandard", e))?;
     read_limited("Zstandard", decoder, limit)
 }
 
 /// Bytes stored by significance back to whole elements.
-fn unshuffle(input: &[u8], size: usize) -> Vec<u8> {
+pub(super) fn unshuffle(input: &[u8], size: usize) -> Vec<u8> {
     let count = input.len().checked_div(size).unwrap_or(0);
     if size < 2 || count < 2 {
         return input.to_vec();
@@ -223,7 +227,7 @@ fn bitshuffle(
     Ok(out)
 }
 
-fn blosc(input: &[u8], limit: usize) -> Result<Vec<u8>, DecodeError> {
+pub(super) fn blosc(input: &[u8], limit: usize) -> Result<Vec<u8>, DecodeError> {
     const NAME: &str = "Blosc";
     let header = piece(input, 0, 16, NAME)?;
     let (flags, size) = (header[2], usize::from(header[3]).max(1));

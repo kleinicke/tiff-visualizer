@@ -1,4 +1,6 @@
 import { expandGlobPatternAsync as expandFilePattern, hasGlob, pathModuleFor, pathToUri, readDirPath, resolveWildcardDirsAsync, segmentToRegex, statPath } from '../util/globPaths';
+import { findZarrFolders } from '../../media/modules/zarr-folder';
+import { zarrFolder } from './zarrFolder';
 import { openSelectedDepth } from './pointCloud';
 import type { AutomationArguments, AutomationOperation } from '../../shared/viewer-protocol';
 import { COLORMAPS, DISPLAY_COLORMAPS } from '../../media/modules/colormap-choices';
@@ -1241,6 +1243,37 @@ export function registerImagePreviewCommands(
 		if (!target) { logCommand('openRawFile', 'success', 'cancelled'); return; }
 		const preview = await openPreviewForResource(target, 'raw');
 		logCommand('openRawFile', preview ? 'success' : 'error', preview ? undefined : 'the viewer did not open');
+	}));
+
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.openZarrFolder', async (resource?: vscode.Uri) => {
+		logCommand('openZarrFolder', 'start');
+		let folder = resource;
+		if (folder) {
+			try {
+				// One of its metadata files stands for the folder.
+				if (((await vscode.workspace.fs.stat(folder)).type & vscode.FileType.Directory) === 0) { folder = Utils.dirname(folder); }
+			} catch { folder = undefined; }
+		}
+		folder ??= (await vscode.window.showOpenDialog({
+			canSelectFiles: false,
+			canSelectFolders: true,
+			canSelectMany: false,
+			openLabel: 'Open as Zarr Dataset',
+			title: 'Select a Zarr or OME-Zarr folder',
+		}))?.[0];
+		if (!folder) { logCommand('openZarrFolder', 'success', 'cancelled'); return; }
+		try {
+			const found = await findZarrFolders(zarrFolder(folder));
+			if (!found.length) { throw new Error('the folder holds no Zarr metadata (zarr.json, .zgroup or .zarray).'); }
+			const name = found.length === 1 ? found[0] : await vscode.window.showQuickPick(found, { placeHolder: 'Zarr dataset to open' });
+			if (name === undefined) { logCommand('openZarrFolder', 'success', 'cancelled'); return; }
+			const target = name ? vscode.Uri.joinPath(folder, name) : folder;
+			if (!await openPreviewForResource(target, 'zarr')) { throw new Error('the viewer did not open.'); }
+			logCommand('openZarrFolder', 'success');
+		} catch (error) {
+			vscode.window.showErrorMessage(`Could not open the Zarr dataset: ${error instanceof Error ? error.message : String(error)}`);
+			logCommand('openZarrFolder', 'error', String(error));
+		}
 	}));
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.openDicomFolder', async (resource?: vscode.Uri) => {

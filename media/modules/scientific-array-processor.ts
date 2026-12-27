@@ -49,7 +49,7 @@ async function decodeJpeg2000Frame({ header, codestream, frameIndex }: Jpeg2000F
 }
 
 export interface ScientificArrayProcessorConfig {
-	workerFormat: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl' | 'jpeg';
+	workerFormat: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'zarr' | 'jxr' | 'jp2' | 'jxl' | 'jpeg';
 	/**
 	 * Keep the source bytes in the decode worker between requests. Worth it for
 	 * formats where one file is decoded repeatedly to show different planes, and
@@ -68,7 +68,7 @@ export interface ScientificArrayProcessorConfig {
 	 */
 	sharesJpeg2000?: boolean;
 	formatLabel: string;
-	formatType: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl' | 'jpg' | 'png';
+	formatType: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'zarr' | 'jxr' | 'jp2' | 'jxl' | 'jpg' | 'png';
 	/**
 	 * Report a different format type for some files. JPEG XL is the only user:
 	 * an 8-bit .jxl is a photograph and wants gamma mode, while a float .jxl

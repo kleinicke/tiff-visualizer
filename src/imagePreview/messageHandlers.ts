@@ -1,4 +1,6 @@
 import * as vscode from 'vscode';
+import { readZarrDocuments } from '../../media/modules/zarr-folder';
+import { zarrFolder } from './zarrFolder';
 import { Utils } from 'vscode-uri';
 import { answerCellRequest, configuredSources, imageSampleName, specFor } from '../cells/cellFiles';
 import { ImagePreview } from './imagePreview';
@@ -53,6 +55,7 @@ export class MessageRouter {
 		this.handlers.set('log', new LogMessageHandler());
 		this.handlers.set('positionCopied', new PositionCopiedMessageHandler());
 		this.handlers.set('rawLayoutsChanged', new RawLayoutsMessageHandler());
+		this.handlers.set('readZarrDocuments', new ZarrDocumentsMessageHandler());
 		this.handlers.set('showMessage', new ShowMessageMessageHandler());
 		this.handlers.set('measureSaveText', new MeasureSaveTextMessageHandler());
 		this.handlers.set('measureSaveBinary', new MeasureSaveBinaryMessageHandler());
@@ -401,6 +404,23 @@ class RequestInitialLayersMessageHandler implements MessageHandler {
 class RawLayoutsMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
 		preview.getManager().rememberRawLayouts(message.layouts);
+	}
+}
+
+/** The metadata of the Zarr folder a page shows; it reads the chunks itself. */
+class ZarrDocumentsMessageHandler implements MessageHandler {
+	handle(message: any, preview: ImagePreview): void {
+		const webview = preview.getWebview();
+		const { resource } = message;
+		void (async () => {
+			try {
+				const uri = vscode.Uri.parse(String(resource), true);
+				if (preview.getManager().getResourceFormatHint(uri) !== 'zarr' && !/\.zarr$/i.test(uri.path)) { throw new Error('This is no opened Zarr folder'); }
+				await webview.postMessage({ type: 'zarrDocuments', resource, documents: await readZarrDocuments(zarrFolder(uri)) });
+			} catch (error) {
+				await webview.postMessage({ type: 'zarrDocuments', resource, error: error instanceof Error ? error.message : String(error) });
+			}
+		})();
 	}
 }
 

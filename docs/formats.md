@@ -14,6 +14,7 @@
 | MATLAB (`.mat`) | Yes | Yes | No | Yes | Every numeric variable, also float64 and integers up to 64 bit; see [MATLAB files](#matlab) |
 | NRRD / MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.nrrd`, `.mha`, `.mrc`, `.mrcs`, `.ccp4`; see [volumes](#nrrd-metaimage-and-mrc) |
 | Raw data without a header (`.raw`, or any file) | Yes | Yes | Yes | Yes | Also float64 and integers up to 64 bit; you enter the size, see [raw data](#raw-data) |
+| Zarr / OME-Zarr (folders) | Yes | Yes | Yes | Yes | Versions 2 and 3, also float64 and integers up to 64 bit; opened with a command, see [Zarr folders](#zarr-folders) |
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed and lossless frames, T/P/Z/C plane selection |
@@ -495,6 +496,24 @@ files from before MATLAB 5 (1996) are not supported.
 
 VS Code leaves `.mat` to other tools, such as Unity's materials: open these files through
 the Explorer's **Visualizer** menu, or in the browser version.
+
+### Zarr folders
+
+A Zarr dataset is usually a folder with many small files. Run **Open Folder as
+Zarr Dataset** from the command palette, or right-click a `.zarr` folder in
+the Explorer and choose **Open as Zarr Dataset**. On the website, choose
+**More → Open Zarr folder…** or drop the folder on the page.
+
+Versions 2 and 3 open, with sharding and consolidated metadata, compressed with
+zlib, gzip, Zstandard, LZ4 or Blosc. A folder with several arrays lists them;
+extra dimensions get plane controls. OME-Zarr (versions 0.1 to 0.5) names the
+axes and channels and sets the pixel size for the scale bar and measurements.
+Outside OME-Zarr, `scale_factor`, `add_offset` and `_FillValue` are applied as
+xarray does.
+
+Only the chunks on screen are read. Planes above 50 million samples open on a
+reduced overview and load the stored values as you zoom. Damaged chunks stay
+empty and are named in a warning.
 
 ### FITS, DICOM, NetCDF, CZI, ND2, LIF and SDT
 

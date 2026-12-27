@@ -22,6 +22,8 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   requestRobustRange: Empty;
   /** PNG bytes for a `systemDecodeRequest`, or why there are none; consumed by system-decode.ts. */
   systemDecodeResult: { id: string; bytes?: Uint8Array; error?: string };
+  /** The answer to `readZarrDocuments`: the text of each metadata file by path, or why there is none; consumed by zarr-files.ts. */
+  zarrDocuments: { resource: string; documents?: Record<string, string>; error?: string };
   /** The server's answer to a `remoteRangeRequest`, or why there is none; consumed by host-range.ts. */
   remoteRangeResult: { id: string; status?: number; statusText?: string; contentRange?: string; retryAfter?: string; bytes?: Uint8Array; error?: string };
   clearImage: Empty; setScale: { scale: number | string };
@@ -103,6 +105,8 @@ export type ViewerToHostMessage = MessageMap<{
   'show-error': { message: string }; showMessage: { message: string; level?: 'info' | 'warning' | 'error' };
   /** How files without a header were described, for the host to keep; the newest first. */
   rawLayoutsChanged: { layouts: RememberedLayout[] };
+  /** Ask for the metadata documents of the Zarr folder shown as `resource`. */
+  readZarrDocuments: { resource: string };
   positionCopied: { state: CopiedPosition }; layerModeChanged: { active: boolean };
   didGetLayerExportCompatibility: { options: { format: string; colorBar?: boolean; compatible: boolean; label?: string; description?: string; detail?: string }[] };
   didExportLayerDocument: { format?: string; payload?: string; error?: string; warnings?: string[] };

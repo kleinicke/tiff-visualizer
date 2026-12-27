@@ -3070,6 +3070,40 @@ impl VolumeDataset {
     }
 }
 
+/// A Zarr folder, whose files the page reads (`media/modules/zarr-source.ts`).
+#[cfg(feature = "heavy-codecs")]
+#[wasm_bindgen]
+pub struct ZarrDataset {
+    inner: core::ZarrDataset,
+}
+#[cfg(feature = "heavy-codecs")]
+#[wasm_bindgen]
+impl ZarrDataset {
+    /// `documents_json` maps the path of each metadata file to its text.
+    #[wasm_bindgen(constructor)]
+    pub fn new(documents_json: &str) -> Result<ZarrDataset, JsValue> {
+        let inner = core::ZarrDataset::new(documents_json).map_err(js_error)?;
+        Ok(Self { inner })
+    }
+    /// The metadata of the selected plane and the size of its resolutions.
+    pub fn describe(&self, options_json: &str) -> Result<String, JsValue> {
+        self.inner.describe(options_json).map_err(js_error)
+    }
+    /// A rectangle of the selected plane; fails with `[need-chunks]` and a
+    /// list of the parts of files to read first.
+    pub fn region(
+        &mut self,
+        options_json: &str,
+        parts_json: &str,
+        blob: &[u8],
+    ) -> Result<DecodedArray, JsValue> {
+        self.inner
+            .region(options_json, parts_json, blob)
+            .map(Into::into)
+            .map_err(js_error)
+    }
+}
+
 /// Persistent NumPy source: index once, inflate the active member once.
 #[wasm_bindgen]
 pub struct NumpyDataset {

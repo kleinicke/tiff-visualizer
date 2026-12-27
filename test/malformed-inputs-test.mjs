@@ -274,6 +274,8 @@ const samples = path.join(root, "test-samples");
 const FIXTURES = fs.readdirSync(samples, { recursive: true, withFileTypes: true })
   .filter((entry) => entry.isFile())
   .map((entry) => path.join(entry.parentPath, entry.name))
+  // Folders of chunks rather than files: zarr-test.mjs damages those.
+  .filter((file) => !path.relative(samples, file).startsWith(`zarr${path.sep}`))
   .filter((file) => fs.statSync(file).size <= FIXTURE_BYTES)
   .filter((file) => !NOT_DECODED_HERE.has(path.extname(file).slice(1)))
   .sort()
