@@ -9821,6 +9821,68 @@ export function tiff_strip_metadata_page(data, page_index) {
     }
     return TiffStripMetadataJs.__wrap(ret[0]);
 }
+
+/**
+ * Rows `first..end` of a 10 or 12-bit picture given as Y'CbCr planes, as RGB
+ * of the same depth. `y` starts at row `first`, `u` and `v` at `chroma_first`.
+ *
+ * # Errors
+ *
+ * An unsupported matrix, or planes without the rows this needs.
+ * @param {Uint16Array | number[]} y
+ * @param {Uint16Array | number[]} u
+ * @param {Uint16Array | number[]} v
+ * @param {Uint32Array | number[]} strides
+ * @param {number} first
+ * @param {number} end
+ * @param {number} chroma_first
+ * @param {number} width
+ * @param {number} height
+ * @param {boolean} halved_columns
+ * @param {boolean} halved_rows
+ * @param {number} bits
+ * @param {number} matrix
+ * @param {boolean} full_range
+ * @returns {Uint16Array}
+ */
+export function yuv_rows_to_rgb16(y, u, v, strides, first, end, chroma_first, width, height, halved_columns, halved_rows, bits, matrix, full_range) {
+    const val5 = +first;
+    const val6 = +end;
+    const val7 = +chroma_first;
+    const val8 = +width;
+    const val9 = +height;
+    const val10 = +halved_columns;
+    const val11 = +halved_rows;
+    const val12 = +bits;
+    const val13 = +matrix;
+    const val14 = +full_range;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray16ToWasm0(y, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray16ToWasm0(u, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray16ToWasm0(v, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArray32ToWasm0(strides, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 2, 2); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 2, 2); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 2, 2); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.yuv_rows_to_rgb16(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, val5, val6, val7, val8, val9, val10, val11, val12, val13, val14);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v15 = getArrayU16FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 2, 2);
+    return v15;
+}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,

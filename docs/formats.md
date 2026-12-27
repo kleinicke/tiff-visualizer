@@ -24,7 +24,7 @@
 | PPM / PGM / PBM / PNM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha, or CMYK |
 | SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`) | Yes | Yes | No | No | Uncompressed and RLE; grayscale, grayscale-alpha, RGB and RGBA. Obsolete colormap modes are unsupported. |
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
-| JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit |
+| JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit; most 10 and 12-bit AVIF keep their depth |
 | HEIC (`.heic`, `.heif`, `.hif`) | Yes | No | No | No | Needs an HEVC decoder on the computer; see [HEIC](#heic) |
 | Lossless JPEG and JPEG-LS (`.jpg`, `.jls`) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit); near-lossless files state their largest error in the Metadata panel. So are 12-bit lossy JPEG, sequential or progressive, and arithmetic-coded 8-bit JPEG; hierarchical JPEG reports an error instead of a blank image |
 | JPEG XL (`.jxl`) | Yes | Yes | No | Yes | Decoded in Rust; 8/16-bit and float, greyscale or RGB(A) |
@@ -762,8 +762,9 @@ PNG carries real bit depth information, and 16-bit PNG is preserved rather than
 being crushed to 8. JPEG, WebP, AVIF, BMP, ICO and TGA are decoded as 8-bit
 image data. These formats are worth opening here mainly when you want pixel
 inspection, the histogram, measurement, or comparison against a scientific
-image. An AVIF with 10 or 12 bits per sample is named as such, because the
-browser rounds it to 8. The Metadata panel lists what these files say about
+image. An AVIF with 10 or 12 bits per sample keeps them, unless it has
+transparency, an animation, or HDR or wide-gamut colours: the browser rounds
+those to 8 bits, and the format label says so. The Metadata panel lists what these files say about
 themselves, such as Exif data, colour profile and coding.
 
 Icon and cursor files hold the same picture in several sizes. The largest opens,

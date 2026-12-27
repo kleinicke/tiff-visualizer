@@ -2235,6 +2235,55 @@ pub fn heic_plan(data: &[u8]) -> Result<String, JsValue> {
     core::heic_plan(data).map_err(js_error)
 }
 
+/// Rows `first..end` of a 10 or 12-bit picture given as Y'CbCr planes, as RGB
+/// of the same depth. `y` starts at row `first`, `u` and `v` at `chroma_first`.
+///
+/// # Errors
+///
+/// An unsupported matrix, or planes without the rows this needs.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)] // a WASM signature takes no struct
+#[allow(clippy::fn_params_excessive_bools)]
+pub fn yuv_rows_to_rgb16(
+    y: &[u16],
+    u: &[u16],
+    v: &[u16],
+    strides: &[u32],
+    first: usize,
+    end: usize,
+    chroma_first: usize,
+    width: u32,
+    height: u32,
+    halved_columns: bool,
+    halved_rows: bool,
+    bits: u32,
+    matrix: u16,
+    full_range: bool,
+) -> Result<Vec<u16>, JsValue> {
+    let &[y_stride, u_stride, v_stride] = strides else {
+        return Err(JsValue::from_str("YUV: three planes are needed"));
+    };
+    let plane = |samples, stride: u32, first| core::PlaneRows {
+        samples,
+        stride: stride as usize,
+        first,
+    };
+    let layout = core::YuvLayout {
+        width,
+        height,
+        halved: (halved_columns, halved_rows),
+        bits,
+        matrix,
+        full_range,
+    };
+    let planes = [
+        plane(y, y_stride, first),
+        plane(u, u_stride, chroma_first),
+        plane(v, v_stride, chroma_first),
+    ];
+    core::yuv_rows_to_rgb16(planes, first..end, &layout).map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn image_details(data: &[u8], format: &str) -> Result<String, JsValue> {
     core::image_details(data, format).map_err(js_error)
