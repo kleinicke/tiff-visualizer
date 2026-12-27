@@ -7,7 +7,9 @@ export class CziTile {
     static __wrap(ptr) {
         const obj = Object.create(CziTile.prototype);
         obj.__wbg_ptr = ptr;
-        CziTileFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        CziTileFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -18,48 +20,80 @@ export class CziTile {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_czitile_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_czitile_free(ptr, 0);
+
     }
     /**
      * @returns {number}
      */
     get bytes_per_sample() {
-        const ret = wasm.czitile_bytes_per_sample(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.czitile_bytes_per_sample(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get channels() {
-        const ret = wasm.czitile_channels(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.czitile_channels(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {boolean}
      */
     get complete() {
-        const ret = wasm.czitile_complete(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.czitile_complete(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
      * @returns {number}
      */
     get height() {
-        const ret = wasm.czitile_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.czitile_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get max() {
-        const ret = wasm.czitile_max(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.czitile_max(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get min() {
-        const ret = wasm.czitile_min(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.czitile_min(this.__wbg_ptr);
         return ret;
     }
     /**
@@ -67,7 +101,12 @@ export class CziTile {
      * @returns {Uint8Array}
      */
     take_bytes() {
-        const ret = wasm.czitile_take_bytes(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.czitile_take_bytes(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -76,21 +115,36 @@ export class CziTile {
      * @returns {number}
      */
     get width() {
-        const ret = wasm.czitile_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.czitile_width(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get x() {
-        const ret = wasm.czitile_x(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.czitile_x(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get y() {
-        const ret = wasm.czitile_y(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.czitile_y(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -100,7 +154,9 @@ export class DecodedArray {
     static __wrap(ptr) {
         const obj = Object.create(DecodedArray.prototype);
         obj.__wbg_ptr = ptr;
-        DecodedArrayFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        DecodedArrayFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -111,27 +167,44 @@ export class DecodedArray {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_decodedarray_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_decodedarray_free(ptr, 0);
+
     }
     /**
      * @returns {number}
      */
     get bits_per_sample() {
-        const ret = wasm.decodedarray_bits_per_sample(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_bits_per_sample(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {boolean}
      */
     get can_reuse_source() {
-        const ret = wasm.decodedarray_can_reuse_source(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_can_reuse_source(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
      * @returns {number}
      */
     get channels() {
-        const ret = wasm.decodedarray_channels(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_channels(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -142,7 +215,12 @@ export class DecodedArray {
      * @param {Float32Array} target
      */
     copy_data_as_f32_into(target) {
-        const ret = wasm.decodedarray_copy_data_as_f32_into(this.__wbg_ptr, target);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_copy_data_as_f32_into(this.__wbg_ptr, target);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -151,7 +229,12 @@ export class DecodedArray {
      * @param {Uint16Array} target
      */
     copy_data_as_u16_into(target) {
-        const ret = wasm.decodedarray_copy_data_as_u16_into(this.__wbg_ptr, target);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_copy_data_as_u16_into(this.__wbg_ptr, target);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -160,7 +243,12 @@ export class DecodedArray {
      * @param {Uint8Array} target
      */
     copy_data_as_u8_into(target) {
-        const ret = wasm.decodedarray_copy_data_as_u8_into(this.__wbg_ptr, target);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_copy_data_as_u8_into(this.__wbg_ptr, target);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -169,24 +257,43 @@ export class DecodedArray {
      * @returns {number}
      */
     get data_len() {
-        const ret = wasm.decodedarray_data_len(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_data_len(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get data_max() {
-        const ret = wasm.decodedarray_data_max(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_data_max(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get data_min() {
-        const ret = wasm.decodedarray_data_min(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_data_min(this.__wbg_ptr);
         return ret;
     }
     discard_data() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        __wbg_call_guard();
         wasm.decodedarray_discard_data(this.__wbg_ptr);
     }
     /**
@@ -196,11 +303,17 @@ export class DecodedArray {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.decodedarray_format_label(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.decodedarray_format_label(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -209,14 +322,24 @@ export class DecodedArray {
      * @returns {boolean}
      */
     get has_exact() {
-        const ret = wasm.decodedarray_has_exact(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_has_exact(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
      * @returns {number}
      */
     get height() {
-        const ret = wasm.decodedarray_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -226,11 +349,17 @@ export class DecodedArray {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.decodedarray_metadata_json(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.decodedarray_metadata_json(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -240,35 +369,60 @@ export class DecodedArray {
      * @returns {boolean}
      */
     narrow_integers() {
-        const ret = wasm.decodedarray_narrow_integers(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_narrow_integers(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
      * @returns {number}
      */
     get non_finite_count() {
-        const ret = wasm.decodedarray_non_finite_count(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_non_finite_count(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get sample_format() {
-        const ret = wasm.decodedarray_sample_format(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_sample_format(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get sample_kind() {
-        const ret = wasm.decodedarray_sample_kind(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_sample_kind(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get source_data_offset() {
-        const ret = wasm.decodedarray_source_data_offset(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_source_data_offset(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -278,11 +432,17 @@ export class DecodedArray {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.decodedarray_source_numeric_type(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.decodedarray_source_numeric_type(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -290,7 +450,12 @@ export class DecodedArray {
      * @returns {Float32Array}
      */
     take_data_as_f32() {
-        const ret = wasm.decodedarray_take_data_as_f32(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_take_data_as_f32(this.__wbg_ptr);
         if (ret[3]) {
             throw takeFromExternrefTable0(ret[2]);
         }
@@ -302,7 +467,12 @@ export class DecodedArray {
      * @returns {Uint16Array}
      */
     take_data_as_u16() {
-        const ret = wasm.decodedarray_take_data_as_u16(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_take_data_as_u16(this.__wbg_ptr);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -312,7 +482,12 @@ export class DecodedArray {
      * @returns {Uint8Array}
      */
     take_data_as_u8() {
-        const ret = wasm.decodedarray_take_data_as_u8(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_take_data_as_u8(this.__wbg_ptr);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -324,7 +499,12 @@ export class DecodedArray {
      * @returns {Float64Array}
      */
     take_exact_f64() {
-        const ret = wasm.decodedarray_take_exact_f64(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_take_exact_f64(this.__wbg_ptr);
         var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
         return v1;
@@ -333,28 +513,48 @@ export class DecodedArray {
      * @returns {number}
      */
     get type_max() {
-        const ret = wasm.decodedarray_type_max(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_type_max(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get type_min() {
-        const ret = wasm.decodedarray_type_min(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_type_min(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get valid_count() {
-        const ret = wasm.decodedarray_valid_count(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_valid_count(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get width() {
-        const ret = wasm.decodedarray_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.decodedarray_width(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -364,7 +564,9 @@ export class DemosaicResult {
     static __wrap(ptr) {
         const obj = Object.create(DemosaicResult.prototype);
         obj.__wbg_ptr = ptr;
-        DemosaicResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        DemosaicResultFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -375,48 +577,80 @@ export class DemosaicResult {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_demosaicresult_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_demosaicresult_free(ptr, 0);
+
     }
     /**
      * @returns {number}
      */
     get channels() {
-        const ret = wasm.demosaicresult_channels(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.demosaicresult_channels(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get gain_b() {
-        const ret = wasm.demosaicresult_gain_b(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.demosaicresult_gain_b(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get gain_g() {
-        const ret = wasm.demosaicresult_gain_g(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.demosaicresult_gain_g(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get gain_r() {
-        const ret = wasm.demosaicresult_gain_r(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.demosaicresult_gain_r(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get height() {
-        const ret = wasm.demosaicresult_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.demosaicresult_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {Float32Array}
      */
     take_data() {
-        const ret = wasm.demosaicresult_take_data(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.demosaicresult_take_data(this.__wbg_ptr);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -425,7 +659,12 @@ export class DemosaicResult {
      * @returns {number}
      */
     get width() {
-        const ret = wasm.demosaicresult_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.demosaicresult_width(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -439,7 +678,9 @@ export class DicomJpeg2000Frame {
     static __wrap(ptr) {
         const obj = Object.create(DicomJpeg2000Frame.prototype);
         obj.__wbg_ptr = ptr;
-        DicomJpeg2000FrameFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        DicomJpeg2000FrameFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -450,14 +691,21 @@ export class DicomJpeg2000Frame {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_dicomjpeg2000frame_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_dicomjpeg2000frame_free(ptr, 0);
+
     }
     /**
      * One-shot.
      * @returns {Uint8Array}
      */
     take_codestream() {
-        const ret = wasm.dicomjpeg2000frame_take_codestream(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.dicomjpeg2000frame_take_codestream(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -467,7 +715,12 @@ export class DicomJpeg2000Frame {
      * @returns {Uint8Array}
      */
     take_header() {
-        const ret = wasm.dicomjpeg2000frame_take_header(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.dicomjpeg2000frame_take_header(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -487,7 +740,9 @@ export class ExactRgbaComposite {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_exactrgbacomposite_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_exactrgbacomposite_free(ptr, 0);
+
     }
     /**
      * `add_blended_u8` for a float layer.
@@ -507,6 +762,9 @@ export class ExactRgbaComposite {
      * @param {boolean} clipped
      */
     add_blended_f32(source, width, height, offset_x, offset_y, mode, opacity, value_scale, alpha_divisor, clipped) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +offset_x;
@@ -518,7 +776,9 @@ export class ExactRgbaComposite {
         const val10 = +clipped;
         const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.exactrgbacomposite_add_blended_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9, val10);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_add_blended_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9, val10);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -541,6 +801,9 @@ export class ExactRgbaComposite {
      * @param {boolean} clipped
      */
     add_blended_u8(source, width, height, offset_x, offset_y, mode, opacity, value_scale, alpha_divisor, clipped) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +offset_x;
@@ -552,7 +815,9 @@ export class ExactRgbaComposite {
         const val10 = +clipped;
         const ptr0 = passArray8ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.exactrgbacomposite_add_blended_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9, val10);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_add_blended_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9, val10);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -570,13 +835,18 @@ export class ExactRgbaComposite {
      * @param {number} value_scale
      */
     add_document_f32(source, mode, opacity, maximum, value_scale) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +mode;
         const val3 = +opacity;
         const val4 = +maximum;
         const val5 = +value_scale;
         const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.exactrgbacomposite_add_document_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_add_document_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -596,13 +866,18 @@ export class ExactRgbaComposite {
      * @param {number} value_scale
      */
     add_document_u8(source, mode, opacity, maximum, value_scale) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +mode;
         const val3 = +opacity;
         const val4 = +maximum;
         const val5 = +value_scale;
         const ptr0 = passArray8ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.exactrgbacomposite_add_document_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_add_document_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -623,6 +898,9 @@ export class ExactRgbaComposite {
      * @param {number} alpha_divisor
      */
     add_normal_f32(source, width, height, offset_x, offset_y, opacity, value_scale, alpha_divisor) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +offset_x;
@@ -632,7 +910,9 @@ export class ExactRgbaComposite {
         const val8 = +alpha_divisor;
         const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.exactrgbacomposite_add_normal_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_add_normal_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -653,6 +933,9 @@ export class ExactRgbaComposite {
      * @param {number} alpha_divisor
      */
     add_normal_u8(source, width, height, offset_x, offset_y, opacity, value_scale, alpha_divisor) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +offset_x;
@@ -662,7 +945,9 @@ export class ExactRgbaComposite {
         const val8 = +alpha_divisor;
         const ptr0 = passArray8ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.exactrgbacomposite_add_normal_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_add_normal_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -678,11 +963,16 @@ export class ExactRgbaComposite {
      * @param {boolean} clipped
      */
     apply_hue(parameters, opacity, clipped) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +opacity;
         const val3 = +clipped;
         const ptr0 = passArrayF64ToWasm0(parameters, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.exactrgbacomposite_apply_hue(this.__wbg_ptr, ptr0, len0, val2, val3);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_apply_hue(this.__wbg_ptr, ptr0, len0, val2, val3);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -698,11 +988,16 @@ export class ExactRgbaComposite {
      * @param {boolean} clipped
      */
     apply_lut(tables, opacity, clipped) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +opacity;
         const val3 = +clipped;
         const ptr0 = passArrayF32ToWasm0(tables, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.exactrgbacomposite_apply_lut(this.__wbg_ptr, ptr0, len0, val2, val3);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_apply_lut(this.__wbg_ptr, ptr0, len0, val2, val3);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -711,12 +1006,20 @@ export class ExactRgbaComposite {
      * No clipping base (the next layer is not clipped).
      */
     clear_clip() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        __wbg_call_guard();
         wasm.exactrgbacomposite_clear_clip(this.__wbg_ptr);
     }
     /**
      * The next layers have no mask.
      */
     clear_mask() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        __wbg_call_guard();
         wasm.exactrgbacomposite_clear_mask(this.__wbg_ptr);
     }
     /**
@@ -734,6 +1037,9 @@ export class ExactRgbaComposite {
      * @param {number} alpha_divisor
      */
     clip_to_f32(source, width, height, offset_x, offset_y, coverage, alpha_divisor) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +offset_x;
@@ -742,7 +1048,9 @@ export class ExactRgbaComposite {
         const val7 = +alpha_divisor;
         const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.exactrgbacomposite_clip_to_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_clip_to_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -762,6 +1070,9 @@ export class ExactRgbaComposite {
      * @param {number} alpha_divisor
      */
     clip_to_u8(source, width, height, offset_x, offset_y, coverage, alpha_divisor) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +offset_x;
@@ -770,7 +1081,9 @@ export class ExactRgbaComposite {
         const val7 = +alpha_divisor;
         const ptr0 = passArray8ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.exactrgbacomposite_clip_to_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_clip_to_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -779,13 +1092,22 @@ export class ExactRgbaComposite {
      * @returns {number}
      */
     get covered_count() {
-        const ret = wasm.exactrgbacomposite_covered_count(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_covered_count(this.__wbg_ptr);
         return ret;
     }
     /**
      * The end of `compositePrepared`: alpha in the type range, and statistics.
      */
     finish() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        __wbg_call_guard();
         wasm.exactrgbacomposite_finish(this.__wbg_ptr);
     }
     /**
@@ -793,21 +1115,36 @@ export class ExactRgbaComposite {
      * @returns {boolean}
      */
     has_clip() {
-        const ret = wasm.exactrgbacomposite_has_clip(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_has_clip(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
      * @returns {number}
      */
     get max() {
-        const ret = wasm.exactrgbacomposite_max(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_max(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get min() {
-        const ret = wasm.exactrgbacomposite_min(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_min(this.__wbg_ptr);
         return ret;
     }
     /**
@@ -821,12 +1158,15 @@ export class ExactRgbaComposite {
      * @param {number} type_max
      */
     constructor(width, height, type_max) {
-        const ret = wasm.exactrgbacomposite_new(width, height, type_max);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_new(width, height, type_max);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
         this.__wbg_ptr = ret[0];
-        ExactRgbaCompositeFinalization.register(this, this.__wbg_ptr, this);
+        Object.defineProperty(this, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+        ExactRgbaCompositeFinalization.register(this, { ptr: ret[0], instance: __wbg_instance_id }, this);
         return this;
     }
     /**
@@ -846,6 +1186,9 @@ export class ExactRgbaComposite {
      * @param {boolean} invert
      */
     set_mask(data, width, height, channels, type_max, offset_x, offset_y, invert) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +channels;
@@ -855,7 +1198,9 @@ export class ExactRgbaComposite {
         const val8 = +invert;
         const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.exactrgbacomposite_set_mask(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_set_mask(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -865,7 +1210,12 @@ export class ExactRgbaComposite {
      * @returns {Float32Array}
      */
     take_data() {
-        const ret = wasm.exactrgbacomposite_take_data(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_take_data(this.__wbg_ptr);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -877,7 +1227,9 @@ export class ExrResult {
     static __wrap(ptr) {
         const obj = Object.create(ExrResult.prototype);
         obj.__wbg_ptr = ptr;
-        ExrResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        ExrResultFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -888,7 +1240,9 @@ export class ExrResult {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_exrresult_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_exrresult_free(ptr, 0);
+
     }
     /**
      * @returns {string}
@@ -897,11 +1251,17 @@ export class ExrResult {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.exrresult_all_tags_json(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.exrresult_all_tags_json(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -912,11 +1272,17 @@ export class ExrResult {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.exrresult_channel_names_csv(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.exrresult_channel_names_csv(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -924,28 +1290,48 @@ export class ExrResult {
      * @returns {number}
      */
     get channels() {
-        const ret = wasm.exrresult_channels(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrresult_channels(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get data_max() {
-        const ret = wasm.exrresult_data_max(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrresult_data_max(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get data_min() {
-        const ret = wasm.exrresult_data_min(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrresult_data_min(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get data_type() {
-        const ret = wasm.exrresult_data_type(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrresult_data_type(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -955,11 +1341,17 @@ export class ExrResult {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.exrresult_displayed_channels_csv(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.exrresult_displayed_channels_csv(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -967,14 +1359,24 @@ export class ExrResult {
      * @returns {number}
      */
     get format() {
-        const ret = wasm.exrresult_format(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrresult_format(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get height() {
-        const ret = wasm.exrresult_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrresult_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -982,7 +1384,12 @@ export class ExrResult {
      * @returns {any}
      */
     get memory() {
-        const ret = wasm.exrresult_memory(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrresult_memory(this.__wbg_ptr);
         return ret;
     }
     /**
@@ -994,11 +1401,17 @@ export class ExrResult {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.exrresult_metadata_json(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.exrresult_metadata_json(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -1011,7 +1424,12 @@ export class ExrResult {
      * @returns {number}
      */
     pack_pixels(first_pixel, count) {
-        const ret = wasm.exrresult_pack_pixels(this.__wbg_ptr, first_pixel, count);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrresult_pack_pixels(this.__wbg_ptr, first_pixel, count);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -1023,14 +1441,24 @@ export class ExrResult {
      * @returns {boolean}
      */
     get planar() {
-        const ret = wasm.exrresult_planar(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrresult_planar(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
      * @returns {Float32Array}
      */
     take_data_as_f32() {
-        const ret = wasm.exrresult_take_data_as_f32(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrresult_take_data_as_f32(this.__wbg_ptr);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -1041,7 +1469,12 @@ export class ExrResult {
      * @returns {Uint32Array}
      */
     take_exact_u32() {
-        const ret = wasm.exrresult_take_exact_u32(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrresult_take_exact_u32(this.__wbg_ptr);
         var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -1050,28 +1483,48 @@ export class ExrResult {
      * @returns {number}
      */
     get timing_pack_ms() {
-        const ret = wasm.exrresult_timing_pack_ms(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrresult_timing_pack_ms(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get timing_read_ms() {
-        const ret = wasm.exrresult_timing_read_ms(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrresult_timing_read_ms(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get timing_total_ms() {
-        const ret = wasm.exrresult_timing_total_ms(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrresult_timing_total_ms(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get width() {
-        const ret = wasm.exrresult_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrresult_width(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -1086,7 +1539,9 @@ export class ExrZipPlanJs {
     static __wrap(ptr) {
         const obj = Object.create(ExrZipPlanJs.prototype);
         obj.__wbg_ptr = ptr;
-        ExrZipPlanJsFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        ExrZipPlanJsFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -1097,7 +1552,9 @@ export class ExrZipPlanJs {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_exrzipplanjs_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_exrzipplanjs_free(ptr, 0);
+
     }
     /**
      * @returns {string}
@@ -1106,11 +1563,17 @@ export class ExrZipPlanJs {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.exrzipplanjs_all_tags_json(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.exrzipplanjs_all_tags_json(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -1119,7 +1582,12 @@ export class ExrZipPlanJs {
      * @returns {number}
      */
     get blocks_across() {
-        const ret = wasm.exrzipplanjs_blocks_across(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrzipplanjs_blocks_across(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -1127,7 +1595,12 @@ export class ExrZipPlanJs {
      * @returns {Uint32Array}
      */
     get channel_kinds() {
-        const ret = wasm.exrzipplanjs_channel_kinds(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrzipplanjs_channel_kinds(this.__wbg_ptr);
         var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -1139,11 +1612,17 @@ export class ExrZipPlanJs {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.exrzipplanjs_channel_name(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.exrzipplanjs_channel_name(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -1152,7 +1631,12 @@ export class ExrZipPlanJs {
      * @returns {string[]}
      */
     get channel_names() {
-        const ret = wasm.exrzipplanjs_channel_names(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrzipplanjs_channel_names(this.__wbg_ptr);
         var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -1164,14 +1648,24 @@ export class ExrZipPlanJs {
      * @returns {number}
      */
     get compression() {
-        const ret = wasm.exrzipplanjs_compression(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrzipplanjs_compression(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {Uint32Array}
      */
     get counts() {
-        const ret = wasm.exrzipplanjs_counts(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrzipplanjs_counts(this.__wbg_ptr);
         var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -1180,14 +1674,24 @@ export class ExrZipPlanJs {
      * @returns {number}
      */
     get data_y() {
-        const ret = wasm.exrzipplanjs_data_y(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrzipplanjs_data_y(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {string[]}
      */
     get displayed_names() {
-        const ret = wasm.exrzipplanjs_displayed_names(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrzipplanjs_displayed_names(this.__wbg_ptr);
         var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -1196,14 +1700,24 @@ export class ExrZipPlanJs {
      * @returns {number}
      */
     get height() {
-        const ret = wasm.exrzipplanjs_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrzipplanjs_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get lines_per_block() {
-        const ret = wasm.exrzipplanjs_lines_per_block(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrzipplanjs_lines_per_block(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -1214,11 +1728,17 @@ export class ExrZipPlanJs {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.exrzipplanjs_metadata_json(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.exrzipplanjs_metadata_json(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -1227,7 +1747,12 @@ export class ExrZipPlanJs {
      * @returns {Uint32Array}
      */
     get offsets() {
-        const ret = wasm.exrzipplanjs_offsets(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrzipplanjs_offsets(this.__wbg_ptr);
         var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -1237,7 +1762,12 @@ export class ExrZipPlanJs {
      * @returns {Int32Array}
      */
     get selection() {
-        const ret = wasm.exrzipplanjs_selection(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrzipplanjs_selection(this.__wbg_ptr);
         var v1 = getArrayI32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -1247,7 +1777,12 @@ export class ExrZipPlanJs {
      * @returns {Uint8Array}
      */
     take_header() {
-        const ret = wasm.exrzipplanjs_take_header(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrzipplanjs_take_header(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -1256,14 +1791,24 @@ export class ExrZipPlanJs {
      * @returns {number}
      */
     get width() {
-        const ret = wasm.exrzipplanjs_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrzipplanjs_width(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {Int32Array}
      */
     get y_coordinates() {
-        const ret = wasm.exrzipplanjs_y_coordinates(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exrzipplanjs_y_coordinates(this.__wbg_ptr);
         var v1 = getArrayI32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -1279,7 +1824,9 @@ export class F32RangeResult {
     static __wrap(ptr) {
         const obj = Object.create(F32RangeResult.prototype);
         obj.__wbg_ptr = ptr;
-        F32RangeResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        F32RangeResultFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -1290,7 +1837,9 @@ export class F32RangeResult {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_f32rangeresult_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_f32rangeresult_free(ptr, 0);
+
     }
     /**
      * Moves the samples into the start of a JavaScript-owned array instead
@@ -1303,7 +1852,12 @@ export class F32RangeResult {
      * @returns {number}
      */
     copy_data_into(target) {
-        const ret = wasm.f32rangeresult_copy_data_into(this.__wbg_ptr, target);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.f32rangeresult_copy_data_into(this.__wbg_ptr, target);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -1314,21 +1868,36 @@ export class F32RangeResult {
      * @returns {boolean}
      */
     get has_exact() {
-        const ret = wasm.f32rangeresult_has_exact(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.f32rangeresult_has_exact(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
      * @returns {number}
      */
     get max() {
-        const ret = wasm.f32rangeresult_max(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.f32rangeresult_max(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get min() {
-        const ret = wasm.f32rangeresult_min(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.f32rangeresult_min(this.__wbg_ptr);
         return ret;
     }
     /**
@@ -1336,7 +1905,12 @@ export class F32RangeResult {
      * @returns {Float32Array}
      */
     take_data() {
-        const ret = wasm.f32rangeresult_take_data(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.f32rangeresult_take_data(this.__wbg_ptr);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -1347,7 +1921,12 @@ export class F32RangeResult {
      * @returns {Uint8Array}
      */
     take_exact_bytes() {
-        const ret = wasm.f32rangeresult_take_exact_bytes(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.f32rangeresult_take_exact_bytes(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -1359,7 +1938,9 @@ export class HdrResult {
     static __wrap(ptr) {
         const obj = Object.create(HdrResult.prototype);
         obj.__wbg_ptr = ptr;
-        HdrResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        HdrResultFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -1370,7 +1951,9 @@ export class HdrResult {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_hdrresult_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_hdrresult_free(ptr, 0);
+
     }
     /**
      * @returns {string}
@@ -1379,11 +1962,17 @@ export class HdrResult {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.hdrresult_all_tags_json(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.hdrresult_all_tags_json(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -1391,14 +1980,24 @@ export class HdrResult {
      * @returns {number}
      */
     get channels() {
-        const ret = wasm.hdrresult_channels(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.hdrresult_channels(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {Float32Array}
      */
     take_data_as_f32() {
-        const ret = wasm.hdrresult_take_data_as_f32(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.hdrresult_take_data_as_f32(this.__wbg_ptr);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -1407,7 +2006,12 @@ export class HdrResult {
      * @returns {Float64Array}
      */
     take_metadata_as_f64() {
-        const ret = wasm.hdrresult_take_metadata_as_f64(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.hdrresult_take_metadata_as_f64(this.__wbg_ptr);
         var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
         return v1;
@@ -1422,7 +2026,9 @@ export class HdrScanlinePlanJs {
     static __wrap(ptr) {
         const obj = Object.create(HdrScanlinePlanJs.prototype);
         obj.__wbg_ptr = ptr;
-        HdrScanlinePlanJsFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        HdrScanlinePlanJsFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -1433,7 +2039,9 @@ export class HdrScanlinePlanJs {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_hdrscanlineplanjs_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_hdrscanlineplanjs_free(ptr, 0);
+
     }
     /**
      * @returns {string}
@@ -1442,11 +2050,17 @@ export class HdrScanlinePlanJs {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.hdrscanlineplanjs_all_tags_json(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.hdrscanlineplanjs_all_tags_json(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -1454,21 +2068,36 @@ export class HdrScanlinePlanJs {
      * @returns {number}
      */
     get exposure() {
-        const ret = wasm.hdrscanlineplanjs_exposure(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.hdrscanlineplanjs_exposure(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get gamma() {
-        const ret = wasm.hdrscanlineplanjs_gamma(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.hdrscanlineplanjs_gamma(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get height() {
-        const ret = wasm.hdrscanlineplanjs_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.hdrscanlineplanjs_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -1476,7 +2105,12 @@ export class HdrScanlinePlanJs {
      * @returns {Float64Array}
      */
     get offsets() {
-        const ret = wasm.hdrscanlineplanjs_offsets(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.hdrscanlineplanjs_offsets(this.__wbg_ptr);
         var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
         return v1;
@@ -1485,7 +2119,12 @@ export class HdrScanlinePlanJs {
      * @returns {number}
      */
     get width() {
-        const ret = wasm.hdrscanlineplanjs_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.hdrscanlineplanjs_width(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -1500,7 +2139,9 @@ export class HistogramResult {
     static __wrap(ptr) {
         const obj = Object.create(HistogramResult.prototype);
         obj.__wbg_ptr = ptr;
-        HistogramResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        HistogramResultFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -1511,13 +2152,20 @@ export class HistogramResult {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_histogramresult_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_histogramresult_free(ptr, 0);
+
     }
     /**
      * @returns {Int32Array}
      */
     get counts() {
-        const ret = wasm.histogramresult_counts(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.histogramresult_counts(this.__wbg_ptr);
         var v1 = getArrayI32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -1526,28 +2174,48 @@ export class HistogramResult {
      * @returns {number}
      */
     get max() {
-        const ret = wasm.histogramresult_max(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.histogramresult_max(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get min() {
-        const ret = wasm.histogramresult_min(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.histogramresult_min(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get non_finite_count() {
-        const ret = wasm.histogramresult_non_finite_count(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.histogramresult_non_finite_count(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get total() {
-        const ret = wasm.histogramresult_total(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.histogramresult_total(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -1563,7 +2231,9 @@ export class ImageStats {
     static __wrap(ptr) {
         const obj = Object.create(ImageStats.prototype);
         obj.__wbg_ptr = ptr;
-        ImageStatsFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        ImageStatsFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -1574,55 +2244,92 @@ export class ImageStats {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_imagestats_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_imagestats_free(ptr, 0);
+
     }
     /**
      * @returns {number}
      */
     get max() {
-        const ret = wasm.imagestats_max(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.imagestats_max(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get mean() {
-        const ret = wasm.imagestats_mean(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.imagestats_mean(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get min() {
-        const ret = wasm.imagestats_min(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.imagestats_min(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get non_finite_count() {
-        const ret = wasm.imagestats_non_finite_count(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.imagestats_non_finite_count(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get std() {
-        const ret = wasm.imagestats_std(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.imagestats_std(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get total_count() {
-        const ret = wasm.imagestats_total_count(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.imagestats_total_count(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get valid_count() {
-        const ret = wasm.imagestats_valid_count(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.imagestats_valid_count(this.__wbg_ptr);
         return ret;
     }
 }
@@ -1632,7 +2339,9 @@ export class JpegResult {
     static __wrap(ptr) {
         const obj = Object.create(JpegResult.prototype);
         obj.__wbg_ptr = ptr;
-        JpegResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        JpegResultFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -1643,27 +2352,44 @@ export class JpegResult {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_jpegresult_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_jpegresult_free(ptr, 0);
+
     }
     /**
      * @returns {number}
      */
     get channels() {
-        const ret = wasm.jpegresult_channels(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.jpegresult_channels(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get height() {
-        const ret = wasm.jpegresult_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.jpegresult_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {Uint8Array}
      */
     take_data_as_u8() {
-        const ret = wasm.jpegresult_take_data_as_u8(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.jpegresult_take_data_as_u8(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -1672,7 +2398,12 @@ export class JpegResult {
      * @returns {number}
      */
     get width() {
-        const ret = wasm.jpegresult_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.jpegresult_width(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -1690,7 +2421,9 @@ export class LabelResult {
     static __wrap(ptr) {
         const obj = Object.create(LabelResult.prototype);
         obj.__wbg_ptr = ptr;
-        LabelResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        LabelResultFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -1701,20 +2434,32 @@ export class LabelResult {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_labelresult_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_labelresult_free(ptr, 0);
+
     }
     /**
      * @returns {number}
      */
     get count() {
-        const ret = wasm.labelresult_count(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.labelresult_count(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get height() {
-        const ret = wasm.labelresult_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.labelresult_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -1722,7 +2467,12 @@ export class LabelResult {
      * @returns {Int32Array}
      */
     take_labels_as_i32() {
-        const ret = wasm.labelresult_take_labels_as_i32(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.labelresult_take_labels_as_i32(this.__wbg_ptr);
         if (ret[3]) {
             throw takeFromExternrefTable0(ret[2]);
         }
@@ -1734,7 +2484,12 @@ export class LabelResult {
      * @returns {number}
      */
     get width() {
-        const ret = wasm.labelresult_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.labelresult_width(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -1744,7 +2499,9 @@ export class LowBitPngJs {
     static __wrap(ptr) {
         const obj = Object.create(LowBitPngJs.prototype);
         obj.__wbg_ptr = ptr;
-        LowBitPngJsFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        LowBitPngJsFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -1755,41 +2512,68 @@ export class LowBitPngJs {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_lowbitpngjs_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_lowbitpngjs_free(ptr, 0);
+
     }
     /**
      * @returns {number}
      */
     get bit_depth() {
-        const ret = wasm.__wbg_get_lowbitpngjs_bit_depth(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.__wbg_get_lowbitpngjs_bit_depth(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get color_type() {
-        const ret = wasm.__wbg_get_lowbitpngjs_color_type(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.__wbg_get_lowbitpngjs_color_type(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get height() {
-        const ret = wasm.__wbg_get_lowbitpngjs_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.__wbg_get_lowbitpngjs_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get width() {
-        const ret = wasm.__wbg_get_lowbitpngjs_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.__wbg_get_lowbitpngjs_width(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {Uint8Array}
      */
     take_data() {
-        const ret = wasm.lowbitpngjs_take_data(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.lowbitpngjs_take_data(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -1798,24 +2582,40 @@ export class LowBitPngJs {
      * @param {number} arg0
      */
     set bit_depth(arg0) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        __wbg_call_guard();
         wasm.__wbg_set_lowbitpngjs_bit_depth(this.__wbg_ptr, arg0);
     }
     /**
      * @param {number} arg0
      */
     set color_type(arg0) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        __wbg_call_guard();
         wasm.__wbg_set_lowbitpngjs_color_type(this.__wbg_ptr, arg0);
     }
     /**
      * @param {number} arg0
      */
     set height(arg0) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        __wbg_call_guard();
         wasm.__wbg_set_lowbitpngjs_height(this.__wbg_ptr, arg0);
     }
     /**
      * @param {number} arg0
      */
     set width(arg0) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        __wbg_call_guard();
         wasm.__wbg_set_lowbitpngjs_width(this.__wbg_ptr, arg0);
     }
 }
@@ -1833,16 +2633,23 @@ export class NumpyDataset {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_numpydataset_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_numpydataset_free(ptr, 0);
+
     }
     /**
      * @param {string} options_json
      * @returns {DecodedArray}
      */
     decode(options_json) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const ptr0 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.numpydataset_decode(this.__wbg_ptr, ptr0, len0);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.numpydataset_decode(this.__wbg_ptr, ptr0, len0);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -1854,12 +2661,15 @@ export class NumpyDataset {
     constructor(data) {
         const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.numpydataset_new(ptr0, len0);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.numpydataset_new(ptr0, len0);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
         this.__wbg_ptr = ret[0];
-        NumpyDatasetFinalization.register(this, this.__wbg_ptr, this);
+        Object.defineProperty(this, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+        NumpyDatasetFinalization.register(this, { ptr: ret[0], instance: __wbg_instance_id }, this);
         return this;
     }
 }
@@ -1869,7 +2679,9 @@ export class PngResult {
     static __wrap(ptr) {
         const obj = Object.create(PngResult.prototype);
         obj.__wbg_ptr = ptr;
-        PngResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        PngResultFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -1880,41 +2692,68 @@ export class PngResult {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_pngresult_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_pngresult_free(ptr, 0);
+
     }
     /**
      * @returns {number}
      */
     get bit_depth() {
-        const ret = wasm.pngresult_bit_depth(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngresult_bit_depth(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get channels() {
-        const ret = wasm.pngresult_channels(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngresult_channels(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get color_type() {
-        const ret = wasm.pngresult_color_type(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngresult_color_type(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get height() {
-        const ret = wasm.pngresult_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngresult_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {Uint16Array}
      */
     take_data_as_u16() {
-        const ret = wasm.pngresult_take_data_as_u16(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngresult_take_data_as_u16(this.__wbg_ptr);
         var v1 = getArrayU16FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 2, 2);
         return v1;
@@ -1923,35 +2762,60 @@ export class PngResult {
      * @returns {number}
      */
     get timing_convert_ms() {
-        const ret = wasm.pngresult_timing_convert_ms(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngresult_timing_convert_ms(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get timing_decode_ms() {
-        const ret = wasm.pngresult_timing_decode_ms(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngresult_timing_decode_ms(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get timing_read_info_ms() {
-        const ret = wasm.pngresult_timing_read_info_ms(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngresult_timing_read_info_ms(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get timing_total_ms() {
-        const ret = wasm.pngresult_timing_total_ms(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngresult_timing_total_ms(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get width() {
-        const ret = wasm.pngresult_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngresult_width(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -1964,7 +2828,9 @@ export class PngRgba8Js {
     static __wrap(ptr) {
         const obj = Object.create(PngRgba8Js.prototype);
         obj.__wbg_ptr = ptr;
-        PngRgba8JsFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        PngRgba8JsFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -1975,13 +2841,20 @@ export class PngRgba8Js {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_pngrgba8js_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_pngrgba8js_free(ptr, 0);
+
     }
     /**
      * @returns {number}
      */
     get height() {
-        const ret = wasm.pngrgba8js_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngrgba8js_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -1989,7 +2862,12 @@ export class PngRgba8Js {
      * @returns {Uint8Array}
      */
     take_data() {
-        const ret = wasm.pngrgba8js_take_data(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngrgba8js_take_data(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -1998,7 +2876,12 @@ export class PngRgba8Js {
      * @returns {number}
      */
     get width() {
-        const ret = wasm.pngrgba8js_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngrgba8js_width(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -2011,7 +2894,9 @@ export class PsdCompositeJs {
     static __wrap(ptr) {
         const obj = Object.create(PsdCompositeJs.prototype);
         obj.__wbg_ptr = ptr;
-        PsdCompositeJsFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        PsdCompositeJsFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -2022,35 +2907,57 @@ export class PsdCompositeJs {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_psdcompositejs_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_psdcompositejs_free(ptr, 0);
+
     }
     /**
      * 8, or 16 when `take_data` holds little-endian `u16` samples.
      * @returns {number}
      */
     get depth() {
-        const ret = wasm.psdcompositejs_depth(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositejs_depth(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {boolean}
      */
     get grayscale() {
-        const ret = wasm.psdcompositejs_grayscale(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositejs_grayscale(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
      * @returns {number}
      */
     get height() {
-        const ret = wasm.psdcompositejs_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositejs_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {boolean}
      */
     get lab() {
-        const ret = wasm.psdcompositejs_lab(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositejs_lab(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
@@ -2058,7 +2965,12 @@ export class PsdCompositeJs {
      * @returns {Uint8Array}
      */
     take_data() {
-        const ret = wasm.psdcompositejs_take_data(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositejs_take_data(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -2067,7 +2979,12 @@ export class PsdCompositeJs {
      * @returns {number}
      */
     get width() {
-        const ret = wasm.psdcompositejs_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositejs_width(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -2081,7 +2998,9 @@ export class PsdCompositePlanJs {
     static __wrap(ptr) {
         const obj = Object.create(PsdCompositePlanJs.prototype);
         obj.__wbg_ptr = ptr;
-        PsdCompositePlanJsFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        PsdCompositePlanJsFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -2092,35 +3011,57 @@ export class PsdCompositePlanJs {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_psdcompositeplanjs_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_psdcompositeplanjs_free(ptr, 0);
+
     }
     /**
      * 0 raw, 1 PackBits.
      * @returns {number}
      */
     get compression() {
-        const ret = wasm.psdcompositeplanjs_compression(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositeplanjs_compression(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {boolean}
      */
     get global_alpha() {
-        const ret = wasm.psdcompositeplanjs_global_alpha(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositeplanjs_global_alpha(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
      * @returns {boolean}
      */
     get grayscale() {
-        const ret = wasm.psdcompositeplanjs_grayscale(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositeplanjs_grayscale(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
      * @returns {number}
      */
     get height() {
-        const ret = wasm.psdcompositeplanjs_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositeplanjs_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -2128,14 +3069,24 @@ export class PsdCompositePlanJs {
      * @returns {boolean}
      */
     get lab() {
-        const ret = wasm.psdcompositeplanjs_lab(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositeplanjs_lab(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
      * @returns {Uint32Array}
      */
     get row_counts() {
-        const ret = wasm.psdcompositeplanjs_row_counts(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositeplanjs_row_counts(this.__wbg_ptr);
         var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -2145,7 +3096,12 @@ export class PsdCompositePlanJs {
      * @returns {Float64Array}
      */
     get row_offsets() {
-        const ret = wasm.psdcompositeplanjs_row_offsets(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositeplanjs_row_offsets(this.__wbg_ptr);
         var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
         return v1;
@@ -2155,7 +3111,12 @@ export class PsdCompositePlanJs {
      * @returns {Uint8Array}
      */
     get targets() {
-        const ret = wasm.psdcompositeplanjs_targets(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositeplanjs_targets(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -2164,7 +3125,12 @@ export class PsdCompositePlanJs {
      * @returns {number}
      */
     get width() {
-        const ret = wasm.psdcompositeplanjs_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.psdcompositeplanjs_width(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -2178,7 +3144,9 @@ export class RawRangeResult {
     static __wrap(ptr) {
         const obj = Object.create(RawRangeResult.prototype);
         obj.__wbg_ptr = ptr;
-        RawRangeResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        RawRangeResultFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -2189,7 +3157,9 @@ export class RawRangeResult {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_rawrangeresult_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_rawrangeresult_free(ptr, 0);
+
     }
     /**
      * One-shot like `take_data`, but into the start of a JavaScript-owned
@@ -2203,7 +3173,12 @@ export class RawRangeResult {
      * @returns {number}
      */
     copy_data_into(target) {
-        const ret = wasm.rawrangeresult_copy_data_into(this.__wbg_ptr, target);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rawrangeresult_copy_data_into(this.__wbg_ptr, target);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -2214,21 +3189,36 @@ export class RawRangeResult {
      * @returns {boolean}
      */
     get has_range() {
-        const ret = wasm.rawrangeresult_has_range(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rawrangeresult_has_range(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
      * @returns {number}
      */
     get max() {
-        const ret = wasm.rawrangeresult_max(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rawrangeresult_max(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get min() {
-        const ret = wasm.rawrangeresult_min(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rawrangeresult_min(this.__wbg_ptr);
         return ret;
     }
     /**
@@ -2236,7 +3226,12 @@ export class RawRangeResult {
      * @returns {Uint8Array}
      */
     take_data() {
-        const ret = wasm.rawrangeresult_take_data(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rawrangeresult_take_data(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -2247,7 +3242,12 @@ export class RawRangeResult {
      * @returns {Uint8Array}
      */
     take_planes() {
-        const ret = wasm.rawrangeresult_take_planes(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rawrangeresult_take_planes(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -2272,7 +3272,9 @@ export class RgbaLayerCompositor {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_rgbalayercompositor_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_rgbalayercompositor_free(ptr, 0);
+
     }
     /**
      * @param {Float32Array | number[]} source
@@ -2281,12 +3283,17 @@ export class RgbaLayerCompositor {
      * @param {number} blend_mode
      */
     add_arithmetic_f32_surface(source, source_type_max, opacity, blend_mode) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +source_type_max;
         const val3 = +opacity;
         const val4 = +blend_mode;
         const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_add_arithmetic_f32_surface(this.__wbg_ptr, ptr0, len0, val2, val3, val4);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_add_arithmetic_f32_surface(this.__wbg_ptr, ptr0, len0, val2, val3, val4);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2303,6 +3310,9 @@ export class RgbaLayerCompositor {
      * @param {number} blend_mode
      */
     add_channels_f32(source, width, height, channels, source_type_max, offset_x, offset_y, opacity, blend_mode) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +channels;
@@ -2313,7 +3323,9 @@ export class RgbaLayerCompositor {
         const val9 = +blend_mode;
         const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_add_channels_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_add_channels_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2330,6 +3342,9 @@ export class RgbaLayerCompositor {
      * @param {number} blend_mode
      */
     add_channels_f64(source, width, height, channels, source_type_max, offset_x, offset_y, opacity, blend_mode) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +channels;
@@ -2340,7 +3355,9 @@ export class RgbaLayerCompositor {
         const val9 = +blend_mode;
         const ptr0 = passArrayF64ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_add_channels_f64(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_add_channels_f64(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2357,6 +3374,9 @@ export class RgbaLayerCompositor {
      * @param {number} blend_mode
      */
     add_channels_i16(source, width, height, channels, source_type_max, offset_x, offset_y, opacity, blend_mode) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +channels;
@@ -2367,7 +3387,9 @@ export class RgbaLayerCompositor {
         const val9 = +blend_mode;
         const ptr0 = passArray16ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_add_channels_i16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_add_channels_i16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2384,6 +3406,9 @@ export class RgbaLayerCompositor {
      * @param {number} blend_mode
      */
     add_channels_i32(source, width, height, channels, source_type_max, offset_x, offset_y, opacity, blend_mode) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +channels;
@@ -2394,7 +3419,9 @@ export class RgbaLayerCompositor {
         const val9 = +blend_mode;
         const ptr0 = passArray32ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_add_channels_i32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_add_channels_i32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2411,6 +3438,9 @@ export class RgbaLayerCompositor {
      * @param {number} blend_mode
      */
     add_channels_i8(source, width, height, channels, source_type_max, offset_x, offset_y, opacity, blend_mode) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +channels;
@@ -2421,7 +3451,9 @@ export class RgbaLayerCompositor {
         const val9 = +blend_mode;
         const ptr0 = passArray8ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_add_channels_i8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_add_channels_i8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2438,6 +3470,9 @@ export class RgbaLayerCompositor {
      * @param {number} blend_mode
      */
     add_channels_u16(source, width, height, channels, source_type_max, offset_x, offset_y, opacity, blend_mode) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +channels;
@@ -2448,7 +3483,9 @@ export class RgbaLayerCompositor {
         const val9 = +blend_mode;
         const ptr0 = passArray16ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_add_channels_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_add_channels_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2465,6 +3502,9 @@ export class RgbaLayerCompositor {
      * @param {number} blend_mode
      */
     add_channels_u32(source, width, height, channels, source_type_max, offset_x, offset_y, opacity, blend_mode) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +channels;
@@ -2475,7 +3515,9 @@ export class RgbaLayerCompositor {
         const val9 = +blend_mode;
         const ptr0 = passArray32ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_add_channels_u32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_add_channels_u32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2492,6 +3534,9 @@ export class RgbaLayerCompositor {
      * @param {number} blend_mode
      */
     add_channels_u8(source, width, height, channels, source_type_max, offset_x, offset_y, opacity, blend_mode) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +channels;
@@ -2502,7 +3547,9 @@ export class RgbaLayerCompositor {
         const val9 = +blend_mode;
         const ptr0 = passArray8ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_add_channels_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_add_channels_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2518,6 +3565,9 @@ export class RgbaLayerCompositor {
      * @param {number} blend_mode
      */
     add_f32(source, width, height, source_type_max, offset_x, offset_y, opacity, blend_mode) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +source_type_max;
@@ -2527,7 +3577,9 @@ export class RgbaLayerCompositor {
         const val8 = +blend_mode;
         const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_add_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_add_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2543,6 +3595,9 @@ export class RgbaLayerCompositor {
      * @param {number} blend_mode
      */
     add_u16(source, width, height, source_type_max, offset_x, offset_y, opacity, blend_mode) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +source_type_max;
@@ -2552,7 +3607,9 @@ export class RgbaLayerCompositor {
         const val8 = +blend_mode;
         const ptr0 = passArray16ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_add_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_add_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2567,6 +3624,9 @@ export class RgbaLayerCompositor {
      * @param {number} blend_mode
      */
     add_u8(source, width, height, offset_x, offset_y, opacity, blend_mode) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +offset_x;
@@ -2575,7 +3635,9 @@ export class RgbaLayerCompositor {
         const val7 = +blend_mode;
         const ptr0 = passArray8ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_add_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_add_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2587,12 +3649,17 @@ export class RgbaLayerCompositor {
      * @param {number} threshold
      */
     apply_brightness_mask_f32_surface(source, source_type_max, condition, threshold) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +source_type_max;
         const val3 = +condition;
         const val4 = +threshold;
         const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_apply_brightness_mask_f32_surface(this.__wbg_ptr, ptr0, len0, val2, val3, val4);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_apply_brightness_mask_f32_surface(this.__wbg_ptr, ptr0, len0, val2, val3, val4);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2606,6 +3673,9 @@ export class RgbaLayerCompositor {
      * @param {number} offset_y
      */
     begin_isolated_f32(source, width, height, source_type_max, offset_x, offset_y) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +source_type_max;
@@ -2613,7 +3683,9 @@ export class RgbaLayerCompositor {
         const val6 = +offset_y;
         const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_begin_isolated_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_begin_isolated_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2627,6 +3699,9 @@ export class RgbaLayerCompositor {
      * @param {number} offset_y
      */
     begin_isolated_u16(source, width, height, source_type_max, offset_x, offset_y) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +source_type_max;
@@ -2634,7 +3709,9 @@ export class RgbaLayerCompositor {
         const val6 = +offset_y;
         const ptr0 = passArray16ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_begin_isolated_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_begin_isolated_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2650,13 +3727,18 @@ export class RgbaLayerCompositor {
      * @param {number} offset_y
      */
     begin_isolated_u8(source, width, height, offset_x, offset_y) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +offset_x;
         const val5 = +offset_y;
         const ptr0 = passArray8ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_begin_isolated_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_begin_isolated_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2665,7 +3747,12 @@ export class RgbaLayerCompositor {
      * @returns {number}
      */
     get covered_count() {
-        const ret = wasm.rgbalayercompositor_covered_count(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_covered_count(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -2673,7 +3760,12 @@ export class RgbaLayerCompositor {
      * @param {number} blend_mode
      */
     finish_isolated(opacity, blend_mode) {
-        const ret = wasm.rgbalayercompositor_finish_isolated(this.__wbg_ptr, opacity, blend_mode);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_finish_isolated(this.__wbg_ptr, opacity, blend_mode);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2685,12 +3777,17 @@ export class RgbaLayerCompositor {
      * @param {number} blend_mode
      */
     isolated_add_arithmetic_f32_surface(source, source_type_max, opacity, blend_mode) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +source_type_max;
         const val3 = +opacity;
         const val4 = +blend_mode;
         const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_isolated_add_arithmetic_f32_surface(this.__wbg_ptr, ptr0, len0, val2, val3, val4);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_isolated_add_arithmetic_f32_surface(this.__wbg_ptr, ptr0, len0, val2, val3, val4);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2702,12 +3799,17 @@ export class RgbaLayerCompositor {
      * @param {number} blend_mode
      */
     isolated_add_f32_surface(source, source_type_max, opacity, blend_mode) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +source_type_max;
         const val3 = +opacity;
         const val4 = +blend_mode;
         const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_isolated_add_f32_surface(this.__wbg_ptr, ptr0, len0, val2, val3, val4);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_isolated_add_f32_surface(this.__wbg_ptr, ptr0, len0, val2, val3, val4);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2723,6 +3825,9 @@ export class RgbaLayerCompositor {
      * @param {boolean} invert
      */
     isolated_apply_alpha_mask_f32(mask, width, height, channels, type_max, offset_x, offset_y, invert) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +channels;
@@ -2732,7 +3837,9 @@ export class RgbaLayerCompositor {
         const val8 = +invert;
         const ptr0 = passArrayF32ToWasm0(mask, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_isolated_apply_alpha_mask_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_isolated_apply_alpha_mask_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2748,6 +3855,9 @@ export class RgbaLayerCompositor {
      * @param {boolean} invert
      */
     isolated_apply_alpha_mask_u16(mask, width, height, channels, type_max, offset_x, offset_y, invert) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +channels;
@@ -2757,7 +3867,9 @@ export class RgbaLayerCompositor {
         const val8 = +invert;
         const ptr0 = passArray16ToWasm0(mask, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_isolated_apply_alpha_mask_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_isolated_apply_alpha_mask_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2773,6 +3885,9 @@ export class RgbaLayerCompositor {
      * @param {boolean} invert
      */
     isolated_apply_alpha_mask_u8(mask, width, height, channels, type_max, offset_x, offset_y, invert) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +channels;
@@ -2782,7 +3897,9 @@ export class RgbaLayerCompositor {
         const val8 = +invert;
         const ptr0 = passArray8ToWasm0(mask, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_isolated_apply_alpha_mask_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_isolated_apply_alpha_mask_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2798,11 +3915,16 @@ export class RgbaLayerCompositor {
      * @param {number} amount
      */
     isolated_apply_direct(operation, parameters, amount) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +operation;
         const val3 = +amount;
         const ptr0 = passArrayF32ToWasm0(parameters, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_isolated_apply_direct(this.__wbg_ptr, val2, ptr0, len0, val3);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_isolated_apply_direct(this.__wbg_ptr, val2, ptr0, len0, val3);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2813,10 +3935,15 @@ export class RgbaLayerCompositor {
      * @param {number} amount
      */
     isolated_apply_hue(parameters, amount) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +amount;
         const ptr0 = passArrayF64ToWasm0(parameters, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_isolated_apply_hue(this.__wbg_ptr, ptr0, len0, val2);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_isolated_apply_hue(this.__wbg_ptr, ptr0, len0, val2);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2828,16 +3955,26 @@ export class RgbaLayerCompositor {
      * @param {number} amount
      */
     isolated_apply_lut(tables, amount) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +amount;
         const ptr0 = passArrayF32ToWasm0(tables, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_isolated_apply_lut(this.__wbg_ptr, ptr0, len0, val2);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_isolated_apply_lut(this.__wbg_ptr, ptr0, len0, val2);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
     }
     isolated_begin_masked_adjustment() {
-        const ret = wasm.rgbalayercompositor_isolated_begin_masked_adjustment(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_isolated_begin_masked_adjustment(this.__wbg_ptr);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2853,6 +3990,9 @@ export class RgbaLayerCompositor {
      * @param {boolean} invert
      */
     isolated_finish_masked_adjustment_f32(mask, width, height, channels, type_max, offset_x, offset_y, invert) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +channels;
@@ -2862,7 +4002,9 @@ export class RgbaLayerCompositor {
         const val8 = +invert;
         const ptr0 = passArrayF32ToWasm0(mask, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_isolated_finish_masked_adjustment_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_isolated_finish_masked_adjustment_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2878,6 +4020,9 @@ export class RgbaLayerCompositor {
      * @param {boolean} invert
      */
     isolated_finish_masked_adjustment_u16(mask, width, height, channels, type_max, offset_x, offset_y, invert) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +channels;
@@ -2887,7 +4032,9 @@ export class RgbaLayerCompositor {
         const val8 = +invert;
         const ptr0 = passArray16ToWasm0(mask, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_isolated_finish_masked_adjustment_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_isolated_finish_masked_adjustment_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2903,6 +4050,9 @@ export class RgbaLayerCompositor {
      * @param {boolean} invert
      */
     isolated_finish_masked_adjustment_u8(mask, width, height, channels, type_max, offset_x, offset_y, invert) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +width;
         const val3 = +height;
         const val4 = +channels;
@@ -2912,7 +4062,9 @@ export class RgbaLayerCompositor {
         const val8 = +invert;
         const ptr0 = passArray8ToWasm0(mask, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_isolated_finish_masked_adjustment_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_isolated_finish_masked_adjustment_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2921,14 +4073,24 @@ export class RgbaLayerCompositor {
      * @returns {number}
      */
     get max_value() {
-        const ret = wasm.rgbalayercompositor_max_value(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_max_value(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get min_value() {
-        const ret = wasm.rgbalayercompositor_min_value(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_min_value(this.__wbg_ptr);
         return ret;
     }
     /**
@@ -2937,19 +4099,27 @@ export class RgbaLayerCompositor {
      * @param {number} type_max
      */
     constructor(width, height, type_max) {
-        const ret = wasm.rgbalayercompositor_new(width, height, type_max);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_new(width, height, type_max);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
         this.__wbg_ptr = ret[0];
-        RgbaLayerCompositorFinalization.register(this, this.__wbg_ptr, this);
+        Object.defineProperty(this, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+        RgbaLayerCompositorFinalization.register(this, { ptr: ret[0], instance: __wbg_instance_id }, this);
         return this;
     }
     /**
      * @returns {Float32Array}
      */
     take_data() {
-        const ret = wasm.rgbalayercompositor_take_data(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_take_data(this.__wbg_ptr);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -2959,7 +4129,12 @@ export class RgbaLayerCompositor {
      * @returns {Float32Array}
      */
     take_data_as_channels(channels) {
-        const ret = wasm.rgbalayercompositor_take_data_as_channels(this.__wbg_ptr, channels);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_take_data_as_channels(this.__wbg_ptr, channels);
         if (ret[3]) {
             throw takeFromExternrefTable0(ret[2]);
         }
@@ -2971,7 +4146,12 @@ export class RgbaLayerCompositor {
      * @returns {Float32Array}
      */
     take_isolated_surface() {
-        const ret = wasm.rgbalayercompositor_take_isolated_surface(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbalayercompositor_take_isolated_surface(this.__wbg_ptr);
         if (ret[3]) {
             throw takeFromExternrefTable0(ret[2]);
         }
@@ -2989,7 +4169,9 @@ export class RgbaRasterResult {
     static __wrap(ptr) {
         const obj = Object.create(RgbaRasterResult.prototype);
         obj.__wbg_ptr = ptr;
-        RgbaRasterResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        RgbaRasterResultFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -3000,41 +4182,68 @@ export class RgbaRasterResult {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_rgbarasterresult_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_rgbarasterresult_free(ptr, 0);
+
     }
     /**
      * @returns {boolean}
      */
     get has_alpha() {
-        const ret = wasm.rgbarasterresult_has_alpha(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbarasterresult_has_alpha(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
      * @returns {number}
      */
     get height() {
-        const ret = wasm.rgbarasterresult_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbarasterresult_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {boolean}
      */
     get is_grey() {
-        const ret = wasm.rgbarasterresult_is_grey(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbarasterresult_is_grey(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
      * @returns {number}
      */
     get pixel_depth() {
-        const ret = wasm.rgbarasterresult_pixel_depth(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbarasterresult_pixel_depth(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {boolean}
      */
     get run_length() {
-        const ret = wasm.rgbarasterresult_run_length(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbarasterresult_run_length(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
@@ -3042,7 +4251,12 @@ export class RgbaRasterResult {
      * @returns {Uint8Array}
      */
     take_rgba() {
-        const ret = wasm.rgbarasterresult_take_rgba(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbarasterresult_take_rgba(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -3051,7 +4265,12 @@ export class RgbaRasterResult {
      * @returns {number}
      */
     get width() {
-        const ret = wasm.rgbarasterresult_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbarasterresult_width(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -3069,7 +4288,9 @@ export class SdtViews {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_sdtviews_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_sdtviews_free(ptr, 0);
+
     }
     /**
      * Photon counts per time bin, summed over rows of pixels (`y, x, length`).
@@ -3079,6 +4300,9 @@ export class SdtViews {
      * @returns {Float64Array}
      */
     curve(data, options_json, spans) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         let ptr0, len0, ptr1, len1, ptr2, len2;
         try {
             ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
@@ -3093,7 +4317,9 @@ export class SdtViews {
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.sdtviews_curve(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.sdtviews_curve(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
         if (ret[3]) {
             throw takeFromExternrefTable0(ret[2]);
         }
@@ -3107,6 +4333,9 @@ export class SdtViews {
      * @returns {DecodedArray}
      */
     decode(data, options_json) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         let ptr0, len0, ptr1, len1;
         try {
             ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
@@ -3118,16 +4347,21 @@ export class SdtViews {
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.sdtviews_decode(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.sdtviews_decode(this.__wbg_ptr, ptr0, len0, ptr1, len1);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
         return DecodedArray.__wrap(ret[0]);
     }
     constructor() {
-        const ret = wasm.sdtviews_new();
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.sdtviews_new();
         this.__wbg_ptr = ret;
-        SdtViewsFinalization.register(this, this.__wbg_ptr, this);
+        Object.defineProperty(this, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+        SdtViewsFinalization.register(this, { ptr: ret, instance: __wbg_instance_id }, this);
         return this;
     }
 }
@@ -3141,7 +4375,9 @@ export class StabilityCurveResult {
     static __wrap(ptr) {
         const obj = Object.create(StabilityCurveResult.prototype);
         obj.__wbg_ptr = ptr;
-        StabilityCurveResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        StabilityCurveResultFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -3152,13 +4388,20 @@ export class StabilityCurveResult {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_stabilitycurveresult_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_stabilitycurveresult_free(ptr, 0);
+
     }
     /**
      * @returns {Float64Array}
      */
     get area_fractions() {
-        const ret = wasm.stabilitycurveresult_area_fractions(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.stabilitycurveresult_area_fractions(this.__wbg_ptr);
         var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
         return v1;
@@ -3167,7 +4410,12 @@ export class StabilityCurveResult {
      * @returns {Int32Array}
      */
     get bins() {
-        const ret = wasm.stabilitycurveresult_bins(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.stabilitycurveresult_bins(this.__wbg_ptr);
         var v1 = getArrayI32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -3176,7 +4424,12 @@ export class StabilityCurveResult {
      * @returns {Uint32Array}
      */
     get object_counts() {
-        const ret = wasm.stabilitycurveresult_object_counts(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.stabilitycurveresult_object_counts(this.__wbg_ptr);
         var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -3185,21 +4438,36 @@ export class StabilityCurveResult {
      * @returns {number}
      */
     get plateau_width() {
-        const ret = wasm.stabilitycurveresult_plateau_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.stabilitycurveresult_plateau_width(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get suggested_bin() {
-        const ret = wasm.stabilitycurveresult_suggested_bin(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.stabilitycurveresult_suggested_bin(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {Float64Array}
      */
     get values() {
-        const ret = wasm.stabilitycurveresult_values(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.stabilitycurveresult_values(this.__wbg_ptr);
         var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
         return v1;
@@ -3211,7 +4479,9 @@ export class TiffFloatStripPlanJs {
     static __wrap(ptr) {
         const obj = Object.create(TiffFloatStripPlanJs.prototype);
         obj.__wbg_ptr = ptr;
-        TiffFloatStripPlanJsFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        TiffFloatStripPlanJsFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -3222,13 +4492,20 @@ export class TiffFloatStripPlanJs {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_tifffloatstripplanjs_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_tifffloatstripplanjs_free(ptr, 0);
+
     }
     /**
      * @returns {number}
      */
     get bits_per_sample() {
-        const ret = wasm.tifffloatstripplanjs_bits_per_sample(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_bits_per_sample(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -3236,14 +4513,24 @@ export class TiffFloatStripPlanJs {
      * @returns {number}
      */
     get block_count() {
-        const ret = wasm.tifffloatstripplanjs_block_count(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_block_count(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get blocks_across() {
-        const ret = wasm.tifffloatstripplanjs_blocks_across(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_blocks_across(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -3251,28 +4538,48 @@ export class TiffFloatStripPlanJs {
      * @returns {number}
      */
     get blocks_per_unit() {
-        const ret = wasm.tifffloatstripplanjs_blocks_per_unit(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_blocks_per_unit(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get channels() {
-        const ret = wasm.tifffloatstripplanjs_channels(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_channels(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get compression() {
-        const ret = wasm.tifffloatstripplanjs_compression(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_compression(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {Float64Array}
      */
     get counts() {
-        const ret = wasm.tifffloatstripplanjs_counts(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_counts(this.__wbg_ptr);
         var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
         return v1;
@@ -3281,7 +4588,12 @@ export class TiffFloatStripPlanJs {
      * @returns {number}
      */
     get height() {
-        const ret = wasm.tifffloatstripplanjs_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -3290,7 +4602,12 @@ export class TiffFloatStripPlanJs {
      * @returns {Uint8Array}
      */
     get jpeg_tables() {
-        const ret = wasm.tifffloatstripplanjs_jpeg_tables(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_jpeg_tables(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -3299,14 +4616,24 @@ export class TiffFloatStripPlanJs {
      * @returns {number}
      */
     get lerc_additional_compression() {
-        const ret = wasm.tifffloatstripplanjs_lerc_additional_compression(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_lerc_additional_compression(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {boolean}
      */
     get little_endian() {
-        const ret = wasm.tifffloatstripplanjs_little_endian(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_little_endian(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
@@ -3315,7 +4642,12 @@ export class TiffFloatStripPlanJs {
      * @returns {Float64Array}
      */
     get offsets() {
-        const ret = wasm.tifffloatstripplanjs_offsets(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_offsets(this.__wbg_ptr);
         var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
         return v1;
@@ -3324,49 +4656,84 @@ export class TiffFloatStripPlanJs {
      * @returns {number}
      */
     get orientation() {
-        const ret = wasm.tifffloatstripplanjs_orientation(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_orientation(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get photometric_interpretation() {
-        const ret = wasm.tifffloatstripplanjs_photometric_interpretation(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_photometric_interpretation(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get planar_configuration() {
-        const ret = wasm.tifffloatstripplanjs_planar_configuration(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_planar_configuration(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get predictor() {
-        const ret = wasm.tifffloatstripplanjs_predictor(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_predictor(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {TiffPreviewInput}
      */
     preview_input() {
-        const ret = wasm.tifffloatstripplanjs_preview_input(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_preview_input(this.__wbg_ptr);
         return TiffPreviewInput.__wrap(ret);
     }
     /**
      * @returns {number}
      */
     get rows_per_strip() {
-        const ret = wasm.tifffloatstripplanjs_rows_per_strip(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_rows_per_strip(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get sample_format() {
-        const ret = wasm.tifffloatstripplanjs_sample_format(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_sample_format(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -3374,28 +4741,48 @@ export class TiffFloatStripPlanJs {
      * @returns {number}
      */
     get strip_count() {
-        const ret = wasm.tifffloatstripplanjs_strip_count(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_strip_count(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get tile_length() {
-        const ret = wasm.tifffloatstripplanjs_tile_length(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_tile_length(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get tile_width() {
-        const ret = wasm.tifffloatstripplanjs_tile_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_tile_width(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get width() {
-        const ret = wasm.tifffloatstripplanjs_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tifffloatstripplanjs_width(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -3409,7 +4796,9 @@ export class TiffPreviewInput {
     static __wrap(ptr) {
         const obj = Object.create(TiffPreviewInput.prototype);
         obj.__wbg_ptr = ptr;
-        TiffPreviewInputFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        TiffPreviewInputFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -3420,7 +4809,9 @@ export class TiffPreviewInput {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_tiffpreviewinput_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_tiffpreviewinput_free(ptr, 0);
+
     }
     /**
      * The caller must discard its view before any other WASM call.
@@ -3428,7 +4819,12 @@ export class TiffPreviewInput {
      * @returns {number}
      */
     input_ptr(length) {
-        const ret = wasm.tiffpreviewinput_input_ptr(this.__wbg_ptr, length);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffpreviewinput_input_ptr(this.__wbg_ptr, length);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -3438,7 +4834,12 @@ export class TiffPreviewInput {
      * @returns {any}
      */
     get memory() {
-        const ret = wasm.tiffpreviewinput_memory(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffpreviewinput_memory(this.__wbg_ptr);
         return ret;
     }
     /**
@@ -3449,12 +4850,17 @@ export class TiffPreviewInput {
      * @returns {TiffPreviewRangeResult}
      */
     sample(counts, first, rows, step) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const val2 = +first;
         const val3 = +rows;
         const val4 = +step;
         const ptr0 = passArray32ToWasm0(counts, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.tiffpreviewinput_sample(this.__wbg_ptr, ptr0, len0, val2, val3, val4);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffpreviewinput_sample(this.__wbg_ptr, ptr0, len0, val2, val3, val4);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -3470,7 +4876,9 @@ export class TiffPreviewRangeResult {
     static __wrap(ptr) {
         const obj = Object.create(TiffPreviewRangeResult.prototype);
         obj.__wbg_ptr = ptr;
-        TiffPreviewRangeResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        TiffPreviewRangeResultFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -3481,20 +4889,32 @@ export class TiffPreviewRangeResult {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_tiffpreviewrangeresult_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_tiffpreviewrangeresult_free(ptr, 0);
+
     }
     /**
      * @returns {number}
      */
     get max() {
-        const ret = wasm.tiffpreviewrangeresult_max(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffpreviewrangeresult_max(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get min() {
-        const ret = wasm.tiffpreviewrangeresult_min(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffpreviewrangeresult_min(this.__wbg_ptr);
         return ret;
     }
     /**
@@ -3502,7 +4922,12 @@ export class TiffPreviewRangeResult {
      * @returns {Float32Array}
      */
     take_data() {
-        const ret = wasm.tiffpreviewrangeresult_take_data(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffpreviewrangeresult_take_data(this.__wbg_ptr);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -3525,7 +4950,9 @@ export class TiffRegionDecoder {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_tiffregiondecoder_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_tiffregiondecoder_free(ptr, 0);
+
     }
     /**
      * @param {number} page_index
@@ -3536,7 +4963,12 @@ export class TiffRegionDecoder {
      * @returns {TiffRegionJs}
      */
     decode(page_index, x, y, width, height) {
-        const ret = wasm.tiffregiondecoder_decode(this.__wbg_ptr, page_index, x, y, width, height);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregiondecoder_decode(this.__wbg_ptr, page_index, x, y, width, height);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -3548,9 +4980,12 @@ export class TiffRegionDecoder {
     constructor(data) {
         const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.tiffregiondecoder_new(ptr0, len0);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregiondecoder_new(ptr0, len0);
         this.__wbg_ptr = ret;
-        TiffRegionDecoderFinalization.register(this, this.__wbg_ptr, this);
+        Object.defineProperty(this, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+        TiffRegionDecoderFinalization.register(this, { ptr: ret, instance: __wbg_instance_id }, this);
         return this;
     }
 }
@@ -3568,7 +5003,9 @@ export class TiffRegionJs {
     static __wrap(ptr) {
         const obj = Object.create(TiffRegionJs.prototype);
         obj.__wbg_ptr = ptr;
-        TiffRegionJsFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        TiffRegionJsFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -3579,13 +5016,20 @@ export class TiffRegionJs {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_tiffregionjs_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_tiffregionjs_free(ptr, 0);
+
     }
     /**
      * @returns {number}
      */
     get bits_per_sample() {
-        const ret = wasm.tiffregionjs_bits_per_sample(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregionjs_bits_per_sample(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -3594,35 +5038,60 @@ export class TiffRegionJs {
      * @returns {number}
      */
     get blocks_decoded() {
-        const ret = wasm.tiffregionjs_blocks_decoded(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregionjs_blocks_decoded(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get channels() {
-        const ret = wasm.tiffregionjs_channels(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregionjs_channels(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {boolean}
      */
     get has_exact() {
-        const ret = wasm.tiffregionjs_has_exact(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregionjs_has_exact(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
      * @returns {number}
      */
     get height() {
-        const ret = wasm.tiffregionjs_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregionjs_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get sample_format() {
-        const ret = wasm.tiffregionjs_sample_format(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregionjs_sample_format(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -3631,7 +5100,12 @@ export class TiffRegionJs {
      * @returns {Float32Array}
      */
     take_data_as_f32() {
-        const ret = wasm.tiffregionjs_take_data_as_f32(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregionjs_take_data_as_f32(this.__wbg_ptr);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -3641,7 +5115,12 @@ export class TiffRegionJs {
      * @returns {Uint8Array}
      */
     take_exact_bytes() {
-        const ret = wasm.tiffregionjs_take_exact_bytes(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregionjs_take_exact_bytes(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -3650,21 +5129,36 @@ export class TiffRegionJs {
      * @returns {number}
      */
     get width() {
-        const ret = wasm.tiffregionjs_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregionjs_width(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get x() {
-        const ret = wasm.tiffregionjs_x(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregionjs_x(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get y() {
-        const ret = wasm.tiffregionjs_y(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregionjs_y(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -3674,7 +5168,9 @@ export class TiffResult {
     static __wrap(ptr) {
         const obj = Object.create(TiffResult.prototype);
         obj.__wbg_ptr = ptr;
-        TiffResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        TiffResultFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -3685,7 +5181,9 @@ export class TiffResult {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_tiffresult_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_tiffresult_free(ptr, 0);
+
     }
     /**
      * @returns {string}
@@ -3694,11 +5192,17 @@ export class TiffResult {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.tiffresult_all_tags_json(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.tiffresult_all_tags_json(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -3706,35 +5210,60 @@ export class TiffResult {
      * @returns {number}
      */
     get bits_per_sample() {
-        const ret = wasm.tiffresult_bits_per_sample(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_bits_per_sample(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get channels() {
-        const ret = wasm.tiffresult_channels(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_channels(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get compression() {
-        const ret = wasm.tiffresult_compression(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_compression(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get data_len() {
-        const ret = wasm.tiffresult_data_len(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_data_len(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {boolean}
      */
     get direct_decode() {
-        const ret = wasm.tiffresult_direct_decode(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_direct_decode(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
@@ -3746,11 +5275,17 @@ export class TiffResult {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.tiffresult_geo_json(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.tiffresult_geo_json(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -3758,7 +5293,12 @@ export class TiffResult {
      * @returns {Float32Array}
      */
     get_data_as_f32() {
-        const ret = wasm.tiffresult_get_data_as_f32(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_get_data_as_f32(this.__wbg_ptr);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -3767,7 +5307,12 @@ export class TiffResult {
      * @returns {Uint8Array}
      */
     get_data_bytes() {
-        const ret = wasm.tiffresult_get_data_bytes(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_get_data_bytes(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -3778,28 +5323,48 @@ export class TiffResult {
      * @returns {boolean}
      */
     get has_exact() {
-        const ret = wasm.tiffresult_has_exact(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_has_exact(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
      * @returns {number}
      */
     get height() {
-        const ret = wasm.tiffresult_height(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_height(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get max_value() {
-        const ret = wasm.tiffresult_max_value(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_max_value(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get min_value() {
-        const ret = wasm.tiffresult_min_value(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_min_value(this.__wbg_ptr);
         return ret;
     }
     /**
@@ -3809,11 +5374,17 @@ export class TiffResult {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.tiffresult_ome_xml(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.tiffresult_ome_xml(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -3827,11 +5398,17 @@ export class TiffResult {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.tiffresult_page_directory_json(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.tiffresult_page_directory_json(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -3839,14 +5416,24 @@ export class TiffResult {
      * @returns {number}
      */
     get photometric_interpretation() {
-        const ret = wasm.tiffresult_photometric_interpretation(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_photometric_interpretation(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get planar_configuration() {
-        const ret = wasm.tiffresult_planar_configuration(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_planar_configuration(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -3855,7 +5442,12 @@ export class TiffResult {
      * @returns {Float32Array}
      */
     planes_f32() {
-        const ret = wasm.tiffresult_planes_f32(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_planes_f32(this.__wbg_ptr);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -3866,7 +5458,12 @@ export class TiffResult {
      * @returns {Uint8Array}
      */
     planes_u8() {
-        const ret = wasm.tiffresult_planes_u8(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_planes_u8(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -3875,56 +5472,96 @@ export class TiffResult {
      * @returns {number}
      */
     get predictor() {
-        const ret = wasm.tiffresult_predictor(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_predictor(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get rows_per_strip() {
-        const ret = wasm.tiffresult_rows_per_strip(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_rows_per_strip(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get sample_format() {
-        const ret = wasm.tiffresult_sample_format(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_sample_format(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get sample_kind() {
-        const ret = wasm.tiffresult_sample_kind(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_sample_kind(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get strip_byte_count_max() {
-        const ret = wasm.tiffresult_strip_byte_count_max(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_strip_byte_count_max(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get strip_byte_count_total() {
-        const ret = wasm.tiffresult_strip_byte_count_total(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_strip_byte_count_total(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get strip_count() {
-        const ret = wasm.tiffresult_strip_count(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_strip_count(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {Float32Array}
      */
     take_data_as_f32() {
-        const ret = wasm.tiffresult_take_data_as_f32(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_take_data_as_f32(this.__wbg_ptr);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -3933,7 +5570,12 @@ export class TiffResult {
      * @returns {Uint8Array}
      */
     take_data_as_u8() {
-        const ret = wasm.tiffresult_take_data_as_u8(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_take_data_as_u8(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -3943,7 +5585,12 @@ export class TiffResult {
      * @returns {Uint8Array}
      */
     take_exact_bytes() {
-        const ret = wasm.tiffresult_take_exact_bytes(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_take_exact_bytes(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -3952,63 +5599,108 @@ export class TiffResult {
      * @returns {number}
      */
     get tile_count() {
-        const ret = wasm.tiffresult_tile_count(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_tile_count(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get tile_length() {
-        const ret = wasm.tiffresult_tile_length(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_tile_length(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get tile_width() {
-        const ret = wasm.tiffresult_tile_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_tile_width(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get timing_convert_ms() {
-        const ret = wasm.tiffresult_timing_convert_ms(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_timing_convert_ms(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get timing_decode_ms() {
-        const ret = wasm.tiffresult_timing_decode_ms(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_timing_decode_ms(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get timing_metadata_ms() {
-        const ret = wasm.tiffresult_timing_metadata_ms(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_timing_metadata_ms(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get timing_pack_ms() {
-        const ret = wasm.tiffresult_timing_pack_ms(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_timing_pack_ms(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get timing_stats_ms() {
-        const ret = wasm.tiffresult_timing_stats_ms(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_timing_stats_ms(this.__wbg_ptr);
         return ret;
     }
     /**
      * @returns {number}
      */
     get width() {
-        const ret = wasm.tiffresult_width(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_width(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -4018,7 +5710,9 @@ export class TiffStripMetadataJs {
     static __wrap(ptr) {
         const obj = Object.create(TiffStripMetadataJs.prototype);
         obj.__wbg_ptr = ptr;
-        TiffStripMetadataJsFinalization.register(obj, obj.__wbg_ptr, obj);
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        TiffStripMetadataJsFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
         return obj;
     }
     __destroy_into_raw() {
@@ -4029,7 +5723,9 @@ export class TiffStripMetadataJs {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_tiffstripmetadatajs_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_tiffstripmetadatajs_free(ptr, 0);
+
     }
     /**
      * @returns {string}
@@ -4038,11 +5734,17 @@ export class TiffStripMetadataJs {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.tiffstripmetadatajs_all_tags_json(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.tiffstripmetadatajs_all_tags_json(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -4053,11 +5755,17 @@ export class TiffStripMetadataJs {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.tiffstripmetadatajs_geo_json(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.tiffstripmetadatajs_geo_json(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -4068,11 +5776,17 @@ export class TiffStripMetadataJs {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.tiffstripmetadatajs_ome_xml(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.tiffstripmetadatajs_ome_xml(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -4080,7 +5794,12 @@ export class TiffStripMetadataJs {
      * @returns {number}
      */
     get page_count() {
-        const ret = wasm.tiffstripmetadatajs_page_count(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffstripmetadatajs_page_count(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -4090,11 +5809,17 @@ export class TiffStripMetadataJs {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.tiffstripmetadatajs_page_directory_json(this.__wbg_ptr);
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.tiffstripmetadatajs_page_directory_json(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
+            __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
@@ -4102,14 +5827,24 @@ export class TiffStripMetadataJs {
      * @returns {number}
      */
     get photometric_interpretation() {
-        const ret = wasm.tiffstripmetadatajs_photometric_interpretation(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffstripmetadatajs_photometric_interpretation(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
      * @returns {number}
      */
     get rows_per_strip() {
-        const ret = wasm.tiffstripmetadatajs_rows_per_strip(this.__wbg_ptr);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffstripmetadatajs_rows_per_strip(this.__wbg_ptr);
         return ret >>> 0;
     }
 }
@@ -4128,16 +5863,23 @@ export class VolumeDataset {
     }
     free() {
         const ptr = this.__destroy_into_raw();
-        wasm.__wbg_volumedataset_free(ptr, 0);
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_volumedataset_free(ptr, 0);
+
     }
     /**
      * @param {string} options_json
      * @returns {DecodedArray}
      */
     decode(options_json) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
         const ptr0 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.volumedataset_decode(this.__wbg_ptr, ptr0, len0);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.volumedataset_decode(this.__wbg_ptr, ptr0, len0);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -4149,12 +5891,15 @@ export class VolumeDataset {
     constructor(data) {
         const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.volumedataset_new(ptr0, len0);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.volumedataset_new(ptr0, len0);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
         this.__wbg_ptr = ret[0];
-        VolumeDatasetFinalization.register(this, this.__wbg_ptr, this);
+        Object.defineProperty(this, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+        VolumeDatasetFinalization.register(this, { ptr: ret[0], instance: __wbg_instance_id }, this);
         return this;
     }
     /**
@@ -4164,7 +5909,12 @@ export class VolumeDataset {
      * @returns {boolean}
      */
     unpack_more(length) {
-        const ret = wasm.volumedataset_unpack_more(this.__wbg_ptr, length);
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.volumedataset_unpack_more(this.__wbg_ptr, length);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -4172,6 +5922,23 @@ export class VolumeDataset {
     }
 }
 if (Symbol.dispose) VolumeDataset.prototype[Symbol.dispose] = VolumeDataset.prototype.free;
+
+function __wbg_reset_state () {
+    __wbg_instance_id++;
+    cachedDataViewMemory0 = null;
+    cachedFloat32ArrayMemory0 = null;
+    cachedFloat64ArrayMemory0 = null;
+    cachedInt32ArrayMemory0 = null;
+    cachedUint16ArrayMemory0 = null;
+    cachedUint32ArrayMemory0 = null;
+    cachedUint8ArrayMemory0 = null;
+    if (typeof numBytesDecoded !== 'undefined') numBytesDecoded = 0;
+    if (typeof WASM_VECTOR_LEN !== 'undefined') WASM_VECTOR_LEN = 0;
+    __wbg_reinit_scheduled = false;
+    wasmInstance = new WebAssembly.Instance(wasmModule, __wbg_get_imports());
+    wasm = wasmInstance.exports;
+    wasm.__wbindgen_start();
+}
 
 /**
  * Apply one auto-threshold method to a 256-bin histogram. Returns a bin
@@ -4192,7 +5959,9 @@ export function auto_threshold_bin_fast(counts, method) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
         throw e;
     }
-    const ret = wasm.auto_threshold_bin_fast(ptr0, len0, ptr1, len1);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.auto_threshold_bin_fast(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4210,7 +5979,9 @@ export function build_histogram_fast(plane, step) {
     const val2 = +step;
     const ptr0 = passArrayF32ToWasm0(plane, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.build_histogram_fast(ptr0, len0, val2);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.build_histogram_fast(ptr0, len0, val2);
     return HistogramResult.__wrap(ret);
 }
 
@@ -4237,7 +6008,9 @@ export function compute_image_stats_f32(data, width, height, channels, extended)
     const val5 = +extended;
     const ptr0 = passArrayF32ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.compute_image_stats_f32(ptr0, len0, val2, val3, val4, val5);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.compute_image_stats_f32(ptr0, len0, val2, val3, val4, val5);
     return ImageStats.__wrap(ret);
 }
 
@@ -4257,7 +6030,9 @@ export function compute_image_stats_u16(data, width, height, channels, rgb_as_24
     const val5 = +rgb_as_24bit;
     const ptr0 = passArray16ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.compute_image_stats_u16(ptr0, len0, val2, val3, val4, val5);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.compute_image_stats_u16(ptr0, len0, val2, val3, val4, val5);
     return ImageStats.__wrap(ret);
 }
 
@@ -4281,7 +6056,9 @@ export function compute_image_stats_u8(data, width, height, channels, rgb_as_24b
     const val5 = +rgb_as_24bit;
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.compute_image_stats_u8(ptr0, len0, val2, val3, val4, val5);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.compute_image_stats_u8(ptr0, len0, val2, val3, val4, val5);
     return ImageStats.__wrap(ret);
 }
 
@@ -4306,7 +6083,9 @@ export function compute_stability_curve_fast(plane, width, height, histogram_min
     const val8 = +dark_background;
     const ptr0 = passArrayF32ToWasm0(plane, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.compute_stability_curve_fast(ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.compute_stability_curve_fast(ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4324,7 +6103,9 @@ export function czi_attachments(segment) {
     try {
         const ptr0 = passArray8ToWasm0(segment, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.czi_attachments(ptr0, len0);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.czi_attachments(ptr0, len0);
         var ptr2 = ret[0];
         var len2 = ret[1];
         if (ret[3]) {
@@ -4335,6 +6116,7 @@ export function czi_attachments(segment) {
         deferred3_1 = len2;
         return getStringFromWasm0(ptr2, len2);
     } finally {
+        __wbg_call_guard();
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
     }
 }
@@ -4349,7 +6131,9 @@ export function czi_header(head) {
     try {
         const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.czi_header(ptr0, len0);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.czi_header(ptr0, len0);
         var ptr2 = ret[0];
         var len2 = ret[1];
         if (ret[3]) {
@@ -4360,6 +6144,7 @@ export function czi_header(head) {
         deferred3_1 = len2;
         return getStringFromWasm0(ptr2, len2);
     } finally {
+        __wbg_call_guard();
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
     }
 }
@@ -4388,7 +6173,9 @@ export function czi_layout(directory, metadata, options_json) {
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.czi_layout(ptr0, len0, ptr1, len1, ptr2, len2);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.czi_layout(ptr0, len0, ptr1, len1, ptr2, len2);
         var ptr4 = ret[0];
         var len4 = ret[1];
         if (ret[3]) {
@@ -4399,6 +6186,7 @@ export function czi_layout(directory, metadata, options_json) {
         deferred5_1 = len4;
         return getStringFromWasm0(ptr4, len4);
     } finally {
+        __wbg_call_guard();
         wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
     }
 }
@@ -4423,7 +6211,9 @@ export function czi_region_plan(directory, options_json) {
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.czi_region_plan(ptr0, len0, ptr1, len1);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.czi_region_plan(ptr0, len0, ptr1, len1);
         var ptr3 = ret[0];
         var len3 = ret[1];
         if (ret[3]) {
@@ -4434,6 +6224,7 @@ export function czi_region_plan(directory, options_json) {
         deferred4_1 = len3;
         return getStringFromWasm0(ptr3, len3);
     } finally {
+        __wbg_call_guard();
         wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
 }
@@ -4445,7 +6236,9 @@ export function czi_region_plan(directory, options_json) {
 export function decode_bmp_rgba(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_bmp_rgba(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_bmp_rgba(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4469,7 +6262,9 @@ export function decode_czi_fast(data, options_json) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_czi_fast(ptr0, len0, ptr1, len1);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_czi_fast(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4501,7 +6296,9 @@ export function decode_czi_region(directory, options_json, blob, offsets) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_czi_region(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_czi_region(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4525,7 +6322,9 @@ export function decode_czi_tile(options_json, blob) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_czi_tile(ptr0, len0, ptr1, len1);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_czi_tile(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4541,7 +6340,9 @@ export function decode_dicom_fast(data, frame_index) {
     const val2 = +frame_index;
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_dicom_fast(ptr0, len0, val2);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_dicom_fast(ptr0, len0, val2);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4577,7 +6378,9 @@ export function decode_dicom_from_parts(header, codestream, frame_index, coeffic
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_dicom_from_parts(ptr0, len0, ptr1, len1, val5, ptr2, len2, ptr3, len3);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_dicom_from_parts(ptr0, len0, ptr1, len1, val5, ptr2, len2, ptr3, len3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4612,7 +6415,9 @@ export function decode_dicom_ranged(blob, offsets, lengths, file_size, options_j
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_dicom_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_dicom_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4661,7 +6466,9 @@ export function decode_exr_blocks_selected(header, blob, counts, y_coordinates, 
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_exr_blocks_selected(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, val7, ptr4, len4, ptr5, len5);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_exr_blocks_selected(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, val7, ptr4, len4, ptr5, len5);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4692,7 +6499,9 @@ export function decode_exr_channels(data, group, label, planar) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_exr_channels(ptr0, len0, val3, ptr1, len1, val4);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_exr_channels(ptr0, len0, val3, ptr1, len1, val4);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4706,7 +6515,9 @@ export function decode_exr_channels(data, group, label, planar) {
 export function decode_exr_fast(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_exr_fast(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_exr_fast(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4722,7 +6533,9 @@ export function decode_exr_fast(data) {
 export function decode_exr_planar_fast(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_exr_planar_fast(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_exr_planar_fast(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4752,7 +6565,9 @@ export function decode_exr_zip_f32_blocks(blob, counts, rows, width) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_exr_zip_f32_blocks(ptr0, len0, ptr1, len1, ptr2, len2, val4);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_exr_zip_f32_blocks(ptr0, len0, ptr1, len1, ptr2, len2, val4);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -4795,7 +6610,9 @@ export function decode_exr_zip_f32_blocks_selected(blob, counts, rows, width, ki
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_exr_zip_f32_blocks_selected(ptr0, len0, ptr1, len1, ptr2, len2, val6, ptr3, len3, ptr4, len4);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_exr_zip_f32_blocks_selected(ptr0, len0, ptr1, len1, ptr2, len2, val6, ptr3, len3, ptr4, len4);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4828,7 +6645,9 @@ export function decode_exr_zip_f32_blocks_stats(blob, counts, rows, width) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_exr_zip_f32_blocks_stats(ptr0, len0, ptr1, len1, ptr2, len2, val4);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_exr_zip_f32_blocks_stats(ptr0, len0, ptr1, len1, ptr2, len2, val4);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4842,7 +6661,9 @@ export function decode_exr_zip_f32_blocks_stats(blob, counts, rows, width) {
 export function decode_fits_fast(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_fits_fast(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_fits_fast(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4867,7 +6688,9 @@ export function decode_fits_plane(data, options_json) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_fits_plane(ptr0, len0, ptr1, len1);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_fits_plane(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4901,7 +6724,9 @@ export function decode_fits_ranged(blob, offsets, lengths, file_size, options_js
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_fits_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_fits_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4915,7 +6740,9 @@ export function decode_fits_ranged(blob, offsets, lengths, file_size, options_js
 export function decode_hdr_fast(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_hdr_fast(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_hdr_fast(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4936,7 +6763,9 @@ export function decode_hdr_rgbe_rows(blob, width, rows) {
     const val3 = +rows;
     const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_hdr_rgbe_rows(ptr0, len0, val2, val3);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_hdr_rgbe_rows(ptr0, len0, val2, val3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4957,7 +6786,9 @@ export function decode_hdr_rows(blob, width, rows) {
     const val3 = +rows;
     const ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_hdr_rows(ptr0, len0, val2, val3);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_hdr_rows(ptr0, len0, val2, val3);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -4991,7 +6822,9 @@ export function decode_jpeg2000_from_parts(data, coefficients, part_lengths, vie
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_jpeg2000_from_parts(ptr0, len0, ptr1, len1, ptr2, len2, val4);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_jpeg2000_from_parts(ptr0, len0, ptr1, len1, ptr2, len2, val4);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5005,7 +6838,9 @@ export function decode_jpeg2000_from_parts(data, coefficients, part_lengths, vie
 export function decode_jpeg_fast(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_jpeg_fast(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_jpeg_fast(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5021,7 +6856,9 @@ export function decode_jpeg_fast(data) {
 export function decode_jpeg_lossless_fast(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_jpeg_lossless_fast(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_jpeg_lossless_fast(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5038,7 +6875,9 @@ export function decode_jpeg_samples(data, channels) {
     const val2 = +channels;
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_jpeg_samples(ptr0, len0, val2);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_jpeg_samples(ptr0, len0, val2);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5062,7 +6901,9 @@ export function decode_lif_fast(data, options_json) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_lif_fast(ptr0, len0, ptr1, len1);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_lif_fast(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5096,7 +6937,9 @@ export function decode_lif_ranged(blob, offsets, lengths, file_size, options_jso
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_lif_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_lif_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5120,7 +6963,9 @@ export function decode_nd2_fast(data, options_json) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_nd2_fast(ptr0, len0, ptr1, len1);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_nd2_fast(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5154,7 +6999,9 @@ export function decode_nd2_ranged(blob, offsets, lengths, file_size, options_jso
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_nd2_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_nd2_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5178,7 +7025,9 @@ export function decode_netcdf_fast(data, options_json) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_netcdf_fast(ptr0, len0, ptr1, len1);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_netcdf_fast(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5213,7 +7062,9 @@ export function decode_netcdf_ranged(blob, offsets, lengths, file_size, options_
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_netcdf_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_netcdf_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5227,7 +7078,9 @@ export function decode_netcdf_ranged(blob, offsets, lengths, file_size, options_
 export function decode_npy_display_fast(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_npy_display_fast(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_npy_display_fast(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5241,7 +7094,9 @@ export function decode_npy_display_fast(data) {
 export function decode_npy_fast(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_npy_fast(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_npy_fast(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5275,7 +7130,9 @@ export function decode_npy_ranged(blob, offsets, lengths, file_size, options_jso
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_npy_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_npy_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5299,7 +7156,9 @@ export function decode_numpy_selected(data, options_json) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_numpy_selected(ptr0, len0, ptr1, len1);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_numpy_selected(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5315,7 +7174,9 @@ export function decode_pfm_display_fast(data, top_down) {
     const val2 = +top_down;
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_pfm_display_fast(ptr0, len0, val2);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_pfm_display_fast(ptr0, len0, val2);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5331,7 +7192,9 @@ export function decode_pfm_fast(data, top_down) {
     const val2 = +top_down;
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_pfm_fast(ptr0, len0, val2);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_pfm_fast(ptr0, len0, val2);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5345,7 +7208,9 @@ export function decode_pfm_fast(data, top_down) {
 export function decode_png16_fast(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_png16_fast(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_png16_fast(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5372,7 +7237,9 @@ export function decode_png16_fast(data) {
 export function decode_png16_into(data, allocate) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_png16_into(ptr0, len0, allocate);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_png16_into(ptr0, len0, allocate);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5392,7 +7259,9 @@ export function decode_png16_into(data, allocate) {
 export function decode_png8_into(data, allocate) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_png8_into(ptr0, len0, allocate);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_png8_into(ptr0, len0, allocate);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5408,7 +7277,9 @@ export function decode_png8_into(data, allocate) {
 export function decode_png_low(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_png_low(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_png_low(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5426,7 +7297,9 @@ export function decode_png_low(data) {
 export function decode_png_rgba8(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_png_rgba8(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_png_rgba8(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5442,7 +7315,9 @@ export function decode_png_rgba8(data) {
 export function decode_png_samples_fast(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_png_samples_fast(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_png_samples_fast(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5456,7 +7331,9 @@ export function decode_png_samples_fast(data) {
 export function decode_ppm_display_fast(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_ppm_display_fast(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_ppm_display_fast(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5470,7 +7347,9 @@ export function decode_ppm_display_fast(data) {
 export function decode_ppm_fast(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_ppm_fast(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_ppm_fast(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5491,7 +7370,9 @@ export function decode_ppm_fast(data) {
 export function decode_psd_composite(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_psd_composite(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_psd_composite(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5534,7 +7415,9 @@ export function decode_psd_composite_rows(blob, counts, width, rows, targets, co
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_psd_composite_rows(ptr0, len0, ptr1, len1, val4, val5, ptr2, len2, val6, val7, val8, val9);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_psd_composite_rows(ptr0, len0, ptr1, len1, val4, val5, ptr2, len2, val6, val7, val8, val9);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -5560,7 +7443,9 @@ export function decode_sdt_fast(data, options_json) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_sdt_fast(ptr0, len0, ptr1, len1);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_sdt_fast(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5574,7 +7459,9 @@ export function decode_sdt_fast(data, options_json) {
 export function decode_sgi_fast(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_sgi_fast(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_sgi_fast(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5588,7 +7475,9 @@ export function decode_sgi_fast(data) {
 export function decode_tga_rgba(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_tga_rgba(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_tga_rgba(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5602,7 +7491,9 @@ export function decode_tga_rgba(data) {
 export function decode_tiff(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_tiff(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_tiff(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5616,7 +7507,9 @@ export function decode_tiff(data) {
 export function decode_tiff_fast(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_tiff_fast(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_tiff_fast(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5680,7 +7573,9 @@ export function decode_tiff_float_strip_range(blob, counts, first_strip, width, 
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_tiff_float_strip_range(ptr0, len0, ptr1, len1, val3, val4, val5, val6, val7, val8, val9, val10, val11, val12, val13, val14, val15, val16, val17, val18, val19);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_tiff_float_strip_range(ptr0, len0, ptr1, len1, val3, val4, val5, val6, val7, val8, val9, val10, val11, val12, val13, val14, val15, val16, val17, val18, val19);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -5746,7 +7641,9 @@ export function decode_tiff_float_strip_range_stats(blob, counts, first_strip, w
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_tiff_float_strip_range_stats(ptr0, len0, ptr1, len1, val3, val4, val5, val6, val7, val8, val9, val10, val11, val12, val13, val14, val15, val16, val17, val18, val19);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_tiff_float_strip_range_stats(ptr0, len0, ptr1, len1, val3, val4, val5, val6, val7, val8, val9, val10, val11, val12, val13, val14, val15, val16, val17, val18, val19);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5762,7 +7659,9 @@ export function decode_tiff_page(data, page_index) {
     const val2 = +page_index;
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_tiff_page(ptr0, len0, val2);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_tiff_page(ptr0, len0, val2);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5778,7 +7677,9 @@ export function decode_tiff_page_fast(data, page_index) {
     const val2 = +page_index;
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_tiff_page_fast(ptr0, len0, val2);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_tiff_page_fast(ptr0, len0, val2);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5792,7 +7693,9 @@ export function decode_tiff_page_fast(data, page_index) {
 export function decode_tiff_preview(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_tiff_preview(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_tiff_preview(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5857,7 +7760,9 @@ export function decode_tiff_preview_range(blob, counts, first_strip, width, heig
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_tiff_preview_range(ptr0, len0, ptr1, len1, val3, val4, val5, val6, val7, val8, val9, val10, val11, val12, val13, val14, val15, val16, val17, val18, val19, val20);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_tiff_preview_range(ptr0, len0, ptr1, len1, val3, val4, val5, val6, val7, val8, val9, val10, val11, val12, val13, val14, val15, val16, val17, val18, val19, val20);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5881,7 +7786,9 @@ export function decode_tiff_region(data, page_index, x, y, width, height) {
     const val6 = +height;
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_tiff_region(ptr0, len0, val2, val3, val4, val5, val6);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_tiff_region(ptr0, len0, val2, val3, val4, val5, val6);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5942,7 +7849,9 @@ export function decode_tiff_strip_range_raw(blob, counts, first_strip, width, he
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_tiff_strip_range_raw(ptr0, len0, ptr1, len1, val3, val4, val5, val6, val7, val8, val9, val10, val11, val12, val13, val14, val15, val16, val17, val18, val19);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_tiff_strip_range_raw(ptr0, len0, ptr1, len1, val3, val4, val5, val6, val7, val8, val9, val10, val11, val12, val13, val14, val15, val16, val17, val18, val19);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -6011,7 +7920,9 @@ export function decode_tiff_strip_range_raw_stats(blob, counts, first_strip, wid
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_tiff_strip_range_raw_stats(ptr0, len0, ptr1, len1, val3, val4, val5, val6, val7, val8, val9, val10, val11, val12, val13, val14, val15, val16, val17, val18, val19, val20);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_tiff_strip_range_raw_stats(ptr0, len0, ptr1, len1, val3, val4, val5, val6, val7, val8, val9, val10, val11, val12, val13, val14, val15, val16, val17, val18, val19, val20);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -6045,7 +7956,9 @@ export function decode_volume_ranged(blob, offsets, lengths, file_size, options_
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_volume_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_volume_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -6093,7 +8006,9 @@ export function demosaic(data, width, height, pattern, algorithm, offset_x, offs
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
         throw e;
     }
-    const ret = wasm.demosaic(ptr0, len0, val4, val5, ptr1, len1, ptr2, len2, val6, val7, val8, val9, val10, val11, val12, val13);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.demosaic(ptr0, len0, val4, val5, ptr1, len1, ptr2, len2, val6, val7, val8, val9, val10, val11, val12, val13);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -6112,7 +8027,9 @@ export function dicom_jpeg2000_frame(data, frame_index, min_bytes) {
     const val3 = +min_bytes;
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.dicom_jpeg2000_frame(ptr0, len0, val2, val3);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.dicom_jpeg2000_frame(ptr0, len0, val2, val3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -6147,7 +8064,9 @@ export function dicom_jpeg2000_frame_ranged(blob, offsets, lengths, file_size, f
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.dicom_jpeg2000_frame_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val4, val5, val6);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.dicom_jpeg2000_frame_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val4, val5, val6);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -6167,11 +8086,14 @@ export function dicom_tag_value(data, index) {
         const val2 = +index;
         const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.dicom_tag_value(ptr0, len0, val2);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.dicom_tag_value(ptr0, len0, val2);
         deferred3_0 = ret[0];
         deferred3_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
+        __wbg_call_guard();
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
     }
 }
@@ -6188,11 +8110,14 @@ export function dicom_tags(data) {
     try {
         const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.dicom_tags(ptr0, len0);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.dicom_tags(ptr0, len0);
         deferred2_0 = ret[0];
         deferred2_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
+        __wbg_call_guard();
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
 }
@@ -6211,7 +8136,9 @@ export function distance_transform_fast(mask, width, height) {
     const val3 = +height;
     const ptr0 = passArray8ToWasm0(mask, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.distance_transform_fast(ptr0, len0, val2, val3);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.distance_transform_fast(ptr0, len0, val2, val3);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -6230,7 +8157,9 @@ export function distance_transform_fast(mask, width, height) {
 export function expand_hdr_rgbe(bytes) {
     const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.expand_hdr_rgbe(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.expand_hdr_rgbe(ptr0, len0);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -6246,7 +8175,9 @@ export function expand_hdr_rgbe(bytes) {
 export function exr_zip_f32_plan(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.exr_zip_f32_plan(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.exr_zip_f32_plan(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -6274,7 +8205,9 @@ export function exr_zip_f32_plan_channels(data, group, label) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.exr_zip_f32_plan_channels(ptr0, len0, val3, ptr1, len1);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.exr_zip_f32_plan_channels(ptr0, len0, val3, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -6291,11 +8224,14 @@ export function extract_exif_tags(data) {
     try {
         const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.extract_exif_tags(ptr0, len0);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.extract_exif_tags(ptr0, len0);
         deferred2_0 = ret[0];
         deferred2_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
+        __wbg_call_guard();
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
 }
@@ -6314,7 +8250,9 @@ export function fill_mask_holes_fast(mask, width, height, object_connectivity) {
     const val4 = +(isLikeNone(object_connectivity) ? 0xFFFFFF : object_connectivity);
     const ptr0 = passArray8ToWasm0(mask, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.fill_mask_holes_fast(ptr0, len0, val2, val3, val4);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.fill_mask_holes_fast(ptr0, len0, val2, val3, val4);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -6338,7 +8276,9 @@ export function gaussian_blur_fast(plane, width, height, sigma) {
     const val4 = +sigma;
     const ptr0 = passArrayF32ToWasm0(plane, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.gaussian_blur_fast(ptr0, len0, val2, val3, val4);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.gaussian_blur_fast(ptr0, len0, val2, val3, val4);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -6359,7 +8299,9 @@ export function global_threshold_mask_fast(plane, low, high) {
     const val3 = +high;
     const ptr0 = passArrayF32ToWasm0(plane, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.global_threshold_mask_fast(ptr0, len0, val2, val3);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.global_threshold_mask_fast(ptr0, len0, val2, val3);
     var v4 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
     return v4;
@@ -6373,7 +8315,9 @@ export function global_threshold_mask_fast(plane, low, high) {
 export function gunzip(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.gunzip(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.gunzip(ptr0, len0);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -6386,7 +8330,9 @@ export function gunzip(data) {
  * @returns {Float32Array}
  */
 export function hdr_exponent_scales() {
-    const ret = wasm.hdr_exponent_scales();
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.hdr_exponent_scales();
     var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
     return v1;
@@ -6402,7 +8348,9 @@ export function hdr_exponent_scales() {
 export function hdr_scanline_plan(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.hdr_scanline_plan(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.hdr_scanline_plan(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -6419,7 +8367,9 @@ export function heic_plan(data) {
     try {
         const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.heic_plan(ptr0, len0);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.heic_plan(ptr0, len0);
         var ptr2 = ret[0];
         var len2 = ret[1];
         if (ret[3]) {
@@ -6430,6 +8380,7 @@ export function heic_plan(data) {
         deferred3_1 = len2;
         return getStringFromWasm0(ptr2, len2);
     } finally {
+        __wbg_call_guard();
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
     }
 }
@@ -6450,7 +8401,9 @@ export function jpeg2000_code_block_part(data, part, parts, view) {
     const val4 = +(isLikeNone(view) ? Number.MAX_SAFE_INTEGER : (view) >>> 0);
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.jpeg2000_code_block_part(ptr0, len0, val2, val3, val4);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.jpeg2000_code_block_part(ptr0, len0, val2, val3, val4);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -6469,11 +8422,14 @@ export function jpeg_damage_note(data) {
     try {
         const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.jpeg_damage_note(ptr0, len0);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.jpeg_damage_note(ptr0, len0);
         deferred2_0 = ret[0];
         deferred2_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
+        __wbg_call_guard();
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
 }
@@ -6492,7 +8448,9 @@ export function label_components_fast(mask, width, height, connectivity) {
     const val4 = +connectivity;
     const ptr0 = passArray8ToWasm0(mask, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.label_components_fast(ptr0, len0, val2, val3, val4);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.label_components_fast(ptr0, len0, val2, val3, val4);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -6529,7 +8487,9 @@ export function local_auto_threshold_mask_fast(plane, width, height, method, rad
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
         throw e;
     }
-    const ret = wasm.local_auto_threshold_mask_fast(ptr0, len0, val3, val4, ptr1, len1, val5, val6, val7);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.local_auto_threshold_mask_fast(ptr0, len0, val3, val4, ptr1, len1, val5, val6, val7);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -6572,7 +8532,9 @@ export function local_threshold_mask_fast(plane, width, height, method, radius, 
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
         throw e;
     }
-    const ret = wasm.local_threshold_mask_fast(ptr0, len0, val3, val4, ptr1, len1, val5, val6, val7, val8, val9);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.local_threshold_mask_fast(ptr0, len0, val3, val4, ptr1, len1, val5, val6, val7, val8, val9);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -6590,7 +8552,9 @@ export function local_threshold_mask_fast(plane, width, height, method, radius, 
  * @returns {PsdCompositePlanJs}
  */
 export function psd_composite_plan(data) {
-    const ret = wasm.psd_composite_plan(data);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.psd_composite_plan(data);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -6607,7 +8571,9 @@ export function remote_tiff_header(header) {
     try {
         const ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.remote_tiff_header(ptr0, len0);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.remote_tiff_header(ptr0, len0);
         var ptr2 = ret[0];
         var len2 = ret[1];
         if (ret[3]) {
@@ -6618,6 +8584,7 @@ export function remote_tiff_header(header) {
         deferred3_1 = len2;
         return getStringFromWasm0(ptr2, len2);
     } finally {
+        __wbg_call_guard();
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
     }
 }
@@ -6644,7 +8611,9 @@ export function remote_tiff_ifd(header, data, offset) {
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.remote_tiff_ifd(ptr0, len0, ptr1, len1, val3);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.remote_tiff_ifd(ptr0, len0, ptr1, len1, val3);
         var ptr4 = ret[0];
         var len4 = ret[1];
         if (ret[3]) {
@@ -6655,6 +8624,7 @@ export function remote_tiff_ifd(header, data, offset) {
         deferred5_1 = len4;
         return getStringFromWasm0(ptr4, len4);
     } finally {
+        __wbg_call_guard();
         wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
     }
 }
@@ -6670,7 +8640,9 @@ export function remote_tiff_index_values(data, item_bytes, little) {
     const val3 = +little;
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.remote_tiff_index_values(ptr0, len0, val2, val3);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.remote_tiff_index_values(ptr0, len0, val2, val3);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -6710,7 +8682,9 @@ export function remote_tiff_metadata_file(header, parent_ifd, parent_values, ifd
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.remote_tiff_metadata_file(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.remote_tiff_metadata_file(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -6730,11 +8704,14 @@ export function remote_tiff_page_directory(facts) {
     try {
         const ptr0 = passArrayF64ToWasm0(facts, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.remote_tiff_page_directory(ptr0, len0);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.remote_tiff_page_directory(ptr0, len0);
         deferred2_0 = ret[0];
         deferred2_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
+        __wbg_call_guard();
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
 }
@@ -6770,7 +8747,9 @@ export function remote_tiff_page_head(header, ifd, values, window, counts) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.remote_tiff_page_head(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.remote_tiff_page_head(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -6802,7 +8781,9 @@ export function remote_tiff_stack_planes(header, ifd, values) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.remote_tiff_stack_planes(ptr0, len0, ptr1, len1, ptr2, len2);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.remote_tiff_stack_planes(ptr0, len0, ptr1, len1, ptr2, len2);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -6835,8 +8816,20 @@ export function remote_tiff_stack_planes_held(stack, offsets, counts, file_size)
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
         throw e;
     }
-    const ret = wasm.remote_tiff_stack_planes_held(ptr0, len0, ptr1, len1, ptr2, len2, val4);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.remote_tiff_stack_planes_held(ptr0, len0, ptr1, len1, ptr2, len2, val4);
     return ret;
+}
+
+/**
+ * Replace the instance by a fresh one: a crash can leave it in a bad state, and
+ * memory it once grew to is never given back. Objects that are still alive are
+ * lost. This makes wasm-bindgen emit what that takes; the build then has the
+ * bindings do it at once (`finishBindings` in `scripts/strip-wasm-names.mjs`).
+ */
+export function reset_instance() {
+    __wbg_reset_state();
 }
 
 /**
@@ -6849,7 +8842,9 @@ export function remote_tiff_stack_planes_held(stack, offsets, counts, file_size)
 export function scalar_range_f32(data) {
     const ptr0 = passArrayF32ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.scalar_range_f32(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.scalar_range_f32(ptr0, len0);
     var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
     return v2;
@@ -6862,7 +8857,9 @@ export function scalar_range_f32(data) {
 export function scalar_range_u16(data) {
     const ptr0 = passArray16ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.scalar_range_u16(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.scalar_range_u16(ptr0, len0);
     var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
     return v2;
@@ -6875,7 +8872,9 @@ export function scalar_range_u16(data) {
 export function scalar_range_u8(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.scalar_range_u8(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.scalar_range_u8(ptr0, len0);
     var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
     return v2;
@@ -6897,7 +8896,9 @@ export function subtract_background_fast(plane, width, height, radius, light_bac
     const val5 = +light_background;
     const ptr0 = passArrayF32ToWasm0(plane, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.subtract_background_fast(ptr0, len0, val2, val3, val4, val5);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.subtract_background_fast(ptr0, len0, val2, val3, val4, val5);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -6915,6 +8916,7 @@ export function swap_sample_bytes(data, width) {
     const val2 = +width;
     var ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     var len0 = WASM_VECTOR_LEN;
+    __wbg_call_guard();
     wasm.swap_sample_bytes(ptr0, len0, data, val2);
 }
 
@@ -6925,7 +8927,9 @@ export function swap_sample_bytes(data, width) {
 export function tiff_float_strip_plan(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.tiff_float_strip_plan(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.tiff_float_strip_plan(ptr0, len0);
     return ret === 0 ? undefined : TiffFloatStripPlanJs.__wrap(ret);
 }
 
@@ -6939,7 +8943,9 @@ export function tiff_float_strip_plan_page(data, page_index) {
     const val2 = +page_index;
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.tiff_float_strip_plan_page(ptr0, len0, val2);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.tiff_float_strip_plan_page(ptr0, len0, val2);
     return ret === 0 ? undefined : TiffFloatStripPlanJs.__wrap(ret);
 }
 
@@ -6950,7 +8956,9 @@ export function tiff_float_strip_plan_page(data, page_index) {
 export function tiff_page_count(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.tiff_page_count(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.tiff_page_count(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -6970,11 +8978,14 @@ export function tiff_page_directory(data) {
     try {
         const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.tiff_page_directory(ptr0, len0);
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiff_page_directory(ptr0, len0);
         deferred2_0 = ret[0];
         deferred2_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
+        __wbg_call_guard();
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
 }
@@ -6991,7 +9002,9 @@ export function tiff_page_directory(data) {
 export function tiff_preview_header(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.tiff_preview_header(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.tiff_preview_header(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -7005,7 +9018,9 @@ export function tiff_preview_header(data) {
 export function tiff_preview_reduction(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.tiff_preview_reduction(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.tiff_preview_reduction(ptr0, len0);
     return ret >>> 0;
 }
 
@@ -7019,7 +9034,9 @@ export function tiff_region_decode_available(data, page_index) {
     const val2 = +page_index;
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.tiff_region_decode_available(ptr0, len0, val2);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.tiff_region_decode_available(ptr0, len0, val2);
     return ret !== 0;
 }
 
@@ -7032,7 +9049,9 @@ export function tiff_region_decode_available(data, page_index) {
 export function tiff_strip_metadata(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.tiff_strip_metadata(ptr0, len0);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.tiff_strip_metadata(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -7049,7 +9068,9 @@ export function tiff_strip_metadata_page(data, page_index) {
     const val2 = +page_index;
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.tiff_strip_metadata_page(ptr0, len0, val2);
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.tiff_strip_metadata_page(ptr0, len0, val2);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -7064,6 +9085,9 @@ function __wbg_get_imports() {
         __wbg___wbindgen_memory_17a1178bc3328ea3: function() {
             const ret = wasm.memory;
             return ret;
+        },
+        __wbg___wbindgen_reinit_2fe0d0b9c1cc3c21: function() {
+            __wbg_reinit_scheduled = true;
         },
         __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
@@ -7080,6 +9104,7 @@ function __wbg_get_imports() {
                 deferred0_1 = arg1;
                 console.error(getStringFromWasm0(arg0, arg1));
             } finally {
+                __wbg_call_guard();
                 wasm.__wbindgen_free(deferred0_0, deferred0_1, 1);
             }
         },
@@ -7187,105 +9212,180 @@ function __wbg_get_imports() {
     };
 }
 
+function __wbg_call_guard() {
+    if (__wbg_reinit_scheduled) {
+        __wbg_reset_state();
+        return;
+    }
+}
+
+
+let __wbg_instance_id = 0;
 const CziTileFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_czitile_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_czitile_free(ptr, 1);
+});
 const DecodedArrayFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_decodedarray_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_decodedarray_free(ptr, 1);
+});
 const DemosaicResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_demosaicresult_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_demosaicresult_free(ptr, 1);
+});
 const DicomJpeg2000FrameFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_dicomjpeg2000frame_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_dicomjpeg2000frame_free(ptr, 1);
+});
 const ExactRgbaCompositeFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_exactrgbacomposite_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_exactrgbacomposite_free(ptr, 1);
+});
 const ExrResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_exrresult_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_exrresult_free(ptr, 1);
+});
 const ExrZipPlanJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_exrzipplanjs_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_exrzipplanjs_free(ptr, 1);
+});
 const F32RangeResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_f32rangeresult_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_f32rangeresult_free(ptr, 1);
+});
 const HdrResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_hdrresult_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_hdrresult_free(ptr, 1);
+});
 const HdrScanlinePlanJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_hdrscanlineplanjs_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_hdrscanlineplanjs_free(ptr, 1);
+});
 const HistogramResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_histogramresult_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_histogramresult_free(ptr, 1);
+});
 const ImageStatsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_imagestats_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_imagestats_free(ptr, 1);
+});
 const JpegResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_jpegresult_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_jpegresult_free(ptr, 1);
+});
 const LabelResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_labelresult_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_labelresult_free(ptr, 1);
+});
 const LowBitPngJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_lowbitpngjs_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_lowbitpngjs_free(ptr, 1);
+});
 const NumpyDatasetFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_numpydataset_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_numpydataset_free(ptr, 1);
+});
 const PngResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_pngresult_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_pngresult_free(ptr, 1);
+});
 const PngRgba8JsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_pngrgba8js_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_pngrgba8js_free(ptr, 1);
+});
 const PsdCompositeJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_psdcompositejs_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_psdcompositejs_free(ptr, 1);
+});
 const PsdCompositePlanJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_psdcompositeplanjs_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_psdcompositeplanjs_free(ptr, 1);
+});
 const RawRangeResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_rawrangeresult_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_rawrangeresult_free(ptr, 1);
+});
 const RgbaLayerCompositorFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_rgbalayercompositor_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_rgbalayercompositor_free(ptr, 1);
+});
 const RgbaRasterResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_rgbarasterresult_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_rgbarasterresult_free(ptr, 1);
+});
 const SdtViewsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_sdtviews_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_sdtviews_free(ptr, 1);
+});
 const StabilityCurveResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_stabilitycurveresult_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_stabilitycurveresult_free(ptr, 1);
+});
 const TiffFloatStripPlanJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_tifffloatstripplanjs_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_tifffloatstripplanjs_free(ptr, 1);
+});
 const TiffPreviewInputFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_tiffpreviewinput_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_tiffpreviewinput_free(ptr, 1);
+});
 const TiffPreviewRangeResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_tiffpreviewrangeresult_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_tiffpreviewrangeresult_free(ptr, 1);
+});
 const TiffRegionDecoderFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_tiffregiondecoder_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_tiffregiondecoder_free(ptr, 1);
+});
 const TiffRegionJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_tiffregionjs_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_tiffregionjs_free(ptr, 1);
+});
 const TiffResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_tiffresult_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_tiffresult_free(ptr, 1);
+});
 const TiffStripMetadataJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_tiffstripmetadatajs_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_tiffstripmetadatajs_free(ptr, 1);
+});
 const VolumeDatasetFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_volumedataset_free(ptr, 1));
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_volumedataset_free(ptr, 1);
+});
 
 function addToExternrefTable0(obj) {
     const idx = wasm.__externref_table_alloc();
@@ -7479,6 +9579,8 @@ function passStringToWasm0(arg, malloc, realloc) {
     WASM_VECTOR_LEN = offset;
     return ptr;
 }
+
+let __wbg_reinit_scheduled = false;
 
 function takeFromExternrefTable0(idx) {
     const value = wasm.__wbindgen_externrefs.get(idx);
