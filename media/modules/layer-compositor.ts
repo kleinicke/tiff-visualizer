@@ -646,7 +646,51 @@ function layerAlphaSurface(layer: Layer, canvasWidth: number, canvasHeight: numb
 	return alpha;
 }
 
-type GroupSurfaceCacheEntry = { snapshots: LayerSnapshot[]; width: number; height: number; surface: CompositeResult };
+/** A composited stack and where it lies on the canvas. */
+type PlacedSurface = { surface: CompositeResult; x: number; y: number };
+type GroupSurfaceCacheEntry = PlacedSurface & { snapshots: LayerSnapshot[]; width: number; height: number };
+
+/** Kept group and clipping surfaces may take this much; the ones used longest ago go first. */
+const SURFACE_BUDGET_BYTES = 512 * 1024 * 1024;
+const keptSurfaces: { owner: WeakRef<Layer>; cache: WeakMap<Layer, unknown>; bytes: number }[] = [];
+
+/** Note the use of a cached surface, and drop others beyond the budget. */
+function keepSurface(cache: WeakMap<Layer, unknown>, owner: Layer, bytes: number): void {
+	let total = bytes;
+	for (let index = keptSurfaces.length - 1; index >= 0; index--) {
+		const kept = keptSurfaces[index], layer = kept.owner.deref();
+		if (layer && !(layer === owner && kept.cache === cache) && total + kept.bytes <= SURFACE_BUDGET_BYTES) { total += kept.bytes; continue; }
+		if (layer && layer !== owner) { kept.cache.delete(layer); }
+		keptSurfaces.splice(index, 1);
+	}
+	keptSurfaces.push({ owner: new WeakRef(owner), cache, bytes });
+}
+
+const croppedCopies = new WeakMap<Layer, Layer>();
+
+/**
+ * Composite a stack on just the part of the canvas that `extent` covers.
+ * RGBA only: other surfaces mark what is not covered with NaN, so they stay
+ * canvas-sized. So do those that return to the stack in an arithmetic `mode`,
+ * which counts transparent samples too.
+ */
+function compositeWithin(mode: string | undefined, extent: Layer[], stack: Layer[], canvasWidth: number, canvasHeight: number, compose: (layers: Layer[], width: number, height: number) => CompositeResult): PlacedSurface {
+	const visible = (layer: Layer) => layer.visible !== false && (layer.opacity ?? 1) > 0 && !!layer.data;
+	let left = canvasWidth, top = canvasHeight, right = 0, bottom = 0;
+	for (const layer of extent.filter(visible)) {
+		const x = Math.round(layer.offsetX ?? 0), y = Math.round(layer.offsetY ?? 0);
+		left = Math.min(left, Math.max(0, x)); top = Math.min(top, Math.max(0, y));
+		right = Math.max(right, Math.min(canvasWidth, x + layer.width)); bottom = Math.max(bottom, Math.min(canvasHeight, y + layer.height));
+	}
+	const width = right - left, height = bottom - top;
+	if (width <= 0 || height <= 0 || width * height > 0.75 * canvasWidth * canvasHeight
+		|| !DOCUMENT_MODE_NUMBERS.has(mode ?? 'normal') || compositeChannels(stack.filter(visible)) !== 4) {
+		return { surface: compose(stack, canvasWidth, canvasHeight), x: 0, y: 0 };
+	}
+	const surface = compose(stack.map(layer => copyWith(layer, -left, -top, {}, croppedCopies)), width, height);
+	return surface.channels === 4 ? { surface, x: left, y: top } : { surface: compose(stack, canvasWidth, canvasHeight), x: 0, y: 0 };
+}
+
 const groupSurfaceCache = new WeakMap<Layer, GroupSurfaceCacheEntry>();
 const compositorCacheStats = { groupHits: 0, groupMisses: 0, clippingHits: 0, clippingMisses: 0 };
 
@@ -686,6 +730,7 @@ function backdropOf(group: Layer, output: Layer[], canvasWidth: number, canvasHe
 	if (surface.channels !== 4) { return undefined; }
 	const backdrop = surfaceLayer(group.id, surface);
 	backdropCache.set(group, { snapshots, backdrop });
+	keepSurface(backdropCache, group, 2 * surface.data.byteLength);
 	return backdrop;
 }
 
@@ -743,23 +788,26 @@ function materializeGroupSurfaces(layers: Layer[], canvasWidth: number, canvasHe
 		const children = materializeGroupSurfaces(layers, canvasWidth, canvasHeight, id, nextAncestors);
 		const snapshots = children.map(child => takeLayerSnapshot(child));
 		const cached = groupSurfaceCache.get(node);
-		let surface: CompositeResult;
+		let placed: PlacedSurface;
 		if (cached && cached.width === canvasWidth && cached.height === canvasHeight && snapshotsMatch(cached.snapshots, snapshots)) {
 			compositorCacheStats.groupHits++;
-			surface = cached.surface;
+			placed = cached;
 		} else {
 			compositorCacheStats.groupMisses++;
-			surface = compositeFlat(children, canvasWidth, canvasHeight);
-			groupSurfaceCache.set(node, { snapshots, width: canvasWidth, height: canvasHeight, surface });
+			placed = compositeWithin(node.blendMode, children, children, canvasWidth, canvasHeight, compositeFlat);
+			groupSurfaceCache.set(node, { ...placed, snapshots, width: canvasWidth, height: canvasHeight });
 		}
-		// A group with no visible pixel layer (empty, or every child hidden)
+		const { surface } = placed;
+		keepSurface(groupSurfaceCache, node, surface.data.byteLength);
+		// A group with no visible pixel layer (empty, every child hidden, or
+		// only layers clipped to a hidden one)
 		// contributes nothing, and neither do the layers clipped to it. Its
 		// surface has no colour channels to offer either: an empty composite is
 		// a one-channel no-data image, which would turn an RGBA parent stack
 		// into NaN. Drop the clipped followers with it, so none can attach to an
 		// unrelated sibling below. (This depends only on the layer tree, never
 		// on coverage, so row bands and regions decide it like the full canvas.)
-		if (!children.some(child => child.visible !== false && (child.opacity ?? 1) > 0 && child.data)) {
+		if (!children.some(child => child.visible !== false && (child.opacity ?? 1) > 0 && child.data && !child.clipped)) {
 			while (siblings[index + 1]?.clipped) { index++; }
 			continue;
 		}
@@ -768,13 +816,15 @@ function materializeGroupSurfaces(layers: Layer[], canvasWidth: number, canvasHe
 			kind: 'raster',
 			parentId: undefined,
 			data: surface.data,
-			width: canvasWidth,
-			height: canvasHeight,
+			width: surface.width,
+			height: surface.height,
 			channels: surface.channels,
 			isFloat: surface.isFloat,
 			typeMax: surface.typeMax,
-			offsetX: node.offsetX ?? 0,
-			offsetY: node.offsetY ?? 0,
+			offsetX: Math.round(node.offsetX ?? 0) + placed.x,
+			offsetY: Math.round(node.offsetY ?? 0) + placed.y,
+			// The mask stays where it was; without a place it is the group's.
+			rasterMask: node.rasterMask && { ...node.rasterMask, offsetX: node.rasterMask.offsetX ?? node.offsetX ?? 0, offsetY: node.rasterMask.offsetY ?? node.offsetY ?? 0 },
 		});
 	}
 	return output;
@@ -998,7 +1048,7 @@ type LayerSnapshot = {
 	mask: Layer['rasterMask']; maskData: ArrayLike<number> | undefined;
 };
 
-type ClippingSurfaceCacheEntry = { snapshots: LayerSnapshot[]; width: number; height: number; surface: CompositeResult };
+type ClippingSurfaceCacheEntry = GroupSurfaceCacheEntry;
 const clippingSurfaceCache = new WeakMap<Layer, ClippingSurfaceCacheEntry>();
 
 function takeLayerSnapshot(layer: Layer, clippingBase = false): LayerSnapshot {
@@ -1036,29 +1086,32 @@ function materializeClippingSurfaces(layers: Layer[], canvasWidth: number, canva
 		if (base.clipped || !base.data) { output.push(base); index++; continue; }
 		let end = index + 1;
 		while (end < layers.length && layers[end].clipped) { end++; }
-		if (end === index + 1) { output.push(base); index++; continue; }
+		if (!layers.slice(index + 1, end).some(layer => layer.visible !== false && (layer.opacity ?? 1) > 0)) { output.push(base); index = end; continue; }
 		const stack = layers.slice(index, end), snapshots = stack.map((layer, stackIndex) => takeLayerSnapshot(layer, stackIndex === 0));
 		const cached = clippingSurfaceCache.get(base);
-		let surface: CompositeResult;
+		let placed: PlacedSurface;
 		if (cached && cached.width === canvasWidth && cached.height === canvasHeight && snapshotsMatch(cached.snapshots, snapshots)) {
 			compositorCacheStats.clippingHits++;
-			surface = cached.surface;
+			placed = cached;
 		} else {
 			compositorCacheStats.clippingMisses++;
 			const internalBase: Layer = { ...base, visible: true, opacity: 1, blendMode: 'normal', clipped: false };
-			surface = compositePrepared([internalBase, ...stack.slice(1)], canvasWidth, canvasHeight);
-			clippingSurfaceCache.set(base, { snapshots, width: canvasWidth, height: canvasHeight, surface });
+			// The clipped layers show only where the base is.
+			placed = compositeWithin(base.blendMode, [internalBase], [internalBase, ...stack.slice(1)], canvasWidth, canvasHeight, compositePrepared);
+			clippingSurfaceCache.set(base, { ...placed, snapshots, width: canvasWidth, height: canvasHeight });
 		}
+		const { surface } = placed;
+		keepSurface(clippingSurfaceCache, base, surface.data.byteLength);
 		output.push({
 			...base,
 			data: surface.data,
-			width: canvasWidth,
-			height: canvasHeight,
+			width: surface.width,
+			height: surface.height,
 			channels: surface.channels,
 			isFloat: surface.isFloat,
 			typeMax: surface.typeMax,
-			offsetX: 0,
-			offsetY: 0,
+			offsetX: placed.x,
+			offsetY: placed.y,
 			rasterMask: undefined,
 			clipped: false,
 		});
@@ -1083,6 +1136,10 @@ export interface ExactRgbaComposite {
 	add_document_f32(source: Float32Array, mode: number, opacity: number, maximum: number, valueScale: number): void;
 	clip_to_u8(source: ArrayLike<number>, width: number, height: number, offsetX: number, offsetY: number, coverage: number, alphaDivisor: number): void;
 	clip_to_f32(source: Float32Array, width: number, height: number, offsetX: number, offsetY: number, coverage: number, alphaDivisor: number): void;
+	add_blended_u8(source: ArrayLike<number>, width: number, height: number, offsetX: number, offsetY: number, mode: number, opacity: number, valueScale: number, alphaDivisor: number, clipped: boolean): void;
+	add_blended_f32(source: Float32Array, width: number, height: number, offsetX: number, offsetY: number, mode: number, opacity: number, valueScale: number, alphaDivisor: number, clipped: boolean): void;
+	set_mask(data: ArrayLike<number>, width: number, height: number, channels: number, typeMax: number, offsetX: number, offsetY: number, invert: boolean): void;
+	clear_mask(): void;
 	clear_clip(): void;
 	has_clip(): boolean;
 	apply_lut(tables: Float32Array, opacity: number, clipped: boolean): void;
@@ -1106,19 +1163,24 @@ export function setExactRgbaCompositor(implementation: ExactRgbaCompositeClass |
 	exactRgba = implementation;
 }
 
-/** `blend.rs` mode numbers of the document modes. */
-
 /**
  * `compositePrepared`'s steps for `ExactRgbaComposite`, or null when a layer
- * needs a path it does not have: masks, clipped pixel layers, arithmetic and
- * mask modes, other channel counts or sample types, offset or partial
- * document-mode layers, and the direct adjustments.
+ * needs a path it does not have: arithmetic and mask modes, other channel
+ * counts or sample types, masks that are not bytes, and the direct adjustments.
  */
 function planExactRgba(visibleLayers: Layer[], canvasWidth: number, canvasHeight: number, outputTypeMax: number): ((target: ExactRgbaComposite) => void)[] | null {
 	const steps: ((target: ExactRgbaComposite) => void)[] = [];
 	for (let layerIndex = 0; layerIndex < visibleLayers.length; layerIndex++) {
 		const layer = visibleLayers[layerIndex];
-		if (layer.rasterMask) { return null; }
+		const mask = layer.rasterMask;
+		if (mask) {
+			const { data: maskData, width: maskWidth, height: maskHeight } = mask, channels = Math.max(1, mask.channels ?? 1);
+			if (!(maskData instanceof Uint8Array || maskData instanceof Uint8ClampedArray) || maskData.length < maskWidth * maskHeight * channels) { return null; }
+			const maskX = Math.round(mask.offsetX ?? layer.offsetX ?? 0), maskY = Math.round(mask.offsetY ?? layer.offsetY ?? 0);
+			steps.push(target => target.set_mask(maskData, maskWidth, maskHeight, channels, mask.typeMax || 255, maskX, maskY, !!mask.invert));
+		} else if (visibleLayers[layerIndex - 1]?.rasterMask) {
+			steps.push(target => target.clear_mask());
+		}
 		const offsetX = Math.round(layer.offsetX ?? 0);
 		const offsetY = Math.round(layer.offsetY ?? 0);
 		const opacity = Math.max(0, Math.min(1, layer.opacity ?? 1));
@@ -1141,20 +1203,30 @@ function planExactRgba(visibleLayers: Layer[], canvasWidth: number, canvasHeight
 		}
 		const data = layer.data;
 		const bytes = data instanceof Uint8Array || data instanceof Uint8ClampedArray;
-		if (!(bytes || data instanceof Float32Array) || layer.channels !== 4 || clipped
+		if (!(bytes || data instanceof Float32Array) || layer.channels !== 4
 			|| data.length !== layer.width * layer.height * 4) { return null; }
 		const { width, height } = layer;
-		if (mode === 'normal') {
+		const plain = !mask && !clipped;
+		if (mode === 'normal' && plain) {
 			const valueScale = outputTypeMax / (layer.typeMax || outputTypeMax), alphaDivisor = layer.typeMax || 255;
 			steps.push(bytes
 				? target => target.add_normal_u8(data, width, height, offsetX, offsetY, opacity, valueScale, alphaDivisor)
 				: target => target.add_normal_f32(data as Float32Array, width, height, offsetX, offsetY, opacity, valueScale, alphaDivisor));
-		} else if (DOCUMENT_MODE_NUMBERS.has(mode) && offsetX === 0 && offsetY === 0 && width === canvasWidth && height === canvasHeight) {
+		} else if (plain && DOCUMENT_MODE_NUMBERS.has(mode) && offsetX === 0 && offsetY === 0 && width === canvasWidth && height === canvasHeight) {
 			const maximum = layer.typeMax || outputTypeMax, valueScale = outputTypeMax / maximum, modeId = DOCUMENT_MODE_NUMBERS.get(mode)!;
 			steps.push(bytes
 				? target => target.add_document_u8(data, modeId, opacity, maximum, valueScale)
 				: target => target.add_document_f32(data as Float32Array, modeId, opacity, maximum, valueScale));
+		} else if (DOCUMENT_MODE_NUMBERS.has(mode)) {
+			const valueScale = outputTypeMax / (layer.typeMax || outputTypeMax), alphaDivisor = layer.typeMax || 255, modeId = DOCUMENT_MODE_NUMBERS.get(mode)!;
+			steps.push(target => {
+				if (clipped && !target.has_clip()) { return; }
+				if (bytes) { target.add_blended_u8(data, width, height, offsetX, offsetY, modeId, opacity, valueScale, alphaDivisor, clipped); }
+				else { target.add_blended_f32(data as Float32Array, width, height, offsetX, offsetY, modeId, opacity, valueScale, alphaDivisor, clipped); }
+			});
 		} else { return null; }
+		// Layers clipped to the same base share its surface.
+		if (clipped) { continue; }
 		// `layerAlphaSurface` of this layer when the next one clips to it.
 		if (visibleLayers[layerIndex + 1]?.clipped) {
 			const coverage = 1 * Math.max(0, Math.min(1, layer.opacity ?? 1)), alphaDivisor = layer.typeMax || 255;
@@ -1366,8 +1438,8 @@ const passThroughCopies = new WeakMap<Layer, Layer>();
  * so group and clipping surface caches (keyed by layer object) keep hitting,
  * and it follows edits, which change the layer in place.
  */
-function copyWith(layer: Layer, dx: number, dy: number, changes: Partial<Layer>): Layer {
-	const mask = layer.rasterMask, previous = passThroughCopies.get(layer);
+function copyWith(layer: Layer, dx: number, dy: number, changes: Partial<Layer>, copies = passThroughCopies): Layer {
+	const mask = layer.rasterMask, previous = copies.get(layer);
 	let rasterMask: Layer['rasterMask'] = mask && {
 		...mask, offsetX: (mask.offsetX ?? layer.offsetX ?? 0) + dx, offsetY: (mask.offsetY ?? layer.offsetY ?? 0) + dy,
 	};
@@ -1375,7 +1447,7 @@ function copyWith(layer: Layer, dx: number, dy: number, changes: Partial<Layer>)
 	if (rasterMask && last && Object.entries({ ...last, ...rasterMask }).every(([key, value]) => last[key as keyof typeof last] === value)) { rasterMask = last; }
 	const copy = { ...layer, offsetX: (layer.offsetX || 0) + dx, offsetY: (layer.offsetY || 0) + dy, rasterMask, ...changes };
 	if (previous) { return Object.assign(previous, copy); }
-	passThroughCopies.set(layer, copy);
+	copies.set(layer, copy);
 	return copy;
 }
 
