@@ -5557,6 +5557,21 @@ export class TiffRegionJs {
         return v1;
     }
     /**
+     * See `core::TiffResult::take_palette_index`.
+     * @returns {Uint8Array}
+     */
+    take_palette_index() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregionjs_take_palette_index(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
      * @returns {number}
      */
     get width() {
@@ -5821,6 +5836,19 @@ export class TiffResult {
         return ret;
     }
     /**
+     * See `core::TiffResult::mislabeled_jpeg`.
+     * @returns {boolean}
+     */
+    get mislabeled_jpeg() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_mislabeled_jpeg(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {string}
      */
     get ome_xml() {
@@ -6049,6 +6077,21 @@ export class TiffResult {
         return v1;
     }
     /**
+     * See `core::TiffResult::take_palette_index`.
+     * @returns {Uint8Array}
+     */
+    take_palette_index() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_take_palette_index(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
      * @returns {number}
      */
     get tile_count() {
@@ -6221,6 +6264,18 @@ export class TiffStripMetadataJs {
             __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
+    }
+    /**
+     * @returns {boolean}
+     */
+    get mislabeled_jpeg() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffstripmetadatajs_mislabeled_jpeg(this.__wbg_ptr);
+        return ret !== 0;
     }
     /**
      * @returns {string}
@@ -7877,15 +7932,18 @@ export function decode_png_samples_fast(data) {
 }
 
 /**
+ * `band` picks one of a PAM's more than four bands.
  * @param {Uint8Array | number[]} data
+ * @param {number | null} [band]
  * @returns {DecodedArray}
  */
-export function decode_ppm_display_fast(data) {
+export function decode_ppm_display_fast(data, band) {
+    const val2 = +(isLikeNone(band) ? Number.MAX_SAFE_INTEGER : (band) >>> 0);
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
     let ret;
     __wbg_call_guard();
-    ret = wasm.decode_ppm_display_fast(ptr0, len0);
+    ret = wasm.decode_ppm_display_fast(ptr0, len0, val2);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }

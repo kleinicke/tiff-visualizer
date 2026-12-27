@@ -42,7 +42,7 @@ interface PendingRenderData {
 export class PpmProcessor {
   captureDecoded(): DecodedSnapshot | null {
       const raw = this._lastRaw;
-      if (!raw?.data)
+      if (!raw?.data || this.metadata.selectors)
           return null;
       const { width, height } = raw;
       const decodedStats = this._decodedStats;
@@ -72,6 +72,11 @@ export class PpmProcessor {
       return { stats: this._cachedStats, raster: imageRaster(this._lastRaw, { isFloat: false, typeMax: this._lastRaw?.maxval || 255 }),
           readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'byte' };
   }
+
+    /** Title of the plane-navigation overlay, which drives the "Band" selector. */
+    readonly config = { formatLabel: 'PPM/PGM' };
+    /** The bands of a PAM that has more than a picture shows (`selectors`), and header facts. */
+    get metadata(): Record<string, any> { return this._lastRaw?.metadata ?? {}; }
 
     settingsManager: SettingsManager;
     vscode: VsCodeApi;
@@ -106,9 +111,10 @@ export class PpmProcessor {
         this.decodeWorker = null;
     }
 
-    async load(src: string) {
+    async load(src: string, options: { indices?: Record<string, number> } = {}) {
         const loadSignal = this.loadSignal;
-        const speculative = await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'ppm');
+        const band = options.indices?.Band;
+        const speculative = band !== undefined ? null : await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'ppm');
         let decoded: any;
         if (speculative?.ok) {
             decoded = speculative.result;
@@ -126,7 +132,7 @@ export class PpmProcessor {
                 : this.decodeWorker;
             decoded = await DecodeWorkerClient.decodeWithFallback(
                 decodeClient, 'ppm', buffer, src, loadSignal,
-                (b: ArrayBuffer) => decodeBinaryNetpbmFast(b) || decodePpmLocal(b));
+                (b: ArrayBuffer) => decodeBinaryNetpbmFast(b) || decodePpmLocal(b, { band }), { band });
         }
         const { width, height, channels, data, numericDomain, formatLabel: format, stats, metadata = {} } = decoded;
         const maxval = numericDomain.typeMax;

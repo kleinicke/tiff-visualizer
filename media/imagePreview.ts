@@ -1,7 +1,7 @@
 import { robustRange } from './modules/robust-range.js';
 import { encodeDepthPlane } from './modules/depth-plane.js';
 import { installShortcutListKey, menuShortcut, showShortcutList } from './modules/keyboard-shortcuts.js';
-import { extraMetadataFields } from './modules/incomplete-image.js';
+import { extraMetadataFields, shownIncomplete } from './modules/incomplete-image.js';
 import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
@@ -75,8 +75,9 @@ import { getWasmModule } from './modules/tiff-wasm-wrapper.js';
 import { largeTiffSource, smallTiffSource, selectFile, selectedFile } from './modules/selected-file.js';
 import { DecodeWorkerClient } from './modules/decode-worker-client.js';
 import { FastRawWorkerClient } from './modules/fast-raw-worker-client.js';
+import { LABEL_COLORMAP } from './modules/colormap-choices.js';
 import { RAW_DATA, RAW_HINT, RawFiles, sizeOfFile } from './modules/raw-files.js';
-import { arrayDecodeOptions, VolumeLayers, type VolumeProcessor } from './modules/volume-layers.js';
+import { arrayDecodeOptions, carriedPlaneIndices, VolumeLayers, type VolumeProcessor } from './modules/volume-layers.js';
 import { arrayFacts } from './modules/array-facts.js';
 import {
 	LayerCompositorWorkerClient,
@@ -107,6 +108,7 @@ import { DecayPanel, type DecaySource } from './modules/decay-panel.js';
 import { loadChannelPlanes, omeChannelAxis, type ChannelAxis } from './modules/channel-axis.js';
 import { OmeAxis, omeCoordinatesToIfd, omeIfdToCoordinates, omeMissingPlaneMessage } from './modules/ome-tiff.js';
 import { installRangeDoubleClickReset, datasetAxisSignature } from './modules/range-controls.js';
+import { ImageNotesOverlay, noteNames, type ImageNotes } from './modules/image-notes.js';
 import { ColorBarOverlay, colorBarModel, withColorBar, type ColorBarModel } from './modules/color-bar.js';
 import type { LayerExportFormat } from './modules/layer-document-writers.js';
 import { LayeredPreviewProcessor } from './modules/layered-preview-processor.js';
@@ -378,6 +380,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			} else if (family === 'netpbm') {
 				const { PpmProcessor } = await import('./modules/ppm-processor.js');
 				ppmProcessor = installProcessor(new PpmProcessor(settingsManager, vscode), fastRawWorkerClient);
+				planeNavProcessors.push(ppmProcessor);
 
 			} else if (family === 'hdr') {
 				const { HdrProcessor } = await import('./modules/hdr-processor.js');
@@ -1122,6 +1125,22 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		onPositionChanged: () => scheduleSaveState(),
 	});
 
+	/** Notes and marks stored in a DICOM file; off until asked for, then for the files after it too. */
+	const imageNotes = new ImageNotesOverlay(() => hasLoadedImage ? imageElement : null);
+	let showImageNotes = false;
+
+	/** The planes that belong on the displayed image. */
+	function currentImageNotes(): ImageNotes[] | null {
+		if (!hasLoadedImage || currentLoadFormat !== 'DICOM'
+			|| (layerManager.active && layerManager.hasCompositeStack())) { return null; }
+		return dicomProcessor.metadata?.overlays ?? null;
+	}
+
+	function updateImageNotes(): void {
+		const raw = dicomProcessor?._lastRaw;
+		imageNotes.setNotes(showImageNotes ? currentImageNotes() : null, raw?.width, raw?.height);
+	}
+
 	function explainMissingScaleBar(): void {
 		vscode.postMessage({
 			type: 'showMessage',
@@ -1143,6 +1162,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	function updateColorBar(): void {
+		updateImageNotes();
 		colorBar.setModel(settingsManager.settings.showColorBar ? currentColorBar() : null);
 	}
 
@@ -1172,6 +1192,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		invalidatePyramidViewport();
 		roiOverlay.scheduleRedraw();
 		colorBar.scheduleRedraw();
+		imageNotes.scheduleRedraw();
 		imageCells?.redraw();
 		mouseHandler.refreshAtPointer();
 		// Zooming past a pyramid level's resolution is exactly when the finer
@@ -1657,7 +1678,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * it.
 	 */
 	function isOverlayChrome(element: Element): boolean {
-		return !!element.closest('.histogram-overlay, .color-bar-overlay')
+		return !!element.closest('.histogram-overlay, .color-bar-overlay, .image-notes-overlay')
 			|| element.classList.contains('measure-overlay')
 			|| element.classList.contains('cells-overlay')
 			|| element.classList.contains('detail-patch');
@@ -1953,6 +1974,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (persistedState.scaleBarPosition) {
 			roiOverlay.setScaleBarPosition(persistedState.scaleBarPosition);
 		}
+		showImageNotes = !!persistedState.showImageNotes;
 		if (persistedState.colorBarPosition) { colorBar.setPosition(persistedState.colorBarPosition); }
 		if (Array.isArray(persistedState.measureRois) && persistedState.measureRois.length > 0) {
 			const restored = deserializeRoisFromState(persistedState.measureRois);
@@ -2040,6 +2062,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let planeSelection: { indices: Record<string, number>, projection?: PlaneProjection } = persistedState?.planeSelection && typeof persistedState.planeSelection === 'object'
 		? { indices: { ...(persistedState.planeSelection.indices || {}) }, projection: readProjection(persistedState.planeSelection.projection) }
 		: { indices: {} };
+	/** The Labels colors on screen are there because the file says that it holds labels. */
+	let automaticLabelColors = false;
+	/** A label file whose colors were taken off. */
+	let grayLabelFile: string | undefined = persistedState?.displayColormap === 'none' ? persistedState.currentResourceUri : undefined;
+
+	/** How volumes lie on screen, kept from file to file; see `ORIENTATIONS` in raw_volume.rs. */
+	let volumeOrientation = Number(planeSelection.indices.Orientation) || 0;
+	/** The plane shown of the array file before this one, for `carriedPlaneIndices`. */
+	let planeBeforeSwitch: Record<string, any> | null = null;
 	let planeLoadInFlight = false;
 	let planeLoadPending = false;
 	/** The load in flight reads all planes of an axis. */
@@ -2070,7 +2101,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			isShowingPeer: isShowingPeer,
 			currentResourceUri: settingsManager.settings.resourceUri,
 			colormapConversionState: colormapConversionState,
-			displayColormap: settingsManager.settings.displayColormap,
+			displayColormap: automaticLabelColors ? undefined : settingsManager.settings.displayColormap,
 			debayer: settingsManager.settings.debayer,
 			isDebayerPanelVisible: debayerPanel.isVisible(),
 			isMeasurePanelVisible: measurePanel.isVisible(),
@@ -2096,6 +2127,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			measureCalibration,
 			scaleBarPosition: roiOverlay.getScaleBarPosition(),
 			colorBarPosition: colorBar.getPosition(),
+			showImageNotes,
 			isHistogramVisible: histogramOverlay.getVisibility(),
 			netcdfSelection,
 			planeSelection,
@@ -2307,6 +2339,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		primaryImageData = null;
 		peerImageData = null;
 		mouseHandler.setPhysicalPixelSize(null);
+		mouseHandler.setTurn(0, 0, 0);
 		mouseHandler.setGeoReference(null);
 
 		mouseHandler.setStoredValueResolver(null);
@@ -2725,6 +2758,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}
 		});
 		colorBar.setModel(null);
+		imageNotes.setNotes(null);
 		container.classList.add('error');
 		container.classList.remove('loading');
 		const errorEl = container.querySelector('.image-load-error p');
@@ -2933,8 +2967,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (gen !== navigation.generation) { return; }
 			mouseHandler.setGeoReference(processor.metadata.geoReference || null);
 			if (decodeOptions.volumeFormat) {
+				colorDeclaredLabels(processor.metadata, processor._lastRaw?.channels ?? 1);
 				const scale = calibrationFromVolume(processor.metadata, decodeOptions.volumeFormat);
 				mouseHandler.setPhysicalPixelSize(scale ? { x: scale.pixelWidth, y: scale.pixelHeight, xUnit: scale.unit, yUnit: scale.unit } : null);
+				mouseHandler.setTurn(Number(processor.metadata.turn) || 0, processor._lastRaw?.width ?? 0, processor._lastRaw?.height ?? 0);
 			}
 			if (!canvasCanHold(result.canvas.width, result.canvas.height)) {
 				onImageError(tooLargeMessage(result.canvas.width, result.canvas.height));
@@ -4250,7 +4286,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 							// Report the source's numeric domain, not the carrier array: an
 							// 8-bit JPEG 2000 or 16-bit DICOM can be decoded into a Float32Array.
 							const sourceNumericType=source.sourceNumericType;
-							result={width:source.width,height:source.height,...(source.fullSize?{fullWidth:source.fullSize.width,fullHeight:source.fullSize.height}:{}),channels:source.storedChannels??source.channels,isFloat:sourceNumericType?.startsWith('float')??source.isFloat,sourceNumericType,typeMax:source.typeMax,decodedWith:currentLoadDecodeInfo?.engine,settings:settingsManager.settings};
+							const incomplete=shownIncomplete(activeProcessor());
+							result={width:source.width,height:source.height,...(source.fullSize?{fullWidth:source.fullSize.width,fullHeight:source.fullSize.height}:{}),channels:source.storedChannels??source.channels,isFloat:sourceNumericType?.startsWith('float')??source.isFloat,sourceNumericType,typeMax:source.typeMax,decodedWith:currentLoadDecodeInfo?.engine,...(incomplete?{incomplete}:{}),settings:settingsManager.settings};
 						}
 						else throw new Error('Unknown image operation');
 					}
@@ -4275,6 +4312,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				_pyramidPatchRegion = null;
 				hasLoadedImage = false;
 				colorBar.setModel(null);
+				imageNotes.setNotes(null);
 				zoomController.hasLoadedImage = false;
 				zoomController.imageElement = null;
 				zoomController.canvas = null;
@@ -5019,9 +5057,29 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * everything renders through ImageRenderer which reads this setting.
 	 */
 	async function handleSetDisplayColormap(colormapName: string) {
+		automaticLabelColors = false;
+		if (colormapName === 'none') { grayLabelFile = settingsManager.settings.resourceUri; }
 		settingsManager.settings.displayColormap = colormapName;
 		saveState();
 		await updateImageWithNewSettings();
+	}
+
+	/** NIFTI_INTENT_LABEL: every value is the number of a region. */
+	const NIFTI_LABELS = 1002;
+
+	/** Color a file that says that it holds labels, unless another colormap was chosen. */
+	function colorDeclaredLabels(metadata: Record<string, any>, channels: number): void {
+		const { displayColormap, resourceUri } = settingsManager.settings;
+		if (metadata.intentCode !== NIFTI_LABELS || channels !== 1 || resourceUri === grayLabelFile
+			|| (displayColormap && displayColormap !== 'none')) { return; }
+		settingsManager.settings.displayColormap = LABEL_COLORMAP;
+		automaticLabelColors = true;
+	}
+
+	/** The next file has its own say. */
+	function dropAutomaticLabelColors(): void {
+		if (automaticLabelColors) { settingsManager.settings.displayColormap = 'none'; }
+		automaticLabelColors = false;
 	}
 
 	/**
@@ -5052,6 +5110,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			};
 			if (currentLoadDecodeInfo?.engine.startsWith('geotiff.js')) {
 				fileFields['Decoder'] = 'geotiff.js (fallback; colors, tags and pages may be incomplete)';
+			}
+			if (tiffProcessor.rawTiffData.mislabeledJpeg) {
+				fileFields['Colors'] = 'YCbCr, as the JPEG data states (the TIFF tag says RGB)';
 			}
 			Object.assign(fileFields, extraMetadataFields({ incomplete: tiffProcessor.rawTiffData.incomplete }));
 			const ome = tiffProcessor.omeMetadata;
@@ -5915,6 +5976,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						handleSetDisplayColormap('none');
 					}));
 				}
+			}
+
+			const notes = currentImageNotes();
+			if (notes) {
+				const names = noteNames(notes);
+				displayItems.push(createMenuItem(`${showImageNotes ? 'Hide' : 'Show'} Notes and Marks${names ? ` (${names})` : ''}`, () => {
+					showImageNotes = !showImageNotes;
+					updateImageNotes();
+					saveState();
+				}));
 			}
 
 			if (currentColorBar()) {
@@ -6797,6 +6868,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const retained = { ...planeSelection.indices };
 		if (Array.isArray(resets)) { for (const name of resets) { delete retained[String(name)]; } }
 		planeSelection.indices = { ...retained, [axis]: index };
+		if (axis === 'Orientation' && planeNavProcessor === npyProcessor) { volumeOrientation = index; }
 		planeNavProcessor?.notePlanePick?.(axis, index, readSelectors(metadata).find(selector => selector.name === axis)?.labels);
 		requestPlaneReload();
 	}
@@ -7975,6 +8047,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 		if (cache.label === 'JPEG 2000') { mouseHandler.setGeoReference(jp2Processor.metadata.geoReference || null); }
 		if (isVolumeFormat(cache.label)) {
+			colorDeclaredLabels(npyProcessor.metadata, npyProcessor._lastRaw?.channels ?? 1);
 			const scale = calibrationFromVolume(npyProcessor.metadata, cache.label);
 			mouseHandler.setPhysicalPixelSize(scale ? { x: scale.pixelWidth, y: scale.pixelHeight, xUnit: scale.unit, yUnit: scale.unit } : null);
 		}
@@ -7998,6 +8071,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// Two local files can have the same displayed filename and different
 		// blob URLs. Their plane coordinates and pending loads are independent.
 		if (!planeChange && (resourceUri !== settingsManager.settings.resourceUri || uri !== settingsManager.settings.src)) {
+			// A file that is skipped before it opened leaves the plane of the one before.
+			if (planeNavProcessor || hasLoadedImage) { planeBeforeSwitch = planeNavProcessor === npyProcessor ? npyProcessor.metadata : null; }
+			dropAutomaticLabelColors();
 			planeSelection = { indices: {} };
 			planeLoadPending = false;
 			planeLoadInFlight = false;
@@ -8052,6 +8128,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		invalidatePyramidViewport();
 		primaryImageData = null;
 		mouseHandler.setPhysicalPixelSize(null);
+		mouseHandler.setTurn(0, 0, 0);
 		mouseHandler.setGeoReference(null);
 
 		mouseHandler.setStoredValueResolver(null);
@@ -8180,7 +8257,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'pfm') {
 			handleImageLoad(pfmProcessor, 'PFM', uri, gen);
 		} else if (format?.kind === 'netpbm') {
-			handleImageLoad(ppmProcessor, 'PPM/PGM', uri, gen);
+			handleImageLoad(ppmProcessor, 'PPM/PGM', uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'png') {
 			handleImageLoad(pngProcessor, 'PNG/JPEG', uri, gen);
 		} else if (format?.kind === 'npy') {
@@ -8191,8 +8268,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			npyProcessor.archiveWorker = lower.endsWith('.npz') && (uri === rangedNpyUri || selectedFile(uri)) ? decodeWorkerClient : null;
 			handleScientificArray(npyProcessor, uri, gen, {
 				...(planeOptions || planeSelection), volumeFormat, rangedNpy, rawVolume,
+				...(volumeFormat && volumeOrientation ? { indices: { Orientation: volumeOrientation, ...(planeOptions || planeSelection).indices } } : {}),
 				// The outer slices of a scan are mostly empty.
 				...(volumeFormat === 'NIfTI' ? { startSlice: 'middle' } : {}),
+				...(showsFirstPlane && planeBeforeSwitch ? { carryPlane: (own: Record<string, any>) => carriedPlaneIndices(planeBeforeSwitch, own) } : {}),
 				...(volumeFormat === RAW_DATA ? { rawLayout: rawFiles.of(resourceUri) } : {}),
 			});
 		} else if (format?.kind === 'hdr') {

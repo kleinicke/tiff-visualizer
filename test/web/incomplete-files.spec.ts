@@ -91,7 +91,9 @@ for (const { file, bytes: generated, keep, unit, bottomUp, zeros } of CASES) {
       name: path.basename(file), mimeType: 'application/octet-stream', buffer: bytes.subarray(0, Math.floor(bytes.length * keep)),
     });
     await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
-    const { width, height } = await automation(page, 'inspect');
+    const { width, height, incomplete } = await automation(page, 'inspect');
+    expect(incomplete.unit).toBe(unit);
+    expect(incomplete.present).toBeLessThan(incomplete.total);
     const row = async (y: number) => (await automation(page, 'region', { x: 0, y, width, height: 1 })).rows[0];
     const [present, missing] = bottomUp ? [height - 1, 0] : [0, height - 1];
     expect(Number.isFinite((await row(present)).mean)).toBe(true);

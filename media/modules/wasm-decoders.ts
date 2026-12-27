@@ -39,7 +39,7 @@ import { exifOrientation, orientSamples } from './exif-orientation.js';
 import { missingRows } from './incomplete-image.js';
 import { requireSampleCount } from './sample-count.js';
 import { findJpegExifBlob } from './tiff-tag-utils.js';
-import { takeTiffExactSamples } from './tiff-format-utils.js';
+import { takePaletteIndices, takeTiffExactSamples } from './tiff-format-utils.js';
 
 /** Where the decode ran, used only for the human-readable `decodedWith` tag. */
 export type DecodeContext = 'worker' | 'main';
@@ -278,12 +278,13 @@ export function decodePfmWithWasm(
 
 /** NetPBM. The carrier is u16 only when the header's maxval exceeds 255. */
 export function decodePpmWithWasm(
-	decodePpmFast: (bytes: Uint8Array) => any,
+	decodePpmFast: (bytes: Uint8Array, band?: number) => any,
 	buffer: ArrayBuffer,
 	context: DecodeContext,
+	options: { band?: number } = {},
 ) {
 	const startedAt = performance.now();
-	const result = decodePpmFast(new Uint8Array(buffer));
+	const result = decodePpmFast(new Uint8Array(buffer), options.band);
 	return assembleDecoded<Uint8Array | Uint16Array>(result, 'ppm', context, startedAt, false, buffer);
 }
 
@@ -813,6 +814,7 @@ export function takeTiffRegion(region: any) {
 	try {
 		const data = region.take_data_as_f32() as Float32Array;
 		const exactData = takeTiffExactSamples(region);
+		const paletteIndex = takePaletteIndices(region);
 		return {
 			width: Number(region.width),
 			height: Number(region.height),
@@ -822,6 +824,7 @@ export function takeTiffRegion(region: any) {
 			blocksDecoded: Number(region.blocks_decoded),
 			data,
 			...(exactData ? { exactData } : {}),
+			...(paletteIndex ? { paletteIndex } : {}),
 		};
 	} finally { region.free(); }
 }
