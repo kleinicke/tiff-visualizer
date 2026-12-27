@@ -504,7 +504,14 @@ fn decode_lerc_block(
         }
     };
     let (info, bands, masks) = lerc_reader::decode_band_set(unwrapped.as_deref().unwrap_or(block))
-        .map_err(|e| DecodeError::new(format!("{CTX}: LERC decode failed: {e}")))?
+        .map_err(|e| {
+            let why = e.to_string();
+            DecodeError::new(if why.contains("floating-point Huffman") {
+                format!("{CTX}: LERC version 6 floating-point data is not supported yet")
+            } else {
+                format!("{CTX}: LERC decode failed: {why}")
+            })
+        })?
         .into_parts();
     let first = &info.bands()[0];
     let (width, rows) = (first.width as usize, first.height as usize);

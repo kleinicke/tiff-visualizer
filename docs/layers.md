@@ -85,10 +85,10 @@ and group layers, ORA layers, Krita paint layers and common XCF rasters compose
 properly.
 
 All of Photoshop's blend modes except Dissolve are drawn as Photoshop draws
-them, and so are the same modes in GIMP, Krita and OpenRaster files. Dissolve
-and modes that only Krita or GIMP has render as Normal. GIMP's variants of Hue,
-Saturation, Color, Luminosity and Soft Light use the nearest of these modes.
-Both cases are badged approximated, with the mode named in the warnings.
+them, and so are the same modes in Krita and OpenRaster files. GIMP's modes
+follow GIMP's own formulas; those only GIMP has appear in the blend mode menu of
+the layers that use them. Dissolve and modes that only Krita has render as
+Normal and are badged approximated, with the mode named in the warnings.
 **Subtract (Photoshop)** and **Divide (Photoshop)** stay within the image's
 range. The plain Subtract and Divide are the viewer's own arithmetic, which
 keeps negative and large results.
@@ -111,12 +111,14 @@ that result with what lies below. Krita instead gives the opacity to every
 layer in the group and ignores the mask, and so does the viewer for its files.
 Exports keep the pass-through mode.
 
-GIMP 2.10 and later layer modes (Normal, Multiply, Screen, Overlay, Difference,
-Darken only, Lighten only, Exclusion, Addition, Subtract, Divide) keep their
-blend. GIMP composites them in
-linear light, which this viewer does not reproduce, so they are badged
-**approximated**, except Normal layers with hard-edged opaque pixels, which
-match exactly. Legacy modes match GIMP.
+GIMP 2.10 and later mix layers in linear light, and let results leave the range
+until the last layer is drawn. The viewer does the same, and follows the
+composite space, blend space and composite mode of each layer, so its picture is
+GIMP's to within one brightness level. The modes of older GIMP files keep their
+older rules. The composite modes *Clip to layer* and *Intersection*, blending in
+Lab for modes that normally do not, and the Erase, Merge and Split modes are
+badged **approximated**. Picking another blend mode in the Layers view returns
+the layer to the usual mixing of stored values.
 
 GIMP images in 16-bit, 32-bit, half-float, float or double precision, linear
 or not, open too, as do Krita layers in 16-bit integer and half or full float

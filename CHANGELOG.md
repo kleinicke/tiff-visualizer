@@ -17,7 +17,7 @@
 - Plot the decay curve of lifetime images (`.sdt`): the pixel under the pointer beside the selected ROIs or the whole image. Open **Decay Curve…** from the right-click menu.
 - See all scenes of a CZI slide at their places on it, with **Show All Scenes Together** in the right-click menu.
 - Show the photos of the slide label and the whole slide that slide scanners store in CZI files, with **Slide Label and Overview…** in the right-click menu.
-- Show a stack in one picture: **Maximum Projection** in the right-click menu of CZI, ND2, LIF and FITS files, volumes (NIfTI, NRRD, MetaImage, MRC) and NumPy stacks, with mean, sum and minimum beside it. It works along Z, time or another axis, and for every channel of a composite.
+- Show a stack in one picture: **Maximum Projection** in the right-click menu of CZI, ND2, LIF and FITS files, volumes (NIfTI, NRRD, MetaImage, MRC), NumPy stacks and multi-page TIFFs, with mean, sum and minimum beside it. It works along Z, time or another axis, and for every channel of a composite.
 - Step through Z and time in a channel composite without a grey flash of one channel in between, in OME-TIFF files too.
 - Show the objective, exposure, wavelengths and acquisition date of CZI files in the Metadata panel, and open CZI files with complex samples as their magnitude.
 - Step through the time bins of compressed SDT files without decompressing them again each time.
@@ -119,6 +119,8 @@
 - Fix Photoshop gradient map layers, which were read and exported with their colours at the wrong positions.
 - Show Photoshop, Krita, OpenRaster and GIMP files in the colours of their embedded profile (Adobe RGB, Display P3 and similar), flattened and as layers. They used to look dull. The Metadata panel names the profile; pixel values stay the stored ones.
 - Open `.pdd`, `.psdt` and `.xcf.gz` files.
+- Draw the layers of GIMP files as GIMP does: soft edges, partial opacity and blend modes in linear light, and Soft Light, Grain Extract, Grain Merge, Luminance and the HSV and LCh modes with GIMP's own formulas. They used to be approximated. XCF exports keep these settings.
+- Fix exported XCF files opening in GIMP with their layers in reverse order.
 - Open GIMP files with a damaged or empty layer, and files of the newest GIMP versions. The first view of a GIMP file now blends pass-through groups as the Layers view does.
 - Keep blend modes the viewer cannot draw, such as Dissolve, when exporting layers to a format that has them, keep group masks in PSD and KRA, and name what is lost before and after the export.
 - Decode the layers of Krita and OpenRaster files only when the Layers view is opened, which saves memory. Layer names containing ">" no longer lose layers.
@@ -202,6 +204,8 @@
 - Read int32, uint32 and float64 values exactly while a TIFF is shown at a reduced level; values past seven digits were rounded.
 - Say why a TIFF took too long or needed too much memory, instead of decoding it a second time while the window is blocked. The Metadata panel names the fallback decoder when it was used.
 - Open TIFF files with old-style JPEG compression (compression 6), as older scanners and document archives wrote them.
+- Show the readable part of TIFF files that are cut short or have damaged strips or tiles, and say how much is missing, instead of refusing them.
+- Open TIFF files in VS Code from servers that do not allow web pages to read them (no CORS headers).
 
 ## 1.11.0 (2026-09-06)
 

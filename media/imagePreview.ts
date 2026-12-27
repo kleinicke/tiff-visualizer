@@ -1,5 +1,6 @@
 import { robustRange } from './modules/robust-range.js';
 import { encodeDepthPlane } from './modules/depth-plane.js';
+import { extraMetadataFields } from './modules/incomplete-image.js';
 import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
@@ -34,6 +35,7 @@ import { TgaProcessor } from './modules/tga-processor.js';
 import { WebImageProcessor } from './modules/web-image-processor.js';
 import { HeicProcessor } from './modules/heic-processor.js';
 import { setSystemDecodeChannel } from './modules/system-decode.js';
+import { setHostRangeChannel } from './modules/host-range.js';
 import { ZoomController } from './modules/zoom-controller.js';
 import { MouseHandler } from './modules/mouse-handler.js';
 import { HistogramOverlay } from './modules/histogram-overlay.js';
@@ -263,6 +265,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const webImageProcessor = new WebImageProcessor(settingsManager, vscode);
 	const heicProcessor = new HeicProcessor(settingsManager, vscode);
 	setSystemDecodeChannel(settingsManager.settings.systemImageDecoder ? originalVscode : null);
+	setHostRangeChannel(settingsManager.settings.remoteRangeHost ? originalVscode : null);
 	let fitsProcessor: any = dormantProcessor();
 	let jxlProcessor: any = dormantProcessor();
 	let jxrProcessor: any = dormantProcessor();
@@ -312,13 +315,19 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const load = (async () => {
 			if (family === 'tiff') {
 				const pendingPageIndex = Number(tiffProcessor.pageIndex || 0);
+				const pendingProjection = tiffProcessor.projection;
 				const [{ TiffProcessor }, wasm, strips] = await Promise.all([
 					import('./modules/tiff-processor.js'),
 					import('./modules/tiff-wasm-wrapper.js'),
 					import('./modules/strip-parallel-decode.js'),
 				]);
 				tiffProcessor = installProcessor(new TiffProcessor(settingsManager, vscode));
+				tiffProcessor.onProjectionProgress = (done: number, total: number) => {
+					tiffProcessor.projectionNotice = `Reading page ${done + 1} of ${total}…`;
+					updateTiffPageOverlay(true);
+				};
 				tiffProcessor.pageIndex = pendingPageIndex;
+				tiffProcessor.projection = pendingProjection;
 
 				// A small speculative open already has a decoder. Let a positive
 				// parallel plan start the pool instead of booting eight idle workers.
@@ -1883,6 +1892,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		isShowingPeer = persistedState.isShowingPeer || false;
 		colormapConversionState = persistedState.colormapConversionState || null;
 		tiffProcessor.pageIndex = Math.max(0, Number(persistedState.tiffPageIndex || 0));
+		tiffProcessor.projection = readProjection(persistedState.tiffProjection);
 		if (persistedState.displayColormap) {
 			settingsManager.settings.displayColormap = persistedState.displayColormap;
 		}
@@ -2073,6 +2083,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				sourceNodeId: l.sourceNodeId,
 				sourceSupport: l.sourceSupport,
 				sourceBlendMode: l.sourceBlendMode,
+				compositing: l.compositing,
 				sourceNumericType: l.sourceNumericType,
 				isBase: l.id === _layerBaseId,
 			})),
@@ -2084,6 +2095,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			layerBackgroundBrightness: layersPanel.backgroundBrightness,
 			layerBackgroundTint: layersPanel.backgroundBrightness === null ? null : _layerBackgroundTint,
 			tiffPageIndex: tiffProcessor.pageIndex,
+			tiffProjection: tiffProcessor.projection,
 			timestamp: Date.now()
 		};
 		vscode.setState(state);
@@ -3251,6 +3263,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			sourceNodeId: asset.nodeId,
 			sourceSupport: asset.support,
 			sourceBlendMode: asset.blendMode,
+			compositing: asset.compositing,
 		}, {
 			offsetX: asset.x, offsetY: asset.y, opacity: asset.opacity,
 			visible: asset.visible,
@@ -3837,6 +3850,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				sourceNodeId: meta.sourceNodeId ?? layer.sourceNodeId,
 				sourceSupport: meta.sourceSupport ?? layer.sourceSupport,
 				sourceBlendMode: meta.sourceBlendMode ?? layer.sourceBlendMode,
+				compositing: meta.compositing,
 				sourceNumericType: meta.sourceNumericType ?? layer.sourceNumericType,
 			});
 			if (meta.id && layer.id) { restoredIds.set(meta.id, layer.id); }
@@ -4939,6 +4953,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (currentLoadDecodeInfo?.engine.startsWith('geotiff.js')) {
 				fileFields['Decoder'] = 'geotiff.js (fallback; colors, tags and pages may be incomplete)';
 			}
+			Object.assign(fileFields, extraMetadataFields({ incomplete: tiffProcessor.rawTiffData.incomplete }));
 			const ome = tiffProcessor.omeMetadata;
 			if (ome) {
 				const coordinates = omeIfdToCoordinates(ome, currentTiffPage());
@@ -5686,11 +5701,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				displayItems.push(createMenuItem('Show All Scenes Together', () => selectPlane('S', ALL_SCENES)));
 			}
 
-			if (planeSelection.projection) {
+			const tiffAxes: string[] = currentLoadFormat === 'TIFF' ? tiffProcessor.projectionAxes() : [];
+			if (planeSelection.projection || (currentLoadFormat === 'TIFF' && tiffProcessor.projection)) {
 				displayItems.push(createMenuItem('Show Single Planes', () => setProjection(undefined)));
 			} else {
-				for (const axis of planeNavProcessor?.projectionAxes?.() ?? []) {
-					displayItems.push(createMenuItem(`Maximum Projection over ${readSelectors(planeNavProcessor.metadata).find(selector => selector.name === axis)?.label ?? axis}`, () => setProjection({ axis, method: 'max' })));
+				for (const axis of planeNavProcessor?.projectionAxes?.() ?? tiffAxes) {
+					displayItems.push(createMenuItem(`Maximum Projection over ${readSelectors(planeNavProcessor?.metadata ?? {}).find(selector => selector.name === axis)?.label ?? axis}`, () => setProjection({ axis, method: 'max' })));
 				}
 			}
 
@@ -6543,20 +6559,30 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			});
 		}
 		if (projection) {
-			controls.push({
-				key: 'projection',
-				label: readSelectors(metadata).find(selector => selector.name === projection.axis)?.label ?? projection.axis,
-				size: PROJECTION_METHODS.length + 1,
-				value: PROJECTION_METHODS.indexOf(projection.method),
-				labels: [...PROJECTION_METHODS.map(method => `${PROJECTION_NAMES[method]} projection`), 'Single planes'],
-				go: index => { setProjection(index < PROJECTION_METHODS.length ? { axis: projection.axis, method: PROJECTION_METHODS[index] } : undefined); },
-			});
+			controls.push(projectionControl(projection, readSelectors(metadata).find(selector => selector.name === projection.axis)?.label));
 		}
 		return controls;
 	}
 
+	/** The row of a projected axis chooses the kind of projection. */
+	function projectionControl(projection: PlaneProjection, label: string = projection.axis): NavControlSpec {
+		return {
+			key: 'projection',
+			label,
+			size: PROJECTION_METHODS.length + 1,
+			value: PROJECTION_METHODS.indexOf(projection.method),
+			labels: [...PROJECTION_METHODS.map(method => `${PROJECTION_NAMES[method]} projection`), 'Single planes'],
+			go: index => { setProjection(index < PROJECTION_METHODS.length ? { axis: projection.axis, method: PROJECTION_METHODS[index] } : undefined); },
+		};
+	}
+
 	/** Show an axis as one picture of all its planes, or single planes again. */
 	function setProjection(projection: PlaneProjection | undefined): void {
+		if (currentLoadFormat === 'TIFF') {
+			tiffProcessor.projection = projection;
+			void navigateTiffToPage(tiffProcessor.pageIndex, true);
+			return;
+		}
 		planeSelection = { ...planeSelection, projection };
 		requestPlaneReload();
 	}
@@ -6708,6 +6734,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const bandControls = tiffBandControls();
 		if (tiffProcessor.pageCount <= 1 || tiffProcessor.hasGeneratedPreview) { return bandControls; }
 		const ome = tiffProcessor.omeMetadata;
+		const projection: PlaneProjection | undefined = tiffProcessor.projection;
 		if (!ome) {
 			const directory = tiffProcessor.pageDirectory;
 			// A pyramid's extra IFDs are the same scene downsampled, so they are
@@ -6728,6 +6755,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				}
 				return [...controls, ...bandControls];
 			}
+			if (projection?.axis === 'Page') { return [projectionControl(projection), ...bandControls]; }
 			return [...controlsFromSelectors('tiff', [{
 				name: 'Page',
 				size: tiffProcessor.pageCount,
@@ -6739,7 +6767,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const sizes: Record<OmeAxis, number> = { C: ome.planeSizeC, Z: ome.sizeZ, T: ome.sizeT };
 		const channelNames = ome.channels.map((channel: any) => String(channel?.name || ''));
 		const named = channelNames.length === sizes.C && channelNames.every((name: string) => !!name);
-		const selectors: Selector[] = (['C', 'Z', 'T'] as OmeAxis[]).map(axis => ({
+		const selectors: Selector[] = (['C', 'Z', 'T'] as OmeAxis[]).filter(axis => axis !== projection?.axis).map(axis => ({
 			name: axis,
 			size: sizes[axis],
 			// While the composite is on, the C control shows the soloed channel.
@@ -6751,7 +6779,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return [...controlsFromSelectors('ome', selectors, (selector, index) => {
 			if (selector.name === 'C' && selectorSolosChannels()) { soloFromSelector(index); return; }
 			void navigateOmeAxis(selector.name as OmeAxis, index);
-		}), ...bandControls];
+		}), ...(projection ? [projectionControl(projection)] : []), ...bandControls];
 	}
 
 	// ------------------------------------------------------------------
@@ -7014,7 +7042,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			owner: 'tiff',
 			title: 'TIFF',
 			controls: tiffControls(),
-			note: omeMissingPlane,
+			note: omeMissingPlane || tiffProcessor.projectionNotice,
 			loading: loading || _tiffViewportLoadCount > 0,
 			resolution: tiffResolutionStatus(),
 		});
@@ -7100,6 +7128,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return parts[0];
 	}
 	async function navigateTiffPage(delta: number): Promise<void> {
+		if (tiffProcessor.projection?.axis === 'Page') { return; }
 		if (isPyramidal(tiffProcessor.pageDirectory)) {
 			const pages = imagePages(tiffProcessor.pageDirectory);
 			if (pages.length <= 1) { return; }
@@ -7512,12 +7541,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return null;
 	}
 
-	async function navigateTiffToPage(target: number): Promise<void> {
+	async function navigateTiffToPage(target: number, again = false): Promise<void> {
 		if (tiffProcessor.hasGeneratedPreview) { return; }
 		// Levels of a page can stand behind the last page.
 		const total = Math.max(tiffProcessor.pageCount, tiffProcessor.pageDirectory.length);
 		if (target < 0 || target >= total) { return; }
-		if (target === tiffProcessor.pageIndex) { return; }
+		if (target === tiffProcessor.pageIndex && !again) { return; }
 
 		const src = imageSource();
 		if (!src) { return; }
@@ -7797,6 +7826,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// NetCDF variable keeps them.
 			if (!options.netcdfOptions) { releaseNavOverlay(); }
 			tiffProcessor.pageIndex = Math.max(0, Number(options.pageIndex || 0));
+			tiffProcessor.projection = undefined;
 			tiffProcessor.pageCount = 1;
 			updateTiffPageOverlay();
 			updateFilenameBadge(resourceUri);
@@ -8327,6 +8357,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const savedRawTiffData = tiffProcessor.rawTiffData;
 				const savedLastStatistics = tiffProcessor._lastStatistics;
 
+				tiffProcessor.projection = undefined;
 				result = await tiffProcessor.load(peerUri);
 				peerImageData = result.imageData;
 

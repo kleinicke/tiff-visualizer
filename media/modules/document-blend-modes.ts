@@ -1,13 +1,13 @@
 /** The names each layered format has for a blend mode, and the mode the compositors draw for it. */
 
-import { isDocumentBlendMode, type Layer } from './layer-compositor.js';
+import { isDocumentBlendMode, type Layer, type LayerCompositing } from './layer-compositor.js';
 
 export type BlendExportFormat = 'psd' | 'xcf' | 'kra' | 'ora';
 
 interface DocumentMode {
 	/** Compositor mode, where it is not the PSD name; null if there is none. */
 	drawn?: string | null;
-	psd: string;
+	psd?: string;
 	/** Krita's KoCompositeOpRegistry id, as its own PSD import maps it. */
 	kra: string;
 	/** GimpLayerMode, as GIMP's PSD plug-in maps it (perceptual blending). */
@@ -32,20 +32,49 @@ const MODES: DocumentMode[] = [
 	{ psd: 'hard mix', kra: 'hard_mix_photoshop', xcf: 51 },
 	{ psd: 'subtract', drawn: 'photoshop-subtract', kra: 'subtract', xcf: 34 },
 	{ psd: 'divide', drawn: 'photoshop-divide', kra: 'divide', xcf: 41 },
+	{ drawn: 'gimp grain extract', kra: 'grain_extract', xcf: 46 },
+	{ drawn: 'gimp grain merge', kra: 'grain_merge', xcf: 47 },
 	{ psd: 'hue', kra: 'hue', xcf: 24, ora: 'svg:hue' },
 	{ psd: 'saturation', kra: 'saturation', xcf: 25, ora: 'svg:saturation' },
 	{ psd: 'color', kra: 'color', xcf: 26, ora: 'svg:color' },
 	{ psd: 'luminosity', kra: 'luminize', xcf: 27, ora: 'svg:luminosity' },
 ];
 /** Further GIMP modes with the same meaning, so an XCF layer reaches the other formats. */
-const XCF_ALIASES: Record<number, number> = { 7: 33, 8: 34, 11: 24, 12: 25, 13: 26, 14: 27, 15: 41, 16: 42, 17: 43, 18: 44, 19: 45, 37: 24, 38: 25, 39: 26, 40: 27, 56: 27 };
+const XCF_ALIASES: Record<number, number> = { 5: 45, 7: 33, 8: 34, 11: 24, 12: 25, 13: 26, 14: 27, 15: 41, 16: 42, 17: 43, 18: 44, 19: 45, 20: 46, 21: 47, 37: 24, 38: 25, 39: 26, 40: 27, 56: 27 };
+
+/** The GIMP modes with a formula of their own: other formats have the entry of `MODES` in their place, if any. */
+const GIMP_FORMULAS: Record<string, number[]> = {
+	'gimp soft light': [5, 19, 45], 'gimp grain extract': [20, 46], 'gimp grain merge': [21, 47],
+	'gimp hue': [11, 37], 'gimp saturation': [12, 38], 'gimp color': [13, 39], 'gimp value': [14, 40],
+	'gimp luma darken': [54], 'gimp luma lighten': [55], 'gimp luminance': [56],
+	'gimp lch hue': [24], 'gimp lch chroma': [25], 'gimp lch color': [26], 'gimp lch lightness': [27],
+};
+const drawnByGimpMode = new Map<string, string>(Object.entries(GIMP_FORMULAS).flatMap(([drawn, modes]) => modes.map(mode => [`gimp-${mode}`, drawn] as [string, string])));
+
+/** GimpLayerMode numbers of GIMP 2.10 for the modes that every format has. */
+export const GIMP_MODERN_MODES: Record<string, number> = { normal: 28, overlay: 23, multiply: 30, screen: 31, difference: 32, darken: 35, lighten: 36, exclusion: 52 };
+const GIMP_MODE_NAMES = new Map<number, string>([
+	[0, 'normal'], [3, 'multiply'], [4, 'screen'], [6, 'difference'], [9, 'darken'], [10, 'lighten'],
+	// The default for new groups since GIMP 2.10.
+	[61, 'pass through'],
+	...Object.entries(GIMP_MODERN_MODES).map(([name, mode]) => [mode, name] as const),
+]);
+
+/** The name of a GimpLayerMode: the common one, or "gimp-" and its number. */
+export function gimpBlendMode(mode: number): string { return GIMP_MODE_NAMES.get(mode) ?? `gimp-${mode}`; }
+
+const GIMP_LINEAR_BLENDS = new Set([24, 25, 26, 27, 30, 33, 34, 41, 56]);
 
 /**
- * GIMP modes with a formula of their own: hue, saturation, color and value in
- * HSV or LCh, soft light without the square root, and luminance weights that
- * are not Photoshop's.
+ * How GIMP composites a layer of mode `mode` unless the layer says otherwise:
+ * the modes of GIMP 2.10 mix by alpha in linear light, and all but Normal and
+ * its kin draw only over what is already there.
  */
-const GIMP_VARIANTS = new Set([11, 12, 13, 14, 19, 24, 25, 26, 27, 37, 38, 39, 40, 45, 54, 55, 56].map(mode => `gimp-${mode}`));
+export function gimpCompositing(mode: number): LayerCompositing | undefined {
+	const legacy = mode < 23, keepsAlpha = legacy ? mode > 2 : mode !== 28 && mode !== 29 && mode < 58;
+	if (mode === 61 || legacy && !keepsAlpha) { return undefined; }
+	return legacy ? { keepsAlpha, legacyAlpha: true } : { linearMix: true, linearBlend: GIMP_LINEAR_BLENDS.has(mode), keepsAlpha, unclamped: true };
+}
 
 const byName = new Map<string, DocumentMode>();
 for (const mode of MODES) {
@@ -58,16 +87,19 @@ for (const name of ['add', 'plus']) { byName.set(name, byName.get('linear dodge'
 
 const byDrawnMode = new Map(MODES.map(mode => [drawnBy(mode), mode]));
 // The raw sum and difference look the same as these where they stay in range.
+for (const [drawn, [mode]] of Object.entries(GIMP_FORMULAS)) { if (!byDrawnMode.has(drawn)) { byDrawnMode.set(drawn, byName.get(`gimp-${mode}`)!); } }
 byDrawnMode.set('add', byName.get('linear dodge')!);
 byDrawnMode.set('subtract', byName.get('subtract')!);
 
-function drawnBy(mode: DocumentMode): string | null { return mode.drawn === undefined ? mode.psd : mode.drawn; }
+function drawnBy(mode: DocumentMode): string | null { return mode.drawn === undefined ? mode.psd! : mode.drawn; }
 
 const PASS_THROUGH_NAME = /^pass[ -]?through$/i;
 
 /** The compositor mode for a mode name from any of the formats, or undefined if only Normal can stand in. */
 export function drawnBlendMode(source: string | undefined): string | undefined {
 	if (!source || PASS_THROUGH_NAME.test(source)) { return 'normal'; }
+	const own = drawnByGimpMode.get(source);
+	if (own) { return own; }
 	const known = byName.get(source);
 	if (known) { return drawnBy(known) ?? undefined; }
 	return isDocumentBlendMode(source) ? source : undefined;
@@ -75,7 +107,7 @@ export function drawnBlendMode(source: string | undefined): string | undefined {
 
 /** Whether the drawn mode follows the source application's formula. */
 export function drawsBlendModeExactly(source: string | undefined): boolean {
-	return drawnBlendMode(source) !== undefined && !GIMP_VARIANTS.has(source || '');
+	return drawnBlendMode(source) !== undefined;
 }
 
 /** The mode an imported layer is drawn with. The original stays in `sourceBlendMode`. */
@@ -83,7 +115,7 @@ export function importedBlendMode(source: string | undefined): string { return d
 
 /** What a blend mode that is not drawn exactly looks like instead, for a warning. */
 export function blendModeStandIn(source: string | undefined): string {
-	return importedBlendMode(source).replace('photoshop-', '');
+	return importedBlendMode(source).replace(/^photoshop-|^gimp /, '');
 }
 
 /**
