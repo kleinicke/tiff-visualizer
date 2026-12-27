@@ -14,27 +14,26 @@ Used for barcode and QR code scanning (`Scan Barcodes`).
 
 ---
 
-## libjxl (JPEG XL Reference Implementation)
+## jxl-rs (JPEG XL decoder)
 
-Used via `@jsquash/jxl` for decoding JPEG XL (`.jxl`) images.
+Decodes JPEG XL files (`.jxl`) and JPEG XL data in TIFF and DICOM files,
+compiled to WebAssembly.
 
-- **Homepage**: https://github.com/libjxl/libjxl
-- **License**: Apache License 2.0
+- **Homepage**: https://github.com/libjxl/jxl-rs
+- **License**: BSD-3-Clause
 
 Copyright (c) the JPEG XL Project Authors.
 
-The full Apache 2.0 license text can be found at:
-https://www.apache.org/licenses/LICENSE-2.0
-
 ---
 
-## jSquash (@jsquash/jxl)
+## brotli-decompressor (Rust crate)
 
-WebAssembly wrapper around libjxl.
+Unpacks the Exif data of JPEG XL files.
 
-- **Homepage**: https://github.com/jamsinclair/jSquash
-- **Author**: Jamie Sinclair
-- **License**: Apache License 2.0
+- **Homepage**: https://github.com/dropbox/rust-brotli-decompressor
+- **License**: BSD-3-Clause OR MIT
+
+Copyright (c) 2016 Dropbox, Inc.
 
 ---
 

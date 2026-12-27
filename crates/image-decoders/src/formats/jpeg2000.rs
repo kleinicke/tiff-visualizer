@@ -16,7 +16,7 @@
 
 use super::json_value::{to_json_string, JsonValue};
 use super::scientific_common::{cmyk_to_rgb, ScientificParsed};
-use crate::DecodeError;
+use crate::{DecodeError, Jpeg2000Request};
 use hayro_jpeg2000::{ChannelRole, ColorConversion, DecodeSettings, Image, RawBitmap};
 
 /// The JP2 signature box: a 12-byte box whose type is `jP  `.
@@ -34,12 +34,12 @@ pub(crate) fn is_jpeg2000(data: &[u8]) -> bool {
 }
 
 /// Decode the image. With more than four components that are not described as
-/// colours, `view` picks what to show; see [`ComponentView`].
+/// colours, `request.view` picks what to show; see [`ComponentView`].
 pub(crate) fn decode_jpeg2000_impl(
     data: &[u8],
-    view: Option<u32>,
+    request: Jpeg2000Request,
 ) -> Result<ScientificParsed, DecodeError> {
-    let source = Source::open(data, view)?;
+    let source = Source::open(data, request)?;
     let raw = source
         .image
         .decode_converted(source.conversion())
@@ -52,14 +52,14 @@ pub(crate) fn decode_jpeg2000_impl(
 /// decode is this step, and the shares are independent, so separate workers
 /// can each take one; [`decode_jpeg2000_from_parts_impl`] then finishes the
 /// image with exactly the samples [`decode_jpeg2000_impl`] returns for the
-/// same `view`.
+/// same `request`.
 pub(crate) fn jpeg2000_code_block_part_impl(
     data: &[u8],
     part: u32,
     parts: u32,
-    view: Option<u32>,
+    request: Jpeg2000Request,
 ) -> Result<Vec<f32>, DecodeError> {
-    Source::open(data, view)?
+    Source::open(data, request)?
         .image
         .decode_code_block_part(part, parts)
         .map_err(|e| DecodeError::new(format!("JPEG 2000 code-block share failed: {e}")))
@@ -71,14 +71,21 @@ pub(crate) fn decode_jpeg2000_from_parts_impl(
     data: &[u8],
     coefficients: Vec<f32>,
     part_lengths: &[usize],
-    view: Option<u32>,
+    request: Jpeg2000Request,
 ) -> Result<ScientificParsed, DecodeError> {
-    let source = Source::open(data, view)?;
+    let source = Source::open(data, request)?;
     let raw = source
         .image
         .decode_native_from_parts(coefficients, part_lengths, source.conversion())
         .map_err(|e| DecodeError::new(format!("JPEG 2000 decode failed: {e}")))?;
     source.finish(raw)
+}
+
+/// The size of the picture and how often it can be halved for a scene, 0 when
+/// only the whole of it can be decoded.
+pub(crate) fn jpeg2000_layout_impl(data: &[u8]) -> Result<(u32, u32, u8), DecodeError> {
+    let image = Source::open(data, Jpeg2000Request::default())?.image;
+    Ok((image.width(), image.height(), image.scene_reductions()))
 }
 
 /// Which components of a file with more than four of them are shown: position
@@ -113,7 +120,7 @@ struct Source<'a> {
 
 impl<'a> Source<'a> {
     /// Read the headers and refuse, before any decoding, what cannot be shown.
-    fn open(data: &'a [u8], view: Option<u32>) -> Result<Self, DecodeError> {
+    fn open(data: &'a [u8], request: Jpeg2000Request) -> Result<Self, DecodeError> {
         if !is_jpeg2000(data) {
             return Err(DecodeError::new(
                 "Not a JPEG 2000 file (expected the JP2 signature box or an SOC/SIZ codestream)",
@@ -123,7 +130,11 @@ impl<'a> Source<'a> {
             Image::new(data, settings)
                 .map_err(|e| DecodeError::new(format!("JPEG 2000 header: {e}")))
         };
-        let mut settings = DecodeSettings::default();
+        let mut settings = DecodeSettings {
+            reduction: request.reduction,
+            region: request.region,
+            ..DecodeSettings::default()
+        };
         let mut image = open(&settings)?;
 
         let precision = image.component_formats().map(|f| f.precision).max();
@@ -141,7 +152,9 @@ impl<'a> Source<'a> {
                 && image.channel_roles().get(2) == Some(&ChannelRole::Color);
             ComponentView {
                 components,
-                position: view.map_or(usize::from(!has_colors), |v| (v as usize).min(components)),
+                position: request
+                    .view
+                    .map_or(usize::from(!has_colors), |v| (v as usize).min(components)),
             }
         });
         if let Some(view) = &view {

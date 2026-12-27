@@ -87,7 +87,7 @@ jpeg2000 = ["codec-jpeg2000"]
 # Deliberately NOT in `all-formats`: jxl-rs is large enough that including it
 # would grow the main WebAssembly module by more than a megabyte, which every
 # TIFF open would pay for. `wasm/jxl-decoder` builds this feature on its own.
-jxl = ["dep:jxl"]
+jxl = ["dep:jxl", "dep:brotli-decompressor"]
 jpeg = ["dep:zune-jpeg"]
 sgi = []
 bmp = []
@@ -138,6 +138,8 @@ jpegxr-wasm = { path = "../jpegxr", optional = true }
 # libjxl/jxl-rs main until a release ships the opt-in workarounds for files old
 # libjxl wrote outside the specification (legacy gradient property).
 jxl = { git = "https://github.com/libjxl/jxl-rs", rev = "78c214928c2f68e7f443f1b793f0f01b9b050a33", optional = true, features = ["allow-decoding-invalid-files"] }
+# The metadata boxes of a JPEG XL file, which its encoder compresses by default.
+brotli-decompressor = { version = "6", optional = true }
 # Exact versions: the reference streams of scripts/differential/make_jpegfamily.py
 # are the gate for an update. Decoders only, without the encoders.
 pure_jpegls = { version = "=4.1.0", default-features = false, optional = true }

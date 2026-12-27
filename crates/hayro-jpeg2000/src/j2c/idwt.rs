@@ -46,7 +46,10 @@ pub(crate) fn apply(
 
     let (scratch_buf, output) = (&mut tile_ctx.idwt_scratch_buffer, &mut tile_ctx.idwt_output);
 
-    let estimate_buffer_size = |decomposition: &Decomposition| {
+    // With a region and its margins the last level need not be the largest.
+    let estimate_buffer_size = |decompositions: &[Decomposition]| {
+        let decomposition =
+            decompositions.iter().max_by_key(|d| d.rect.area()).unwrap();
         let total_width = decomposition.rect.width() as usize;
         let total_height = decomposition.rect.height() as usize;
 
@@ -68,7 +71,7 @@ pub(crate) fn apply(
         return Ok(());
     }
 
-    let (s_min, s_max) = estimate_buffer_size(decompositions.last().unwrap());
+    let (s_min, s_max) = estimate_buffer_size(decompositions);
     if output.coefficients.len() < s_min {
         output
             .coefficients
@@ -77,7 +80,7 @@ pub(crate) fn apply(
 
     if decompositions.len() > 1 {
         // The scratch buffer never holds more than the second-to-last decomposition.
-        let (s_min, s_max) = estimate_buffer_size(&decompositions[decompositions.len() - 2]);
+        let (s_min, s_max) = estimate_buffer_size(&decompositions[..decompositions.len() - 1]);
 
         if scratch_buf.len() < s_min {
             scratch_buf.reserve_exact(s_max - scratch_buf.len());
@@ -101,6 +104,16 @@ pub(crate) fn apply(
     )?;
 
     for decomposition in decompositions.iter().skip(1) {
+        // A region needs less of this level than was computed.
+        crop(
+            if use_scratch {
+                &mut *scratch_buf
+            } else {
+                &mut output.coefficients
+            },
+            temp_output.rect,
+            low_rect(decomposition.rect),
+        );
         use_scratch = !use_scratch;
 
         temp_output = if use_scratch {
@@ -127,6 +140,29 @@ pub(crate) fn apply(
     output.rect = temp_output.rect;
 
     Ok(())
+}
+
+/// The part of the next lower resolution that `rect` is made from.
+pub(crate) fn low_rect(rect: IntRect) -> IntRect {
+    IntRect::from_ltrb(
+        rect.x0.div_ceil(2),
+        rect.y0.div_ceil(2),
+        rect.x1.div_ceil(2),
+        rect.y1.div_ceil(2),
+    )
+}
+
+/// Move the samples of `to`, a part of `from`, to the front of the buffer.
+fn crop(samples: &mut [f32], from: IntRect, to: IntRect) {
+    if from == to {
+        return;
+    }
+    let (stride, width) = (from.width() as usize, to.width() as usize);
+    let first = (to.y0 - from.y0) as usize * stride + (to.x0 - from.x0) as usize;
+    for row in 0..to.height() as usize {
+        let start = first + row * stride;
+        samples.copy_within(start..start + width, row * width);
+    }
 }
 
 struct IDWTInput<'a> {
