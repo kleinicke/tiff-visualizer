@@ -87,8 +87,8 @@ keyboard layout:
 
 | Shortcut | Action |
 | --- | --- |
-| `G` | Toggle histogram (VS Code also: `Ctrl`/`Cmd` + `H`) |
-| `I` | Toggle metadata panel (VS Code also: `Ctrl`/`Cmd` + `M`) |
+| `G` | Toggle histogram (VS Code on Windows and Linux also: `Ctrl` + `H`) |
+| `I` | Toggle metadata panel (VS Code on Windows and Linux also: `Ctrl` + `M`) |
 | `A` | Toggle measure panel (VS Code also: `Ctrl`/`Cmd` + `Shift` + `M`) |
 | `Ctrl`/`Cmd` + `Shift` + `I` | Copy image information to clipboard (VS Code) |
 | `?` | List every shortcut |

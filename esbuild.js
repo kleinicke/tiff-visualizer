@@ -313,7 +313,7 @@ const mediaModuleTsFiles = [
 
 // The shared modules that those files import at run time, for the same tests.
 const sharedModulesBuildOptions = {
-  entryPoints: ['shared/display-settings.ts'],
+  entryPoints: ['shared/display-settings.ts', 'shared/viewer-settings.ts'],
   bundle: false,
   outdir: 'out/shared',
   platform: 'neutral',

@@ -494,7 +494,8 @@ export class LayeredPreviewProcessor {
 				bitsPerSample: decoded.bitDepth,
 				sampleFormat: decoded.sampleFormat,
 				formatLabel: decoded.formatLabel,
-				formatType: decoded.formatType,
+				// 32-bit Photoshop files hold linear light, the others the colours of the screen.
+				formatType: decoded.bitDepth === 32 && (decoded.formatType === 'psd' || decoded.formatType === 'psb') ? `${decoded.formatType}-float` : decoded.formatType,
 				isInitialLoad: this._isInitialLoad,
 				layerCount: decoded.document.layerCount,
 				previewKind: decoded.document.previewKind,

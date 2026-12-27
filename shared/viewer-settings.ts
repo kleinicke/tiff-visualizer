@@ -34,13 +34,21 @@ export interface ChannelDefaults {
     groups?: Record<string, unknown>;
 }
 
-/** The color switches of the context menu, both off by default (light-view.ts). */
-export interface ColorSwitches {
+/** The switches of the context menu for how a picture is shown (view-switches.ts). */
+export interface ViewSwitches {
   /** PQ and HLG pictures are drawn by the light they stand for. */
   interpretHdr: boolean;
   /** EXR files in other primaries are drawn as sRGB. */
   convertPrimaries: boolean;
+  /** An EXR file that stores part of a frame is shown at its place in the frame. */
+  fullFrame: boolean;
+  /** EXR pixels that are not square are drawn in their real shape. */
+  pixelShape: boolean;
 }
+
+export const DEFAULT_VIEW_SWITCHES: Readonly<ViewSwitches> = {
+  interpretHdr: false, convertPrimaries: false, fullFrame: true, pixelShape: true,
+};
 
 export interface ImageSettings extends Partial<DisplaySettings> {
   nanColor?: string;
@@ -65,8 +73,8 @@ export interface ImageSettings extends Partial<DisplaySettings> {
   netcdfNorthUp?: boolean;
   /** Auto mode keeps the display range from one plane of a file or series to the next. */
   keepPlaneRange?: boolean;
-  /** The color switches as this session last set them; a page starts with them and reports its changes. */
-  colorSwitches?: ColorSwitches;
+  /** The view switches as this session last set them; a page starts with them and reports its changes. */
+  viewSwitches?: ViewSwitches;
   /** How files without a header were described before, the newest first. */
   rawLayouts?: RememberedLayout[];
   /** Fit enlarges images smaller than the view; false keeps them at their natural size. */

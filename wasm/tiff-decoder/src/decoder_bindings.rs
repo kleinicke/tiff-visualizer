@@ -1336,6 +1336,35 @@ pub fn decode_png8_into(
     .map_err(js_error)
 }
 
+/// The frames of an animated PNG as whole pictures, see [`core::PngAnimation`].
+#[wasm_bindgen]
+pub struct PngFrames(core::PngAnimation);
+
+#[wasm_bindgen]
+impl PngFrames {
+    /// # Errors
+    /// Malformed PNGs and those without an animation.
+    #[wasm_bindgen(constructor)]
+    pub fn new(data: &[u8]) -> Result<Self, JsValue> {
+        core::PngAnimation::new(data).map(Self).map_err(js_error)
+    }
+
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn count(&self) -> u32 {
+        self.0.frames()
+    }
+
+    /// # Errors
+    /// An index outside the animation, and files damaged before that frame.
+    pub fn read(&mut self, index: u32) -> Result<PngResult, JsValue> {
+        self.0
+            .frame(index)
+            .map(|inner| PngResult { inner })
+            .map_err(js_error)
+    }
+}
+
 /// The JavaScript array a PNG is decoded into, and its samples per row.
 struct PngTarget<A>(std::cell::OnceCell<(A, usize)>);
 

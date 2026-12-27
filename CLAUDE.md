@@ -118,7 +118,13 @@ Rust lint/format commands cover the three project-owned crates. The vendored
 upstream implementation and its small local patch; see `crates/jpegxr/VENDORING.md`.
 These commands are explicit checks, separate from the JavaScript lint command.
 
-`npm run compile` also rebuilds all WASM modules. Rebuild them after Rust changes.
+**After a Rust change, or a merge that touches Rust, run `npm run compile` and
+commit `media/wasm` including `build-record.json`.** It rebuilds the WASM modules
+whose Rust sources changed since they were built and leaves the others alone,
+because different computers give slightly different modules for the same sources.
+`test:committed` starts with a check that the modules come from the sources
+(`scripts/wasm-build-record.mjs`). `npm run build:wasm:all` rebuilds all of them;
+`compile:quick` never does.
 Use focused tests during iteration, then the appropriate integration checks.
 Missing required fixtures/build artifacts must fail rather than report success.
 Use F5 or the VS Code integration harness for extension-host behavior; standalone

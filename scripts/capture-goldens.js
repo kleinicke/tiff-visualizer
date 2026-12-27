@@ -123,6 +123,8 @@ function buildGoldenRecord(kase, decoded) {
 		samples: buildSamples(data, indices),
 	};
 	if (decoded.metadata !== undefined) { record.metadata = decoded.metadata; }
+	// The conformance test checks the stored windows on their own (checkWindows).
+	if (record.format === 'dicom') { delete record.metadata.windows; }
 	if (decoded.numericDomain !== undefined) { record.numericDomain = decoded.numericDomain; }
 	if (decoded.formatLabel !== undefined) { record.formatLabel = decoded.formatLabel; }
 	// The embedded-JXL fixture deliberately has the same 3072 samples as the

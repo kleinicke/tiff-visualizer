@@ -178,7 +178,7 @@ Each format starts from defaults that suit it:
 - **Gamma mode**: ordinary pictures (PNG, JPEG, WebP, BMP, 8-bit TIFF,
   8-bit color JPEG 2000 and similar), layered documents, color EXR, color float TIFF, color PFM and Radiance
   HDR. Integer samples map their type range, float samples map 0–1. Color EXR,
-  color PFM and HDR hold linear light and open with gamma in 1.0 and out 2.2; the
+  color PFM, HDR and 32-bit Photoshop files hold linear light and open with gamma in 1.0 and out 2.2; the
   others are shown as stored until you change brightness.
 - **Auto-normalize**: single-channel float TIFF, PFM and EXR, EXR data layers, TIFF
   with signed or 16-bit and wider integers, NumPy, FITS,

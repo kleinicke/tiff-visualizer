@@ -802,15 +802,40 @@ export class ImageRenderer {
         return this.displayLut(settings, 8, 255, normMin, normMax);
     }
 
+    /**
+     * Turn drawn colours that already contain their alpha into the straight
+     * ones a canvas and a PNG hold, in place: over black, each pixel then shows
+     * exactly the colour it was drawn in. Light without coverage (a flame with
+     * alpha 0) gets the alpha its brightness needs, instead of vanishing. The
+     * shader in webgl2-float-renderer.ts does the same.
+     */
+    static withoutMultipliedAlpha(pixels: Uint8ClampedArray, data: ArrayLike<number>, channels: number): void {
+        for (let p = 0, i = 0; p < pixels.length; p += 4, i += channels) {
+            // No value and no coverage: nothing is there, whatever colour stands for a missing value.
+            if (data[i + channels - 1] === 0 && !Number.isFinite(data[i])) { pixels[p] = pixels[p + 1] = pixels[p + 2] = pixels[p + 3] = 0; continue; }
+            const r = pixels[p], g = pixels[p + 1], b = pixels[p + 2];
+            const alpha = Math.max(pixels[p + 3], r, g, b);
+            if (alpha === 0 || alpha === 255) { pixels[p + 3] = alpha; continue; }
+            pixels[p] = Math.floor(r * 255 / alpha + 0.5);
+            pixels[p + 1] = Math.floor(g * 255 / alpha + 0.5);
+            pixels[p + 2] = Math.floor(b * 255 / alpha + 0.5);
+            pixels[p + 3] = alpha;
+        }
+    }
+
     static _renderInternal(data: ArrayLike<number>, width: number, height: number, channels: number, isFloat: boolean, stats: { min: number, max: number } | null | undefined, settings: ImageSettings, options: RenderOptions = {}): ImageData {
         const { min, max, rgb24, sixteenBit, useFloatPath, useLut } = this._renderPlan(data, channels, isFloat, stats, settings, options);
         if (rgb24) {
             return this._renderRgb24(data, width, height, channels, min, max, options, useLut ? settings : undefined);
         }
         if (useFloatPath) {
-            return useLut
+            const image = useLut
                 ? this._renderFloatWithLUT(data, width, height, channels, min, max, settings, options)
                 : this._renderFloatDirect(data, width, height, channels, min, max, options);
+            if (options.premultipliedAlpha && options.extraSamplesAreAlpha !== false && (channels === 4 || channels === 2)) {
+                this.withoutMultipliedAlpha(image.data, data, channels);
+            }
+            return image;
         }
         if (sixteenBit) {
             return useLut
