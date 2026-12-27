@@ -25,7 +25,10 @@
 use super::compression::inflate_zlib_upto;
 use super::half::f16_to_f32;
 use super::json_value::{push_opt, to_json_string, JsonValue};
-use super::scientific_common::{get_slice, is_need_range, ScientificParsed, SparseFile};
+use super::scientific_common::{
+    channel_colors_json, get_slice, is_need_range, micrometres_text, seconds_text,
+    ScientificParsed, SparseFile,
+};
 use super::xml::{tag_end, unescape_xml};
 use crate::DecodeError;
 use std::borrow::Cow;
@@ -1056,6 +1059,46 @@ fn z_step(experiment: &Lv, axes: &[Axis]) -> Option<f64> {
         .map(f64::abs)
 }
 
+/// The names of the stage positions that were visited, one per step of the `P`
+/// axis; `None` when none has a name or the list does not match the axis.
+fn position_names(experiment: &Lv, axes: &[Axis]) -> Option<Vec<String>> {
+    let axis = axes.iter().find(|axis| axis.name == "P")?;
+    let has_points = |node: &Lv| node.path(&["uLoopPars", "Points"]).is_some();
+    let node = find_loop(unwrap_root(experiment, "SLxExperiment"), &has_points, 0)?;
+    let Some(Lv::Map(points)) = node.path(&["uLoopPars", "Points"]) else {
+        return None;
+    };
+    let valid = match node.get("pItemValid") {
+        Some(Lv::Bytes(valid)) if valid.iter().any(|&v| v != 0) => valid.as_slice(),
+        _ => &[],
+    };
+    let names: Vec<&str> = points
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| valid.get(*at).is_none_or(|&v| v != 0))
+        .map(|(_, (_, point))| {
+            ["dPosName", "pPosName"]
+                .iter()
+                .filter_map(|key| point.get(key).and_then(Lv::as_str))
+                .find(|name| !name.trim().is_empty())
+                .unwrap_or_default()
+        })
+        .collect();
+    if names.len() < axis.size || names.iter().all(|name| name.is_empty()) {
+        return None;
+    }
+    Some(
+        names[..axis.size]
+            .iter()
+            .enumerate()
+            .map(|(at, name)| match *name {
+                "" => format!("Position {}", at + 1),
+                name => name.to_string(),
+            })
+            .collect(),
+    )
+}
+
 /// Reconstruct the dimension order from the experiment loop descriptors.
 ///
 /// The loops are stored outermost-first, and the frame index is their mixed
@@ -1479,8 +1522,23 @@ pub(crate) fn decode_nd2_sparse(
         .iter()
         .zip(selected.iter())
         .filter(|(axis, _)| axis.size > 1)
-        .map(|(axis, value)| (axis.name.clone(), axis.size, *value, None))
+        .map(|(axis, value)| {
+            let labels = (axis.name == "P")
+                .then(|| position_names(&experiment, &axes))
+                .flatten();
+            (axis.name.clone(), axis.size, *value, labels)
+        })
         .collect();
+    // What the selected step stands for, beside its slider.
+    let reading = |name: &str, value: usize| -> Option<String> {
+        match name {
+            "Z" => z_step.map(|step| micrometres_text(step * value as f64)),
+            "T" if timestamp_ms.is_finite() && timestamp_ms >= 0.0 => {
+                Some(seconds_text(timestamp_ms / 1000.0))
+            }
+            _ => None,
+        }
+    };
     if planes.len() > 1 {
         let labels = (channel_names.len() == planes.len()).then(|| channel_names.clone());
         selectors.push(("C".to_string(), planes.len(), requested_plane, labels));
@@ -1549,6 +1607,8 @@ pub(crate) fn decode_nd2_sparse(
         significant_bits.map(|v| JsonValue::Num(f64::from(v))),
     );
     push_opt(&mut fields, "objective", objective.map(JsonValue::Str));
+    let colors: Vec<_> = planes.iter().map(|plane| plane.color).collect();
+    push_opt(&mut fields, "channelColors", channel_colors_json(&colors));
     if !channel_names.is_empty() {
         fields.push((
             "channelNames".to_string(),
@@ -1579,6 +1639,11 @@ pub(crate) fn decode_nd2_sparse(
                             ),
                         ));
                     }
+                    push_opt(
+                        &mut entry,
+                        "valueLabel",
+                        reading(name, *value).map(JsonValue::Str),
+                    );
                     JsonValue::Obj(entry)
                 })
                 .collect(),
@@ -1616,6 +1681,7 @@ struct Plane {
     first_component: usize,
     is_rgb: bool,
     name: Option<String>,
+    color: Option<[u8; 3]>,
 }
 
 /// The channels a frame's `components` belong to, from `ImageMetadataSeqLV|0`,
@@ -1629,6 +1695,7 @@ fn channel_planes(
     bits: u32,
 ) -> Result<Vec<Plane>, DecodeError> {
     let mut described: Vec<(usize, Option<String>)> = Vec::new();
+    let mut colors: Vec<Option<[u8; 3]>> = Vec::new();
     if let Some(payload) = optional_payload(file, find_chunk(chunks, "ImageMetadataSeq"))? {
         let tree = metadata_tree(payload);
         let root = unwrap_root(&tree, "SLxPictureMetadata");
@@ -1647,6 +1714,10 @@ fn channel_planes(
                     .filter_map(|key| plane.get(key).and_then(Lv::as_str))
                     .find(|name| !name.is_empty());
                 described.push((count, name.map(str::to_string)));
+                // 0x00BBGGRR; 0 stands for no colour.
+                let color = plane.get("uiColor").and_then(Lv::as_i64).unwrap_or(0);
+                let [red, green, blue, ..] = color.to_le_bytes();
+                colors.push((color & 0xff_ffff != 0).then_some([red, green, blue]));
             }
         }
     }
@@ -1669,11 +1740,13 @@ fn channel_planes(
     let mut first_component = 0;
     Ok(described
         .into_iter()
-        .map(|(count, name)| {
+        .enumerate()
+        .map(|(at, (count, name))| {
             let plane = Plane {
                 first_component,
                 is_rgb: count == 3,
                 name: name.filter(|_| named),
+                color: colors.get(at).copied().flatten(),
             };
             first_component += count;
             plane
@@ -1806,6 +1879,50 @@ mod tests {
             axes(&tree, 144),
             [("T".to_string(), 9, 16), ("Z".to_string(), 16, 1)]
         );
+    }
+
+    #[test]
+    fn positions_carry_their_names() {
+        let string = |name: &str, value: &str| {
+            let units: Vec<u8> = value
+                .encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            field(8, name, &units)
+        };
+        let tree = |names: [&str; 4], valid: &[u8]| {
+            let points: Vec<(&str, Vec<u8>)> = ["i0", "i1", "i2", "i3"]
+                .into_iter()
+                .zip(names)
+                .map(|(at, name)| (at, level(at, &[("dPosName", string("dPosName", name))])))
+                .collect();
+            let mut item_valid = (valid.len() as u64).to_le_bytes().to_vec();
+            item_valid.extend_from_slice(valid);
+            parse_lv_root(&level(
+                "SLxExperiment",
+                &[
+                    ("eType", int("eType", 2)),
+                    (
+                        "uLoopPars",
+                        level(
+                            "uLoopPars",
+                            &[
+                                ("uiCount", int("uiCount", 4)),
+                                ("Points", level("Points", &points)),
+                            ],
+                        ),
+                    ),
+                    ("pItemValid", field(9, "pItemValid", &item_valid)),
+                ],
+            ))
+        };
+        let names = |tree: &Lv, frames| position_names(tree, &axis_model(tree, frames));
+        // The second position was switched off, the fourth has no name.
+        let some = tree(["A1", "A2", "B1", ""], &[1, 0, 1, 1]);
+        let expected = ["A1", "B1", "Position 3"].map(String::from).to_vec();
+        assert_eq!(names(&some, 3), Some(expected));
+        assert_eq!(names(&tree(["", "", "", ""], &[1; 4]), 4), None);
     }
 
     #[test]
