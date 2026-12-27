@@ -28,7 +28,9 @@
 
 use super::half::f16_to_f32;
 use super::json_value::{push_opt, to_json_string, JsonValue};
-use super::scientific_common::{get_slice, ScientificParsed, SparseFile};
+use super::scientific_common::{
+    channel_colors_json, get_slice, micrometres_text, seconds_text, ScientificParsed, SparseFile,
+};
 use super::xml::{parse_xml, Node};
 use crate::DecodeError;
 use std::borrow::Cow;
@@ -142,6 +144,8 @@ struct Channel {
     data_type: i64,
     tag: i64,
     name: Option<String>,
+    /// The colour its lookup table draws it in.
+    color: Option<[u8; 3]>,
 }
 
 struct Series {
@@ -256,6 +260,7 @@ fn build_series(element: &Node, image: &Node, path: &str) -> Option<Series> {
                 data_type: channel.number("DataType").unwrap_or(0.0) as i64,
                 tag: channel.number("ChannelTag").unwrap_or(0.0) as i64,
                 name: channel_name(channel),
+                color: channel.attribute("LUTName").and_then(lut_color),
             });
         }
     }
@@ -290,6 +295,20 @@ fn dimension_step(dim: &Node) -> Option<Step> {
         "ms" => Some(Step::Seconds(step * 1e-3)),
         _ => None,
     }
+}
+
+/// The colour of a lookup table named after one.
+fn lut_color(name: &str) -> Option<[u8; 3]> {
+    Some(match name.trim().to_ascii_lowercase().as_str() {
+        "red" => [255, 0, 0],
+        "green" => [0, 255, 0],
+        "blue" => [0, 0, 255],
+        "cyan" => [0, 255, 255],
+        "magenta" => [255, 0, 255],
+        "yellow" => [255, 255, 0],
+        "gray" | "grey" => [255, 255, 255],
+        _ => return None,
+    })
 }
 
 /// The dye a channel records, else its lookup table: a colour name such as
@@ -941,6 +960,10 @@ pub(crate) fn decode_lif_sparse(
         };
         fields.push(("notice".to_string(), JsonValue::Str(notice.to_string())));
     }
+    if plane.group_count == series.channels.len() {
+        let colors: Vec<_> = series.channels.iter().map(|c| c.color).collect();
+        push_opt(&mut fields, "channelColors", channel_colors_json(&colors));
+    }
     if !channel_names.is_empty() {
         fields.push((
             "channelNames".to_string(),
@@ -971,6 +994,17 @@ pub(crate) fn decode_lif_sparse(
                             ),
                         ));
                     }
+                    let reading = series.dimension(name).and_then(|axis| axis.step);
+                    push_opt(
+                        &mut fields,
+                        "valueLabel",
+                        reading.map(|step| {
+                            JsonValue::Str(match step {
+                                Step::Micrometres(step) => micrometres_text(step * *value as f64),
+                                Step::Seconds(step) => seconds_text(step * *value as f64),
+                            })
+                        }),
+                    );
                     JsonValue::Obj(fields)
                 })
                 .collect(),

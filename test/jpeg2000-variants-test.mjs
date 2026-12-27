@@ -65,6 +65,6 @@ for (const [file, tolerance] of [['4comp_in_spp3', 0], ['wide_block', 0], ['rct_
 	assert.ok(data.every((value, i) => Math.abs(value - ramp[i]) <= tolerance), `${file}: samples`);
 }
 assert.throws(() => wasm.decode_tiff_fast(new Uint8Array(fs.readFileSync(path.join(samples, 'tiff_16bit_in_8bit.tif')))),
-	/does not match .* the TIFF tags declare/);
+	/16 bits per sample, but the tags declare 8/);
 
 console.log(`✅ ${Object.keys(expected).length} JPEG 2000 variants match OpenJPEG, whole and in shares`);

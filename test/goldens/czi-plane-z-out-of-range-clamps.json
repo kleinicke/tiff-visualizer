@@ -29,7 +29,8 @@
       {
         "name": "Z",
         "size": 3,
-        "value": 2
+        "value": 2,
+        "valueLabel": "1 µm"
       }
     ],
     "selectedIndices": {
