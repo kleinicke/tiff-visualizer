@@ -35,6 +35,17 @@
       }
     ],
     "selectors": [],
+    "attributes": [
+      {
+        "group": "Variable attributes",
+        "entries": [
+          [
+            "_FillValue",
+            -999
+          ]
+        ]
+      }
+    ],
     "selectedIndices": {
       "x": 0,
       "y": 0
