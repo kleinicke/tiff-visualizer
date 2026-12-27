@@ -82,7 +82,7 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'npy', label: 'MATLAB', extensions: ['mat'], volume: true },
 	// Samples without a header: the user says how they are laid out (raw-files.ts).
 	{ kind: 'npy', label: 'Raw data', extensions: ['raw'], volume: true },
-	{ kind: 'hdr', label: 'Radiance HDR', extensions: ['hdr'] },
+	{ kind: 'hdr', label: 'Radiance HDR', extensions: ['hdr', 'rgbe', 'xyze'] },
 	{ kind: 'sgi', label: 'SGI RGB', extensions: ['rgb', 'rgba', 'sgi', 'bw'] },
 	{ kind: 'tga', label: 'TGA', extensions: ['tga', 'icb', 'vda'] },
 	{ kind: 'web-image', label: 'Browser image', extensions: ['webp', 'avif', 'bmp', 'dib', 'ico', 'cur'] },

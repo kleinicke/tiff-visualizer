@@ -32,7 +32,7 @@
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 safetensors ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 safetensors ppm pgm pbm pnm pam hdr rgbe xyze tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
 kra krz psd pdd psdt psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
 `tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz xcf.gz` (up to 1 GiB unpacked) and

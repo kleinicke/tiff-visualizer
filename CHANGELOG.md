@@ -129,7 +129,8 @@
 - Add optional scroll-to-zoom and drag-to-pan controls.
 - Zoom about the cursor with modifier-wheel and trackpad pinch
 - Improve Fit for small images and window resizing.
-- Show the readable part of PNG, TGA, HDR, PFM, PGM, PPM, PBM, PAM and SGI files that are cut off or still being written, with a note of how many rows are there, instead of only an error. Missing rows do not count for the display range.
+- Open Radiance files with the extensions `.rgbe` and `.xyze`.
+- Show the readable part of PNG, TGA, BMP, HDR, PFM, PGM, PPM, PBM, PAM and SGI files that are cut off or still being written, with a note of how many rows are there, instead of only an error. Missing rows do not count for the display range.
 - Fill the Metadata panel for TGA, BMP, WebP, AVIF, ICO and HEIC images, with their size, channels, bit depth and statistics. It used to stay empty. It also lists what the file says about itself: Exif data, colour profile, coding and chroma subsampling, frames of an animation, a BMP's pixel size, the pictures in an icon, and the author, date and gamma of a TGA.
 - Read the class number of a segmentation mask stored as a palette PNG: the pixel readout shows `index 1` before the colour. **Use Palette Index as Value** in the right-click menu makes the histogram, measurements and colormaps read the numbers too.
 - Look at every picture in an icon or cursor file with the new **Picture** control; only the largest one could be seen.
