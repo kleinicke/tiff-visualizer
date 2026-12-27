@@ -17,6 +17,11 @@ async function exportPng(page: Page, file: string) {
   await expect(page.locator('body')).toHaveClass(/ready/);
   const download = page.waitForEvent('download');
   await run(page, 'tiffVisualizer.exportLayers');
+  // Single-channel images also offer a PNG with the color bar: the popover
+  // then starts on the plain PNG, since no bar is shown.
+  const popover = page.locator('#web-control-popover');
+  const asked = await Promise.race([download.then(() => false), popover.waitFor({ state: 'visible' }).then(() => true)]);
+  if (asked) await popover.getByRole('button', { name: 'Export' }).click();
   const saved = await download;
   return { name: saved.suggestedFilename(), bytes: fs.readFileSync(await saved.path()) };
 }

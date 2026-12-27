@@ -3779,3 +3779,14 @@ body:has(.layered-preview-overlay:not([hidden])) .dataset-overlay { top: 48px; }
 	font: inherit;
 	cursor: pointer;
 }
+
+/* Read by screen readers, not shown (media/modules/page-landmarks.ts). */
+.visually-hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0 0 0 0);
+	white-space: nowrap;
+}
