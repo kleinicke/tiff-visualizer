@@ -253,7 +253,7 @@ export async function decodeNumpySelectedLocal(buffer: ArrayBuffer, options: Rec
         const dataset = new wasm.VolumeDataset(new Uint8Array(buffer));
         try {
             // All of a compressed volume, so that damage anywhere is reported.
-            dataset.unpack_more(0xffffffff);
+            while (dataset.unpack_more(0xffffffff)) { /* above 4 GB, in parts */ }
             return decodeNumpySelectedWithWasm(json => dataset.decode(json), options, 'main');
         } finally { dataset.free(); }
     }

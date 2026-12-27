@@ -122,6 +122,11 @@ Not decoded: lossless old-style JPEG stored as bare tables, and the legacy
 PixarLog, ThunderScan, NeXT and JBIG codecs. Files using any of these
 report the codec by name rather than failing silently.
 
+A TIFF that is cut short or has damaged strips or tiles shows the part that can
+be read. A notice and the Metadata panel say how much that is; the rest is NaN
+in float images and 0 in integer ones, and does not count for the display range.
+This needs the page directory, which some writers put at the end of the file.
+
 Multi-page files are navigable with `[` and `]`. OME-TIFF adds semantic
 dimensions and multi-file datasets — see [datasets](./datasets.md).
 A plane that the file set does not hold is marked as not available, and the
@@ -322,8 +327,10 @@ Open single-file scalar `.nii` and gzip-compressed `.nii.gz` images with 1D to
 and floating-point voxel types are supported in either byte order; intensity
 slope and intercept are applied to the displayed and inspected samples.
 The worker retains the volume and decodes only the selected plane. Compressed
-volumes are inflated once, with a 1 GiB decompressed-size limit; an uncompressed
-`.nii` has none, since its slices are read from the file one at a time.
+volumes are inflated once. Above 1 GiB only the compressed file stays in memory,
+and each slice is unpacked from the nearest of the restart points noted on the
+way through the file; the first jump far ahead waits until that point is
+reached. The compressed file itself may have up to 2 GB. An uncompressed `.nii` has its slices read from the file one at a time.
 
 The Metadata panel lists the volume's shape, voxel size, the directions its axes
 point to (such as LAS), the transform, time step, intensity scaling, intent and
@@ -353,8 +360,8 @@ canvas holds and open on an overview that loads the stored values as you zoom.
 
 These volumes open like NIfTI ones: one stored slice at a time, with sliders for
 slices, time points and further dimensions, and no reorienting or resampling.
-Uncompressed files are read slice by slice; compressed ones are unpacked once, up
-to 1 GiB. Values stored inside each voxel are shown as a colour when the file
+Uncompressed files are read slice by slice; compressed ones are unpacked once, or
+above 1 GiB in parts, like NIfTI ones. Values stored inside each voxel are shown as a colour when the file
 says so (or, in MetaImage, when there are three or four unsigned 8- or 16-bit
 ones) and otherwise get a **Component** control.
 

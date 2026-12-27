@@ -22,6 +22,7 @@
 - Show the objective, exposure, wavelengths and acquisition date of CZI files in the Metadata panel, and open CZI files with complex samples as their magnitude.
 - Step through the time bins of compressed SDT files without decompressing them again each time.
 - Open NRRD (`.nrrd`), MetaImage (`.mha`) and MRC (`.mrc`, `.mrcs`, `.ccp4`) volumes, compressed ones too, with sliders for slices, time points and vector components. The voxel size reaches the scale bar and Measure, and the Metadata panel lists orientation and header fields.
+- Open compressed NIfTI, NRRD, MetaImage and MRC volumes that unpack to more than 1 GiB, such as long fMRI series.
 - Look at NIfTI, NRRD, MetaImage and MRC volumes in coronal and sagittal slices with the new **View** control. Slices far apart are drawn with their real proportions.
 - Play slices, frames and time points as a film with the play button beside their slider, in every format that has one. DICOM films start at their recorded speed.
 - Open the numeric variables of MATLAB `.mat` files, versions 5 to 7.
@@ -202,6 +203,7 @@
 - Read int32, uint32 and float64 values exactly while a TIFF is shown at a reduced level; values past seven digits were rounded.
 - Say why a TIFF took too long or needed too much memory, instead of decoding it a second time while the window is blocked. The Metadata panel names the fallback decoder when it was used.
 - Open TIFF files with old-style JPEG compression (compression 6), as older scanners and document archives wrote them.
+- Show the readable part of TIFF files that are cut short or have damaged strips or tiles, and say how much is missing, instead of refusing them.
 
 ## 1.11.0 (2026-09-06)
 

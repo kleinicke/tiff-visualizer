@@ -339,6 +339,7 @@ function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLeve
 		directDecode: result.direct_decode,
 		data,
 		...(exactData ? { exactData } : {}),
+		...(result.incomplete_json ? { incomplete: JSON.parse(result.incomplete_json) } : {}),
 		rasters,
 		min: result.min_value,
 		max: result.max_value,
@@ -1089,7 +1090,7 @@ function openVolume(buffer: ArrayBuffer, key: string): VolumeDataset {
 	if (key === damagedVolume) {
 		// The damage is behind the first planes: look there before showing them.
 		try {
-			volume.unpack_more(0xffffffff);
+			while (volume.unpack_more(0xffffffff)) { /* above 4 GB, in parts */ }
 		} catch (error) {
 			volume.free();
 			throw error;

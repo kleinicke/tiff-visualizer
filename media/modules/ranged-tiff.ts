@@ -117,6 +117,9 @@ export class RangedTiff {
 		});
 	}
 
+	/** Bytes of the file, once the source knows. */
+	get fileSize(): number | null { return this.source.fileSize; }
+
 	static async open(source: TiffByteSource, wasm: any, signal?: AbortSignal): Promise<RangedTiff> {
 		const header = new Uint8Array(await source.header(0, 16, signal));
 		const layout = JSON.parse(wasm.remote_tiff_header(header));

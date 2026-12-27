@@ -17,6 +17,11 @@ const CASES: { file: string; keep: number; unit: string; bottomUp?: boolean; zer
   { file: 'test-samples/pfm_color.pfm', keep: 0.5, unit: 'rows', bottomUp: true },
   { file: 'test-samples/test.pgm', keep: 0.8, unit: 'rows', zeros: true },
   { file: 'test-samples/rgba.pam', keep: 0.7, unit: 'rows', zeros: true },
+  // One uncompressed strip, 40 strips for the worker pool, and tiles.
+  { file: 'test-samples/pred_ref_u16.tif', keep: 0.7, unit: 'rows', zeros: true },
+  { file: 'test-samples/strip_pool_rgb8.tif', keep: 0.6, unit: 'rows', zeros: true },
+  { file: 'test-samples/strip_pool_rgbf32.tif', keep: 0.6, unit: 'rows' },
+  { file: 'test-samples/zstd_tiled_f32.tif', keep: 0.6, unit: 'tiles' },
 ];
 
 for (const { file, keep, unit, bottomUp, zeros } of CASES) {

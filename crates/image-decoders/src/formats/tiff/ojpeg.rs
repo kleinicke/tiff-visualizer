@@ -10,6 +10,7 @@
 use super::block_codecs::{decompress_block, BlockLayout};
 use super::directory::{self as tag, Directory};
 use super::layout::PageLayout;
+use super::partial::Gaps;
 use super::{decode_samples, zeros, Samples};
 use crate::DecodeError;
 
@@ -118,7 +119,15 @@ fn page_stream(
         // The scan is in there too when it could hold what the strips hold.
         let framed = header.segments.iter().any(|&(marker, _)| is_frame(marker));
         if framed && header.has_scan && !header.rest.is_empty() && header.rest.len() >= stored / 2 {
-            return Ok(stream.to_vec());
+            let mut stream = stream.to_vec();
+            if !stream.ends_with(&[0xff, 0xd9]) {
+                // A length that is a little off, or a file cut after the scan.
+                if stream.ends_with(&[0xff]) {
+                    stream.pop();
+                }
+                stream.extend_from_slice(&[0xff, 0xd9]);
+            }
+            return Ok(stream);
         }
     }
     let Some(first) = strips.first() else {
@@ -228,21 +237,24 @@ fn without_end_marker(strip: &[u8]) -> &[u8] {
     }
 }
 
-/// The stored strips, each as far as the file holds it.
-fn strip_data<'a>(data: &'a [u8], page: &Directory) -> Vec<&'a [u8]> {
+/// The stored strips.
+fn strip_data<'a>(data: &'a [u8], page: &Directory) -> Result<Vec<&'a [u8]>, DecodeError> {
     let offsets = page.uints(tag::STRIP_OFFSETS).unwrap_or_default();
     let counts = page.uints(tag::STRIP_BYTE_COUNTS).unwrap_or_default();
-    let tail = |offset: u64| usize::try_from(offset).ok().and_then(|at| data.get(at..));
     (offsets.iter().enumerate())
-        .filter_map(|(index, &offset)| {
-            let stored = tail(offset)?;
-            // A single strip without a usable size runs to the end of the file.
-            let length = match counts.get(index) {
-                Some(&count) if count > 0 => usize::try_from(count).unwrap_or(usize::MAX),
-                _ if offsets.len() == 1 => stored.len(),
-                _ => 0,
-            };
-            Some(&stored[..length.min(stored.len())])
+        .map(|(index, &offset)| {
+            let stored = usize::try_from(offset).ok().and_then(|at| data.get(at..));
+            let length = counts.get(index).map(|&count| count as usize);
+            match (stored, length) {
+                (Some(stored), Some(1..)) => stored.get(..length.unwrap_or(0)),
+                // A single strip without a usable size runs to the end of the file.
+                (Some(stored), _) if offsets.len() == 1 => Some(stored),
+                (stored, _) => stored.map(|_| &[][..]),
+            }
+            // The JPEG decoder would fill the missing part with a color.
+            .ok_or_else(|| {
+                DecodeError::new("Old-style JPEG in TIFF: the file ends before the image data")
+            })
         })
         .collect()
 }
@@ -288,8 +300,9 @@ pub(super) fn decode(
     data: &[u8],
     page: &Directory,
     layout: &PageLayout,
+    gaps: &mut Gaps,
 ) -> Result<Samples, DecodeError> {
-    let strips = strip_data(data, page);
+    let strips = strip_data(data, page)?;
     // Some writers store what is now compression 7 under this number.
     let each_complete = strips.len() > 1 && strips.iter().all(|strip| is_complete(strip));
     if layout.tile_width > 0 || each_complete {
@@ -297,7 +310,7 @@ pub(super) fn decode(
             compression: 7,
             ..layout.clone()
         };
-        return decode_samples(data, page, &layout);
+        return decode_samples(data, page, &layout, gaps);
     }
     if !matches!(layout.channels, 1 | 3)
         || layout.bits > 16

@@ -51,6 +51,8 @@ pub(crate) mod half;
 pub(crate) mod hdf5_filters;
 #[cfg(feature = "heif")]
 pub(crate) mod heif;
+#[cfg(feature = "npy")]
+mod inflate_index;
 #[cfg(feature = "jpeg2000")]
 pub(crate) mod jpeg2000;
 #[cfg(all(
