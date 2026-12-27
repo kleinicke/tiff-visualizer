@@ -96,6 +96,9 @@ that a writer left out are worked out from the file.
 
 Gray, RGB and multi-band samples keep their stored values. Palette, YCbCr, CMYK
 and L\*a\*b\* (CIELab, ICCLab and ITULab) images are shown, and read out, as RGB.
+For a palette image the readout also shows the stored number before the colour, as
+in `index 1 (128 000 000)`, so land-cover maps and masks show their class. The
+nodata value of such a file is one of these numbers and hides no colours.
 SGI LogL and LogLuv images decode to luminance and linear RGB in floating point.
 
 Compression: none, LZW, Deflate, PackBits, Zstd, LZMA, LERC (including GDAL's
@@ -118,6 +121,11 @@ Old-style JPEG (compression 6) opens in the forms found in scanner archives: a
 complete JPEG inside the file, a separate header, or bare tables with the image
 in strips. Three-channel pages are read as YCbCr even where the file says RGB,
 as libtiff does.
+
+Some files with ordinary JPEG compression (7) say RGB in their tags although the
+JPEG data states that it is YCbCr, by a JFIF or an Adobe marker. The JPEG data is
+believed then, and the Metadata panel says so under **Colors**. Without such a
+marker the tag decides.
 
 Not decoded: lossless old-style JPEG stored as bare tables, and the legacy
 PixarLog, ThunderScan, NeXT and JBIG codecs. Files using any of these
@@ -724,7 +732,8 @@ convention; programs disagree on what the size of the scale means, so the
 stored values are shown and a scale other than 1 is named in the metadata. The
 NetPBM family supports both binary and ASCII variants. PAM (`P7`) reads 1 to 4
 samples per pixel, 8- or 16-bit: greyscale, greyscale with alpha, RGB, RGBA and
-CMYK (shown as RGB). Its `BLACKANDWHITE` maps keep 1 as white, unlike PBM.
+CMYK (shown as RGB); of a file with more, the **Band** control shows one at a
+time. Its `BLACKANDWHITE` maps keep 1 as white, unlike PBM.
 
 A file that is cut off, or still being written, shows the rows it has. The
 viewer says how many are missing; they are NaN in HDR and PFM, 0 in the integer

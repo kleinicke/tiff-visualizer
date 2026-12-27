@@ -68,6 +68,9 @@ pub struct TiffRegionResult {
     /// The stored samples as little-endian bytes when `data_f32` rounds any of
     /// them, as `TiffResult::take_exact_bytes` gives them; otherwise empty.
     pub exact: Vec<u8>,
+    /// The index of every pixel of a palette page, as
+    /// `TiffResult::take_palette_index` gives them; otherwise empty.
+    pub palette_index: Vec<u8>,
     /// Which blocks were read, for the caller's own accounting. This is the
     /// number that should stay flat as the image grows.
     pub blocks_decoded: u32,
@@ -144,13 +147,18 @@ pub fn region_decode_supported(plan: &FloatStripPlan) -> bool {
 }
 
 /// The 8-bit colours of palette indices as the blocks hold them, with their
-/// channel count, as the whole-image decode gives them.
-pub(crate) fn palette_colors(mut indices: Vec<u8>, plan: &FloatStripPlan) -> (Vec<u8>, u32) {
+/// channel count, as the whole-image decode gives them, and the indices in
+/// little-endian order.
+pub(crate) fn palette_colors(
+    mut indices: Vec<u8>,
+    plan: &FloatStripPlan,
+) -> (Vec<u8>, u32, Vec<u8>) {
     let size = plan.sample_bytes();
     if size > 1 && !plan.decodes_little_endian() {
         crate::swap_sample_bytes(&mut indices, size);
     }
-    super::color::palette_to_rgb(&indices, size, 1, &plan.palette)
+    let (colors, channels) = super::color::palette_to_rgb(&indices, size, 1, &plan.palette);
+    (colors, channels, indices)
 }
 
 /// Decode `region` of the page described by `plan`.
@@ -312,7 +320,7 @@ pub fn decode_region(
     };
 
     if !plan.palette.is_empty() {
-        let (colors, channels) = palette_colors(raster, plan);
+        let (colors, channels, palette_index) = palette_colors(raster, plan);
         return Ok(TiffRegionResult {
             region,
             channels,
@@ -320,6 +328,7 @@ pub fn decode_region(
             sample_format: 1,
             data_f32: colors.into_iter().map(f32::from).collect(),
             exact: Vec::new(),
+            palette_index,
             blocks_decoded,
         });
     }
@@ -337,6 +346,7 @@ pub fn decode_region(
         sample_format: plan.sample_format,
         data_f32,
         exact,
+        palette_index: Vec::new(),
         blocks_decoded,
     })
 }

@@ -203,6 +203,15 @@ pub struct TiffResult {
 
 #[wasm_bindgen]
 impl TiffResult {
+    /// See `core::TiffResult::take_palette_index`.
+    pub fn take_palette_index(&mut self) -> Vec<u8> {
+        self.inner.take_palette_index()
+    }
+    /// See `core::TiffResult::mislabeled_jpeg`.
+    #[wasm_bindgen(getter)]
+    pub fn mislabeled_jpeg(&self) -> bool {
+        self.inner.mislabeled_jpeg()
+    }
     /// See `core::TiffResult::incomplete_json`.
     #[wasm_bindgen(getter)]
     pub fn incomplete_json(&self) -> String {

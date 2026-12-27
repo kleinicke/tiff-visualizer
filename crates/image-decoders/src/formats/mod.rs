@@ -75,6 +75,8 @@ pub(crate) mod jpeg2000_embedded;
     any(feature = "png", feature = "dicom", feature = "tiff")
 ))]
 pub(crate) mod jpeg_extended;
+#[cfg(any(feature = "tiff", feature = "codec-jpegls"))]
+pub(crate) mod jpeg_markers;
 #[cfg(all(
     feature = "codec-jpegls",
     any(feature = "png", feature = "dicom", feature = "tiff")
