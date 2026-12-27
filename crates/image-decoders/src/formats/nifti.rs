@@ -5,7 +5,6 @@ use super::json_value::{self, JsonValue as J};
 use super::npy::{numeric_info_from_dtype, read_npy_exact, read_npy_samples};
 use super::scientific_common::{scaled_domain, SparseFile};
 use crate::{DecodeError, DecodedArray};
-use std::io::Read;
 
 fn err(s: &str) -> DecodeError {
     DecodeError::new(s)
