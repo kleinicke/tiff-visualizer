@@ -19,6 +19,8 @@
  * metadata, keep the main-thread readback.
  */
 
+import { jpegSegments } from './jpeg-process.js';
+
 const ASCII = (text: string) => Array.from(text, c => c.charCodeAt(0));
 const MPF = ASCII('MPF\0');
 const ISO_GAIN_MAP = ASCII('urn:iso:std:iso:ts:21496:-1');
@@ -44,22 +46,11 @@ function contains(bytes: Uint8Array, at: number, end: number, needle: number[]):
  * gain-map metadata. Anything unexpected (a truncated header) says no.
  */
 export function jpegReadbackOffThreadExact(bytes: Uint8Array): boolean {
-	if (bytes[0] !== 0xff || bytes[1] !== 0xd8) { return false; }
-	let at = 2;
-	while (at + 4 <= bytes.length) {
-		if (bytes[at] !== 0xff) { return false; }
-		const marker = bytes[at + 1];
-		if (marker === 0xff) { at += 1; continue; }
+	for (const { marker, start, end } of jpegSegments(bytes)) {
 		if (marker === 0xda) { return true; }
-		if (marker === 0xd9) { return false; }
-		if ((marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) { at += 2; continue; }
-		const length = (bytes[at + 2] << 8) | bytes[at + 3];
-		if (length < 2) { return false; }
-		const start = at + 4;
-		const end = Math.min(bytes.length, at + 2 + length);
+		if (end > bytes.length) { return false; }
 		if (marker === 0xe2 && (startsWith(bytes, start, end, MPF) || startsWith(bytes, start, end, ISO_GAIN_MAP))) { return false; }
 		if (marker === 0xe1 && startsWith(bytes, start, end, XMP) && contains(bytes, start + XMP.length, end, HDRGM)) { return false; }
-		at += 2 + length;
 	}
 	return false;
 }

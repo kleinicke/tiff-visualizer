@@ -307,9 +307,10 @@ async function main() {
 	const cmyk = kraDeep('CMYKA', 5, [0, 0, 0, 0, 255], false);
 	assert.strictEqual(cmyk.layerAssets.length, 0);
 	assert.ok(cmyk.document.warnings.some(warning => warning.includes('CMYKA is not supported')));
-	const kritaDodge = kraKritaIds('<layer name="Top" nodetype="paintlayer" filename="top" opacity="255" visible="1" compositeop="dodge"/><layer name="Base" nodetype="paintlayer" filename="base" opacity="255" visible="1" compositeop="normal"/>');
-	assert.strictEqual(kritaDodge.layerAssets[0].support, 'approximate');
-	assert.ok(kritaDodge.document.warnings.some(warning => warning.includes("Krita's dodge")), 'unsupported Krita modes warn');
+	const kritaMode = mode => kraKritaIds(`<layer name="Top" nodetype="paintlayer" filename="top" opacity="255" visible="1" compositeop="${mode}"/><layer name="Base" nodetype="paintlayer" filename="base" opacity="255" visible="1" compositeop="normal"/>`);
+	assert.strictEqual(kritaMode('dodge').layerAssets[0].support, 'native');
+	assert.strictEqual(kritaMode('penumbra a').layerAssets[0].support, 'approximate');
+	assert.ok(kritaMode('penumbra a').document.warnings.some(warning => warning.includes("Krita's penumbra a; reconstruction currently approximates it as normal")), 'unsupported Krita modes warn');
 	const kraPreviewOnly = decodeLayeredPreview('kra', asArrayBuffer(kraWithPaint), { previewOnly: true });
 	assert.deepStrictEqual(Array.from(kraPreviewOnly.data), Array.from(paintedKra.data));
 	assert.strictEqual(kraPreviewOnly.layerAssets.length, 0);
@@ -376,17 +377,16 @@ async function main() {
 		assert.strictEqual(preview.document.rasterLayerCount, full.layerAssets.filter(asset => asset.kind !== 'group' && !!asset.data).length, 'PSD raster layer count from the structure');
 	}
 	assert.strictEqual(decodeLayeredPreview('psd', asArrayBuffer(structured[0]), { previewOnly: true }).document.rasterLayerCount, 2);
-	// Photoshop modes the compositors lack must not be badged exact, and
-	// "subtract"/"divide" must not become the viewer's raw arithmetic modes.
-	for (const mode of ['color dodge', 'soft light', 'subtract', 'divide', 'hue']) {
+	// Modes the compositors draw are badged exact, the others are not.
+	for (const [mode, support] of [['color dodge', 'native'], ['subtract', 'native'], ['hue', 'native'], ['dissolve', 'approximate']]) {
 		const decoded = decodeLayeredPreview('psd', asArrayBuffer(new Uint8Array(writePsd({ width: 2, height: 1, imageData, children: [
 			{ name: 'Base', left: 0, top: 0, imageData },
 			{ name: 'Top', left: 0, top: 0, imageData, blendMode: mode },
 			{ name: 'Group', blendMode: mode, children: [{ name: 'Inner', left: 0, top: 0, imageData }] },
 		] }))));
-		assert.deepStrictEqual(decoded.layerAssets.filter(asset => asset.name !== 'Base' && asset.name !== 'Inner').map(asset => [asset.name, asset.blendMode, asset.support]), [['Top', mode, 'approximate'], ['Group', mode, 'approximate']], mode);
-		assert.deepStrictEqual(decoded.document.root.filter(node => node.name !== 'Base').map(node => node.support), ['approximate', 'approximate'], `${mode} summary`);
-		assert.ok(decoded.document.warnings.some(warning => warning.includes(`2 layers (“Top”, “Group”) use ${mode}`)), `${mode} warns`);
+		assert.deepStrictEqual(decoded.layerAssets.filter(asset => asset.name !== 'Base' && asset.name !== 'Inner').map(asset => [asset.name, asset.blendMode, asset.support]), [['Top', mode, support], ['Group', mode, support]], mode);
+		assert.deepStrictEqual(decoded.document.root.filter(node => node.name !== 'Base').map(node => node.support), [support, support], `${mode} summary`);
+		assert.strictEqual(decoded.document.warnings.some(warning => warning.includes(`2 layers (“Top”, “Group”) use ${mode}`)), support !== 'native', `${mode} warning`);
 	}
 	const adjustedPsdBytes = new Uint8Array(writePsd({
 		width: 2, height: 1, imageData,

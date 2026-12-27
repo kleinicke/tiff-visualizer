@@ -1879,6 +1879,37 @@ impl DicomJpeg2000Frame {
     }
 }
 
+/// `decode_dicom_fast` on a partially read file; see `decode_nd2_ranged`.
+#[wasm_bindgen]
+pub fn decode_dicom_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<DecodedArray, JsValue> {
+    prepare();
+    core::decode_dicom_ranged(blob, offsets, lengths, file_size, options_json)
+        .map(Into::into)
+        .map_err(js_error)
+}
+
+/// `dicom_jpeg2000_frame` on a partially read file.
+#[wasm_bindgen]
+pub fn dicom_jpeg2000_frame_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    frame_index: u32,
+    min_bytes: usize,
+) -> Result<Option<DicomJpeg2000Frame>, JsValue> {
+    prepare();
+    core::dicom_jpeg2000_frame_ranged(blob, offsets, lengths, file_size, frame_index, min_bytes)
+        .map(|frame| frame.map(|inner| DicomJpeg2000Frame { inner }))
+        .map_err(js_error)
+}
+
 /// Undefined for frames that are not JPEG 2000 or are below `min_bytes`.
 #[wasm_bindgen]
 pub fn dicom_jpeg2000_frame(
@@ -2119,6 +2150,29 @@ pub fn decode_sdt_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, 
     core::decode_sdt_fast(data, options_json)
         .map(Into::into)
         .map_err(js_error)
+}
+
+/// Views of one SDT file, which keep its last block decompressed.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct SdtViews {
+    inner: core::SdtViews,
+}
+
+#[wasm_bindgen]
+impl SdtViews {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> SdtViews {
+        prepare();
+        Self::default()
+    }
+
+    pub fn decode(&mut self, data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
+        self.inner
+            .decode(data, options_json)
+            .map(Into::into)
+            .map_err(js_error)
+    }
 }
 
 // --- Parallel decoding, one strip or tile ROW per unit of work -------------

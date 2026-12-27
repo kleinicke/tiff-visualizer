@@ -803,6 +803,45 @@ bitmap and canvas; the main thread then keeps the 4-byte-per-pixel readback
 `createImageBitmap(imgElement)` was tried for gain-map files: it ignores the
 gain map too and decodes synchronously on the main thread (131 ms for 30 MP).
 
+## Large multi-frame DICOM by range (2026-12-27)
+
+A local DICOM file of 64 MiB or more with several frames opens from its header
+and the frame on screen (`readsInRanges`, `formats/dicom_ranged.rs`). That needs
+uncompressed frames, or compressed ones with a Basic or Extended Offset Table;
+without a table, with a deflated dataset or with JPEG XL frames the file is read
+whole as before.
+
+Standalone site in headless Chromium on a 4-core cloud machine, local file,
+fresh page, two runs each. **Not measured on a Mac or in VS Code.**
+
+| File | Whole | By range |
+| --- | --- | --- |
+| 140 frames of 512 x 512, uncompressed, 73 MB | 143–170 ms | 66–69 ms |
+| 950 frames of 512 x 512, uncompressed, 498 MB | 782–785 ms | 65–74 ms |
+| 35 frames of 3328 x 2560, JPEG 2000, 297 MB | 1337–1338 ms | 919–948 ms |
+
+A later frame costs one read of its bytes: 19 to 35 ms for the uncompressed
+files, and about 1.1 s of decoding for JPEG 2000 either way.
+
+## NPZ archives by range (2026-12-27)
+
+A local NPZ archive of 64 MiB or more with several stored arrays, and any above
+2 GB, opens like an `.npy` stack: its directory, the header of each array and
+the plane on screen are read (`npzOpensInRanges`, `NumpyDataset::decode_ranged`).
+A smaller compressed or sparse archive is still read whole, because the inflated
+array is kept for slice changes, and so is one with a single array, which the
+fast raw worker views in place.
+
+Standalone site in headless Chromium on a 4-core cloud machine, local file,
+fresh page, two runs each, whole read against ranges. **Not measured on a Mac or
+in VS Code.**
+
+| Archive | Whole | By range |
+| --- | --- | --- |
+| Eight 3-megapixel float32 arrays, 100 MB | 205–247 ms | 111–112 ms |
+| Two float32 stacks, 500 MB | 795–915 ms | 112–117 ms |
+| Two float32 stacks, 3.25 GB | cannot be read | 113–118 ms |
+
 ## NumPy dataset navigation (2026-10-11)
 
 NPY/NPZ now feeds the shared dataset selectors. An indexed Rust session retains

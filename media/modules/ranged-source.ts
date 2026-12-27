@@ -9,10 +9,10 @@
  * once or several times, which is read and the decode retried. Small pieces (headers, chunk maps,
  * metadata) stay cached per file, so a plane change usually costs one read.
  */
-import { NPY_RANGE_MIN_BYTES } from './npy-header.js';
-import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, readsInRanges } from './ranged-datasets.js';
+import { NPY_RANGE_MIN_BYTES, NPZ_END_BYTES, NPZ_RANGE_MIN_BYTES, npzOpensInRanges } from './npy-header.js';
+import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, DICOM_RANGE_MIN_BYTES, readsInRanges } from './ranged-datasets.js';
 import type { DecodeWorkerLike } from './decode-worker-client.js';
-import { selectedFile, type RangeSource } from './selected-file.js';
+import { selectedFile, selectedSourceReadStarted, type RangeSource } from './selected-file.js';
 
 export class RangeUnavailable extends Error {}
 
@@ -119,20 +119,44 @@ export class RangedFile {
 		return file;
 	}
 
+	/** Open the NPZ archive `src` when `npzOpensInRanges` says so, or null to read it whole. */
+	static async openArchive(src: string, signal?: AbortSignal): Promise<RangedFile | null> {
+		const source = selectedFile(src)?.source;
+		if ((source && source.size < NPZ_RANGE_MIN_BYTES) || selectedSourceReadStarted(src)) { return null; }
+		try {
+			const { bytes: start, total } = await readFileRange(src, 0, 4096, signal);
+			if (total < NPZ_RANGE_MIN_BYTES) { return null; }
+			// The directory of nearly every archive lies in its last 64 KB,
+			// which is what Rust searches for it.
+			const length = 65557;
+			const { bytes: end } = await readFileRange(src, total - length, length, signal);
+			if (!npzOpensInRanges(start, end.subarray(length - NPZ_END_BYTES), total)) { return null; }
+			const file = new RangedFile(src, total, source);
+			file._retain({ offset: 0, bytes: start });
+			file._retain({ offset: total - length, bytes: end });
+			file.bytesRead = start.length + end.length;
+			return file;
+		} catch (error) {
+			if (signal?.aborted) { throw error; }
+			return null;
+		}
+	}
+
 	/**
 	 * Open `src` when `readsInRanges` says so, or null to read it whole. Its
 	 * planes are read again when they are shown again; only headers and small
 	 * tables are kept.
 	 */
-	static async openDataset(src: string, signal?: AbortSignal): Promise<RangedFile | null> {
+	static async openDataset(src: string, signal?: AbortSignal, minimum = DATASET_RANGE_MIN_BYTES,
+		probeBytes = DATASET_PROBE_BYTES, retainedPieceBytes = 1024 * 1024): Promise<RangedFile | null> {
 		const source = selectedFile(src)?.source;
-		if (source && source.size < DATASET_RANGE_MIN_BYTES) { return null; }
+		if (source && source.size < minimum) { return null; }
 		try {
 			const { bytes, total } = source
-				? { bytes: await source.read(0, DATASET_PROBE_BYTES, signal), total: source.size }
-				: await readRange(src, 0, DATASET_PROBE_BYTES, signal);
+				? { bytes: await source.read(0, probeBytes, signal), total: source.size }
+				: await readRange(src, 0, probeBytes, signal);
 			if (!readsInRanges(bytes, total)) { return null; }
-			const file = new RangedFile(src, total, source, 1024 * 1024);
+			const file = new RangedFile(src, total, source, retainedPieceBytes);
 			file._retain({ offset: 0, bytes });
 			file.bytesRead = bytes.length;
 			return file;
@@ -140,6 +164,11 @@ export class RangedFile {
 			if (signal?.aborted) { throw error; }
 			return null;
 		}
+	}
+
+	/** As `openDataset`; the header of a file with thousands of frames is long and needed for each. */
+	static openDicom(src: string, signal?: AbortSignal): Promise<RangedFile | null> {
+		return this.openDataset(src, signal, DICOM_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, RETAINED_TOTAL_BYTES);
 	}
 
 	private async _read(offset: number, length: number, signal?: AbortSignal): Promise<Piece> {
@@ -153,6 +182,8 @@ export class RangedFile {
 
 	private _retain(piece: Piece): void {
 		if (piece.bytes.length > this.retainedPieceBytes) { return; }
+		// A longer start of the file replaces the ones read before it.
+		this._retained = this._retained.filter(kept => kept.offset !== piece.offset || kept.bytes.length > piece.bytes.length);
 		this._retained.push(piece);
 		let total = this._retained.reduce((sum, p) => sum + p.bytes.length, 0);
 		while (total > RETAINED_TOTAL_BYTES && this._retained.length > 1) {
@@ -168,6 +199,7 @@ export class RangedFile {
 	 */
 	async decode(worker: DecodeWorkerLike, format: string, options: Record<string, any>, signal?: AbortSignal): Promise<any> {
 		const fresh: Piece[] = [];
+		let beforeLastTrip = 0;
 		let workerMs = 0;
 		for (let trip = 0; trip <= MAX_ROUND_TRIPS; trip++) {
 			const pieces = [...this._retained, ...fresh];
@@ -192,9 +224,13 @@ export class RangedFile {
 			if (response.ok) {
 				this.lastRoundTrips = trip;
 				this.lastWorkerMs = workerMs;
-				// Keep only the header for arrays. Repacking earlier planes
-				// on every slider change would copy the entire volume.
-				if (format !== 'nifti' && format !== 'npy') {
+				// Keep only the headers for arrays. Repacking earlier planes
+				// on every slider change would copy the entire volume. The
+				// last trip reads the samples, those before it an archive's
+				// directory and headers, or a DICOM file's offset table.
+				if (format === 'npy' || format === 'dicom') {
+					for (const piece of fresh.slice(0, beforeLastTrip)) { this._retain(piece); }
+				} else if (format !== 'nifti') {
 					for (const piece of fresh) { this._retain(piece); }
 					const large = fresh.filter(piece => piece.bytes.length > RETAINED_PIECE_BYTES);
 					if (large.length) { this._lastLarge = large.length === 1 ? large[0] : null; }
@@ -213,6 +249,7 @@ export class RangedFile {
 			if (missing.some(({ length }) => length === this.size && length > RETAINED_PIECE_BYTES)) {
 				throw new RangeUnavailable(`${format} needs the whole file`);
 			}
+			beforeLastTrip = fresh.length;
 			for (let first = 0; first < missing.length; first += PARALLEL_READS) {
 				fresh.push(...await Promise.all(missing.slice(first, first + PARALLEL_READS)
 					.map(({ offset, length }) => this._read(offset, length, signal))));

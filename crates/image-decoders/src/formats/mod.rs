@@ -12,6 +12,8 @@ pub(crate) mod dicom_frames;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_items;
 #[cfg(feature = "dicom")]
+pub(crate) mod dicom_ranged;
+#[cfg(feature = "dicom")]
 pub(crate) mod dicom_tags;
 pub(crate) mod exif;
 #[cfg(feature = "exr")]
@@ -58,6 +60,11 @@ pub(crate) mod jpeg2000_embedded;
     any(feature = "png", feature = "dicom", feature = "tiff")
 ))]
 pub(crate) mod jpeg_extended;
+#[cfg(all(
+    feature = "codec-jpegls",
+    any(feature = "png", feature = "dicom", feature = "tiff")
+))]
+mod jpeg_progressive;
 #[cfg(feature = "jpegxr")]
 pub(crate) mod jpegxr;
 #[cfg(any(

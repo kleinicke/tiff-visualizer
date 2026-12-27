@@ -245,7 +245,7 @@ export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { 
 	const end = member ? base + member.size : buffer.byteLength;
 	if (end - base < 6 || new Uint8Array(buffer, base, 1)[0] !== 0x93) return null;
 	const parsed = parseNpyHeader(buffer, base, end - base);
-	if (!parsed || (parsed.shape.length !== 2 && parsed.shape.length !== 3)) return null;
+	if (!parsed || parsed.fortran || (parsed.shape.length !== 2 && parsed.shape.length !== 3)) return null;
 	const { shape, dtype } = parsed;
 	let dataOffset = base + parsed.dataOffset;
 	// Stacks, layout selectors, empty axes and other NPZ archives stay in the

@@ -22,7 +22,7 @@
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
 | JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit |
 | HEIC (`.heic`, `.heif`, `.hif`) | Yes | No | No | No | Needs an HEVC decoder on the computer; see [HEIC](#heic) |
-| Lossless JPEG and JPEG-LS (`.jpg`, `.jls`) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit); near-lossless files state their largest error in the Metadata panel. So is 12-bit lossy JPEG (4:4:4, 4:2:2, 4:4:0 or 4:2:0); arithmetic-coded, hierarchical and 12-bit progressive JPEG report an error instead of a blank image |
+| Lossless JPEG and JPEG-LS (`.jpg`, `.jls`) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit); near-lossless files state their largest error in the Metadata panel. So are 12-bit lossy JPEG, sequential or progressive, and arithmetic-coded 8-bit JPEG; hierarchical JPEG reports an error instead of a blank image |
 | JPEG XL (`.jxl`) | Yes | Yes | No | Yes | Decoded in Rust; 8/16-bit and float, greyscale or RGB(A) |
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
@@ -354,6 +354,8 @@ fall into each block. Image-sized members are preferred over small calibration m
 
 Only the selected plane is converted and scanned for display statistics. The
 worker retains the source and the active inflated NPZ member for slice changes.
+NPZ archives of 64 MB or more that hold several stored arrays are read one array
+and plane at a time, and so is every local archive above 2 GB.
 Ordinary C-order 2D float32 NPY files retain the zero-copy loading path. Uint8
 and uint16 planes retain their integer storage; other types use the existing
 float32 display carrier, with full-precision values kept for the readout

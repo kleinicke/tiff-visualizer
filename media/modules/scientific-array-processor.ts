@@ -58,7 +58,7 @@ export interface ScientificArrayProcessorConfig {
 	 * `<ranged>-ranged` format: only the parts of the file a plane needs are
 	 * read. Falls back to reading the file whole when ranges are unavailable.
 	 */
-	ranged?: 'nd2' | 'lif' | 'fits' | 'netcdf';
+	ranged?: 'nd2' | 'lif' | 'fits' | 'netcdf' | 'dicom';
 	/**
 	 * Let several workers share a large JPEG 2000 frame. DICOM only: the
 	 * decode worker hands such a frame over instead of decoding it alone.
@@ -289,14 +289,19 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			this._rangedTried = src;
 			// A file the host already sends whole needs no reads of its own.
 			this._rangedFile = this.config.ranged === 'nd2' || this.config.ranged === 'lif' ? await RangedFile.open(src, signal)
-				: isSourceOffered(src) ? null : await RangedFile.openDataset(src, signal);
+				: isSourceOffered(src) ? null : await (this.config.ranged === 'dicom' ? RangedFile.openDicom(src, signal) : RangedFile.openDataset(src, signal));
 		}
 		const file = this._rangedFile;
 		if (!file) { return null; }
 		const started = performance.now();
 		const readBefore = file.bytesRead;
 		try {
-			const decoded = await file.decode(worker, this.config.ranged!, decodeOptions, signal);
+			const decode = (extra: Record<string, any> = {}) => file.decode(worker, this.config.ranged!, { ...decodeOptions, ...extra }, signal);
+			let decoded = await decode(this.config.sharesJpeg2000 ? { jpeg2000SharesMinBytes: minParallelJpeg2000Bytes() } : {});
+			if (decoded.jpeg2000Frame) {
+				decoded = await decodeJpeg2000Frame(decoded.jpeg2000Frame) ?? await decode();
+				signal?.throwIfAborted();
+			}
 			PerfTrace.detail(`${this.config.ranged}-ranged-read+decode`, performance.now() - started);
 			PerfTrace.note(`${this.config.ranged}-ranged-bytes`, `${((file.bytesRead - readBefore) / 1048576).toFixed(1)}MB of ${(file.size / 1048576).toFixed(0)}MB in ${file.lastRoundTrips} reads`);
 			this._workerCachedSource = '';

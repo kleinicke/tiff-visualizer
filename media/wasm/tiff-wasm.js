@@ -2998,6 +2998,52 @@ export class RgbaRasterResult {
 if (Symbol.dispose) RgbaRasterResult.prototype[Symbol.dispose] = RgbaRasterResult.prototype.free;
 
 /**
+ * Views of one SDT file, which keep its last block decompressed.
+ */
+export class SdtViews {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        SdtViewsFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_sdtviews_free(ptr, 0);
+    }
+    /**
+     * @param {Uint8Array | number[]} data
+     * @param {string} options_json
+     * @returns {DecodedArray}
+     */
+    decode(data, options_json) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.sdtviews_decode(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return DecodedArray.__wrap(ret[0]);
+    }
+    constructor() {
+        const ret = wasm.sdtviews_new();
+        this.__wbg_ptr = ret;
+        SdtViewsFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+}
+if (Symbol.dispose) SdtViews.prototype[Symbol.dispose] = SdtViews.prototype.free;
+
+/**
  * Object count / area-fraction as a function of threshold, for the stability
  * curve UI. Small result (default 64 points), so getters clone.
  */
@@ -4341,6 +4387,41 @@ export function decode_dicom_from_parts(header, codestream, frame_index, coeffic
         throw e;
     }
     const ret = wasm.decode_dicom_from_parts(ptr0, len0, ptr1, len1, val5, ptr2, len2, ptr3, len3);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return DecodedArray.__wrap(ret[0]);
+}
+
+/**
+ * `decode_dicom_fast` on a partially read file; see `decode_nd2_ranged`.
+ * @param {Uint8Array | number[]} blob
+ * @param {Float64Array | number[]} offsets
+ * @param {Uint32Array | number[]} lengths
+ * @param {number} file_size
+ * @param {string} options_json
+ * @returns {DecodedArray}
+ */
+export function decode_dicom_ranged(blob, offsets, lengths, file_size, options_json) {
+    const val5 = +file_size;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.decode_dicom_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5831,6 +5912,41 @@ export function dicom_jpeg2000_frame(data, frame_index, min_bytes) {
 }
 
 /**
+ * `dicom_jpeg2000_frame` on a partially read file.
+ * @param {Uint8Array | number[]} blob
+ * @param {Float64Array | number[]} offsets
+ * @param {Uint32Array | number[]} lengths
+ * @param {number} file_size
+ * @param {number} frame_index
+ * @param {number} min_bytes
+ * @returns {DicomJpeg2000Frame | undefined}
+ */
+export function dicom_jpeg2000_frame_ranged(blob, offsets, lengths, file_size, frame_index, min_bytes) {
+    const val4 = +file_size;
+    const val5 = +frame_index;
+    const val6 = +min_bytes;
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.dicom_jpeg2000_frame_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val4, val5, val6);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ret[0] === 0 ? undefined : DicomJpeg2000Frame.__wrap(ret[0]);
+}
+
+/**
  * One value of the `dicom_tags` listing in full, by row index.
  * @param {Uint8Array | number[]} data
  * @param {number} index
@@ -6877,6 +6993,9 @@ const RgbaLayerCompositorFinalization = (typeof FinalizationRegistry === 'undefi
 const RgbaRasterResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_rgbarasterresult_free(ptr, 1));
+const SdtViewsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_sdtviews_free(ptr, 1));
 const StabilityCurveResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_stabilitycurveresult_free(ptr, 1));

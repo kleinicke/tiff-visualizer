@@ -2,6 +2,7 @@
 
 import type { ImageSettings } from './settings-manager.js';
 import {
+	DOCUMENT_MODE_NUMBERS,
 	compositeRegion, resolvePassThroughGroups,
 	type Layer, type LayerAdjustment,
 } from './layer-compositor.js';
@@ -66,11 +67,12 @@ const MAP_MODE_READ = 1;
 const UPLOAD_BAND_BYTES = 8 << 20;
 const UPLOAD_BANDS_IN_FLIGHT = 4;
 const BLEND_MODES = new Map([
-	['normal', 0], ['multiply', 1], ['screen', 2], ['overlay', 3],
-	['darken', 4], ['lighten', 5], ['difference', 6], ['exclusion', 7],
+	...DOCUMENT_MODE_NUMBERS,
 	['add', 8], ['subtract', 9], ['raw-difference', 10], ['raw-multiply', 11],
 	['divide', 12], ['min', 13], ['max', 14], ['average', 15], ['mask', 16],
 ]);
+/** Modes from here on are compiled into a pipeline of their own: their branches would slow every other blend down. */
+const FIRST_COSTLY_MODE = 17;
 const ADJUSTMENTS = new Set([
 	'levels', 'curves', 'hue/saturation', 'brightness/contrast', 'exposure',
 	'invert', 'channel mixer', 'color balance', 'black & white', 'threshold',
@@ -96,6 +98,9 @@ export class WebGPULayerCompositor {
 	private blendPipeline: any = null;
 	private blendFloatPipeline: any = null;
 	private blendBytePipeline: any = null;
+	/** Blend pipelines with every mode, by surface format; made for the first stack that needs them. */
+	private readonly allModesPipelines = new Map<string, any>();
+	private allModesPipeline: any = null;
 	private adjustmentPipeline: any = null;
 	private adjustmentFloatPipeline: any = null;
 	private adjustmentBytePipeline: any = null;
@@ -292,6 +297,14 @@ export class WebGPULayerCompositor {
 		try {
 			const initializationStarted = performance.now();
 			await this.ensureDevice();
+			const usesFloat =
+				layers.some(layer => ['add', 'subtract', 'raw-difference', 'raw-multiply', 'divide', 'min', 'max', 'average'].includes(layer.blendMode || '')) ||
+				layers.some(layer => layer.data && (
+					!(layer.data instanceof Uint8Array || layer.data instanceof Uint8ClampedArray) ||
+					(layer.typeMax || 255) !== 255
+				));
+			const surfaceFormat = usesFloat ? 'rgba16float' : 'rgba8unorm';
+			await this.ensureAllModes(layers, surfaceFormat);
 			// WebGPU reports allocation and validation failures ASYNCHRONOUSLY:
 			// createTexture/createBuffer return an object even when the device
 			// could not honour them, and the failure only surfaces later via an
@@ -335,12 +348,6 @@ export class WebGPULayerCompositor {
 				}
 				maximumDepth = Math.max(maximumDepth, depth);
 			}
-			const usesFloat =
-				renderLayers.some(layer => ['add', 'subtract', 'raw-difference', 'raw-multiply', 'divide', 'min', 'max', 'average'].includes(layer.blendMode || '')) ||
-				renderLayers.some(layer => layer.data && (
-					!(layer.data instanceof Uint8Array || layer.data instanceof Uint8ClampedArray) ||
-					(layer.typeMax || 255) !== 255
-				));
 			// Groups and clipping isolate into two scratch surfaces; the clip
 			// base borrows the level's free ping-pong surface (see drawStack).
 			const needsIsolatedScratch = renderLayers.some(layer =>
@@ -349,6 +356,7 @@ export class WebGPULayerCompositor {
 				width, height, (maximumDepth + 1) * 2 + (needsIsolatedScratch ? 2 : 0), usesFloat,
 			);
 			this.blendPipeline = usesFloat ? this.blendFloatPipeline : this.blendBytePipeline;
+			this.allModesPipeline = this.allModesPipelines.get(surfaceFormat) ?? null;
 			this.adjustmentPipeline = usesFloat ? this.adjustmentFloatPipeline : this.adjustmentBytePipeline;
 			const compositionMaximum = renderLayers.find(layer =>
 				layer.visible !== false && (layer.opacity ?? 1) > 0 && layer.data)?.typeMax || 1;
@@ -483,6 +491,8 @@ export class WebGPULayerCompositor {
 		this.blendPipeline = null;
 		this.blendFloatPipeline = null;
 		this.blendBytePipeline = null;
+		this.allModesPipelines.clear();
+		this.allModesPipeline = null;
 		this.adjustmentPipeline = null;
 		this.adjustmentFloatPipeline = null;
 		this.adjustmentBytePipeline = null;
@@ -600,11 +610,19 @@ export class WebGPULayerCompositor {
 		}
 	}
 
+	private async ensureAllModes(layers: Layer[], format: string): Promise<void> {
+		if (this.allModesPipelines.has(format) || !layers.some(layer => (BLEND_MODES.get(layer.blendMode || 'normal') ?? 0) >= FIRST_COSTLY_MODE)) { return; }
+		const generation = this.generation;
+		const [pipeline] = await this.createPipelines(BLEND_SHADER, 'blend', [format], { allModes: 1 });
+		if (generation !== this.generation) { throw new DOMException('Compositor initialization was reset', 'AbortError'); }
+		this.allModesPipelines.set(format, pipeline);
+	}
+
 	private async createPipeline(code: string, entryPoint: string, format: string): Promise<any> {
 		return (await this.createPipelines(code, entryPoint, [format]))[0];
 	}
 
-	private async createPipelines(code: string, entryPoint: string, formats: string[]): Promise<any[]> {
+	private async createPipelines(code: string, entryPoint: string, formats: string[], constants?: Record<string, number>): Promise<any[]> {
 		const module = this.device.createShaderModule({ code, label: `Layer ${entryPoint} shader` });
 		const compilation = await module.getCompilationInfo();
 		const errors = compilation.messages.filter((message: any) => message.type === 'error');
@@ -615,7 +633,7 @@ export class WebGPULayerCompositor {
 				label: `Layer ${entryPoint} ${format} pipeline`,
 				layout: 'auto',
 				vertex: { module, entryPoint: 'vertexMain' },
-				fragment: { module, entryPoint, targets: [{ format }] },
+				fragment: { module, entryPoint, targets: [{ format }], constants },
 				primitive: { topology: 'triangle-list' },
 			})));
 	}
@@ -939,8 +957,9 @@ export class WebGPULayerCompositor {
 		destination: any, params: Float32Array,
 	): void {
 		const parameterBuffer = this.parameterBuffer(params, buffers);
+		const pipeline = params[17] >= FIRST_COSTLY_MODE ? this.allModesPipeline : this.blendPipeline;
 		const bindGroup = this.device.createBindGroup({
-			layout: this.blendPipeline.getBindGroupLayout(0),
+			layout: pipeline.getBindGroupLayout(0),
 			entries: [
 				{ binding: 0, resource: previous.createView() },
 				{ binding: 1, resource: source.createView() },
@@ -949,7 +968,7 @@ export class WebGPULayerCompositor {
 				{ binding: 4, resource: { buffer: parameterBuffer } },
 			],
 		});
-		this.renderPass(encoder, this.blendPipeline, bindGroup, destination);
+		this.renderPass(encoder, pipeline, bindGroup, destination);
 	}
 
 	private drawAdjustment(
@@ -1573,7 +1592,21 @@ const VERTEX = `
 	return vec4f(positions[index], 0.0, 1.0);
 }`;
 
+/** Shared by the blend and the adjustment shader. */
+const DOCUMENT_COLOR_SHADER = `// The luminosity of Photoshop and of the PDF blend modes, on encoded values.
+fn documentLuminosity(color: vec3f) -> f32 { return dot(color, vec3f(0.3, 0.59, 0.11)); }
+// A color moved to a luminosity, desaturated as far as it leaves the range.
+fn withLuminosity(color: vec3f, luminosity: f32) -> vec3f {
+	let shifted = color + vec3f(luminosity - documentLuminosity(color)); var scale = 1.0;
+	let low = min(shifted.r, min(shifted.g, shifted.b)); let high = max(shifted.r, max(shifted.g, shifted.b));
+	if (low < 0.0) { scale = min(scale, luminosity / (luminosity - low)); }
+	if (high > 1.0) { scale = min(scale, (1.0 - luminosity) / (high - luminosity)); }
+	return vec3f(luminosity) + (shifted - vec3f(luminosity)) * scale;
+}
+`;
+
 const BLEND_SHADER = `${VERTEX}
+override allModes: bool = false;
 @group(0) @binding(0) var previousTexture: texture_2d<f32>;
 @group(0) @binding(1) var sourceTexture: texture_2d<f32>;
 @group(0) @binding(2) var maskTexture: texture_2d<f32>;
@@ -1584,6 +1617,41 @@ fn invalidF(value: f32) -> bool { return (bitcast<u32>(value) & 0x7f800000u) == 
 fn invalid3(value: vec3f) -> bool {
 	let bits = bitcast<vec3u>(value) & vec3u(0x7f800000u);
 	return any(bits == vec3u(0x7f800000u));
+}
+${DOCUMENT_COLOR_SHADER}// One channel of the modes that divide or work by halves: blendUnitValue in layer-compositor.ts.
+fn blendUnit(b: f32, s: f32, mode: i32) -> f32 {
+	switch (mode) {
+		case 17: { if (b >= 1.0) { return 1.0; } if (s <= 0.0) { return 0.0; } return 1.0 - min(1.0, (1.0 - b) / s); }
+		case 18: { return max(0.0, b + s - 1.0); }
+		case 20: { if (b <= 0.0) { return 0.0; } if (s >= 1.0) { return 1.0; } return min(1.0, b / (1.0 - s)); }
+		case 21: { return min(1.0, b + s); }
+		case 23: {
+			if (s <= 0.5) { return b - (1.0 - 2.0 * s) * b * (1.0 - b); }
+			var lifted = sqrt(max(b, 0.0));
+			if (b <= 0.25) { lifted = ((16.0 * b - 12.0) * b + 4.0) * b; }
+			return b + (2.0 * s - 1.0) * (lifted - b);
+		}
+		case 24: { if (s <= 0.5) { return 2.0 * b * s; } return 1.0 - 2.0 * (1.0 - b) * (1.0 - s); }
+		case 25: {
+			if (s <= 0.0) { return 0.0; }
+			if (s >= 1.0) { return 1.0; }
+			if (s <= 0.5) { return 1.0 - min(1.0, (1.0 - b) / (2.0 * s)); }
+			return min(1.0, b / (2.0 * (1.0 - s)));
+		}
+		case 26: { return clamp(b + 2.0 * s - 1.0, 0.0, 1.0); }
+		case 27: { if (s <= 0.5) { return min(b, 2.0 * s); } return max(b, 2.0 * s - 1.0); }
+		case 28: { return select(0.0, 1.0, b + s > 1.0 + 1e-5 || (b + s >= 1.0 - 1e-5 && b > 0.5)); }
+		case 29: { return max(0.0, b - s); }
+		case 30: { if (s <= 0.0) { return select(1.0, 0.0, b <= 0.0); } return min(1.0, b / s); }
+		default: { return s; }
+	}
+}
+fn saturationOf(color: vec3f) -> f32 { return max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b)); }
+// A color with its spread of channels set, darkest channel at zero.
+fn withSaturation(color: vec3f, saturation: f32) -> vec3f {
+	let low = min(color.r, min(color.g, color.b)); let spread = saturationOf(color);
+	if (spread <= 0.0) { return vec3f(0.0); }
+	return (color - vec3f(low)) * (saturation / spread);
 }
 fn blendValue(below: vec3f, source: vec3f, mode: i32) -> vec3f {
 	if (mode == 1) { return below * source; }
@@ -1604,6 +1672,15 @@ fn blendValue(below: vec3f, source: vec3f, mode: i32) -> vec3f {
 	if (mode == 13) { return min(below, source); }
 	if (mode == 14) { return max(below, source); }
 	if (mode == 15) { return (below + source) * 0.5; }
+	if (allModes && mode >= 17) {
+		if (mode == 19) { return select(below, source, documentLuminosity(source) < documentLuminosity(below)); }
+		if (mode == 22) { return select(below, source, documentLuminosity(source) > documentLuminosity(below)); }
+		if (mode == 31) { return withLuminosity(withSaturation(source, saturationOf(below)), documentLuminosity(below)); }
+		if (mode == 32) { return withLuminosity(withSaturation(below, saturationOf(source)), documentLuminosity(below)); }
+		if (mode == 33) { return withLuminosity(source, documentLuminosity(below)); }
+		if (mode == 34) { return withLuminosity(below, documentLuminosity(source)); }
+		return vec3f(blendUnit(below.r, source.r, mode), blendUnit(below.g, source.g, mode), blendUnit(below.b, source.b, mode));
+	}
 	return source;
 }
 fn maskFactor(pixel: vec2i) -> f32 {
@@ -1702,17 +1779,7 @@ fn hslToRgb(hsl: vec3f) -> vec3f {
 	return rgb + vec3f(hsl.z - c * 0.5);
 }
 fn luminance(color: vec3f) -> f32 { return dot(color, vec3f(0.2126, 0.7152, 0.0722)); }
-// The luminosity of Photoshop and of the PDF blend modes, on encoded values.
-fn documentLuminosity(color: vec3f) -> f32 { return dot(color, vec3f(0.3, 0.59, 0.11)); }
-// A color moved to a luminosity, desaturated as far as it leaves the range.
-fn withLuminosity(color: vec3f, luminosity: f32) -> vec3f {
-	let shifted = color + vec3f(luminosity - documentLuminosity(color)); var scale = 1.0;
-	let low = min(shifted.r, min(shifted.g, shifted.b)); let high = max(shifted.r, max(shifted.g, shifted.b));
-	if (low < 0.0) { scale = min(scale, luminosity / (luminosity - low)); }
-	if (high > 1.0) { scale = min(scale, (1.0 - luminosity) / (high - luminosity)); }
-	return vec3f(luminosity) + (shifted - vec3f(luminosity)) * scale;
-}
-// The saturation and lightness steps of Hue::apply in exact.rs.
+${DOCUMENT_COLOR_SHADER}// The saturation and lightness steps of Hue::apply in exact.rs.
 fn saturated(hsl: vec3f, amount: f32) -> vec3f {
 	var saturation = hsl.y * (1.0 + amount);
 	if (amount > 0.0) { saturation = hsl.y / (1.0 - amount + 0.01); }
