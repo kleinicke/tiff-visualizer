@@ -33,6 +33,8 @@ export class ZoomController {
 	 * resize, which a zoom on an image smaller than the viewport never produces.
 	 */
 	onScaleChanged: (() => void) | null = null;
+	/** Pixels a fitted image leaves free on its right, for the color bar. */
+	private reservedRight = 0;
 	private gestureScale: number | null = null;
 	/** With `scrollToZoom`: how far dragging has moved the image on an axis it has no scroll range on. */
 	private panOffset = { x: 0, y: 0 };
@@ -148,13 +150,18 @@ export class ZoomController {
 				? Math.min(constants.MAX_SCALE, Math.max(1, viewport.width - 20) / width, Math.max(1, viewport.height - 20) / height)
 				: 1;
 			// With `fitUpscale` off, only the web app enlarges (as before); everything else is capped at its natural size.
-			const fit = this.fitUpscale || this.container.classList.contains('web-app') ? toView : Math.min(1, toView);
+			const centeredFit = this.fitUpscale || this.container.classList.contains('web-app') ? toView : Math.min(1, toView);
+			// Room is taken only where the centered image leaves too little, and never on a very narrow view.
+			const reserve = width > 0 && this.reservedRight * 3 <= viewport.width
+				&& (viewport.width - width * centeredFit) / 2 < this.reservedRight;
+			const fit = reserve ? Math.min(centeredFit, (viewport.width - this.reservedRight - 10) / width) : centeredFit;
 			const fitUpscaled = this.fitUpscale && fit > 1;
 			if (fitUpscaled && fit >= constants.PIXELATION_THRESHOLD) { this.imageElement.classList.add('pixelated'); }
-			if (fitUpscaled || this.pixelAspect !== 1 || this.imageElement.classList.contains('pyramid-scene') || this.container.classList.contains('web-app')) {
+			if (reserve || fitUpscaled || this.pixelAspect !== 1 || this.imageElement.classList.contains('pyramid-scene') || this.container.classList.contains('web-app')) {
 				this.imageElement.style.width = `${width * fit}px`;
 				this.imageElement.style.height = `${height * fit}px`;
 				this.imageElement.style.margin = 'auto';
+				if (reserve) { this.imageElement.style.marginRight = `${this.reservedRight}px`; }
 			}
 			window.scrollTo(0, 0);
 			this.panOffset = { x: 0, y: 0 };
@@ -306,6 +313,13 @@ export class ZoomController {
 	/** Recalculate fit even when a resize crosses the image's natural size. */
 	refit() {
 		if (this.scale === 'fit') { this.updateScale('fit'); }
+	}
+
+	/** Keep room on the right of a fitted image; 0 gives it the whole view again. */
+	reserveRight(pixels: number) {
+		if (pixels === this.reservedRight) { return; }
+		this.reservedRight = pixels;
+		this.refit();
 	}
 
 	/** Reset zoom to fit. */

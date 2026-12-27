@@ -209,7 +209,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	const barcodes = new BarcodeController({
-		getCanvas: () => canvas,
+		// A picture the browser shows itself has an empty canvas behind it.
+		getPicture: () => imageElement instanceof HTMLImageElement ? imageElement : canvas,
 		getImageElement: () => imageElement,
 		getAssets: () => (window as any).__tiffVisualizerVendorAssets?.barcode ?? {},
 		notify: (message, type) => showNotification(message, type),
@@ -1118,6 +1119,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		getImageElement: () => hasLoadedImage ? imageElement : null,
 		getInsets: hostInsets,
 		onPositionChanged: () => scheduleSaveState(),
+		onRoomChanged: room => zoomController.reserveRight(room),
 	});
 
 	/** Letters for the patient's left, right, front, back, head and feet at the edges of a slice. */

@@ -438,7 +438,9 @@ async function buildAll() {
     console.log('Xenium cells worker built successfully');
 
     await build(barcodeWorkerBuildOptions);
-    fs.copyFileSync(require.resolve('tapirscan/wasm/medium.wasm'), path.join(__dirname, 'media/wasm/tapirscan-medium.wasm'));
+    fs.copyFileSync(require.resolve('tapirscan/wasm/scan.wasm'), path.join(__dirname, 'media/wasm/tapirscan.wasm'));
+    // Copied by builds before Tapirscan 2; git ignores it, but a package would not.
+    fs.rmSync(path.join(__dirname, 'media/wasm/tapirscan-medium.wasm'), { force: true });
     console.log('Barcode worker built successfully');
 
     // Build decode worker
