@@ -406,20 +406,19 @@ pub(super) fn parse_header(data: &[u8], whole: bool) -> Result<DicomContext<'_>,
                 little: true,
                 compressed: None,
             },
-            // Baseline, and the retired progressive processes, which the same
-            // decoder reads.
-            "1.2.840.10008.1.2.4.50" | "1.2.840.10008.1.2.4.53" | "1.2.840.10008.1.2.4.55" => {
+            "1.2.840.10008.1.2.4.50" => Encoding {
+                explicit: true,
+                little: true,
+                compressed: Some(CompressedCodec::JpegBaseline),
+            },
+            // Extended, and the retired progressive processes: 8 or 12 bits.
+            "1.2.840.10008.1.2.4.51" | "1.2.840.10008.1.2.4.53" | "1.2.840.10008.1.2.4.55" => {
                 Encoding {
                     explicit: true,
                     little: true,
-                    compressed: Some(CompressedCodec::JpegBaseline),
+                    compressed: Some(CompressedCodec::JpegExtended),
                 }
             }
-            "1.2.840.10008.1.2.4.51" => Encoding {
-                explicit: true,
-                little: true,
-                compressed: Some(CompressedCodec::JpegExtended),
-            },
             "1.2.840.10008.1.2.1.98" => Encoding {
                 explicit: true,
                 little: true,
@@ -2008,7 +2007,7 @@ fn decode_own_codec_frame(
             }
         }
         CompressedCodec::JpegExtended
-            if crate::formats::ljpeg::sequential_precision(&encoded) != Some(8) =>
+            if crate::formats::ljpeg::huffman_dct_precision(&encoded) != Some(8) =>
         {
             decode_extended_jpeg_frame(&encoded, info, bytes_per_sample, missing_rows)?
         }

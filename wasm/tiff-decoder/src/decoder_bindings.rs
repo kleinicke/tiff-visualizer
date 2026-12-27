@@ -2152,6 +2152,29 @@ pub fn decode_sdt_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, 
         .map_err(js_error)
 }
 
+/// Views of one SDT file, which keep its last block decompressed.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct SdtViews {
+    inner: core::SdtViews,
+}
+
+#[wasm_bindgen]
+impl SdtViews {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> SdtViews {
+        prepare();
+        Self::default()
+    }
+
+    pub fn decode(&mut self, data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
+        self.inner
+            .decode(data, options_json)
+            .map(Into::into)
+            .map_err(js_error)
+    }
+}
+
 // --- Parallel decoding, one strip or tile ROW per unit of work -------------
 //
 // `tiff_float_strip_plan` is called once (cheap: it only parses the IFD) to
