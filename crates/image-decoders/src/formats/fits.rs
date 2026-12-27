@@ -21,14 +21,14 @@ use std::collections::HashMap;
 
 /// A FITS header card value.
 #[derive(Clone)]
-enum HeaderValue {
+pub(super) enum HeaderValue {
     Bool(bool),
     Num(f64),
     Str(String),
     Null,
 }
 
-type Header = HashMap<String, HeaderValue>;
+pub(super) type Header = HashMap<String, HeaderValue>;
 
 /// The integer type the physical values have. FITS stores unsigned and
 /// signed-byte data as the opposite signedness with `BZERO` offsetting it by
@@ -53,7 +53,7 @@ fn integer_numeric_type(bits: u32, scale: f64, zero: f64) -> &'static str {
 /// exactly, including its quirks: a missing key (JS `undefined`) yields
 /// `NaN` -> `fallback`; a `null` card value coerces to `0` (`Number(null) === 0`,
 /// which IS finite); a `true`/`false` card value coerces to `1`/`0`.
-fn finite_number(v: Option<&HeaderValue>, fallback: f64) -> f64 {
+pub(super) fn finite_number(v: Option<&HeaderValue>, fallback: f64) -> f64 {
     match v {
         None => fallback,
         Some(HeaderValue::Num(n)) => {
@@ -492,41 +492,70 @@ fn attribute_groups(listings: Vec<(&str, &[JsonValue])>) -> JsonValue {
     )
 }
 
+/// A linear world axis: the value at the 1-based position `reference`, and
+/// the step from one position to the next.
+#[derive(Clone, Copy)]
+pub(super) struct LinearAxis {
+    start: f64,
+    reference: f64,
+    step: f64,
+}
+
+impl LinearAxis {
+    /// The value at a 0-based index.
+    pub(super) fn at(self, index: f64) -> f64 {
+        self.start + (index + 1.0 - self.reference) * self.step
+    }
+
+    /// The values along `axis`, if the header gives them and they are linear.
+    pub(super) fn of(header: &Header, axes: usize, axis: usize) -> Option<Self> {
+        let n = axis + 1;
+        let number = |key: String| {
+            let value = finite_number(header.get(&key), f64::NAN);
+            value.is_finite().then_some(value)
+        };
+        let kind = header_str(header, &format!("CTYPE{n}"))
+            .unwrap_or_default()
+            .to_uppercase();
+        // `WAVE-LOG`, `FREQ-TAB`, `VOPT-F2W`: not a linear axis.
+        let code = kind
+            .split_once('-')
+            .map_or("", |(_, code)| code)
+            .trim_matches('-');
+        let bytes = code.as_bytes();
+        if matches!(code, "LOG" | "TAB" | "GRI" | "GRA") || (bytes.len() == 3 && bytes[1] == b'2') {
+            return None;
+        }
+        // An axis mixed with another one has no value of its own.
+        for other in (1..=axes).filter(|&other| other != n) {
+            for key in [format!("CD{n}_{other}"), format!("PC{n}_{other}")] {
+                if number(key).is_some_and(|value| value != 0.0) {
+                    return None;
+                }
+            }
+        }
+        let step = number(format!("CD{n}_{n}")).or_else(|| {
+            Some(number(format!("CDELT{n}"))? * number(format!("PC{n}_{n}")).unwrap_or(1.0))
+        })?;
+        Some(Self {
+            start: number(format!("CRVAL{n}"))?,
+            reference: number(format!("CRPIX{n}")).unwrap_or(0.0),
+            step,
+        })
+    }
+}
+
 /// The world coordinate of plane `index` along a linear `axis`, such as
 /// `1420.40 MHz`, or the name of a Stokes parameter.
 #[allow(clippy::cast_precision_loss)]
 fn axis_value(header: &Header, axes: &[f64], axis: usize, index: usize) -> Option<String> {
     let n = axis + 1;
-    let number = |key: String| {
-        let value = finite_number(header.get(&key), f64::NAN);
-        value.is_finite().then_some(value)
-    };
     let kind = header_str(header, &format!("CTYPE{n}"))
         .unwrap_or_default()
         .to_uppercase();
-    // `WAVE-LOG`, `FREQ-TAB`, `VOPT-F2W`: not a linear axis.
-    let code = kind
-        .split_once('-')
-        .map_or("", |(_, code)| code)
-        .trim_matches('-');
-    let bytes = code.as_bytes();
-    if matches!(code, "LOG" | "TAB" | "GRI" | "GRA") || (bytes.len() == 3 && bytes[1] == b'2') {
-        return None;
-    }
-    // An axis mixed with another one has no value of its own.
-    for other in (1..=axes.len()).filter(|&other| other != n) {
-        for key in [format!("CD{n}_{other}"), format!("PC{n}_{other}")] {
-            if number(key).is_some_and(|value| value != 0.0) {
-                return None;
-            }
-        }
-    }
-    let step = number(format!("CD{n}_{n}")).or_else(|| {
-        Some(number(format!("CDELT{n}"))? * number(format!("PC{n}_{n}")).unwrap_or(1.0))
-    })?;
-    let start = number(format!("CRVAL{n}"))?;
-    let reference = number(format!("CRPIX{n}")).unwrap_or(0.0);
-    let at = |index: f64| start + (index + 1.0 - reference) * step;
+    let linear = LinearAxis::of(header, axes.len(), axis)?;
+    let LinearAxis { start, step, .. } = linear;
+    let at = |index: f64| linear.at(index);
     let value = at(index as f64);
     if kind == "STOKES" {
         let names = [
@@ -607,25 +636,23 @@ impl PictureHdu {
         } else if let Some(version) = header_usize(&self.header, "EXTVER") {
             name = format!("{name} {version}");
         }
-        let long: Vec<f64> = self
-            .geometry
-            .axes
-            .iter()
-            .copied()
-            .filter(|&s| s > 1.0)
-            .collect();
-        let size = if long.len() < 2 {
-            &self.geometry.axes
-        } else {
-            &long
-        };
-        let size: Vec<String> = size.iter().map(|s| format!("{s:.0}")).collect();
-        let scale = finite_number(self.header.get("BSCALE"), 1.0);
-        let zero = finite_number(self.header.get("BZERO"), 0.0);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let kind = numeric_type(self.bitpix, scale, zero);
-        format!("{}: {name} ({} {kind})", self.index, size.join(" × "))
+        let size = size_text(&self.header, &self.geometry, self.bitpix);
+        format!("{}: {name} ({size})", self.index)
     }
+}
+
+/// `2048 × 2048 float32`
+fn size_text(header: &Header, geometry: &Geometry, bitpix: f64) -> String {
+    let long: Vec<f64> = geometry.axes.iter().copied().filter(|&s| s > 1.0).collect();
+    let size = if long.len() < 2 {
+        &geometry.axes
+    } else {
+        &long
+    };
+    let size: Vec<String> = size.iter().map(|s| format!("{s:.0}")).collect();
+    let scale = finite_number(header.get("BSCALE"), 1.0);
+    let zero = finite_number(header.get("BZERO"), 0.0);
+    format!("{} {}", size.join(" × "), numeric_type(bitpix, scale, zero))
 }
 
 /// The type of an image's physical values.
@@ -657,12 +684,101 @@ fn header_axes(header: &Header, prefix: &str) -> Vec<f64> {
         .collect()
 }
 
+/// One header-data unit, as its header describes it.
+pub(super) struct Hdu {
+    pub(super) header: Header,
+    /// Its cards as `[keyword, text]`, in file order.
+    pub(super) listing: Vec<JsonValue>,
+    pub(super) data_offset: u64,
+    pub(super) data_bytes: f64,
+    /// `XTENSION`; empty for the primary HDU.
+    pub(super) extension: String,
+    pub(super) bitpix: f64,
+    pub(super) axes: Vec<f64>,
+}
+
+/// The HDU at `offset`, the `index`-th of the file.
+pub(super) fn read_hdu(file: &SparseFile<'_>, offset: u64, index: u32) -> Result<Hdu, DecodeError> {
+    let (cards, data_offset) = read_header(file, offset)?;
+    let listing: Vec<JsonValue> = cards.iter().take(LISTED_CARDS).map(Card::listed).collect();
+    let header: Header = cards
+        .into_iter()
+        .map(|card| (card.key, card.value))
+        .collect();
+    let bitpix = finite_number(header.get("BITPIX"), 0.0);
+    let axes = header_axes(&header, "");
+    // Extensions append PCOUNT bytes (a binary table's heap, where tile
+    // compressed images keep their tiles) to each of GCOUNT groups. So
+    // do random groups, a primary HDU whose first axis is 0.
+    let pcount = finite_number(header.get("PCOUNT"), 0.0).max(0.0);
+    let gcount = finite_number(header.get("GCOUNT"), 1.0).max(0.0);
+    let groups = index == 0 && axes.first() == Some(&0.0) && truthy(header.get("GROUPS"));
+    let elements: f64 = if axes.is_empty() {
+        0.0
+    } else {
+        axes[usize::from(groups)..].iter().product()
+    };
+    let data_bytes = if index == 0 && !groups {
+        elements * bitpix.abs() / 8.0
+    } else {
+        bitpix.abs() / 8.0 * gcount * (pcount + elements)
+    };
+    Ok(Hdu {
+        extension: xtension_upper(&header),
+        header,
+        listing,
+        data_offset,
+        data_bytes,
+        bitpix,
+        axes,
+    })
+}
+
+impl Hdu {
+    /// Where the next HDU starts.
+    #[allow(clippy::cast_precision_loss)]
+    pub(super) fn end(&self) -> f64 {
+        self.data_offset as f64 + ceil_2880_f64(self.data_bytes)
+    }
+
+    pub(super) fn is_image(&self, index: u32) -> bool {
+        index == 0 || self.extension == "IMAGE"
+    }
+
+    /// The size and type of the picture this HDU holds, if it holds one.
+    #[cfg(feature = "contents")]
+    pub(super) fn picture_size(&self, index: u32) -> Option<String> {
+        let (bitpix, geometry, _) = self.picture(index).ok()??;
+        Some(size_text(&self.header, &geometry, bitpix))
+    }
+
+    /// The BITPIX and geometry of the picture this HDU holds and whether it
+    /// is tile-compressed, if there is one; or the name of a tile compression
+    /// nothing here knows.
+    fn picture(&self, index: u32) -> Result<Option<(f64, Geometry, bool)>, String> {
+        let header = &self.header;
+        if self.extension == "BINTABLE" && truthy(header.get("ZIMAGE")) {
+            let compression = header_str(header, "ZCMPTYPE").unwrap_or_default();
+            if !super::fits_tiles::is_known_compression(&compression) {
+                return Err(compression);
+            }
+            let bitpix = finite_number(header.get("ZBITPIX"), 0.0);
+            return Ok(Geometry::of(header_axes(header, "Z")).map(|g| (bitpix, g, true)));
+        }
+        if !self.is_image(index) || !SUPPORTED_BITPIX.contains(&self.bitpix) {
+            return Ok(None);
+        }
+        Ok(Geometry::of(self.axes.clone()).map(|g| (self.bitpix, g, false)))
+    }
+}
+
+/// Reading a partially read file header by header takes one request per HDU.
+/// Beyond this many the rest of a long file is not listed.
+pub(super) const LISTED_REQUESTS: usize = 128;
+
 /// Every HDU of the file that holds a picture, in file order.
 #[allow(clippy::too_many_lines)]
 fn picture_hdus(file: &SparseFile<'_>) -> Result<(Vec<PictureHdu>, Vec<JsonValue>), DecodeError> {
-    // Reading a partially read file header by header takes one request per
-    // HDU. Beyond this many the rest of a long file is not listed.
-    const LISTED_REQUESTS: usize = 128;
     let mut pictures: Vec<PictureHdu> = Vec::new();
     // Collected only to explain a rejection. "No image HDU" leaves the user
     // guessing whether the file is corrupt, unsupported, or simply not an
@@ -676,8 +792,8 @@ fn picture_hdus(file: &SparseFile<'_>) -> Result<(Vec<PictureHdu>, Vec<JsonValue
     let mut offset: u64 = 0;
     let mut index: u32 = 0;
     while offset + 80 <= file.size() {
-        let (cards, data_offset) = match read_header(file, offset) {
-            Ok(header) => header,
+        let hdu = match read_hdu(file, offset, index) {
+            Ok(hdu) => hdu,
             Err(error) if pictures.is_empty() => return Err(error),
             Err(error) if is_need_range(&error) && file.piece_count() < LISTED_REQUESTS => {
                 return Err(error)
@@ -685,37 +801,12 @@ fn picture_hdus(file: &SparseFile<'_>) -> Result<(Vec<PictureHdu>, Vec<JsonValue
             // Bytes after the last HDU, or a cut-off file: show what is there.
             Err(_) => break,
         };
-        let listing: Vec<JsonValue> = cards.iter().take(LISTED_CARDS).map(Card::listed).collect();
-        let header: Header = cards
-            .into_iter()
-            .map(|card| (card.key, card.value))
-            .collect();
-        let extension = xtension_upper(&header);
-        let bitpix = finite_number(header.get("BITPIX"), 0.0);
-        let axes = header_axes(&header, "");
-        // Extensions append PCOUNT bytes (a binary table's heap, where tile
-        // compressed images keep their tiles) to each of GCOUNT groups. So
-        // do random groups, a primary HDU whose first axis is 0.
-        let pcount = finite_number(header.get("PCOUNT"), 0.0).max(0.0);
-        let gcount = finite_number(header.get("GCOUNT"), 1.0).max(0.0);
-        let groups = index == 0 && axes.first() == Some(&0.0) && truthy(header.get("GROUPS"));
-        let elements: f64 = if axes.is_empty() {
-            0.0
-        } else {
-            axes[usize::from(groups)..].iter().product()
-        };
-        let data_bytes = if index == 0 && !groups {
-            elements * bitpix.abs() / 8.0
-        } else {
-            bitpix.abs() / 8.0 * gcount * (pcount + elements)
-        };
-
-        let is_image = index == 0 || extension == "IMAGE";
-        let tiled = extension == "BINTABLE" && truthy(header.get("ZIMAGE"));
-        let bitpix_supported = SUPPORTED_BITPIX.contains(&bitpix);
+        let is_image = hdu.is_image(index);
+        let bitpix_supported = SUPPORTED_BITPIX.contains(&hdu.bitpix);
+        let (axes, bitpix) = (&hdu.axes, hdu.bitpix);
         kinds.push({
-            let kind = if !extension.is_empty() {
-                extension.clone()
+            let kind = if !hdu.extension.is_empty() {
+                hdu.extension.clone()
             } else if index == 0 {
                 "primary".to_string()
             } else {
@@ -732,21 +823,18 @@ fn picture_hdus(file: &SparseFile<'_>) -> Result<(Vec<PictureHdu>, Vec<JsonValue
             }
         });
         one_dimensional |= is_image && axes.len() == 1 && axes[0] > 0.0;
-        let (bitpix, geometry) = if tiled {
-            let compression = header_str(&header, "ZCMPTYPE").unwrap_or_default();
-            if super::fits_tiles::is_known_compression(&compression) {
-                let bitpix = finite_number(header.get("ZBITPIX"), 0.0);
-                (bitpix, Geometry::of(header_axes(&header, "Z")))
-            } else {
-                unknown_compression.get_or_insert(compression);
-                (bitpix, None)
-            }
-        } else if is_image && bitpix_supported {
-            (bitpix, Geometry::of(axes))
-        } else {
-            (bitpix, None)
-        };
-        if let Some(geometry) = geometry {
+        let next = hdu.end();
+        let geometry = hdu.picture(index).unwrap_or_else(|compression| {
+            unknown_compression.get_or_insert(compression);
+            None
+        });
+        let Hdu {
+            header,
+            listing,
+            data_offset,
+            ..
+        } = hdu;
+        if let Some((bitpix, geometry, tiled)) = geometry {
             pictures.push(PictureHdu {
                 index,
                 header,
@@ -760,7 +848,6 @@ fn picture_hdus(file: &SparseFile<'_>) -> Result<(Vec<PictureHdu>, Vec<JsonValue
             primary = listing;
         }
 
-        let next = data_offset as f64 + ceil_2880_f64(data_bytes);
         if !next.is_finite() || next > file.size() as f64 {
             break;
         }
@@ -1273,7 +1360,7 @@ fn cut_short(present: f64, height: f64) -> String {
     )
 }
 
-fn header_str(header: &Header, key: &str) -> Option<String> {
+pub(super) fn header_str(header: &Header, key: &str) -> Option<String> {
     match header.get(key) {
         Some(HeaderValue::Str(s)) => Some(s.trim().to_string()),
         _ => None,
@@ -1291,7 +1378,7 @@ fn header_usize(header: &Header, key: &str) -> Option<usize> {
     }
 }
 
-fn header_num(header: &Header, key: &str) -> Option<f64> {
+pub(super) fn header_num(header: &Header, key: &str) -> Option<f64> {
     match header.get(key) {
         Some(value @ (HeaderValue::Num(_) | HeaderValue::Str(_))) => {
             Some(finite_number(Some(value), f64::NAN)).filter(|n| n.is_finite())

@@ -1,6 +1,86 @@
 /* @ts-self-types="./tiff_wasm.d.ts" */
 
 /**
+ * What a file holds besides its picture (`formats/contents.rs`): the list,
+ * a text, rows of a table, a column or an embedded file.
+ *
+ * Present only in the codec module, whose HDF5 reader it needs: opening a
+ * picture asks for none of this.
+ */
+export class ContentsAnswer {
+    static __wrap(ptr) {
+        const obj = Object.create(ContentsAnswer.prototype);
+        obj.__wbg_ptr = ptr;
+        Object.defineProperty(obj, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+
+        ContentsAnswerFinalization.register(obj, { ptr, instance: __wbg_instance_id }, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        ContentsAnswerFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_contentsanswer_free(ptr, 0);
+
+    }
+    /**
+     * @returns {string}
+     */
+    get json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.contentsanswer_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            __wbg_call_guard();
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {Uint8Array}
+     */
+    take_bytes() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.contentsanswer_take_bytes(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @returns {Float64Array}
+     */
+    take_numbers() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.contentsanswer_take_numbers(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+}
+if (Symbol.dispose) ContentsAnswer.prototype[Symbol.dispose] = ContentsAnswer.prototype.free;
+
+/**
  * One subblock of a CZI plane; see `scientific_image_decoders::CziTile`.
  */
 export class CziTile {
@@ -9583,6 +9663,43 @@ export function psd_composite_plan(data) {
 }
 
 /**
+ * See `core::read_contents_ranged`.
+ * @param {Uint8Array | number[]} blob
+ * @param {Float64Array | number[]} offsets
+ * @param {Uint32Array | number[]} lengths
+ * @param {number} file_size
+ * @param {string} request_json
+ * @returns {ContentsAnswer}
+ */
+export function read_contents_ranged(blob, offsets, lengths, file_size, request_json) {
+    const val5 = +file_size;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.read_contents_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ContentsAnswer.__wrap(ret[0]);
+}
+
+/**
  * @param {Uint8Array | number[]} header
  * @returns {string}
  */
@@ -10317,6 +10434,11 @@ function __wbg_call_guard() {
 
 
 let __wbg_instance_id = 0;
+const ContentsAnswerFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_contentsanswer_free(ptr, 1);
+});
 const CziTileFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(({ ptr, instance }) => {

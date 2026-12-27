@@ -469,9 +469,9 @@ fn unwrap_root<'a>(tree: &'a Lv, name: &str) -> &'a Lv {
 /// own header, and the two disagree in files written by an interrupted
 /// acquisition; the map's `length` is only used as a hint for how many bytes
 /// to request at once from a partially read file.
-struct Chunk {
-    offset: u64,
-    length: u64,
+pub(super) struct Chunk {
+    pub(super) offset: u64,
+    pub(super) length: u64,
 }
 
 /// Slack added to a chunk-map length when requesting a whole chunk, so the
@@ -1210,11 +1210,11 @@ pub(crate) fn decode_nd2_impl(
 /// Decode from a file of which only some ranges are present. Every byte is
 /// read through `file` by absolute offset; a read of bytes not present yet
 /// fails with a `[need-range:OFFSET:LENGTH]` error (see [`SparseFile`]), and
-/// the caller supplies that range and calls again.
-pub(crate) fn decode_nd2_sparse(
-    file: &SparseFile<'_>,
-    options_json: &str,
-) -> Result<ScientificParsed, DecodeError> {
+pub(super) type Chunks = HashMap<String, Chunk>;
+
+/// Where the parts of the file are, and whether that had to be worked out
+/// from the parts because the file's end is missing.
+pub(super) fn read_chunk_map(file: &SparseFile<'_>) -> Result<(Chunks, bool), DecodeError> {
     let size = file.size();
     if size < 64 {
         return Err(DecodeError::new("ND2 file is truncated"));
@@ -1256,6 +1256,60 @@ pub(crate) fn decode_nd2_sparse(
         let map_want = usize::try_from(size.saturating_sub(map_position)).unwrap_or(0);
         parse_chunk_map(chunk_payload(file, map_position, map_want)?)
     };
+    Ok((chunks, recovered))
+}
+
+/// The payload of `chunk`, for the list of the file's contents.
+#[cfg(feature = "contents")]
+pub(super) fn chunk_bytes<'a>(
+    file: &SparseFile<'a>,
+    chunk: &Chunk,
+) -> Result<&'a [u8], DecodeError> {
+    chunk_payload(file, chunk.offset, chunk_want(chunk))
+}
+
+/// Whether a payload is a metadata document: XML, or Nikon's own binary form
+/// with at least one named field.
+#[cfg(feature = "contents")]
+pub(super) fn is_document(payload: &[u8]) -> bool {
+    let start = payload.iter().position(|b| !b.is_ascii_whitespace());
+    start.is_some_and(|at| payload[at] == b'<')
+        || matches!(parse_lv_root(payload), Lv::Map(fields)
+            if fields.iter().any(|(name, _)| !name.is_empty()))
+}
+
+/// A metadata document as text: XML as it is, Nikon's binary form as JSON.
+#[cfg(feature = "contents")]
+pub(super) fn document_text(payload: &[u8]) -> String {
+    #[allow(clippy::cast_precision_loss)] // shown, not computed with
+    fn json(value: &Lv) -> JsonValue {
+        match value {
+            Lv::Bool(value) => JsonValue::Bool(*value),
+            Lv::Int(value) => JsonValue::Num(*value as f64),
+            Lv::Float(value) => JsonValue::Num(*value),
+            Lv::Str(value) => JsonValue::Str(value.clone()),
+            Lv::Bytes(value) => JsonValue::Str(format!("{} bytes", value.len())),
+            Lv::Map(fields) => JsonValue::Obj(
+                fields
+                    .iter()
+                    .map(|(name, value)| (name.clone(), json(value)))
+                    .collect(),
+            ),
+        }
+    }
+    let text = String::from_utf8_lossy(payload);
+    if text.trim_start().starts_with('<') {
+        return text.trim_end_matches('\0').to_string();
+    }
+    to_json_string(&json(&parse_lv_root(payload)))
+}
+
+/// the caller supplies that range and calls again.
+pub(crate) fn decode_nd2_sparse(
+    file: &SparseFile<'_>,
+    options_json: &str,
+) -> Result<ScientificParsed, DecodeError> {
+    let (chunks, recovered) = read_chunk_map(file)?;
     if chunks.is_empty() {
         return Err(DecodeError::new("ND2 chunk map is empty"));
     }

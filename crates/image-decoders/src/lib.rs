@@ -2620,6 +2620,36 @@ pub fn decode_netcdf_owned(data: Vec<u8>, options_json: &str) -> Result<DecodedA
     Ok(decode_netcdf_impl(data.into(), options_json)?.into())
 }
 
+/// `(file offset, start in blob, length)` of each piece.
+#[cfg(feature = "netcdf")]
+type OwnedPieces = Vec<(u64, usize, usize)>;
+
+/// The pieces of a partially read file for a reader that keeps `blob`, and
+/// the size of the file.
+#[cfg(feature = "netcdf")]
+fn owned_pieces(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+) -> Result<(OwnedPieces, u64), DecodeError> {
+    let size = sparse_pieces_wide(blob, offsets, lengths, file_size)?.size();
+    let mut at = 0usize;
+    let pieces: OwnedPieces = offsets
+        .iter()
+        .zip(lengths)
+        .map(|(&offset, &length)| {
+            let start = at;
+            at += length as usize;
+            // Checked by `sparse_pieces_wide`: a file offset below 2^53.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let offset = offset as u64;
+            (offset, start, length as usize)
+        })
+        .collect();
+    Ok((pieces, size))
+}
+
 /// [`decode_netcdf_fast`] on a partially read file (see `sparse_pieces_wide`).
 /// Bytes that are missing are asked for as `[need-range:OFFSET:LENGTH]`, once
 /// for each range; the page reads them all and retries. `blob` is owned
@@ -2632,23 +2662,31 @@ pub fn decode_netcdf_ranged(
     file_size: f64,
     options_json: &str,
 ) -> Result<DecodedArray, DecodeError> {
-    let file = sparse_pieces_wide(&blob, offsets, lengths, file_size)?;
-    let size = file.size();
-    drop(file);
-    let mut at = 0usize;
-    let pieces = offsets
-        .iter()
-        .zip(lengths)
-        .map(|(&offset, &length)| {
-            let start = at;
-            at += length as usize;
-            // Checked by `sparse_pieces_wide`: a file offset below 2^53.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let offset = offset as u64;
-            (offset, start, length as usize)
-        })
-        .collect();
+    let (pieces, size) = owned_pieces(&blob, offsets, lengths, file_size)?;
     Ok(formats::netcdf::decode_netcdf_sparse(blob, pieces, size, options_json)?.into())
+}
+
+#[cfg(feature = "contents")]
+pub use formats::contents::ContentsAnswer;
+
+/// What a file holds besides its picture, from the parts of it that were read
+/// (see `sparse_pieces_wide`): the list, a text, rows of a table or a column.
+/// `request_json` says which; see `formats/contents.rs`.
+///
+/// # Errors
+///
+/// As [`decode_netcdf_ranged`] for missing bytes, and when the file is of a
+/// kind nothing here lists or holds nothing by the requested name.
+#[cfg(feature = "contents")]
+pub fn read_contents_ranged(
+    blob: Vec<u8>,
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    request_json: &str,
+) -> Result<ContentsAnswer, DecodeError> {
+    let (pieces, size) = owned_pieces(&blob, offsets, lengths, file_size)?;
+    formats::contents::read_contents(blob, pieces, size, request_json)
 }
 
 /// Decode one native (uncompressed) DICOM frame. `frame_index` selects a
