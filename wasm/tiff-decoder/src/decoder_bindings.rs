@@ -1812,6 +1812,13 @@ pub fn decode_fits_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
         .map_err(js_error)
 }
 
+/// The file inside a gzip stream of one or more members.
+#[wasm_bindgen]
+pub fn gunzip(data: &[u8]) -> Result<Vec<u8>, JsValue> {
+    prepare();
+    core::gunzip(data).map_err(js_error)
+}
+
 /// A FITS cube's plane: `{"indices":{"Axis 3":k,...}}`.
 #[wasm_bindgen]
 pub fn decode_fits_plane(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {

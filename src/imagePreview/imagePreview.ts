@@ -23,7 +23,7 @@ import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfFrame
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
 import { isNpyStack, NPZ_END_BYTES, NPZ_RANGE_MIN_BYTES, npzOpensInRanges } from '../../media/modules/npy-header';
 import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, readsInRanges } from '../../media/modules/ranged-datasets';
-import { processorModulesFor, resolveFormat, type DecoderKind } from '../../media/modules/format-registry';
+import { opensUnwrapped, processorModulesFor, resolveFormat, unwrappedPath, type DecoderKind } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
 import { canPushSource, readLocalEnd, readLocalPrefix, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
 import { decodeWithSystem, hasSystemImageDecoder } from './system-image-decoder';
@@ -1310,9 +1310,11 @@ export class ImagePreview extends MediaPreview {
 		const formatHint = this._manager.getResourceFormatHint(this.resource);
 		const kind = resolveFormat(this.resource.path, formatHint)?.kind;
 		// A hint names the content, which decides over the name throughout the startup.
-		const lower = formatHint ? `.${formatHint.toLowerCase()}` : this.resource.path.toLowerCase();
+		const lower = formatHint ? `.${formatHint.toLowerCase()}` : unwrappedPath(this.resource.path).toLowerCase();
+		// The page unpacks these before a decoder sees them, so none may start on the compressed bytes.
+		const packed = opensUnwrapped(this.resource.path);
 		const isTiff = kind === 'tiff';
-		const remoteTiffUrl = isTiff && /^(?:https?)$/.test(this.resource.scheme)
+		const remoteTiffUrl = isTiff && !packed && /^(?:https?)$/.test(this.resource.scheme)
 			? this.resource.toString()
 			: undefined;
 		const isPfm = kind === 'pfm';
@@ -1444,7 +1446,8 @@ export class ImagePreview extends MediaPreview {
 		const warmDecoderUri = isLayeredDocument ? layeredDecodeWorkerUri : warmFastRawDecoder ? fastRawWorkerUri : warmGeneralDecoder ? decodeWorkerUri : null;
 		const warmDecoderBundleName = !warmDecoderUri ? null : isLayeredDocument ? 'layeredDecodeWorker.bundle.js'
 			: warmFastRawDecoder ? 'fastRawWorker.bundle.js' : 'decodeWorker.bundle.js';
-		const speculativeDecodeFormat = isTiff ? 'tiff'
+		const speculativeDecodeFormat = packed ? null
+			: isTiff ? 'tiff'
 			: lower.endsWith('.tga') ? 'tga'
 			: isNetpbm ? 'ppm'
 			: isPfm ? 'pfm'
@@ -1463,7 +1466,7 @@ export class ImagePreview extends MediaPreview {
 		if (warmSourceRead && (isTiff || pushable)) {
 			try {
 				const { size } = await vscode.workspace.fs.stat(this.resource);
-				streamSourceBytes = isTiff && size >= STREAMED_TIFF_MIN_BYTES ? size : 0;
+				streamSourceBytes = isTiff && !packed && size >= STREAMED_TIFF_MIN_BYTES ? size : 0;
 				if (pushable && !isTiff && await this.opensInRanges(this.resource, size)) {
 					extendedSettings.rangedNpy = true;
 					warmSourceRead = false;
@@ -1895,7 +1898,7 @@ export class ImagePreview extends MediaPreview {
 
 	<link rel="stylesheet" href="${escapeAttribute(componentCssUri.toString())}" nonce="${nonce}">
 
-	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob: ${cspSource}; script-src 'nonce-${nonce}' ${cspSource} 'wasm-unsafe-eval' 'unsafe-eval'; worker-src blob:;style-src ${cspSource} 'nonce-${nonce}'; connect-src ${cspSource} https: http:;">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob: ${cspSource}; script-src 'nonce-${nonce}' ${cspSource} 'wasm-unsafe-eval' 'unsafe-eval'; worker-src blob:;style-src ${cspSource} 'nonce-${nonce}'; connect-src ${cspSource} blob: https: http:;">
 	<meta id="image-preview-settings" data-settings="${escapeAttribute(JSON.stringify(extendedSettings))}" data-resource="${escapeAttribute(uri.toString())}" data-folder="${escapeAttribute(folderUri.toString())}" data-version="${escapeAttribute(version)}">
 	${modulePreloads}
 </head>
