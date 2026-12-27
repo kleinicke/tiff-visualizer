@@ -79,11 +79,12 @@ fn read_frames(data: &[u8], sequences: &FrameSequences, little: bool, count: usi
         .take(count)
         .map(|item| {
             let groups = ItemFields::read(data, item, little);
-            let mut frame = Frame::default();
-            // A segment number, or one shared by a file of a single segment.
-            frame.segment = groups
-                .first_item(0x0062_000a)
-                .and_then(|item| item.uint16(0x0062_000b));
+            let mut frame = Frame {
+                segment: groups
+                    .first_item(0x0062_000a)
+                    .and_then(|item| item.uint16(0x0062_000b)),
+                ..Frame::default()
+            };
             if let Some(content) = groups.first_item(0x0020_9111) {
                 frame.stack = content.text(0x0020_9056);
                 frame.repeats[0] = content.uint32(0x0020_9128).map(f64::from);
