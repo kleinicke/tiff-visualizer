@@ -177,9 +177,12 @@ scene-referred float JPEG XR keeps its range and normalizes like an EXR rather
 than being flattened to 8-bit. Alpha stored as a separate plane in the
 container is decoded with the colour samples.
 
-JPEG XR's packed pixel formats — 5:6:5, 10:10:10, RGBE, the fixed-point layouts
-— are reported by name rather than guessed at; reading one as if it were plain
-samples would produce a plausible-looking wrong picture.
+The packed and fixed-point pixel formats are expanded to plain samples: 5:5:5
+and 5:6:5 to 8 bits, 10:10:10 to 0..1023, RGBE and the 16- and 32-bit fixed-point
+layouts to float, and black-and-white scans to 0 and 1. CMYK is shown as RGB,
+and files with up to eight measured channels keep them all. Alpha may be a
+separate plane or part of the image. A file that ends early shows the rows it
+holds and says how many; the packed YUV layouts are refused by name.
 
 ### GeoTIFF
 
@@ -287,15 +290,17 @@ exposure, click the range in the status bar and choose **Gamma/Brightness Mode**
 
 ### NIfTI-1 and NIfTI-2
 
-Open single-file scalar `.nii` and gzip-compressed `.nii.gz` images with 2D,
-3D, or 4D data. The Z and T controls select slices and time points. Integer
+Open single-file scalar `.nii` and gzip-compressed `.nii.gz` images with 1D to
+4D data, also files compressed with `bgzip` or holding several gzip members. The Z and T controls select slices and time points. Integer
 and floating-point voxel types are supported in either byte order; intensity
 slope and intercept are applied to the displayed and inspected samples.
 The worker retains the volume and decodes only the selected plane. Compressed
-volumes are inflated once, with a 1 GiB decompressed-size limit.
+volumes are inflated once, with a 1 GiB decompressed-size limit; an uncompressed
+`.nii` has none, since its slices are read from the file one at a time.
 
-Voxel spacing, spatial units, and the sform or qform transform are retained as
-metadata. Slices are shown in stored voxel order: the viewer does not reorient
+The Metadata panel lists the volume's shape, voxel size, the directions its axes
+point to (such as LAS), the transform, time step, intensity scaling, intent and
+description. Slices are shown in stored voxel order: the viewer does not reorient
 or resample them. Measurements use the spatial units and voxel spacing when the
 displayed axes are orthogonal; unknown units or sheared axes remain uncalibrated.
 Wide integers, float64 and scaled samples are drawn from a float32 carrier,
@@ -304,8 +309,13 @@ float64, as nibabel's `get_fdata` does). RGB24 and RGBA32 voxels
 open as colour images and are never intensity-scaled. Dimensions beyond time
 (vector and tensor components, such as displacement fields) get their own U, V
 and W sliders. As in nibabel, the datatype decides the voxel layout when
-`bitpix` disagrees, and a non-finite slope leaves samples unscaled. Paired
-`.hdr` / `.img` files and complex voxels are not supported.
+`bitpix` disagrees, and a non-finite slope leaves samples unscaled. Complex
+voxels get the same **Component** dropdown as complex NumPy arrays. Paired
+`.hdr` / `.img` files are not supported.
+
+CIFTI-2 files (`.dconn.nii`, `.pscalar.nii`, `.dtseries.nii` and so on) open as
+their matrix, one stored row per image row. Dense ones have more rows than a
+canvas holds and open on an overview that loads the stored values as you zoom.
 
 ### NPY / NPZ
 
@@ -314,11 +324,13 @@ Scientific Image Visualizer. NPZ supports stored and Deflate-compressed members
 (including `numpy.savez_compressed`), ZIP64 sizes and data descriptors.
 
 The shared dataset controls provide an **Array** dropdown for archive members,
-**Layout** choices where channel interpretation is ambiguous, and sliders for
-extra dimensions. Defaults interpret `(H, W)` as grayscale, `(N, H, W)` as a
+**Layout** choices where channel interpretation is ambiguous, a **Field** dropdown
+for structured arrays, and sliders for extra dimensions. Defaults interpret `(H, W)` as grayscale, `(N, H, W)` as a
 stack, and `(N, H, W, 3/4)` as an RGB/RGBA batch. A trailing dimension of 1, 3 or
 4 defaults to channels; choose **Grayscale / stack** if it represents a spatial
-dimension instead. Choose **Channels first** for `(C, H, W)` or `(N, C, H, W)`.
+dimension instead. Choose **Channels first** for `(C, H, W)` or `(N, C, H, W)`, and
+**Channels last, one at a time** for any other number of trailing channels, such
+as `(H, W, 2)` flow fields or feature maps: a slider steps through them.
 Axis numbers refer to the original NumPy shape and slice indices start at zero.
 
 C-order and Fortran-order arrays, little/big-endian samples, and NPY versions
@@ -326,9 +338,13 @@ C-order and Fortran-order arrays, little/big-endian samples, and NPY versions
 `i1 i2 i4 i8`, booleans, and complex `c8 c16`. A complex array adds a
 **Component** dropdown to show its magnitude, real part, imaginary part or phase
 (in radians). Scalars and vectors are displayed as a single pixel
-or row. Unsupported object/string/structured arrays are skipped during image
-selection; their names and reasons remain in array metadata. Pickle is never
-executed. Image-sized members are preferred over small calibration matrices.
+or row. `datetime64` and `timedelta64` arrays show the count of their unit, with
+NaT as NaN. A structured array shows one numeric field at a time. Unsupported
+object and string arrays are skipped during image selection; the Metadata panel
+lists every member of an archive, with the reason for those not shown. Pickle is
+never executed. A `scipy.sparse.save_npz` archive opens as its matrix; one too
+large to fill in (512 MB, or a side above 32,767) shows how many stored entries
+fall into each block. Image-sized members are preferred over small calibration matrices.
 
 Only the selected plane is converted and scanned for display statistics. The
 worker retains the source and the active inflated NPZ member for slice changes.
@@ -337,14 +353,15 @@ and uint16 planes retain their integer storage; other types use the existing
 float32 display carrier, with full-precision values kept for the readout
 wherever float32 would round them.
 
-A C-order 2D `.npy` matrix too large to open whole (more than 268 megapixels,
+A C-order 1D or 2D `.npy` array too large to open whole (more than 268 megapixels,
 a side above 32,767 pixels, or more than 130 million samples) opens on an
 overview and reads the stored elements for each view from the file as you
 zoom; the sample readout always shows the stored value. This works for files
 of any size, including above 4 GB. For uint8, uint16 and float32 the overview
 is read in one pass over the file, so auto-normalization uses the range of
 every sample. Other dtypes read only the overview's rows and normalize to
-their range. Stacks keep plane navigation and still read one plane at a time.
+their range. Stacks keep plane navigation and read one plane at a time, also
+from files above 4 GB.
 
 See [multi-dimensional datasets](./datasets.md#numpy-npy--npz) for an example.
 

@@ -11,6 +11,8 @@
 - Open Becker & Hickl SDT files from FIFO imaging, with several detector channels in one block, with LZ4 compression, or that begin with a decay curve. Files that are cut short show the part that is there.
 - Open CZI files whose channels, slices or time points do not all exist, whose channels differ in bit depth, or that contain a damaged tile or a damaged directory. What is missing stays empty and is named instead of failing the file.
 - Fix CZI mosaics that drew overlapping tiles in the wrong order or lost the edge of a pyramid level, and channel names taken from the experiment settings instead of the image. Line scans show as an image, and scenes carry their names.
+- Open more JPEG XR files: fixed-point, RGBE, 5:5:5, 5:6:5, 10:10:10, black-and-white, and files with five to eight channels. Fix scrambled pixels in formats with an unused fourth channel (32-bit BGR, 64-bit half, 128-bit float), invisible images whose alpha is stored inside the image, and wrong CMYK colours.
+- Show the rows a cut JPEG XR file holds, and say how many are missing, instead of filling the rest with invented pixels. JPEG XR tiles in TIFF and CZI files are checked in the same way.
 - Take the pixel size of ND2 and LIF files for the scale bar and Measure.
 - Open `.geotiff` files as TIFFs in VS Code, the browser viewer and JetBrains IDEs.
 - Open JPEG XL images and JPEG XL-compressed TIFFs written by libjxl 0.12 or older that strictly conforming decoders reject, such as some lossless float32 depth maps.
@@ -91,6 +93,9 @@
 - Open DICOM folders with JPEG 2000, JPEG-LS, lossless JPEG, JPEG XL, RLE and deflated files, search their subfolders in VS Code too, and reach every volume, diffusion weighting and cardiac phase of a series instead of one image per slice position. Series show their description, and scanning reads only the file headers.
 - Add NIfTI files as layers, such as a segmentation over its scan, which used to fail. Volumes and NumPy stacks in the Layers view follow the slice of the image below them.
 - Show the real values of more DICOM files: enhanced CT, MR and PET used to ignore the rescale of their frames (air read 0 instead of -1000), dose files read raw integers instead of gray, and lookup tables, 64-bit integers, left-aligned samples and 10- to 16-bit YBR colour were read wrongly. The pixel readout adds the unit, such as HU.
+- Open more NIfTI files: compressed with `bgzip`, complex voxels, and CIFTI-2 matrices, which used to show a single pixel. Scaled values match nibabel exactly, compressed volumes open about 30% faster, and the Metadata panel shows voxel size, axis directions, time step, intent and description.
+- Open more NumPy files: structured arrays one field at a time, dates and durations, `scipy.sparse` archives as their matrix, `(H, W, C)` arrays with any number of channels, stacks above 4 GB, and small but very long arrays such as point lists. Compressed archives open about 40% faster and Fortran-order arrays three times faster.
+- List every member of an NPZ archive in the Metadata panel, with the reason when one cannot be shown.
 - Measure in millimetres in enhanced DICOM, ultrasound and scanned film, and leave the padding around a CT out of the automatic range.
 - Open more DICOM files: frames split into fragments without an offset table, the complete frames of a file that ends early, files without a preamble, and deflated, uncompressed-in-items and progressive JPEG frames. Files that hold no image, such as reports or PDFs, say what they are.
 - Leave an OME-TIFF channel out of the composite when the open file does not hold it, instead of drawing another plane under its name.

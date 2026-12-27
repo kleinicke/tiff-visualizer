@@ -69,7 +69,7 @@ function reader(file, withRows) {
 async function main() {
 	const wasm = await import(pathToFileURL(path.join(root, 'media', 'wasm', 'tiff-wasm.js')).href);
 	await wasm.default({ module_or_path: fs.readFileSync(path.join(root, 'media', 'wasm', 'tiff-wasm.wasm')) });
-	const { npyScenePlane, isNpyStack, parseNpyHeader } = await import(moduleUrl('npy-header.js'));
+	const { ciftiScenePlane, npyScenePlane, isNpyStack, parseNpyHeader } = await import(moduleUrl('npy-header.js'));
 	const { npySceneFactors, readNpyRegion, scanNpyPlane } = await import(moduleUrl('npy-scene.js'));
 	const { sampleRawPreview } = await import(moduleUrl('native-tiff.js'));
 	const decode = bytes => {
@@ -205,7 +205,45 @@ async function main() {
 	assert.equal(npyScenePlane(header('<U4', [24000, 24000]), 12 * GB), null, 'text');
 	assert.equal(isNpyStack(header('<f4', [5, 2000, 2000]), 80e6), true, 'stacks still read in ranges');
 	assert.equal(isNpyStack(header('<f4', [8000, 8000]), GB), false, 'ordinary matrices are still read whole');
+	assert.equal(isNpyStack(header('<f4', [9, 24000, 24000]), 20 * GB), true, 'a stack past 4 GB reads one plane at a time');
+	assert.equal(isNpyStack(header('<f4', [100000, 3]), 1.3e6), true, 'a small file too long for a canvas');
+	assert.equal(isNpyStack(header('<f4', [500, 3]), 1.3e6), false, 'a small matrix is read whole');
+	assert.deepEqual((({ width, height }) => [width, height])(npyScenePlane(header('<f4', [100000]), 1.3e6)), [100000, 1], 'a long vector is one row');
 	assert.ok(parseNpyHeader(header('<f4', [3, 4]).buffer), 'test headers are valid');
+
+	// Python literals NumPy accepts; Rust reads the same ones (npy_header.rs).
+	const literal = text => Uint8Array.from([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59, 1, 0, text.length & 0xff, text.length >> 8, ...Buffer.from(text, 'latin1')]).buffer;
+	for (const text of [
+		"{'descr' : '<i2' , 'fortran_order' : False , 'shape' : ( 2L , 3L ) }",
+		'{"shape":[2,3],"fortran_order":False,"descr":"<i2"}',
+	]) {
+		const { dtype, shape } = parseNpyHeader(literal(text));
+		assert.deepEqual([dtype, shape], ['<i2', [2, 3]], text);
+	}
+	assert.equal(parseNpyHeader(literal("{'descr': 'float32', 'fortran_order': False, 'shape': (2, 3), }")).dtype, '=f4');
+	assert.equal(parseNpyHeader(literal("{'descr': [('a', '<f4')], 'fortran_order': False, 'shape': (2, 3), }")), null, 'records open in Rust');
+
+	// CIFTI-2 matrices: dimensions 5 and 6 of a NIfTI-2 header.
+	const cifti = (columns, rows, { slope = 1, little = true, type = 16, first = 1 } = {}) => {
+		const bytes = new Uint8Array(544);
+		const view = new DataView(bytes.buffer);
+		view.setInt32(0, 540, little);
+		bytes.set([0x6e, 0x2b, 0x32, 0], 4);
+		view.setInt16(12, type, little);
+		[6, first, 1, 1, 1, columns, rows, 1].forEach((n, i) => view.setBigInt64(16 + i * 8, BigInt(n), little));
+		view.setBigInt64(168, 640n, little);
+		view.setFloat64(176, slope, little);
+		return bytes;
+	};
+	for (const little of [true, false]) {
+		assert.deepEqual(ciftiScenePlane(cifti(3, 91282, { little }), 5e6),
+			{ dtype: little ? '<f4' : '>f4', itemBytes: 4, width: 3, height: 91282, channels: 1, dataOffset: 640, channelAxis: false });
+	}
+	assert.equal(ciftiScenePlane(cifti(3, 91282), 640 + 3 * 91282 * 4 - 1), null, 'a truncated matrix');
+	assert.equal(ciftiScenePlane(cifti(360, 360), 5e6), null, 'a parcellated matrix opens whole');
+	assert.equal(ciftiScenePlane(cifti(3, 91282, { slope: 2 }), 5e6), null, 'a scaled matrix');
+	assert.equal(ciftiScenePlane(cifti(3, 91282, { type: 32 }), 5e6), null, 'complex values');
+	assert.equal(ciftiScenePlane(cifti(3, 91282, { first: 2 }), 5e7), null, 'an ordinary volume');
 
 	assert.deepEqual(npySceneFactors(24000, 24000), [1, 2, 4, 8, 16]);
 	assert.deepEqual(npySceneFactors(16384, 16384), [1, 2, 4, 8]);

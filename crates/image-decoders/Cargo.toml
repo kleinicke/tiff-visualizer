@@ -96,7 +96,7 @@ tga = []
 psd = []
 pfm = []
 netpbm = []
-npy = ["dep:flate2"]
+npy = ["dep:flate2", "dep:zune-inflate"]
 fits = ["dep:flate2"]
 netcdf = []
 # `jpeg` is not optional here: DICOM's JPEG Baseline transfer syntax is decoded

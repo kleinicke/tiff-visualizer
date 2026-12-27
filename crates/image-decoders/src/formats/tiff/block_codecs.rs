@@ -610,20 +610,33 @@ fn place_lerc_band<T: Copy, const N: usize>(
 #[cfg(feature = "codec-jpegxr")]
 fn decode_jpegxr_block(block: &[u8], layout: &BlockLayout) -> Result<Vec<u8>, DecodeError> {
     let decoded = crate::formats::jpegxr::decode_jpegxr_pixels(block, CTX)?;
-    let bytes = (decoded.bits_per_sample as usize).div_ceil(8);
+    let bytes = sample_bytes(layout.bits_per_sample);
+    let format = decoded.format.sample_format();
+    let float = format == jpegxr::SampleFormat::FloatingPoint;
+    if decoded.bits_per_sample as usize != bytes * 8 || float != (layout.sample_format == 3) {
+        return Err(DecodeError::new(format!(
+            "{CTX}: the JPEG XR data has {}-bit {format:?} samples, which the tags do not declare",
+            decoded.bits_per_sample
+        )));
+    }
+    let coded_row = decoded.row_bytes();
+    let row = layout.width * layout.channels * bytes;
     let found = (
         decoded.width as usize,
         decoded.height as usize,
         decoded.channels as usize,
     );
-    if found.0 != layout.width
-        || found.1 < layout.rows
-        || found.2 != layout.channels
-        || bytes != sample_bytes(layout.bits_per_sample)
-    {
+    // An encoder may round the coded size up.
+    if found.0 < layout.width || found.1 < layout.rows || found.2 != layout.channels {
         return Err(mismatch("JPEG XR", found, layout));
     }
     let mut data = decoded.pixels;
+    if coded_row > row {
+        for at in 1..data.len() / coded_row {
+            data.copy_within(at * coded_row..at * coded_row + row, at * row);
+        }
+        data.truncate(data.len() / coded_row * row);
+    }
     if bytes > 1 && !layout.little_endian {
         for sample in data.chunks_exact_mut(bytes) {
             sample.reverse();
