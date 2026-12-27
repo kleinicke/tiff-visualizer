@@ -351,8 +351,17 @@ reached. The compressed file itself may have up to 2 GB. An uncompressed `.nii` 
 The Metadata panel lists the volume's shape, voxel size, the directions its axes
 point to (such as LAS), the transform, time step, intensity scaling, intent and
 description. A volume opens on its middle Z slice, because the outer slices of a
-scan are mostly empty. Slices are shown in stored voxel order: the viewer does not reorient
-or resample them. **View** cuts the volume in the two other directions, named
+scan are mostly empty; stepping to a volume or NumPy stack of the same shape stays
+on the slice you were looking at. A NIfTI file whose intent code says that it
+holds labels (1002) opens with the **Labels** colormap unless you chose another
+one; files that do not say so stay gray. Slices are shown in stored voxel order: the viewer does not resample them,
+and turns them only when asked. When the file says how the patient lies, **Turn**
+shows them as brain viewers do, with the front or the top of the head up:
+**Radiological** has the patient's left on the right and sagittal slices facing
+left, **Neurological** is the mirror image. The choice stays
+for the volumes opened after it, layers turn along, and the pixel readout keeps
+naming the stored position; measurements and exports use the turned picture.
+**View** cuts the volume in the two other directions, named
 Axial, Coronal and Sagittal when the file says how the patient lies and by the
 voxel axes (XY, XZ, YZ) otherwise. Those views are stretched on screen to the
 slice distance; exports, readouts and measurements keep one pixel per voxel.
@@ -541,7 +550,8 @@ exactly carry no second copy.
   **Open Folder as DICOM Dataset** for extensionless studies; the viewer reads
   headers rather than filenames, searches subfolders (up to 10,000 files),
   groups by series, drops duplicate SOP instances, and orders slices
-  spatially. Series list their description. Images that share a slice
+  spatially. The series with the most slices opens first; the list keeps the order
+  of the scan. Series list their description. Images that share a slice
   position, such as fMRI volumes, diffusion weightings or cardiac phases, get
   a control of their own. Enhanced multi-frame files are ordered the same way
   by what they say about each frame, and the segments of a segmentation are
@@ -552,6 +562,10 @@ exactly carry no second copy.
   slide. Every compression the viewer decodes works in
   folders too. The website offers the same as **More → Open DICOM folder…**
   or drop the folder on the page.
+  Notes, marks and regions kept in overlay planes, including those in unused
+  bits of the pixels, stay hidden until you choose **Show Notes and Marks** in
+  the right-click menu. They lie over the image and change neither values nor
+  exports. Annotations in separate presentation state files are not read.
   Values are the physical ones: Rescale Slope and Intercept, per frame in
   enhanced multi-frame files, a Modality LUT, or the scaling of a dose grid.
   The pixel readout adds the unit the file states, such as `HU`, `Bq/ml` or

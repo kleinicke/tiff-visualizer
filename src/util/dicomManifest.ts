@@ -607,13 +607,18 @@ export function buildDicomManifest(found: DicomFolderImage[], id: string, label:
 		}];
 	});
 
+	// Open the series with the most images in it: the first by number is often an
+	// overview scan. Slices taken out of mosaics and slide levels do not count.
+	const imagesOf = (entry: DatasetSeries): number => /-(?:slide|slices)$/.test(entry.id) ? 0 : entry.axes[0].size;
+	const initialSeriesIndex = series.reduce((best, entry, index) => imagesOf(entry) > imagesOf(series[best]) ? index : best, 0);
+
 	return {
 		id: `dicom-${safeId(id)}`,
 		kind: 'dicom',
 		label,
 		series,
-		initialSeriesIndex: 0,
-		initialCoordinates: { z: 0 },
+		initialSeriesIndex,
+		initialCoordinates: { ...series[initialSeriesIndex].planes[0].coordinates },
 		...(skippedFiles > 0 ? { skippedFiles } : {}),
 	};
 }

@@ -84,6 +84,32 @@ test('a mask follows its scan into a coronal view', async ({ page }) => {
   await expect.poll(() => brightColumn(page)).toBe(3);
 });
 
+test('a mask without a transform turns with its scan', async ({ page }) => {
+  await page.goto('/');
+  const scan = volume([4, 6, 5], x => x);
+  // Indices grow to the back, top and right: sagittal slices stored on their side.
+  scan.writeInt16LE(1, 254);
+  [0, 0, 1, 0, -1, 0, 0, 0, 0, 1, 0, 0].forEach((value, i) => scan.writeFloatLE(value, 280 + i * 4));
+  await open(page, 'scan.nii', scan);
+  await expect(page.locator('.dataset-overlay [data-axis="Z"]')).toBeVisible();
+  await page.locator('.dataset-overlay [data-axis="Turn"] select').selectOption('0');
+  await open(page, 'mask.nii', volume([4, 6, 5], (_x, y) => (y === 1 ? 1 : 0)), true);
+  await expect(page.locator('.layers-panel .layer-row')).toHaveCount(2);
+  const brightRow = () => page.evaluate(() => {
+    const source = [...document.querySelectorAll('canvas')].find(canvas => canvas.width === 4 && canvas.height === 6 && canvas.isConnected);
+    if (!source) return -1;
+    const copy = document.createElement('canvas');
+    copy.width = 4; copy.height = 6;
+    const context = copy.getContext('2d')!;
+    context.drawImage(source, 0, 0);
+    const { data } = context.getImageData(0, 0, 4, 6);
+    return [0, 1, 2, 3, 4, 5].findIndex(y => [0, 1, 2, 3].every(x => data[(y * 4 + x) * 4] > 200));
+  });
+  await expect.poll(brightRow).toBe(1);
+  await page.locator('.dataset-overlay [data-axis="Turn"] select').selectOption('1');
+  await expect.poll(brightRow).toBe(4);
+});
+
 test('a volume with another number of slices stays on its first slice', async ({ page }) => {
   await page.goto('/');
   await open(page, 'scan.nii', volume([6, 4, 5], (x, y) => x + y));
