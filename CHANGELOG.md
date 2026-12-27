@@ -164,6 +164,7 @@
 - Fix swapped red and blue in some JPEG XR files, EXR files that mixed the channels of several layers, ND2 files whose dimensions were mislabelled, and the CZI pixel size of files that store it only in their image metadata.
 - Fix layers in the Layers view: later GIMP groups lost their children, moved Krita layers and masks were drawn at the wrong place, and masks on Photoshop groups were ignored.
 - Open gzip-compressed FITS files (`.fits.gz`, `.fit.gz`, `.fts.gz`, `.ftz`) directly.
+- Show where a pixel lies as DS9 counts it, from 1 at the bottom left, beside the position in FITS images.
 - Choose which image of a multi-extension FITS file to show, such as `SCI`, `ERR` and `DQ`, by name and size.
 - Read only the plane on screen from FITS cubes and multi-extension files of 32 MB and more, so files larger than 2 GB open and planes past 4 GB are reachable.
 - Step through FITS cubes with the arrow keys without losing the slider.

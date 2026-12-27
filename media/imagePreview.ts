@@ -252,6 +252,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const zoomController = new ZoomController(settingsManager, vscode);
 	const twoToneDownscale = new TwoToneDownscale();
 	const mouseHandler = new MouseHandler(settingsManager, vscode, () => getActiveImage());
+	mouseHandler.formatPosition = (x, y) => currentLoadFormat === 'FITS' ? fitsProcessor.fitsPosition(x, y) : '';
 	let npyProcessor: any = dormantProcessor();
 	let pfmProcessor: any = dormantProcessor();
 	let ppmProcessor: any = dormantProcessor();

@@ -496,7 +496,8 @@ exactly carry no second copy.
   read in parts: only the plane on screen is loaded, which also opens files
   larger than memory. Plane controls show the coordinate of a linear axis, such
   as a frequency, or the Stokes parameter, and the Metadata panel lists the
-  header as written. Images above 130 megapixels, or with a side above 32,767
+  header as written. The pixel readout adds the position as DS9 counts it, from
+  1 at the bottom left, such as `225x179 (FITS 226,221)`. Images above 130 megapixels, or with a side above 32,767
   pixels, open on a reduced overview (every n-th sample) and load the stored
   values as you zoom. Files that are cut short, and `.fz` files with damaged
   tiles, show what can be read with a warning; the missing part stays empty.
