@@ -105,6 +105,8 @@ declare module '*/wasm/tiff-wasm.js' {
 	export const remote_tiff_page_directory: any;
 	export const remote_tiff_page_head: any;
 	export const remote_tiff_metadata_file: any;
+	export const remote_tiff_stack_planes: any;
+	export const remote_tiff_stack_planes_held: any;
 	export const remote_tiff_ifd: any;
 	export const remote_tiff_index_values: any;
 	export const decode_tiff_region: any;
@@ -182,6 +184,8 @@ declare module '*/wasm/codec-wasm.js' {
 	export const remote_tiff_page_directory: any;
 	export const remote_tiff_page_head: any;
 	export const remote_tiff_metadata_file: any;
+	export const remote_tiff_stack_planes: any;
+	export const remote_tiff_stack_planes_held: any;
 	export const remote_tiff_ifd: any;
 	export const remote_tiff_index_values: any;
     export const decode_dicom_fast: any;

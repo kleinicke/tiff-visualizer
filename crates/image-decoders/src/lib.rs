@@ -3635,6 +3635,7 @@ pub use formats::tiff::remote::{
     directory_json as remote_tiff_page_directory, header_json as remote_tiff_header,
     ifd_json as remote_tiff_ifd, index_values as remote_tiff_index_values,
     metadata_file as remote_tiff_metadata_file, page_head as remote_tiff_page_head,
+    stack_planes as remote_tiff_stack_planes, stack_planes_held as remote_tiff_stack_planes_held,
     BlockWindow as RemoteTiffWindow,
 };
 

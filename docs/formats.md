@@ -28,7 +28,7 @@
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
 kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
 `tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz` (up to 1 GiB unpacked) and
@@ -83,7 +83,12 @@ cannot yet handle. Handles horizontal and floating-point predictors, tiled and
 stripped layouts, both planar configurations, multi-channel data, integer
 samples of 1 to 32 and 64 bits, signed or unsigned, and floating-point samples
 of 16, 32 and 64 bits, in every combination. Big TIFF (`tf8`, `btf`) is
-included. Tiles that a sparse GeoTIFF never wrote read as zeros, and byte counts
+included, and so are the TIFF files of slide scanners and microscopes: Aperio
+`svs`, Akoya `qptiff`, Leica `scn`, MetaMorph `stk` and Zeiss `lsm`. The pixel
+size that Aperio, Leica, Philips, MetaMorph and Zeiss write into their own
+metadata sets the measurement scale. A stack with a directory for its first
+plane only, as ImageJ writes above 4 GB, shows all its planes. Tiles that a
+sparse GeoTIFF never wrote read as zeros, and byte counts
 that a writer left out are worked out from the file.
 
 Gray, RGB and multi-band samples keep their stored values. Palette, YCbCr, CMYK

@@ -1545,6 +1545,28 @@ async function main() {
 		assert.deepStrictEqual([...copy], [...first], 'a new array traces to the same outline');
 	});
 
+	await test('slide scanners and microscopes give their own pixel size', () => {
+		const from = (description, more = []) => {
+			const found = calibration.calibrationFromTagList([{ tag: 270, name: 'ImageDescription', value: description }, { tag: 282, name: 'XResolution', value: '72' },
+				{ tag: 283, name: 'YResolution', value: '72' }, ...more]);
+			return found && [found.pixelWidth, found.pixelHeight, found.pixelDepth, found.unit, found.format].map(value => typeof value === 'number' ? Number(value.toPrecision(6)) : value);
+		};
+		assert.deepStrictEqual(from('Aperio Image Library v11.2.1\r\n46000x32914 [0,100 46000x32914] (256x256) JPEG/RGB Q=70|AppMag = 40|MPP = 0.2508|Left = 25.7'),
+			[0.2508, 0.2508, undefined, 'µm', 'Aperio']);
+		assert.deepStrictEqual(from('<MetaData>\r\n<prop id="Description" type="string" value=""/>\r\n<PlaneInfo>\r\n<prop id="spatial-calibration-state" type="bool" value="on"/>'
+			+ '<prop id="spatial-calibration-x" type="float" value="0.16125"/><prop id="spatial-calibration-y" type="float" value="0.16125"/><prop id="spatial-calibration-units" type="string" value="um"/></PlaneInfo></MetaData>'),
+			[0.16125, 0.16125, undefined, 'µm', 'MetaMorph']);
+		const scn = '<scn xmlns="http://www.leica-microsystems.com/scn/2010/10/01"><collection><image name="macro"><pixels sizeX="1616" sizeY="4668"><dimension sizeX="1616" sizeY="4668" ifd="0"/></pixels>'
+			+ '<view sizeX="26564529" sizeY="76734720"/></image><image name="scan"><pixels sizeX="40000" sizeY="20000"><dimension sizeX="40000" sizeY="20000" r="0" ifd="3"/><dimension sizeX="10000" sizeY="5000" r="1" ifd="4"/></pixels>'
+			+ '<view sizeX="10000000" sizeY="5000000" offsetX="5"/></image></collection></scn>';
+		assert.deepStrictEqual(from(scn, [{ tag: 256, name: 'ImageWidth', value: '10000' }]), [0.25, 0.25, undefined, 'µm', 'Leica SCN']);
+		assert.deepStrictEqual(from('<?xml version="1.0" encoding="UTF-8" ?><DataObject ObjectType="DPUfsImport"><Attribute Name="DICOM_PIXEL_SPACING" Group="0x0028" Element="0x0030" PMSVR="IDoubleArray">'
+			+ '"0.000227273" "0.000226891"</Attribute></DataObject>'), [0.226891, 0.227273, undefined, 'µm', 'Philips']);
+		assert.deepStrictEqual(from('', [{ tag: 34412, name: 'ZeissLSM', value: 'DimensionX = 512, DimensionY = 512, DimensionZ = 9, DimensionChannels = 2, DimensionTime = 1, VoxelSizeX = 1.2e-7 m, VoxelSizeY = 1.2e-7 m, VoxelSizeZ = 5e-7 m' }]),
+			[0.12, 0.12, 0.5, 'µm', 'Zeiss LSM']);
+		assert.strictEqual(from('scanned at 72 dpi')[3], 'inch');
+	});
+
 	await test('an image held as a smaller level is measured in its own pixels', async () => {
 		const { MeasurementResults } = await import(moduleUrl('results.js'));
 		const { scaleRoi } = await import(moduleUrl('reduced.js'));

@@ -996,11 +996,11 @@ export class TiffProcessor {
 					&& width * height <= levelHint.maxArea
 					&& width * height * 4 <= levelHint.maxBytes);
 			// Pages and levels of a file with several images are read one by one,
-			// unless the bootstrap already decoded the one to show.
-			if (buffer.byteLength && !streamed && !streamedPreview) {
+			// unless the one to show is already decoded.
+			if (buffer.byteLength && !streamedPreview) {
 				await this._openBufferRanges(src, buffer);
 				if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
-				const shown = bootstrapWasmResult && withinDisplayLimits(Number(bootstrapWasmResult.width), Number(bootstrapWasmResult.height));
+				const shown = streamed || (bootstrapWasmResult && withinDisplayLimits(Number(bootstrapWasmResult.width), Number(bootstrapWasmResult.height)));
 				if (this._rangedTiff && !shown) {
 					const result = await this._tryRanged(pageIndex, levelHint, startTime);
 					if (result) {
@@ -1261,7 +1261,7 @@ export class TiffProcessor {
 				try {
 					return await this._installDecoded(wasmResult, decodeInfo!, startTime, () => {
 						this.pageIndex = Number(wasmResult.pageIndex ?? pageIndex);
-						this.pageCount = Math.max(1, Number(wasmResult.pageCount ?? 1));
+						this.pageCount = this._rangedTiff?.chainLength ?? Math.max(1, Number(wasmResult.pageCount ?? 1));
 						if (this._rangedTiff) {
 							void this._releaseRangedBuffer(src, buffer.byteLength);
 						} else {
