@@ -35,6 +35,8 @@ pub(crate) mod json_value;
 pub(crate) mod jxl;
 #[cfg(feature = "lif")]
 pub(crate) mod lif;
+#[cfg(any(feature = "png", feature = "dicom"))]
+pub(crate) mod ljpeg;
 #[cfg(any(
     feature = "tiff",
     feature = "exr",

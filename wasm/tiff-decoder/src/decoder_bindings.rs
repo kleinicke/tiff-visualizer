@@ -918,6 +918,12 @@ impl ExrZipPlanJs {
     pub fn counts(&self) -> Vec<u32> {
         self.inner.counts.clone()
     }
+    /// Each block's start in the planned file; empty when the blocks were
+    /// joined into `take_compressed` instead.
+    #[wasm_bindgen(getter)]
+    pub fn offsets(&self) -> Vec<u32> {
+        self.inner.offsets.clone()
+    }
     #[wasm_bindgen(getter)]
     pub fn y_coordinates(&self) -> Vec<i32> {
         self.inner.y_coordinates.clone()
@@ -977,6 +983,23 @@ impl F32RangeResult {
     pub fn take_data(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.data)
     }
+    /// Moves the samples into the start of a JavaScript-owned array instead
+    /// of allocating a new one, so a worker can assemble its range in place.
+    ///
+    /// # Errors
+    ///
+    /// The target is shorter than the samples.
+    pub fn copy_data_into(&mut self, target: &js_sys::Float32Array) -> Result<u32, JsValue> {
+        let data = std::mem::take(&mut self.data);
+        let length = u32::try_from(data.len()).map_err(|_| JsValue::from_str("range too large"))?;
+        if target.length() < length {
+            return Err(JsValue::from_str(
+                "Float32 target is smaller than the range",
+            ));
+        }
+        target.subarray(0, length).copy_from(&data);
+        Ok(length)
+    }
 }
 
 /// # Errors
@@ -1013,6 +1036,16 @@ pub fn decode_exr_zip_f32_blocks_stats(
             range,
         })
         .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// [`decode_png16_fast`] that also takes 8-bit samples, for a PNG whose
+/// stored values a browser decode would colour-manage.
+#[wasm_bindgen]
+pub fn decode_png_samples_fast(data: &[u8]) -> Result<PngResult, JsValue> {
+    prepare();
+    core::decode_png_samples_fast(data)
+        .map(|inner| PngResult { inner })
+        .map_err(js_error)
 }
 
 #[wasm_bindgen]
@@ -1879,6 +1912,22 @@ impl RawRangeResult {
     pub fn take_data(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.data)
     }
+    /// One-shot like `take_data`, but into the start of a JavaScript-owned
+    /// array, so a worker can assemble its range in place. Returns the byte
+    /// count.
+    ///
+    /// # Errors
+    ///
+    /// The target is shorter than the bytes.
+    pub fn copy_data_into(&mut self, target: &js_sys::Uint8Array) -> Result<u32, JsValue> {
+        let data = std::mem::take(&mut self.data);
+        let length = u32::try_from(data.len()).map_err(|_| JsValue::from_str("range too large"))?;
+        if target.length() < length {
+            return Err(JsValue::from_str("Uint8 target is smaller than the range"));
+        }
+        target.subarray(0, length).copy_from(&data);
+        Ok(length)
+    }
     /// One-shot: the channel planes, plane after plane, when they were asked
     /// for (`output_channels` > 1); empty otherwise.
     pub fn take_planes(&mut self) -> Vec<u8> {
@@ -1977,6 +2026,16 @@ pub fn remote_tiff_index_values(
     little: bool,
 ) -> Result<Vec<f64>, JsValue> {
     core::remote_tiff_index_values(data, item_bytes, little).map_err(js_error)
+}
+
+/// Standalone lossless JPEG. The core build reports `[external-codec:…]`;
+/// the heavy-codec build decodes it.
+#[wasm_bindgen]
+pub fn decode_jpeg_lossless_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
+    prepare();
+    core::decode_jpeg_lossless_fast(data)
+        .map(Into::into)
+        .map_err(js_error)
 }
 
 #[wasm_bindgen]

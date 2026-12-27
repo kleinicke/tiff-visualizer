@@ -66,7 +66,7 @@ export async function pushSource(
 	// Smaller messages let these decoders and the UI start sooner. Keep
 	// message counts bounded on larger files. EXR regressed with this split.
 	const smallChunks = size >= 24 * MIB && size <= 128 * MIB
-		&& /\.(?:tiff?|tf2|tf8|btf|npy|pfm|tga)$/i.test(resource.fsPath);
+		&& /\.(?:tiff?|tf2|tf8|btf|geotiff|npy|pfm|tga)$/i.test(resource.fsPath);
 	const chunkBytes = smallChunks ? MIB / 2 : size >= 96 * MIB ? 2 * MIB : 8 * MIB;
 	let offset = start;
 	try {

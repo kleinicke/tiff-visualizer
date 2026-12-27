@@ -64,6 +64,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export const decode_pfm_fast: any;
     export const decode_pfm_display_fast: any;
     export const decode_png16_fast: any;
+    export const decode_png_samples_fast: any;
     export const decode_png_low: any;
     export const decode_ppm_fast: any;
     export const decode_ppm_display_fast: any;
@@ -143,6 +144,7 @@ declare module '*/wasm/codec-wasm.js' {
 	export const remote_tiff_index_values: any;
     export const decode_dicom_fast: any;
     export const decode_jpeg2000_fast: any;
+    export const decode_jpeg_lossless_fast: any;
     export const decode_czi_fast: any;
     export const czi_layout: any;
     export const decode_npy_ranged: any;

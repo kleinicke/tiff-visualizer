@@ -1166,8 +1166,22 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		scheduleSaveState();
 	}
 
+	/**
+	 * Set while the post-paint measurement invalidation of a newly shown image
+	 * is still queued. Anything that measures before then (an automation
+	 * request arriving right after `ready`) flushes it first, or it would see
+	 * the previous image's calibration and measurement source.
+	 */
+	let measurementInvalidationPending = false;
+	function flushMeasurementInvalidation(): void {
+		if (!measurementInvalidationPending) { return; }
+		measurementInvalidationPending = false;
+		invalidateMeasurementForNewImage();
+	}
+
 	/** Drop measurement caches when the displayed image changes. */
 	function invalidateMeasurementForNewImage(): void {
+		measurementInvalidationPending = false;
 		measurementSourceCache = null;
 		scalarPlaneCache = null;
 		refreshMeasureCalibration();
@@ -2586,7 +2600,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} catch (error) {
 			if (gen !== navigation.generation) return;
 			console.error(`Error handling ${label}:`, error);
-			onImageError();
+			onImageError(`Failed to load ${label}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 
@@ -2796,10 +2810,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!hasPendingDeferred) {
 			navigation.markReady(navigation.generation);
 			PerfTrace.end();
+			if (!analysisNeededForCommittedFrame) { measurementInvalidationPending = true; }
 			scheduleAfterVisiblePaint(() => {
-				if (!analysisNeededForCommittedFrame) {
-					invalidateMeasurementForNewImage();
-				}
+				flushMeasurementInvalidation();
 				// Metadata/histogram refresh and opening the
 				// dedicated layer controls do not affect the committed base frame.
 				updateHistogramData();
@@ -3793,6 +3806,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						if (performance.now()>deadline) throw new Error('Image is still loading; retry inspection after decoding completes');
 						await new Promise(resolve=>setTimeout(resolve,25));
 					}
+					flushMeasurementInvalidation();
 					const { args } = parseAutomationRequest(message);
 					let result: unknown;
 					if (message.operation === 'display') {
@@ -3832,7 +3846,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						if (message.operation === 'pixel') {
 							if (!Number.isInteger(args.x)||!Number.isInteger(args.y)||args.x<0||args.y<0||args.x>=source.width||args.y>=source.height) throw new Error('Pixel coordinates are outside the decoded image');
 							result={x:args.x,y:args.y,values:Array.from({length:source.channels},(_,channel)=>sampleAt(source,args.x,args.y,channel)),coordinateSpace:'decoded-image'};
-						} else if (message.operation === 'inspect') result={width:source.width,height:source.height,channels:source.channels,isFloat:source.isFloat,typeMax:source.typeMax,settings:settingsManager.settings};
+						} else if (message.operation === 'inspect') {
+							// Report the source's numeric domain, not the carrier array: an
+							// 8-bit JPEG 2000 or 16-bit DICOM can be decoded into a Float32Array.
+							const sourceNumericType=source.sourceNumericType;
+							result={width:source.width,height:source.height,channels:source.channels,isFloat:sourceNumericType?.startsWith('float')??source.isFloat,sourceNumericType,typeMax:source.typeMax,settings:settingsManager.settings};
+						}
 						else throw new Error('Unknown image operation');
 					}
 					vscode.postMessage({type:'automationResult',id:message.id,result});

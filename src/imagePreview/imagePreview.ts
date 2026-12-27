@@ -1,6 +1,6 @@
 import { getCellIdColumns } from '../cells/cellIdColumns';
 import { needsDisplayRange, numpyRangeModes } from '../../shared/display-settings';
-import type { HostToViewerMessage } from '../../shared/viewer-protocol';
+import type { AutomationArguments, AutomationOperation, HostToViewerMessage } from '../../shared/viewer-protocol';
 import type { ChannelDefaults } from '../../shared/viewer-settings';
 import * as vscode from 'vscode';
 import type { NanColorName } from './imageSettings';
@@ -77,6 +77,22 @@ export class ImagePreview extends MediaPreview {
 			const timer = setTimeout(() => { this.depthRequests.delete(id); reject(new Error('The image viewer did not respond to the depth export request.')); }, 30000);
 			this.depthRequests.set(id, { resolve, reject, timer });
 			this.postViewerMessage({ type: 'requestDepthPlane', id });
+		});
+	}
+
+	private readonly automationRequests = new Map<string, { resolve: (result: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+
+	/**
+	 * Runs one viewer automation operation (the same contract the browser host,
+	 * Python and MCP use) against this preview. The viewer waits for decoding
+	 * to finish before answering.
+	 */
+	public automate(operation: AutomationOperation, args: AutomationArguments = {}): Promise<unknown> {
+		const id = getNonce();
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => { this.automationRequests.delete(id); reject(new Error(`The image viewer did not answer the ${operation} request.`)); }, 30000);
+			this.automationRequests.set(id, { resolve, reject, timer });
+			void this.postViewerMessage({ type: 'automationRequest', id, operation, args });
 		});
 	}
 
@@ -187,6 +203,14 @@ export class ImagePreview extends MediaPreview {
 				else request.resolve(message.bytes);
 				return;
 			}
+			if (message?.type === 'automationResult') {
+				const request = this.automationRequests.get(message.id);
+				if (!request) return;
+				this.automationRequests.delete(message.id); clearTimeout(request.timer);
+				if (message.error) request.reject(new Error(String(message.error)));
+				else request.resolve(message.result);
+				return;
+			}
 			if (message?.type === 'sourceRequest') {
 				void this.onSourceRequest(message);
 				return;
@@ -294,6 +318,10 @@ export class ImagePreview extends MediaPreview {
 				clearTimeout(request.timer); request.reject(new Error('The image preview was closed during depth export.'));
 			}
 			this.depthRequests.clear();
+			for (const request of this.automationRequests.values()) {
+				clearTimeout(request.timer); request.reject(new Error('The image preview was closed.'));
+			}
+			this.automationRequests.clear();
 			if (this.previewState === PreviewState.Active) {
 				this._sizeStatusBarEntry.hide(this);
 				this._zoomStatusBarEntry.hide(this);
@@ -1293,12 +1321,12 @@ export class ImagePreview extends MediaPreview {
 		const lower = this.resource.path.toLowerCase();
 		const formatHint = this._manager.getResourceFormatHint(this.resource);
 		const isTiff = formatHint
-			? /^(?:tiff|tif|tf2|tf8|btf)$/i.test(formatHint)
-			: /\.(?:tif|tiff|tf2|tf8|btf)$/.test(lower);
+			? /^(?:tiff|tif|tf2|tf8|btf|geotiff)$/i.test(formatHint)
+			: /\.(?:tif|tiff|tf2|tf8|btf|geotiff)$/.test(lower);
 		const remoteTiffUrl = isTiff && /^(?:https?)$/.test(this.resource.scheme)
 			? this.resource.toString()
 			: undefined;
-		const isPpm = lower.endsWith('.ppm') || lower.endsWith('.pgm') || lower.endsWith('.pbm');
+		const isPpm = lower.endsWith('.ppm') || lower.endsWith('.pgm') || lower.endsWith('.pbm') || lower.endsWith('.pam');
 		const isPng = lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg');
 		const isPfm = lower.endsWith('.pfm');
 		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower);
@@ -1982,15 +2010,15 @@ export class ImagePreview extends MediaPreview {
 		const lower = resource.path.toLowerCase();
 		const formatHint = this._manager.getResourceFormatHint(resource);
 		const isTiff = formatHint
-			? /^(?:tiff|tif|tf2|tf8|btf)$/i.test(formatHint)
-			: /\.(?:tif|tiff|tf2|tf8|btf)$/.test(lower);
+			? /^(?:tiff|tif|tf2|tf8|btf|geotiff)$/i.test(formatHint)
+			: /\.(?:tif|tiff|tf2|tf8|btf|geotiff)$/.test(lower);
 		if (isTiff) {
 			// Remote TIFFs are read in ranges.
 			return !/^(?:https?)$/.test(resource.scheme);
 		}
 		// Raw NIfTI, CZI, ND2 and LIF are absent: the page reads only the parts of them a
 		// plane needs (czi-source.ts, ranged-source.ts), never the whole file.
-		return /\.(?:ppm|pgm|pbm|pfm|npy|npz|nii\.gz|exr|hdr|tga)$/.test(lower)
+		return /\.(?:ppm|pgm|pbm|pam|pfm|npy|npz|nii\.gz|exr|hdr|tga)$/.test(lower)
 			|| /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|dcm|dicom|nc|cdf|sdt)$/.test(lower)
 			|| /\.(?:jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc)$/.test(lower)
 			|| /\.(?:ora|kra|psd|psb|xcf|afphoto|af)$/.test(lower);

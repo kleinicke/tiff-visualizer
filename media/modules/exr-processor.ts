@@ -332,6 +332,8 @@ export class ExrProcessor {
 				min: (stats && Number.isFinite(stats.min)) ? stats.min : 0,
 				max: (stats && Number.isFinite(stats.max)) ? stats.max : 1,
 				typeMax: 1.0,
+				// The CPU renderer treats a fourth channel as alpha; match it.
+				alphaMax: channels === 4 ? 1.0 : undefined,
 				settings,
 				nanColor,
 				channels,

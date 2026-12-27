@@ -1,5 +1,6 @@
 import { expandGlobPatternAsync as expandFilePattern, hasGlob, pathModuleFor, pathToUri, readDirPath, resolveWildcardDirsAsync, segmentToRegex, statPath } from '../util/globPaths';
 import { openSelectedDepth } from './pointCloud';
+import type { AutomationArguments, AutomationOperation } from '../../shared/viewer-protocol';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { Utils } from 'vscode-uri';
@@ -20,7 +21,7 @@ import {
 	ImageHeaderHttpError,
 } from '../util/imageFormatSniffer';
 
-const IMAGE_EXTENSIONS = ['tif', 'tiff', 'exr', 'pfm', 'npy', 'npz', 'nii', 'ppm', 'pgm', 'pbm', 'png', 'jpg', 'jpeg', 'hdr', 'tga', 'webp', 'avif', 'bmp', 'ico', 'jxl', 'jxr', 'wdp', 'hdp', 'jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc', 'fits', 'fit', 'fts', 'dcm', 'dicom', 'nc', 'cdf', 'czi', 'nd2', 'lif', 'sdt', 'ora', 'kra', 'psd', 'psb', 'xcf', 'afphoto', 'af'];
+const IMAGE_EXTENSIONS = ['tif', 'tiff', 'exr', 'pfm', 'npy', 'npz', 'nii', 'ppm', 'pgm', 'pbm', 'pam', 'png', 'jpg', 'jpeg', 'hdr', 'tga', 'webp', 'avif', 'bmp', 'ico', 'jxl', 'jxr', 'wdp', 'hdp', 'jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc', 'fits', 'fit', 'fts', 'dcm', 'dicom', 'nc', 'cdf', 'czi', 'nd2', 'lif', 'sdt', 'ora', 'kra', 'psd', 'psb', 'xcf', 'afphoto', 'af'];
 const URL_HISTORY_STORAGE_KEY = 'tiffVisualizer.urlHistory';
 const URL_INPUT_CONTEXT = 'tiffVisualizer.urlInputActive';
 const URL_HISTORY_PREVIOUS_COMMAND = 'tiffVisualizer.urlHistoryPrevious';
@@ -288,6 +289,14 @@ export function registerImagePreviewCommands(
 		} catch (error) {
 			logCommand('zoomOut', 'error', String(error));
 		}
+	}));
+
+	// Internal (not contributed): lets extension-host tests and integrations run
+	// the viewer automation contract against an open preview.
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer._automation', (resource: vscode.Uri | undefined, operation: AutomationOperation, args?: AutomationArguments) => {
+		const preview = resource ? previewManager.getPreviewFor(resource) : previewManager.activePreview;
+		if (!preview) { return Promise.reject(new Error('No image preview is open for that resource.')); }
+		return preview.automate(operation, args);
 	}));
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.resetZoom', () => {
@@ -1132,7 +1141,7 @@ export function registerImagePreviewCommands(
 			}
 			// TIFF has a range-backed viewer path. Open the URL itself so a COG
 			// stays on the server and only its directory/visible tiles travel.
-			const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf)$/i.test(parsed.pathname);
+			const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf|geotiff)$/i.test(parsed.pathname);
 			if (supportsRanges !== false && (detected?.hint === 'tiff' || (!detected && suffixSaysTiff))) {
 				const preview = await openPreviewForResource(vscode.Uri.parse(parsed.toString()), detected?.hint || 'tiff');
 				preview?.resetZoom();

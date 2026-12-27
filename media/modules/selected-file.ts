@@ -8,9 +8,68 @@ type PendingRead = {
 	controller: AbortController;
 	result: Promise<ReturnType<typeof readResponseAsStream>>;
 };
+type PendingBytes = {
+	uri: string;
+	tag: string;
+	controller: AbortController;
+	bytes: Promise<ArrayBuffer>;
+};
 // The host and the viewer are separate bundles in this page. The selected
 // URL and its revision must both match before the viewer takes the stream.
-const page = globalThis as typeof globalThis & { __tiffSelectedRead?: PendingRead };
+const page = globalThis as typeof globalThis & {
+	__tiffSelectedRead?: PendingRead;
+	__selectedSourceBytes?: PendingBytes;
+};
+
+/** Formats whose processors read the whole source (DecodeWorkerClient.fetchArrayBuffer). */
+const WHOLE_SOURCE_FORMATS = new Set(['exr', 'hdr', 'npy', 'pfm']);
+
+/**
+ * Read the IDE's selected file whole while the viewer starts, for formats
+ * that read the whole source anyway; the viewer would otherwise request it
+ * only after its modules load. TIFF streams instead (`startSelectedTiff`).
+ * The bytes are taken once by `takeSelectedSource`, and dropped if the viewer
+ * selects anything else or has not taken them a minute after they arrive.
+ */
+export function startSelectedSource(uri: string, size: number, hint: string | undefined, tag?: string): void {
+	if (!tag || !hint || !WHOLE_SOURCE_FORMATS.has(hint) || !Number.isSafeInteger(size) || size <= 0
+		|| size > FILE_PREVIEW_THRESHOLD || page.__selectedSourceBytes) { return; }
+	const controller = new AbortController();
+	// One request: the IDE server has two file threads, and taking both here
+	// delayed the viewer's own module loads more than it saved (measured).
+	const bytes = (async () => {
+		const response = await fetch(uri, {
+			headers: { 'If-Match': tag }, signal: controller.signal, mode: 'same-origin', redirect: 'error',
+		});
+		if (response.status !== 200 || response.headers.get('ETag') !== tag
+			|| Number(response.headers.get('Content-Length')) !== size) {
+			await response.body?.cancel();
+			throw new Error('Selected file changed or returned an invalid response');
+		}
+		const buffer = await response.arrayBuffer();
+		if (buffer.byteLength !== size) { throw new Error('Short read of the selected file'); }
+		return buffer;
+	})();
+	const pending = { uri, tag, controller, bytes };
+	page.__selectedSourceBytes = pending;
+	bytes.then(() => {
+		setTimeout(() => {
+			if (page.__selectedSourceBytes === pending) { delete page.__selectedSourceBytes; }
+		}, 60_000);
+	}, () => {
+		if (page.__selectedSourceBytes === pending) { delete page.__selectedSourceBytes; }
+	});
+}
+
+/** The selected file's early whole read, once, when it is the file `uri` names. */
+export function takeSelectedSource(uri: string, signal?: AbortSignal): Promise<ArrayBuffer> | undefined {
+	const pending = page.__selectedSourceBytes;
+	if (!pending || pending.uri !== uri) { return; }
+	delete page.__selectedSourceBytes;
+	if (signal?.aborted) { pending.controller.abort(); }
+	else { signal?.addEventListener('abort', () => pending.controller.abort(), { once: true }); }
+	return pending.bytes;
+}
 
 export function startSelectedTiff(uri: string, size: number, tag?: string): void {
 	if (!tag || !Number.isSafeInteger(size) || size <= 0 || size > FILE_PREVIEW_THRESHOLD || page.__tiffSelectedRead) { return; }
@@ -127,6 +186,11 @@ export function selectFile(uri?: string, file?: File, size?: number, tag?: strin
 	if (pending && (pending.uri !== uri || pending.tag !== tag)) {
 		pending.controller.abort();
 		delete page.__tiffSelectedRead;
+	}
+	const early = page.__selectedSourceBytes;
+	if (early && (early.uri !== uri || early.tag !== tag)) {
+		early.controller.abort();
+		delete page.__selectedSourceBytes;
 	}
 	selected = undefined;
 	if (uri?.startsWith('blob:') && file) {

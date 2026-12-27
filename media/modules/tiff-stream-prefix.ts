@@ -149,6 +149,8 @@ export function readSourceStream(source: RangeSource, count: number, signal?: Ab
 	return readParts(source.size, count, (start, length, abort) => source.stream(start, length, abort), signal);
 }
 
+const READ_SCRATCH_BYTES = 1024 * 1024;
+
 function readParts(total: number, count: number,
 	open: (start: number, length: number, signal: AbortSignal) => ReadableStream<Uint8Array> | Promise<ReadableStream<Uint8Array>>,
 	signal?: AbortSignal): { stream: TiffImageStream; done: Promise<ArrayBuffer> } {
@@ -183,13 +185,31 @@ function readParts(total: number, count: number,
 		let current = 0;
 		const read = async (range: typeof ranges[number]) => {
 			const length = range.end - range.start;
-			const reader = (await open(range.start, length, controller.signal)).getReader();
+			const body = await open(range.start, length, controller.signal);
+			// A byte stream reads into one recycled scratch buffer. The default
+			// reader allocates every chunk afresh, and for a large file that
+			// garbage reaches the size of the file itself before a collection
+			// runs, doubling the read's footprint just ahead of the decode.
+			// The extra byte requested past the range still detects growth.
+			let byob: ReadableStreamBYOBReader | null = null;
+			try { byob = body.getReader({ mode: 'byob' }); } catch { /* not a byte stream */ }
+			const reader = byob ?? body.getReader();
+			let scratch: ArrayBuffer | null = byob ? new ArrayBuffer(READ_SCRATCH_BYTES) : null;
+			const next = (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+				if (!byob || !scratch) { return (reader as ReadableStreamDefaultReader<Uint8Array>).read(); }
+				const want = Math.min(scratch.byteLength, length - range.filled + 1);
+				return byob.read(new Uint8Array(scratch, 0, want)).then(result => {
+					// The view's buffer was transferred; the result owns it now.
+					scratch = result.value ? result.value.buffer as ArrayBuffer : null;
+					return result as ReadableStreamReadResult<Uint8Array>;
+				});
+			};
 			const cancel = () => { void reader.cancel().catch(() => {}); };
 			controller.signal.addEventListener('abort', cancel, { once: true });
 			try {
 				controller.signal.throwIfAborted();
 				for (;;) {
-					const { done: finished, value } = await reader.read();
+					const { done: finished, value } = await next();
 					controller.signal.throwIfAborted();
 					if (finished) { break; }
 					if (range.filled + value.byteLength > length) { throw new Error('image grew while it was read'); }

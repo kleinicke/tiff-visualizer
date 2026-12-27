@@ -34,6 +34,7 @@ TESTING.md
 scripts/**
 out/media/**
 out/src/**
+out/collection-test/**
 BACKLOG.md
 benchmark-vscode-result.json
 .nvmrc
@@ -62,6 +63,9 @@ target/**
 Cargo.toml
 Cargo.lock
 scripts/build-wasm.sh
+# wasm-bindgen glue: esbuild bundles it into every worker and the webview
+# bundle, and nothing loads these copies by URL. The .wasm binaries stay.
+media/wasm/*.js
 
 # The standalone website is deployed separately. Its shared runtime assets are
 # already emitted into media/ for the VS Code extension package.

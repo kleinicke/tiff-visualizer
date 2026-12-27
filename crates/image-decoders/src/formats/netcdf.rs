@@ -118,6 +118,13 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    /// A capacity for `count` entries of at least `min_bytes` each, limited to
+    /// what the rest of the file could hold. Counts come from the file, and
+    /// reserving a corrupt one up front aborts WebAssembly.
+    fn capacity(&self, count: usize, min_bytes: usize) -> usize {
+        count.min(self.data.len().saturating_sub(self.offset) / min_bytes.max(1))
+    }
+
     fn u32(&mut self) -> Result<u32, DecodeError> {
         let b = get_slice(self.data, self.offset, 4, "NetCDF")?;
         self.offset += 4;
@@ -160,7 +167,7 @@ impl<'a> Reader<'a> {
             self.offset = self.offset.saturating_add(ceil4(total));
             return Ok(AttrRaw::Chars(s));
         }
-        let mut nums = Vec::with_capacity(count);
+        let mut nums = Vec::with_capacity(self.capacity(count, size));
         for i in 0..count {
             let byte_off = i
                 .checked_mul(size)
@@ -194,7 +201,7 @@ impl<'a> Reader<'a> {
             return Err(DecodeError::new("Invalid NetCDF attribute list"));
         }
         let count = self.u32()? as usize;
-        let mut attrs = Vec::with_capacity(count);
+        let mut attrs = Vec::with_capacity(self.capacity(count, 12));
         for _ in 0..count {
             let name = self.name()?;
             let var_type = self.u32()?;
@@ -461,9 +468,8 @@ fn read_plane_rows<T: Sample>(
     let count = rows
         .checked_mul(cols)
         .ok_or_else(|| DecodeError::new("NetCDF raster dimensions overflow"))?;
-    let mut out = vec![T::default(); count];
     if count == 0 {
-        return Ok(out);
+        return Ok(Vec::new());
     }
     let type_sz = type_size(variable.var_type).ok_or_else(|| {
         DecodeError::new(format!(
@@ -508,6 +514,17 @@ fn read_plane_rows<T: Sample>(
     let len = data.len() as f64;
     let col_stride_bytes = col_stride as usize;
 
+    // Offsets grow with the row and column, so the last row's end bounds the
+    // whole read. Checking it before allocating keeps a corrupt dimension
+    // from reserving the raster it claims.
+    let final_end = base
+        + (row_start + rows - 1) as f64 * row_stride
+        + (cols - 1) as f64 * col_stride
+        + type_sz as f64;
+    if final_end.is_nan() || final_end > len {
+        return Err(truncated());
+    }
+    let mut out = vec![T::default(); count];
     for (r, row) in out.chunks_exact_mut(cols).enumerate() {
         let first = base + (row_start + r) as f64 * row_stride;
         let last_end = first + (cols - 1) as f64 * col_stride + type_sz as f64;
@@ -850,11 +867,11 @@ pub(crate) fn decode_netcdf_impl(
         return Err(DecodeError::new("Invalid NetCDF variable list"));
     }
     let variable_count = reader.u32()? as usize;
-    let mut variables: Vec<Variable> = Vec::with_capacity(variable_count);
+    let mut variables: Vec<Variable> = Vec::with_capacity(reader.capacity(variable_count, 24));
     for _ in 0..variable_count {
         let name = reader.name()?;
         let dim_count = reader.u32()? as usize;
-        let mut dim_ids = Vec::with_capacity(dim_count);
+        let mut dim_ids = Vec::with_capacity(reader.capacity(dim_count, 4));
         for _ in 0..dim_count {
             dim_ids.push(reader.u32()? as usize);
         }
@@ -1125,6 +1142,10 @@ pub(crate) fn decode_netcdf_impl(
         let (latitudes, longitudes) = if let Some(columns) = columns {
             columns
         } else {
+            // Each vertex needs at least one stored byte per coordinate.
+            if vertex_count > data.len() {
+                return Err(DecodeError::new("Truncated NetCDF mesh vertex data"));
+            }
             let mut latitudes = vec![0f64; vertex_count];
             let mut longitudes = vec![0f64; vertex_count];
             for vertex in 0..vertex_count {
@@ -1199,7 +1220,7 @@ pub(crate) fn decode_netcdf_impl(
             } else {
                 0
             };
-            let mut points: Vec<Point> = Vec::with_capacity(edge_count);
+            let mut points: Vec<Point> = Vec::with_capacity(edge_count.min(64));
             for edge in 0..edge_count {
                 let raw_vertex = match &vertex_block {
                     Some((first_cell, block)) => block[(cell - first_cell) * max_edges + edge],
@@ -1398,6 +1419,17 @@ pub(crate) fn decode_netcdf_impl(
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrupt_counts_do_not_reserve_what_they_claim() {
+        // CDF-1, no records, no dimensions, no attributes, then a variable
+        // list claiming four billion variables with nothing after it.
+        let mut data = b"CDF\x01".to_vec();
+        for word in [0u32, 0, 0, 0, 0, NC_VARIABLE, u32::MAX] {
+            data.extend(word.to_be_bytes());
+        }
+        assert!(decode_netcdf_impl(&data, "{}").is_err());
+    }
 
     /// The original per-sample implementation, kept as the oracle for
     /// `read_plane`.
