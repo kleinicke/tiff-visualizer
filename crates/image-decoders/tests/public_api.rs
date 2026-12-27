@@ -1,7 +1,10 @@
-use scientific_image_decoders::{decode_netpbm, decode_pfm, DecodeError};
+use scientific_image_decoders::DecodeError;
 
+#[cfg(feature = "netpbm")]
 #[test]
 fn decodes_binary_pgm_through_public_api() {
+    use scientific_image_decoders::decode_netpbm;
+
     let mut encoded = b"P5\n2 1\n255\n".to_vec();
     encoded.extend_from_slice(&[7, 249]);
 
@@ -18,8 +21,11 @@ fn decodes_binary_pgm_through_public_api() {
     );
 }
 
+#[cfg(feature = "pfm")]
 #[test]
 fn decodes_little_endian_pfm_through_public_api() {
+    use scientific_image_decoders::decode_pfm;
+
     let mut encoded = b"Pf\n2 1\n-1.0\n".to_vec();
     encoded.extend_from_slice(&1.5f32.to_le_bytes());
     encoded.extend_from_slice(&(-2.0f32).to_le_bytes());
@@ -197,8 +203,8 @@ fn htj2k_colour_codestreams_decode_exactly() {
 
 /// A blank image of 576 tiles is a few bytes a tile, and opens. The same header
 /// over a single tile cannot be true, and takes no memory.
+#[cfg(feature = "jpeg2000")]
 #[test]
-#[cfg(feature = "codec-jpeg2000")]
 fn a_large_jpeg2000_needs_bytes_for_its_tiles() {
     use scientific_image_decoders::{decode_jpeg2000_fast, jpeg2000_layout, Jpeg2000Request};
 

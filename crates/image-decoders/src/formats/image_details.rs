@@ -271,6 +271,7 @@ pub(crate) fn image_details_json(data: &[u8], format: &str) -> Result<String, De
     let details = match format {
         "webp" => data.starts_with(b"RIFF").then(|| webp(data)),
         "bmp" => bmp(data).filter(|_| data.starts_with(b"BM")),
+        #[cfg(all(feature = "bmp", feature = "png"))]
         "ico" => {
             let pictures: Vec<String> = super::icon::entries(data)?
                 .iter()

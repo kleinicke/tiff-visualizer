@@ -9,6 +9,34 @@ keywords = ["image", "decoder", "scientific", "medical", "tiff"]
 categories = ["multimedia::images", "parser-implementations"]
 readme = "README.md"
 
+[[example]]
+name = "czi_probe"
+required-features = ["czi"]
+
+[[example]]
+name = "jxl_probe"
+required-features = ["jxl"]
+
+[[example]]
+name = "jxr_probe"
+required-features = ["jpegxr"]
+
+[[example]]
+name = "lif_plane"
+required-features = ["lif"]
+
+[[example]]
+name = "lif_survey"
+required-features = ["lif"]
+
+[[example]]
+name = "nd2_plane"
+required-features = ["nd2"]
+
+[[example]]
+name = "nd2_survey"
+required-features = ["nd2"]
+
 [features]
 default = ["all-formats"]
 
@@ -85,8 +113,9 @@ exr = ["dep:exr", "dep:fdeflate", "dep:ruzstd", "dep:zune-inflate"]
 png = ["dep:png"]
 hdr = []
 # Standalone `.jxr`/`.wdp`/`.hdp` files. The decoder itself is `codec-jpegxr`,
-# so this only adds the pixel-format mapping a bare file needs.
-jpegxr = ["codec-jpegxr"]
+# so this only adds the pixel-format mapping a bare file needs, including
+# the RGBE conversion shared with Radiance HDR.
+jpegxr = ["codec-jpegxr", "hdr"]
 # Standalone `.jp2`/`.jpf`/`.jpx`/`.j2k`/`.j2c`/`.jpc` files. As with `jpegxr`,
 # the decoder itself is the heavy `codec-jpeg2000`; this only adds the mapping
 # a bare file needs. Sentinel-2 bands are the reason it exists.

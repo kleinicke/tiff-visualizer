@@ -59,6 +59,7 @@ fn frame_marker(data: &[u8]) -> Option<u8> {
 }
 
 /// An arithmetic-coded DCT frame (`SOF9`, `SOF10`), which browsers refuse.
+#[cfg(any(feature = "codec-jpegls", feature = "png"))]
 fn is_arithmetic(data: &[u8]) -> bool {
     matches!(frame_marker(data), Some(0xc9 | 0xca))
 }
@@ -88,6 +89,7 @@ pub(crate) fn huffman_dct_precision(data: &[u8]) -> Option<u8> {
 }
 
 /// What to tell the user about an image whose data ends early.
+#[cfg(feature = "jpeg")]
 pub(crate) fn cut_short(missing_rows: u32, height: u32) -> String {
     if missing_rows >= height {
         return "The image data is cut short or damaged: every row is incomplete.".to_string();

@@ -1,6 +1,14 @@
 //! Small byte-in/byte-out codecs shared by more than one container.
 
-#[cfg(any(feature = "tiff", feature = "czi", feature = "nd2", feature = "sdt"))]
+#[cfg(any(
+    feature = "tiff",
+    feature = "czi",
+    feature = "nd2",
+    feature = "sdt",
+    feature = "npy",
+    feature = "psd",
+    feature = "codec-hdf5"
+))]
 use crate::DecodeError;
 
 /// TIFF compression 32773 and DICOM RLE (PS3.5 Annex G.3) use the
@@ -453,7 +461,7 @@ pub(super) fn decode_lz4_block(
 
 /// Append one raw LZ4 block to `out`, which may grow to `limit` bytes. Matches
 /// can reach back into what `out` already holds, as linked frame blocks do.
-#[cfg(any(feature = "czi", feature = "sdt"))]
+#[cfg(any(feature = "czi", feature = "sdt", feature = "codec-hdf5"))]
 fn append_lz4_block(
     input: &[u8],
     out: &mut Vec<u8>,
@@ -804,7 +812,7 @@ pub(crate) const LARGE_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 /// No deflate stream expands further: 258 bytes from two bits.
 pub(crate) const DEFLATE_MAX_RATIO: u64 = 1032;
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "tiff", feature = "czi")))]
 mod tests {
     use super::{decode_tiff_lzw, decode_tiff_lzw_fast, decode_tiff_lzw_reference};
 

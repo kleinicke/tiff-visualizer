@@ -121,13 +121,15 @@ use formats::pfm::decode_pfm_impl;
 use formats::png::decode_png16_impl;
 #[cfg(feature = "sdt")]
 use formats::sdt::{decode_sdt_impl, sdt_curve};
+#[cfg(feature = "tiff")]
 use formats::tiff::decode_tiff_impl;
 
-#[cfg(any(feature = "jpeg", feature = "tiff"))]
+#[cfg(feature = "jpeg")]
 use std::io::Cursor;
 use std::mem;
 
 /// Result type for TIFF decoding operations
+#[cfg(feature = "tiff")]
 pub struct TiffResult {
     width: u32,
     height: u32,
@@ -881,6 +883,7 @@ fn integer_samples_round(bytes: &[u8], signed: bool, carrier: &[f32]) -> bool {
 
 /// Small, format-neutral result used when a container (currently DICOM)
 /// supplies an individual JPEG codestream to the shared Rust decoder.
+#[cfg(feature = "jpeg")]
 pub struct JpegResult {
     width: u32,
     height: u32,
@@ -890,6 +893,7 @@ pub struct JpegResult {
     missing_rows: u32,
 }
 
+#[cfg(feature = "jpeg")]
 impl JpegResult {
     pub fn width(&self) -> u32 {
         self.width
@@ -1256,6 +1260,7 @@ impl ExrResult {
     }
 }
 
+#[cfg(feature = "tiff")]
 impl TiffResult {
     /// Move out the index of every pixel of a palette page: one byte each, or
     /// two little-endian ones. Empty for other pages.
@@ -3327,9 +3332,9 @@ pub use formats::light::{
 #[cfg(feature = "heif")]
 pub use formats::yuv::{yuv_rows_to_rgb16, PlaneRows, YuvLayout};
 
-/// What the headers of a `webp`, `avif`, `heic`, `bmp`, `ico` or `tga` file say
-/// besides the pixels, as JSON for the Metadata panel.
-#[cfg(all(feature = "heif", feature = "bmp", feature = "png"))]
+/// Read metadata from a WebP, AVIF, HEIC, BMP or TGA header as JSON.
+/// Icon metadata also requires the `bmp` and `png` features.
+#[cfg(feature = "heif")]
 pub fn image_details(data: &[u8], format: &str) -> Result<String, DecodeError> {
     formats::image_details::image_details_json(data, format)
 }

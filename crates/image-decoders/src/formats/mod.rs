@@ -2,6 +2,8 @@
 pub(crate) mod bmp;
 #[cfg(feature = "camera-raw")]
 pub(crate) mod camera_raw;
+#[cfg(feature = "netcdf")]
+pub(crate) mod cf_time;
 pub(crate) mod compression;
 #[cfg(feature = "contents")]
 pub(crate) mod contents;
@@ -15,10 +17,13 @@ pub(crate) mod dicom_dictionary;
 pub(crate) mod dicom_frames;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_items;
+#[cfg(feature = "dicom")]
 mod dicom_mosaic;
+#[cfg(feature = "dicom")]
 mod dicom_overlay;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_ranged;
+#[cfg(feature = "dicom")]
 mod dicom_slide;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_tags;
@@ -45,11 +50,9 @@ pub(crate) mod fits_hcompress;
 pub(crate) mod fits_tiles;
 #[cfg(feature = "hdr")]
 pub(crate) mod hdr;
+#[cfg(any(feature = "npy", feature = "dicom"))]
 mod patient_sides;
-// Needed by both the TIFF strip decoders and the microscopy formats, with no
-// feature implying both; ungated so there is exactly one implementation.
-#[cfg(feature = "netcdf")]
-pub(crate) mod cf_time;
+// Used by both the TIFF strip decoders and the microscopy formats.
 pub(crate) mod external_codec;
 #[cfg(any(feature = "fits", feature = "npy"))]
 pub(crate) mod gzip;
@@ -62,7 +65,7 @@ pub(crate) mod headerless;
 pub(crate) mod heif;
 #[cfg(all(feature = "bmp", feature = "png"))]
 pub(crate) mod icon;
-#[cfg(all(feature = "heif", feature = "bmp", feature = "png"))]
+#[cfg(feature = "heif")]
 pub(crate) mod image_details;
 #[cfg(feature = "npy")]
 mod inflate_index;
@@ -75,35 +78,18 @@ mod jpeg2000_boxes;
     any(feature = "tiff", feature = "dicom", feature = "exr")
 ))]
 pub(crate) mod jpeg2000_embedded;
-#[cfg(all(
-    feature = "codec-jpegls",
-    any(feature = "png", feature = "dicom", feature = "tiff")
-))]
+#[cfg(feature = "codec-jpegls")]
 pub(crate) mod jpeg_extended;
 #[cfg(any(feature = "tiff", feature = "codec-jpegls"))]
 pub(crate) mod jpeg_markers;
-#[cfg(all(
-    feature = "codec-jpegls",
-    any(feature = "png", feature = "dicom", feature = "tiff")
-))]
+#[cfg(feature = "codec-jpegls")]
 mod jpeg_progressive;
-#[cfg(feature = "jpegxr")]
-pub(crate) mod jpegxr;
-#[cfg(any(
-    feature = "camera-raw",
-    feature = "npy",
-    feature = "jpeg2000",
-    feature = "jpegxr",
-    feature = "jxl",
-    feature = "fits",
-    feature = "netcdf",
-    feature = "dicom",
-    feature = "czi",
-    feature = "nd2",
-    feature = "lif",
-    feature = "sdt",
-    feature = "heif"
+#[cfg(all(
+    feature = "codec-jpegxr",
+    any(feature = "tiff", feature = "czi", feature = "jpegxr")
 ))]
+pub(crate) mod jpegxr;
+// Shared by DecodedArray and container-specific decoders.
 pub(crate) mod json_value;
 #[cfg(feature = "jxl")]
 pub(crate) mod jxl;
@@ -111,31 +97,12 @@ pub(crate) mod jxl;
 pub(crate) mod jxl_header;
 #[cfg(feature = "lif")]
 pub(crate) mod lif;
-#[cfg(any(feature = "png", feature = "dicom", feature = "tiff"))]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "tiff"))]
 pub(crate) mod ljpeg;
 #[cfg(feature = "codec-jpegls")]
 pub(crate) mod ljpeg_fast;
 #[cfg(feature = "npy")]
 pub(crate) mod mat_files;
-#[cfg(any(
-    feature = "camera-raw",
-    feature = "tiff",
-    feature = "exr",
-    feature = "hdr",
-    feature = "jpeg2000",
-    feature = "jpegxr",
-    feature = "jxl",
-    feature = "npy",
-    feature = "fits",
-    feature = "netcdf",
-    feature = "dicom",
-    feature = "czi",
-    feature = "nd2",
-    feature = "lif",
-    feature = "sdt",
-    feature = "sgi",
-    feature = "heif"
-))]
 pub(crate) mod metadata;
 #[cfg(feature = "npy")]
 pub(crate) mod metaimage;
