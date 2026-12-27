@@ -9,6 +9,8 @@
 - Open ND2 files with lossless compression, without their index, or with frames missing after an interrupted acquisition. Missing frames are shown empty and named as missing instead of shifting all later frames, and 16-bit colour camera images appear in colour.
 - Open LIF files that contain xz, xt or line scans, empty or aborted series, channels of different bit depths, or colour images stored as blue, green, red. Channels carry their dye names.
 - Open Becker & Hickl SDT files from FIFO imaging, with several detector channels in one block, with LZ4 compression, or that begin with a decay curve. Files that are cut short show the part that is there.
+- Open CZI files whose channels, slices or time points do not all exist, whose channels differ in bit depth, or that contain a damaged tile or a damaged directory. What is missing stays empty and is named instead of failing the file.
+- Fix CZI mosaics that drew overlapping tiles in the wrong order or lost the edge of a pyramid level, and channel names taken from the experiment settings instead of the image. Line scans show as an image, and scenes carry their names.
 - Take the pixel size of ND2 and LIF files for the scale bar and Measure.
 - Open `.geotiff` files as TIFFs in VS Code, the browser viewer and JetBrains IDEs.
 - Open JPEG XL images and JPEG XL-compressed TIFFs written by libjxl 0.12 or older that strictly conforming decoders reject, such as some lossless float32 depth maps.

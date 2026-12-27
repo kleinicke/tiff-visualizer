@@ -421,8 +421,11 @@ exactly carry no second copy.
   subblock, so the overlay gives one slider per non-spatial axis (Z, C, T, ...)
   and mosaic tiles are assembled into the full frame. Arrow keys step through Z
   and `[` / `]` through channels, as for a dataset. Channel sliders are
-  labelled with the dye name from the embedded metadata, and pixel scaling is
-  reported in micrometres. Uncompressed, JPEG, LZW, JPEG XR, Zstd-0/Zstd-1,
+  labelled with the dye name from the embedded metadata, scenes with their
+  names, and pixel scaling is reported in micrometres. A plane that was never
+  acquired is shown empty, and tiles that cannot be read are left out; the
+  overlay says so. Pixels without a tile read 0 but do not count towards the
+  value range. Line scans show one row per time point or slice. Uncompressed, JPEG, LZW, JPEG XR, Zstd-0/Zstd-1,
   and experimental CHUNKED subblocks decode. CHUNKED supports both zstd and
   LZ4 chunks plus the optional 16-bit hi-lo preprocessing.
   Only the file's directory and the subblocks a view needs are read, so a

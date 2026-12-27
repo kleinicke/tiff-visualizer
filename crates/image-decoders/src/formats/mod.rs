@@ -119,6 +119,8 @@ pub(crate) mod tiff;
 pub(crate) mod sgi;
 #[cfg(feature = "tga")]
 pub(crate) mod tga;
+#[cfg(any(feature = "czi", feature = "nd2", feature = "lif"))]
+pub(crate) mod xml;
 
 /// A top-down RGBA8 raster plus what the source file declared.
 #[cfg(any(feature = "bmp", feature = "tga"))]
