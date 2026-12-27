@@ -358,7 +358,13 @@ pub(crate) fn decode_block_rows(
         && !returns_samples(compression, plan.bits_per_sample)
     {
         let packed_row = (samples_per_row * plan.bits_per_sample as usize).div_ceil(8);
-        let packed = decompress_block(block, compression, rows * packed_row, &layout)?;
+        let unpacked;
+        let packed = if compression == 1 {
+            block
+        } else {
+            unpacked = decompress_block(block, compression, rows * packed_row, &layout)?;
+            &unpacked
+        };
         let packed = packed.get(..rows * packed_row).ok_or_else(short_block)?;
         if expected > 0 {
             let targets = out.chunks_exact_mut(row_bytes);
@@ -426,6 +432,35 @@ pub(crate) fn decode_block_rows(
     Ok(())
 }
 
+/// The unsigned samples in each possible byte, most significant first.
+/// These small tables also handle the last, partially used byte of a row.
+fn unpack_byte_groups<const N: usize>(row: &[u8], out: &mut [u8]) {
+    const fn table<const N: usize>() -> [[u8; N]; 256] {
+        let bits = 8 / N;
+        let mut values = [[0; N]; 256];
+        let mut byte = 0u8;
+        loop {
+            let mut i = 0;
+            while i < N {
+                values[byte as usize][i] = (byte >> (8 - bits * (i + 1))) & ((1 << bits) - 1);
+                i += 1;
+            }
+            if byte == 255 {
+                return values;
+            }
+            byte += 1;
+        }
+    }
+    let expanded = const { &table::<N>() };
+    let (groups, tail) = out.as_chunks_mut::<N>();
+    for (group, &byte) in groups.iter_mut().zip(row) {
+        *group = expanded[byte as usize];
+    }
+    if !tail.is_empty() {
+        tail.copy_from_slice(&expanded[row[groups.len()] as usize][..tail.len()]);
+    }
+}
+
 /// Widen one row of samples that do not fill an integer type to the next one
 /// that holds them, in the file's byte order. Such samples are packed from the
 /// most significant bit on, except that whole bytes (24-bit samples) follow the
@@ -433,6 +468,14 @@ pub(crate) fn decode_block_rows(
 /// the sample's own width.
 fn unpack_row(row: &[u8], plan: &FloatStripPlan, components: usize, out: &mut [u8]) {
     let bits = plan.bits_per_sample;
+    if plan.predictor == 1 && plan.sample_format == 1 {
+        match bits {
+            1 => return unpack_byte_groups::<8>(row, out),
+            2 => return unpack_byte_groups::<4>(row, out),
+            4 => return unpack_byte_groups::<2>(row, out),
+            _ => {}
+        }
+    }
     let size = plan.sample_bytes();
     let mask = (1u64 << bits) - 1;
     let sign = 1u64 << (bits - 1);

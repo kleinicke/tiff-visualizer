@@ -225,6 +225,31 @@ fn every_integer_depth_and_layout_keeps_its_samples() {
     }
 }
 
+#[test]
+fn packed_deflate_rows_ignore_unused_bits_in_the_last_byte() {
+    for bits in [1usize, 2, 4] {
+        let group = 8 / bits;
+        for width in 1..=2 * group {
+            let mut file = page(true, (width as u64, 256), 1, bits as u64);
+            file.set(259, 3, &[8]);
+            file.set(278, 4, &[256]);
+            // Try every possible byte at both the start and end of each row.
+            let mut bytes = Vec::new();
+            let mut expected = Vec::new();
+            for byte in 0..=255u8 {
+                bytes.extend(std::iter::repeat_n(byte, width.div_ceil(group)));
+                for x in 0..width {
+                    let sample = (byte >> (8 - bits * (x % group + 1))) & ((1 << bits) - 1);
+                    expected.push(if bits == 1 { sample * 255 } else { sample });
+                }
+            }
+            file.blocks.push(deflate(&bytes));
+            let result = decode_tiff_impl(&file.bytes(273, 279), true, 0).unwrap();
+            assert_eq!(result.data, expected, "{bits} bits, width {width}");
+        }
+    }
+}
+
 fn gray8(change: impl FnOnce(&mut Page)) -> Result<Vec<u8>, String> {
     let mut file = page(true, (4, 4), 1, 8);
     file.set(278, 3, &[2]);
