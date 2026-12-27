@@ -317,6 +317,17 @@ export function decodeJxlWithWasm(
 	return assembleDecoded<Float32Array>(result, 'jxl', context, startedAt);
 }
 
+/** Lossless JPEG, JPEG-LS and 12-bit JPEG, as 8- or 16-bit samples. */
+export function decodeCodedJpegWithWasm(
+	decodeJpegLosslessFast: (bytes: Uint8Array) => any,
+	buffer: ArrayBuffer,
+	context: DecodeContext,
+) {
+	const startedAt = performance.now();
+	const result = decodeJpegLosslessFast(new Uint8Array(buffer));
+	return assembleDecoded<Uint8Array | Uint16Array>(result, 'jpeg-lossless', context, startedAt, false);
+}
+
 export function decodeJpegxrWithWasm(
 	decodeJpegxrFast: (bytes: Uint8Array) => any,
 	buffer: ArrayBuffer,
