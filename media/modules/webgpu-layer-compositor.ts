@@ -6,8 +6,9 @@ import {
 	compositeRegion, resolvePassThroughGroups,
 	type Layer, type LayerAdjustment,
 } from './layer-compositor.js';
+import { LABEL_COLORMAP } from './colormap-choices.js';
+import { getColormapLut, labelColorIndex } from './colormaps.js';
 import { adjustmentTables, adjustmentTableSize, directAdjustment, gradientTables } from './layer-adjustment-math.js';
-import { getColormapLut } from './colormaps.js';
 
 /** The first `length` bytes of a Uint8ClampedArray as a Uint8Array, without copying. */
 function bytesOf(data: Uint8ClampedArray, length: number): Uint8Array {
@@ -1299,7 +1300,7 @@ export class WebGPULayerCompositor {
 			width, height, min, max > min ? 1 / (max - min) : 0,
 			settings.gamma?.in ?? 1, settings.gamma?.out ?? 1, settings.brightness?.offset ?? 0,
 			nanColor.r / 255, nanColor.g / 255, nanColor.b / 255,
-			colormap ? 1 : 0, rgb24 ? 1 : 0, typeMax,
+			colormap ? (settings.displayColormap === LABEL_COLORMAP ? 2 : 1) : 0, rgb24 ? 1 : 0, typeMax,
 			settings.normalization?.min ?? 0,
 			(settings.normalization?.max ?? 16777215) > (settings.normalization?.min ?? 0)
 				? 1 / ((settings.normalization?.max ?? 16777215) - (settings.normalization?.min ?? 0)) : 0,
@@ -1558,7 +1559,9 @@ export class WebGPULayerCompositor {
 		}
 		const lut = getColormapLut(settings.displayColormap || 'none');
 		if (lut) {
-			const lutIndex = Math.max(0, Math.min(255, Math.round(normalized[0] * 255)));
+			const lutIndex = settings.displayColormap === LABEL_COLORMAP && !rgb24
+				? labelColorIndex(value[0] * typeMax)
+				: Math.max(0, Math.min(255, Math.round(normalized[0] * 255)));
 			normalized = [lut[lutIndex * 3], lut[lutIndex * 3 + 1], lut[lutIndex * 3 + 2]]
 				.map(channel => channel / 255);
 		}
@@ -1913,6 +1916,8 @@ fn invalid3(value: vec3f) -> bool {
 		var gray=clamp((packed-p[13])*p[14],0.0,1.0);gray=pow(gray,max(0.0001,p[4]))*exp2(p[6]);gray=pow(max(gray,0.0),1.0/max(0.0001,p[5]));
 		return vec4f(vec3f(clamp(gray,0.0,1.0)),value.a);
 	}
+	// As labelColorIndex in colormaps.ts.
+	if(i32(p[10])==2){let label=i32(floor(abs(value.r*p[12])+0.5));let index=select((label-1)%255+1,0,label==0);return vec4f(textureLoad(colormapTexture,vec2i(index,0),0).rgb,value.a);}
 	var normalized=clamp((value.rgb-p[2])*p[3],vec3f(0.0),vec3f(1.0));
 	normalized=pow(max(normalized,vec3f(0.0)),vec3f(max(0.0001,p[4])))*exp2(p[6]);
 	normalized=pow(max(normalized,vec3f(0.0)),vec3f(1.0/max(0.0001,p[5])));

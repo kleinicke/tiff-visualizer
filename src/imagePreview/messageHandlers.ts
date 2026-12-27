@@ -26,6 +26,7 @@ export class MessageRouter {
 		this.handlers.set('pixelFocus', new PixelFocusMessageHandler(this.sizeStatusBarEntry));
 		this.handlers.set('pixelBlur', new PixelBlurMessageHandler(this.sizeStatusBarEntry));
 		this.handlers.set('stats', new StatsMessageHandler());
+		this.handlers.set('robustRange', new RobustRangeMessageHandler());
 		this.handlers.set('formatInfo', new FormatInfoMessageHandler());
 		this.handlers.set('didGetLayerExportCompatibility', new LayerExportCompatibilityMessageHandler());
 		this.handlers.set('didExportLayerDocument', new ExportLayerDocumentMessageHandler());
@@ -119,6 +120,22 @@ class StatsMessageHandler implements MessageHandler {
 		// Update stats for any image sending stats (TIFF and non-TIFF float sources)
 		preview.getManager().settingsManager.updateImageStats(message.value.min, message.value.max);
 		preview.getNormalizationStatusBarEntry().updateImageStats(message.value.min, message.value.max);
+		preview.updateStatusBar();
+	}
+}
+
+/** The answer to `requestRobustRange`: the user asked for this range, so it becomes the manual one. */
+class RobustRangeMessageHandler implements MessageHandler {
+	handle(message: any, preview: ImagePreview): void {
+		if (!preview.isPreviewActive()) { return; }
+		if (!message.value) {
+			vscode.window.showInformationMessage('Almost all pixels have the same value, so the display range stays as it is.');
+			return;
+		}
+		const manager = preview.getManager();
+		manager.setAutoNormalize(false);
+		manager.setGammaMode(false);
+		manager.setTempNormalization(message.value.min, message.value.max);
 		preview.updateStatusBar();
 	}
 }
