@@ -948,10 +948,24 @@ body:has(.layered-preview-overlay:not([hidden])) .dataset-overlay { top: 48px; }
 	cursor: pointer;
 	min-width: 40px;
 	text-align: center;
+	white-space: nowrap;
 }
 
 .histogram-button:hover {
 	background: var(--vscode-button-secondaryHoverBackground, #454545);
+}
+
+.histogram-button.active {
+	background: var(--vscode-button-background, #0e639c);
+	color: var(--vscode-button-foreground, #ffffff);
+}
+
+/* Lies over the image, under the panels. */
+.histogram-highlight {
+	position: fixed;
+	z-index: 15;
+	pointer-events: none;
+	image-rendering: pixelated;
 }
 
 .histogram-button:active {
@@ -983,8 +997,7 @@ body:has(.layered-preview-overlay:not([hidden])) .dataset-overlay { top: 48px; }
 	background: transparent;
 	color: var(--vscode-textLink-foreground, #4daafc);
 	border: 0;
-	padding: 2px 4px;
-	font: inherit;
+	padding: 2px 0;
 	font-size: 11px;
 	cursor: pointer;
 	white-space: nowrap;

@@ -98,6 +98,11 @@ normalized float modes.
 - **Per-channel display** — grayscale images show one distribution, RGB images
   show three.
 - **Hover a bin** to read its value range and count.
+- **Find pixels** lights up the pixels of the bar you point at and dims the rest
+  of the image: one class of a mask, one distance in a depth image, or the
+  outliers in the last bar. In a color image, a pixel lights up when any of its
+  channels has the value. It is off until you press it, and does nothing in the
+  layers view, in channel composites and in the 24-bit grayscale mode.
 
 The practical use: open the histogram, see two clusters, drag the handles around
 the one you care about.

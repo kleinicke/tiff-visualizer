@@ -69,6 +69,13 @@ async function dragSteps(port) {
 	assert.equal(await value(), dragged, 'the extension host keeps the dragged range');
 	await expect(reset).toBeVisible();
 	if (process.env.HISTOGRAM_RANGE_SCREENSHOT) await page.screenshot({ path: process.env.HISTOGRAM_RANGE_SCREENSHOT });
+	await frame.getByRole('button', { name: 'Find pixels' }).click();
+	const plot = await frame.locator('.histogram-canvas').boundingBox();
+	await page.mouse.move(plot.x + plot.width * 0.3, plot.y + 60);
+	await expect(frame.locator('.histogram-highlight')).toBeVisible();
+	if (process.env.HISTOGRAM_RANGE_SCREENSHOT) await page.screenshot({ path: process.env.HISTOGRAM_RANGE_SCREENSHOT.replace('.png', '-lit.png') });
+	await frame.getByRole('button', { name: 'Find pixels' }).click();
+	await expect(frame.locator('.histogram-highlight')).toHaveCount(0);
 	await drag(40);
 	await page.keyboard.press('Escape');
 	await page.mouse.up();

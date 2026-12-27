@@ -22,6 +22,7 @@
 - Show the brightness range and the image information of the tab you are in, also after switching between tabs in VS Code. They used to describe the file opened last.
 - Name the real range on images that open nearly black or white, such as 12-bit data in a 16-bit PNG or a mask, with a **Fit range** button that shows them. Nothing changes until it is clicked.
 - Drag two handles on the histogram to set the darkest and brightest value while watching the image. **Reset range** goes back to the automatic range.
+- Press **Find pixels** in the histogram and point at a bar to light up its pixels in the image, for example one class of a mask or one distance in a depth image. It is off until you press it.
 - Start a manual display range from the range on screen instead of 0 to 1.
 - Click a metadata row to read its whole value, wrapped and selectable, instead of a value cut off with "…". Long DICOM values are read in full when opened.
 - Keep the Metadata panel open for files opened in new VS Code tabs once it is turned on, like the histogram.

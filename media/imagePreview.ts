@@ -47,6 +47,7 @@ import { ZoomController } from './modules/zoom-controller.js';
 import { MouseHandler } from './modules/mouse-handler.js';
 import { HistogramOverlay } from './modules/histogram-overlay.js';
 import type { HistogramOptions } from './modules/histogram-types';
+import { HistogramHighlight } from './modules/histogram-highlight.js';
 import { RangeHintOverlay, looksEmpty } from './modules/range-hint.js';
 import { DebayerPanel } from './modules/debayer-panel.js';
 import { DEFAULT_DEBAYER, invalidateDebayerCache, shouldDebayer, CFA_DETECTED_EVENT, getLastDebayerGains, getDebayeredPixel, type DebayerSettings } from './modules/debayer.js';
@@ -453,6 +454,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	pngProcessor.codecWorker = decodeWorkerClient;
 	layeredPreviewProcessor.decodeWorker = layeredDecodeWorkerClient;
 	const histogramOverlay = new HistogramOverlay(settingsManager, vscode, () => updateHistogramData());
+	histogramOverlay.highlight = new HistogramHighlight(() => settingsManager.settings, () => {
+		if (!hasLoadedImage || !imageElement || layerManager.active || compositeEnabled || isShowingPeer || settingsManager.settings.rgbAs24BitGrayscale) { return null; }
+		const image = getActiveImage();
+		return image?.raster ? { image, element: imageElement } : null;
+	});
 	const rangeHint = new RangeHintOverlay(() => settingsManager.settings, () => {
 		if (!container.classList.contains('ready') || layerManager.active || compositeEnabled || isShowingPeer) { return null; }
 		// Photos never get the hint; asking for their samples may read them back.
@@ -8290,6 +8296,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		try { switchName = decodeURIComponent(switchName); } catch { /* keep encoded name */ }
 		PerfTrace.begin(planeChange ? `plane ${switchName}` : `switch ${switchName}`);
 		rangeHint.hide();
+		histogramOverlay.highlight?.clear();
 		const gen = planeChange ? navigation.changePlane() : navigation.openFile(options.netcdfOptions ? null : captureCurrentDecodedImage());
 		if (!planeChange) beginSeamlessImageTransition(true);
 		// Known by its old layout until the outgoing image was captured.

@@ -226,7 +226,7 @@ export class HistogramRange {
 
 	private isApplied(range: ValueRange): boolean {
 		const { normalization } = this.settings();
-		return !normalization.autoNormalize && !normalization.gammaMode && normalization.min === range.min && normalization.max === range.max;
+		return !!normalization && !normalization.autoNormalize && !normalization.gammaMode && normalization.min === range.min && normalization.max === range.max;
 	}
 
 	private clearTimer(): void { if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; } }

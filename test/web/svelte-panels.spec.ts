@@ -31,7 +31,7 @@ test('Svelte metadata and histogram retain their complete data and interactions'
   await expect(histogram).toBeVisible();
   await expect(histogram.locator('.histogram-stat-line').first()).not.toBeEmpty();
   await histogram.getByTitle('Toggle Linear/Sqrt scale').click();
-  await expect(histogram.getByTitle('Toggle Linear/Sqrt scale')).toHaveText('Linear Mode');
+  await expect(histogram.getByTitle('Toggle Linear/Sqrt scale')).toHaveText('Linear');
   await histogram.locator('canvas').hover();
   await expect(histogram.locator('.histogram-tooltip')).toBeVisible();
   await expect(histogram.locator('.histogram-tooltip')).toContainText('Value:');
