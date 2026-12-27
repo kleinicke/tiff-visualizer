@@ -1,5 +1,5 @@
 /**
- * Which FITS and NetCDF files open by range, reading only the plane on screen
+ * Which FITS, NetCDF and DICOM files open by range, reading only the plane on screen
  * (`ranged-source.ts`), and which are read whole. The extension host asks the
  * same question before it pushes a file to the viewer, so this module uses
  * neither DOM nor Node APIs.
@@ -14,6 +14,11 @@ export const DATASET_RANGE_MIN_BYTES = 32 * 1024 * 1024;
 const HDF5_RANGE_MIN_BYTES = 128 * 1024 * 1024;
 /** How much of the start of a file `readsInRanges` wants to see. */
 export const DATASET_PROBE_BYTES = 64 * 1024;
+
+/** Below this, reading a multi-frame DICOM file whole makes the first frame about as fast and every later one faster. */
+export const DICOM_RANGE_MIN_BYTES = 64 * 1024 * 1024;
+/** Enough of a DICOM file to reach the offset table behind an ordinary header. */
+export const DICOM_PROBE_BYTES = 1024 * 1024;
 
 const BLOCK = 2880;
 const CARD = 80;
@@ -63,6 +68,42 @@ function fitsHasMoreThanOnePlane(bytes: Uint8Array, size: number): boolean {
 	return false;
 }
 
+/** Where `pattern` first occurs in `bytes`, or -1. */
+function find(bytes: Uint8Array, pattern: number[]): number {
+	for (let at = bytes.indexOf(pattern[0]); at >= 0; at = bytes.indexOf(pattern[0], at + 1)) {
+		if (pattern.every((byte, i) => bytes[at + i] === byte)) { return at; }
+	}
+	return -1;
+}
+
+const NATIVE_DICOM_SYNTAXES = new Set(['1.2.840.10008.1.2', '1.2.840.10008.1.2.1', '1.2.840.10008.1.2.2']);
+
+/**
+ * Whether a DICOM file has several frames and says early on where each one is:
+ * uncompressed, or compressed with an offset table. Only a hint that spares
+ * other files the attempt; Rust reads the header properly.
+ */
+function dicomFramesCanBeFound(bytes: Uint8Array): boolean {
+	const text = (at: number, length: number) => String.fromCharCode(...bytes.subarray(at, at + length)).replace(/[\0 ]+$/, '');
+	const syntaxAt = find(bytes, [0x02, 0, 0x10, 0, 0x55, 0x49]);
+	if (text(128, 4) !== 'DICM' || syntaxAt < 0) { return false; }
+	const syntax = text(syntaxAt + 8, bytes[syntaxAt + 6]);
+	const bigEndian = syntax === '1.2.840.10008.1.2.2';
+	const framesAt = find(bytes, bigEndian ? [0, 0x28, 0, 0x08] : [0x28, 0, 0x08, 0]);
+	if (framesAt < 0) { return false; }
+	// The length is the last byte before the value in every encoding of it.
+	const explicit = text(framesAt + 4, 2) === 'IS';
+	const length = bytes[framesAt + (explicit ? (bigEndian ? 7 : 6) : 4)];
+	if (!(Number(text(framesAt + 8, Math.min(length, 12))) > 1)) { return false; }
+	if (NATIVE_DICOM_SYNTAXES.has(syntax)) { return true; }
+	// JPEG XL (.110 to .112) decodes in a module that is handed the whole file.
+	if (/\.4\.11[0-2]$/.test(syntax)) { return false; }
+	const pixelsAt = find(bytes, [0xe0, 0x7f, 0x10, 0, 0x4f]);
+	const tableAt = pixelsAt + 12;
+	return pixelsAt >= 0 && (find(bytes, [0xe0, 0x7f, 0x01, 0, 0x4f, 0x56]) >= 0
+		|| (tableAt + 8 <= bytes.length && bytes.subarray(tableAt + 4, tableAt + 8).some(byte => byte > 0)));
+}
+
 /** Whether a `size`-byte file starting with `prefix` opens by range. */
 export function readsInRanges(prefix: Uint8Array | undefined, size: number): boolean {
 	if (!prefix || size < DATASET_RANGE_MIN_BYTES) { return false; }
@@ -70,5 +111,6 @@ export function readsInRanges(prefix: Uint8Array | undefined, size: number): boo
 	// NetCDF files hold several variables, mostly with a time axis.
 	if (/^CDF[\x01\x02\x05]/.test(magic)) { return true; }
 	if (magic.startsWith('\x89HDF\r\n\x1a\n')) { return size >= HDF5_RANGE_MIN_BYTES; }
+	if (size >= DICOM_RANGE_MIN_BYTES && dicomFramesCanBeFound(prefix)) { return true; }
 	return magic === 'SIMPLE  =' && fitsHasMoreThanOnePlane(prefix, size);
 }

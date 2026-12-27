@@ -38,6 +38,8 @@ declare module '*/wasm/tiff-wasm.js' {
     export function heic_plan(data: Uint8Array): string;
     export const decode_dicom_fast: any;
     export const dicom_jpeg2000_frame: any;
+    export const decode_dicom_ranged: any;
+    export const dicom_jpeg2000_frame_ranged: any;
     export const decode_dicom_from_parts: any;
     export const dicom_tags: any;
     export const dicom_tag_value: any;
@@ -143,6 +145,8 @@ declare module '*/wasm/jxl-wasm.js' {
     export const decode_jxl_fast: any;
     export const decode_dicom_fast: any;
     export const dicom_jpeg2000_frame: any;
+    export const decode_dicom_ranged: any;
+    export const dicom_jpeg2000_frame_ranged: any;
     export const decode_dicom_from_parts: any;
     export const decode_tiff: any;
     export const decode_tiff_fast: any;
@@ -174,6 +178,8 @@ declare module '*/wasm/codec-wasm.js' {
 	export const remote_tiff_index_values: any;
     export const decode_dicom_fast: any;
     export const dicom_jpeg2000_frame: any;
+    export const decode_dicom_ranged: any;
+    export const dicom_jpeg2000_frame_ranged: any;
     export const decode_dicom_from_parts: any;
     export const decode_exr_channels: any;
     export const decode_netcdf_fast: any;

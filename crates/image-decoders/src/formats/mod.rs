@@ -12,6 +12,8 @@ pub(crate) mod dicom_frames;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_items;
 #[cfg(feature = "dicom")]
+pub(crate) mod dicom_ranged;
+#[cfg(feature = "dicom")]
 pub(crate) mod dicom_tags;
 pub(crate) mod exif;
 #[cfg(feature = "exr")]

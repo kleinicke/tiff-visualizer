@@ -10,7 +10,7 @@
  * metadata) stay cached per file, so a plane change usually costs one read.
  */
 import { NPY_RANGE_MIN_BYTES, NPZ_END_BYTES, NPZ_RANGE_MIN_BYTES, npzOpensInRanges } from './npy-header.js';
-import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, readsInRanges } from './ranged-datasets.js';
+import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, DICOM_RANGE_MIN_BYTES, readsInRanges } from './ranged-datasets.js';
 import type { DecodeWorkerLike } from './decode-worker-client.js';
 import { selectedFile, selectedSourceReadStarted, type RangeSource } from './selected-file.js';
 
@@ -147,15 +147,16 @@ export class RangedFile {
 	 * planes are read again when they are shown again; only headers and small
 	 * tables are kept.
 	 */
-	static async openDataset(src: string, signal?: AbortSignal): Promise<RangedFile | null> {
+	static async openDataset(src: string, signal?: AbortSignal, minimum = DATASET_RANGE_MIN_BYTES,
+		probeBytes = DATASET_PROBE_BYTES, retainedPieceBytes = 1024 * 1024): Promise<RangedFile | null> {
 		const source = selectedFile(src)?.source;
-		if (source && source.size < DATASET_RANGE_MIN_BYTES) { return null; }
+		if (source && source.size < minimum) { return null; }
 		try {
 			const { bytes, total } = source
-				? { bytes: await source.read(0, DATASET_PROBE_BYTES, signal), total: source.size }
-				: await readRange(src, 0, DATASET_PROBE_BYTES, signal);
+				? { bytes: await source.read(0, probeBytes, signal), total: source.size }
+				: await readRange(src, 0, probeBytes, signal);
 			if (!readsInRanges(bytes, total)) { return null; }
-			const file = new RangedFile(src, total, source, 1024 * 1024);
+			const file = new RangedFile(src, total, source, retainedPieceBytes);
 			file._retain({ offset: 0, bytes });
 			file.bytesRead = bytes.length;
 			return file;
@@ -163,6 +164,11 @@ export class RangedFile {
 			if (signal?.aborted) { throw error; }
 			return null;
 		}
+	}
+
+	/** As `openDataset`; the header of a file with thousands of frames is long and needed for each. */
+	static openDicom(src: string, signal?: AbortSignal): Promise<RangedFile | null> {
+		return this.openDataset(src, signal, DICOM_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, RETAINED_TOTAL_BYTES);
 	}
 
 	private async _read(offset: number, length: number, signal?: AbortSignal): Promise<Piece> {
@@ -176,6 +182,8 @@ export class RangedFile {
 
 	private _retain(piece: Piece): void {
 		if (piece.bytes.length > this.retainedPieceBytes) { return; }
+		// A longer start of the file replaces the ones read before it.
+		this._retained = this._retained.filter(kept => kept.offset !== piece.offset || kept.bytes.length > piece.bytes.length);
 		this._retained.push(piece);
 		let total = this._retained.reduce((sum, p) => sum + p.bytes.length, 0);
 		while (total > RETAINED_TOTAL_BYTES && this._retained.length > 1) {
@@ -219,8 +227,8 @@ export class RangedFile {
 				// Keep only the headers for arrays. Repacking earlier planes
 				// on every slider change would copy the entire volume. The
 				// last trip reads the samples, those before it an archive's
-				// directory and headers.
-				if (format === 'npy') {
+				// directory and headers, or a DICOM file's offset table.
+				if (format === 'npy' || format === 'dicom') {
 					for (const piece of fresh.slice(0, beforeLastTrip)) { this._retain(piece); }
 				} else if (format !== 'nifti') {
 					for (const piece of fresh) { this._retain(piece); }
