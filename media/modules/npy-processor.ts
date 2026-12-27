@@ -323,8 +323,9 @@ export class NpyProcessor {
   /** The range Auto mode keeps for the shown plane, null when it uses its own. */
   private _keptRange(): { min: number, max: number } | null {
       const { selectedIndices, projection } = this.metadata ?? {};
+      if (!selectedIndices) { return null; }
       const settings = this.settingsManager.settings;
-      return selectedIndices && NormalizationHelper.needsStats(settings) && !(settings.rgbAs24BitGrayscale && this._lastRaw?.channels === 3)
+      return NormalizationHelper.needsStats(settings) && !(settings.rgbAs24BitGrayscale && this._lastRaw?.channels === 3)
           ? this.heldRange.at(JSON.stringify([selectedIndices, projection]), planeQuantity(this.metadata)) : null;
   }
 
