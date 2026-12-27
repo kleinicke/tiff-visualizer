@@ -4,8 +4,9 @@ import * as vscode from 'vscode';
  * Local image bytes reach the webview faster when the extension host reads
  * them and posts them in chunks than when the webview fetches its resource
  * URI (~1 GB/s against ~520 MB/s; 100 MB NPY, PFM and FITS open 100-150 ms
- * sooner). The host pushes a page's first source right after writing its
- * HTML; the page's inbox (shared/viewer-inbox.ts) keeps chunks that arrive
+ * sooner). The host usually pushes right after writing the HTML. A page
+ * showing a native PNG requests its exact samples after first paint.
+ * The page's inbox (shared/viewer-inbox.ts) keeps chunks that arrive
  * before the bootstrap listens. The bootstrap assembles the chunks into one
  * buffer of the announced size, requests by its page token from the first
  * missing byte if they stop arriving, and falls back to fetching the
@@ -42,21 +43,30 @@ export async function readLocalPrefix(resource: vscode.Uri, length: number): Pro
 	return withLocalFile(resource, read => read(0, length));
 }
 
-/** Opens a local file for reads of a few of its bytes; undefined for any other resource. */
+/** Probe a local file, opening it only if the identification prefix does
+ * not contain all requested ranges. Never use a prefix from a prior open. */
 export async function withLocalFile<T>(
 	resource: vscode.Uri,
 	use: (read: (offset: number, length: number) => Promise<Uint8Array>) => Promise<T>,
+	prefix?: Uint8Array,
 ): Promise<T | undefined> {
 	const fs = nodeFs();
 	if (!fs || resource.scheme !== 'file') { return; }
-	const file = await fs.promises.open(resource.fsPath, 'r');
+	let opening: Promise<import('fs/promises').FileHandle> | undefined;
 	try {
 		return await use(async (offset, length) => {
+			if (prefix && offset >= 0 && offset + length <= prefix.length) {
+				return prefix.subarray(offset, offset + length);
+			}
+			const file = await (opening ??= fs.promises.open(resource.fsPath, 'r'));
 			const bytes = new Uint8Array(length);
 			const { bytesRead } = await file.read(bytes, 0, length, offset);
 			return bytes.subarray(0, bytesRead);
 		});
-	} finally { await file.close(); }
+	} finally {
+		// The read already propagated any open failure.
+		await opening?.then(file => file.close(), () => {});
+	}
 }
 
 /** The last `length` bytes of a local file, or undefined for one that is shorter or not local. */
@@ -90,7 +100,8 @@ export async function pushSource(
 	// message counts bounded on larger files. EXR regressed with this split.
 	const smallChunks = size >= 24 * MIB && size <= 128 * MIB
 		&& /\.(?:tiff?|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|npy|pfm|dpt|tga)$/i.test(resource.fsPath);
-	const chunkBytes = smallChunks ? MIB / 2 : size >= 96 * MIB ? 2 * MIB : 8 * MIB;
+	const png = size >= 8 * MIB && size <= 128 * MIB && /\.a?png$/i.test(resource.fsPath);
+	const chunkBytes = png ? MIB : smallChunks ? MIB / 2 : size >= 96 * MIB ? 2 * MIB : 8 * MIB;
 	let offset = start;
 	try {
 		if (!fs) {

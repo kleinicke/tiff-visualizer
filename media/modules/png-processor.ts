@@ -17,6 +17,8 @@ import { decodeCodedJpegWithWasm, decodeJpegSamplesWithWasm, decodePng16Into, de
 import { exifOrientation, orientSamples } from './exif-orientation.js';
 import { hdrEncoding, hdrLight, nitsReader, type HdrEncoding, type LightPixels } from './light-view.js';
 import { shownWith, type ViewSwitch } from './view-switches.js';
+import { selectedFile } from './selected-file.js';
+import { pngNeedsWorker } from './png-header.js';
 import { PaletteIndex } from './palette-index.js';
 import { decodeStraightAlpha } from './straight-alpha-decode.js';
 import { JPEG_HEAD_BYTES, jpegProcess, readResourceHead, type JpegProcess } from './jpeg-process.js';
@@ -369,6 +371,9 @@ export class PngProcessor {
             this._cachedStats = undefined;
             this._cachedStatsRgb24Mode = false;
 
+            // The browser and IDE have already probed the selected file. Boot
+            // during the read and join the same worker below if still needed.
+            if (pngNeedsWorker(selectedFile(src)?.header)) { void this.decodeWorker?.start(); }
             const arrayBuffer = await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'png');
             loadSignal?.throwIfAborted();
             // The standalone host uses extensionless blob URLs. Identify JPEG

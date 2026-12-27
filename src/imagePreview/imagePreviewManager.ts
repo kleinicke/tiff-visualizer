@@ -14,7 +14,7 @@ import { ColorPickerModeStatusBarEntry } from './colorPickerModeStatusBarEntry';
 import { ImageSettingsManager } from './imageSettings';
 import { AppStateManager } from './appStateManager';
 import { ImagePreview } from './imagePreview';
-import type { IImagePreview, IImagePreviewManager, IViewerCommandTarget, IViewerRegistry } from './types';
+import type { IImagePreview, IImagePreviewManager, IViewerCommandTarget, IViewerRegistry, ResourceProbe } from './types';
 import { getOutputChannel } from '../extension';
 import { readLocalPrefix } from './source-push';
 import { contentFormatMismatch } from '../util/contentFormat';
@@ -129,20 +129,24 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 	 * Look at the first bytes of a local file and, when they are another format
 	 * than its name says, set its format hint. A hint a command gave stays.
 	 */
-	public async identifyResource(uri: vscode.Uri): Promise<void> {
+	public async identifyResource(uri: vscode.Uri): Promise<ResourceProbe> {
 		const key = uri.toString();
-		if (this._resourceFormatHints.has(key) && !this._contentFormatHints.has(key)) { return; }
+		const hasCommandHint = () => this._resourceFormatHints.has(key) && !this._contentFormatHints.has(key);
+		const probe: ResourceProbe = {};
 		let mismatch: ReturnType<typeof contentFormatMismatch> = null;
 		try {
+			const stat = await vscode.workspace.fs.stat(uri);
 			// The only folders that open are Zarr ones, also in a restored window.
-			if ((await vscode.workspace.fs.stat(uri)).type & vscode.FileType.Directory) {
-				this._resourceFormatHints.set(key, 'zarr');
-				return;
+			if (stat.type & vscode.FileType.Directory) {
+				if (!hasCommandHint()) { this._resourceFormatHints.set(key, 'zarr'); }
+				return probe;
 			}
-			const prefix = await readLocalPrefix(uri, IMAGE_HEADER_PROBE_BYTES);
-			mismatch = prefix ? contentFormatMismatch(uri.path, prefix) : null;
+			probe.stat = stat;
+			if (hasCommandHint()) { return probe; }
+			probe.prefix = await readLocalPrefix(uri, IMAGE_HEADER_PROBE_BYTES);
+			mismatch = probe.prefix ? contentFormatMismatch(uri.path, probe.prefix) : null;
 		} catch { /* the ordinary open reports an unreadable file */ }
-		if (this._resourceFormatHints.has(key) && !this._contentFormatHints.has(key)) { return; }
+		if (hasCommandHint()) { return probe; }
 		if (mismatch) {
 			if (this._resourceFormatHints.get(key) !== mismatch.hint) {
 				getOutputChannel().appendLine(`[Format] ${Utils.basename(uri)} contains ${mismatch.label} data; opening it as such`);
@@ -152,6 +156,7 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 		} else if (this._contentFormatHints.delete(key)) {
 			this._resourceFormatHints.delete(key);
 		}
+		return probe;
 	}
 
 	public getResourceFormatHint(uri: vscode.Uri): string | undefined {

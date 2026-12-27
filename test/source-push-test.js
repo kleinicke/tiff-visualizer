@@ -233,9 +233,23 @@ async function rawFilePreview(directory) {
 }
 
 async function main() {
-	const { canPushSource, pushSource, pushSourceRange, PUSHED_SOURCE_MIN_BYTES } = loadSourcePush();
+	const { canPushSource, pushSource, pushSourceRange, withLocalFile, PUSHED_SOURCE_MIN_BYTES } = loadSourcePush();
 	const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'source-push-'));
 	try {
+		// A TIFF directory in the identification prefix costs no second
+		// open. A range crossing the prefix boundary must read all its bytes.
+		const { tiffReadsInRanges, TIFF_RANGE_MIN_BYTES } = await import('../out/media/modules/ranged-datasets.js');
+		const probe = { scheme: 'file', fsPath: path.join(directory, 'directory.tif') };
+		const header = new Uint8Array(44);
+		header.set([73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 0, 1, 4, 0, 1, 0, 0, 0, 50, 0, 0, 0, 26]);
+		header.set(header.subarray(8, 22), 26);
+		const plan = read => tiffReadsInRanges(read, TIFF_RANGE_MIN_BYTES);
+		assert.equal(await withLocalFile(probe, plan, header), true);
+		fs.writeFileSync(probe.fsPath, header);
+		for (const end of [0, 12, 16, 25, 26, 43]) {
+			assert.equal(await withLocalFile(probe, plan, header.subarray(0, end)), true);
+		}
+		assert.equal(await withLocalFile({ ...probe, scheme: 'https' }, plan, header), undefined);
 		await rawFilePreview(directory);
 		// Two full 8 MB chunks and a partial one.
 		const bytes = new Uint8Array(17 * 1024 * 1024 + 12345);

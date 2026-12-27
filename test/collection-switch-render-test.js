@@ -503,7 +503,7 @@ async function testRawPreviewHandoff() {
 	preview.extensionResource = () => ({ fsPath: 'decoder.wasm' });
 	preview.postViewerMessage = async message => { messages.push(message); return true; };
 	preview.getWebviewContents = async token => {
-		preview.registerPushableSource(token, { fsPath: 'large.tif' }, 520000001, true);
+		preview.registerPushableSource(token, { fsPath: 'large.tif' }, 520000001, 'raw-preview');
 		return token;
 	};
 	source.startRawPreview = () => {
@@ -540,6 +540,34 @@ async function testRawPreviewHandoff() {
 		await settle();
 		assert.strictEqual(messages.length, 1, 'a stale result cannot reach a new page');
 		assert.ok(!jobs[2].cancelled, 'the current page keeps its preview');
+		preview.getWebviewContents = async token => {
+			preview.registerPushableSource(token, { fsPath: 'depth.png' }, 24_000_000, 'on-request');
+			return token;
+		};
+		await preview.render();
+		const png = preview._webviewEditor.webview.html;
+		assert.strictEqual(pushes.length, 1, 'exact samples wait for the native PNG');
+		await preview.onSourceRequest({ token: png, offset: 0 });
+		assert.deepStrictEqual(pushes[1], { token: png, offset: 0 });
+		await preview.render();
+		await preview.onSourceRequest({ token: png, offset: 0 });
+		assert.strictEqual(pushes.length, 2, 'a late request from a replaced page cannot interrupt the current one');
+		const open = preview.getWebviewContents;
+		let release;
+		preview.getWebviewContents = async token => {
+			await new Promise(resolve => { release = resolve; });
+			return open(token);
+		};
+		const older = preview.render();
+		preview.getWebviewContents = open;
+		await preview.render();
+		const latest = preview._webviewEditor.webview.html;
+		release();
+		await older;
+		assert.strictEqual(preview._webviewEditor.webview.html, latest, 'an earlier render cannot replace a newer one');
+		await preview.onSourceRequest({ token: latest, offset: 0 });
+		assert.deepStrictEqual(pushes[2], { token: latest, offset: 0 });
+		assert.strictEqual(jobs.length, 3, 'a PNG request never starts a TIFF preview job');
 		console.log('✅ desktop TIFF previews start with the webview, are pushed once and discarded on replacement');
 	} finally {
 		preview.cancelRawPreview();

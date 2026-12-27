@@ -27,6 +27,44 @@ async function main() {
 	// Do not retry an abandoned PNG fetch via a second native image. An
 	// older image's delayed load event must not publish metadata either.
 	const { PngProcessor } = await import('../out/media/modules/png-processor.js');
+	const { pngNeedsWorker } = await import('../out/media/modules/png-header.js');
+	const { selectFile } = await import('../out/media/modules/selected-file.js');
+	const fs = require('node:fs');
+	const path = require('node:path');
+	const pngHeader = fs.readFileSync(path.resolve(__dirname, '../test-samples/png_u16_gray.png')).subarray(0, 29);
+	assert.equal(pngNeedsWorker(pngHeader), true);
+	assert.equal(pngNeedsWorker(pngHeader.subarray(0, 28)), false);
+	const header = Uint8Array.from(pngHeader);
+	for (const bits of [1, 2, 4, 8, 12, 16]) {
+		header[24] = bits;
+		assert.equal(pngNeedsWorker(header), [1, 2, 4, 16].includes(bits));
+	}
+	header[12] = 0;
+	assert.equal(pngNeedsWorker(header), false);
+	const blob = 'blob:https://viewer.invalid/early';
+	// Use a pending read to distinguish overlapping the boot from waiting
+	// for the bytes first. No worker should start for a plain 8-bit image.
+	for (const bits of [8, 16]) {
+		const prefix = Uint8Array.from(pngHeader);
+		prefix[24] = bits;
+		const sample = new PngProcessor({ settings: {} }, { postMessage() {} });
+		const controller = new AbortController();
+		sample.loadSignal = controller.signal;
+		let started = false;
+		sample.decodeWorker = { async start() { started = true; } };
+		selectFile(blob, new File([prefix], 'image.png'), undefined, undefined, prefix);
+		let release;
+		globalThis.__tiffVisualizerDecoderWarmup = {
+			imageSourceUri: blob, imageBufferPromise: new Promise(resolve => { release = resolve; }),
+		};
+		const loading = sample.load(blob);
+		assert.equal(started, bits === 16);
+		controller.abort();
+		release(prefix.buffer);
+		await assert.rejects(loading, { name: 'AbortError' });
+		delete globalThis.__tiffVisualizerDecoderWarmup;
+		selectFile();
+	}
 	const messages = [];
 	const processor = new PngProcessor({ settings: {} }, { postMessage: m => messages.push(m) });
 	const aborted = new AbortController();

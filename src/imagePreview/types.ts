@@ -36,6 +36,12 @@ export interface IViewerRegistry {
 	registerViewer(target: IViewerCommandTarget, panel: vscode.WebviewPanel): void;
 }
 
+/** Results of one open. Reuse these only while planning that same read. */
+export interface ResourceProbe {
+	stat?: vscode.FileStat;
+	prefix?: Uint8Array;
+}
+
 export interface IImagePreviewManager {
 	readonly settingsManager: ImageSettingsManager;
 	readonly appStateManager: AppStateManager;
@@ -56,8 +62,8 @@ export interface IImagePreviewManager {
 	rememberRawLayouts(layouts: unknown): void;
 	setResourceFormatHint(uri: vscode.Uri, formatHint: string): void;
 	getResourceFormatHint(uri: vscode.Uri): string | undefined;
-	/** Set the hint from the file's first bytes where its name is wrong or unknown. */
-	identifyResource(uri: vscode.Uri): Promise<void>;
+	/** Correct a misleading filename and return the file information used to identify it. */
+	identifyResource(uri: vscode.Uri): Promise<ResourceProbe>;
 	updateAllPreviews(): void;
 	refreshActiveMode(): void;
 }
