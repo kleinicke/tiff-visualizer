@@ -125,6 +125,7 @@
 - Draw Photoshop fill layers and shapes whose pixels the file does not store: solid colours, gradients, vector masks and artboards with their background. They used to be missing or uncut.
 - Fix Photoshop gradient map layers, which were read and exported with their colours at the wrong positions.
 - Show Photoshop, Krita, OpenRaster and GIMP files in the colours of their embedded profile (Adobe RGB, Display P3 and similar), flattened and as layers. They used to look dull. The Metadata panel names the profile; pixel values stay the stored ones.
+- View the saved selections, spot plates and other extra channels of Photoshop files one by one with the new **Channel** control, under the names they have in Photoshop. Multichannel files show their inks on white instead of only the first channel in gray.
 - Open `.pdd`, `.psdt` and `.xcf.gz` files.
 - Draw the layers of GIMP files as GIMP does: soft edges, partial opacity and blend modes in linear light, and Soft Light, Grain Extract, Grain Merge, Luminance and the HSV and LCh modes with GIMP's own formulas. They used to be approximated. XCF exports keep these settings.
 - Show GIMP images of more than 8 bits with 16 bits instead of 8, and read hidden GIMP layers only when Layers opens.

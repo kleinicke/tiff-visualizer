@@ -153,6 +153,8 @@ pub(crate) mod pfm;
 pub(crate) mod png;
 #[cfg(feature = "psd")]
 pub(crate) mod psd;
+#[cfg(feature = "psd")]
+pub(crate) mod psd_channels;
 #[cfg(feature = "npy")]
 pub(crate) mod raw_volume;
 #[cfg(any(
