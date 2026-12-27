@@ -27,6 +27,7 @@ const MODULES = {
 	tiff: { command: 'build:wasm', sources: 'wasm/tiff-decoder' },
 	codec: { command: 'build:wasm:codecs', sources: 'wasm/tiff-decoder' },
 	jxl: { command: 'build:wasm:jxl', sources: 'wasm/jxl-decoder' },
+	raw: { command: 'build:wasm:raw', sources: 'wasm/raw-decoder' },
 };
 const SOURCE = /\.(?:rs|toml|lock|sh|mjs|icc|c|h)$/;
 
@@ -93,6 +94,6 @@ if (mode === '--record' && MODULES[name]) {
 	}
 	if (failed) { process.exit(1); }
 } else {
-	console.error('Usage: node scripts/wasm-build-record.mjs --build | --check | --record tiff|codec|jxl');
+	console.error('Usage: node scripts/wasm-build-record.mjs --build | --check | --record tiff|codec|jxl|raw');
 	process.exit(2);
 }

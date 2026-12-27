@@ -36,6 +36,7 @@ all-formats = [
     "lif",
     "sdt",
     "heif",
+    "camera-raw",
     "demosaic",
 ]
 
@@ -113,6 +114,8 @@ sdt = ["dep:flate2"]
 # HEIC container reading only: the HEVC picture data is decoded by the
 # computer's own decoder, never by this crate.
 heif = []
+# Where a camera raw file keeps its finished JPEG; no sensor values.
+camera-raw = []
 demosaic = []
 
 [dependencies]

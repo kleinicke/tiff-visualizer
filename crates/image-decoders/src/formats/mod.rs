@@ -1,5 +1,7 @@
 #[cfg(feature = "bmp")]
 pub(crate) mod bmp;
+#[cfg(feature = "camera-raw")]
+pub(crate) mod camera_raw;
 pub(crate) mod compression;
 #[cfg(feature = "czi")]
 pub(crate) mod czi;
@@ -86,6 +88,7 @@ mod jpeg_progressive;
 #[cfg(feature = "jpegxr")]
 pub(crate) mod jpegxr;
 #[cfg(any(
+    feature = "camera-raw",
     feature = "npy",
     feature = "jpeg2000",
     feature = "jpegxr",
@@ -113,6 +116,7 @@ pub(crate) mod ljpeg_fast;
 #[cfg(feature = "npy")]
 pub(crate) mod mat_files;
 #[cfg(any(
+    feature = "camera-raw",
     feature = "tiff",
     feature = "exr",
     feature = "hdr",
@@ -179,6 +183,7 @@ pub(crate) mod psd_deep;
 #[cfg(feature = "npy")]
 pub(crate) mod raw_volume;
 #[cfg(any(
+    feature = "camera-raw",
     feature = "jpeg2000",
     feature = "jpegxr",
     feature = "jxl",

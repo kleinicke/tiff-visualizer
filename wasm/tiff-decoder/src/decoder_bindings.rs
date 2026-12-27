@@ -2260,6 +2260,16 @@ pub fn decode_fits_ranged(
 }
 
 #[wasm_bindgen]
+pub fn camera_raw_plan_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+) -> Result<String, JsValue> {
+    core::camera_raw_plan_ranged(blob, offsets, lengths, file_size).map_err(js_error)
+}
+
+#[wasm_bindgen]
 pub fn heic_plan(data: &[u8]) -> Result<String, JsValue> {
     core::heic_plan(data).map_err(js_error)
 }

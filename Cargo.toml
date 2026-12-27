@@ -3,9 +3,11 @@ members = [
     "crates/image-decoders",
     "crates/jpegxr",
     "crates/hayro-jpeg2000",
+    "crates/rawler",
     "wasm/tiff-decoder",
     "wasm/jxl-decoder",
     "wasm/transcripts-decoder",
+    "wasm/raw-decoder",
 ]
 resolver = "2"
 

@@ -31,7 +31,7 @@ impl std::error::Error for DecodeError {}
 #[cfg(any(feature = "demosaic", feature = "tiff"))]
 mod demosaic;
 #[cfg(any(feature = "demosaic", feature = "tiff"))]
-pub use demosaic::{demosaic, DemosaicResult};
+pub use demosaic::{demosaic, pattern_from_name, DemosaicResult};
 
 mod formats;
 mod pipeline;
@@ -3088,7 +3088,8 @@ pub fn decode_lif_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, 
     feature = "npy",
     feature = "fits",
     feature = "netcdf",
-    feature = "dicom"
+    feature = "dicom",
+    feature = "camera-raw"
 ))]
 fn sparse_pieces_wide<'a>(
     blob: &'a [u8],
@@ -3145,6 +3146,19 @@ fn sparse_pieces<'a>(
         )));
     }
     Ok(file)
+}
+
+/// Where a camera raw photo keeps its finished pictures, as JSON (see
+/// `formats/camera_raw.rs`), from the pieces of the file read so far.
+#[cfg(feature = "camera-raw")]
+pub fn camera_raw_plan_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+) -> Result<String, DecodeError> {
+    let file = sparse_pieces_wide(blob, offsets, lengths, file_size)?;
+    formats::camera_raw::camera_raw_plan(&file)
 }
 
 /// Decode one C-order NPY plane with only its header and sample range.
