@@ -7,6 +7,7 @@
  */
 import { ArraySceneProcessor, type SceneRect, type SceneRegion } from './array-scene-processor.js';
 import { CziSource, type CziLayout } from './czi-source.js';
+import { photoCanvas, type SlidePhoto } from './czi-photos.js';
 import { DecoderVerdict } from './ranged-source.js';
 import { PerfTrace } from './perf-trace.js';
 
@@ -14,6 +15,8 @@ import { PerfTrace } from './perf-trace.js';
 const SCENE_MIN_PIXELS = 50_000_000;
 /** The overview: the finest level whose plane stays within this many pixels. */
 const OVERVIEW_MAX_PIXELS = 8_000_000;
+
+const PHOTO_NAMES: Record<string, string> = { label: 'Label', slidepreview: 'Whole slide', prescan: 'Prescan' };
 
 /** Reads a pixel of a level from the subblocks at hand; null when its subblock is not. */
 type CachedLevel = (x: number, y: number) => number[] | null;
@@ -61,6 +64,17 @@ export class CziProcessor extends ArraySceneProcessor {
 			this.clearScene();
 			return super.load(src, decodeOptions);
 		}
+	}
+
+	/** The slide's label and overview photos, as pictures; empty for most files. */
+	async slidePhotos(): Promise<SlidePhoto[]> {
+		// An image restored from the cache was not opened through a source.
+		const source = this._source?.src === this._loadedSrc ? this._source : await CziSource.open(this._loadedSrc, this.decodeWorker);
+		if (!source) { return []; }
+		return (await source.slidePhotos()).map(attachment => ({
+			name: PHOTO_NAMES[attachment.name.toLowerCase()] || attachment.name,
+			read: async () => photoCanvas(await source.readPhoto(attachment)),
+		}));
 	}
 
 	channelAxis() {
