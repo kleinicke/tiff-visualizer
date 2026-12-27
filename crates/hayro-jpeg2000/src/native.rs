@@ -323,6 +323,27 @@ impl Image<'_> {
         }
     }
 
+    /// How many resolution levels can be left out of a picture shown level by
+    /// level and region by region, or 0 when only the whole of it can be
+    /// decoded: averaged palette indices mean nothing, and subsampled
+    /// components or a shifted canvas would not line up between the levels.
+    pub fn scene_reductions(&self) -> u8 {
+        let size = &self.header.size_data;
+        let levels = self
+            .header
+            .component_infos
+            .iter()
+            .map(|info| info.num_resolution_levels())
+            .min()
+            .unwrap_or(1);
+        let whole = self.is_palette_image()
+            || self.coding_summary().subsampled
+            || size.image_area_x_offset != 0
+            || size.image_area_y_offset != 0;
+
+        if whole { 0 } else { levels.saturating_sub(1) }
+    }
+
     /// Colours in the palette, when the image has one.
     pub fn palette_len(&self) -> Option<usize> {
         self.boxes.palette.as_ref().map(|p| p.entries.len())

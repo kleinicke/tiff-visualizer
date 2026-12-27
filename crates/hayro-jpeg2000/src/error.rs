@@ -75,6 +75,8 @@ pub enum ValidationError {
     InvalidDimensions,
     /// The image is too large for the available memory.
     ImageTooLarge,
+    /// The requested region is outside the image, or its components are subsampled.
+    InvalidRegion,
     /// The codestream declares more than 65535 tiles.
     TooManyTiles,
     /// Image has too many channels.
@@ -198,6 +200,7 @@ impl fmt::Display for ValidationError {
         match self {
             Self::InvalidDimensions => write!(f, "invalid image dimensions"),
             Self::ImageTooLarge => write!(f, "image is too large"),
+            Self::InvalidRegion => write!(f, "the requested region cannot be decoded on its own"),
             Self::TooManyTiles => write!(f, "image has more than 65535 tiles"),
             Self::TooManyChannels => write!(f, "image has too many channels"),
             Self::InvalidComponentMetadata => write!(f, "invalid component metadata"),

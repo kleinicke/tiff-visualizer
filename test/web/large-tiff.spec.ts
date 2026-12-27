@@ -372,3 +372,47 @@ for (const { name, bits, format, setter, sample } of [
     await expect.poll(read, { timeout: 15_000 }).toBe(0);
   });
 }
+
+// The preview, the zoomed tiles and the readout of one picture must agree on
+// which end is white, and on the colours of classes.
+for (const kind of ['white-is-zero', 'palette'] as const) {
+  test(`shows an oversized ${kind} TIFF the same way at every zoom`, async ({ page }) => {
+    const color = (index: number) => [index, 255 - index, index * 3 % 256];
+    const { bytes, sample } = wideTiff(8, true, true, 40_000, 2000, kind === 'palette'
+      ? { photometric: 3, palette: [0, 1, 2].flatMap(plane => Array.from({ length: 256 }, (_, i) => color(i)[plane] * 257)) }
+      : { photometric: 0 });
+    await page.goto('/');
+    await page.locator('#web-file-input').setInputFiles({ name: `${kind}.tif`, mimeType: 'image/tiff', buffer: Buffer.from(bytes) });
+    const scene = page.locator('.pyramid-scene');
+    await expect(scene).toHaveAttribute('data-scene-width', '40000', { timeout: 30_000 });
+    const pixel = (selector: string) => scene.locator(selector).first().evaluate((canvas: HTMLCanvasElement) => {
+      const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d')!;
+      copy.drawImage(canvas, 0, 0);
+      return [...copy.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+    });
+    const first = sample(0, 0);
+    const shown = kind === 'palette' ? color(first) : null;
+    const base = await pixel('.pyramid-base');
+    if (shown) { expect(base).toEqual(shown); } else { expect(base[0]).toBeGreaterThan(250); }
+    await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 1 }, '*'));
+    await expect(page.locator('[data-resolution="detail"]')).toHaveText('1:1', { timeout: 30_000 });
+    await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/, { timeout: 30_000 });
+    // Compare a tile with the stored samples it covers.
+    const tile = await scene.locator('.pyramid-tile').first().evaluate((canvas: HTMLCanvasElement) => {
+      const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d')!;
+      copy.drawImage(canvas, 0, 0);
+      return { data: [...copy.getImageData(0, 0, 64, 1).data], html: canvas.outerHTML };
+    });
+    const box = (await scene.boundingBox())!;
+    const tileBox = (await scene.locator('.pyramid-tile').first().boundingBox())!;
+    const x = Math.round((tileBox.x - box.x) / box.width * 40_000), y = Math.round((tileBox.y - box.y) / box.height * 2000);
+    const reds = Array.from({ length: 64 }, (_, i) => tile.data[i * 4]);
+    if (kind === 'palette') {
+      expect(reds).toEqual(Array.from({ length: 64 }, (_, i) => color(sample(x + i, y))[0]));
+    } else {
+      // Brighter where the stored value is lower.
+      const stored = Array.from({ length: 64 }, (_, i) => sample(x + i, y));
+      for (let i = 1; i < 64; i++) { expect(Math.sign(reds[i] - reds[i - 1])).toBe(Math.sign(stored[i - 1] - stored[i])); }
+    }
+  });
+}

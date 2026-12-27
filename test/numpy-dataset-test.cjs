@@ -46,7 +46,7 @@ const { npy, npz, researchEntries } = require('./lib/numpy-dataset-fixtures.cjs'
       assert.deepEqual([first.width, first.height, first.channels], [6, 5, 1]);
       assert.equal(first.metadata.arrays.length, 8);
       assert.match(first.metadata.arrays[7].unavailable, /dtype/);
-      assert.deepEqual(first.metadata.selectors.map(s => s.name), ['Array', 'Layout', 'Axis 0']);
+      assert.deepEqual(first.metadata.selectors.map(s => s.name), ['Array', 'Layout', 'Axis 0', 'Channels']);
       for (const view of [2, 0, 1, 2]) {
         const result = decoded(dataset, { Array: 1, 'Axis 0': view });
         assert.deepEqual(Array.from(result.data), Array.from({ length: 30 }, (_, i) => view * 100 + Math.floor(i / 6) + (i % 6) / 8));

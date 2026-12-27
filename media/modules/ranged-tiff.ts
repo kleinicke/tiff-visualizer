@@ -15,11 +15,14 @@ interface DirectoryPlan {
 	subIfds: { count: number, offset: number, itemBytes: number } | null;
 	/** The Orientation tag: how a decoded page is turned and mirrored. */
 	orientation: number;
+	/** Old-style JPEG: tags point at pieces of the image outside the block index. */
+	scattered: boolean;
 	/** Width, height, samples, bits, photometric, subfile type, tile size, rows per strip, SubIFDs. */
 	facts: number[];
 }
 
 interface Page {
+	offset: number;
 	ifd: Uint8Array;
 	plan: DirectoryPlan;
 	parent: number;
@@ -114,6 +117,9 @@ export class RangedTiff {
 		});
 	}
 
+	/** Bytes of the file, once the source knows. */
+	get fileSize(): number | null { return this.source.fileSize; }
+
 	static async open(source: TiffByteSource, wasm: any, signal?: AbortSignal): Promise<RangedTiff> {
 		const header = new Uint8Array(await source.header(0, 16, signal));
 		const layout = JSON.parse(wasm.remote_tiff_header(header));
@@ -125,7 +131,7 @@ export class RangedTiff {
 				plan = JSON.parse(wasm.remote_tiff_ifd(header, data, offset));
 			}
 			if (!plan.tables) { throw new Error('Truncated TIFF directory'); }
-			return { ifd: data, plan, parent };
+			return { offset, ifd: data, plan, parent };
 		};
 		const pages: Page[] = [];
 		const visited = new Set<number>();
@@ -255,6 +261,7 @@ export class RangedTiff {
 		const page = this.page(index);
 		const { width, height, blockWidth, blockHeight } = this.stored[index];
 		const { orientation } = page.plan;
+		if (page.plan.scattered && this.source.fileSize) { return this.wholeFile(page, this.source.fileSize, signal); }
 		const rect = shown && toStored(shown, orientation, { width, height });
 		const column = rect ? Math.floor(rect.x / blockWidth) : 0;
 		const row = rect ? Math.floor(rect.y / blockHeight) : 0;
@@ -304,6 +311,16 @@ export class RangedTiff {
 		const x = column * blockWidth, y = row * blockHeight;
 		const part = { x, y, width: Math.min(width - x, columns * blockWidth), height: Math.min(height - y, rows * blockHeight) };
 		return { bytes, ...toShown(part, orientation, { width, height }) };
+	}
+
+	/** The complete file, with the page as its first one. */
+	private async wholeFile(page: Page, length: number, signal?: AbortSignal): Promise<TiffPart> {
+		const [data] = await this.source.fetch([{ offset: 0, length }], signal);
+		const bytes = new Uint8Array(data).slice();
+		if (bytes.length !== length) { throw new Error('the TIFF image data ends early'); }
+		new DataView(bytes.buffer).setUint32(4, page.offset, this.littleEndian);
+		const { width, height } = this.pageDirectory[this.pages.indexOf(page)];
+		return { bytes, x: 0, y: 0, width, height };
 	}
 
 	/** Entries of a block index for a window, row by row and plane by plane. */

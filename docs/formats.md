@@ -10,6 +10,8 @@
 | EXR | No | No | Yes | Yes | HDR floating-point |
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
 | NIfTI-1/2 | Yes | Yes | No | Yes | Scalar and RGB(A) `.nii` and `.nii.gz`; Z and time navigation |
+| safetensors / PyTorch (`.pt`, `.pth`) | Yes | Yes | Yes | Yes | Also bfloat16 and integers up to 64 bit; see [tensor files](#safetensors-and-pytorch) |
+| MATLAB (`.mat`) | Yes | Yes | No | Yes | Every numeric variable, also float64 and integers up to 64 bit; see [MATLAB files](#matlab) |
 | NRRD / MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.nrrd`, `.mha`, `.mrc`, `.mrcs`, `.ccp4`; see [volumes](#nrrd-metaimage-and-mrc) |
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
@@ -28,7 +30,7 @@
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 safetensors ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
 kra krz psd pdd psdt psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
 `tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz xcf.gz` (up to 1 GiB unpacked) and
@@ -111,9 +113,19 @@ JPEG 2000, JPEG XR, LERC, LZMA, WebP and lossless or 12-bit JPEG are decoded by
 a second WebAssembly module downloaded only when a file declares one of them —
 see "How the decoder is packaged" below.
 
-Not decoded: old-style JPEG (compression 6), and the legacy
+Old-style JPEG (compression 6) opens in the forms found in scanner archives: a
+complete JPEG inside the file, a separate header, or bare tables with the image
+in strips. Three-channel pages are read as YCbCr even where the file says RGB,
+as libtiff does.
+
+Not decoded: lossless old-style JPEG stored as bare tables, and the legacy
 PixarLog, ThunderScan, NeXT and JBIG codecs. Files using any of these
 report the codec by name rather than failing silently.
+
+A TIFF that is cut short or has damaged strips or tiles shows the part that can
+be read. A notice and the Metadata panel say how much that is; the rest is NaN
+in float images and 0 in integer ones, and does not count for the display range.
+This needs the page directory, which some writers put at the end of the file.
 
 Multi-page files are navigable with `[` and `]`. OME-TIFF adds semantic
 dimensions and multi-file datasets — see [datasets](./datasets.md).
@@ -144,7 +156,8 @@ Large single-page grayscale TIFFs can open without stored overviews. The
 viewer generates a preview for signed and unsigned integer and floating-point
 images of 8 to 64 bits when either side exceeds 32,767 pixels or the image exceeds
 268,435,456 pixels. Float32 images also use this path above 130 megapixels.
-This requires upright, black-is-zero data with independently decodable strips
+WhiteIsZero images and 8- or 16-bit palette images such as land-cover maps are
+included. This requires upright data with independently decodable strips
 or tiles of at most 8 million pixels. Contiguous uncompressed strips can be
 split into smaller bands, even when the file contains only one strip.
 
@@ -253,6 +266,12 @@ profile. The last of two or four components is transparency only if the file
 says so; otherwise the picture is drawn opaque and the pixel readout lists the
 component as another band. A file with more than four components gets a
 **Component** selector: components 1 to 3 as RGB, or one at a time.
+
+Images above 50 megapixels open reduced, from only the lower resolution levels
+the file already contains, and load detail where you zoom in. The readout and
+measurements still read the stored samples; the automatic display range comes
+from the reduced picture. Files with a palette, with components of different
+sizes, or with an image offset are always decoded whole.
 
 A file that is cut short opens as far as its data goes, with a message that
 parts are missing. JPEG 2000 inside TIFF, DICOM and EXR is refused in that case.
@@ -372,6 +391,11 @@ stack, and `(N, H, W, 3/4)` as an RGB/RGBA batch. A trailing dimension of 1, 3 o
 dimension instead. Choose **Channels first** for `(C, H, W)` or `(N, C, H, W)`, and
 **Channels last, one at a time** for any other number of trailing channels, such
 as `(H, W, 2)` flow fields or feature maps: a slider steps through them.
+The **Channels** dropdown shows all of them together instead: the index of the
+largest (argmax), the largest value, the mean, the norm, or the first 64 side by
+side, with their stored values or each scaled to 0..1. Two channels can also be
+shown as optical flow: colors as in the Middlebury benchmark, magnitude, or angle.
+It works for the slices of a stack, too, up to 256 MB.
 Axis numbers refer to the original NumPy shape and slice indices start at zero.
 
 C-order and Fortran-order arrays, little/big-endian samples, and NPY versions
@@ -407,6 +431,37 @@ their range. Stacks keep plane navigation and read one plane at a time, also
 from files above 4 GB.
 
 See [multi-dimensional datasets](./datasets.md#numpy-npy--npz) for an example.
+
+### safetensors and PyTorch
+
+`.safetensors` files and the files `torch.save` writes (`.pt`, `.pth`) open like an NPZ
+archive: **Array** lists every tensor by name, such as `model.0.weight`, with its shape
+and type, and the same **Layout**, **Channels** and axis controls apply. bfloat16
+values are shown exactly. Large files are read one tensor and plane at a time.
+
+A PyTorch file describes its tensors in a pickle. The viewer reads that description as
+data and never executes anything in it. Tensors in dictionaries, lists, whole pickled
+modules and optimizer states are found; views such as a transposed tensor are shown as
+PyTorch would. Quantized and sparse tensors are not supported, nor are files from before
+PyTorch 1.6 (2020), which need to be saved again.
+
+VS Code opens `.safetensors` by itself. `.pt` and `.pth` are also used by other tools, so
+open them through the Explorer's **Visualizer** menu, or in the
+browser version.
+
+### MATLAB
+
+`.mat` files of versions 5 to 7 open like an NPZ archive: **Array** lists every numeric
+and logical variable, including those inside structures and cell arrays, such as
+`camera.K` or `cells{2}`. An `H × W × 3` array opens in color. Every other dimension
+after the first two gets a slider, numbered as in MATLAB (**Axis 3** is the third
+dimension). Complex variables are listed twice, as real and imaginary part. Sparse
+matrices, text and objects are named in the Metadata panel but not shown. Version 7.3
+files are HDF5 and open with the [HDF5 reader](#fits-dicom-netcdf-czi-nd2-lif-and-sdt);
+files from before MATLAB 5 (1996) are not supported.
+
+VS Code leaves `.mat` to other tools, such as Unity's materials: open these files through
+the Explorer's **Visualizer** menu, or in the browser version.
 
 ### FITS, DICOM, NetCDF, CZI, ND2, LIF and SDT
 
@@ -640,6 +695,9 @@ the stored values; PQ and HLG pictures are drawn as they are stored. CMYK files
 are shown as RGB without their profile. Alpha that is premultiplied in an
 integer file is divided out; a float file keeps its stored values and is shown
 on black.
+
+The Metadata panel names the coding (lossy, repacked JPEG), the colour space and
+the Exif tags, also from compressed metadata.
 
 A file that is cut short shows the parts and the sharpness that arrived, with a
 notice. What is missing is 0, or NaN in a float file.

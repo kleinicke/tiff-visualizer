@@ -182,6 +182,23 @@ pub(crate) fn read_header<'a>(
     size_data.x_resolution_shrink_factor *= 1 << skipped_resolution_levels;
     size_data.y_resolution_shrink_factor *= 1 << skipped_resolution_levels;
 
+    if let Some(region) = settings.region {
+        let image = size_data.image_rect(&component_infos[0]);
+        let same = |info| size_data.image_rect(info) == image;
+        let [x, y, width, height] = region;
+        let wanted = IntRect::from_ltrb(
+            image.x0.saturating_add(x),
+            image.y0.saturating_add(y),
+            image.x0.saturating_add(x).saturating_add(width),
+            image.y0.saturating_add(y).saturating_add(height),
+        )
+        .intersect(image);
+        if wanted.area() == 0 || !component_infos.iter().all(same) {
+            bail!(ValidationError::InvalidRegion);
+        }
+        size_data.region = Some(wanted);
+    }
+
     let ppt_packets = ppt_packets(reader.clone());
     let ppm_packets = ppm_packets(ppm_markers).ok_or(MarkerError::ParseFailure("PPM"))?;
 
@@ -473,6 +490,9 @@ pub(crate) struct SizeData {
     pub(crate) y_shrink_factor: u32,
     pub(crate) x_resolution_shrink_factor: u32,
     pub(crate) y_resolution_shrink_factor: u32,
+    /// The part to decode, in the coordinates of [`SizeData::image_rect`],
+    /// which then stands for the image everywhere after the header.
+    pub(crate) region: Option<IntRect>,
 }
 
 impl SizeData {
@@ -522,10 +542,16 @@ impl SizeData {
     }
 
     pub(crate) fn image_x_offset(&self) -> u32 {
+        if let Some(region) = self.region {
+            return region.x0;
+        }
         u64::from(self.image_area_x_offset).div_ceil(self.x_divisor()) as u32
     }
 
     pub(crate) fn image_y_offset(&self) -> u32 {
+        if let Some(region) = self.region {
+            return region.y0;
+        }
         u64::from(self.image_area_y_offset).div_ceil(self.y_divisor()) as u32
     }
 
@@ -543,11 +569,17 @@ impl SizeData {
     }
 
     pub(crate) fn image_width(&self) -> u32 {
+        if let Some(region) = self.region {
+            return region.width();
+        }
         u64::from(self.reference_grid_width).div_ceil(self.x_divisor()) as u32
             - self.image_x_offset()
     }
 
     pub(crate) fn image_height(&self) -> u32 {
+        if let Some(region) = self.region {
+            return region.height();
+        }
         u64::from(self.reference_grid_height).div_ceil(self.y_divisor()) as u32
             - self.image_y_offset()
     }
@@ -675,6 +707,7 @@ fn size_marker_inner(reader: &mut BitReader<'_>) -> Option<SizeData> {
         y_shrink_factor,
         x_resolution_shrink_factor: 1,
         y_resolution_shrink_factor: 1,
+        region: None,
     })
 }
 

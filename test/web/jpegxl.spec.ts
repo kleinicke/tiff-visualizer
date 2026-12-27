@@ -90,6 +90,14 @@ test('TIFF and DICOM files with JPEG XL inside decode in the worker', async ({ p
   }
 });
 
+test('the Metadata panel lists the Exif tags of a JPEG XL file', async ({ page }) => {
+  await captureViewerMessages(page);
+  await openInViewer(page, FILES + 'exif_brob.jxl');
+  await page.evaluate(() => window.postMessage({ type: 'toggleMetadata' }, location.origin));
+  const panel = page.locator('.metadata-panel, #metadata-panel').first();
+  await expect(panel).toContainText('Pixelmator Pro');
+});
+
 test('a JPEG XL file cut short shows what it holds and says so', async ({ page }) => {
   await captureViewerMessages(page);
   await openInViewer(page, FILES + 'cut_depth.jxl');

@@ -19,6 +19,7 @@
  */
 import { initWasm } from './tiff-wasm-wrapper.js';
 import { initJxlDecoder } from './jxl-wasm-wrapper.js';
+import { isTensorFormat } from './format-registry.js';
 import {
 	decodeHdrWithWasm,
 	decodeRgbaRasterWithWasm,
@@ -161,7 +162,7 @@ export async function decodeJp2Local(buffer: ArrayBuffer, options: Record<string
 	const { initCodecDecoder } = await import('./codec-wasm-wrapper.js');
 	const { decodeJpeg2000BlocksParallel } = await import('./strip-parallel-decode.js');
 	const startedAt = performance.now();
-	const parallel = await decodeJpeg2000BlocksParallel(buffer, jpeg2000View(options));
+	const parallel = await decodeJpeg2000BlocksParallel(buffer, { view: jpeg2000View(options) });
 	if (parallel) {
 		const { decoded } = parallel;
 		decoded.decodeTimings = [
@@ -248,7 +249,7 @@ export async function decodeSgiLocal(buffer: ArrayBuffer) {
 
 export async function decodeNumpySelectedLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
     const wasm = await requireWasm('NumPy');
-    if (options.volumeFormat) {
+    if (options.volumeFormat && !isTensorFormat(options.volumeFormat)) {
         const dataset = new wasm.VolumeDataset(new Uint8Array(buffer));
         try {
             // All of a compressed volume, so that damage anywhere is reported.

@@ -1,3 +1,4 @@
+import { reportIncompleteImage } from './incomplete-image.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 import type { LayerInput } from './layer-manager';
 import { mirrorDisplay, mirrorSamples } from './white-is-zero.js';
@@ -148,6 +149,8 @@ function resourceFileName(uri: string | undefined): string | undefined {
 	try { return name && decodeURIComponent(name); } catch { return name; }
 }
 
+/** Largest cut local file that is read whole to show the part it holds. */
+const PARTIAL_IMAGE_MAX_BYTES = 1024 ** 3;
 /** Largest raster the geotiff.js fallback decodes: Chromium's maximum canvas area. */
 const GEOTIFF_FALLBACK_MAX_PIXELS = 16384 * 16384;
 
@@ -1561,6 +1564,7 @@ export class TiffProcessor {
 			// Stored samples the Float32 carrier rounds; see _storedSamplesAt.
 			...(wasmResult.exactData ? { exactData: wasmResult.exactData } : {}),
 			...(wasmResult.progressiveRemote ? { progressiveRemote: true } : {}),
+			...(wasmResult.incomplete ? { incomplete: wasmResult.incomplete } : {}),
 		};
 		if (Number.isFinite(wasmResult.min) && Number.isFinite(wasmResult.max)) {
 			this._lastStatistics = { min: wasmResult.min, max: wasmResult.max };
@@ -1590,6 +1594,7 @@ export class TiffProcessor {
 		if (this.vscode && this._isInitialLoad) {
 			const formatType = tiffFormatTypeFor(sampleFormat, bitsPerSample);
 			this._pendingRenderData = { image, rasters, progressiveRemote: wasmResult.progressiveRemote };
+			reportIncompleteImage(this.vscode, wasmResult.incomplete);
 
 			this.vscode.postMessage({
 				type: 'formatInfo',
@@ -1660,8 +1665,10 @@ export class TiffProcessor {
 		} catch (error) {
 			if ((error as any)?.name === 'AbortError') { throw error; }
 			this.loadSignal?.throwIfAborted();
-			// The whole file has no more bytes than its parts.
-			if (/ends early/.test(String((error as any)?.message))) { throw error; }
+			// The whole file has no more bytes than its parts, but its decoder can
+			// show an image that is not all there. Too much to try for a huge file.
+			if (/ends early/.test(String((error as any)?.message))
+				&& !((this._rangedTiff?.fileSize ?? Infinity) <= PARTIAL_IMAGE_MAX_BYTES)) { throw error; }
 			console.warn('[TiffProcessor] The page cannot be read by its blocks, reading the whole file:', error);
 			this._lastWasmFailure = error instanceof Error ? error.message : String(error);
 			await this._closeRanged();
@@ -2397,10 +2404,17 @@ export class TiffProcessor {
 			const typeMin = rgb24 ? 0 : tiffTypeMin(sampleFormat, bitsPerSample);
 			const typeMax = rgb24 ? 0xffffff : tiffTypeMax(sampleFormat, bitsPerSample);
 			const floatSamples = (Array.isArray(sampleFormat) ? sampleFormat[0] : sampleFormat) === 3;
+			// A tile is mirrored like the picture around it (see renderTiffWithSettings).
+			const inverted = this.paintsInverted();
+			const pivot = typeMin + typeMax;
+			const range = this._lastStatistics;
+			const display = inverted ? mirrorDisplay({ settings, stats: range, isFloat: floatSamples, pivot }) : { settings, stats: range };
+			const shaderMirrors = inverted && renderChannels === 1;
 			const gpuParams = { data: renderData, width, height, channels: renderChannels,
-				isFloat: floatSamples, settings, typeMin, typeMax,
-				min: this._lastStatistics?.min ?? 0, max: this._lastStatistics?.max ?? 1,
-				nanColor: this._getNanColor(settings), nodataValue: this._gdalNodata };
+				isFloat: floatSamples, settings: display.settings, typeMin, typeMax,
+				min: display.stats?.min ?? 0, max: display.stats?.max ?? 1,
+				nanColor: this._getNanColor(settings), nodataValue: this._gdalNodata,
+				mirrorPivot: shaderMirrors ? pivot : undefined };
 			// The CPU colormap works on quantized grayscale bytes; preserve that
 			// exact mapping until the shared GPU colormap has the same contract.
 			if (preferCanvas && renderChannels === 1
@@ -2419,19 +2433,19 @@ export class TiffProcessor {
 				}
 			}
 			return ImageRenderer.render(
-				renderData, width, height, renderChannels,
+				inverted ? mirrorSamples(renderData, renderChannels, pivot) : renderData, width, height, renderChannels,
 				floatSamples,
 				// The whole image's statistics, not this rectangle's: auto-
 				// normalizing a patch to its own range would make it disagree
 				// with the image it sits on.
-				this._lastStatistics || { min: 0, max: 1 },
-				settings,
+				display.stats || { min: 0, max: 1 },
+				display.settings,
 				{
 					nanColor: this._getNanColor(settings),
 					uint16Samples, rgbAs24BitGrayscale: rgb24,
 					typeMin, typeMax,
 					extraSamplesAreAlpha: bandCount > 1 ? false : this._extraSamplesAreAlpha,
-					nodataValue: this._gdalNodata,
+					nodataValue: inverted && this._gdalNodata !== undefined ? pivot - this._gdalNodata : this._gdalNodata,
 				},
 			);
 		} catch {

@@ -132,6 +132,8 @@ pub struct TiffResult {
     // report the exact value. Integer samples move here from `data` in
     // `take_data_as_f32`; float64 samples are kept by the decoder.
     exact: Vec<u8>,
+    // How much of a damaged page could be read; `None` for a sound one.
+    incomplete: Option<formats::tiff::partial::Incomplete>,
     // Computed statistics
     min_value: f64,
     max_value: f64,
@@ -1219,6 +1221,18 @@ impl ExrResult {
 }
 
 impl TiffResult {
+    /// How much of a damaged or cut page was read, as the JSON that every
+    /// format reports it in; empty for a sound page. The rest is NaN or 0 and
+    /// does not count for `min_value` and `max_value`.
+    pub fn incomplete_json(&self) -> String {
+        self.incomplete.map_or_else(String::new, |found| {
+            format!(
+                r#"{{"present":{},"total":{},"unit":"{}"}}"#,
+                found.present, found.total, found.unit
+            )
+        })
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }
@@ -1600,7 +1614,7 @@ pub fn tiff_preview_reduction(data: &[u8]) -> u32 {
     if let Some((_, reduction)) = bilevel_preview(data) {
         return reduction;
     }
-    let Some(mut plan) = formats::tiff::float_strip_plan_for_page(data, 0) else {
+    let Some(mut plan) = formats::tiff::region_plan_for_page(data, 0) else {
         return 0;
     };
     if !plan.needs_bounded_preview()
@@ -1690,6 +1704,7 @@ fn tiff_preview_shell(data: &[u8], source: &PreviewSource) -> Result<TiffResult,
         data: Vec::new(),
         data_f32: Vec::new(),
         exact: Vec::new(),
+        incomplete: None,
         min_value: f64::INFINITY,
         max_value: f64::NEG_INFINITY,
         timing_metadata_ms: 0.0,
@@ -1714,16 +1729,23 @@ fn scalar_preview_shell(
     if reduction == 0 {
         return Err(no_route());
     }
-    let mut plan = formats::tiff::float_strip_plan_for_page(data, 0).ok_or_else(no_route)?;
+    let mut plan = formats::tiff::region_plan_for_page(data, 0).ok_or_else(no_route)?;
+    // A palette page shows its colours, 8-bit RGB, instead of its indices.
+    let palette = !plan.palette.is_empty();
     // Preserve the actual strip count, sizes and RowsPerStrip for metadata.
     let mut source = PreviewSource {
         width: plan.width,
         height: plan.height,
         reduction,
-        channels: plan.channels,
+        channels: if palette { 3 } else { plan.channels },
         // JPEG blocks stored as YCbCr decode to RGB samples.
-        photometric_interpretation: if plan.channels == 1 { 1 } else { 2 },
-        bits_per_sample: plan.bits_per_sample,
+        photometric_interpretation: match (plan.channels, plan.photometric_interpretation) {
+            _ if palette => 2,
+            (1, 0) => 0,
+            (1, _) => 1,
+            _ => 2,
+        },
+        bits_per_sample: if palette { 8 } else { plan.bits_per_sample },
         sample_format: plan.sample_format,
         compression: plan.compression,
         predictor: plan.predictor,
@@ -1809,9 +1831,11 @@ pub fn decode_tiff_preview(data: &[u8]) -> Result<TiffResult, DecodeError> {
         result.max_value = f64::from(max);
         return Ok(result);
     }
-    let (mut result, plan, reduction) = scalar_preview_shell(data)?;
+    let (mut result, mut plan, reduction) = scalar_preview_shell(data)?;
+    // Sample indices, never colours: only the preview's pixels are looked up.
+    let palette = std::mem::take(&mut plan.palette);
     let width = result.width;
-    let channels = result.channels as usize;
+    let channels = plan.channels as usize;
     let mut pixels = vec![0.0f32; width as usize * result.height as usize * channels];
     let mut min = f32::INFINITY;
     let mut max = f32::NEG_INFINITY;
@@ -1859,6 +1883,20 @@ pub fn decode_tiff_preview(data: &[u8]) -> Result<TiffResult, DecodeError> {
                 }
             }
         }
+    }
+    if !palette.is_empty() {
+        plan.palette = palette;
+        plan.bits_per_sample = 16;
+        plan.little_endian = true;
+        let indices = pixels
+            .into_iter()
+            .flat_map(|v| (v as u16).to_le_bytes())
+            .collect();
+        result.data = formats::tiff::region::palette_colors(indices, &plan).0;
+        let (low, high) = raw_range_u8(&result.data);
+        result.min_value = low;
+        result.max_value = high;
+        return Ok(result);
     }
     // Every u8/u16 value is exactly representable in the region's f32
     // carrier. Return the same compact layout as a full-resolution decode.
@@ -1970,7 +2008,7 @@ pub fn decode_tiff_preview_range(
                 blocks[0]
             } else {
                 integers.resize(pixels * pixel, 0);
-                decode_unit_into(&blocks, &inner, unit, rows, &mut integers, &mut scratch)?;
+                decode_unit_into(&blocks, &inner, rows, &mut integers, &mut scratch)?;
                 if size == 2 && !little_endian {
                     for pair in integers.as_chunks_mut::<2>().0 {
                         pair.swap(0, 1);
@@ -2036,7 +2074,7 @@ pub fn decode_tiff_preview_range(
             // Signed, 32- and 64-bit integer, half and double samples.
             let size = plan.bits_per_sample as usize / 8;
             integers.resize(pixels * size, 0);
-            decode_unit_into(&blocks, &inner, unit, rows, &mut integers, &mut scratch)?;
+            decode_unit_into(&blocks, &inner, rows, &mut integers, &mut scratch)?;
             let values = formats::tiff::strips::strip_bytes_to_f32(&integers, &inner);
             let (low, high, _) = pipeline::stats::finite_range_mono_f32(&values);
             min = min.min(low);
@@ -2078,7 +2116,7 @@ pub fn decode_tiff_preview_range(
                     std::mem::size_of_val(samples.as_slice()),
                 )
             };
-            decode_unit_into(&blocks, &inner, unit, rows, band, &mut scratch)?;
+            decode_unit_into(&blocks, &inner, rows, band, &mut scratch)?;
             if swap {
                 for sample in &mut samples {
                     *sample = f32::from_bits(sample.to_bits().swap_bytes());
@@ -2179,7 +2217,7 @@ pub fn tiff_region_decode_available(data: &[u8], page_index: u32) -> bool {
     if formats::tiff::bilevel::bilevel_plan(data, page_index).is_some() {
         return true;
     }
-    formats::tiff::float_strip_plan_for_page(data, page_index)
+    formats::tiff::region_plan_for_page(data, page_index)
         .map(|plan| formats::tiff::region::region_decode_supported(&plan))
         .unwrap_or(false)
 }
@@ -2563,12 +2601,41 @@ pub fn decode_jpegxr_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
 /// Sentinel-2 band is 12 bits stored in 16, and normalizing it against the
 /// storage width would render it at a sixteenth brightness.
 ///
-/// A file with more than four components is shown a part at a time: `view` 0
-/// is components 1 to 3 as colours, `view` n component n, and `None` whichever
-/// suits the file. The metadata's selector lists them. Others ignore `view`.
+/// # Errors
+///
+/// When the file is not JPEG 2000 or cannot be shown.
 #[cfg(feature = "jpeg2000")]
-pub fn decode_jpeg2000_fast(data: &[u8], view: Option<u32>) -> Result<DecodedArray, DecodeError> {
-    Ok(formats::jpeg2000::decode_jpeg2000_impl(data, view)?.into())
+pub fn decode_jpeg2000_fast(
+    data: &[u8],
+    request: Jpeg2000Request,
+) -> Result<DecodedArray, DecodeError> {
+    Ok(formats::jpeg2000::decode_jpeg2000_impl(data, request)?.into())
+}
+
+/// What to decode of a standalone JPEG 2000 file. The default is all of it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Jpeg2000Request {
+    /// What to show of a file with more than four components: 0 is components
+    /// 1 to 3 as colours, n component n, and `None` whichever suits the file.
+    /// The metadata's selector lists them. Other files ignore it.
+    pub view: Option<u32>,
+    /// How often to halve the picture, by leaving out its finest wavelet
+    /// levels; at most as often as [`jpeg2000_layout`] says.
+    pub reduction: u8,
+    /// Only this x, y, width and height, in pixels of the reduced picture.
+    /// The samples are those of the whole decode.
+    pub region: Option<[u32; 4]>,
+}
+
+/// Width, height, and how often the picture can be halved by
+/// [`Jpeg2000Request::reduction`]; 0 when it can only be decoded whole.
+///
+/// # Errors
+///
+/// As [`decode_jpeg2000_fast`].
+#[cfg(feature = "jpeg2000")]
+pub fn jpeg2000_layout(data: &[u8]) -> Result<(u32, u32, u8), DecodeError> {
+    formats::jpeg2000::jpeg2000_layout_impl(data)
 }
 
 /// One share of a standalone JPEG 2000 file's code blocks, entropy-decoded:
@@ -2589,15 +2656,15 @@ pub fn jpeg2000_code_block_part(
     data: &[u8],
     part: u32,
     parts: u32,
-    view: Option<u32>,
+    request: Jpeg2000Request,
 ) -> Result<Vec<f32>, DecodeError> {
     #[cfg(feature = "jpeg2000")]
     {
-        formats::jpeg2000::jpeg2000_code_block_part_impl(data, part, parts, view)
+        formats::jpeg2000::jpeg2000_code_block_part_impl(data, part, parts, request)
     }
     #[cfg(not(feature = "jpeg2000"))]
     {
-        let _ = (data, part, parts, view);
+        let _ = (data, part, parts, request);
         Err(formats::external_codec::needed(
             "JPEG 2000",
             "A JPEG 2000 file",
@@ -2617,7 +2684,7 @@ pub fn decode_jpeg2000_from_parts(
     data: &[u8],
     coefficients: Vec<f32>,
     part_lengths: &[usize],
-    view: Option<u32>,
+    request: Jpeg2000Request,
 ) -> Result<DecodedArray, DecodeError> {
     #[cfg(feature = "jpeg2000")]
     {
@@ -2625,13 +2692,13 @@ pub fn decode_jpeg2000_from_parts(
             data,
             coefficients,
             part_lengths,
-            view,
+            request,
         )?
         .into())
     }
     #[cfg(not(feature = "jpeg2000"))]
     {
-        let _ = (data, coefficients, part_lengths, view);
+        let _ = (data, coefficients, part_lengths, request);
         Err(formats::external_codec::needed(
             "JPEG 2000",
             "A JPEG 2000 file",
@@ -3467,6 +3534,7 @@ fn inner_plan(plan: &TiffFloatStripPlan) -> formats::tiff::strips::FloatStripPla
         counts: Vec::new(),
         jpeg_tables: plan.jpeg_tables.clone(),
         // Such pages have no parallel plan.
+        palette: Vec::new(),
         reverse_bits: false,
         fax: None,
     }
