@@ -207,10 +207,6 @@ fn frame_pixels(
     let Some(codec) = context.encoding.compressed else {
         return native_pixels(file, context, info).unwrap_or_else(|| read_whole(file));
     };
-    // The page decodes JPEG XL from the whole file with a module of its own.
-    if codec == CompressedCodec::JpegXl && !cfg!(feature = "jxl") {
-        return read_whole(file);
-    }
     let Some((from, to)) = frame_extent(file, context, info)? else {
         return read_whole(file);
     };

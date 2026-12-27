@@ -84,6 +84,8 @@ pub(crate) mod jpegxr;
 pub(crate) mod json_value;
 #[cfg(feature = "jxl")]
 pub(crate) mod jxl;
+#[cfg(feature = "jxl")]
+pub(crate) mod jxl_header;
 #[cfg(feature = "lif")]
 pub(crate) mod lif;
 #[cfg(any(feature = "png", feature = "dicom", feature = "tiff"))]

@@ -1952,7 +1952,8 @@ fn decode_own_codec_frame(
         }
         #[cfg(feature = "jxl")]
         CompressedCodec::JpegXl => {
-            let decoded = crate::formats::jxl::decode_jxl_impl(&encoded)?;
+            use crate::formats::jxl::{decode, Samples, Wanted};
+            let decoded = decode(&encoded, Wanted::Stored)?;
             if decoded.width != width
                 || decoded.height != height
                 || decoded.channels != info.samples
@@ -1974,14 +1975,17 @@ fn decode_own_codec_frame(
                     decoded.bits_per_sample, info.bits_allocated
                 )));
             }
-            if bytes_per_sample == 1 {
-                decoded.data.into_iter().map(|value| value as u8).collect()
-            } else {
-                decoded
-                    .data
+            if decoded.cut {
+                return Err(DecodeError::new("DICOM: the JPEG XL data is cut short"));
+            }
+            match decoded.samples {
+                Samples::U8(samples) if bytes_per_sample == 1 => samples,
+                Samples::U8(samples) => samples
                     .into_iter()
-                    .flat_map(|value| (value as u16).to_le_bytes())
-                    .collect()
+                    .flat_map(|value| u16::from(value).to_le_bytes())
+                    .collect(),
+                Samples::U16(samples) => samples.into_iter().flat_map(u16::to_le_bytes).collect(),
+                Samples::F32(_) => unreachable!("integers of up to 16 bits, as checked above"),
             }
         }
         #[cfg(feature = "codec-jpegls")]

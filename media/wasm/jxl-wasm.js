@@ -4,12 +4,10 @@
  * The decoded image, shaped so `assembleDecoded` in
  * `media/modules/wasm-decoders.ts` can read it unchanged.
  *
- * It is deliberately NARROWER than the main module's `DecodedArray`: JPEG XL
- * always arrives here as f32 samples (`sample_kind` 0) built inside the
- * decoder, so the u8/u16 carriers and the zero-copy `can_reuse_source` path —
- * which exist for formats whose bytes are already a JavaScript TypedArray —
- * have nothing to do. Exposing stubs for them would only invite a caller to
- * believe in a fast path that is not there.
+ * It is deliberately NARROWER than the main module's `DecodedArray`: the
+ * zero-copy `can_reuse_source` path exists for formats whose bytes are already
+ * a JavaScript TypedArray and has nothing to do here. Exposing a stub for it
+ * would only invite a caller to believe in a fast path that is not there.
  */
 export class JxlDecoded {
     static __wrap(ptr) {
@@ -101,6 +99,16 @@ export class JxlDecoded {
         }
     }
     /**
+     * Hands f32 samples of a DICOM file over as the u8 or u16 it stores when
+     * every value allows it; changes `sample_kind`, so call it before reading
+     * that.
+     * @returns {boolean}
+     */
+    narrow_integers() {
+        const ret = wasm.jxldecoded_narrow_integers(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {number}
      */
     get non_finite_count() {
@@ -115,7 +123,7 @@ export class JxlDecoded {
         return ret >>> 0;
     }
     /**
-     * Always 0 (f32) — see the note on the struct.
+     * 0 = f32, 1 = u8, 2 = u16: which of the takers below holds the samples.
      * @returns {number}
      */
     get sample_kind() {
@@ -149,6 +157,30 @@ export class JxlDecoded {
         }
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @returns {Uint16Array}
+     */
+    take_data_as_u16() {
+        const ret = wasm.jxldecoded_take_data_as_u16(this.__wbg_ptr);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayU16FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 2, 2);
+        return v1;
+    }
+    /**
+     * @returns {Uint8Array}
+     */
+    take_data_as_u8() {
+        const ret = wasm.jxldecoded_take_data_as_u8(this.__wbg_ptr);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
     }
     /**
@@ -457,13 +489,25 @@ export function decode_dicom_fast(data, frame_index) {
 }
 
 /**
+ * A standalone `.jxl`; `options_json` selects the frame and channel, see
+ * `decode_jxl_plane` in the core crate.
  * @param {Uint8Array | number[]} data
+ * @param {string} options_json
  * @returns {JxlDecoded}
  */
-export function decode_jxl_fast(data) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_jxl_fast(ptr0, len0);
+export function decode_jxl_plane(data, options_json) {
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.decode_jxl_plane(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -607,6 +651,11 @@ function getArrayF32FromWasm0(ptr, len) {
     return getFloat32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
 }
 
+function getArrayU16FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getUint16ArrayMemory0().subarray(ptr / 2, ptr / 2 + len);
+}
+
 function getArrayU8FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
@@ -631,6 +680,14 @@ function getFloat32ArrayMemory0() {
 function getStringFromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return decodeText(getUint8ArrayMemory0().subarray(ptr, ptr + len));
+}
+
+let cachedUint16ArrayMemory0 = null;
+function getUint16ArrayMemory0() {
+    if (cachedUint16ArrayMemory0 === null || cachedUint16ArrayMemory0.byteLength === 0) {
+        cachedUint16ArrayMemory0 = new Uint16Array(wasm.memory.buffer);
+    }
+    return cachedUint16ArrayMemory0;
 }
 
 let cachedUint8ArrayMemory0 = null;
@@ -727,6 +784,7 @@ function __wbg_finalize_init(instance, module) {
     wasmModule = module;
     cachedDataViewMemory0 = null;
     cachedFloat32ArrayMemory0 = null;
+    cachedUint16ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
     wasm.__wbindgen_start();
     return wasm;
