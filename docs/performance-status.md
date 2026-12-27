@@ -646,6 +646,12 @@ subsampled). WASM for the big file: whole 2.25 s; one share of seven ~300 ms;
 concat 13 ms; finish 170 ms. Warm VS Code open 2625 → 762–795 ms, cold
 2924 → 1250–1374 ms (the cold open also boots and instantiates the codec pool).
 
+DICOM frames in JPEG 2000 take the same path from 1 MiB of codestream: the
+decode worker keeps the file and hands the page the frame and the header, and
+`decode_dicom_from_parts` finishes. A 13.6-megapixel 12-bit frame (12 MB) opened
+in 1.13–1.17 s cold and 0.93–0.98 s warm, against 2.22–2.24 s and 1.98–2.04 s
+(headless Chromium, 4-core cloud machine, 3 workers; not measured on a Mac).
+
 The decoder is now `hayro-jpeg2000` 0.6.0 (vendored, see
 `crates/hayro-jpeg2000/VENDORING.md`), whose tier-1 and wavelet are faster. Old
 and new codec module in Node 22 on a 4-core cloud machine, best of three, in ms;
