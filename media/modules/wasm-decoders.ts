@@ -246,7 +246,8 @@ function assembleCached<T extends Float32Array | Uint8Array | Uint16Array>(
 ) {
 	const cached = !!options?.sourceCacheKey;
 	const metadata = cached ? JSON.parse(result.metadata_json) : null;
-	const steps = metadata?.selectors?.length > 0 || metadata?.variables?.length > 1;
+	// `imageSize`: a picture too large to decode whole, read region by region.
+	const steps = metadata?.selectors?.length > 0 || metadata?.variables?.length > 1 || !!metadata?.imageSize;
 	const decoded = assembleDecoded<T>(result, format, context, startedAt, true, steps ? undefined : buffer);
 	return cached && !steps ? { ...decoded, sourceRetained: false } : decoded;
 }

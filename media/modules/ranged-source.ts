@@ -162,11 +162,12 @@ export class RangedFile {
 
 	/**
 	 * Decode with `format` in the worker (`<format>-ranged`), reading what the
-	 * decoder asks for. Resolves to the worker's result. Rejects with a
+	 * decoder asks for and keeping small pieces for later decodes unless `keep`
+	 * is false. Resolves to the worker's result. Rejects with a
 	 * `DecoderVerdict` when the decoder refuses the file, and with
 	 * `RangeUnavailable` when the file should be read whole instead.
 	 */
-	async decode(worker: DecodeWorkerLike, format: string, options: Record<string, any>, signal?: AbortSignal): Promise<any> {
+	async decode(worker: DecodeWorkerLike, format: string, options: Record<string, any>, signal?: AbortSignal, keep = true): Promise<any> {
 		const fresh: Piece[] = [];
 		let workerMs = 0;
 		for (let trip = 0; trip <= MAX_ROUND_TRIPS; trip++) {
@@ -194,7 +195,7 @@ export class RangedFile {
 				this.lastWorkerMs = workerMs;
 				// Keep only the header for arrays. Repacking earlier planes
 				// on every slider change would copy the entire volume.
-				if (format !== 'nifti' && format !== 'npy') {
+				if (keep && format !== 'nifti' && format !== 'npy') {
 					for (const piece of fresh) { this._retain(piece); }
 					const large = fresh.filter(piece => piece.bytes.length > RETAINED_PIECE_BYTES);
 					if (large.length) { this._lastLarge = large.length === 1 ? large[0] : null; }

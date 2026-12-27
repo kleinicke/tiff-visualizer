@@ -32,8 +32,9 @@ function fitsCards(bytes: Uint8Array, start: number): { cards: Map<string, strin
 
 /**
  * Whether the first picture of a FITS file needs at most half of its bytes: a
- * cube, or an image followed by further extensions. A single image is faster
- * to read whole.
+ * cube, an image followed by further extensions, or one too large to show
+ * whole (the limits of `requested_window` in fits.rs). Any other single image
+ * is faster to read whole.
  */
 function fitsHasMoreThanOnePlane(bytes: Uint8Array, size: number): boolean {
 	let start = 0;
@@ -56,6 +57,7 @@ function fitsHasMoreThanOnePlane(bytes: Uint8Array, size: number): boolean {
 		const picture = compressed ? axes('Z') : stored;
 		const isTable = /^'(?:BINTABLE|TABLE)/.test(header.cards.get('XTENSION') ?? '');
 		if ((compressed || !isTable) && picture.length >= 2 && product(picture) > 0) {
+			if (picture[0] * picture[1] > 130_000_000 || Math.max(picture[0], picture[1]) > 32_767) { return true; }
 			return dataBytes / product(picture.slice(2)) * 2 <= size;
 		}
 		start = header.end + Math.ceil(dataBytes / BLOCK) * BLOCK;
