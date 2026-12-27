@@ -208,10 +208,13 @@ class StripDecodePool {
 	}
 
 	private async _boot(target: number): Promise<boolean> {
+		// In the website this code lives in a chunk and in the IDE it
+		// can live in the entry module. Prefer the host's explicit URL.
 		const candidates = [
+			(globalThis as any).__tiffVisualizerVendorAssets?.workers?.['stripDecodeWorker.bundle.js'],
 			new URL('../stripDecodeWorker.bundle.js', import.meta.url).href,
 			new URL('./stripDecodeWorker.bundle.js', import.meta.url).href,
-		];
+		].filter((url): url is string => typeof url === 'string' && url.length > 0);
 		if (!this._blobUrl) {
 			let source: string | null = null;
 			for (const url of candidates) {

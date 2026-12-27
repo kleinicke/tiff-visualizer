@@ -1478,6 +1478,7 @@ export class ImagePreview extends MediaPreview {
 		const fastRawWorkerUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'fastRawWorker.bundle.js'));
 		const layeredDecodeWorkerUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'layeredDecodeWorker.bundle.js'));
 		const pngDecodeWorkerUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'pngDecodeWorker.bundle.js'));
+		const stripDecodeWorkerUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'stripDecodeWorker.bundle.js'));
 		const wasmUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'wasm', 'tiff-wasm.wasm'));
 		// The JPEG XL decoder is a separate module; naming it here costs nothing,
 		// and nothing fetches it until a .jxl is opened.
@@ -1513,6 +1514,7 @@ export class ImagePreview extends MediaPreview {
 				'fastRawWorker.bundle.js': fastRawWorkerUri.toString(),
 				'layeredDecodeWorker.bundle.js': layeredDecodeWorkerUri.toString(),
 				'pngDecodeWorker.bundle.js': pngDecodeWorkerUri.toString(),
+				'stripDecodeWorker.bundle.js': stripDecodeWorkerUri.toString(),
 				'cameraRawWorker.bundle.js': this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'cameraRawWorker.bundle.js')).toString(),
 				'xeniumCellsWorker.bundle.js': cellsWorkerUri.toString(),
 				'xeniumTileWorker.bundle.js': tileWorkerUri.toString(),

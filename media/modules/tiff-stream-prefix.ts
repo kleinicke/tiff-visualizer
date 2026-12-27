@@ -291,6 +291,10 @@ export function readSourceStream(source: RangeSource, count: number, signal?: Ab
 }
 
 const READ_SCRATCH_BYTES = 1024 * 1024;
+// A pending BYOB read in Chromium need not keep its reader alive. In a
+// File.slice().stream() a collection before the first byte can otherwise
+// strand every range, even when the caller holds both "stream" and "done".
+const activeReaders = new Set<ReadableStreamBYOBReader>();
 
 function readParts(total: number, count: number,
 	open: (start: number, length: number, signal: AbortSignal) => ReadableStream<Uint8Array> | Promise<ReadableStream<Uint8Array>>,
@@ -347,6 +351,7 @@ function readParts(total: number, count: number,
 			};
 			const cancel = () => { void reader.cancel().catch(() => {}); };
 			controller.signal.addEventListener('abort', cancel, { once: true });
+			if (byob) { activeReaders.add(byob); }
 			try {
 				controller.signal.throwIfAborted();
 				for (;;) {
@@ -365,7 +370,10 @@ function readParts(total: number, count: number,
 			} catch (error) {
 				cancel();
 				throw error;
-			} finally { controller.signal.removeEventListener('abort', cancel); }
+			} finally {
+				if (byob) { activeReaders.delete(byob); }
+				controller.signal.removeEventListener('abort', cancel);
+			}
 		};
 		try {
 			signal?.throwIfAborted();

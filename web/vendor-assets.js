@@ -7,6 +7,7 @@ window.__tiffVisualizerVendorAssets = {
 	workers: {
 		'decodeWorker.bundle.js': './media/decodeWorker.bundle.js',
 		'pngDecodeWorker.bundle.js': './media/pngDecodeWorker.bundle.js',
+		'stripDecodeWorker.bundle.js': './media/stripDecodeWorker.bundle.js',
 		'fastRawWorker.bundle.js': './media/fastRawWorker.bundle.js',
 		'layeredDecodeWorker.bundle.js': './media/layeredDecodeWorker.bundle.js',
 		'cameraRawWorker.bundle.js': './media/cameraRawWorker.bundle.js',

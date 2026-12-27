@@ -13,6 +13,45 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## JetBrains startup, 27 December 2026
+
+A fresh editor has its own origin. JCEF fetched 27 static imports of
+`imagePreview.bundle.js` from the plugin's HTTP server on each open. The
+JetBrains build now uses one ES module. Keep splitting for the website,
+where optional code can stay off the network. The change costs about
+0–2 MiB of JS heap at first display in the samples below.
+
+Tested against `d9368ce6` with the packaged viewer resources in a JAR,
+the plugin's Java server and a standalone window using PyCharm's JBR 25
+and JCEF 144. This exercises desktop JCEF without the IDE editor chrome.
+Time from creating the Java server through the viewer's visible event
+includes browser startup and navigation. The viewer's own clock starts
+roughly 155 ms into navigation. Compare first opens separately from
+warm opens.
+
+In a four-way rotation of 144 fresh editors, the single bundle won 21 of
+30 warm pairs, with a median paired difference of 11 ms. Keeping a separate
+Java cache of common scripts and WebAssembly saved only 4 ms with the single
+bundle, measured against the original. The cache and a separate module
+preload experiment were dropped.
+
+After giving the strip worker an explicit URL, a second run compared the
+two builds in ABBA order over 96 opens. The single bundle won 29 of 42
+warm pairs with a median paired saving of 7 ms. Median times in ms for
+the 5,120² files were 422 → 394 for tiled Deflate TIFF, 383 → 376 for
+raw float TIFF, 425 → 429 for ZIP EXR, 383 → 382 for NPY and 588 → 583
+for 16-bit PNG. The small TIFF control took 329 ms with either build.
+
+## Browser file streams, 27 December 2026
+
+A collection before the first byte stalled all four BYOB readers of a
+100 MiB local file in Chrome 159 and Chromium 160. The pending promises
+alone did not keep the readers alive. A control using default readers
+completed. Keep BYOB readers reachable through the read, releasing them
+in `finally`. All 120 reads across both browsers completed with collections
+during the transfer. `test/web/file-stream-lifetime.spec.ts` holds the
+bytes back until a collection and checks release after the read.
+
 ## Large uncompressed colour TIFFs, 27 December 2026
 
 A single 32,801 × 245 strip exceeds the 8 MP block limit even though a
