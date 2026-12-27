@@ -146,10 +146,15 @@ export function canvasContextLost(canvas: HTMLCanvasElement | null | undefined):
 	return !!canvas && !!renderersByCanvas.get(canvas)?.gl?.isContextLost();
 }
 
-/** Free the GPU memory of a canvas drawn here. It can only be replaced then. */
-export function releaseCanvasContext(canvas: HTMLCanvasElement | null | undefined): void {
+/** Free the GPU memory of a canvas drawn here. It can only be replaced then. Returns what happened. */
+export function releaseCanvasContext(canvas: HTMLCanvasElement | null | undefined): string {
 	const gl = canvas && renderersByCanvas.get(canvas)?.gl;
-	if (gl && !gl.isContextLost()) { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
+	if (!gl) { return 'skipped: not drawn with WebGL'; }
+	if (gl.isContextLost()) { return 'released'; }
+	const extension = gl.getExtension('WEBGL_lose_context');
+	if (!extension) { return 'skipped: WEBGL_lose_context is missing'; }
+	extension.loseContext();
+	return gl.isContextLost() ? 'released' : 'without effect';
 }
 
 let webGLGivenUp = false;
