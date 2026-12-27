@@ -32,6 +32,7 @@ import { bandDescription } from './modules/gdal-metadata.js';
 import { nanIsTransparent, nextNanColor as nextNanColor_, resolveNanColor } from './modules/nan-color.js';
 import type { TiffPageEntry } from './modules/tiff-pages.js';
 import { PngProcessor } from './modules/png-processor.js';
+import { MAX_CANVAS_AREA } from './modules/canvas-limits.js';
 import { TgaProcessor } from './modules/tga-processor.js';
 import { WebImageProcessor } from './modules/web-image-processor.js';
 import { HeicProcessor } from './modules/heic-processor.js';
@@ -279,6 +280,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let lifProcessor: any = dormantProcessor();
 	let sdtProcessor: any = dormantProcessor();
 	let sgiProcessor: any = dormantProcessor();
+	let nativeSceneProcessor: any = dormantProcessor();
 	let scientificProcessors: any[] = [];
 	const layeredPreviewProcessor = new LayeredPreviewProcessor(settingsManager, vscode);
 	// All format processors, for bulk per-switch state resets and load cancellation.
@@ -374,11 +376,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				hdrProcessor = installProcessor(new HdrProcessor(settingsManager, vscode));
 
 			} else if (family === 'scientific') {
-				const [{ ScientificArrayProcessor }, { CziProcessor }, { FitsProcessor }, { Jp2Processor }, decoders] = await Promise.all([
+				const [{ ScientificArrayProcessor }, { CziProcessor }, { FitsProcessor }, { Jp2Processor }, { NativeSceneProcessor }, decoders] = await Promise.all([
 					import('./modules/scientific-array-processor.js'),
 					import('./modules/czi-processor.js'),
 					import('./modules/fits-processor.js'),
 					import('./modules/jp2-processor.js'),
+					import('./modules/native-scene-processor.js'),
 					import('./modules/main-thread-decode.js'),
 				]);
 				fitsProcessor = installProcessor(new FitsProcessor(settingsManager, vscode, { workerFormat: 'fits', formatLabel: 'FITS', formatType: 'fits', cacheSourceInWorker: true, ranged: 'fits', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeFitsLocal(buffer, options || {}) }));
@@ -393,7 +396,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				sdtProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'sdt', formatLabel: 'SDT', formatType: 'sdt', cacheSourceInWorker: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeSdtLocal(buffer, options || {}) }));
 				sgiProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'sgi', formatLabel: 'SGI RGB', formatType: 'sgi', parse: (buffer: ArrayBuffer) => decoders.decodeSgiLocal(buffer) }));
 				for (const processor of [cziProcessor, nd2Processor, lifProcessor, fitsProcessor]) { processor!.onProjectionProgress = showProjectionProgress; }
-				scientificProcessors = [sgiProcessor, fitsProcessor, jxrProcessor, jp2Processor, jxlProcessor, dicomProcessor, netcdfProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor];
+				nativeSceneProcessor = installProcessor(new NativeSceneProcessor(settingsManager, vscode, { workerFormat: 'jpeg', formatLabel: 'JPEG', formatType: 'jpg', parse: () => { throw new Error('The browser decodes this format'); } }));
+				scientificProcessors = [nativeSceneProcessor, sgiProcessor, fitsProcessor, jxrProcessor, jp2Processor, jxlProcessor, dicomProcessor, netcdfProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor];
 
 				planeNavProcessors = [npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor, jp2Processor, jxrProcessor, jxlProcessor];
 			}
@@ -1637,7 +1641,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * unusable while the surrounding allocation takes the webview process with
 	 * it.
 	 */
-	const MAX_CANVAS_AREA = 268_435_456;
 	function isOverlayChrome(element: Element): boolean {
 		return !!element.closest('.histogram-overlay, .color-bar-overlay')
 			|| element.classList.contains('measure-overlay')
@@ -2833,6 +2836,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const planeNav = isPlaneNavProcessor(processor);
 		try {
 			const result = await processor.load(src, decodeOptions);
+			if (result.oversized) {
+				await ensureProcessorFamily('scientific', src);
+				if (gen !== navigation.generation) { return; }
+				nativeSceneProcessor.adopt(result.oversized);
+				await handleScientificArray(nativeSceneProcessor, src, gen);
+				return;
+			}
 			if (planeNav && gen === navigation.generation) { adoptPlaneNavigation(processor); }
 			if (!await installLoadedImage(processor, result, gen)) return;
 			currentLoadDecodeInfo = processor._lastDecodeInfo ?? null;
@@ -3137,11 +3147,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return { data, width: w, height: h, channels: 4, isFloat: false, typeMax: 255, name, uri };
 	}
 
+	/** A JPEG or PNG too large for one canvas is shown, whose label names one of the two. */
+	const showsNativeScene = () => currentLoadFormat === 'JPEG' || currentLoadFormat === 'PNG';
+
 	/** Lazy processors are selected here; image consumers do not probe formats. */
 	const processorSources = {
 		get tiff() { return tiffProcessor; }, get exr() { return exrProcessor; },
 		get npy() { return npyProcessor; }, get pfm() { return pfmProcessor; },
-		get netpbm() { return ppmProcessor; }, get png() { return pngProcessor; },
+		get netpbm() { return ppmProcessor; }, get png() { return showsNativeScene() ? nativeSceneProcessor : pngProcessor; },
 		get hdr() { return hdrProcessor; }, get tga() { return tgaProcessor; },
 		get 'web-image'() { return webImageProcessor; }, get heic() { return heicProcessor; }, get layered() { return layeredPreviewProcessor; },
 	};
@@ -3191,7 +3204,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const image = await volumeLayers.load(src, resourceUri, planeNavProcessor?.metadata);
 				return imageLayer(image, name, resourceUri) || decodeViaImage(src, name, resourceUri);
 			}
-			const source = activeProcessor(format.kind);
+			const source: ActiveImageProcessor | undefined = format.kind === 'png' ? pngProcessor : activeProcessor(format.kind);
 			if (!source?.activeImage) return decodeViaImage(src, name, resourceUri);
 			// A fresh instance isolates layer decoding from the currently displayed image.
 			const Processor = source.constructor as new (...args: any[]) => {
@@ -5105,6 +5118,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 										currentLoadFormat === 'TGA' ? tgaProcessor :
 											currentLoadFormat === 'JPEG XL' ? jxlProcessor :
 												currentLoadFormat === 'JPEG 2000' ? jp2Processor :
+												showsNativeScene() ? nativeSceneProcessor :
 												currentLoadFormat === 'FITS' ? fitsProcessor :
 													currentLoadFormat === 'DICOM' ? dicomProcessor :
 														currentLoadFormat === 'NetCDF' ? netcdfProcessor :
@@ -7228,7 +7242,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** The array processor showing the current image as a scene, if one is. */
 	function arrayScene(processor?: any): any {
 		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' || isVolumeFormat(currentLoadFormat) ? npyProcessor
-			: currentLoadFormat === 'FITS' ? fitsProcessor : currentLoadFormat === 'JPEG 2000' ? jp2Processor : null;
+			: currentLoadFormat === 'FITS' ? fitsProcessor : currentLoadFormat === 'JPEG 2000' ? jp2Processor
+				: showsNativeScene() ? nativeSceneProcessor : null;
 		return current?.isScene && (!processor || processor === current) ? current : null;
 	}
 
