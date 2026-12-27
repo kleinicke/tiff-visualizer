@@ -168,6 +168,8 @@ pub(crate) mod partial;
 pub(crate) mod pfm;
 #[cfg(feature = "png")]
 pub(crate) mod png;
+#[cfg(feature = "png")]
+pub(crate) mod png_animation;
 #[cfg(feature = "psd")]
 pub(crate) mod psd;
 #[cfg(feature = "psd")]

@@ -1,24 +1,10 @@
 /**
- * Two switches for how colours reach the screen, both off by default. They
- * change what is drawn; every readout, range and export of samples keeps the
- * stored values. A switch stays on for the next files until it is turned off.
+ * The arithmetic behind two switches of view-switches.ts:
  *
  * - `interpretHdr`: PQ and HLG pictures by the light they stand for.
  * - `convertPrimaries`: EXR files in other primaries (ACES...) as sRGB.
  */
-import type { ColorSwitches } from '../../shared/viewer-settings';
 import { getWasmModule } from './tiff-wasm-wrapper.js';
-
-export const lightView: ColorSwitches = { interpretHdr: false, convertPrimaries: false };
-
-/** One of the switches, as the open image offers it in the context menu. */
-export interface ColorSwitch {
-	name: keyof ColorSwitches;
-	label: string;
-	on: boolean;
-	/** Resolves to false when the picture cannot be shown that way. */
-	set(on: boolean): Promise<boolean>;
-}
 
 export interface HdrEncoding {
 	/** CICP transfer characteristics: 16 is PQ, 18 is HLG. */

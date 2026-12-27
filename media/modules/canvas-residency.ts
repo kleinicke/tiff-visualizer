@@ -50,13 +50,21 @@ export class CanvasResidency {
 		this.hidden = !visible;
 		clearInterval(this.timer);
 		if (visible) {
+			this.report('shown');
 			void this.ensureDrawn();
 			return;
 		}
 		// Repeats, because a hidden image can be drawn again for an export.
 		this.timer = setInterval(() => {
-			if (!this.drawing && this.host.canRelease()) { releaseCanvasContext(this.host.canvas()); }
+			this.report(this.drawing ? 'skipped: drawing'
+				: this.host.canRelease() ? releaseCanvasContext(this.host.canvas()) : 'skipped: loading');
 		}, RELEASE_HIDDEN_AFTER_MS);
+		this.report('waiting');
+	}
+
+	/** What became of the last release, for memory measurements of a real window. */
+	private report(outcome: string): void {
+		document.documentElement.dataset.canvasRelease = outcome;
 	}
 
 	/** Resolves once the canvas holds the image; at once if it never lost it. */

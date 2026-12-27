@@ -1,0 +1,56 @@
+{
+  "id": "dicom-frame-time",
+  "format": "dicom",
+  "width": 2,
+  "height": 2,
+  "channels": 1,
+  "metadata": {
+    "format": "DICOM",
+    "transferSyntax": "1.2.840.10008.1.2.1",
+    "photometric": "MONOCHROME2",
+    "bitsAllocated": 8,
+    "bitsStored": 8,
+    "signed": false,
+    "frames": 2,
+    "rescaleSlope": 1,
+    "rescaleIntercept": 0,
+    "windowCenter": null,
+    "windowWidth": null,
+    "frameRate": 30.303030303030305,
+    "frameIndex": 1
+  },
+  "numericDomain": {
+    "bitsPerSample": 8,
+    "sampleFormat": 1,
+    "typeMin": 0,
+    "typeMax": 255,
+    "sourceNumericType": "uint8"
+  },
+  "formatLabel": "",
+  "dataLength": 4,
+  "dataDigest": "sha256:54bfe97475cf28afafa96643959c1db93e29b5436addb31ef8612549ce20da9c",
+  "data": [
+    5,
+    6,
+    7,
+    8
+  ],
+  "samples": [
+    {
+      "i": 0,
+      "v": 5
+    },
+    {
+      "i": 1,
+      "v": 6
+    },
+    {
+      "i": 2,
+      "v": 7
+    },
+    {
+      "i": 3,
+      "v": 8
+    }
+  ]
+}

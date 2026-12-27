@@ -315,18 +315,18 @@ test('settings change the picture behind a native first paint', async ({ browser
 // The browser converts the colours of these files to sRGB for the first paint,
 // while the readout has the stored samples. A brightness change must not
 // replace that picture with the unconverted samples.
-for (const [name, chunks] of [['PQ', [['cICP', [9, 16, 0, 1]]]], ['linear', [['gAMA', [0, 1, 0x86, 0xa0]]]]] as const) for (const depth of [8, 16]) {
-  test(`a tiny brightness change keeps the colours of a ${depth}-bit ${name} PNG`, async ({ page }) => {
+for (const [name, chunks] of [['PQ', [['cICP', [9, 16, 0, 1]]]], ['linear', [['gAMA', [0, 1, 0x86, 0xa0]]]]] as const) for (const depth of [8, 16]) for (const bootstrap of name === 'PQ' ? [true, false] : [true]) {
+  test(`a tiny brightness change keeps the colours of a ${depth}-bit ${name} PNG${bootstrap ? '' : ' on the website'}`, async ({ page }) => {
     const top = 2 ** depth - 1;
     const sample = (x: number, y: number, c: number) => Math.round(top * (0.2 + (x + y * 3 + c * 9) / 100));
     const png = withChunks(Buffer.from(encodePng({ width: 24, height: 10, ctype: 2, depth, sample })), chunks);
     await captureViewerMessages(page);
-    await simulateNativeFirstPaint(page);
+    if (bootstrap) await simulateNativeFirstPaint(page);
     await page.goto('/');
     await page.locator('#web-file-input').setInputFiles({ name: 'hdr.png', mimeType: 'image/png', buffer: png });
     await expect(page.locator('body')).toHaveClass(/ready/);
     const native = page.locator('img#native-fast-preview');
-    await expect(native).toBeVisible();
+    if (bootstrap) await expect(native).toBeVisible();
     const shown = async () => {
       const { png: encoded } = (await request(page, 'capture')).result;
       return page.evaluate(async source => {
@@ -340,6 +340,15 @@ for (const [name, chunks] of [['PQ', [['cICP', [9, 16, 0, 1]]]], ['linear', [['g
       }, encoded);
     };
     const before = await shown();
+    // What the browser makes of the file, not its codes drawn as they are.
+    const browser = await page.evaluate(async bytes => {
+      const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
+      const canvas = new OffscreenCanvas(image.width, image.height);
+      const context = canvas.getContext('2d')!;
+      context.drawImage(image, 0, 0);
+      return [...context.getImageData(0, 0, image.width, image.height).data];
+    }, [...png]);
+    expect(Math.max(...before.map((value, i) => Math.abs(value - browser[i])))).toBeLessThanOrEqual(3);
     const stored = [0, 1, 2].map(c => sample(5, 4, c));
     expect((await request(page, 'pixel', { x: 5, y: 4 })).result.values).toEqual(stored);
     expect((await request(page, 'display', { settings: { brightness: { offset: 0.01 } } })).error).toBeUndefined();

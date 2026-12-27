@@ -15,8 +15,9 @@ const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform
 
 /** Keys of the commands as each host actually binds them. */
 const SHORTCUTS: Record<string, { vscode?: string; browser?: string }> = {
-	'tiffVisualizer.toggleHistogram': { vscode: isMac ? '⌘H' : 'Ctrl+H', browser: 'G' },
-	'tiffVisualizer.toggleMetadata': { vscode: isMac ? '⌘M' : 'Ctrl+M', browser: 'I' },
+	// No Cmd+H / Cmd+M on a Mac: there they hide and minimize the window.
+	'tiffVisualizer.toggleHistogram': { vscode: isMac ? undefined : 'Ctrl+H', browser: 'G' },
+	'tiffVisualizer.toggleMetadata': { vscode: isMac ? undefined : 'Ctrl+M', browser: 'I' },
 	'tiffVisualizer.toggleMeasure': { vscode: isMac ? '⇧⌘M' : 'Ctrl+Shift+M', browser: 'A' },
 	'tiffVisualizer.copyImageInfo': { vscode: isMac ? '⇧⌘I' : 'Ctrl+Shift+I' },
 	'tiffVisualizer.copyImage': { vscode: isMac ? '⌘C' : 'Ctrl+C', browser: isMac ? '⌘C' : 'Ctrl+C' },
@@ -27,14 +28,14 @@ const SHORTCUTS: Record<string, { vscode?: string; browser?: string }> = {
 export function menuShortcut(command: string): string | undefined {
 	const entry = SHORTCUTS[command];
 	if (!entry) return undefined;
-	return host() === 'vscode' ? entry.vscode : entry.browser;
+	return host() === 'vscode' ? entry.vscode ?? entry.browser : entry.browser;
 }
 
 function shortcutRows(): [string, string][] {
 	const vscode = host() === 'vscode';
 	const rows: [string, string][] = [];
 	// The same single letters everywhere; VS Code also keeps its Ctrl/Cmd keys.
-	const both = (command: string) => vscode ? `${SHORTCUTS[command].browser} or ${SHORTCUTS[command].vscode}` : SHORTCUTS[command].browser!;
+	const both = (command: string) => vscode && SHORTCUTS[command].vscode ? `${SHORTCUTS[command].browser} or ${SHORTCUTS[command].vscode}` : SHORTCUTS[command].browser!;
 	rows.push(
 		[both('tiffVisualizer.toggleHistogram'), 'Toggle Histogram'],
 		[both('tiffVisualizer.toggleMetadata'), 'Toggle Metadata Panel'],

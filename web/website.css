@@ -271,7 +271,10 @@ body.web-app {
 .web-image-tab-select:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -2px; }
 .web-image-tab-close:hover { background: rgba(127, 171, 104, 0.18); }
 
+/* One line each at any width: a taller toolbar would cover what lies below it.
+   The tabs give way instead, and scroll. */
 .web-actions {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -289,7 +292,7 @@ body.web-app {
   cursor: pointer;
 }
 
-.web-actions button { padding: 9px 11px; }
+.web-actions button { padding: 9px 11px; white-space: nowrap; }
 .web-actions button:hover,
 .web-actions button:focus-visible,
 .web-more-menu button:hover,
@@ -862,8 +865,6 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 .web-control-form .web-control-submit { justify-self: end; padding-inline: 16px; background: var(--vscode-button-background); color: var(--vscode-button-foreground); font-weight: 700; }
 
 @media (max-width: 900px) {
-  .web-toolbar { align-items: flex-start; }
-  .web-image-tabs-shell { align-self: stretch; }
   .web-empty-state { padding-top: 90px; }
   .web-status-bar { justify-content: flex-start; }
 
@@ -882,18 +883,21 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
   }
 }
 
+/* The tabs need the room of the name. */
+@media (max-width: 760px) {
+  .web-app.web-has-image .web-brand > span:last-child { display: none; }
+}
+
 @media (max-width: 520px) {
   .web-toolbar { top: 8px; left: 8px; right: 8px; }
   .web-brand strong { max-width: 150px; }
   .web-brand small { max-width: 150px; }
-  .web-app.web-has-image .web-brand > span:last-child { display: none; }
   .web-image-tab { min-width: 82px; flex-basis: 125px; }
   /* The three actions keep their width and one line each; the brand name gives way. */
   .web-toolbar { gap: 8px; }
-  .web-brand { flex: 0 1 auto; }
+  .web-app:not(.web-has-image) .web-brand { flex: 0 1 auto; }
   .web-brand > span:last-child { min-width: 0; }
-  .web-actions { flex: none; }
-  .web-actions button { padding: 9px 8px; white-space: nowrap; }
+  .web-actions button { padding: 9px 8px; }
   .web-empty-state { padding-inline: 22px; }
   .web-drop-zone { width: 100%; min-height: 55vh; padding: 28px 18px; }
   .web-log-panel { top: 58px; bottom: 8px; }

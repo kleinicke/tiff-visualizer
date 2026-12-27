@@ -263,7 +263,7 @@ function testSwitchKeepsOutgoingFrameUntilReplacementIsReady() {
 	// (a DICOM manifest) they never came back.
 	assert.doesNotMatch(webviewSource, /const format = resolveFormat\(resourceUri, formatHint\);\s*\n\s*hideNavOverlay\(\);/,
 		'the navigation overlay must not be hidden before the incoming format is known');
-	assert.match(webviewSource, /NAVIGABLE_KINDS[\s\S]{0,200}?if \(!format \|\| !NAVIGABLE_KINDS\.includes\(format\.kind\)\) \{\s*\n\s*hideNavOverlay\(\);/,
+	assert.match(webviewSource, /NAVIGABLE_KINDS[\s\S]{0,200}?if \(!planeChange && \(!format \|\| !NAVIGABLE_KINDS\.includes\(format\.kind\)\)\) \{\s*\n\s*hideNavOverlay\(\);/,
 		'only a format that can never navigate may clear the overlay on load');
 	assert.match(webviewSource, /function switchToNewImage[\s\S]*?releaseNavOverlay\(\);/,
 		'a real switch must release overlay ownership without hiding it');

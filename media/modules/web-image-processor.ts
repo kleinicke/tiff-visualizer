@@ -8,14 +8,31 @@ import { decodeBmp24 } from './bmp-fast.js';
 import { decodeBmpLocal, decodeIconLocal } from './main-thread-decode.js';
 import { extensionOf } from './format-registry.js';
 import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
-import { hdrLight, lightView, nitsReader, type ColorSwitch, type HdrEncoding, type LightPixels } from './light-view.js';
+import { hdrLight, nitsReader, type HdrEncoding, type LightPixels } from './light-view.js';
+import { shownWith, type ViewSwitch } from './view-switches.js';
 import { findWebpExifBlob, latin1Decode } from './tiff-tag-utils.js';
 import { exifOrientation } from './exif-orientation.js';
 import type { Stats } from './types.js';
 import { readResourceHead } from './jpeg-process.js';
+import { Film, frameMetadata } from './animation.js';
 import { decodeStraightAlpha } from './straight-alpha-decode.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
+
+/** Enough of an AVIF file for the properties of its pictures. */
+const AVIF_HEAD_BYTES = 65536;
+
+/** Enough of a WebP or AVIF file to tell whether it is an animation. */
+const ANIMATION_HEAD_BYTES = 64;
+
+function isAnimation(head: Uint8Array, formatType: string): boolean {
+  const text = latin1Decode(head);
+  return formatType === 'webp'
+    // The extended header, its first byte of flags.
+    ? text.slice(12, 16) === 'VP8X' && (head[20] & 2) !== 0
+    // The brands an AVIF names in its first box.
+    : text.slice(0, head[2] << 8 | head[3]).includes('avis');
+}
 
 /**
  * Web Image Processor for TIFF Visualizer.
@@ -28,15 +45,14 @@ type VsCodeApi = { postMessage: (msg: any) => any };
  * We scan the alpha channel to detect whether the image actually carries
  * transparency so the pixel inspector only shows α: when meaningful.
  */
-/** Enough of an AVIF file for the properties of its pictures. */
-const AVIF_HEAD_BYTES = 65536;
-
 export class WebImageProcessor {
   resetForNewFile(): void {
     this._isInitialLoad = true;
     this._pendingRenderData = null;
     this._lastRaw = null;
     this._hdr = null;
+    this.film?.close();
+    this.film = null;
   }
 
   get activeImage(): ActiveImage {
@@ -86,12 +102,17 @@ export class WebImageProcessor {
         this.loadSignal = undefined; // Set before each load; superseded loads are discarded by the caller's generation check
     }
 
-    /** An icon's pictures, for the navigation controls, or what a cut BMP misses. */
+    /** The open file's frames when it is an animation the browser can take apart. */
+    film: Film | null = null;
+    /** An icon's pictures or an animation's frames, for the navigation controls, or what a cut BMP misses. */
     metadata: Record<string, any> = {};
     /** The first row a cut BMP holds; most store the last one first. */
     private _firstRow = 0;
-    metadataFields(): Record<string, string> { return extraMetadataFields({ incomplete: this.metadata.incomplete }); }
-    readonly config = { formatLabel: 'Icon' };
+    metadataFields(): Record<string, string> {
+        const { incomplete, animation } = this.metadata;
+        return { ...extraMetadataFields({ incomplete }), ...(animation ? { Animation: animation } : {}) };
+    }
+    get config() { return { formatLabel: this.film ? 'Animation' : 'Icon' }; }
 
     async load(src: string, options: { indices?: Record<string, number> } = {}): Promise<{ canvas: HTMLCanvasElement; imageData: ImageData | null; canvasAlreadyRendered?: boolean; displayElement?: HTMLElement }> {
         // What the contents were recognised as, else the extension of the
@@ -123,6 +144,10 @@ export class WebImageProcessor {
         // Chromium applies Exif orientation to JPEG and PNG but not to WebP,
         // so a WebP photo from a rotated camera showed sideways. Read its
         // orientation alongside the decode and draw it upright ourselves.
+        if (formatType === 'webp' || formatType === 'avif') {
+            const animated = await this._loadAnimated(src, formatName, formatType, options.indices?.Frame);
+            if (animated) return animated;
+        }
         const coding = formatType === 'avif' ? this._avifCoding(src) : Promise.resolve({ bits: 8, hdr: false });
         const orientation = formatType === 'webp' ? this._webpOrientation(src) : Promise.resolve(1);
         const bootstrapImage = bootstrapImageFor(src);
@@ -187,7 +212,7 @@ export class WebImageProcessor {
 
                     if (hdr) {
                         this._hdr = { src, formatName, converted: this._lastRaw };
-                        if (lightView.interpretHdr) await this._readLight();
+                        if (shownWith.interpretHdr) await this._readLight();
                     }
                     if (this._keepsNative(bootstrapImage)) {
                         resolve(this._finishNative(image, canvas, hasAlpha, formatName, formatType));
@@ -217,6 +242,48 @@ export class WebImageProcessor {
                 image.src = src;
             }
         });
+    }
+
+    /**
+     * One frame of an animated WebP or AVIF, the first when none is named; null
+     * leaves a still picture, or a browser that hands out no frames, to `<img>`.
+     */
+    private async _loadAnimated(src: string, formatName: string, formatType: string, held: number | undefined): Promise<{ canvas: HTMLCanvasElement; imageData: ImageData } | null> {
+        const { loadSignal } = this;
+        if (!this.film) {
+            const mime = `image/${formatType}`;
+            try {
+                if (!isAnimation(await readResourceHead(src, ANIMATION_HEAD_BYTES, loadSignal), formatType)) return null;
+                const bytes = await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, formatType);
+                // Frames arrive unturned; a camera writes no animations.
+                if (formatType === 'webp' && exifOrientation(findWebpExifBlob(new Uint8Array(bytes))) > 1) return null;
+                const film = await Film.open(bytes, mime);
+                if (loadSignal?.aborted) film?.close();
+                loadSignal?.throwIfAborted();
+                this.film = film;
+            } catch (error) {
+                if (loadSignal?.aborted) throw error;
+            }
+            if (!this.film) return null;
+        }
+        const { film } = this;
+        const index = Math.min(held ?? 0, film.count - 1);
+        const canvas = await film.canvas(index);
+        const { width, height } = canvas;
+        const drawn = canvas.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, width, height).data;
+        const hasAlpha = drawn.some((value, at) => (at & 3) === 3 && value < 255);
+        // Only under transparency does the canvas change the stored colours.
+        const stored = hasAlpha ? await film.samples(index) : null;
+        const metadata = await frameMetadata(film, film.count, index, held !== undefined);
+        const { bits } = formatType === 'avif' ? await this._avifCoding(src) : { bits: 8 };
+        loadSignal?.throwIfAborted();
+        // The page's own <img> plays on its own and cannot be stopped.
+        bootstrapImageFor(src);
+        const data = stored?.width === width && stored.height === height ? stored.data : drawn;
+        const result = this._finishRaster({ width, height, data }, false, hasAlpha,
+            bits > 8 ? `${formatName}, ${bits}-bit source` : formatName, formatType);
+        this.metadata = metadata;
+        return result;
     }
 
     /** Whether the image the page already shows is what the settings ask for. */
@@ -250,19 +317,19 @@ export class WebImageProcessor {
     }
 
     /** "Interpret as Light" for a PQ or HLG AVIF; it also brings the stored values into the readout. */
-    get colorSwitch(): ColorSwitch | null {
+    get viewSwitches(): ViewSwitch[] {
         const hdr = this._hdr;
-        if (!hdr) return null;
-        return { name: 'interpretHdr', label: 'Interpret as Light (HDR)', on: !!this._lastRaw?.light, set: async on => {
+        if (!hdr) return [];
+        return [{ name: 'interpretHdr', label: 'Interpret as Light (HDR)', on: !!this._lastRaw?.light, set: async on => {
             if (on && !await this._readLight()) return false;
             if (hdr !== this._hdr) return false;
-            lightView.interpretHdr = on;
+            shownWith.interpretHdr = on;
             if (!on) this._lastRaw = hdr.converted;
             this._cachedStats = undefined;
             const { width, height, bitDepth, hasAlpha } = this._lastRaw!;
             this._postFormatInfo(width, height, hasAlpha ? 4 : 3, bitDepth, on ? 'AVIF' : hdr.formatName, 'avif');
             return true;
-        } };
+        } }];
     }
 
     /** An AVIF's 10 or 12-bit samples, or null to read the 8-bit canvas. */

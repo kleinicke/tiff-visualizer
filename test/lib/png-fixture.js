@@ -68,4 +68,28 @@ function withChunks(png, chunks) {
 	return Buffer.concat([png.subarray(0, 33), ...chunks.map(([type, data]) => chunk(type, Buffer.from(data))), png.subarray(33)]);
 }
 
-module.exports = { encodePng, withChunks, CHANNELS };
+/**
+ * An animated PNG of whole or partial frames. Each frame is what `encodePng`
+ * takes, plus `x`, `y`, `ms`, and the `dispose` and `blend` numbers of `fcTL`.
+ * `plays` is 0 for an animation without end.
+ */
+function encodeApng(frames, plays = 0) {
+	const u32 = value => { const out = Buffer.alloc(4); out.writeUInt32BE(value); return out; };
+	const u16 = value => { const out = Buffer.alloc(2); out.writeUInt16BE(value); return out; };
+	const [first] = frames;
+	const head = Buffer.from(encodePng(first)).subarray(0, 33);
+	let sequence = 0;
+	const body = frames.flatMap((frame, index) => {
+		const png = Buffer.from(encodePng(frame));
+		const at = png.indexOf('IDAT') - 4;
+		const data = png.subarray(at + 8, at + 8 + png.readUInt32BE(at));
+		return [
+			chunk('fcTL', Buffer.concat([u32(sequence++), u32(frame.width), u32(frame.height), u32(frame.x ?? 0), u32(frame.y ?? 0),
+				u16(frame.ms ?? 60), u16(1000), Buffer.from([frame.dispose ?? 0, frame.blend ?? 0])])),
+			index ? chunk('fdAT', Buffer.concat([u32(sequence++), data])) : chunk('IDAT', data),
+		];
+	});
+	return Buffer.concat([head, chunk('acTL', Buffer.concat([u32(frames.length), u32(plays)])), ...body, chunk('IEND', Buffer.alloc(0))]);
+}
+
+module.exports = { encodePng, encodeApng, withChunks, CHANNELS };

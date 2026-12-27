@@ -48,6 +48,8 @@ const GAMMA_MODE = [
 	'tiff-float', 'pfm', 'hdr',
 	// Colour EXR: 1.0 is white, linear samples.
 	'exr-color',
+	// 32-bit Photoshop files are linear as well.
+	'psd-float', 'psb-float',
 	// Pictures of 8 bits per colour, and HDR screenshots, in scientific containers.
 	'jxr-color', 'jxr-hdr', 'dicom-color', 'czi-color', 'nd2-color', 'lif-color',
 ];

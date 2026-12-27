@@ -12,16 +12,6 @@
     "meshLocation": "nCells",
     "variables": [
       {
-        "name": "areaCell",
-        "label": "areaCell",
-        "dimensions": [
-          {
-            "name": "nCells",
-            "size": 2562
-          }
-        ]
-      },
-      {
         "name": "h_s",
         "label": "h_s",
         "dimensions": [
@@ -88,6 +78,16 @@
             "size": 1
           }
         ]
+      },
+      {
+        "name": "areaCell",
+        "label": "areaCell",
+        "dimensions": [
+          {
+            "name": "nCells",
+            "size": 2562
+          }
+        ]
       }
     ],
     "selectors": [
@@ -117,7 +117,7 @@
   },
   "formatLabel": "",
   "dataLength": 259200,
-  "dataDigest": "sha256:8de6af94a1ce5e39d67ebe63da443ea639c5bceb9b33725c507893d0efb59406",
+  "dataDigest": "sha256:9c2a32f314548444a11903dbf87d5475ef49dccabc69d5e154508f72cd1556e6",
   "samples": [
     {
       "i": 0,

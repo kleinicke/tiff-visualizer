@@ -2333,6 +2333,9 @@ pub use formats::png::{
     PngRgba8,
 };
 
+#[cfg(feature = "png")]
+pub use formats::png_animation::PngAnimation;
+
 /// A PNG as 8-bit RGBA, identical to UPNG's `toRGBA8` for every PNG it
 /// accepts (see the format module).
 ///

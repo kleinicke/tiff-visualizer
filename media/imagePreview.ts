@@ -3,10 +3,11 @@ import { encodeDepthPlane } from './modules/depth-plane.js';
 import { updateLandmarks } from './modules/page-landmarks.js';
 import { installPanelKeys, installShortcutListKey, menuShortcut, showShortcutList } from './modules/keyboard-shortcuts.js';
 import { extraMetadataFields, shownIncomplete } from './modules/incomplete-image.js';
+import { FilmPlayback, type Film } from './modules/animation.js';
 import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
-import { lightView, type ColorSwitch } from './modules/light-view.js';
+import { shownWith, type ViewSwitch } from './modules/view-switches.js';
 import { HeldRange } from './modules/held-range.js';
 import { takeViewerInbox } from '../shared/viewer-inbox';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage, type FormatInfo } from '../shared/viewer-protocol';
@@ -166,7 +167,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const originalVscode = nativeBootstrap?.vscode || (window as any).__tiffVisualizerVsCodeApi || acquireVsCodeApi() as { postMessage: (message: any) => any, setState: (state: any) => void, getState: () => any };
 	setPushedSourceChannel(originalVscode);
 	const settingsManager = new SettingsManager();
-	Object.assign(lightView, settingsManager.settings.colorSwitches);
+	Object.assign(shownWith, settingsManager.settings.viewSwitches);
 	let rangedNpyUri = settingsManager.settings.rangedNpy ? settingsManager.settings.src : undefined;
 	/** Byte size of the file being loaded, when the host told us; lets the error view name an empty file. */
 	let loadingSourceBytes: number | undefined = settingsManager.settings.sourceSize;
@@ -2088,7 +2089,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * fourth such format means adding it to this list and nothing else here.
 	 */
 	// Icons hold several pictures; other browser images have nothing to choose.
-	let planeNavProcessors: any[] = [webImageProcessor];
+	let planeNavProcessors: any[] = [webImageProcessor, pngProcessor];
 	/** Whichever of the above produced the image on screen, if any. */
 	let planeNavProcessor: any = null;
 	const isPlaneNavProcessor = (p: unknown) => planeNavProcessors.includes(p);
@@ -2963,7 +2964,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				await handleScientificArray(nativeSceneProcessor, src, gen);
 				return;
 			}
-			if (planeNav && gen === navigation.generation) { adoptPlaneNavigation(processor); }
+			// A still PNG or JPEG has no planes to step through.
+			if (planeNav && gen === navigation.generation && (processor !== pngProcessor || pngProcessor.metadata.selectors)) { adoptPlaneNavigation(processor); }
 			if (!await installLoadedImage(processor, result, gen)) return;
 			currentLoadDecodeInfo = processor._lastDecodeInfo ?? null;
 			if (!processor._pendingRenderData && !result.lazyPixelData) {
@@ -3077,6 +3079,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 	}
 
+	/** Height of a displayed pixel relative to its width. */
+	function shownPixelAspect(): number {
+		return isVolumeFormat(currentLoadFormat) ? Number(npyProcessor.metadata?.pixelAspect) || 1 : activeProcessor()?.pixelAspect ?? 1;
+	}
+
 	/**
 	 * Finalize image setup after loading
 	 */
@@ -3091,7 +3098,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 		// Update all controllers with references
 		zoomController.setImageElement(nextImageElement);
-		zoomController.pixelAspect = isVolumeFormat(currentLoadFormat) ? Number(npyProcessor.metadata?.pixelAspect) || 1 : 1;
+		zoomController.pixelAspect = shownPixelAspect();
 		zoomController.setCanvas(canvas);
 		zoomController.setImageLoaded();
 		mouseHandler.setImageElement(nextImageElement);
@@ -3223,6 +3230,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!hasPendingDeferred) {
 			navigation.markReady(navigation.generation);
 			PerfTrace.end();
+			playShownAnimation();
 			if (!analysisNeededForCommittedFrame) { measurementInvalidationPending = true; }
 			scheduleAfterVisiblePaint(() => {
 				flushMeasurementInvalidation();
@@ -4259,6 +4267,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		switch (message.type) {
 			case 'viewVisibility':
 				canvasResidency.setVisible(message.visible);
+				filmPlayback.setVisible(message.visible);
 				break;
 			case 'requestRobustRange': {
 				const source = getMeasurementSource();
@@ -4350,6 +4359,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				break;
 			}
 			case 'clearImage': {
+				filmPlayback.stop();
 				selectFile();
 				navigation.clear();
 				signalTiffCanvasReady();
@@ -5299,6 +5309,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				'Bit Depth': String(currentFormatInfo?.bitsPerSample ?? r.bitDepth),
 				...(tgaProcessor._lastRaw ? tgaProcessor.metadataFields() : webImageProcessor._lastRaw ? webImageProcessor.metadataFields() : {}),
 				...details?.fields,
+				// The details describe the first frame of an animation.
+				...(webImageProcessor.metadata.animation ? { 'Animation': webImageProcessor.metadata.animation } : {}),
 			};
 			tags = details?.tags ?? [];
 			data = r.data;
@@ -6045,9 +6057,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				displayItems.push(createMenuItem(shown ? '✓ Use Palette Index as Value' : 'Use Palette Index as Value', () => { void showPaletteIndex(!shown); }));
 			}
 
-			const colorSwitch = activeProcessor()?.colorSwitch;
-			if (colorSwitch) {
-				displayItems.push(createMenuItem(`${colorSwitch.on ? '✓ ' : ''}${colorSwitch.label}`, () => { void useColorSwitch(colorSwitch); }));
+			for (const viewSwitch of activeProcessor()?.viewSwitches ?? []) {
+				displayItems.push(createMenuItem(`${viewSwitch.on ? '✓ ' : ''}${viewSwitch.label}`, () => { void useViewSwitch(viewSwitch); }));
 			}
 
 			// "Apply Colormap" (pseudocolor): map a single-channel scalar to colors.
@@ -6778,19 +6789,28 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (await pngProcessor.showPaletteIndex(show)) { await showChangedSamples(); }
 	}
 
-	/** Draw the open picture through one of the switches of light-view.ts, or as stored again. */
-	async function useColorSwitch({ name, label, on, set }: ColorSwitch): Promise<void> {
+	/** Draw the open picture through one of the switches of view-switches.ts, or without it. */
+	async function useViewSwitch({ name, label, on, reloads, set }: ViewSwitch): Promise<void> {
 		const generation = navigation.generation;
 		let done = false;
 		try { done = await set(!on); }
-		catch (error) { console.warn(`[ColorSwitch] ${label} failed:`, error); }
-		if (done) { vscode.postMessage({ type: 'colorSwitchesChanged', switches: { [name]: !on } }); }
+		catch (error) { console.warn(`[ViewSwitch] ${label} failed:`, error); }
+		if (done) { vscode.postMessage({ type: 'viewSwitchesChanged', switches: { [name]: !on } }); }
 		if (generation !== navigation.generation) { return; }
 		if (!done) {
 			vscode.postMessage({ type: 'showMessage', level: 'warning', message: `"${label}" cannot be used for this file.` });
 			return;
 		}
+		const { src, resourceUri } = settingsManager.settings;
+		if (reloads && src && resourceUri) {
+			switchToNewImage(src, resourceUri, { planeOptions: { indices: { ...planeSelection.indices } }, planeChange: true });
+			return;
+		}
 		await showChangedSamples();
+		if (zoomController.pixelAspect !== shownPixelAspect()) {
+			zoomController.pixelAspect = shownPixelAspect();
+			zoomController.updateScale(zoomController.scale);
+		}
 		mouseHandler.refreshAtPointer();
 	}
 
@@ -6981,6 +7001,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** Step the shown plane to `index` on one axis of the open file. */
 	function selectPlane(axis: string, index: number): void {
+		filmPlayback.stop();
 		const metadata = planeNavProcessor?.metadata || {};
 		// Duplicate events for the same position must not queue a second
 		// plane read. Allow retry if the previous request failed.
@@ -7246,11 +7267,58 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const axisPlayback = new AxisPlayback({
 		axis: key => navOverlay?.style.display === 'none' ? undefined : navigationModel.controls.find(control => control.key === key),
 		loading: () => !!navOverlay?.classList.contains('dataset-overlay--loading'),
-		changed: () => {
-			navigationModel = { ...navigationModel, playing: axisPlayback.playing, rate: axisPlayback.rate };
-			navigationView.update(navigationModel);
-		},
+		changed: showPlayback,
 	});
+
+	/** The row of an animation's frames. */
+	const FRAME_KEY = 'sel:Frame';
+
+	function showPlayback(): void {
+		navigationModel = { ...navigationModel, ...filmPlayback.playing
+			? { playing: FRAME_KEY, rate: filmPlayback.rate } : { playing: axisPlayback.playing, rate: axisPlayback.rate } };
+		navigationView.update(navigationModel);
+	}
+
+	/** The frames of the open PNG, WebP or AVIF animation, or null. */
+	function shownFilm(): Film | null {
+		return (planeNavProcessor === pngProcessor || planeNavProcessor === webImageProcessor) && planeNavProcessor.film || null;
+	}
+
+	/** An animation plays as the browser would, until its frames are looked at one by one. */
+	const filmPlayback = new FilmPlayback({
+		asStored: () => pngProcessor.canDisplayNativeForSettings(settingsManager.settings) && !layerManager.active,
+		draw: (image, index) => {
+			const context = ensure2dCanvasContext();
+			if (!canvas || !context) { return; }
+			context.clearRect(0, 0, canvas.width, canvas.height);
+			context.drawImage(image, 0, 0, canvas.width, canvas.height);
+			const { metadata } = planeNavProcessor;
+			metadata.selectors[0].value = index;
+			updatePlaneOverlay({ ...metadata, notice: `Values of frame ${metadata.samplesOf + 1} until you pause` });
+			showPlayback();
+		},
+		hold: index => selectPlane('Frame', index),
+		changed: showPlayback,
+	});
+
+	/** Play the animation that was just opened, unless a frame of it was chosen. */
+	function playShownAnimation(): void {
+		const film = shownFilm();
+		if (film && planeSelection.indices.Frame === undefined && !filmPlayback.playing) { filmPlayback.start(film, planeNavProcessor.metadata.samplesOf); }
+	}
+
+	/** Pause or resume the animation on screen; false when it is to be played frame by frame through the settings. */
+	function toggleAnimation(): boolean {
+		if (filmPlayback.playing) { filmPlayback.pause(); return true; }
+		const film = shownFilm();
+		if (!film || axisPlayback.playing || planeLoadInFlight || !pngProcessor.canDisplayNativeForSettings(settingsManager.settings) || layerManager.active) { return false; }
+		const { metadata } = planeNavProcessor;
+		metadata.selectedIndices = {};
+		planeSelection = { indices: {} };
+		// The last frame of an animation that ended starts it again.
+		filmPlayback.start(film, (metadata.samplesOf + 1) % film.count);
+		return true;
+	}
 
   function createNavOverlay() {
     const toggle = () => {
@@ -7261,11 +7329,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
     navigationModel = { title: '', controls: [], hints: [], note: '', loading: false,
       playing: null, rate: axisPlayback.rate, rates: PLAYBACK_RATES,
       play: key => {
+        if (key === FRAME_KEY && toggleAnimation()) return;
         // A film usually says how fast it was recorded.
-        const film = currentLoadFormat === 'DICOM' ? dicomProcessor : currentLoadFormat === 'JPEG XL' && key === 'Frame' ? jxlProcessor : null;
+        const film = currentLoadFormat === 'DICOM' ? dicomProcessor : currentLoadFormat === 'JPEG XL' && key === 'Frame' ? jxlProcessor : shownFilm() ? planeNavProcessor : null;
         const recorded = Number(film?.metadata?.frameRate);
         axisPlayback.toggle(key, recorded > 0 ? recorded : undefined);
-      }, setRate: rate => axisPlayback.setRate(rate),
+      }, setRate: rate => (filmPlayback.playing ? filmPlayback : axisPlayback).setRate(rate),
       ready: node => { navOverlay = node; }, toggle,
       held: () => navControlHeld, hold: () => { navControlHeld = true; },
     };
@@ -8190,6 +8259,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 */
 	function switchToNewImage(uri: string, resourceUri: string, options: { initialDisplay?: ImageSettings, formatHint?: string, rawLayout?: { layout: RawLayout, size: number }, pageIndex?: number, frameIndex?: number, netcdfOptions?: Record<string, any>, planeOptions?: Record<string, any>, planeChange?: boolean, seriesStep?: boolean } = {}) {
 		const planeChange = !!options.planeChange;
+		filmPlayback.stop();
 		// Two local files can have the same displayed filename and different
 		// blob URLs. Their plane coordinates and pending loads are independent.
 		if (!planeChange && (resourceUri !== settingsManager.settings.resourceUri || uri !== settingsManager.settings.src)) {
@@ -8347,7 +8417,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// gone entirely. Only a format that can never navigate clears it, and it
 		// is cleared as soon as the format is known rather than on every load.
 		const NAVIGABLE_KINDS = ['npy', 'fits', 'tiff', 'jp2', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'exr', 'zarr'];
-		if (!format || !NAVIGABLE_KINDS.includes(format.kind)) {
+		if (!planeChange && (!format || !NAVIGABLE_KINDS.includes(format.kind))) {
 			hideNavOverlay();
 		}
 		const localBinaryPgm = format?.kind === 'netpbm' && lower.endsWith('.pgm');
@@ -8383,7 +8453,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'netpbm') {
 			handleImageLoad(ppmProcessor, 'PPM/PGM', uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'png') {
-			handleImageLoad(pngProcessor, 'PNG/JPEG', uri, gen);
+			handleImageLoad(pngProcessor, 'PNG/JPEG', uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'npy') {
 			const { volumeFormat, rawVolume } = arrayDecodeOptions(resourceUri, formatHint);
 			const rangedNpy = uri === rangedNpyUri && lower.endsWith('.npy');
