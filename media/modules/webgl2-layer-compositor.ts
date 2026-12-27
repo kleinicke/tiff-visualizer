@@ -2,7 +2,7 @@
 
 import type { ImageSettings } from './settings-manager.js';
 import { adjustmentTables, adjustmentTableSize, directAdjustment, gradientTables } from './layer-adjustment-math.js';
-import { compositeRegion, DOCUMENT_MODE_NUMBERS, type Layer, type LayerAdjustment } from './layer-compositor.js';
+import { compositeRegion, DOCUMENT_MODE_NUMBERS, resolvePassThroughGroups, type Layer, type LayerAdjustment } from './layer-compositor.js';
 import { getColormapLut } from './colormaps.js';
 
 type SupportedPixels =
@@ -41,6 +41,8 @@ const GPU_BLEND_MODES = new Map<string, number>([
 	['max', 14],
 	['average', 15],
 	['mask', 16],
+	// Not a layer's mode: how a `mixesBackdrop` group returns to the stack.
+	['mix', 35],
 ]);
 
 /**
@@ -164,7 +166,7 @@ export class WebGL2LayerCompositor {
 			if (width > maximumTextureSize || height > maximumTextureSize) {
 				throw new Error(`document surface ${width}×${height} exceeds MAX_TEXTURE_SIZE ${maximumTextureSize}`);
 			}
-			const renderLayers = this.foldGroupOffsets(layers);
+			const renderLayers = this.foldGroupOffsets(resolvePassThroughGroups(layers));
 			this.pruneTextureCache(new Set(
 				renderLayers.flatMap(layer => [
 					...(layer.data && this.isSupportedPixels(layer.data) ? [layer.data as object] : []),
@@ -286,12 +288,16 @@ export class WebGL2LayerCompositor {
 		});
 	}
 
-	private drawStack(layers: Layer[], parentId: string | undefined, scale: number, depth: number, ancestors: Set<string>): number {
+	private drawStack(layers: Layer[], parentId: string | undefined, scale: number, depth: number, ancestors: Set<string>, below?: number): number {
 		const first = depth * 2, second = first + 1;
 		// Every destination pass covers the complete surface; only the initial
 		// transparent "below" surface must be cleared.
 		this.clearSurface(first);
 		let previous = first;
+		if (below !== undefined) {
+			this.drawSurfaceLayer((this.outputTextures as WebGLTexture[])[below], first, second, 1, 'normal');
+			previous = second;
+		}
 		const siblings = layers.filter(layer => (layer.parentId || undefined) === parentId);
 		for (let index = 0; index < siblings.length;) {
 			const layer = siblings[index];
@@ -303,8 +309,14 @@ export class WebGL2LayerCompositor {
 				const id = layer.id || '';
 				if (!id || ancestors.has(id)) { index = end; continue; }
 				const nextAncestors = new Set(ancestors); nextAncestors.add(id);
-				const childSurface = this.drawStack(layers, id, scale, depth + 1, nextAncestors);
-				previous = this.drawIsolatedSurfaceStack(layer, effects, childSurface, scale, previous);
+				const childSurface = this.drawStack(layers, id, scale, depth + 1, nextAncestors, layer.mixesBackdrop ? previous : undefined);
+				if (layer.mixesBackdrop) {
+					const destination = previous === first ? second : first;
+					this.drawSurfaceLayer((this.outputTextures as WebGLTexture[])[childSurface], previous, destination, layer.opacity ?? 1, 'mix', 0, 0, layer, scale);
+					previous = destination;
+				} else {
+					previous = this.drawIsolatedSurfaceStack(layer, effects, childSurface, scale, previous);
+				}
 			} else if (layer.data) {
 				if (effects.length) {
 					previous = this.drawIsolatedStack(layer, effects, scale, previous);
@@ -684,6 +696,7 @@ export class WebGL2LayerCompositor {
 			blendMode: layer.blendMode || 'normal',
 			visible: layer.visible !== false,
 			clipped: !!layer.clipped,
+			mixesBackdrop: !!layer.mixesBackdrop,
 			maskCondition: layer.maskCondition,
 			rasterMask: layer.rasterMask ? {
 				data: this.objectId(layer.rasterMask.data as object),
@@ -1446,6 +1459,14 @@ void main() {
 		return;
 	}
 	if (isnan(source.a) || isinf(source.a)) { outColor = vec4(vec3(nanValue()), 1.0); return; }
+	if (u_blendMode == 35) {
+		// mixPassThrough in layer-compositor.ts.
+		float amount = clamp(u_opacity * maskFactor(outputPixel, logicalY), 0.0, 1.0);
+		float kept = below.a * (1.0 - amount), added = source.a * amount, alpha = kept + added;
+		vec3 total = (kept > 0.0 ? below.rgb * kept : vec3(0.0)) + (added > 0.0 ? source.rgb * added : vec3(0.0));
+		outColor = alpha > 0.0 ? vec4(total / alpha, alpha) : vec4(0.0);
+		return;
+	}
 	float clipAlpha = u_hasClip == 1 ? texelFetch(u_clipSurface, outputPixel, 0).a : 1.0;
 	float sourceAlpha = clamp(source.a * u_opacity * maskFactor(outputPixel, logicalY) * clipAlpha, 0.0, 1.0);
 	if (sourceAlpha <= 0.0) { outColor = below; return; }

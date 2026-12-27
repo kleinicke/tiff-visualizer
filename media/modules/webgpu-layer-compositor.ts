@@ -69,9 +69,11 @@ const BLEND_MODES = new Map([
 	...DOCUMENT_MODE_NUMBERS,
 	['add', 8], ['subtract', 9], ['raw-difference', 10], ['raw-multiply', 11],
 	['divide', 12], ['min', 13], ['max', 14], ['average', 15], ['mask', 16],
+	// Not a layer's mode: how a `mixesBackdrop` group returns to the stack.
+	['mix', 35],
 ]);
-/** Modes from here on are compiled into a pipeline of their own: their branches would slow every other blend down. */
-const FIRST_COSTLY_MODE = 17;
+/** The modes in this range are compiled into a pipeline of their own: their branches would slow every other blend down. */
+const FIRST_COSTLY_MODE = 17, LAST_COSTLY_MODE = 34;
 const ADJUSTMENTS = new Set([
 	'levels', 'curves', 'hue/saturation', 'brightness/contrast', 'exposure',
 	'invert', 'channel mixer', 'color balance', 'black & white', 'threshold',
@@ -372,9 +374,6 @@ export class WebGPULayerCompositor {
 				finalSurface = this.currentSurfaceEntry.finalSurface;
 				if (this.activeTiming) { this.activeTiming.compositionCacheHit = true; }
 			} else {
-				for (let depth = 0; depth <= maximumDepth; depth++) {
-					this.clearTexture(encoder, this.surfaces[depth * 2]);
-				}
 				finalSurface = this.drawStack(
 					encoder, temporaryBuffers, renderLayers, width, height, scale, compositionMaximum,
 					undefined, 0, new Set<string>(),
@@ -744,9 +743,13 @@ export class WebGPULayerCompositor {
 
 	private drawStack(
 		encoder: any, buffers: any[], layers: Layer[], width: number, height: number,
-		scale: number, typeMax: number, parentId: string | undefined, depth: number, ancestors: Set<string>,
+		scale: number, typeMax: number, parentId: string | undefined, depth: number, ancestors: Set<string>, below?: any,
 	): number {
 		const first = depth * 2, second = first + 1;
+		// Another group of this depth may have left its surface here.
+		if (below) {
+			encoder.copyTextureToTexture({ texture: below }, { texture: this.surfaces[first] }, { width, height });
+		} else { this.clearTexture(encoder, this.surfaces[first]); }
 		let previous = first;
 		const siblings = layers.filter(layer => (layer.parentId || undefined) === parentId);
 		for (let index = 0; index < siblings.length;) {
@@ -766,7 +769,16 @@ export class WebGPULayerCompositor {
 				const nextAncestors = new Set(ancestors); nextAncestors.add(id);
 				const child = this.drawStack(
 					encoder, buffers, layers, width, height, scale, typeMax, id, depth + 1, nextAncestors,
+					base.mixesBackdrop ? this.surfaces[previous] : undefined,
 				);
+				if (base.mixesBackdrop) {
+					const destination = previous === first ? second : first;
+					this.drawSurface(
+						encoder, buffers, this.surfaces[child], previous, destination,
+						width, height, base.opacity ?? 1, 'mix', typeMax, base, scale,
+					);
+					previous = destination; index = end; continue;
+				}
 				previous = this.drawIsolatedSurfaceStack(
 					encoder, buffers, base, effects, child, previous, first, second, width, height, scale, typeMax,
 				);
@@ -956,7 +968,7 @@ export class WebGPULayerCompositor {
 		destination: any, params: Float32Array,
 	): void {
 		const parameterBuffer = this.parameterBuffer(params, buffers);
-		const pipeline = params[17] >= FIRST_COSTLY_MODE ? this.allModesPipeline : this.blendPipeline;
+		const pipeline = params[17] >= FIRST_COSTLY_MODE && params[17] <= LAST_COSTLY_MODE ? this.allModesPipeline : this.blendPipeline;
 		const bindGroup = this.device.createBindGroup({
 			layout: pipeline.getBindGroupLayout(0),
 			entries: [
@@ -1203,6 +1215,7 @@ export class WebGPULayerCompositor {
 			blendMode: layer.blendMode || 'normal',
 			visible: layer.visible !== false,
 			clipped: !!layer.clipped,
+			mixesBackdrop: !!layer.mixesBackdrop,
 			maskCondition: layer.maskCondition,
 			rasterMask: layer.rasterMask ? {
 				data: this.objectId(layer.rasterMask.data as object),
@@ -1728,6 +1741,14 @@ fn keepMask(value: f32, condition: i32) -> bool {
 	if (invalidF(source.a)) { return vec4f(vec3f(nanValue()), 1.0); }
 	let clipAlpha = select(1.0, textureLoad(clipTexture, pixel, 0).a, i32(p[16]) == 1);
 	let factor = maskFactor(pixel);
+	if (mode == 35) {
+		// mixPassThrough in layer-compositor.ts.
+		let amount = clamp(p[18] * factor, 0.0, 1.0);
+		let kept = below.a * (1.0 - amount); let added = source.a * amount;
+		if (kept + added <= 0.0) { return vec4f(0.0); }
+		let total = select(vec3f(0.0), below.rgb * kept, kept > 0.0) + select(vec3f(0.0), source.rgb * added, added > 0.0);
+		return vec4f(total / (kept + added), kept + added);
+	}
 	let sourceAlpha = clamp(source.a * p[18] * factor * clipAlpha, 0.0, 1.0);
 	if (sourceAlpha <= 0.0) { return below; }
 	if (mode >= 8 && mode <= 15) {
