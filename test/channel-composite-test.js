@@ -411,6 +411,35 @@ async function main() {
 		assert.strictEqual(image.data[0], 255);
 	});
 
+	const { distinctChannelColors, loadChannelPlanes } = await import(moduleUrl('channel-axis.js'));
+
+	test('one colour for every channel is no colour', () => {
+		assert.deepStrictEqual(distinctChannelColors(['#FFFFFF', '#ffffff']), []);
+		assert.deepStrictEqual(distinctChannelColors(['#ffffff', undefined]), ['#ffffff', undefined]);
+		assert.deepStrictEqual(distinctChannelColors(['#ffffff']), ['#ffffff']);
+	});
+
+	const axis = {
+		count: 4, current: 0, names: ['DAPI'], colors: [], position: '',
+		missing: channel => channel === 2 ? 'Channel 3 is not in this file' : null,
+		decode: async channel => {
+			if (channel === 3) { throw new Error('damaged'); }
+			return { data: Uint16Array.of(channel, 9, channel + 10, 9), width: 2, height: 1, channels: 2 };
+		},
+	};
+	const warn = console.warn;
+	console.warn = () => {};
+	const loaded = await loadChannelPlanes(axis, { isCurrent: () => true, onStatus: () => {} });
+	let calls = 0;
+	const superseded = await loadChannelPlanes(axis, { isCurrent: () => ++calls < 3, onStatus: () => {} });
+	console.warn = warn;
+
+	test('channels load without those the file lacks or damaged', () => {
+		assert.deepStrictEqual(loaded.planes.map(({ index, name, data }) => [index, name, ...data]), [[0, 'DAPI', 0, 10], [1, 'Channel 2', 1, 11]]);
+		assert.match(loaded.status, /1 of 4 channels could not be decoded.*Channel 3 is not in this file\./);
+	});
+	test('a superseded load of channels returns nothing', () => assert.strictEqual(superseded, null));
+
 	console.log('\n' + '─'.repeat(60));
 	if (failed === 0) {
 		console.log(`🎉 All ${passed} channel compositing tests passed.`);

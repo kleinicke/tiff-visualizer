@@ -119,6 +119,39 @@
             "filenamePattern": "*.fts.gz"
           },
           {
+            "filenamePattern": "*.tif.gz"
+          },
+          {
+            "filenamePattern": "*.tiff.gz"
+          },
+          {
+            "filenamePattern": "*.exr.gz"
+          },
+          {
+            "filenamePattern": "*.pfm.gz"
+          },
+          {
+            "filenamePattern": "*.ppm.gz"
+          },
+          {
+            "filenamePattern": "*.pgm.gz"
+          },
+          {
+            "filenamePattern": "*.pbm.gz"
+          },
+          {
+            "filenamePattern": "*.pam.gz"
+          },
+          {
+            "filenamePattern": "*.npy.gz"
+          },
+          {
+            "filenamePattern": "*.nc.gz"
+          },
+          {
+            "filenamePattern": "*.dcm.gz"
+          },
+          {
             "filenamePattern": "*.{tif,tiff,tf2,tf8,btf,geotiff,exr,pfm,phm,pf4,npy,npz,nii,ppm,pgm,pbm,pnm,pam,hdr,tga,icb,vda,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,jph,jhc,jls,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,czi,nd2,lif,lof,sdt,ora,kra,krz,psd,psb,xcf,afphoto,afdesign,afpub,af}"
           },
           {
@@ -371,7 +404,7 @@
         {
           "command": "tiffVisualizer.browseAndAddToCollection",
           "title": "Add Image to Visualizer Collection",
-          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|exr|pfm|phm|pf4|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|hdr|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|czi|nd2|lif|lof|sdt|ora|kra|krz|psd|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts)\\.gz)$/i && tiffVisualizer.activeMode != 'layers'",
+          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|exr|pfm|phm|pf4|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|hdr|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|czi|nd2|lif|lof|sdt|ora|kra|krz|psd|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts|tiff?|exr|pfm|p[pgba]m|npy|nc|dcm)\\.gz)$/i && tiffVisualizer.activeMode != 'layers'",
           "group": "1_image@1"
         },
         {
@@ -383,7 +416,7 @@
         {
           "command": "tiffVisualizer.addLayer",
           "title": "Add Image as Layer",
-          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|exr|pfm|phm|pf4|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|hdr|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|czi|nd2|lif|lof|sdt|ora|kra|krz|psd|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts)\\.gz)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
+          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|exr|pfm|phm|pf4|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|hdr|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|czi|nd2|lif|lof|sdt|ora|kra|krz|psd|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts|tiff?|exr|pfm|p[pgba]m|npy|nc|dcm)\\.gz)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
           "group": "1_image@3"
         }
       ],
@@ -476,12 +509,12 @@
         "tiffVisualizer.channels.autoComposite": {
           "type": "boolean",
           "default": false,
-          "description": "Open images whose channels are described by OME-TIFF or ImageJ metadata (fluorescence stacks, hyperstacks) in composite mode. Ordinary RGB images are not affected. Turning composite off by hand keeps it off for that preview."
+          "description": "Open images whose channels are described by OME-TIFF, ImageJ, CZI, ND2 or LIF metadata (fluorescence stacks, hyperstacks) in composite mode. Ordinary RGB images are not affected. Turning composite off by hand keeps it off for that preview."
         },
         "tiffVisualizer.channels.autoOpenPanel": {
           "type": "boolean",
           "default": false,
-          "description": "Open the Channels panel when an image whose channels are described by OME-TIFF or ImageJ metadata opens. For multi-page stacks it opens before the other channels have decoded, so the loading progress is visible. Applies once per file; ordinary RGB images are not affected."
+          "description": "Open the Channels panel when an image whose channels are described by OME-TIFF, ImageJ, CZI, ND2 or LIF metadata opens. For multi-page stacks it opens before the other channels have decoded, so the loading progress is visible. Applies once per file; ordinary RGB images are not affected."
         },
         "tiffVisualizer.channels.colorsByName": {
           "type": "object",

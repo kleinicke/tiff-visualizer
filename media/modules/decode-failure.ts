@@ -16,11 +16,6 @@ export type DecodeFailure = 'refused' | 'crashed' | 'timeout';
 /** A decoder that never saw the file: its module is absent or did not start. */
 export class DecoderUnavailableError extends Error {}
 
-/** The heavy-codec module had the codec and still failed on the file. */
-export class CodecModuleError extends Error {
-	constructor(cause: unknown) { super(failureMessage(cause), { cause }); }
-}
-
 export function failureMessage(error: unknown): string {
 	return String((error instanceof Error ? error.message : error) || 'decode failed');
 }

@@ -1877,6 +1877,7 @@ fn decode_own_codec_frame(
     info: &DicomImageInfo,
     codec: CompressedCodec,
     shares: Option<Jpeg2000Shares>,
+    missing_rows: &mut u32,
 ) -> Result<Vec<u8>, DecodeError> {
     let encoded = match &shares {
         Some(_) => Vec::new(),
@@ -1980,7 +1981,7 @@ fn decode_own_codec_frame(
             let image = if codec == CompressedCodec::JpegLs {
                 crate::formats::ljpeg::decode_jpegls(&encoded)
             } else {
-                crate::formats::ljpeg::decode_lossless(&encoded, false)
+                crate::formats::ljpeg::decode_lossless(&encoded, true)
             }
             .map_err(|e| DecodeError::new(format!("DICOM {}", e.message())))?;
             if (image.width, image.height, image.components) != (width, height, info.samples) {
@@ -1989,6 +1990,7 @@ fn decode_own_codec_frame(
                     image.width, image.height, image.components, info.samples
                 )));
             }
+            *missing_rows = image.missing_rows;
             let samples = image.samples;
             if bytes_per_sample == 1 {
                 samples.iter().map(|v| *v as u8).collect()
@@ -1999,10 +2001,10 @@ fn decode_own_codec_frame(
         CompressedCodec::JpegExtended
             if crate::formats::ljpeg::sequential_precision(&encoded) != Some(8) =>
         {
-            decode_extended_jpeg_frame(&encoded, info, bytes_per_sample)?
+            decode_extended_jpeg_frame(&encoded, info, bytes_per_sample, missing_rows)?
         }
         CompressedCodec::JpegBaseline | CompressedCodec::JpegExtended => {
-            decode_baseline_jpeg_frame(&encoded, info, bytes_per_sample)?
+            decode_baseline_jpeg_frame(&encoded, info, bytes_per_sample, missing_rows)?
         }
         CompressedCodec::Uncompressed | CompressedCodec::Deflated => {
             decode_native_item(encoded, info, codec)?
@@ -2023,6 +2025,7 @@ fn decode_baseline_jpeg_frame(
     encoded: &[u8],
     info: &DicomImageInfo,
     bytes_per_sample: usize,
+    missing_rows: &mut u32,
 ) -> Result<Vec<u8>, DecodeError> {
     let (width, height) = (info.columns, info.rows);
     let marked = untransformed_rgb_jpeg(encoded, info);
@@ -2046,6 +2049,7 @@ fn decode_baseline_jpeg_frame(
     }
     // Baseline JPEG is 8-bit by definition; a dataset claiming 16 Bits
     // Allocated for one still reads samples two bytes apart, so widen.
+    *missing_rows = decoded.missing_rows;
     let samples = decoded.take_data_as_u8();
     Ok(if bytes_per_sample == 1 {
         samples
@@ -2062,6 +2066,7 @@ fn decode_extended_jpeg_frame(
     encoded: &[u8],
     info: &DicomImageInfo,
     bytes_per_sample: usize,
+    missing_rows: &mut u32,
 ) -> Result<Vec<u8>, DecodeError> {
     let mut image = crate::formats::jpeg_extended::decode(encoded)?;
     if image.width != info.columns
@@ -2073,6 +2078,7 @@ fn decode_extended_jpeg_frame(
             image.width, image.height, image.components, info.columns, info.rows, info.samples
         )));
     }
+    *missing_rows = image.missing_rows;
     if image.components == 3 && info.photometric.starts_with("YBR") {
         crate::formats::jpeg_extended::ycc_to_rgb(&mut image.samples, image.precision);
     }
@@ -2088,6 +2094,7 @@ fn decode_extended_jpeg_frame(
     _encoded: &[u8],
     _info: &DicomImageInfo,
     _bytes_per_sample: usize,
+    _missing_rows: &mut u32,
 ) -> Result<Vec<u8>, DecodeError> {
     Err(crate::formats::external_codec::needed(
         "12-bit JPEG",
@@ -2750,8 +2757,9 @@ pub(crate) fn decode_dicom_with(
     // Full-precision samples where the f32 output rounds them: 32- and 64-bit
     // integers and doubles, and their rescaled values.
     let mut exact = Vec::new();
+    let mut missing_rows = 0;
     let (output, photometric) = if let Some(codec) = context.encoding.compressed {
-        let mut bytes = decode_own_codec_frame(&context, &info, codec, shares)?;
+        let mut bytes = decode_own_codec_frame(&context, &info, codec, shares, &mut missing_rows)?;
         if info.bits_allocated == 1 {
             // Unpacked to one sample per byte.
             info.bits_allocated = 8;
@@ -2845,6 +2853,12 @@ pub(crate) fn decode_dicom_with(
         entry.1 = JsonValue::Str(photometric.clone());
     }
     fields.push(("frameIndex".to_string(), JsonValue::Num(safe_frame as f64)));
+    if missing_rows > 0 {
+        fields.push((
+            "decodeWarning".to_string(),
+            JsonValue::Str(crate::formats::ljpeg::cut_short(missing_rows, info.rows)),
+        ));
+    }
 
     // PALETTE COLOR indices are colour keys, not intensities: like TIFF and
     // PNG palettes they expand to RGB in the palette's own entry depth.

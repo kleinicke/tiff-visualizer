@@ -2998,6 +2998,52 @@ export class RgbaRasterResult {
 if (Symbol.dispose) RgbaRasterResult.prototype[Symbol.dispose] = RgbaRasterResult.prototype.free;
 
 /**
+ * Views of one SDT file, which keep its last block decompressed.
+ */
+export class SdtViews {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        SdtViewsFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_sdtviews_free(ptr, 0);
+    }
+    /**
+     * @param {Uint8Array | number[]} data
+     * @param {string} options_json
+     * @returns {DecodedArray}
+     */
+    decode(data, options_json) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.sdtviews_decode(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return DecodedArray.__wrap(ret[0]);
+    }
+    constructor() {
+        const ret = wasm.sdtviews_new();
+        this.__wbg_ptr = ret;
+        SdtViewsFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+}
+if (Symbol.dispose) SdtViews.prototype[Symbol.dispose] = SdtViews.prototype.free;
+
+/**
  * Object count / area-fraction as a function of threshold, for the stability
  * curve UI. Small result (default 64 points), so getters clone.
  */
@@ -6085,6 +6131,23 @@ export function global_threshold_mask_fast(plane, low, high) {
 }
 
 /**
+ * The file inside a gzip stream of one or more members.
+ * @param {Uint8Array | number[]} data
+ * @returns {Uint8Array}
+ */
+export function gunzip(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.gunzip(ptr0, len0);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v2;
+}
+
+/**
  * @returns {Float32Array}
  */
 export function hdr_exponent_scales() {
@@ -6159,6 +6222,25 @@ export function jpeg2000_code_block_part(data, part, parts, view) {
     var v5 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
     return v5;
+}
+
+/**
+ * @param {Uint8Array | number[]} data
+ * @returns {string}
+ */
+export function jpeg_damage_note(data) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.jpeg_damage_note(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
 }
 
 /**
@@ -6884,6 +6966,9 @@ const RgbaLayerCompositorFinalization = (typeof FinalizationRegistry === 'undefi
 const RgbaRasterResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_rgbarasterresult_free(ptr, 1));
+const SdtViewsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_sdtviews_free(ptr, 1));
 const StabilityCurveResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_stabilitycurveresult_free(ptr, 1));
