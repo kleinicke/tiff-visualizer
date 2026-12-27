@@ -45,7 +45,7 @@ fn decode_error_is_a_normal_rust_error() {
 #[test]
 fn jpeg2000_code_block_shares_match_whole_decode() {
     use scientific_image_decoders::{
-        decode_jpeg2000_fast, decode_jpeg2000_from_parts, jpeg2000_code_block_part,
+        decode_jpeg2000_fast, decode_jpeg2000_from_parts, jpeg2000_code_block_part, Jpeg2000Request,
     };
 
     let samples: [&[u8]; 4] = [
@@ -54,15 +54,16 @@ fn jpeg2000_code_block_shares_match_whole_decode() {
         include_bytes!("../../../test-samples/standalone_gray8.j2k"),
         include_bytes!("../../../test-samples/standalone_rgb16_htj2k.j2k"),
     ];
+    let all = Jpeg2000Request::default();
     for data in samples {
-        let mut whole = decode_jpeg2000_fast(data, None).expect("whole decode");
+        let mut whole = decode_jpeg2000_fast(data, all).expect("whole decode");
         let expected = whole.take_data_as_f32().unwrap();
         for parts in [1_u32, 2, 5] {
             let shares: Vec<Vec<f32>> = (0..parts)
-                .map(|part| jpeg2000_code_block_part(data, part, parts, None).expect("share"))
+                .map(|part| jpeg2000_code_block_part(data, part, parts, all).expect("share"))
                 .collect();
             let lengths: Vec<usize> = shares.iter().map(Vec::len).collect();
-            let mut joined = decode_jpeg2000_from_parts(data, shares.concat(), &lengths, None)
+            let mut joined = decode_jpeg2000_from_parts(data, shares.concat(), &lengths, all)
                 .expect("decode from shares");
             assert_eq!(
                 joined.take_data_as_f32().unwrap(),
@@ -71,12 +72,83 @@ fn jpeg2000_code_block_shares_match_whole_decode() {
             );
         }
         // A share missing its last coefficient does not fit the codestream.
-        let mut short = jpeg2000_code_block_part(data, 0, 1, None).unwrap();
+        let mut short = jpeg2000_code_block_part(data, 0, 1, all).unwrap();
         short.pop();
         let length = short.len();
-        assert!(decode_jpeg2000_from_parts(data, short, &[length], None).is_err());
-        assert!(jpeg2000_code_block_part(data, 2, 2, None).is_err());
+        assert!(decode_jpeg2000_from_parts(data, short, &[length], all).is_err());
+        assert!(jpeg2000_code_block_part(data, 2, 2, all).is_err());
     }
+}
+
+/// A region decoded on its own holds the samples of the whole decode, at every
+/// resolution level, with tiles, both wavelets, HTJ2K and quality layers.
+#[cfg(feature = "jpeg2000")]
+#[test]
+fn jpeg2000_regions_match_the_whole_decode() {
+    use scientific_image_decoders::{decode_jpeg2000_fast, jpeg2000_layout, Jpeg2000Request};
+
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-samples");
+    let mut compared = 0;
+    let standalone = ["rgb8.jp2", "gray12.jp2", "gray8.j2k", "rgb16_htj2k.j2k"]
+        .map(|name| format!("{folder}/standalone_{name}").into());
+    let samples = std::fs::read_dir(format!("{folder}/jpeg2000"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .chain(standalone);
+    for path in samples {
+        let data = std::fs::read(&path).unwrap();
+        let Ok((width, height, reductions)) = jpeg2000_layout(&data) else {
+            continue;
+        };
+        for reduction in 0..=reductions {
+            let request = Jpeg2000Request {
+                reduction,
+                ..Jpeg2000Request::default()
+            };
+            let mut whole = decode_jpeg2000_fast(&data, request).unwrap();
+            let (w, h) = (whole.width(), whole.height());
+            if reductions > 0 {
+                let factor = 1 << reduction;
+                assert_eq!((w, h), (width.div_ceil(factor), height.div_ceil(factor)));
+            }
+            let channels = whole.channels() as usize;
+            let expected = whole.take_data_as_f32().unwrap();
+            let regions = [
+                [0, 0, w, h],
+                [w / 3, h / 2, (w / 4).max(1), (h / 3).max(1)],
+                [w / 2, h / 5, 1, 1],
+                [w - 1, h - 1, 9, 9],
+                [w / 7, 0, (w / 2).max(1), 3],
+            ];
+            for region in regions {
+                let request = Jpeg2000Request {
+                    region: Some(region),
+                    ..request
+                };
+                let Ok(mut part) = decode_jpeg2000_fast(&data, request) else {
+                    // Subsampled components have no region of their own.
+                    assert_eq!(reductions, 0, "{path:?}");
+                    continue;
+                };
+                let [x, y, rw, rh] = region;
+                let (rw, rh) = (rw.min(w - x), rh.min(h - y));
+                assert_eq!((part.width(), part.height()), (rw, rh), "{path:?}");
+                let rows = (y..y + rh).flat_map(|row| {
+                    let start = (row * w + x) as usize * channels;
+                    &expected[start..start + rw as usize * channels]
+                });
+                let samples = part.take_data_as_f32().unwrap();
+                let worst = samples
+                    .iter()
+                    .zip(rows)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f32::max);
+                assert_eq!(worst, 0.0, "{path:?} at 1/2^{reduction}, {region:?}");
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared > 300, "only {compared} regions compared");
 }
 
 /// HTJ2K (Part 15) colour codestreams from OpenJPH decode losslessly, with the
@@ -84,7 +156,7 @@ fn jpeg2000_code_block_shares_match_whole_decode() {
 #[cfg(feature = "jpeg2000")]
 #[test]
 fn htj2k_colour_codestreams_decode_exactly() {
-    use scientific_image_decoders::decode_jpeg2000_fast;
+    use scientific_image_decoders::{decode_jpeg2000_fast, Jpeg2000Request};
 
     let pattern =
         |x: usize, y: usize| ((x as f64 / 5.0).sin() * (y as f64 / 4.0).cos() + 1.0) / 2.0;
@@ -101,7 +173,8 @@ fn htj2k_colour_codestreams_decode_exactly() {
         ),
     ];
     for (data, scale, third) in cases {
-        let mut decoded = decode_jpeg2000_fast(data, None).expect("HTJ2K decode");
+        let mut decoded =
+            decode_jpeg2000_fast(data, Jpeg2000Request::default()).expect("HTJ2K decode");
         assert_eq!(
             (decoded.width(), decoded.height(), decoded.channels()),
             (64, 48, 3)

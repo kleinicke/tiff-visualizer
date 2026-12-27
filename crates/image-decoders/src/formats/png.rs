@@ -1,14 +1,26 @@
+use super::compression::{DEFLATE_MAX_RATIO, LARGE_IMAGE_BYTES};
 use crate::DecodeError;
 use crate::PngResult;
 use std::io::{BufRead, Cursor, Seek};
 
-/// The frame buffer size, which png reports as `None` when it overflows usize.
+/// The frame buffer size, or an error when it overflows usize (which png reports
+/// as `None`) or `file_size` bytes cannot hold a frame of that size.
 pub(crate) fn output_buffer_size<R: BufRead + Seek>(
     reader: &png::Reader<R>,
+    file_size: usize,
 ) -> Result<usize, DecodeError> {
-    reader
+    let size = reader
         .output_buffer_size()
-        .ok_or_else(|| DecodeError::new("PNG frame is too large for this platform"))
+        .ok_or_else(|| DecodeError::new("PNG frame is too large for this platform"))?;
+    let info = reader.info();
+    let stored = (info.raw_row_length() as u64).saturating_mul(info.height.into());
+    if size as u64 > LARGE_IMAGE_BYTES && stored / DEFLATE_MAX_RATIO > file_size as u64 {
+        return Err(DecodeError::new(format!(
+            "This PNG declares {}x{} pixels, far more than its {file_size} bytes can hold; the header may be damaged",
+            info.width, info.height
+        )));
+    }
+    Ok(size)
 }
 
 type SliceReader<'a> = png::Reader<Cursor<&'a [u8]>>;
@@ -144,7 +156,7 @@ fn decode_png16_once(data: &[u8], lenient: bool) -> Result<PngResult, Stopped> {
     // Decode directly into the final aligned storage. A 5120 x 5120 RGB16
     // image would otherwise keep a second 150 MiB frame alive for conversion.
     let decode_start = crate::time::now_ms();
-    let mut values = vec![0u16; output_buffer_size(&reader)? / 2];
+    let mut values = vec![0u16; output_buffer_size(&reader, data.len())? / 2];
     read_frame(&mut reader, u16::bytes_mut(&mut values))?;
     let decode_time = crate::time::now_ms() - decode_start;
 
@@ -297,7 +309,7 @@ fn decode_bands<T: Sample>(
             return Ok(false);
         };
         // Validates the frame size against the platform, as the whole decode does.
-        output_buffer_size(&reader)?;
+        output_buffer_size(&reader, data.len())?;
         if let Some(start) = start.take() {
             start(shape)?;
         }
@@ -368,7 +380,7 @@ fn decode_png_samples_once(data: &[u8], lenient: bool) -> Result<PngResult, Stop
     }
     let read_info_time = crate::time::now_ms() - start_time;
     let decode_start = crate::time::now_ms();
-    let mut samples = vec![0u8; output_buffer_size(&reader)?];
+    let mut samples = vec![0u8; output_buffer_size(&reader, data.len())?];
     read_frame(&mut reader, &mut samples)?;
     let decode_time = crate::time::now_ms() - decode_start;
     let info = reader.info();
@@ -478,7 +490,7 @@ fn decode_png_low_once(data: &[u8], lenient: bool) -> Result<LowBitPng, Stopped>
         return Err(DecodeError::new("Expected a packed or palette PNG").into());
     }
     let gray = stored == png::ColorType::Grayscale;
-    let mut samples = vec![0; output_buffer_size(&reader)?];
+    let mut samples = vec![0; output_buffer_size(&reader, data.len())?];
     read_frame(&mut reader, &mut samples)?;
     if gray {
         // EXPAND scales grayscale to 0..255 and adds binary alpha for tRNS.
@@ -530,7 +542,7 @@ pub(crate) fn decode_png_rgba8_impl(data: &[u8]) -> Result<PngRgba8, DecodeError
             "Grayscale or interlaced below 8 bits is left to UPNG",
         ));
     }
-    let mut raw = vec![0u8; output_buffer_size(&reader)?];
+    let mut raw = vec![0u8; output_buffer_size(&reader, data.len())?];
     let frame = reader
         .next_frame(&mut raw)
         .map_err(|e| DecodeError::new(format!("Failed to decode PNG frame: {e}")))?;
@@ -828,6 +840,15 @@ mod band_tests {
             assert_eq!(values, data);
         }
         assert!(bands(&file, 1 << 20).is_none());
+    }
+
+    #[test]
+    fn a_frame_the_file_cannot_hold_is_refused_before_it_is_reserved() {
+        let mut png = encode(4, 4, png::ColorType::Grayscale, false);
+        // The header's height, whose checksum the lenient retry ignores.
+        png[20..24].copy_from_slice(&100_000_000u32.to_be_bytes());
+        let error = super::decode_png_samples_impl(&png).err().unwrap();
+        assert!(error.to_string().contains("far more than"), "{error}");
     }
 
     #[test]

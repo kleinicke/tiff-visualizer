@@ -1791,9 +1791,62 @@ pub fn decode_jpegxr_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 #[wasm_bindgen]
 pub fn decode_jpeg2000_fast(data: &[u8], view: Option<u32>) -> Result<DecodedArray, JsValue> {
     prepare();
-    core::decode_jpeg2000_fast(data, view)
+    core::decode_jpeg2000_fast(data, jpeg2000_request(view, None))
         .map(Into::into)
         .map_err(js_error)
+}
+
+fn jpeg2000_request(view: Option<u32>, reduction: Option<u8>) -> core::Jpeg2000Request {
+    core::Jpeg2000Request {
+        view,
+        reduction: reduction.unwrap_or(0),
+        region: None,
+    }
+}
+
+/// A JPEG 2000 file kept in this module's memory while its regions are read.
+#[cfg(feature = "heavy-codecs")]
+#[wasm_bindgen]
+pub struct Jpeg2000Source {
+    data: Vec<u8>,
+}
+
+#[cfg(feature = "heavy-codecs")]
+#[wasm_bindgen]
+impl Jpeg2000Source {
+    #[wasm_bindgen(constructor)]
+    pub fn new(data: Vec<u8>) -> Self {
+        prepare();
+        Self { data }
+    }
+
+    /// Width, height, and how often the picture can be halved, 0 when it can
+    /// only be decoded whole.
+    pub fn layout(&self) -> Result<Vec<u32>, JsValue> {
+        let (width, height, reductions) = core::jpeg2000_layout(&self.data).map_err(js_error)?;
+        Ok(vec![width, height, u32::from(reductions)])
+    }
+
+    /// The samples of a rectangle of the picture halved `reduction` times.
+    pub fn region(
+        &self,
+        reduction: u8,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        view: Option<u32>,
+    ) -> Result<DecodedArray, JsValue> {
+        core::decode_jpeg2000_fast(
+            &self.data,
+            core::Jpeg2000Request {
+                region: Some([x, y, width, height]),
+                ..jpeg2000_request(view, Some(reduction))
+            },
+        )
+        .map(Into::into)
+        .map_err(js_error)
+    }
 }
 
 /// One share of a JPEG 2000 file's code blocks, entropy-decoded, for a strip
@@ -1805,9 +1858,11 @@ pub fn jpeg2000_code_block_part(
     part: u32,
     parts: u32,
     view: Option<u32>,
+    reduction: Option<u8>,
 ) -> Result<Vec<f32>, JsValue> {
     prepare();
-    core::jpeg2000_code_block_part(data, part, parts, view).map_err(js_error)
+    core::jpeg2000_code_block_part(data, part, parts, jpeg2000_request(view, reduction))
+        .map_err(js_error)
 }
 
 /// Finish a JPEG 2000 decode from every worker's share, concatenated in
@@ -1818,10 +1873,16 @@ pub fn decode_jpeg2000_from_parts(
     coefficients: Vec<f32>,
     part_lengths: &[u32],
     view: Option<u32>,
+    reduction: Option<u8>,
 ) -> Result<DecodedArray, JsValue> {
     prepare();
     let lengths: Vec<usize> = part_lengths.iter().map(|&length| length as usize).collect();
-    core::decode_jpeg2000_from_parts(data, coefficients, &lengths, view)
+    core::decode_jpeg2000_from_parts(
+        data,
+        coefficients,
+        &lengths,
+        jpeg2000_request(view, reduction),
+    )
         .map(Into::into)
         .map_err(js_error)
 }

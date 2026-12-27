@@ -293,7 +293,7 @@ fn copy_wide(out: &mut [u8], src: usize, dst: usize, len: usize) {
 /// (a 32 KiB window plus repeated `Vec` growth). What it does not take goes
 /// through flate2, which stops at `expected_len`: a stream may lack its end, but
 /// a damaged one must not expand without bound. A wrong checksum is final.
-#[cfg(feature = "tiff")]
+#[cfg(any(feature = "tiff", feature = "npy"))]
 pub(crate) fn inflate_zlib(
     block: &[u8],
     expected_len: usize,
@@ -731,6 +731,14 @@ pub(crate) fn decode_czi_chunked(
     }
     Ok(out)
 }
+
+/// Above this many bytes, a declared image is checked against the size of its
+/// compressed data before memory is reserved. Smaller ones are decoded as far
+/// as they go, however little of the file is there.
+pub(crate) const LARGE_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// No deflate stream expands further: 258 bytes from two bits.
+pub(crate) const DEFLATE_MAX_RATIO: u64 = 1032;
 
 #[cfg(test)]
 mod tests {

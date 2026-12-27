@@ -4989,10 +4989,12 @@ export function decode_hdr_rows(blob, width, rows) {
  * @param {Float32Array | number[]} coefficients
  * @param {Uint32Array | number[]} part_lengths
  * @param {number | null} [view]
+ * @param {number | null} [reduction]
  * @returns {DecodedArray}
  */
-export function decode_jpeg2000_from_parts(data, coefficients, part_lengths, view) {
+export function decode_jpeg2000_from_parts(data, coefficients, part_lengths, view, reduction) {
     const val4 = +(isLikeNone(view) ? Number.MAX_SAFE_INTEGER : (view) >>> 0);
+    const val5 = +(isLikeNone(reduction) ? 0xFFFFFF : reduction);
     let ptr0, len0, ptr1, len1, ptr2, len2;
     try {
         ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
@@ -5007,7 +5009,7 @@ export function decode_jpeg2000_from_parts(data, coefficients, part_lengths, vie
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_jpeg2000_from_parts(ptr0, len0, ptr1, len1, ptr2, len2, val4);
+    const ret = wasm.decode_jpeg2000_from_parts(ptr0, len0, ptr1, len1, ptr2, len2, val4, val5);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -6458,21 +6460,23 @@ export function heic_plan(data) {
  * @param {number} part
  * @param {number} parts
  * @param {number | null} [view]
+ * @param {number | null} [reduction]
  * @returns {Float32Array}
  */
-export function jpeg2000_code_block_part(data, part, parts, view) {
+export function jpeg2000_code_block_part(data, part, parts, view, reduction) {
     const val2 = +part;
     const val3 = +parts;
     const val4 = +(isLikeNone(view) ? Number.MAX_SAFE_INTEGER : (view) >>> 0);
+    const val5 = +(isLikeNone(reduction) ? 0xFFFFFF : reduction);
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.jpeg2000_code_block_part(ptr0, len0, val2, val3, val4);
+    const ret = wasm.jpeg2000_code_block_part(ptr0, len0, val2, val3, val4, val5);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
-    var v5 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    var v6 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-    return v5;
+    return v6;
 }
 
 /**

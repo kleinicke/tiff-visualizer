@@ -389,20 +389,32 @@ export function decodeJpeg2000WithWasm(
 	return assembleDecoded<ScientificSamples>(result, 'jp2', context, startedAt);
 }
 
+/** A rectangle of a JPEG 2000 the codec module keeps; `options.jp2Scene` says which. */
+export function decodeJpeg2000RegionWithWasm(
+	source: { region(reduction: number, x: number, y: number, width: number, height: number, view?: number): any },
+	options: Record<string, any>,
+) {
+	const startedAt = performance.now();
+	const { reduction, region: [x, y, width, height] } = options.jp2Scene;
+	const result = source.region(reduction, x, y, width, height, jpeg2000View(options));
+	return assembleDecoded<ScientificSamples>(result, 'jp2', 'worker', startedAt);
+}
+
 /**
  * JPEG 2000 finished from the code-block shares pool workers entropy-decoded
  * (`decodeJpeg2000BlocksParallel`); the samples equal `decodeJpeg2000WithWasm`'s.
  */
 export function decodeJpeg2000FromPartsWithWasm(
-	decodeFromParts: (bytes: Uint8Array, coefficients: Float32Array, lengths: Uint32Array, view?: number) => any,
+	decodeFromParts: (bytes: Uint8Array, coefficients: Float32Array, lengths: Uint32Array, view?: number, reduction?: number) => any,
 	buffer: ArrayBuffer,
 	coefficients: Float32Array,
 	lengths: Uint32Array,
 	context: DecodeContext,
 	startedAt: number,
 	view?: number,
+	reduction?: number,
 ) {
-	const result = decodeFromParts(new Uint8Array(buffer), coefficients, lengths, view);
+	const result = decodeFromParts(new Uint8Array(buffer), coefficients, lengths, view, reduction);
 	return assembleDecoded<ScientificSamples>(result, 'jp2', context, startedAt);
 }
 

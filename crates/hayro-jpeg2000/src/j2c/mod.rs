@@ -12,6 +12,7 @@ mod rect;
 mod segment;
 mod tag_tree;
 mod tile;
+mod window;
 
 use super::jp2::ImageBoxes;
 use super::jp2::colr::{ColorSpace, ColorSpecificationBox, EnumeratedColorspace};
