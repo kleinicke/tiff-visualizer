@@ -344,6 +344,25 @@ async function main() {
 	assert.strictEqual(psdLayersOnly.layerAssets.length, 1);
 	assert.deepStrictEqual(Array.from(psdLayersOnly.layerAssets[0].data), Array.from(imageData.data));
 	assert.strictEqual(psdLayersOnly.metadata.layersOnly, true);
+	// The structure read predicts the layers that will carry pixels, which
+	// the viewer shows before it decodes them (on opening Layers).
+	const emptyImage = { width: 0, height: 0, data: new Uint8ClampedArray(0) };
+	const structured = [
+		new Uint8Array(writePsd({ width: 2, height: 1, imageData, children: [
+			{ name: 'Base', left: 0, top: 0, imageData },
+			{ name: 'Empty', left: 0, top: 0, imageData: emptyImage },
+			{ name: 'Levels', adjustment: { type: 'levels', rgb: { shadowInput: 0, highlightInput: 200, shadowOutput: 0, highlightOutput: 255, midtoneInput: 1 } } },
+			{ name: 'Group', children: [{ name: 'Inner', left: 1, top: 0, imageData: { width: 1, height: 1, data: new Uint8ClampedArray([1, 2, 3, 255]) } }, { name: 'Inner group', children: [] }] },
+		] })),
+		psdBytes,
+		...['test-samples/e2e/pattern.psd'].map(file => new Uint8Array(require('fs').readFileSync(path.join(__dirname, '..', file)))),
+	];
+	for (const bytes of structured) {
+		const full = decodeLayeredPreview('psd', asArrayBuffer(bytes));
+		const preview = decodeLayeredPreview('psd', asArrayBuffer(bytes), { previewOnly: true });
+		assert.strictEqual(preview.document.rasterLayerCount, full.layerAssets.filter(asset => asset.kind !== 'group' && !!asset.data).length, 'PSD raster layer count from the structure');
+	}
+	assert.strictEqual(decodeLayeredPreview('psd', asArrayBuffer(structured[0]), { previewOnly: true }).document.rasterLayerCount, 2);
 	// Photoshop modes the compositors lack must not be badged exact, and
 	// "subtract"/"divide" must not become the viewer's raw arithmetic modes.
 	for (const mode of ['color dodge', 'soft light', 'subtract', 'divide', 'hue']) {

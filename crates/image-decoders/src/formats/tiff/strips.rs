@@ -652,6 +652,8 @@ fn decode_jpeg2000_block(
     let raw = image
         .decode_native()
         .map_err(|e| DecodeError::new(format!("{}: JPEG 2000 decode failed: {:?}", context, e)))?;
+    let mut raw = raw;
+    crate::formats::jpeg2000_signed::restore_signed_components(block, &mut raw);
     let mut data = raw.data;
 
     // An Aperio 33003 block holds YCbCr, which the codestream does not convert

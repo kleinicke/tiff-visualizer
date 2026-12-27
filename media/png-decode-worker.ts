@@ -9,8 +9,8 @@
  * authoritative precise PNG decoder. Compatibility fallback is deliberately
  * returned to the webview, which loads UPNG only if Rust rejects the file.
  */
-import { decodePngSamples } from './modules/wasm-decoders.js';
-import initTiffWasm, { decode_png16_fast, decode_png_low, decode_png_samples_fast } from './wasm/tiff-wasm.js';
+import { decodePng16Into, decodePngSamples } from './modules/wasm-decoders.js';
+import initTiffWasm, { decode_png16_fast, decode_png16_into, decode_png_low, decode_png_samples_fast } from './wasm/tiff-wasm.js';
 
 let wasmReady = false;
 let wasmMemory: WebAssembly.Memory | null = null;
@@ -38,13 +38,16 @@ let wasmMemory: WebAssembly.Memory | null = null;
 		if (!wasmReady) throw new Error('PNG WASM decoder not initialized');
 		const packed = format === 'png-low';
 		const decode = packed ? decode_png_low : format === 'png8' ? decode_png_samples_fast : decode_png16_fast;
-		const result = decodePngSamples(buffer, decode, packed, 'worker');
+		// A 16-bit PNG streams its rows into JS memory, so the heap holds only
+		// the file; tRNS, interlaced and indexed ones decode whole.
+		const result = (format === 'png16' && decodePng16Into(buffer, decode_png16_into, 'worker'))
+			|| decodePngSamples(buffer, decode, packed, 'worker');
 		const transferables: ArrayBuffer[] = [];
 		if (result.decodedData?.buffer instanceof ArrayBuffer) transferables.push(result.decodedData.buffer);
-		// As in decode-worker.ts: the WebAssembly heap grew to hold the file and
-		// its samples and never shrinks, so after a large image the client
-		// replaces this worker instead of keeping that heap for the session.
-		const retireWorker = transferables.some(item => item.byteLength >= 64 * 1024 * 1024);
+		// As in decode-worker.ts: the WebAssembly heap never shrinks, so when
+		// this image grew it a lot the client replaces the worker instead of
+		// keeping that heap for the session.
+		const retireWorker = (wasmMemory?.buffer.byteLength ?? 0) - memoryBefore >= 64 * 1024 * 1024;
 		(self as any).postMessage({ id, ok: true, result, retireWorker }, transferables);
 	} catch (error) {
 		// A corrupt file can grow the heap before failing; retire it then too.

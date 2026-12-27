@@ -19,12 +19,24 @@ outright. 2.1.0 is the latest release, so the fix has to live here.
 
 ## Changes from upstream
 
-Only `src/scan.rs`:
+In `src/scan.rs`:
 
 1. `predict` uses `>> 1` for selection values 5, 6 and 7 (7 adds two
    non-negative samples, so it was already correct; it is written the same way
    for consistency with the standard).
 2. A unit test, `predictors_5_and_6_shift_negative_differences_down`.
+3. `decode_scan_interleaved` decodes one scan of several components sampled
+   1x1, each with its own Huffman table and predictor rows (T.81 H.1.1);
+   `decode_scan` calls it with one component.
+
+In `src/decode.rs` and `src/lib.rs`: the marker parse moved into
+`parse_headers`, and a new public `decode_interleaved` returns frames of 1 to
+4 components coded in one interleaved scan, pixel-interleaved in frame
+component order, as DICOM lossless RGB (and colour lossless `.jpg`) store
+them. `decode` still refuses colour frames. Its test,
+`interleaved_colour_frames_decode_in_frame_order`, encodes with a test-side
+interleaved encoder whose scan order is the reverse of the frame order.
+Upstream decodes greyscale frames only.
 
 `Cargo.toml` is the normalized crates.io manifest without the integration
 tests and their `proptest` dev-dependency, which are not copied. The crate's

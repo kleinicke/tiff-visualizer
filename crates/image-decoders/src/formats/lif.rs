@@ -855,6 +855,7 @@ pub(crate) fn decode_lif_sparse(
         source_numeric_type: source_numeric_type.to_string(),
         metadata_json,
         data: out,
+        exact: Vec::new(),
     })
 }
 

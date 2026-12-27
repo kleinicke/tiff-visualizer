@@ -554,6 +554,7 @@ pub(crate) fn decode_sdt_impl(
         source_numeric_type: "float32".to_string(),
         metadata_json: to_json_string(&metadata),
         data: out,
+        exact: Vec::new(),
     })
 }
 

@@ -33,13 +33,16 @@ interface RawImageData {
     width: number;
     height: number;
     data: Float32Array | Uint8Array | Uint16Array;
+    /** `data` at full precision when float32 rounds some sample; readouts and measurements use it. */
+    exactData?: Float64Array;
     dtype: string;
     numericDomain: NumericDomain;
     channels: number;
 }
 
 /** Readout blocks and tiles of a matrix shown as a scene, newest last. */
-interface SceneRegion { level: number, x: number, y: number, width: number, height: number, data: Float32Array | Uint8Array | Uint16Array, bytes: number }
+/** Samples kept for readouts: full precision where float32 would round them. */
+interface SceneRegion { level: number, x: number, y: number, width: number, height: number, data: Float32Array | Float64Array | Uint8Array | Uint16Array, bytes: number }
 const SCENE_CACHE_MAX_BYTES = 96 * 1024 * 1024;
 const READOUT_BLOCK = 256;
 
@@ -123,7 +126,11 @@ export class NpyProcessor {
             // Read every sample once where Rust's sampler takes the dtype as
             // stored, so the range covers the whole array; otherwise read only
             // the overview's rows and use their range.
-            const scan = await scanNpyPlane(await requireWasm('NumPy'), sampleRawPreview, reader, plane, overview, signal);
+            // An overview of the whole array (factor 1) is the array itself: decode
+            // it as one piece, which also keeps full-precision samples.
+            const scan = overview > 1
+                ? await scanNpyPlane(await requireWasm('NumPy'), sampleRawPreview, reader, plane, overview, signal)
+                : null;
             const piece = await readNpyRegion(reader, plane, overview, scan ? { x: 0, y: 0, width: 1, height: 1 } : { x: 0, y: 0, width, height }, signal);
             const bytesRead = (scan?.bytesRead ?? 0) + piece.bytesRead;
             PerfTrace.detail('npy-scene-read', performance.now() - started);
@@ -135,6 +142,8 @@ export class NpyProcessor {
                 // dtype; the samples and range are the scan's.
                 Object.assign(parsed, { width, height, data: scan.data,
                     stats: scan.min <= scan.max ? { min: scan.min, max: scan.max } : undefined });
+                // The exact copy, if any, was of the one-sample piece.
+                delete parsed.exactData;
             }
             PerfTrace.note('npy-scene-range', scan ? 'all samples' : 'overview samples');
             return { parsed, plane, reader, factors };
@@ -164,7 +173,7 @@ export class NpyProcessor {
         this.pageIndex = factors.length - 1;
         this._lastStatistics = parsed.stats ? { ...parsed.stats } : null;
         this.metadata = { ...this.metadata, pyramidLevels: factors.length, displayedLevelReduction: factors[factors.length - 1] };
-        this._keepSceneRegion(this.pageIndex, 0, 0, parsed.width, parsed.height, parsed.data);
+        this._keepSceneRegion(this.pageIndex, 0, 0, parsed.width, parsed.height, parsed.exactData ?? parsed.data);
     }
 
     private _keepSceneRegion(level: number, x: number, y: number, width: number, height: number, data: SceneRegion['data']): void {
@@ -204,8 +213,8 @@ export class NpyProcessor {
         if (generation !== this._sceneGeneration) { return null; }
         const decoded = await this._decodePiece(piece.buffer, signal);
         if (generation !== this._sceneGeneration || !decoded?.data?.length) { return null; }
-        this._keepSceneRegion(levelIndex, rect.x, rect.y, decoded.width, decoded.height, decoded.data);
-        return decoded as { width: number, height: number, data: SceneRegion['data'] };
+        this._keepSceneRegion(levelIndex, rect.x, rect.y, decoded.width, decoded.height, decoded.exactData ?? decoded.data);
+        return decoded as { width: number, height: number, data: Float32Array | Uint8Array | Uint16Array };
     }
 
     /** Best value already read at a full-resolution coordinate, finest level first. Never reads. */
@@ -299,7 +308,7 @@ export class NpyProcessor {
   }
 
   get activeImage(): ActiveImage {
-      return { stats: this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this._lastRaw?.numericDomain?.typeMin, raster: imageRaster(this._lastRaw, this._lastRaw?.numericDomain ? { isFloat: this._lastRaw.numericDomain.sampleFormat === 3, typeMax: this._lastRaw.numericDomain.typeMax, sourceNumericType: this._lastRaw.numericDomain.sourceNumericType as LayerInput['sourceNumericType'] } : npyTypeInfo(this._lastRaw?.dtype)),
+      return { stats: this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this._lastRaw?.numericDomain?.typeMin, raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._lastRaw.exactData ?? this._lastRaw.data }, this._lastRaw?.numericDomain ? { isFloat: this._lastRaw.numericDomain.sampleFormat === 3, typeMax: this._lastRaw.numericDomain.typeMax, sourceNumericType: this._lastRaw.numericDomain.sourceNumericType as LayerInput['sourceNumericType'] } : npyTypeInfo(this._lastRaw?.dtype)),
           readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'float' };
   }
 
@@ -402,7 +411,7 @@ export class NpyProcessor {
         const dtype: string = (metadata && metadata.dtype) || '';
         const previous = this._lastRaw?.numericDomain;
         if (previous && (previous.sampleFormat !== numericDomain.sampleFormat || previous.bitsPerSample !== numericDomain.bitsPerSample)) { this._isInitialLoad = true; }
-        this._lastRaw = { width, height, data, dtype, numericDomain, channels };
+        this._lastRaw = { width, height, data, dtype, numericDomain, channels, ...(parsed.exactData ? { exactData: parsed.exactData } : {}) };
         // Stats computed once inside the Rust decoder (DecodedArray::finalize_stats).
         // Only valid for the plain (non-rgbAs24BitGrayscale) render — see
         // _toImageDataFloat, which recomputes in JS when that mode is on.
@@ -539,13 +548,16 @@ export class NpyProcessor {
 
     getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
         if (!this._lastRaw) return '';
-        const { width, height, data } = this._lastRaw;
+        const { width, height, data, exactData } = this._lastRaw;
         if (width !== naturalWidth || height !== naturalHeight) return '';
-        return this._formatPixel(data, y * width + x);
+        // RGB-as-24-bit packs the carrier's samples; every other readout
+        // shows the full-precision values when there are any.
+        const rgbAs24 = (this.settingsManager.settings.rgbAs24BitGrayscale ?? false) && this._lastRaw.channels === 3;
+        return this._formatPixel(exactData && !rgbAs24 ? exactData : data, y * width + x);
     }
 
     /** The readout text of pixel `pixelIdx` of `data`, a raster with this array's channels and dtype. */
-    private _formatPixel(data: Float32Array | Uint8Array | Uint16Array, pixelIdx: number): string {
+    private _formatPixel(data: Float32Array | Float64Array | Uint8Array | Uint16Array, pixelIdx: number): string {
         if (!this._lastRaw) return '';
         const { channels, numericDomain } = this._lastRaw;
         const settings = this.settingsManager.settings;
@@ -561,7 +573,7 @@ export class NpyProcessor {
         if (rgbAs24BitMode) {
             // RGB as 24-bit grayscale: show combined value
             const srcIdx = pixelIdx * 3;
-            const combined24bit = data instanceof Float32Array
+            const combined24bit = data instanceof Float32Array || data instanceof Float64Array
                 ? packFloatRgb24(data[srcIdx], data[srcIdx + 1], data[srcIdx + 2])
                 : packRgb24(data[srcIdx], data[srcIdx + 1], data[srcIdx + 2], data instanceof Uint16Array);
 

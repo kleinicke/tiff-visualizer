@@ -23,7 +23,8 @@
  *
  *   TIFF   JPEG 2000 (34712, 33003-5), JPEG XR (34934, 22610), LERC (34887),
  *          LZMA (34925), WebP (34927)
- *   DICOM  JPEG 2000 (.4.90/.91), JPEG-LS (.4.80/.81), lossless JPEG (.4.57/.70)
+ *   DICOM  JPEG 2000 (.4.90/.91), JPEG-LS (.4.80/.81), lossless JPEG (.4.57/.70),
+ *          12-bit JPEG Extended (.4.51)
  *   CZI    JPEG XR subblocks
  *   JXR    the standalone file, which IS a JPEG XR codestream
  *   JP2    the standalone file, which IS a JPEG 2000 codestream

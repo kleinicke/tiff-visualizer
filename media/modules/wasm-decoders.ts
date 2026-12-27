@@ -58,6 +58,32 @@ export function decodePngSamples(
 	} finally { result.free(); }
 }
 
+/**
+ * `decodePngSamples` for a 16-bit PNG, with the samples written by Rust into
+ * a Uint16Array allocated here a band of rows at a time: the image is never
+ * held in the WebAssembly heap, which cannot shrink, nor copied out of it.
+ * Returns null, having decoded nothing, for a PNG Rust streams only whole
+ * (tRNS, interlaced, indexed): pass that to `decodePngSamples`.
+ */
+export function decodePng16Into(
+	buffer: ArrayBuffer,
+	decodeInto: (bytes: Uint8Array, allocate: (width: number, height: number, channels: number, colorType: number) => Uint16Array) => boolean,
+	context: DecodeContext,
+) {
+	const started = performance.now();
+	let shape: { width: number, height: number, ctype: number, decodedData: Uint16Array } | undefined;
+	const streamed = decodeInto(new Uint8Array(buffer), (width, height, channels, ctype) => {
+		shape = { width, height, ctype, decodedData: new Uint16Array(width * height * channels) };
+		return shape.decodedData;
+	});
+	if (!streamed || !shape) return null;
+	return {
+		width: shape.width, height: shape.height, depth: 16, ctype: shape.ctype,
+		decodedData: shape.decodedData,
+		decodedWith: tag('png', context),
+		decodeTimings: [{ name: 'decode-png16-rust', durationMs: performance.now() - started }],
+	};
+}
 
 function timing(format: string, startedAt: number): DecodeTiming[] {
 	// The name matters: `DecodeWorkerClient` recognizes `decode-${format}-rust`
@@ -156,11 +182,15 @@ function assembleDecoded<
 ) {
 	const data = takeDecodedData(result, reusableBuffer) as T;
 	const metadata = JSON.parse(result.metadata_json);
+	// Full-precision samples for readouts, present only when the float32
+	// carrier rounds some value (float64, 64-bit and large 32-bit integers).
+	const exactData: Float64Array | undefined = result.has_exact === true ? result.take_exact_f64() : undefined;
 	return {
 		width: result.width as number,
 		height: result.height as number,
 		channels: result.channels as number,
 		data,
+		...(exactData ? { exactData } : {}),
 		metadata,
 		numericDomain: {
 			bitsPerSample: result.bits_per_sample as number,
@@ -263,6 +293,22 @@ export function decodeJpeg2000WithWasm(
 ) {
 	const startedAt = performance.now();
 	const result = decodeJpeg2000Fast(new Uint8Array(buffer));
+	return assembleDecoded<Float32Array>(result, 'jp2', context, startedAt);
+}
+
+/**
+ * JPEG 2000 finished from the code-block shares pool workers entropy-decoded
+ * (`decodeJpeg2000BlocksParallel`); the samples equal `decodeJpeg2000WithWasm`'s.
+ */
+export function decodeJpeg2000FromPartsWithWasm(
+	decodeFromParts: (bytes: Uint8Array, coefficients: Float32Array, lengths: Uint32Array) => any,
+	buffer: ArrayBuffer,
+	coefficients: Float32Array,
+	lengths: Uint32Array,
+	context: DecodeContext,
+	startedAt: number,
+) {
+	const result = decodeFromParts(new Uint8Array(buffer), coefficients, lengths);
 	return assembleDecoded<Float32Array>(result, 'jp2', context, startedAt);
 }
 

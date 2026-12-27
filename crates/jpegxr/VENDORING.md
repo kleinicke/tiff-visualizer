@@ -25,7 +25,7 @@ the fix cannot live outside the crate.
 
 ## Changes from upstream
 
-Two in service of decoding from memory, and one bounds check. Everything
+Two in service of decoding from memory, one bounds check, and the alpha plane. Everything
 else, including the encoder, is untouched.
 
 1. **`src/api.rs` — decode from memory instead of a temp file.**
@@ -54,13 +54,19 @@ else, including the encoder, is untouched.
    which its callers already treat as a decode error.
    `npm run test:malformed-inputs` mutates JPEG XR fixtures to cover it.
 
-All three are worth sending upstream; with the first two the crate needs no
+4. **`src/api.rs` — `Decoder::decode_into` asks for the alpha plane.**
+   A container with planar alpha decodes it only when `uAlphaMode` is set to
+   planar, which jxrlib's decoder app (`JxrDecApp.c`) does whenever the file
+   has one. The library API never set it, so every RGBA file decoded with an
+   alpha of zero. `test/web/jpegxr-alpha-half.spec.ts` covers it.
+
+All four are worth sending upstream; with the first two the crate needs no
 filesystem at all for decoding.
 
 ## Re-syncing with upstream
 
 Copy `src/` and `LICENSE.md` over, keep this repo's `Cargo.toml` (the package
 is renamed to `jpegxr-wasm` and is `publish = false`, with the library still
-named `jpegxr`), then re-apply the three changes above. `npm run test:wasm`
+named `jpegxr`), then re-apply the four changes above. `npm run test:wasm`
 covers the result: `jxr_*.tif` in `test-samples/` decode through this crate,
 and the fixtures' pixels are checked against jxrlib's own output.

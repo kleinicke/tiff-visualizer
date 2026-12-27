@@ -65,6 +65,16 @@ impl DecodedArray {
     pub fn sample_kind(&self) -> u32 {
         self.inner.sample_kind()
     }
+    /// Whether `take_exact_f64` holds samples float32 would round.
+    #[wasm_bindgen(getter)]
+    pub fn has_exact(&self) -> bool {
+        self.inner.has_exact()
+    }
+    /// The full-precision samples, laid out as the carrier; empty when the
+    /// carrier is exact or once taken.
+    pub fn take_exact_f64(&mut self) -> Vec<f64> {
+        self.inner.take_exact_f64()
+    }
     #[wasm_bindgen(getter)]
     pub fn format_label(&self) -> String {
         self.inner.format_label()
@@ -1185,6 +1195,60 @@ pub fn decode_png16_fast(data: &[u8]) -> Result<PngResult, JsValue> {
         .map_err(js_error)
 }
 
+/// [`decode_png16_fast`] written straight into JavaScript memory: after the
+/// header, `allocate(width, height, channels, colorType)` returns a
+/// `Uint16Array` of `width * height * channels` samples, which is filled a
+/// band of rows at a time. The image is never held in this heap as a whole,
+/// nor copied out of it afterwards. Returns `false`, without calling
+/// `allocate`, for a PNG this cannot stream; decode that with
+/// [`decode_png16_fast`].
+///
+/// # Errors
+///
+/// As [`decode_png16_fast`], or when `allocate` throws or returns no
+/// large enough `Uint16Array`.
+#[wasm_bindgen]
+pub fn decode_png16_into(data: &[u8], allocate: &js_sys::Function) -> Result<bool, JsValue> {
+    use wasm_bindgen::JsCast;
+    prepare();
+    let target = std::cell::OnceCell::<(js_sys::Uint16Array, usize)>::new();
+    core::decode_png16_bands(
+        data,
+        1 << 20,
+        |shape| {
+            let line = shape.width as usize * shape.channels as usize;
+            let samples = line * shape.height as usize;
+            let array = allocate
+                .call4(
+                    &JsValue::NULL,
+                    &shape.width.into(),
+                    &shape.height.into(),
+                    &shape.channels.into(),
+                    &shape.color_type.into(),
+                )
+                .ok()
+                .and_then(|value| value.dyn_into::<js_sys::Uint16Array>().ok())
+                .filter(|array| array.length() as usize >= samples)
+                .ok_or_else(|| core::DecodeError::new("PNG sample target unavailable"))?;
+            // `start` runs once, so the cell is always empty here.
+            let _ = target.set((array, line));
+            Ok(())
+        },
+        |first, samples| {
+            let (array, line) = target
+                .get()
+                .ok_or_else(|| core::DecodeError::new("PNG sample target unavailable"))?;
+            let start = u32::try_from(first * line)
+                .map_err(|_| core::DecodeError::new("PNG too large for a Uint16Array"))?;
+            let end = u32::try_from(first * line + samples.len())
+                .map_err(|_| core::DecodeError::new("PNG too large for a Uint16Array"))?;
+            array.subarray(start, end).copy_from(samples);
+            Ok(())
+        },
+    )
+    .map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub struct LowBitPngJs {
     pub width: u32,
@@ -1251,6 +1315,25 @@ pub fn decode_png_rgba8(data: &[u8]) -> Result<PngRgba8Js, JsValue> {
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
+/// A document left in JavaScript memory: the plan copies only the few ranges
+/// it reads, instead of the whole file into this module's memory (152 MB for
+/// a 5000² document, which the main-thread instance would then keep).
+struct JsPsdBytes<'a>(&'a js_sys::Uint8Array);
+
+impl core::PsdBytes for JsPsdBytes<'_> {
+    fn len(&self) -> usize {
+        self.0.length() as usize
+    }
+    #[allow(clippy::cast_possible_truncation)] // within `len()`, which is a u32
+    fn read(&self, offset: usize, length: usize) -> std::borrow::Cow<'_, [u8]> {
+        std::borrow::Cow::Owned(
+            self.0
+                .subarray(offset as u32, (offset + length) as u32)
+                .to_vec(),
+        )
+    }
+}
+
 /// Composite row offsets of an 8-bit RGB or grayscale Photoshop document, for the
 /// parallel decode.
 #[wasm_bindgen]
@@ -1280,6 +1363,12 @@ impl PsdCompositePlanJs {
     #[must_use]
     pub fn grayscale(&self) -> bool {
         self.inner.grayscale
+    }
+    /// Lab samples, converted to sRGB by the row decoder.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn lab(&self) -> bool {
+        self.inner.lab
     }
     #[wasm_bindgen(getter)]
     #[must_use]
@@ -1315,8 +1404,8 @@ impl PsdCompositePlanJs {
 /// Not an 8-bit RGB or grayscale PSD/PSB with a raw or `PackBits` composite,
 /// or truncated.
 #[wasm_bindgen]
-pub fn psd_composite_plan(data: &[u8]) -> Result<PsdCompositePlanJs, JsValue> {
-    core::psd_composite_plan(data)
+pub fn psd_composite_plan(data: &js_sys::Uint8Array) -> Result<PsdCompositePlanJs, JsValue> {
+    core::psd_composite_plan(&JsPsdBytes(data))
         .map(|inner| PsdCompositePlanJs { inner })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
@@ -1335,6 +1424,7 @@ pub fn decode_psd_composite_rows(
     compression: u32,
     global_alpha: bool,
     grayscale: bool,
+    lab: bool,
 ) -> Result<Vec<u8>, JsValue> {
     let layout = core::PsdRowLayout {
         width: width as usize,
@@ -1342,8 +1432,63 @@ pub fn decode_psd_composite_rows(
         compression,
         global_alpha,
         grayscale,
+        lab,
     };
     core::decode_psd_composite_rows(blob, counts, rows, &layout)
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// A whole PSD/PSB composite from `decode_psd_composite`.
+#[wasm_bindgen]
+pub struct PsdCompositeJs {
+    inner: core::PsdComposite,
+}
+
+#[wasm_bindgen]
+impl PsdCompositeJs {
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.inner.width
+    }
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.inner.height
+    }
+    /// 8, or 16 when `take_data` holds little-endian `u16` samples.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn depth(&self) -> u16 {
+        self.inner.depth
+    }
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn lab(&self) -> bool {
+        self.inner.lab
+    }
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn grayscale(&self) -> bool {
+        self.inner.grayscale
+    }
+    /// The RGBA samples; empty once taken.
+    pub fn take_data(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.data)
+    }
+}
+
+/// The whole composite of an 8- or 16-bit RGB, grayscale, duotone,
+/// multichannel or Lab PSD/PSB as RGBA: the path for the colour modes
+/// ag-psd refuses.
+///
+/// # Errors
+///
+/// Another mode or depth, an unknown compression, or a damaged row.
+#[wasm_bindgen]
+pub fn decode_psd_composite(data: &[u8]) -> Result<PsdCompositeJs, JsValue> {
+    core::decode_psd_composite(data)
+        .map(|inner| PsdCompositeJs { inner })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
@@ -1520,6 +1665,30 @@ pub fn decode_jpegxr_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 pub fn decode_jpeg2000_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
     prepare();
     core::decode_jpeg2000_fast(data)
+        .map(Into::into)
+        .map_err(js_error)
+}
+
+/// One share of a JPEG 2000 file's code blocks, entropy-decoded, for a strip
+/// worker; see `core::jpeg2000_code_block_part`. In both builds so the core
+/// glue the workers load exports it; only the codec module implements it.
+#[wasm_bindgen]
+pub fn jpeg2000_code_block_part(data: &[u8], part: u32, parts: u32) -> Result<Vec<f32>, JsValue> {
+    prepare();
+    core::jpeg2000_code_block_part(data, part, parts).map_err(js_error)
+}
+
+/// Finish a JPEG 2000 decode from every worker's share, concatenated in
+/// `part` order; the result equals `decode_jpeg2000_fast`'s.
+#[wasm_bindgen]
+pub fn decode_jpeg2000_from_parts(
+    data: &[u8],
+    coefficients: Vec<f32>,
+    part_lengths: &[u32],
+) -> Result<DecodedArray, JsValue> {
+    prepare();
+    let lengths: Vec<usize> = part_lengths.iter().map(|&length| length as usize).collect();
+    core::decode_jpeg2000_from_parts(data, coefficients, &lengths)
         .map(Into::into)
         .map_err(js_error)
 }

@@ -79,26 +79,38 @@ for (const testCase of listCases()) {
 assert.ok(supported >= 5, `Expected several fast-path fixtures, got ${supported}`);
 assert.ok(float64Cases >= 1, 'Expected a little-endian float64 NPY fixture on the in-place path');
 
-// Little-endian float64 narrows inside the file buffer exactly as the Rust
-// dataset decoder does, for every rounding edge, and then owns a buffer cut
-// to the samples. The file buffer is detached, so no second copy survives.
+// Little-endian float64 narrows exactly as the Rust dataset decoder does, for
+// every rounding edge. When float32 rounds some sample, the file's float64
+// samples stay as `exactData` for readouts beside a narrowed copy; when it
+// rounds none, the samples narrow inside the file buffer, which is then cut to
+// them and detached, so no second copy survives.
 {
 	const wasm = await import(pathToFileURL(path.resolve('media/wasm/tiff-wasm.js')).href);
 	const fs = await import('node:fs');
 	await wasm.default({ module_or_path: fs.readFileSync('media/wasm/tiff-wasm.wasm') });
 	const edges = [0, -0, 1, -1, 0.1, 1 / 3, NaN, Infinity, -Infinity, 3.5e38, -3.5e38, 3.4028235677973366e38,
 		1e-46, -1e-46, 1.401298464324817e-45, 7e-46, 2 ** -149 * 1.5, 1 + 2 ** -24, 1 + 3 * 2 ** -24, 123456789.123, -2.5e-40];
-	for (const [shape, value] of [[[3, 7], i => edges[i]], [[64, 48], i => Math.sin(i * 0.37) * 10 ** ((i % 90) - 45)], [[5, 4, 3], i => i * 0.1 - 2]]) {
+	for (const [shape, value] of [[[3, 7], i => edges[i]], [[64, 48], i => Math.sin(i * 0.37) * 10 ** ((i % 90) - 45)], [[5, 4, 3], i => i * 0.1 - 2], [[6, 5], i => i * 0.25 - 3]]) {
 		const file = npy(shape, { dtype: '<f8', value });
 		const reference = new wasm.NumpyDataset(file);
 		const rust = reference.decode(JSON.stringify({}));
 		const expected = { data: rust.take_data_as_f32(), min: rust.data_min, max: rust.data_max, nonFinite: rust.non_finite_count, valid: rust.valid_count, channels: rust.channels };
 		rust.free(); reference.free();
 		const input = bufferToArrayBuffer(file);
+		const count = shape.reduce((a, b) => a * b, 1);
+		const values = Array.from({ length: count }, (_, i) => value(i));
+		const rounds = values.some(v => !Number.isNaN(v) && Math.fround(v) !== v);
 		const decoded = decodeNativeNpyFast(input, true, false);
-		assert.ok(decoded, `${shape}: float64 takes the in-place path`);
-		assert.equal(input.byteLength, 0, `${shape}: the file buffer is detached, not retained`);
-		assert.equal(decoded.data.buffer.byteLength, decoded.data.byteOffset + decoded.data.byteLength, `${shape}: buffer cut to the samples`);
+		assert.ok(decoded, `${shape}: float64 takes the fast path`);
+		if (rounds) {
+			assert.ok(decoded.exactData instanceof Float64Array, `${shape}: full-precision samples kept`);
+			assert.equal(decoded.exactData.buffer, input, `${shape}: a view of the file, not a copy`);
+			assert.deepEqual(Array.from(decoded.exactData).map(String), values.map(String), `${shape}: exact values`);
+		} else {
+			assert.equal(decoded.exactData, undefined, `${shape}: nothing rounded, no copy`);
+			assert.equal(input.byteLength, 0, `${shape}: the file buffer is detached, not retained`);
+			assert.equal(decoded.data.buffer.byteLength, decoded.data.byteOffset + decoded.data.byteLength, `${shape}: buffer cut to the samples`);
+		}
 		assert.equal(decoded.channels, expected.channels);
 		assert.deepEqual(new Uint32Array(decoded.data.buffer, decoded.data.byteOffset, decoded.data.length).filter((_, i) => !Number.isNaN(decoded.data[i])),
 			new Uint32Array(expected.data.buffer).filter((_, i) => !Number.isNaN(expected.data[i])), `${shape}: identical f32 bits`);
@@ -264,6 +276,39 @@ for (let trial = 0; trial < 2000; trial++) {
     const malformed = npy([5, 6]);
     malformed.write('Other', malformed.indexOf('False'));
     assert.equal(decodeNativeNpyFast(bufferToArrayBuffer(malformed), true, true), null);
+
+    // One stored array in an NPZ is viewed in place, whatever the ZIP headers
+    // do to the samples' alignment, with the dataset decoder's exact result.
+    const { npz } = require('./lib/numpy-dataset-fixtures.cjs');
+    for (const dtype of ['<f4', '<u2', '|u1', '<f8']) {
+        for (const key of ['d', 'de', 'dep', 'dept', 'depth', 'depth_m', 'x'.repeat(13)]) {
+            for (const descriptor of [false, true]) {
+                const fixture = () => bufferToArrayBuffer(npz([[key, npy([5, 6], { dtype, value: i => (i - 7) * 2089.123 })]], { descriptor }));
+                const source = fixture();
+                const dataset = new wasm.NumpyDataset(new Uint8Array(source));
+                const reference = decodeNumpySelectedWithWasm(json => dataset.decode(json), { numpyDataset: true }, 'worker');
+                dataset.free();
+                const input = fixture();
+                const image = decodeNativeNpyFast(input, true, true);
+                assert.ok(image, `${dtype} ${key}: a single stored NPZ array takes the fast path`);
+                if (dtype !== '<f8') assert.equal(image.data.buffer, input, `${dtype} ${key}: a view of the archive`);
+                assert.equal(image.sourceRetained, reference.sourceRetained ?? false);
+                for (const field of ['data', 'width', 'height', 'channels', 'metadata', 'stats',
+                    'numericDomain', 'formatLabel', 'validCount', 'nonFiniteCount']) {
+                    assert.deepEqual(image[field], reference[field], `${dtype} ${key} ${field}`);
+                }
+            }
+        }
+    }
+    // Everything else stays with the Rust dataset, its bytes untouched.
+    const two = [['a', npy([5, 6])], ['b', npy([5, 6])]];
+    for (const archive of [npz(two), npz([['a', npy([5, 6])]], { compressed: true }), npz([['a', npy([5, 6])]], { zip64: true }),
+        npz([['a', npy([2, 5, 6])]]), npz([['a', npy([5, 6], { dtype: '>f4' })]]), npz([['a', npy([5, 6], { fortran: true })]])]) {
+        const input = bufferToArrayBuffer(archive);
+        assert.equal(decodeNativeNpyFast(input, true, true), null);
+        assert.deepEqual(Buffer.from(input), archive);
+        assert.equal(decodeNativeNpyFast(bufferToArrayBuffer(archive), true, false), null, 'only the dataset path reads archives');
+    }
 }
 
 

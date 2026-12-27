@@ -1,5 +1,8 @@
 mod adjustments;
 mod blend;
+mod exact;
+
+pub use exact::ExactRgbaComposite;
 
 use adjustments::{
     apply_direct_adjustment, configured_hue_range_weight_f32, hsl_to_rgb_f32, rgb_to_hsl_f32,

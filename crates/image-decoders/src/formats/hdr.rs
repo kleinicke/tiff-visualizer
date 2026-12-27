@@ -114,9 +114,11 @@ fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
         }
         let line_bytes = &data[line_start..offset];
         offset += 1;
-        let line = std::str::from_utf8(line_bytes)
-            .map_err(|_| DecodeError::new("HDR header is not UTF-8"))?
-            .trim();
+        // Header text is ASCII by convention, but comments and SOFTWARE=
+        // lines from older tools may hold Latin-1; they say nothing about
+        // the pixels, so read them lossily rather than refuse the file.
+        let line = String::from_utf8_lossy(line_bytes);
+        let line = line.trim();
         if !line.is_empty() {
             header_lines.push(line.to_string());
         }
@@ -128,7 +130,9 @@ fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
         } else if line.starts_with("FORMAT=") {
             unknown_format = true;
         } else if let Some(value) = line.strip_prefix("EXPOSURE=") {
-            exposure = value.trim().parse::<f32>().unwrap_or(1.0);
+            // Each tool that scales the pixels appends its own EXPOSURE
+            // line; the file's total is their product.
+            exposure *= value.trim().parse::<f32>().unwrap_or(1.0);
         } else if let Some(value) = line.strip_prefix("GAMMA=") {
             gamma = value.trim().parse::<f32>().unwrap_or(1.0);
         } else if let Some(resolution) = parse_resolution(line) {
@@ -791,6 +795,16 @@ mod tests {
             assert_eq!(red, expected, "{line}");
             assert!(hdr_scanline_plan(&data).is_err() || line == "-Y 2 +X 3");
         }
+    }
+
+    #[test]
+    fn header_comments_need_not_be_utf8_and_exposures_multiply() {
+        let mut data =
+            b"#?RADIANCE\n# Caf\xe9 render\nEXPOSURE=2\nEXPOSURE= 1.5\n\n-Y 1 +X 1\n".to_vec();
+        data.extend_from_slice(&[128, 64, 32, 129]);
+        let result = decode_hdr_impl(&data).unwrap();
+        assert_eq!(result.data_f32, vec![1.0, 0.5, 0.25]);
+        assert_eq!(result.metadata_f64[2], 3.0);
     }
 
     #[test]

@@ -39,10 +39,14 @@ struct Decoder {
     width: u16,
     components: u8,
     comp_info: Vec<ComponentInfo>,
+    /// The scan's components, as indices into `comp_info`, in scan order.
+    scan_components: Vec<usize>,
     dc_tables: [Option<HuffmanTable>; 4],
     predictor: u8,
     point_transform: u8,
     restart_interval: u16,
+    /// The most frame components the calling entry point accepts.
+    max_components: u8,
 }
 
 #[derive(Clone)]
@@ -63,10 +67,12 @@ impl Decoder {
             width: 0,
             components: 0,
             comp_info: Vec::new(),
+            scan_components: Vec::new(),
             dc_tables: [None, None, None, None],
             predictor: 1,
             point_transform: 0,
             restart_interval: 0,
+            max_components: 1,
         }
     }
 }
@@ -83,52 +89,10 @@ impl Decoder {
 ///
 /// Returns `(pixels, width, height)` where pixels is a row-major `Vec<u16>`.
 pub fn decode(data: &[u8], width: u32, height: u32) -> Result<(Vec<u16>, u32, u32), CodecError> {
+    // One sample per pixel; `decode_interleaved` decodes colour frames.
+    let (dec, position) = parse_headers(data, 1)?;
     let mut cursor = Cursor::new(data);
-    let mut dec = Decoder::new();
-
-    // Read SOI
-    let marker = read_marker(&mut cursor)?;
-    if marker != MARKER_SOI {
-        return Err(CodecError::InvalidData(format!(
-            "expected SOI marker 0xFFD8, got 0x{marker:04X}"
-        )));
-    }
-
-    // Parse markers until SOS
-    loop {
-        let marker = read_marker(&mut cursor)?;
-        match marker {
-            MARKER_SOF3 => parse_sof3(&mut cursor, &mut dec)?,
-            MARKER_DHT => parse_dht(&mut cursor, &mut dec)?,
-            MARKER_SOS => {
-                parse_sos(&mut cursor, &mut dec)?;
-                break;
-            }
-            MARKER_DRI => parse_dri(&mut cursor, &mut dec)?,
-            MARKER_EOI => {
-                return Err(CodecError::InvalidData(
-                    "unexpected EOI before scan data".into(),
-                ));
-            }
-            m if (0xFFE0..=0xFFEF).contains(&m) => {
-                // APP markers: skip
-                skip_marker_data(&mut cursor)?;
-            }
-            m if (0xFFC0..=0xFFCF).contains(&m) => {
-                return Err(CodecError::Unsupported(format!(
-                    "unsupported SOF marker: 0x{m:04X}"
-                )));
-            }
-            0xFFFE => {
-                // COM marker: skip
-                skip_marker_data(&mut cursor)?;
-            }
-            _ => {
-                // Unknown marker: skip its data
-                skip_marker_data(&mut cursor)?;
-            }
-        }
-    }
+    cursor.set_position(position);
 
     // Validate dimensions
     let jpeg_w = dec.width as u32;
@@ -214,6 +178,158 @@ pub fn decode(data: &[u8], width: u32, height: u32) -> Result<(Vec<u16>, u32, u3
     Ok((pixels, jpeg_w, jpeg_h))
 }
 
+/// Parse the markers from SOI up to and including the first SOS; returns the
+/// decoder state and the offset of the entropy-coded data.
+fn parse_headers(data: &[u8], max_components: u8) -> Result<(Decoder, u64), CodecError> {
+    let mut cursor = Cursor::new(data);
+    let mut dec = Decoder::new();
+    dec.max_components = max_components;
+
+    // Read SOI
+    let marker = read_marker(&mut cursor)?;
+    if marker != MARKER_SOI {
+        return Err(CodecError::InvalidData(format!(
+            "expected SOI marker 0xFFD8, got 0x{marker:04X}"
+        )));
+    }
+
+    // Parse markers until SOS
+    loop {
+        let marker = read_marker(&mut cursor)?;
+        match marker {
+            MARKER_SOF3 => parse_sof3(&mut cursor, &mut dec)?,
+            MARKER_DHT => parse_dht(&mut cursor, &mut dec)?,
+            MARKER_SOS => {
+                parse_sos(&mut cursor, &mut dec)?;
+                break;
+            }
+            MARKER_DRI => parse_dri(&mut cursor, &mut dec)?,
+            MARKER_EOI => {
+                return Err(CodecError::InvalidData(
+                    "unexpected EOI before scan data".into(),
+                ));
+            }
+            m if (0xFFE0..=0xFFEF).contains(&m) => {
+                // APP markers: skip
+                skip_marker_data(&mut cursor)?;
+            }
+            m if (0xFFC0..=0xFFCF).contains(&m) => {
+                return Err(CodecError::Unsupported(format!(
+                    "unsupported SOF marker: 0x{m:04X}"
+                )));
+            }
+            0xFFFE => {
+                // COM marker: skip
+                skip_marker_data(&mut cursor)?;
+            }
+            _ => {
+                // Unknown marker: skip its data
+                skip_marker_data(&mut cursor)?;
+            }
+        }
+    }
+
+    Ok((dec, cursor.position()))
+}
+
+/// Decode a JPEG Lossless frame of 1 to 4 components coded in one
+/// interleaved scan, every component sampled 1x1, as DICOM's lossless transfer
+/// syntaxes store RGB. Returns the samples pixel-interleaved in frame
+/// component order, the width, the height and the component count.
+pub fn decode_interleaved(
+    data: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<(Vec<u16>, u32, u32, u8), CodecError> {
+    let (dec, position) = parse_headers(data, 4)?;
+    let components = usize::from(dec.components);
+    if dec.scan_components.len() != components {
+        return Err(CodecError::Unsupported(format!(
+            "lossless JPEG with {} of {} components in its first scan; only one interleaved scan is supported",
+            dec.scan_components.len(),
+            components
+        )));
+    }
+    if dec
+        .comp_info
+        .iter()
+        .any(|c| c.h_sampling != 1 || c.v_sampling != 1)
+    {
+        return Err(CodecError::Unsupported(
+            "lossless JPEG with subsampled components".into(),
+        ));
+    }
+    let (jpeg_w, jpeg_h) = (u32::from(dec.width), u32::from(dec.height));
+    if jpeg_w != width || jpeg_h != height {
+        return Err(CodecError::DimensionMismatch {
+            expected: (width as usize) * (height as usize),
+            actual: (jpeg_w as usize) * (jpeg_h as usize),
+        });
+    }
+    let samples = (jpeg_w as usize)
+        .checked_mul(jpeg_h as usize)
+        .and_then(|n| n.checked_mul(components))
+        .filter(|&n| n <= MAX_PIXELS)
+        .ok_or(CodecError::InvalidParameter {
+            name: "width*height*components",
+            value: (jpeg_w as i64).saturating_mul(jpeg_h as i64),
+            allowed: "product <= 268435456 samples (1<<28)",
+        })?;
+    let mut tables = Vec::with_capacity(components);
+    for &index in &dec.scan_components {
+        let table = dec
+            .dc_tables
+            .get(dec.comp_info[index].table_index as usize)
+            .and_then(|t| t.as_ref())
+            .ok_or_else(|| CodecError::InvalidData("missing Huffman table".into()))?;
+        tables.push(table);
+    }
+    // One MCU is one pixel here, so the row rule is the single-component one.
+    let restart_interval = dec.restart_interval as usize;
+    if restart_interval != 0 && restart_interval % (jpeg_w as usize) != 0 {
+        return Err(CodecError::InvalidData(format!(
+            "restart interval {restart_interval} is not a multiple of width {jpeg_w} (H.1.1)"
+        )));
+    }
+    let scanned = scan::decode_scan_interleaved(
+        &data[position as usize..],
+        &tables,
+        jpeg_w as usize,
+        jpeg_h as usize,
+        dec.precision,
+        dec.predictor,
+        dec.point_transform,
+        restart_interval,
+    )
+    .map_err(|e| {
+        if e.kind() == io::ErrorKind::UnexpectedEof {
+            CodecError::Truncated {
+                offset: position as usize,
+                context: "entropy scan",
+            }
+        } else {
+            CodecError::InvalidData(format!("scan decode error: {e}"))
+        }
+    })?;
+    if scanned.len() != samples {
+        return Err(CodecError::DimensionMismatch {
+            expected: samples,
+            actual: scanned.len(),
+        });
+    }
+    // Scan order to frame order.
+    let mut pixels = vec![0u16; samples];
+    for (pixel, out) in scanned
+        .chunks_exact(components)
+        .zip(pixels.chunks_exact_mut(components))
+    {
+        for (j, &index) in dec.scan_components.iter().enumerate() {
+            out[index] = pixel[j];
+        }
+    }
+    Ok((pixels, jpeg_w, jpeg_h, dec.components))
+}
+
 // ---------------------------------------------------------------------------
 // Marker parsing
 // ---------------------------------------------------------------------------
@@ -293,12 +409,19 @@ fn parse_sof3<R: Read>(r: &mut R, dec: &mut Decoder) -> Result<(), CodecError> {
         });
     }
 
-    // This codec supports single-component (grayscale) frames only.
-    if dec.components != 1 {
-        return Err(CodecError::Unsupported(format!(
-            "SOF3 with {} components; only single-component frames are supported",
-            dec.components
-        )));
+    // `decode` takes single-component frames only, `decode_interleaved` 1 to 4.
+    if dec.components == 0 || dec.components > dec.max_components {
+        return Err(CodecError::Unsupported(if dec.max_components == 1 {
+            format!(
+                "SOF3 with {} components; only single-component frames are supported",
+                dec.components
+            )
+        } else {
+            format!(
+                "SOF3 with {} components; 1 to {} are supported",
+                dec.components, dec.max_components
+            )
+        }));
     }
 
     dec.comp_info.clear();
@@ -413,6 +536,7 @@ fn parse_sos<R: Read>(r: &mut R, dec: &mut Decoder) -> Result<(), CodecError> {
 
     let num_components = data[0] as usize;
     let mut offset = 1;
+    dec.scan_components.clear();
 
     for _ in 0..num_components {
         if offset + 1 >= data.len() {
@@ -437,11 +561,14 @@ fn parse_sos<R: Read>(r: &mut R, dec: &mut Decoder) -> Result<(), CodecError> {
         }
 
         // Update table index for the matching component
-        for ci in &mut dec.comp_info {
-            if ci.id == selector {
-                ci.table_index = table_mapping >> 4;
-                break;
+        if let Some(index) = dec.comp_info.iter().position(|ci| ci.id == selector) {
+            if dec.scan_components.contains(&index) {
+                return Err(CodecError::InvalidData(format!(
+                    "scan names component {selector} twice"
+                )));
             }
+            dec.comp_info[index].table_index = table_mapping >> 4;
+            dec.scan_components.push(index);
         }
     }
 
@@ -621,6 +748,107 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// Encode `components` pixel-interleaved planes as one interleaved
+    /// lossless scan, scan order reversed against frame order, with a table
+    /// per component: what DICOM lossless RGB holds.
+    fn interleaved_stream(
+        pixels: &[u16],
+        w: usize,
+        h: usize,
+        components: usize,
+        predictor: u8,
+        precision: u8,
+    ) -> Vec<u8> {
+        use crate::huffman::{build_default_table, categorize};
+        use crate::scan::{predict, BitWriter};
+        let ht = build_default_table();
+        let mut v = vec![0xFF, 0xD8, 0xFF, 0xC3];
+        v.extend_from_slice(&(8 + 3 * components as u16).to_be_bytes());
+        v.extend_from_slice(&[
+            precision,
+            (h >> 8) as u8,
+            h as u8,
+            (w >> 8) as u8,
+            w as u8,
+            components as u8,
+        ]);
+        for c in 0..components {
+            v.extend_from_slice(&[10 + c as u8, 0x11, 0]);
+        }
+        for c in 0..components {
+            v.extend_from_slice(&[0xFF, 0xC4]);
+            v.extend_from_slice(&(19 + ht.values.len() as u16).to_be_bytes());
+            v.push(c as u8);
+            v.extend_from_slice(&ht.bits[1..=16]);
+            v.extend_from_slice(&ht.values);
+        }
+        v.extend_from_slice(&[0xFF, 0xDA]);
+        v.extend_from_slice(&(6 + 2 * components as u16).to_be_bytes());
+        v.push(components as u8);
+        let order: Vec<usize> = (0..components).rev().collect();
+        for &c in &order {
+            v.extend_from_slice(&[10 + c as u8, (c as u8) << 4]);
+        }
+        v.extend_from_slice(&[predictor, 0, 0]);
+        let max_val = (1i32 << precision) - 1;
+        let mut bw = BitWriter::new(Vec::new());
+        let mut prev = vec![vec![0i32; w]; components];
+        let mut curr = vec![vec![0i32; w]; components];
+        for y in 0..h {
+            for x in 0..w {
+                for &c in &order {
+                    let val = i32::from(pixels[(y * w + x) * components + c]);
+                    curr[c][x] = val;
+                    let pred = predict(&curr[c], &prev[c], x, y == 0, predictor, precision);
+                    let mut diff = (val - pred) & max_val;
+                    if diff > max_val / 2 {
+                        diff -= max_val + 1;
+                    }
+                    let ssss = categorize(diff);
+                    let (code, size) = ht.encode_symbol(ssss).unwrap();
+                    bw.write_bits(u32::from(code), size).unwrap();
+                    if ssss > 0 && ssss < 16 {
+                        let extra = if diff < 0 {
+                            diff + (1 << ssss) - 1
+                        } else {
+                            diff
+                        };
+                        bw.write_bits(extra as u32, ssss).unwrap();
+                    }
+                }
+            }
+            std::mem::swap(&mut prev, &mut curr);
+        }
+        v.extend(bw.flush().unwrap());
+        v.extend_from_slice(&[0xFF, 0xD9]);
+        v
+    }
+
+    #[test]
+    fn interleaved_colour_frames_decode_in_frame_order() {
+        for (components, predictor, precision) in
+            [(3usize, 1u8, 8u8), (3, 6, 12), (2, 4, 16), (4, 7, 8)]
+        {
+            let (w, h) = (13usize, 9usize);
+            let max = (1u32 << precision) - 1;
+            let pixels: Vec<u16> = (0..w * h * components)
+                .map(|i| ((i as u32).wrapping_mul(2_654_435_761) >> 7 & max) as u16)
+                .collect();
+            let stream = interleaved_stream(&pixels, w, h, components, predictor, precision);
+            let (decoded, dw, dh, n) = decode_interleaved(&stream, w as u32, h as u32).unwrap();
+            assert_eq!((dw, dh, usize::from(n)), (w as u32, h as u32, components));
+            assert_eq!(
+                decoded, pixels,
+                "{components} components, predictor {predictor}"
+            );
+            // The single-component entry point still refuses colour frames.
+            assert!(matches!(
+                decode(&stream, w as u32, h as u32),
+                Err(CodecError::Unsupported(_))
+            ));
+        }
     }
 
     #[test]

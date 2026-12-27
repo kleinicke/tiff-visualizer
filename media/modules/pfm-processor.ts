@@ -16,6 +16,8 @@ interface RawImageData {
     width: number;
     height: number;
     data: Float32Array;
+    /** `data` at full precision when float32 rounds some sample; readouts and measurements use it. */
+    exactData?: Float64Array;
     channels: number;
 }
 
@@ -229,7 +231,8 @@ export class PfmProcessor {
 
     getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
         if (!this._lastRaw) return '';
-        const { width, height, data, channels } = this._lastRaw;
+        const { width, height, channels } = this._lastRaw;
+        const data = this._lastRaw.exactData ?? this._lastRaw.data;
         if (width !== naturalWidth || height !== naturalHeight) return '';
 
         const idx = y * width + x;

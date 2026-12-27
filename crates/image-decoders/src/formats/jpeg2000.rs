@@ -32,19 +32,64 @@ pub(crate) fn is_jpeg2000(data: &[u8]) -> bool {
 }
 
 pub(crate) fn decode_jpeg2000_impl(data: &[u8]) -> Result<ScientificParsed, DecodeError> {
+    let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
+    let image = open_image(data, &settings)?;
+    let mut raw = image
+        .decode_native()
+        .map_err(|e| DecodeError::new(format!("JPEG 2000 decode failed: {e:?}")))?;
+    finish(data, &image, &mut raw)
+}
+
+/// Entropy-decode one share of the code blocks: those at positions congruent
+/// to `part` modulo `parts` in decoding order. Nearly all of a JPEG 2000
+/// decode is this step, and the shares are independent, so separate workers
+/// can each take one; [`decode_jpeg2000_from_parts_impl`] then finishes the
+/// image with exactly the samples [`decode_jpeg2000_impl`] returns.
+pub(crate) fn jpeg2000_code_block_part_impl(
+    data: &[u8],
+    part: u32,
+    parts: u32,
+) -> Result<Vec<f32>, DecodeError> {
+    let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
+    open_image(data, &settings)?
+        .decode_code_block_part(part, parts)
+        .map_err(|e| DecodeError::new(format!("JPEG 2000 code-block share failed: {e:?}")))
+}
+
+/// Finish a decode from the shares of [`jpeg2000_code_block_part_impl`],
+/// concatenated in `part` order, `part_lengths` giving each one's length.
+pub(crate) fn decode_jpeg2000_from_parts_impl(
+    data: &[u8],
+    coefficients: Vec<f32>,
+    part_lengths: &[usize],
+) -> Result<ScientificParsed, DecodeError> {
+    let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
+    let image = open_image(data, &settings)?;
+    let mut raw = image
+        .decode_native_from_parts(coefficients, part_lengths)
+        .map_err(|e| DecodeError::new(format!("JPEG 2000 decode failed: {e:?}")))?;
+    finish(data, &image, &mut raw)
+}
+
+fn open_image<'a>(
+    data: &'a [u8],
+    settings: &dicom_toolkit_jpeg2000::DecodeSettings,
+) -> Result<dicom_toolkit_jpeg2000::Image<'a>, DecodeError> {
     if !is_jpeg2000(data) {
         return Err(DecodeError::new(
             "Not a JPEG 2000 file (expected the JP2 signature box or an SOC/SIZ codestream)",
         ));
     }
+    dicom_toolkit_jpeg2000::Image::new(data, settings)
+        .map_err(|e| DecodeError::new(format!("JPEG 2000 header: {e:?}")))
+}
 
-    let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
-    let image = dicom_toolkit_jpeg2000::Image::new(data, &settings)
-        .map_err(|e| DecodeError::new(format!("JPEG 2000 header: {:?}", e)))?;
+fn finish(
+    data: &[u8],
+    image: &dicom_toolkit_jpeg2000::Image<'_>,
+    raw: &mut dicom_toolkit_jpeg2000::RawBitmap,
+) -> Result<ScientificParsed, DecodeError> {
     let color_space = format!("{:?}", image.color_space());
-    let raw = image
-        .decode_native()
-        .map_err(|e| DecodeError::new(format!("JPEG 2000 decode failed: {:?}", e)))?;
 
     let width = raw.width;
     let height = raw.height;
@@ -79,27 +124,43 @@ pub(crate) fn decode_jpeg2000_impl(data: &[u8]) -> Result<ScientificParsed, Deco
         )));
     }
 
+    let signed = super::jpeg2000_signed::restore_signed_components(data, raw);
     // `decode_native` emits native-endian samples, and every target this runs
     // on is little-endian.
-    let out: Vec<f32> = if raw.bytes_per_sample == 1 {
-        raw.data[..expected].iter().map(|v| *v as f32).collect()
-    } else {
-        raw.data[..expected]
+    let out: Vec<f32> = match (raw.bytes_per_sample, signed) {
+        (1, false) => raw.data[..expected].iter().map(|v| *v as f32).collect(),
+        (1, true) => raw.data[..expected]
+            .iter()
+            .map(|v| *v as i8 as f32)
+            .collect(),
+        (_, false) => raw.data[..expected]
             .as_chunks::<2>()
             .0
             .iter()
             .map(|b| u16::from_le_bytes([b[0], b[1]]) as f32)
-            .collect()
+            .collect(),
+        (_, true) => raw.data[..expected]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32)
+            .collect(),
     };
 
     // A 12-bit Sentinel-2 band normalizes against 4095, not 65535: the stored
     // width is 16 bits but only `bit_depth` of them carry signal, and using the
     // storage width would render every such image at a sixteenth brightness.
-    let type_max = 2f64.powi(bit_depth as i32) - 1.0;
-    let source_numeric_type = if raw.bytes_per_sample == 1 {
-        "uint8"
+    let (type_min, type_max) = if signed {
+        let half = 2f64.powi(bit_depth as i32 - 1);
+        (-half, half - 1.0)
     } else {
-        "uint16"
+        (0.0, 2f64.powi(bit_depth as i32) - 1.0)
+    };
+    let source_numeric_type = match (raw.bytes_per_sample, signed) {
+        (1, false) => "uint8",
+        (1, true) => "int8",
+        (_, false) => "uint16",
+        (_, true) => "int16",
     };
 
     let metadata = vec![
@@ -136,14 +197,13 @@ pub(crate) fn decode_jpeg2000_impl(data: &[u8]) -> Result<ScientificParsed, Deco
         // uses this to size samples, and `type_max` above already carries the
         // real precision.
         bits_per_sample: (raw.bytes_per_sample as u32) * 8,
-        // Unsigned integer. `decode_native` clamps negatives to zero, so a
-        // signed codestream would already have lost them by here; signed JPEG
-        // 2000 is vanishingly rare outside of specialist medical data.
-        sample_format: 1,
-        type_min: 0.0,
+        // Signed components (Ssiz bit 7) come back as two's complement.
+        sample_format: if signed { 2 } else { 1 },
+        type_min,
         type_max,
         source_numeric_type: source_numeric_type.to_string(),
         metadata_json: to_json_string(&JsonValue::Obj(metadata)),
         data: out,
+        exact: Vec::new(),
     })
 }

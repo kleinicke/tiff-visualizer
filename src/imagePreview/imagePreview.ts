@@ -1459,7 +1459,9 @@ export class ImagePreview extends MediaPreview {
 			imagejRoi: imagejRoiUri.toString(),
 			nonce,
 		};
-		const warmFastRawDecoder = lower.endsWith('.tga') || lower.endsWith('.ppm') || isPfm || lower.endsWith('.npy');
+		// An NPZ is usually one stored array, which the fast raw worker views in
+		// place; the page starts the Rust worker for other archives.
+		const warmFastRawDecoder = lower.endsWith('.tga') || lower.endsWith('.ppm') || isPfm || lower.endsWith('.npy') || lower.endsWith('.npz');
 		const warmGeneralDecoder = isTiff || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower) || isExr || isHdr || isScientificArray;
 		const warmDecoderUri = isLayeredDocument ? layeredDecodeWorkerUri : warmFastRawDecoder ? fastRawWorkerUri : warmGeneralDecoder ? decodeWorkerUri : null;
 		const warmDecoderBundleName = !warmDecoderUri ? null : isLayeredDocument ? 'layeredDecodeWorker.bundle.js'
@@ -1468,7 +1470,7 @@ export class ImagePreview extends MediaPreview {
 			: lower.endsWith('.tga') ? 'tga'
 			: lower.endsWith('.ppm') ? 'ppm'
 			: isPfm ? 'pfm'
-				: lower.endsWith('.npy') ? 'npy'
+				: lower.endsWith('.npy') || lower.endsWith('.npz') ? 'npy'
 					: isHdr ? 'hdr'
 							: null;
 		let warmSourceRead = this.sourceIsReadWhole(this.resource);
