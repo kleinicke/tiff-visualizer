@@ -1434,30 +1434,27 @@ mod tests {
                     for height in [1usize, 3] {
                         for column_stride in [0usize, 1, bytes, bytes * 3, bytes * 3 + 1] {
                             for row_stride in [0usize, width * column_stride + 5, 1000] {
-                                {
-                                    for block_len in [block.len(), 90, 40, 5, 0] {
-                                        let layout = PlaneLayout {
-                                            width,
-                                            height,
-                                            row_stride,
-                                            column_stride,
-                                            channel_offsets: &channel_offsets,
-                                            bytes_per_sample: bytes,
-                                            is_float,
-                                        };
-                                        let n = width * height * channel_offsets.len();
-                                        let (mut a, mut b) = (vec![0f32; n], vec![0f32; n]);
-                                        let got = fill_rows(&block[..block_len], &layout, &mut a);
-                                        let want =
-                                            fill_reference(&block[..block_len], &layout, &mut b);
-                                        assert_eq!(got.is_ok(), want.is_ok());
-                                        if let (Err(g), Err(w)) = (&got, &want) {
-                                            assert_eq!(g.message(), w.message());
-                                        }
-                                        if got.is_ok() {
-                                            for (x, y) in a.iter().zip(&b) {
-                                                assert_eq!(x.to_bits(), y.to_bits());
-                                            }
+                                for block_len in [block.len(), 90, 40, 5, 0] {
+                                    let layout = PlaneLayout {
+                                        width,
+                                        height,
+                                        row_stride,
+                                        column_stride,
+                                        channel_offsets: &channel_offsets,
+                                        bytes_per_sample: bytes,
+                                        is_float,
+                                    };
+                                    let n = width * height * channel_offsets.len();
+                                    let (mut a, mut b) = (vec![0f32; n], vec![0f32; n]);
+                                    let got = fill_rows(&block[..block_len], &layout, &mut a);
+                                    let want = fill_reference(&block[..block_len], &layout, &mut b);
+                                    assert_eq!(got.is_ok(), want.is_ok());
+                                    if let (Err(g), Err(w)) = (&got, &want) {
+                                        assert_eq!(g.message(), w.message());
+                                    }
+                                    if got.is_ok() {
+                                        for (x, y) in a.iter().zip(&b) {
+                                            assert_eq!(x.to_bits(), y.to_bits());
                                         }
                                     }
                                 }

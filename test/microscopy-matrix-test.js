@@ -22,6 +22,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 let wasm = null;
 async function initWasm() {
@@ -147,7 +148,9 @@ function buildNd2(o) {
 	emit(o.xmlMetadata ? 'ImageAttributes!' : 'ImageAttributesLV!', attrs);
 	emit(o.xmlMetadata ? 'ImageMetadata!' : 'ImageMetadataLV!', meta);
 	if (calib) { emit('ImageCalibrationLV|0!', calib); }
-	frames.forEach((p, i) => emit(`ImageDataSeq|${i}!`, p));
+	// A lossless frame is its timestamp and one zlib stream.
+	const stored = p => o.compression === 0 ? Buffer.concat([p.subarray(0, 8), zlib.deflateSync(p.subarray(8))]) : p;
+	frames.forEach((p, i) => { if (!o.missing?.includes(i)) { emit(`ImageDataSeq|${i}!`, stored(p)); } });
 
 	const map = Buffer.concat([
 		...entries.map(([n, off, len]) => Buffer.concat([Buffer.from(n, 'ascii'), u64(off), u64(len)])),
@@ -263,12 +266,18 @@ function nd2Matrix() {
 		'XML-encoded metadata must decode to identical pixels');
 	ok('XML <variant> metadata decodes identically to binary LV metadata');
 
-	// Compression modes are named, not guessed at.
-	for (const [mode, pattern] of [[0, /lossless/i], [1, /lossy/i]]) {
-		assert.throws(() => decodeNd2(buildNd2({ ...base, bits: 16, pixelType: 1, compression: mode })),
-			pattern, `eCompression=${mode} must be rejected by name`);
-	}
-	ok('lossless and lossy compression are rejected by name');
+	const lossless = decodeNd2(buildNd2({ ...base, bits: 16, pixelType: 1, compression: 0 }));
+	const plain = Array.from(decodeNd2(buildNd2({ ...base, bits: 16, pixelType: 1 })).take_data_as_f32());
+	assert.deepStrictEqual(Array.from(lossless.take_data_as_f32()), plain);
+	assert.throws(() => decodeNd2(buildNd2({ ...base, bits: 16, pixelType: 1, compression: 1 })), /lossy/i);
+	ok('lossless frames decode, lossy ones are rejected by name');
+
+	// Without the trailing index the frames are found by walking the chunks.
+	const mapped = buildNd2({ ...base, bits: 16, pixelType: 1 });
+	const unmapped = decodeNd2(mapped.subarray(0, mapped.length - 40));
+	assert.match(JSON.parse(unmapped.metadata_json).notice, /no index/);
+	assert.deepStrictEqual(Array.from(unmapped.take_data_as_f32()), plain);
+	ok('a file without its index opens');
 
 	// Loop type decides the axis label; 4 is a Z stack, 1 a time series.
 	const zStack = decodeNd2(buildNd2({ ...base, bits: 16, pixelType: 1, loopType: 4 }));

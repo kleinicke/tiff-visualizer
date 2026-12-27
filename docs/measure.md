@@ -200,6 +200,7 @@ the file where the file says something:
   spacing at all — projection images (CR/DX/MG) only carry the detector-plane
   value. It is reported as such, because for a magnified acquisition it is not
   the size of the anatomy.
+- **CZI, ND2 and LIF** pixel sizes, with the Z step for stacks
 - **OME-TIFF** physical pixel sizes (preferred — the acquisition software wrote
   them deliberately)
 - **TIFF resolution tags** (`XResolution`, `YResolution`, `ResolutionUnit`)
