@@ -73,6 +73,37 @@ function applyOrientation(source, width, height, channels, orientation) {
 	return output;
 }
 
+// Predictor 2 wraps at the sample width. Encode differences from known
+// values independently of the decoder, including partial pixels at SIMD
+// boundaries, carries into the high byte, and a fresh start for each row.
+function checkHorizontalPredictor(mod) {
+	const { deflateSync } = require('node:zlib');
+	for (const bytes of [1, 2]) {
+		for (const channels of [1, 2, 3, 4, 5]) {
+			for (const width of [1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 71, 79]) {
+				const samples = width * channels;
+				const expected = Buffer.alloc(samples * bytes * 3);
+				const encoded = Buffer.alloc(expected.length);
+				const mask = bytes === 1 ? 255 : 65535;
+				const sample = i => (i * 7369 + (i % 7) * 253 + mask) & mask;
+				for (const little of [true, false]) {
+					for (let i = 0; i < samples * 3; i++) {
+						const diff = sample(i) - (i % samples < channels ? 0 : sample(i - channels));
+						expected.writeUIntLE(sample(i), i * bytes, bytes);
+						if (little) encoded.writeUIntLE(diff & mask, i * bytes, bytes);
+						else encoded.writeUIntBE(diff & mask, i * bytes, bytes);
+					}
+					const data = deflateSync(encoded);
+					const actual = mod.decode_tiff_strip_range_raw(data, Uint32Array.of(data.length), 0,
+						width, 3, channels, bytes * 8, 8, 3, 2, 1, little, 1, 1, 0, 0, 1, 0, channels < 3 ? 1 : 2);
+					assert.deepStrictEqual(Buffer.from(actual), expected,
+						`Predictor 2: ${bytes} bytes, ${channels} channels, width ${width}, LE ${little}`);
+				}
+			}
+		}
+	}
+}
+
 // Encode byte planes independently. Compare all bits before the display
 // conversion, including float64 low words, NaN payloads and the scalar tail.
 function checkFloatPredictor(mod) {
@@ -130,6 +161,7 @@ async function main() {
 		const mod = await import(js.replace(/\\/g, '/'));
 		await mod.default({ module_or_path: fs.readFileSync(bin) });
 		console.log(`— ${label} —`);
+		checkHorizontalPredictor(mod);
 		checkFloatPredictor(mod);
 		const swept = await sweep(mod, label === 'core module', extraFiles);
 		totals.eligible += swept.eligible;

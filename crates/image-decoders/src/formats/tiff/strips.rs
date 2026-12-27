@@ -535,9 +535,8 @@ fn planes_to_le_samples(planes: &[u8], dst: &mut [u8], samples: usize, bytes_per
     }
 }
 
-/// WebAssembly SIMD kernels for predictor 3. Each handles a whole number of
-/// 16-byte vectors and returns how far it got; the scalar loops above finish
-/// the row, so both paths always produce identical bytes.
+/// WebAssembly SIMD kernels for TIFF predictors. Process complete 16-byte
+/// vectors and finish any remaining samples with scalar arithmetic.
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod simd128 {
     use core::arch::wasm32::{
@@ -586,13 +585,70 @@ mod simd128 {
         i8x16_shuffle::<0, 0, 0, 0, 0, 0, 0, 0, 16, 17, 18, 19, 20, 21, 22, 23>(zero, v)
     }
 
+    /// Predictor 2. Scan interleaved components in parallel while copying
+    /// into the output. The distance between two samples of a component is
+    /// one pixel, even when a vector ends partway through an RGB pixel.
+    pub(super) fn horizontal_u8<const C: usize>(src: &[u8], dst: &mut [u8]) {
+        const fn shift(step: usize) -> [u8; 16] {
+            let mut lanes = [0x80; 16];
+            let mut i = step;
+            while i < 16 {
+                lanes[i] = (i - step) as u8;
+                i += 1;
+            }
+            lanes
+        }
+        const fn carry(stride: usize) -> [u8; 16] {
+            let mut lanes = [0; 16];
+            let mut i = 0;
+            while i < 16 {
+                lanes[i] = (16 - stride + i % stride) as u8;
+                i += 1;
+            }
+            lanes
+        }
+        #[inline]
+        fn mask(bytes: [u8; 16]) -> v128 {
+            // SAFETY: exactly 16 bytes, unaligned loads are allowed.
+            unsafe { v128_load(bytes.as_ptr().cast()) }
+        }
+        let mut previous = u8x16_splat(0);
+        for (input, output) in src
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .zip(dst.as_chunks_mut::<16>().0)
+        {
+            // SAFETY: both slices have exactly 16 bytes.
+            let mut v = unsafe { v128_load(input.as_ptr().cast()) };
+            // Each doubling step adds the preceding group of differences.
+            // A swizzle index above 15 gives zero for lanes with no predecessor.
+            v = u8x16_add(v, u8x16_swizzle(v, mask(const { shift(C) })));
+            v = u8x16_add(v, u8x16_swizzle(v, mask(const { shift(2 * C) })));
+            if 4 * C < 16 {
+                v = u8x16_add(v, u8x16_swizzle(v, mask(const { shift(4 * C) })));
+            }
+            if 8 * C < 16 {
+                v = u8x16_add(v, u8x16_swizzle(v, mask(const { shift(8 * C) })));
+            }
+            // The final C lanes hold the starting values for the next vector
+            // in precisely the component order that vector will need.
+            previous = u8x16_add(v, u8x16_swizzle(previous, mask(const { carry(C) })));
+            // SAFETY: the matching output chunk has 16 bytes.
+            unsafe { v128_store(output.as_mut_ptr().cast(), previous) };
+        }
+        // The caller guarantees a complete vector before the scalar tail.
+        for i in src.len() / 16 * 16..src.len() {
+            dst[i] = src[i].wrapping_add(dst[i - C]);
+        }
+    }
+
     /// In-place running byte sum over whole vectors; returns the first index
     /// the scalar loop must continue from (always at least 1).
     pub(super) fn prefix_sum_bytes(row: &mut [u8]) -> usize {
         let zero = u8x16_splat(0);
         let mut carry = u8x16_splat(0);
-        let mut chunks = row.chunks_exact_mut(16);
-        for chunk in &mut chunks {
+        for chunk in row.as_chunks_mut::<16>().0 {
             // SAFETY: `chunk` is exactly 16 bytes; unaligned v128 access is legal.
             let mut v = unsafe { v128_load(chunk.as_ptr().cast()) };
             // Log-step inclusive scan within the vector: lane i gains lane
@@ -645,8 +701,7 @@ mod simd128 {
         // Lane j continues from the previous vector's last lane of its component.
         let carry_lanes = lanes(&|j| 16 - stride + j % stride);
         let mut previous = u8x16_splat(0);
-        let mut chunks = row.chunks_exact_mut(16);
-        for chunk in &mut chunks {
+        for chunk in row.as_chunks_mut::<16>().0 {
             // SAFETY: `chunk` is exactly 16 bytes.
             let mut v = unsafe { v128_load(chunk.as_ptr().cast()) };
             for shift in &steps[..step_count] {
@@ -940,9 +995,6 @@ pub(crate) fn decode_unit_range(
     Ok(raster)
 }
 
-/// Undo TIFF predictor 2 for one row, in place, for byte-aligned sample widths.
-/// Each sample is added to the sample `channels` positions earlier, wrapping at
-/// the sample width, and samples are stored in the file's byte order.
 /// Undo horizontal differencing while moving `src` into `dst` (equal length),
 /// so the row is touched once. Differencing is per sample, in the sample's own
 /// width and byte order; the first pixel is stored as-is. Running sums are held
@@ -955,6 +1007,16 @@ fn undo_horizontal_predictor_into(
     bytes_per_sample: usize,
     little_endian: bool,
 ) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if bytes_per_sample == 1 && src.len() >= 64 {
+        match channels {
+            1 => return simd128::horizontal_u8::<1>(src, dst),
+            2 => return simd128::horizontal_u8::<2>(src, dst),
+            3 => return simd128::horizontal_u8::<3>(src, dst),
+            4 => return simd128::horizontal_u8::<4>(src, dst),
+            _ => {}
+        }
+    }
     fn run<const N: usize, const C: usize, T: Copy + Default>(
         src: &[u8],
         dst: &mut [u8],
