@@ -7,7 +7,7 @@
 ### The image is entirely black, white, or grey
 
 Almost always a normalization issue rather than a decoding one. Press
-`Ctrl`/`Cmd` + `H` to see where the values actually are, then set a
+`G` to see where the values actually are, then set a
 [normalization range](./rendering.md) that covers them, or switch to
 auto-normalization.
 

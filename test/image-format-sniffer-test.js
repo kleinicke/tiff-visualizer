@@ -120,8 +120,31 @@ async function main() {
 			};
 			const probe = await probeRemoteImage('https://example.test/raw');
 			assert.equal(probe.format.hint, 'tiff');
+			assert.equal(probe.fullResponse, undefined);
+			const download = await probeRemoteImage('https://example.test/raw', undefined, { keepFullResponse: true });
+			if (status === 200) {
+				assert.equal(download.fullResponse.bodyUsed, false);
+				assert.deepEqual(new Uint8Array(await download.fullResponse.arrayBuffer()), bytes(0x49, 0x49, 0x2a, 0x00));
+			} else {
+				assert.equal(download.fullResponse, undefined);
+				assert.equal(download.format.hint, 'tiff');
+			}
 			assert.equal(probe.supportsRanges, status === 206,
 				'a full response must trigger download even when Accept-Ranges advertises support');
+		}
+		const body = bytes(0x49, 0x49, 0x2a, 0x00);
+		for (const range of ['bytes 0-3/4', 'bytes 1-4/5', 'bytes 0-3/5', 'bytes 0-2/3', 'bytes 0-3/*', null]) {
+			global.fetch = async (_url, options) => {
+				assert.equal(options.headers.Range, 'bytes=0-16383');
+				return new Response(body, { status: 206, headers: range ? { 'Content-Range': range } : {} });
+			};
+			const probe = await probeRemoteImage('https://example.test/a.tif', undefined, { rangeBytes: 16384 });
+			assert.equal(probe.format.hint, 'tiff');
+			if (range === 'bytes 0-3/4') {
+				assert.deepEqual(probe.initialRange, { bytes: body, size: 4 });
+			} else {
+				assert.equal(probe.initialRange, undefined, 'cannot seed from ' + range);
+			}
 		}
 	} finally { global.fetch = originalFetch; }
 	console.log('Image header sniffing tests passed');

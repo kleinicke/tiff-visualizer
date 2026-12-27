@@ -24,7 +24,7 @@ an English summary; no marketing adjectives or unverifiable claims.
 
 Inspect scientific, HDR and standard images in editor tabs: exact pixel values, normalization, gamma and exposure. Decoding runs locally in Rust compiled to WebAssembly; image data is never uploaded.
 
-Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/NPZ, NIfTI-1/2, NRRD, MetaImage, MRC, Zarr and OME-Zarr folders, safetensors, PyTorch, MATLAB, raw data without a header, FITS, DICOM, NetCDF (classic and NetCDF-4), Zeiss CZI, Nikon ND2, Leica LIF, LOF and LAS X projects (XLEF), Becker & Hickl SDT, Radiance HDR, PFM, PPM/PGM/PBM/PAM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP and ICO. Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity are previewed too.
+Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/NPZ, NIfTI-1/2, NRRD, MetaImage, MRC, Zarr and OME-Zarr folders, safetensors, PyTorch, MATLAB, raw data without a header, FITS, DICOM, NetCDF (classic and NetCDF-4), HDF5, Zeiss CZI, Nikon ND2, Leica LIF, LOF and LAS X projects (XLEF), Becker & Hickl SDT, Radiance HDR, PFM, PPM/PGM/PBM/PAM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP and ICO. Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity are previewed too.
 
 ## Sample types
 

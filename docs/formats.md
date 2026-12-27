@@ -15,7 +15,7 @@
 | NRRD / MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.nrrd`, `.mha`, `.mrc`, `.mrcs`, `.ccp4`; see [volumes](#nrrd-metaimage-and-mrc) |
 | Raw data without a header (`.raw`, or any file) | Yes | Yes | Yes | Yes | Also float64 and integers up to 64 bit; you enter the size, see [raw data](#raw-data) |
 | Zarr / OME-Zarr (folders) | Yes | Yes | Yes | Yes | Versions 2 and 3, also float64 and integers up to 64 bit; opened with a command, see [Zarr folders](#zarr-folders) |
-| FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
+| FITS / DICOM / NetCDF / HDF5 | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, HDF5 datasets, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed and lossless frames, T/P/Z/C plane selection |
 | LIF / LOF / XLEF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, LAS X projects, Z/T/mosaic plane selection, planar channels |
@@ -33,7 +33,7 @@
 
 File extensions registered by the extension:
 `tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 safetensors ppm pgm pbm pnm pam hdr rgbe xyze tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
-jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif lof xlef xlcf xlif sdt ora
+jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf h5 hdf5 czi nd2 lif lof xlef xlcf xlif sdt ora
 kra krz psd pdd psdt psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
 `tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz xcf.gz` (up to 1 GiB unpacked) and
 `png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
@@ -688,7 +688,7 @@ exactly carry no second copy.
   a map (**More > North up for NetCDF maps** on the website), which shows rows and
   columns as they are stored; JetBrains keeps the
   choice until the IDE is closed.
-- **NetCDF-4 and HDF5** (`.nc`, `.nc4`) — NetCDF-4 files are HDF5 underneath and
+- **NetCDF-4 and HDF5** (`.nc`, `.nc4`, `.h5`, `.hdf5`) — NetCDF-4 files are HDF5 underneath and
   are read by a pure-Rust HDF5 reader with contiguous, compact and chunked
   storage and these filters: deflate, shuffle, Fletcher-32, LZF, SZIP,
   scale-offset, Zstandard, LZ4, bitshuffle, Blosc (all codecs except Snappy)

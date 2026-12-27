@@ -206,6 +206,16 @@ function editorFileSource(uri: string, size: number, tag: string): RangeSource {
 
 let selected: { uri: string; source: RangeSource; file?: File; header?: Uint8Array } | undefined;
 
+let remoteHeader: { uri: string; size: number; header: Uint8Array } | undefined;
+
+/** A validated range from the URL probe, consumed once for this selection. */
+export function takeRemoteHeader(uri: string) {
+	if (remoteHeader?.uri !== uri) { return; }
+	const result = remoteHeader;
+	remoteHeader = undefined;
+	return result;
+}
+
 export function selectFile(uri?: string, file?: File, size?: number, tag?: string, header?: Uint8Array) {
 	const pending = page.__tiffSelectedRead;
 	if (pending && (pending.uri !== uri || pending.tag !== tag)) {
@@ -218,12 +228,15 @@ export function selectFile(uri?: string, file?: File, size?: number, tag?: strin
 		delete page.__selectedSourceBytes;
 	}
 	selected = undefined;
+	remoteHeader = undefined;
 	if (uri?.startsWith('blob:') && file) {
 		selected = { uri, file, header, source: browserFileSource(file) };
 	} else if (tag && size && Number.isSafeInteger(size) && size > 0
 		&& new URLSearchParams(location.search).get('host') === 'jetbrains'
 		&& uri === new URL('../source', location.href).href) {
 		selected = { uri, header, source: editorFileSource(uri, size, tag) };
+	} else if (uri && /^https?:/.test(uri) && !tag && !file && header && size) {
+		remoteHeader = { uri, header, size };
 	}
 }
 

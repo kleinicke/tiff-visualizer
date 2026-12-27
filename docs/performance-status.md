@@ -13,6 +13,44 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## TIFF horizontal differencing, 27 December 2026
+
+The WebAssembly decoder now reverses Predictor 2 for 8-bit data in 16-byte
+vectors while writing the output. Each channel accumulates independently.
+Rows shorter than 64 bytes, more than four components, and larger sample
+widths keep the scalar loop. A trial with 16-bit SIMD barely changed the
+grayscale result and slowed some multichannel cases, so it was dropped.
+
+Run `npm run compile` and then
+`node scripts/benchmark-tiff-ranges.mjs /path/to/reference file.tif ...`.
+Use the core JS and WASM from `121c8227` as the reference. The script packs the
+compressed strips or tiles once and alternates the two builds in Node. Times
+include the raw WASM call and data transfer across its JS boundary. Each
+result must match the reference bytes. These measurements cover a single
+decoder, with no rendering or worker scheduling.
+
+| Input | First call per file, ms | Median of nine subsequent calls, ms |
+| --- | ---: | ---: |
+| 5120 × 5120 RGB Deflate | 78.2 → 62.2 | 51.7 → 43.5 |
+| 4032 × 3024 RGB Deflate, strips | 76.0 → 70.1 | 70.8 → 67.2 |
+| Same photo, Deflate, 128-pixel tiles | 78.0 → 79.7 | 78.5 → 74.2 |
+| Same photo, LZW, strips | 40.4 → 36.7 | 40.4 → 36.1 |
+| Same photo, LZW, 256-pixel tiles | 44.4 → 40.0 | 44.7 → 40.1 |
+| Same photo, Zstandard, strips | 65.4 → 59.8 | 56.8 → 52.9 |
+| 4032 × 3024 grayscale LZW | 22.5 → 23.4 | 21.5 → 19.3 |
+| 5120 × 5120 grayscale Deflate, 16-bit control | 91.4 → 89.6 | 92.1 → 90.5 |
+
+The same 5120-pixel RGB Deflate file took 5.98 → 4.34 ms for the first 40
+strips (`UNITS=40 ITER=18`, median of 17 warm runs). All 155 whole-image
+comparisons against the saved build matched for samples and metadata.
+
+The one-minute load average was about 6.5. The Chromium comparison of local
+Files with `scripts/benchmark-web.mjs` showed no clear change in time to the
+next frame after GPU completion. Warm medians over seven reloads were
+125 → 125 ms for the 5120-pixel RGB Deflate image and 94 → 94 ms for the
+Zstandard photo. The VS Code session reported timer fallbacks on every open.
+Treat these as diagnostic results only.
+
 ## Uploading the texture while the strips decode (2026-12-17, rejected)
 
 Where a 10240² f32 deflate TIFF's first paint goes in VS Code 1.151

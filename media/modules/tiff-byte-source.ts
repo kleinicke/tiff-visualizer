@@ -1,4 +1,6 @@
 "use strict";
+import { CACHE_BYTES, HEADER_BLOCK, MAX_HEADER_READ } from './tiff-read-limits.js';
+export { HEADER_BLOCK } from './tiff-read-limits.js';
 import { RequestScheduler } from './request-scheduler.js';
 import { readFileRange } from './ranged-source.js';
 
@@ -16,18 +18,13 @@ export interface TiffByteSource {
 	close(): Promise<void>;
 }
 
-/** Directory bytes are read, and kept, in blocks of this size. */
-export const HEADER_BLOCK = 16 * 1024;
-const CACHE_BYTES = 16 * 1024 * 1024;
-
 function aborted(signal?: AbortSignal): void {
 	if (signal?.aborted) { throw new DOMException('TIFF request cancelled', 'AbortError'); }
 }
 
 /** A source whose reads take time: it queues them and keeps the directory bytes, up to a limit. */
 export abstract class CachedByteSource implements TiffByteSource {
-	private readonly cache = new Map<string, { promise: Promise<ArrayBuffer>, size: number, pending: boolean }>();
-	private bytes = 0;
+	private readonly cache = new Map<number, { promise: Promise<ArrayBuffer>, pending: boolean }>();
 	protected size: number | null = null;
 	private readonly scheduler: RequestScheduler;
 	constructor(concurrency: number, protected loadSignal?: AbortSignal) { this.scheduler = new RequestScheduler(concurrency); }
@@ -36,7 +33,7 @@ export abstract class CachedByteSource implements TiffByteSource {
 		if (this.loadSignal?.aborted) {
 			// Reads of the cancelled load are about to fail.
 			for (const [key, entry] of this.cache) {
-				if (entry.pending) { this.cache.delete(key); this.bytes -= entry.size; }
+				if (entry.pending) { this.cache.delete(key); }
 			}
 		}
 		this.loadSignal = signal;
@@ -54,42 +51,53 @@ export abstract class CachedByteSource implements TiffByteSource {
 		}, signal, priority);
 	}
 
-	private keep(key: string, promise: Promise<ArrayBuffer>, size: number): void {
-		const entry = { promise, size, pending: true };
-		promise.then(() => { entry.pending = false; }, (): void => undefined);
-		this.cache.set(key, entry); this.bytes += size;
-		while (this.bytes > CACHE_BYTES && this.cache.size > 1) {
-			const oldest = this.cache.keys().next().value!;
-			this.bytes -= this.cache.get(oldest)!.size; this.cache.delete(oldest);
+	private keep(start: number, promise: Promise<ArrayBuffer>): void {
+		const entry = { promise, pending: true };
+		promise.then(() => { entry.pending = false; }, () => {
+			if (this.cache.get(start) === entry) { this.cache.delete(start); }
+		});
+		this.cache.set(start, entry);
+		if (this.cache.size > CACHE_BYTES / HEADER_BLOCK) {
+			this.cache.delete(this.cache.keys().next().value!);
 		}
 	}
 
-	private cached(offset: number, length: number, signal?: AbortSignal): Promise<ArrayBuffer> {
-		aborted(signal);
-		const key = `${offset}:${length}`;
-		const existing = this.cache.get(key);
-		if (existing) {
-			this.cache.delete(key); this.cache.set(key, existing);
-			return existing.promise.then(data => { aborted(signal); return data; });
+	/** Publish each block before yielding so overlapping readers share the
+	 * same transfer. A pan may be cancelled independently of the image load. */
+	private blocks(start: number, end: number): Promise<ArrayBuffer>[] {
+		const parts: Promise<ArrayBuffer>[] = [];
+		while (start < end) {
+			const existing = this.cache.get(start);
+			if (existing) {
+				this.cache.delete(start);
+				this.cache.set(start, existing);
+				parts.push(existing.promise);
+				start += HEADER_BLOCK;
+				continue;
+			}
+			let length = HEADER_BLOCK;
+			while (length < MAX_HEADER_READ && start + length < end
+				&& !this.cache.has(start + length)) {
+				length += HEADER_BLOCK;
+			}
+			const read = this.request(start, length, this.loadSignal, 1);
+			for (let i = 0; i < length; i += HEADER_BLOCK) {
+				const part = length === HEADER_BLOCK ? read : read.then(data => data.slice(i, i + HEADER_BLOCK));
+				this.keep(start + i, part);
+				parts.push(part);
+			}
+			start += length;
 		}
-		// Shared header/index reads belong to the image load, not a single viewport.
-		// A cancelled pan must not poison an index request needed by the next pan.
-		const promise = this.request(offset, length, this.loadSignal, 1).catch(error => {
-			if (this.cache.get(key)?.promise === promise) { this.cache.delete(key); this.bytes -= length; }
-			throw error;
-		});
-		this.keep(key, promise, length);
-		return promise.then(data => { aborted(signal); return data; });
+		return parts;
 	}
 
 	/** Put the block at `start`, a multiple of `HEADER_BLOCK`, into the cache. */
 	seed(start: number, data: ArrayBuffer): void {
-		const key = `${start}:${HEADER_BLOCK}`;
-		if (!this.cache.has(key)) { this.keep(key, Promise.resolve(data), HEADER_BLOCK); }
+		if (!this.cache.has(start)) { this.keep(start, Promise.resolve(data)); }
 	}
 
 	async header(offset: number, length: number, signal?: AbortSignal): Promise<ArrayBuffer> {
-		if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0 || length > CACHE_BYTES) { throw new Error('TIFF metadata range is too large or invalid'); }
+		if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0 || !Number.isSafeInteger(offset + length) || length > CACHE_BYTES) { throw new Error('TIFF metadata range is too large or invalid'); }
 		if (this.size !== null) { length = Math.min(length, Math.max(0, this.size - offset)); }
 		aborted(signal);
 		if (!length) { return new ArrayBuffer(0); }
@@ -97,11 +105,12 @@ export abstract class CachedByteSource implements TiffByteSource {
 		// A strip or tile index is normally just 4 or 8 bytes. Slice only
 		// those bytes, preserving the cached block for other requests.
 		if (offset + length <= start + HEADER_BLOCK) {
-			const block = await this.cached(start, HEADER_BLOCK, signal);
+			const block = await this.blocks(start, offset + length)[0];
+			aborted(signal);
 			return block.slice(offset - start, offset - start + length);
 		}
-		const chunks = await Promise.all(Array.from({ length: Math.ceil((offset + length - start) / HEADER_BLOCK) }, (_, i) =>
-			this.cached(start + i * HEADER_BLOCK, HEADER_BLOCK, signal)));
+		const chunks = await Promise.all(this.blocks(start, offset + length));
+		aborted(signal);
 		const available = chunks.reduce((sum, data) => sum + data.byteLength, 0) - (offset - start);
 		const joined = new Uint8Array(Math.max(0, Math.min(available, length)));
 		let at = 0;
@@ -116,11 +125,25 @@ export abstract class CachedByteSource implements TiffByteSource {
 	}
 
 	async fetch(slices: Slice[], signal?: AbortSignal): Promise<ArrayBuffer[]> {
-		// Pixel ranges remain exact and cancellable. Decoded viewport tiles are
-		// already cached by the scene and picker; don't retain another pixel copy.
-		return Promise.all(slices.map(slice => this.request(slice.offset, slice.length, signal || this.loadSignal)));
+		// Small images and thumbnails often fit in the already-read directory
+		// block. Return an independent slice, never retain extra pixel data.
+		const active = signal || this.loadSignal;
+		return Promise.all(slices.map(async ({ offset, length }) => {
+			const start = Math.floor(offset / HEADER_BLOCK) * HEADER_BLOCK;
+			const skip = offset - start;
+			if (Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(length)
+				&& length > 0 && skip + length <= HEADER_BLOCK) {
+				const entry = this.cache.get(start);
+				if (entry && !entry.pending) {
+					const block = await entry.promise;
+					aborted(active);
+					if (skip + length <= block.byteLength) { return block.slice(skip, skip + length); }
+				}
+			}
+			return this.request(offset, length, active);
+		}));
 	}
-	async close(): Promise<void> { this.cache.clear(); this.bytes = 0; }
+	async close(): Promise<void> { this.cache.clear(); }
 }
 
 /** A local file whose host answers byte ranges. */

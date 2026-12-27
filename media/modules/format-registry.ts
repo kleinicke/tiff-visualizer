@@ -96,6 +96,8 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'fits', label: 'FITS', extensions: ['fits', 'fit', 'fts', 'fz', 'ftz'] },
 	{ kind: 'dicom', label: 'DICOM', extensions: ['dcm', 'dicom'] },
 	{ kind: 'netcdf', label: 'NetCDF', extensions: ['nc', 'nc4', 'cdf'] },
+	// The container NetCDF-4 is built on, without its conventions.
+	{ kind: 'netcdf', label: 'HDF5', extensions: ['h5', 'hdf5'] },
 	{ kind: 'czi', label: 'Zeiss CZI', extensions: ['czi'] },
 	{ kind: 'nd2', label: 'Nikon ND2', extensions: ['nd2'] },
 	{ kind: 'lif', label: 'Leica LIF', extensions: ['lif', 'lof', 'xlef', 'xlcf', 'xlif'] },

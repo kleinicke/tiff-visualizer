@@ -111,7 +111,7 @@ select, `R` rect, `E` ellipse, `P` polygon, `F` freehand, `L` line, `N` points,
 If you open a 32-bit float TIFF or an EXR and see a black or white rectangle,
 nothing is wrong — the data simply does not live in 0–1. Do this:
 
-1. Press `Ctrl`/`Cmd` + `H` to show the histogram and see where the values are.
+1. Press `G` to show the histogram and see where the values are.
 2. Click the normalization entry in the status bar and enter a range that covers
    them, or use auto-normalization to fit the actual min/max.
 3. If the image is linear-light (rendered output, HDR capture), set gamma to

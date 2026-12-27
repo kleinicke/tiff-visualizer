@@ -23,7 +23,7 @@ requests, reduced for larger blocks; the strip workers decompress them.
 Retained original sample planes support both redraws and the color picker.
 Supported scalar tiles use the existing GPU renderer and are copied into the
 persistent overview or retained 2D detail canvases. Colormaps use the CPU path.
-Local TIFF loading and its 130 MP preview threshold are unchanged.
+Local and remote range readers share the directory cache. The local preview threshold remains 130 MP.
 
 An image whose smallest level is still too large to read at once gets its
 automatic display range from about nine blocks spread over it. They are requested
@@ -63,6 +63,43 @@ was about 13 before and 9 after, above the performance-method threshold. Network
 and cache state also vary. The unrelated browser viewer was not timed in this
 same experiment. `[Perf]` for remote files reports initial setup; `[Refine]`
 reports tile completion, so setup alone must not be presented as image load time.
+
+## Website URL opens, December 2026
+
+For a TIFF suffix the website requests the first 16 KiB while identifying the
+file. It gives the decoder that block once, only when Content-Range and the body
+length confirm the requested interval and the file size. Hidden or inconsistent
+range metadata forces a fresh read. When the server returns the whole image
+with HTTP 200, the website and VS Code URL command keep that response for the
+download. The VS Code command keeps cancellation connected to the original
+request. Standalone format checks still read only a bounded prefix.
+
+Both local and remote TIFF readers group adjacent missing directory blocks
+into reads of up to 256 KiB. They still cache 16 KiB blocks independently.
+A contiguous 1 MiB plus 57 byte description took five requests, down from 65.
+A pixel range within a completed block gets an independent copy. Opening the
+40,000 × 40,000 COG over loopback transferred 68,296 bytes in two requests
+through the initial view. Zooming and panning can request more data.
+
+The following Chromium comparison alternated baseline `d8cb03fb` and the
+updated website on the same fixtures. Playwright delayed each image response
+by 40 ms. Service workers were blocked. Times run from navigation through two
+animation frames after the viewer marked the image ready. The first navigation
+used a fresh browser context for each build and sample. Warm times are medians
+of seven more navigations. Every pair had matching canvas hashes.
+
+| Sample | Requests before → after | First open (ms) | Warm (ms) |
+| --- | --- | --- | --- |
+| `deflate_pred3_f32.tif` | 3 → 1 | 754 → 653 | 597 → 527 |
+| `ccitt_tiled_g4.tif` | 3 → 1 | 721 → 634 | 614 → 551 |
+| `house.tif` (uncompressed) | 4 → 3 | 385 → 334 | 259 → 226 |
+| `gray8_gama1.png` (HTTP 200) | 2 → 1 | 660 → 604 | 554 → 512 |
+| `multipage_description_only.tif` (HTTP 200) | 2 → 1 | 682 → 673 | 564 → 524 |
+
+The machine was busy (one-minute load average 13.73). Treat timings as
+diagnostic. The repeatable benefit is fewer serial requests. Actual savings
+depend on latency and the bytes already in the directory block. These results
+do not establish a codec speedup or predict local IDE loading times.
 
 ## Correctness checks
 
@@ -112,5 +149,4 @@ available for picking. Band and display changes redraw from cached samples;
 cache misses can still require reads. Invalid vendor ExtraSamples values keep
 the legacy interpretation instead of falsely declaring a scientific band stack.
 
-Local TIFF loading, generated intermediate resolutions, and the 130 MP preview
-threshold are unchanged. Local detail uses the previous region-rendering path.
+Local detail still uses the region-rendering path and generated intermediate resolutions.

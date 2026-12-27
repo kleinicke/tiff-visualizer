@@ -1171,10 +1171,12 @@ export function registerImagePreviewCommands(
 			// and native-browser behaviour.
 			let detected: Awaited<ReturnType<typeof probeRemoteImage>>['format'] = null;
 			let supportsRanges: boolean | undefined;
+			let fullResponse: Response | undefined;
 			const probeController = new AbortController();
 			const probeTimeout = setTimeout(() => probeController.abort(), 5_000);
 			try {
-				const probe = await probeRemoteImage(parsed.toString(), probeController.signal);
+				const probe = await probeRemoteImage(parsed.toString(), probeController.signal, { keepFullResponse: true });
+				fullResponse = probe.fullResponse;
 				detected = probe.format;
 				supportsRanges = probe.supportsRanges;
 			} catch (error) {
@@ -1198,9 +1200,12 @@ export function registerImagePreviewCommands(
 				title: `Downloading ${name}`,
 				cancellable: true,
 			}, async (progress, token) => {
-				const controller = new AbortController();
+				// A 200 response already carries the complete download. Keep its abort
+				// signal connected to Stop, even after the header timeout is cleared.
+				const controller = fullResponse ? probeController : new AbortController();
 				token.onCancellationRequested(() => controller.abort());
-				const response = await fetch(parsed.toString(), { signal: controller.signal, redirect: 'follow' });
+				if (token.isCancellationRequested) { controller.abort(); }
+				const response = fullResponse ?? await fetch(parsed.toString(), { signal: controller.signal, redirect: 'follow' });
 				if (!response.ok) {
 					throw new Error(`the server answered ${response.status} ${response.statusText}`);
 				}

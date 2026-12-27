@@ -1,0 +1,25 @@
+{
+  "npm": [
+    "ag-psd",
+    "base64-js",
+    "clsx",
+    "esm-env",
+    "fflate",
+    "fzstd",
+    "geotiff",
+    "hyparquet",
+    "pako",
+    "path-browserify",
+    "svelte",
+    "tapirscan",
+    "upng-js"
+  ],
+  "npmFolders": ["."],
+  "manifests": [
+    { "manifest": "wasm/tiff-decoder/Cargo.toml", "features": ["heavy-codecs"] },
+    { "manifest": "wasm/jxl-decoder/Cargo.toml" },
+    { "manifest": "wasm/transcripts-decoder/Cargo.toml" }
+  ],
+  "own": ["jxl-wasm", "scientific-image-decoders", "tiff-wasm", "transcripts-wasm"],
+  "modified": {"hayro-jpeg2000": "crates/hayro-jpeg2000/VENDORING.md", "jpegxr-wasm": "crates/jpegxr/VENDORING.md"}
+}
