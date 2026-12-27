@@ -7742,6 +7742,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				type: 'registerDicomFrames',
 				frames: Number(dicomProcessor.metadata.frames),
 				frameLabels: Array.isArray(dicomProcessor.metadata.frameLabels) ? dicomProcessor.metadata.frameLabels : undefined,
+				frameLayout: dicomProcessor.metadata.frameLayout,
 			});
 		}
 	}

@@ -31,6 +31,7 @@
 //!
 //! Held equal to the frozen goldens by `test/rust-scientific-conformance-test.js`.
 
+use super::dicom_frames::{frame_layout, FrameSequences};
 use super::dicom_items::{items, ItemFields, Nested};
 use super::json_value::{push_opt, to_json_string, JsonValue};
 use super::scientific_common::{ascii, get_slice, js_number, scaled_domain, ScientificParsed};
@@ -108,12 +109,15 @@ const FRAME_GROUPS: u32 = 0x5200_9230;
 const MODALITY_LUT: u32 = 0x0028_3000;
 const ULTRASOUND_REGIONS: u32 = 0x0018_6011;
 
+const SEGMENTS: u32 = 0x0062_0002;
+
 /// The sequences whose items say something about the pixels.
-const SEQUENCES_READ: [u32; 4] = [
+const SEQUENCES_READ: [u32; 5] = [
     SHARED_GROUPS,
     FRAME_GROUPS,
     MODALITY_LUT,
     ULTRASOUND_REGIONS,
+    SEGMENTS,
 ];
 
 pub(super) struct RawElement {
@@ -1035,6 +1039,19 @@ fn dicom_image_info(
             "frameLabels".to_string(),
             JsonValue::Arr(frame_labels.into_iter().map(JsonValue::Str).collect()),
         ));
+    }
+    // The viewer builds its slices from the first frame and keeps them, so
+    // stepping through thousands of frames does not read the groups again.
+    let frame_groups = context.sequences.get(&FRAME_GROUPS);
+    if let (0, Some(&frame_groups)) = (frame_index, frame_groups) {
+        let sequences = FrameSequences {
+            shared: context.sequences.get(&SHARED_GROUPS).copied(),
+            frames: frame_groups,
+            segments: context.sequences.get(&SEGMENTS).copied(),
+        };
+        if let Some(layout) = frame_layout(data, &sequences, encoding.little, frames as usize) {
+            fields.push(("frameLayout".to_string(), layout));
+        }
     }
     fields.push(("rescaleSlope".to_string(), JsonValue::Num(slope)));
     fields.push(("rescaleIntercept".to_string(), JsonValue::Num(intercept)));
@@ -3702,6 +3719,92 @@ mod tests {
         assert!(!spacing(&[region(0.05, 1, 2), region(0.04, 1, 2)]));
         assert!(!spacing(&[region(0.05, 3, 4)]));
         assert!(!spacing(&[region(0.05, 1, 1)]));
+    }
+
+    /// The frame layout of a file whose frames hold `content`, as JSON.
+    fn layout(content: &[Vec<u8>], extra: &[Vec<u8>]) -> Option<String> {
+        let frames: Vec<u8> = content.iter().flat_map(|c| item_of(c)).collect();
+        let count = format!("{:<4}", content.len());
+        let mut extra = extra.to_vec();
+        extra.push(el(0x0028_0008, "IS", count.as_bytes()));
+        extra.push(el(FRAME_GROUPS, "SQ", &frames));
+        let pixels = el(PIXEL_DATA, "OW", &vec![0; 8 * content.len()]);
+        let json = decode_dicom_impl(&grey_file(EXPLICIT, 2, &extra, &pixels), 0)
+            .unwrap()
+            .image
+            .metadata_json;
+        let start = json.find(r#""frameLayout":"#)? + 14;
+        let end = start + json[start..].find('}')? + 1;
+        Some(json[start..end].to_string())
+    }
+
+    fn position(z: f64) -> Vec<u8> {
+        let text = format!("{:<14}", format!("0\\0\\{z}"));
+        let position = el(0x0020_0032, "DS", text.as_bytes());
+        let axial = el(0x0020_0037, "DS", b"1\\0\\0\\0\\1\\0 ");
+        [
+            el(0x0020_9113, "SQ", &item_of(&position)),
+            el(0x0020_9116, "SQ", &item_of(&axial)),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn frames_are_ordered_by_position() {
+        let at = |positions: &[f64]| {
+            let content: Vec<_> = positions.iter().map(|&z| position(z)).collect();
+            layout(&content, &[])
+        };
+        assert_eq!(at(&[0.0, 2.0, 4.0, 6.0]), None);
+        assert_eq!(
+            at(&[6.0, 0.0, 4.0, 2.0]).unwrap(),
+            r#"{"groups":[""],"frames":[[0,3,0],[0,0,0],[0,2,0],[0,1,0]]}"#
+        );
+        // Without positions the stored order stays.
+        assert_eq!(layout(&[vec![], vec![], vec![]], &[]), None);
+    }
+
+    #[test]
+    fn repeated_slices_get_an_axis_of_what_differs() {
+        let weighted = |z: f64, b: f64| {
+            let value = el(0x0018_9087, "FD", &b.to_le_bytes());
+            let diffusion = el(0x0018_9117, "SQ", &item_of(&value));
+            [diffusion, position(z)].concat()
+        };
+        let content = [
+            weighted(0.0, 1000.0),
+            weighted(0.0, 0.0),
+            weighted(3.0, 1000.0),
+            weighted(3.0, 0.0),
+        ];
+        assert_eq!(
+            layout(&content, &[]).unwrap(),
+            r#"{"groups":[""],"frames":[[0,0,1],[0,0,0],[0,1,1],[0,1,0]],"repeat":"b-value","repeatValues":["0","1000"]}"#
+        );
+        let same = [position(0.0), position(0.0), position(3.0)];
+        assert_eq!(
+            layout(&same, &[]).unwrap(),
+            r#"{"groups":[""],"frames":[[0,0,0],[0,0,1],[0,1,0]],"repeat":"Repetition"}"#
+        );
+    }
+
+    #[test]
+    fn segments_are_groups_with_their_names() {
+        let segment = |number: u16, z: f64| {
+            let reference = el(0x0062_000b, "US", &number.to_le_bytes());
+            let identification = el(0x0062_000a, "SQ", &item_of(&reference));
+            [position(z), identification].concat()
+        };
+        let described = |number: u16, name: &str| {
+            let number = el(0x0062_0004, "US", &number.to_le_bytes());
+            item_of(&[number, el(0x0062_0005, "LO", name.as_bytes())].concat())
+        };
+        let names = [described(1, "Liver "), described(2, "Tumor ")].concat();
+        let content = [segment(2, 3.0), segment(1, 0.0), segment(1, 3.0)];
+        assert_eq!(
+            layout(&content, &[el(SEGMENTS, "SQ", &names)]).unwrap(),
+            r#"{"groups":["1: Liver","2: Tumor"],"frames":[[1,0,0],[0,0,0],[0,1,0]]}"#
+        );
     }
 
     #[test]
