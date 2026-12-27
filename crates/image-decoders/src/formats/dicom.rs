@@ -33,6 +33,7 @@
 
 use super::dicom_frames::{frame_layout, segment_names, FrameSequences};
 use super::dicom_items::{items, ItemFields, Nested};
+use super::dicom_mosaic;
 use super::dicom_uptake::{uptake, RADIOPHARMACEUTICALS};
 use super::json_value::{push_opt, to_json_string, JsonValue};
 use super::scientific_common::{ascii, get_slice, js_number, scaled_domain, ScientificParsed};
@@ -609,6 +610,8 @@ pub(super) struct DicomImageInfo {
     pub(super) photometric: String,
     /// The frame shown: the requested one, or the last.
     pub(super) frame: u32,
+    /// The slice of a Siemens mosaic shown in place of the whole image.
+    mosaic_tile: Option<dicom_mosaic::Tile>,
     slope: f64,
     intercept: f64,
     /// Modality LUT, which takes the place of slope and intercept.
@@ -1050,6 +1053,25 @@ pub(super) fn dicom_image_info(
             JsonValue::Arr(frame_labels.into_iter().map(JsonValue::Str).collect()),
         ));
     }
+    let raw = |tag: u32| {
+        let el = get(tag)?;
+        data.get(el.offset..el.offset.checked_add(el.length as usize)?)
+    };
+    let mosaic = (frames == 1)
+        .then(|| {
+            dicom_mosaic::grid(
+                &text(0x0008_0008, ""),
+                Some(uint16(0x0019_100a, 0)),
+                raw(0x0029_1010),
+                (columns, rows),
+            )
+        })
+        .flatten();
+    let mosaic_tile =
+        mosaic.and_then(|grid| dicom_mosaic::tile(grid, frame_index, (columns, rows)));
+    if let (0, Some((slices, _))) = (frame_index, mosaic) {
+        fields.push(("frameLayout".to_string(), dicom_mosaic::layout(slices)));
+    }
     // The viewer builds its slices from the first frame and keeps them, so
     // stepping through thousands of frames does not read the groups again.
     let frame_groups = context.sequences.get(&FRAME_GROUPS);
@@ -1162,6 +1184,7 @@ pub(super) fn dicom_image_info(
         signed,
         frames,
         frame,
+        mosaic_tile,
         photometric,
         slope,
         intercept,
@@ -2902,6 +2925,17 @@ pub(super) fn decode_frame(
             (output, photometric)
         };
 
+    let (mut output, mut shown) = (output, shown);
+    if let Some(tile) = info.mosaic_tile {
+        let (columns, samples) = (info.columns as usize, info.samples as usize);
+        output = tile.cut(&output, columns, samples);
+        if !exact.is_empty() {
+            exact = tile.cut(&exact, columns, samples);
+        }
+        (info.columns, info.rows) = (tile.columns as u32, tile.rows as u32);
+        shown = tile.frame;
+    }
+
     // MONOCHROME1 (lowest value is white) is a display convention. The samples
     // stay as stored, so the picker, statistics and Hounsfield readouts match
     // the file; the viewer inverts only what it paints.
@@ -3206,6 +3240,7 @@ mod tests {
             frames: 1,
             photometric: String::new(),
             frame: 0,
+            mosaic_tile: None,
             slope: 1.5,
             intercept: -3.25,
             modality_lut: None,

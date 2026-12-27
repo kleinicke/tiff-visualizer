@@ -27,6 +27,7 @@
 - Open the numeric variables of MATLAB `.mat` files, versions 5 to 7.
 - Open the tensors of safetensors and PyTorch (`.pt`, `.pth`) files, without executing anything in them.
 - Show all channels of a NumPy tensor together: argmax, largest, mean, norm, side by side, and optical flow as colors, magnitude or angle.
+- Look at the slices of a Siemens mosaic one by one: choose **Single slices** under **Series**, for a file or a folder.
 - Show standardised uptake values (SUV) beside the stored values of PET images in DICOM files.
 - Plot an ROI along the slices, frames or time points of a file, such as the time course of a region, and export it as CSV.
 - Show the first slice of large compressed NIfTI, NRRD and MRC volumes several times sooner, and unpack the rest while you look at it.

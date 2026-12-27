@@ -11,6 +11,7 @@ pub(crate) mod dicom_dictionary;
 pub(crate) mod dicom_frames;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_items;
+mod dicom_mosaic;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_ranged;
 #[cfg(feature = "dicom")]

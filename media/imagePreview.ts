@@ -7679,10 +7679,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	function registerDicomDataset() {
-		if (!datasetManifest && Number(dicomProcessor.metadata.frames || 1) > 1) {
+		// The slices of a mosaic are offered as frames, though the file stores one.
+		const frames = dicomProcessor.metadata.frameLayout?.frames?.length || Number(dicomProcessor.metadata.frames || 1);
+		if (!datasetManifest && frames > 1) {
 			vscode.postMessage({
 				type: 'registerDicomFrames',
-				frames: Number(dicomProcessor.metadata.frames),
+				frames,
 				frameLabels: Array.isArray(dicomProcessor.metadata.frameLabels) ? dicomProcessor.metadata.frameLabels : undefined,
 				frameLayout: dicomProcessor.metadata.frameLayout,
 			});

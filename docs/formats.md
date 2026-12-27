@@ -446,7 +446,7 @@ and logical variable, including those inside structures and cell arrays, such as
 after the first two gets a slider, numbered as in MATLAB (**Axis 3** is the third
 dimension). Complex variables are listed twice, as real and imaginary part. Sparse
 matrices, text and objects are named in the Metadata panel but not shown. Version 7.3
-files are HDF5 and open with the [HDF5 reader](#fits-dicom-netcdf-czi-nd2-lif-and-sdt);
+files are HDF5, where MATLAB exchanges rows and columns, and open that way with the [HDF5 reader](#fits-dicom-netcdf-czi-nd2-lif-and-sdt);
 files from before MATLAB 5 (1996) are not supported.
 
 VS Code leaves `.mat` to other tools, such as Unity's materials: open these files through
@@ -489,7 +489,8 @@ exactly carry no second copy.
   position, such as fMRI volumes, diffusion weightings or cardiac phases, get
   a control of their own. Enhanced multi-frame files are ordered the same way
   by what they say about each frame, and the segments of a segmentation are
-  listed by name. Every compression the viewer decodes works in
+  listed by name. A Siemens mosaic, which holds all slices of a volume in one
+  image, opens as stored; **Series** also offers its single slices. Every compression the viewer decodes works in
   folders too. The website offers the same as **More → Open DICOM folder…**
   or drop the folder on the page.
   Values are the physical ones: Rescale Slope and Intercept, per frame in
