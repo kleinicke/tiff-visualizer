@@ -678,6 +678,11 @@ with a Display P3, Adobe RGB, camera, scanner or grey profile the viewer reads
 the stored values itself and uses the profile only for display. CMYK JPEGs and
 profiles built from lookup tables still show the browser's converted values.
 
+JPEG and opaque PNG files above 268 megapixels, more than a browser canvas can
+hold, open reduced and load detail where you zoom in. The readout and
+measurements read the full-size pixels, after the browser's colour conversion.
+The automatic display range comes from the reduced picture.
+
 ### How the decoder is packaged
 
 Most of what the viewer decodes lives in one WebAssembly module that every
