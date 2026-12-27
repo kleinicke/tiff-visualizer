@@ -1,0 +1,21 @@
+# Reference readers for scripts/differential. Exact versions: a new release may
+# read a file differently, and that must show up as a deliberate change.
+numpy==2.5.5
+tifffile==2026.12.12
+imagecodecs==2026.11.11
+pydicom==3.0.2
+pylibjpeg==2.1.0
+pylibjpeg-libjpeg==2.5.0
+pylibjpeg-openjpeg==2.6.0
+astropy==8.0.3
+nibabel==5.5.0
+netCDF4==1.7.6
+h5py==3.16.0
+OpenEXR==3.5.5
+netpbmfile==2026.10.15
+pillow==13.0.0
+czifile==2026.12.12
+nd2==0.12.1
+readlif==0.6.6
+sdtfile==2026.12.4
+psd-tools==1.29.0

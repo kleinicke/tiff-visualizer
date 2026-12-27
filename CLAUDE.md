@@ -101,6 +101,7 @@ npm run test:jetbrains:truncated # format-matrix files cut short and damaged hea
 npm run test:vscode-web:formats # the same matrix in VS Code for the Web (headless Chromium)
 npm run test:python:formats # the same matrix through the Python session API (after build:python-viewer)
 npm run test:python:truncated # format-matrix files cut short and damaged headers, through the same API
+npm run test:reference-readers # every decoder against Python readers (see TESTING.md)
 npm run test:web            # standalone build plus browser regressions
 npm run web:dev             # local standalone viewer
 ```
