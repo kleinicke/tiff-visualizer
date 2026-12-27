@@ -801,7 +801,7 @@
     "test:decoded-buffer-reuse": "node test/decoded-buffer-reuse-test.js",
     "test:formats": "node test/format-decode-test.js && node test/jpeg2000-variants-test.mjs",
     "test:layered-formats": "node test/layered-preview-test.js",
-    "test:layered-variants": "node test/layered-variants-test.js",
+    "test:layered-variants": "node test/layered-variants-test.js && node test/krita-document-test.js",
     "test:psd-adjustments": "node test/psd-adjustments-test.js",
     "test:blend-modes": "node test/blend-modes-test.js",
     "test:tiff-sample-formats": "node test/tiff-sample-format-test.js",
