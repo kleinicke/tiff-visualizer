@@ -6,7 +6,11 @@ const NAMES: Record<string, string> = {
 	UPCE: 'UPC-E',
 	Code128: 'Code 128',
 	Code39: 'Code 39',
+	Code93: 'Code 93',
+	DataBarExpanded: 'DataBar Expanded',
+	DataBarLimited: 'DataBar Limited',
 	QRCode: 'QR Code',
+	MicroQRCode: 'Micro QR Code',
 	DataMatrix: 'Data Matrix',
 };
 

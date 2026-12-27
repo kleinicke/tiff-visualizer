@@ -28,6 +28,8 @@
     "ftz",
     "fz",
     "geotiff",
+    "h5",
+    "hdf5",
     "hdp",
     "hdr",
     "heic",

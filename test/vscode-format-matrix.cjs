@@ -27,6 +27,8 @@ const DISGUISED = [
 	['test-samples/png_u16_gray.png', 'scan.tif'],
 	['test-samples/scientific/synthetic-ct.dcm', '1.2.840.113619.2.55'],
 	['test-samples/scientific/synthetic-gradient.fits', 'frame.dat'],
+	['test-samples/scientific/synthetic-temperature-nc4.nc', 'temperature.h5'],
+	['test-samples/scientific/synthetic-temperature-nc4.nc', 'temperature.dat'],
 	['test-samples/house.tif', 'house.tif.gz'],
 	['test-samples/exr_zip_rgba_half_id.exr', 'render.exr.gz'],
 	['test-samples/npy_f32_gray.npy', 'depth.npy.gz'],
@@ -50,11 +52,32 @@ exports.run = async () => {
 		else { fs.copyFileSync(path.join(root, file), location); }
 		cases.push({ file, label: `${file} named ${name}`, location });
 	}
-	for (const { file, label, location } of cases) {
+	// A single-use URL that ignores Range. The first 200 response is the
+	// only chance to download the image, and its name has no extension.
+	const singleUse = 'test-samples/house.tif';
+	if (files.includes(singleUse)) {
+		cases.push({ file: singleUse, label: singleUse + ' from single-use URL', location: 'download.tif', fromUrl: true });
+	}
+	for (const { file, label, location, fromUrl } of cases) {
 		const started = Date.now();
-		const uri = vscode.Uri.file(location);
+		const uri = fromUrl ? undefined : vscode.Uri.file(location);
 		try {
-			await vscode.commands.executeCommand('vscode.openWith', uri, 'tiffVisualizer.previewEditor', { preview: false });
+			if (fromUrl) {
+				let requests = 0;
+				const server = require('node:http').createServer((_request, response) => {
+					if (++requests > 1) { response.writeHead(410).end(); return; }
+					response.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end(fs.readFileSync(path.join(root, file)));
+				});
+				try {
+					server.listen(0, '127.0.0.1');
+					await require('node:events').once(server, 'listening');
+					const url = 'http://127.0.0.1:' + server.address().port + '/download';
+					await vscode.commands.executeCommand('tiffVisualizer.openImageFromUrl', url);
+					assert.equal(requests, 1, 'a whole-file response must be consumed once');
+				} finally { server.close(); }
+			} else {
+				await vscode.commands.executeCommand('vscode.openWith', uri, 'tiffVisualizer.previewEditor', { preview: false });
+			}
 			// The preview registers asynchronously, and the viewer answers once
 			// decoding has finished; retry while it is still starting.
 			let inspect;

@@ -49,6 +49,59 @@ async function main() {
    assert.deepEqual(Buffer.from(await slices.header(offset,length)),expected);
   }
   assert.equal(requests,3,'read each header block once');
+  // The initial directory request also contains the thumbnail. Hand out
+  // separate storage because the page decoder may patch or transfer it.
+  const [thumbnail]=await slices.fetch([{offset:100,length:1024}]);
+  assert.deepEqual(Buffer.from(thumbnail),source.subarray(100,1124));
+  new Uint8Array(thumbnail).fill(0);
+  assert.deepEqual(Buffer.from(await slices.header(100,1024)),source.subarray(100,1124));
+  assert.equal(requests,3);
+  await assert.rejects(slices.fetch([{offset:100,length:1}],AbortSignal.abort()),{name:'AbortError'});
+  await assert.rejects(slices.header(Number.MAX_SAFE_INTEGER,8),/invalid/);
+
+  source=Buffer.alloc(1024*1024+57);
+  for(let i=0;i<source.length;i++)source[i]=i%251;
+  const grouped=new TiffRangeSource('https://test.invalid/description');
+  requests=served=0;
+  const pan=new AbortController();
+  const first=grouped.header(3,source.length-3,pan.signal);
+  const overlap=grouped.header(16380,200000);
+  pan.abort();
+  await assert.rejects(first,{name:'AbortError'});
+  assert.deepEqual(Buffer.from(await overlap),source.subarray(16380,216380));
+  assert.deepEqual(Buffer.from(await grouped.header(0,source.length)),source);
+  assert.equal(requests,5,'four 256 KiB requests and a final partial block');
+  assert.equal(served,source.length,'no overlapping requests');
+  // Local File reads share the same batching. A cached block in the middle
+  // must split a read without re-reading it or changing the joined pixels.
+  const {FileByteSource,HEADER_BLOCK}=await import('../out/media/modules/tiff-byte-source.js');
+  const {selectFile,takeRemoteHeader}=await import('../out/media/modules/selected-file.js');
+  const file=new File([source],'local.tif');
+  const reads=[];
+  const slice=file.slice.bind(file);
+  file.slice=(from,to)=>{reads.push([from,to]);return slice(from,to);};
+  const url='https://test.invalid/image.tif';
+  const header=new Uint8Array(source.subarray(0,HEADER_BLOCK));
+  selectFile(url,undefined,source.length,undefined,header);
+  assert.equal(takeRemoteHeader(url+'?other'),undefined);
+  assert.equal(takeRemoteHeader(url).header,header);
+  assert.equal(takeRemoteHeader(url),undefined,'only the first open may reuse the probe');
+  selectFile(url,undefined,source.length,undefined,header);
+  selectFile('blob:local',file);
+  assert.equal(takeRemoteHeader(url),undefined,'changing selection discards a pending probe');
+  const local=new FileByteSource('blob:local',source.length);
+  await local.header(2*HEADER_BLOCK,1);
+  assert.deepEqual(Buffer.from(await local.header(11,5*HEADER_BLOCK-11)),source.subarray(11,5*HEADER_BLOCK));
+  assert.deepEqual(reads,[[2*HEADER_BLOCK,3*HEADER_BLOCK],[0,2*HEADER_BLOCK],[3*HEADER_BLOCK,5*HEADER_BLOCK]]);
+  await local.close();
+  selectFile();
+
+  const retry=new TiffRangeSource('https://test.invalid/retry',undefined,[]);
+  const serve=global.fetch;
+  global.fetch=async()=>new Response('',{status:404});
+  await assert.rejects(retry.header(0,65536),/HTTP 404/);
+  global.fetch=serve;
+  assert.deepEqual(Buffer.from(await retry.header(0,65536)),source.subarray(0,65536),'failed blocks are evicted');
   const codecs = await import('../media/wasm/codec-wasm.js');
   await codecs.default({module_or_path:fs.readFileSync('media/wasm/codec-wasm.wasm')});
   /** Decode with the core module, or the one that has the codec the file needs. */

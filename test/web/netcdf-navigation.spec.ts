@@ -31,6 +31,24 @@ for (const name of ['synthetic-climate.nc', 'synthetic-climate-nc4.nc']) {
   });
 }
 
+// The last name says nothing: only the content tells that it is HDF5.
+for (const [name, title] of [['fields.h5', 'HDF5'], ['fields.hdf5', 'HDF5'], ['fields.dat', 'NetCDF']]) {
+  test(`${name}: an HDF5 file switches between its datasets`, async ({ page }) => {
+    await open(page, name, sample('synthetic-filters.h5'));
+    const overlay = page.locator('.dataset-overlay');
+    await expect(overlay).toContainText(title);
+    const datasets = overlay.locator('select').first();
+    const shown = await datasets.inputValue();
+    const other = await datasets.locator('option').evaluateAll((options, shown) =>
+      (options as HTMLOptionElement[]).map(option => option.value).find(value => value !== shown && !/bzip2/.test(value))!, shown);
+    await datasets.selectOption(other);
+    await expect(overlay).not.toHaveClass(/dataset-overlay--loading/);
+    await expect(page.locator('body')).toHaveClass(/ready/);
+    await expect(datasets).toHaveValue(other);
+    await expect(page.getByText('Rename it to end in')).toHaveCount(0);
+  });
+}
+
 test('the Metadata panel lists the attributes of the variable and the file', async ({ page }) => {
   await open(page, 'climate.nc', sample('synthetic-climate.nc'));
   const panel = await openMetadata(page);

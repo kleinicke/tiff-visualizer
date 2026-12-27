@@ -64,6 +64,14 @@ for (const name of ['house.tif', 'jpeg_ycbcr_tiled.tif', 'jpeg_ycbcr_422_w40.tif
   });
 }
 
+test('a verified initial range covers the directory and all pixels of a small TIFF', async ({ page }) => {
+  const name = 'deflate_pred3_f32.tif';
+  const requested = await serveRanges(page);
+  await page.goto('/?source=' + encodeURIComponent(REMOTE + name), { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  expect(requested).toEqual([fs.statSync(path.resolve('test-samples', name)).size]);
+});
+
 test('a host reads for the viewer from a server without CORS headers', async ({ page }) => {
   const asked: string[] = [];
   await page.route(REMOTE + '**', route => route.fulfill({ status: 206, body: 'x', headers: { 'access-control-allow-origin': 'https://elsewhere.test' } }));
@@ -183,7 +191,7 @@ test('streams the massive remote COG through lazy indices and bounded requests',
   expect(messages.filter(text => /Could not start workers|needs geotiff.js|region could not be read|render failure/.test(text))).toEqual([]);
   await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/);
   await expect(page.locator('#web-status-size')).not.toContainText('overview');
-  await page.getByRole('button', { name: /^Close / }).click();
+  await page.getByRole('tab', { selected: true }).getByTitle(/^Close /).click();
   await expect(page.locator('#web-empty-state')).toBeVisible();
   await expect(page.locator('.pyramid-scene')).toHaveCount(0);
 });

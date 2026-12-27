@@ -213,16 +213,38 @@ export async function sniffRemoteImageFormat(url: string, signal?: AbortSignal):
 }
 
 /** Check actual range behavior: Accept-Ranges alone is not reliable. */
-export async function probeRemoteImage(url: string, signal?: AbortSignal): Promise<{
+export async function probeRemoteImage(url: string, signal?: AbortSignal, options?: { keepFullResponse?: boolean; rangeBytes?: number }): Promise<{
 	format: DetectedImageFormat | null;
 	supportsRanges: boolean;
+	fullResponse?: Response;
+	initialRange?: { bytes: Uint8Array; size: number };
 }> {
+	const length = options?.rangeBytes ?? IMAGE_HEADER_PROBE_BYTES;
 	const response = await fetch(url, {
 		signal,
 		redirect: 'follow',
-		headers: { Range: `bytes=0-${IMAGE_HEADER_PROBE_BYTES - 1}`, Accept: '*/*' },
+		cache: 'no-store',
+		headers: { Range: `bytes=0-${length - 1}`, Accept: '*/*' },
 	});
 	if (!response.ok) { throw new ImageHeaderHttpError(response.status, response.statusText); }
+	// Only callers about to download the whole file may take ownership of
+	// a 200 body. Keep ordinary format probes bounded, even on large files.
+	if (options?.keepFullResponse && response.status === 200 && !/^text\/html\b/i.test(response.headers.get('content-type') || '')) {
+		return { format: null, supportsRanges: false, fullResponse: response };
+	}
+	if (options?.rangeBytes && response.status === 206) {
+		// Read one extra byte to detect oversized bodies. A hidden or inconsistent
+		// Content-Range is usable for sniffing only, never for decoding.
+		const bytes = await readResponsePrefix(response, length + 1);
+		const format = sniffImageFormat(bytes.subarray(0, IMAGE_HEADER_PROBE_BYTES));
+		const match = /^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') || '');
+		const size = Number(match?.[2]);
+		if (match && Number.isSafeInteger(size) && size > 0 && bytes.length === Math.min(size, length)
+			&& Number(match[1]) === bytes.length - 1) {
+			return { format, supportsRanges: true, initialRange: { bytes, size } };
+		}
+		return { format, supportsRanges: true };
+	}
 	return { format: sniffImageFormat(await readResponsePrefix(response)), supportsRanges: response.status === 206 };
 }
 
@@ -231,9 +253,9 @@ const FORMAT_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
 	exr: ['exr'], npy: ['npy'], npz: ['npz'], hdr: ['hdr', 'rgbe', 'xyze'], pfm: ['pfm', 'phm', 'pf4'],
 	ppm: ['ppm', 'pnm'], pgm: ['pgm', 'pnm'], pbm: ['pbm', 'pnm'], pam: ['pam', 'pnm'], bmp: ['bmp', 'dib'], ico: ['ico', 'cur'],
 	webp: ['webp'], avif: ['avif'], heic: ['heic', 'heif', 'hif'], jxl: ['jxl'], jxr: ['jxr', 'wdp', 'hdp'],
-	nii: ['nii'], nrrd: ['nrrd'], mha: ['mha'], mrc: ['mrc', 'mrcs', 'ccp4'], safetensors: ['safetensors'], pt: ['pt', 'pth'], mat: ['mat'], nc4: ['nc', 'nc4', 'cdf'],
+	nii: ['nii'], nrrd: ['nrrd'], mha: ['mha'], mrc: ['mrc', 'mrcs', 'ccp4'], safetensors: ['safetensors'], pt: ['pt', 'pth'], mat: ['mat'], nc4: ['nc', 'nc4', 'cdf', 'h5', 'hdf5'],
 	jp2: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc', 'jph', 'jhc'], fits: ['fits', 'fit', 'fts', 'fz', 'ftz', 'fits.gz', 'fit.gz', 'fts.gz'],
-	dicom: ['dcm', 'dicom'], netcdf: ['nc', 'nc4', 'cdf'], czi: ['czi'], nd2: ['nd2'],
+	dicom: ['dcm', 'dicom'], netcdf: ['nc', 'nc4', 'cdf', 'h5', 'hdf5'], czi: ['czi'], nd2: ['nd2'],
 	rgb: ['rgb', 'rgba', 'sgi', 'bw'], lif: ['lif', 'lof', 'xlef', 'xlcf', 'xlif'], ora: ['ora'], kra: ['kra', 'krz'], psd: ['psd', 'pdd', 'psdt'], psb: ['psb'], xcf: ['xcf'],
 };
 

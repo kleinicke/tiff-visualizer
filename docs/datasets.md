@@ -144,7 +144,7 @@ the scale.
 Stepping planes re-decodes from bytes the decode worker keeps between requests,
 so only the first plane of a file pays the read cost.
 
-## NetCDF
+## NetCDF and HDF5
 
 Classic (v3) NetCDF and NetCDF-4 (HDF5). Select a numeric **variable**, then move through its
 non-spatial dimensions.
@@ -156,6 +156,11 @@ non-spatial dimensions.
 
 NetCDF-4 files open through a pure-Rust HDF5 reader in the codec module,
 which loads only for them. Variables in groups appear as `group/name`.
+
+Other HDF5 files (`.h5`, `.hdf5`), as h5py writes them, open the same way: the
+dropdown lists every numeric dataset that can be shown. A last dimension of 3 or 4
+values of 8 or 16 bits is shown as color. Tables, text and data linked from other files are
+not read.
 
 ## FITS
 

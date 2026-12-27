@@ -10,7 +10,7 @@ import { resolveNanColor } from './nan-color.js';
 import { takeTiffRegion } from './wasm-decoders.js';
 import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
-import { largeTiffSource, readParallel, selectedFile, selectedTiffReadStarted, smallTiffSource, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
+import { largeTiffSource, readParallel, selectedFile, selectedTiffReadStarted, smallTiffSource, takeRemoteHeader, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
 import { tryFilePreview, readFileRegion, type ScalarFileLayout } from './file-tiff-preview.js';
 import { readResponseAsStream, decodeTiffStream, tiffMetadataBytes, tiffDirectoriesImageFromSource } from './tiff-stream-prefix.js';
 import { prewarmStripPool, decodeCompleteTiffStrips, decodeTiffPageStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
@@ -1840,6 +1840,8 @@ export class TiffProcessor {
 		prewarmStripPool();
 		void this.decodeWorker?.start();
 		const bytes = new TiffRangeSource(url, signal);
+		const initial = takeRemoteHeader(url);
+		if (initial) { bytes.seedHeader(initial); }
 		try {
 			const tiff = await RangedTiff.open(bytes, wasm, signal);
 			signal?.throwIfAborted();

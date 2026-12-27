@@ -87,6 +87,44 @@ test('the color bar can be dragged and returns on double-click without zooming',
   expect(await page.locator('#web-status-zoom').textContent()).toBe(zoom);
 });
 
+test('a fitted wide image leaves room for the bar, and takes the whole window without it', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await page.goto('/');
+  const wide = { ...ramp, buffer: Buffer.from(scalarTiff(Float32Array.from({ length: 600 * 100 }, (_, i) => i % 600), 600, 32, 3)) };
+  await open(page, wide);
+  const box = async (of: typeof image) => (await of(page).boundingBox())!;
+  const full = await box(image);
+  await run(page, 'tiffVisualizer.toggleColorBar');
+  await expect(bar(page)).toBeVisible();
+  const beside = await box(image);
+  expect(beside.x).toBeGreaterThanOrEqual(9);
+  expect(beside.x + beside.width).toBeLessThanOrEqual((await box(bar)).x);
+  expect(beside.width / beside.height).toBeCloseTo(6, 1);
+
+  // Moved by hand, the bar no longer takes room; put back, it does again.
+  const start = await box(bar);
+  await page.mouse.move(start.x + 10, start.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(110, start.y + 20, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(() => box(image)).toEqual(full);
+  await bar(page).dblclick();
+  await expect.poll(() => box(image)).toEqual(beside);
+
+  await run(page, 'tiffVisualizer.toggleColorBar');
+  await expect.poll(() => box(image)).toEqual(full);
+});
+
+test('an image with enough space beside it stays where it is when the bar appears', async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 700 });
+  await page.goto('/');
+  await open(page, ramp);
+  const before = await image(page).boundingBox();
+  await run(page, 'tiffVisualizer.toggleColorBar');
+  await expect(bar(page)).toBeVisible();
+  expect(await image(page).boundingBox()).toEqual(before);
+});
+
 test('a color image shows no bar, and the next single-channel image does', async ({ page }) => {
   await page.goto('/');
   await open(page, 'test-samples/png_u8_rgb.png');

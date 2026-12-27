@@ -87,7 +87,7 @@ test('downloads the microscopy example when its host ignores byte ranges', async
     element.dispatchEvent(new Event(element.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
   });
   await expect.poll(() => canvas.evaluate((element: HTMLCanvasElement) => element.toDataURL())).not.toBe(firstPlane);
-  expect(requests).toEqual(['bytes=0-4095', undefined]);
+  expect(requests).toEqual(['bytes=0-4095']);
 });
 
 test('local files leave the current address and history entry untouched', async ({ page }) => {
@@ -477,6 +477,18 @@ test('opens an image from a link, and from ?url=', async ({ page }) => {
   await page.locator('#web-url-input').fill('/og.png');
   await page.locator('.web-url-submit').click();
   await expect(page.locator('.web-image-tabs')).toContainText('og.png', { timeout: 30_000 });
+});
+
+test('opens a single-use PNG link with a misleading TIFF suffix', async ({ page }) => {
+  let requests = 0;
+  await page.route('**/download.tif', route => {
+    if (++requests > 1) return route.fulfill({ status: 410 });
+    return route.fulfill({ path: path.resolve('test-samples/gray8_gama1.png'), contentType: 'application/octet-stream' });
+  });
+  await page.goto('/?source=' + encodeURIComponent('/download.tif'));
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  await expect(page.getByRole('tab', { name: 'download.tif.png', exact: true })).toBeVisible();
+  expect(requests).toBe(1);
 });
 
 test('says plainly when a link cannot be read', async ({ page }) => {

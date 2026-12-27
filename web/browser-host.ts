@@ -1,3 +1,4 @@
+import { HEADER_BLOCK } from '../media/modules/tiff-read-limits.js';
 import { isNpyStack } from '../media/modules/npy-header.js';
 import { registerZarrFiles, releaseZarrFiles, ResourceFiles } from '../media/modules/zarr-files.js';
 import { readZarrDocuments } from '../media/modules/zarr-folder.js';
@@ -49,6 +50,7 @@ interface BrowserFileEntry {
   sourceUrl?: string;
   sourceETag?: string;
   sourceHeader?: Uint8Array;
+  remoteProbe?: { bytes: Uint8Array; size: number };
   name: string;
   size: number | null;
   file?: File;
@@ -814,9 +816,9 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
     resourceUri: entry.resourceUri,
     file: entry.file,
     sourceETag: entry.sourceETag,
-    sourceHeader: entry.sourceHeader,
+    sourceHeader: entry.remoteProbe?.bytes ?? entry.sourceHeader,
     rangedNpy: isNpyStack(entry.sourceHeader, entry.size || 0),
-    sourceSize: entry.size ?? undefined,
+    sourceSize: entry.remoteProbe?.size ?? entry.size ?? undefined,
     rawLayouts: readRawLayouts(),
     npyStats: /\.npy$/i.test(entry.name) ? numpyRangeModes(format => formatSettings.get(format) || defaultsForFormat(format)) : undefined,
     initialDisplay: nativeDisplaySettings(entry.formatHint),
@@ -825,6 +827,8 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
     collection: collectionState(),
     formatHint: entry.formatHint,
   });
+  // The range belongs to this open only. Switching back must see a new revision.
+  delete entry.remoteProbe;
   if (entry.dataset && !preserveDataset) {
     // A DICOM folder tab: its series navigation applies to the plane just requested.
     const first = entry.dataset.initialSeriesIndex || 0;
@@ -859,15 +863,17 @@ async function openFiles(selected: File[], sourceUrl?: string): Promise<void> {
   const detected = await Promise.all(nextFiles.map(async file => {
     try {
       const prefix = new Uint8Array(await file.slice(0, IMAGE_HEADER_PROBE_BYTES).arrayBuffer());
-      return { hint: sniffImageFormat(prefix)?.hint, header: HEADER_FIRST.test(file.name) ? prefix : undefined };
+      const format = sniffImageFormat(prefix);
+      const name = sourceUrl && format ? filenameForDetectedFormat(file.name, format) : file.name;
+      return { hint: format?.hint, name, header: HEADER_FIRST.test(name) ? prefix : undefined };
     } catch { return undefined; }
   }));
   openEntries(nextFiles.map((file, index) => ({
     file,
-    name: file.name,
+    name: detected[index]?.name ?? file.name,
     size: file.size,
     url: URL.createObjectURL(file),
-    resourceUri: file.name,
+    resourceUri: detected[index]?.name ?? file.name,
     sourceUrl,
     ownsObjectUrl: true,
     formatHint: detected[index]?.hint,
@@ -1294,14 +1300,14 @@ async function openUrl(rawUrl: string): Promise<void> {
   // A link in the address bar can answer before the viewer has started; an
   // image posted to it earlier would be lost and leave the page empty.
   const ready = viewerListening;
-  let detected: Awaited<ReturnType<typeof probeRemoteImage>>['format'] = null;
-  let supportsRanges: boolean | undefined;
+  const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm)$/i.test(parsed.pathname);
+  let probe: Awaited<ReturnType<typeof probeRemoteImage>> | undefined;
   const probeController = new AbortController();
   const probeTimeout = window.setTimeout(() => probeController.abort(), 5_000);
   try {
-    const probe = await probeRemoteImage(canonicalUrl, probeController.signal);
-    detected = probe.format;
-    supportsRanges = probe.supportsRanges;
+    probe = await probeRemoteImage(canonicalUrl, probeController.signal, {
+      keepFullResponse: true, rangeBytes: suffixSaysTiff ? HEADER_BLOCK : undefined,
+    });
   } catch (error) {
     // A rejected range can still be readable through the normal loader.
     // Other HTTP failures must reach the user before TIFF routing loses the status.
@@ -1314,8 +1320,8 @@ async function openUrl(rawUrl: string): Promise<void> {
     window.clearTimeout(probeTimeout);
   }
 
-  const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm)$/i.test(parsed.pathname);
-  if (supportsRanges !== false && (detected?.hint === 'tiff' || (!detected && suffixSaysTiff))) {
+  const detected = probe?.format;
+  if (probe?.supportsRanges !== false && (detected?.hint === 'tiff' || (!detected && suffixSaysTiff))) {
     showToast(`Opening ${name}…`);
     await ready;
     openEntries([{
@@ -1326,13 +1332,14 @@ async function openUrl(rawUrl: string): Promise<void> {
       sourceUrl: canonicalUrl,
       ownsObjectUrl: false,
       formatHint: detected?.hint || 'tiff',
+      remoteProbe: probe?.initialRange,
     }]);
     return;
   }
 
   showToast(`Downloading ${name}…`);
   try {
-    const response = await fetch(canonicalUrl, { mode: 'cors', redirect: 'follow' });
+    const response = probe?.fullResponse ?? await fetch(canonicalUrl, { mode: 'cors', redirect: 'follow' });
     if (!response.ok) {
       showToast(`${name}: the server answered ${response.status} ${response.statusText}.`);
       return;
@@ -1348,8 +1355,7 @@ async function openUrl(rawUrl: string): Promise<void> {
       showToast(`${name} is empty (0 bytes), so there is nothing to display.`);
       return;
     }
-    const downloadName = detected ? filenameForDetectedFormat(name, detected) : name;
-    await openFiles([new File([blob], downloadName, { type: blob.type || 'application/octet-stream' })], canonicalUrl);
+    await openFiles([new File([blob], name, { type: blob.type || 'application/octet-stream' })], canonicalUrl);
   } catch (error) {
     // A cross-origin refusal reaches script as an opaque TypeError with no
     // detail — the browser deliberately withholds the reason — so this message

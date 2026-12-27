@@ -13,9 +13,7 @@ worker.onmessage = async ({ data: request }) => {
 	try {
 		if (request.wasm) {
 			const wasm = request.wasm;
-			// The bytes are handed over; the base only has to be resolvable, which
-			// the default (relative to this blob worker's own URL) is not.
-			scanner = Scanner.create({ wasmBaseUrl: 'https://wasm.invalid/', loadWasm: async () => wasm });
+			scanner = Scanner.create({ mode: 'medium', formats: 'extended', loadWasm: async () => wasm });
 		}
 		if (!scanner) { throw new Error('Scanner was not initialized'); }
 		const { id, pixels, width, height } = request;

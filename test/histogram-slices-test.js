@@ -46,6 +46,7 @@ function makeFloat(Ctor, n) {
 	const mod = await import(url.pathToFileURL(path.join(__dirname, '..', 'out', 'media', 'modules', 'histogram-overlay.js')).href);
 	const overlay = Object.create(mod.HistogramOverlay.prototype);
 	overlay.settingsManager = { settings: {} };
+	overlay.range = { handles: null };
 	overlay.isVisible = false;
 	overlay.originalStats = null;
 	overlay.valueRange = null;

@@ -2,7 +2,7 @@
 
 Name: Scientific Image Visualizer
 
-Version: 0.4.4
+Version: 0.5.0
 
 Permanent plugin ID: `imagevisualizer`
 
