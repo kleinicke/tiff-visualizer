@@ -13,6 +13,27 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Planning EXR blocks from the original buffer, 27 December 2026
+
+The planner in `3d4a9f7e` copied the complete file into WebAssembly to locate
+its compressed blocks. The new planner reads the header and offset tables,
+then at most 44 bytes per chunk. For a small image (up to 256 KiB) reading
+the file once avoids many calls for tiny tiles. An incomplete table still
+uses the stored chunk order.
+
+In Node 24, alternate the old and new builds of `exr_zip_f32_plan_channels`
+on the same bytes with group 0 and an empty label. With the 46 MB
+`nl_01_depth.exr` first in a fresh instance, the module's linear memory
+after planning fell from 45.5 to 1.75 MiB. The first call took 16.07 → 5.31 ms.
+Median times over the next 20 calls were 1.36 → 0.22 ms and, on
+`z_00_depth_002.exr`, 1.29 → 0.12 ms. These measurements cover planning
+alone. File transfer, block decoding and drawing still dominate the open.
+
+The two builds returned the same plans, declined the same inputs and
+reported the same errors on 55,323 original and mutated EXRs. Run
+`node test/exr-zip-pool-test.js` and `node test/exr-channels-test.js` to
+compare decoded pixels and channel selections with the reference results.
+
 ## Raw TIFF, Deflate and EXR ZIP, 27 December 2026
 
 Compare with `64fb8665`. For Deflate use the range benchmark below with

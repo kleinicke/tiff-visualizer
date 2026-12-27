@@ -8924,15 +8924,13 @@ export function expand_hdr_rgbe(bytes) {
 }
 
 /**
- * @param {Uint8Array | number[]} data
+ * @param {Uint8Array} data
  * @returns {ExrZipPlanJs | undefined}
  */
 export function exr_zip_f32_plan(data) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
     let ret;
     __wbg_call_guard();
-    ret = wasm.exr_zip_f32_plan(ptr0, len0);
+    ret = wasm.exr_zip_f32_plan(data);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -8942,27 +8940,18 @@ export function exr_zip_f32_plan(data) {
 /**
  * `exr_zip_f32_plan` for channel group `group` (as `decode_exr_channels`
  * numbers them).
- * @param {Uint8Array | number[]} data
+ * @param {Uint8Array} data
  * @param {number} group
  * @param {string} label
  * @returns {ExrZipPlanJs | undefined}
  */
 export function exr_zip_f32_plan_channels(data, group, label) {
-    const val3 = +group;
-    let ptr0, len0, ptr1, len1;
-    try {
-        ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = passStringToWasm0(label, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len1 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
+    const val2 = +group;
+    const ptr0 = passStringToWasm0(label, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
     let ret;
     __wbg_call_guard();
-    ret = wasm.exr_zip_f32_plan_channels(ptr0, len0, val3, ptr1, len1);
+    ret = wasm.exr_zip_f32_plan_channels(data, val2, ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }

@@ -33,6 +33,31 @@ mod demosaic;
 #[cfg(any(feature = "demosaic", feature = "tiff"))]
 pub use demosaic::{demosaic, develop_rows, pattern_from_name, DemosaicResult, Development};
 
+/// Random access to an image held outside the decoder's address space.
+/// Planners can read the directory and individual chunk headers without
+/// first copying all the pixel data into WebAssembly.
+#[cfg(any(feature = "exr", feature = "psd"))]
+pub trait ImageBytes {
+    /// The document's length in bytes.
+    fn len(&self) -> usize;
+    /// Whether the document has no bytes.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// `length` bytes at `offset`; `offset + length` is within `len()`.
+    fn read(&self, offset: usize, length: usize) -> std::borrow::Cow<'_, [u8]>;
+}
+
+#[cfg(any(feature = "exr", feature = "psd"))]
+impl ImageBytes for [u8] {
+    fn len(&self) -> usize {
+        <[u8]>::len(self)
+    }
+    fn read(&self, offset: usize, length: usize) -> std::borrow::Cow<'_, [u8]> {
+        std::borrow::Cow::Borrowed(&self[offset..offset + length])
+    }
+}
+
 mod formats;
 mod pipeline;
 #[cfg(any(feature = "tiff", feature = "exr", feature = "png", feature = "hdr"))]
@@ -3342,6 +3367,9 @@ pub fn exr_zip_f32_plan_channels(
 ) -> Result<Option<ExrZipPlan>, DecodeError> {
     formats::exr::zip_f32_plan_labelled(data, group, label)
 }
+
+#[cfg(feature = "exr")]
+pub use formats::exr::exr_zip_plan_from;
 
 #[cfg(feature = "exr")]
 pub fn decode_exr_zip_f32_blocks(

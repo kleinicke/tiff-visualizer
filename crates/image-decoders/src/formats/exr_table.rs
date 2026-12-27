@@ -268,12 +268,20 @@ impl<'a> ExrFile<'a> {
         })
     }
 
-    /// The chunk at `at`, or `None` when no complete and plausible one is there.
-    fn chunk_at(&self, mut at: usize) -> Option<Chunk> {
-        let data = self.data;
-        if at < self.body_at || at >= data.len() {
+    pub(crate) fn has_tables(&self) -> bool {
+        self.body_at <= self.data.len()
+    }
+
+    /// The chunk at `start`, or `None` if incomplete or implausible.
+    fn chunk_at<S: crate::ImageBytes + ?Sized>(&self, source: &S, start: usize) -> Option<Chunk> {
+        if start < self.body_at || start >= source.len() {
             return None;
         }
+        // At most a part number, four tile coordinates and three deep
+        // sizes. All offsets into this short read are relative to start.
+        let header = source.read(start, (source.len() - start).min(4 + 16 + 24));
+        let data = &header[..];
+        let mut at = 0;
         let mut index = 0;
         if self.multi_part {
             index = usize::try_from(le_i32(data, at).ok()?).ok()?;
@@ -287,8 +295,9 @@ impl<'a> ExrFile<'a> {
             let sizes = [le_u64(data, at).ok()?, le_u64(data, at + 8).ok()?];
             at += 24;
             let size = usize::try_from(sizes[0].checked_add(sizes[1])?).ok()?;
-            let bytes = at..at.checked_add(size)?;
-            return (size > 0 && bytes.end <= data.len()).then_some(Chunk {
+            let payload = start.checked_add(at)?;
+            let bytes = payload..payload.checked_add(size)?;
+            return (size > 0 && bytes.end <= source.len()).then_some(Chunk {
                 part: index,
                 block: None,
                 bytes,
@@ -298,8 +307,9 @@ impl<'a> ExrFile<'a> {
         let (across, down) = part.grid(header);
         let size = usize::try_from(le_i32(data, at).ok()?).ok()?;
         at += 4;
-        let bytes = at..at.checked_add(size)?;
-        if size == 0 || bytes.end > data.len() {
+        let payload = start.checked_add(at)?;
+        let bytes = payload..payload.checked_add(size)?;
+        if size == 0 || bytes.end > source.len() {
             return None;
         }
         let block = if part.tiles.is_some() {
@@ -332,11 +342,19 @@ impl<'a> ExrFile<'a> {
     /// Where the compressed bytes of each full-resolution block of part
     /// `index` lie, `None` for the ones the file lacks.
     pub(crate) fn blocks(&self, index: usize) -> Result<Vec<Option<Range<usize>>>, DecodeError> {
+        self.blocks_from(index, self.data)
+    }
+
+    pub(crate) fn blocks_from<S: crate::ImageBytes + ?Sized>(
+        &self,
+        index: usize,
+        source: &S,
+    ) -> Result<Vec<Option<Range<usize>>>, DecodeError> {
         let part = &self.parts[index];
         let (across, down) = part.grid(part.header()?);
         let count = across
             .checked_mul(down)
-            .filter(|&count| count <= self.data.len() / 8)
+            .filter(|&count| count <= source.len() / 8)
             .ok_or_else(|| corrupt("the offset table is larger than the file"))?;
         let mut blocks: Vec<Option<Range<usize>>> = vec![None; count];
         // The full-resolution tiles come first in every level mode.
@@ -344,7 +362,7 @@ impl<'a> ExrFile<'a> {
         for entry in table.as_chunks::<8>().0.iter().take(count) {
             let chunk = usize::try_from(u64::from_le_bytes(*entry))
                 .ok()
-                .and_then(|at| self.chunk_at(at));
+                .and_then(|at| self.chunk_at(source, at));
             if let Some(Chunk {
                 part,
                 block: Some(block),
@@ -360,7 +378,7 @@ impl<'a> ExrFile<'a> {
             // The table is written last: without it, every chunk that was
             // stored follows the one before.
             let mut at = self.body_at;
-            while let Some(chunk) = self.chunk_at(at) {
+            while let Some(chunk) = self.chunk_at(source, at) {
                 at = chunk.bytes.end;
                 if let (true, Some(block)) = (chunk.part == index, chunk.block) {
                     blocks[block].get_or_insert(chunk.bytes);

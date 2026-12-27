@@ -515,29 +515,33 @@ function planExrZip(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	if (!plan) {
 		return { supported: false, source: buffer };
 	}
-	return {
-		supported: true,
-		source: buffer,
-		width: plan.width,
-		height: plan.height,
-		dataY: plan.data_y,
-		channelName: plan.channel_name,
-		channelNames: Array.from(plan.channel_names as string[]),
-		channelKinds: plan.channel_kinds,
-		selection: plan.selection,
-		displayedChannels: Array.from(plan.displayed_names as string[]),
-		counts: plan.counts,
-		yCoordinates: plan.y_coordinates,
-		allTagsJson: plan.all_tags_json,
-		metadata: parseExrChannelMetadata(plan.metadata_json),
-		offsets: plan.offsets,
-		compression: plan.compression,
-		linesPerBlock: plan.lines_per_block,
-		blocksAcross: plan.blocks_across,
-		// Empty for ZIP16 scanlines, which decode without it.
-		header: plan.take_header(),
-		planMs: performance.now() - started,
-	};
+	try {
+		return {
+			supported: true,
+			source: buffer,
+			width: plan.width,
+			height: plan.height,
+			dataY: plan.data_y,
+			channelName: plan.channel_name,
+			channelNames: Array.from(plan.channel_names as string[]),
+			channelKinds: plan.channel_kinds,
+			selection: plan.selection,
+			displayedChannels: Array.from(plan.displayed_names as string[]),
+			counts: plan.counts,
+			yCoordinates: plan.y_coordinates,
+			allTagsJson: plan.all_tags_json,
+			metadata: parseExrChannelMetadata(plan.metadata_json),
+			offsets: plan.offsets,
+			compression: plan.compression,
+			linesPerBlock: plan.lines_per_block,
+			blocksAcross: plan.blocks_across,
+			// Empty for ZIP16 scanlines, which decode without it.
+			header: plan.take_header(),
+			planMs: performance.now() - started,
+		};
+	} finally {
+		plan.free();
+	}
 }
 
 async function decodeHdr(buffer: ArrayBuffer) {
