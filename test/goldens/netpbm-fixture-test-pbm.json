@@ -9,7 +9,7 @@
     "bitsPerSample": 8,
     "sampleFormat": 1,
     "typeMin": 0,
-    "typeMax": 1,
+    "typeMax": 255,
     "sourceNumericType": "uint8"
   },
   "formatLabel": "PBM (ASCII)",

@@ -7,8 +7,8 @@ import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-clien
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
 import { decodeHdrParallel, prewarmStripPool, type HdrSamples } from './strip-parallel-decode.js';
 import { getWasmModule, getWasmModuleSync } from './tiff-wasm-wrapper.js';
+import { decodeHdrLocal } from './main-thread-decode.js';
 import { PerfTrace } from './perf-trace.js';
-import parseHdr from 'parse-hdr';
 import { parseAllTagsJson } from './tiff-tag-utils.js';
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import type { TagEntry } from './tiff-tag-utils.js';
@@ -32,8 +32,8 @@ function retireAfterLargePlan(worker: DecodeWorkerLike | null | undefined, sourc
 
 /**
  * HDR (Radiance RGBE) Processor for TIFF Visualizer.
- * Rust returns tightly packed RGB. The parse-hdr fallback returns RGBA with
- * alpha fixed at 1.0, so its stride is retained only on that fallback path.
+ * Rust decodes every path (worker, scanline pool and main-thread fallback)
+ * to tightly packed RGB.
  */
 export class HdrProcessor {
     captureDecoded(): DecodedSnapshot | null {
@@ -104,9 +104,8 @@ export class HdrProcessor {
     async load(src: string) {
         const loadSignal = this.loadSignal;
         this._lastDecodeInfo = null;
-        // parse-hdr returns { shape:[width,height], exposure, gamma, data:Float32Array }
-        // data is RGBA stride-4, alpha is always 1.0
-        // Parsed in the decode worker when available, locally otherwise.
+        // Decoded in the decode worker when available, locally otherwise; both
+        // return { shape:[width,height], exposure, gamma, data } with RGB data.
         // Large local files can overlap the pool startup with the bootstrap
         // worker's RLE scan. Leave small images on their single worker.
         const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup;
@@ -136,7 +135,7 @@ export class HdrProcessor {
             parsed = buffer.byteLength >= PARALLEL_HDR_MIN_BYTES
                 ? await this._planInWorkerThenDecode(buffer, src, loadSignal)
                 : await DecodeWorkerClient.decodeWithFallback(
-                    this.decodeWorker, 'hdr', buffer, src, loadSignal, (b: ArrayBuffer) => parseHdr(b));
+                    this.decodeWorker, 'hdr', buffer, src, loadSignal, decodeHdrLocal);
         }
         if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
         const width = parsed.shape[0];
@@ -145,9 +144,8 @@ export class HdrProcessor {
 
         const samples: HdrSamples = parsed.samples || { data: parsed.data };
 
-        // Rust is RGB; parse-hdr fallback is RGBA with a constant alpha.
         const channels = 3;
-        const renderChannels = parsed.channels === 3 ? 3 : 4;
+        const renderChannels = 3;
 
         this._cachedStats = undefined;
         this._lastRaw = {
@@ -194,7 +192,7 @@ export class HdrProcessor {
                 : await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'hdr');
         const plan: HdrPlan | undefined = response?.ok ? response.result.hdrPlan ?? undefined : undefined;
         if (!plan) {
-            return DecodeWorkerClient.decodeWithFallback(worker, 'hdr', source, src, loadSignal, (b: ArrayBuffer) => parseHdr(b));
+            return DecodeWorkerClient.decodeWithFallback(worker, 'hdr', source, src, loadSignal, decodeHdrLocal);
         }
         for (const timing of response.result.decodeTimings ?? []) { PerfTrace.detail(timing.name, timing.durationMs); }
         retireAfterLargePlan(worker, source);
@@ -216,7 +214,7 @@ export class HdrProcessor {
         if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
         if (!parallel) {
             return DecodeWorkerClient.decodeWithFallback(
-                this.decodeWorker, 'hdr', source, src, loadSignal, (b: ArrayBuffer) => parseHdr(b));
+                this.decodeWorker, 'hdr', source, src, loadSignal, decodeHdrLocal);
         }
         PerfTrace.mark('decode-worker(hdr)');
         for (const timing of parallel.timings) { PerfTrace.detail(timing.name, timing.durationMs); }

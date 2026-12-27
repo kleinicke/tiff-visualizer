@@ -25,13 +25,7 @@ import initCodecWasm, {
     decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, tiff_page_count,
 } from '../wasm/codec-wasm.js';
 
-/**
- * The marker `decompress_block` and the DICOM codec dispatch use for a codec
- * that is not in this build. Changing it means changing
- * `external_codec_needed` in `crates/image-decoders/src/formats/tiff/strips.rs`
- * to match — the two are one protocol.
- */
-const EXTERNAL_CODEC_PATTERN = /\[external-codec:([^\]]+)\]/;
+export { EXTERNAL_CODEC_PATTERN, externalCodecName } from './external-codec.js';
 
 /** The exports the fallback dispatch needs, all present in both builds. */
 export interface CodecModule {
@@ -47,16 +41,6 @@ export interface CodecModule {
     decode_jpeg_lossless_fast: any;
 }
 
-/**
- * The codec named by an `[external-codec:…]` error, or null for any other
- * failure. A caller that gets null must NOT fetch the codec module: the decode
- * failed for some other reason and retrying would only download megabytes to
- * fail again.
- */
-export function externalCodecName(error: unknown): string | null {
-    const message = error instanceof Error ? error.message : String(error ?? '');
-    return EXTERNAL_CODEC_PATTERN.exec(message)?.[1] ?? null;
-}
 
 let codecModule: CodecModule | null = null;
 let codecInitPromise: Promise<CodecModule> | null = null;

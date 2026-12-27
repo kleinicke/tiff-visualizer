@@ -28,6 +28,7 @@ agents.md
 CLAUDE.md
 claude.md
 .mocharc.js
+eslint.config.js
 playwright.config.ts
 run-behavioral-tests.js
 TESTING.md

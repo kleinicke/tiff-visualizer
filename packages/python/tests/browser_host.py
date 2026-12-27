@@ -21,6 +21,11 @@ try:
                     np.arange(12, dtype=np.float32).reshape(3, 4), open_browser=False
                 )
                 result = session.status()
+            elif operation == "open_path":
+                if session:
+                    session.close()
+                session = show(args["path"], open_browser=False)
+                result = session.status()
             elif operation == "update_array":
                 result = session.update(np.full((2, 3, 3), 42, dtype=np.uint16))
             elif operation == "capture":

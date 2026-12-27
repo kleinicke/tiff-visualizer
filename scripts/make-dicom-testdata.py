@@ -129,9 +129,9 @@ def main() -> None:
     # — which is all pydicom's own `compress` would do with it.
     #
     # SELECTION VALUE 1 is not incidental: transfer syntax .70 mandates it, and
-    # it is one of the predictors the Rust decoder reproduces exactly. The
-    # second file deliberately uses predictor 6, which that decoder gets wrong,
-    # to prove the reader refuses it instead of returning a corrupt image.
+    # it is the predictor nearly every DICOM writer uses. The second file uses
+    # predictor 6, whose arithmetic shift of a negative difference rounds down;
+    # a decoder that truncates instead drifts and returns a corrupt image.
     ds = base_dataset(JPEGLosslessSV1)
     ds.PixelData = encapsulate(
         [imagecodecs.jpeg8_encode(image, lossless=True, predictor=1, bitspersample=BITS_STORED)]

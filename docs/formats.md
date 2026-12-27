@@ -9,13 +9,13 @@
 | TIFF / OME-TIFF | Yes | Yes | Yes | Yes | Rust/WASM decoding; multi-page and multi-file OME C/Z/T navigation |
 | EXR | No | No | Yes | Yes | HDR floating-point |
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
-| NIfTI-1 | Yes | Yes | No | Yes | Scalar `.nii` and `.nii.gz`; Z and time navigation |
+| NIfTI-1/2 | Yes | Yes | No | Yes | Scalar and RGB(A) `.nii` and `.nii.gz`; Z and time navigation |
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic NetCDF variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed frames, T/P/Z/C plane selection |
 | LIF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
 | SDT | No | Yes | No | Yes | uint16/uint32/float64 source histograms; intensity, mean-arrival, and raw time-bin views |
-| HDR | No | No | No | Yes | Radiance RGBE, decoded to float32 |
+| HDR | No | No | No | Yes | Radiance RGBE or XYZE (converted to RGB), decoded to float32; all eight scanline orientations |
 | PFM | No | No | No | Yes | Portable Float Map |
 | PPM / PGM / PBM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha |
 | SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`) | Yes | Yes | No | No | Uncompressed and RLE; grayscale, grayscale-alpha, RGB and RGBA. Obsolete colormap modes are unsupported. |
@@ -27,7 +27,7 @@
 
 File extensions registered by the extension:
 `tif tiff tf2 tf8 btf geotiff exr pfm npy npz nii nii.gz ppm pgm pbm pam hdr tga rgb rgba sgi bw jxl jxr wdp hdp
-jp2 jpf jpx j2k j2c jpc fits fit fts dcm dicom nc cdf czi nd2 lif sdt ora
+jp2 jpf jpx j2k j2c jpc fits fit fts fz dcm dicom nc cdf czi nd2 lif sdt ora
 kra psd psb xcf afphoto af` open automatically, as do
 `png jpeg jpg bmp ico webp avif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
@@ -40,7 +40,10 @@ of samples plus a description of what those samples are (bit depth, channel
 count, integer or float, and the type's nominal maximum). Rendering,
 statistics, the histogram and measurement all operate on that one
 representation, which is why a 16-bit TIFF, a float EXR and a NumPy array behave
-identically once loaded.
+identically once loaded. Because the carrier is float32, integers wider than
+24 bits and float64 samples are rounded to the nearest float32, and float64
+values beyond its range (about ±3.4e38) read as ±Infinity, so statistics count
+them with the non-finite values.
 
 Decoding runs in a worker thread wherever possible, so a large file does not
 freeze the editor. Bytes are transferred rather than copied. Every worker path
@@ -185,7 +188,12 @@ outside specialist medical data.
 
 ### EXR
 
-Half and full float, grayscale, RGB and RGBA. EXR stores rows bottom-up, so the
+Half and full float, grayscale, RGB and RGBA, scanline or tiled, with any of
+the classic compressions (none, RLE, ZIP, ZIPS, PIZ, PXR24, B44, B44A, DWAA,
+DWAB). Layered files show their RGB(A) group; a file with only an alpha channel
+or with custom channel names (render AOVs) shows its first channel as
+grayscale. The HTJ2K and ZSTD compressions added in OpenEXR 3.4 are reported by
+name but cannot be decoded yet. EXR stores rows bottom-up, so the
 viewer flips the Y axis on load; the pixel coordinates you see are ordinary
 top-left-origin image coordinates.
 
@@ -193,7 +201,7 @@ Because EXR is scene-referred, the default is gamma mode with a 0–1 range rath
 than auto-normalization. Values above 1 are real, not errors — use the histogram
 and the normalization range to explore them.
 
-### NIfTI-1
+### NIfTI-1 and NIfTI-2
 
 Open single-file scalar `.nii` and gzip-compressed `.nii.gz` images with 2D,
 3D, or 4D data. The Z and T controls select slices and time points. Integer
@@ -207,9 +215,10 @@ metadata. Slices are shown in stored voxel order: the viewer does not reorient
 or resample them. Measurements use the spatial units and voxel spacing when the
 displayed axes are orthogonal; unknown units or sheared axes remain uncalibrated.
 Wide integers and float64 samples use a float32 display carrier and
-can lose precision; scaled values also use float32. NIfTI-2, paired `.hdr` /
-`.img` files, complex or RGB voxels, and non-singleton dimensions beyond time
-are not supported.
+can lose precision; scaled values also use float32. RGB24 and RGBA32 voxels
+open as colour images and are never intensity-scaled. Paired `.hdr` / `.img`
+files, complex voxels, and non-singleton dimensions beyond time are not
+supported.
 
 ### NPY / NPZ
 
@@ -247,13 +256,22 @@ See [multi-dimensional datasets](./datasets.md#numpy-npy--npz) for an example.
 These share a lifecycle: parse the container, list the numeric arrays it
 holds, let you pick one, then treat it as an image with extra dimensions.
 
-- **FITS** — numeric HDUs from astronomy pipelines.
+- **FITS** — numeric HDUs from astronomy pipelines, including tile-compressed
+  images (`.fits.fz` from fpack/CFITSIO) with RICE, GZIP, HCOMPRESS (lossless
+  or scaled, with or without smoothing), PLIO or no compression and dithered
+  or plain float quantization.
 - **DICOM** — series, slices, frames, echoes and time points. Use
   **Open Folder as DICOM Dataset** for extensionless studies; the viewer reads
   headers rather than filenames, groups by series, drops duplicate SOP
   instances, and orders slices spatially. The website offers the same as
   **More → Open DICOM folder…** or drop the folder on the page.
-- **NetCDF** — classic (v3) format. Regular X/Y variables render as rasters;
+  `MONOCHROME1` images are painted inverted, while the pixel picker,
+  histogram and measurements report the stored (rescaled) values.
+  `PALETTE COLOR` images expand through their lookup tables (plain or
+  segmented) to RGB in the palette's 8- or 16-bit entry depth. 8-bit
+  `YBR_FULL` and uncompressed `YBR_FULL_422` convert to RGB.
+- **NetCDF** — classic (v3) format: CDF-1, 64-bit offset CDF-2 and 64-bit
+  data CDF-5, including CDF-5's unsigned and 64-bit integer types. Regular X/Y variables render as rasters;
   MPAS `nCells` fields render on their unstructured cell polygons in an
   equirectangular mesh view.
 - **ND2** — Nikon microscopy. Pixels live in one chunk per acquired frame,
@@ -370,10 +388,7 @@ one that looks plausible and is wrong.
 - Multi-file CZI sets. CZI subblocks decode when uncompressed or compressed
   with JPEG, LZW, JPEG XR, Zstd-0/Zstd-1, or experimental CHUNKED
 - SDT LZ4-frame-compressed blocks and non-image curve-only measurements
-- DICOM JPEG XR transfer syntaxes, the MPEG/HEVC video ones, and
-  lossless JPEG with predictor 5 or 6 — the pure-Rust decoder reproduces
-  selection values 1-4 and 7 exactly and those two incorrectly, so they are
-  refused rather than returned wrong (transfer syntax .70 mandates value 1)
+- DICOM JPEG XR transfer syntaxes and the MPEG/HEVC video ones
 - Writing back to any scientific format — export targets are listed in
   [export](./export.md)
 

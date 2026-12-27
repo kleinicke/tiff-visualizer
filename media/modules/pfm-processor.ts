@@ -8,6 +8,7 @@ import { decodeNativePfmFast } from './fast-raw-decoders.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
+import { mirrorWhiteIsZero } from './white-is-zero.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
@@ -137,7 +138,7 @@ export class PfmProcessor {
     _toImageDataFloat(data: Float32Array, width: number, height: number, channels: number = 1, renderOptions: DeferredRenderOptions = {}): ImageData {
         this._lastRenderHistogram = null;
         this._lastRenderUsedWebGL = false;
-        const settings = this.settingsManager.settings;
+        let settings: ImageSettings = this.settingsManager.settings;
         const isGammaMode = settings.normalization?.gammaMode || false;
         const typeMin = renderOptions.typeMin ?? 0;
         const typeMax = renderOptions.typeMax ?? 1;
@@ -154,6 +155,21 @@ export class PfmProcessor {
             }
         }
 
+        // A display-only inversion (DICOM MONOCHROME1) paints a mirrored copy,
+        // so the picker, statistics and measurements keep the stored values.
+        const mirror = this._displayMirror(typeMin, typeMax);
+        if (mirror) {
+            const mirrored = mirrorWhiteIsZero({
+                data, channels, isFloat: mirror.isFloat, pivot: mirror.pivot,
+                settings, stats: stats ?? null, nodata: undefined,
+            });
+            data = mirrored.data as Float32Array;
+            settings = mirrored.settings;
+            stats = mirrored.stats ?? undefined;
+        }
+        // A render-time histogram would count the mirrored values.
+        const collectHistogram = renderOptions.collectHistogram === true && !mirror;
+
         const nanColor = this._getNanColor(settings);
         if (renderOptions.targetCanvas && this._webglRenderer.canRender({
             data,
@@ -162,7 +178,7 @@ export class PfmProcessor {
             channels,
             isFloat: true,
             settings,
-            collectHistogram: renderOptions.collectHistogram === true
+            collectHistogram
         })) {
             const rendered = this._webglRenderer.render(renderOptions.targetCanvas, {
                 data,
@@ -185,7 +201,7 @@ export class PfmProcessor {
         // Use centralized ImageRenderer
         const options: { nanColor: { r: number, g: number, b: number }, collectHistogram: boolean, typeMin: number, typeMax: number, renderHistogramResult?: any } = {
             nanColor,
-            collectHistogram: renderOptions.collectHistogram === true,
+            collectHistogram,
             typeMin,
             typeMax,
         };
@@ -201,6 +217,14 @@ export class PfmProcessor {
         );
         this._lastRenderHistogram = options.renderHistogramResult || null;
         return imageData;
+    }
+
+    /**
+     * Subclasses whose source asks for an inverted display return the mirror
+     * pivot (the sum of the type range ends) here; null paints stored values.
+     */
+    _displayMirror(_typeMin: number, _typeMax: number): { pivot: number, isFloat: boolean } | null {
+        return null;
     }
 
     getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {

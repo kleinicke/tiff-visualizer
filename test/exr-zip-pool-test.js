@@ -75,6 +75,12 @@ async function main() {
  const decodedJoined = await decodeExrZipBlocks(joinedPlan);
  assert.ok(decodedJoined && Buffer.from(decodedJoined.data.buffer).equals(Buffer.from(decoded.data.buffer)),
   `${file}: joined blocks decode differently from blocks read in place`);
+ // Each worker's range split into several small jobs, two in flight.
+ const smallJobs = { ...joinedPlan, compressed: joinBlocks(bytes, fileOffsets, joinedPlan.counts), jobBytes: 16 * 4 * blockPlan.width };
+ const decodedSmall = await decodeExrZipBlocks(smallJobs);
+ assert.ok(decodedSmall && Buffer.from(decodedSmall.data.buffer).equals(Buffer.from(decoded.data.buffer))
+  && Object.is(decodedSmall.min, decoded.min) && Object.is(decodedSmall.max, decoded.max),
+  `${file}: one-block jobs decode differently from whole ranges`);
  assert.ok(decoded.workers >= 2, `${file}: decoded on ${decoded.workers} worker(s)`);
 
  const reference = wasm.decode_exr_fast(bytes);

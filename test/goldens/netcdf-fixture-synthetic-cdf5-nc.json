@@ -1,0 +1,210 @@
+{
+  "id": "netcdf-fixture-synthetic-cdf5-nc",
+  "format": "netcdf",
+  "width": 6,
+  "height": 4,
+  "channels": 1,
+  "metadata": {
+    "format": "NetCDF CDF-5",
+    "variable": "counts",
+    "dimensions": [
+      {
+        "name": "time",
+        "size": 2
+      },
+      {
+        "name": "y",
+        "size": 4
+      },
+      {
+        "name": "x",
+        "size": 6
+      }
+    ],
+    "viewMode": "raster",
+    "variables": [
+      {
+        "name": "counts",
+        "label": "counts",
+        "dimensions": [
+          {
+            "name": "time",
+            "size": 2
+          },
+          {
+            "name": "y",
+            "size": 4
+          },
+          {
+            "name": "x",
+            "size": 6
+          }
+        ]
+      },
+      {
+        "name": "ids",
+        "label": "ids",
+        "dimensions": [
+          {
+            "name": "time",
+            "size": 2
+          },
+          {
+            "name": "y",
+            "size": 4
+          },
+          {
+            "name": "x",
+            "size": 6
+          }
+        ]
+      }
+    ],
+    "selectors": [
+      {
+        "name": "time",
+        "size": 2,
+        "value": 0
+      }
+    ],
+    "selectedIndices": {
+      "time": 0,
+      "x": 0,
+      "y": 0
+    }
+  },
+  "numericDomain": {
+    "bitsPerSample": 16,
+    "sampleFormat": 1,
+    "typeMin": 0,
+    "typeMax": 32767.5,
+    "sourceNumericType": "uint16"
+  },
+  "formatLabel": "",
+  "dataLength": 24,
+  "dataDigest": "sha256:2869ac96a31d69b088e9f1cf0cf5b9a982cadd9dee7fab8797512cacd499eea0",
+  "data": [
+    20000,
+    20250,
+    20500,
+    20750,
+    21000,
+    21250,
+    21500,
+    21750,
+    22000,
+    22250,
+    22500,
+    22750,
+    23000,
+    23250,
+    23500,
+    23750,
+    24000,
+    24250,
+    24500,
+    24750,
+    25000,
+    25250,
+    25500,
+    25750
+  ],
+  "samples": [
+    {
+      "i": 0,
+      "v": 20000
+    },
+    {
+      "i": 1,
+      "v": 20250
+    },
+    {
+      "i": 2,
+      "v": 20500
+    },
+    {
+      "i": 3,
+      "v": 20750
+    },
+    {
+      "i": 4,
+      "v": 21000
+    },
+    {
+      "i": 5,
+      "v": 21250
+    },
+    {
+      "i": 6,
+      "v": 21500
+    },
+    {
+      "i": 7,
+      "v": 21750
+    },
+    {
+      "i": 8,
+      "v": 22000
+    },
+    {
+      "i": 9,
+      "v": 22250
+    },
+    {
+      "i": 10,
+      "v": 22500
+    },
+    {
+      "i": 11,
+      "v": 22750
+    },
+    {
+      "i": 12,
+      "v": 23000
+    },
+    {
+      "i": 13,
+      "v": 23250
+    },
+    {
+      "i": 14,
+      "v": 23500
+    },
+    {
+      "i": 15,
+      "v": 23750
+    },
+    {
+      "i": 16,
+      "v": 24000
+    },
+    {
+      "i": 17,
+      "v": 24250
+    },
+    {
+      "i": 18,
+      "v": 24500
+    },
+    {
+      "i": 19,
+      "v": 24750
+    },
+    {
+      "i": 20,
+      "v": 25000
+    },
+    {
+      "i": 21,
+      "v": 25250
+    },
+    {
+      "i": 22,
+      "v": 25500
+    },
+    {
+      "i": 23,
+      "v": 25750
+    }
+  ]
+}

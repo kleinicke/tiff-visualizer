@@ -1,0 +1,132 @@
+// Replays the website format matrix (test/web/goldens/format-matrix.json)
+// through the JetBrains plugin's Java host: the real ViewerServer serves the
+// JetBrains viewer bundle and the file over loopback, as it does inside the
+// IDE's JCEF browser, and Chromium stands in for JCEF. Decoded data must match
+// the goldens exactly and the rendered image within the matrix tolerance.
+//
+//   node jetbrains/scripts/format-matrix.mjs            # build viewers, run all
+//   SKIP_VIEWER_BUILD=1 FORMAT_FILTER=jxl node jetbrains/scripts/format-matrix.mjs
+//
+// Needs a JDK 21 (javac/java on PATH or JAVA_HOME). No IDE is required.
+
+import { chromium } from '@playwright/test';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repo = path.resolve(root, '..');
+const { GOLDEN_PATH, blockMeans, compare } = createRequire(import.meta.url)(path.join(repo, 'test/format-matrix-common.cjs'));
+const bin = name => process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', name) : name;
+
+function run(command, args, options = {}) {
+	const result = spawnSync(command, args, { stdio: 'inherit', ...options });
+	if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} failed (${result.status ?? result.error})`);
+}
+
+// The viewer bundle exactly as the plugin packages it (without the license
+// collection step of prepare-viewers.mjs, which needs an offline Cargo cache).
+if (process.env.SKIP_VIEWER_BUILD !== '1') run(process.execPath, ['scripts/build-web.mjs', '--jetbrains'], { cwd: repo });
+
+// The IDE-independent host classes, compiled with a plain JDK.
+const classes = mkdtempSync(path.join(os.tmpdir(), 'jetbrains-format-matrix-'));
+const sources = ['ViewerServer', 'ViewerFormats', 'ViewerSessionState']
+	.map(name => path.join(root, 'src/main/java/de/kleinicke/visualizer', `${name}.java`));
+run(bin('javac'), ['-encoding', 'UTF-8', '--release', '21', '-d', classes, ...sources]);
+const classpath = [classes, path.join(root, 'build/viewer-resources')].join(path.delimiter);
+
+const goldens = JSON.parse(readFileSync(GOLDEN_PATH, 'utf8'));
+const filter = process.env.FORMAT_FILTER;
+const files = Object.keys(goldens).filter(file => !filter || file.includes(filter));
+if (!files.length) throw new Error('no format-matrix cases selected');
+
+async function startHost(file) {
+	const host = spawn(bin('java'), ['-cp', classpath, path.join(root, 'scripts/smoke-server.java'), path.join(repo, file), 'image'],
+		{ stdio: ['pipe', 'pipe', 'ignore'] });
+	const url = await new Promise((resolve, reject) => {
+		const timeout = setTimeout(() => reject(new Error('Java host startup timed out')), 30000);
+		host.stdout.once('data', data => { clearTimeout(timeout); resolve(data.toString().trim()); });
+		host.once('error', error => { clearTimeout(timeout); reject(error); });
+		host.once('exit', code => { clearTimeout(timeout); reject(new Error(`Java host exited: ${code}`)); });
+	});
+	return { url, stop: () => { host.stdin.end(); host.kill(); } };
+}
+
+/** Reads the viewer's replies to the host, as the website matrix does. */
+function captureViewerMessages() {
+	Object.defineProperty(window, 'acquireVsCodeApi', { configurable: true, set(factory) {
+		Object.defineProperty(window, 'acquireVsCodeApi', { configurable: true, value: () => {
+			const api = factory();
+			const post = api.postMessage.bind(api);
+			api.postMessage = message => {
+				window.dispatchEvent(new CustomEvent('__testViewerMessage', { detail: message }));
+				return post(message);
+			};
+			return api;
+		} });
+	} });
+}
+
+function automation(page, operation, args = {}) {
+	return page.evaluate(({ operation, args }) => new Promise((resolve, reject) => {
+		const id = crypto.randomUUID();
+		const receive = event => {
+			const message = event.detail;
+			if (message?.type === 'automationResult' && message.id === id) {
+				clearTimeout(timer); window.removeEventListener('__testViewerMessage', receive);
+				if (message.error) reject(new Error(message.error)); else resolve(message.result);
+			}
+		};
+		const timer = setTimeout(() => { window.removeEventListener('__testViewerMessage', receive); reject(new Error(`No automation response to ${operation}`)); }, 20000);
+		window.addEventListener('__testViewerMessage', receive);
+		window.postMessage({ type: 'automationRequest', id, operation, args }, location.origin);
+	}), { operation, args });
+}
+
+const browser = await chromium.launch();
+const failures = [];
+try {
+	for (const file of files) {
+		const started = Date.now();
+		const host = await startHost(file);
+		const page = await browser.newPage({ viewport: { width: 856, height: 900 } });
+		const problems = [];
+		page.on('pageerror', error => problems.push(`pageerror: ${error.message}`));
+		page.on('response', response => { if (response.status() >= 400) problems.push(`${response.status()} ${response.url()}`); });
+		try {
+			await page.addInitScript(captureViewerMessages);
+			await page.goto(host.url);
+			await page.waitForFunction(() => window.scientificImageHost?.snapshot().ready, null, { timeout: 60000 });
+			const inspect = await automation(page, 'inspect');
+			const region = await automation(page, 'region', { x: 0, y: 0, width: inspect.width, height: inspect.height });
+			let summary = blockMeans((await automation(page, 'capture')).png);
+			for (let attempt = 0; attempt < 5; attempt++) {
+				await page.waitForTimeout(100);
+				const next = blockMeans((await automation(page, 'capture')).png);
+				if (JSON.stringify(next) === JSON.stringify(summary)) break;
+				summary = next;
+			}
+			problems.push(...compare(goldens[file], inspect, region.rows, summary));
+		} catch (error) {
+			problems.push(error instanceof Error ? error.message.split('\n')[0] : String(error));
+			if (process.env.FORMAT_DEBUG) console.log(await page.evaluate(() => ({ body: document.body.className, snapshot: window.scientificImageHost?.snapshot() })).catch(e => e.message));
+		} finally {
+			await page.close();
+			host.stop();
+		}
+		if (problems.length) {
+			failures.push(file);
+			console.log(`FAIL ${file}: ${problems.join('; ')}`);
+		} else {
+			console.log(`PASS ${file} (${Date.now() - started} ms)`);
+		}
+	}
+} finally {
+	await browser.close();
+	rmSync(classes, { recursive: true, force: true });
+}
+console.log(`${files.length - failures.length}/${files.length} formats passed in the JetBrains host`);
+if (failures.length) process.exitCode = 1;

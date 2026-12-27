@@ -1,3 +1,4 @@
+import { releaseBuffer } from './release-buffer.js';
 import { swapSamples, type SwapBytes } from './swap-samples.js';
 
 /** Ordinary integer RGB has no independently selectable data bands or alpha.
@@ -79,21 +80,27 @@ function assembleTiles(buffer: ArrayBuffer, layout: NonNullable<ReturnType<typeo
 	return output.buffer;
 }
 
+/**
+ * The raster of a contiguous uncompressed image straight from the file. With
+ * `pageIndex`, `plan` and `readTags` describe that page of a multi-image file,
+ * which is copied out rather than viewed: a view would keep every other page
+ * alive for as long as this one is displayed or cached.
+ */
 export function nativeTiffRaster(
 	buffer: ArrayBuffer, metadata: Uint8Array, plan: any,
 	readTags: (bytes: Uint8Array) => any, started: number,
-	swap?: SwapBytes,
+	swap?: SwapBytes, pageIndex?: number,
 ) {
 	const layout = nativeTiffLayout(plan, buffer.byteLength, !!swap);
 	if (!layout) { return null; }
 	const { Carrier, width, height, channels, photo, bits, format, first, length, byteLength, rows, counts, tileWidth, tileLength } = layout;
 	const tags = readTags(metadata);
 	try {
-		if (tags.page_count !== 1 || tags.photometric_interpretation !== photo) { return null; }
+		if ((pageIndex === undefined && tags.page_count !== 1) || tags.photometric_interpretation !== photo) { return null; }
 		// Do not slide pixels down over the header. Navigation and metadata
 		// consumers still expect the exact source file after worker transfer.
 		const swapWidth = !plan.little_endian && bits > 8 ? bits / 8 : 0;
-		const aligned = !tileWidth && !swapWidth && first % Carrier.BYTES_PER_ELEMENT === 0;
+		const aligned = tags.page_count === 1 && !tileWidth && !swapWidth && first % Carrier.BYTES_PER_ELEMENT === 0;
 		const data = aligned ? new Carrier(buffer, first, length)
 			: new Carrier(tileWidth ? assembleTiles(buffer, layout) : buffer.slice(first, first + byteLength));
 		if (swapWidth === 2 || swapWidth === 4) {
@@ -104,7 +111,7 @@ export function nativeTiffRaster(
 			: swapWidth ? ['TIFF byte swap', 'decode-tiff-byte-swap']
 			: ['native TIFF aligned copy', 'decode-tiff-aligned-copy'];
 		return {
-			pageIndex: 0, pageCount: 1, width, height, channels,
+			pageIndex: pageIndex ?? 0, pageCount: tags.page_count, width, height, channels,
 			bitsPerSample: bits, sampleFormat: format, sampleKind: bits === 8 ? 1 : bits === 16 ? 3 : 0,
 			compression: 1, predictor: 1, photometricInterpretation: photo, planarConfiguration: 1,
 			rowsPerStrip: tags.rows_per_strip ?? (tileWidth ? height : rows), stripCount: tileWidth ? 0 : counts.length,
@@ -171,7 +178,9 @@ async function sampleBands(width: number, height: number, step: number, bits: nu
 		}
 		const part = await decode(offset, length, counts, i, rows);
 		try {
-			data.set(part.take_data(), Math.ceil(i * rows / step) * stride);
+			const samples = part.take_data();
+			data.set(samples, Math.ceil(i * rows / step) * stride);
+			releaseBuffer(samples);
 			if (part.min < min) { min = part.min; }
 			if (part.max > max) { max = part.max; }
 		} finally { part.free(); }

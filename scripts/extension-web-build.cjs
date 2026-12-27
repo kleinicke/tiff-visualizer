@@ -9,7 +9,11 @@ module.exports = {
   alias: { path: 'path-browserify' },
   // Removes the guarded Node filesystem fast path; webviews fetch source bytes.
   define: { process: 'undefined' },
-  minifySyntax: true,
+  // VS Code for the Web downloads this on every session that activates the
+  // extension: full minification is 74 -> 55 KB gzipped. Names are kept so
+  // stack traces and any class-name checks read as in source.
+  minify: true,
+  keepNames: true,
   sourcemap: true,
   // VS Code's worker host loads CommonJS and calls its exported activate().
   format: 'cjs',

@@ -140,11 +140,13 @@ async function main() {
 	const wasm = await import('../media/wasm/tiff-wasm.js');
 	await wasm.default({ module_or_path: module });
 	const { tiffFirstIfdPrefix, tiffMetadataBytes, readResponseAsStream, readSourceStream, decodeTiffStream } = await import('../out/media/modules/tiff-stream-prefix.js');
-	const { decodeCompleteTiffStrips, tryStripParallelDecode, tryParallelTiffPreview, tryParallelTiffDetail, tryStreamingStripParallelDecode } = await import('../out/media/modules/strip-parallel-decode.js');
+	const { decodeCompleteTiffStrips, decodeTiffPageStrips, tryStripParallelDecode, tryParallelTiffPreview, tryParallelTiffDetail, tryStreamingStripParallelDecode } = await import('../out/media/modules/strip-parallel-decode.js');
 
 	// 1. Prefix equivalence on every TIFF fixture.
 	const tiffs = fs.readdirSync('test-samples').filter(name => /\.tiff?$/i.test(name));
 	let single = 0;
+	let multi = 0;
+	let pagesFromStrips = 0;
 	for (const name of tiffs) {
 		const file = new Uint8Array(fs.readFileSync(path.join('test-samples', name)));
 		const stream = makeStream(file, file.length);
@@ -152,7 +154,40 @@ async function main() {
 		if (!prefix) continue;
 		const head = file.subarray(0, prefix.needed);
 		const metadataBytes = await tiffMetadataBytes(file);
-		if (!prefix.singleImage) { assert.strictEqual(metadataBytes, file); }
+		if (!prefix.singleImage && metadataBytes !== file) {
+			// Several directories: every IFD and value packed behind the header.
+			// Each directory-only call must answer exactly as from the file.
+			multi++;
+			assert.ok(metadataBytes.length * 2 <= file.length, `${name}: directory stand-in saves little`);
+			const answer = (call, bytes) => { try { return JSON.stringify(call(bytes), (key, value) => ArrayBuffer.isView(value) ? Array.from(value) : typeof value === 'bigint' ? String(value) : value); } catch (error) { return `error ${error}`; } };
+			const fields = result => result && typeof result === 'object'
+				? Object.fromEntries(Object.getOwnPropertyNames(Object.getPrototypeOf(result))
+					.filter(key => key !== 'constructor' && key !== 'free' && !/^(take|copy)_/.test(key) && typeof result[key] !== 'function')
+					.map(key => [key, result[key]]))
+				: result;
+			for (const call of ['tiff_page_count', 'tiff_page_directory', 'tiff_preview_reduction', 'tiff_preview_header', 'tiff_float_strip_plan', 'tiff_strip_metadata']) {
+				assert.equal(answer(bytes => fields(wasm[call](bytes)), metadataBytes), answer(bytes => fields(wasm[call](bytes)), file), `${name}: ${call} from the directory stand-in`);
+			}
+			// Every page (up to eight) can be planned and tagged from the stand-in,
+			// and a page decoded from its own blocks matches the whole-file decode.
+			const pageCount = Math.min(wasm.tiff_page_count(file), 8);
+			for (let page = 0; page < pageCount; page++) {
+				for (const call of ['tiff_float_strip_plan_page', 'tiff_strip_metadata_page']) {
+					assert.equal(answer(bytes => fields(wasm[call](bytes, page)), metadataBytes), answer(bytes => fields(wasm[call](bytes, page)), file), `${name}: ${call} ${page} from the directory stand-in`);
+				}
+				const decoded = await decodeTiffPageStrips(file.slice().buffer, metadataBytes, wasm, page);
+				if (!decoded) continue;
+				pagesFromStrips++;
+				const whole = wasm.decode_tiff_page(file, page);
+				assert.equal(decoded.pageIndex ?? page, page, `${name}: page ${page} index`);
+				assert.equal(decoded.pageCount, wasm.tiff_page_count(file), `${name}: page ${page} count`);
+				assert.equal(decoded.allTagsJson, whole.all_tags_json, `${name}: page ${page} tags`);
+				const samples = decoded.data instanceof Float32Array ? decoded.data : Float32Array.from(decoded.data);
+				assert.ok(Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength).equals(Buffer.from(whole.take_data_as_f32().buffer)), `${name}: page ${page} samples`);
+				whole.free();
+			}
+		}
+		else if (!prefix.singleImage) { assert.strictEqual(metadataBytes, file); }
 		else { assert.ok(metadataBytes.length <= prefix.needed); }
 		if (prefix.singleImage) {
 			single++;
@@ -178,6 +213,19 @@ async function main() {
 		}
 	}
 	assert.ok(single >= 50, `only ${single} single-image fixtures; the walker rejects too much`);
+	assert.ok(multi >= 5, `only ${multi} multi-image fixtures packed their directories`);
+	assert.ok(pagesFromStrips >= 5, `only ${pagesFromStrips} pages decoded from their own strips`);
+	{
+		// A directory chain that loops back is not packed: the file goes as it is.
+		const file = Buffer.from(fs.readFileSync('test-samples/ome_3ch_z.ome.tif'));
+		const first = file.readUInt32LE(4);
+		let last = first;
+		for (let next = first; next; next = file.readUInt32LE(next + 2 + file.readUInt16LE(next) * 12)) { last = next; }
+		const looped = Buffer.from(file);
+		looped.writeUInt32LE(first, last + 2 + looped.readUInt16LE(last) * 12);
+		const bytes = new Uint8Array(looped.buffer, looped.byteOffset, looped.length);
+		assert.strictEqual(await tiffMetadataBytes(bytes), bytes);
+	}
 
 	// Move a real float image's IFD and its two strip tables after the
 	// pixels, as libtiff does. Only the metadata pointers should relocate.

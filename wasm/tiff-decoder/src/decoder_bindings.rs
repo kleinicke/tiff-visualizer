@@ -253,6 +253,9 @@ impl PngResult {
 #[wasm_bindgen]
 pub struct ExrResult {
     inner: core::ExrResult,
+    /// The last band `pack_pixels` interleaved, read by the caller through
+    /// `memory`.
+    scratch: Vec<f32>,
 }
 
 #[wasm_bindgen]
@@ -313,6 +316,35 @@ impl ExrResult {
     }
     pub fn take_data_as_f32(&mut self) -> Vec<f32> {
         self.inner.take_data_as_f32()
+    }
+
+    /// Whether `pack_pixels` serves this result (`decode_exr_planar_fast` of a
+    /// multi-channel image); otherwise `take_data_as_f32` holds the samples.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn planar(&self) -> bool {
+        self.inner.is_planar()
+    }
+
+    /// The module's memory, which `pack_pixels` points into.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn memory(&self) -> JsValue {
+        wasm_bindgen::memory()
+    }
+
+    /// Interleave `count` pixels from `first_pixel` of a planar result
+    /// (`decode_exr_planar_fast`) and return where they start in `memory`.
+    /// The caller must copy them out before any other call into the module.
+    pub fn pack_pixels(&mut self, first_pixel: usize, count: usize) -> Result<*const f32, JsValue> {
+        let samples = count
+            .checked_mul(self.inner.channels() as usize)
+            .ok_or_else(|| JsValue::from_str("EXR band is too large"))?;
+        self.scratch.resize(samples, 0.0);
+        if !self.inner.pack_pixels_into(first_pixel, &mut self.scratch) {
+            return Err(JsValue::from_str("EXR band is outside the image"));
+        }
+        Ok(self.scratch.as_ptr())
     }
 }
 
@@ -861,11 +893,27 @@ pub fn decode_tiff_page_fast(data: &[u8], page_index: u32) -> Result<TiffResult,
         .map_err(js_error)
 }
 
+/// `decode_exr_fast` that leaves a multi-channel image planar, for the
+/// caller to interleave in bands with `pack_pixels`.
+#[wasm_bindgen]
+pub fn decode_exr_planar_fast(data: &[u8]) -> Result<ExrResult, JsValue> {
+    prepare();
+    core::decode_exr_planar_fast(data)
+        .map(|inner| ExrResult {
+            inner,
+            scratch: Vec::new(),
+        })
+        .map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn decode_exr_fast(data: &[u8]) -> Result<ExrResult, JsValue> {
     prepare();
     core::decode_exr_fast(data)
-        .map(|inner| ExrResult { inner })
+        .map(|inner| ExrResult {
+            inner,
+            scratch: Vec::new(),
+        })
         .map_err(js_error)
 }
 
@@ -1670,6 +1718,12 @@ pub fn tiff_float_strip_plan(data: &[u8]) -> Option<TiffFloatStripPlanJs> {
     core::tiff_float_strip_plan(data).map(|inner| TiffFloatStripPlanJs { inner })
 }
 
+/// `tiff_float_strip_plan` for any zero-based page of a multi-image file.
+#[wasm_bindgen]
+pub fn tiff_float_strip_plan_page(data: &[u8], page_index: u32) -> Option<TiffFloatStripPlanJs> {
+    core::tiff_float_strip_plan_page(data, page_index).map(|inner| TiffFloatStripPlanJs { inner })
+}
+
 /// Decode the units `[first_strip, first_strip + counts.len() / blocks_per_unit)`.
 ///
 /// `blob` is those units' blocks' compressed bytes concatenated in order;
@@ -1825,6 +1879,17 @@ impl TiffStripMetadataJs {
 #[wasm_bindgen]
 pub fn tiff_strip_metadata(data: &[u8]) -> Result<TiffStripMetadataJs, JsValue> {
     core::tiff_strip_metadata(data)
+        .map(|inner| TiffStripMetadataJs { inner })
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// `tiff_strip_metadata` with the tags of any zero-based page.
+#[wasm_bindgen]
+pub fn tiff_strip_metadata_page(
+    data: &[u8],
+    page_index: u32,
+) -> Result<TiffStripMetadataJs, JsValue> {
+    core::tiff_strip_metadata_page(data, page_index)
         .map(|inner| TiffStripMetadataJs { inner })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
@@ -2035,6 +2100,52 @@ pub fn decode_jpeg_lossless_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
     prepare();
     core::decode_jpeg_lossless_fast(data)
         .map(Into::into)
+        .map_err(js_error)
+}
+
+/// A TGA decoded to top-down RGBA8, with what the file declared.
+#[wasm_bindgen]
+pub struct TgaResult {
+    inner: core::TgaImage,
+}
+
+#[wasm_bindgen]
+impl TgaResult {
+    #[wasm_bindgen(getter)]
+    pub fn width(&self) -> u32 {
+        self.inner.width
+    }
+    #[wasm_bindgen(getter)]
+    pub fn height(&self) -> u32 {
+        self.inner.height
+    }
+    #[wasm_bindgen(getter)]
+    pub fn pixel_depth(&self) -> u32 {
+        self.inner.pixel_depth
+    }
+    #[wasm_bindgen(getter)]
+    pub fn is_grey(&self) -> bool {
+        self.inner.is_grey
+    }
+    #[wasm_bindgen(getter)]
+    pub fn run_length(&self) -> bool {
+        self.inner.run_length
+    }
+    #[wasm_bindgen(getter)]
+    pub fn has_alpha(&self) -> bool {
+        self.inner.has_alpha
+    }
+    /// One-shot move of the RGBA8 raster.
+    pub fn take_rgba(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.rgba)
+    }
+}
+
+#[wasm_bindgen]
+pub fn decode_tga_rgba(data: &[u8]) -> Result<TgaResult, JsValue> {
+    prepare();
+    core::decode_tga_rgba(data)
+        .map(|inner| TgaResult { inner })
         .map_err(js_error)
 }
 

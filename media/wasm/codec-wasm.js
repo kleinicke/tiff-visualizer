@@ -416,6 +416,38 @@ export class ExrResult {
         return ret >>> 0;
     }
     /**
+     * The module's memory, which `pack_pixels` points into.
+     * @returns {any}
+     */
+    get memory() {
+        const ret = wasm.exrresult_memory(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Interleave `count` pixels from `first_pixel` of a planar result
+     * (`decode_exr_planar_fast`) and return where they start in `memory`.
+     * The caller must copy them out before any other call into the module.
+     * @param {number} first_pixel
+     * @param {number} count
+     * @returns {number}
+     */
+    pack_pixels(first_pixel, count) {
+        const ret = wasm.exrresult_pack_pixels(this.__wbg_ptr, first_pixel, count);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
+    }
+    /**
+     * Whether `pack_pixels` serves this result (`decode_exr_planar_fast` of a
+     * multi-channel image); otherwise `take_data_as_f32` holds the samples.
+     * @returns {boolean}
+     */
+    get planar() {
+        const ret = wasm.exrresult_planar(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {Float32Array}
      */
     take_data_as_f32() {
@@ -2359,6 +2391,81 @@ export class StabilityCurveResult {
 }
 if (Symbol.dispose) StabilityCurveResult.prototype[Symbol.dispose] = StabilityCurveResult.prototype.free;
 
+/**
+ * A TGA decoded to top-down RGBA8, with what the file declared.
+ */
+export class TgaResult {
+    static __wrap(ptr) {
+        const obj = Object.create(TgaResult.prototype);
+        obj.__wbg_ptr = ptr;
+        TgaResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        TgaResultFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_tgaresult_free(ptr, 0);
+    }
+    /**
+     * @returns {boolean}
+     */
+    get has_alpha() {
+        const ret = wasm.tgaresult_has_alpha(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get height() {
+        const ret = wasm.tgaresult_height(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    get is_grey() {
+        const ret = wasm.tgaresult_is_grey(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get pixel_depth() {
+        const ret = wasm.tgaresult_pixel_depth(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    get run_length() {
+        const ret = wasm.tgaresult_run_length(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * One-shot move of the RGBA8 raster.
+     * @returns {Uint8Array}
+     */
+    take_rgba() {
+        const ret = wasm.tgaresult_take_rgba(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @returns {number}
+     */
+    get width() {
+        const ret = wasm.tgaresult_width(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) TgaResult.prototype[Symbol.dispose] = TgaResult.prototype.free;
+
 export class TiffFloatStripPlanJs {
     static __wrap(ptr) {
         const obj = Object.create(TiffFloatStripPlanJs.prototype);
@@ -3557,6 +3664,22 @@ export function decode_exr_fast(data) {
 }
 
 /**
+ * `decode_exr_fast` that leaves a multi-channel image planar, for the
+ * caller to interleave in bands with `pack_pixels`.
+ * @param {Uint8Array | number[]} data
+ * @returns {ExrResult}
+ */
+export function decode_exr_planar_fast(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_exr_planar_fast(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ExrResult.__wrap(ret[0]);
+}
+
+/**
  * @param {Uint8Array | number[]} blob
  * @param {Uint32Array | number[]} counts
  * @param {Uint32Array | number[]} rows
@@ -4268,6 +4391,20 @@ export function decode_sgi_fast(data) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return DecodedArray.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array | number[]} data
+ * @returns {TgaResult}
+ */
+export function decode_tga_rgba(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_tga_rgba(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return TgaResult.__wrap(ret[0]);
 }
 
 /**
@@ -5200,6 +5337,20 @@ export function tiff_float_strip_plan(data) {
 }
 
 /**
+ * `tiff_float_strip_plan` for any zero-based page of a multi-image file.
+ * @param {Uint8Array | number[]} data
+ * @param {number} page_index
+ * @returns {TiffFloatStripPlanJs | undefined}
+ */
+export function tiff_float_strip_plan_page(data, page_index) {
+    const val2 = +page_index;
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.tiff_float_strip_plan_page(ptr0, len0, val2);
+    return ret === 0 ? undefined : TiffFloatStripPlanJs.__wrap(ret);
+}
+
+/**
  * @param {Uint8Array | number[]} data
  * @returns {number}
  */
@@ -5289,6 +5440,23 @@ export function tiff_strip_metadata(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.tiff_strip_metadata(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return TiffStripMetadataJs.__wrap(ret[0]);
+}
+
+/**
+ * `tiff_strip_metadata` with the tags of any zero-based page.
+ * @param {Uint8Array | number[]} data
+ * @param {number} page_index
+ * @returns {TiffStripMetadataJs}
+ */
+export function tiff_strip_metadata_page(data, page_index) {
+    const val2 = +page_index;
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.tiff_strip_metadata_page(ptr0, len0, val2);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5446,6 +5614,9 @@ const RgbaLayerCompositorFinalization = (typeof FinalizationRegistry === 'undefi
 const StabilityCurveResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_stabilitycurveresult_free(ptr, 1));
+const TgaResultFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_tgaresult_free(ptr, 1));
 const TiffFloatStripPlanJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_tifffloatstripplanjs_free(ptr, 1));

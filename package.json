@@ -108,7 +108,7 @@
             "filenamePattern": "*.nii.gz"
           },
           {
-            "filenamePattern": "*.{tif,tiff,tf2,tf8,btf,geotiff,exr,pfm,npy,npz,nii,ppm,pgm,pbm,pam,hdr,tga,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,fits,fit,fts,dcm,dicom,DCM,DICOM,nc,cdf,czi,nd2,lif,sdt,ora,kra,psd,psb,xcf,afphoto,af}"
+            "filenamePattern": "*.{tif,tiff,tf2,tf8,btf,geotiff,exr,pfm,npy,npz,nii,ppm,pgm,pbm,pam,hdr,tga,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,fits,fit,fts,fz,dcm,dicom,DCM,DICOM,nc,cdf,czi,nd2,lif,sdt,ora,kra,psd,psb,xcf,afphoto,af}"
           },
           {
             "filenamePattern": "*.{png,jpeg,jpg,bmp,ico,webp,avif}"
@@ -355,7 +355,7 @@
         {
           "command": "tiffVisualizer.browseAndAddToCollection",
           "title": "Add Image to Visualizer Collection",
-          "when": "resourceExtname =~ /^\\.(png|jpe?g|tiff?|exr|pfm|npy|npz|pp[mgb]|hdr|tga|rgb|rgba|sgi|bw|webp|avif|bmp|ico|jxl|fits?|fts|dcm|dicom|nc|cdf|czi|nd2|lif|ora|kra|psd|psb|xcf|afphoto|af)$/i && tiffVisualizer.activeMode != 'layers'",
+          "when": "resourceExtname =~ /^\\.(png|jpe?g|tiff?|exr|pfm|npy|npz|pp[mgb]|hdr|tga|rgb|rgba|sgi|bw|webp|avif|bmp|ico|jxl|fits?|fts|fz|dcm|dicom|nc|cdf|czi|nd2|lif|ora|kra|psd|psb|xcf|afphoto|af)$/i && tiffVisualizer.activeMode != 'layers'",
           "group": "1_image@1"
         },
         {
@@ -367,7 +367,7 @@
         {
           "command": "tiffVisualizer.addLayer",
           "title": "Add Image as Layer",
-          "when": "resourceExtname =~ /^\\.(png|jpe?g|tiff?|exr|pfm|npy|npz|pp[mgb]|hdr|tga|rgb|rgba|sgi|bw|webp|avif|bmp|ico|jxl|fits?|fts|dcm|dicom|nc|cdf|czi|nd2|lif|ora|kra|psd|psb|xcf|afphoto|af)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
+          "when": "resourceExtname =~ /^\\.(png|jpe?g|tiff?|exr|pfm|npy|npz|pp[mgb]|hdr|tga|rgb|rgba|sgi|bw|webp|avif|bmp|ico|jxl|fits?|fts|fz|dcm|dicom|nc|cdf|czi|nd2|lif|ora|kra|psd|psb|xcf|afphoto|af)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
           "group": "1_image@3"
         }
       ],
@@ -656,11 +656,11 @@
     "docs:commands": "node scripts/generate-command-docs.js",
     "docs:check": "node scripts/generate-command-docs.js --check",
     "pretest": "npm run compile:quick && npm run lint && npm run docs:check",
-    "lint:rust": "cargo clippy --workspace --exclude jpegxr-wasm --all-targets --all-features --no-deps --locked -- -D warnings",
-    "lint:rust:wasm": "cargo clippy --workspace --exclude jpegxr-wasm --target wasm32-unknown-unknown --exclude transcripts-wasm --all-targets --all-features --no-deps --locked -- -D warnings",
+    "lint:rust": "cargo clippy --workspace --exclude jpegxr-wasm --exclude pure_jpegli --all-targets --all-features --no-deps --locked -- -D warnings",
+    "lint:rust:wasm": "cargo clippy --workspace --exclude jpegxr-wasm --exclude pure_jpegli --target wasm32-unknown-unknown --exclude transcripts-wasm --all-targets --all-features --no-deps --locked -- -D warnings",
     "format:rust": "cargo fmt -p scientific-image-decoders -p tiff-wasm -p jxl-wasm",
     "format:rust:check": "npm run format:rust -- --check",
-    "lint": "eslint src media/imagePreview.ts media/xenium-viewer.ts media/xenium-tile-worker.ts media/xenium-cells-worker.ts media/decode-worker.ts media/png-decode-worker.ts media/layered-decode-worker.ts media/layered-preview-fallback.ts media/layer-document-writer-entry.ts media/imagej-roi-entry.ts media/layer-compositor-worker.ts media/comparisonPanel.ts media/modules web ui --ext ts,js",
+    "lint": "eslint src media/imagePreview.ts media/xenium-viewer.ts media/xenium-tile-worker.ts media/xenium-cells-worker.ts media/decode-worker.ts media/png-decode-worker.ts media/layered-decode-worker.ts media/layered-preview-fallback.ts media/layer-document-writer-entry.ts media/imagej-roi-entry.ts media/layer-compositor-worker.ts media/comparisonPanel.ts media/modules web ui",
     "typecheck": "npm run typecheck:src && npm run typecheck:media && npm run typecheck:web && npm run typecheck:ui",
     "typecheck:src": "tsc -p tsconfig.json --noEmit",
     "typecheck:media": "tsc -p media/tsconfig.json --noEmit",
@@ -697,6 +697,11 @@
     "test:cell-files": "node test/cell-files-test.js",
     "test:cell-files:vscode": "node test/cell-files-vscode-test.cjs",
     "test:wasm-glue": "node test/wasm-glue-match-test.js",
+    "test:jetbrains:formats": "node jetbrains/scripts/format-matrix.mjs",
+    "test:jetbrains:truncated": "node jetbrains/scripts/truncated-files.mjs",
+    "test:vscode-web:formats": "node test/vscode-web-format-matrix.cjs",
+    "test:python:formats": "node test/python-format-matrix.mjs",
+    "test:python:truncated": "node test/python-truncated-files.mjs",
     "test:vscode:formats": "node test/vscode-format-matrix.cjs",
     "test:cells-relevance": "node test/cells-relevance-test.js",
     "test:cells-tables": "node test/cells-tables-test.js",
@@ -778,39 +783,39 @@
     "test:viewer-boundaries": "node test/viewer-boundaries-test.js && node test/measurement-jobs-test.js"
   },
   "dependencies": {
-    "ag-psd": "^31.0.3",
+    "ag-psd": "^34.2.6",
     "fflate": "^0.8.4",
     "geotiff": "^2.1.3",
-    "pako": "^2.2.0",
+    "pako": "^3.0.3",
     "parse-exr": "^1.1.0",
-    "parse-hdr": "^1.0.0",
     "path-browserify": "^1.0.1",
     "tapirscan": "^1.8.0",
-    "tga-js": "^1.1.1",
     "tslib": "^2.9.1",
     "upng-js": "^2.1.0",
     "vscode-uri": "^3.2.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.0",
+    "@stylistic/eslint-plugin": "^6.1.0",
     "@types/chai": "^4.3.20",
     "@types/mocha": "^10.0.10",
     "@types/node": "^16.11.7",
     "@types/vscode": "^1.70.0",
-    "@typescript-eslint/eslint-plugin": "^7.18.0",
-    "@typescript-eslint/parser": "^7.18.0",
+    "@typescript-eslint/eslint-plugin": "^8.75.0",
+    "@typescript-eslint/parser": "^8.75.0",
     "@vscode/test-cli": "^0.0.16",
     "@vscode/test-electron": "^3.1.0",
+    "@vscode/test-web": "^0.0.81",
     "chai": "^4.5.0",
     "esbuild": "^0.28.2",
-    "eslint": "^8.57.1",
+    "eslint": "^10.17.0",
     "fzstd": "^0.1.1",
     "hyparquet": "^1.35.1",
     "mocha": "^10.8.2",
     "rimraf": "^6.1.5",
     "svelte": "^5.61.0",
     "svelte-check": "^4.8.0",
-    "typescript": "^5.9.3",
+    "typescript": "^6.0.3",
     "vscode-extension-tester": "^8.32.0"
   },
   "repository": {
