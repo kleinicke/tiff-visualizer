@@ -8,7 +8,7 @@ import { decodeBmp24 } from './bmp-fast.js';
 import { decodeBmpLocal } from './main-thread-decode.js';
 import { extensionOf } from './format-registry.js';
 import { findWebpExifBlob } from './tiff-tag-utils.js';
-import { extractExifTagsFromBlob } from './tiff-wasm-wrapper.js';
+import { exifOrientation } from './exif-orientation.js';
 import type { Stats } from './types.js';
 import { decodeStraightAlpha } from './straight-alpha-decode.js';
 
@@ -224,12 +224,7 @@ export class WebImageProcessor {
     async _webpOrientation(src: string): Promise<number> {
         try {
             const bytes = new Uint8Array(await DecodeWorkerClient.fetchArrayBuffer(src, this.loadSignal, 'webp'));
-            const blob = findWebpExifBlob(bytes);
-            if (!blob) return 1;
-            const entry = (await extractExifTagsFromBlob(blob))
-                .find(tag => tag.tag === 274 || tag.name === 'Orientation');
-            const value = parseInt(String(entry?.value ?? '1'), 10);
-            return value >= 1 && value <= 8 ? value : 1;
+            return exifOrientation(findWebpExifBlob(bytes));
         } catch {
             return 1;
         }

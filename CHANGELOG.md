@@ -3,6 +3,8 @@
 ## 1.12.0
 
 - Show the whole DICOM header in the Metadata panel: the File Meta group and the dataset as separate sections, sequences as an expandable tree, and private tags under their Private Creator. A new filter box searches every section by name, tag number or value, and long headers with thousands of elements scroll smoothly.
+- Add a blue-white-red colormap for signed data such as differences, and a display range centered on zero to go with it.
+- Start a manual display range from the range on screen instead of 0 to 1.
 - Click a metadata row to read its whole value, wrapped and selectable, instead of a value cut off with "…". Long DICOM values are read in full when opened.
 - Keep the Metadata panel open for files opened in new VS Code tabs once it is turned on, like the histogram.
 - Open HEIC photos (`.heic`, `.heif`, `.hif`) with the HEVC decoder the computer already has; the viewer includes none because HEVC is patent-licensed. This works in the browser viewer where the browser offers HEVC, such as Chrome on a Mac, and in VS Code on Macs. Elsewhere the viewer says that no decoder was found and what to do. Photos are shown as 8-bit.
@@ -11,6 +13,7 @@
 - Open Becker & Hickl SDT files from FIFO imaging, with several detector channels in one block, with LZ4 compression, or that begin with a decay curve. Files that are cut short show the part that is there.
 - Open CZI files whose channels, slices or time points do not all exist, whose channels differ in bit depth, or that contain a damaged tile or a damaged directory. What is missing stays empty and is named instead of failing the file.
 - Fix CZI mosaics that drew overlapping tiles in the wrong order or lost the edge of a pyramid level, and channel names taken from the experiment settings instead of the image. Line scans show as an image, and scenes carry their names.
+- Zoom into large CZI mosaics with detail appearing tile by tile from the centre, instead of all at once, and pan without decoding the same tiles again. Mosaics stored without a pyramid open with far less memory, on an averaged overview instead of single noisy pixels.
 - Open more JPEG XR files: fixed-point, RGBE, 5:5:5, 5:6:5, 10:10:10, black-and-white, and files with five to eight channels. Fix scrambled pixels in formats with an unused fourth channel (32-bit BGR, 64-bit half, 128-bit float), invisible images whose alpha is stored inside the image, and wrong CMYK colours.
 - Show the rows a cut JPEG XR file holds, and say how many are missing, instead of filling the rest with invented pixels. JPEG XR tiles in TIFF and CZI files are checked in the same way.
 - Take the pixel size of ND2 and LIF files for the scale bar and Measure.
@@ -64,6 +67,12 @@
 - Show the readable part of HDR, PFM, PGM, PPM, PBM, PAM and SGI files that are cut off or still being written, with a note of how many rows are there, instead of only an error. Missing rows do not count for the display range.
 - Open `.pnm`, `.phm` (half-float) and `.pf4` (RGB with alpha) files, PGM and PPM files redirected to a file in Windows PowerShell as text, and more header variants of NetPBM, PFM and Radiance HDR files. PAM files whose last band is not transparency are no longer shown partly transparent, and CMYK ones appear in colour.
 - Say more about simple image files in the Metadata panel: a PFM scale factor (which is not applied to the values), samples outside the range a PGM or PPM header declares, and how many images a file holds. An `.hdr` file that is really an ENVI, ESRI or NIfTI header is named as such.
+- Show Photoshop files saved without "Maximize Compatibility", and Krita and OpenRaster files without a merged image, as composed from their layers. They used to show the white placeholder or a small thumbnail.
+- Draw Photoshop layers closer to the original: fill opacity, mask density, "Hide All" masks and layers with both a pixel and a vector mask are applied, and Levels and Curves of grayscale documents no longer tint the picture red. 16-bit Lab documents with transparency open.
+- Open GIMP files with a damaged or empty layer, and files of the newest GIMP versions. The first view of a GIMP file now blends pass-through groups as the Layers view does.
+- Keep blend modes the viewer cannot draw, such as Color Burn or Soft Light, when exporting layers to a format that has them, keep group masks in PSD and KRA, and name what is lost before and after the export.
+- Decode the layers of Krita and OpenRaster files only when the Layers view is opened, which saves memory. Layer names containing ">" no longer lose layers.
+- Open `.krz`, `.afdesign` and `.afpub` files. Affinity files say that only their thumbnail can be shown, and its size.
 - Add SGI RGB image support.
 - Open TIFFs from a URL with the same decoder as local files. Remote JPEG, ZSTD, WebP, LERC, JPEG 2000, JPEG XL, LZMA, palette, CMYK, sparse and rotated TIFFs used to fail or show wrong colours or values, and placement in the metadata now matches too. A busy server is asked again instead of leaving the image or a tile empty.
 - Recognize the levels of slide scans that do not mark them as reduced (Aperio SVS and similar layouts), so the thumbnail, label and overview photo stay separate pages.
@@ -101,6 +110,9 @@
 - Open more NIfTI files: compressed with `bgzip`, complex voxels, and CIFTI-2 matrices, which used to show a single pixel. Scaled values match nibabel exactly, compressed volumes open about 30% faster, and the Metadata panel shows voxel size, axis directions, time step, intent and description.
 - Open more NumPy files: structured arrays one field at a time, dates and durations, `scipy.sparse` archives as their matrix, `(H, W, C)` arrays with any number of channels, stacks above 4 GB, and small but very long arrays such as point lists. Compressed archives open about 40% faster and Fortran-order arrays three times faster.
 - List every member of an NPZ archive in the Metadata panel, with the reason when one cannot be shown.
+- Adjust the range of inverted X-rays (`MONOCHROME1`) and WhiteIsZero TIFFs without copying and uploading the image again at every step.
+- Read and measure label numbers in DICOM label map segmentations, with the segment's name, instead of the palette colour.
+- Browse enhanced multi-frame DICOM by slice position, time, b-value or echo instead of by stored frame, and pick the segments of a segmentation by name.
 - Measure in millimetres in enhanced DICOM, ultrasound and scanned film, and leave the padding around a CT out of the automatic range.
 - Open more DICOM files: frames split into fragments without an offset table, the complete frames of a file that ends early, files without a preamble, and deflated, uncompressed-in-items and progressive JPEG frames. Files that hold no image, such as reports or PDFs, say what they are.
 - Leave an OME-TIFF channel out of the composite when the open file does not hold it, instead of drawing another plane under its name.

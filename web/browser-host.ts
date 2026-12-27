@@ -2,7 +2,7 @@ import { isNpyStack } from '../media/modules/npy-header.js';
 import { extensionOf, POINT_CLOUD_FORMATS, resolveFormat } from '../media/modules/format-registry.js';
 import { nextNanColor } from '../media/modules/nan-color.js';
 import { COLORMAPS } from '../media/modules/colormap-choices.js';
-import { withPlaneSources } from '../shared/dataset';
+import { positionOfFrame, withPlaneSources } from '../shared/dataset';
 import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
@@ -160,6 +160,8 @@ let currentPixel = '';
 let currentZoom: number | 'fit' = 'fit';
 let currentFormatInfo: any = null;
 let currentStats: { min: number; max: number } | null = null;
+/** Set while Auto mode measures the image for a range centered on zero. */
+let centerWhenMeasured = false;
 let currentDataset: BrowserDatasetManifest | null = null;
 let currentDatasetSeries = 0;
 let currentDatasetCoordinates: Record<string, number> = {};
@@ -453,6 +455,12 @@ function closeControlPopover(returnFocus = false): void {
   opener?.focus({ preventScroll: true });
 }
 
+function centerRangeOnZero(range: { min: number; max: number }): void {
+  const span = Math.max(Math.abs(range.min), Math.abs(range.max));
+  currentSettings.normalization = { min: -span, max: span, autoNormalize: false, gammaMode: false };
+  sendCurrentSettings('browser-normalization');
+}
+
 function openControlPopover(kind: ControlPopoverKind): void {
   const popover = document.getElementById('web-control-popover') as HTMLElement | null;
   const title = document.getElementById('web-control-title');
@@ -467,6 +475,13 @@ function openControlPopover(kind: ControlPopoverKind): void {
   let submit: (event: SubmitEvent) => void;
   const isSingleChannelInteger = (currentFormatInfo?.samplesPerPixel ?? 1) === 1 && currentFormatInfo?.sampleFormat !== 3;
 
+  // In these two modes a range is in converted units, not the image's own values.
+  const convertedValues = currentSettings.normalizedFloatMode || currentSettings.rgbAs24BitGrayscale;
+  const imageRange = currentStats && currentStats.min < currentStats.max && !convertedValues ? { ...currentStats } : null;
+  const canCenterOnZero = !convertedValues && (imageRange
+    ? imageRange.min < 0 && imageRange.max > 0
+    : currentFormatInfo?.sampleFormat === 2 || currentFormatInfo?.sampleFormat === 3);
+
   if (kind === 'normalization') {
     title.textContent = 'Image normalization';
     submit = event => {
@@ -479,9 +494,22 @@ function openControlPopover(kind: ControlPopoverKind): void {
         showToast('The maximum display value must be greater than the minimum.');
         return;
       }
+      centerWhenMeasured = false;
+      if (selectedMode === 'centered') {
+        if (isSingleChannelInteger) currentSettings.normalizedFloatMode = false;
+        if (imageRange) centerRangeOnZero(imageRange);
+        else {
+          // The image's own range is only measured for Auto mode.
+          centerWhenMeasured = true;
+          setDisplayMode(currentSettings, 'auto');
+          sendCurrentSettings('browser-normalization');
+        }
+        closeControlPopover(true);
+        return;
+      }
       currentSettings.normalization = {
-        min: Number.isFinite(minimum) ? minimum : currentSettings.normalization.min,
-        max: Number.isFinite(maximum) ? maximum : currentSettings.normalization.max,
+        min: selectedMode === 'manual' ? minimum : currentSettings.normalization.min,
+        max: selectedMode === 'manual' ? maximum : currentSettings.normalization.max,
         autoNormalize: selectedMode === 'auto',
         gammaMode: selectedMode === 'gamma',
       };
@@ -522,7 +550,7 @@ function openControlPopover(kind: ControlPopoverKind): void {
       closeControlPopover(true);
     };
   }
-  controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, submit,
+  controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, imageRange, canCenterOnZero, submit,
     step: (direction: 'zoomIn' | 'zoomOut') => sendToViewer({ type: direction }) } }));
   popover.hidden = false;
   (content.querySelector('input, select') as HTMLElement | null)?.focus();
@@ -1161,11 +1189,14 @@ function setDataset(manifest: BrowserDatasetManifest, seriesIndex = 0, coordinat
   sendToViewer({ type: 'setDataset', manifest, seriesIndex, coordinates });
 }
 
-function registerDicomFrames(frameCountValue: unknown, frameLabelsValue?: unknown): void {
+function registerDicomFrames(frameCount: unknown, frameLabels?: unknown, frameLayout?: unknown): void {
   const entry = files[fileIndex];
   if (!entry) return;
-  const manifest = createDicomFrameDataset({ name: entry.name, url: entry.url }, frameCountValue, frameLabelsValue);
-  if (manifest) setDataset(manifest, 0, { frame: 0 });
+  const manifest = createDicomFrameDataset({ name: entry.name, url: entry.url }, frameCount, frameLabels, frameLayout);
+  if (!manifest) return;
+  // The file opened on its first stored frame, which may be any slice.
+  const { seriesIndex, coordinates } = positionOfFrame(manifest.series, 0);
+  setDataset(manifest, seriesIndex, coordinates);
 }
 
 /**
@@ -1437,6 +1468,10 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       currentStats = message.value && Number.isFinite(Number(message.value.min)) && Number.isFinite(Number(message.value.max))
         ? { min: Number(message.value.min), max: Number(message.value.max) }
         : null;
+      if (centerWhenMeasured) {
+        centerWhenMeasured = false;
+        if (currentStats && currentStats.min < currentStats.max) centerRangeOnZero(currentStats);
+      }
       syncStatusBar();
       break;
     case 'refresh-status':
@@ -1455,7 +1490,7 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       break;
     }
     case 'registerDicomFrames':
-      registerDicomFrames(message.frames, message.frameLabels);
+      registerDicomFrames(message.frames, message.frameLabels, message.frameLayout);
       break;
     case 'registerOmeDataset':
       registerOmeDataset(message.dataset);

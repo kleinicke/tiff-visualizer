@@ -39,7 +39,7 @@
         <span class="layer-group-name" role="button" tabindex="0" onclick={() => toggleGroup(group)} onkeydown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleGroup(group); } }}>{group.name}</span>
         <span class="layer-group-count">{group.layers.filter(layer => layer.kind !== 'group').length}</span>
         {#if group.group}<div class="layer-group-controls">
-          <select class="layer-blend layer-group-blend" title="Group blend mode" aria-label="Group blend mode" value={group.group.blendMode || 'normal'} onchange={e => { host.manager.updateLayer(group.key, { blendMode: e.currentTarget.value }); host.onChange(); }}>{#each BLEND_MODES.filter(mode => !mode.mask) as mode}<option value={mode.id}>{mode.label}</option>{/each}</select>
+          <select class="layer-blend layer-group-blend" title="Group blend mode" aria-label="Group blend mode" value={group.group.blendMode || 'normal'} onchange={e => { if (group.group) host.manager.updateLayer(group.key, blendModePatch(group.group, e.currentTarget.value)); host.onChange(); }}>{#each BLEND_MODES.filter(mode => !mode.mask) as mode}<option value={mode.id}>{mode.label}</option>{/each}</select>
           <input type="range" class="layer-opacity layer-group-opacity" min="0" max="100" data-default-value="100" value={Math.round((group.group.opacity ?? 1) * 100)} title="Group opacity · Double-click to reset to 100%" aria-label="Group opacity" use:history oninput={e => { host.manager.updateLayer(group.key, { opacity: Number(e.currentTarget.value) / 100 }); host.onChange({ interactive: true }); }} onchange={e => e.currentTarget.blur()}>
         </div>{/if}
       </div>

@@ -45,7 +45,7 @@ export function describeUnreadableFile(path: string, prefix: Uint8Array): string
 	const named = extension ? `, although its name ends in ".${extension}"` : '';
 	const other = OTHER_CONTENT.find(([, offset, signature]) => text.startsWith(signature, offset));
 	// ZIP and gzip are also what NPZ, layered documents and .nii.gz are made of.
-	if (other && !(/ZIP|gzip/.test(other[0]) && /^(?:npz|ora|kra|afphoto|af|gz)$/.test(extension))) {
+	if (other && !(/ZIP|gzip/.test(other[0]) && /^(?:npz|ora|kra|krz|afphoto|afdesign|afpub|af|gz)$/.test(extension))) {
 		return `This file is ${other[0]}${named}. This viewer cannot open that.`;
 	}
 	const actual = contentFormatMismatch(path, prefix);

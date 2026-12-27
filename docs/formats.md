@@ -29,7 +29,7 @@
 File extensions registered by the extension:
 `tif tiff tf2 tf8 btf geotiff exr pfm phm pf4 npy npz nii nii.gz ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
-kra psd psb xcf afphoto af` open automatically, as do
+kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do
 `png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
 Scientific Image Visualizer** (see [Getting started](./getting-started.md)).
@@ -395,7 +395,9 @@ exactly carry no second copy.
   groups by series, drops duplicate SOP instances, and orders slices
   spatially. Series list their description. Images that share a slice
   position, such as fMRI volumes, diffusion weightings or cardiac phases, get
-  a control of their own. Every compression the viewer decodes works in
+  a control of their own. Enhanced multi-frame files are ordered the same way
+  by what they say about each frame, and the segments of a segmentation are
+  listed by name. Every compression the viewer decodes works in
   folders too. The website offers the same as **More → Open DICOM folder…**
   or drop the folder on the page.
   Values are the physical ones: Rescale Slope and Intercept, per frame in
@@ -565,7 +567,7 @@ module, preserving page, metadata, sample-type, and Bits Stored handling.
 
 ### Layered documents
 
-OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity Photo files open
+OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity files open
 through their saved or embedded preview, and — where the format's layer data is
 readable — can be composed layer by layer in the [layers view](./layers.md).
 8- and 16-bit Lab, duotone and multichannel PSD/PSB documents, whose layers

@@ -2074,8 +2074,6 @@ struct RangedOptions {
     region: Option<(i64, i64, usize, usize)>,
     file_size: i64,
     boundaries: Vec<i64>,
-    /// Only the subblocks at these file positions (one pool job per tile).
-    positions: Option<Vec<i64>>,
 }
 
 fn parse_ranged_options(options_json: &str) -> RangedOptions {
@@ -2109,26 +2107,12 @@ fn parse_ranged_options(options_json: &str) -> RangedOptions {
             _ => None,
         })
         .unwrap_or_default();
-    let positions = root
-        .as_ref()
-        .and_then(|r| r.get("positions"))
-        .and_then(|v| match v {
-            JsonValue::Arr(items) => Some(
-                items
-                    .iter()
-                    .filter_map(JsonValue::as_num)
-                    .map(f64_to_i64)
-                    .collect(),
-            ),
-            _ => None,
-        });
     RangedOptions {
         decode,
         factor: number("factor").map_or(1, |f| f64_to_u32(f.max(1.0).round())),
         region,
         file_size: number("fileSize").map_or(i64::MAX, f64_to_i64),
         boundaries,
-        positions,
     }
 }
 
@@ -2230,20 +2214,15 @@ fn region_for(plane: &CziPlane, options: &RangedOptions) -> CziRegion {
     }
 }
 
-/// The subblocks a region reads, in directory order: those of its source
-/// level that meet it, narrowed to `positions` when the caller asks for some.
+/// The subblocks a region reads, in drawing order: those of its source level
+/// that meet it.
 fn planned_tiles(
     all: &[CziDirectoryEntry],
     plane: &CziPlane,
     region: &CziRegion,
-    options: &RangedOptions,
 ) -> (u32, Vec<usize>) {
     let (level, level_tiles) = source_level(plane, region.factor);
-    let mut tiles = tiles_in_region(all, plane, level_tiles, region);
-    if let Some(positions) = &options.positions {
-        tiles.retain(|&index| positions.contains(&all[index].file_position));
-    }
-    (level, tiles)
+    (level, tiles_in_region(all, plane, level_tiles, region))
 }
 
 pub(crate) fn czi_region_plan_json(
@@ -2255,7 +2234,7 @@ pub(crate) fn czi_region_plan_json(
     let all = &index.entries;
     let plane = select_plane(all, &options.decode)?;
     let region = region_for(&plane, &options);
-    let (level, tiles) = planned_tiles(all, &plane, &region, &options);
+    let (level, tiles) = planned_tiles(all, &plane, &region);
     validate_codecs(all, &tiles, plane.pixel_type_id)?;
 
     let mut starts: Vec<i64> = all.iter().map(|entry| entry.file_position).collect();
@@ -2268,9 +2247,8 @@ pub(crate) fn czi_region_plan_json(
         .map(|&index| {
             let position = all[index].file_position;
             let next = starts
-                .iter()
+                .get(starts.partition_point(|&start| start <= position))
                 .copied()
-                .find(|&start| start > position)
                 .unwrap_or(options.file_size)
                 .min(options.file_size);
             JsonValue::Arr(vec![num_i64(position), num_i64((next - position).max(32))])
@@ -2305,7 +2283,308 @@ pub(crate) fn czi_region_plan_json(
         ("sourceFactor".to_string(), JsonValue::Num(f64::from(level))),
         ("ranges".to_string(), JsonValue::Arr(ranges)),
         ("rects".to_string(), JsonValue::Arr(rects)),
+        ("plane".to_string(), plane_json(&plane)),
+        (
+            "entries".to_string(),
+            JsonValue::Arr(tiles.iter().map(|&index| entry_json(&all[index])).collect()),
+        ),
     ])))
+}
+
+/// What [`decode_czi_tile_impl`] needs of the plane, so that a tile decodes
+/// without the directory, which holds tens of thousands of entries for a slide.
+fn plane_json(plane: &CziPlane) -> JsonValue {
+    let requested = plane
+        .requested
+        .iter()
+        .map(|(name, value)| (name.clone(), num_i64(*value)))
+        .collect();
+    JsonValue::Obj(vec![
+        (
+            "pixelType".to_string(),
+            JsonValue::Num(f64::from(plane.pixel_type_id)),
+        ),
+        ("x".to_string(), num_i64(plane.min_x)),
+        ("y".to_string(), num_i64(plane.min_y)),
+        ("width".to_string(), num_usize(plane.width)),
+        ("height".to_string(), num_usize(plane.height)),
+        ("requested".to_string(), JsonValue::Obj(requested)),
+    ])
+}
+
+/// A directory entry as `[compression, filePart, axis, start, size, stored, ...]`.
+fn entry_json(entry: &CziDirectoryEntry) -> JsonValue {
+    let mut out = vec![
+        JsonValue::Num(f64::from(entry.compression)),
+        JsonValue::Num(f64::from(entry.file_part)),
+    ];
+    for (name, dim) in &entry.dimensions {
+        out.push(JsonValue::Str(name.clone()));
+        out.extend(
+            [dim.start, dim.size, dim.stored_size].map(|value| JsonValue::Num(f64::from(value))),
+        );
+    }
+    JsonValue::Arr(out)
+}
+
+fn tile_error() -> DecodeError {
+    DecodeError::new("CZI: invalid tile request")
+}
+
+fn number_i32(value: &JsonValue) -> Option<i32> {
+    i32::try_from(f64_to_i64(value.as_num()?)).ok()
+}
+
+fn entry_from_json(value: &JsonValue, pixel_type: i32) -> Option<CziDirectoryEntry> {
+    let JsonValue::Arr(items) = value else {
+        return None;
+    };
+    let mut dimensions = Vec::new();
+    for dim in items.get(2..)?.as_chunks::<4>().0 {
+        dimensions.push((
+            dim[0].as_str()?.to_string(),
+            CziDimension {
+                start: number_i32(&dim[1])?,
+                size: number_i32(&dim[2])?,
+                stored_size: number_i32(&dim[3])?,
+            },
+        ));
+    }
+    Some(CziDirectoryEntry {
+        pixel_type,
+        file_position: 0,
+        file_part: number_i32(&items[1])?,
+        compression: number_i32(&items[0])?,
+        factor: None,
+        dimensions,
+        byte_length: 0,
+    })
+}
+
+fn plane_from_json(value: &JsonValue) -> Option<CziPlane> {
+    let number = |key: &str| value.get(key).and_then(JsonValue::as_num);
+    let pixel_type_id = number_i32(value.get("pixelType")?)?;
+    Some(CziPlane {
+        pixel_type: pixel_type_info(pixel_type_id)?,
+        pixel_type_id,
+        axis_order: Vec::new(),
+        axes: HashMap::new(),
+        requested: value
+            .get("requested")?
+            .as_obj()?
+            .iter()
+            .filter_map(|(name, value)| Some((name.clone(), f64_to_i64(value.as_num()?))))
+            .collect(),
+        full: Vec::new(),
+        levels: Vec::new(),
+        full_entry_count: 0,
+        min_x: f64_to_i64(number("x")?),
+        min_y: f64_to_i64(number("y")?),
+        width: f64_to_usize(number("width")?),
+        height: f64_to_usize(number("height")?),
+    })
+}
+
+/// One subblock on the plane's grid of a factor.
+pub struct CziTile {
+    /// Its first output column and row, and its size there. A tile that was
+    /// cut short is smaller than its rectangle.
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub channels: u32,
+    /// Little-endian samples: the source type for 8 and 16-bit integers,
+    /// otherwise float32.
+    pub bytes: Vec<u8>,
+    pub bytes_per_sample: u32,
+    /// Range of the finite stored samples it was made from.
+    pub min: f64,
+    pub max: f64,
+    /// Whether all of the tile was there.
+    pub complete: bool,
+}
+
+/// Decode one subblock of a plan by itself. `options_json` holds the plan's
+/// `plane` and the subblock's `entry`, its `rect`, the output `factor` and the
+/// `sourceFactor` of its level. When the output is coarser than the level,
+/// each pixel is the mean of the stored ones it stands for: single samples
+/// would keep the noise at full strength and drop small structures.
+pub(crate) fn decode_czi_tile_impl(
+    options_json: &str,
+    blob: &[u8],
+) -> Result<CziTile, DecodeError> {
+    let root = super::json_value::parse(options_json).map_err(|_| tile_error())?;
+    let number = |key: &str| root.get(key).and_then(JsonValue::as_num);
+    let factor = f64_to_u32(number("factor").unwrap_or(1.0)).max(1);
+    let level = f64_to_u32(number("sourceFactor").unwrap_or(1.0)).max(1);
+    let plane = root
+        .get("plane")
+        .and_then(plane_from_json)
+        .ok_or_else(tile_error)?;
+    let entry = root
+        .get("entry")
+        .and_then(|entry| entry_from_json(entry, plane.pixel_type_id))
+        .ok_or_else(tile_error)?;
+    let (Some(dim_x), Some(dim_y)) = (
+        find_dim(&entry.dimensions, "X").copied(),
+        find_dim(&entry.dimensions, "Y").copied(),
+    ) else {
+        return Err(tile_error());
+    };
+    let all = [entry];
+    validate_codecs(&all, &[0], plane.pixel_type_id)?;
+
+    // The output pixels whose sample point lies in the tile.
+    let step = i64::from(factor);
+    let span = |dim: CziDimension, origin: i64, size: usize| -> (i64, usize) {
+        let start = (i64::from(dim.start) - origin).max(0);
+        let end = (i64::from(dim.start) + i64::from(dim.size) - origin).min(to_i64(size));
+        let first = (start + step - 1).div_euclid(step);
+        let last = (end + step - 1).div_euclid(step);
+        (first, non_negative_usize(last - first))
+    };
+    let (x, width) = span(dim_x, plane.min_x, plane.width);
+    let (y, height) = span(dim_y, plane.min_y, plane.height);
+    let mut out = CziTile {
+        x: u32::try_from(x).map_err(|_| tile_error())?,
+        y: u32::try_from(y).map_err(|_| tile_error())?,
+        width: 0,
+        height: 0,
+        channels: plane.pixel_type.channels,
+        bytes: Vec::new(),
+        bytes_per_sample: 4,
+        min: f64::INFINITY,
+        max: f64::NEG_INFINITY,
+        complete: true,
+    };
+    if width == 0 || height == 0 {
+        return Ok(out);
+    }
+
+    let reduce = if factor.is_multiple_of(level) {
+        (factor / level) as usize
+    } else {
+        1
+    };
+    let region = CziRegion {
+        x: x * step,
+        y: y * step,
+        width: mul(width, factor as usize)?,
+        height: mul(height, factor as usize)?,
+        factor: if reduce > 1 { level } else { factor },
+    };
+    let (columns, rows) = region.output_size();
+    let composed = compose_region(&all, &plane, &[(0, blob)], &region)?;
+    out.complete = composed.short == 0;
+    let covered = |column: usize, row: usize| {
+        composed
+            .covered
+            .as_ref()
+            .is_none_or(|mask| mask[row * columns + column])
+    };
+    // What is there starts at the first pixel; the end can lack rows and
+    // columns, at the plane's edge or in a cut tile.
+    let columns_there = (0..columns)
+        .take_while(|&column| covered(column, 0))
+        .count();
+    let rows_there = (0..rows).take_while(|&row| covered(0, row)).count();
+    let channels = plane.pixel_type.channels as usize;
+    let used = Used {
+        columns,
+        columns_there,
+        rows_there,
+        channels,
+    };
+    for row in 0..rows_there {
+        for &sample in &composed.data[row * columns * channels..][..columns_there * channels] {
+            if sample.is_finite() {
+                out.min = out.min.min(f64::from(sample));
+                out.max = out.max.max(f64::from(sample));
+            }
+        }
+    }
+    let integer = plane.pixel_type.sample_format != 3;
+    let (width, height, samples) = if reduce > 1 {
+        used.reduced(&composed.data, reduce, integer)
+    } else {
+        used.cropped(composed.data)
+    };
+    out.width = u32::try_from(width).map_err(|_| tile_error())?;
+    out.height = u32::try_from(height).map_err(|_| tile_error())?;
+    // The samples come from integers of that size, so the casts are exact.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (bytes_per_sample, bytes) = match (integer, plane.pixel_type.bytes_per_channel) {
+        (true, 1) => (1, samples.iter().map(|&v| v as u8).collect()),
+        (true, 2) => (
+            2,
+            samples
+                .iter()
+                .flat_map(|&v| (v as u16).to_le_bytes())
+                .collect(),
+        ),
+        _ => (4, samples.iter().flat_map(|v| v.to_le_bytes()).collect()),
+    };
+    out.bytes = bytes;
+    out.bytes_per_sample = bytes_per_sample;
+    Ok(out)
+}
+
+/// The part of a composed tile that holds samples.
+struct Used {
+    columns: usize,
+    columns_there: usize,
+    rows_there: usize,
+    channels: usize,
+}
+
+impl Used {
+    fn cropped(&self, data: Vec<f32>) -> (usize, usize, Vec<f32>) {
+        let samples = if self.columns_there == self.columns {
+            let mut data = data;
+            data.truncate(self.rows_there * self.columns * self.channels);
+            data
+        } else {
+            data.chunks_exact((self.columns * self.channels).max(1))
+                .take(self.rows_there)
+                .flat_map(|row| &row[..self.columns_there * self.channels])
+                .copied()
+                .collect()
+        };
+        (self.columns_there, self.rows_there, samples)
+    }
+
+    /// Means of `reduce` x `reduce` pixels, of the finite samples there.
+    fn reduced(&self, data: &[f32], reduce: usize, integer: bool) -> (usize, usize, Vec<f32>) {
+        let width = self.columns_there.div_ceil(reduce);
+        let height = self.rows_there.div_ceil(reduce);
+        let mut samples = Vec::with_capacity(width * height * self.channels);
+        let mut sums = vec![(0f64, 0u32); width * self.channels];
+        for first_row in (0..self.rows_there).step_by(reduce) {
+            sums.fill((0.0, 0));
+            for row in first_row..(first_row + reduce).min(self.rows_there) {
+                let start = row * self.columns * self.channels;
+                let row = &data[start..start + self.columns_there * self.channels];
+                for (cell, pixels) in row.chunks(reduce * self.channels).enumerate() {
+                    let cell = &mut sums[cell * self.channels..][..self.channels];
+                    for pixel in pixels.chunks_exact(self.channels) {
+                        for (sum, &sample) in cell.iter_mut().zip(pixel) {
+                            if sample.is_finite() {
+                                sum.0 += f64::from(sample);
+                                sum.1 += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            samples.extend(sums.iter().map(|&(sum, count)| {
+                let mean = sum / f64::from(count);
+                (if integer { mean.round() } else { mean }) as f32
+            }));
+        }
+        (width, height, samples)
+    }
 }
 
 /// Decode a region from the subblocks `czi_region_plan_json` listed, passed
@@ -2322,7 +2601,7 @@ pub(crate) fn decode_czi_region_impl(
     let all = &index.entries;
     let plane = select_plane(all, &options.decode)?;
     let region = region_for(&plane, &options);
-    let (_, tiles) = planned_tiles(all, &plane, &region, &options);
+    let (_, tiles) = planned_tiles(all, &plane, &region);
     if tiles.len() != offsets.len() {
         return Err(DecodeError::new(format!(
             "CZI region expects {} subblocks, received {}",

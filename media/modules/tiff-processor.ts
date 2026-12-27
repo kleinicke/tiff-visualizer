@@ -1,6 +1,6 @@
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 import type { LayerInput } from './layer-manager';
-import { mirrorWhiteIsZero } from './white-is-zero.js';
+import { mirrorDisplay, mirrorSamples } from './white-is-zero.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, packFloatRgb24, packRgb24 } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
@@ -2115,15 +2115,12 @@ export class TiffProcessor {
 		const typeMax = currentRgb24Mode ? 0xffffff : tiffTypeMax(renderSampleFormat, bitsPerSample);
 		const floatSamples = showNorm || (isFloat && !tiffNeedsFloatCarrier(renderSampleFormat, bitsPerSample));
 
-		let display = { data: interleavedData, settings, stats, nodata: this._gdalNodata };
 		const inverted = this.paintsInverted();
-		if (inverted) {
-			display = mirrorWhiteIsZero({
-				...display, channels, isFloat: showNorm,
-				pivot: typeMin + typeMax,
-			});
-			PerfTrace.mark('white-is-zero');
-		}
+		const pivot = typeMin + typeMax;
+		const display = inverted ? mirrorDisplay({ settings, stats, isFloat: showNorm, pivot }) : { settings, stats };
+		// The shader mirrors one channel by itself.
+		const shaderMirrors = inverted && channels === 1;
+		if (inverted && !shaderMirrors) { interleavedData = mirrorSamples(interleavedData, channels, pivot); }
 		// A render-time histogram would count the mirrored values.
 		const collectHistogram = renderOptions.collectHistogram === true && !inverted;
 
@@ -2133,12 +2130,12 @@ export class TiffProcessor {
 			typeMin, typeMax,
 			collectHistogram,
 			extraSamplesAreAlpha: bandCount > 1 ? false : this._extraSamplesAreAlpha,
-			nodataValue: display.nodata
+			nodataValue: inverted && this._gdalNodata !== undefined ? pivot - this._gdalNodata : this._gdalNodata
 		};
 
 		const targetCanvas = renderOptions.targetCanvas;
 		if (targetCanvas && this._webglRenderer.canRender({
-			data: display.data,
+			data: interleavedData,
 			width,
 			height,
 			channels,
@@ -2147,7 +2144,7 @@ export class TiffProcessor {
 			collectHistogram
 		})) {
 			const rendered = this._webglRenderer.render(targetCanvas, {
-				data: display.data as Float32Array,
+				data: interleavedData as Float32Array,
 				width,
 				height,
 				// Must be forwarded: _getTextureFormat treats a MISSING isFloat as
@@ -2164,7 +2161,8 @@ export class TiffProcessor {
 				// Same rule as the CPU path: a nodata sentinel is absence, not a
 				// dark measurement. Without this the GPU and CPU renderers would
 				// disagree on the same file.
-				nodataValue: display.nodata,
+				nodataValue: shaderMirrors ? this._gdalNodata : options.nodataValue,
+				mirrorPivot: shaderMirrors ? pivot : undefined,
 				channels
 			});
 			if (rendered) {
@@ -2174,8 +2172,10 @@ export class TiffProcessor {
 			}
 		}
 
+		const painted = shaderMirrors ? mirrorSamples(interleavedData, channels, pivot) : interleavedData;
+		if (shaderMirrors) { PerfTrace.mark('white-is-zero'); }
 		const imageData = ImageRenderer.render(
-			display.data,
+			painted,
 			width,
 			height,
 			channels,
