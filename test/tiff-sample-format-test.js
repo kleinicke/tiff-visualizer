@@ -635,8 +635,7 @@ async function main() {
 		assert.strictEqual(p.getColorAtPixel(0, 0, 1, 1), '205 α:128');
 		assert.deepStrictEqual(Array.from(p.rawTiffData.data), [205, 128]);
 	}
-	// The last overview pixel can represent just one stored sample. A pick
-	// outside the scene or belonging to a replaced source must not enter cache.
+	// A pick outside the scene or belonging to a replaced source must not enter cache.
 	{
 		const p = makeProcessor(TiffProcessor, gammaIdentitySettings);
 		p.pageDirectory = [
@@ -649,9 +648,9 @@ async function main() {
 		const region = { width: 17, height: 9, channels: 1, sampleFormat: 3, bitsPerSample: 32,
 			data: Float32Array.from({ length: 153 }, (_, i) => i) };
 		p._decodeRegionRaw = async () => region;
-		assert.strictEqual(await p.readStoredPixel(2, 1), '152.0');
-		assert.strictEqual(await p.readStoredPixel(0, 0), '72.00');
-		assert.strictEqual(await p.readStoredPixel(3, 1), null);
+		assert.strictEqual(await p.readFullResolutionPixel(16, 8), '152.0');
+		assert.strictEqual(await p.readFullResolutionPixel(4, 4), '72.00');
+		assert.strictEqual(await p.readFullResolutionPixel(17, 8), null);
 		assert.strictEqual(await p.readFullResolutionPixel(NaN, 1), null);
 		p._regionSampleCacheMaxBytes = 1024;
 		p._decodeRegionRaw = async () => { p._regionSourceGeneration++; return region; };

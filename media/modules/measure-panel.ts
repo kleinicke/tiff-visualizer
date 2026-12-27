@@ -15,7 +15,7 @@ import {
 	rowsToDelimitedText,
 	type DerivedColumn,
 } from './measure/roi-io.js';
-import type { MeasureTool, RoiOverlay } from './measure/roi-overlay.js';
+import { WHOLE_IMAGE_ONLY, type MeasureTool, type RoiOverlay } from './measure/roi-overlay.js';
 import { calibratedProfileDistances, sampleLineProfile } from './measure/statistics.js';
 import {
 	globalThresholdMask,
@@ -158,7 +158,7 @@ export class MeasurePanel {
 				collectedCount: this.results.collected.size, summaryRows: this.results.exportRows(), selectedIds: new Set(this.host.manager.selectedIds()),
 			} : null,
 			segment: this.tab === 'segment' ? {
-				threshold: { ...this.analysis.threshold }, hasSource: !!source && !!this.host.getScalarPlane(),
+				threshold: { ...this.analysis.threshold }, wholeImageOnly: source?.fullSize ? WHOLE_IMAGE_ONLY : undefined, hasSource: !!source && !!this.host.getScalarPlane(),
 				methods: this.methodSpecs(), pending: !!this.analysis.thresholdMask && !particles, count: particles?.particles.length ?? 0,
 				hasMask: !!this.analysis.thresholdMask, hasHistogram: !!this.analysis.histogram,
 				histogramRange: this.analysis.histogram ? this.analysis.histogram.max - this.analysis.histogram.min : 1,
@@ -173,7 +173,7 @@ export class MeasurePanel {
 				canUndo: this.host.manager.canUndo(), canRedo: this.host.manager.canRedo(),
 				calibration: { ...this.host.getCalibration() }, pendingDistance: this.pendingCalibrationDistance,
 				wandTolerance: this.host.overlay.getWandTolerance(), brushRadius: this.host.overlay.getBrushRadius(),
-				hasSource: !!source },
+				hasSource: !!source, reduced: !!source?.fullSize },
 			toggleMask: () => { this.showMaskOverlay = !this.showMaskOverlay; this.refreshMaskOverlay(); this.syncHeaderToggles(); },
 			toggleRois: () => { this.host.overlay.setShowRois(!this.host.overlay.getShowRois()); this.syncHeaderToggles(); },
 		};
@@ -761,8 +761,8 @@ export class MeasurePanel {
 		const source = this.host.getSource();
 		const sidecar = buildSidecar(this.host.manager.list(), this.host.getCalibration(), {
 			image: source?.fileName,
-			imageWidth: source?.width,
-			imageHeight: source?.height,
+			imageWidth: source?.fullSize?.width ?? source?.width,
+			imageHeight: source?.fullSize?.height ?? source?.height,
 			columns: this.visibleColumns,
 			derivedColumns: this.derivedColumns,
 			version: this.host.extensionVersion,
@@ -856,6 +856,7 @@ export class MeasurePanel {
 		if (row.area !== undefined) { entries.push(['Area', `${formatNumber(row.area)} ${areaUnit(calibration)}`]); }
 		if (row.length !== undefined) { entries.push(['Length', `${formatNumber(row.length)} ${calibration.unit}`]); }
 		if (row.perimeter !== undefined) { entries.push(['Perimeter', `${formatNumber(row.perimeter)} ${calibration.unit}`]); }
+		if (row.intensityReduction && row.mean !== undefined) { entries.push(['Values from', `every ${row.intensityReduction}th pixel`]); }
 		if (row.mean !== undefined) { entries.push(['Mean', formatNumber(row.mean, 6)]); }
 		if (row.stdDev !== undefined) { entries.push(['StdDev', formatNumber(row.stdDev, 6)]); }
 		if (row.min !== undefined) { entries.push(['Min / Max', `${formatNumber(row.min, 6)} / ${formatNumber(row.max as number, 6)}`]); }
@@ -1140,7 +1141,7 @@ export interface MeasureModel {
     collectedCount: number; summaryRows: ReturnType<MeasurementResults['exportRows']>; selectedIds: Set<string>;
   } | null;
   segment: {
-    threshold: MeasurementAnalysis['threshold']; hasSource: boolean; methods: ThresholdMethodView[];
+    threshold: MeasurementAnalysis['threshold']; wholeImageOnly?: string; hasSource: boolean; methods: ThresholdMethodView[];
     pending: boolean; count: number; hasMask: boolean; hasHistogram: boolean; histogramRange: number;
     stability: { plateauWidth: number; count: number; suggested: number } | null;
     maskStats: string; maxima: number | null;
@@ -1148,7 +1149,7 @@ export interface MeasureModel {
   tools: {
     tool: MeasureTool; selected: Roi[]; rois: Roi[]; selectedIds: Set<string>;
     canUndo: boolean; canRedo: boolean; calibration: Calibration; pendingDistance: number;
-    wandTolerance: number | null; brushRadius: number; hasSource: boolean;
+    wandTolerance: number | null; brushRadius: number; hasSource: boolean; reduced: boolean;
   };
 }
 export interface ThresholdMethodView { label: string; hint: string; value: string; active: boolean; disabled: boolean; spark?: number; computeMask: () => Promise<Uint8Array | null>; apply: () => void }
