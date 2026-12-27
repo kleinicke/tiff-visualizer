@@ -28,6 +28,8 @@ export interface HistogramOptions {
 	stats?: { min: number, max: number } | null;
 	lut?: Uint8Array | null;
 	sampleStep?: number;
+	/** Bin over this part of the value axis instead of the display range. */
+	axis?: { min: number, max: number } | null;
 	/** Always scan the samples (reference path; skips the integer count table). */
 	forceScan?: boolean;
 	/** Scan only these pixels (end exclusive); used with `carry`. */

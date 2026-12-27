@@ -42,6 +42,7 @@ import { setHostRangeChannel } from './modules/host-range.js';
 import { ZoomController } from './modules/zoom-controller.js';
 import { MouseHandler } from './modules/mouse-handler.js';
 import { HistogramOverlay } from './modules/histogram-overlay.js';
+import type { HistogramOptions } from './modules/histogram-types';
 import { DebayerPanel } from './modules/debayer-panel.js';
 import { DEFAULT_DEBAYER, invalidateDebayerCache, shouldDebayer, CFA_DETECTED_EVENT, getLastDebayerGains, getDebayeredPixel, type DebayerSettings } from './modules/debayer.js';
 import { MetadataPanel } from './modules/metadata-panel.js';
@@ -425,7 +426,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	pngProcessor.decodeWorker = pngDecodeWorkerClient;
 	pngProcessor.codecWorker = decodeWorkerClient;
 	layeredPreviewProcessor.decodeWorker = layeredDecodeWorkerClient;
-	const histogramOverlay = new HistogramOverlay(settingsManager, vscode);
+	const histogramOverlay = new HistogramOverlay(settingsManager, vscode, () => updateHistogramData());
 	installShortcutListKey();
 	const metadataPanel = new MetadataPanel(settingsManager, vscode);
 	const debayerPanel = new DebayerPanel(settings => { void handleDebayerSettingsChanged(settings); });
@@ -5248,6 +5249,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			return;
 		}
 		ensureCompositeReadback();
+		// The samples stay the same while a handle moves; only the image follows.
+		if (histogramOverlay.range.keepStill()) { return; }
 		if (layerManager.active && layerManager.hasCompositeStack()) {
 			scheduleLayerHistogramRefresh();
 			return;
@@ -5262,10 +5265,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const sampled = image?.sampleHistogram?.();
 			if (sampled) {
 				PerfTrace.mark('histogram-prepare');
-				histogramOverlay.update(sampled, { settings: settingsManager.settings, sampleStep: 1 });
+				const options = { settings: settingsManager.settings, sampleStep: 1 };
+				const axis = histogramOverlay.range.plan(options, !!settingsManager.settings.normalization?.gammaMode);
+				histogramOverlay.update(sampled, { ...options, axis });
 				return;
 			}
-			if (image?.histogram) {
+			const compositeChannels = compositeEnabled && channelPlanes.length >= 2;
+			const samples: HistogramOptions = { ...imageHistogram(image), settings: settingsManager.settings };
+			samples.axis = compositeChannels ? null : histogramOverlay.range.plan(samples);
+			if (image?.histogram && histogramOverlay.canUsePrecomputed(image.histogram, samples.axis)) {
 				PerfTrace.mark('histogram-prepare');
 				histogramOverlay.updateFromPrecomputed(image.histogram);
 				PerfTrace.mark('histogram-from-render');
@@ -5275,7 +5283,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// In composite mode the histogram describes the channels, not the
 			// rendered RGB: each has its own display range, and binning them on
 			// one axis would flatten a dim channel into the leftmost few pixels.
-			if (compositeEnabled && channelPlanes.length >= 2) {
+			if (compositeChannels) {
 				histogramOverlay.updateFromChannels(channelPlanes.map((plane, index) => ({
 					name: plane.name,
 					color: channelSettings[index]?.color || '#ffffff',
@@ -5289,7 +5297,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}
 			histogramOverlay.clearChannelHistograms();
 
-			const histogramOptions = { ...imageHistogram(image), settings: settingsManager.settings };
+			const histogramOptions = samples;
 
 			PerfTrace.mark('histogram-prepare');
 

@@ -949,9 +949,89 @@ body:has(.layered-preview-overlay:not([hidden])) .dataset-overlay { top: 48px; }
 	background: var(--vscode-toolbar-hoverBackground, #3a3a3a);
 }
 
+.histogram-reset {
+	background: transparent;
+	color: var(--vscode-textLink-foreground, #4daafc);
+	border: 0;
+	padding: 2px 4px;
+	font: inherit;
+	font-size: 11px;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.histogram-reset:hover { text-decoration: underline; }
+
+.histogram-plot {
+	position: relative;
+	flex: 0 0 auto;
+	width: 300px;
+	margin: 12px;
+}
+
+/* Spans the plotted axis: the canvas without its 5 px padding. */
+.histogram-handles {
+	position: absolute;
+	inset: 0 calc(100% / 60);
+	pointer-events: none;
+}
+
+.histogram-outside {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	background: var(--vscode-editor-background, #1e1e1e);
+	opacity: 0.65;
+}
+
+/* Each grip hangs on the outer side of its line, so the two never cover each other. */
+.histogram-handle {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	width: 16px;
+	outline: none;
+	cursor: ew-resize;
+	pointer-events: auto;
+	touch-action: none;
+}
+
+.histogram-handle.low { margin-left: -14px; }
+.histogram-handle.high { margin-left: -2px; }
+
+.histogram-handle::before,
+.histogram-handle::after {
+	content: '';
+	position: absolute;
+	box-sizing: border-box;
+}
+
+.histogram-handle::before {
+	top: 0;
+	bottom: 0;
+	width: 2px;
+	background: var(--vscode-editor-foreground, #cccccc);
+}
+
+.histogram-handle::after {
+	bottom: 0;
+	width: 11px;
+	height: 18px;
+	border: 1.5px solid var(--vscode-editor-foreground, #cccccc);
+}
+
+.histogram-handle.low::before { right: 1px; }
+.histogram-handle.low::after { right: 1px; border-radius: 4px 0 0 4px; background: #000000; }
+.histogram-handle.high::before { left: 1px; }
+.histogram-handle.high::after { left: 1px; border-radius: 0 4px 4px 0; background: #ffffff; }
+
+.histogram-handle:is(:hover, .active, :focus-visible)::before { background: var(--vscode-focusBorder, #0078d4); }
+.histogram-handle:is(:hover, .active, :focus-visible)::after { border-color: var(--vscode-focusBorder, #0078d4); }
+.histogram-handle:focus-visible::after { box-shadow: 0 0 0 2px var(--vscode-focusBorder, #0078d4); }
+
 .histogram-canvas {
 	display: block;
-	margin: 12px;
+	margin: 0;
 	border-radius: 3px;
 	width: 300px;
 	height: 150px;

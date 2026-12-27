@@ -48,6 +48,11 @@ export function defaultDisplaySettings(format?: string): DisplaySettings {
   };
 }
 
+/** The mode a format opens in, for going back to it from a manual range. */
+export function defaultDisplayMode(format?: string): 'auto' | 'gamma' {
+  return format !== undefined && GAMMA_FORMATS.has(format) ? 'gamma' : 'auto';
+}
+
 /** Decide whether to scan samples before the decoder knows the array dtype. */
 export function needsDisplayRange({ normalization }: DisplaySettings): boolean {
   return !normalization.gammaMode && normalization.autoNormalize !== false;

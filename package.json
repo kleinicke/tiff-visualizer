@@ -789,6 +789,7 @@
     "test:python:truncated": "node test/python-truncated-files.mjs",
     "test:vscode:formats": "node test/vscode-format-matrix.cjs",
     "test:vscode:display-defaults": "node test/vscode-display-defaults.cjs",
+    "test:vscode:histogram-range": "node test/vscode-histogram-range.cjs",
     "test:cells-relevance": "node test/cells-relevance-test.js",
     "test:cells-tables": "node test/cells-tables-test.js",
     "test:cells-sample-name": "node test/cells-sample-name-test.js",

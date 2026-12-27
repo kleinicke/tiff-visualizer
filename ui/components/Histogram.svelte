@@ -2,16 +2,21 @@
   import type { Writable } from 'svelte/store';
   import type { HistogramUi } from '../../media/modules/histogram-overlay';
   import { panelGestures } from '../panel-gestures';
+  import HistogramHandles from './HistogramHandles.svelte';
   let { model }: { model: Writable<HistogramUi> } = $props();
   const host = $derived($model.host);
 </script>
 <div class="histogram-overlay" role="region" aria-label="Histogram" style:display="none" bind:this={host.overlay} use:panelGestures={{ headerClass: 'histogram-header', onDragEnd: () => { const position = host.getPosition(); if (position) host.vscode.postMessage({ type: 'histogramPositionChanged', position }); } }}>
   <div class="histogram-header" style:cursor="move">
     <div class="histogram-title">Histogram</div>
+    {#if $model.handles}<button class="histogram-reset" style:visibility={$model.handles.manual ? 'visible' : 'hidden'} title="Go back to the automatic range" onclick={() => host.range.reset()}>Reset range</button>{/if}
     <button class="histogram-button" title="Toggle Linear/Sqrt scale" onclick={e => host.toggleScaleMode(e.currentTarget)}>Sqrt Mode</button>
     <button class="histogram-close" title="Close histogram" aria-label="Close histogram" onclick={() => host.hide()}>×</button>
   </div>
+  <div class="histogram-plot">
   <canvas class="histogram-canvas" width="300" height="150" bind:this={host.canvas} onmousemove={e => host.handleMouseMove(e)} onmouseleave={() => host.handleMouseLeave()}></canvas>
+  {#if $model.handles}<HistogramHandles range={host.range} handles={$model.handles} format={value => host.formatLimit(value)} />{/if}
+  </div>
   <div class="histogram-labels">
     <span bind:this={host.minLabel}>0</span><span bind:this={host.maxLabel}>255</span>
   </div>
