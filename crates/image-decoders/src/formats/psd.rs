@@ -425,13 +425,15 @@ fn composite_row(data: &[u8], offset: u64, count: u32) -> Result<&[u8], DecodeEr
 fn decode_deep_composite(data: &[u8], plan: &PsdCompositePlan) -> Result<Vec<u8>, DecodeError> {
     let width = plan.width as usize;
     let height = plan.height as usize;
-    let row_bytes = width * 2;
+    let row_bytes = width
+        .checked_mul(2)
+        .ok_or_else(|| DecodeError::new("PSD: the image is too wide"))?;
     // A PackBits pair writes at most 128 bytes, so a row too short to fill
     // the width is damaged: refuse before allocating for the image.
     if plan
         .row_counts
         .iter()
-        .any(|&count| (count as usize).saturating_mul(64) < row_bytes)
+        .any(|&count| (count as usize).min(data.len()).saturating_mul(64) < row_bytes)
     {
         return Err(DecodeError::new(
             "PSD rows: a row does not fill the image width",
