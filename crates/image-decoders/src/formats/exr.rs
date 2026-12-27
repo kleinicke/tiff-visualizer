@@ -170,17 +170,11 @@ fn decode_zip_blocks(
             .checked_mul(row_bytes)
             .ok_or_else(|| DecodeError::new("EXR ZIP block size overflow"))?;
         let source = &blob[input_offset..input_end];
-        let bytes = if source.len() == expected {
-            source.to_vec()
+        if source.len() == expected {
+            output.extend_from_slice(source);
         } else {
-            exr_table::inflate_block(source, expected)?
-        };
-        if bytes.len() != expected {
-            return Err(DecodeError::new(
-                "EXR ZIP block decompressed to the wrong size",
-            ));
+            exr_table::append_zip_block(source, expected, &mut output)?;
         }
-        output.extend_from_slice(&bytes);
         input_offset = input_end;
     }
     if input_offset != blob.len() {
@@ -387,31 +381,6 @@ fn select_rows(
         out_channels as u32,
     );
     Ok((output, min, max))
-}
-
-pub(crate) fn differences_to_samples(bytes: &mut [u8]) {
-    if bytes.len() < 2 {
-        return;
-    }
-    let mut previous = bytes[0] as i16;
-    for byte in &mut bytes[1..] {
-        let sample = (previous + *byte as i16 - 128) as u8;
-        *byte = sample;
-        previous = sample as i16;
-    }
-}
-
-pub(crate) fn interleave_byte_blocks(bytes: &mut [u8]) {
-    let separated = bytes.to_vec();
-    let split = separated.len().div_ceil(2);
-    let (first, second) = separated.split_at(split);
-    for index in 0..second.len() {
-        bytes[index * 2] = first[index];
-        bytes[index * 2 + 1] = second[index];
-    }
-    if first.len() > second.len() {
-        bytes[bytes.len() - 1] = first[first.len() - 1];
-    }
 }
 
 /// Refuse a part whose decoded channels the file could not plausibly hold.

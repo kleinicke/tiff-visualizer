@@ -267,6 +267,80 @@ fn copy_lzw(out: &mut [u8], src: usize, pos: usize, n: usize) {
     }
 }
 
+/// Restore a running byte sum. TIFF Predictor 3 uses plain differences
+/// for a single component. EXR ZIP and RLE bias each difference by 128.
+#[cfg(any(feature = "tiff", feature = "exr"))]
+pub(crate) fn undo_byte_differences<const EXR: bool>(row: &mut [u8]) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let start = {
+        use core::arch::wasm32::{
+            i8x16_shuffle, u16x8_splat, u8x16_add, u8x16_splat, v128, v128_load, v128_store,
+            v128_xor,
+        };
+        /// `v` moved up by N lanes, the vacated low lanes taken from `zero`.
+        #[inline]
+        fn shift_lanes_1(zero: v128, v: v128) -> v128 {
+            i8x16_shuffle::<0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30>(zero, v)
+        }
+        #[inline]
+        fn shift_lanes_2(zero: v128, v: v128) -> v128 {
+            i8x16_shuffle::<0, 0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29>(zero, v)
+        }
+        #[inline]
+        fn shift_lanes_4(zero: v128, v: v128) -> v128 {
+            i8x16_shuffle::<0, 0, 0, 0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27>(zero, v)
+        }
+        #[inline]
+        fn shift_lanes_8(zero: v128, v: v128) -> v128 {
+            i8x16_shuffle::<0, 0, 0, 0, 0, 0, 0, 0, 16, 17, 18, 19, 20, 21, 22, 23>(zero, v)
+        }
+
+        let zero = u8x16_splat(0);
+        let mut carry = u8x16_splat(0);
+        for chunk in row.as_chunks_mut::<16>().0 {
+            // SAFETY: `chunk` is exactly 16 bytes; unaligned v128 access is legal.
+            let mut v = unsafe { v128_load(chunk.as_ptr().cast()) };
+            // Log-step inclusive scan within the vector: lane i gains lane
+            // i-1, then i-2, i-4, i-8 (lanes below the shift take `zero`'s 0).
+            v = u8x16_add(v, shift_lanes_1(zero, v));
+            v = u8x16_add(v, shift_lanes_2(zero, v));
+            v = u8x16_add(v, shift_lanes_4(zero, v));
+            v = u8x16_add(v, shift_lanes_8(zero, v));
+            v = u8x16_add(v, carry);
+            carry = i8x16_shuffle::<15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15>(
+                v, v,
+            );
+            // EXR stores (difference + 128) modulo 256 after its
+            // first byte. Only odd indices need correction, and the raw
+            // carry is already right for the next group of 16 bytes.
+            if EXR {
+                v = v128_xor(v, u16x8_splat(0x8000));
+            }
+            // SAFETY: as above.
+            unsafe { v128_store(chunk.as_mut_ptr().cast(), v) };
+        }
+        (row.len() / 16 * 16).max(1)
+    };
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    let start = 1;
+    let bias = if EXR { 128 } else { 0 };
+    for i in start..row.len() {
+        row[i] = row[i].wrapping_add(row[i - 1]).wrapping_sub(bias);
+    }
+}
+
+/// A checked, exact-sized zlib stream in one read. A full buffer alone
+/// does not establish that the stream ended and its checksum was valid.
+/// The caller retries every other case with its usual decoder.
+#[cfg(any(feature = "tiff", feature = "exr"))]
+pub(crate) fn try_inflate_exact(block: &[u8], target: &mut [u8]) -> bool {
+    let mut decoder = fdeflate::Decompressor::new();
+    matches!(
+        decoder.read(block, target, 0, true),
+        Ok((_, written)) if written == target.len() && decoder.is_done()
+    )
+}
+
 /// Inflate one zlib stream (a TIFF Deflate strip or tile).
 ///
 /// zune-inflate decodes the whole stream in one pass into a buffer sized from
