@@ -22,8 +22,8 @@ import type { ImageFormatType, ImageSettings } from './appStateManager';
 import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfFrame, positionOfPage, withPlaneSources, type DatasetManifest, type DatasetPlane } from '../../shared/dataset';
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
 import { isNpyStack, NPZ_END_BYTES, NPZ_RANGE_MIN_BYTES, npzOpensInRanges } from '../../media/modules/npy-header';
-import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, readsInRanges } from '../../media/modules/ranged-datasets';
-import { opensUnwrapped, processorModulesFor, resolveFormat, unwrappedPath, type DecoderKind } from '../../media/modules/format-registry';
+import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, DICOM_RANGE_MIN_BYTES, readsInRanges } from '../../media/modules/ranged-datasets';
+import { isRawVolume, opensUnwrapped, processorModulesFor, resolveFormat, unwrappedPath, volumeFormatOf, type DecoderKind } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
 import { canPushSource, readLocalEnd, readLocalPrefix, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
 import { decodeWithSystem, hasSystemImageDecoder } from './system-image-decoder';
@@ -48,7 +48,7 @@ interface WebviewImageSettings extends ImageSettings {
 /** Decoded by the general decode worker, which is worth starting with the page. */
 const SCIENTIFIC_ARRAY_KINDS: ReadonlySet<DecoderKind> = new Set<DecoderKind>([
 	'sgi', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'jxr', 'jp2']);
-/** See `sourceIsReadWhole`; raw NIfTI, though `npy`, is the exception. */
+/** See `sourceIsReadWhole`; raw volumes, though `npy`, are the exception. */
 const READ_WHOLE_KINDS: ReadonlySet<DecoderKind> = new Set<DecoderKind>([
 	'netpbm', 'pfm', 'npy', 'exr', 'hdr', 'tga', 'sgi', 'fits', 'dicom', 'netcdf', 'sdt', 'jxl', 'jxr', 'jp2', 'layered']);
 
@@ -1319,7 +1319,7 @@ export class ImagePreview extends MediaPreview {
 			: undefined;
 		const isPfm = kind === 'pfm';
 		const isNetpbm = /\.(?:ppm|pbm|pnm|pam)$/.test(lower);
-		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower);
+		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz') || !!volumeFormatOf(lower);
 		const isExr = kind === 'exr';
 		const isHdr = kind === 'hdr';
 		const isScientificArray = !!kind && SCIENTIFIC_ARRAY_KINDS.has(kind);
@@ -1442,7 +1442,7 @@ export class ImagePreview extends MediaPreview {
 		// place; the page starts the Rust worker for other archives.
 		const warmFastRawDecoder = lower.endsWith('.tga') || /\.p[pna]m$/.test(lower) || /\.pf[m4]$/.test(lower) || lower.endsWith('.npy') || lower.endsWith('.npz');
 		// Bitmaps and half floats have no in-place view.
-		const warmGeneralDecoder = isTiff || /\.(?:pbm|phm)$/.test(lower) || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower) || isExr || isHdr || isScientificArray;
+		const warmGeneralDecoder = isTiff || /\.(?:pbm|phm)$/.test(lower) || lower.endsWith('.npz') || !!volumeFormatOf(lower) || isExr || isHdr || isScientificArray;
 		const warmDecoderUri = isLayeredDocument ? layeredDecodeWorkerUri : warmFastRawDecoder ? fastRawWorkerUri : warmGeneralDecoder ? decodeWorkerUri : null;
 		const warmDecoderBundleName = !warmDecoderUri ? null : isLayeredDocument ? 'layeredDecodeWorker.bundle.js'
 			: warmFastRawDecoder ? 'fastRawWorker.bundle.js' : 'decodeWorker.bundle.js';
@@ -2044,15 +2044,19 @@ export class ImagePreview extends MediaPreview {
 			// Remote TIFFs are read in ranges.
 			return !/^(?:https?)$/.test(resource.scheme);
 		}
-		// Raw NIfTI, CZI, ND2 and LIF are absent: the page reads only the parts of them a
+		// Raw volumes (NIfTI, NRRD, ...), CZI, ND2 and LIF are absent: the page reads only the parts of them a
 		// plane needs (czi-source.ts, ranged-source.ts), never the whole file.
-		return !!kind && READ_WHOLE_KINDS.has(kind) && !/\.nii$/i.test(formatHint ? `.${formatHint}` : resource.path);
+		return !!kind && READ_WHOLE_KINDS.has(kind) && !isRawVolume(resource.path, formatHint);
 	}
 
 	/** Whether the page reads this file in ranges, one plane at a time, so the host must not push it whole. */
 	private async opensInRanges(resource: vscode.Uri, size: number): Promise<boolean> {
 		if (size >= DATASET_RANGE_MIN_BYTES && /\.(?:fits|fit|fts|fz|nc|nc4|cdf)$/i.test(resource.path)) {
 			return readsInRanges(await readLocalPrefix(resource, DATASET_PROBE_BYTES), size);
+		}
+		// DICOM files often have no extension, or another one.
+		if (size >= DICOM_RANGE_MIN_BYTES && resolveFormat(resource.path, this._manager.getResourceFormatHint(resource))?.kind === 'dicom') {
+			return readsInRanges(await readLocalPrefix(resource, DICOM_PROBE_BYTES), size);
 		}
 		if (/\.npz$/i.test(resource.path)) {
 			return size >= NPZ_RANGE_MIN_BYTES

@@ -670,8 +670,8 @@ export class DecodeWorkerClient {
 		parseLocal: (buffer: ArrayBuffer, options?: Record<string, any>) => any,
 		options: Record<string, any> = {},
 	) {
-		// NIfTI shares NumPy's navigation protocol, but uses its own Rust decoder.
-		const decoder = options.niftiDataset ? 'nifti' : format;
+		// Volumes share NumPy's navigation protocol, but use their own Rust decoder.
+		const decoder = options.volumeFormat ? 'volume' : format;
 		const workerStart = performance.now();
 		// A source that arrives before its worker has booted (pushed sources
 		// often do) must not fall back to decoding on the main thread.

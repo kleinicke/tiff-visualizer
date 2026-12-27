@@ -14,6 +14,7 @@
 - Open single Leica images (`.lof`), which LAS X saves next to its projects. LIF files name the lifetime (FLIM) recordings the viewer cannot show instead of leaving them out silently.
 - Show the objective, exposure, wavelengths and acquisition date of CZI files in the Metadata panel, and open CZI files with complex samples as their magnitude.
 - Step through the time bins of compressed SDT files without decompressing them again each time.
+- Open NRRD (`.nrrd`), MetaImage (`.mha`) and MRC (`.mrc`, `.mrcs`, `.ccp4`) volumes, compressed ones too, with sliders for slices, time points and vector components. The voxel size reaches the scale bar and Measure, and the Metadata panel lists orientation and header fields.
 - Open Becker & Hickl SDT files from FIFO imaging, with several detector channels in one block, with LZ4 compression, or that begin with a decay curve. Files that are cut short show the part that is there.
 - Open CZI files whose channels, slices or time points do not all exist, whose channels differ in bit depth, or that contain a damaged tile or a damaged directory. What is missing stays empty and is named instead of failing the file.
 - Fix CZI mosaics that drew overlapping tiles in the wrong order or lost the edge of a pyramid level, and channel names taken from the experiment settings instead of the image. Line scans show as an image, and scenes carry their names.
@@ -126,6 +127,7 @@
 - List every member of an NPZ archive in the Metadata panel, with the reason when one cannot be shown.
 - Adjust the range of inverted X-rays (`MONOCHROME1`) and WhiteIsZero TIFFs without copying and uploading the image again at every step.
 - Open large JPEG 2000 DICOM frames, such as mammograms, about twice as fast by decoding them in several workers.
+- Open large multi-frame DICOM files, such as enhanced CT or tomosynthesis, by reading only the header and the frame on screen.
 - Open large NPZ archives by reading only the array and slice on screen. Local archives above 2 GB, which failed before, now open.
 - Open Fortran-order NumPy matrices that are too large to open whole, such as those written by MATLAB or Julia, by zooming into pieces like other large matrices.
 - Open large masks, label maps and big-endian NumPy arrays with a fraction of the memory and up to a third faster.

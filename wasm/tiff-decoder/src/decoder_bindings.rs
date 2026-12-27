@@ -1879,6 +1879,37 @@ impl DicomJpeg2000Frame {
     }
 }
 
+/// `decode_dicom_fast` on a partially read file; see `decode_nd2_ranged`.
+#[wasm_bindgen]
+pub fn decode_dicom_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<DecodedArray, JsValue> {
+    prepare();
+    core::decode_dicom_ranged(blob, offsets, lengths, file_size, options_json)
+        .map(Into::into)
+        .map_err(js_error)
+}
+
+/// `dicom_jpeg2000_frame` on a partially read file.
+#[wasm_bindgen]
+pub fn dicom_jpeg2000_frame_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    frame_index: u32,
+    min_bytes: usize,
+) -> Result<Option<DicomJpeg2000Frame>, JsValue> {
+    prepare();
+    core::dicom_jpeg2000_frame_ranged(blob, offsets, lengths, file_size, frame_index, min_bytes)
+        .map(|frame| frame.map(|inner| DicomJpeg2000Frame { inner }))
+        .map_err(js_error)
+}
+
 /// Undefined for frames that are not JPEG 2000 or are below `min_bytes`.
 #[wasm_bindgen]
 pub fn dicom_jpeg2000_frame(
@@ -1945,7 +1976,7 @@ pub fn decode_npy_ranged(
 }
 
 #[wasm_bindgen]
-pub fn decode_nifti_ranged(
+pub fn decode_volume_ranged(
     blob: &[u8],
     offsets: &[f64],
     lengths: &[u32],
@@ -1953,7 +1984,7 @@ pub fn decode_nifti_ranged(
     options_json: &str,
 ) -> Result<DecodedArray, JsValue> {
     prepare();
-    core::decode_nifti_ranged(blob, offsets, lengths, file_size, options_json)
+    core::decode_volume_ranged(blob, offsets, lengths, file_size, options_json)
         .map(Into::into)
         .map_err(js_error)
 }
@@ -2772,16 +2803,16 @@ pub fn decode_sgi_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 /// Persistent NIfTI source. Take ownership of wasm-bindgen's input allocation
 /// so a raw volume does not need a second full-size copy in linear memory.
 #[wasm_bindgen]
-pub struct NiftiDataset {
-    inner: core::NiftiDataset,
+pub struct VolumeDataset {
+    inner: core::VolumeDataset,
 }
 #[wasm_bindgen]
-impl NiftiDataset {
+impl VolumeDataset {
     #[wasm_bindgen(constructor)]
-    pub fn new(data: Vec<u8>) -> Result<NiftiDataset, JsValue> {
+    pub fn new(data: Vec<u8>) -> Result<VolumeDataset, JsValue> {
         prepare();
         Ok(Self {
-            inner: core::NiftiDataset::new(data).map_err(js_error)?,
+            inner: core::VolumeDataset::new(data).map_err(js_error)?,
         })
     }
     pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, JsValue> {
