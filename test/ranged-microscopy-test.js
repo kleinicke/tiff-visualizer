@@ -82,7 +82,7 @@ async function main() {
 	const wasm = await import(path.join(root, 'media', 'wasm', 'tiff-wasm.js'));
 	await wasm.default({ module_or_path: fs.readFileSync(path.join(root, 'media', 'wasm', 'tiff-wasm.wasm')) });
 	const lines = [];
-	for (const [format, name] of [['nd2', 'synthetic-stack.nd2'], ['lif', 'synthetic-stack.lif']]) {
+	for (const [format, name] of [['nd2', 'synthetic-stack.nd2'], ['lif', 'synthetic-stack.lif'], ['lif', 'synthetic-object.lof']]) {
 		const r = checkFile(wasm, format, path.join(root, 'test-samples', 'scientific', name), true);
 		lines.push(`${name}: identical, first open ${r.firstTrips} reads, planes ${r.planeTrips.join('/')}`);
 	}

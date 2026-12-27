@@ -149,6 +149,21 @@ def lif_file(channels, dims, block):
             + struct.pack('<IIBQBI', 0x70, 14 + 2 * len(name), 0x2A, len(block), 0x2A, len(name)) + name.encode('utf-16-le') + block)
 
 
+def object_file(channels, dims, block, container=True):
+    """One image as LAS X autosaves it (.lof): the pixels, then the description."""
+    def framed(text):
+        data = text.encode('utf-16-le')
+        return struct.pack('<IIBI', 0x70, len(data) + 5, 0x2A, len(text)) + data
+
+    lif = lif_file(channels, dims, b'')
+    xml = lif[13:].decode('utf-16-le', 'ignore')
+    data = xml[xml.index('<Data>'):xml.index('</Data>') + len('</Data>')]
+    if container:
+        data = ('<LMSDataContainerHeader Version="2"><Element Name="series" UniqueID="u">' + data
+                + f'<Memory Size="{len(block)}" MemoryBlockID="MemBlock_7"/></Element></LMSDataContainerHeader>')
+    return framed('LMS_Object_File') + struct.pack('<BIBIBQ', 0x2A, 2, 0x2A, 0, 0x2A, len(block)) + block + framed(data)
+
+
 def make_lif(c):
     for dt, channels in itertools.product(['u1', 'u2'], [1, 2]):
         name = f'{dt}-{channels}ch.lif'
@@ -168,7 +183,8 @@ def make_lif(c):
     # Layouts readlif does not know; liffile is the reference.
     def add(name, channels, dims, block, planes):
         with c.variant(name):
-            c.path(name).write_bytes(lif_file(channels, dims, block))
+            write = {'.lif': lif_file, '.lof': object_file}.get(Path(name).suffix)
+            c.path(name).write_bytes(write(channels, dims, block))
             with liffile.LifFile(c.path(name)) as f:
                 read = f.images[0].asarray()
             for label, index, options in planes:
@@ -178,6 +194,7 @@ def make_lif(c):
     size = [(1, W, 3), (2, H, 3 * W)]
     # Red, green and blue have the tags 1, 2 and 3, wherever they are stored.
     add('rgb.lif', [lif_channel(8, tag, at) for at, tag in enumerate((1, 2, 3))], size, colour, [('', ..., None)])
+    add('rgb.lof', [lif_channel(8, tag, at) for at, tag in enumerate((1, 2, 3))], size, colour, [('', ..., None)])
     add('bgr.lif', [lif_channel(8, tag, at) for at, tag in enumerate((3, 2, 1))], size, colour, [('', ..., None)])
     lines = samples('u2', H, W, seed='lines').tobytes()
     add('xz.lif', [lif_channel()], [(1, W, 2), (3, H, 2 * W)], lines, [('', ..., None)])
