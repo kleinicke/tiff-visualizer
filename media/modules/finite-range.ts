@@ -71,11 +71,10 @@ function rangeFloat32(raster: Float32Array, nodata: number | undefined): FiniteR
 	const skip = nodata === undefined ? NaN : nodata;
 	for (let j = 0; j < raster.length; j++) {
 		const v = raster[j];
-		// v - v is 0 only for finite v (NaN and +/-Infinity give NaN).
-		if (v - v === 0 && v !== skip) {
-			if (v < lo) { lo = v; }
-			if (v > hi) { hi = v; }
-		}
+		// Ordered comparisons skip NaN. Only a new extreme needs
+		// checking against infinity and the excluded value.
+		if (v < lo && v !== -Infinity && v !== skip) { lo = v; }
+		if (v > hi && v !== Infinity && v !== skip) { hi = v; }
 	}
 	return { min: lo, max: hi };
 }
@@ -92,7 +91,16 @@ function rangeGeneric(raster: ArrayLike<number>, nodata: number | undefined): Fi
 	return { min: lo, max: hi };
 }
 
-export function finiteRange(raster: ArrayLike<number>, nodata?: number): FiniteRange {
+type ScalarScan = typeof import('./scalar-range.js').scalarRange;
+
+/** Reuse the worker's bounded scan when the page already has a WASM module.
+ * A finite nodata sentinel must be excluded from the range explicitly. */
+export function finiteRange(raster: ArrayLike<number>, nodata?: number, scan?: ScalarScan): FiniteRange {
+	if (scan && raster.length >= 1 << 20 && !Number.isFinite(nodata)
+		&& (raster instanceof Float32Array || raster instanceof Uint16Array || raster instanceof Uint8Array)) {
+		const { min, max } = scan(raster);
+		return { min, max };
+	}
 	if (raster instanceof Uint16Array) { return rangeUint16(raster, nodata); }
 	if (raster instanceof Uint8Array || raster instanceof Uint8ClampedArray) { return rangeUint8(raster, nodata); }
 	if (raster instanceof Float32Array) { return rangeFloat32(raster, nodata); }

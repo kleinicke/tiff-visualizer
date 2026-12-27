@@ -646,6 +646,7 @@ version = "0.1.0"
 dependencies = [
  "brotli-decompressor",
  "exr",
+ "fdeflate",
  "flate2",
  "hayro-ccitt",
  "hayro-jpeg2000",

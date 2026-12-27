@@ -8,6 +8,9 @@ import type { RangeSource } from './selected-file.js';
  * decoding can start before the read ends.
  */
 export interface TiffImageStream {
+	/** A waiting bootstrap worker can gather non-contiguous raw strips
+	 * and scan their display range off the UI thread after transfer. */
+	nativeWorker?: boolean;
 	rawPreview?: { head: Uint8Array; pixels: Uint8Array; min: number; max: number; token: string };
 	total: number;
 	received: number;

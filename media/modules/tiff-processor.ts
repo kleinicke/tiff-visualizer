@@ -2167,13 +2167,13 @@ export class TiffProcessor {
 				}
 				stats = { min, max };
 			} else if (packedRgb) {
-				stats = finiteRange(packedRgb, nodata);
+				stats = finiteRange(packedRgb, nodata, getWasmModuleSync()?.scalarRange);
 			} else {
 				// Gray+alpha and RGBA exclude alpha from normalization.
 				const scanChannels = channels === 2 ? 1 : Math.min(channels, 3);
 				const planeRanges = [];
 				for (let i = 0; i < scanChannels; i++) {
-					planeRanges.push(finiteRange(rastersCopy[i], nodata));
+					planeRanges.push(finiteRange(rastersCopy[i], nodata, getWasmModuleSync()?.scalarRange));
 				}
 				stats = mergeRanges(planeRanges);
 			}

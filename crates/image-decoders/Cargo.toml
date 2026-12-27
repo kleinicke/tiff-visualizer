@@ -79,8 +79,8 @@ contents = ["codec-hdf5", "fits", "dicom", "czi", "lif", "nd2"]
 # Zarr folders. They use the chunk filters of HDF5, so they ride along with it.
 zarr = ["codec-hdf5", "npy"]
 
-tiff = ["demosaic", "dep:tiff", "dep:ruzstd", "dep:zrip-decode", "dep:weezl", "dep:flate2", "dep:zune-inflate", "dep:zune-jpeg", "dep:hayro-ccitt", "dep:png"]
-exr = ["dep:exr", "dep:ruzstd", "dep:zune-inflate"]
+tiff = ["demosaic", "dep:fdeflate", "dep:tiff", "dep:ruzstd", "dep:zrip-decode", "dep:weezl", "dep:flate2", "dep:zune-inflate", "dep:zune-jpeg", "dep:hayro-ccitt", "dep:png"]
+exr = ["dep:exr", "dep:fdeflate", "dep:ruzstd", "dep:zune-inflate"]
 png = ["dep:png"]
 hdr = []
 # Standalone `.jxr`/`.wdp`/`.hdp` files. The decoder itself is `codec-jpegxr`,
@@ -122,6 +122,8 @@ demosaic = []
 # Only the names of the tags; reading and decoding is this crate's own.
 tiff = { version = "0.11.3", default-features = false, optional = true }
 exr = { version = "1.74", default-features = false, optional = true }
+# The decoder png already uses. Full strips can inflate straight into their destination.
+fdeflate = { version = "0.3.7", optional = true }
 zune-inflate = { version = "0.2.54", default-features = false, features = ["zlib"], optional = true }
 png = { version = "0.18", default-features = false, optional = true }
 ruzstd = { version = "0.9", optional = true }

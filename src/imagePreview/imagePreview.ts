@@ -1880,6 +1880,7 @@ export class ImagePreview extends MediaPreview {
 			imageBufferPromise.catch(() => {});
 			wasmModulePromise?.catch(() => {});
 			speculativeDecodePromise?.catch(() => {});
+			if (imageStream) imageStream.nativeWorker = !!speculativeDecodePromise;
 			workerPromise?.catch(() => {});
 			window.__tiffVisualizerDecoderWarmup = {
 				bundleName: ${JSON.stringify(warmDecoderBundleName)},

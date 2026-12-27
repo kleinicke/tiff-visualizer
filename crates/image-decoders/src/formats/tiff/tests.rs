@@ -123,6 +123,30 @@ fn deflate(data: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+#[test]
+fn exact_deflate_requires_the_declared_size_and_a_complete_checksum() {
+    use crate::formats::compression::{inflate_zlib, try_inflate_exact};
+
+    let pixels = b"sample row".repeat(8192);
+    let mut compressed = deflate(&pixels);
+    let mut out = vec![0x55; pixels.len() + 1];
+    let len = pixels.len();
+    assert!(try_inflate_exact(&compressed, &mut out[..len]));
+    assert_eq!(&out[..len], pixels);
+    assert_eq!(out[len], 0x55);
+    assert!(!try_inflate_exact(&compressed, &mut out));
+    assert!(!try_inflate_exact(&compressed, &mut out[..len - 1]));
+    for cut in 1..=4 {
+        assert!(!try_inflate_exact(
+            &compressed[..compressed.len() - cut],
+            &mut out[..len]
+        ));
+    }
+    *compressed.last_mut().unwrap() ^= 1;
+    assert!(!try_inflate_exact(&compressed, &mut out[..len]));
+    assert!(inflate_zlib(&compressed, len, "test").is_err());
+}
+
 const WIDTH: usize = 19;
 const HEIGHT: usize = 11;
 const TILE: usize = 16;

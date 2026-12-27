@@ -1544,7 +1544,13 @@ export async function tryStripParallelDecode(
 		if (!shouldUseParallelTiffPlan(plan, stream?.total ?? bytes.byteLength)) { return null; }
 		// Defer contiguous native data until the complete file has a stable
 		// owner. A view created here could detach during bootstrap transfer.
-		if (stream && nativeTiffLayout(plan, stream.total, !!wasm.swap_sample_bytes)) { return null; }
+		if (stream) {
+			const layout = nativeTiffLayout(plan, stream.total, !!wasm.swap_sample_bytes);
+			// A browser stream can already decode separate strips and find
+			// their range as they arrive. Only defer those when a bootstrap
+			// worker is waiting to assemble them off the main thread.
+			if (layout && (!layout.scattered || stream.nativeWorker)) { return null; }
+		}
 		return await decodeStripPlan(bytes, metadata, wasm, plan, planStart, stream, onDispatched);
 	} finally { plan.free(); }
 }

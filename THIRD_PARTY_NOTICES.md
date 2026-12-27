@@ -46,6 +46,15 @@ Used as the primary TIFF decoder, compiled to WebAssembly.
 
 ---
 
+## fdeflate (Rust crate)
+
+Inflates zlib streams in TIFF Deflate strips and tiles and OpenEXR ZIP blocks.
+
+- **Homepage**: https://github.com/image-rs/fdeflate
+- **License**: MIT OR Apache-2.0
+
+---
+
 ## zrip (Rust crate)
 
 Decodes Zstandard-compressed TIFF strips and tiles (compression 50000).

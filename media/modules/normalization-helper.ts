@@ -9,10 +9,6 @@ import type { ImageSettings } from './settings-manager.js';
 import { getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import type { RenderOptions } from './types.js';
 
-/** Below this many samples the JS loop costs less than the calls into WASM. */
-const WASM_RANGE_MIN_SAMPLES = 1 << 20;
-const WASM_RANGE_CHUNK = 1 << 17;
-
 /** Convert unsigned RGB samples into the depth code used by the RGB24 shader. */
 export function packRgb24(r: number, g: number, b: number, sixteenBit: boolean): number {
     if (sixteenBit) {
@@ -367,28 +363,11 @@ export class ImageStatsCalculator {
         let maxVal = -Infinity;
 
         const len = width * height;
-        const wasmRange = data instanceof Float32Array && (channels === 1 || channels === 3) && len * channels >= WASM_RANGE_MIN_SAMPLES
-            ? getWasmModuleSync()?.scalar_range_f32 : undefined;
-        if (wasmRange) {
-            // Same result as the loop below, including the sign of the first
-            // zero (rust-stats-conformance-test), about 6x faster. Chunks keep
-            // the copy into WASM memory bounded; strict comparisons across
-            // chunks keep the first of equal extremes, as the loop does.
-            const end = len * channels;
-            for (let i = 0; i < end; i += WASM_RANGE_CHUNK) {
-                const [lo, hi] = wasmRange(data.subarray(i, Math.min(end, i + WASM_RANGE_CHUNK)));
-                if (lo < minVal) minVal = lo;
-                if (hi > maxVal) maxVal = hi;
-            }
-        } else if (channels === 1 || channels === 3) {
-            // Ordered comparisons ignore NaN. Only a new extreme can be
-            // infinite, so ordinary samples need no separate finite check.
-            const end = len * channels;
-            for (let i = 0; i < end; i++) {
-                const val = data[i];
-                if (val < minVal && val !== -Infinity) minVal = val;
-                if (val > maxVal && val !== Infinity) maxVal = val;
-            }
+        if (channels === 1 || channels === 3) {
+            const values = data.length === len * channels ? data : data.subarray(0, len * channels);
+            const range = finiteRange(values, undefined, getWasmModuleSync()?.scalarRange);
+            minVal = range.min;
+            maxVal = range.max;
         } else {
             // channels === 2 is gray+alpha: scan only the gray sample (channel
             // 0), not the alpha channel, so alpha values don't skew the data
@@ -437,7 +416,7 @@ export class ImageStatsCalculator {
             }
         } else if ((channels === 1 || channels === 3) && data.length === len * channels &&
             (data instanceof Uint16Array || data instanceof Uint8Array || data instanceof Uint8ClampedArray)) {
-            const range = finiteRange(data);
+            const range = finiteRange(data, undefined, getWasmModuleSync()?.scalarRange);
             minVal = range.min;
             maxVal = range.max;
         } else if (channels === 4 && data.length >= len * 4 && (data instanceof Uint8Array || data instanceof Uint8ClampedArray)) {

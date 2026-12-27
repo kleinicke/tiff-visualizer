@@ -13,6 +13,93 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Raw TIFF, Deflate and EXR ZIP, 27 December 2026
+
+Compare with `64fb8665`. For Deflate use the range benchmark below with
+`ITER=11`. Each result includes every strip or tile of the image, in one
+decoder. All 19 Deflate files in the local TIFF matrix matched byte for
+byte. The warm medians fell by 14–24%.
+
+| Image | First call per file, ms | Median of ten subsequent calls, ms |
+| --- | ---: | ---: |
+| 5120 × 5120 float32 depth, 64 rows per strip | 297.0 → 240.2 | 285.9 → 232.1 |
+| Same depth, floating-point predictor, 12 rows | 220.0 → 185.9 | 218.4 → 185.7 |
+| Same predictor, 256-pixel tiles | 204.6 → 167.4 | 201.7 → 166.0 |
+| 4032 × 3024 RGB8 photo, horizontal predictor, 32 rows | 65.4 → 50.7 | 65.4 → 51.1 |
+| Same photo, RGB16 with horizontal predictor | 105.7 → 85.9 | 105.2 → 84.4 |
+
+The new path inflates an exact-sized zlib stream directly into the output
+or a reusable predictor buffer. Only accept success after the end marker
+and checksum. Retain the previous decoder for other inputs, including
+gzip and last strips padded to their nominal height. In EXR ZIP, the
+predictor accumulates across the two byte planes. A 16-byte sum followed
+by toggling the high bit of the odd lanes removes the EXR bias. Write the
+interleaved result directly into the rows of the whole job.
+
+EXR ZIP reached the screen sooner in VS Code. In eight warm opens after
+one cold open, `nl_01_depth.exr` took 102.5 → 89.5 ms to decode on eight
+workers and 266.5 → 250 ms to appear. For `z_00_depth_002.exr` the times
+were 84.5 → 70 ms and 247.5 → 228.5 ms. TIFF workers can overlap decode
+with the transfer. The 256-pixel tiled depth image appeared in 232 → 215 ms,
+but the 64-row file took 246.5 → 260.5 ms despite a shorter decode.
+Repeating with the build order reversed showed the variability. The
+64-row file appeared in 253.5 → 258 ms, the tiled one in 226 → 224 ms,
+and the two EXRs in 267.5 → 283.5 ms and 253 → 241.5 ms. The raw depth
+image with 19-byte gaps between strips went from 74.5 to 32 ms of decode
+in that repeat, with nearly unchanged time to view (302 → 303 ms).
+
+For a raw, single-channel float32 TIFF the browser can display the
+original bytes directly if aligned. Getting the display range separately
+on the page still took about 50 ms for 26 MP. Reusing the worker's bounded
+WASM scan cut this to about 10 ms. With `WEB_REFERENCE` set to the older
+built checkout, run `scripts/benchmark-web.mjs` with `ITER=13` on local
+Files. Warm median time to the GPU fence for the 100 MiB depth image
+fell from 200.5 to 155.5 ms in a single strip, and 199 to 169 ms in 320
+contiguous strips. Keep the sentinel-aware scan for finite GDAL nodata.
+
+A raw file with gaps or reordered strips needs a copy. Gather consecutive
+runs into one result when the entire file is available. Preserve the file
+for metadata and navigation. During streaming, let the strip pool work
+as the bytes arrive unless the bootstrap already has a decode worker
+waiting. A byte-addressed preview still requires contiguous storage.
+
+## Fax, packed samples and LZW, 27 December 2026
+
+Keep first paint, complete viewport refinement, and decode timing separate.
+For CCITT, compare the WebAssembly modules immediately before and after
+`f6bfd8b9`. Alternate builds, check every sample outside the timed section,
+and reuse the compressed bytes. These are warm medians in Node over 24
+repetitions per build, or 12 for the large preview.
+
+| Image or operation | Earlier, ms | Updated, ms |
+| --- | ---: | ---: |
+| 3400 × 4400 scan, Group 4 | 7.30 | 5.01 |
+| Same scan encoded as Group 3 1D | 7.20 | 6.32 |
+| Same scan encoded as Group 3 2D with fill | 7.46 | 5.59 |
+| Same scan tiled as Group 4 | 9.71 | 7.94 |
+| A0 drawing, 4967 × 7022 preview | 48.83 | 24.37 |
+| A0 drawing, 1920 × 1080 region | 0.73 | 0.32 |
+| Generated 3403 × 4400, 1-bit raw | 52.13 | 1.76 |
+| Generated 3403 × 4400, 2-bit raw | 53.05 | 1.44 |
+| Generated 3403 × 4400, 4-bit raw | 58.48 | 2.69 |
+| Generated 3403 × 4400, 4-bit Deflate | 61.27 | 4.47 |
+
+The drawing could stay at preview resolution when opened directly at 26%
+zoom in a 1920 × 1080 viewport. A full-resolution request exceeded the tile
+budget. The intermediate detail levels in `b61946ec` keep that view within
+budget. Test a fresh open and a 26% → 55% → 27% sequence with
+`test/web/huge-fax.spec.ts`. Check the visible detail, its coverage and the
+original sample under the cursor. An averaged display tile can never answer a
+full-resolution sample request.
+
+For LZW, run `scripts/benchmark-tiff-ranges.mjs` as described below, comparing
+`19deebe6` with its parent. With 11 warm repetitions, all strips of a
+4032 × 3024 RGB8 photograph took 121.9 → 113.5 ms without a predictor and
+36.5 → 35.0 ms with horizontal differencing. The 5120 × 5120 float32 depth
+image with Predictor 3 took 163.7 → 150.4 ms. End-to-end changes varied with
+transfer and rendering. For parallel loads, use the number of workers and
+their cumulative busy time in the trace. One worker can process many jobs.
+
 ## TIFF horizontal differencing, 27 December 2026
 
 The WebAssembly decoder now reverses Predictor 2 for 8-bit data in 16-byte

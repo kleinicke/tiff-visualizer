@@ -305,6 +305,13 @@ async function main() {
 		assert.ok(result?.strips);
 		assert.deepEqual(result.strips.data, expected);
 		assert.deepEqual([result.strips.min, result.strips.max], [-17, 126]);
+		const bootstrap = makeStream(raw, 524288);
+		bootstrap.nativeWorker = true;
+		assert.equal(await tryStreamingStripParallelDecode(bootstrap, wasm), null);
+		await bootstrap.whenAvailable(raw.length);
+		const native = await decodeCompleteTiffStrips(bootstrap.bytes.buffer, bootstrap.bytes, wasm);
+		assert.equal(native.decodedWith, 'native TIFF strips');
+		assert.deepEqual(native.data, expected);
 	}
 
 	// 2. Streamed decode equals the whole-file decode.
@@ -587,6 +594,59 @@ async function main() {
 			startSelectedTiff(url, 2, tag);
 			await assert.rejects(takeSelectedTiff(url), /changed/);
 		} finally { selectFile(); global.fetch = savedFetch; }
+	}
+	// Early whole-file reads belong to one selection. Once adopted,
+	// neither the expiry callback nor the load signal may retain its bytes.
+	{
+		const { getEventListeners } = require('node:events');
+		const { startSelectedSource, takeSelectedSource, selectFile, selectedSourceReadStarted } =
+			await import('../out/media/modules/selected-file.js');
+		const url = 'http://127.0.0.1/selected/source';
+		const tag = '"revision"';
+		const savedFetch = global.fetch, schedule = global.setTimeout, cancel = global.clearTimeout;
+		const timers = new Set();
+		try {
+			global.setTimeout = (fn, delay, ...args) => {
+				if (delay !== 60_000) { return schedule(fn, delay, ...args); }
+				timers.add(fn);
+				return fn;
+			};
+			global.clearTimeout = id => { if (!timers.delete(id)) { cancel(id); } };
+			global.fetch = async () => new Response(Uint8Array.of(42, 43),
+				{ headers: { ETag: tag, 'Content-Length': '2' } });
+			for (const completed of [false, true]) {
+				const load = new AbortController();
+				startSelectedSource(url, 2, 'exr', tag);
+				if (completed) { await new Promise(resolve => setImmediate(resolve)); }
+				assert.equal(timers.size, completed ? 1 : 0);
+				assert.equal(takeSelectedSource('blob:unrelated'), undefined);
+				const bytes = await takeSelectedSource(url, load.signal);
+				assert.deepEqual(new Uint8Array(bytes), Uint8Array.of(42, 43));
+				assert.equal(takeSelectedSource(url), undefined);
+				assert.equal(getEventListeners(load.signal, 'abort').length, 0);
+				assert.equal(timers.size, 0);
+			}
+			startSelectedSource(url, 2, 'npy', tag);
+			await new Promise(resolve => setImmediate(resolve));
+			assert.equal(timers.size, 1);
+			selectFile();
+			assert.equal(timers.size, 0);
+			assert.equal(selectedSourceReadStarted(url), false);
+			global.fetch = (_, { signal }) => new Promise((_, reject) => {
+				signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+			});
+			startSelectedSource(url, 2, 'pfm', tag);
+			const load = new AbortController();
+			const pending = takeSelectedSource(url, load.signal);
+			load.abort();
+			await assert.rejects(pending, { name: 'AbortError' });
+			assert.equal(getEventListeners(load.signal, 'abort').length, 0);
+		} finally {
+			selectFile();
+			global.setTimeout = schedule;
+			global.clearTimeout = cancel;
+			global.fetch = savedFetch;
+		}
 	}
 	console.log(`TIFF streaming: prefix plan/metadata identical on ${tiffs.length} fixtures (${single} single-image), ${cases.length} streamed decodes (bootstrap and response streams), a large streamed decode and a streamed bounded preview identical, failed and truncated reads fall back`);
 }
