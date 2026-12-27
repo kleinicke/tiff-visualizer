@@ -3,6 +3,7 @@ import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } fr
 "use strict";
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
 import type { HdrPlan } from './hdr-plan.js';
+import { extraMetadataFields, reportIncompleteImage, type IncompleteImage } from './incomplete-image.js';
 import { resolveNanColor } from './nan-color.js';
 import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
@@ -15,7 +16,7 @@ import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import type { TagEntry } from './tiff-tag-utils.js';
 import type { DeferredRenderOptions, RenderOptions, Stats } from './types.js';
 
-type HdrRaster = HdrSamples & { width: number; height: number; channels: number };
+type HdrRaster = HdrSamples & { width: number; height: number; channels: number; incomplete?: IncompleteImage };
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
@@ -77,7 +78,6 @@ export class HdrProcessor {
     _lastAllTags: TagEntry[];
     _pendingRenderData: HdrRaster | null;
     _isInitialLoad: boolean;
-    _incomplete: IncompleteImage | undefined;
     _cachedStats: Stats | undefined;
     _lastRenderHistogram: any;
     _lastRenderUsedWebGL: boolean;
@@ -152,6 +152,7 @@ export class HdrProcessor {
         this._cachedStats = undefined;
         this._lastRaw = {
             width, height, channels: renderChannels, rgbe: samples.rgbe, scales: samples.scales, range: samples.range,
+            incomplete: parsed.incomplete,
             get data() { return samples.data; },
         };
 
@@ -159,7 +160,6 @@ export class HdrProcessor {
         canvas.width = width;
         canvas.height = height;
 
-        this._incomplete = parsed.incomplete;
         if (this._isInitialLoad) {
             reportIncompleteImage(this.vscode, parsed.incomplete);
             this._postFormatInfo(width, height, channels, 'HDR');
@@ -299,7 +299,7 @@ export class HdrProcessor {
 
     /** What the metadata panel adds to the header lines. */
     metadataFields(): Record<string, string> {
-        return extraMetadataFields({ incomplete: this._incomplete });
+        return extraMetadataFields({ incomplete: this._lastRaw?.incomplete });
     }
 
     /** Statistics for the metadata panel, without expanding packed pixels to floats for them. */

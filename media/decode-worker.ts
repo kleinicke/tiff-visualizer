@@ -40,6 +40,8 @@ import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTi
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
 import { linkSubIfdOverviews } from './modules/scene/tiff-subifd.js';
 import { externalCodecName } from './modules/external-codec.js';
+import { requireSampleCount } from './modules/sample-count.js';
+import { CodecModuleError, DecoderUnavailableError, decodeFailure, failureMessage } from './modules/decode-failure.js';
 
 // This file runs as a Web Worker entry point. The "dom" lib (see
 // media/tsconfig.json) types `self` as `Window & typeof globalThis`, which
@@ -126,7 +128,7 @@ async function initTiffDecoder(moduleOrBuffer: WebAssembly.Module | ArrayBuffer 
  */
 async function requireJxlWasm(): Promise<void> {
 	if (!jxlWasmModule) {
-		throw new Error(
+		throw new DecoderUnavailableError(
 			'Cannot decode JPEG XL: its WASM module was not delivered to the decode worker.');
 	}
 	if (!jxlWasmInitPromise) {
@@ -141,7 +143,7 @@ async function requireJxlWasm(): Promise<void> {
 				// Clear the promise so a later open retries instead of being
 				// stuck with one rejected attempt for the life of the worker.
 				jxlWasmInitPromise = null;
-				throw error;
+				throw new DecoderUnavailableError(failureMessage(error));
 			}
 		})();
 	}
@@ -196,7 +198,7 @@ interface TiffLevelHint {
 
 function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLevelHint, metadata: Uint8Array = new Uint8Array(buffer), codec = false) {
 	if (!codec && !tiffWasmReady) {
-		throw new Error('TIFF WASM decoder not initialized');
+		throw new DecoderUnavailableError('TIFF WASM decoder not initialized');
 	}
 	const tiffPageCount = codec ? codec_tiff_page_count : tiff_page_count;
 	// The codec module's files have always reported a range over every stored
@@ -276,6 +278,7 @@ function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLeve
 			? result.take_data_as_f32()
 			: result.get_data_as_f32();
 	}
+	requireSampleCount('tiff', data.length, width, height, channels);
 	const exactData = takeTiffExactSamples(result);
 	now = performance.now();
 	timings.push({ name: `decode-wasm-take-${sampleKind === 1 ? 'u8' : sampleKind === 3 ? 'u16' : 'f32'}`, durationMs: now - phaseStart });
@@ -351,7 +354,7 @@ async function decodeTiff(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLe
 		return decodeTiffWasm(buffer, pageIndex, levelHint, metadata ?? await tiffMetadataBytes(new Uint8Array(buffer)));
 	} catch (error) {
 		const message = String((error instanceof Error ? error.message : error) || 'WASM decode failed');
-		throw new Error(message);
+		throw new Error(message, { cause: error });
 	}
 }
 
@@ -467,7 +470,7 @@ async function decodeTiffSpeculatively(buffer: ArrayBuffer, pageIndex = 0, range
 
 function decodeExrWasm(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	if (!tiffWasmReady || typeof decode_exr_channels !== 'function') {
-		throw new Error('EXR WASM decoder not initialized');
+		throw new DecoderUnavailableError('EXR WASM decoder not initialized');
 	}
 	return decodeExrWithWasm(decode_exr_channels, buffer, options, 'worker');
 }
@@ -481,13 +484,13 @@ async function decodeExr(buffer: ArrayBuffer, options: Record<string, any> = {})
 		return decodeExrWasm(buffer, options);
 	} catch (error) {
 		const message = String((error instanceof Error ? error.message : error) || 'WASM EXR decode failed');
-		throw new Error(message);
+		throw new Error(message, { cause: error });
 	}
 }
 
 function planExrZip(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	if (!tiffWasmReady || typeof exr_zip_f32_plan_channels !== 'function') {
-		throw new Error('EXR ZIP planner is not initialized');
+		throw new DecoderUnavailableError('EXR ZIP planner is not initialized');
 	}
 	const started = performance.now();
 	const group = exrChannelGroup(options);
@@ -526,7 +529,7 @@ async function decodeHdr(buffer: ArrayBuffer) {
 			.catch(error => console.warn('[DecodeWorker]', error));
 	}
 	if (!tiffWasmReady || typeof decode_hdr_fast !== 'function') {
-		throw new Error('HDR WASM decoder not initialized');
+		throw new DecoderUnavailableError('HDR WASM decoder not initialized');
 	}
 	// A file Rust rejects is reported as such; there is no second parser.
 	return decodeHdrWithWasm(decode_hdr_fast, buffer, 'worker');
@@ -534,7 +537,7 @@ async function decodeHdr(buffer: ArrayBuffer) {
 
 function decodePng16Wasm(buffer: ArrayBuffer) {
 	if (!tiffWasmReady || typeof decode_png16_fast !== 'function') {
-		throw new Error('PNG WASM decoder not initialized');
+		throw new DecoderUnavailableError('PNG WASM decoder not initialized');
 	}
 	const timings = [];
 	let phaseStart = performance.now();
@@ -575,7 +578,7 @@ async function decodePng16(buffer: ArrayBuffer) {
 		return decodePng16Wasm(buffer);
 	} catch (error) {
 		const message = String((error instanceof Error ? error.message : error) || 'WASM PNG decode failed');
-		throw new Error(message);
+		throw new Error(message, { cause: error });
 	}
 }
 
@@ -595,7 +598,7 @@ async function requireWasm(format: string): Promise<void> {
 			.catch(error => console.warn('[DecodeWorker]', error));
 	}
 	if (!tiffWasmReady) {
-		throw new Error(
+		throw new DecoderUnavailableError(
 			`Cannot decode ${format}: the Rust/WASM decoder failed to initialize. ` +
 			`${format} is decoded exclusively by WebAssembly in this extension.`);
 	}
@@ -725,7 +728,7 @@ const cziDirectories = new Map<string, { directory: Uint8Array, metadata: Uint8A
 
 async function requireCodecWasm(): Promise<void> {
 	if (!codecWasmInitPromise) {
-		if (!codecWasmCompiled) { throw new Error('The heavy-codec module was not provided to the decode worker'); }
+		if (!codecWasmCompiled) { throw new DecoderUnavailableError('The heavy-codec module was not provided to the decode worker'); }
 		codecWasmInitPromise = initCodecWasm({ module_or_path: codecWasmCompiled }).then((output: { memory?: WebAssembly.Memory }): void => { trackMemory(output); });
 		codecWasmInitPromise.catch((): void => { codecWasmInitPromise = null; });
 	}
@@ -807,8 +810,8 @@ async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, option
 /**
  * Decode, and when only a codec of the heavy-codec module is missing, ask the
  * page for that module and finish here, with the source this worker already
- * holds. Any failure of that attempt reports the missing codec as before, and
- * the page's own fallback takes over. Only `DecodeWorkerClient` can answer the
+ * holds. If the module cannot be had, the missing codec is reported and the
+ * page's own fallback takes over; what the module says about the file is final. Only `DecodeWorkerClient` can answer the
  * request; it says so with `suppliesCodec`.
  */
 async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, options: Record<string, any> | undefined, suppliesCodec: boolean): Promise<any> {
@@ -831,14 +834,22 @@ async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, o
 				self.postMessage({ type: 'need-codec-module', id });
 			});
 		}
+		await requireCodecWasm();
+	} catch (error) {
+		codecSourceKey = '';
+		if (!missing) { return decodeFormat(format, source, options); }
+		console.warn('[DecodeWorker] Codec module unavailable:', error);
+		throw missing;
+	}
+	try {
 		const result = await decodeWithCodecModule(format, source, options);
 		codecSourceKey = cacheKey;
 		return result;
 	} catch (error) {
 		codecSourceKey = '';
-		if (!missing) { return decodeFormat(format, source, options); }
-		console.warn('[DecodeWorker] Codec module decode failed:', error);
-		throw missing;
+		// JPEG XL is in neither module; the page has a path for it.
+		if (externalCodecName(error)) { throw missing ?? error; }
+		throw new CodecModuleError(error);
 	}
 }
 
@@ -946,7 +957,7 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 		case 'sdt':
 			return decodeSdt(buffer, options);
 		default:
-			throw new Error(`Unknown decode format: ${format}`);
+			throw new DecoderUnavailableError(`Unknown decode format: ${format}`);
 	}
 }
 
@@ -1077,11 +1088,14 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		if (returnSource && !transferables.includes(buffer)) { transferables.push(buffer); }
 		self.postMessage({ id, ok: true, result, sourceCached: keepsSource, retireWorker, retireWhenIdle, ...(returnSource ? { sourceBuffer: buffer } : {}) }, transferables);
 	} catch (error) {
-		const message = String((error instanceof Error ? error.message : error) || 'decode failed');
+		const message = failureMessage(error);
+		const reason = decodeFailure(error);
+		const failure = { id, ok: false, error: message, reason, codecModule: error instanceof CodecModuleError };
 		// WASM memory never shrinks. A corrupt header can make a decoder reserve
 		// hundreds of MB before it fails; keeping that heap for the life of the
-		// worker would cost it for every later file. Retire the worker instead.
-		const retireWorker = wasmMemoryBytes() - memoryBefore >= FAILED_DECODE_RETIRE_BYTES;
+		// worker would cost it for every later file. Retire the worker instead,
+		// as after a crash, which can leave the module in a bad state.
+		const retireWorker = reason === 'crashed' || wasmMemoryBytes() - memoryBefore >= FAILED_DECODE_RETIRE_BYTES;
 		// A failure involving the cache invalidates it: the caller has no bytes
 		// of its own to fall back on and must refetch.
 		if (cacheKey) {
@@ -1097,12 +1111,12 @@ self.onmessage = async (event: MessageEvent<any>) => {
 			// Never transfer the cached buffer back — the caller did not send it,
 			// and detaching it would corrupt an entry another request may hold.
 			if (servedFromCache || !buffer?.byteLength) {
-				self.postMessage({ id, ok: false, error: message, retireWorker });
+				self.postMessage({ ...failure, retireWorker });
 			} else {
-				self.postMessage({ id, ok: false, error: message, buffer, retireWorker }, [buffer]);
+				self.postMessage({ ...failure, buffer, retireWorker }, [buffer]);
 			}
 		} catch {
-			self.postMessage({ id, ok: false, error: message, retireWorker });
+			self.postMessage({ ...failure, retireWorker });
 		}
 	}
 };

@@ -159,7 +159,7 @@ export async function decodeJxrLocal(buffer: ArrayBuffer) {
  */
 export async function decodeJp2Local(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	const { initCodecDecoder } = await import('./codec-wasm-wrapper.js');
-	const { decodeJpeg2000BlocksParallel, isJpeg2000Refusal } = await import('./strip-parallel-decode.js');
+	const { decodeJpeg2000BlocksParallel } = await import('./strip-parallel-decode.js');
 	const startedAt = performance.now();
 	const parallel = await decodeJpeg2000BlocksParallel(buffer, jpeg2000View(options));
 	if (parallel) {
@@ -176,7 +176,7 @@ export async function decodeJp2Local(buffer: ArrayBuffer, options: Record<string
 	// when there is one.
 	const response = await options.decodeInWorker?.(buffer);
 	if (response?.ok) { return response.result as ReturnType<typeof decodeJpeg2000WithWasm>; }
-	if (response && (!response.buffer?.byteLength || isJpeg2000Refusal(response.error))) { throw new Error(response.error); }
+	if (response && (response.reason || !response.buffer?.byteLength)) { throw new Error(response.error); }
 	const wasm = await initCodecDecoder();
 	return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, response?.buffer ?? buffer, 'main', options);
 }

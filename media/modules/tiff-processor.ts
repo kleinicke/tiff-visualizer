@@ -1323,6 +1323,7 @@ export class TiffProcessor {
 						PerfTrace.detail('decode-worker-transfer+overhead', decodeInfo.durationMs - measuredWorkerTime);
 					}
 				} else {
+					if (workerResponse?.reason === 'timeout') { throw new Error(workerResponse.error); }
 					workerTiffFailed = true;
 					localBuffer = (workerResponse?.buffer && workerResponse.buffer.byteLength > 0) ? workerResponse.buffer : null;
 					// A codec the core module does not carry is NOT a reason to

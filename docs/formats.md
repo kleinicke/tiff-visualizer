@@ -16,8 +16,8 @@
 | LIF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
 | SDT | No | Yes | No | Yes | uint16/uint32/float64 source histograms; intensity, mean-arrival, and raw time-bin views |
 | HDR | No | No | No | Yes | Radiance RGBE or XYZE (converted to RGB), decoded to float32; all eight scanline orientations |
-| PFM | No | No | No | Yes | Portable Float Map |
-| PPM / PGM / PBM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha |
+| PFM / PHM / PF4 | No | No | Yes | Yes | Portable Float Map: greyscale, RGB or (PF4) RGB with alpha |
+| PPM / PGM / PBM / PNM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha, or CMYK |
 | SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`) | Yes | Yes | No | No | Uncompressed and RLE; grayscale, grayscale-alpha, RGB and RGBA. Obsolete colormap modes are unsupported. |
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
 | JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit |
@@ -27,7 +27,7 @@
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff exr pfm npy npz nii nii.gz ppm pgm pbm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf geotiff exr pfm phm pf4 npy npz nii nii.gz ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
 kra psd psb xcf afphoto af` open automatically, as do
 `png apng jpeg jpg bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
@@ -379,6 +379,13 @@ exactly carry no second copy.
   a control of their own. Every compression the viewer decodes works in
   folders too. The website offers the same as **More → Open DICOM folder…**
   or drop the folder on the page.
+  Values are the physical ones: Rescale Slope and Intercept, per frame in
+  enhanced multi-frame files, a Modality LUT, or the scaling of a dose grid.
+  The pixel readout adds the unit the file states, such as `HU`, `Bq/ml` or
+  `Gy`. Pixel Padding stays readable but does not count in the automatic range,
+  the histogram or measurements. Measurements take their scale from Pixel
+  Spacing, the 2D regions of an ultrasound image, or the detector or film
+  scanner spacing.
   `MONOCHROME1` images are painted inverted, while the pixel picker,
   histogram and measurements report the stored (rescaled) values.
   `PALETTE COLOR` images expand through their lookup tables (plain or
@@ -435,8 +442,11 @@ exactly carry no second copy.
   subblock, so the overlay gives one slider per non-spatial axis (Z, C, T, ...)
   and mosaic tiles are assembled into the full frame. Arrow keys step through Z
   and `[` / `]` through channels, as for a dataset. Channel sliders are
-  labelled with the dye name from the embedded metadata, and pixel scaling is
-  reported in micrometres. Uncompressed, JPEG, LZW, JPEG XR, Zstd-0/Zstd-1,
+  labelled with the dye name from the embedded metadata, scenes with their
+  names, and pixel scaling is reported in micrometres. A plane that was never
+  acquired is shown empty, and tiles that cannot be read are left out; the
+  overlay says so. Pixels without a tile read 0 but do not count towards the
+  value range. Line scans show one row per time point or slice. Uncompressed, JPEG, LZW, JPEG XR, Zstd-0/Zstd-1,
   and experimental CHUNKED subblocks decode. CHUNKED supports both zstd and
   LZ4 chunks plus the optional 16-bit hi-lo preprocessing.
   Only the file's directory and the subblocks a view needs are read, so a
@@ -460,10 +470,16 @@ See [datasets](./datasets.md) for navigation.
 ### HDR, PFM, PPM/PGM/PBM/PAM
 
 Small, plain formats with no surprises. HDR is Radiance RGBE expanded to
-float32. PFM is float32 with the scale-sign endianness convention. The NetPBM
-family supports both binary and ASCII variants. PAM (`P7`) reads 1 to 4
-samples per pixel, 8- or 16-bit: greyscale, greyscale with alpha, RGB and RGBA.
-Its `BLACKANDWHITE` maps keep 1 as white, unlike PBM.
+float32. PFM is float32 (PHM half-float) with the scale-sign endianness
+convention; programs disagree on what the size of the scale means, so the
+stored values are shown and a scale other than 1 is named in the metadata. The
+NetPBM family supports both binary and ASCII variants. PAM (`P7`) reads 1 to 4
+samples per pixel, 8- or 16-bit: greyscale, greyscale with alpha, RGB, RGBA and
+CMYK (shown as RGB). Its `BLACKANDWHITE` maps keep 1 as white, unlike PBM.
+
+A file that is cut off, or still being written, shows the rows it has. The
+viewer says how many are missing; they are NaN in HDR and PFM, 0 in the integer
+formats, and do not count for the display range.
 
 ### PNG, JPEG and the browser formats
 
@@ -540,7 +556,7 @@ one that looks plausible and is wrong.
   ND2 files written with Nikon's lossy compression
 - Multi-file CZI sets. CZI subblocks decode when uncompressed or compressed
   with JPEG, LZW, JPEG XR, Zstd-0/Zstd-1, or experimental CHUNKED
-- DICOM JPEG XR transfer syntaxes and the MPEG/HEVC video ones
+- DICOM videos (MPEG-2, MPEG-4 and HEVC transfer syntaxes)
 - Writing back to any scientific format — export targets are listed in
   [export](./export.md)
 

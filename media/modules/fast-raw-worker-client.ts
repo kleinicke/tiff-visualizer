@@ -1,10 +1,8 @@
 "use strict";
 
 import { sharedTiffModule } from './shared-tiff-module.js';
-import type { DecodeWorkerLike } from './decode-worker-client.js';
+import { DECODE_TIMEOUT_MESSAGE, DECODE_TIMEOUT_MS, type DecodeWorkerLike } from './decode-worker-client.js';
 import { storedNpzMember } from './fast-raw-decoders.js';
-
-const TIMEOUT_MS = 30_000;
 
 export class FastRawWorkerClient implements DecodeWorkerLike {
 	private worker: Worker | null = null;
@@ -132,7 +130,7 @@ export class FastRawWorkerClient implements DecodeWorkerLike {
 		const id = this.nextId++;
 		const worker = this.worker;
 		return new Promise(resolve => {
-			const timer = setTimeout(() => { this.teardown(); resolve({ ok: false, error: 'fast raw worker timeout' }); }, TIMEOUT_MS);
+			const timer = setTimeout(() => { this.teardown(); resolve({ ok: false, error: DECODE_TIMEOUT_MESSAGE, reason: 'timeout' }); }, DECODE_TIMEOUT_MS);
 			this.pending.set(id, response => { clearTimeout(timer); resolve(response); });
 			try {
 				if (format === 'npy' && this.statsModes && options.sourceCacheKey === this.statsSource) {

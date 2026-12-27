@@ -28,7 +28,8 @@
 
 use super::half::f16_to_f32;
 use super::json_value::{push_opt, to_json_string, JsonValue};
-use super::scientific_common::{get_slice, tag_end, unescape_xml, ScientificParsed, SparseFile};
+use super::scientific_common::{get_slice, ScientificParsed, SparseFile};
+use super::xml::{parse_xml, Node};
 use crate::DecodeError;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -90,165 +91,6 @@ fn utf16_at(data: &SparseFile<'_>, offset: u64, units: usize) -> Result<String, 
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
         .collect();
     Ok(String::from_utf16_lossy(&code_units))
-}
-
-// ---------------------------------------------------------------------------
-// Minimal XML tree
-// ---------------------------------------------------------------------------
-
-#[derive(Debug)]
-struct Node {
-    name: String,
-    attributes: Vec<(String, String)>,
-    children: Vec<Node>,
-    /// The element's own text. Only channel properties use it.
-    text: String,
-}
-
-impl Node {
-    fn attribute(&self, key: &str) -> Option<&str> {
-        self.attributes
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(key))
-            .map(|(_, v)| v.as_str())
-    }
-
-    fn number(&self, key: &str) -> Option<f64> {
-        self.attribute(key)
-            .and_then(|v| v.trim().parse::<f64>().ok())
-    }
-
-    fn child(&self, name: &str) -> Option<&Node> {
-        self.children
-            .iter()
-            .find(|c| c.name.eq_ignore_ascii_case(name))
-    }
-
-    /// Follow a chain of single child names.
-    fn path(&self, names: &[&str]) -> Option<&Node> {
-        let mut node = self;
-        for name in names {
-            node = node.child(name)?;
-        }
-        Some(node)
-    }
-
-    fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> {
-        self.children
-            .iter()
-            .filter(move |c| c.name.eq_ignore_ascii_case(name))
-    }
-}
-
-/// Parse a tag's attribute list (`a="1" b="2"`).
-fn parse_attributes(body: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let bytes = body.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let start = i;
-        while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if start == i {
-            break;
-        }
-        let key = body[start..i].to_string();
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || bytes[i] != b'=' {
-            continue;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || (bytes[i] != b'"' && bytes[i] != b'\'') {
-            continue;
-        }
-        let quote = bytes[i];
-        i += 1;
-        let value_start = i;
-        while i < bytes.len() && bytes[i] != quote {
-            i += 1;
-        }
-        let value = unescape_xml(&body[value_start..i.min(body.len())]);
-        out.push((key, value));
-        i += 1;
-    }
-    out
-}
-
-/// Nesting beyond this is damage, not a folder structure, and would overflow
-/// the stack of the functions that walk (and drop) the tree.
-const MAX_XML_DEPTH: usize = 256;
-
-/// XML reader, tolerant enough for the Leica header.
-fn parse_xml(text: &str) -> Result<Node, DecodeError> {
-    let bytes = text.as_bytes();
-    let mut cursor = 0usize;
-    let mut stack: Vec<Node> = Vec::new();
-    let mut root: Option<Node> = None;
-    let close = |stack: &mut Vec<Node>, root: &mut Option<Node>| {
-        if let Some(done) = stack.pop() {
-            match stack.last_mut() {
-                Some(parent) => parent.children.push(done),
-                None => *root = Some(done),
-            }
-        }
-    };
-    while let Some(open) = text[cursor..].find('<').map(|at| cursor + at) {
-        if let Some(node) = stack.last_mut() {
-            let content = text[cursor..open].trim();
-            if !content.is_empty() {
-                node.text.push_str(&unescape_xml(content));
-            }
-        }
-        if text[open..].starts_with("<!--") {
-            let Some(end) = text[open..].find("-->") else {
-                break;
-            };
-            cursor = open + end + 3;
-            continue;
-        }
-        let Some(end) = tag_end(bytes, open) else {
-            break;
-        };
-        let tag = &text[open + 1..end];
-        cursor = end + 1;
-        if tag.starts_with(['?', '!']) {
-            continue;
-        }
-        if tag.starts_with('/') {
-            // Close the innermost element, whatever its name: a mismatched
-            // close must not discard a whole subtree.
-            close(&mut stack, &mut root);
-            continue;
-        }
-        let body = tag.trim_end_matches('/');
-        let name_end = body.find(char::is_whitespace).unwrap_or(body.len());
-        stack.push(Node {
-            name: body[..name_end].to_string(),
-            attributes: parse_attributes(&body[name_end..]),
-            children: Vec::new(),
-            text: String::new(),
-        });
-        if stack.len() > MAX_XML_DEPTH {
-            return Err(DecodeError::new("LIF header XML is nested too deeply"));
-        }
-        if tag.ends_with('/') {
-            close(&mut stack, &mut root);
-        }
-    }
-    // Unwind anything left open by a truncated document.
-    while !stack.is_empty() {
-        close(&mut stack, &mut root);
-    }
-    root.ok_or_else(|| DecodeError::new("LIF header XML is unreadable"))
 }
 
 // ---------------------------------------------------------------------------
@@ -889,7 +731,7 @@ pub(crate) fn decode_lif_sparse(
         return Err(DecodeError::new("LIF header is missing its 0x2A marker"));
     }
     let xml_units = u64_to_usize(u32_le(data, 9)? as u64, "header length")?;
-    let root = parse_xml(&utf16_at(data, 13, xml_units)?)?;
+    let root = parse_xml(&utf16_at(data, 13, xml_units)?, "LIF header")?;
 
     // The container version decides the width of every memory block's size
     // field: version 1 wrote a u32, version 2 a u64. Guessing wrong desynchronises
@@ -1331,20 +1173,6 @@ fn read_sample(
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
-
-    /// U+0085 and U+00A0 are Unicode whitespace, and their low bytes are UTF-8
-    /// continuation bytes: testing single bytes as chars split `ą` (C4 85) and
-    /// sliced the header mid-character, a panic that trapped the WASM module.
-    #[test]
-    fn attributes_with_non_ascii_names_do_not_split_characters() {
-        let attributes = parse_attributes("a=\"1\" \u{0105}b=\"2\" c\u{00e0}=\"\u{00e0}\"");
-        assert_eq!(attributes[0], ("a".to_string(), "1".to_string()));
-        assert_eq!(attributes[1], ("\u{0105}b".to_string(), "2".to_string()));
-        assert_eq!(
-            attributes[2],
-            ("c\u{00e0}".to_string(), "\u{00e0}".to_string())
-        );
-    }
 
     /// The sample with its header XML rewritten by `edit`.
     fn sample_with_xml(edit: impl Fn(&str) -> String) -> Option<Vec<u8>> {

@@ -15,7 +15,8 @@
 //! with a greater `depth`.
 
 use super::dicom::{
-    inflate_deflated_dataset, read_u16, read_u32, trim_dicom_string, ITEM, ITEM_END, SEQUENCE_END,
+    file_meta_start, inflate_deflated_dataset, is_known_vr, read_u16, read_u32, trim_dicom_string,
+    ITEM, ITEM_END, SEQUENCE_END,
 };
 use super::dicom_dictionary::{lookup, uid_name};
 use super::metadata::json_escape;
@@ -77,7 +78,19 @@ struct Header {
 fn is_long_vr(vr: &[u8; 2]) -> bool {
     matches!(
         vr,
-        b"OB" | b"OD" | b"OF" | b"OL" | b"OV" | b"OW" | b"SQ" | b"UC" | b"UR" | b"UT" | b"UN"
+        b"OB"
+            | b"OD"
+            | b"OF"
+            | b"OL"
+            | b"OV"
+            | b"OW"
+            | b"SQ"
+            | b"SV"
+            | b"UC"
+            | b"UR"
+            | b"UT"
+            | b"UN"
+            | b"UV"
     )
 }
 
@@ -594,7 +607,7 @@ fn encoding_for(transfer_syntax: &str) -> (bool, bool) {
 /// Walk a whole file (already inflated if deflated), formatting `full_row`
 /// without display limits and stopping after it.
 fn walk(data: &[u8], full_row: Option<usize>) -> Walker<'_> {
-    let has_preamble = data.len() >= 132 && &data[128..132] == b"DICM";
+    let meta = file_meta_start(data);
     let mut walker = Walker {
         data,
         little: true,
@@ -607,10 +620,10 @@ fn walk(data: &[u8], full_row: Option<usize>) -> Walker<'_> {
     };
     let mut offset = 0usize;
     let mut explicit;
-    if has_preamble {
+    if let Some(start) = meta {
         // File Meta Information: always explicit VR little endian.
         offset = walker
-            .dataset(132, data.len(), true, 0, "File Meta", false, Some(0x0002))
+            .dataset(start, data.len(), true, 0, "File Meta", false, Some(0x0002))
             .unwrap_or(data.len());
         let transfer_syntax = walker
             .rows
@@ -626,25 +639,17 @@ fn walk(data: &[u8], full_row: Option<usize>) -> Walker<'_> {
             .get(4..6)
             .is_some_and(|vr| vr.iter().all(u8::is_ascii_uppercase));
     }
-    // Writers that declare explicit VR and then write implicit (see the
-    // matching check in `parse_dicom_context`).
-    if explicit
-        && data
-            .get(offset + 4..offset + 6)
-            .is_some_and(|vr| !vr.iter().all(u8::is_ascii_uppercase))
-    {
-        explicit = false;
+    // Writers that declare explicit VR and then write implicit, or the other
+    // way round (see the matching check in `parse_dicom_context`).
+    if let Some(vr) = data.get(offset + 4..offset + 6) {
+        if explicit {
+            explicit = vr.iter().all(u8::is_ascii_uppercase);
+        } else {
+            explicit = is_known_vr(vr);
+        }
     }
     if offset < data.len() {
         let _ = walker.dataset(offset, data.len(), explicit, 0, "Dataset", false, None);
-    }
-    if !has_preamble {
-        // Without a preamble, any group 0002 elements are still file meta.
-        for row in walker.rows.iter_mut() {
-            if row.depth == 0 && row.tag >> 16 == 0x0002 {
-                row.section = "File Meta";
-            }
-        }
     }
     walker
 }

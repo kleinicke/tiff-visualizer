@@ -8,13 +8,18 @@ import { automation, captureViewerMessages, collectProblems } from './viewer-aut
  * A file cut short shows the part that is there, says how much that is, and
  * leaves the missing part out of the image's range.
  */
-const CASES = [
+const CASES: { file: string; keep: number; unit: string; bottomUp?: boolean; zeros?: boolean }[] = [
   // 63 blocks of 16 rows: the chunks of the second half are missing.
   { file: 'test-samples/exr_zip_pool_f32.exr', keep: 0.5, unit: 'rows' },
   { file: 'test-samples/exr_pool_tiled.exr', keep: 0.6, unit: 'tiles' },
+  { file: 'test-samples/hdr_pool_rgb.hdr', keep: 0.5, unit: 'rows' },
+  // PFM stores its bottom row first.
+  { file: 'test-samples/pfm_color.pfm', keep: 0.5, unit: 'rows', bottomUp: true },
+  { file: 'test-samples/test.pgm', keep: 0.8, unit: 'rows', zeros: true },
+  { file: 'test-samples/rgba.pam', keep: 0.7, unit: 'rows', zeros: true },
 ];
 
-for (const { file, keep, unit } of CASES) {
+for (const { file, keep, unit, bottomUp, zeros } of CASES) {
   test(`${path.basename(file)} cut to ${keep * 100}% shows its readable part`, async ({ page }) => {
     test.setTimeout(60_000);
     const problems = collectProblems(page);
@@ -34,8 +39,11 @@ for (const { file, keep, unit } of CASES) {
     await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
     const { width, height } = await automation(page, 'inspect');
     const row = async (y: number) => (await automation(page, 'region', { x: 0, y, width, height: 1 })).rows[0];
-    expect(Number.isFinite((await row(0)).mean)).toBe(true);
-    expect((await row(height - 1)).count ?? 0).toBe(0);
+    const [present, missing] = bottomUp ? [height - 1, 0] : [0, height - 1];
+    expect(Number.isFinite((await row(present)).mean)).toBe(true);
+    // Integer formats have no value for "nothing here"; their missing rows are 0.
+    if (zeros) { expect((await row(missing)).max).toBe(0); }
+    else { expect((await row(missing)).count ?? 0).toBe(0); }
     const notices = await page.evaluate(() => (window as any).__notices);
     expect(notices).toHaveLength(1);
     expect(notices[0].level).toBe('warning');

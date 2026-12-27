@@ -1,12 +1,15 @@
 """DICOM written with pydicom, read back with pydicom and pylibjpeg; values after the modality rescale."""
+import io
 import itertools
+import zlib
 
 import imagecodecs
 import numpy as np
 import pydicom
+from PIL import Image
 from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.encaps import encapsulate
-from pydicom.pixels import pixel_array
+from pydicom.pixels import apply_modality_lut, pixel_array
 from pydicom.uid import (CTImageStorage, DeflatedExplicitVRLittleEndian, ExplicitVRBigEndian, ExplicitVRLittleEndian,
                          ImplicitVRLittleEndian, JPEG2000Lossless, JPEGBaseline8Bit, JPEGLosslessSV1, JPEGLSLossless, RLELossless)
 
@@ -105,3 +108,145 @@ def make(c):
     rgb = samples('u1', H, W + 1, 3)
     write('rgb.dcm', dataset(ExplicitVRLittleEndian, rgb.shape, **depth('u1')), rgb.tobytes())
     write('rgb-planar.dcm', dataset(ExplicitVRLittleEndian, rgb.shape, PlanarConfiguration=1, **depth('u1')), np.moveaxis(rgb, -1, 0).tobytes())
+
+    values(write)
+    containers(c, write)
+
+
+def item(**tags):
+    ds = Dataset()
+    for key, value in tags.items():
+        setattr(ds, key, value)
+    return ds
+
+
+def values(write):
+    """Where a stored sample is not the value: rescale in functional groups, dose, tables, odd widths."""
+    stack = rng('enhanced').integers(0, 4096, (4, H, W)).astype('u2')
+    for name, slopes in [('shared', None), ('per-frame', [1, 2, 0.5, 3])]:
+        for undefined in (False, True):
+            ds = dataset(ImplicitVRLittleEndian if undefined else ExplicitVRLittleEndian, (H, W), NumberOfFrames=4, **depth('u2', 12))
+            transform = lambda slope: [item(RescaleSlope=str(slope), RescaleIntercept='-1024', RescaleType='HU')]
+            shared, frames = Dataset(), [item(FrameContentSequence=[item(StackID='1')]) for _ in stack]
+            shared.PixelMeasuresSequence = [item(PixelSpacing=[0.5, 0.25], SliceThickness='2')]
+            if slopes:
+                for frame, slope in zip(frames, slopes):
+                    frame.PixelValueTransformationSequence = transform(slope)
+            else:
+                shared.PixelValueTransformationSequence = transform(1)
+            ds.SharedFunctionalGroupsSequence, ds.PerFrameFunctionalGroupsSequence = [shared], frames
+            for sequence in (ds['SharedFunctionalGroupsSequence'], ds['PerFrameFunctionalGroupsSequence']):
+                sequence.is_undefined_length = undefined
+                for entry in sequence.value:
+                    entry.is_undefined_length_sequence_item = undefined
+            write(f'enhanced-{name}{"-undefined-length" if undefined else ""}.dcm', ds, stack.tobytes(), frames=range(4),
+                  expected=stack * np.reshape(slopes or [1] * 4, (4, 1, 1)) - 1024.0)
+
+    dose = samples('u4', 2, H, W)
+    write('dose.dcm', dataset(ExplicitVRLittleEndian, (H, W), NumberOfFrames=2, DoseGridScaling='3.0e-8', DoseUnits='GY', **depth('u4')),
+          dose.tobytes(), frames=[0, 1], expected=dose * 3.0e-8)
+
+    for name, dt, first in [('', 'u2', 100), ('-signed', 'i2', -500)]:
+        data = rng(f'lut{dt}').integers(first - 50, first + 1100, (H, W)).astype(dt)
+        table = (np.linspace(0, 1, 1000) ** 2 * 65535).astype('u2')
+        ds = dataset(ExplicitVRLittleEndian, data.shape, **depth(dt))
+        lut = item(ModalityLUTType='US')
+        lut.add_new('LUTDescriptor', 'SS' if first < 0 else 'US', [1000, first, 16])
+        lut.add_new('LUTData', 'OW', table.tobytes())
+        ds.ModalityLUTSequence = [lut]
+        write(f'modality-lut{name}.dcm', ds, data.tobytes(), expected=apply_modality_lut(data, ds))
+
+    for dt in ('u8', 'i8'):
+        data = samples(dt, H, W)
+        write(f'explicit-{dt}.dcm', dataset(ExplicitVRLittleEndian, data.shape, **depth(dt)), data.tobytes(), expected=data)
+    data = samples('u4', H, W)
+    # One segment per byte, the highest first; pydicom writes no 32-bit RLE.
+    segments = [imagecodecs.packbits_encode(plane.tobytes()) for plane in np.moveaxis(data.astype('>u4').view('u1').reshape(H, W, 4), -1, 0)]
+    offsets = 64 + np.cumsum([0] + [len(s) for s in segments[:-1]])
+    header = np.array([4, *offsets] + [0] * 11, '<u4').tobytes()
+    write('rle-32bit.dcm', dataset(RLELossless, data.shape, **depth('u4')), encapsulate([header + b''.join(segments)]), expected=data)
+
+    # Bits Stored 12 in the upper bits of 16; and the same High Bit over samples that are right-aligned after all.
+    data = rng('high bit').integers(0, 4096, (H, W)).astype('u2')
+    for name, stored in [('left-aligned', data << 4), ('wrong-high-bit', data)]:
+        write(f'{name}.dcm', dataset(ExplicitVRLittleEndian, data.shape, BitsAllocated=16, BitsStored=12, HighBit=15, PixelRepresentation=0),
+              stored.tobytes(), expected=data)
+
+    # PS3.3 C.7.6.3.1.2 with the middle and the top value of 10 bits; pydicom converts 8-bit samples only.
+    ybr = rng('ybr10').integers(0, 1024, (H, W, 3)).astype('u2')
+    y, cb, cr = np.moveaxis(ybr.astype('f8') - [0, 512, 512], -1, 0)
+    rgb = np.stack([y + 1.402 * cr, y - (0.114 * 1.772 * cb + 0.299 * 1.402 * cr) / 0.587, y + 1.772 * cb], -1)
+    write('ybr-full-10bit.dcm', dataset(ExplicitVRLittleEndian, ybr.shape, PhotometricInterpretation='YBR_FULL', **depth('u2', 10)),
+          ybr.tobytes(), expected=np.floor(rgb + 0.5).clip(0, 1023), tolerance=1)
+
+
+def containers(c, write):
+    """The same samples in frames cut into fragments, rare transfer syntaxes and damaged headers."""
+    stack = samples('u2', 3, H, W)
+    encoded = [bytes(imagecodecs.jpegls_encode(f)) for f in stack]
+    for table in (False, True):
+        write(f'frames-split{"-table" if table else ""}.dcm', dataset(JPEGLSLossless, (H, W), NumberOfFrames=3, **depth('u2')),
+              encapsulate(encoded, fragments_per_frame=3, has_bot=table), frames=[0, 1, 2], expected=stack)
+
+    def rewrite(name, source, change, expected):
+        """A file pydicom would not write, made by changing the bytes of one it wrote."""
+        with c.variant(name):
+            c.path(name).write_bytes(change(c.path(source).read_bytes()))
+            c.add(name, expected)
+
+    # The last frame is cut off; the first two are whole.
+    data = c.path('frames-jpegls.dcm').read_bytes()
+    c.path('frames-cut.dcm').write_bytes(data[:-100])
+    for frame in (0, 1):
+        c.add('frames-cut.dcm', stack[frame], label=f'frames-cut.dcm#{frame}', options={'frameIndex': frame})
+
+    def syntax(uid):
+        """Declares another transfer syntax of the same padded length."""
+        def change(data):
+            at = data.index(b'\x02\x00\x10\x00UI')
+            length = int.from_bytes(data[at + 6:at + 8], 'little')
+            value = uid.encode().ljust(length, b'\0')
+            assert len(value) == length
+            return data[:at + 8] + value + data[at + 8 + length:]
+        return change
+
+    gray, rgb = samples('u2', H, W), samples('u1', H, W + 1, 3)
+    bits = samples('b1', 2, H, W)
+
+    def deflate(frame):
+        z = zlib.compressobj(wbits=-15)
+        return z.compress(frame) + z.flush()
+
+    # JPEG 2000 stands in while writing: pydicom knows no encoder for these.
+    for name, uid, pack in [('uncompressed', '1.2.840.10008.1.2.1.98', bytes), ('deflated', '1.2.840.10008.1.2.8.1', deflate)]:
+        for label, data, frame, tags in [
+                ('', gray, gray.tobytes(), depth('u2')),
+                ('-planar', rgb, np.moveaxis(rgb, -1, 0).tobytes(), dict(depth('u1'), PlanarConfiguration=1)),
+                ('-1bit', bits[1], np.packbits(bits[1].reshape(-1), bitorder='little').tobytes(),
+                 dict(BitsAllocated=1, BitsStored=1, HighBit=0, PixelRepresentation=0))]:
+            with c.variant(f'{name}{label}.dcm'):
+                ds = dataset(JPEG2000Lossless, data.shape, **tags)
+                ds.PixelData = encapsulate([pack(frame)])
+                ds['PixelData'].VR = 'OB'
+                ds.save_as(c.path('template'), enforce_file_format=True)
+                rewrite(f'{name}{label}.dcm', 'template', syntax(uid), data)
+                c.path('template').unlink()
+    with c.variant('jpeg-progressive.dcm'):
+        smooth_gray = smooth('u1', H, W + 1)
+        out = io.BytesIO()
+        Image.fromarray(smooth_gray).save(out, 'JPEG', quality=90, progressive=True)
+        write('jpeg-progressive.dcm', dataset('1.2.840.10008.1.2.4.55', smooth_gray.shape, **depth('u1')), encapsulate([out.getvalue()]),
+              expected=imagecodecs.jpeg8_decode(out.getvalue()), tolerance=2)
+
+    # Without the preamble, with nothing before 'DICM', and with a transfer syntax the dataset does not follow.
+    data = samples('u2', H, W + 1)
+    rewrite('no-preamble-implicit.dcm', 'implicit-u2.dcm', lambda b: b[132:], data)
+    rewrite('no-preamble-big.dcm', 'big-u2.dcm', lambda b: b[132:], data)
+    rewrite('dicm-first.dcm', 'explicit-u2.dcm', lambda b: b[128:], data)
+    rewrite('explicit-called-implicit.dcm', 'explicit-u2.dcm', syntax('1.2.840.10008.1.2'), data)
+    # A 64-bit element has a four-byte length.
+    ds = dataset(ExplicitVRLittleEndian, gray.shape, **depth('u2'))
+    ds.add_new(0x00110010, 'LO', 'TEST')
+    ds.add_new(0x00111001, 'UV', 2 ** 40)
+    ds.add_new(0x00111002, 'SV', -2 ** 40)
+    write('uv-sv.dcm', ds, gray.tobytes(), expected=gray)

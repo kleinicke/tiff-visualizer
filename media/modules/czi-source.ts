@@ -11,7 +11,7 @@
  * heavy-codec module, which the worker client hands over on demand.
  */
 import type { DecodeWorkerLike } from './decode-worker-client.js';
-import { readRange } from './ranged-source.js';
+import { DecoderVerdict, readRange } from './ranged-source.js';
 import { decodeCziTilesParallel } from './strip-parallel-decode.js';
 
 const HEAD_BYTES = 512;
@@ -49,7 +49,9 @@ export interface CziRegionRequest {
 /** Bytes 24..32 of a segment header: the size of its data after the 32-byte header. */
 function segmentLength(bytes: Uint8Array): number {
 	if (bytes.length < 32) { return bytes.length; }
-	const used = Number(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigInt64(24, true));
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	// Some writers leave the used size at 0, which means all that is allocated.
+	const used = Number(view.getBigInt64(24, true)) || Number(view.getBigInt64(16, true));
 	return 32 + Math.max(0, used);
 }
 
@@ -129,7 +131,7 @@ export class CziSource {
 			directory: this.directory,
 			metadata: this.metadata,
 		});
-		if (!response?.ok) { throw new Error(String(response?.error || `CZI ${format} failed`)); }
+		if (!response?.ok) { throw new DecoderVerdict(String(response?.error || `CZI ${format} failed`)); }
 		return response.result;
 	}
 

@@ -25,9 +25,8 @@
 use super::compression::inflate_zlib_upto;
 use super::half::f16_to_f32;
 use super::json_value::{push_opt, to_json_string, JsonValue};
-use super::scientific_common::{
-    get_slice, is_need_range, tag_end, unescape_xml, ScientificParsed, SparseFile,
-};
+use super::scientific_common::{get_slice, is_need_range, ScientificParsed, SparseFile};
+use super::xml::{tag_end, unescape_xml};
 use crate::DecodeError;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};

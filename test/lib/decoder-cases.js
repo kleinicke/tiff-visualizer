@@ -210,14 +210,15 @@ function listPfmNetpbmCases() {
 		label: 'Bad magic',
 	});
 
-	// 2. Truncated binary raster (P5, 4x4 8-bit, only 4 of 16 raster bytes present).
+	// 2. Truncated binary raster (P5, 4x4 8-bit, only 4 of 16 raster bytes present):
+	//    the row that is there, and zeros.
 	cases.push({
 		id: 'netpbm-truncated-binary-raster',
 		format: 'ppm',
 		bytes: Buffer.concat([Buffer.from('P5\n4 4\n255\n', 'latin1'), Buffer.from([1, 2, 3, 4])]),
 		options: {},
 		external: false,
-		expectError: true,
+		expectedData: [1, 2, 3, 4, ...new Array(12).fill(0)],
 		label: 'Truncated binary raster',
 	});
 
@@ -1865,8 +1866,9 @@ function listScientificCases() {
 		bytes: cziPatchedFixture(cziPatchTruncateYDimension),
 		options: {},
 		external: false,
-		expectError: true,
-		label: 'CZI truncated subblock',
+		// The rows that are stored are shown, and the overlay says that the
+		// tile is incomplete.
+		label: 'CZI tile with fewer rows than declared',
 	});
 
 	cases.push({

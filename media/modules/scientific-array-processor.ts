@@ -2,6 +2,7 @@ import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } fr
 "use strict";
 
 import { PfmProcessor } from './pfm-processor.js';
+import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { DecoderVerdict, RangedFile } from './ranged-source.js';
 import { isSourceOffered } from './pushed-source.js';
@@ -45,9 +46,6 @@ export interface ScientificArrayProcessorConfig {
 	metadataTags?: (src: string) => Promise<{ tags: TagEntry[], note?: string }>;
 }
 
-/** Formats whose decoded image may be kept for the way back to a file. */
-const SNAPSHOT_FORMATS: ReadonlySet<string> = new Set(['dicom', 'jp2']);
-
 /**
  * Shared renderer/lifecycle adapter for self-describing arrays.
  *
@@ -58,10 +56,9 @@ const SNAPSHOT_FORMATS: ReadonlySet<string> = new Set(['dicom', 'jp2']);
  */
 export class ScientificArrayProcessor extends PfmProcessor {
   captureDecoded(): DecodedSnapshot | null {
-      // The cache is keyed by file and frame, so an image with positions to
-      // step to (`selectors`) cannot be told apart in it.
-      if (!SNAPSHOT_FORMATS.has(this.config.workerFormat) || !this._lastRaw?.data || this.metadata.selectors)
+      if (!this._lastRaw?.data)
           return null;
+      const loadedSrc = this._loadedSrc;
       const raw = { image: this._lastRaw, metadata: { ...this.metadata }, numericDomain: { ...this.numericDomain } };
       const { width, height } = raw.image;
       const decodedStats = this._decodedStats;
@@ -71,6 +68,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
                   return;
               }
               this._lastRaw = image;
+              this._loadedSrc = loadedSrc;
               this.metadata = raw.metadata;
               this.numericDomain = raw.numericDomain;
               this._decodedStats = decodedStats;
@@ -87,7 +85,12 @@ export class ScientificArrayProcessor extends PfmProcessor {
   }
 
   get activeImage(): ActiveImage {
+      // DICOM Pixel Padding: pixels outside the scanned area. The decoder leaves
+      // them out of the value range; statistics and the histogram do so too.
+      const { unit, paddingMin, paddingMax } = this.metadata;
       return { stats: this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this.numericDomain.typeMin,
+          ...(typeof unit === 'string' ? { unit } : {}),
+          ...(typeof paddingMin === 'number' && paddingMin === paddingMax ? { nodataValue: paddingMin } : {}),
           // Every sample type is drawn through the float path; see _toImageDataFloat.
           display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax) } : undefined,
           raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._lastRaw.exactData ?? this._lastRaw.data }, { isFloat: true, typeMax: this.numericDomain.typeMax, sourceNumericType: this.numericDomain.sourceNumericType }),
@@ -236,6 +239,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (this.metadata.decodeWarning && this._warnedSrc !== this._loadedSrc) {
 			this.vscode.postMessage({ type: 'showMessage', level: 'warning', message: this.metadata.decodeWarning });
 		}
+		if (this._warnedSrc !== this._loadedSrc) { reportIncompleteImage(this.vscode, this.metadata.incomplete); }
 		this._warnedSrc = this._loadedSrc;
 
 		const canvas = document.createElement('canvas');
@@ -256,6 +260,11 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		const imageData = this._toImageDataFloat(decoded.data, decoded.width, decoded.height, decoded.channels, this._withNumericDomain({}));
 		this.vscode.postMessage({ type: 'refresh-status' });
 		return { canvas, imageData };
+	}
+
+	/** The metadata panel lists `metadata` itself; only the incomplete report is worded here. */
+	metadataFields(): Record<string, string> {
+		return extraMetadataFields({ incomplete: this.metadata.incomplete });
 	}
 
 	_postScientificFormatInfo(decoded: Pick<ScientificDecodedImage, 'width' | 'height' | 'channels'> & { metadata?: Record<string, any> }) {

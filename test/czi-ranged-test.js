@@ -101,6 +101,79 @@ function syntheticPyramid() {
 	return { bytes: Buffer.concat([segment('ZISRAWFILE', fileHeader), ...blocks, directory]), extent };
 }
 
+/** Uncompressed Gray16 tiles, each filled with one value. */
+function mosaicFile(tiles) {
+	const blocks = [];
+	const entries = [];
+	let position = 32 + 512;
+	for (const { dims, fill } of tiles) {
+		const pixels = Buffer.alloc(dims[0][3] * dims[1][3] * 2);
+		for (let at = 0; at < pixels.length; at += 2) { pixels.writeUInt16LE(fill, at); }
+		const entry = directoryEntry(position, 1, dims);
+		const fixed = Buffer.alloc(256);
+		fixed.writeBigInt64LE(BigInt(pixels.length), 8);
+		entry.copy(fixed, 16);
+		blocks.push(segment('ZISRAWSUBBLOCK', Buffer.concat([fixed, pixels])));
+		entries.push(entry);
+		position += blocks.at(-1).length;
+	}
+	const count = Buffer.alloc(128);
+	count.writeInt32LE(entries.length, 0);
+	const fileHeader = Buffer.alloc(512);
+	fileHeader.writeInt32LE(1, 0);
+	fileHeader.writeBigInt64LE(BigInt(position), 0x34);
+	return Buffer.concat([segment('ZISRAWFILE', fileHeader), ...blocks, segment('ZISRAWDIRECTORY', Buffer.concat([count, ...entries]))]);
+}
+
+/** Arguments of `decode_czi_region` for a whole plane. */
+function regionArguments(wasm, bytes, indices) {
+	const at = Number(bytes.readBigInt64LE(32 + 0x34));
+	const directory = new Uint8Array(bytes.subarray(at));
+	const options = JSON.stringify({ indices, factor: 1, fileSize: bytes.length, boundaries: [at] });
+	const parts = JSON.parse(wasm.czi_region_plan(directory, options)).ranges.map(([position, length]) => bytes.subarray(position, position + length));
+	const offsets = parts.map((_, index) => parts.slice(0, index).reduce((sum, part) => sum + part.length, 0));
+	return [directory, options, new Uint8Array(Buffer.concat(parts)), Uint32Array.from(offsets)];
+}
+
+/** What the processor does when a ranged read fails. */
+async function checkFailures() {
+	const { CziProcessor } = await import(path.join(root, 'out', 'media', 'modules', 'czi-processor.js'));
+	const { CziSource } = await import(path.join(root, 'out', 'media', 'modules', 'czi-source.js'));
+	const { ScientificArrayProcessor } = await import(path.join(root, 'out', 'media', 'modules', 'scientific-array-processor.js'));
+	const { DecoderVerdict } = await import(path.join(root, 'out', 'media', 'modules', 'ranged-source.js'));
+	const open = CziSource.open;
+	const load = ScientificArrayProcessor.prototype.load;
+	const warn = console.warn;
+	let opened = 0;
+	let failure;
+	CziSource.open = async () => { opened++; return { layout: async () => { throw failure; } }; };
+	ScientificArrayProcessor.prototype.load = async () => 'whole file';
+	console.warn = () => {};
+	try {
+		const processor = new CziProcessor({ settings: {} }, { postMessage() {} });
+		// The decoder's verdict on one plane is shown, and the next plane is
+		// still read by ranges.
+		failure = new DecoderVerdict('CZI subblock data is truncated');
+		await assert.rejects(processor.load('a.czi'), /truncated/);
+		await assert.rejects(processor.load('a.czi', { indices: { Z: 1 } }), /truncated/);
+		assert.equal(opened, 1);
+		// A broken transfer falls back once and is tried again.
+		failure = new TypeError('Failed to fetch');
+		assert.equal(await processor.load('a.czi'), 'whole file');
+		assert.equal(await processor.load('a.czi'), 'whole file');
+		assert.equal(opened, 2);
+		// Only the whole file can be searched for the tiles of a damaged directory.
+		failure = new DecoderVerdict('CZI subblock directory is damaged: entry 3');
+		assert.equal(await processor.load('b.czi'), 'whole file');
+		assert.equal(await processor.load('b.czi'), 'whole file');
+		assert.equal(opened, 3);
+	} finally {
+		CziSource.open = open;
+		ScientificArrayProcessor.prototype.load = load;
+		console.warn = warn;
+	}
+}
+
 /** The page's ranged path against an in-memory file (czi-source.ts without fetch). */
 function rangedReader(wasm, bytes) {
 	const read = (position, length) => new Uint8Array(bytes.subarray(position, position + length));
@@ -222,6 +295,28 @@ async function main() {
 		// A region reads only the subblocks it touches.
 		assert.equal(reader.region({ C: c }, 1, { x: 0, y: 0, width: 10, height: 10 }).plan.ranges.length, 1);
 	}
+	// What no tile covers is shown as 0 and is no measurement: a gap in the
+	// mosaic does not pull the value range down to 0.
+	const tile = (x, c, z, fill) => ({ dims: [['X', x, 8, 8], ['Y', 0, 8, 8], ['C', c, 1, 1], ['Z', z, 1, 1]], fill });
+	const sparse = mosaicFile([tile(0, 0, 0, 500), tile(12, 0, 0, 700), tile(0, 1, 1, 900)]);
+	for (const [name, plane] of [
+		['whole', wasm.decode_czi_fast(new Uint8Array(sparse), '{}')],
+		['ranged', wasm.decode_czi_region(...regionArguments(wasm, sparse, {}))],
+	]) {
+		assert.deepEqual([plane.width, plane.height], [20, 8], name);
+		assert.deepEqual([plane.data_min, plane.data_max], [500, 700], `${name}: value range without the gap`);
+		const data = plane.take_data_as_f32();
+		assert.deepEqual([data[7], data[8], data[11], data[12]], [500, 0, 0, 700], name);
+	}
+	// A coordinate without tiles needs no reads and is an empty plane.
+	const missing = rangedReader(wasm, sparse);
+	const empty = missing.region({ C: 1, Z: 0 }, 1);
+	// Its size is that of the other planes.
+	assert.deepEqual([empty.width, empty.height, empty.plan.ranges.length], [20, 8, 0]);
+	assert.ok(empty.data.every(sample => sample === 0));
+	assert.equal(JSON.parse(missing.layout({ C: 1, Z: 0 }).metadataJson).notice, 'This plane was not acquired');
+
+	await checkFailures();
 	console.log(`CZI ranged access: ${planes} planes of ${samples.length} files equal the whole-file decode; synthetic pyramid levels exact at factors 2 and 4`);
 }
 

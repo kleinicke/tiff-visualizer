@@ -9,6 +9,8 @@ export interface ActiveImage {
   stats?: { min: number; max: number } | null;
   typeMin?: number;
   nodataValue?: number;
+  /** Unit of a single-channel image's values where the file states one ("HU"). */
+  unit?: string;
   planar?: ArrayLike<number>[];
   page?: number;
   pageCount?: number;

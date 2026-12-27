@@ -2571,6 +2571,18 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			+ `The file decoded correctly; it cannot be displayed at full resolution.`;
 	}
 
+	/** Replace a decoder's message when the file's first bytes explain the failure better. */
+	async function explainUnreadableFile(errorEl: Element, generation: number): Promise<void> {
+		const { src, resourceUri } = settingsManager.settings;
+		if (loadingSourceBytes === 0 || !src || !resourceUri) { return; }
+		try {
+			const [{ readFileStart }, { describeUnreadableFile }] = await Promise.all([
+				import('./modules/ranged-source.js'), import('./modules/unreadable-file.js')]);
+			const explanation = describeUnreadableFile(resourceUri, await readFileStart(src, 4096));
+			if (explanation && generation === navigation.generation) { errorEl.textContent = explanation; }
+		} catch { /* the decoder's message stands */ }
+	}
+
 	function onImageError(message: string = '') {
 		navigation.markFailed(navigation.generation);
 		if (datasetRequestInFlight) { datasetRequestSettled(); }
@@ -2593,6 +2605,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			errorEl.textContent = loadingSourceBytes === 0
 				? emptyFileMessage(currentResource())
 				: describeLoadError(message);
+			void explainUnreadableFile(errorEl, navigation.generation);
 		}
 	}
 
@@ -2746,6 +2759,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		updatePlaneOverlay(processor.metadata || {}, planeLoadPending);
 	}
 
+	/** The variable and slice the NetCDF processor decoded. */
+	function shownNetCdfSelection(): { variableName: string; indices: Record<string, number> } {
+		const { variable, selectedIndices } = netcdfProcessor.metadata;
+		return { variableName: String(variable || ''), indices: { ...(selectedIndices || {}) } };
+	}
+
 	async function handleScientificArray(processor: any, src: string, gen: number = navigation.generation, decodeOptions: Record<string, any> = {}) {
 		const label = decodeOptions.niftiDataset ? 'NIfTI' : processor.config.formatLabel;
 		currentLoadFormat = label;
@@ -2767,10 +2786,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (processor === netcdfProcessor) {
 				// Keep a newer position the user asked for meanwhile.
 				if (!netcdfLoadPending) {
-					netcdfSelection = {
-						variableName: String(processor.metadata.variable || ''),
-						indices: { ...(processor.metadata.selectedIndices || {}) },
-					};
+					netcdfSelection = shownNetCdfSelection();
 				}
 				updateNetCdfOverlay(processor.metadata, netcdfLoadPending);
 			}
@@ -4802,6 +4818,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		let tags: TagEntry[] = [];
 		let data: ArrayLike<number> | null = null;
 		let width = 0, height = 0, channels = 1;
+		let ownStats: MetadataInfo['stats'] = null;
 
 		if (tiffProcessor.rawTiffData) {
 			const ifd = tiffProcessor.rawTiffData.ifd;
@@ -4887,7 +4904,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const r = processor._lastRaw!;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = processor.config.formatLabel;
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), ...processor.metadataFields() };
 			for (const [key, value] of Object.entries(processor.metadata)) {
 				if (value === undefined || value === null || typeof value === 'object') { continue; }
 				fileFields[key.replace(/([a-z])([A-Z])/g, '$1 $2')] = String(value);
@@ -4900,9 +4917,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const r = hdrProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 3;
 			formatLabel = 'HDR (Radiance)';
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), ...hdrProcessor.metadataFields() };
 			tags = hdrProcessor._lastAllTags || [];
-			data = r.data;
+			ownStats = hdrProcessor.extendedStats();
 		} else if (ppmProcessor._lastRaw) {
 			const r = ppmProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 1;
@@ -4921,7 +4938,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			return null;
 		}
 
-		let stats: MetadataInfo['stats'] = null;
+		let stats: MetadataInfo['stats'] = ownStats;
 		if (data && width && height) {
 			try {
 				stats = ImageStatsCalculator.calculateExtendedStats(data, width, height, channels || 1);
@@ -7716,22 +7733,31 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 	}
 
-	function decodedCacheKey(resourceUri: string, formatHint?: string, pageIndex = 0, frameIndex = 0): string {
+	/** The formats whose files always open on their first plane, also on a return. */
+	const FIRST_PLANE_KINDS: ReadonlySet<string> = new Set(['fits', 'jp2', 'czi', 'nd2', 'lif', 'sdt']);
+	/** Whether the image on screen is the plane its file opens on. */
+	let showsFirstPlane = true;
+
+	function decodedCacheKey(resourceUri: string, formatHint?: string, pageIndex = 0, frameIndex = 0, netcdf = netcdfSelection): string {
 		const kind = resolveFormat(resourceUri, formatHint)?.kind;
 		// Separate picks can have identical file names. A blob URL identifies
 		// one browser selection and remains stable for its tab's lifetime.
 		const src = settingsManager.settings.src;
 		const key = src?.startsWith('blob:') ? src : resourceUri;
 		return kind === 'tiff' ? `${key}#tiff-page=${pageIndex}`
-			: kind === 'dicom' ? `${key}#dicom-frame=${frameIndex}` : key;
+			: kind === 'dicom' ? `${key}#dicom-frame=${frameIndex}`
+			: kind === 'netcdf' ? `${key}#netcdf=${JSON.stringify([netcdf.variableName, netcdf.indices])}` : key;
 	}
 
 	function captureCurrentDecodedImage(): CachedImage<FormatInfo> | null {
 		const { resourceUri, formatHint } = settingsManager.settings;
 		if (!resourceUri || !hasLoadedImage) return null;
+		const kind = resolveFormat(resourceUri, formatHint)?.kind;
+		if (kind && FIRST_PLANE_KINDS.has(kind) && !showsFirstPlane) return null;
 		const snapshot = activeProcessor()?.captureDecoded?.();
 		return snapshot ? {
-			cacheKey: decodedCacheKey(resourceUri, formatHint, tiffProcessor.pageIndex, Number(dicomProcessor.metadata.frameIndex || 0)),
+			cacheKey: decodedCacheKey(resourceUri, formatHint, tiffProcessor.pageIndex, Number(dicomProcessor.metadata.frameIndex || 0),
+				kind === 'netcdf' ? shownNetCdfSelection() : undefined),
 			label: currentLoadFormat, snapshot, formatInfo: currentFormatInfo ? { ...currentFormatInfo } : null,
 		} : null;
 	}
@@ -7768,6 +7794,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// groups) brings its selectors back with it.
 		const restoredPlaneNav = planeNavProcessors.find(processor => processor?.config?.formatLabel === cache.label && processor.metadata?.selectors);
 		if (restoredPlaneNav) { adoptPlaneNavigation(restoredPlaneNav); }
+		if (cache.label === 'NetCDF') { updateNetCdfOverlay(netcdfProcessor.metadata); }
 		installCachedPlaceholder(cache.snapshot.width, cache.snapshot.height);
 		vscode.postMessage({ type: 'formatInfo', value: { ...cache.formatInfo, isInitialLoad: true, decodedWith: 'decoded-cache' } });
 		return true;
@@ -7794,7 +7821,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		let switchName = resourceUri.split('/').pop() || 'image';
 		try { switchName = decodeURIComponent(switchName); } catch { /* keep encoded name */ }
 		PerfTrace.begin(planeChange ? `plane ${switchName}` : `switch ${switchName}`);
-		const gen = planeChange ? navigation.changePlane() : navigation.openFile(captureCurrentDecodedImage());
+		const gen = planeChange ? navigation.changePlane() : navigation.openFile(options.netcdfOptions ? null : captureCurrentDecodedImage());
 		if (!planeChange) beginSeamlessImageTransition(true);
 
 		// Apply the incoming display policy only after capturing the outgoing image.
@@ -7879,7 +7906,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// The cache is keyed by URI/page/frame and knows nothing about plane
 		// coordinates, so on a plane step it would hand back the plane we are
 		// trying to move away from.
-		if (!planeChange && tryRestoreDecodedImageFromCache(resourceUri, formatHint, Number(pageIndex || 0), Number(frameIndex || 0))) {
+		showsFirstPlane = !planeChange && Object.keys((planeOptions || planeSelection).indices || {}).length === 0;
+		if (!planeChange && !netcdfOptions && tryRestoreDecodedImageFromCache(resourceUri, formatHint, Number(pageIndex || 0), Number(frameIndex || 0))) {
 			return;
 		}
 		// One lookup instead of an ordered if/else chain, so no branch can
@@ -7930,7 +7958,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'png') {
 			handleImageLoad(pngProcessor, 'PNG/JPEG', uri, gen);
 		} else if (format?.kind === 'npy') {
-			const { niftiDataset, rawNifti } = arrayDecodeOptions(resourceUri);
+			const { niftiDataset, rawNifti } = arrayDecodeOptions(resourceUri, formatHint);
 			const rangedNpy = uri === rangedNpyUri && lower.endsWith('.npy');
 			npyProcessor.decodeWorker = niftiDataset || rangedNpy ? decodeWorkerClient : fastRawWorkerClient;
 			handleScientificArray(npyProcessor, uri, gen, {

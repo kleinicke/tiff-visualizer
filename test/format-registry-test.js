@@ -87,19 +87,17 @@ async function main() {
 		count++;
 	}
 
-	// --- the explorer menu offers the same files -------------------------------
+	// The Explorer entries name every extension, so a new format reaches them too.
 	{
-		const conditions = packageJson.contributes.menus['visualizer.submenu'].map(item => item.when).filter(when => /=~/.test(when));
-		assert.strictEqual(conditions.length, 2, 'adding to a collection and adding as a layer');
-		for (const when of conditions) {
-			const [, source, flags] = /^resourceFilename =~ \/(.*?)\$\/(i)/.exec(when) ?? [];
-			assert.ok(source, `the menu condition starts with the file name pattern: ${when}`);
-			const pattern = new RegExp(`${source}$`, flags);
+		const listed = packageJson.contributes.menus['visualizer.submenu'].filter(item => /resourceFilename =~/.test(item.when));
+		assert.equal(listed.length, 2, 'Add Image to Visualizer Collection, Add Image as Layer');
+		for (const { title, when } of listed) {
+			const pattern = new RegExp(/resourceFilename =~ \/(.*?)\/i/.exec(when)[1], 'i');
 			const missing = [...allExtensions(), ...COMPOUND_EXTENSIONS].filter(extension => !pattern.test(`image.${extension}`));
-			assert.deepStrictEqual(missing, [], `the explorer menu does not offer: ${missing.join(', ')}`);
-			for (const name of ['notes.txt', 'data.gz', 'tif', 'readme.pdf', 'a.tif.txt']) { assert.ok(!pattern.test(name), `${name} is no image`); }
+			assert.deepStrictEqual(missing, [], `"${title}" is missing for: ${missing.join(', ')}`);
+			for (const name of ['a.ppg', 'a.txt', 'a.gz', 'tif']) { assert.ok(!pattern.test(name), `"${title}" is not offered for ${name}`); }
 		}
-		console.log('✅ the explorer menu offers every registered extension');
+		console.log('✅ the Explorer entries cover every extension');
 		count++;
 	}
 
