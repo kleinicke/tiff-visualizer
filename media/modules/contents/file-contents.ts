@@ -25,6 +25,8 @@ export interface FileContentsHost {
 	getImageSize: () => { width: number, height: number } | null;
 	/** Whether the picture shows its rows in reverse of the stored order. */
 	rowsReversed: () => boolean;
+	/** Viewer pixels taken by the host's own fixed chrome. */
+	getInsets: () => { top: number, bottom: number };
 	/** Move a point (0 to 1 across the picture, or beyond it) to the middle of the view. */
 	centerOn: (x: number, y: number) => void;
 	/** The list changed: render the Metadata panel again. */
@@ -257,12 +259,14 @@ export class FileContents {
 		const size = this.host.getImageSize();
 		const rect = this.host.getImageElement()?.getBoundingClientRect();
 		if (!point || !size || !rect || point.x < 0 || point.y < 0 || point.x > size.width || point.y > size.height) { return; }
-		const x = rect.left + point.x / size.width * rect.width, y = rect.top + point.y / size.height * rect.height;
-		const { innerWidth: width, innerHeight: height } = window;
-		const panels = [...document.querySelectorAll('.metadata-panel')].map(panel => panel.getBoundingClientRect()).filter(panel => panel.width > 0);
-		if (clearance(x, y, width, height, panels) < 24) {
-			const free = freePoint(width, height, panels);
-			this.host.centerOn((point.x / size.width) - (free.x - width / 2) / rect.width, (point.y / size.height) - (free.y - height / 2) / rect.height);
+		const at = { x: rect.left + point.x / size.width * rect.width, y: rect.top + point.y / size.height * rect.height };
+		const { innerWidth, innerHeight } = window;
+		const insets = this.host.getInsets();
+		const view = { left: 0, top: insets.top, right: innerWidth, bottom: innerHeight - insets.bottom };
+		const panels = [...document.querySelectorAll('.metadata-panel, .dataset-overlay')].map(panel => panel.getBoundingClientRect()).filter(panel => panel.width > 0);
+		if (clearance(at, view, panels) < 24) {
+			const free = freePoint(at, view, panels);
+			this.host.centerOn(point.x / size.width - (free.x - innerWidth / 2) / rect.width, point.y / size.height - (free.y - innerHeight / 2) / rect.height);
 		}
 	}
 }

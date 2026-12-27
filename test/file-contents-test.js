@@ -114,11 +114,13 @@ assert.equal(marks.onClick({ x: 15, y: 25 }, null, 4), false, 'nothing within te
 assert.deepEqual([picked, marks.selected], [[1], 1]);
 
 const window = { left: 20, top: 316, right: 740, bottom: 756 }, panel = { left: 780, top: 70, right: 1260, bottom: 760 };
-assert.equal(clearance(400, 500, 1280, 800, [window, panel]), 0, 'under the window');
-assert.equal(clearance(400, 10, 1280, 800, [window, panel]), 10);
-const free = freePoint(1280, 800, [window, panel]);
-assert.ok(clearance(free.x, free.y, 1280, 800, [window, panel]) > 100 && free.y < 316 && free.x < 780, JSON.stringify(free));
-assert.deepEqual(freePoint(1280, 800, []), { x: 640, y: 400 });
+const view = { left: 0, top: 60, right: 1280, bottom: 770 };
+assert.equal(clearance({ x: 400, y: 500 }, view, [window, panel]), 0, 'under the window');
+assert.equal(clearance({ x: 400, y: 70 }, view, [window, panel]), 10);
+const free = freePoint({ x: 1000, y: 200 }, view, [window, panel]);
+assert.ok(clearance(free, view, [window, panel]) >= 60 && free.x > 650, `a small step out from under the panel: ${JSON.stringify(free)}`);
+const tight = freePoint({ x: 0, y: 0 }, view, [{ left: 0, top: 0, right: 1280, bottom: 700 }]);
+assert.ok(tight.y > 700, `the most room there is: ${JSON.stringify(tight)}`);
 
 // --- names of linked files ---
 assert.deepEqual(linkedFileCandidates('data\\raw\\scan.h5'), ['data/raw/scan.h5', 'scan.h5']);

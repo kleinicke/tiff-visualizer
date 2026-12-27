@@ -483,6 +483,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		getImageElement: () => imageElement,
 		getImageSize,
 		rowsReversed: () => activeProcessor()?.rowsReversed === true,
+		getInsets: () => hostInsets(),
 		centerOn: (x, y) => zoomController.centerOn(x, y),
 		onChange: () => updateMetadataData(),
 	});
