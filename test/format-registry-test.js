@@ -75,11 +75,12 @@ async function main() {
 		const declared = selectorExtensions(packageJson);
 		const registered = new Set(allExtensions());
 
-		// Left to the 3D viewer, which opens it by default; two defaults would make
-		// VS Code ask. The browser viewer and the Explorer entries still take it.
-		const LEFT_TO_3D_VIEWER = ['nrrd'];
-		const missingFromPackage = [...registered].filter(e => !declared.has(e) && !LEFT_TO_3D_VIEWER.includes(e)).sort();
-		assert.ok(LEFT_TO_3D_VIEWER.every(e => !declared.has(e)));
+		// NRRD is left to the 3D viewer, which opens it by default; two defaults would make
+		// VS Code ask. `.pt` and `.pth` are also text files, of Zope and of Python.
+		// The browser viewer and the Explorer entries still take them.
+		const NOT_BY_DEFAULT = ['nrrd', 'pt', 'pth'];
+		const missingFromPackage = [...registered].filter(e => !declared.has(e) && !NOT_BY_DEFAULT.includes(e)).sort();
+		assert.ok(NOT_BY_DEFAULT.every(e => !declared.has(e)));
 		assert.deepStrictEqual(missingFromPackage, [],
 			`the registry decodes these but package.json never opens them: ${missingFromPackage.join(', ')}`);
 

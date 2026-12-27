@@ -34,6 +34,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 | EXR | No | No | Yes | Yes | HDR floating point |
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
 | NIfTI-1/2 | Yes | Yes | No | Yes | Scalar and RGB(A) volumes in `.nii` and `.nii.gz` files |
+| safetensors | Yes | Yes | Yes | Yes | Every tensor by name |
 | MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.mha`, `.mrc`, `.mrcs` and `.ccp4` volumes |
 | FITS / DICOM / NetCDF / CZI / ND2 / LIF / SDT | Yes | Yes | No | Yes | Numeric HDUs (also `.fits.gz`), DICOM frames, NetCDF variables, microscopy stacks, FLIM/TCSPC histograms |
 | HDR | No | No | No | Yes | Radiance RGBE, decoded to float32 |

@@ -12,6 +12,7 @@
 //! dtype's byte-order prefix.
 
 use super::json_value::{to_json_string, JsonValue};
+use super::npy_header::BFLOAT16;
 use crate::DecodeError;
 use crate::DecodedArray;
 
@@ -43,6 +44,9 @@ pub(crate) struct NpyParsed {
 pub(super) fn numeric_info_from_dtype(dtype: &str) -> (u32, u32, String, f64, f64) {
     // A boolean mask is one byte per sample like `i1`, but its values are
     // 0 and 1; the dataset decoder reports it so, and this path must agree.
+    if dtype == BFLOAT16 {
+        return (3, 16, "bfloat16".to_string(), 0.0, 1.0);
+    }
     if dtype.ends_with("b1") {
         return (1, 8, "uint8".to_string(), 0.0, 1.0);
     }
@@ -265,6 +269,11 @@ pub(super) fn read_npy_samples(
             }
         }
         return Ok(out);
+    }
+    if dtype == BFLOAT16 {
+        return convert::<2>(data, off, elems, 2, |b| {
+            f32::from_bits(u32::from(u16::from_le_bytes(b)) << 16)
+        });
     }
     if dtype == ">f4" {
         return convert::<4>(data, off, elems, 4, f32::from_be_bytes);
