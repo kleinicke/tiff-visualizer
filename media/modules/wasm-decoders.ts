@@ -11,7 +11,7 @@
  *
  *   - `media/decode-worker.ts`, the normal off-thread path;
  *   - the format processors' main-thread path, taken when the decode worker is
- *     unavailable or its response is not ok (see
+ *     unavailable or lacks a module (see
  *     `DecodeWorkerClient.decodeWithFallback`).
  *
  * The two callers differ ONLY in how the wasm module gets initialized, so the
@@ -33,6 +33,8 @@
  */
 
 export type DecodeTiming = { name: string, durationMs: number };
+
+import { requireSampleCount } from './sample-count.js';
 
 /** Where the decode ran, used only for the human-readable `decodedWith` tag. */
 export type DecodeContext = 'worker' | 'main';
@@ -200,6 +202,7 @@ function assembleDecoded<
 ) {
 	if (NARROWED_FORMATS.has(format)) { result.narrow_integers?.(); }
 	const data = takeDecodedData(result, reusableBuffer) as T;
+	requireSampleCount(format, data.length, result.width, result.height, result.channels);
 	const metadata = JSON.parse(result.metadata_json);
 	// Full-precision samples for readouts, present only when the float32
 	// carrier rounds some value (float64, 64-bit and large 32-bit integers).
@@ -572,6 +575,7 @@ export function decodeExrWithWasm(
 
 	phaseStart = now;
 	const data = result.planar ? interleaveExrInBands(result) : result.take_data_as_f32();
+	requireSampleCount('exr', data.length, result.width, result.height, result.channels);
 	now = performance.now();
 	timings.push({ name: 'decode-exr-to-f32', durationMs: now - phaseStart });
 
@@ -625,6 +629,7 @@ export function decodeHdrWithWasm(
 			timingDecode = NaN,
 			timingConvert = NaN,
 		] = metadata;
+		requireSampleCount('hdr', data.length, width, height, result.channels);
 		if (Number.isFinite(timingHeader)) {
 			timings.push({ name: 'decode-hdr-header', durationMs: timingHeader });
 		}
@@ -659,6 +664,7 @@ export function decodeRgbaRasterWithWasm(
 	const result = decode(new Uint8Array(buffer));
 	try {
 		const rgba: Uint8Array = result.take_rgba();
+		requireSampleCount('tga', rgba.length, result.width, result.height, 4);
 		return {
 			width: result.width as number,
 			height: result.height as number,

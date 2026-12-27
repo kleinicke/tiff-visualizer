@@ -50,6 +50,8 @@ export interface IImagePreviewManager {
 	getComparisonBase(): vscode.Uri | undefined;
 	setResourceFormatHint(uri: vscode.Uri, formatHint: string): void;
 	getResourceFormatHint(uri: vscode.Uri): string | undefined;
+	/** Set the hint from the file's first bytes where its name is wrong or unknown. */
+	identifyResource(uri: vscode.Uri): Promise<void>;
 	updateAllPreviews(): void;
 	refreshActiveMode(): void;
 }

@@ -5,6 +5,7 @@ import { composite, setExactRgbaCompositor, type CompositeResult, type Layer } f
 import { canComposeInBands, finiteRangeOf, mergeBands, sliceLayersForBand } from './modules/layer-compositor-bands.js';
 import initTiffWasm, { decode_png_rgba8, decode_psd_composite_rows, ExactRgbaComposite } from './wasm/tiff-wasm.js';
 import { releaseBuffer } from './modules/release-buffer.js';
+import { decodeFailure, failureMessage } from './modules/decode-failure.js';
 
 declare const self: any;
 
@@ -215,6 +216,8 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		// bytes now rather than at this worker's next collection.
 		if (options?.layersOnly && !buffer.detached) { releaseBuffer(new Uint8Array(buffer)); }
 	} catch (error) {
-		self.postMessage({ id, ok: false, error: String((error as Error)?.message || error), buffer }, [buffer]);
+		// The Rust helpers exist only here: without them the page may still manage.
+		const reason = error instanceof WebAssembly.RuntimeError ? undefined : decodeFailure(error);
+		self.postMessage({ id, ok: false, error: failureMessage(error), reason, buffer }, [buffer]);
 	}
 };
