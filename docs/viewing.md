@@ -66,7 +66,7 @@ or variable starts with its own range.
 
 ## Histogram
 
-`Ctrl`/`Cmd` + `H`, or **Toggle Histogram**, or the status bar entry.
+`G` (also `Ctrl` + `H` on Windows and Linux), or **Toggle Histogram**, or the status bar entry.
 
 The histogram is a draggable overlay showing the distribution of the current
 image. It is computed from raw sample values, and it updates as you change the
@@ -113,7 +113,7 @@ readback and no scheduled work.
 
 ## Metadata panel
 
-`Ctrl`/`Cmd` + `M`, or **Toggle Metadata Panel**.
+`I` (also `Ctrl` + `M` on Windows and Linux), or **Toggle Metadata Panel**.
 
 Three collapsible sections:
 
