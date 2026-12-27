@@ -3241,6 +3241,10 @@ pub fn heic_plan(data: &[u8]) -> Result<String, DecodeError> {
 }
 
 #[cfg(feature = "heif")]
+pub use formats::light::{
+    hdr_pixel_nits, hdr_to_display, linear_rgb_to_srgb, HdrEncoding, HdrTransfer,
+};
+#[cfg(feature = "heif")]
 pub use formats::yuv::{yuv_rows_to_rgb16, PlaneRows, YuvLayout};
 
 /// What the headers of a `webp`, `avif`, `heic`, `bmp`, `ico` or `tga` file say

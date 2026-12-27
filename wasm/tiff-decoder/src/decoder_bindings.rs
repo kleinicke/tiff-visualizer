@@ -2235,6 +2235,72 @@ pub fn heic_plan(data: &[u8]) -> Result<String, JsValue> {
     core::heic_plan(data).map_err(js_error)
 }
 
+/// Linear RGB or RGBA samples in other primaries (x and y of red, green, blue
+/// and white) as linear sRGB.
+///
+/// # Errors
+///
+/// Samples that are not RGB or RGBA, or primaries that span no colour space.
+#[wasm_bindgen]
+pub fn linear_rgb_to_srgb(
+    samples: &[f32],
+    channels: usize,
+    primaries: &[f32],
+) -> Result<Vec<f32>, JsValue> {
+    core::linear_rgb_to_srgb(samples, channels, primaries).map_err(js_error)
+}
+
+fn hdr_encoding(
+    transfer: u32,
+    primaries: &[f32],
+    bits: u32,
+    full_range: bool,
+) -> Result<core::HdrEncoding<'_>, JsValue> {
+    Ok(core::HdrEncoding {
+        transfer: core::HdrTransfer::from_cicp(transfer)
+            .ok_or_else(|| JsValue::from_str("Colour: neither PQ nor HLG"))?,
+        primaries,
+        bits,
+        full_range,
+    })
+}
+
+/// PQ (CICP transfer 16) or HLG (18) samples for the default display settings,
+/// 1 being white paper.
+///
+/// # Errors
+///
+/// Unsupported transfers, depths, channel counts or primaries.
+#[wasm_bindgen]
+pub fn hdr_to_display(
+    samples: &[u16],
+    channels: usize,
+    transfer: u32,
+    primaries: &[f32],
+    bits: u32,
+    full_range: bool,
+) -> Result<Vec<f32>, JsValue> {
+    let encoding = hdr_encoding(transfer, primaries, bits, full_range)?;
+    core::hdr_to_display(samples, channels, &encoding).map_err(js_error)
+}
+
+/// The luminance of one PQ or HLG pixel in nits.
+///
+/// # Errors
+///
+/// Unsupported transfers, depths, channel counts or primaries.
+#[wasm_bindgen]
+pub fn hdr_pixel_nits(
+    pixel: &[u16],
+    transfer: u32,
+    primaries: &[f32],
+    bits: u32,
+    full_range: bool,
+) -> Result<f32, JsValue> {
+    let encoding = hdr_encoding(transfer, primaries, bits, full_range)?;
+    core::hdr_pixel_nits(pixel, &encoding).map_err(js_error)
+}
+
 /// Rows `first..end` of a 10 or 12-bit picture given as Y'CbCr planes, as RGB
 /// of the same depth. `y` starts at row `first`, `u` and `v` at `chroma_first`.
 ///

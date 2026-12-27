@@ -5,6 +5,7 @@ import { extraMetadataFields, shownIncomplete } from './modules/incomplete-image
 import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
+import type { ColorSwitch } from './modules/light-view.js';
 import { HeldRange } from './modules/held-range.js';
 import { takeViewerInbox } from '../shared/viewer-inbox';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage, type FormatInfo } from '../shared/viewer-protocol';
@@ -6044,6 +6045,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				displayItems.push(createMenuItem(shown ? '✓ Use Palette Index as Value' : 'Use Palette Index as Value', () => { void showPaletteIndex(!shown); }));
 			}
 
+			const colorSwitch = activeProcessor()?.colorSwitch;
+			if (colorSwitch) {
+				displayItems.push(createMenuItem(`${colorSwitch.on ? '✓ ' : ''}${colorSwitch.label}`, () => { void useColorSwitch(colorSwitch); }));
+			}
+
 			// "Apply Colormap" (pseudocolor): map a single-channel scalar to colors.
 			if (isSingleChannel) {
 
@@ -6770,6 +6776,21 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** Read a palette PNG by its class numbers, or by its colours again. */
 	async function showPaletteIndex(show: boolean): Promise<void> {
 		if (await pngProcessor.showPaletteIndex(show)) { await showChangedSamples(); }
+	}
+
+	/** Draw the open picture through one of the switches of light-view.ts, or as stored again. */
+	async function useColorSwitch({ label, on, set }: ColorSwitch): Promise<void> {
+		const generation = navigation.generation;
+		let done = false;
+		try { done = await set(!on); }
+		catch (error) { console.warn(`[ColorSwitch] ${label} failed:`, error); }
+		if (generation !== navigation.generation) { return; }
+		if (!done) {
+			vscode.postMessage({ type: 'showMessage', level: 'warning', message: `"${label}" cannot be used for this file.` });
+			return;
+		}
+		await showChangedSamples();
+		mouseHandler.refreshAtPointer();
 	}
 
 	/** Another picture of the open file took over: its layers composed, one channel, or palette indices. */

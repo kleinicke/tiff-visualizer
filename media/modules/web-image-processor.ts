@@ -8,6 +8,7 @@ import { decodeBmp24 } from './bmp-fast.js';
 import { decodeBmpLocal, decodeIconLocal } from './main-thread-decode.js';
 import { extensionOf } from './format-registry.js';
 import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
+import { hdrLight, lightView, nitsReader, type ColorSwitch, type HdrEncoding, type LightPixels } from './light-view.js';
 import { findWebpExifBlob, latin1Decode } from './tiff-tag-utils.js';
 import { exifOrientation } from './exif-orientation.js';
 import type { Stats } from './types.js';
@@ -35,6 +36,7 @@ export class WebImageProcessor {
     this._isInitialLoad = true;
     this._pendingRenderData = null;
     this._lastRaw = null;
+    this._hdr = null;
   }
 
   get activeImage(): ActiveImage {
@@ -61,7 +63,11 @@ export class WebImageProcessor {
         isGrey?: boolean;
         /** The 8-bit samples as they are drawn without any setting. */
         originalImageData?: ImageData;
+        /** For the stored samples of a PQ or HLG picture: how it is drawn. */
+        light?: LightPixels & { nits: (pixel: ArrayLike<number>) => string };
     } | null;
+    /** The open file when it is a PQ or HLG AVIF, with the browser's 8-bit conversion of it. */
+    private _hdr: { src: string; formatName: string; converted: NonNullable<WebImageProcessor['_lastRaw']> } | null = null;
     _pendingRenderData: boolean | null;
     _isInitialLoad: boolean;
     _cachedStats: Stats | undefined;
@@ -101,6 +107,7 @@ export class WebImageProcessor {
         this._cachedStats = undefined;
         this.metadata = {};
         this._firstRow = 0;
+        this._hdr = null;
 
         if (formatType === 'ico') {
             const icon = await this._loadIcon(src, options.indices?.Picture);
@@ -116,7 +123,7 @@ export class WebImageProcessor {
         // Chromium applies Exif orientation to JPEG and PNG but not to WebP,
         // so a WebP photo from a rotated camera showed sideways. Read its
         // orientation alongside the decode and draw it upright ourselves.
-        const sourceBits = formatType === 'avif' ? this._avifBits(src) : Promise.resolve(8);
+        const coding = formatType === 'avif' ? this._avifCoding(src) : Promise.resolve({ bits: 8, hdr: false });
         const orientation = formatType === 'webp' ? this._webpOrientation(src) : Promise.resolve(1);
         const bootstrapImage = bootstrapImageFor(src);
         const image = bootstrapImage || new Image();
@@ -131,8 +138,8 @@ export class WebImageProcessor {
                 settled = true;
                 try {
                     const turn = await orientation;
-                    const bits = await sourceBits;
-                    const deep = bits > 8 ? await this._deepAvif(src, image) : null;
+                    const { bits, hdr } = await coding;
+                    const deep = bits > 8 && !hdr ? await this._deepAvif(src, image) : null;
                     if (deep) {
                         this._lastRaw = { ...deep, channels: 3, bitDepth: deep.bits, maxValue: 2 ** deep.bits - 1, hasAlpha: false };
                         canvas.width = deep.width;
@@ -178,6 +185,10 @@ export class WebImageProcessor {
                         originalImageData: imageData
                     };
 
+                    if (hdr) {
+                        this._hdr = { src, formatName, converted: this._lastRaw };
+                        if (lightView.interpretHdr) await this._readLight();
+                    }
                     if (this._keepsNative(bootstrapImage)) {
                         resolve(this._finishNative(image, canvas, hasAlpha, formatName, formatType));
                         return;
@@ -211,7 +222,7 @@ export class WebImageProcessor {
     /** Whether the image the page already shows is what the settings ask for. */
     private _keepsNative(bootstrapImage: HTMLImageElement | null | undefined): boolean {
         const { settings } = this.settingsManager;
-        return !!bootstrapImage &&
+        return !!bootstrapImage && !this._lastRaw?.light &&
             settings.normalization?.gammaMode === true &&
             NormalizationHelper.isIdentityTransformation(settings) &&
             settings.rgbAs24BitGrayscale !== true &&
@@ -225,12 +236,41 @@ export class WebImageProcessor {
         return { canvas, imageData: null, canvasAlreadyRendered: true, displayElement: image };
     }
 
+    /** Show the stored samples of a PQ or HLG AVIF as light. False, changing nothing, when they cannot be read. */
+    private async _readLight(): Promise<boolean> {
+        const hdr = this._hdr;
+        if (!hdr) return false;
+        const { width, height } = hdr.converted;
+        const deep = await this._deepAvif(hdr.src, { naturalWidth: width, naturalHeight: height }, true);
+        if (!deep?.hdr) return false;
+        const light = { ...await hdrLight(deep.data, 3, deep.bits, deep.hdr), nits: await nitsReader(deep.hdr, deep.bits) };
+        if (hdr !== this._hdr) return false;
+        this._lastRaw = { width, height, data: deep.data, channels: 3, bitDepth: deep.bits, maxValue: 2 ** deep.bits - 1, hasAlpha: false, light };
+        return true;
+    }
+
+    /** "Interpret as Light" for a PQ or HLG AVIF; it also brings the stored values into the readout. */
+    get colorSwitch(): ColorSwitch | null {
+        const hdr = this._hdr;
+        if (!hdr) return null;
+        return { label: 'Interpret as Light (HDR)', on: !!this._lastRaw?.light, set: async on => {
+            if (on && !await this._readLight()) return false;
+            if (hdr !== this._hdr) return false;
+            lightView.interpretHdr = on;
+            if (!on) this._lastRaw = hdr.converted;
+            this._cachedStats = undefined;
+            const { width, height, bitDepth, hasAlpha } = this._lastRaw!;
+            this._postFormatInfo(width, height, hasAlpha ? 4 : 3, bitDepth, on ? 'AVIF' : hdr.formatName, 'avif');
+            return true;
+        } };
+    }
+
     /** An AVIF's 10 or 12-bit samples, or null to read the 8-bit canvas. */
-    private async _deepAvif(src: string, image: HTMLImageElement) {
+    private async _deepAvif(src: string, image: { naturalWidth: number; naturalHeight: number }, hdr = false) {
         const { loadSignal } = this;
         try {
             const { decodeDeepAvif } = await import('./deep-avif.js');
-            const deep = await decodeDeepAvif(await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'avif'));
+            const deep = await decodeDeepAvif(await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'avif'), hdr);
             loadSignal?.throwIfAborted();
             return deep && deep.width === image.naturalWidth && deep.height === image.naturalHeight ? deep : null;
         } catch (error) {
@@ -254,18 +294,22 @@ export class WebImageProcessor {
     }
 
     /**
-     * Bits per sample an AVIF file stores, 8 when that is not found. The
-     * browser hands out 8 whatever the file holds.
+     * Bits per sample an AVIF file stores, 8 when that is not found (the
+     * browser hands out 8 whatever the file holds), and whether they are PQ or HLG.
      */
-    async _avifBits(src: string): Promise<number> {
+    async _avifCoding(src: string): Promise<{ bits: number; hdr: boolean }> {
         try {
             const head = await readResourceHead(src, AVIF_HEAD_BYTES, this.loadSignal);
-            const at = latin1Decode(head).indexOf('av1C');
+            const text = latin1Decode(head);
+            const at = text.indexOf('av1C');
+            // colr: nclx, then primaries, transfer and matrix with 16 bits each.
+            const color = text.indexOf('colrnclx');
+            const transfer = color < 0 ? 0 : head[color + 10] << 8 | head[color + 11];
             // av1C: version, profile and level, then tier, high_bitdepth, twelve_bit.
             const flags = at < 0 ? 0 : head[at + 6];
-            return flags & 0x40 ? (flags & 0x20 ? 12 : 10) : 8;
+            return { bits: flags & 0x40 ? (flags & 0x20 ? 12 : 10) : 8, hdr: !!(flags & 0x40) && (transfer === 16 || transfer === 18) };
         } catch {
-            return 8;
+            return { bits: 8, hdr: false };
         }
     }
 
@@ -414,6 +458,13 @@ export class WebImageProcessor {
         const isIdentity = NormalizationHelper.isIdentityTransformation(settings);
         const rgbAs24BitMode = !!settings.rgbAs24BitGrayscale && channels >= 3;
 
+        const hasColormap = !!settings.displayColormap && settings.displayColormap !== 'none';
+        // Gamma and brightness work on the light; ranges are in stored values.
+        if (this._lastRaw.light && isGammaMode && !hasColormap && !rgbAs24BitMode) {
+            const { light } = this._lastRaw;
+            return ImageRenderer.render(light.data, width, height, light.channels, true, { min: 0, max: 1 }, settings, { typeMax: 1 });
+        }
+
         // Zero-copy fast path
         if (originalImageData && isGammaMode && isIdentity && !rgbAs24BitMode) {
             return originalImageData;
@@ -451,7 +502,7 @@ export class WebImageProcessor {
 
     getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
         if (!this._lastRaw) return '';
-        const { width, height, data, channels, hasAlpha, isGrey } = this._lastRaw;
+        const { width, height, data, channels, hasAlpha, isGrey, light } = this._lastRaw;
         if (width !== naturalWidth || height !== naturalHeight) return '';
 
         const dataIdx = (y * width + x) * channels;
@@ -462,6 +513,7 @@ export class WebImageProcessor {
         const b = data[dataIdx + 2];
         const a = data[dataIdx + 3];
         const settings = this.settingsManager.settings;
+        if (light) return `${r} ${g} ${b} (${light.nits([r, g, b])})`;
 
         if (isGrey) {
             return hasAlpha ? `${r} α:${(a / 255).toFixed(2)}` : r.toString();
