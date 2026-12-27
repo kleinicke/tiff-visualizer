@@ -200,6 +200,20 @@ const volume = (w, d) => {
   attempt(() => w.decode_volume_ranged(...start(d), "{}"));
   dataset("VolumeDataset")(w, d);
 };
+/** The layout comes from the user, so a file cannot be damaged; its answers and its length can. */
+const raw = (w, d) => {
+  const n = (i) => d[i % d.length] ?? 0;
+  for (const layout of [{ width: 24, height: 16, type: "u2" }, { width: 5, height: 3, type: "f8", channels: 2, offset: 7 },
+    { width: 1 + n(0) * n(1), height: 1 + n(2), type: ["u1", "i4", "f2"][n(3) % 3], channels: 1 + n(4) % 5, offset: n(5) * n(6) },
+    { width: 2 ** 32 - 1, height: 2 ** 31, type: "f8", channels: 1024 }]) {
+    const options = JSON.stringify({ rawLayout: layout, indices: { Z: n(7), View: n(8) % 3 } });
+    attempt(() => w.decode_volume_ranged(...start(d), options));
+    attempt(() => {
+      const open = new w.VolumeDataset(d, options);
+      try { return open.decode(options); } finally { open.free(); }
+    });
+  }
+};
 const fits = (w, d) => {
   attempt(() => w.decode_fits_fast(d));
   attempt(() => w.decode_fits_ranged(...start(d), "{}"));
@@ -219,7 +233,7 @@ const DECODERS = {
   },
   npz: dataset("NumpyDataset"),
   pt: dataset("NumpyDataset"), pth: dataset("NumpyDataset"), mat: dataset("NumpyDataset"), safetensors: dataset("NumpyDataset"),
-  nii: volume, nrrd: volume, mha: volume, mrc: volume,
+  raw, nii: volume, nrrd: volume, mha: volume, mrc: volume,
   fits, fz: fits,
   nc: (w, d) => {
     attempt(() => w.decode_netcdf_fast(d, "{}"));

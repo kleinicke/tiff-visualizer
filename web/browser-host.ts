@@ -1,5 +1,6 @@
 import { isNpyStack } from '../media/modules/npy-header.js';
-import { extensionOf, POINT_CLOUD_FORMATS, resolveFormat } from '../media/modules/format-registry.js';
+import { readRememberedLayouts, type RememberedLayout } from '../shared/raw-layout.js';
+import { isFolderImage, isImageFileName, POINT_CLOUD_FORMATS, resolveFormat } from '../media/modules/format-registry.js';
 import { nextNanColor } from '../media/modules/nan-color.js';
 import { COLORMAPS, DISPLAY_COLORMAPS } from '../media/modules/colormap-choices.js';
 import { positionOfFrame, withPlaneSources } from '../shared/dataset';
@@ -95,7 +96,10 @@ const STORAGE_STATE = 'scientific-image-visualizer.webview-state';
 const STORAGE_THEME = 'scientific-image-visualizer.theme';
 const STORAGE_SCROLL_TO_ZOOM = 'scientific-image-visualizer.scroll-to-zoom';
 const STORAGE_NETCDF_NORTH_UP = 'scientific-image-visualizer.netcdf-north-up';
+const STORAGE_RAW_LAYOUTS = 'scientific-image-visualizer.raw-layouts';
 const STORAGE_URL_HISTORY = 'scientific-image-visualizer.url-history';
+/** Beside the formats' settings in a JetBrains session. */
+const RAW_LAYOUTS_KEY = 'raw-layouts';
 const POINT_CLOUD_URL = 'https://3d.f-kleinicke.de/';
 const POINT_CLOUD_ORIGIN = new URL(POINT_CLOUD_URL).origin;
 /** Files whose first bytes the page wants beside them, to read the rest plane by plane. */
@@ -201,6 +205,21 @@ function readNetcdfNorthUp(): boolean {
   // JetBrains editors keep it with the NetCDF display settings of the IDE session.
   if (embeddedIde) return formatSettings.get('netcdf')?.netcdfNorthUp !== false;
   try { return localStorage.getItem(STORAGE_NETCDF_NORTH_UP) !== 'false'; } catch { return true; }
+}
+
+/** How files without a header were described before. */
+function readRawLayouts(): RememberedLayout[] {
+  // JetBrains editors keep it with the settings of the IDE session.
+  return readRememberedLayouts(embeddedIde ? formatSettings.get(RAW_LAYOUTS_KEY)?.rawLayouts : readJson(STORAGE_RAW_LAYOUTS));
+}
+
+function saveRawLayouts(layouts: RememberedLayout[]): void {
+  if (embeddedIde) {
+    formatSettings.set(RAW_LAYOUTS_KEY, { ...baseSettings(), rawLayouts: layouts });
+    saveIdeState('formats');
+  } else {
+    try { localStorage.setItem(STORAGE_RAW_LAYOUTS, JSON.stringify(layouts)); } catch { /* storage unavailable */ }
+  }
 }
 
 function defaultsForFormat(format: string): ViewerSettings {
@@ -722,6 +741,7 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
     sourceHeader: entry.sourceHeader,
     rangedNpy: isNpyStack(entry.sourceHeader, entry.size || 0),
     sourceSize: entry.size ?? undefined,
+    rawLayouts: readRawLayouts(),
     npyStats: /\.npy$/i.test(entry.name) ? numpyRangeModes(format => formatSettings.get(format) || defaultsForFormat(format)) : undefined,
     initialDisplay: nativeDisplaySettings(entry.formatHint),
     zoomState: resetView ? { scale: 'fit', x: 0, y: 0 } : undefined,
@@ -944,8 +964,8 @@ async function openDrop(transfer: DataTransfer | null): Promise<void> {
   }
   if (folders.length === 1 && plainFiles.length === 0 && await openDicomFolder(contents, true)) return;
   // Extensionless names are left out here: inside a folder they are rarely images.
-  const images = [...plainFiles, ...contents].filter(file =>
-    extensionOf(file.name) !== '' && resolveFormat(file.name) !== null);
+  const images = [...plainFiles, ...contents.filter(file => isFolderImage(file.name))].filter(file =>
+    isImageFileName(file.name));
   if (images.length === 0) { showToast('The dropped folder contains no supported images.'); return; }
   await openFiles(images);
 }
@@ -1551,6 +1571,9 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       break;
     case 'positionCopied':
       copiedPosition = message.state;
+      break;
+    case 'rawLayoutsChanged':
+      saveRawLayouts(readRememberedLayouts(message.layouts));
       break;
     case 'layerModeChanged':
       layersActive = !!message.active;

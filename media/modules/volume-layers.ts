@@ -1,4 +1,5 @@
 import { isRawVolume, volumeFormatOf } from './format-registry.js';
+import type { RawLayout } from '../../shared/raw-layout.js';
 import type { ActiveImage } from './active-image.js';
 import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
 import { FastRawWorkerClient } from './fast-raw-worker-client.js';
@@ -108,9 +109,9 @@ export class VolumeLayers {
 	) {}
 
 	/** Decode `resourceUri` at the plane the base image shows. */
-	async load(src: string, resourceUri: string, guide: PlaneGuide): Promise<ActiveImage> {
+	async load(src: string, resourceUri: string, guide: PlaneGuide, rawLayout?: RawLayout): Promise<ActiveImage> {
 		const processor = this.createProcessor();
-		const options = arrayDecodeOptions(resourceUri);
+		const options = { ...arrayDecodeOptions(resourceUri), ...(rawLayout ? { rawLayout } : {}) };
 		this.workers ??= this.createWorkers();
 		processor.decodeWorker = options.volumeFormat ? this.workers.volume : this.workers.raw;
 		// The base's indices are a guess until this file's axes are known; the

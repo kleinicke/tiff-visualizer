@@ -1,3 +1,4 @@
+import type { RememberedLayout } from './raw-layout';
 import type { DatasetManifest, DicomFrameLayout, ViewerDatasetPlane } from './dataset';
 import type { ImageSettings } from './viewer-settings';
 
@@ -44,6 +45,8 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
     sourceETag?: string;
     sourceHeader?: Uint8Array;
     rangedNpy?: boolean;
+    /** What `rawLayoutsChanged` told the host, perhaps from another page. */
+    rawLayouts?: RememberedLayout[];
     npyStats?: { float: boolean; uint: boolean };
     /** Known before decoding when the header determines the display format. */
     initialDisplay?: Pick<ImageSettings, 'normalization' | 'gamma' | 'brightness' | 'rgbAs24BitGrayscale' | 'scale24BitFactor' | 'normalizedFloatMode' | 'displayColormap'>;
@@ -98,6 +101,8 @@ export type ViewerToHostMessage = MessageMap<{
   navigateDataset: { seriesIndex: number; coordinates: Record<string, number> };
   resolveLayerUris: { resourceUris: string[] };
   'show-error': { message: string }; showMessage: { message: string; level?: 'info' | 'warning' | 'error' };
+  /** How files without a header were described, for the host to keep; the newest first. */
+  rawLayoutsChanged: { layouts: RememberedLayout[] };
   positionCopied: { state: CopiedPosition }; layerModeChanged: { active: boolean };
   didGetLayerExportCompatibility: { options: { format: string; colorBar?: boolean; compatible: boolean; label?: string; description?: string; detail?: string }[] };
   didExportLayerDocument: { format?: string; payload?: string; error?: string; warnings?: string[] };
