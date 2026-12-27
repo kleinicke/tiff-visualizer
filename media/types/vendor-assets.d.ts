@@ -77,6 +77,11 @@ declare module '*/wasm/tiff-wasm.js' {
         decode(options: string): any;
         free(): void;
     }
+    export class SdtViews {
+        constructor();
+        decode(data: Uint8Array, options: string): any;
+        free(): void;
+    }
     export const decode_pfm_fast: any;
     export const decode_pfm_display_fast: any;
     export const decode_png16_fast: any;
