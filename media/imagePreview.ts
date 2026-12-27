@@ -36,6 +36,7 @@ import { MAX_CANVAS_AREA } from './modules/canvas-limits.js';
 import { TgaProcessor } from './modules/tga-processor.js';
 import { WebImageProcessor } from './modules/web-image-processor.js';
 import { HeicProcessor } from './modules/heic-processor.js';
+import { ContainerDetailsReader } from './modules/container-details.js';
 import { setSystemDecodeChannel } from './modules/system-decode.js';
 import { setHostRangeChannel } from './modules/host-range.js';
 import { ZoomController } from './modules/zoom-controller.js';
@@ -267,6 +268,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const tgaProcessor = new TgaProcessor(settingsManager, vscode);
 	const webImageProcessor = new WebImageProcessor(settingsManager, vscode);
 	const heicProcessor = new HeicProcessor(settingsManager, vscode);
+	const containerDetails = new ContainerDetailsReader(() => updateMetadataData());
 	setSystemDecodeChannel(settingsManager.settings.systemImageDecoder ? originalVscode : null);
 	setHostRangeChannel(settingsManager.settings.remoteRangeHost ? originalVscode : null);
 	let fitsProcessor: any = dormantProcessor();
@@ -5106,9 +5108,24 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (!r) return null;
 			formatLabel = currentFormatInfo?.formatType === 'jpg' ? 'JPEG' : 'PNG';
 			width = r.width; height = r.height; channels = r.channels || 4;
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(r.sourceChannels ?? channels), 'Bit Depth': String(r.precision ?? (r.bitDepth || 8)), ...(r.coding ? { 'Coding': r.coding } : {}) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(r.sourceChannels ?? channels), 'Bit Depth': String(r.precision ?? (r.bitDepth || 8)), ...(r.coding ? { 'Coding': r.coding } : {}), ...pngProcessor.metadataFields() };
 			data = r.data;
 			tags = pngProcessor._lastAllTags || [];
+		} else if (tgaProcessor._lastRaw || webImageProcessor._lastRaw || heicProcessor._lastRaw) {
+			// Targa, BMP, WebP, AVIF, ICO and HEIC.
+			const r = tgaProcessor._lastRaw || webImageProcessor._lastRaw || heicProcessor._lastRaw;
+			const details = containerDetails.get(imageSource(), String(currentFormatInfo?.formatType));
+			formatLabel = String(currentFormatInfo?.formatLabel || 'Image');
+			width = r.width; height = r.height; channels = r.channels;
+			fileFields = {
+				'Dimensions': `${width} x ${height}`,
+				'Channels': String(currentFormatInfo?.samplesPerPixel ?? channels),
+				'Bit Depth': String(currentFormatInfo?.bitsPerSample ?? r.bitDepth),
+				...(tgaProcessor._lastRaw ? tgaProcessor.metadataFields() : {}),
+				...details?.fields,
+			};
+			tags = details?.tags ?? [];
+			data = r.data;
 		} else {
 			return null;
 		}

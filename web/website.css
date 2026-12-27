@@ -713,6 +713,8 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 
 .web-app .tiff-page-overlay,
 .web-app .dataset-overlay { top: 58px; }
+.web-app .layered-preview-overlay { top: 58px; }
+.web-app:has(.layered-preview-overlay:not([hidden])) .dataset-overlay { top: 94px; }
 
 .web-status-bar {
   position: fixed;

@@ -213,6 +213,8 @@ pub(crate) fn decode(data: &[u8]) -> Result<RgbaRaster, DecodeError> {
         decode_rows(&header, stored, row_bytes, &mut rgba)
     };
     Ok(RgbaRaster {
+        rows_present: height as u32,
+        first_row: 0,
         width: width as u32,
         height: height as u32,
         rgba,

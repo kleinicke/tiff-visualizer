@@ -7,9 +7,10 @@ import { DecodeWorkerClient } from './decode-worker-client.js';
 import { decodeBmp24 } from './bmp-fast.js';
 import { decodeBmpLocal } from './main-thread-decode.js';
 import { extensionOf } from './format-registry.js';
-import { findWebpExifBlob } from './tiff-tag-utils.js';
+import { findWebpExifBlob, latin1Decode } from './tiff-tag-utils.js';
 import { exifOrientation } from './exif-orientation.js';
 import type { Stats } from './types.js';
+import { readResourceHead } from './jpeg-process.js';
 import { decodeStraightAlpha } from './straight-alpha-decode.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
@@ -25,6 +26,9 @@ type VsCodeApi = { postMessage: (msg: any) => any };
  * We scan the alpha channel to detect whether the image actually carries
  * transparency so the pixel inspector only shows α: when meaningful.
  */
+/** Enough of an AVIF file for the properties of its pictures. */
+const AVIF_HEAD_BYTES = 65536;
+
 /** The PNG-encoded entry of an ICO or CUR file with the given size, if it has one. */
 function icoPngEntry(buffer: ArrayBuffer, width: number, height: number): ArrayBuffer | null {
     const view = new DataView(buffer);
@@ -118,6 +122,7 @@ export class WebImageProcessor {
         // Chromium applies Exif orientation to JPEG and PNG but not to WebP,
         // so a WebP photo from a rotated camera showed sideways. Read its
         // orientation alongside the decode and draw it upright ourselves.
+        const sourceBits = formatType === 'avif' ? this._avifBits(src) : Promise.resolve(8);
         const orientation = formatType === 'webp' ? this._webpOrientation(src) : Promise.resolve(1);
         const bootstrapImage = bootstrapImageFor(src);
         const image = bootstrapImage || new Image();
@@ -132,6 +137,8 @@ export class WebImageProcessor {
                 settled = true;
                 try {
                     const turn = await orientation;
+                    const bits = await sourceBits;
+                    if (bits > 8) formatName = `${formatName}, ${bits}-bit source`;
                     if (turn > 1) {
                         resolve(await this._loadOriented(src, turn, canvas, ctx, formatName, formatType));
                         return;
@@ -217,6 +224,22 @@ export class WebImageProcessor {
             return new ImageData(decoded.data, width, height);
         } catch {
             return null;
+        }
+    }
+
+    /**
+     * Bits per sample an AVIF file stores, 8 when that is not found. The
+     * browser hands out 8 whatever the file holds.
+     */
+    async _avifBits(src: string): Promise<number> {
+        try {
+            const head = await readResourceHead(src, AVIF_HEAD_BYTES, this.loadSignal);
+            const at = latin1Decode(head).indexOf('av1C');
+            // av1C: version, profile and level, then tier, high_bitdepth, twelve_bit.
+            const flags = at < 0 ? 0 : head[at + 6];
+            return flags & 0x40 ? (flags & 0x20 ? 12 : 10) : 8;
+        } catch {
+            return 8;
         }
     }
 

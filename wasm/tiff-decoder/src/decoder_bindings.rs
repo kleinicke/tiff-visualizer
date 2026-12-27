@@ -7,7 +7,10 @@
 use scientific_image_decoders as core;
 use wasm_bindgen::prelude::*;
 
-fn prepare() {
+/// Installed when the module starts: a first panic without the hook would leave
+/// the thread panicking, and installing it afterwards aborts every later call.
+#[wasm_bindgen(start)]
+fn start() {
     #[cfg(feature = "console_error_panic_hook")]
     console_error_panic_hook::set_once();
 }
@@ -236,6 +239,11 @@ pub struct PngResult {
 
 #[wasm_bindgen]
 impl PngResult {
+    /// Rows the file holds; the others are 0.
+    #[wasm_bindgen(getter)]
+    pub fn rows_present(&self) -> u32 {
+        self.inner.rows_present()
+    }
     #[wasm_bindgen(getter)]
     pub fn width(&self) -> u32 {
         self.inner.width()
@@ -631,7 +639,6 @@ pub fn jpeg_damage_note(data: &[u8]) -> String {
 /// The stored samples of a grey (1 channel) or colour (3) JPEG.
 #[wasm_bindgen]
 pub fn decode_jpeg_samples(data: &[u8], channels: u32) -> Result<JpegResult, JsValue> {
-    prepare();
     core::decode_jpeg_with_channels(data, channels)
         .map(|inner| JpegResult { inner })
         .map_err(js_error)
@@ -639,7 +646,6 @@ pub fn decode_jpeg_samples(data: &[u8], channels: u32) -> Result<JpegResult, JsV
 
 #[wasm_bindgen]
 pub fn decode_jpeg_fast(data: &[u8]) -> Result<JpegResult, JsValue> {
-    prepare();
     core::decode_jpeg_fast(data)
         .map(|inner| JpegResult { inner })
         .map_err(js_error)
@@ -647,7 +653,6 @@ pub fn decode_jpeg_fast(data: &[u8]) -> Result<JpegResult, JsValue> {
 
 #[wasm_bindgen]
 pub fn decode_tiff(data: &[u8]) -> Result<TiffResult, JsValue> {
-    prepare();
     core::decode_tiff(data)
         .map(|inner| TiffResult { inner })
         .map_err(js_error)
@@ -729,7 +734,6 @@ pub fn decode_tiff_region(
     width: u32,
     height: u32,
 ) -> Result<TiffRegionJs, JsValue> {
-    prepare();
     core::decode_tiff_region(data, page_index, x, y, width, height)
         .map(|inner| TiffRegionJs { inner })
         .map_err(js_error)
@@ -748,7 +752,6 @@ pub struct TiffRegionDecoder {
 impl TiffRegionDecoder {
     #[wasm_bindgen(constructor)]
     pub fn new(data: Vec<u8>) -> Self {
-        prepare();
         Self {
             source: core::TiffRegionSource::new(data),
         }
@@ -793,7 +796,6 @@ pub fn tiff_page_directory(data: &[u8]) -> String {
 
 #[wasm_bindgen]
 pub fn decode_tiff_page(data: &[u8], page_index: u32) -> Result<TiffResult, JsValue> {
-    prepare();
     core::decode_tiff_page(data, page_index)
         .map(|inner| TiffResult { inner })
         .map_err(js_error)
@@ -811,7 +813,6 @@ pub fn tiff_preview_reduction(data: &[u8]) -> u32 {
 
 #[wasm_bindgen]
 pub fn decode_tiff_preview(data: &[u8]) -> Result<TiffResult, JsValue> {
-    prepare();
     core::decode_tiff_preview(data)
         .map(|inner| TiffResult { inner })
         .map_err(js_error)
@@ -824,7 +825,6 @@ pub fn decode_tiff_preview(data: &[u8]) -> Result<TiffResult, JsValue> {
 /// A TIFF with no bounded preview route.
 #[wasm_bindgen]
 pub fn tiff_preview_header(data: &[u8]) -> Result<TiffResult, JsValue> {
-    prepare();
     core::tiff_preview_header(data)
         .map(|inner| TiffResult { inner })
         .map_err(js_error)
@@ -955,7 +955,6 @@ pub fn decode_tiff_preview_range(
 
 #[wasm_bindgen]
 pub fn decode_tiff_fast(data: &[u8]) -> Result<TiffResult, JsValue> {
-    prepare();
     core::decode_tiff_fast(data)
         .map(|inner| TiffResult { inner })
         .map_err(js_error)
@@ -963,7 +962,6 @@ pub fn decode_tiff_fast(data: &[u8]) -> Result<TiffResult, JsValue> {
 
 #[wasm_bindgen]
 pub fn decode_tiff_page_fast(data: &[u8], page_index: u32) -> Result<TiffResult, JsValue> {
-    prepare();
     core::decode_tiff_page_fast(data, page_index)
         .map(|inner| TiffResult { inner })
         .map_err(js_error)
@@ -973,7 +971,6 @@ pub fn decode_tiff_page_fast(data: &[u8], page_index: u32) -> Result<TiffResult,
 /// caller to interleave in bands with `pack_pixels`.
 #[wasm_bindgen]
 pub fn decode_exr_planar_fast(data: &[u8]) -> Result<ExrResult, JsValue> {
-    prepare();
     core::decode_exr_planar_fast(data)
         .map(|inner| ExrResult {
             inner,
@@ -992,7 +989,6 @@ pub fn decode_exr_channels(
     label: &str,
     planar: bool,
 ) -> Result<ExrResult, JsValue> {
-    prepare();
     core::decode_exr_channels_fast(data, group, label, planar)
         .map(|inner| ExrResult {
             inner,
@@ -1003,7 +999,6 @@ pub fn decode_exr_channels(
 
 #[wasm_bindgen]
 pub fn decode_exr_fast(data: &[u8]) -> Result<ExrResult, JsValue> {
-    prepare();
     core::decode_exr_fast(data)
         .map(|inner| ExrResult {
             inner,
@@ -1103,7 +1098,6 @@ impl ExrZipPlanJs {
 
 #[wasm_bindgen]
 pub fn exr_zip_f32_plan(data: &[u8]) -> Result<Option<ExrZipPlanJs>, JsValue> {
-    prepare();
     core::exr_zip_f32_plan(data)
         .map(|plan| plan.map(|inner| ExrZipPlanJs { inner }))
         .map_err(js_error)
@@ -1117,7 +1111,6 @@ pub fn exr_zip_f32_plan_channels(
     group: u32,
     label: &str,
 ) -> Result<Option<ExrZipPlanJs>, JsValue> {
-    prepare();
     core::exr_zip_f32_plan_channels(data, group, label)
         .map(|plan| plan.map(|inner| ExrZipPlanJs { inner }))
         .map_err(js_error)
@@ -1263,7 +1256,6 @@ pub fn decode_exr_zip_f32_blocks_stats(
 /// stored values a browser decode would colour-manage.
 #[wasm_bindgen]
 pub fn decode_png_samples_fast(data: &[u8]) -> Result<PngResult, JsValue> {
-    prepare();
     core::decode_png_samples_fast(data)
         .map(|inner| PngResult { inner })
         .map_err(js_error)
@@ -1271,7 +1263,6 @@ pub fn decode_png_samples_fast(data: &[u8]) -> Result<PngResult, JsValue> {
 
 #[wasm_bindgen]
 pub fn decode_png16_fast(data: &[u8]) -> Result<PngResult, JsValue> {
-    prepare();
     core::decode_png16_fast(data)
         .map(|inner| PngResult { inner })
         .map_err(js_error)
@@ -1281,8 +1272,8 @@ pub fn decode_png16_fast(data: &[u8]) -> Result<PngResult, JsValue> {
 /// header, `allocate(width, height, channels, colorType)` returns a
 /// `Uint16Array` of `width * height * channels` samples, which is filled a
 /// band of rows at a time. The image is never held in this heap as a whole,
-/// nor copied out of it afterwards. Returns `false`, without calling
-/// `allocate`, for a PNG this cannot stream; decode that with
+/// nor copied out of it afterwards. Returns how many rows the file holds; the
+/// rest of the array is left alone. `undefined`, without calling `allocate`, is a PNG this cannot stream; decode that with
 /// [`decode_png16_fast`].
 ///
 /// # Errors
@@ -1290,8 +1281,10 @@ pub fn decode_png16_fast(data: &[u8]) -> Result<PngResult, JsValue> {
 /// As [`decode_png16_fast`], or when `allocate` throws or returns no
 /// large enough `Uint16Array`.
 #[wasm_bindgen]
-pub fn decode_png16_into(data: &[u8], allocate: &js_sys::Function) -> Result<bool, JsValue> {
-    prepare();
+pub fn decode_png16_into(
+    data: &[u8],
+    allocate: &js_sys::Function,
+) -> Result<Option<usize>, JsValue> {
     let target = PngTarget::<js_sys::Uint16Array>::default();
     core::decode_png16_bands(
         data,
@@ -1312,8 +1305,10 @@ pub fn decode_png16_into(data: &[u8], allocate: &js_sys::Function) -> Result<boo
 ///
 /// As [`decode_png16_into`].
 #[wasm_bindgen]
-pub fn decode_png8_into(data: &[u8], allocate: &js_sys::Function) -> Result<bool, JsValue> {
-    prepare();
+pub fn decode_png8_into(
+    data: &[u8],
+    allocate: &js_sys::Function,
+) -> Result<Option<usize>, JsValue> {
     let target = PngTarget::<js_sys::Uint8Array>::default();
     core::decode_png8_bands(
         data,
@@ -1382,6 +1377,7 @@ pub struct LowBitPngJs {
     pub height: u32,
     pub bit_depth: u32,
     pub color_type: u32,
+    pub rows_present: u32,
     samples: Vec<u8>,
 }
 
@@ -1396,13 +1392,13 @@ impl LowBitPngJs {
 /// Returns an error for invalid images or a PNG with a depth above four.
 #[wasm_bindgen]
 pub fn decode_png_low(data: &[u8]) -> Result<LowBitPngJs, JsValue> {
-    prepare();
     let result = core::decode_png_low(data).map_err(js_error)?;
     Ok(LowBitPngJs {
         width: result.width,
         height: result.height,
         bit_depth: result.bit_depth,
         color_type: result.color_type,
+        rows_present: result.rows_present,
         samples: result.data,
     })
 }
@@ -1788,7 +1784,6 @@ pub fn hdr_exponent_scales() -> Vec<f32> {
 
 #[wasm_bindgen]
 pub fn decode_hdr_fast(data: &[u8]) -> Result<HdrResult, JsValue> {
-    prepare();
     core::decode_hdr_fast(data)
         .map(|inner| HdrResult { inner })
         .map_err(js_error)
@@ -1796,7 +1791,6 @@ pub fn decode_hdr_fast(data: &[u8]) -> Result<HdrResult, JsValue> {
 
 #[wasm_bindgen]
 pub fn decode_pfm_fast(data: &[u8], top_down: bool) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_pfm_fast(data, top_down)
         .map(Into::into)
         .map_err(js_error)
@@ -1804,7 +1798,6 @@ pub fn decode_pfm_fast(data: &[u8], top_down: bool) -> Result<DecodedArray, JsVa
 
 #[wasm_bindgen]
 pub fn decode_pfm_display_fast(data: &[u8], top_down: bool) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_pfm_display_fast(data, top_down)
         .map(Into::into)
         .map_err(js_error)
@@ -1812,7 +1805,6 @@ pub fn decode_pfm_display_fast(data: &[u8], top_down: bool) -> Result<DecodedArr
 
 #[wasm_bindgen]
 pub fn decode_ppm_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_ppm_fast(data)
         .map(Into::into)
         .map_err(js_error)
@@ -1820,7 +1812,6 @@ pub fn decode_ppm_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 
 #[wasm_bindgen]
 pub fn decode_ppm_display_fast(data: Vec<u8>) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_ppm_display_owned(data)
         .map(Into::into)
         .map_err(js_error)
@@ -1828,7 +1819,6 @@ pub fn decode_ppm_display_fast(data: Vec<u8>) -> Result<DecodedArray, JsValue> {
 
 #[wasm_bindgen]
 pub fn decode_npy_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_npy_fast(data)
         .map(Into::into)
         .map_err(js_error)
@@ -1836,7 +1826,6 @@ pub fn decode_npy_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 
 #[wasm_bindgen]
 pub fn decode_npy_display_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_npy_display_fast(data)
         .map(Into::into)
         .map_err(js_error)
@@ -1851,7 +1840,6 @@ pub fn decode_npy_display_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 #[cfg(feature = "heavy-codecs")]
 #[wasm_bindgen]
 pub fn decode_jpegxr_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_jpegxr_fast(data)
         .map(Into::into)
         .map_err(js_error)
@@ -1867,7 +1855,6 @@ pub fn decode_jpegxr_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 #[cfg(feature = "heavy-codecs")]
 #[wasm_bindgen]
 pub fn decode_jpeg2000_fast(data: &[u8], view: Option<u32>) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_jpeg2000_fast(data, jpeg2000_request(view, None))
         .map(Into::into)
         .map_err(js_error)
@@ -1893,7 +1880,6 @@ pub struct Jpeg2000Source {
 impl Jpeg2000Source {
     #[wasm_bindgen(constructor)]
     pub fn new(data: Vec<u8>) -> Self {
-        prepare();
         Self { data }
     }
 
@@ -1937,7 +1923,6 @@ pub fn jpeg2000_code_block_part(
     view: Option<u32>,
     reduction: Option<u8>,
 ) -> Result<Vec<f32>, JsValue> {
-    prepare();
     core::jpeg2000_code_block_part(data, part, parts, jpeg2000_request(view, reduction))
         .map_err(js_error)
 }
@@ -1952,7 +1937,6 @@ pub fn decode_jpeg2000_from_parts(
     view: Option<u32>,
     reduction: Option<u8>,
 ) -> Result<DecodedArray, JsValue> {
-    prepare();
     let lengths: Vec<usize> = part_lengths.iter().map(|&length| length as usize).collect();
     core::decode_jpeg2000_from_parts(
         data,
@@ -1966,7 +1950,6 @@ pub fn decode_jpeg2000_from_parts(
 
 #[wasm_bindgen]
 pub fn decode_fits_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_fits_fast(data)
         .map(Into::into)
         .map_err(js_error)
@@ -1975,14 +1958,12 @@ pub fn decode_fits_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 /// The file inside a gzip stream of one or more members.
 #[wasm_bindgen]
 pub fn gunzip(data: &[u8]) -> Result<Vec<u8>, JsValue> {
-    prepare();
     core::gunzip(data).map_err(js_error)
 }
 
 /// A FITS cube's plane: `{"indices":{"Axis 3":k,...}}`.
 #[wasm_bindgen]
 pub fn decode_fits_plane(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_fits_plane_fast(data, options_json)
         .map(Into::into)
         .map_err(js_error)
@@ -1990,7 +1971,6 @@ pub fn decode_fits_plane(data: &[u8], options_json: &str) -> Result<DecodedArray
 
 #[wasm_bindgen]
 pub fn decode_netcdf_fast(data: Vec<u8>, options_json: &str) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_netcdf_owned(data, options_json)
         .map(Into::into)
         .map_err(js_error)
@@ -2005,7 +1985,6 @@ pub fn decode_netcdf_ranged(
     file_size: f64,
     options_json: &str,
 ) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_netcdf_ranged(blob, offsets, lengths, file_size, options_json)
         .map(Into::into)
         .map_err(js_error)
@@ -2013,7 +1992,6 @@ pub fn decode_netcdf_ranged(
 
 #[wasm_bindgen]
 pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_dicom_fast(data, frame_index)
         .map(Into::into)
         .map_err(js_error)
@@ -2048,7 +2026,6 @@ pub fn decode_dicom_ranged(
     file_size: f64,
     options_json: &str,
 ) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_dicom_ranged(blob, offsets, lengths, file_size, options_json)
         .map(Into::into)
         .map_err(js_error)
@@ -2064,7 +2041,6 @@ pub fn dicom_jpeg2000_frame_ranged(
     frame_index: u32,
     min_bytes: usize,
 ) -> Result<Option<DicomJpeg2000Frame>, JsValue> {
-    prepare();
     core::dicom_jpeg2000_frame_ranged(blob, offsets, lengths, file_size, frame_index, min_bytes)
         .map(|frame| frame.map(|inner| DicomJpeg2000Frame { inner }))
         .map_err(js_error)
@@ -2077,7 +2053,6 @@ pub fn dicom_jpeg2000_frame(
     frame_index: u32,
     min_bytes: usize,
 ) -> Result<Option<DicomJpeg2000Frame>, JsValue> {
-    prepare();
     core::dicom_jpeg2000_frame(data, frame_index, min_bytes)
         .map(|frame| frame.map(|inner| DicomJpeg2000Frame { inner }))
         .map_err(js_error)
@@ -2093,7 +2068,6 @@ pub fn decode_dicom_from_parts(
     coefficients: Vec<f32>,
     part_lengths: &[u32],
 ) -> Result<DecodedArray, JsValue> {
-    prepare();
     let lengths: Vec<usize> = part_lengths.iter().map(|&length| length as usize).collect();
     core::decode_dicom_from_parts(header, codestream, frame_index, coefficients, &lengths)
         .map(Into::into)
@@ -2115,7 +2089,6 @@ pub fn dicom_tag_value(data: &[u8], index: u32) -> String {
 
 #[wasm_bindgen]
 pub fn decode_czi_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_czi_fast(data, options_json)
         .map(Into::into)
         .map_err(js_error)
@@ -2129,7 +2102,6 @@ pub fn decode_npy_ranged(
     file_size: f64,
     options_json: &str,
 ) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_npy_ranged(blob, offsets, lengths, file_size, options_json)
         .map(Into::into)
         .map_err(js_error)
@@ -2143,7 +2115,6 @@ pub fn decode_volume_ranged(
     file_size: f64,
     options_json: &str,
 ) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_volume_ranged(blob, offsets, lengths, file_size, options_json)
         .map(Into::into)
         .map_err(js_error)
@@ -2157,7 +2128,6 @@ pub fn decode_nd2_ranged(
     file_size: f64,
     options_json: &str,
 ) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_nd2_ranged(blob, offsets, lengths, file_size, options_json)
         .map(Into::into)
         .map_err(js_error)
@@ -2171,7 +2141,6 @@ pub fn decode_lif_ranged(
     file_size: f64,
     options_json: &str,
 ) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_lif_ranged(blob, offsets, lengths, file_size, options_json)
         .map(Into::into)
         .map_err(js_error)
@@ -2185,7 +2154,6 @@ pub fn decode_fits_ranged(
     file_size: f64,
     options_json: &str,
 ) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_fits_ranged(blob, offsets, lengths, file_size, options_json)
         .map(Into::into)
         .map_err(js_error)
@@ -2193,20 +2161,22 @@ pub fn decode_fits_ranged(
 
 #[wasm_bindgen]
 pub fn heic_plan(data: &[u8]) -> Result<String, JsValue> {
-    prepare();
     core::heic_plan(data).map_err(js_error)
 }
 
 #[wasm_bindgen]
+pub fn image_details(data: &[u8], format: &str) -> Result<String, JsValue> {
+    core::image_details(data, format).map_err(js_error)
+}
+
+#[wasm_bindgen]
 pub fn czi_header(head: &[u8]) -> Result<String, JsValue> {
-    prepare();
     core::czi_header(head).map_err(js_error)
 }
 
 /// See `core::czi_attachments`.
 #[wasm_bindgen]
 pub fn czi_attachments(segment: &[u8]) -> Result<String, JsValue> {
-    prepare();
     core::czi_attachments(segment).map_err(js_error)
 }
 
@@ -2216,13 +2186,11 @@ pub fn czi_layout(
     metadata: &[u8],
     options_json: &str,
 ) -> Result<String, JsValue> {
-    prepare();
     core::czi_layout(directory, metadata, options_json).map_err(js_error)
 }
 
 #[wasm_bindgen]
 pub fn czi_region_plan(directory: &[u8], options_json: &str) -> Result<String, JsValue> {
-    prepare();
     core::czi_region_plan(directory, options_json).map_err(js_error)
 }
 
@@ -2233,7 +2201,6 @@ pub fn decode_czi_region(
     blob: &[u8],
     offsets: &[u32],
 ) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_czi_region(directory, options_json, blob, offsets)
         .map(Into::into)
         .map_err(js_error)
@@ -2289,7 +2256,6 @@ impl CziTile {
 
 #[wasm_bindgen]
 pub fn decode_czi_tile(options_json: &str, blob: &[u8]) -> Result<CziTile, JsValue> {
-    prepare();
     core::decode_czi_tile(options_json, blob)
         .map(CziTile)
         .map_err(js_error)
@@ -2297,7 +2263,6 @@ pub fn decode_czi_tile(options_json: &str, blob: &[u8]) -> Result<CziTile, JsVal
 
 #[wasm_bindgen]
 pub fn decode_nd2_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_nd2_fast(data, options_json)
         .map(Into::into)
         .map_err(js_error)
@@ -2305,7 +2270,6 @@ pub fn decode_nd2_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, 
 
 #[wasm_bindgen]
 pub fn decode_lif_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_lif_fast(data, options_json)
         .map(Into::into)
         .map_err(js_error)
@@ -2313,7 +2277,6 @@ pub fn decode_lif_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, 
 
 #[wasm_bindgen]
 pub fn decode_sdt_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_sdt_fast(data, options_json)
         .map(Into::into)
         .map_err(js_error)
@@ -2330,7 +2293,6 @@ pub struct SdtViews {
 impl SdtViews {
     #[wasm_bindgen(constructor)]
     pub fn new() -> SdtViews {
-        prepare();
         Self::default()
     }
 
@@ -2934,7 +2896,6 @@ pub fn remote_tiff_metadata_file(
 /// the heavy-codec build decodes it.
 #[wasm_bindgen]
 pub fn decode_jpeg_lossless_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_jpeg_lossless_fast(data)
         .map(Into::into)
         .map_err(js_error)
@@ -2972,6 +2933,16 @@ impl RgbaRasterResult {
     pub fn has_alpha(&self) -> bool {
         self.inner.has_alpha
     }
+    /// Rows the file holds, in stored order.
+    #[wasm_bindgen(getter)]
+    pub fn rows_present(&self) -> u32 {
+        self.inner.rows_present
+    }
+    /// The first of them in the raster.
+    #[wasm_bindgen(getter)]
+    pub fn first_row(&self) -> u32 {
+        self.inner.first_row
+    }
     /// One-shot move of the RGBA8 raster.
     pub fn take_rgba(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.inner.rgba)
@@ -2980,7 +2951,6 @@ impl RgbaRasterResult {
 
 #[wasm_bindgen]
 pub fn decode_tga_rgba(data: &[u8]) -> Result<RgbaRasterResult, JsValue> {
-    prepare();
     core::decode_tga_rgba(data)
         .map(|inner| RgbaRasterResult { inner })
         .map_err(js_error)
@@ -2988,7 +2958,6 @@ pub fn decode_tga_rgba(data: &[u8]) -> Result<RgbaRasterResult, JsValue> {
 
 #[wasm_bindgen]
 pub fn decode_bmp_rgba(data: &[u8]) -> Result<RgbaRasterResult, JsValue> {
-    prepare();
     core::decode_bmp_rgba(data)
         .map(|inner| RgbaRasterResult { inner })
         .map_err(js_error)
@@ -2996,7 +2965,6 @@ pub fn decode_bmp_rgba(data: &[u8]) -> Result<RgbaRasterResult, JsValue> {
 
 #[wasm_bindgen]
 pub fn decode_sgi_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::decode_sgi_fast(data)
         .map(Into::into)
         .map_err(js_error)
@@ -3012,7 +2980,6 @@ pub struct VolumeDataset {
 impl VolumeDataset {
     #[wasm_bindgen(constructor)]
     pub fn new(data: Vec<u8>) -> Result<VolumeDataset, JsValue> {
-        prepare();
         Ok(Self {
             inner: core::VolumeDataset::new(data).map_err(js_error)?,
         })
@@ -3039,7 +3006,6 @@ pub struct NumpyDataset {
 impl NumpyDataset {
     #[wasm_bindgen(constructor)]
     pub fn new(data: Vec<u8>) -> Result<NumpyDataset, JsValue> {
-        prepare();
         Ok(Self {
             inner: core::NumpyDataset::new(data).map_err(js_error)?,
         })
@@ -3054,7 +3020,6 @@ impl NumpyDataset {
 
 #[wasm_bindgen]
 pub fn decode_numpy_selected(data: Vec<u8>, options_json: &str) -> Result<DecodedArray, JsValue> {
-    prepare();
     core::NumpyDataset::new(data)
         .and_then(|mut dataset| dataset.decode(options_json))
         .map(Into::into)

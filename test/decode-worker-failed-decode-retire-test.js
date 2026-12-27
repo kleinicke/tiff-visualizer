@@ -67,7 +67,8 @@ function png16(width, height, { channels = 1, rows = height, key } = {}) {
 	return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk('IHDR', header), ...trns,
 		pngChunk('IDAT', zlib.deflateSync(raw)), pngChunk('IEND', Buffer.alloc(0))]);
 }
-const truncatedPng = (width, height, options) => png16(width, height, { ...options, rows: 2 });
+/** One without a single row, which leaves nothing to show. */
+const truncatedPng = (width, height, options) => png16(width, height, { ...options, rows: 0 });
 
 async function checkPngWorker(module) {
 	const { default: init } = await import('../media/wasm/tiff-wasm.js');
@@ -90,6 +91,13 @@ async function checkPngWorker(module) {
 		assert.equal(streamed.ok, false);
 		assert.match(streamed.error, /PNG/);
 		assert.equal(streamed.retireWorker, false, 'a failed streamed PNG leaves the heap as it was');
+		// A keyed grey PNG has an alpha channel, 0 in the rows that are not there.
+		for (const [options, channels] of [[{}, 1], [{ key: 7 }, 2]]) {
+			const cut = await decode(png16(64, 64, { ...options, rows: 2 }));
+			assert.deepEqual(cut.result?.incomplete, { present: 2, total: 64, unit: 'rows' }, cut.error);
+			assert.ok(cut.result.decodedData.subarray(0, 2 * 64 * channels).some(value => value > 0));
+			assert.ok(cut.result.decodedData.subarray(2 * 64 * channels).every(value => value === 0));
+		}
 		const { decode_png16_fast } = await import('../media/wasm/tiff-wasm.js');
 		for (const [width, height, options] of [[1, 1, {}], [37, 9, { channels: 3 }], [5, 300, { channels: 2 }],
 			[2048, 2100, { channels: 4 }], [11, 7, { key: 0x2525 }]]) {

@@ -232,6 +232,7 @@ pub struct PngResult {
     bit_depth: u32,
     color_type: u32,
     data_u16: Vec<u16>,
+    rows_present: u32,
     timing_read_info_ms: f64,
     timing_decode_ms: f64,
     timing_convert_ms: f64,
@@ -1079,6 +1080,11 @@ impl HdrResult {
 }
 
 impl PngResult {
+    /// Rows the file holds; the others are 0.
+    pub fn rows_present(&self) -> u32 {
+        self.rows_present
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }
@@ -3189,8 +3195,16 @@ impl SdtViews {
 /// Where the HEVC data of a HEIC photo is and how to put its tiles together,
 /// as JSON. The pixels are decoded elsewhere: this crate has no HEVC decoder.
 #[cfg(feature = "heif")]
+#[cfg(feature = "heif")]
 pub fn heic_plan(data: &[u8]) -> Result<String, DecodeError> {
     formats::heif::heif_plan_json(data)
+}
+
+/// What the headers of a `webp`, `avif`, `heic`, `bmp`, `ico` or `tga` file say
+/// besides the pixels, as JSON for the Metadata panel.
+#[cfg(feature = "heif")]
+pub fn image_details(data: &[u8], format: &str) -> Result<String, DecodeError> {
+    formats::image_details::image_details_json(data, format)
 }
 
 // Canonical Rust names. The `*_fast` spellings above are retained because the

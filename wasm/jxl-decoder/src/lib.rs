@@ -15,6 +15,13 @@
 use scientific_image_decoders as core;
 use wasm_bindgen::prelude::*;
 
+/// Reports the reason of a crash to the console.
+#[wasm_bindgen(start)]
+fn start() {
+    #[cfg(feature = "console_error_panic_hook")]
+    console_error_panic_hook::set_once();
+}
+
 /// Replace the instance by a fresh one: a crash can leave it in a bad state, and
 /// memory it once grew to is never given back. Objects that are still alive are
 /// lost. This makes wasm-bindgen emit what that takes; the build then has the

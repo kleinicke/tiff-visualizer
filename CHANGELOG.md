@@ -108,7 +108,9 @@
 - Add optional scroll-to-zoom and drag-to-pan controls.
 - Zoom about the cursor with modifier-wheel and trackpad pinch
 - Improve Fit for small images and window resizing.
-- Show the readable part of HDR, PFM, PGM, PPM, PBM, PAM and SGI files that are cut off or still being written, with a note of how many rows are there, instead of only an error. Missing rows do not count for the display range.
+- Show the readable part of PNG, TGA, HDR, PFM, PGM, PPM, PBM, PAM and SGI files that are cut off or still being written, with a note of how many rows are there, instead of only an error. Missing rows do not count for the display range.
+- Fill the Metadata panel for TGA, BMP, WebP, AVIF, ICO and HEIC images, with their size, channels, bit depth and statistics. It used to stay empty. It also lists what the file says about itself: Exif data, colour profile, coding and chroma subsampling, frames of an animation, a BMP's pixel size, the pictures in an icon, and the author, date and gamma of a TGA.
+- Say when an AVIF holds 10 or 12 bits per sample although the browser's decoder gives the viewer 8.
 - Open `.pnm`, `.phm` (half-float) and `.pf4` (RGB with alpha) files, PGM and PPM files redirected to a file in Windows PowerShell as text, and more header variants of NetPBM, PFM and Radiance HDR files. PAM files whose last band is not transparency are no longer shown partly transparent, and CMYK ones appear in colour.
 - Say more about simple image files in the Metadata panel: a PFM scale factor (which is not applied to the values), samples outside the range a PGM or PPM header declares, and how many images a file holds. An `.hdr` file that is really an ENVI, ESRI or NIfTI header is named as such.
 - Show Photoshop files saved without "Maximize Compatibility", and Krita and OpenRaster files without a merged image, as composed from their layers. They used to show the white placeholder or a small thumbnail.
@@ -126,6 +128,7 @@
 - Fix Photoshop gradient map layers, which were read and exported with their colours at the wrong positions.
 - Show Photoshop, Krita, OpenRaster and GIMP files in the colours of their embedded profile (Adobe RGB, Display P3 and similar), flattened and as layers. They used to look dull. The Metadata panel names the profile; pixel values stay the stored ones.
 - View the saved selections, spot plates and other extra channels of Photoshop files one by one with the new **Channel** control, under the names they have in Photoshop. Multichannel files show their inks on white instead of only the first channel in gray.
+- Fix the browser viewer covering the bar with **Open Layers** and the preview choice of layered documents with its toolbar.
 - Open `.pdd`, `.psdt` and `.xcf.gz` files.
 - Draw the layers of GIMP files as GIMP does: soft edges, partial opacity and blend modes in linear light, and Soft Light, Grain Extract, Grain Merge, Luminance and the HSV and LCh modes with GIMP's own formulas. They used to be approximated. XCF exports keep these settings.
 - Show GIMP images of more than 8 bits with 16 bits instead of 8, and read hidden GIMP layers only when Layers opens.
@@ -215,6 +218,7 @@
 - Open TIFF files with old-style JPEG compression (compression 6), as older scanners and document archives wrote them.
 - Show the readable part of TIFF files that are cut short or have damaged strips or tiles, and say how much is missing, instead of refusing them.
 - Open TIFF files in VS Code from servers that do not allow web pages to read them (no CORS headers).
+- Set Gamma and Set Brightness offer to switch to gamma mode when an automatic or manual range is active, instead of accepting a value that changes nothing.
 
 ## 1.11.0 (2026-09-06)
 

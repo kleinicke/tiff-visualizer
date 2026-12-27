@@ -20,6 +20,11 @@ export function incompleteImage(value: unknown): IncompleteImage | null {
 		? report as IncompleteImage : null;
 }
 
+/** The report of a raster with `present` of its `total` rows; undefined when they are all there. */
+export function missingRows(present: number, total: number): IncompleteImage | undefined {
+	return present < total ? { present, total, unit: 'rows' } : undefined;
+}
+
 /** The one sentence about it, for the notice and the metadata panel. */
 export function incompleteImageText({ present, total, unit }: IncompleteImage): string {
 	return `Only ${present.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} ${unit} could be read`;

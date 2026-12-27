@@ -73,6 +73,11 @@ like dragging a levels slider — highlights roll rather than clipping abruptly.
 
 Run **Set Brightness** or click the brightness status bar entry.
 
+Gamma and brightness apply in gamma mode only, so an automatic or manual range
+stays separate from them. In VS Code, **Set Gamma** and **Set Brightness** offer
+to switch to gamma mode first, which replaces the current range. If you decline,
+nothing changes.
+
 ## NaN and infinity
 
 Float scientific data routinely contains `NaN` (no measurement here) and

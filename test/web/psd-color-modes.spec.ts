@@ -88,6 +88,11 @@ test('a saved selection and a spot plate can be viewed on their own', async ({ p
 
   const control = page.locator('[data-nav-key="layered:Channel"] select');
   expect(await control.locator('option').allTextContents()).toEqual(['Picture', 'Red', 'Green', 'Blue', 'Hair', 'PANTONE 185 C']);
+  // The bar about the document stays visible above the control and below the toolbar.
+  const [toolbar, bar, overlay] = await Promise.all(['.web-toolbar', '.layered-preview-overlay', '.dataset-overlay']
+    .map(async selector => (await page.locator(selector).boundingBox())!));
+  expect(bar.y).toBeGreaterThanOrEqual(toolbar.y + toolbar.height);
+  expect(overlay.y).toBeGreaterThanOrEqual(bar.y + bar.height);
   await control.selectOption({ label: 'PANTONE 185 C' });
   await expect.poll(values).toEqual([300]);
   const inspect = await automation(page, 'inspect');

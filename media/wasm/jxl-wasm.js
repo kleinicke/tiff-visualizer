@@ -943,6 +943,14 @@ export function reset_instance() {
 }
 
 /**
+ * Reports the reason of a crash to the console.
+ */
+export function start() {
+    __wbg_call_guard();
+    wasm.start();
+}
+
+/**
  * @param {Uint8Array | number[]} data
  * @returns {number}
  */

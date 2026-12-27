@@ -36,6 +36,7 @@ export type DecodeTiming = { name: string, durationMs: number };
 
 import type { CziTile } from './czi-tiles.js';
 import { exifOrientation, orientSamples } from './exif-orientation.js';
+import { missingRows } from './incomplete-image.js';
 import { requireSampleCount } from './sample-count.js';
 import { findJpegExifBlob } from './tiff-tag-utils.js';
 import { takeTiffExactSamples } from './tiff-format-utils.js';
@@ -58,13 +59,14 @@ export function decodePngSamples(
 		return {
 			width: result.width, height: result.height, depth: result.bit_depth, ctype: result.color_type,
 			decodedData,
+			incomplete: missingRows(result.rows_present, result.height),
 			decodedWith: tag('png', context),
 			decodeTimings: [{ name: packed ? 'decode-png-low-rust' : 'decode-png16-rust', durationMs: performance.now() - started }],
 		};
 	} finally { result.free(); }
 }
 
-type PngDecodeInto<T> = (bytes: Uint8Array, allocate: (width: number, height: number, channels: number, colorType: number) => T) => boolean;
+type PngDecodeInto<T> = (bytes: Uint8Array, allocate: (width: number, height: number, channels: number, colorType: number) => T) => number | undefined;
 
 /**
  * `decodePngSamples` with the samples written by Rust into an array allocated
@@ -78,14 +80,15 @@ function decodePngInto<T extends Uint8Array | Uint16Array>(
 ) {
 	const started = performance.now();
 	let shape: { width: number, height: number, ctype: number, decodedData: T } | undefined;
-	const streamed = decodeInto(new Uint8Array(buffer), (width, height, channels, ctype) => {
+	const rowsPresent = decodeInto(new Uint8Array(buffer), (width, height, channels, ctype) => {
 		shape = { width, height, ctype, decodedData: new Samples(width * height * channels) };
 		return shape.decodedData;
 	});
-	if (!streamed || !shape) return null;
+	if (!rowsPresent || !shape) return null;
 	return {
 		width: shape.width, height: shape.height, depth, ctype: shape.ctype,
 		decodedData: shape.decodedData,
+		incomplete: missingRows(rowsPresent, shape.height),
 		decodedWith: tag('png', context),
 		decodeTimings: [{ name: `decode-png${depth}-rust`, durationMs: performance.now() - started }],
 	};
@@ -767,6 +770,8 @@ export function decodeRgbaRasterWithWasm(
 			originalIsGrey: result.is_grey as boolean,
 			hasEncoding: result.run_length as boolean,
 			hasAlpha: result.has_alpha as boolean,
+			incomplete: missingRows(result.rows_present, result.height),
+			firstRow: result.first_row as number,
 			decodedWith: `rust-${format}-wasm (${context})`,
 			decodeTimings: [{ name: `decode-${format}-rust`, durationMs: performance.now() - started }],
 		};
