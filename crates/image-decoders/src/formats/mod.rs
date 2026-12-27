@@ -8,6 +8,8 @@ pub(crate) mod dicom;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_dictionary;
 #[cfg(feature = "dicom")]
+pub(crate) mod dicom_items;
+#[cfg(feature = "dicom")]
 pub(crate) mod dicom_tags;
 #[cfg(feature = "exr")]
 pub(crate) mod exr;

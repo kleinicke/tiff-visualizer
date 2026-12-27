@@ -87,7 +87,12 @@ export class ScientificArrayProcessor extends PfmProcessor {
   }
 
   get activeImage(): ActiveImage {
+      // DICOM Pixel Padding: pixels outside the scanned area. The decoder leaves
+      // them out of the value range; statistics and the histogram do so too.
+      const { unit, paddingMin, paddingMax } = this.metadata;
       return { stats: this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this.numericDomain.typeMin,
+          ...(typeof unit === 'string' ? { unit } : {}),
+          ...(typeof paddingMin === 'number' && paddingMin === paddingMax ? { nodataValue: paddingMin } : {}),
           // Every sample type is drawn through the float path; see _toImageDataFloat.
           display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax) } : undefined,
           raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._lastRaw.exactData ?? this._lastRaw.data }, { isFloat: true, typeMax: this.numericDomain.typeMax, sourceNumericType: this.numericDomain.sourceNumericType }),

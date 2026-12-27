@@ -374,6 +374,13 @@ exactly carry no second copy.
   a control of their own. Every compression the viewer decodes works in
   folders too. The website offers the same as **More → Open DICOM folder…**
   or drop the folder on the page.
+  Values are the physical ones: Rescale Slope and Intercept, per frame in
+  enhanced multi-frame files, a Modality LUT, or the scaling of a dose grid.
+  The pixel readout adds the unit the file states, such as `HU`, `Bq/ml` or
+  `Gy`. Pixel Padding stays readable but does not count in the automatic range,
+  the histogram or measurements. Measurements take their scale from Pixel
+  Spacing, the 2D regions of an ultrasound image, or the detector or film
+  scanner spacing.
   `MONOCHROME1` images are painted inverted, while the pixel picker,
   histogram and measurements report the stored (rescaled) values.
   `PALETTE COLOR` images expand through their lookup tables (plain or
@@ -538,7 +545,7 @@ one that looks plausible and is wrong.
   ND2 files written with Nikon's lossy compression
 - Multi-file CZI sets. CZI subblocks decode when uncompressed or compressed
   with JPEG, LZW, JPEG XR, Zstd-0/Zstd-1, or experimental CHUNKED
-- DICOM JPEG XR transfer syntaxes and the MPEG/HEVC video ones
+- DICOM videos (MPEG-2, MPEG-4 and HEVC transfer syntaxes)
 - Writing back to any scientific format — export targets are listed in
   [export](./export.md)
 

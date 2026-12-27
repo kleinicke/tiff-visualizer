@@ -201,6 +201,7 @@ export function calibrationFromOme(ome: {
 export function calibrationFromDicom(metadata: {
 	pixelSpacing?: unknown;
 	imagerPixelSpacing?: unknown;
+	nominalScannedPixelSpacing?: unknown;
 	sliceThickness?: unknown;
 	spacingBetweenSlices?: unknown;
 } | null | undefined): Calibration | null {
@@ -218,7 +219,9 @@ export function calibrationFromDicom(metadata: {
 	// projection images, and then only approximately.
 	const patient = values(metadata.pixelSpacing);
 	const detector = values(metadata.imagerPixelSpacing);
-	const spacing = patient.length >= 2 ? patient : detector;
+	// A scanned film knows only the spacing of the scanner.
+	const scanned = values(metadata.nominalScannedPixelSpacing);
+	const spacing = [patient, detector].find(found => found.length >= 2) ?? scanned;
 	if (spacing.length < 2) { return null; }
 
 	// Spacing Between Slices is the reconstructed centre-to-centre distance and
@@ -231,7 +234,7 @@ export function calibrationFromDicom(metadata: {
 		pixelHeight: spacing[0],
 		pixelDepth: depth,
 		unit: 'mm',
-		origin: spacing === patient ? 'dicom' : 'dicom-detector',
+		origin: spacing === patient ? 'dicom' : spacing === detector ? 'dicom-detector' : 'dicom-scanned',
 	};
 }
 
@@ -341,6 +344,7 @@ export function describeCalibration(calibration: Calibration): string {
 		: calibration.origin === 'tiff-resolution' ? 'from TIFF resolution tags'
 			: calibration.origin === 'dicom' ? 'from DICOM Pixel Spacing'
 				: calibration.origin === 'dicom-detector' ? 'from DICOM Imager Pixel Spacing (detector plane)'
+				: calibration.origin === 'dicom-scanned' ? 'from DICOM Nominal Scanned Pixel Spacing (film plane)'
 					: calibration.origin === 'czi' || calibration.origin === 'nd2' || calibration.origin === 'lif'
 						? `from ${calibration.origin.toUpperCase()} scaling metadata`
 						: calibration.origin === 'nifti' ? 'from NIfTI voxel geometry'

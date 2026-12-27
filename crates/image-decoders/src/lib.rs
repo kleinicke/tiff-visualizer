@@ -719,6 +719,24 @@ impl DecodedArray {
         self
     }
 
+    /// Take the range of the samples outside `low..=high`, which marks pixels
+    /// that hold no data. The samples stay as they are, and so does the range
+    /// when nothing else is left.
+    #[cfg(feature = "dicom")]
+    fn leave_out_of_range(&mut self, low: f32, high: f32) {
+        let mut range: Option<(f32, f32)> = None;
+        for &value in &self.data_f32 {
+            if value.is_finite() && !(low..=high).contains(&value) {
+                let (min, max) = range.unwrap_or((value, value));
+                range = Some((min.min(value), max.max(value)));
+            }
+        }
+        if let Some((min, max)) = range {
+            self.data_min = f64::from(min);
+            self.data_max = f64::from(max);
+        }
+    }
+
     #[allow(dead_code)]
     fn maybe_finalize_stats(self, compute_stats: bool) -> Self {
         if compute_stats {
@@ -2571,7 +2589,12 @@ pub fn dicom_tag_value(data: &[u8], index: usize) -> String {
 
 #[cfg(feature = "dicom")]
 pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, DecodeError> {
-    Ok(decode_dicom_impl(data, frame_index)?.into())
+    let formats::dicom::DicomImage { image, padding } = decode_dicom_impl(data, frame_index)?;
+    let mut decoded = DecodedArray::from(image);
+    if let Some((low, high)) = padding {
+        decoded.leave_out_of_range(low, high);
+    }
+    Ok(decoded)
 }
 
 /// Decode a Zeiss CZI plane. `options_json` is the JSON-serialized
