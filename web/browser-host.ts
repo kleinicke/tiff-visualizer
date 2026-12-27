@@ -1,5 +1,6 @@
 import { isNpyStack } from '../media/modules/npy-header.js';
-import { releaseZarrFiles } from '../media/modules/zarr-files.js';
+import { registerZarrFiles, releaseZarrFiles, ResourceFiles } from '../media/modules/zarr-files.js';
+import { readZarrDocuments } from '../media/modules/zarr-folder.js';
 import { droppedFolder, pickedFolder, zarrDatasets } from './zarr-folder.js';
 import { readRememberedLayouts, type RememberedLayout } from '../shared/raw-layout.js';
 import { isFolderImage, isImageFileName, POINT_CLOUD_FORMATS, resolveFormat } from '../media/modules/format-registry.js';
@@ -842,6 +843,7 @@ function openEntries(entries: BrowserFileEntry[]): void {
 /** Only the IDE server's selected file is addressable. Keep its private URL
  * out of history and use the local decoder, including for non-COG TIFFs. */
 async function openSelectedFile(): Promise<void> {
+  if (new URLSearchParams(location.search).has('folder')) { await openSelectedFolder(); return; }
   // The header and decoder can load while the viewer starts, but the selection
   // is a window message: posted before the viewer's module graph has installed
   // its listener, it is lost and the view stays empty. DOMContentLoaded is not
@@ -864,7 +866,8 @@ async function openSelectedFile(): Promise<void> {
       bytes.byteLength !== Math.min(size, IMAGE_HEADER_PROBE_BYTES) || Number(range[1]) !== bytes.byteLength - 1) {
     throw new Error('Incomplete file header.');
   }
-  const formatHint = sniffImageFormat(new Uint8Array(bytes))?.hint;
+  // A file no decoder knows was opened on request: ask for its layout.
+  const formatHint = sniffImageFormat(new Uint8Array(bytes))?.hint ?? (resolveFormat(name) ? undefined : 'raw');
   const sourceETag = header.headers.get('ETag') ?? undefined;
   if (formatHint === 'tiff') {
     void sharedTiffModule();
@@ -885,6 +888,26 @@ async function openSelectedFile(): Promise<void> {
     sourceETag,
     sourceHeader: HEADER_FIRST.test(name) ? new Uint8Array(bytes) : undefined,
     formatHint }]);
+}
+
+/** The Zarr folder an IDE serves instead of a file. */
+async function openSelectedFolder(): Promise<void> {
+  const at = (path: string) => new URL(`../${path.split('/').map(encodeURIComponent).join('/')}`, location.href).href;
+  const read = async (path: string) => {
+    const response = await fetch(at(path), { redirect: 'error' });
+    if (response.ok) return response.text();
+    if (response.status === 404) return null;
+    throw new Error(`${path} could not be read (${response.status}).`);
+  };
+  const url = at('folder');
+  registerZarrFiles(url, new ResourceFiles(url, () => readZarrDocuments({
+    text: path => read(`folder/${path}`),
+    list: async path => (await read(`entries/${path}`) ?? '').split('\n').filter(Boolean)
+      .map(name => ({ name: name.replace(/\/$/, ''), directory: name.endsWith('/') })),
+  })));
+  const name = await read('filename') || 'Zarr';
+  await viewerListening;
+  openEntries([{ name: `${name}/`, size: null, url, resourceUri: name, ownsObjectUrl: false, formatHint: 'zarr' }]);
 }
 
 /**

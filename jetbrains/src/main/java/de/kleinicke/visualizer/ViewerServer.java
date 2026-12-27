@@ -15,18 +15,20 @@ import java.nio.file.attribute.FileTime;
 import java.util.*;
 import java.util.concurrent.*;
 
-/** A per-editor, loopback-only origin exposing bundled assets, one selected file and its image siblings. */
+/** A per-editor, loopback-only origin exposing bundled assets and one selected file with its image siblings, or one Zarr folder. */
 public final class ViewerServer implements AutoCloseable {
     private final HttpServer server;
     private final ExecutorService executor;
     private final Path file;
     private final String kind;
+    private final boolean folder;
     private final String prefix = "/" + UUID.randomUUID() + "/";
     private final String authority;
     public ViewerServer(Path file, String kind) throws IOException {
         if (!"image".equals(kind)) throw new IllegalArgumentException("Unknown viewer");
         this.file = file.toRealPath();
-        if (!Files.isRegularFile(this.file)) throw new IOException("Not a regular file");
+        folder = Files.isDirectory(this.file);
+        if (!folder && !Files.isRegularFile(this.file)) throw new IOException("Not a regular file");
         this.kind = kind;
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         authority = "127.0.0.1:" + server.getAddress().getPort();
@@ -39,7 +41,7 @@ public final class ViewerServer implements AutoCloseable {
         server.createContext("/", this::serve);
         server.start();
     }
-    public String url() { return "http://" + authority + prefix + kind + "/index.html?host=jetbrains"; }
+    public String url() { return "http://" + authority + prefix + kind + "/index.html?host=jetbrains" + (folder ? "&folder=zarr" : ""); }
     private void serve(HttpExchange exchange) throws IOException {
         try (exchange) {
             if (!authority.equals(exchange.getRequestHeaders().getFirst("Host"))
@@ -67,11 +69,21 @@ public final class ViewerServer implements AutoCloseable {
                 "style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; " +
                 "connect-src 'self' blob: data:; worker-src 'self' blob:; " +
                 "object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'");
-            if (relative.equals("source") || relative.equals("rows")) {
+            if (folder && relative.startsWith("folder/")) {
+                Path member = member(relative.substring("folder/".length()));
+                if (member == null || !Files.isRegularFile(member)) { exchange.sendResponseHeaders(404, -1); return; }
+                sendFile(exchange, member);
+                return;
+            }
+            if (folder && relative.startsWith("entries/")) {
+                sendEntries(exchange, member(relative.substring("entries/".length())));
+                return;
+            }
+            if (!folder && (relative.equals("source") || relative.equals("rows"))) {
                 serveSource(exchange, relative.equals("rows"));
                 return;
             }
-            if (relative.startsWith("sibling/")) {
+            if (!folder && relative.startsWith("sibling/")) {
                 Path sibling = sibling(relative.substring("sibling/".length()));
                 if (sibling == null) { exchange.sendResponseHeaders(404, -1); return; }
                 sendFile(exchange, sibling);
@@ -312,6 +324,31 @@ public final class ViewerServer implements AutoCloseable {
         } catch (IOException | InvalidPathException error) {
             return null;
         }
+    }
+    /** Something inside the opened folder, by its path from there; the folder itself for an empty path. */
+    private Path member(String name) {
+        try {
+            Path real = file.resolve(name).toRealPath();
+            return !name.startsWith("/") && real.startsWith(file) ? real : null;
+        } catch (IOException | InvalidPathException error) {
+            return null;
+        }
+    }
+    /** The names in a folder, one per line, those of folders with a slash at the end. */
+    private static void sendEntries(HttpExchange exchange, Path directory) throws IOException {
+        if (directory == null || !Files.isDirectory(directory)) { exchange.sendResponseHeaders(404, -1); return; }
+        var names = new StringBuilder();
+        try (var entries = Files.newDirectoryStream(directory)) {
+            for (Path entry : entries) {
+                String name = entry.getFileName().toString();
+                if (name.contains("\n")) continue;
+                names.append(name).append(Files.isDirectory(entry) ? "/\n" : "\n");
+            }
+        }
+        byte[] body = names.toString().getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
+        exchange.sendResponseHeaders(200, body.length == 0 ? -1 : body.length);
+        exchange.getResponseBody().write(body);
     }
     private static String mime(String path) {
         String extension = path.substring(path.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);

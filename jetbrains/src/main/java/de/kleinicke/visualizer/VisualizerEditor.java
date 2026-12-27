@@ -26,8 +26,10 @@ public final class VisualizerEditor extends UserDataHolderBase implements FileEd
             return;
         }
         try {
-            String kind = ViewerFormats.kindForName(file.getName());
-            server = new ViewerServer(Path.of(file.getPath()), kind);
+            String kind = "image";
+            Path source = Path.of(file.getPath());
+            // The metadata file of a Zarr dataset stands for its folder.
+            server = new ViewerServer(ViewerFormats.isZarrDocument(file.getName()) ? source.getParent() : source, kind);
             // Set before browser creation: changing the live OSR cap did not update
             // animation cadence in the tested runtime (30 fps versus 60 fps).
             browser = new com.intellij.ui.jcef.JBCefBrowserBuilder().setWindowlessFramerate(60).build();

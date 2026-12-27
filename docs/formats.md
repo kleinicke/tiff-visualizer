@@ -33,7 +33,7 @@
 
 File extensions registered by the extension:
 `tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 safetensors ppm pgm pbm pnm pam hdr rgbe xyze tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
-jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
+jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif lof xlef xlcf xlif sdt ora
 kra krz psd pdd psdt psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
 `tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz xcf.gz` (up to 1 GiB unpacked) and
 `png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
@@ -419,7 +419,8 @@ says so (or, in MetaImage, when there are three or four unsigned 8- or 16-bit
 ones) and otherwise get a **Component** control.
 
 - **NRRD** (`.nrrd`): VS Code and JetBrains IDEs leave this type to the 3D viewer;
-  open it here through the Explorer's **Visualizer** menu, or in the browser viewer. Raw, gzip and text encoding, either byte order. Positions
+  open it here through the Explorer's **Visualizer** menu, with **Open in Scientific Image Visualizer**
+  in the project view of a JetBrains IDE, or in the browser viewer. Raw, gzip and text encoding, either byte order. Positions
   are shown as right, anterior, superior; patient spaces without a unit are in
   millimetres. bzip2 encoding is not supported.
 - **MetaImage** (`.mha`): raw, zlib-compressed and text samples, either byte order.
@@ -448,6 +449,9 @@ the same layout.
 - **VS Code:** run **Open Raw Data File…**, or choose **Visualizer → Open as Raw Data**
   on a `.raw`, `.bin`, `.dat` or `.img` file in the Explorer. VS Code itself does not
   open `.raw` files in this viewer by default, because many are something else.
+- **JetBrains IDEs:** right-click such a file in the project view and choose
+  **Open in Scientific Image Visualizer**. For files with other endings, find the same
+  action with **Find Action**.
 - **Browser version:** open or drop the `.raw` file. Any other file the viewer does not
   recognise offers **Open as raw data…** below its message.
 
@@ -538,14 +542,17 @@ files are HDF5, where MATLAB exchanges rows and columns, and open that way with 
 files from before MATLAB 5 (1996) are not supported.
 
 VS Code leaves `.mat` to other tools, such as Unity's materials: open these files through
-the Explorer's **Visualizer** menu, or in the browser version.
+the Explorer's **Visualizer** menu, or in the browser version. JetBrains IDEs open them, and
+`.pt` and `.pth` files, with **Open in Scientific Image Visualizer** in the project view.
 
 ### Zarr folders
 
 A Zarr dataset is usually a folder with many small files. Run **Open Folder as
 Zarr Dataset** from the command palette, or right-click a `.zarr` folder in
 the Explorer and choose **Open as Zarr Dataset**. On the website, choose
-**More → Open Zarr folder…** or drop the folder on the page.
+**More → Open Zarr folder…** or drop the folder on the page. In a JetBrains IDE,
+right-click the folder in the project view and choose
+**Open in Scientific Image Visualizer**.
 
 Versions 2 and 3 open, with sharding and consolidated metadata, compressed with
 zlib, gzip, Zstandard, LZ4 or Blosc. A folder with several arrays lists them;

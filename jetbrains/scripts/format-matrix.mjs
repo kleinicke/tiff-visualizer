@@ -41,7 +41,6 @@ const classpath = [classes, path.join(root, 'build/viewer-resources'), path.join
 const goldens = JSON.parse(readFileSync(GOLDEN_PATH, 'utf8'));
 const filter = process.env.FORMAT_FILTER;
 const files = Object.keys(goldens).filter(file => !filter || file.includes(filter));
-if (!files.length) throw new Error('no format-matrix cases selected');
 
 async function startHost(file) {
 	const host = spawn(bin('java'), ['-cp', classpath, path.join(root, 'scripts/smoke-server.java'), path.join(repo, file), 'image'],
@@ -86,6 +85,21 @@ function automation(page, operation, args = {}) {
 	}), { operation, args });
 }
 
+/** What the matrix cannot say: Zarr folders, and samples whose layout the user enters. */
+async function enterRawLayout(page) {
+	const form = page.getByRole('form', { name: 'Raw data layout' });
+	await form.getByLabel('Width').fill('24');
+	await form.getByLabel('Height').fill('16');
+	await form.getByLabel('Number type').selectOption('u2');
+	await form.getByRole('button', { name: 'Open' }).click();
+}
+const REQUESTED = [
+	{ file: 'test-samples/zarr/cells.ome.zarr', x: 7, y: 3, value: 187 },
+	{ file: 'test-samples/zarr/results.zarr', x: 8, y: 5, value: 5.25 },
+	{ file: 'test-samples/raw/ramp_24x16x3_uint16.raw', x: 5, y: 2, value: 53, prepare: enterRawLayout },
+].filter(({ file }) => !filter || file.includes(filter));
+if (!files.length && !REQUESTED.length) throw new Error('no format-matrix cases selected');
+
 const browser = await chromium.launch();
 const failures = [];
 try {
@@ -124,9 +138,31 @@ try {
 			console.log(`PASS ${file} (${Date.now() - started} ms)`);
 		}
 	}
+	for (const { file, x, y, value, prepare } of REQUESTED) {
+		const host = await startHost(file);
+		const page = await browser.newPage({ viewport: { width: 856, height: 900 } });
+		const problems = [];
+		page.on('response', response => { if (response.status() >= 500) problems.push(`${response.status()} ${response.url()}`); });
+		try {
+			await page.addInitScript(captureViewerMessages);
+			await page.goto(host.url);
+			await prepare?.(page);
+			await page.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 60000 });
+			const { values } = await automation(page, 'pixel', { x, y });
+			if (values.length !== 1 || values[0] !== value) problems.push(`pixel ${x},${y} is ${values}, not ${value}`);
+		} catch (error) {
+			problems.push(error instanceof Error ? error.message.split('\n')[0] : String(error));
+		} finally {
+			await page.close();
+			host.stop();
+		}
+		if (problems.length) failures.push(file);
+		console.log(problems.length ? `FAIL ${file}: ${problems.join('; ')}` : `PASS ${file}`);
+	}
 } finally {
 	await browser.close();
 	rmSync(classes, { recursive: true, force: true });
 }
-console.log(`${files.length - failures.length}/${files.length} formats passed in the JetBrains host`);
+const total = files.length + REQUESTED.length;
+console.log(`${total - failures.length}/${total} formats passed in the JetBrains host`);
 if (failures.length) process.exitCode = 1;
