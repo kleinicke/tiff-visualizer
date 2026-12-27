@@ -18,8 +18,9 @@
   "manifests": [
     { "manifest": "wasm/tiff-decoder/Cargo.toml", "features": ["heavy-codecs"] },
     { "manifest": "wasm/jxl-decoder/Cargo.toml" },
+    { "manifest": "wasm/raw-decoder/Cargo.toml" },
     { "manifest": "wasm/transcripts-decoder/Cargo.toml" }
   ],
-  "own": ["jxl-wasm", "scientific-image-decoders", "tiff-wasm", "transcripts-wasm"],
-  "modified": {"hayro-jpeg2000": "crates/hayro-jpeg2000/VENDORING.md", "jpegxr-wasm": "crates/jpegxr/VENDORING.md"}
+  "own": ["jxl-wasm", "raw-wasm", "scientific-image-decoders", "tiff-wasm", "transcripts-wasm"],
+  "modified": {"hayro-jpeg2000": "crates/hayro-jpeg2000/VENDORING.md", "jpegxr-wasm": "crates/jpegxr/VENDORING.md", "rawler": "crates/rawler/VENDORING.md"}
 }

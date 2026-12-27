@@ -39,6 +39,7 @@ import { PngProcessor } from './modules/png-processor.js';
 import { MAX_CANVAS_AREA } from './modules/canvas-limits.js';
 import { TgaProcessor } from './modules/tga-processor.js';
 import { WebImageProcessor } from './modules/web-image-processor.js';
+import { CameraRawProcessor } from './modules/camera-raw-processor.js';
 import { HeicProcessor } from './modules/heic-processor.js';
 import { ContainerDetailsReader } from './modules/container-details.js';
 import { setSystemDecodeChannel } from './modules/system-decode.js';
@@ -286,6 +287,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const tgaProcessor = new TgaProcessor(settingsManager, vscode);
 	const webImageProcessor = new WebImageProcessor(settingsManager, vscode);
 	const heicProcessor = new HeicProcessor(settingsManager, vscode);
+	const cameraRawProcessor = new CameraRawProcessor(settingsManager, vscode);
 	const containerDetails = new ContainerDetailsReader(() => updateMetadataData());
 	setSystemDecodeChannel(settingsManager.settings.systemImageDecoder ? originalVscode : null);
 	setHostRangeChannel(settingsManager.settings.remoteRangeHost ? originalVscode : null);
@@ -305,7 +307,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let scientificProcessors: any[] = [];
 	const layeredPreviewProcessor = new LayeredPreviewProcessor(settingsManager, vscode);
 	// All format processors, for bulk per-switch state resets and load cancellation.
-	const allProcessors: any[] = [pngProcessor, tgaProcessor, webImageProcessor, heicProcessor, layeredPreviewProcessor];
+	const allProcessors: any[] = [pngProcessor, tgaProcessor, webImageProcessor, heicProcessor, cameraRawProcessor, layeredPreviewProcessor];
 	// Off-thread decoder. It is started by loadImageByType only for formats that
 	// need it; eagerly compiling the full WASM module made native JPEG/PNG/WebP
 	// loads compete with a decoder they never use.
@@ -323,6 +325,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const fastRawWorkerClient = new FastRawWorkerClient(decodeWorkerClient);
 	tgaProcessor.decodeWorker = fastRawWorkerClient;
 	webImageProcessor.decodeWorker = decodeWorkerClient;
+	cameraRawProcessor.planWorker = decodeWorkerClient;
 	/** The display range kept from plane to plane, whichever processor shows them. */
 	const heldRange = new HeldRange(() => settingsManager.settings.keepPlaneRange === true);
 	const processorFamilyLoads = new Map<string, Promise<void>>();
@@ -470,6 +473,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	installPanelKeys(message => vscode.postMessage(message));
 	const metadataPanel = new MetadataPanel(settingsManager, vscode);
 	const debayerPanel = new DebayerPanel(settings => { void handleDebayerSettingsChanged(settings); });
+	cameraRawProcessor.onDebayerSettings = settings => {
+		settingsManager.settings.debayer = settings;
+		debayerPanel.setSettings({ matrix: undefined, exposure: undefined, ...(settings ?? DEFAULT_DEBAYER) });
+	};
 	// Do not initialize the multi-megabyte WASM module merely because the
 	// optional debayer UI exists. The decoder worker owns normal image startup;
 	// debayer's synchronous path already has a JS fallback and initializes WASM
@@ -2098,7 +2105,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * fourth such format means adding it to this list and nothing else here.
 	 */
 	// Icons hold several pictures; other browser images have nothing to choose.
-	let planeNavProcessors: any[] = [webImageProcessor, pngProcessor];
+	let planeNavProcessors: any[] = [webImageProcessor, pngProcessor, cameraRawProcessor];
 	/** Whichever of the above produced the image on screen, if any. */
 	let planeNavProcessor: any = null;
 	const isPlaneNavProcessor = (p: unknown) => planeNavProcessors.includes(p);
@@ -3132,6 +3139,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			tgaProcessor._pendingRenderData ||
 			webImageProcessor._pendingRenderData ||
 			heicProcessor._pendingRenderData ||
+			cameraRawProcessor._pendingRenderData ||
 			scientificProcessors.some(processor => !!processor._pendingRenderData);
 		// The decoded canvas holds one channel in grey. Draw the composite before
 		// it replaces the outgoing frame; a render left to the next animation
@@ -3296,7 +3304,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		get npy() { return npyProcessor; }, get pfm() { return pfmProcessor; },
 		get netpbm() { return ppmProcessor; }, get png() { return showsNativeScene() ? nativeSceneProcessor : pngProcessor; },
 		get hdr() { return hdrProcessor; }, get tga() { return tgaProcessor; },
-		get 'web-image'() { return webImageProcessor; }, get heic() { return heicProcessor; }, get layered() { return layeredPreviewProcessor; },
+		get 'web-image'() { return webImageProcessor; }, get heic() { return heicProcessor; }, get 'camera-raw'() { return cameraRawProcessor; }, get layered() { return layeredPreviewProcessor; },
 	};
 	function activeProcessor(kind = resolveFormat(settingsManager.settings.resourceUri || '', settingsManager.settings.formatHint)?.kind): ActiveImageProcessor | undefined {
 		return processorSources[kind as keyof typeof processorSources]
@@ -4657,6 +4665,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						deferredImageData = webImageProcessor.performDeferredRender();
 					} else if (heicProcessor._pendingRenderData) {
 						deferredImageData = heicProcessor.performDeferredRender();
+					} else if (cameraRawProcessor._pendingRenderData) {
+						deferredImageData = cameraRawProcessor.performDeferredRender({ targetCanvas: canvas, placeholderImageData: primaryImageData });
+						deferredCanvasAlreadyRendered = cameraRawProcessor._lastRenderUsedWebGL;
 					}
 
 					if (renderGeneration !== navigation.generation) { break; }
@@ -4746,6 +4757,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						(tgaProcessor && tgaProcessor._pendingRenderData) ||
 						(webImageProcessor && webImageProcessor._pendingRenderData) ||
 						heicProcessor._pendingRenderData ||
+						cameraRawProcessor._pendingRenderData ||
 						scientificProcessors.some(processor => !!processor._pendingRenderData);
 
 					if (hasLoadedImage && !hasPendingRender && currentLoadFormat === 'NetCDF' && netcdfProcessor.mapOutdated) {
@@ -5135,7 +5147,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		await updateImageWithNewSettings();
 		// Auto WB resolves gains during the render; show the user what it picked.
 		if (settings.autoWb) {
-			const resolved = getLastDebayerGains();
+			const resolved = cameraRawProcessor.autoGains ?? getLastDebayerGains();
 			if (resolved) { debayerPanel.reportGains(resolved); }
 		}
 	}
@@ -5306,9 +5318,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(r.sourceChannels ?? channels), 'Bit Depth': String(r.precision ?? (r.bitDepth || 8)), ...(r.coding ? { 'Coding': r.coding } : {}), ...pngProcessor.metadataFields() };
 			data = r.data;
 			tags = pngProcessor._lastAllTags || [];
-		} else if (tgaProcessor._lastRaw || webImageProcessor._lastRaw || heicProcessor._lastRaw) {
-			// Targa, BMP, WebP, AVIF, ICO and HEIC.
-			const r = tgaProcessor._lastRaw || webImageProcessor._lastRaw || heicProcessor._lastRaw;
+		} else if (tgaProcessor._lastRaw || webImageProcessor._lastRaw || heicProcessor._lastRaw || cameraRawProcessor._lastRaw) {
+			// Targa, BMP, WebP, AVIF, ICO, HEIC and camera raw.
+			const r = tgaProcessor._lastRaw || webImageProcessor._lastRaw || heicProcessor._lastRaw || cameraRawProcessor._lastRaw;
 			const details = containerDetails.get(imageSource(), String(currentFormatInfo?.formatType));
 			formatLabel = String(currentFormatInfo?.formatLabel || 'Image');
 			width = r.width; height = r.height; channels = r.channels;
@@ -5316,7 +5328,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				'Dimensions': `${width} x ${height}`,
 				'Channels': String(currentFormatInfo?.samplesPerPixel ?? channels),
 				'Bit Depth': String(currentFormatInfo?.bitsPerSample ?? r.bitDepth),
-				...(tgaProcessor._lastRaw ? tgaProcessor.metadataFields() : webImageProcessor._lastRaw ? webImageProcessor.metadataFields() : {}),
+				...(tgaProcessor._lastRaw ? tgaProcessor.metadataFields() : webImageProcessor._lastRaw ? webImageProcessor.metadataFields() : cameraRawProcessor._lastRaw ? cameraRawProcessor.metadataFields() : {}),
 				...details?.fields,
 				// The details describe the first frame of an animation.
 				...(webImageProcessor.metadata.animation ? { 'Animation': webImageProcessor.metadata.animation } : {}),
@@ -5550,6 +5562,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (tgaProcessor) tgaProcessor._lastRaw = null;
 		if (webImageProcessor) webImageProcessor._lastRaw = null;
 		heicProcessor._lastRaw = null;
+		cameraRawProcessor.resetForNewFile();
 		layeredPreviewProcessor.reset();
 		updateLayeredPreviewOverlay();
 		for (const processor of scientificProcessors) { processor._lastRaw = null; }
@@ -8433,7 +8446,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// overlay is driven by a host message (a DICOM manifest) they could stay
 		// gone entirely. Only a format that can never navigate clears it, and it
 		// is cleared as soon as the format is known rather than on every load.
-		const NAVIGABLE_KINDS = ['npy', 'fits', 'tiff', 'jp2', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'exr', 'zarr'];
+		const NAVIGABLE_KINDS = ['npy', 'fits', 'tiff', 'jp2', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'exr', 'zarr', 'camera-raw'];
 		if (!planeChange && (!format || !NAVIGABLE_KINDS.includes(format.kind))) {
 			hideNavOverlay();
 		}
@@ -8493,6 +8506,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			handleImageLoad(webImageProcessor, 'Web Image', uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'heic') {
 			handleImageLoad(heicProcessor, 'HEIC', uri, gen);
+		} else if (format?.kind === 'camera-raw') {
+			handleImageLoad(cameraRawProcessor, 'Camera raw', uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'jxl') {
 			handleScientificArray(jxlProcessor, uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'jxr') {

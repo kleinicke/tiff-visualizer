@@ -640,6 +640,38 @@ pub fn demosaic(
     .map_err(js_error)
 }
 
+/// RGBA of some rows of a camera's mosaic; see `develop_rows`.
+#[wasm_bindgen]
+pub fn develop_mosaic_rows(
+    mosaic: &[u16],
+    width: usize,
+    skip: usize,
+    rows: usize,
+    pattern: &str,
+    algorithm: &str,
+    offset_x: u32,
+    offset_y: u32,
+    black: f32,
+    white: f32,
+    gain_r: f32,
+    gain_g: f32,
+    gain_b: f32,
+    matrix: &[f32],
+    table: &[u8],
+) -> Result<Vec<u8>, JsValue> {
+    let how = core::Development {
+        algorithm,
+        pattern,
+        offset: (offset_x, offset_y),
+        black,
+        white,
+        gains: [gain_r, gain_g, gain_b],
+        matrix,
+        table,
+    };
+    core::develop_rows(mosaic, width, skip, rows, &how).map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn jpeg_damage_note(data: &[u8]) -> String {
     core::jpeg_damage_note(data)

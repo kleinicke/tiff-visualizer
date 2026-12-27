@@ -78,6 +78,7 @@ await Promise.all([
   build({ ...browserBuild, entryPoints: ['media/decode-worker.ts'], outfile: `${mediaDirectory}/decodeWorker.bundle.js`, format: 'esm' }),
 	build({ ...browserBuild, entryPoints: ['media/png-decode-worker.ts'], outfile: `${mediaDirectory}/pngDecodeWorker.bundle.js`, format: 'esm' }),
 	build({ ...browserBuild, entryPoints: ['media/layered-decode-worker.ts'], outfile: `${mediaDirectory}/layeredDecodeWorker.bundle.js`, format: 'esm' }),
+	build({ ...browserBuild, entryPoints: ['media/camera-raw-worker.ts'], outfile: `${mediaDirectory}/cameraRawWorker.bundle.js`, format: 'esm' }),
 	build({ ...browserBuild, entryPoints: ['media/layered-preview-fallback.ts'], outfile: `${mediaDirectory}/layeredPreviewFallback.bundle.js`, format: 'esm' }),
 	build({ ...browserBuild, entryPoints: ['media/layer-document-writer-entry.ts'], outfile: `${mediaDirectory}/layerDocumentWriter.bundle.js`, format: 'esm' }),
 	build({ ...browserBuild, entryPoints: ['media/imagej-roi-entry.ts'], outfile: `${mediaDirectory}/imagejRoi.bundle.js`, format: 'esm' }),

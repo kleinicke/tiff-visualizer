@@ -5,6 +5,8 @@
  * the embedded viewers have none.
  */
 
+import { extensionOf } from './format-registry.js';
+
 type HostChannel = { postMessage: (message: unknown) => unknown };
 
 /** The host's own limit is shorter; this one covers a host that went away. */
@@ -21,8 +23,8 @@ export function systemDecodeAvailable(): boolean {
     return channel !== null;
 }
 
-/** The file as PNG bytes. Rejects with the host's reason. */
-export function requestSystemDecode(bytes: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
+/** The file as PNG bytes; the ending of `name` tells the tool what it holds. Rejects with the host's reason. */
+export function requestSystemDecode(bytes: Uint8Array, signal?: AbortSignal, name = ''): Promise<Uint8Array> {
     const host = channel;
     if (!host) return Promise.reject(new Error('no system decoder is available'));
     const id = `system-decode-${nextId++}`;
@@ -41,6 +43,6 @@ export function requestSystemDecode(bytes: Uint8Array, signal?: AbortSignal): Pr
         const timer = setTimeout(() => finish(() => reject(new Error('the system decoder did not answer'))), ANSWER_TIMEOUT_MS);
         window.addEventListener('message', onMessage);
         signal?.addEventListener('abort', onAbort, { once: true });
-        host.postMessage({ type: 'systemDecodeRequest', id, bytes });
+        host.postMessage({ type: 'systemDecodeRequest', id, bytes, extension: extensionOf(name) });
     });
 }

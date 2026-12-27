@@ -1,7 +1,8 @@
 /**
  * Decodes a photo with a tool that belongs to the operating system, for
  * formats the viewer cannot decode itself (HEIC, whose HEVC data is
- * patent-licensed). Today that is `sips`, which every Mac has. The extension
+ * patent-licensed), and for camera raw photos as the computer would develop
+ * them. Today that is `sips`, which every Mac has. The extension
  * host may run on another machine than the window; what counts is the host.
  */
 
@@ -29,12 +30,12 @@ function nodeModules() {
 }
 
 /** `bytes` converted to PNG, which keeps the colour profile. */
-export async function decodeWithSystem(bytes: Uint8Array): Promise<Uint8Array> {
+export async function decodeWithSystem(bytes: Uint8Array, extension = ''): Promise<Uint8Array> {
 	if (!hasSystemImageDecoder()) { throw new Error('this system has no image converter the viewer can use'); }
 	const { fs, os, path, execFile } = nodeModules();
 	const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'image-visualizer-'));
 	try {
-		const input = path.join(folder, 'input.heic');
+		const input = path.join(folder, `input.${/^[a-z0-9]{2,4}$/.test(extension) ? extension : 'heic'}`);
 		const output = path.join(folder, 'output.png');
 		await fs.promises.writeFile(input, bytes);
 		await new Promise<void>((resolve, reject) => {

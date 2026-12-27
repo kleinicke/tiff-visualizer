@@ -180,6 +180,17 @@ const layeredDecodeWorkerBuildOptions = {
   minify: !isWatch,
 };
 
+const cameraRawWorkerBuildOptions = {
+  entryPoints: ['media/camera-raw-worker.ts'],
+  bundle: true,
+  outfile: 'media/cameraRawWorker.bundle.js',
+  platform: 'browser',
+  target: 'es2020',
+  sourcemap: true,
+  format: 'esm',
+  minify: !isWatch,
+};
+
 const layeredPreviewFallbackBuildOptions = {
   entryPoints: ['media/layered-preview-fallback.ts'],
   bundle: true,
@@ -452,6 +463,9 @@ async function buildAll() {
 
     await build(layeredDecodeWorkerBuildOptions);
     console.log('Layered decode worker built successfully');
+
+    await build(cameraRawWorkerBuildOptions);
+    console.log('Camera raw worker built successfully');
 
     await build(layeredPreviewFallbackBuildOptions);
     console.log('Layered preview fallback built successfully');

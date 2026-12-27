@@ -25,11 +25,11 @@ export interface DisplaySettings {
 }
 
 // Image format types for per-format settings
-export type ImageFormatType = 'png' | 'jpg' | 'ppm' | 'tiff-float' | 'tiff-float-gray' | 'tiff-int' | 'tiff-int-saved-range' | 'tiff-int-signed' | 'tiff-int-wide' | 'tiff-uint16' | 'exr-float' | 'exr-color' | 'pfm' | 'pfm-gray' | 'hdr' | 'npy-float' | 'npy-uint' | 'sgi' | 'tga' | 'webp' | 'avif' | 'heic' | 'bmp' | 'ico' | 'jxl' | 'jxl-float' | 'jxr' | 'jxr-color' | 'jxr-hdr' | 'jp2' | 'jp2-color' | 'fits' | 'dicom' | 'dicom-color' | 'netcdf' | 'czi' | 'czi-color' | 'nd2' | 'nd2-color' | 'lif' | 'lif-color' | 'sdt' | 'zarr' | 'ora' | 'kra' | 'psd' | 'psd-float' | 'psb' | 'psb-float' | 'xcf' | 'affinity';
+export type ImageFormatType = 'png' | 'jpg' | 'ppm' | 'tiff-float' | 'tiff-float-gray' | 'tiff-int' | 'tiff-int-saved-range' | 'tiff-int-signed' | 'tiff-int-wide' | 'tiff-uint16' | 'exr-float' | 'exr-color' | 'pfm' | 'pfm-gray' | 'hdr' | 'npy-float' | 'npy-uint' | 'sgi' | 'tga' | 'webp' | 'avif' | 'heic' | 'camera-raw' | 'bmp' | 'ico' | 'jxl' | 'jxl-float' | 'jxr' | 'jxr-color' | 'jxr-hdr' | 'jp2' | 'jp2-color' | 'fits' | 'dicom' | 'dicom-color' | 'netcdf' | 'czi' | 'czi-color' | 'nd2' | 'nd2-color' | 'lif' | 'lif-color' | 'sdt' | 'zarr' | 'ora' | 'kra' | 'psd' | 'psd-float' | 'psb' | 'psb-float' | 'xcf' | 'affinity';
 
 /** Authored images retain their display range; scientific arrays use their data range. */
 const GAMMA_FORMATS: ReadonlySet<string> = new Set([
-  'tiff-int', 'ppm', 'png', 'jpg', 'sgi', 'tga', 'webp', 'avif', 'heic', 'bmp', 'ico', 'jxl',
+  'tiff-int', 'ppm', 'png', 'jpg', 'sgi', 'tga', 'webp', 'avif', 'heic', 'camera-raw', 'bmp', 'ico', 'jxl',
   'ora', 'kra', 'psd', 'psd-float', 'psb', 'psb-float', 'xcf', 'affinity', 'tiff-float', 'pfm', 'hdr', 'exr-color',
   'jxr-color', 'jxr-hdr', 'jp2-color', 'dicom-color', 'czi-color', 'nd2-color', 'lif-color',
 ]);

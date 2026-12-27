@@ -1214,7 +1214,7 @@ export function registerImagePreviewCommands(
 				// If Range/CORS/latency made the cheap probe inconclusive, the bytes
 				// are available now anyway. Re-identify before choosing a stored name
 				// and decoder so an extensionless file still opens correctly.
-				detected ||= sniffImageFormat(bytes.subarray(0, IMAGE_HEADER_PROBE_BYTES));
+				detected ||= sniffImageFormat(bytes.subarray(0, IMAGE_HEADER_PROBE_BYTES), name);
 				progress.report({ message: `${(bytes.byteLength / (1024 * 1024)).toFixed(1)} MB` });
 
 				// Downloads live under the extension's storage, not the user's

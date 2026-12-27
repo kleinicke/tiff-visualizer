@@ -100,6 +100,8 @@ declare module '*/wasm/tiff-wasm.js' {
     export const PngFrames: any;
     export const decode_png_index: any;
     export const decode_ppm_fast: any;
+    export const camera_raw_plan_ranged: any;
+    export const develop_mosaic_rows: any;
     export const decode_ppm_display_fast: any;
     export const RgbaLayerCompositor: any;
     export const ExactRgbaComposite: any;
@@ -158,6 +160,15 @@ declare module '*/wasm/tiff-wasm.js' {
 	export const compute_image_stats_f32: any;
 	export const compute_image_stats_u8: any;
 	export const compute_image_stats_u16: any;
+}
+
+// The camera raw decoder, built by `npm run build:wasm:raw`; used by camera-raw-worker.ts.
+declare module '*/wasm/raw-wasm.js' {
+	export function initSync(options: { module: WebAssembly.Module }): unknown;
+	export function decode_camera_raw(file: Uint8Array): {
+		readonly width: number; readonly height: number; readonly channels: number; readonly metadata: string; readonly is_float: boolean;
+		take_u16(): Uint16Array; take_f32(): Float32Array; free(): void;
+	};
 }
 
 // The JPEG XL decoder is a SEPARATE wasm-pack module (media/wasm/jxl-wasm.js),

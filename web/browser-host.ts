@@ -863,7 +863,7 @@ async function openFiles(selected: File[], sourceUrl?: string): Promise<void> {
   const detected = await Promise.all(nextFiles.map(async file => {
     try {
       const prefix = new Uint8Array(await file.slice(0, IMAGE_HEADER_PROBE_BYTES).arrayBuffer());
-      const format = sniffImageFormat(prefix);
+      const format = sniffImageFormat(prefix, file.name);
       const name = sourceUrl && format ? filenameForDetectedFormat(file.name, format) : file.name;
       return { hint: format?.hint, name, header: HEADER_FIRST.test(name) ? prefix : undefined };
     } catch { return undefined; }
@@ -922,7 +922,7 @@ async function openSelectedFile(): Promise<void> {
     throw new Error('Incomplete file header.');
   }
   // A file no decoder knows was opened on request: ask for its layout.
-  const formatHint = sniffImageFormat(new Uint8Array(bytes))?.hint ?? (resolveFormat(name) ? undefined : 'raw');
+  const formatHint = sniffImageFormat(new Uint8Array(bytes), name)?.hint ?? (resolveFormat(name) ? undefined : 'raw');
   const sourceETag = header.headers.get('ETag') ?? undefined;
   if (formatHint === 'tiff') {
     void sharedTiffModule();

@@ -820,14 +820,18 @@ export class WebGL2FloatRenderer {
 			gl.uniform1i(gl.getUniformLocation(this.premultiplyProgram as WebGLProgram, 'u_frame'), 0);
 		}
 		gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-		const canvas = gl.canvas as HTMLCanvasElement;
-		const previous = renderersByCanvas.get(canvas);
-		if (previous && previous !== this) { previous._releaseFrame(); }
-		renderersByCanvas.set(canvas, this);
+		this._noteDrawn(gl.canvas as HTMLCanvasElement);
 		PerfTrace.detail('webgl-draw-submit', performance.now() - drawStart);
 		const flushStart = performance.now();
 		gl.flush();
 		PerfTrace.detail('webgl-flush', performance.now() - flushStart);
+	}
+
+	/** This renderer drew `canvas` last: readbacks and lost contexts are its concern now. */
+	_noteDrawn(canvas: HTMLCanvasElement): void {
+		const previous = renderersByCanvas.get(canvas);
+		if (previous && previous !== this) { previous._releaseFrame(); }
+		renderersByCanvas.set(canvas, this);
 	}
 
 	_ensureFrame(): TranslucentFrame {

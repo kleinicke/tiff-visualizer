@@ -80,7 +80,7 @@ export type ViewerToHostMessage = MessageMap<{
   automationResult: { id: string; result?: unknown; error?: string };
   'get-initial-data': Empty; ready: Empty;
   /** Decode this file with a tool of the host's operating system; sent only when it offers one. */
-  systemDecodeRequest: { id: string; bytes: Uint8Array };
+  systemDecodeRequest: { id: string; bytes: Uint8Array; extension?: string };
   /** Read a range of an open remote image that the page itself may not; sent only when the host offers it. */
   remoteRangeRequest: { id: string; url: string; offset: number; length: number };
   remoteRangeCancel: { id: string };

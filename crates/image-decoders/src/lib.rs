@@ -31,7 +31,7 @@ impl std::error::Error for DecodeError {}
 #[cfg(any(feature = "demosaic", feature = "tiff"))]
 mod demosaic;
 #[cfg(any(feature = "demosaic", feature = "tiff"))]
-pub use demosaic::{demosaic, pattern_from_name, DemosaicResult};
+pub use demosaic::{demosaic, develop_rows, pattern_from_name, DemosaicResult, Development};
 
 mod formats;
 mod pipeline;

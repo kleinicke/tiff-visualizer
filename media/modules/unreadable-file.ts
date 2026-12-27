@@ -5,9 +5,6 @@ import { extensionOf } from './format-registry.js';
 const OTHER_CONTENT: ReadonlyArray<readonly [name: string, offset: number, signature: string]> = [
 	['a GIF', 0, 'GIF8'],
 	['a PDF', 0, '%PDF-'],
-	['a Canon CR2 raw photo', 8, 'CR\x02'],
-	['a Canon CR3 raw photo', 4, 'ftypcrx '],
-	['a Fujifilm raw photo', 0, 'FUJIFILMCCD-RAW'],
 	['a MATLAB file', 0, 'MATLAB 5.0 MAT-file'],
 	['a Parquet table', 0, 'PAR1'],
 	['a 7z archive', 0, '7z\xbc\xaf\x27\x1c'],

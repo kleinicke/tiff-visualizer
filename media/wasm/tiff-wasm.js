@@ -6499,6 +6499,50 @@ export function build_histogram_fast(plane, step) {
 }
 
 /**
+ * @param {Uint8Array | number[]} blob
+ * @param {Float64Array | number[]} offsets
+ * @param {Uint32Array | number[]} lengths
+ * @param {number} file_size
+ * @returns {string}
+ */
+export function camera_raw_plan_ranged(blob, offsets, lengths, file_size) {
+    let deferred6_0;
+    let deferred6_1;
+    try {
+        const val4 = +file_size;
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.camera_raw_plan_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val4);
+        var ptr5 = ret[0];
+        var len5 = ret[1];
+        if (ret[3]) {
+            ptr5 = 0; len5 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred6_0 = ptr5;
+        deferred6_1 = len5;
+        return getStringFromWasm0(ptr5, len5);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
+    }
+}
+
+/**
  * Min/max/mean/std/valid & non-finite counts over a float32 raster, ported
  * from `ImageStatsCalculator.calculateFloatStats` (`extended = false`) and
  * `.calculateExtendedStats` (`extended = true`) in
@@ -8639,6 +8683,67 @@ export function demosaic(data, width, height, pattern, algorithm, offset_x, offs
         throw takeFromExternrefTable0(ret[1]);
     }
     return DemosaicResult.__wrap(ret[0]);
+}
+
+/**
+ * RGBA of some rows of a camera's mosaic; see `develop_rows`.
+ * @param {Uint16Array | number[]} mosaic
+ * @param {number} width
+ * @param {number} skip
+ * @param {number} rows
+ * @param {string} pattern
+ * @param {string} algorithm
+ * @param {number} offset_x
+ * @param {number} offset_y
+ * @param {number} black
+ * @param {number} white
+ * @param {number} gain_r
+ * @param {number} gain_g
+ * @param {number} gain_b
+ * @param {Float32Array | number[]} matrix
+ * @param {Uint8Array | number[]} table
+ * @returns {Uint8Array}
+ */
+export function develop_mosaic_rows(mosaic, width, skip, rows, pattern, algorithm, offset_x, offset_y, black, white, gain_r, gain_g, gain_b, matrix, table) {
+    const val6 = +width;
+    const val7 = +skip;
+    const val8 = +rows;
+    const val9 = +offset_x;
+    const val10 = +offset_y;
+    const val11 = +black;
+    const val12 = +white;
+    const val13 = +gain_r;
+    const val14 = +gain_g;
+    const val15 = +gain_b;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
+    try {
+        ptr0 = passArray16ToWasm0(mosaic, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(pattern, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passStringToWasm0(algorithm, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArrayF32ToWasm0(matrix, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+        ptr4 = passArray8ToWasm0(table, wasm.__wbindgen_malloc);
+        len4 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 2, 2); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.develop_mosaic_rows(ptr0, len0, val6, val7, val8, ptr1, len1, ptr2, len2, val9, val10, val11, val12, val13, val14, val15, ptr3, len3, ptr4, len4);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v16 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v16;
 }
 
 /**

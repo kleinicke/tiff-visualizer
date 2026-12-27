@@ -18,6 +18,10 @@ export interface DebayerSettings {
     /** Sensor black level in raw units; 0 with whiteLevel 0 disables levelling. */
     blackLevel: number;
     whiteLevel: number;
+    /** For a camera raw photo: camera colours to linear sRGB, three rows of three. Its presence selects photo-develop.ts. */
+    matrix?: number[];
+    /** For a camera raw photo: brightness factor applied with the matrix. */
+    exposure?: number;
 }
 
 /** User defaults for the Channels panel (`tiffVisualizer.channels.*`). */

@@ -5,6 +5,10 @@
  * deliberately return null and retain extension/native-browser routing.
  */
 
+import { extensionOf, FORMATS } from '../../media/modules/format-registry';
+
+const CAMERA_RAW = FORMATS.find(entry => entry.kind === 'camera-raw')!.extensions;
+
 export interface DetectedImageFormat {
 	/** A format-registry hint (normally its canonical extension). */
 	hint: string;
@@ -86,12 +90,32 @@ function sniffZip(bytes: Uint8Array): DetectedImageFormat | null {
 	return null;
 }
 
-export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null {
+/** The camera raw formats with a signature of their own; the others look like any TIFF. */
+function sniffCameraRaw(bytes: Uint8Array): string | null {
+	if (ascii(bytes, 0, 4) === 'II*\0' && ascii(bytes, 8, 2) === 'CR') { return 'cr2'; }
+	if (ascii(bytes, 4, 8) === 'ftypcrx ') { return 'cr3'; }
+	if (ascii(bytes, 0, 15) === 'FUJIFILMCCD-RAW') { return 'raf'; }
+	if (/^(?:IIR[OS]|MMOR)$/.test(ascii(bytes, 0, 4))) { return 'orf'; }
+	if (ascii(bytes, 0, 4) === 'IIU\0') { return 'rw2'; }
+	if (ascii(bytes, 0, 4) === '\0MRM') { return 'mrw'; }
+	return null;
+}
+
+/** `name`, the file's or a URL's, tells most camera raw photos from the TIFF files they are built like. */
+export function sniffImageFormat(bytes: Uint8Array, name = ''): DetectedImageFormat | null {
+	const detected = sniffContent(bytes);
+	const extension = extensionOf(name);
+	return detected?.hint === 'tiff' && CAMERA_RAW.includes(extension) ? { hint: extension, extension, label: 'Camera raw' } : detected;
+}
+
+function sniffContent(bytes: Uint8Array): DetectedImageFormat | null {
 	// DICOM's 128-byte preamble is application-defined, and PS3.10 7.1 names a
 	// TIFF header there as a use: such "dual personality" files start with
 	// `II*\0`/`MM\0*`. The `DICM` marker after the preamble is the stronger
 	// signature, so it is checked before any magic at offset 0.
 	if (ascii(bytes, 128, 4) === 'DICM') { return detected('dicom', 'dcm', 'DICOM'); }
+	const camera = sniffCameraRaw(bytes);
+	if (camera) { return detected(camera, camera, 'Camera raw'); }
 	if (has(bytes, 0, [0x49, 0x49, 0x2a, 0x00]) || has(bytes, 0, [0x4d, 0x4d, 0x00, 0x2a])
 		|| has(bytes, 0, [0x49, 0x49, 0x2b, 0x00]) || has(bytes, 0, [0x4d, 0x4d, 0x00, 0x2b])) {
 		return detected('tiff', 'tif', 'TIFF');
@@ -236,7 +260,7 @@ export async function probeRemoteImage(url: string, signal?: AbortSignal, option
 		// Read one extra byte to detect oversized bodies. A hidden or inconsistent
 		// Content-Range is usable for sniffing only, never for decoding.
 		const bytes = await readResponsePrefix(response, length + 1);
-		const format = sniffImageFormat(bytes.subarray(0, IMAGE_HEADER_PROBE_BYTES));
+		const format = sniffImageFormat(bytes.subarray(0, IMAGE_HEADER_PROBE_BYTES), url);
 		const match = /^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') || '');
 		const size = Number(match?.[2]);
 		if (match && Number.isSafeInteger(size) && size > 0 && bytes.length === Math.min(size, length)
@@ -245,10 +269,11 @@ export async function probeRemoteImage(url: string, signal?: AbortSignal, option
 		}
 		return { format, supportsRanges: true };
 	}
-	return { format: sniffImageFormat(await readResponsePrefix(response)), supportsRanges: response.status === 206 };
+	return { format: sniffImageFormat(await readResponsePrefix(response), url), supportsRanges: response.status === 206 };
 }
 
 const FORMAT_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
+	...Object.fromEntries(CAMERA_RAW.map(extension => [extension, CAMERA_RAW])),
 	tiff: ['tif', 'tiff', 'tf2', 'tf8', 'btf', 'geotiff', 'svs', 'qptiff', 'scn', 'stk', 'lsm'], png: ['png', 'apng'], jpg: ['jpg', 'jpeg', 'jpe', 'jfif', 'jif', 'jps', 'mpo', 'thm', 'jls'],
 	exr: ['exr'], npy: ['npy'], npz: ['npz'], hdr: ['hdr', 'rgbe', 'xyze'], pfm: ['pfm', 'phm', 'pf4'],
 	ppm: ['ppm', 'pnm'], pgm: ['pgm', 'pnm'], pbm: ['pbm', 'pnm'], pam: ['pam', 'pnm'], bmp: ['bmp', 'dib'], ico: ['ico', 'cur'],

@@ -225,7 +225,7 @@ export class ImagePreview extends MediaPreview {
 			}
 			if (message?.type === 'systemDecodeRequest') {
 				const id = String(message.id);
-				void decodeWithSystem(new Uint8Array(message.bytes)).then(
+				void decodeWithSystem(new Uint8Array(message.bytes), String(message.extension ?? '')).then(
 					bytes => this.postViewerMessage({ type: 'systemDecodeResult', id, bytes }),
 					error => this.postViewerMessage({ type: 'systemDecodeResult', id, error: error instanceof Error ? error.message : String(error) }));
 				return;
@@ -1513,12 +1513,15 @@ export class ImagePreview extends MediaPreview {
 				'fastRawWorker.bundle.js': fastRawWorkerUri.toString(),
 				'layeredDecodeWorker.bundle.js': layeredDecodeWorkerUri.toString(),
 				'pngDecodeWorker.bundle.js': pngDecodeWorkerUri.toString(),
+				'cameraRawWorker.bundle.js': this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'cameraRawWorker.bundle.js')).toString(),
 				'xeniumCellsWorker.bundle.js': cellsWorkerUri.toString(),
 				'xeniumTileWorker.bundle.js': tileWorkerUri.toString(),
 			},
 			transcriptsWasm: transcriptsWasmUri.toString(),
 			jxlWasm: jxlWasmUri.toString(),
 			codecWasm: codecWasmUri.toString(),
+			// Fetched when the sensor values of a camera raw photo are asked for.
+			rawWasm: this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'wasm', 'raw-wasm.wasm')).toString(),
 			geotiff: geotiffUri.toString(),
 			pako: pakoUri.toString(),
 			layeredPreviewFallback: layeredPreviewFallbackUri.toString(),
