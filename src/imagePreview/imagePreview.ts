@@ -19,7 +19,7 @@ import { ColorPickerModeStatusBarEntry } from './colorPickerModeStatusBarEntry';
 import { MessageRouter } from './messageHandlers';
 import type { IImagePreviewManager, LayerExportFormat, LayerExportOption, LayerExportResult } from './types';
 import type { ImageFormatType, ImageSettings } from './appStateManager';
-import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfPage, withPlaneSources, type DatasetManifest, type DatasetPlane } from '../../shared/dataset';
+import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfFrame, positionOfPage, withPlaneSources, type DatasetManifest, type DatasetPlane } from '../../shared/dataset';
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
 import { isNpyStack } from '../../media/modules/npy-header';
 import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, readsInRanges } from '../../media/modules/ranged-datasets';
@@ -733,18 +733,20 @@ export class ImagePreview extends MediaPreview {
 	}
 
 	/** Promote a directly opened multi-frame DICOM object to the shared dataset UI. */
-	public registerDicomFrames(frameCount: number, frameLabelsValue?: unknown): void {
+	public registerDicomFrames(frameCount: number, frameLabels?: unknown, frameLayout?: unknown): void {
 		if (this._datasetManifest) { return; }
 		const resource = this.getCurrentImage();
-		const series = dicomFrameSeries(resource.toString(), frameCount, frameLabelsValue);
+		const series = dicomFrameSeries(resource.toString(), frameCount, frameLabels, frameLayout);
 		if (!series) { return; }
+		// The file opened on its first stored frame, which may be any slice.
+		const { seriesIndex, coordinates } = positionOfFrame(series, 0);
 		this.setDatasetManifest({
 			id: `dicom-frames-${resource.toString()}`,
 			kind: 'dicom',
 			label: Utils.basename(resource),
 			series,
-			initialSeriesIndex: 0,
-			initialCoordinates: { frame: 0 },
+			initialSeriesIndex: seriesIndex,
+			initialCoordinates: coordinates,
 		});
 	}
 

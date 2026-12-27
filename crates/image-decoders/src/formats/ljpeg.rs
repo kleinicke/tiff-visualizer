@@ -80,6 +80,39 @@ pub(crate) fn sequential_precision(data: &[u8]) -> Option<u8> {
         .flatten()
 }
 
+/// Whether a JPEG inside a container holds samples of other than 8 bits, in a
+/// process only the codec module decodes.
+pub(crate) fn needs_codec_module(data: &[u8]) -> bool {
+    match frame_marker(data) {
+        Some(0xc3) => segments(data)
+            .find(|(marker, _)| *marker == 0xc3)
+            .is_some_and(|(_, body)| body.first() != Some(&8)),
+        _ => sequential_precision(data) == Some(12),
+    }
+}
+
+/// Decode such a stream. The container says whether the samples are YCbCr.
+#[cfg(feature = "codec-jpegls")]
+pub(crate) fn decode_deep(data: &[u8], ycbcr: bool) -> Result<CodedImage, DecodeError> {
+    use super::jpeg_extended;
+    if is_lossless(data) {
+        return decode_lossless(data, false);
+    }
+    let mut image = jpeg_extended::decode(data)?;
+    if image.components == 3 && ycbcr {
+        jpeg_extended::ycc_to_rgb(&mut image.samples, image.precision);
+    }
+    Ok(CodedImage {
+        width: image.width,
+        height: image.height,
+        components: u32::from(image.components),
+        precision: u32::from(image.precision),
+        samples: image.samples,
+        max_error: 0,
+        missing_rows: 0,
+    })
+}
+
 /// A 12-bit sequential JPEG, which neither browsers nor zune-jpeg decode.
 #[cfg(feature = "codec-jpegls")]
 fn decode_extended(data: &[u8]) -> Result<DecodedArray, DecodeError> {

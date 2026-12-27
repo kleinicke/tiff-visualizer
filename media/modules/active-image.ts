@@ -5,6 +5,8 @@ import type { LayerInput } from './layer-manager';
 
 /** The decoded image exposed to consumers, independent of its file container. */
 export interface ActiveImage {
+  /** Label numbers that `raster` holds only as palette colours; what measurements read. */
+  labels?: ActiveImage['raster'];
   raster: Pick<LayerInput, 'data' | 'width' | 'height' | 'channels' | 'isFloat' | 'typeMax' | 'sourceNumericType'> | null;
   stats?: { min: number; max: number } | null;
   typeMin?: number;
@@ -104,7 +106,7 @@ export interface DecodedSnapshot {
 
 /** Adapt source samples without allocating a second pixel buffer (except to add an implied alpha). */
 export function imageMeasurement(image: ActiveImage | null | undefined, fileName?: string): MeasurementSource | null {
-  const raster = image ? withImpliedAlpha(image) : null;
+  const raster = image?.labels ?? (image ? withImpliedAlpha(image) : null);
   if (!raster?.width || !raster.height) return null;
   return { ...raster, data: raster.data, typeMin: image.typeMin, nodataValue: image.nodataValue,
     storedChannels: raster.channels === 4 ? image.storedChannels : undefined, fileName, page: image.page, pageCount: image.pageCount };

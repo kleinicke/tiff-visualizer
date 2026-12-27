@@ -43,12 +43,52 @@ export function withPlaneSources(manifest: DatasetManifest, sourceOf: (resourceU
 }
 
 /**
- * Series for a multi-frame DICOM object, or null for a single frame. Frames
- * become one series per label when every frame has one and they differ.
+ * What the frames of an enhanced DICOM file are, as its functional groups say:
+ * the group (segment, stack or orientation), slice and repetition of each
+ * stored frame. The decoder reports it only when the stored order is not
+ * already one plain stack.
  */
-export function dicomFrameSeries(resourceUri: string, frameCount: unknown, frameLabels?: unknown): DatasetSeries[] | null {
+export interface DicomFrameLayout {
+  groups: string[];
+  frames: [group: number, slice: number, repeat: number][];
+  /** What tells repeated slices apart, such as time or b-value. */
+  repeat?: string;
+  repeatValues?: string[];
+}
+
+function isFrameLayout(value: any, frames: number): value is DicomFrameLayout {
+  return Array.isArray(value?.groups) && Array.isArray(value.frames) && value.frames.length === frames
+    && value.frames.every((cell: unknown) => Array.isArray(cell) && cell.length === 3 && cell.every(n => Number.isInteger(n) && n >= 0))
+    && value.frames.every((cell: number[]) => cell[0] < value.groups.length);
+}
+
+function frameLayoutSeries(resourceUri: string, layout: DicomFrameLayout): DatasetSeries[] {
+  const groups = layout.groups.map((): DatasetPlane[] => []);
+  layout.frames.forEach(([group, z, t], frameIndex) =>
+    groups[group].push({ coordinates: { z, t }, resourceUri, format: 'dicom', frameIndex }));
+  return groups.flatMap((planes, index): DatasetSeries[] => {
+    if (planes.length === 0) return [];
+    const size = (key: string) => 1 + planes.reduce((most, plane) => Math.max(most, plane.coordinates[key]), 0);
+    const [slices, repeats] = [size('z'), size('t')];
+    const axes: DatasetAxis[] = [];
+    if (slices > 1 || repeats === 1) axes.push({ key: 'z', label: 'Slice', size: slices });
+    if (repeats > 1) {
+      const valueLabels = layout.repeatValues?.length === repeats ? layout.repeatValues : undefined;
+      axes.push({ key: 't', label: layout.repeat || 'Repetition', size: repeats, valueLabels });
+    }
+    return [{ id: `dicom-frame-group-${index}`, label: layout.groups[index] || 'Multi-frame image', axes, planes }];
+  });
+}
+
+/**
+ * Series for a multi-frame DICOM object, or null for a single frame. Without
+ * a layout, frames become one series per label when every frame has one and
+ * they differ.
+ */
+export function dicomFrameSeries(resourceUri: string, frameCount: unknown, frameLabels?: unknown, frameLayout?: unknown): DatasetSeries[] | null {
   const frames = Math.trunc(Number(frameCount || 1));
   if (!(frames > 1)) return null;
+  if (isFrameLayout(frameLayout, frames)) return frameLayoutSeries(resourceUri, frameLayout);
   const labels = Array.isArray(frameLabels) && frameLabels.length === frames
     ? frameLabels.map(value => String(value || '').trim())
     : [];
@@ -94,10 +134,18 @@ export function omeSeries(descriptions: any[], resourceOf: (plane: any) => strin
   })).filter(series => series.planes.length > 0);
 }
 
+/** Where a stored frame sits in `series`; the first plane when it is not listed. */
+export function positionOfFrame(series: DatasetSeries[], frameIndex: number): { seriesIndex: number; coordinates: Record<string, number> } {
+  return positionWhere(series, plane => (plane.frameIndex || 0) === frameIndex);
+}
+
 /** Where the open page sits in `series`; the first plane when it is not listed. */
 export function positionOfPage(series: DatasetSeries[], resourceUri: string | undefined, page: unknown): { seriesIndex: number; coordinates: Record<string, number> } {
   const pageIndex = Number(page || 0);
-  const isOpen = (plane: DatasetPlane) => plane.resourceUri === resourceUri && plane.pageIndex === pageIndex;
+  return positionWhere(series, plane => plane.resourceUri === resourceUri && plane.pageIndex === pageIndex);
+}
+
+function positionWhere(series: DatasetSeries[], isOpen: (plane: DatasetPlane) => boolean): { seriesIndex: number; coordinates: Record<string, number> } {
   const seriesIndex = Math.max(0, series.findIndex(entry => entry.planes.some(isOpen)));
   const plane = series[seriesIndex].planes.find(isOpen) || series[seriesIndex].planes[0];
   return { seriesIndex, coordinates: { ...plane.coordinates } };

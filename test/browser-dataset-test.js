@@ -11,7 +11,7 @@ const bundle = buildSync({
 });
 const loaded = { exports: {} };
 new Function('module', 'exports', 'require', bundle.outputFiles[0].text)(loaded, loaded.exports, require);
-const { createDicomFrameDataset, createOmeDataset, findDatasetPlane } = loaded.exports;
+const { createDicomFrameDataset, createOmeDataset, findDatasetPlane, positionOfFrame } = loaded.exports;
 
 const urlBundle = buildSync({
   entryPoints: ['src/util/remoteImageUrl.ts'],
@@ -87,6 +87,22 @@ assert.deepEqual(groupedDicom.series.map(series => series.label), ['Series 4', '
 assert.deepEqual(groupedDicom.series.map(series => series.planes.length), [2, 3]);
 assert.deepEqual(groupedDicom.series[1].planes.map(plane => plane.frameIndex), [2, 3, 4]);
 assert.equal(findDatasetPlane(groupedDicom, 1, { frame: 1 }).plane.frameIndex, 3);
+
+// Enhanced DICOM: stored frames 0-4 are two segments, slices out of order.
+const segmented = createDicomFrameDataset({ name: 'seg.dcm', url: 'blob:seg' }, 5, undefined, {
+  groups: ['1: Liver', '2: Tumor'],
+  frames: [[1, 1, 0], [0, 2, 0], [0, 0, 0], [0, 1, 0], [1, 0, 0]],
+});
+assert.deepEqual(segmented.series.map(series => series.label), ['1: Liver', '2: Tumor']);
+assert.deepEqual(segmented.series[0].axes.map(axis => [axis.label, axis.size]), [['Slice', 3]]);
+assert.deepEqual([0, 1, 2].map(z => findDatasetPlane(segmented, 0, { z }).plane.frameIndex), [2, 3, 1]);
+assert.deepEqual(positionOfFrame(segmented.series, 0), { seriesIndex: 1, coordinates: { z: 1, t: 0 } });
+const cine = createDicomFrameDataset({ name: 'cine.dcm', url: 'blob:cine' }, 2, undefined, {
+  groups: [''], frames: [[0, 0, 1], [0, 0, 0]], repeat: 'b-value', repeatValues: ['0', '1000'],
+});
+assert.deepEqual(cine.series[0].axes, [{ key: 't', label: 'b-value', size: 2, valueLabels: ['0', '1000'] }]);
+assert.equal(createDicomFrameDataset({ name: 'v.dcm', url: 'blob:v' }, 3, undefined, { groups: [''], frames: [[0, 0, 0]] }).series[0].axes[0].key,
+  'frame', 'a layout that does not cover the frames is ignored');
 
 const ome = createOmeDataset({
   uuid: 'dataset-1',

@@ -477,6 +477,9 @@ fn decode_jpeg_block(
     // Workers already supply complete streams. Borrow them directly.
     let complete = tables.map(|t| super::codecs::build_jpeg(Some(t), block));
     let jpeg = complete.as_deref().unwrap_or(block);
+    if crate::formats::ljpeg::needs_codec_module(jpeg) {
+        return decode_deep_jpeg_block(jpeg, expected_len, context, info);
+    }
     let mut decoder = super::codecs::jpeg_decoder(jpeg, info.and_then(|i| i.jpeg_extent));
     if info.is_some_and(|info| !info.ycbcr) {
         // Match tiff's whole-image decoder. JPEG component IDs alone do
@@ -500,6 +503,117 @@ fn decode_jpeg_block(
         )));
     }
     Ok(pixels)
+}
+
+#[cfg(not(feature = "codec-jpegls"))]
+fn decode_deep_jpeg_block(
+    _jpeg: &[u8],
+    _expected_len: usize,
+    context: &str,
+    _info: Option<&BlockCodecInfo>,
+) -> Result<Vec<u8>, DecodeError> {
+    Err(crate::formats::external_codec::needed(
+        "lossless or 12-bit JPEG",
+        context,
+    ))
+}
+
+/// Decode a JPEG block of more than 8 bits, lossless (as DNG and scanners
+/// write) or 12-bit sequential (GDAL's `NBITS=12`), into the packed samples
+/// the TIFF tags declare.
+#[cfg(feature = "codec-jpegls")]
+fn decode_deep_jpeg_block(
+    jpeg: &[u8],
+    expected_len: usize,
+    context: &str,
+    info: Option<&BlockCodecInfo>,
+) -> Result<Vec<u8>, DecodeError> {
+    let info = codec_info(info, context, "JPEG")?;
+    let image = crate::formats::ljpeg::decode_deep(jpeg, info.ycbcr)?;
+    let (from_width, from_rows) = (image.width as usize, image.height as usize);
+    let components = image.components as usize;
+    let bits = info.bits_per_sample as usize;
+    let (width, rows) = info.jpeg_extent.unwrap_or((from_width, from_rows));
+    // Samples per row, from the packed row the tags ask for.
+    let row_bytes = expected_len / rows.max(1);
+    let row = (row_bytes * 8 / bits)
+        .checked_div(width)
+        .map_or(0, |channels| channels * width);
+    let from_row = from_width * components;
+    let same_shape = row == width * components && from_width >= width && from_rows >= rows;
+    // DNG codes a mosaic as two or four components of a narrower image: the
+    // samples are in row order already, only the frame is folded differently.
+    let folded = row != 0 && image.samples.len() == row * rows;
+    if row == 0
+        || info.sample_format != 1
+        || image.precision as usize > bits
+        || bits > 16
+        || !(same_shape || folded)
+    {
+        return Err(DecodeError::new(format!(
+            "{context}: a JPEG block holds {from_width}x{from_rows} pixels of {components} samples with {} bits, which does not match the {width}x{rows} pixels with {bits} bits the TIFF tags declare",
+            image.precision
+        )));
+    }
+    let stride = if same_shape { from_row } else { row };
+    let mut out = Vec::with_capacity(row_bytes * rows);
+    for samples in image.samples.chunks_exact(stride).take(rows) {
+        let samples = &samples[..row];
+        match bits {
+            8 => out.extend(samples.iter().map(|&value| value as u8)),
+            16 => {
+                for &value in samples {
+                    out.extend_from_slice(&to_file_order_2(value, info.little_endian));
+                }
+            }
+            // Packed most significant bit first, each row from a new byte.
+            _ => {
+                let (mut held, mut count) = (0u32, 0usize);
+                for &value in samples {
+                    held = held << bits | u32::from(value);
+                    count += bits;
+                    while count >= 8 {
+                        count -= 8;
+                        out.push((held >> count) as u8);
+                    }
+                }
+                if count > 0 {
+                    out.push((held << (8 - count)) as u8);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the blocks of a compression 7 image are JPEG processes of more
+/// than 8 bits, which only the codec module decodes.
+pub(crate) fn has_deep_jpeg_blocks(
+    data: &[u8],
+    decoder: &mut Decoder<Cursor<&[u8]>>,
+    compression: u32,
+) -> bool {
+    use tiff::tags::Tag;
+    if compression != 7 {
+        return false;
+    }
+    let mut values = |tile: Tag, strip: Tag| {
+        decoder
+            .get_tag_u64_vec(tile)
+            .or_else(|_| decoder.get_tag_u64_vec(strip))
+            .unwrap_or_default()
+    };
+    let offsets = values(Tag::TileOffsets, Tag::StripOffsets);
+    let counts = values(Tag::TileByteCounts, Tag::StripByteCounts);
+    offsets
+        .iter()
+        .zip(&counts)
+        .find(|(_, &count)| count != 0)
+        .and_then(|(&offset, &count)| {
+            let start = usize::try_from(offset).ok()?;
+            data.get(start..start.checked_add(usize::try_from(count).ok()?)?)
+        })
+        .is_some_and(crate::formats::ljpeg::needs_codec_module)
 }
 
 /// Decode one PNG-compressed strip/tile. The PNG crate returns 16-bit samples
@@ -1208,7 +1322,7 @@ pub(crate) fn try_decode_general_strips_tiles(
     let block_only_codec = matches!(
         compression,
         34887 | 34925 | 34933 | 34712 | 33003 | 33004 | 33005 | 34934 | 22610 | 50002 | 52546
-    );
+    ) || has_deep_jpeg_blocks(data, decoder, compression);
     let claim = planar_configuration == 2
         || (is_tiled && matches!(compression, 5 | 50000))
         || block_only_codec
@@ -1311,7 +1425,13 @@ pub(crate) fn try_decode_general_strips_tiles(
             .map(|value| value == 6)
             .unwrap_or(false),
         jpeg_extent: None,
-        jpeg_tables: Vec::new(),
+        jpeg_tables: if compression == 7 {
+            decoder
+                .get_tag_u8_vec(Tag::Unknown(347))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        },
     };
 
     let planes = if planar_configuration == 2 {
