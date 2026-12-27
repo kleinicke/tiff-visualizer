@@ -13,6 +13,7 @@ import { SizeStatusBarEntry } from './sizeStatusBarEntry';
 import { ImagePreviewManager } from './imagePreviewManager';
 import { getOutputChannel } from '../extension';
 import { scanDicomFolder } from './dicomDataset';
+import { skippedFilesNote } from '../util/dicomManifest';
 import type { DatasetManifest } from '../../shared/dataset';
 import { normalizeRemoteImageUrl } from '../util/remoteImageUrl';
 import { parseUserNumber, userNumberError } from './userNumber';
@@ -1224,6 +1225,8 @@ export function registerImagePreviewCommands(
 				throw new Error('Failed to initialize the dataset viewer.');
 			}
 			(preview as any).setDatasetManifest(manifest);
+			const skipped = skippedFilesNote(manifest);
+			if (skipped) { vscode.window.showWarningMessage(`Opened the DICOM dataset.${skipped}`); }
 			logCommand('openDicomFolder', 'success', `${manifest.series.length} series`);
 		} catch (error) {
 			if (String(error).includes('cancelled')) { return; }

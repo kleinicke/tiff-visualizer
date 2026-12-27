@@ -67,6 +67,7 @@ import { getWasmModule } from './modules/tiff-wasm-wrapper.js';
 import { largeTiffSource, smallTiffSource, selectFile } from './modules/selected-file.js';
 import { DecodeWorkerClient } from './modules/decode-worker-client.js';
 import { FastRawWorkerClient } from './modules/fast-raw-worker-client.js';
+import { arrayDecodeOptions, VolumeLayers, type VolumeProcessor } from './modules/volume-layers.js';
 import {
 	LayerCompositorWorkerClient,
 	layerDisplayScale,
@@ -2937,6 +2938,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// Browser-native images without raw buffers otherwise force a full-canvas readback.
 		if (shouldSyncBaseLayer()) {
 			syncBaseLayer();
+			followPlaneInLayers();
 			PerfTrace.mark('layers-sync');
 		} else {
 			PerfTrace.detail('layers-sync-skipped', 0);
@@ -3045,6 +3047,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		try {
 			if (!format) return decodeViaImage(src, name, resourceUri);
 			await ensureProcessorFamily(format.kind, src);
+			if (format.kind === 'npy') {
+				const image = await volumeLayers.load(src, resourceUri, planeNavProcessor?.metadata);
+				return imageLayer(image, name, resourceUri) || decodeViaImage(src, name, resourceUri);
+			}
 			const source = activeProcessor(format.kind);
 			if (!source?.activeImage) return decodeViaImage(src, name, resourceUri);
 			// A fresh instance isolates layer decoding from the currently displayed image.
@@ -3057,13 +3063,29 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			processor.decodeEditableLayers = false;
 			processor.decodeWorker = format.kind === 'png' ? pngDecodeWorkerClient
 				: format.kind === 'layered' ? layeredDecodeWorkerClient
-				: format.kind === 'pfm' || format.kind === 'netpbm' || (format.kind === 'npy' && resourceUri.toLowerCase().endsWith('.npy')) ? fastRawWorkerClient : decodeWorkerClient;
+				: format.kind === 'pfm' || format.kind === 'netpbm' ? fastRawWorkerClient : decodeWorkerClient;
 			await processor.load(src, format.layeredFormat);
 			return imageLayer(processor.activeImage, name, resourceUri) || decodeViaImage(src, name, resourceUri);
 		} catch (error) {
 			console.error('Failed to decode layer', resourceUri, error);
 			return null;
 		}
+	}
+
+	/** Array files in the layer stack; volumes among them follow the base image's slice. */
+	const volumeLayers = new VolumeLayers(() => {
+		const Processor = npyProcessor.constructor as new (...args: any[]) => VolumeProcessor;
+		return new Processor(settingsManager, { postMessage() {}, setState() {}, getState: (): undefined => undefined });
+	});
+
+	function followPlaneInLayers(): void {
+		const uris = new Set(layerManager.layers.filter(layer => layer.id !== _layerBaseId && layer.uri).map(layer => layer.uri!));
+		void volumeLayers.follow(planeNavProcessor?.metadata, uris, (uri, image) => {
+			const input = imageLayer(image, layerBaseName(uri), uri);
+			if (!input) { return; }
+			layerManager.replacePixels(uri, input, _layerBaseId);
+			if (layerManager.active) { recompositeLayers(); }
+		});
 	}
 
 	/**
@@ -7909,11 +7931,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'png') {
 			handleImageLoad(pngProcessor, 'PNG/JPEG', uri, gen);
 		} else if (format?.kind === 'npy') {
-			const niftiDataset = /\.nii(?:\.gz)?(?:[?#]|$)/i.test(resourceUri);
+			const { niftiDataset, rawNifti } = arrayDecodeOptions(resourceUri);
 			const rangedNpy = uri === rangedNpyUri && lower.endsWith('.npy');
 			npyProcessor.decodeWorker = niftiDataset || rangedNpy ? decodeWorkerClient : fastRawWorkerClient;
 			handleScientificArray(npyProcessor, uri, gen, {
-				...(planeOptions || planeSelection), niftiDataset, rangedNpy, rawNifti: /\.nii(?:[?#]|$)/i.test(resourceUri),
+				...(planeOptions || planeSelection), niftiDataset, rangedNpy, rawNifti,
 			});
 		} else if (format?.kind === 'hdr') {
 			handleImageLoad(hdrProcessor, 'HDR', uri, gen);
