@@ -259,11 +259,28 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	pngProcessor.onMetadataTagsReady = () => updateMetadataData();
 	pngProcessor.onStoredSamplesReady = () => {
 		if (activeProcessor() !== pngProcessor || decodedColormapSource) { return; }
+		refreshSampleConsumers();
+	};
+	function refreshSampleConsumers(): void {
 		measurementSourceCache = null;
 		scalarPlaneCache = null;
 		measurePanel.scheduleMeasure();
 		updateHistogramData();
-	};
+	}
+	/** Start reading a photo's samples off this thread; its consumers run again when they are there. */
+	function awaitsPhotoSamples(): boolean {
+		if (activeProcessor() !== pngProcessor || decodedColormapSource || !pngProcessor.readsPixelsOffThread) { return false; }
+		if (!photoSamplesAwaited) {
+			photoSamplesAwaited = true;
+			const { generation } = navigation;
+			void pngProcessor.nativePixelsReady().finally(() => {
+				photoSamplesAwaited = false;
+				if (generation === navigation.generation) { refreshSampleConsumers(); }
+			});
+		}
+		return true;
+	}
+	let photoSamplesAwaited = false;
 	pngProcessor.onPaletteIndexReady = () => mouseHandler.refreshAtPointer();
 	let hdrProcessor: any = dormantProcessor();
 	const tgaProcessor = new TgaProcessor(settingsManager, vscode);
@@ -947,6 +964,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (channelAxis()) { return true; }
 		// The stored raster, not the measurement source: opening the context menu
 		// must not build a measurement copy (an RGB EXR gains its implied alpha there).
+		// A photo that is only shown is not read back for it either.
+		if (awaitsPhotoSamples()) { return currentFormatInfo?.samplesPerPixel !== 1; }
 		const source = getActiveImage()?.raster;
 		if (!source) { return false; }
 		return (source.channels || 1) >= 2 && !!source.data;
@@ -991,6 +1010,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	function getMeasurementSource(): MeasurementSource | null {
 		if (measurementSourceCache?.generation === navigation.generation) { return measurementSourceCache.source; }
+		if (awaitsPhotoSamples()) { return null; }
 		const source = buildMeasurementSource();
 		measurementSourceCache = { generation: navigation.generation, source };
 		return source;
@@ -1006,6 +1026,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	function getScalarPlane(): Float32Array | null {
 		if (scalarPlaneCache?.generation === navigation.generation) { return scalarPlaneCache.plane; }
 		const source = getMeasurementSource();
+		if (!source && awaitsPhotoSamples()) { return null; }
 		const plane = source && !source.fullSize ? toScalarPlane(source) : null;
 		scalarPlaneCache = { generation: navigation.generation, plane };
 		return plane;
@@ -4130,6 +4151,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	async function handleVSCodeMessage(message: HostToViewerMessage) {
 		switch (message.type) {
 			case 'requestRobustRange': {
+				await pngProcessor.nativePixelsReady();
 				const source = getMeasurementSource();
 				vscode.postMessage({ type: 'robustRange', value: source && robustRange(source) });
 				break;
@@ -4157,6 +4179,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						if (performance.now()>deadline) throw new Error('Image is still loading; retry inspection after decoding completes');
 						await new Promise(resolve=>setTimeout(resolve,25));
 					}
+					if (message.operation !== 'capture' && message.operation !== 'display') { await pngProcessor.nativePixelsReady(); }
 					flushMeasurementInvalidation();
 					const { args } = parseAutomationRequest(message);
 					let result: unknown;
@@ -5182,6 +5205,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!canvas || !hasLoadedImage || !metadataPanel.getVisibility()) {
 			return;
 		}
+		// Its statistics need every sample.
+		if (awaitsPhotoSamples()) { return; }
 		try {
 			metadataPanel.render(gatherActiveMetadataInfo());
 		} catch (error) {

@@ -5,7 +5,7 @@ import { automation, captureViewerMessages } from './viewer-automation';
 /**
  * A large JPEG is shown as the browser's <img>; its samples were read back on
  * the main thread at the first range change, a 150-300 ms freeze for a
- * 12-30 MP photo. A worker now reads them right after first paint. The
+ * 12-30 MP photo. A worker now reads them when they are first used. The
  * samples must be the <img> readback's, EXIF orientation included, and a
  * file with multi-picture (gain-map) data must keep the main-thread readback,
  * because Chromium applies a gain map only to the <img>.
@@ -100,13 +100,30 @@ test('a large JPEG is read back in a worker with the <img> samples and orientati
   const jpeg = await makeJpeg(page, EXIF_ORIENTATION_6);
   expect(jpeg.size).toEqual([HEIGHT, WIDTH]);
   await open(page, 'oriented.jpg', jpeg.bytes);
-  await expect.poll(async () => (await spyState(page)).workerImages).toContain(WIDTH * HEIGHT);
+  // Only shown: past the idle callback (1 s timeout) nothing has read its samples.
+  await page.waitForTimeout(1500);
+  expect((await spyState(page)).workerImages.filter(pixels => pixels === WIDTH * HEIGHT)).toEqual([]);
 
   await automation(page, 'display', { settings: { normalization: { min: 0, max: 128, autoNormalize: false, gammaMode: false } } });
   for (const [index, [x, y]] of POINTS.entries()) {
     expect((await automation(page, 'pixel', { x, y })).values, `pixel ${x},${y}`).toEqual(jpeg.expected[index]);
   }
-  expect((await spyState(page)).mainReadbacks.filter(pixels => pixels >= WIDTH * HEIGHT)).toEqual([]);
+  const { mainReadbacks, workerImages } = await spyState(page);
+  expect(workerImages).toContain(WIDTH * HEIGHT);
+  expect(mainReadbacks.filter(pixels => pixels >= WIDTH * HEIGHT)).toEqual([]);
+});
+
+test('the first measurement of a large JPEG waits for its samples off the main thread', async ({ page }) => {
+  await spyOnReadbacks(page);
+  await captureViewerMessages(page);
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  const jpeg = await makeJpeg(page, []);
+  await open(page, 'measured.jpg', jpeg.bytes);
+  await page.waitForTimeout(1500);
+  const { rows } = await automation(page, 'region', { x: 123, y: 456, width: 1, height: 1 });
+  expect(rows[0].mean).toBe(jpeg.expected[4][0]);
+  const { mainReadbacks } = await spyState(page);
+  expect(mainReadbacks.filter(pixels => pixels >= WIDTH * HEIGHT)).toEqual([]);
 });
 
 test('a JPEG with multi-picture data keeps the main-thread readback', async ({ page }) => {

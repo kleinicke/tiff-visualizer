@@ -10,8 +10,8 @@
  * adjustment. A worker's `createImageBitmap` + `OffscreenCanvas` readback
  * returns the same bytes, EXIF orientation, ICC conversion to sRGB, CMYK
  * and greyscale included (checked in Chromium and VS Code's Electron), so it
- * runs right after first paint and the main-thread readback remains only
- * as the fallback.
+ * runs there on first use and the main-thread readback remains only as the
+ * fallback.
  *
  * One exception: Chromium applies an HDR gain map (Apple, Ultra HDR,
  * ISO 21496-1) to an <img> but not to `createImageBitmap`, which then differs

@@ -67,6 +67,8 @@ interface LazyNativeReadback {
     width: number;
     height: number;
     format: string;
+    /** The file, once it was read for its metadata: what the worker readback decodes. */
+    encoded?: Blob;
     /** The worker readback (jpeg-readback.ts) while it runs; it fills `raw`. */
     prefetch?: Promise<void>;
     /** Set for a file whose colour profile the browser applies: `raw` then waits for the stored samples. */
@@ -552,7 +554,7 @@ export class PngProcessor {
             if (exifBlob) { this._scheduleEmbeddedExifTags(exifBlob.slice(), loadSignal, true); }
             await this._reportCutJpeg(new Uint8Array(arrayBuffer), loadSignal);
             // The same bytes feed the worker readback; the Exif payload is a copy.
-            if (lazy && lazy === this._lazyNativeReadback) { this._prefetchNativePixels(lazy, arrayBuffer, loadSignal); }
+            if (lazy && lazy === this._lazyNativeReadback) { this._keepForReadback(lazy, arrayBuffer, loadSignal); }
         } catch (error) {
             this._lazyNativeReadback?.settle?.();
             console.warn('[PngProcessor] Failed to read JPEG Exif tags:', error);
@@ -635,8 +637,7 @@ export class PngProcessor {
                             });
                         }
                         this._lazyNativeReadback = lazy;
-                        // The object URL's Blob holds its own copy of these bytes.
-                        if (isJpeg && encodedBytes) { this._schedulePrefetchNativePixels(lazy, encodedBytes, signal); }
+                        if (isJpeg && encodedBytes) { this._keepForReadback(lazy, encodedBytes, signal); }
                         this._postFormatInfo(canvas.width, canvas.height, sourceChannels, 8, format);
                         this._pendingRenderData = false;
                         this._isInitialLoad = false;
@@ -843,22 +844,30 @@ export class PngProcessor {
         return rendered;
     }
     /**
+     * Keep the file of a large JPEG for `nativePixelsReady`. Its samples take
+     * three or four bytes per pixel, which a photo that is only looked at never
+     * needs; the readout asks the <img> for single pixels. A file whose
+     * profile the browser applies is the exception: its readout needs the
+     * stored samples, so they are read right after first paint.
+     */
+    _keepForReadback(lazy: LazyNativeReadback, buffer: ArrayBuffer, signal: AbortSignal | undefined): void {
+        if (lazy.settle) { this._scheduleStoredSamples(lazy, buffer, signal); return; }
+        if (lazy.format === 'JPEG' && jpegReadbackOffThreadExact(new Uint8Array(buffer))) { lazy.encoded = new Blob([buffer]); }
+    }
+
+    /**
      * Read a large JPEG's pixels in a worker (see jpeg-readback.ts) so that
      * the first range, colormap or measurement does not decode it on this
      * thread. Only for files whose worker readback is byte-identical; any
-     * failure leaves the main-thread readback in place. Takes `buffer`.
+     * failure leaves the main-thread readback in place.
      */
-    _prefetchNativePixels(lazy: LazyNativeReadback, buffer: ArrayBuffer, signal: AbortSignal | undefined): void {
-        if (lazy.settle) { void this._readStoredSamples(lazy, buffer, signal); return; }
-        if (lazy.raw || lazy.prefetch || lazy.format !== 'JPEG' || signal?.aborted) return;
-        if (!jpegReadbackOffThreadExact(new Uint8Array(buffer))) return;
+    async _readOffThread(lazy: LazyNativeReadback, encoded: Blob, signal: AbortSignal | undefined): Promise<void> {
         const startedAt = performance.now();
-        lazy.prefetch = readJpegPixelsOffThread(buffer, signal).then(imageData => {
-            lazy.prefetch = undefined;
-            if (!imageData || lazy.raw || imageData.width !== lazy.width || imageData.height !== lazy.height) return;
-            lazy.raw = rawFromReadback(lazy, imageData);
-            PerfTrace.detail('native-readback-worker', performance.now() - startedAt);
-        });
+        const imageData = await readJpegPixelsOffThread(await encoded.arrayBuffer(), signal);
+        lazy.prefetch = lazy.encoded = undefined;
+        if (!imageData || lazy.raw || imageData.width !== lazy.width || imageData.height !== lazy.height) return;
+        lazy.raw = rawFromReadback(lazy, imageData);
+        PerfTrace.detail('native-readback-worker', performance.now() - startedAt);
     }
 
     /**
@@ -890,9 +899,9 @@ export class PngProcessor {
     }
 
     /** After first paint, as the Exif read does in the extension host. */
-    _schedulePrefetchNativePixels(lazy: LazyNativeReadback, buffer: ArrayBuffer, signal: AbortSignal | undefined): void {
+    _scheduleStoredSamples(lazy: LazyNativeReadback, buffer: ArrayBuffer, signal: AbortSignal | undefined): void {
         const start = () => {
-            if (lazy === this._lazyNativeReadback) this._prefetchNativePixels(lazy, buffer, signal);
+            if (lazy === this._lazyNativeReadback) void this._readStoredSamples(lazy, buffer, signal);
         };
         const requestIdle = (globalThis as typeof globalThis & {
             requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
@@ -901,9 +910,19 @@ export class PngProcessor {
         else setTimeout(start, 250);
     }
 
-    /** Settles once a running worker readback has delivered or given up. */
+    /** Read a lazily shown JPEG's samples in a worker; settles once it has delivered or given up. */
     nativePixelsReady(): Promise<void> {
-        return this._lazyNativeReadback?.prefetch ?? Promise.resolve();
+        const lazy = this._lazyNativeReadback;
+        if (lazy?.encoded && !lazy.raw && !lazy.prefetch) {
+            lazy.prefetch = this._readOffThread(lazy, lazy.encoded, this.loadSignal);
+        }
+        return lazy?.prefetch ?? Promise.resolve();
+    }
+
+    /** Whether waiting for `nativePixelsReady` spares this thread a decode. */
+    get readsPixelsOffThread(): boolean {
+        const lazy = this._lazyNativeReadback;
+        return !!lazy && !lazy.raw && !lazy.settle && !!(lazy.encoded || lazy.prefetch);
     }
 
     hasLazyNativeReadback(): boolean {
