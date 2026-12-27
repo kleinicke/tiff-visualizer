@@ -2811,7 +2811,7 @@ pub fn decode_npy_ranged(
     file_size: f64,
     options_json: &str,
 ) -> Result<DecodedArray, DecodeError> {
-    let file = sparse_pieces(blob, offsets, lengths, file_size)?;
+    let file = sparse_pieces_wide(blob, offsets, lengths, file_size)?;
     NumpyDataset::decode_ranged(&file, options_json)
 }
 
@@ -2824,7 +2824,7 @@ pub fn decode_nifti_ranged(
     file_size: f64,
     options_json: &str,
 ) -> Result<DecodedArray, DecodeError> {
-    let file = sparse_pieces(blob, offsets, lengths, file_size)?;
+    let file = sparse_pieces_wide(blob, offsets, lengths, file_size)?;
     NiftiDataset::decode_ranged(&file, options_json)
 }
 

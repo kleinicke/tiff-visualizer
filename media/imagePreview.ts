@@ -68,6 +68,7 @@ import { largeTiffSource, smallTiffSource, selectFile } from './modules/selected
 import { DecodeWorkerClient } from './modules/decode-worker-client.js';
 import { FastRawWorkerClient } from './modules/fast-raw-worker-client.js';
 import { arrayDecodeOptions, VolumeLayers, type VolumeProcessor } from './modules/volume-layers.js';
+import { arrayFacts } from './modules/array-facts.js';
 import {
 	LayerCompositorWorkerClient,
 	layerDisplayScale,
@@ -4891,7 +4892,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const r = npyProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = currentLoadFormat === 'NIfTI' ? 'NIfTI' : 'NPY/NPZ';
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Dtype': r.dtype || 'n/a' };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Dtype': r.dtype || 'n/a', ...arrayFacts(npyProcessor.metadata) };
 			data = r.data;
 		} else if (pfmProcessor._lastRaw) {
 			const r = pfmProcessor._lastRaw;
@@ -6975,7 +6976,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** The array processor showing the current image as a scene, if one is. */
 	function arrayScene(processor?: any): any {
-		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' ? npyProcessor : null;
+		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' || currentLoadFormat === 'NIfTI' ? npyProcessor : null;
 		return current?.isScene && (!processor || processor === current) ? current : null;
 	}
 

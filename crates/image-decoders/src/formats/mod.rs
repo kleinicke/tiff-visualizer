@@ -103,6 +103,10 @@ pub(crate) mod nifti;
 #[cfg(feature = "npy")]
 pub(crate) mod npy;
 #[cfg(feature = "npy")]
+pub(crate) mod npy_header;
+#[cfg(feature = "npy")]
+pub(crate) mod npy_sparse;
+#[cfg(feature = "npy")]
 pub(crate) mod numpy_dataset;
 #[cfg(any(feature = "netpbm", feature = "pfm", feature = "hdr", feature = "sgi"))]
 pub(crate) mod partial;
