@@ -4005,6 +4005,19 @@ export class VolumeDataset {
         VolumeDatasetFinalization.register(this, this.__wbg_ptr, this);
         return this;
     }
+    /**
+     * Unpack up to `length` further bytes of a large compressed volume, of
+     * which `decode` unpacks only what it needs. False once all are.
+     * @param {number} length
+     * @returns {boolean}
+     */
+    unpack_more(length) {
+        const ret = wasm.volumedataset_unpack_more(this.__wbg_ptr, length);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] !== 0;
+    }
 }
 if (Symbol.dispose) VolumeDataset.prototype[Symbol.dispose] = VolumeDataset.prototype.free;
 
