@@ -48,6 +48,8 @@ media/barcodeWorker.bundle.js
 media/barcodeWorker.bundle.js.map
 media/wasm/tapirscan.wasm
 media/wasm/tapirscan-medium.wasm
+media/cameraRawWorker.bundle.js
+media/cameraRawWorker.bundle.js.map
 media/decodeWorker.bundle.js
 media/decodeWorker.bundle.js.map
 media/pngDecodeWorker.bundle.js
