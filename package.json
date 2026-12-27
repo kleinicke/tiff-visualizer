@@ -290,6 +290,11 @@
         "category": "Scientific Image Visualizer"
       },
       {
+        "command": "tiffVisualizer.toggleNetcdfNorthUp",
+        "title": "Toggle North Up for NetCDF Maps",
+        "category": "Scientific Image Visualizer"
+      },
+      {
         "command": "tiffVisualizer.toggleHistogram",
         "title": "Toggle Histogram",
         "category": "Scientific Image Visualizer"
@@ -508,6 +513,11 @@
           "type": "boolean",
           "default": false,
           "description": "Zoom with the mouse wheel or trackpad scroll about the cursor without holding a modifier key, and pan by dragging the image. Single clicks do not zoom; double-click fits the image. Off by default: the wheel scrolls the image and Option (macOS) or Ctrl zooms."
+        },
+        "tiffVisualizer.netcdfNorthUp": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show NetCDF maps with north at the top, also when the file stores its rows from south to north. The readout then adds the stored row. Turn it off to show every file in its stored row order."
         },
         "tiffVisualizer.scaleBar.anchorToImage": {
           "type": "boolean",
@@ -778,6 +788,7 @@
     "test:python:formats": "node test/python-format-matrix.mjs",
     "test:python:truncated": "node test/python-truncated-files.mjs",
     "test:vscode:formats": "node test/vscode-format-matrix.cjs",
+    "test:vscode:display-defaults": "node test/vscode-display-defaults.cjs",
     "test:cells-relevance": "node test/cells-relevance-test.js",
     "test:cells-tables": "node test/cells-tables-test.js",
     "test:cells-sample-name": "node test/cells-sample-name-test.js",

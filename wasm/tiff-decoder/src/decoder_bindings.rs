@@ -1381,6 +1381,19 @@ pub struct LowBitPngJs {
     samples: Vec<u8>,
 }
 
+impl From<core::LowBitPng> for LowBitPngJs {
+    fn from(png: core::LowBitPng) -> Self {
+        Self {
+            width: png.width,
+            height: png.height,
+            bit_depth: png.bit_depth,
+            color_type: png.color_type,
+            rows_present: png.rows_present,
+            samples: png.data,
+        }
+    }
+}
+
 #[wasm_bindgen]
 impl LowBitPngJs {
     pub fn take_data(&mut self) -> Vec<u8> {
@@ -1392,15 +1405,16 @@ impl LowBitPngJs {
 /// Returns an error for invalid images or a PNG with a depth above four.
 #[wasm_bindgen]
 pub fn decode_png_low(data: &[u8]) -> Result<LowBitPngJs, JsValue> {
-    let result = core::decode_png_low(data).map_err(js_error)?;
-    Ok(LowBitPngJs {
-        width: result.width,
-        height: result.height,
-        bit_depth: result.bit_depth,
-        color_type: result.color_type,
-        rows_present: result.rows_present,
-        samples: result.data,
-    })
+    core::decode_png_low(data).map(Into::into).map_err(js_error)
+}
+
+/// # Errors
+/// Returns an error for invalid images or a PNG without a palette.
+#[wasm_bindgen]
+pub fn decode_png_index(data: &[u8]) -> Result<LowBitPngJs, JsValue> {
+    core::decode_png_index(data)
+        .map(Into::into)
+        .map_err(js_error)
 }
 
 /// A PNG decoded to 8-bit RGBA.

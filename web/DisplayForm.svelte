@@ -37,7 +37,7 @@
       {#if canSkipOutliers}<label class="web-radio"><input type="radio" name="mode" value="robust" bind:group={mode}><span>Range without outliers: leave out the lowest and highest 0.1% of the pixels</span></label>{/if}
       {#if canCenterOnZero}<label class="web-radio"><input type="radio" name="mode" value="centered" bind:group={mode}><span>Range centered on zero, for differences and other signed data</span></label>{/if}
     </fieldset>
-    {#if autoRanges.length}<label>Auto range <select name="autoRange" value={autoRange || autoRanges[0].label} onchange={() => mode = 'auto'}>{#each autoRanges as { label, range }}<option value={label}>{label}{#if range} [{range.min}, {range.max}]{/if}</option>{/each}</select></label>{/if}
+    {#if autoRanges.length}<label>Auto range <select name="autoRange" value={autoRange || autoRanges[0].label} onchange={() => mode = 'auto'}>{#each autoRanges as { label, range }}<option value={label}>{label}{#if range} [{Number(range.min.toPrecision(6))}, {Number(range.max.toPrecision(6))}]{/if}</option>{/each}</select></label>{/if}
     <label>Minimum <input name="minimum" type="number" step="any" bind:value={minimum} oninput={() => mode = 'manual'}></label>
     <label>Maximum <input name="maximum" type="number" step="any" bind:value={maximum} oninput={() => mode = 'manual'}></label>
     {#if isSingleChannelInteger}<label class="web-radio"><input name="normalizedFloat" type="checkbox" checked={settings.normalizedFloatMode}><span>Show unsigned integer values normalized to 0–1</span></label>{/if}

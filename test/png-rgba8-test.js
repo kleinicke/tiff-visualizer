@@ -111,7 +111,20 @@ async function main() {
 			assert.deepEqual(indexed.take_data(), Uint8Array.from({ length: width * height * 3 },
 				(_, i) => palette[3 * sample(Math.floor(i / 3) % width, Math.floor(i / (3 * width))) + i % 3]));
 			indexed.free();
+			const indices = wasm.decode_png_index(encodePng({ width, height, ctype: 3, depth, interlace, sample, palette }));
+			assert.deepEqual([indices.width, indices.height, indices.color_type, indices.bit_depth], [width, height, 3, depth]);
+			assert.deepEqual(indices.take_data(), Uint8Array.from({ length: width * height }, (_, i) => sample(i % width, Math.floor(i / width))));
+			indices.free();
 		}
+	}
+
+	{
+		const palette = Buffer.alloc(3 * 200, 7);
+		const sample = (x, y) => (x * 31 + y) % 200;
+		const indices = wasm.decode_png_index(encodePng({ width, height, ctype: 3, depth: 8, palette, sample }));
+		assert.deepEqual(indices.take_data(), Uint8Array.from({ length: width * height }, (_, i) => sample(i % width, Math.floor(i / width))));
+		indices.free();
+		assert.throws(() => wasm.decode_png_index(encodePng({ width, height, ctype: 0, depth: 8, sample })), 'a grey PNG has no indices');
 	}
 
 	// Refused: grayscale below 8 bits (UPNG ignores the row padding there) and

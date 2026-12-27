@@ -7759,6 +7759,24 @@ export function decode_png8_into(data, allocate) {
 
 /**
  * # Errors
+ * Returns an error for invalid images or a PNG without a palette.
+ * @param {Uint8Array | number[]} data
+ * @returns {LowBitPngJs}
+ */
+export function decode_png_index(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.decode_png_index(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return LowBitPngJs.__wrap(ret[0]);
+}
+
+/**
+ * # Errors
  * Returns an error for invalid images or a PNG with a depth above four.
  * @param {Uint8Array | number[]} data
  * @returns {LowBitPngJs}

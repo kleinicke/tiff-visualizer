@@ -33,12 +33,14 @@ const GAMMA_FORMATS: ReadonlySet<string> = new Set([
   'ora', 'kra', 'psd', 'psb', 'xcf', 'affinity', 'tiff-float', 'pfm', 'hdr', 'exr-color',
 ]);
 
+/** Formats that hold linear light, which the screen does not: 1.0 is white and gamma is applied. */
+const LINEAR_FORMATS: ReadonlySet<string> = new Set(['exr-color', 'hdr', 'pfm']);
+
 export function defaultDisplaySettings(format?: string): DisplaySettings {
   const gammaMode = format !== undefined && GAMMA_FORMATS.has(format);
   return {
     normalization: { min: 0, max: 1, autoNormalize: format !== undefined && !gammaMode, gammaMode },
-    // EXR stores its colors as linear light; the screen does not.
-    gamma: { in: format === 'exr-color' ? 1 : 2.2, out: 2.2 },
+    gamma: { in: format !== undefined && LINEAR_FORMATS.has(format) ? 1 : 2.2, out: 2.2 },
     brightness: { offset: 0 },
     rgbAs24BitGrayscale: false,
     scale24BitFactor: 1000,

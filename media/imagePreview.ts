@@ -264,6 +264,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		measurePanel.scheduleMeasure();
 		updateHistogramData();
 	};
+	pngProcessor.onPaletteIndexReady = () => mouseHandler.refreshAtPointer();
 	let hdrProcessor: any = dormantProcessor();
 	const tgaProcessor = new TgaProcessor(settingsManager, vscode);
 	const webImageProcessor = new WebImageProcessor(settingsManager, vscode);
@@ -4592,7 +4593,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						heicProcessor._pendingRenderData ||
 						scientificProcessors.some(processor => !!processor._pendingRenderData);
 
-					if (hasLoadedImage && !hasPendingRender && changes.changed) {
+					if (hasLoadedImage && !hasPendingRender && currentLoadFormat === 'NetCDF' && netcdfProcessor.rowOrderOutdated) {
+						reloadNetCdfSelection();
+					} else if (hasLoadedImage && !hasPendingRender && changes.changed) {
 						const startTime = performance.now();
 						await updateImageWithNewSettings();
 						const endTime = performance.now();
@@ -5827,12 +5830,23 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Single-channel scalar image (or a decoded colormap): can be pseudocolored.
 			const isSingleChannel = !!currentFormatInfo && (currentFormatInfo.samplesPerPixel ?? 1) <= 1;
 
+			if (currentLoadFormat === 'NetCDF' && netcdfProcessor.metadata.rowsSouthFirst) {
+				displayItems.push(createMenuItem(netcdfProcessor.rowsReversed ? '✓ North Up' : 'North Up', () => {
+					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleNetcdfNorthUp' });
+				}));
+			}
+
 			if (isRgb8BitUint) {
 
 				const rgb24Active = settingsManager.settings.rgbAs24BitGrayscale || false;
 				displayItems.push(createMenuItem(rgb24Active ? '✓ Interpret as 24-bit Grayscale' : 'Interpret as 24-bit Grayscale', () => {
 					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleRgb24Mode' });
 				}));
+			}
+
+			if (currentLoadFormat === 'PNG/JPEG' && pngProcessor.hasPalette) {
+				const shown = pngProcessor.showsPaletteIndex;
+				displayItems.push(createMenuItem(shown ? '✓ Use Palette Index as Value' : 'Use Palette Index as Value', () => { void showPaletteIndex(!shown); }));
 			}
 
 			// "Apply Colormap" (pseudocolor): map a single-channel scalar to colors.
@@ -6489,7 +6503,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				finally { button.disabled = false; }
 				if (!changed) { return; }
 				updateLayeredPreviewOverlay();
-				await showChangedLayeredSamples();
+				await showChangedSamples();
 			});
 		});
 		const layersButton = overlay.querySelector<HTMLButtonElement>('button[data-layer-action]');
@@ -6526,11 +6540,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		catch (error) { console.warn('[LayeredPreview] The channel could not be read:', error); }
 		if (generation !== navigation.generation) { return; }
 		updateLayeredChannelOverlay();
-		if (changed) { await showChangedLayeredSamples(); }
+		if (changed) { await showChangedSamples(); }
 	}
 
-	/** Another picture of the open document took over: its layers composed, or one channel. */
-	async function showChangedLayeredSamples(): Promise<void> {
+	/** Read a palette PNG by its class numbers, or by its colours again. */
+	async function showPaletteIndex(show: boolean): Promise<void> {
+		if (await pngProcessor.showPaletteIndex(show)) { await showChangedSamples(); }
+	}
+
+	/** Another picture of the open file took over: its layers composed, one channel, or palette indices. */
+	async function showChangedSamples(): Promise<void> {
 		invalidateMeasurementForNewImage();
 		await updateImageWithNewSettings();
 		if (!layerManager.active) { syncBaseLayer(); }
@@ -8088,6 +8107,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			npyProcessor.archiveWorker = lower.endsWith('.npz') && (uri === rangedNpyUri || selectedFile(uri)) ? decodeWorkerClient : null;
 			handleScientificArray(npyProcessor, uri, gen, {
 				...(planeOptions || planeSelection), volumeFormat, rangedNpy, rawVolume,
+				// The outer slices of a scan are mostly empty.
+				...(volumeFormat === 'NIfTI' ? { startSlice: 'middle' } : {}),
 			});
 		} else if (format?.kind === 'hdr') {
 			handleImageLoad(hdrProcessor, 'HDR', uri, gen);

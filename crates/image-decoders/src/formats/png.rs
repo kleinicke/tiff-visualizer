@@ -556,6 +556,54 @@ fn decode_png_low_once(data: &[u8], lenient: bool) -> Result<LowBitPng, Stopped>
     })
 }
 
+/// The palette index of every pixel of a palette PNG, one byte each, as the
+/// labels of a segmentation mask are stored.
+///
+/// # Errors
+/// Returns an error for invalid PNGs and for those without a palette.
+pub fn decode_png_index(data: &[u8]) -> Result<LowBitPng, DecodeError> {
+    retry_without_checksums(|lenient| decode_png_index_once(data, lenient))
+}
+
+fn decode_png_index_once(data: &[u8], lenient: bool) -> Result<LowBitPng, Stopped> {
+    let mut reader = open(data, png::Transformations::IDENTITY, lenient)
+        .map_err(|e| Stopped::png("read PNG info", &e))?;
+    if reader.info().color_type != png::ColorType::Indexed {
+        return Err(DecodeError::new("Expected a palette PNG").into());
+    }
+    let mut packed = vec![0; output_buffer_size(&reader, data.len())?];
+    let rows_present = read_frame(&mut reader, &mut packed)?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    let depth = reader.info().bit_depth as usize;
+    let samples = if depth == 8 {
+        packed
+    } else {
+        // Rows start on a whole byte, their first pixel in its high bits.
+        let (width, per_byte) = (width as usize, 8 / depth);
+        let mask = (1u8 << depth) - 1;
+        let mut samples = Vec::new();
+        width
+            .checked_mul(height as usize)
+            .and_then(|pixels| samples.try_reserve_exact(pixels).ok())
+            .ok_or_else(|| DecodeError::new("PNG frame is too large for this platform"))?;
+        for row in packed.chunks_exact(width.div_ceil(per_byte)) {
+            samples.extend((0..width).map(|x| {
+                let shift = 8 - depth * (x % per_byte + 1);
+                row[x / per_byte] >> shift & mask
+            }));
+        }
+        samples
+    };
+    Ok(LowBitPng {
+        width,
+        height,
+        bit_depth: depth as u32,
+        color_type: png_color_type_to_u32(png::ColorType::Indexed),
+        rows_present: rows_present as u32,
+        data: samples,
+    })
+}
+
 /// An 8-bit RGBA picture.
 pub struct PngRgba8 {
     pub width: u32,
