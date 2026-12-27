@@ -732,6 +732,14 @@ pub(crate) fn decode_czi_chunked(
     Ok(out)
 }
 
+/// Above this many bytes, a declared image is checked against the size of its
+/// compressed data before memory is reserved. Smaller ones are decoded as far
+/// as they go, however little of the file is there.
+pub(crate) const LARGE_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// No deflate stream expands further: 258 bytes from two bits.
+pub(crate) const DEFLATE_MAX_RATIO: u64 = 1032;
+
 #[cfg(test)]
 mod tests {
     use super::{decode_tiff_lzw, decode_tiff_lzw_fast, decode_tiff_lzw_reference};

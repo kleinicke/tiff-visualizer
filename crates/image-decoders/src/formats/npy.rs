@@ -506,6 +506,9 @@ pub(crate) fn decode_npy_single(
     if channels == 0 {
         return Err(DecodeError::new("NPY array has no channels"));
     }
+    if width == 0 || height == 0 {
+        return Err(DecodeError::new("NPY array is empty"));
+    }
 
     let elems = width.saturating_mul(height).saturating_mul(channels);
     let reusable_native_f32 = reuse_native_f32
