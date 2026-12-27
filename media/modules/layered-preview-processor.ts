@@ -239,6 +239,7 @@ export class LayeredPreviewProcessor {
 				decoded: {
 					...parsed,
 					data: composite.data,
+					channels: composite.channels,
 					metadata: { ...parsed.metadata, decoder: `rust-psd-composite (${composite.workers} strip workers) + ag-psd` },
 				},
 			};
@@ -425,6 +426,7 @@ export class LayeredPreviewProcessor {
 			this._lastRaw = {
 				...decoded,
 				data: preview.data,
+				channels: preview.channels,
 				integratedData: preview.integratedData || preview.data,
 			};
 			this.document = decoded.document;

@@ -1,6 +1,5 @@
-//! The merged (composite) image of an 8-bit RGB or grayscale Photoshop
-//! document, in row ranges, so the viewer can decode it across its worker
-//! pool.
+//! The merged (composite) image of an RGB or grayscale Photoshop document, in
+//! row ranges, so the viewer can decode it across its worker pool.
 //!
 //! The viewer's PSD reader is ag-psd; its composite is the authoritative
 //! preview, so these rows must equal ag-psd's output byte for byte:
@@ -12,8 +11,8 @@
 //!   channels than alpha channel names (image resource 1045, else 1006);
 //!   every other extra channel, such as a saved selection, is read past.
 //!   Grayscale then copies gray into green and blue. (ag-psd's
-//!   `compositeChannelOffsets`; a first name "Transparency" that ag-psd may
-//!   also take as alpha is left to ag-psd.)
+//!   `compositeChannelOffsets`.) 16 and 32-bit documents keep their layers in
+//!   a tagged block after the layer section, see `global_layers`.
 //! - `PackBits` rows stop writing at `width`; a source byte read past the row's
 //!   end is 0, header 128 is skipped. ag-psd's write position runs on across
 //!   rows, so a row that fills fewer than `width` pixels shifts every later
@@ -105,7 +104,7 @@ pub struct PsdCompositePlan {
     pub lab: bool,
     /// The document's layer count is negative; see the module comment.
     pub global_alpha: bool,
-    /// Bits per sample: 8, or 16 from [`decode_psd_composite`]'s plan.
+    /// Bits per sample: 8, 16 or 32.
     pub depth: u16,
     /// 0 raw, 1 `PackBits`.
     pub compression: u32,
@@ -127,6 +126,33 @@ pub struct PsdRowLayout<'a> {
     pub grayscale: bool,
     /// See [`PsdCompositePlan::lab`].
     pub lab: bool,
+    /// See [`PsdCompositePlan::depth`].
+    pub depth: u16,
+    /// Leave out an alpha channel that no stored channel fills, which only
+    /// 16 and 32-bit rows can.
+    pub skip_opaque_alpha: bool,
+}
+
+impl PsdRowLayout<'_> {
+    /// Samples per output pixel: 4, or 3 without alpha.
+    pub(super) fn output_channels(&self) -> usize {
+        if self.skip_opaque_alpha && self.depth != 8 && !self.targets.contains(&3) {
+            3
+        } else {
+            4
+        }
+    }
+
+    /// The least stored bytes that can fill a row: raw samples, or `PackBits`
+    /// pairs, which write 128 bytes at most.
+    fn shortest_row(&self) -> usize {
+        let bytes = self.width.saturating_mul(usize::from(self.depth / 8));
+        if self.compression == 1 {
+            bytes.div_ceil(128)
+        } else {
+            bytes
+        }
+    }
 }
 
 /// Random access to a document's bytes. The plan reads only the header,
@@ -198,8 +224,8 @@ impl<'a, S: PsdBytes + ?Sized> Reader<'a, S> {
     }
 }
 
-/// The plan for an 8-bit RGB or grayscale composite stored raw or as `PackBits`. Anything
-/// else (other color modes or depths, unknown compression) is an error, and
+/// The plan for an RGB or grayscale composite stored raw or as `PackBits`. Anything
+/// else (other color modes, other compression) is an error, and
 /// the caller keeps decoding the document with ag-psd.
 pub(crate) fn psd_composite_plan<S: PsdBytes + ?Sized>(
     data: &S,
@@ -207,10 +233,81 @@ pub(crate) fn psd_composite_plan<S: PsdBytes + ?Sized>(
     plan_composite(data, false)
 }
 
-/// [`psd_composite_plan`], also for 16-bit documents when `deep` is set.
+/// The transparency marks of the tagged blocks from `reader` to `end`, the
+/// part of the layer section after the layers: whether the layers sit in one
+/// of them (`Lr16`, `Lr32`, `Layr`), and whether the composite has merged
+/// transparency. `empty` says that the layer section itself has no layers.
+/// Blocks are found as ag-psd finds them; a misplaced one is an error, which
+/// leaves the document to ag-psd.
+fn global_layers<S: PsdBytes + ?Sized>(
+    reader: &mut Reader<S>,
+    end: usize,
+    large: bool,
+    depth: u16,
+    empty: bool,
+) -> Result<(bool, bool), DecodeError> {
+    const LONG: [&[u8; 4]; 14] = [
+        b"LMsk", b"Lr16", b"Lr32", b"Layr", b"Mt16", b"Mt32", b"Mtrn", b"Alph", b"FMsk", b"lnk2",
+        b"FEid", b"FXid", b"PxSD", b"cinf",
+    ];
+    // Written with either length by different programs.
+    const EITHER: [&[u8; 4]; 7] = [
+        b"lnk3", b"lnkE", b"pths", b"extd", b"extn", b"FELS", b"artd",
+    ];
+    let (mut in_block, mut transparent) = (false, false);
+    if reader.offset < end {
+        let mask = reader.u32()? as usize;
+        reader.skip(mask)?;
+    }
+    while reader.offset < end {
+        if reader.bytes(1)?[0] == 0 {
+            continue;
+        }
+        reader.offset -= 1;
+        if end - reader.offset < 12 {
+            break;
+        }
+        let signature = reader.bytes(4)?;
+        let long_signature = *signature == *b"8B64";
+        if !long_signature && *signature != *b"8BIM" {
+            return Err(DecodeError::new("PSD: a tagged block is misplaced"));
+        }
+        let key: [u8; 4] = [0, 1, 2, 3].map({
+            let key = reader.bytes(4)?;
+            move |at| key[at]
+        });
+        let either = large && !long_signature && EITHER.contains(&&key);
+        let long = if either {
+            let next = reader.data.read(reader.offset, 8.min(end - reader.offset));
+            next.starts_with(&[0; 4]) && !matches!(next.get(4..), Some(b"8BIM" | b"8B64"))
+        } else {
+            long_signature || (large && LONG.contains(&&key))
+        };
+        let length = reader.section_length(long)?;
+        let start = reader.offset;
+        match &key {
+            b"Lr16" | b"Lr32" | b"Layr" => {
+                let own = (&key == b"Lr16" && depth == 16) || (&key == b"Lr32" && depth == 32);
+                if !in_block && (own || empty) {
+                    transparent |= reader.u16()?.cast_signed() < 0;
+                    in_block = true;
+                }
+            }
+            b"Mtrn" | b"Mt16" | b"Mt32" => transparent = true,
+            _ => {}
+        }
+        reader.offset = start;
+        reader.skip(length)?;
+        reader.offset += length % 2;
+    }
+    Ok((in_block, transparent))
+}
+
+/// [`psd_composite_plan`]; `whole` is for documents ag-psd refuses, whose
+/// "Transparency" channel is transparency wherever their layers are.
 fn plan_composite<S: PsdBytes + ?Sized>(
     data: &S,
-    deep: bool,
+    whole: bool,
 ) -> Result<PsdCompositePlan, DecodeError> {
     let mut reader = Reader { data, offset: 0 };
     if *reader.bytes(4)? != *b"8BPS" {
@@ -231,10 +328,10 @@ fn plan_composite<S: PsdBytes + ?Sized>(
     // without inks show their first channel. ag-psd reads neither, nor Lab.
     let grayscale = matches!(color_mode, 1 | 7 | 8);
     let lab = color_mode == 9;
-    let depth_ok = depth == 8 || (deep && depth == 16);
+    let depth_ok = matches!(depth, 8 | 16) || (depth == 32 && matches!(color_mode, 1 | 3));
     if !(color_mode == 3 || grayscale || lab) || !depth_ok || width == 0 || height == 0 {
         return Err(DecodeError::new(
-            "PSD: only 8-bit RGB, grayscale, duotone, multichannel and Lab composites are planned",
+            "PSD: only RGB, grayscale, duotone, multichannel and Lab composites are planned",
         ));
     }
 
@@ -252,8 +349,21 @@ fn plan_composite<S: PsdBytes + ?Sized>(
         .filter(|end| *end <= data.len())
         .ok_or_else(|| DecodeError::new("PSD: truncated layer section"))?;
     let mut global_alpha = false;
-    if layer_and_mask > 0 && reader.section_length(large)? > 0 {
-        global_alpha = reader.u16()?.cast_signed() < 0;
+    let mut in_block = false;
+    if layer_and_mask > 0 {
+        let length = reader.section_length(large)?;
+        let start = reader.offset;
+        let mut layers = 0;
+        if length > 0 {
+            layers = reader.u16()?.cast_signed();
+        }
+        reader.offset = start;
+        reader.skip(length)?;
+        reader.offset += length % 2;
+        let (found, transparent) =
+            global_layers(&mut reader, section_end, large, depth, layers == 0)?;
+        in_block = found;
+        global_alpha = layers < 0 || transparent;
     }
     reader.offset = section_end;
 
@@ -272,20 +382,14 @@ fn plan_composite<S: PsdBytes + ?Sized>(
     }
     let extra = usize::from(header_channels - colour_channels);
     let named = alpha_names.len();
-    // ag-psd also takes a first channel named "Transparency" as alpha when the
-    // layers sit in the global layer info; that structure is not read here,
-    // so leave such a document to ag-psd. A whole decode is of a document
-    // ag-psd refuses: there the name decides, and the composite is matted
-    // with white as with a negative layer count.
-    if !global_alpha && extra > 0 && named == extra && alpha_names[0] == "Transparency" {
-        if !deep {
-            return Err(DecodeError::new(
-                "PSD: named transparency channel is left to ag-psd",
-            ));
-        }
-        global_alpha = true;
-    }
-    let transparency = color_mode != 7 && (global_alpha || extra > named);
+    // Photoshop lists merged transparency as a channel of this name, which
+    // ag-psd believes of documents whose layers sit in a tagged block. In a
+    // whole decode the name decides, and the composite is matted with white
+    // as with a negative layer count.
+    let named_transparency = extra > 0 && named == extra && alpha_names[0] == "Transparency";
+    global_alpha |= whole && named_transparency;
+    let transparency =
+        color_mode != 7 && (global_alpha || (in_block && named_transparency) || extra > named);
     let mut list: Vec<u16> = (0..colour_channels).collect();
     list.extend((0..extra).map(|index| if index == 0 && transparency { 3 } else { SKIP }));
     let listed = list.len();
@@ -385,23 +489,40 @@ pub(crate) fn decode_psd_composite(data: &[u8]) -> Result<PsdComposite, DecodeEr
         return Ok(picture);
     }
     let plan = plan_composite(data, true)?;
-    let rgba = if plan.depth == 16 {
-        decode_deep_composite(data, &plan)?
-    } else {
+    let layout = PsdRowLayout {
+        width: plan.width as usize,
+        targets: &plan.targets,
+        compression: plan.compression,
+        global_alpha: plan.global_alpha,
+        grayscale: plan.grayscale,
+        lab: plan.lab,
+        depth: plan.depth,
+        skip_opaque_alpha: false,
+    };
+    let height = plan.height as usize;
+    let rgba = if plan.depth == 8 {
         let mut blob = Vec::new();
         for (&offset, &count) in plan.row_offsets.iter().zip(&plan.row_counts) {
             let row = composite_row(data, offset, count)?;
             blob.extend_from_slice(row);
         }
-        let layout = PsdRowLayout {
-            width: plan.width as usize,
-            targets: &plan.targets,
-            compression: plan.compression,
-            global_alpha: plan.global_alpha,
-            grayscale: plan.grayscale,
-            lab: plan.lab,
-        };
-        decode_psd_composite_rows(&blob, &plan.row_counts, plan.height as usize, &layout)?
+        decode_psd_composite_rows(&blob, &plan.row_counts, height, &layout)?
+    } else {
+        // Refuse a damaged row before allocating for the image.
+        let shortest = layout.shortest_row();
+        if plan
+            .row_counts
+            .iter()
+            .any(|&count| (count as usize) < shortest)
+        {
+            return Err(DecodeError::new(
+                "PSD rows: a row does not fill the image width",
+            ));
+        }
+        super::psd_deep::decode_rows(height, &layout, |channel, y| {
+            let index = channel * height + y;
+            composite_row(data, plan.row_offsets[index], plan.row_counts[index])
+        })?
     };
     Ok(PsdComposite {
         width: plan.width,
@@ -422,97 +543,9 @@ fn composite_row(data: &[u8], offset: u64, count: u32) -> Result<&[u8], DecodeEr
         .ok_or_else(|| DecodeError::new("PSD: truncated file"))
 }
 
-/// A 16-bit composite as little-endian `u16` RGBA. Each row of each channel
-/// holds big-endian samples, raw or as one `PackBits` stream of `2 * width`
-/// bytes; planes no channel lands in are 0, alpha 65535.
-fn decode_deep_composite(data: &[u8], plan: &PsdCompositePlan) -> Result<Vec<u8>, DecodeError> {
-    let width = plan.width as usize;
-    let height = plan.height as usize;
-    let row_bytes = width
-        .checked_mul(2)
-        .ok_or_else(|| DecodeError::new("PSD: the image is too wide"))?;
-    // A PackBits pair writes at most 128 bytes, so a row too short to fill
-    // the width is damaged: refuse before allocating for the image.
-    if plan
-        .row_counts
-        .iter()
-        .any(|&count| (count as usize).min(data.len()).saturating_mul(64) < row_bytes)
-    {
-        return Err(DecodeError::new(
-            "PSD rows: a row does not fill the image width",
-        ));
-    }
-    let stride = row_bytes + BLOCK;
-    let mut planes = vec![0u8; stride * 4];
-    planes[3 * stride..3 * stride + row_bytes].fill(255);
-    let mut out = Vec::with_capacity(width * 8);
-    let mut pixel = vec![[0u16; 4]; width];
-    for y in 0..height {
-        for (channel, &target) in plan.targets.iter().enumerate() {
-            let index = channel * height + y;
-            let source = composite_row(data, plan.row_offsets[index], plan.row_counts[index])?;
-            let target = usize::from(target);
-            let plane = &mut planes[target * stride..(target + 1) * stride];
-            let written = if plan.compression == 1 {
-                unpack_bits(source, plane, row_bytes)
-            } else {
-                let copied = source.len().min(row_bytes);
-                plane[..copied].copy_from_slice(&source[..copied]);
-                source.len()
-            };
-            if written != row_bytes {
-                return Err(DecodeError::new(
-                    "PSD rows: a row does not fill the image width",
-                ));
-            }
-        }
-        for (x, value) in pixel.iter_mut().enumerate() {
-            for (sample, plane) in value.iter_mut().zip(planes.chunks_exact(stride)) {
-                *sample = u16::from_be_bytes([plane[2 * x], plane[2 * x + 1]]);
-            }
-            if plan.grayscale {
-                value[1] = value[0];
-                value[2] = value[0];
-            }
-            let matted = plan.global_alpha && value[3] != 0 && value[3] != 65535;
-            if plan.lab {
-                let mut lab = [
-                    f64::from(value[0]) * 100.0 / 65535.0,
-                    (f64::from(value[1]) - 32768.0) / 256.0,
-                    (f64::from(value[2]) - 32768.0) / 256.0,
-                ];
-                if matted {
-                    lab = remove_lab_matte(lab, f64::from(value[3]) / 65535.0);
-                }
-                let encoded = lab_to_encoded(lab[0], lab[1], lab[2]);
-                for (sample, e) in value.iter_mut().zip(encoded) {
-                    *sample = to_u16(e * 65535.0);
-                }
-            }
-            if matted && !plan.lab {
-                let ra = 65535.0 / f64::from(value[3]);
-                let inv_a = 65535.0 * (1.0 - ra);
-                for sample in &mut value[..3] {
-                    *sample = to_u16(f64::from(*sample) * ra + inv_a);
-                }
-            }
-            for sample in *value {
-                out.extend_from_slice(&sample.to_le_bytes());
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// A rounded sample, clamped to the `u16` range.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped
-fn to_u16(value: f64) -> u16 {
-    value.clamp(0.0, 65535.0).round() as u16
-}
-
 /// A Lab colour blended with white (L 100, a and b 0) by `alpha`, as it was
 /// before: blending happened in Lab, so it is undone there.
-fn remove_lab_matte([l, a, b]: [f64; 3], alpha: f64) -> [f64; 3] {
+pub(super) fn remove_lab_matte([l, a, b]: [f64; 3], alpha: f64) -> [f64; 3] {
     [
         ((l - 100.0) / alpha + 100.0).clamp(0.0, 100.0),
         (a / alpha).clamp(-128.0, 128.0),
@@ -597,6 +630,8 @@ pub(crate) fn decode_psd_composite_rows(
         global_alpha,
         grayscale,
         lab,
+        depth,
+        ..
     } = *layout;
     let channels = targets.len();
     if channels == 0
@@ -619,15 +654,9 @@ pub(crate) fn decode_psd_composite_rows(
                 .ok_or_else(|| DecodeError::new("PSD rows: blob is shorter than its counts"))?;
         }
     }
-    // A raw row holds exactly the width and each stored PackBits byte
-    // writes at most 128 (a run cut off by the row's end reads zeros), so a
-    // row too short to fill the width is damaged: refuse before allocating
+    // A row too short to fill the width is damaged: refuse before allocating
     // for the image.
-    let shortest = if compression == 1 {
-        width.div_ceil(128)
-    } else {
-        width
-    };
+    let shortest = layout.shortest_row();
     let image_bytes = width
         .checked_mul(rows)
         .and_then(|pixels| pixels.checked_mul(4));
@@ -635,6 +664,17 @@ pub(crate) fn decode_psd_composite_rows(
         return Err(DecodeError::new(
             "PSD rows: a row does not fill the image width",
         ));
+    }
+    if depth != 8 {
+        let mut starts = Vec::with_capacity(counts.len());
+        let mut start = 0;
+        for &count in counts {
+            starts.push(start..start + count as usize);
+            start += count as usize;
+        }
+        return super::psd_deep::decode_rows(rows, layout, |channel, y| {
+            Ok(&blob[starts[channel * rows + y].clone()])
+        });
     }
     // Planes no channel lands in keep ag-psd's starting value: opaque black.
     // Each plane has `BLOCK` bytes of slack after the row for `unpack_bits`'
@@ -939,7 +979,8 @@ mod tests {
                     }
                 }
             }
-            assert!(psd_composite_plan(&file[..]).is_err());
+            // ag-psd reads past it here.
+            assert_eq!(psd_composite_plan(&file[..]).unwrap().targets, [0, 1, 2]);
             let decoded = decode_psd_composite(&file).unwrap();
             let expected: Vec<u8> = [0, 0, 0, full, 0, 0, 0, half]
                 .iter()
@@ -987,8 +1028,44 @@ mod tests {
         file
     }
 
+    /// 16-bit documents keep their layers in a tagged block, whose layer count
+    /// and transparency marks count for the composite.
+    #[test]
+    fn layers_in_a_tagged_block_mark_transparency() {
+        let plan = |section: &[u8]| {
+            let mut file = deep_document(3, &[[1; 6]; 4], false);
+            let names = b"8BIM\x03\xee\0\0\0\0\0\x0d\x0cTransparency\0";
+            let mut parts = Vec::new();
+            parts.extend(u32::try_from(names.len()).unwrap().to_be_bytes());
+            parts.extend(names);
+            parts.extend(u32::try_from(section.len()).unwrap().to_be_bytes());
+            parts.extend(section);
+            // In place of the empty resource and layer sections.
+            file.splice(30..38, parts);
+            psd_composite_plan(file.as_slice()).map(|plan| (plan.targets.len(), plan.global_alpha))
+        };
+        let block = |key: &[u8; 4], body: &[u8]| {
+            // No layer info, no mask info, the block, padding.
+            let mut section = vec![0; 8];
+            section.extend(b"8BIM");
+            section.extend(key);
+            section.extend(u32::try_from(body.len()).unwrap().to_be_bytes());
+            section.extend(body);
+            section.extend([0; 3]);
+            section
+        };
+        assert_eq!(plan(&[]).unwrap(), (3, false));
+        assert_eq!(plan(&block(b"Patt", &[0, 1])).unwrap(), (3, false));
+        assert_eq!(plan(&block(b"Lr16", &[0, 1])).unwrap(), (4, false));
+        assert_eq!(plan(&block(b"Lr16", &[255, 255])).unwrap(), (4, true));
+        assert_eq!(plan(&block(b"Mt16", &[])).unwrap(), (4, true));
+        let mut misplaced = block(b"Lr16", &[0, 1]);
+        misplaced[8] = b'x';
+        assert!(plan(&misplaced).is_err());
+    }
+
     /// 16-bit Lab, duotone and multichannel documents decode as 16-bit
-    /// RGBA, raw and `PackBits` alike; the 8-bit row plan still refuses them.
+    /// RGBA, raw and `PackBits` alike.
     #[test]
     fn sixteen_bit_modes_decode_whole() {
         let samples = |composite: &PsdComposite| -> Vec<u16> {
@@ -1003,7 +1080,6 @@ mod tests {
         let gray = [0, 1000, 65535, 32768, 7, 40000];
         for packed in [false, true] {
             let multi = deep_document(7, &[gray, [9; 6]], packed);
-            assert!(psd_composite_plan(multi.as_slice()).is_err());
             let decoded = decode_psd_composite(&multi).unwrap();
             assert_eq!((decoded.depth, decoded.grayscale), (16, true));
             let values = samples(&decoded);
@@ -1107,6 +1183,8 @@ mod tests {
             global_alpha: false,
             grayscale: false,
             lab: false,
+            depth: 8,
+            skip_opaque_alpha: false,
         };
         let error = decode_psd_composite_rows(&[0, 5, 0, 5, 0, 5], &[2, 2, 2], 1, &layout);
         assert!(error.is_err());
@@ -1217,6 +1295,8 @@ mod tests {
                 global_alpha: next(2) == 0,
                 grayscale: next(3) == 0,
                 lab: false,
+                depth: 8,
+                skip_opaque_alpha: false,
             };
             let mut blob = Vec::new();
             let mut counts = Vec::new();
