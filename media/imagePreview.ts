@@ -734,8 +734,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** The channels of an image that stores each one as its own plane, else null. */
 	function channelAxis(): ChannelAxis | null {
 		if (planeNavProcessor) { return planeNavProcessor.channelAxis?.() ?? null; }
-		if ((getActiveImage()?.raster?.channels || 1) !== 1) { return null; }
-		return omeChannelAxis(tiffProcessor, imageSource(), decodeWorkerClient);
+		// Only then the raster: asking for it reads a PNG or JPEG back in full.
+		const axis = omeChannelAxis(tiffProcessor, imageSource(), decodeWorkerClient);
+		return axis && (getActiveImage()?.raster?.channels || 1) === 1 ? axis : null;
 	}
 
 	/** Identifies the plane set that channel planes were built from. */

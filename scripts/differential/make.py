@@ -19,7 +19,9 @@ def build(root, name):
 
 if __name__ == '__main__':
     root = Path(sys.argv[1])
-    names = sys.argv[2:] or sorted(p.stem[5:] for p in Path(__file__).parent.glob('make_*.py'))
+    # Other make_*.py scripts write goldens for the tests and have no corpus.
+    names = sys.argv[2:] or sorted(p.stem[5:] for p in Path(__file__).parent.glob('make_*.py')
+                                   if '\ndef make(' in p.read_text(encoding='utf-8'))
     root.mkdir(parents=True, exist_ok=True)
     with ProcessPoolExecutor() as pool:
         skipped = sum(job.result() for job in [pool.submit(build, root, name) for name in names])
