@@ -41,22 +41,19 @@ function samplesOf(result) {
 	await wasm.default({ module_or_path: fs.readFileSync(wasmBin) });
 	const subifd = await load('scene/tiff-subifd');
 	const pages = await load('tiff-pages');
+	const { RangedTiff } = await load('ranged-tiff');
+	const { MemoryByteSource } = await load('tiff-byte-source');
+	const { countTiffImages } = await load('ranged-datasets');
+	const openBytes = bytes => RangedTiff.open(new MemoryByteSource(bytes.slice().buffer), wasm);
+	const imagesIn = bytes => countTiffImages((offset, length) => bytes.subarray(offset, offset + length), 256);
 
 	for (const name of ['subifd_pyramid_u16.tif', 'subifd_pyramid_rgb8_bigtiff.tif']) {
 		const original = new Uint8Array(fs.readFileSync(path.join(root, 'test-samples', name)));
 
-		// Unlinked, the file is one page with two unreachable levels.
-		const before = pages.parsePageDirectory(wasm.tiff_page_directory(original));
-		assert.strictEqual(before.length, 1, name);
-		assert.strictEqual(before[0].subIfdCount, 2, name);
-
-		const bytes = original.slice();
-		assert.strictEqual(subifd.linkSubIfdOverviews(bytes), 2, `${name}: both levels linked`);
-		assert.strictEqual(subifd.linkSubIfdOverviews(bytes), 0, `${name}: linking again changes nothing`);
-		const changed = bytes.reduce((count, value, index) => count + (value !== original[index] ? 1 : 0), 0);
-		assert.ok(changed > 0 && changed <= 16, `${name}: only next-IFD fields change (${changed} bytes)`);
-
-		const directory = pages.parsePageDirectory(wasm.tiff_page_directory(bytes));
+		assert.strictEqual(await imagesIn(original), 2, `${name}: opens in parts`);
+		const tiff = await openBytes(original);
+		const directory = tiff.pageDirectory;
+		assert.strictEqual(tiff.chainLength, 1, `${name}: levels are not pages`);
 		assert.deepStrictEqual(directory.map(entry => [entry.kind, entry.parent, entry.reduction, entry.width, entry.height]),
 			[['image', null, 1, 200, 136], ['overview', 0, 2, 100, 68], ['overview', 0, 4, 50, 34]], name);
 		assert.ok(pages.isPyramidal(directory));
@@ -66,11 +63,11 @@ function samplesOf(result) {
 		const chosen = pages.chooseOpenLevel(directory, 0, 40, () => true, 1, 1000);
 		assert.strictEqual(chosen.index, 2, name);
 
-		const full = samplesOf(wasm.decode_tiff_page(bytes, 0));
-		const unlinkedFull = samplesOf(wasm.decode_tiff_page(original, 0));
-		assert.deepStrictEqual(full, unlinkedFull, `${name}: the full page is unaffected`);
+		const full = samplesOf(wasm.decode_tiff_page(original, 0));
+		const read = async (index, rect) => samplesOf(wasm.decode_tiff_page((await tiff.read(index, rect)).bytes, 0));
+		assert.deepStrictEqual(await read(0, null), full, `${name}: the full page read by its blocks`);
 		for (const level of directory.slice(1)) {
-			const got = samplesOf(wasm.decode_tiff_page(bytes, level.index));
+			const got = await read(level.index, null);
 			assert.deepStrictEqual([got.width, got.height, got.channels], [level.width, level.height, full.channels], name);
 			let checked = 0;
 			for (let y = 0; y < got.height; y++) {
@@ -87,13 +84,14 @@ function samplesOf(result) {
 			assert.strictEqual(checked, level.width * level.height * full.channels);
 
 			// A rectangle of the level, as zooming reads it.
-			const region = wasm.decode_tiff_region(bytes, level.index, 3, 5, 31, 17);
-			const regionData = region.take_data_as_f32();
-			for (let y = 0; y < 17; y++) {
-				for (let x = 0; x < 31; x++) {
+			const part = await tiff.read(level.index, { x: 3, y: 5, width: 31, height: 17 });
+			const region = samplesOf(wasm.decode_tiff_page(part.bytes, 0));
+			assert.ok(part.x <= 3 && part.y <= 5 && part.x + part.width >= 34 && part.y + part.height >= 22, name);
+			for (let y = 0; y < region.height; y++) {
+				for (let x = 0; x < region.width; x++) {
 					for (let c = 0; c < got.channels; c++) {
-						assert.strictEqual(regionData[(y * 31 + x) * got.channels + c],
-							got.data[((y + 5) * got.width + x + 3) * got.channels + c], `${name} region ${x},${y},${c}`);
+						assert.strictEqual(region.data[(y * region.width + x) * got.channels + c],
+							got.data[((y + part.y) * got.width + x + part.x) * got.channels + c], `${name} region ${x},${y},${c}`);
 					}
 				}
 			}
@@ -112,17 +110,15 @@ function samplesOf(result) {
 			if (view.getUint16(entry, true) === 254) { view.setUint32(entry + (big ? 12 : 8), 0, true); cleared = true; }
 		}
 		assert.ok(cleared, `${name}: fixture level carries NewSubfileType`);
-		assert.strictEqual(subifd.linkSubIfdOverviews(unmarked), 0, `${name}: unmarked SubIFDs stay unlinked`);
-		assert.strictEqual(pages.parsePageDirectory(wasm.tiff_page_directory(unmarked)).length, 1);
+		assert.strictEqual((await openBytes(unmarked)).pageDirectory.length, 1, `${name}: unmarked SubIFDs are no levels`);
 	}
 
-	// Not TIFFs, truncated files and files without SubIFDs are left alone.
-	assert.strictEqual(subifd.linkSubIfdOverviews(new Uint8Array(4)), 0);
-	assert.strictEqual(subifd.linkSubIfdOverviews(new Uint8Array(64)), 0);
 	const plain = new Uint8Array(fs.readFileSync(path.join(root, 'test-samples', 'bigtiff_u16.tif')));
-	const plainCopy = plain.slice();
-	assert.strictEqual(subifd.linkSubIfdOverviews(plainCopy), 0);
-	assert.deepStrictEqual(plainCopy, plain);
+	assert.strictEqual(await imagesIn(plain), 1);
+	assert.strictEqual(await imagesIn(new Uint8Array(4)), 0);
+	assert.strictEqual(await imagesIn(new Uint8Array(64)), 0);
+	const stack = new Uint8Array(fs.readFileSync(path.join(root, 'test-samples', 'lzma_rgba_u16_pages.tif')));
+	assert.strictEqual(await imagesIn(stack), 3);
 
 	console.log('SubIFD pyramid tests passed');
 })().catch(error => { console.error(error); process.exit(1); });

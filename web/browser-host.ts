@@ -1,7 +1,7 @@
 import { isNpyStack } from '../media/modules/npy-header.js';
 import { extensionOf, POINT_CLOUD_FORMATS, resolveFormat } from '../media/modules/format-registry.js';
 import { nextNanColor } from '../media/modules/nan-color.js';
-import { COLORMAPS } from '../media/modules/colormap-choices.js';
+import { COLORMAPS, DISPLAY_COLORMAPS } from '../media/modules/colormap-choices.js';
 import { positionOfFrame, withPlaneSources } from '../shared/dataset';
 import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
@@ -9,7 +9,7 @@ import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySe
 import { formatNumber, formatRange } from '../shared/number-format';
 import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
-import { tiffPrefixLinksSecondPage } from '../media/modules/tiff-stream-prefix.js';
+import { countTiffImages } from '../media/modules/ranged-datasets.js';
 import { installPythonHost } from './python-host';
 import { flushSync, hydrate, mount } from 'svelte';
 import App from './App.svelte';
@@ -497,6 +497,11 @@ function openControlPopover(kind: ControlPopoverKind): void {
         return;
       }
       centerWhenMeasured = false;
+      if (selectedMode === 'robust') {
+        sendToViewer({ type: 'requestRobustRange' });
+        closeControlPopover(true);
+        return;
+      }
       if (selectedMode === 'centered') {
         if (isSingleChannelInteger) currentSettings.normalizedFloatMode = false;
         if (imageRange) centerRangeOnZero(imageRange);
@@ -552,7 +557,7 @@ function openControlPopover(kind: ControlPopoverKind): void {
       closeControlPopover(true);
     };
   }
-  controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, imageRange, canCenterOnZero, submit,
+  controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, imageRange, canCenterOnZero, canSkipOutliers: !convertedValues, submit,
     step: (direction: 'zoomIn' | 'zoomOut') => sendToViewer({ type: direction }) } }));
   popover.hidden = false;
   (content.querySelector('input, select') as HTMLElement | null)?.focus();
@@ -804,10 +809,11 @@ async function openSelectedFile(): Promise<void> {
   const sourceETag = header.headers.get('ETag') ?? undefined;
   if (formatHint === 'tiff') {
     void sharedTiffModule();
-    // A large stack of several pages may open from its directories and the
-    // first page alone (`TiffProcessor._openStackByRanges`): reading it whole
-    // here would hold the file anyway.
-    if (size < STREAMED_TIFF_MIN_BYTES || !tiffPrefixLinksSecondPage(new Uint8Array(bytes))) {
+    // A large file of several images opens from its directories and the one on
+    // screen (`TiffProcessor._openFileRanges`): reading it whole here would
+    // hold the file anyway.
+    const prefix = new Uint8Array(bytes);
+    if (size < STREAMED_TIFF_MIN_BYTES || await countTiffImages((offset, length) => prefix.subarray(offset, offset + length), 1) < 2) {
       startSelectedTiff(url, size, sourceETag);
     }
   } else if (!(formatHint === 'npy' && isNpyStack(new Uint8Array(bytes), size))) {
@@ -1299,6 +1305,7 @@ function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatI
 }
 
 const COLORMAP_CHOICES = COLORMAPS.map(colormap => colormap.value);
+const DISPLAY_COLORMAP_CHOICES = DISPLAY_COLORMAPS.map(colormap => colormap.value);
 
 /** A typed colormap name, or null after saying why it cannot be used. An
  *  unknown name used to be stored as the active colormap and drew nothing. */
@@ -1306,8 +1313,9 @@ function chooseColormap(answer: string | null, allowNone: boolean): string | nul
   if (answer === null) return null;
   const name = answer.trim().toLowerCase();
   if (!name) return null;
-  if (COLORMAP_CHOICES.includes(name) || (allowNone && name === 'none')) return name;
-  showToast(`"${answer.trim()}" is not a colormap. Choose one of: ${COLORMAP_CHOICES.join(', ')}${allowNone ? ', or none' : ''}.`);
+  const choices = allowNone ? DISPLAY_COLORMAP_CHOICES : COLORMAP_CHOICES;
+  if (choices.includes(name) || (allowNone && name === 'none')) return name;
+  showToast(`"${answer.trim()}" is not a colormap. Choose one of: ${choices.join(', ')}${allowNone ? ', or none' : ''}.`);
   return null;
 }
 
@@ -1370,7 +1378,7 @@ function executeCommand(command: string): void {
     sendCurrentSettings('browser-rgb24-mode');
   } else if (command === 'tiffVisualizer.applyColormap') {
     const active = currentSettings.displayColormap && currentSettings.displayColormap !== 'none' ? currentSettings.displayColormap : 'viridis';
-    const colormap = chooseColormap(window.prompt(`Colormap: ${COLORMAP_CHOICES.join(', ')}, or none to remove it`, active), true);
+    const colormap = chooseColormap(window.prompt(`Colormap: ${DISPLAY_COLORMAP_CHOICES.join(', ')}, or none to remove it`, active), true);
     if (colormap) {
       currentSettings.displayColormap = colormap;
       sendToViewer({ type: 'setDisplayColormap', colormap });
@@ -1466,6 +1474,12 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       notifyEmbeddedImageHost();
       break;
     }
+    case 'robustRange':
+      if (message.value) {
+        currentSettings.normalization = { ...message.value, autoNormalize: false, gammaMode: false };
+        sendCurrentSettings('browser-normalization');
+      } else showToast('Almost all pixels have the same value, so the display range stays as it is.');
+      break;
     case 'stats':
       currentStats = message.value && Number.isFinite(Number(message.value.min)) && Number.isFinite(Number(message.value.max))
         ? { min: Number(message.value.min), max: Number(message.value.max) }

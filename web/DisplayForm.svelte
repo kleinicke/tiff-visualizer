@@ -1,5 +1,5 @@
 <script lang="ts">
-  let { kind, settings, zoom, isSingleChannelInteger, imageRange = null, canCenterOnZero = false, submit, step = () => {} }: {
+  let { kind, settings, zoom, isSingleChannelInteger, imageRange = null, canCenterOnZero = false, canSkipOutliers = false, submit, step = () => {} }: {
     kind: 'normalization' | 'gamma' | 'exposure' | 'zoom';
     settings: { normalization: { autoNormalize: boolean; gammaMode: boolean; min: number; max: number }; gamma: { in: number; out: number }; brightness: { offset: number }; normalizedFloatMode: boolean };
     zoom: number | 'fit'; isSingleChannelInteger: boolean;
@@ -7,6 +7,7 @@
     imageRange?: { min: number; max: number } | null;
     /** Offer a range with zero in the middle; for images that hold negative values. */
     canCenterOnZero?: boolean;
+    canSkipOutliers?: boolean;
     submit: (event: SubmitEvent) => void;
     /** Zoom one step in or out; the popover stays open for the next press. */
     step?: (direction: 'zoomIn' | 'zoomOut') => void;
@@ -17,7 +18,7 @@
   // The form is mounted anew each time its popover opens, so this starts from
   // the current settings. Typing a range selects Manual: in the other modes the
   // two fields are not used, and the entry would be dropped without a word.
-  let mode = $state<'auto' | 'gamma' | 'manual' | 'centered'>(currentMode());
+  let mode = $state<'auto' | 'gamma' | 'manual' | 'centered' | 'robust'>(currentMode());
   // In auto mode the image is drawn over its own range, so a manual one starts there.
   function shownRange(): { min: number; max: number } {
     return settings.normalization.autoNormalize && imageRange ? imageRange : settings.normalization;
@@ -31,6 +32,7 @@
       <label class="web-radio"><input type="radio" name="mode" value="auto" bind:group={mode}><span>Auto-normalize to the image minimum and maximum</span></label>
       <label class="web-radio"><input type="radio" name="mode" value="gamma" bind:group={mode}><span>Gamma and exposure mode using the complete sample range</span></label>
       <label class="web-radio"><input type="radio" name="mode" value="manual" bind:group={mode}><span>Manual display range</span></label>
+      {#if canSkipOutliers}<label class="web-radio"><input type="radio" name="mode" value="robust" bind:group={mode}><span>Range without outliers: leave out the lowest and highest 0.1% of the pixels</span></label>{/if}
       {#if canCenterOnZero}<label class="web-radio"><input type="radio" name="mode" value="centered" bind:group={mode}><span>Range centered on zero, for differences and other signed data</span></label>{/if}
     </fieldset>
     <label>Minimum <input name="minimum" type="number" step="any" bind:value={minimum} oninput={() => mode = 'manual'}></label>
