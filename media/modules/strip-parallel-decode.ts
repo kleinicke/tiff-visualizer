@@ -174,13 +174,18 @@ class StripDecodePool {
 
 	get size(): number { return this._workers.length; }
 
-	/** Spawn or grow the pool to the useful size; safe to call repeatedly. */
-	async ensure(compiledModule?: WebAssembly.Module, desiredWorkers = MAX_WORKERS): Promise<boolean> {
-		if (compiledModule) { this._module = compiledModule; }
+	/** How many workers `ensure(undefined, desiredWorkers)` boots. */
+	targetSize(desiredWorkers = MAX_WORKERS): number {
 		const cores = (globalThis.navigator as any)?.hardwareConcurrency || 4;
 		// Leave a core for the UI thread and the ordinary decode worker. Two is
 		// still worthwhile for two sufficiently expensive independent strips.
-		const target = Math.max(2, Math.min(MAX_WORKERS, desiredWorkers, cores - 1));
+		return Math.max(2, Math.min(MAX_WORKERS, desiredWorkers, cores - 1));
+	}
+
+	/** Spawn or grow the pool to the useful size; safe to call repeatedly. */
+	async ensure(compiledModule?: WebAssembly.Module, desiredWorkers = MAX_WORKERS): Promise<boolean> {
+		if (compiledModule) { this._module = compiledModule; }
+		const target = this.targetSize(desiredWorkers);
 		if (this._workers.length >= target) { return true; }
 		// Concurrent opens can request different sizes. Only one caller
 		// grows the pool at a time, even if several awaited the same boot.
@@ -291,6 +296,21 @@ class StripDecodePool {
 			try { entry.worker.postMessage({ id, ...job }, transfer); }
 			catch (error) { entry.pending.delete(id); reject(error); }
 		});
+	}
+
+	/**
+	 * Terminate the idle workers other than the one at `keep`, which stays at
+	 * index 0 for the work that follows; `ensure` grows the pool again later.
+	 */
+	trimTo(keep: number) {
+		if (this._bootPromise || !this._workers.length) { return; }
+		const kept = this._workers[keep % this._workers.length];
+		this._workers = [kept, ...this._workers.filter(entry => {
+			if (entry === kept) { return false; }
+			if (entry.pending.size) { return true; }
+			entry.worker.terminate();
+			return false;
+		})];
 	}
 
 	/**
@@ -667,9 +687,10 @@ export interface ParallelPsdResult {
 /**
  * The composite of an 8-bit RGB or grayscale PSD/PSB, its rows split across
  * the pool (see `psd_composite_plan`). Every range's bytes are copied out of
- * `buffer` before this first awaits a worker, so `onSourceCopied` may hand the
- * buffer to another thread. Null when the document is not eligible, the pool
- * is unavailable, or any row fails (ag-psd then decodes it, as before).
+ * `buffer` before this first awaits anything, the pool's boot included, so
+ * `onSourceCopied` may hand the buffer to another thread while the pool
+ * starts. Null when the document is not eligible, the pool is unavailable, or
+ * any row fails (ag-psd then decodes it, as before).
  */
 export async function decodePsdCompositeParallel(
 	buffer: ArrayBuffer,
@@ -685,6 +706,7 @@ export async function decodePsdCompositeParallel(
 	const height: number = plan.height;
 	const targets: Uint8Array = plan.targets;
 	const grayscale: boolean = plan.grayscale;
+	const lab: boolean = plan.lab === true;
 	const globalAlpha: boolean = plan.global_alpha;
 	const compression: number = plan.compression;
 	const offsets: Float64Array = plan.row_offsets;
@@ -692,10 +714,11 @@ export async function decodePsdCompositeParallel(
 	plan.free?.();
 	const timings = [{ name: 'psd-plan', durationMs: performance.now() - planStart }];
 	if (height < MIN_PARALLEL_TIFF_STRIPS || width * height < MIN_PARALLEL_TIFF_PIXELS) { return null; }
-	if (!await pool.ensure() || pool.size < 2) { return null; }
 
+	// The ranges are cut and copied (and the source handed on) while the pool
+	// may still be booting; a smaller pool runs several ranges per worker.
 	const channels = targets.length;
-	const workerCount = Math.min(pool.size, height);
+	const workerCount = Math.min(pool.size || pool.targetSize(), height);
 	const rowCost = (y: number) => {
 		let cost = 0.5 * width * 4;
 		for (let c = 0; c < channels; c++) { cost += counts[c * height + y]; }
@@ -741,13 +764,16 @@ export async function decodePsdCompositeParallel(
 	});
 	timings.push({ name: 'psd-copy-ranges', durationMs: performance.now() - started });
 	onSourceCopied?.();
+	const ensureStart = performance.now();
+	if (!await pool.ensure() || pool.size < 2) { return null; }
+	timings.push({ name: 'psd-await-pool', durationMs: performance.now() - ensureStart });
 	const output = new Uint8ClampedArray(width * height * 4);
 	let slowest = 0;
 	try {
 		await Promise.all(jobs.map(async (job, workerIndex) => {
 			const part = await pool.run({
 				kind: 'psd-rows', blob: job.blob.buffer, counts: job.rangeCounts, width, rows: job.rows,
-				targets, compression, globalAlpha, grayscale,
+				targets, compression, globalAlpha, grayscale, lab,
 			}, [job.blob.buffer, job.rangeCounts.buffer], workerIndex);
 			slowest = Math.max(slowest, Number(part.ms) || 0);
 			output.set(part.rgba, job.range.first * width * 4);
@@ -759,8 +785,10 @@ export async function decodePsdCompositeParallel(
 	}
 	timings.push({ name: 'psd-workers', durationMs: performance.now() - started });
 	timings.push({ name: 'psd-slowest-worker', durationMs: slowest });
-	// Each worker held only its own band (an eighth of the image), so unlike
-	// the HDR and TIFF paths the pool is kept rather than retired.
+	// Each worker's heap grew by its band's source copy and RGBA output and
+	// never shrinks; after a large composite, retiring the pool returns that
+	// (the next decode boots it again, which costs less than the decode).
+	if (output.byteLength >= 64 * 1024 * 1024 && pool.retire()) { timings.push({ name: 'strip-pool-retired', durationMs: 0 }); }
 	return { width, height, data: output, workers: ranges.length, timings };
 }
 
@@ -1211,6 +1239,77 @@ export async function decodeCziTilesParallel(request: {
 		return null;
 	}
 	return output ? { data: output, channels, workers: Math.min(activePool.size, tiles.length) } : null;
+}
+
+/** Below this a JPEG 2000 decodes faster in one go than the pool boots. */
+const MIN_PARALLEL_JPEG2000_BYTES = 1024 * 1024;
+
+/**
+ * Decode a standalone JPEG 2000 on the codec pool.
+ *
+ * Tier-1 decoding is nearly all of the time and every code block is
+ * independent, so worker `k` of `n` decodes the blocks at positions `k`, `k +
+ * n`, ... in decoding order and returns their dequantized coefficients. One
+ * worker's `decode_jpeg2000_from_parts` then puts every block back and runs
+ * the unchanged wavelet, colour and output stages, so the samples are exactly
+ * the single-call decode's. That last step needs ~19 bytes of WASM heap per
+ * sample, which never shrinks: in a pool worker it is released when the pool
+ * retires, where on the page it stayed until the viewer closed. Null when the
+ * file is small, the pool is unavailable, or a share or the finish fails
+ * (HTJ2K, a damaged stream): the caller then decodes in one call, which also
+ * reports any error.
+ */
+export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer): Promise<{
+	decoded: any;
+	workers: number;
+	slowestWorkerMs: number;
+	finishMs: number;
+} | null> {
+	// Tests lower the threshold to run the committed (small) samples this way.
+	const minBytes = (globalThis as any).__tiffVisualizerJp2SharesMinBytes ?? MIN_PARALLEL_JPEG2000_BYTES;
+	if (buffer.byteLength < minBytes) { return null; }
+	try {
+		const { codecWasmModule } = await import('./codec-wasm-wrapper.js');
+		if (!await codecPool.ensure(await codecWasmModule())) { return null; }
+	} catch { return null; }
+	const parts = codecPool.size;
+	if (parts < 2) { return null; }
+	let shares: { coefficients: Float32Array; ms: number }[];
+	try {
+		// Every worker reads the whole codestream; each gets its own copy.
+		shares = await Promise.all(Array.from({ length: parts }, (_, part) => {
+			const blob = buffer.slice(0);
+			return codecPool.run({ kind: 'jp2-blocks', blob, part, parts }, [blob], part);
+		}));
+	} catch (error) {
+		console.warn('[StripPool] JPEG 2000 code-block share failed, decoding in one call:', error);
+		return null;
+	}
+	let total = 0;
+	let slowestWorkerMs = 0;
+	for (const share of shares) {
+		total += share.coefficients.length;
+		slowestWorkerMs = Math.max(slowestWorkerMs, share.ms);
+	}
+	// A large image's finish needs far more heap than a share; the other
+	// workers' heaps are released first rather than with the pool.
+	const large = total * 4 >= 64 * 1024 * 1024;
+	if (large) { codecPool.trimTo(0); }
+	let finished: { decoded: any; ms: number };
+	try {
+		// The shares move on to the finishing worker without a copy here.
+		const blob = buffer.slice(0);
+		const shareBuffers = shares.map(share => share.coefficients.buffer);
+		finished = await codecPool.run({ kind: 'jp2-finish', blob, parts: shareBuffers }, [blob, ...shareBuffers], 0);
+	} catch (error) {
+		console.warn('[StripPool] JPEG 2000 finish failed, decoding in one call:', error);
+		return null;
+	} finally {
+		// Release the expanded worker heaps before the large upload, as for TIFF.
+		if (large) { codecPool.retire(); }
+	}
+	console.log(`[StripPool] JPEG 2000 code blocks decoded in ${parts} shares`);
+	return { decoded: finished.decoded, workers: parts, slowestWorkerMs, finishMs: finished.ms };
 }
 
 /**

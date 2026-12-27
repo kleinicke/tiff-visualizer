@@ -86,6 +86,22 @@ async function testJpegXr() {
 		console.log(`✅ ${file} decodes to ${channels}-channel ${numericType} (worst error ${worst})`);
 	}
 
+	// Alpha lives in a separate plane of the container and half floats are
+	// their own pixel formats; both decode to jxrlib's (imagecodecs') values.
+	for (const [file, bits, sampleFormat, numericType, last] of [
+		['standalone_rgba8.jxr', 8, 1, 'uint8', [200, 180, 95, 238]],
+		['standalone_rgba_f16.jxr', 16, 3, 'float16', [Infinity, 0.75, 65504, 1]],
+	]) {
+		const bytes = new Uint8Array(fs.readFileSync(path.join(samplesDir, file)));
+		const result = wasm.decode_jpegxr_fast(bytes);
+		assert.deepStrictEqual(
+			[result.width, result.height, result.channels, result.bits_per_sample, result.sample_format, result.source_numeric_type],
+			[5, 4, 4, bits, sampleFormat, numericType], `${file} layout`);
+		const data = result.take_data_as_f32();
+		assert.deepStrictEqual([...data.slice(-4)], last, `${file} last pixel`);
+		console.log(`✅ ${file} keeps its alpha plane as ${numericType}`);
+	}
+
 	// A file that is not JPEG XR at all must be refused by signature rather
 	// than handed to the codec.
 	assert.throws(() => wasm.decode_jpegxr_fast(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])),
@@ -150,6 +166,35 @@ async function testJpeg2000() {
 		assert.strictEqual(worst, 0, `${file}: lossless decode must match the generator exactly`);
 		console.log(`✅ ${file} decodes to ${channels}-channel ${numericType}, type_max ${typeMax} (lossless)`);
 	}
+
+	// The webview decodes large files in code-block shares across the codec
+	// pool and finishes on the main thread; that must give the same samples.
+	for (const file of ['standalone_rgb8.jp2', 'standalone_gray12.jp2', 'standalone_gray8.j2k']) {
+		const bytes = new Uint8Array(fs.readFileSync(path.join(samplesDir, file)));
+		const expected = wasm.decode_jpeg2000_fast(bytes).take_data_as_f32();
+		for (const parts of [2, 3]) {
+			const shares = Array.from({ length: parts }, (_, part) => wasm.jpeg2000_code_block_part(bytes, part, parts));
+			const lengths = Uint32Array.from(shares, share => share.length);
+			const joined = new Float32Array(lengths.reduce((sum, length) => sum + length, 0));
+			let offset = 0;
+			for (const share of shares) { joined.set(share, offset); offset += share.length; }
+			const result = wasm.decode_jpeg2000_from_parts(bytes, joined, lengths);
+			assert.deepStrictEqual(result.take_data_as_f32(), expected, `${file}: ${parts} code-block shares`);
+		}
+	}
+	assert.throws(() => wasm.decode_jpeg2000_from_parts(
+		new Uint8Array(fs.readFileSync(path.join(samplesDir, 'standalone_gray8.jp2'))), new Float32Array(3), Uint32Array.of(3)),
+		/code-block parts do not match|CodeBlockPartMismatch/, 'shares that do not fit the codestream must be rejected');
+	console.log('✅ JPEG 2000 code-block shares finish to the single-call samples');
+
+	// The core module carries the share export the strip workers' glue calls,
+	// but only as the external-codec marker.
+	const coreJs = path.join(__dirname, '..', 'media', 'wasm', 'tiff-wasm.js');
+	const core = await import(coreJs.replace(/\\/g, '/'));
+	await core.default({ module_or_path: fs.readFileSync(path.join(__dirname, '..', 'media', 'wasm', 'tiff-wasm.wasm')) });
+	assert.throws(() => core.jpeg2000_code_block_part(new Uint8Array(8), 0, 2), /\[external-codec:JPEG 2000\]/,
+		'the core build must report the JPEG 2000 codec, not decode');
+	console.log('✅ The core module defers JPEG 2000 shares to the codec module');
 
 	// Neither a JP2 signature box nor an SOC/SIZ codestream.
 	assert.throws(() => wasm.decode_jpeg2000_fast(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])),

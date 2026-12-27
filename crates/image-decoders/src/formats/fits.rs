@@ -277,6 +277,26 @@ fn fill_rows_scaled<const N: usize>(
     Ok(())
 }
 
+/// The physical values `fill_rows_scaled` narrows to float32, kept in f64:
+/// the same order, scaling and BLANK test.
+fn exact_rows<const N: usize>(
+    p: &RowParams,
+    conv: impl Fn([u8; N]) -> f64,
+) -> Result<Vec<f64>, DecodeError> {
+    let mut out = Vec::with_capacity(p.width * p.height);
+    for y in 0..p.height {
+        out.extend(source_row::<N>(p, y)?.iter().map(|b| {
+            let stored = conv(*b);
+            if p.blank == Some(stored) {
+                f64::NAN
+            } else {
+                p.zero + p.scale * stored
+            }
+        }));
+    }
+    Ok(out)
+}
+
 /// Decode the first primary/IMAGE FITS HDU with at least two axes.
 pub(crate) fn decode_fits_impl(data: &[u8]) -> Result<ScientificParsed, DecodeError> {
     decode_fits_with(data, "")
@@ -782,6 +802,29 @@ fn decode_image_hdu(image: &ImageHdu<'_>) -> Result<ScientificParsed, DecodeErro
             _ => fill_rows_scaled::<8>(&params, &mut out, f64::from_be_bytes)?,
         }
     }
+    // Samples float32 cannot hold exactly (64-bit and large 32-bit integers,
+    // doubles, scaled values) are kept at full precision for readouts; the
+    // conversion to DecodedArray drops the copy when nothing was rounded.
+    #[allow(clippy::float_cmp)] // exact header values, not computed ones
+    let identity = scale == 1.0 && zero == 0.0;
+    let params = RowParams {
+        data,
+        data_offset,
+        width,
+        height,
+        scale,
+        zero,
+        blank,
+    };
+    let exact = match bitpix_i {
+        8 | 16 | -32 if identity => Vec::new(),
+        8 => exact_rows::<1>(&params, |b| f64::from(b[0]))?,
+        16 => exact_rows::<2>(&params, |b| f64::from(i16::from_be_bytes(b)))?,
+        32 => exact_rows::<4>(&params, |b| f64::from(i32::from_be_bytes(b)))?,
+        64 => exact_rows::<8>(&params, |b| i64::from_be_bytes(b) as f64)?,
+        -32 => exact_rows::<4>(&params, |b| f64::from(f32::from_be_bytes(b)))?,
+        _ => exact_rows::<8>(&params, f64::from_be_bytes)?,
+    };
 
     let cube = axes.iter().skip(2).any(|&s| s > 1.0);
 
@@ -850,6 +893,7 @@ fn decode_image_hdu(image: &ImageHdu<'_>) -> Result<ScientificParsed, DecodeErro
         source_numeric_type: source_numeric_type.to_string(),
         metadata_json,
         data: out,
+        exact,
     })
 }
 
@@ -994,6 +1038,51 @@ mod tests {
         }
         f.resize(f.len().div_ceil(2880) * 2880, 0);
         f
+    }
+
+    /// Samples float32 rounds keep a full-precision copy, oriented like the
+    /// carrier; images float32 holds exactly carry none.
+    #[test]
+    fn rounded_samples_keep_an_exact_copy() {
+        let big = [16_777_217i32, -2_000_000_001, 5, 7];
+        let payload: Vec<u8> = big.iter().flat_map(|v| v.to_be_bytes()).collect();
+        let parsed = decode_fits_impl(&build(32, 2, 2, &[], &payload)).unwrap();
+        // FITS rows are bottom-up; the carrier and the copy are top-down.
+        assert_eq!(parsed.exact, [5.0, 7.0, 16_777_217.0, -2_000_000_001.0]);
+        assert_eq!(parsed.data[2], 16_777_216.0);
+        let decoded = crate::DecodedArray::from(parsed);
+        assert!(decoded.has_exact());
+
+        let doubles = [0.1f64, 1.0, f64::NAN, 2.5];
+        let payload: Vec<u8> = doubles.iter().flat_map(|v| v.to_be_bytes()).collect();
+        let parsed = decode_fits_impl(&build(-64, 2, 2, &[], &payload)).unwrap();
+        assert_eq!(parsed.exact[2..], [0.1, 1.0]);
+        assert!(parsed.exact[0].is_nan());
+
+        let blank = [
+            "BSCALE  =                  0.1",
+            "BZERO   =                  0.5",
+            "BLANK   =                   -1",
+        ];
+        let payload: Vec<u8> = [-1i16, 3, 4, 5]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        let parsed = decode_fits_impl(&build(16, 2, 2, &blank, &payload)).unwrap();
+        assert_eq!(parsed.exact[1], 0.5 + 0.1 * 5.0);
+        assert!(parsed.exact[2].is_nan());
+
+        // Small integers and plain float32 need no copy.
+        let small = [1i32, 2, 3, 4];
+        let payload: Vec<u8> = small.iter().flat_map(|v| v.to_be_bytes()).collect();
+        let decoded =
+            crate::DecodedArray::from(decode_fits_impl(&build(32, 2, 2, &[], &payload)).unwrap());
+        assert!(!decoded.has_exact());
+        let payload: Vec<u8> = [0.1f32; 4].iter().flat_map(|v| v.to_be_bytes()).collect();
+        assert!(decode_fits_impl(&build(-32, 2, 2, &[], &payload))
+            .unwrap()
+            .exact
+            .is_empty());
     }
 
     #[test]

@@ -72,6 +72,11 @@ export interface ScientificDecodedImage {
 	height: number;
 	channels: number;
 	data: Float32Array;
+	/**
+	 * `data` at full precision, for readouts, when the float32 carrier rounds
+	 * some sample (float64, 64-bit and large 32-bit integers, scaled values).
+	 */
+	exactData?: Float64Array;
 	metadata: Record<string, any>;
 	numericDomain: {
 		bitsPerSample: number;

@@ -7,6 +7,8 @@ pub(crate) mod dicom;
 pub(crate) mod exr;
 #[cfg(feature = "exr")]
 pub(crate) mod exr_subsampled;
+#[cfg(feature = "exr")]
+pub(crate) mod exr_zstd;
 #[cfg(feature = "fits")]
 pub(crate) mod fits;
 #[cfg(feature = "fits")]
@@ -21,6 +23,10 @@ pub(crate) mod external_codec;
 pub(crate) mod half;
 #[cfg(feature = "jpeg2000")]
 pub(crate) mod jpeg2000;
+#[cfg(feature = "codec-jpeg2000")]
+pub(crate) mod jpeg2000_signed;
+#[cfg(all(feature = "codec-jpegls", any(feature = "png", feature = "dicom")))]
+pub(crate) mod jpeg_extended;
 #[cfg(feature = "jpegxr")]
 pub(crate) mod jpegxr;
 #[cfg(any(

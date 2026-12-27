@@ -55,6 +55,10 @@ function perfLines(logRoot) {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// TIFF_PERF_MARKS=<file> appends "<epoch ms> <label>" at open/settle/close, so an
+// external footprint sampler can attribute its peaks to one open.
+const mark = label => { if (process.env.TIFF_PERF_MARKS) fs.appendFileSync(process.env.TIFF_PERF_MARKS, `${Date.now()} ${label}\n`); };
+
 /** Wait for a new [Perf] line accepted by `accept`; returns it, or '' on timeout. */
 async function nextPerfLine(logRoot, before, accept = () => true, timeoutMs = 120000) {
 	const deadline = Date.now() + timeoutMs;
@@ -278,9 +282,11 @@ async function run() {
 		results.push(row);
 	} else for (const input of inputs) {
 		const row = { id: input.id, steps: [] };
+		mark(`open ${input.id}`);
 		const { line, cdp } = await openEditor(input.file, logRoot);
+		mark(`loaded ${input.id}`);
 		row.open = line;
-		await sleep(500);
+		await sleep(Number(process.env.TIFF_PERF_SETTLE_MS || 500));
 		if (steps.includes('settings')) {
 			for (const [label, settings] of SETTINGS_STEPS) {
 				row.steps.push(await measuredStep(browser, cdp, logRoot, label,
@@ -298,11 +304,13 @@ async function run() {
 			}
 		}
 		row.memoryOpen = await footprints(browser);
+		mark(`settled ${input.id}`);
 		row.webviewHeapMb = +((await cdp.send('Runtime.getHeapUsage')).usedSize / 1048576).toFixed(1);
 		await closeEditor(cdp);
 		if (steps.includes('memory')) {
 			await collectGarbage(); await sleep(2000);
 			row.memoryClosed = await footprints(browser);
+			mark(`closed ${input.id}`);
 		}
 		results.push(row);
 	}

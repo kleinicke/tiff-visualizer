@@ -13,6 +13,335 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Peak memory while large files open (2026-12-16)
+
+One file per format, 26–30 MP (XCF only 1600², the largest available), opened
+one after another in VS Code 1.151, two rounds. A sampler read
+`phys_footprint` (`proc_pid_rusage`) every 10 ms for the extension host, the
+webview renderer (all webviews share one, so its base drifts upward through a
+run) and the GPU process; "settled" is 4 s after the `[Perf]` line, "closed"
+after the editor closed and a forced GC. MB, second round:
+
+| File | MB | ext host base → peak | webview base → peak / settled / closed | GPU peak / settled / closed |
+| --- | ---: | --- | --- | --- |
+| pred1_f32_none.tif | 100 | 89 → 193 | 363 → 567 / 520 / 469 | 875 / 646 / 156 |
+| pred1_u16_deflate.tif | 15 | 88 → 118 | 466 → 692 / 426 / 343 | 733 / 577 / 162 |
+| photo_25mp.png | 43 | 88 → 90 | 332 → 571 / 428 / 303 | 341 / 304 / 196 |
+| nl_01_depth_norm_u16.png | 16 | 88 → 88 | 302 → 754 / 543 / 526 | 342 / 309 / 198 |
+| photo_30mp_q90.jpg | 11 | 88 → 88 | 513 → 683 / 542 / 359 | 229 / 218 / 166 |
+| nl_01_depth.exr / .pfm / .npy / .fits | 46–100 | 89 → 165–190 | +80–360 | ~900 / 650 / 160 |
+| nl_01_depth.npz | 100 | 89 → 178 | 352 → 811 / 388 / 357 | 877 / 643 / 157 |
+| eagle_af_5k.psd (before) | 153 | 88 → 215 | 356 → 1217 / 1104 / 654 | 306 / 297 / 159 |
+| eagle_af_5k.psd (after) | 153 | 134 → 312 | 187 → 554–626 / 282–291 / 185–190 | |
+| nl_01_depth_norm_u16.jp2 (before) | 8.6 | 100 → 110 | 317 → **2517** / 890 / 860 | 883 / 643 / 162 |
+| nl_01_depth_norm_u16.jp2 (after) | 8.6 | 140 → 157 | 173 → **838** / 203 / 179 | 883 / 635 / 149 |
+| depth_u16_5120.dcm | 52 | 88 → 190 | 860 → 927 / 607 / 374 | 902 / 646 / 165 |
+| photo_25mp.webp / .avif | 7 / 4 | 88 → 90 | +300–400 | 287 / 263 / 187 |
+
+The extension host's pushed-source chunks cost about the file size and fall
+back afterwards. The GPU process holds ~520 MB over its base for a 105 MB
+R32F texture while a float image is open (peak ~+790 MB during the upload)
+and returns it on close; not investigated further.
+
+JPEG 2000 was the worst peak by far: 2.2 GB over base for an 8.6 MB file,
+and ~550 MB kept after closing. Both came from WASM heaps, which never shrink:
+
+- Each of the eight code-block share workers grew to 243 MB to return 12 MB:
+  a `Collect` share still allocated the image-sized sample plane (105 MB) and
+  the sub-band coefficient storage (105 MB) it never touches. It now skips
+  both; a share peaks at 43 MB (Node probe of the codec module).
+- The finish (`decode_jpeg2000_from_parts`: fill, IDWT, output) ran in the
+  page's codec instance, whose heap grew to 487 MB and stayed for the
+  webview's life. It now runs in the first pool worker after the other
+  workers are terminated, and `Fill` frees the collected shares before the
+  IDWT (heap 412 MB); the pool retires afterwards, so the memory goes back
+  with the worker. The shares move to it by transfer, without a page copy.
+
+Samples: hash identical to the single-call decode for the 26 MP file (Node);
+the format-matrix goldens (Playwright, including the forced share cases, and
+VS Code) and `jpeg2000_code_block_shares_match_whole_decode` pass. Speed,
+VS Code 1.151, ITER=7, A/B/A/B (load 10–12): JPEG 2000 warm 1159 / 1155 →
+916 / 931 ms (decode 1017–1026 → 790–801), cold 1705 → 1264; the TIFF
+controls unchanged (238–240 and 158–168 ms).
+
+The PSD open was next: ~+950 MB webview peak and ~+860 MB settled for a
+5000² 8-bit RGB document. A heap snapshot at settled showed the composite
+(95 MB) and three canvas-sized RGBA layer rasters (3 × 95 MB) in
+`_lastRaw.layerAssets`: after the composite, a deferred `layersOnly` ag-psd
+decode ran over every layer even when the Layers view was never opened. A
+PSD/PSB now parks that decode until Layers opens or a saved layer stack
+restores (`layersWanted` / `requestDeferredLayers`), and reads the file again
+then, since holding the 153 MB source would cost as much. The overlay still
+offers "Open Layers" with the raster-layer count, which the structure parse
+predicts (`rasterLayerCount`, checked against the full decode by
+`test:layered-formats`). The strip pool also retires after a composite of
+64 MB or more, giving back its eight WASM heaps. Same-session VS Code 1.151
+measurement, webview renderer, three opens each (closed = 2 s after closing
+and a forced GC; the rest is freed 10–15 s later in both): peak
+1014–1027 → 554–626 MB, settled 916–921 → 282–291, closed 474–481 → 185–190.
+Pool output hashes are unchanged for `eagle.psd`, `eagle_af_5k.psd` and
+`eagle.layers.psd`; the PSD format-matrix goldens (Playwright and VS Code),
+`psd-color-modes` and `test:psd-composite-pool` pass, and
+`psd-layers-on-demand` checks that no layer decode starts before Layers
+opens. Speed, ITER=9, A/B/A/B/A/B (load 6–9): warm total medians
+458 / 383 / 325 → 349 / 353 / 333 ms, decode 32 / 43 / 40 → 26 / 37 / 36.
+Opening Layers on a large PSD now pays the file read before the layer
+decode (~0.6 s of ag-psd for this file, as before, just later).
+
+NPZ and 16-bit PNG came next, both about +450 MB over base. Timestamped
+marks from the page and workers against the 10 ms footprint samples showed
+where it went:
+
+- NPZ (one stored `<f4` array, 100 MB): the pushed source (~+125 MB with its
+  chunks), then the decode worker's `NumpyDataset` copied the archive into
+  its WASM heap (100 MB), decoded the samples there (100 MB) and copied them
+  out to JS (100 MB). A single stored, unencrypted, non-ZIP64 `.npy` member
+  is now viewed in place by the fast raw worker (`storedNpzMember`), as a
+  plain `.npy` already was; misaligned samples are moved back within the
+  buffer. Every other archive still goes to the Rust dataset. The bootstrap
+  warms the fast raw worker and starts the speculative decode for `.npz`.
+- PNG16 (5120² RGB, 15.6 MB file, 150 MB of samples): `decode_png16_fast`
+  decoded the whole image into the WASM heap and `take_data_as_u16` copied
+  it to JS. `decode_png16_into` now writes 1 MB row bands straight into a
+  `Uint16Array` the worker allocates, so the heap holds only the file; PNGs
+  with tRNS, Adam7 or a palette still decode whole. The worker retires only
+  when its heap actually grew by 64 MB.
+
+Same harness, VS Code 1.151, three rounds, webview renderer base → peak
+(over base) / settled / closed, MB:
+
+| File | before | after |
+| --- | --- | --- |
+| nl_01_depth.npz | +361 / +444 / +391, settled 240–304, closed ≈ base | +147 / +202 / +128, settled 240–314, closed ≈ base |
+| nl_01_depth_norm_u16.png, cold renderer | 0 → 548 | 0 → 429 |
+| nl_01_depth_norm_u16.png, warm | +322 / +202, settled 275–378 | +173 / +149, settled 280–401 |
+
+The PNG16 "closed" value after the first round (~+85) is collection timing:
+the next round closes at its base again, before and after. Output: the
+real files' samples, stats and metadata hash identical to the Rust decoders
+(Node), the displayed pixels of 3000² crops of both files hash identical
+through six range/colormap/auto-range steps in VS Code
+(`TIFF_PERF_CAPTURE=1`, old build vs new), the web format matrix passes,
+and `band_tests` compare every colour type and band size with the whole
+decode. Speed, ITER=5, A/B/A/B/A/B (load 10–28), warm totals: NPZ
+313 / 301 / 288 → 246 / 202 ms (decode 72–85 → 14–16), PNG16
+438 / 438 / 384 → 346 / 353 ms (decode 233–276 → 199–211).
+
+Left, by size: the PSD peak itself (source 153 MB, composite 95 MB, the
+pool's per-worker band copies and the 95 MB 2D canvas), the GPU float
+overhead above, the pushed-source chunks (~+125 MB in the webview for a
+100 MB file, plus ~+140 MB in the workbench renderer that relays them), and
+PNG16's bootstrap `<img>` decode for the first paint (~+165 MB transient).
+
+## Format survey and JPEG 2000 code-block shares (2026-12-15)
+
+One large file per format, opened in VS Code 1.151 (`benchmark-vscode.mjs`,
+BATCH=7, ITER=6: cold = first open, warm = median of the other five; load
+averages 5–7). Totals are first open to full-resolution image; `vis` is the
+first paint (an earlier native preview for some formats).
+
+| File | MB | read | decode | cold | warm | warm vis | engine |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| nl_01_depth_norm_u16.jp2 (before) | 8.2 | 1 | 2452 | 2924 | 2625 | 2626 | jp2 (main) |
+| nl_01_depth_norm_u16.jp2 (after) | 8.2 | 1 | 643–678 | 1250–1374 | 762–795 | 768–809 | jp2 (main) + codec pool |
+| nl_01_depth.jxl | 24.8 | 1 | 1083 | 1766 | 1231 | 1236 | jxl (worker) |
+| eagle_af_5k.psd | 152.6 | 143 | 70 | 558 | 605 | 653 | |
+| eagle_af_5k.psd (alone, before / after) | 152.6 | 25–28 / 32–35 | 60–61 / 32–44 | 825–849 / 740–848 | 358–370 / 325–364 | | psd (worker) |
+| eagle.layers_2.xcf (before) | 29.3 | 7 | 411 | 665 | 536 | 552 | |
+| eagle.layers_2.xcf (after, exact Rust bands) | 29.3 | 6 | 160 | 536 | 250 | 254 | xcf (worker) |
+| 00001_01.ome.tiff | 126.1 | 75 | 136 | 737 | 477 | 489 | wasm (worker) |
+| Intro.lif | 577.4 | 0 | 0 | 442 | 418 | 418 | |
+| task4_comparison.png | 90.6 | 186 | 0 | 985 | 514 | 243 | |
+| nl_01_depth_x2.tif | 76.6 | 1 | 152 | 803 | 387 | 398 | |
+| nl_01_depth_norm.bmp | 75.0 | 170 | 0 | 450 | 485 | 209 | |
+| nl_01_depth_norm_u16.png | 14.9 | 29 | 229 | 379 | 369 | 79 | png16 (worker) |
+| nl_01_depth_norm_rgb_u16.ppm | 150.0 | 36 | 23 | 473 | 259 | 264 | |
+| nl_01_depth.fits | 100.0 | 0 | 62 | 257 | 252 | 256 | |
+| nl_01_depth.npz | 100.0 | 1 | 52 | 249 | 249 | 252 | |
+| VL5_RLE.dcm | 23.4 | 1 | 108 | 260 | 246 | 249 | |
+| nl_01_depth.exr | 43.9 | 1 | 83 | 219 | 232 | 237 | |
+| pred1_f32_deflate.tif | 37.5 | 1 | 74 | 192 | 221 | 222 | |
+| nl_01_depth.hdr | 21.4 | 0 | 68 | 246 | 215 | 224 | |
+| nl_01_depth.npy | 100.0 | 19 | 14 | 206 | 201 | 207 | |
+| nl_01_depth.pfm | 100.0 | 5 | 22 | 188 | 200 | 204 | |
+| nl_01_depth_norm.tga | 75.0 | 17 | 38 | 444 | 198 | 209 | |
+| nl_01_depth_norm_u16.pgm | 50.0 | 0 | 17 | 215 | 174 | 176 | |
+| eagle.ora | 6.4 | 1 | 72 | 147 | 148 | 156 | |
+| eagle_af.webp | 0.7 | 5 | 0 | 147 | 147 | 57 | |
+| 190821_L1_IRS-Akt_CS2003.nd2 | 376.3 | 0 | 0 | 140 | 144 | 147 | |
+| storage_rgb_uint16.avif | 0.6 | 0 | 0 | 386 | 140 | 54 | |
+| 2026-06-22_Article…kra | 7.4 | 1 | 56 | 144 | 136 | 142 | kra |
+| 2-capzbHi1858….czi | 87.2 | 0 | 0 | 197 | 125 | 129 | |
+| standalone_gray16.jxr | 0.0 | 1 | 31 | 122 | 119 | 125 | jxr (main) |
+| nl_01_depth_flim.sdt | 8.0 | 1 | 15 | 341 | 110 | 111 | |
+| channel.nc | 5.3 | 1 | 8 | 104 | 100 | 109 | |
+| nl_01_depth_preview.pam | 1.0 | 1 | 13 | 113 | 100 | 102 | |
+| eagle_af.afphoto | 3.6 | 1 | 18 | 451 | 93 | 99 | |
+| pattern_i16.nii | 0.0 | 12 | 3 | 92 | 94 | 101 | |
+| nifti-example4d.nii.gz | 0.3 | 1 | 4 | 89 | 93 | 96 | |
+| nl_01_depth_preview.ico | 0.3 | 0 | 0 | 82 | 91 | 56 | |
+| nl_01_depth_preview.psb | 0.1 | 1 | 18 | 177 | 89 | 99 | |
+| gradient-rgb-u16-none.rgb | 0.2 | 0 | 1 | 101 | 87 | 99 | |
+| synthetic-float-gzip2.fits.fz | 0.0 | 1 | 4 | 101 | 86 | 95 | |
+
+Caveats: `test.pbm` measured 1.2 s only when it followed the 90 MB PNG's close
+(98 ms otherwise, 30 ms of webview work), and `DSC_0325.JPG` (93 MB) is raw
+float data with a `.JPG` name, not a JPEG; it never produced a `[Perf]` line.
+A real 30 MP JPEG (`benchmark-photo/photo_30mp_q90.jpg`) opens in ~100 ms
+warm; see "Large JPEG" below.
+
+**JPEG 2000** was the outlier at ~320 ms/MB. 88 % of a native decode is tier-1
+(`bitplane::handle_coding_passes`), and code blocks are independent. The
+decoder (`dicom-toolkit-jpeg2000`, now vendored, see its VENDORING.md) gained
+a split: each codec-pool worker (`jp2-blocks` job) entropy-decodes every
+`n`-th code block and returns the dequantized coefficients; the main thread's
+`decode_jpeg2000_from_parts` copies them back into place and runs the
+unchanged IDWT/colour/store/output code. Files under 1 MiB, HTJ2K (OpenJPH)
+and any failing share take the single-call path. Output is bit-identical: the
+5120×5120 file's samples match in WASM (Node) and natively, as do 18 other
+`.jp2`/`.j2k` files and 18 OpenJPEG-encoded variants (tiles, precincts, four
+progression orders, lossy 9/7, layers, SOP/EPH, 2–8 levels, 16-bit,
+subsampled). WASM for the big file: whole 2.25 s; one share of seven ~300 ms;
+concat 13 ms; finish 170 ms. Warm VS Code open 2625 → 762–795 ms, cold
+2924 → 1250–1374 ms (the cold open also boots and instantiates the codec pool).
+
+**JPEG XL** (second, ~50 ms/MB) is 80 % `ModularChannelDecoder::decode_row`
+inside jxl-rs (native 790 ms, WASM ~1080 ms). Modular groups are independent
+after the global tree, so the same share approach would work, but it needs
+group-level entry points in jxl-rs, a git dependency on a fork; not attempted.
+**XCF** (411 ms decode) already composites in bands on nested workers; see
+the next section for the Rust compositor that replaced its JavaScript bands.
+
+## XCF: exact Rust composite in the band workers (2026-12-15)
+
+`eagle.layers_2.xcf` (1600², 3 uncompressed RGBA layers, each with clipped
+Levels, Curves and colorized Hue/Saturation). A trace of the warm VS Code open
+showed that the layer decode was not the cost (37 ms, the tiles are
+uncompressed): the eight band workers spent ~300 ms each on the JavaScript
+composite, because every open starts a fresh webview and so JIT-cold workers
+(the same band takes ~140 ms in warm Node workers).
+
+`ExactRgbaComposite` (`wasm/tiff-decoder/src/compositor/exact.rs`) replays
+`compositePrepared` for its common RGBA cases: 4-channel 8-bit/float layers in
+the normal and full-canvas document fast paths, clipping bases, and
+levels/curves (LUT) and hue/saturation adjustments, clipped or not. It stores
+f32 and computes in f64 in the TypeScript operation order, with `Math.min`/
+`Math.max` NaN and signed-zero rules, so every sample is bit-identical; the
+TypeScript side still prepares LUTs and hue bands and decides eligibility
+(masks, arithmetic/mask modes, other channel counts, offset document layers
+and direct adjustments stay in JavaScript). The existing f32
+`RgbaLayerCompositor` (Layers View) is faster still but only close, so it was
+not reused. The layered worker posts the core module to its band workers
+(`band-init`), which composite through it once instantiated. Uncompressed
+RGBA tiles are now copied row by row from a view of the file.
+
+Warm VS Code open (cold = first open, warm = median of the rest; load
+averages 2–4). Phases are from a run with `DETAILED_PERF_TRACING` and extra
+timers; decode and totals from an untraced run (before ITER=7, after ITER=9):
+
+| Phase | Before | After |
+| --- | ---: | ---: |
+| layer decode (`decode-xcf-layers`) | 34–38 ms | 10–12 ms |
+| per-band composite (8 bands) | 276–337 ms | 75–86 ms |
+| band wall (slice, transfer, boot, composite) | 328–372 ms | 113–145 ms |
+| merge + byte conversion | 21–27 ms | 20–24 ms |
+| decode | 416 ms | 160 ms |
+| warm total / visible | 513 / 527 ms | 250 / 254 ms |
+| cold total | 782 ms | 536 ms |
+
+Single-threaded in Node the Rust composite takes ~400 ms (JavaScript ~1000 ms
+warm, 1500 ms cold): 6 LUT passes ~165 ms, 3 hue passes ~120 ms, statistics and
+alpha scaling ~57 ms. Pixels: the eagle composite hash and layer hashes are
+unchanged, and `test/exact-rgba-compositor-test.js` (in `test:committed`)
+compares 800 random stacks (offsets, opacities, every document mode, clipped
+and unclipped adjustments, NaN/Infinity floats, ineligible layers that must
+fall back) against JavaScript bit for bit. Left: fusing consecutive adjustment
+passes per pixel, the ~35 ms between band compute and band wall, and the
+17 ms byte conversion on the layered worker.
+
+## PSD: plan without copying the file into WASM (2026-12-15)
+
+The survey's 605 ms (read 143) for `eagle_af_5k.psd` was the batch: opened
+alone it takes ~350 ms warm with ~30 ms read, and ~180 ms of that is the
+webview floor every 150 MB file pays (PPM: 259 ms). A traced open
+(`DETAILED_PERF_TRACING` plus timers) showed the composite path's real costs:
+
+- `psd_composite_plan` took 18–24 ms on the main thread (38 ms first call in
+  Node), because wasm-bindgen copies a `&[u8]` argument: the whole 152 MB went
+  into the main-thread instance's memory (growing it, and keeping it) to read a
+  header and a 100 kB row-length table. The plan now reads through `PsdBytes`;
+  the binding implements it on the `Uint8Array` and copies only the ranges it
+  reads. Plan 0–1 ms, and 152 MB less retained memory.
+- The rows were cut only after `pool.ensure()` resolved, so the hand-off of
+  the source to the structure parse waited for the strip-pool boot. Ranges are
+  now cut for the pool's target size first; the pool wait (12–17 ms) overlaps.
+- The 8 bands (625 rows) take 40–49 ms each in cold workers. PackBits on a
+  photo is mostly runs of a few bytes, bound by their unpredictable lengths:
+  `unpack_bits` now writes a run of up to 16 bytes as one 16-byte block into a
+  per-channel plane with slack (exact path for longer runs and near the end),
+  then interleaves. Native band 20.5 → 9.6 ms; WASM first call 43 → 20 ms,
+  warm 22 → 12 ms.
+
+VS Code 1.151, alone, ITER=9, two alternating pairs (load 2–9): decode
+60–61 → 32–44 ms, warm total 358–370 → 325–364 ms (the totals overlap under
+load; decode does not). Pixels: hashes of the pool output equal ag-psd's for
+`eagle.psd`, `eagle_af.psd` and `eagle_af_5k.psd`, and equal the previous
+decoder's for the three `eagle.layers*.psd` that ag-psd rejects; a unit test
+compares 3000 random rows (raw/PackBits, runs to 128, short, overlong and
+truncated rows, 128 headers) with the old strided decoder.
+
+Not applicable or not worth it: the XCF exact compositor does not touch the PSD
+open (the stored composite is shown; layer compositing in the layered worker
+already uses it). Streaming decode during the read cannot start early: the
+composite is the file's last 27 % and its channel planes are sequential, and
+the read finishes ~30 ms after the webview starts. No large PSB exists in the
+corpus (`nl_01_depth_preview.psb` is 57 kB). Left: the cold strip-pool boot
+(~60 ms from load start), ~10 ms of main-thread WASM wrapper import before the
+plan, and the 20 ms canvas upload.
+
+## Large JPEG: pixels read back in a worker (2026-12-15)
+
+A JPEG over 100 k pixels is shown as the browser's `<img>` and its samples
+were read only when needed (`nativePixels` in `png-processor.ts`). The first
+range, colormap or full-image measurement therefore ran `drawImage` +
+`getImageData` on the webview thread, which makes Chromium decode the whole
+file in software there. Now, once the idle-time Exif fetch has the file's
+bytes (the standalone page already holds them), `jpeg-readback.ts` decodes
+them in a short-lived worker (`createImageBitmap` + `OffscreenCanvas`
+`getImageData`) and stores the result as the lazy readback. A settings render
+that arrives while the worker runs awaits it; anything that fails keeps the
+main-thread readback.
+
+**Identical pixels, except gain maps.** The `<img>` readback and the worker
+readback were compared byte for byte in Playwright's Chromium and in VS Code
+1.151 (Electron 43, Chrome 150): EXIF orientations 2/3/5/6/7/8, 4:2:0/4:2:2/
+4:4:4, progressive, greyscale with and without ICC, CMYK with and without ICC,
+Adobe RGB, Display P3 (macOS and iPhone profiles, also on the 30 MP photo),
+Rec. 2020 and a 1×1 image — all identical. An iPhone photo with an HDR gain
+map (`IMG_0272.jpeg`, MPF with two images) differs by one level in 341 k
+samples: Chromium applies the gain map to an `<img>` but not to
+`createImageBitmap` (the same file with MPF stripped matches). Files whose
+headers carry an MPF or ISO 21496-1 APP2 segment or `hdrgm` XMP therefore
+keep the main-thread readback. `test/web/jpeg-readback.spec.ts` checks the
+oriented samples, that no full-size main-thread readback happens, and the
+MPF exclusion.
+
+VS Code 1.151, `SCENARIO=settings ITER=4` (first step `range 0..20` 500 ms
+after the open; cold = first open; load averages 2–3):
+
+| File | First range change, before | after | Longest task after |
+| --- | ---: | ---: | ---: |
+| photo_30mp_q90.jpg (6720×4480, 10.6 MB) | 220–267 ms | 35–67 ms (warm 35–45) | 0 ms (68 ms cold) |
+| IMG_0272.jpeg (4032×3024, gain map) | 284–290 ms | 268–299 ms (unchanged, by design) | same |
+
+Opens are unchanged (warm total 92–119 ms, visible 58–92 ms before and
+after); the webview's own work is ~8 ms because the bootstrap `<img>` paints
+first. The worker takes ~180 ms for 30 MP and briefly holds the decoded
+bitmap and canvas; the main thread then keeps the 4-byte-per-pixel readback
+(120 MB for 30 MP) from first paint on rather than from the first adjustment.
+`createImageBitmap(imgElement)` was tried for gain-map files: it ignores the
+gain map too and decodes synchronously on the main thread (131 ms for 30 MP).
+
 ## NumPy dataset navigation (2026-10-11)
 
 NPY/NPZ now feeds the shared dataset selectors. An indexed Rust session retains

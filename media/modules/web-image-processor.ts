@@ -8,6 +8,7 @@ import { decodeBmp24 } from './bmp-fast.js';
 import { findWebpExifBlob } from './tiff-tag-utils.js';
 import { extractExifTagsFromBlob } from './tiff-wasm-wrapper.js';
 import type { Stats } from './types.js';
+import { decodeStraightAlpha } from './straight-alpha-decode.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
@@ -20,6 +21,28 @@ type VsCodeApi = { postMessage: (msg: any) => any };
  * We scan the alpha channel to detect whether the image actually carries
  * transparency so the pixel inspector only shows α: when meaningful.
  */
+/** The PNG-encoded entry of an ICO file with the given size, if it has one. */
+function icoPngEntry(buffer: ArrayBuffer, width: number, height: number): ArrayBuffer | null {
+    const view = new DataView(buffer);
+    if (buffer.byteLength < 6 || view.getUint16(0, true) !== 0 || view.getUint16(2, true) !== 1) return null;
+    const count = view.getUint16(4, true);
+    for (let i = 0; i < count; i++) {
+        const entry = 6 + i * 16;
+        if (entry + 16 > buffer.byteLength) return null;
+        const entryWidth = view.getUint8(entry) || 256;
+        const entryHeight = view.getUint8(entry + 1) || 256;
+        const size = view.getUint32(entry + 8, true);
+        const offset = view.getUint32(entry + 12, true);
+        if (offset + size > buffer.byteLength || size < 8) continue;
+        const isPng = view.getUint32(offset) === 0x89504e47 && view.getUint32(offset + 4) === 0x0d0a1a0a;
+        // Entries of 256 px and more store 0; the PNG itself carries the size.
+        const sizeMatches = isPng && (entryWidth === width || entryWidth === 256) && (entryHeight === height || entryHeight === 256)
+            && view.getUint32(offset + 16) === width && view.getUint32(offset + 20) === height;
+        if (sizeMatches) return buffer.slice(offset, offset + size);
+    }
+    return null;
+}
+
 export class WebImageProcessor {
   resetForNewFile(): void {
     this._isInitialLoad = true;
@@ -107,14 +130,20 @@ export class WebImageProcessor {
                     canvas.height = image.naturalHeight;
                     ctx.drawImage(image, 0, 0);
 
-                    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-                    const rawData = imageData.data;
+                    let imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                    let rawData = imageData.data;
 
                     // Determine whether this image actually uses the alpha channel.
                     // If every alpha byte is 255, the image is opaque RGB — don't show α:.
                     let hasAlpha = false;
                     for (let i = 3; i < rawData.length; i += 4) {
                         if (rawData[i] < 255) { hasAlpha = true; break; }
+                    }
+                    // The canvas readback is premultiplied, which rounds colour
+                    // under partial alpha; read the stored samples instead.
+                    if (hasAlpha) {
+                        const straight = await this._straightAlpha(src, formatType, canvas.width, canvas.height);
+                        if (straight) { imageData = straight; rawData = straight.data; }
                     }
 
                     this._lastRaw = {
@@ -164,6 +193,21 @@ export class WebImageProcessor {
                 image.src = src;
             }
         });
+    }
+
+    /** Straight-alpha samples of the file, or null to keep the canvas readback. */
+    async _straightAlpha(src: string, formatType: string, width: number, height: number): Promise<ImageData | null> {
+        try {
+            const buffer = await DecodeWorkerClient.fetchArrayBuffer(src, this.loadSignal, formatType);
+            // ImageDecoder has no ICO support; an icon's PNG entry decodes as PNG.
+            const source = formatType === 'ico' ? icoPngEntry(buffer, width, height) : buffer;
+            if (!source) return null;
+            const decoded = await decodeStraightAlpha(source, formatType === 'ico' ? 'image/png' : `image/${formatType}`);
+            if (!decoded || decoded.width !== width || decoded.height !== height) return null;
+            return new ImageData(decoded.data, width, height);
+        } catch {
+            return null;
+        }
     }
 
     /** The Exif orientation (1-8) of a WebP file, 1 when it has none. */

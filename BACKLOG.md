@@ -380,7 +380,7 @@ decoder has to be written from the spec.
 **Explicitly out of scope for now:** MPEG-2/MPEG-4/HEVC (`.4.100`–`.102`,
 `.106`) — cine ultrasound and endoscopy need a video decoder plus playback UI,
 a different feature entirely, and the pure-Rust constraint makes it harder
-still. JPEG Extended 12-bit (`.4.51`) is niche. HTJ2K (`.4.201`–`.203`) is
+still. (JPEG Extended `.4.51` now decodes, 12-bit included.) HTJ2K (`.4.201`–`.203`) is
 worth revisiting once JPEG 2000 exists, since it shares codestream
 infrastructure.
 

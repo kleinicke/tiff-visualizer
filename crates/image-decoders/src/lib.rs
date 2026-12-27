@@ -271,6 +271,10 @@ pub struct DecodedArray {
     data_f32: Vec<f32>,
     data_u8: Vec<u8>,
     data_u16: Vec<u16>,
+    /// Each sample at full precision, for readouts, when the float32
+    /// carrier would round some of them (float64, 64-bit and large 32-bit
+    /// integers); empty otherwise. Same layout as `data_f32`.
+    data_exact: Vec<f64>,
     source_data_offset: usize,
     can_reuse_source: bool,
     /// Guards the one-shot `take_data_as_*` contract below.
@@ -397,6 +401,17 @@ impl DecodedArray {
         Ok(mem::take(&mut self.data_f32))
     }
 
+    /// Whether [`DecodedArray::take_exact_f64`] holds full-precision samples.
+    pub fn has_exact(&self) -> bool {
+        !self.data_exact.is_empty()
+    }
+
+    /// Moves the full-precision samples out: empty when the float32 carrier
+    /// already holds every value exactly, or once taken.
+    pub fn take_exact_f64(&mut self) -> Vec<f64> {
+        mem::take(&mut self.data_exact)
+    }
+
     /// Moves the raster out as `Vec<u8>` (valid when `sample_kind == 1`).
     /// One-shot; see [`DecodedArray::take_data_as_f32`].
     pub fn take_data_as_u8(&mut self) -> Result<Vec<u8>, DecodeError> {
@@ -440,6 +455,7 @@ impl DecodedArray {
             data_f32: Vec::new(),
             data_u8: Vec::new(),
             data_u16: samples,
+            data_exact: Vec::new(),
             source_data_offset: 0,
             can_reuse_source: false,
             taken: false,
@@ -561,6 +577,7 @@ impl From<formats::scientific_common::ScientificParsed> for DecodedArray {
             sample_kind: 0,
             format_label: String::new(),
             metadata_json: p.metadata_json,
+            data_exact: exact_if_rounded(p.exact, &p.data),
             data_f32: p.data,
             data_u8: Vec::new(),
             data_u16: Vec::new(),
@@ -572,6 +589,23 @@ impl From<formats::scientific_common::ScientificParsed> for DecodedArray {
             valid_count: 0.0,
         }
         .finalize_stats()
+    }
+}
+
+/// `exact` when it matches `carrier` in length and float32 rounds at least
+/// one of its samples; otherwise nothing, so exact copies cost memory only
+/// where a readout would differ.
+#[allow(clippy::cast_possible_truncation, dead_code)] // the comparison is the rounding
+pub(crate) fn exact_if_rounded(exact: Vec<f64>, carrier: &[f32]) -> Vec<f64> {
+    let rounded = exact.len() == carrier.len()
+        && exact
+            .iter()
+            .zip(carrier)
+            .any(|(&e, &c)| !(e.is_nan() && c.is_nan()) && f64::from(c) != e);
+    if rounded {
+        exact
+    } else {
+        Vec::new()
     }
 }
 
@@ -660,6 +694,31 @@ pub(crate) fn decode_jpeg_with_channels(
     decode_jpeg_impl(data, Some(colorspace))
 }
 
+/// A copy of a JPEG stream whose Adobe APP14 segments shorter than the 12
+/// bytes the transform flag needs are relabelled APP15, which decoders skip.
+/// None when there is no such segment.
+#[cfg(feature = "jpeg")]
+fn without_short_app14(data: &[u8]) -> Option<Vec<u8>> {
+    let mut repaired: Option<Vec<u8>> = None;
+    let mut i = 2usize;
+    while data.get(..2) == Some(&[0xff, 0xd8]) && i + 4 <= data.len() && data[i] == 0xff {
+        let marker = data[i + 1];
+        if marker == 0xff {
+            i += 1;
+            continue;
+        }
+        if marker == 0xda || marker == 0xd9 {
+            break;
+        }
+        let length = usize::from(u16::from_be_bytes([data[i + 2], data[i + 3]]));
+        if marker == 0xee && length < 14 {
+            repaired.get_or_insert_with(|| data.to_vec())[i + 1] = 0xef;
+        }
+        i += 2 + length;
+    }
+    repaired
+}
+
 #[cfg(feature = "jpeg")]
 fn decode_jpeg_impl(
     data: &[u8],
@@ -675,9 +734,15 @@ fn decode_jpeg_impl(
         ),
         None => JpegDecoder::new(Cursor::new(data)),
     };
-    let pixels = decoder
-        .decode()
-        .map_err(|e| DecodeError::new(format!("JPEG decode failed: {:?}", e)))?;
+    let pixels = match decoder.decode() {
+        Ok(pixels) => pixels,
+        // libjpeg ignores an Adobe APP14 too short to hold its transform
+        // flag, zune-jpeg refuses the stream. Retry without it.
+        Err(error) => match without_short_app14(data) {
+            Some(repaired) => return decode_jpeg_impl(&repaired, colorspace),
+            None => return Err(DecodeError::new(format!("JPEG decode failed: {:?}", error))),
+        },
+    };
     let info = decoder
         .info()
         .ok_or_else(|| DecodeError::new("JPEG: missing image info"))?;
@@ -1889,7 +1954,7 @@ pub fn decode_exr_planar_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
 }
 
 #[cfg(feature = "png")]
-pub use formats::png::{decode_png_low, LowBitPng, PngRgba8};
+pub use formats::png::{decode_png16_bands, decode_png_low, LowBitPng, Png16Shape, PngRgba8};
 
 /// A PNG as 8-bit RGBA, identical to UPNG's `toRGBA8` for every PNG it
 /// accepts (see the format module).
@@ -1977,17 +2042,18 @@ pub fn hdr_exponent_scales() -> [f32; 256] {
 }
 
 #[cfg(feature = "psd")]
-pub use formats::psd::{PsdCompositePlan, PsdRowLayout};
+pub use formats::psd::{PsdBytes, PsdComposite, PsdCompositePlan, PsdRowLayout};
 
 /// Where each row of an 8-bit RGB or grayscale Photoshop composite starts, for decoding
-/// row ranges in parallel with `decode_psd_composite_rows`.
+/// row ranges in parallel with `decode_psd_composite_rows`. Only the header,
+/// section lengths and row-length table are read from `data`.
 ///
 /// # Errors
 ///
 /// Not an 8-bit RGB or grayscale PSD/PSB with a raw or `PackBits` composite,
 /// or truncated.
 #[cfg(feature = "psd")]
-pub fn psd_composite_plan(data: &[u8]) -> Result<PsdCompositePlan, DecodeError> {
+pub fn psd_composite_plan<S: PsdBytes + ?Sized>(data: &S) -> Result<PsdCompositePlan, DecodeError> {
     formats::psd::psd_composite_plan(data)
 }
 
@@ -2006,6 +2072,17 @@ pub fn decode_psd_composite_rows(
     layout: &PsdRowLayout,
 ) -> Result<Vec<u8>, DecodeError> {
     formats::psd::decode_psd_composite_rows(blob, counts, rows as usize, layout)
+}
+
+/// The whole composite of an 8-bit PSD/PSB as RGBA (width, height, bytes),
+/// including the Lab, duotone and multichannel modes ag-psd refuses.
+///
+/// # Errors
+///
+/// What [`psd_composite_plan`] or [`decode_psd_composite_rows`] refuses.
+#[cfg(feature = "psd")]
+pub fn decode_psd_composite(data: &[u8]) -> Result<PsdComposite, DecodeError> {
+    formats::psd::decode_psd_composite(data)
 }
 
 /// Decode a Portable Float Map (PFM). `top_down` requests a vertical flip so
@@ -2116,6 +2193,70 @@ pub fn decode_jpegxr_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
 #[cfg(feature = "jpeg2000")]
 pub fn decode_jpeg2000_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     Ok(formats::jpeg2000::decode_jpeg2000_impl(data)?.into())
+}
+
+/// One share of a standalone JPEG 2000 file's code blocks, entropy-decoded:
+/// those at positions congruent to `part` modulo `parts` in decoding order.
+/// Workers decode the shares concurrently and
+/// [`decode_jpeg2000_from_parts`] finishes the image, with exactly the
+/// samples of [`decode_jpeg2000_fast`].
+///
+/// Present without the decoder too, as an `[external-codec:JPEG 2000]` error,
+/// so the core glue the strip workers load carries the export the codec
+/// module they instantiate implements.
+///
+/// # Errors
+///
+/// When the file is not JPEG 2000, `part` is not below `parts`, the
+/// codestream is damaged or HTJ2K (decoded whole), or this build has no
+/// JPEG 2000 decoder.
+pub fn jpeg2000_code_block_part(
+    data: &[u8],
+    part: u32,
+    parts: u32,
+) -> Result<Vec<f32>, DecodeError> {
+    #[cfg(feature = "jpeg2000")]
+    {
+        formats::jpeg2000::jpeg2000_code_block_part_impl(data, part, parts)
+    }
+    #[cfg(not(feature = "jpeg2000"))]
+    {
+        let _ = (data, part, parts);
+        Err(formats::external_codec::needed(
+            "JPEG 2000",
+            "A JPEG 2000 file",
+        ))
+    }
+}
+
+/// Finish a standalone JPEG 2000 decode from every share of
+/// [`jpeg2000_code_block_part`], concatenated in `part` order into
+/// `coefficients`, `part_lengths` giving each share's length.
+///
+/// # Errors
+///
+/// As [`decode_jpeg2000_fast`], and when the shares do not fit the
+/// codestream's code blocks.
+pub fn decode_jpeg2000_from_parts(
+    data: &[u8],
+    coefficients: Vec<f32>,
+    part_lengths: &[usize],
+) -> Result<DecodedArray, DecodeError> {
+    #[cfg(feature = "jpeg2000")]
+    {
+        Ok(
+            formats::jpeg2000::decode_jpeg2000_from_parts_impl(data, coefficients, part_lengths)?
+                .into(),
+        )
+    }
+    #[cfg(not(feature = "jpeg2000"))]
+    {
+        let _ = (data, coefficients, part_lengths);
+        Err(formats::external_codec::needed(
+            "JPEG 2000",
+            "A JPEG 2000 file",
+        ))
+    }
 }
 
 /// Standalone JPEG XL (`.jxl`). Built only into the separate `jxl-decoder`

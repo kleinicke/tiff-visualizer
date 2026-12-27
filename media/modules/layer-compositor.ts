@@ -951,10 +951,146 @@ function compositeFlat(layers: Layer[], canvasWidth: number, canvasHeight: numbe
 	return compositePrepared(materializeClippingSurfaces(layers, canvasWidth, canvasHeight), canvasWidth, canvasHeight);
 }
 
+/**
+ * The core WebAssembly's `ExactRgbaComposite`: `compositePrepared` for its
+ * common RGBA paths, bit for bit (f32 storage, f64 arithmetic in the same
+ * order; wasm/tiff-decoder/src/compositor/exact.rs).
+ */
+export interface ExactRgbaComposite {
+	add_normal_u8(source: ArrayLike<number>, width: number, height: number, offsetX: number, offsetY: number, opacity: number, valueScale: number, alphaDivisor: number): void;
+	add_normal_f32(source: Float32Array, width: number, height: number, offsetX: number, offsetY: number, opacity: number, valueScale: number, alphaDivisor: number): void;
+	add_document_u8(source: ArrayLike<number>, mode: number, opacity: number, maximum: number, valueScale: number): void;
+	add_document_f32(source: Float32Array, mode: number, opacity: number, maximum: number, valueScale: number): void;
+	clip_to_u8(source: ArrayLike<number>, width: number, height: number, offsetX: number, offsetY: number, coverage: number, alphaDivisor: number): void;
+	clip_to_f32(source: Float32Array, width: number, height: number, offsetX: number, offsetY: number, coverage: number, alphaDivisor: number): void;
+	clear_clip(): void;
+	has_clip(): boolean;
+	apply_lut(tables: Float32Array, opacity: number, clipped: boolean): void;
+	apply_hue(parameters: Float64Array, opacity: number, clipped: boolean): void;
+	finish(): void;
+	readonly covered_count: number;
+	readonly min: number;
+	readonly max: number;
+	take_data(): Float32Array;
+	free(): void;
+}
+export type ExactRgbaCompositeClass = new (width: number, height: number, typeMax: number) => ExactRgbaComposite;
+
+let exactRgba: ExactRgbaCompositeClass | null = null;
+
+/**
+ * Composite eligible RGBA stacks with the core WebAssembly (identical output,
+ * several times faster than cold JavaScript); null composites in JavaScript only.
+ */
+export function setExactRgbaCompositor(implementation: ExactRgbaCompositeClass | null): void {
+	exactRgba = implementation;
+}
+
+/** `blend.rs` mode numbers of the document modes. */
+const EXACT_DOCUMENT_MODES = ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion'];
+
+function packHueBand(band: PreparedHueBand | null): number[] {
+	return band
+		? [band.hue, band.saturationStep, band.lightnessStep, band.center, band.configured ? 1 : 0, band.a, band.b, band.c, band.d]
+		: [0, 0, 0, 0, 0, 0, 0, 0, 0];
+}
+
+/**
+ * `compositePrepared`'s steps for `ExactRgbaComposite`, or null when a layer
+ * needs a path it does not have: masks, clipped pixel layers, arithmetic and
+ * mask modes, other channel counts or sample types, offset or partial
+ * document-mode layers, and the direct adjustments.
+ */
+function planExactRgba(visibleLayers: Layer[], canvasWidth: number, canvasHeight: number, outputTypeMax: number): ((target: ExactRgbaComposite) => void)[] | null {
+	const steps: ((target: ExactRgbaComposite) => void)[] = [];
+	for (let layerIndex = 0; layerIndex < visibleLayers.length; layerIndex++) {
+		const layer = visibleLayers[layerIndex];
+		if (layer.rasterMask) { return null; }
+		const offsetX = Math.round(layer.offsetX ?? 0);
+		const offsetY = Math.round(layer.offsetY ?? 0);
+		const opacity = Math.max(0, Math.min(1, layer.opacity ?? 1));
+		const mode = BLEND_MODE_IDS.has(layer.blendMode ?? 'normal') ? (layer.blendMode ?? 'normal') : 'normal';
+		const clipped = !!layer.clipped;
+		if (layer.kind === 'adjustment' && layer.adjustment) {
+			const prepared = prepareAdjustment(layer.adjustment, outputTypeMax);
+			let apply: (target: ExactRgbaComposite) => void;
+			if (prepared.kind === 'lut') {
+				const tables = new Float32Array(768);
+				prepared.tables.forEach((table, index) => tables.set(table, index * 256));
+				apply = target => target.apply_lut(tables, opacity, clipped);
+			} else if (prepared.kind === 'hue') {
+				const colorize = prepared.colorize;
+				const parameters = Float64Array.from([
+					colorize ? 1 : 0, colorize?.hue ?? 0, colorize?.saturation ?? 0, colorize?.delta ?? 0,
+					prepared.master ? 1 : 0, ...packHueBand(prepared.master), ...prepared.bands.flatMap(packHueBand),
+				]);
+				apply = target => target.apply_hue(parameters, opacity, clipped);
+			} else { return null; }
+			// A clipped layer without a clipping base is skipped; adjustments
+			// never become a clipping base themselves.
+			steps.push(target => { if (!clipped || target.has_clip()) { apply(target); } });
+			continue;
+		}
+		const data = layer.data;
+		const bytes = data instanceof Uint8Array || data instanceof Uint8ClampedArray;
+		if (!(bytes || data instanceof Float32Array) || layer.channels !== 4 || clipped
+			|| data.length !== layer.width * layer.height * 4) { return null; }
+		const { width, height } = layer;
+		if (mode === 'normal') {
+			const valueScale = outputTypeMax / (layer.typeMax || outputTypeMax), alphaDivisor = layer.typeMax || 255;
+			steps.push(bytes
+				? target => target.add_normal_u8(data, width, height, offsetX, offsetY, opacity, valueScale, alphaDivisor)
+				: target => target.add_normal_f32(data as Float32Array, width, height, offsetX, offsetY, opacity, valueScale, alphaDivisor));
+		} else if (DOCUMENT_MODES.has(mode) && offsetX === 0 && offsetY === 0 && width === canvasWidth && height === canvasHeight) {
+			const maximum = layer.typeMax || outputTypeMax, valueScale = outputTypeMax / maximum, modeId = EXACT_DOCUMENT_MODES.indexOf(mode);
+			steps.push(bytes
+				? target => target.add_document_u8(data, modeId, opacity, maximum, valueScale)
+				: target => target.add_document_f32(data as Float32Array, modeId, opacity, maximum, valueScale));
+		} else { return null; }
+		// `layerAlphaSurface` of this layer when the next one clips to it.
+		if (visibleLayers[layerIndex + 1]?.clipped) {
+			const coverage = 1 * Math.max(0, Math.min(1, layer.opacity ?? 1)), alphaDivisor = layer.typeMax || 255;
+			steps.push(bytes
+				? target => target.clip_to_u8(data, width, height, offsetX, offsetY, coverage, alphaDivisor)
+				: target => target.clip_to_f32(data as Float32Array, width, height, offsetX, offsetY, coverage, alphaDivisor));
+		} else {
+			steps.push(target => target.clear_clip());
+		}
+	}
+	return steps;
+}
+
+/** `compositePrepared` through `ExactRgbaComposite`, or null where it does not apply. */
+function compositeExactRgba(visibleLayers: Layer[], canvasWidth: number, canvasHeight: number, outputTypeMax: number): CompositeResult | null {
+	if (!exactRgba) { return null; }
+	const steps = planExactRgba(visibleLayers, canvasWidth, canvasHeight, outputTypeMax);
+	if (!steps) { return null; }
+	let target: ExactRgbaComposite | null = null;
+	try {
+		target = new exactRgba(canvasWidth, canvasHeight, outputTypeMax);
+		for (const step of steps) { step(target); }
+		target.finish();
+		const isFloat = visibleLayers.some(l => l.isFloat) || visibleLayers.some(l => ARITHMETIC_MODES.has(l.blendMode ?? 'normal'));
+		return {
+			data: target.take_data(), width: canvasWidth, height: canvasHeight, channels: 4, isFloat, typeMax: outputTypeMax,
+			stats: { min: target.min, max: target.max }, coveredCount: target.covered_count,
+		};
+	} catch (error) {
+		console.warn('[LayerCompositor] WebAssembly composite failed, compositing in JavaScript:', error);
+		return null;
+	} finally {
+		target?.free();
+	}
+}
+
 function compositePrepared(layers: Layer[], canvasWidth: number, canvasHeight: number): CompositeResult {
 	const visibleLayers = layers.filter(l => l && l.visible !== false && (l.opacity ?? 1) > 0 && (l.data || (l.kind === 'adjustment' && l.adjustment)));
 	const outChannels = visibleLayers.length ? compositeChannels(visibleLayers) : 1;
 	const outputTypeMax = visibleLayers.find(layer => layer.data)?.typeMax ?? 1;
+	if (outChannels === 4) {
+		const exact = compositeExactRgba(visibleLayers, canvasWidth, canvasHeight, outputTypeMax);
+		if (exact) { return exact; }
+	}
 	const pixelCount = canvasWidth * canvasHeight;
 	const data = new Float32Array(pixelCount * outChannels);
 	// Scientific scalar/RGB composites use NaN to represent uncovered no-data.

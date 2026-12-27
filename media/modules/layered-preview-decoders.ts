@@ -1145,6 +1145,22 @@ function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth:
 	return assets;
 }
 
+/**
+ * The layers `buildPsdAssets` will return with pixels, from a structure read
+ * with `skipLayerImageData`: ag-psd decodes a layer's image only for
+ * non-empty bounds, and adjustments carry none.
+ */
+function countPsdRasterLayers(layers: any[] | undefined): number {
+	if (!Array.isArray(layers)) { return 0; }
+	let count = 0;
+	for (const layer of layers) {
+		if (Array.isArray(layer.children)) { count += countPsdRasterLayers(layer.children); continue; }
+		if (layer.adjustment) { continue; }
+		if (Number(layer.right || 0) > Number(layer.left || 0) && Number(layer.bottom || 0) > Number(layer.top || 0)) { count++; }
+	}
+	return count;
+}
+
 function flattenNodeCount(nodes: LayerNodeSummary[]): number {
 	let count = 0;
 	for (const node of nodes) { count += 1 + flattenNodeCount(node.children || []); }
@@ -1196,6 +1212,7 @@ function decodePsdPreview(
 		previewKind: 'integrated', previewIsAuthoritative: true,
 		previewWidth: psd.width, previewHeight: psd.height,
 		layerCount, root, warnings,
+		...(previewOnly ? { rasterLayerCount: countPsdRasterLayers(psd.children) } : {}),
 	};
 	return {
 		width: psd.width, height: psd.height, channels: 4, bitDepth,
@@ -1491,7 +1508,8 @@ function decodeXcfRle(reader: XcfReader, start: number, pixelCount: number, bpp:
 
 function decodeXcfTile(reader: XcfReader, pointer: number, pixelCount: number, bpp: number, compression: number, nextPointer?: number): Uint8Array {
 	const byteCount = pixelCount * bpp;
-	if (compression === 0) { reader.check(pointer, byteCount); return reader.bytes.slice(pointer, pointer + byteCount); }
+	// A view: tiles are only read (copied into the layer or converted).
+	if (compression === 0) { reader.check(pointer, byteCount); return reader.bytes.subarray(pointer, pointer + byteCount); }
 	if (compression === 1) { return decodeXcfRle(reader, pointer, pixelCount, bpp); }
 	if (compression === 2) {
 		const payloadEnd = nextPointer && nextPointer > pointer ? nextPointer : reader.view.byteLength;
@@ -1510,6 +1528,11 @@ function decodeXcfTile(reader: XcfReader, pointer: number, pixelCount: number, b
  */
 function writeXcfTileRgba(pixels: Uint8Array, raw: Uint8Array, tx: number, ty: number, tw: number, th: number, layerWidth: number, bpp: number, type: number, colormap?: Uint8Array): void {
 	const hasAlpha = type === 1 || type === 3 || type === 5;
+	if (type === 1 && bpp === 4) {
+		// RGBA already: copy whole rows.
+		for (let y = 0; y < th; y++) { pixels.set(raw.subarray(y * tw * 4, (y + 1) * tw * 4), ((ty + y) * layerWidth + tx) * 4); }
+		return;
+	}
 	for (let y = 0; y < th; y++) {
 		let source = y * tw * bpp, dest = ((ty + y) * layerWidth + tx) * 4;
 		for (let x = 0; x < tw; x++, source += bpp, dest += 4) {

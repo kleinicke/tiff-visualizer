@@ -21,7 +21,7 @@
 | SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`) | Yes | Yes | No | No | Uncompressed and RLE; grayscale, grayscale-alpha, RGB and RGBA. Obsolete colormap modes are unsupported. |
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
 | JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit |
-| Lossless JPEG (`.jpg`, greyscale) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit); arithmetic-coded, hierarchical and 12-bit lossy JPEG report an error instead of a blank image |
+| Lossless JPEG (`.jpg`, grey or colour) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit), as is 12-bit lossy JPEG (4:4:4, 4:2:2, 4:4:0 or 4:2:0); arithmetic-coded, hierarchical and 12-bit progressive JPEG report an error instead of a blank image |
 | JPEG XL (`.jxl`) | Yes | Yes | No | Yes | Decoded in Rust; 8/16-bit and float, greyscale or RGB(A) |
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
@@ -142,8 +142,10 @@ applies to the stored values. 1-bit pages are the exception and read as 0 (black
 Standalone `.jxr`, `.wdp` and `.hdp` files, decoded by the same Rust codec that
 handles JPEG XR inside TIFF ([crates/jpegxr](../crates/jpegxr), a vendored
 translation of Microsoft's JXRLib). Grey and RGB(A) at 8, 16 and 32 bits are
-supported, unsigned or IEEE float, so a scene-referred float JPEG XR keeps its
-range and normalizes like an EXR rather than being flattened to 8-bit.
+supported, unsigned or IEEE float (half or single precision), so a
+scene-referred float JPEG XR keeps its range and normalizes like an EXR rather
+than being flattened to 8-bit. Alpha stored as a separate plane in the
+container is decoded with the colour samples.
 
 JPEG XR's packed pixel formats — 5:6:5, 10:10:10, RGBE, the fixed-point layouts
 — are reported by name rather than guessed at; reading one as if it were plain
@@ -223,7 +225,8 @@ colour, converted exactly as OpenEXR's own RGBA reader converts them, with the
 luminance alone as a second choice; this works with every compression above,
 and matches OpenEXR bit for bit except for the lossy DWA methods, which can
 differ in the last bit of a half. Any other channel stored at a coarser
-sampling is shown with each sample covering the pixels it stands for. The HTJ2K and ZSTD compressions added in OpenEXR 3.4 are reported by
+sampling is shown with each sample covering the pixels it stands for. ZSTD compression (OpenEXR 3.4 and newer) opens for
+scanline and tiled images; HTJ2K, and ZSTD on deep data, are reported by
 name but cannot be decoded yet. EXR stores rows bottom-up, so the
 viewer flips the Y axis on load; the pixel coordinates you see are ordinary
 top-left-origin image coordinates.
@@ -245,11 +248,14 @@ Voxel spacing, spatial units, and the sform or qform transform are retained as
 metadata. Slices are shown in stored voxel order: the viewer does not reorient
 or resample them. Measurements use the spatial units and voxel spacing when the
 displayed axes are orthogonal; unknown units or sheared axes remain uncalibrated.
-Wide integers and float64 samples use a float32 display carrier and
-can lose precision; scaled values also use float32. RGB24 and RGBA32 voxels
-open as colour images and are never intensity-scaled. Paired `.hdr` / `.img`
-files, complex voxels, and non-singleton dimensions beyond time are not
-supported.
+Wide integers, float64 and scaled samples are drawn from a float32 carrier,
+while the pixel readout and measurements report them exactly (scaled in
+float64, as nibabel's `get_fdata` does). RGB24 and RGBA32 voxels
+open as colour images and are never intensity-scaled. Dimensions beyond time
+(vector and tensor components, such as displacement fields) get their own U, V
+and W sliders. As in nibabel, the datatype decides the voxel layout when
+`bitpix` disagrees, and a non-finite slope leaves samples unscaled. Paired
+`.hdr` / `.img` files and complex voxels are not supported.
 
 ### NPY / NPZ
 
@@ -278,7 +284,8 @@ Only the selected plane is converted and scanned for display statistics. The
 worker retains the source and the active inflated NPZ member for slice changes.
 Ordinary C-order 2D float32 NPY files retain the zero-copy loading path. Uint8
 and uint16 planes retain their integer storage; other types use the existing
-float32 display carrier, so float64 and large integers can lose precision.
+float32 display carrier, with full-precision values kept for the readout
+wherever float32 would round them.
 
 A C-order 2D `.npy` matrix too large to open whole (more than 268 megapixels,
 a side above 32,767 pixels, or more than 130 million samples) opens on an
@@ -296,6 +303,12 @@ See [multi-dimensional datasets](./datasets.md#numpy-npy--npz) for an example.
 These share a lifecycle: parse the container, list the numeric arrays it
 holds, let you pick one, then treat it as an image with extra dimensions.
 
+Their samples are drawn from a float32 carrier. Where float32 would round a
+value (doubles, 64-bit and large 32-bit integers, scaled samples), FITS and
+NetCDF, like NIfTI and NumPy arrays, also keep the full-precision values, so
+the pixel readout and measurements report them exactly. Images float32 holds
+exactly carry no second copy.
+
 - **FITS** — numeric HDUs from astronomy pipelines, including tile-compressed
   images (`.fits.fz` from fpack/CFITSIO) with RICE, GZIP, HCOMPRESS (lossless
   or scaled, with or without smoothing), PLIO or no compression and dithered
@@ -311,9 +324,13 @@ holds, let you pick one, then treat it as an image with extra dimensions.
   histogram and measurements report the stored (rescaled) values.
   `PALETTE COLOR` images expand through their lookup tables (plain or
   segmented) to RGB in the palette's 8- or 16-bit entry depth. 8-bit
-  `YBR_FULL` and uncompressed `YBR_FULL_422` convert to RGB.
+  `YBR_FULL` and uncompressed `YBR_FULL_422` convert to RGB. 1-bit
+  segmentations (Bits Allocated 1) read as 0/1 masks, frame by frame.
 - **NetCDF** — classic (v3) format: CDF-1, 64-bit offset CDF-2 and 64-bit
-  data CDF-5, including CDF-5's unsigned and 64-bit integer types. Regular X/Y variables render as rasters;
+  data CDF-5, including CDF-5's unsigned and 64-bit integer types. Samples are
+  masked and unpacked as netCDF4-python does: `_FillValue` (or the type's
+  default fill), `missing_value`, `valid_range` / `valid_min` / `valid_max`,
+  `scale_factor` / `add_offset`, and `_Unsigned` bytes and shorts. Regular X/Y variables render as rasters;
   MPAS `nCells` fields render on their unstructured cell polygons in an
   equirectangular mesh view.
 - **ND2** — Nikon microscopy. Pixels live in one chunk per acquired frame,
@@ -384,8 +401,8 @@ the file stores: one value for a grey PNG, grey and alpha when a `tRNS` key
 makes it transparent, RGB for JPEG and opaque RGB or palette PNG. Targa
 reports grey, grey and alpha, RGB or RGBA from its header. WebP, AVIF, BMP and
 ICO report RGB, or RGBA when any pixel is transparent; the browser does not say
-whether they were grey. A 16-bit PNG `tRNS` key is not applied; such pixels
-report their stored RGB. The alpha byte of a 32-bit BMP without a bitfield
+whether they were grey. A 16-bit PNG `tRNS` key also adds alpha: 0 where the
+stored samples equal the key, 65535 elsewhere, with the samples unchanged. The alpha byte of a 32-bit BMP without a bitfield
 header is reserved by the format, and the browser shows those images opaque. JPEG, PNG and
 WebP are shown in the orientation their Exif data asks for (the browser turns
 JPEG and PNG; the viewer turns WebP, which the browser leaves as stored).
@@ -428,6 +445,10 @@ module, preserving page, metadata, sample-type, and Bits Stored handling.
 OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity Photo files open
 through their saved or embedded preview, and — where the format's layer data is
 readable — can be composed layer by layer in the [layers view](./layers.md).
+8- and 16-bit Lab, duotone and multichannel PSD/PSB documents, whose layers
+the PSD reader cannot parse, open as their composite only: Lab converted to
+sRGB (without the embedded profile), duotone and multichannel as their first
+channel in gray. 16-bit documents keep 16-bit samples.
 
 The rule this follows: an operation that cannot be reproduced exactly is
 reported as approximated or unsupported rather than silently skipped. A

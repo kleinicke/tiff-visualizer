@@ -60,14 +60,15 @@ heavy-codecs = [
 ]
 codec-jpeg2000 = ["dep:dicom-toolkit-jpeg2000"]
 codec-jpegxr = ["dep:jpegxr-wasm"]
-# JPEG-LS and lossless JPEG, used only by DICOM transfer syntaxes.
+# JPEG-LS, lossless JPEG and 12-bit sequential JPEG: DICOM transfer syntaxes
+# and the rare standalone `.jpg` a browser cannot draw.
 codec-jpegls = ["dep:pure_jpegls", "dep:pure_jpegli"]
 codec-lerc = ["dep:lerc-reader"]
 codec-lzma = ["dep:xz4rust"]
 codec-webp = ["tiff?/webp"]
 
 tiff = ["demosaic", "dep:tiff", "dep:ruzstd", "dep:weezl", "dep:flate2", "dep:zune-inflate", "dep:zune-jpeg", "dep:hayro-ccitt", "dep:png"]
-exr = ["dep:exr", "dep:zune-inflate"]
+exr = ["dep:exr", "dep:ruzstd", "dep:zune-inflate"]
 png = ["dep:png"]
 hdr = []
 # Standalone `.jxr`/`.wdp`/`.hdp` files. The decoder itself is `codec-jpegxr`,

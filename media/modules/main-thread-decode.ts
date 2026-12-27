@@ -143,7 +143,20 @@ export async function decodeJxrLocal(buffer: ArrayBuffer) {
  */
 export async function decodeJp2Local(buffer: ArrayBuffer) {
 	const { initCodecDecoder } = await import('./codec-wasm-wrapper.js');
-	const wasm = await initCodecDecoder();
+	const { decodeJpeg2000BlocksParallel } = await import('./strip-parallel-decode.js');
+	const startedAt = performance.now();
+	// The module instantiates for the single-call fallback while the pool decodes.
+	const [wasm, parallel] = await Promise.all([initCodecDecoder(), decodeJpeg2000BlocksParallel(buffer)]);
+	if (parallel) {
+		const { decoded } = parallel;
+		decoded.decodeTimings = [
+			{ name: 'decode-jp2-rust', durationMs: performance.now() - startedAt },
+			{ name: `decode-jp2-blocks-${parallel.workers}-workers`, durationMs: performance.now() - startedAt - parallel.finishMs },
+			{ name: 'decode-jp2-slowest-worker', durationMs: parallel.slowestWorkerMs },
+			{ name: 'decode-jp2-finish-worker', durationMs: parallel.finishMs },
+		];
+		return decoded as ReturnType<typeof decodeJpeg2000WithWasm>;
+	}
 	return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, buffer, 'main');
 }
 

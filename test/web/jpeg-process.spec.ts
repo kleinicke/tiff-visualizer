@@ -29,6 +29,33 @@ test('a 12-bit lossless JPEG decodes in Rust with its own range', async ({ page 
   expect(centre[0]).toBeLessThanOrEqual(130);
 });
 
+test('a 12-bit lossy JPEG decodes in Rust with its own range', async ({ page, context }) => {
+  // Sequential 12-bit (SOF1), written by libjpeg-turbo; 1753 at the centre.
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles(path.resolve('test-samples/extended-12bit.jpg'));
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  await expect.poll(() => page.locator(canvas).evaluate((e: HTMLCanvasElement) => e.width)).toBe(64);
+  const centre = await page.locator(canvas).evaluate((element: HTMLCanvasElement) => {
+    const copy = document.createElement('canvas');
+    copy.width = element.width;
+    copy.height = element.height;
+    const context = copy.getContext('2d')!;
+    context.drawImage(element, 0, 0);
+    return Array.from(context.getImageData(32, 24, 1, 1).data);
+  });
+  // 1753 of 4095.
+  expect(centre[0]).toBeGreaterThanOrEqual(108);
+  expect(centre[0]).toBeLessThanOrEqual(110);
+  await page.evaluate(() => {
+    (window as any).acquireVsCodeApi().postMessage({ type: 'executeCommand', command: 'tiffVisualizer.copyImageInfo' });
+  });
+  await expect(page.locator('#web-toast-region')).toContainText('Image information copied');
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toContain('Format: jpg');
+  expect(copied).toContain('Bits per sample: 12');
+});
+
 test('a lossless JPEG keeps the JPEG settings and names its compression', async ({ page, context }) => {
   // It was reported as PNG with Deflate compression, so it read and changed
   // the PNG display settings instead of the JPEG ones.

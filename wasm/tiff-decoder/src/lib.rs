@@ -9,7 +9,7 @@ mod pipeline {
     }
 }
 
-pub use compositor::RgbaLayerCompositor;
+pub use compositor::{ExactRgbaComposite, RgbaLayerCompositor};
 
 use std::mem;
 use wasm_bindgen::prelude::*;

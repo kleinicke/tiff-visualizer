@@ -1,17 +1,17 @@
 /** Shared by the native matrix reader and the host's read strategy.
  * Rust still validates the full layout and resolves every plane offset. */
-export function parseNpyHeader(buffer: ArrayBufferLike) {
-	const view = new DataView(buffer);
-	if (buffer.byteLength < 10 || view.getUint32(0, false) !== 0x934e554d || view.getUint16(4, false) !== 0x5059) {
+export function parseNpyHeader(buffer: ArrayBufferLike, byteOffset = 0, byteLength = buffer.byteLength - byteOffset) {
+	const view = new DataView(buffer, byteOffset, byteLength);
+	if (byteLength < 10 || view.getUint32(0, false) !== 0x934e554d || view.getUint16(4, false) !== 0x5059) {
 		throw new Error('Invalid NPY file');
 	}
 	const major = view.getUint8(6);
 	if (major !== 1 && major !== 2) return null;
 	const headerStart = major === 1 ? 10 : 12;
-	if (buffer.byteLength < headerStart) return null;
+	if (byteLength < headerStart) return null;
 	const headerLength = major === 1 ? view.getUint16(8, true) : view.getUint32(8, true);
-	if (headerStart + headerLength > buffer.byteLength) throw new Error('Invalid NPY file');
-	const header = new TextDecoder('latin1').decode(new Uint8Array(buffer, headerStart, headerLength));
+	if (headerStart + headerLength > byteLength) throw new Error('Invalid NPY file');
+	const header = new TextDecoder('latin1').decode(new Uint8Array(buffer, byteOffset + headerStart, headerLength));
 	const dtype = /'descr':\s*'([^']+)'/.exec(header)?.[1];
 	const shape = /'shape':\s*\(([^)]+)\)/.exec(header)?.[1]
 		.split(',').map(value => value.trim()).filter(Boolean).map(value => /^\d+$/.test(value) ? Number(value) : NaN);

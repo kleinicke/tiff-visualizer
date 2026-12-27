@@ -427,15 +427,43 @@ pub(crate) fn decode_scan<R: Read>(
     point_transform: u8,
     restart_interval: usize,
 ) -> io::Result<Vec<u16>> {
+    decode_scan_interleaved(
+        reader,
+        &[ht],
+        width,
+        height,
+        precision,
+        predictor,
+        point_transform,
+        restart_interval,
+    )
+}
+
+/// Decode an interleaved scan of `tables.len()` components, each sampled 1x1
+/// (T.81 H.1.1: one MCU is then one sample of each component, in scan order).
+/// Each component is predicted from its own neighbours. Returns the samples
+/// pixel-interleaved in scan order, `width * height * tables.len()` of them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_scan_interleaved<R: Read>(
+    reader: R,
+    tables: &[&HuffmanTable],
+    width: usize,
+    height: usize,
+    precision: u8,
+    predictor: u8,
+    point_transform: u8,
+    restart_interval: usize,
+) -> io::Result<Vec<u16>> {
     // The codec operates entirely in the reduced domain P' = P - Pt.  The DPCM
     // loop reconstructs P'-bit samples; each is shifted left by Pt on store.
     let p_prime = precision - point_transform;
     let max_val: i32 = (1i32 << p_prime) - 1;
     let mut br = BitReader::new(reader);
 
-    let mut pixels = vec![0u16; width * height];
-    let mut prev_row = vec![0i32; width];
-    let mut curr_row = vec![0i32; width];
+    let components = tables.len();
+    let mut pixels = vec![0u16; width * height * components];
+    let mut prev_rows = vec![vec![0i32; width]; components];
+    let mut curr_rows = vec![vec![0i32; width]; components];
     let mut restart_index: u8 = 0;
 
     for y in 0..height {
@@ -452,71 +480,76 @@ pub(crate) fn decode_scan<R: Read>(
         let first_line = y == 0 || restart_boundary;
 
         for x in 0..width {
-            // Decode Huffman symbol (SSSS = number of additional bits)
-            let ssss = match decode_huffman(&mut br, ht) {
-                Ok(v) => v,
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                    // A reader that stopped at a restart marker while no DRI was
-                    // declared is an illegal restart (H.1.1), not truncation.
-                    if restart_interval == 0 {
-                        if let Some(m) = br.pending_marker() {
-                            if (0xD0..=0xD7).contains(&m) {
-                                return Err(io::Error::new(
-                                    io::ErrorKind::InvalidData,
-                                    "unexpected restart marker without DRI (H.1.1)",
-                                ));
+            for (c, ht) in tables.iter().enumerate() {
+                let (curr_row, prev_row) = (&mut curr_rows[c], &prev_rows[c]);
+                // Decode Huffman symbol (SSSS = number of additional bits)
+                let ssss = match decode_huffman(&mut br, ht) {
+                    Ok(v) => v,
+                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                        // A reader that stopped at a restart marker while no DRI was
+                        // declared is an illegal restart (H.1.1), not truncation.
+                        if restart_interval == 0 {
+                            if let Some(m) = br.pending_marker() {
+                                if (0xD0..=0xD7).contains(&m) {
+                                    return Err(io::Error::new(
+                                        io::ErrorKind::InvalidData,
+                                        "unexpected restart marker without DRI (H.1.1)",
+                                    ));
+                                }
                             }
                         }
+                        return Err(e);
                     }
-                    return Err(e);
-                }
-                Err(e) => return Err(e),
-            };
+                    Err(e) => return Err(e),
+                };
 
-            // T.81 permits SSSS only in 0..=16; a corrupted DHT can map a
-            // valid code to a larger symbol, which must be rejected before
-            // read_bits (a count > 24 is unrepresentable in the bit buffer).
-            if ssss > 16 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("SSSS category {ssss} out of range (T.81 allows 0..=16)"),
-                ));
-            }
-
-            // Read additional bits and sign-extend.  SSSS==16 is the T.81
-            // H.1.2.2 / Table H.2 special case: the modular difference 32768
-            // carries NO appended bits (it can only occur at P'==16).
-            let diff = if ssss == 16 {
-                // T.81 H.1.2.2 / Table H.2: category 16 (the modular difference
-                // 32768, no appended bits) is only legal when P' == 16. At lower
-                // reduced precision it must be rejected, not masked into a wrong
-                // sample.
-                if p_prime < 16 {
+                // T.81 permits SSSS only in 0..=16; a corrupted DHT can map a
+                // valid code to a larger symbol, which must be rejected before
+                // read_bits (a count > 24 is unrepresentable in the bit buffer).
+                if ssss > 16 {
                     return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("SSSS category {ssss} out of range (T.81 allows 0..=16)"),
+                    ));
+                }
+
+                // Read additional bits and sign-extend.  SSSS==16 is the T.81
+                // H.1.2.2 / Table H.2 special case: the modular difference 32768
+                // carries NO appended bits (it can only occur at P'==16).
+                let diff = if ssss == 16 {
+                    // T.81 H.1.2.2 / Table H.2: category 16 (the modular difference
+                    // 32768, no appended bits) is only legal when P' == 16. At lower
+                    // reduced precision it must be rejected, not masked into a wrong
+                    // sample.
+                    if p_prime < 16 {
+                        return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         format!(
                             "SSSS category 16 is only valid at P' == 16, got P' = {p_prime} (H.1.2.2)"
                         ),
                     ));
-                }
-                32768
-            } else if ssss > 0 {
-                let bits = br.read_bits(ssss)?;
-                extend(bits, ssss)
-            } else {
-                0
-            };
+                    }
+                    32768
+                } else if ssss > 0 {
+                    let bits = br.read_bits(ssss)?;
+                    extend(bits, ssss)
+                } else {
+                    0
+                };
 
-            // Predict and reconstruct in the reduced domain.
-            let pred = predict(&curr_row, &prev_row, x, first_line, predictor, p_prime);
-            let val = (pred + diff) & max_val;
+                // Predict and reconstruct in the reduced domain.
+                let pred = predict(curr_row, prev_row, x, first_line, predictor, p_prime);
+                let val = (pred + diff) & max_val;
 
-            curr_row[x] = val;
-            // Store back at full precision by re-applying the point transform.
-            pixels[y * width + x] = (val << point_transform) as u16;
+                curr_row[x] = val;
+                // Store back at full precision by re-applying the point transform.
+                pixels[(y * width + x) * components + c] = (val << point_transform) as u16;
+            }
         }
-        std::mem::swap(&mut prev_row, &mut curr_row);
-        curr_row.fill(0);
+        std::mem::swap(&mut prev_rows, &mut curr_rows);
+        for row in &mut curr_rows {
+            row.fill(0);
+        }
     }
 
     // Without a DRI a restart marker is illegal (H.1.1): if the entropy reader
