@@ -12,26 +12,6 @@
     "meshLocation": "nCells",
     "variables": [
       {
-        "name": "maxLevelCell",
-        "label": "maxLevelCell",
-        "dimensions": [
-          {
-            "name": "nCells",
-            "size": 2660
-          }
-        ]
-      },
-      {
-        "name": "areaCell",
-        "label": "areaCell",
-        "dimensions": [
-          {
-            "name": "nCells",
-            "size": 2660
-          }
-        ]
-      },
-      {
         "name": "h_s",
         "label": "h_s",
         "dimensions": [
@@ -150,6 +130,26 @@
           {
             "name": "nVertLevels",
             "size": 3
+          }
+        ]
+      },
+      {
+        "name": "maxLevelCell",
+        "label": "maxLevelCell",
+        "dimensions": [
+          {
+            "name": "nCells",
+            "size": 2660
+          }
+        ]
+      },
+      {
+        "name": "areaCell",
+        "label": "areaCell",
+        "dimensions": [
+          {
+            "name": "nCells",
+            "size": 2660
           }
         ]
       }

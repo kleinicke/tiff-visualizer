@@ -13,8 +13,7 @@
       1024
     ],
     "bscale": 1,
-    "bzero": 0,
-    "firstPlaneOnly": false
+    "bzero": 0
   },
   "numericDomain": {
     "bitsPerSample": 32,

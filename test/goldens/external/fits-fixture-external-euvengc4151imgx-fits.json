@@ -14,8 +14,7 @@
     ],
     "bscale": 1,
     "bzero": 0,
-    "object": "NGC 4151",
-    "firstPlaneOnly": false
+    "object": "NGC 4151"
   },
   "numericDomain": {
     "bitsPerSample": 16,

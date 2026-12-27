@@ -453,8 +453,8 @@ function testMpasNetCdf() {
 		'should default to a time-varying field rather than mesh geometry');
 	assert.ok(!mesh.metadata.variable.endsWith('Cell'),
 		'mesh geometry must never be the default variable');
-	assert.deepStrictEqual(mesh.metadata.variables.map(variable => variable.name), ['areaCell', 'h_s', 'h', 'ke', 'tracers'],
-		'every nCells variable stays selectable, including the geometry');
+	assert.deepStrictEqual(mesh.metadata.variables.map(variable => variable.name), ['h_s', 'h', 'ke', 'tracers', 'areaCell'],
+		'every nCells variable stays selectable, the geometry after the data');
 	const finite = Array.from(mesh.data).filter(Number.isFinite);
 	assert.ok(finite.length > 200000, 'MPAS polygons should cover most projection pixels');
 	const range = finite.reduce((current, value) => ({ min: Math.min(current.min, value), max: Math.max(current.max, value) }), { min: Infinity, max: -Infinity });

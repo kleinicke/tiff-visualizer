@@ -1919,8 +1919,10 @@ fn supporting_variables(variables: &[Variable], dimensions: &[Dimension]) -> Vec
                 })
             };
             let dims = variable_dimensions(v, dimensions).unwrap_or_default();
-            // Two to four entries nobody named, at the end: cell corners.
+            // Two to four entries nobody named, at the end: cell corners. On an
+            // MPAS mesh they are levels or tracers, and the corners have names.
             let corners = dims.len() > 1
+                && dims.iter().all(|d| d.name != "nCells")
                 && dims.last().is_some_and(|d| (2..=4).contains(&d.size))
                 && !v
                     .dim_ids

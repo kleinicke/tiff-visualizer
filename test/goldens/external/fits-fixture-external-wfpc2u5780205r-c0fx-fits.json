@@ -15,7 +15,6 @@
     ],
     "bscale": 1,
     "bzero": 0,
-    "firstPlaneOnly": false,
     "selectors": [
       {
         "name": "Axis 3",
