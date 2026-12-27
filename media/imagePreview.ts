@@ -5,7 +5,7 @@ import { extraMetadataFields, shownIncomplete } from './modules/incomplete-image
 import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
-import type { ColorSwitch } from './modules/light-view.js';
+import { lightView, type ColorSwitch } from './modules/light-view.js';
 import { HeldRange } from './modules/held-range.js';
 import { takeViewerInbox } from '../shared/viewer-inbox';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage, type FormatInfo } from '../shared/viewer-protocol';
@@ -164,6 +164,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const originalVscode = nativeBootstrap?.vscode || (window as any).__tiffVisualizerVsCodeApi || acquireVsCodeApi() as { postMessage: (message: any) => any, setState: (state: any) => void, getState: () => any };
 	setPushedSourceChannel(originalVscode);
 	const settingsManager = new SettingsManager();
+	Object.assign(lightView, settingsManager.settings.colorSwitches);
 	let rangedNpyUri = settingsManager.settings.rangedNpy ? settingsManager.settings.src : undefined;
 	/** Byte size of the file being loaded, when the host told us; lets the error view name an empty file. */
 	let loadingSourceBytes: number | undefined = settingsManager.settings.sourceSize;
@@ -6779,11 +6780,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	/** Draw the open picture through one of the switches of light-view.ts, or as stored again. */
-	async function useColorSwitch({ label, on, set }: ColorSwitch): Promise<void> {
+	async function useColorSwitch({ name, label, on, set }: ColorSwitch): Promise<void> {
 		const generation = navigation.generation;
 		let done = false;
 		try { done = await set(!on); }
 		catch (error) { console.warn(`[ColorSwitch] ${label} failed:`, error); }
+		if (done) { vscode.postMessage({ type: 'colorSwitchesChanged', switches: { [name]: !on } }); }
 		if (generation !== navigation.generation) { return; }
 		if (!done) {
 			vscode.postMessage({ type: 'showMessage', level: 'warning', message: `"${label}" cannot be used for this file.` });

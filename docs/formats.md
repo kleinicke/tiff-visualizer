@@ -347,7 +347,8 @@ but cannot be decoded yet.
 A colour picture whose header names other primaries than those of the screen,
 such as ACES, opens with its stored numbers as they are. **Convert Colors to
 sRGB** in the right-click menu shows it in the colours it was made with. Only
-the picture changes, not the values, and the choice stays for the next files.
+the picture changes, not the values. The choice stays for the files opened next,
+in VS Code until it is closed, and leaves tabs that are already open as they are.
 
 A file that is cut off, damaged in places or still being written shows the
 blocks that are there. The missing ones are NaN, do not count for the range,
@@ -825,7 +826,8 @@ light it stands for: 203 nits, the level of white paper, is shown as white,
 exposure brings back what is brighter, and the readout adds the pixel's
 brightness in nits. HLG is shown as on a display with a peak of 1000 nits. An
 AVIF also reads out its stored values while this is on. Ranges and colormaps
-keep working on the stored values.
+keep working on the stored values. The choice stays for the files opened next, in
+VS Code until it is closed, and leaves tabs that are already open as they are.
 
 Icon and cursor files hold the same picture in several sizes. The largest opens,
 and the **Picture** control shows the others.

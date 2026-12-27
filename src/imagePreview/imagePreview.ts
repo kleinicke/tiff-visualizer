@@ -1397,6 +1397,7 @@ export class ImagePreview extends MediaPreview {
 			showColorBar: this._manager.settingsManager.getShowColorBar(),
 			showPatientSides: this._manager.settingsManager.getShowPatientSides(),
 			scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
+			colorSwitches: this._manager.appStateManager.colorSwitches,
 			systemImageDecoder: hasSystemImageDecoder(),
 			remoteRangeHost: true,
 			rawLayouts: this._manager.rawLayouts,

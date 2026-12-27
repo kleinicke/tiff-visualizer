@@ -6,12 +6,14 @@
  * - `interpretHdr`: PQ and HLG pictures by the light they stand for.
  * - `convertPrimaries`: EXR files in other primaries (ACES...) as sRGB.
  */
+import type { ColorSwitches } from '../../shared/viewer-settings';
 import { getWasmModule } from './tiff-wasm-wrapper.js';
 
-export const lightView = { interpretHdr: false, convertPrimaries: false };
+export const lightView: ColorSwitches = { interpretHdr: false, convertPrimaries: false };
 
 /** One of the switches, as the open image offers it in the context menu. */
 export interface ColorSwitch {
+	name: keyof ColorSwitches;
 	label: string;
 	on: boolean;
 	/** Resolves to false when the picture cannot be shown that way. */

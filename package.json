@@ -829,6 +829,7 @@
     "test:vscode:zarr-folder": "node test/vscode-zarr-folder.cjs",
     "test:vscode:display-defaults": "node test/vscode-display-defaults.cjs",
     "test:vscode:range-hint": "node test/vscode-range-hint.cjs",
+    "test:vscode:color-switches": "node test/vscode-color-switches.cjs",
     "test:cells-relevance": "node test/cells-relevance-test.js",
     "test:cells-tables": "node test/cells-tables-test.js",
     "test:cells-sample-name": "node test/cells-sample-name-test.js",

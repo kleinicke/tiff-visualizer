@@ -1024,7 +1024,7 @@ export class PngProcessor {
     get colorSwitch(): ColorSwitch | null {
         const raw = this._lastRaw?.painted ?? this._lastRaw;
         if (!raw?.hdr) return null;
-        return { label: 'Interpret as Light (HDR)', on: !!raw.light, set: async on => {
+        return { name: 'interpretHdr', label: 'Interpret as Light (HDR)', on: !!raw.light, set: async on => {
             lightView.interpretHdr = on;
             if (on) await readLight(raw);
             else raw.light = undefined;

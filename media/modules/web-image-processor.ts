@@ -253,7 +253,7 @@ export class WebImageProcessor {
     get colorSwitch(): ColorSwitch | null {
         const hdr = this._hdr;
         if (!hdr) return null;
-        return { label: 'Interpret as Light (HDR)', on: !!this._lastRaw?.light, set: async on => {
+        return { name: 'interpretHdr', label: 'Interpret as Light (HDR)', on: !!this._lastRaw?.light, set: async on => {
             if (on && !await this._readLight()) return false;
             if (hdr !== this._hdr) return false;
             lightView.interpretHdr = on;
