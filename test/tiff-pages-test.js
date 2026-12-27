@@ -36,7 +36,7 @@ async function main() {
 	);
 	const {
 		parsePageDirectory, imagePages, levelsForPage, pageOwningIfd,
-		isPyramidal, levelForDisplayWidth, chooseOpenLevel, chooseRemoteOpenLevel, levelLabel,
+		isPyramidal, levelForDisplayWidth, chooseOpenLevel, chooseRemoteOpenLevel, levelLabel, spreadBlocks,
 	} = pages;
 
 	// Generated detail levels are display-only and preserve strip boundaries.
@@ -244,6 +244,19 @@ async function main() {
 			global.performance = clock;
 			delete global.window;
 		}
+	}
+
+	{
+		const page = (width, height, blockWidth, blockHeight, samplesPerPixel = 1) => ({ width, height, blockWidth, blockHeight, samplesPerPixel });
+		const at = blocks => blocks.map(block => [block.x, block.y]);
+		assert.deepStrictEqual(at(spreadBlocks(page(10980, 10980, 1024, 1024))),
+			[1, 5, 9].flatMap(y => [1, 5, 9].map(x => [x * 1024, y * 1024])), 'nine tiles from all parts of the image');
+		assert.deepStrictEqual(spreadBlocks(page(900, 700, 512, 512)).at(-1), { x: 512, y: 512, width: 388, height: 188 },
+			'a block at the edge ends with the image');
+		assert.strictEqual(spreadBlocks(page(8000, 9000, 8000, 10)).length, 9, 'strips are spread over the rows');
+		assert.strictEqual(spreadBlocks(page(20000, 20000, 4096, 4096)).length, 1, 'huge blocks are not read nine times');
+		assert.strictEqual(spreadBlocks(page(100, 100, 100, 100)).length, 1);
+		console.log('✅ Blocks for the first range are spread over the image and bounded');
 	}
 
 	console.log('\n🎉 All TIFF pyramid-level policy tests passed.\n');

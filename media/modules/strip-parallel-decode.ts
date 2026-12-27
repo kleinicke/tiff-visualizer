@@ -1083,6 +1083,7 @@ export function previewResult(header: any, data: Float32Array | Uint8Array | Uin
 		omeXml: header.ome_xml || undefined,
 		geoJson: header.geo_json || undefined,
 		pageDirectoryJson: header.page_directory_json || undefined,
+		...(header.mislabeled_jpeg ? { mislabeledJpeg: true } : {}),
 		decodedWith,
 		decodeTimings: timings,
 	};
@@ -1583,6 +1584,7 @@ async function decodeStripPlan(
 				photometric_interpretation: tags.photometric_interpretation, page_count: tags.page_count,
 				all_tags_json: tags.all_tags_json, ome_xml: tags.ome_xml,
 				geo_json: tags.geo_json, page_directory_json: tags.page_directory_json,
+				mislabeled_jpeg: tags.mislabeled_jpeg,
 			};
 		} finally { tags.free(); }
 		timings.push({ name: 'strip-metadata', durationMs: performance.now() - metaStart });
@@ -1850,6 +1852,7 @@ async function decodeStripPlan(
 		omeXml: meta?.ome_xml || undefined,
 		geoJson: meta?.geo_json || undefined,
 		pageDirectoryJson: meta?.page_directory_json || undefined,
+		...(meta?.mislabeled_jpeg ? { mislabeledJpeg: true } : {}),
 		data,
 		...(exactData ? { exactData } : {}),
 		planes,

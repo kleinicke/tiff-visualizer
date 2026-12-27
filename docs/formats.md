@@ -96,6 +96,9 @@ that a writer left out are worked out from the file.
 
 Gray, RGB and multi-band samples keep their stored values. Palette, YCbCr, CMYK
 and L\*a\*b\* (CIELab, ICCLab and ITULab) images are shown, and read out, as RGB.
+For a palette image the readout also shows the stored number before the colour, as
+in `index 1 (128 000 000)`, so land-cover maps and masks show their class. The
+nodata value of such a file is one of these numbers and hides no colours.
 SGI LogL and LogLuv images decode to luminance and linear RGB in floating point.
 
 Compression: none, LZW, Deflate, PackBits, Zstd, LZMA, LERC (including GDAL's
@@ -118,6 +121,11 @@ Old-style JPEG (compression 6) opens in the forms found in scanner archives: a
 complete JPEG inside the file, a separate header, or bare tables with the image
 in strips. Three-channel pages are read as YCbCr even where the file says RGB,
 as libtiff does.
+
+Some files with ordinary JPEG compression (7) say RGB in their tags although the
+JPEG data states that it is YCbCr, by a JFIF or an Adobe marker. The JPEG data is
+believed then, and the Metadata panel says so under **Colors**. Without such a
+marker the tag decides.
 
 Not decoded: lossless old-style JPEG stored as bare tables, and the legacy
 PixarLog, ThunderScan, NeXT and JBIG codecs. Files using any of these
@@ -695,6 +703,8 @@ exactly carry no second copy.
   that range in gamma mode, 0 to 4095 for 12 bits, unless a sample is above it.
   Colour pictures with 8 bits per colour in these files open with their stored
   colours; gray and 16-bit ones use the automatic range.
+  The range set in ZEN when a CZI was saved is offered as **Saved in ZEN** beside
+  the automatic one, for each channel; it stays the same from slice to slice.
 
 - **SDT** — Becker & Hickl FLIM/TCSPC measurements. Each spatial pixel stores
   a photon-arrival histogram rather than one intensity. The `Mode` control

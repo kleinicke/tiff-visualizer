@@ -401,6 +401,15 @@ pub struct TiffResult {
 
 #[wasm_bindgen]
 impl TiffResult {
+    /// See `core::TiffResult::take_palette_index`.
+    pub fn take_palette_index(&mut self) -> Vec<u8> {
+        self.inner.take_palette_index()
+    }
+    /// See `core::TiffResult::mislabeled_jpeg`.
+    #[wasm_bindgen(getter)]
+    pub fn mislabeled_jpeg(&self) -> bool {
+        self.inner.mislabeled_jpeg()
+    }
     /// See `core::TiffResult::incomplete_json`.
     #[wasm_bindgen(getter)]
     pub fn incomplete_json(&self) -> String {
@@ -722,6 +731,10 @@ impl TiffRegionJs {
     /// The stored samples, as `TiffResult::take_exact_bytes`.
     pub fn take_exact_bytes(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.inner.exact)
+    }
+    /// See `core::TiffResult::take_palette_index`.
+    pub fn take_palette_index(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.palette_index)
     }
 }
 
@@ -2640,6 +2653,10 @@ impl TiffStripMetadataJs {
     #[wasm_bindgen(getter)]
     pub fn photometric_interpretation(&self) -> u32 {
         self.inner.photometric_interpretation
+    }
+    #[wasm_bindgen(getter)]
+    pub fn mislabeled_jpeg(&self) -> bool {
+        self.inner.mislabeled_jpeg
     }
     #[wasm_bindgen(getter)]
     pub fn all_tags_json(&self) -> String {

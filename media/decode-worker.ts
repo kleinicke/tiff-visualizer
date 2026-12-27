@@ -18,7 +18,7 @@
 
 import { gunzipNative } from './modules/gunzip.js';
 import { scalarRange } from './modules/scalar-range.js';
-import { takeTiffExactSamples, tiffFormatTypeFor } from './modules/tiff-format-utils.js';
+import { takeTiffExactSamples, takeTiffPageNotes, tiffFormatTypeFor } from './modules/tiff-format-utils.js';
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import { planHdr } from './modules/hdr-plan.js';
@@ -338,6 +338,7 @@ function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLeve
 		directDecode: result.direct_decode,
 		data,
 		...(exactData ? { exactData } : {}),
+		...takeTiffPageNotes(result),
 		...(result.incomplete_json ? { incomplete: JSON.parse(result.incomplete_json) } : {}),
 		rasters,
 		min: result.min_value,
