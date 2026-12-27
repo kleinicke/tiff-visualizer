@@ -33,6 +33,7 @@
 - Show all channels of a NumPy tensor together: argmax, largest, mean, norm, side by side, and optical flow as colors, magnitude or angle.
 - See a zoom level of a whole-slide DICOM image as one picture instead of single tiles: choose **Whole slide** under **Series**, for levels of up to 25 megapixels.
 - Look at the slices of a Siemens mosaic one by one: choose **Single slices** under **Series**, for a file or a folder.
+- Open files that are both DICOM and TIFF as DICOM, also when their name ends in `.tif`.
 - Show standardised uptake values (SUV) beside the stored values of PET images in DICOM files.
 - Plot an ROI along the slices, frames or time points of a file, such as the time course of a region, and export it as CSV.
 - Show the first slice of large compressed NIfTI, NRRD and MRC volumes several times sooner, and unpack the rest while you look at it.

@@ -14,7 +14,5 @@ export function contentFormatMismatch(path: string, prefix: Uint8Array): Detecte
 	if (!actual) { return null; }
 	if (named?.kind === actual.kind && named.layeredFormat === actual.layeredFormat
 		&& (actual.kind !== 'npy' || volumeFormatOf(path) === volumeFormatOf('', detected.hint))) { return null; }
-	// Dual files start as a TIFF and are also valid DICOM: go by their name.
-	if (named?.kind === 'dicom' && String.fromCharCode(...prefix.subarray(128, 132)) === 'DICM') { return null; }
 	return detected;
 }
