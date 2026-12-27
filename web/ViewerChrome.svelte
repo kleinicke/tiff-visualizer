@@ -3,6 +3,7 @@
   // opening files and stays free of external links.
   let { site = false }: { site?: boolean } = $props();
 </script>
+{#snippet statusBar()}
   <footer class="web-status-bar" id="web-status-bar" aria-label="Image status and display controls">
     <span class="web-status-readout" id="web-status-size" title="Image size; hover over the image to read pixel coordinates and values">—</span>
     <button type="button" id="web-status-options" data-status-action="options" title="Show all image actions">Options</button>
@@ -15,6 +16,20 @@
     <button type="button" id="web-status-zoom" data-status-action="zoom" title="Click to choose a zoom level">Whole Image</button>
     <span class="web-status-readout web-status-bytes" id="web-status-bytes" title="File size">—</span>
   </footer>
+{/snippet}
+
+{#if site}
+  <!-- The legal links stay on the page at all times, never only in a menu. -->
+  <div class="web-bottom-bar">
+    <nav class="web-legal-nav" aria-label="Legal links">
+      <a href="https://f-kleinicke.de/impressum.html">Impressum</a>
+      <a href="https://f-kleinicke.de/datenschutz.html">Datenschutz</a>
+    </nav>
+    {@render statusBar()}
+  </div>
+{:else}
+  {@render statusBar()}
+{/if}
   <div class="web-control-popover" id="web-control-popover" role="dialog" aria-modal="false" aria-labelledby="web-control-title" hidden>
     <div class="web-control-heading">
       <strong id="web-control-title">Display settings</strong>

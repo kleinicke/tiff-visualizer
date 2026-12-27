@@ -184,7 +184,7 @@ test('serves the standalone scientific image viewer', async ({ page }) => {
   await expect(
     page.getByRole('button', { name: /Drop images here/ })
   ).toBeVisible();
-  await expect(page.getByRole('link', { name: 'About' })).toHaveAttribute(
+  await expect(page.locator('#web-more-menu a', { hasText: 'About' })).toHaveAttribute(
     'href',
     'https://f-kleinicke.de/'
   );
