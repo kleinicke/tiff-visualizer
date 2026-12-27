@@ -57,6 +57,7 @@ enum Marker {
   EOI = 0xd9,  // end of image
   SOS = 0xda,  // start of scan
   DQT = 0xdb,  // quantization tables
+  DRI = 0xdd,  // rows between restart markers
   Fill = 0xff,
 }
 
@@ -170,6 +171,8 @@ pub struct LjpegDecompressor<'a> {
   predictor: usize,
   point_transform: usize,
   dhts: Vec<HuffTable>,
+  /// Pixels between two restart markers; 0 without them.
+  restart_interval: usize,
 }
 
 impl<'a> LjpegDecompressor<'a> {
@@ -184,6 +187,7 @@ impl<'a> LjpegDecompressor<'a> {
     }
 
     let mut sof = SOFInfo::empty(csfix);
+    let mut restart_interval = 0;
     let mut dht_init = [false; 4];
     let mut dht_bits = [[0_u32; 17]; 4];
     let mut dht_huffval = [[0_u32; 256]; 4];
@@ -200,6 +204,9 @@ impl<'a> LjpegDecompressor<'a> {
       } else if marker == m(Marker::DHT) {
         // Huffman table settings
         LjpegDecompressor::parse_dht(&mut input, &mut dht_init, &mut dht_bits, &mut dht_huffval)?;
+      } else if marker == m(Marker::DRI) {
+        input.get_u16(); // Length of the segment
+        restart_interval = input.get_u16() as usize;
       } else if marker == m(Marker::SOS) {
         // Start of the actual stream, we can decode after this
         let (a, b) = sof.parse_sos(&mut input)?;
@@ -246,6 +253,7 @@ impl<'a> LjpegDecompressor<'a> {
       predictor: pred,
       point_transform: pt,
       dhts,
+      restart_interval,
     })
   }
 

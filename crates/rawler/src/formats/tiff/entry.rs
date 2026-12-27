@@ -87,7 +87,7 @@ impl Entry {
     // If we don't know the type assume byte data (undefined)
     let compat_typ = if typ == 0 || typ > 12 { 7 } else { typ };
 
-    let bytesize: usize = (count as usize) << DATASHIFTS[compat_typ as usize];
+    let bytesize = u64::from(count) << DATASHIFTS[compat_typ as usize];
     let offset: u32 = if bytesize <= 4 {
       reader.position()? - base
     } else {
@@ -105,6 +105,13 @@ impl Entry {
       return Err(TiffError::Overflow(format!("Offset {} is invalid for tag 0x{:X}", offset, tag)));
     }
 
+    let end = reader.len()?;
+    if u64::from(base + offset) + bytesize > end {
+      // Checked before the values get memory: damaged tags claim gigabytes.
+      // The position is where the failed read would have left it.
+      reader.goto(end.min(u64::from(u32::MAX)) as u32)?;
+      return Err(TiffError::Overflow(format!("Tag 0x{:X} is longer than the file", tag)));
+    }
     reader.goto(base + offset)?;
     let entry = match typ {
       TYPE_BYTE => {

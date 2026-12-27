@@ -19,7 +19,13 @@ for the time. Its build script also embeds a lens database of no use here.
    upstream `data/cameras` in one. `src/decoders/mod.rs` includes it directly.
 3. **`src/lens.rs`** has an empty lens database. Lens names are not shown.
 4. **`src/decompressors/crx/decoder.rs`** no longer measures its own time.
-5. Removed: `src/bin`, `src/devtools/rawdb.rs`, tests, benches and test data.
+5. **`src/decompressors/ljpeg`** reads files with restart markers, as Samsung
+   phones write them. They came out as noise.
+6. **`src/decoders/cr2.rs`** sets the black level of Canon's small raw photos to
+   0. The camera subtracted it already, and a second time tinted them green.
+7. **`src/formats/tiff`** compares a tag's length with the file before it
+   reserves memory. Some phones write tags that claim gigabytes.
+8. Removed: `src/bin`, `src/devtools/rawdb.rs`, tests, benches and test data.
 
 ## The license and replacing the library
 

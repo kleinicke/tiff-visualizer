@@ -300,7 +300,11 @@ fn daylight_matrix(image: &RawImage) -> Option<Matrix> {
 /// The camera's white balance, or daylight's when it noted none. The smallest
 /// factor is 1, so that overexposed areas stay white.
 fn balance(camera: [f32; 4], daylight: Option<[f32; 3]>) -> [f32; 3] {
-    let usable = |gains: &[f32; 3]| gains.iter().all(|g| g.is_finite() && *g > 1e-6);
+    // No light needs factors as far apart as 16; such a balance was misread.
+    let usable = |gains: &[f32; 3]| {
+        let most = gains.iter().fold(0.0, |a: f32, &b| a.max(b));
+        most.is_finite() && gains.iter().all(|&g| g > 1e-6 && g * 16.0 > most)
+    };
     let gains = Some([camera[0], camera[1], camera[2]])
         .filter(usable)
         .or(daylight.filter(usable))
@@ -555,4 +559,34 @@ fn fields(metadata: &RawMetadata) -> Vec<(&'static str, String)> {
     );
     add("Taken", exif.date_time_original.clone());
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::balance;
+    use rawler::decompressors::ljpeg::LjpegDecompressor;
+
+    #[test]
+    fn a_misread_white_balance_gives_way_to_daylight() {
+        let daylight = Some([1.8, 1.0, 1.7]);
+        assert_eq!(balance([2.0, 1.0, 172.0, 1.0], daylight), [1.8, 1.0, 1.7]);
+        assert_eq!(balance([2.0, 1.0, 1.5, 1.0], daylight), [2.0, 1.0, 1.5]);
+        assert_eq!(balance([f32::NAN; 4], None), [1.0; 3]);
+    }
+
+    #[test]
+    fn prediction_starts_afresh_after_a_restart_marker() {
+        // 2 x 2 pixels of 12 bits; code 0 is "no change", code 10 one bit of it.
+        let mut file = vec![0xff, 0xd8, 0xff, 0xc3, 0, 11, 12, 0, 2, 0, 2, 1, 0, 0x11, 0];
+        file.extend([0xff, 0xc4, 0, 21, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        file.extend([0, 0, 0, 0, 0, 0, 1, 0xff, 0xdd, 0, 4, 0, 2]);
+        file.extend([0xff, 0xda, 0, 8, 1, 0, 0, 1, 0, 0]);
+        // +1 and 0; after the marker 0 and +1.
+        file.extend([0b1010_1111, 0xff, 0xd0, 0b0101_1111, 0xff, 0xd9]);
+        let mut out = [0u16; 4];
+        LjpegDecompressor::new(&file)
+            .and_then(|d| d.decode(&mut out, 0, 2, 2, 2, false))
+            .unwrap();
+        assert_eq!(out, [2049, 2049, 2048, 2049]);
+    }
 }

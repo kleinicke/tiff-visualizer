@@ -90,7 +90,8 @@ or `[` and `]`, chooses what is shown:
 
 - **Embedded JPEG** opens first. Cameras store a finished JPEG beside the sensor
   values, and the viewer reads only that part of the file. It is the picture as
-  the camera developed it, with 8 bits per color. Some cameras store only a small one.
+  the camera developed it, with 8 bits per color. If it is smaller than
+  640 pixels, the photo opens with its sensor values instead.
 - **Sensor values** are what the sensor counted, one color per pixel. The pixel readout
   shows the stored number and the color of its filter, such as `2817 G`; the
   histogram and measurements use the same numbers. The colors on screen are calculated

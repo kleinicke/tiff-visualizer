@@ -576,8 +576,8 @@ impl<'a> Cr2Decoder<'a> {
         match cpp {
           1 => return Ok(Some(BlackLevel::new(&blacklevel, cam.cfa.width, cam.cfa.height, cpp))),
           3 => {
-            let avg = blacklevel.into_iter().sum::<u16>() / 4;
-            let levels: [u16; 3] = [avg, avg, avg];
+            // The camera subtracted the black level before it calculated YCbCr.
+            let levels: [u16; 3] = [0; 3];
             return Ok(Some(BlackLevel::new(&levels, 1, 1, cpp)));
           }
           _ => unreachable!(),

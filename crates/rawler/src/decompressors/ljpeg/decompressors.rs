@@ -21,15 +21,32 @@ pub fn decode_ljpeg(ljpeg: &LjpegDecompressor, out: &mut [u16], x: usize, stripw
   let mut pump = BitPumpJPEG::new(ljpeg.buffer);
   let base_prediction = 1 << (ljpeg.sof.precision - ljpeg.point_transform - 1);
 
-  // initialize first pixel components
-  for c in 0..ncomp {
-    out[x + c] = (base_prediction + htable(c).huff_decode(&mut pump)?) as u16;
-  }
-
   let skip_x = ljpeg.sof.width - width / ncomp;
 
+  // Rows between two restart markers. Prediction starts afresh after each.
+  if ljpeg.restart_interval % ljpeg.sof.width != 0 {
+    return Err("ljpeg: restart markers within a row are not supported".to_string());
+  }
+  let restart_rows = ljpeg.restart_interval / ljpeg.sof.width;
+  let mut rest = ljpeg.buffer;
+
   for row in 0..height {
-    let startcol = if row == 0 { x + ncomp } else { x }; // skip first pixel in first row
+    let first = if restart_rows > 0 { row % restart_rows == 0 } else { row == 0 };
+    if first {
+      if row > 0 {
+        let marker = rest
+          .windows(2)
+          .position(|pair| pair[0] == 0xff && (0xd0..=0xd7).contains(&pair[1]))
+          .ok_or("ljpeg: a restart marker is missing")?;
+        rest = &rest[marker + 2..];
+        pump = BitPumpJPEG::new(rest);
+      }
+      // initialize first pixel components
+      for c in 0..ncomp {
+        out[row * stripwidth + x + c] = (base_prediction + htable(c).huff_decode(&mut pump)?) as u16;
+      }
+    }
+    let startcol = if first { x + ncomp } else { x }; // skip first pixel in first row
     for col in (startcol..(width + x)).step_by(ncomp) {
       for c in 0..ncomp {
         let p: i32 = if col == x {
@@ -37,7 +54,7 @@ pub fn decode_ljpeg(ljpeg: &LjpegDecompressor, out: &mut [u16], x: usize, stripw
           out[(row - 1) * stripwidth + x + c] as i32
         } else {
           // All other cases use the two previous pixels in the same line
-          match (row, ljpeg.predictor) {
+          match (row, if first { 1 } else { ljpeg.predictor }) {
             (row @ 0, _) | (row, 1) => {
               let a = out[row * stripwidth + (col - ncomp) + c] as i32;
               a

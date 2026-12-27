@@ -47,6 +47,9 @@ interface SensorPhoto {
 const DECODE_TIMEOUT_MS = 2 * 60_000;
 const SITE_NAMES = ['R', 'G', 'B', ''];
 
+/** Pixels on the longer side; a photo with only a smaller JPEG opens with its sensor values. */
+const SMALL_PREVIEW = 640;
+
 const VIEWS = { preview: 'Embedded JPEG', sensor: 'Sensor values', system: 'Converted by macOS' } as const;
 type View = keyof typeof VIEWS;
 
@@ -86,7 +89,7 @@ async function decodeSensor(file: ArrayBuffer, signal?: AbortSignal): Promise<Se
 			timer = setTimeout(() => reject(new Error('Reading the sensor values took too long and was stopped.')), DECODE_TIMEOUT_MS);
 			worker.onerror = event => reject(new Error(event.message || 'The decoder for sensor values stopped.'));
 			worker.onmessage = ({ data }) => data.ok ? resolve(data.photo) : reject(new Error(/unreachable/.test(data.error)
-				? 'The decoder for sensor values stopped at this file. It may be damaged.' : data.error));
+				? 'The decoder for sensor values stopped at this file. It may be damaged.' : data.error.replace(/^Error: /, '')));
 			worker.postMessage({ module, file }, [file]);
 		});
 	} finally {
@@ -167,10 +170,19 @@ export class CameraRawProcessor extends WebImageProcessor {
 		signal?.throwIfAborted();
 		const views = (['preview', 'sensor', 'system'] as const).filter(view =>
 			view === 'preview' ? this._plan!.previews.length > 0 : view === 'sensor' || systemDecodeAvailable());
-		const view = views[options.indices?.View ?? 0] ?? views[0];
+		const asked = views[options.indices?.View ?? -1];
+		let view = asked ?? (this._onlyThumbnail() ? 'sensor' : views[0]);
 		const start = performance.now();
-		const picture = view === 'sensor' ? await this._loadSensor(src, signal)
-			: view === 'system' ? await this._loadConverted(src, signal) : await this._loadPreview(src, signal);
+		const read = (view: View) => view === 'sensor' ? this._loadSensor(src, signal)
+			: view === 'system' ? this._loadConverted(src, signal) : this._loadPreview(src, signal);
+		const picture = await read(view).catch(error => {
+			signal?.throwIfAborted();
+			// The camera may be unknown to the decoder; a small picture is better than none.
+			if (asked || view === views[0]) { throw error; }
+			console.warn('[CameraRaw] Showing the small JPEG:', error);
+			view = views[0];
+			return read(view);
+		});
 		signal?.throwIfAborted();
 		// Only now, so that a view that cannot be loaded leaves the shown one intact.
 		this._view = view;
@@ -181,6 +193,12 @@ export class CameraRawProcessor extends WebImageProcessor {
 			selectedIndices: { View: index },
 		} : {};
 		return picture();
+	}
+
+	private _onlyThumbnail(): boolean {
+		const { previews: [largest], sensorWidth = 0, sensorHeight = 0 } = this._plan!;
+		const side = largest ? Math.max(largest.width, largest.height) : 0;
+		return side > 0 && side < SMALL_PREVIEW && side < Math.max(sensorWidth, sensorHeight) / 2;
 	}
 
 	/** Without a worker, or for a host that cannot read parts of a file, no previews are found and the sensor values show. */
