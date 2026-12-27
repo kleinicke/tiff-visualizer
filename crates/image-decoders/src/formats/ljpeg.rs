@@ -8,9 +8,11 @@
 //! lives in the heavy-codec module and the core build asks for it through the
 //! `[external-codec:…]` retry.
 
+#[cfg(any(feature = "codec-jpegls", feature = "png"))]
 use crate::{DecodeError, DecodedArray};
 
 /// `SOF3` facts: precision, height, width, component count.
+#[cfg_attr(not(feature = "codec-jpegls"), allow(dead_code))]
 pub(crate) struct LosslessFrame {
     pub precision: u8,
     pub height: u16,
@@ -131,7 +133,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     ))
 }
 
-#[cfg(not(feature = "codec-jpegls"))]
+#[cfg(all(not(feature = "codec-jpegls"), feature = "png"))]
 pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     if lossless_frame(data).is_none() {
         if sequential_precision(data).is_some_and(|p| p != 8) {

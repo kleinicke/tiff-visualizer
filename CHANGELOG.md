@@ -67,6 +67,10 @@
 - Add an intensity color bar for single-channel images, with value labels that follow the display range, gamma and colormap. Turn it on with **Toggle Color Bar** or the right-click menu, and include it in PNG exports and copied images.
 - Name menu entries for what they do next: **Show Histogram** or **Hide Histogram** instead of **Toggle Histogram**, likewise for the metadata panel, scale bar and channels panel. On the website, **Scroll to zoom** and **Light theme** show a check mark while they are on.
 - Keep the digits of small display ranges in the VS Code status bar, its tooltip and the range menu: data between 0.0001 and 0.004 used to read `[0.00, 0.00]`.
+- Decode TIFFs with any combination of compression, sample size (1 to 32 and 64 bits), signedness, byte order, bit order, strips, tiles and planes. Many of these were refused, and some showed wrong pixels, such as 64-bit integers in LZMA and 2-bit samples in ZSTD.
+- Open SGI LogL and LogLuv TIFFs, L\*a\*b\* TIFFs in their colours, uncompressed YCbCr TIFFs, and TIFFs holding lossless or 12-bit JPEG.
+- Open TIFFs that leave out or misstate the byte counts of their strips.
+- Shorten very long lists in the TIFF tag view, and name more private tags.
 - Fix wrong values in some TIFFs: tiled files with extra bands and a predictor or an uneven tile width, tiled palette files with LZW compression, and LERC pixels that the file marks as invalid (they now read NaN).
 - Keep the map position, band scales, units and band names of large GeoTIFFs, which open at an overview.
 - Fix swapped red and blue in some JPEG XR files, EXR files that mixed the channels of several layers, ND2 files whose dimensions were mislabelled, and the CZI pixel size of files that store it only in their image metadata.

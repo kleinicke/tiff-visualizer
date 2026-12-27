@@ -9,6 +9,7 @@ const CTX: &str = "TIFF strip or tile";
 /// What one stored strip or tile holds. Byte codecs need only its size; the
 /// codecs that decode to samples (JPEG, LERC, PNG, ...) must return them in the
 /// width and byte order the tags declare.
+#[cfg_attr(not(all(feature = "codec-lerc", feature = "jxl")), allow(dead_code))]
 #[derive(Clone, Copy)]
 pub(crate) struct BlockLayout<'a> {
     /// Including the padding of an edge tile.
