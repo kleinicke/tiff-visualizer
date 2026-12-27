@@ -206,6 +206,35 @@ export function storedNpzMember(buffer: ArrayBuffer): { offset: number, size: nu
 	return { offset, size, name: name.slice(0, -4) };
 }
 
+/** How a `.npy` dtype becomes the viewer's samples without a second file-sized buffer. */
+interface NativeDtype {
+	size: number;
+	/** `view`: the file's own bytes; `swap`: the same after a byte swap; `narrow`: written over them as float32. */
+	route: 'view' | 'swap' | 'narrow';
+	domain: { bitsPerSample: number, sampleFormat: 1 | 2 | 3, typeMin: number, typeMax: number, sourceNumericType: string };
+}
+
+function nativeDtype(dtype: string, datasetMode: boolean): NativeDtype | null {
+	const match = /^([<>=|])([bfiu])([1248])$/.exec(dtype);
+	if (!match) return null;
+	const [, order, kind] = match;
+	const size = Number(match[3]);
+	const bitsPerSample = size * 8;
+	const float = { bitsPerSample, sampleFormat: 3 as const, typeMin: 0, typeMax: 1, sourceNumericType: `float${bitsPerSample}` };
+	if (kind === 'f' && size >= 4 && order !== '|') {
+		if (order !== '>') return { size, route: size === 8 ? 'narrow' : 'view', domain: float };
+		return datasetMode && size === 4 ? { size, route: 'swap', domain: float } : null;
+	}
+	if (!datasetMode) return null;
+	if (kind === 'b' && size === 1) return { size, route: 'view', domain: { bitsPerSample, sampleFormat: 1, typeMin: 0, typeMax: 1, sourceNumericType: 'uint8' } };
+	const unsigned = { bitsPerSample, sampleFormat: 1 as const, typeMin: 0, typeMax: 2 ** bitsPerSample - (size === 8 ? 0 : 1), sourceNumericType: `uint${bitsPerSample}` };
+	if (kind === 'u' && size <= 2 && order !== (size === 1 ? '>' : '|')) return { size, route: order === '>' ? 'swap' : 'view', domain: unsigned };
+	if (size < 4 || (order !== '<' && order !== '=')) return null;
+	if (kind === 'u') return { size, route: 'narrow', domain: unsigned };
+	const half = 2 ** (bitsPerSample - 1);
+	return kind === 'i' ? { size, route: 'narrow', domain: { bitsPerSample, sampleFormat: 2, typeMin: -half, typeMax: size === 8 ? half : half - 1, sourceNumericType: `int${bitsPerSample}` } } : null;
+}
+
 export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { float: boolean, uint: boolean } = true, datasetMode = false, scan?: ScalarScan) {
 	if (!IS_LITTLE_ENDIAN) return null;
 	const started = performance.now();
@@ -224,21 +253,26 @@ export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { 
 	if (datasetMode && (shape.length !== 2 || shape.some(d => d === 0))) return null;
 	const [height, width, shapeChannels = 1] = shape;
 	if (shapeChannels !== 1 && shapeChannels !== 3 && shapeChannels !== 4) return null;
-	const float64 = dtype === '<f8' || dtype === '=f8';
-	const Carrier = float64 ? Float64Array : dtype === '<f4' || dtype === '=f4' ? Float32Array
-		: datasetMode && ['|u1', '<u1', '=u1'].includes(dtype) ? Uint8Array
-		: datasetMode && (dtype === '<u2' || dtype === '=u2') ? Uint16Array : null;
-	if (!Carrier) return null;
+	const native = nativeDtype(dtype, datasetMode);
+	if (!native) return null;
+	const { size, route, domain } = native;
+	const float64 = domain.sourceNumericType === 'float64';
 	const samples = width * height * shapeChannels;
-	const size = Carrier.BYTES_PER_ELEMENT;
 	if (!Number.isSafeInteger(samples) || dataOffset + samples * size > end) return null;
+	let restoreMember = () => {};
 	if (dataOffset % size) {
 		// A .npy pads its header to align the samples, but the ZIP headers
 		// before a member do not. Move the samples back over the already
 		// parsed header instead of copying them into a second buffer.
 		if (!member) return null;
-		const aligned = dataOffset - dataOffset % size;
-		new Uint8Array(buffer).copyWithin(aligned, dataOffset, dataOffset + samples * size);
+		const bytes = new Uint8Array(buffer);
+		const stored = dataOffset, aligned = dataOffset - dataOffset % size;
+		const headerEnd = bytes.slice(aligned, stored);
+		bytes.copyWithin(aligned, stored, stored + samples * size);
+		restoreMember = () => {
+			bytes.copyWithin(stored, aligned, aligned + samples * size);
+			bytes.set(headerEnd, aligned);
+		};
 		dataOffset = aligned;
 	}
 	if (float64) {
@@ -246,22 +280,44 @@ export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { 
 		// readouts beside a narrowed copy; otherwise narrow in place.
 		const source = new Float64Array(buffer, dataOffset, samples);
 		if (float64Rounds(source)) { return npyResult(Float32Array.from(source), source); }
-		try { return npyResult(narrowFloat64InPlace(buffer, dataOffset, samples)); }
-		catch (error) {
-			// The file bytes are no longer float64: the caller must not hand
-			// this buffer to the Rust fallback.
-			throw Object.assign(error instanceof Error ? error : new Error(String(error)), { sourceConsumed: true });
-		}
+		return afterRewrite(() => npyResult(narrowFloat64InPlace(buffer, dataOffset, samples)));
 	}
-	return npyResult(new (Carrier as Float32ArrayConstructor | Uint8ArrayConstructor | Uint16ArrayConstructor)(buffer, dataOffset, samples));
+	if (route === 'narrow') {
+		// Label maps and counts: float32 holds them all, or Rust keeps an
+		// exact copy beside the rounded one.
+		const words = new Int32Array(buffer, dataOffset, samples * (size / 4));
+		const range = integerWordRange(words, domain.sampleFormat === 2, size === 8);
+		if (!range) { restoreMember(); return null; }
+		return npyResult(narrowIntegersInPlace(words, size === 8, dataOffset, samples), undefined, range);
+	}
+	if (route === 'swap') { swapBytesInPlace(new Uint8Array(buffer, dataOffset, samples * size), size); }
+	const Carrier = domain.sampleFormat === 3 ? Float32Array : size === 2 ? Uint16Array : Uint8Array;
+	const view = new Carrier(buffer, dataOffset, samples);
+	// A boolean is true for any byte but 0; Rust reads the unusual ones.
+	if (domain.typeMax === 1 && domain.sampleFormat === 1) {
+		const range = scan ? scan(view) : integerRange(view as Uint8Array);
+		if (range.max > 1) { restoreMember(); return null; }
+		return npyResult(view, undefined, { min: range.min, max: range.max });
+	}
+	return route === 'swap' ? afterRewrite(() => npyResult(view)) : npyResult(view);
 
-	function npyResult(data: Float32Array | Uint8Array | Uint16Array, exactData?: Float64Array) {
+	/** The file bytes are no longer as stored: on failure the caller must not hand this buffer to the Rust fallback. */
+	function afterRewrite<T>(run: () => T): T {
+		try { return run(); }
+		catch (error) { throw Object.assign(error instanceof Error ? error : new Error(String(error)), { sourceConsumed: true }); }
+	}
+
+	function npyResult(data: Float32Array | Uint8Array | Uint16Array, exactData?: Float64Array, known?: { min: number, max: number }) {
 		const computeStats = typeof statsMode === 'boolean' ? statsMode
 			: data instanceof Float32Array ? statsMode.float : statsMode.uint;
 		let stats: { min: number, max: number } | undefined;
 		let validCount: number | undefined, nonFiniteCount: number | undefined;
 		const scalarScan = computeStats && shapeChannels === 1 ? scan : undefined;
-		if (computeStats) {
+		if (known) {
+			stats = known;
+			validCount = samples;
+			nonFiniteCount = 0;
+		} else if (computeStats) {
 			const range = scalarScan ? scalarScan(data)
 				: data instanceof Float32Array ? finiteRange(data, shapeChannels, shapeChannels >= 3 ? 3 : 1)
 				: { ...integerRange(data), validCount: samples, nonFiniteCount: 0 };
@@ -281,16 +337,12 @@ export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { 
 		} : { dtype },
 		sourceRetained: false,
 		formatLabel: 'NumPy',
-		numericDomain: {
-			bitsPerSample: size * 8, sampleFormat: size >= 4 ? 3 : 1, typeMin: 0,
-			typeMax: size >= 4 ? 1 : size === 2 ? 65535 : 255,
-			sourceNumericType: float64 ? 'float64' : size === 4 ? 'float32' : size === 2 ? 'uint16' : 'uint8',
-		},
+		numericDomain: domain,
 		stats,
 		validCount,
 		nonFiniteCount,
-		decodedWith: float64 ? 'javascript-in-place (worker)' : 'javascript-zero-copy (worker)',
-		decodeTimings: [{ name: scalarScan ? 'decode-npy-wasm-range' : float64 ? 'decode-npy-js-in-place' : 'decode-npy-js-zero-copy', durationMs: performance.now() - started }],
+		decodedWith: route !== 'view' ? 'javascript-in-place (worker)' : 'javascript-zero-copy (worker)',
+		decodeTimings: [{ name: scalarScan ? 'decode-npy-wasm-range' : route !== 'view' ? 'decode-npy-js-in-place' : 'decode-npy-js-zero-copy', durationMs: performance.now() - started }],
 	};
 	}
 }
@@ -316,14 +368,60 @@ function narrowFloat64InPlace(buffer: ArrayBuffer, dataOffset: number, samples: 
 	const source = new Float64Array(buffer, dataOffset, samples);
 	const target = new Float32Array(buffer, dataOffset, samples);
 	for (let i = 0; i < samples; i++) target[i] = source[i];
-	const end = dataOffset + samples * 4;
+	return cutToFloat32(target);
+}
+
+/** `target`, a view into a larger file buffer, in a buffer that ends with it. */
+function cutToFloat32(target: Float32Array): Float32Array {
+	const { byteOffset, length } = target;
+	const buffer = target.buffer as ArrayBuffer;
+	const end = byteOffset + length * 4;
 	const transfer = (buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer }).transfer;
 	if (typeof transfer === 'function') {
-		return new Float32Array(transfer.call(buffer, end), dataOffset, samples);
+		return new Float32Array(transfer.call(buffer, end), byteOffset, length);
 	}
 	// Older engines cannot cut a buffer: copy the narrowed samples out, so the
 	// file buffer is released once the caller drops it, unlike a view of it.
 	return target.slice();
+}
+
+/** Every whole number up to this magnitude is a float32. */
+const FLOAT32_WHOLE = 2 ** 24;
+
+/** The range of 32- or 64-bit integers given as words, or null when float32 would round some. */
+function integerWordRange(words: Int32Array, signed: boolean, wide: boolean): { min: number, max: number } | null {
+	let min = Infinity, max = -Infinity;
+	for (let i = 0; i < words.length; i += wide ? 2 : 1) {
+		const value = words[i];
+		// The high word only repeats the sign of a value this small.
+		if (value > FLOAT32_WHOLE || value < (signed ? -FLOAT32_WHOLE : 0) || (wide && words[i + 1] !== value >> 31)) return null;
+		if (value < min) min = value;
+		if (value > max) max = value;
+	}
+	return { min, max };
+}
+
+/** Writes sample `i` over bytes at or before its own, which were read already. */
+function narrowIntegersInPlace(words: Int32Array, wide: boolean, dataOffset: number, samples: number): Float32Array {
+	const target = new Float32Array(words.buffer as ArrayBuffer, dataOffset, samples);
+	const step = wide ? 2 : 1;
+	for (let i = 0; i < samples; i++) target[i] = words[i * step];
+	return wide ? cutToFloat32(target) : target;
+}
+
+/** Reverses each 2- or 4-byte sample; `bytes` starts on a sample's own alignment. */
+function swapBytesInPlace(bytes: Uint8Array, size: number): void {
+	if (size === 2) {
+		const words = new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.length / 2);
+		for (let i = 0; i < words.length; i++) words[i] = words[i] << 8 | words[i] >>> 8;
+		return;
+	}
+	const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4);
+	for (let i = 0; i < words.length; i++) {
+		const value = words[i];
+		const half = (value & 0x00ff00ff) << 8 | (value >>> 8) & 0x00ff00ff;
+		words[i] = half << 16 | half >>> 16;
+	}
 }
 
 const PFM_CHANNELS: Readonly<Record<string, number>> = { Pf: 1, PF: 3, PF4: 4 };

@@ -1,7 +1,9 @@
 import { test, expect } from '@playwright/test';
 import { buildSync } from 'esbuild';
 import http from 'http';
+import type { AddressInfo } from 'net';
 import path from 'path';
+import { expectPhotoshopAdjustments } from './psd-adjustments';
 
 // Headless CI runners (GitHub ubuntu-latest) have no usable WebGPU: with
 // --enable-unsafe-webgpu they still hand out an adapter, then Dawn fails at
@@ -267,6 +269,21 @@ test('WebGPU preserves every filter, groups, masks, clipping, numeric types, and
 	} finally {
 		await new Promise<void>(resolve => server.close(() => resolve()));
 	}
+});
+
+test('WebGPU adjustments give what Photoshop gives', async ({ page }) => {
+	const server = http.createServer((_request, response) => {
+		response.setHeader('Content-Type', 'text/html');
+		response.end('<!doctype html><meta charset="utf-8">');
+	});
+	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+	try {
+		await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+		test.skip(!(await hasWebGpuAdapter(page)), 'This runner exposes no WebGPU adapter');
+		const error = await expectPhotoshopAdjustments(page, 'webgpu-layer-compositor', 'WebGPULayerCompositor');
+		skipWhenGpuDied(error);
+		expect(error).toBeUndefined();
+	} finally { server.close(); }
 });
 
 test('WebGPU renders a native 5000×5000 byte document within the interactive backend budget', async ({ page }) => {

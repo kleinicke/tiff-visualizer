@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { buildSync } from 'esbuild';
 import path from 'path';
+import { expectPhotoshopAdjustments } from './psd-adjustments';
 
 const MODES = ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion'];
 
@@ -354,6 +355,10 @@ test('WebGL2 implements every editable adjustment with CPU parity', async ({ pag
 	for (const result of results) {
 		expect(result.supported, `${result.type}: ${result.error || 'rejected'}`).toBe(true);
 	}
+});
+
+test('WebGL2 adjustments give what Photoshop gives', async ({ page }) => {
+	expect(await expectPhotoshopAdjustments(page, 'webgl2-layer-compositor', 'WebGL2LayerCompositor')).toBeUndefined();
 });
 
 test('WebGL2 preserves nested isolated groups, group offsets, and group adjustments', async ({ page }) => {
