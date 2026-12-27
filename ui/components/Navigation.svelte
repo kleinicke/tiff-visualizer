@@ -16,7 +16,8 @@
   </div>
   <div class="dataset-axis-controls">
     {#each $model.controls as spec, index (spec.key)}
-      <NavigationRow {spec} hint={$model.hints[index] || ''} held={$model.held} hold={$model.hold} />
+      <NavigationRow {spec} hint={$model.hints[index] || ''} held={$model.held} hold={$model.hold}
+        playing={$model.playing === spec.key} rate={$model.rate} rates={$model.rates} play={() => $model.play(spec.key)} setRate={$model.setRate} />
     {/each}
   </div>
   <div class="dataset-note" hidden={!$model.note}>{$model.note}</div>

@@ -1,5 +1,6 @@
 import { robustRange } from './modules/robust-range.js';
 import { encodeDepthPlane } from './modules/depth-plane.js';
+import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
 import { takeViewerInbox } from '../shared/viewer-inbox';
@@ -6692,6 +6693,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** True while a pointer is held on a control, so re-renders leave it alone. */
 	let navControlHeld = false;
 
+	const axisPlayback = new AxisPlayback({
+		axis: key => navOverlay?.style.display === 'none' ? undefined : navigationModel.controls.find(control => control.key === key),
+		loading: () => !!navOverlay?.classList.contains('dataset-overlay--loading'),
+		changed: () => {
+			navigationModel = { ...navigationModel, playing: axisPlayback.playing, rate: axisPlayback.rate };
+			navigationView.update(navigationModel);
+		},
+	});
+
   function createNavOverlay() {
     const toggle = () => {
       if (navOverlay?.classList.contains('dataset-overlay--readonly')) return;
@@ -6699,6 +6709,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
       applyNavOverlayCollapsedState();
     };
     navigationModel = { title: '', controls: [], hints: [], note: '', loading: false,
+      playing: null, rate: axisPlayback.rate, rates: PLAYBACK_RATES,
+      play: key => {
+        // A film usually says how fast it was recorded.
+        const recorded = currentLoadFormat === 'DICOM' ? Number(dicomProcessor.metadata?.frameRate) : 0;
+        axisPlayback.toggle(key, recorded > 0 ? recorded : undefined);
+      }, setRate: rate => axisPlayback.setRate(rate),
       ready: node => { navOverlay = node; }, toggle,
       held: () => navControlHeld, hold: () => { navControlHeld = true; },
     };
@@ -7639,8 +7655,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		settingsManager.settings.remoteTiffUrl = remoteTiffUrlFor(resourceUri, options.formatHint);
 		if (!planeChange) {
 			// Let the incoming image claim (or clear) the navigation controls,
-			// while they stay on screen until it does.
-			releaseNavOverlay();
+			// while they stay on screen until it does. Another slice of the same
+			// NetCDF variable keeps them.
+			if (!options.netcdfOptions) { releaseNavOverlay(); }
 			tiffProcessor.pageIndex = Math.max(0, Number(options.pageIndex || 0));
 			tiffProcessor.pageCount = 1;
 			updateTiffPageOverlay();
