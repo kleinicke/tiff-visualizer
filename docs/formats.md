@@ -13,6 +13,7 @@
 | safetensors / PyTorch (`.pt`, `.pth`) | Yes | Yes | Yes | Yes | Also bfloat16 and integers up to 64 bit; see [tensor files](#safetensors-and-pytorch) |
 | MATLAB (`.mat`) | Yes | Yes | No | Yes | Every numeric variable, also float64 and integers up to 64 bit; see [MATLAB files](#matlab) |
 | NRRD / MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.nrrd`, `.mha`, `.mrc`, `.mrcs`, `.ccp4`; see [volumes](#nrrd-metaimage-and-mrc) |
+| Raw data without a header (`.raw`, or any file) | Yes | Yes | Yes | Yes | Also float64 and integers up to 64 bit; you enter the size, see [raw data](#raw-data) |
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed and lossless frames, T/P/Z/C plane selection |
@@ -390,6 +391,28 @@ ones) and otherwise get a **Component** control.
   `.mrc` or `.ccp4` to open them.
 
 Headers whose samples are in a second file (`.nhdr`, `.mhd`) are not supported.
+
+### Raw data
+
+A file that holds only samples cannot say how large its images are, so a small form
+asks: width, height, number type, byte order, values per pixel, and how many bytes to
+skip before the first image. The form starts from what the file's name says
+(`scan_512x512x40_uint16.raw`), from your last answers, or from sizes that use up the
+file exactly, and tells you how many images fit. Several images in one file get a
+slider. A wrong width shows as slanted stripes: choose **Raw Data Layout…** in the
+right-click menu to try other values while the image is on screen.
+
+The answers are remembered. Another file of exactly the same size opens at once with
+the same layout.
+
+- **VS Code:** run **Open Raw Data File…**, or choose **Visualizer → Open as Raw Data**
+  on a `.raw`, `.bin`, `.dat` or `.img` file in the Explorer. VS Code itself does not
+  open `.raw` files in this viewer by default, because many are something else.
+- **Browser version:** open or drop the `.raw` file. Any other file the viewer does not
+  recognise offers **Open as raw data…** below its message.
+
+Packed 10- and 12-bit samples and the raw photos of cameras (`.cr2`, `.nef`, …) are not
+supported.
 
 ### NPY / NPZ
 
