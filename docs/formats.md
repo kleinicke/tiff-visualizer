@@ -670,7 +670,8 @@ convention; programs disagree on what the size of the scale means, so the
 stored values are shown and a scale other than 1 is named in the metadata. The
 NetPBM family supports both binary and ASCII variants. PAM (`P7`) reads 1 to 4
 samples per pixel, 8- or 16-bit: greyscale, greyscale with alpha, RGB, RGBA and
-CMYK (shown as RGB). Its `BLACKANDWHITE` maps keep 1 as white, unlike PBM.
+CMYK (shown as RGB); of a file with more, the **Band** control shows one at a
+time. Its `BLACKANDWHITE` maps keep 1 as white, unlike PBM.
 
 A file that is cut off, or still being written, shows the rows it has. The
 viewer says how many are missing; they are NaN in HDR and PFM, 0 in the integer

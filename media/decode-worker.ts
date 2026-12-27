@@ -621,9 +621,9 @@ async function decodePfm(buffer: ArrayBuffer) {
 	return decodePfmWithWasm(decode_pfm_display_fast, buffer, 'worker');
 }
 
-async function decodePpm(buffer: ArrayBuffer) {
+async function decodePpm(buffer: ArrayBuffer, options: { band?: number }) {
 	await requireWasm('NetPBM');
-	return decodePpmWithWasm(decode_ppm_display_fast, buffer, 'worker');
+	return decodePpmWithWasm(decode_ppm_display_fast, buffer, 'worker', options);
 }
 
 async function decodeNpy(buffer: ArrayBuffer) {
@@ -963,7 +963,7 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 		case 'pfm':
 			return decodePfm(buffer);
 		case 'ppm':
-			return decodePpm(buffer);
+			return decodePpm(buffer, options);
 		case 'png16':
 			return decodePng16(buffer);
 		case 'hdr':
