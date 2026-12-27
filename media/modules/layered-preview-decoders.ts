@@ -1,14 +1,16 @@
 import { unzipSync } from 'fflate';
 import { decodeLayerPixels, getLayerMaskImageData, getLayerRealMaskImageData, initializeCanvas, readPsd } from 'ag-psd';
-import { inflate } from 'pako';
+import { Inflate } from 'pako';
 import UPNG from 'upng-js';
 import type { DecodedLayeredPreview, LayeredRasterAsset, LayerNodeKind, LayerNodeSummary, LayeredDocumentSummary, LayeredPixelArray } from './layered-document.js';
-import { composite as compositeLayers, type Layer, type LayerAdjustment } from './layer-compositor.js';
+import { composite as compositeLayers, importedBlendMode, type Layer, type LayerAdjustment } from './layer-compositor.js';
 import { releaseBuffer } from './release-buffer.js';
 
 const MAX_PREVIEW_PIXELS = 150_000_000;
 const MAX_PREVIEW_BYTES = 600 * 1024 * 1024;
 const MAX_ZIP_ENTRY_BYTES = 512 * 1024 * 1024;
+/** The layer rasters of one document; past it the browser's tab would run out of memory. */
+const MAX_LAYER_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_PSD_MEMORY_BYTES = 768 * 1024 * 1024;
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 
@@ -131,6 +133,20 @@ function countMatches(source: string, expression: RegExp): number {
 	return count;
 }
 
+/**
+ * The start and end tags named `names` in document order. Quoted attribute
+ * values may hold ">" (Qt, which writes Krita's files, does not escape it);
+ * comments, CDATA and processing instructions are skipped.
+ */
+function* xmlTags(xml: string, names: string): Generator<{ tag: string; closing: boolean; empty: boolean; attrs: Record<string, string> }> {
+	const tags = new RegExp(`<!--[\\s\\S]*?-->|<!\\[CDATA\\[[\\s\\S]*?\\]\\]>|<\\?[\\s\\S]*?\\?>|<\\s*(\\/?)\\s*(${names})\\b((?:[^>"']|"[^"]*"|'[^']*')*)>`, 'gi');
+	let match: RegExpExecArray | null;
+	while ((match = tags.exec(xml))) {
+		if (!match[2]) { continue; }
+		yield { tag: match[2].toLowerCase(), closing: match[1] === '/', empty: /\/\s*$/.test(match[3]), attrs: parseXmlAttributes(match[3]) };
+	}
+}
+
 interface OraXmlNode {
 	tag: 'stack' | 'layer';
 	attrs: Record<string, string>;
@@ -160,21 +176,17 @@ function parseXmlAttributes(source: string): Record<string, string> {
 function parseOraTree(xml: string): OraXmlNode[] {
 	const roots: OraXmlNode[] = [];
 	const stack: OraXmlNode[] = [];
-	const tags = /<\s*(\/?)\s*(stack|layer)\b([^>]*?)(\/?)\s*>/gi;
-	let match: RegExpExecArray | null;
 	let nodeCount = 0;
-	while ((match = tags.exec(xml))) {
-		const closing = match[1] === '/';
-		const tag = match[2].toLowerCase() as 'stack' | 'layer';
+	for (const { tag, closing, empty, attrs } of xmlTags(xml, 'stack|layer')) {
 		if (closing) {
 			if (tag === 'stack' && stack.length) { stack.pop(); }
 			continue;
 		}
-		const node: OraXmlNode = { tag, attrs: parseXmlAttributes(match[3]), children: [] };
+		const node: OraXmlNode = { tag: tag as 'stack' | 'layer', attrs, children: [] };
 		if (++nodeCount > 100_000) { throw new Error('OpenRaster layer tree exceeds the node safety limit'); }
 		const parent = stack[stack.length - 1];
 		(parent ? parent.children : roots).push(node);
-		if (tag === 'stack' && match[4] !== '/') {
+		if (tag === 'stack' && !empty) {
 			if (stack.length >= 4096) { throw new Error('OpenRaster group nesting exceeds the safety limit'); }
 			stack.push(node);
 		}
@@ -207,86 +219,11 @@ const DOCUMENT_BLEND_MODE_SET = new Set(['normal', 'multiply', 'screen', 'overla
 
 /** Pass-through is exact at full opacity without a group mask; otherwise an isolated surface approximates it. */
 function psdPassThroughApproximated(layer: any): boolean {
-	return layer.blendMode === PASS_THROUGH && ((Number.isFinite(layer.opacity) && layer.opacity < 1) || !!(layer.realMask || layer.mask));
+	return layer.blendMode === PASS_THROUGH && (psdLayerOpacity(layer) < 1 || !!(layer.realMask || layer.mask));
 }
 
 function editableBlendMode(value: string | undefined): string {
 	return oraBlendMode(value);
-}
-
-function documentBlend8(below: number, source: number, mode: string): number {
-	switch (mode) {
-		case 'multiply': return below * source / 255;
-		case 'screen': return 255 - (255 - below) * (255 - source) / 255;
-		case 'overlay': return below <= 127.5 ? 2 * below * source / 255 : 255 - 2 * (255 - below) * (255 - source) / 255;
-		case 'darken': return Math.min(below, source);
-		case 'lighten': return Math.max(below, source);
-		case 'difference': return Math.abs(below - source);
-		case 'exclusion': return below + source - 2 * below * source / 255;
-		default: return source;
-	}
-}
-
-const DOCUMENT_BLEND8_MODES = new Set(['multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion']);
-
-function compositeRgbaOver(destination: Uint8Array, source: Uint8Array, opacity: number, mode = 'normal'): void {
-	const pixelCount = Math.min(destination.length, source.length) / 4;
-	// Every other mode blends to the source value (documentBlend8's default).
-	const plain = !DOCUMENT_BLEND8_MODES.has(mode);
-	for (let pixel = 0; pixel < pixelCount; pixel++) {
-		const i = pixel * 4;
-		const sa = (source[i + 3] / 255) * opacity;
-		if (sa <= 0) { continue; }
-		const da = destination[i + 3] / 255;
-		const oa = sa + da * (1 - sa);
-		// Over nothing, or opaque over anything: the formula below evaluates to
-		// the source value within ~1e-13, which rounds to exactly that value.
-		if (plain && (da === 0 || sa === 1)) {
-			destination[i] = source[i]; destination[i + 1] = source[i + 1]; destination[i + 2] = source[i + 2];
-			destination[i + 3] = Math.round(oa * 255);
-			continue;
-		}
-		for (let channel = 0; channel < 3; channel++) {
-			const s = source[i + channel], d = destination[i + channel], blended = plain ? s : documentBlend8(d, s, mode);
-			destination[i + channel] = oa > 0
-				? Math.round(((1 - sa) * da * d + (1 - da) * sa * s + da * sa * blended) / oa)
-				: 0;
-		}
-		destination[i + 3] = Math.round(oa * 255);
-	}
-}
-
-function placeOraLayer(canvas: Uint8Array, canvasWidth: number, canvasHeight: number, asset: LayeredRasterAsset): Uint8Array {
-	const placed = new Uint8Array(canvas.length);
-	// The part of each row that lands on the canvas, copied at once.
-	const firstX = Math.max(0, -asset.x), lastX = Math.min(asset.width, canvasWidth - asset.x);
-	if (lastX <= firstX) { return placed; }
-	for (let y = 0; y < asset.height; y++) {
-		const dy = asset.y + y;
-		if (dy < 0 || dy >= canvasHeight) { continue; }
-		const source = (y * asset.width + firstX) * 4;
-		placed.set(asset.data.subarray(source, source + (lastX - firstX) * 4), (dy * canvasWidth + asset.x + firstX) * 4);
-	}
-	return placed;
-}
-
-function compareRgba(reference: Uint8Array, reconstructed: Uint8Array) {
-	let sum = 0, max = 0, differentPixels = 0;
-	const pixels = Math.min(reference.length, reconstructed.length) / 4;
-	for (let pixel = 0; pixel < pixels; pixel++) {
-		let different = false;
-		for (let channel = 0; channel < 4; channel++) {
-			const difference = Math.abs(reference[pixel * 4 + channel] - reconstructed[pixel * 4 + channel]);
-			sum += difference; max = Math.max(max, difference); different ||= difference > 1;
-		}
-		if (different) { differentPixels++; }
-	}
-	return {
-		available: true,
-		meanAbsoluteError: pixels ? sum / (pixels * 4) : 0,
-		maxAbsoluteError: max,
-		differentPixelRatio: pixels ? differentPixels / pixels : 0,
-	};
 }
 
 interface NumericLayerSidecar {
@@ -336,6 +273,15 @@ function restoreNumericLayerSidecars(files: Record<string, Uint8Array>, assets: 
 	}
 }
 
+/** Throws once the rasters of one document's layers would exceed `MAX_LAYER_BYTES`. */
+function layerBudget(): (bytes: number) => void {
+	let used = 0;
+	return bytes => {
+		if (used + bytes > MAX_LAYER_BYTES) { throw new Error('its pixels would exceed the memory limit for one document'); }
+		used += bytes;
+	};
+}
+
 function decodeOraResult(
 	buffer: ArrayBuffer,
 	previewName: string,
@@ -357,6 +303,7 @@ function decodeOraResult(
 	const warnings: string[] = [];
 	if (!xml.trim()) { warnings.push('OpenRaster stack.xml is missing; only the integrated preview is available'); }
 	let nodeSequence = 0;
+	const reserve = layerBudget();
 	const supportedBlendModes = DOCUMENT_BLEND_MODE_SET;
 	const buildNodes = (nodes: OraXmlNode[], groupPath: string[] = [], groupIds: string[] = [], parentId: string | undefined = undefined, inheritedX = 0, inheritedY = 0): LayerNodeSummary[] => nodes.map(node => {
 		const id = `ora-node-${nodeSequence++}`;
@@ -388,55 +335,29 @@ function decodeOraResult(
 		}
 		try {
 			const png = decodePngRgba(bytes);
+			reserve(png.data.length);
 			summary.width = png.width; summary.height = png.height;
 			assets.push({ nodeId: id, name, sourcePath: path, kind: 'raster', parentId, data: png.data, width: png.width, height: png.height, x, y, opacity, visible, blendMode, groupPath, groupIds, support });
 		} catch (error) {
 			summary.support = 'unsupported'; summary.warnings = [error instanceof Error ? error.message : String(error)];
-			warnings.push(`Layer “${name}” could not be decoded`);
+			warnings.push(`Layer “${name}” could not be decoded: ${summary.warnings[0]}`);
 		}
 		return summary;
 	});
 	const root = buildNodes(xmlRoots);
 	restoreNumericLayerSidecars(layerFiles, assets, warnings);
-	const assetByNode = new Map(assets.map(asset => [asset.nodeId, asset]));
-	const renderNodes = (nodes: LayerNodeSummary[], output = new Uint8Array(declaredWidth * declaredHeight * 4)): Uint8Array => {
-		// ORA stores the visual top node first; composite bottom-to-top.
-		for (const node of [...nodes].reverse()) {
-			if (!node.visible || node.opacity <= 0) { continue; }
-			if (node.kind === 'group' && node.blendMode === PASS_THROUGH) { renderNodes(node.children || [], output); continue; }
-			const source = node.kind === 'group'
-				? renderNodes(node.children || [])
-				: (() => {
-					const asset = assetByNode.get(node.id);
-					return asset ? placeOraLayer(output, declaredWidth, declaredHeight, asset) : new Uint8Array(output.length);
-				})();
-			compositeRgbaOver(output, source, node.opacity, node.blendMode && supportedBlendModes.has(node.blendMode) ? node.blendMode : 'normal');
-		}
-		return output;
-	};
-	const reconstructed = renderNodes(root);
-	const comparable = !layersOnly && decoded.width === declaredWidth && decoded.height === declaredHeight;
-	const rasterAssetCount = assets.filter(asset => asset.kind !== 'group' && asset.data).length;
-	const reconstruction: NonNullable<LayeredDocumentSummary['reconstruction']> = rasterAssetCount === 0
-		? { available: false }
-		: comparable
-		? compareRgba(decoded.data, reconstructed)
-		: { available: true };
-	if (comparable && (reconstruction.differentPixelRatio || 0) > 0.01) {
-		warnings.push(`Reconstruction differs from the integrated preview in ${((reconstruction.differentPixelRatio || 0) * 100).toFixed(2)}% of pixels`);
-	}
 	const document: LayeredDocumentSummary = {
 		format: 'ora', width: declaredWidth, height: declaredHeight, bitDepth: 8, colorMode: 'RGBA',
-		previewKind: 'merged', previewIsAuthoritative: previewName === 'mergedimage.png' &&
+		previewKind: 'merged', previewIsAuthoritative: previewName === MERGED_IMAGE &&
 			(layersOnly || (decoded.width === declaredWidth && decoded.height === declaredHeight)),
-		previewWidth: decoded.width, previewHeight: decoded.height, layerCount: assets.length, root, warnings, reconstruction,
+		previewWidth: decoded.width, previewHeight: decoded.height, layerCount: assets.length, rasterLayerCount: rasterAssetCount(assets), root, warnings,
+		...(previewName === MERGED_IMAGE ? {} : { compositeMissing: true }),
 	};
 	return {
 		...decoded, channels: 4, bitDepth: 8, sampleFormat: 1,
-		...(!layersOnly ? { integratedData: decoded.data } : {}),
-		...(assets.length ? { reconstructedData: reconstructed } : {}), layerAssets: assets,
+		layerAssets: assets,
 		formatLabel: 'OpenRaster integrated preview', formatType: 'ora', document,
-		metadata: { container: 'ZIP', previewEntry: previewName, previewAuthoritative: document.previewIsAuthoritative, layerCount: assets.length, documentWidth: declaredWidth, documentHeight: declaredHeight, reconstructionMeanError: reconstruction.meanAbsoluteError ?? 0, reconstructionDifferentPixels: reconstruction.differentPixelRatio ?? 0, layersOnly },
+		metadata: { container: 'ZIP', previewEntry: previewName, previewAuthoritative: document.previewIsAuthoritative, layerCount: assets.length, documentWidth: declaredWidth, documentHeight: declaredHeight, layersOnly },
 	};
 }
 
@@ -448,13 +369,10 @@ interface KraXmlNode {
 
 function parseKraTree(xml: string): KraXmlNode[] {
 	const roots: KraXmlNode[] = [], stack: KraXmlNode[] = [];
-	const tags = /<\s*(\/?)\s*(layer|mask)\b([^>]*?)(\/?)\s*>/gi;
-	let match: RegExpExecArray | null, count = 0;
-	while ((match = tags.exec(xml))) {
-		const closing = match[1] === '/', tag = match[2].toLowerCase();
+	let count = 0;
+	for (const { tag, closing, empty, attrs } of xmlTags(xml, 'layer|mask')) {
 		if (closing) { if (tag === 'layer' && stack.length) { stack.pop(); } continue; }
 		if (++count > 100_000) { throw new Error('Krita layer tree exceeds the node safety limit'); }
-		const attrs = parseXmlAttributes(match[3]);
 		if (tag === 'mask') {
 			stack[stack.length - 1]?.masks.push(attrs);
 			continue;
@@ -462,7 +380,7 @@ function parseKraTree(xml: string): KraXmlNode[] {
 		const node: KraXmlNode = { attrs, children: [], masks: [] };
 		const parent = stack[stack.length - 1];
 		(parent ? parent.children : roots).push(node);
-		if (match[4] !== '/') { stack.push(node); }
+		if (!empty) { stack.push(node); }
 	}
 	return roots;
 }
@@ -746,6 +664,7 @@ function decodeKraResult(
 			|| name.endsWith(`/layers/${filename}.pixelselection.defaultpixel`) || name === `layers/${filename}.pixelselection.defaultpixel`;
 	}));
 	const assets: LayeredRasterAsset[] = [], warnings: string[] = [];
+	const reserve = layerBudget();
 	let sequence = 0;
 	const supportedBlendModes = DOCUMENT_BLEND_MODE_SET;
 	const build = (nodes: KraXmlNode[], parentId?: string, groupPath: string[] = [], groupIds: string[] = []): LayerNodeSummary[] => nodes.map((node, nodeIndex) => {
@@ -814,6 +733,7 @@ function decodeKraResult(
 			const colorSpace = attrs.colorspacename || imageColorSpace;
 			const pixelFormat = KRA_PIXEL_FORMATS[colorSpace];
 			if (!pixelFormat) { throw new Error(`colour space ${colorSpace} is not supported`); }
+			reserve(declaredWidth * declaredHeight * 4);
 			const pixels = decodeKraPaintDevice(files[path], declaredWidth, declaredHeight, pixelFormat, { x, y }, defaultPath ? files[defaultPath] : undefined);
 			if (pixelFormat.bytes > 1 || pixelFormat.order.length === 2) {
 				// High bit depth and gray layers are reduced to 8-bit RGBA here.
@@ -873,8 +793,9 @@ function decodeKraResult(
 	restoreNumericLayerSidecars(files, assets, warnings);
 	const document: LayeredDocumentSummary = {
 		format: 'kra', width: declaredWidth, height: declaredHeight, bitDepth: 8, colorMode: xmlAttribute(xml, 'colorspacename') || 'RGBA',
-		previewKind: 'merged', previewIsAuthoritative: previewName === 'mergedimage.png' && decoded.width === declaredWidth && decoded.height === declaredHeight,
-		previewWidth: decoded.width, previewHeight: decoded.height, layerCount: flattenNodeCount(root), root, warnings,
+		previewKind: 'merged', previewIsAuthoritative: previewName === MERGED_IMAGE && (layersOnly || decoded.width === declaredWidth && decoded.height === declaredHeight),
+		previewWidth: decoded.width, previewHeight: decoded.height, layerCount: flattenNodeCount(root), rasterLayerCount: rasterAssetCount(assets), root, warnings,
+		...(previewName === MERGED_IMAGE ? {} : { compositeMissing: true }),
 	};
 	return { ...decoded, channels: 4, bitDepth: 8, sampleFormat: 1, layerAssets: assets, formatLabel: 'Krita integrated preview', formatType: 'kra', document, metadata: { container: 'ZIP', previewEntry: previewName, previewAuthoritative: document.previewIsAuthoritative, layerCount: document.layerCount, editableNodeCount: assets.length, documentWidth: declaredWidth, documentHeight: declaredHeight, layersOnly } };
 }
@@ -900,6 +821,18 @@ function unzipSelected(buffer: ArrayBuffer, wanted: (name: string) => boolean): 
 	});
 }
 
+/** The full-size flattened image that ORA and KRA documents carry. */
+const MERGED_IMAGE = 'mergedimage.png';
+
+/** Layers with pixels in an ORA or KRA document, from its layer tree alone. */
+function countArchiveRasterLayers(format: 'ora' | 'kra', xml: string): number {
+	let count = 0;
+	for (const { tag, closing, attrs } of xmlTags(xml, 'layer')) {
+		if (tag === 'layer' && !closing && (format === 'ora' ? !!attrs.src : (attrs.nodetype || '').toLowerCase() === 'paintlayer')) { count++; }
+	}
+	return count;
+}
+
 function archivePreviewResult(
 	format: 'ora' | 'kra',
 	buffer: ArrayBuffer,
@@ -907,99 +840,59 @@ function archivePreviewResult(
 ): DecodedLayeredPreview {
 	const previewOnly = options.previewOnly === true;
 	const layersOnly = options.layersOnly === true;
+	const smallPreview = format === 'ora' ? 'Thumbnails/thumbnail.png' : 'preview.png';
 	const wantedNames = format === 'ora'
-		? new Set(['mergedimage.png', 'Thumbnails/thumbnail.png', 'stack.xml', 'mimetype'])
-		: new Set(['mergedimage.png', 'preview.png', 'documentinfo.xml', 'maindoc.xml', 'mimetype']);
+		? new Set([MERGED_IMAGE, smallPreview, 'stack.xml', 'mimetype'])
+		: new Set([MERGED_IMAGE, smallPreview, 'documentinfo.xml', 'maindoc.xml', 'mimetype']);
 	const files = unzipSelected(buffer, name => wantedNames.has(name));
-	const previewName = format === 'ora'
-		? (files['mergedimage.png'] ? 'mergedimage.png' : 'Thumbnails/thumbnail.png')
-		: (files['mergedimage.png'] ? 'mergedimage.png' : 'preview.png');
+	const previewName = files[MERGED_IMAGE] ? MERGED_IMAGE : smallPreview;
 	const previewBytes = files[previewName];
-	if (!layersOnly && !previewBytes) {
-		throw new Error(`${format.toUpperCase()} contains no integrated preview image`);
-	}
 	const xmlName = format === 'ora' ? 'stack.xml' : 'maindoc.xml';
 	const xml = decodeXml(files[xmlName]);
-	const layerCount = countMatches(xml, /<layer\b/gi);
+	const rasterLayerCount = countArchiveRasterLayers(format, xml);
+	// Without a merged image the layers themselves are the picture.
+	if (!layersOnly && !previewBytes && !rasterLayerCount) {
+		throw new Error(`${format.toUpperCase()} contains no integrated preview image`);
+	}
 	const decodedPreview = previewBytes && !layersOnly ? decodePngRgba(previewBytes) : undefined;
 	const declaredWidth = Number(xmlAttribute(xml, 'w') || xmlAttribute(xml, 'width') || decodedPreview?.width);
 	const declaredHeight = Number(xmlAttribute(xml, 'h') || xmlAttribute(xml, 'height') || decodedPreview?.height);
 	assertDimensions(declaredWidth, declaredHeight, 4);
 	const decoded = decodedPreview || { width: declaredWidth, height: declaredHeight, data: new Uint8Array() };
 	const isFullSize = decoded.width === declaredWidth && decoded.height === declaredHeight;
-	if (previewOnly) {
-		const warnings: string[] = [];
-		if (!xml.trim()) { warnings.push(`${format === 'ora' ? 'OpenRaster stack.xml' : 'Krita maindoc.xml'} is missing; only the integrated preview is available`); }
-		if (format === 'ora') {
-			const mime = decodeXml(files.mimetype).trim();
-			if (mime !== 'image/openraster') { warnings.push(mime ? `Unexpected OpenRaster MIME marker: ${mime}` : 'OpenRaster MIME marker is missing'); }
-		}
-		const document: LayeredDocumentSummary = {
-			format, width: declaredWidth, height: declaredHeight, bitDepth: 8,
-			colorMode: format === 'kra' ? xmlAttribute(xml, 'colorspacename') || 'RGBA' : 'RGBA',
-			previewKind: 'merged', previewIsAuthoritative: previewName === 'mergedimage.png' && isFullSize,
-			previewWidth: decoded.width, previewHeight: decoded.height, layerCount, root: [], warnings,
-		};
-		return {
-			...decoded, channels: 4, bitDepth: 8, sampleFormat: 1, layerAssets: [],
-			formatLabel: format === 'ora' ? 'OpenRaster integrated preview' : 'Krita integrated preview',
-			formatType: format, document,
-			metadata: {
-				container: 'ZIP', previewEntry: previewName,
-				previewAuthoritative: document.previewIsAuthoritative, layerCount,
-				documentWidth: declaredWidth, documentHeight: declaredHeight, previewOnly,
-			},
-		};
-	}
-	if (format === 'ora' && isFullSize) {
-		const result = decodeOraResult(buffer, previewName, decoded, xml, declaredWidth, declaredHeight, layersOnly);
-		const mime = decodeXml(files.mimetype).trim();
-		if (mime !== 'image/openraster') {
-			result.document.warnings.unshift(mime ? `Unexpected OpenRaster MIME marker: ${mime}` : 'OpenRaster MIME marker is missing');
-		}
-		return result;
-	}
-	if (format === 'kra') {
-		return decodeKraResult(buffer, previewName, decoded, xml, declaredWidth, declaredHeight, layersOnly);
-	}
-	const warnings: string[] = [];
-	if (format === 'ora' && !xml.trim()) { warnings.push('OpenRaster stack.xml is missing; only the integrated preview is available'); }
+	const containerWarnings: string[] = [];
 	if (format === 'ora') {
 		const mime = decodeXml(files.mimetype).trim();
-		if (mime !== 'image/openraster') { warnings.push(mime ? `Unexpected OpenRaster MIME marker: ${mime}` : 'OpenRaster MIME marker is missing'); }
+		if (mime !== 'image/openraster') { containerWarnings.push(mime ? `Unexpected OpenRaster MIME marker: ${mime}` : 'OpenRaster MIME marker is missing'); }
 	}
 	if (!isFullSize) {
-		warnings.push(`Embedded preview is ${decoded.width}x${decoded.height}; document canvas is ${declaredWidth}x${declaredHeight}`);
+		containerWarnings.push(`Embedded preview is ${decoded.width}x${decoded.height}; document canvas is ${declaredWidth}x${declaredHeight}`);
 	}
+	if (!previewOnly) {
+		const result = format === 'ora'
+			? decodeOraResult(buffer, previewName, decoded, xml, declaredWidth, declaredHeight, layersOnly)
+			: decodeKraResult(buffer, previewName, decoded, xml, declaredWidth, declaredHeight, layersOnly);
+		result.document.warnings.unshift(...containerWarnings);
+		return result;
+	}
+	const warnings = [...containerWarnings];
+	if (!xml.trim()) { warnings.unshift(`${format === 'ora' ? 'OpenRaster stack.xml' : 'Krita maindoc.xml'} is missing; only the integrated preview is available`); }
+	const layerCount = countMatches(xml, /<layer\b/gi);
 	const document: LayeredDocumentSummary = {
-		format,
-		width: declaredWidth,
-		height: declaredHeight,
-		bitDepth: 8,
-		colorMode: 'RGBA preview',
-		previewKind: 'merged',
-		previewIsAuthoritative: previewName === 'mergedimage.png' && isFullSize,
-		previewWidth: decoded.width,
-		previewHeight: decoded.height,
-		layerCount,
-		root: [],
-		warnings,
+		format, width: declaredWidth, height: declaredHeight, bitDepth: 8,
+		colorMode: format === 'kra' ? xmlAttribute(xml, 'colorspacename') || 'RGBA' : 'RGBA',
+		previewKind: 'merged', previewIsAuthoritative: previewName === MERGED_IMAGE && isFullSize,
+		previewWidth: decoded.width, previewHeight: decoded.height, layerCount, rasterLayerCount, root: [], warnings,
+		...(previewName === MERGED_IMAGE ? {} : { compositeMissing: true }),
 	};
 	return {
-		...decoded,
-		channels: 4,
-		bitDepth: 8,
-		sampleFormat: 1,
+		...decoded, channels: 4, bitDepth: 8, sampleFormat: 1, layerAssets: [],
 		formatLabel: format === 'ora' ? 'OpenRaster integrated preview' : 'Krita integrated preview',
-		formatType: format,
-		document,
+		formatType: format, document,
 		metadata: {
-			container: 'ZIP',
-			previewEntry: previewName,
-			previewAuthoritative: document.previewIsAuthoritative,
-			layerCount,
-			documentWidth: declaredWidth,
-			documentHeight: declaredHeight,
+			container: 'ZIP', previewEntry: previewName,
+			previewAuthoritative: document.previewIsAuthoritative, layerCount,
+			documentWidth: declaredWidth, documentHeight: declaredHeight, previewOnly,
 		},
 	};
 }
@@ -1013,19 +906,64 @@ function psdLayerKind(layer: any): LayerNodeKind {
 	return 'raster';
 }
 
-function summarizePsdLayers(layers: any[] | undefined, path = 'layer'): LayerNodeSummary[] {
+/** The effects Photoshop draws: single effects are objects, repeatable ones lists, each with its own switch. */
+function activePsdEffects(layer: any): string[] {
+	const effects = layer.effects;
+	if (!effects || effects.disabled) { return []; }
+	return Object.keys(effects).filter(key => {
+		const value = effects[key];
+		return Array.isArray(value) ? value.some(item => item?.enabled) : !!value && typeof value === 'object' && !!value.enabled;
+	});
+}
+
+/** Modes in which Photoshop applies the fill opacity differently from the opacity. */
+const PSD_FILL_MODES = new Set(['color burn', 'linear burn', 'color dodge', 'linear dodge', 'vivid light', 'linear light', 'hard mix', 'difference']);
+
+/**
+ * Opacity times fill opacity: both act alike on a layer's own pixels, except
+ * for its effects and the modes above (`psdFillApproximated`).
+ */
+function psdLayerOpacity(layer: any): number {
+	const part = (value: unknown) => Number.isFinite(value) ? Math.max(0, Math.min(1, Number(value))) : 1;
+	return part(layer.opacity) * part(layer.fillOpacity);
+}
+
+function psdFillApproximated(layer: any): boolean {
+	return Number.isFinite(layer.fillOpacity) && layer.fillOpacity < 1 && (PSD_FILL_MODES.has(layer.blendMode) || activePsdEffects(layer).length > 0);
+}
+
+/**
+ * Notes that name the layers they concern. Equal notes of many layers become
+ * one: a document with forty Soft Light layers needs a single line.
+ */
+class LayerNotes {
+	private readonly notes = new Map<string, { names: string[]; text: (subject: string, plural: boolean) => string }>();
+	add(name: string, text: (subject: string, plural: boolean) => string): void {
+		const key = text('', false), note = this.notes.get(key);
+		if (note) { note.names.push(name); } else { this.notes.set(key, { names: [name], text }); }
+	}
+	lines(): string[] {
+		return [...this.notes.values()].map(({ names, text }) => {
+			if (names.length === 1) { return text(`“${names[0]}”`, false); }
+			const shown = names.slice(0, 3).map(name => `“${name}”`).join(', ');
+			return text(`${names.length} layers (${shown}${names.length > 3 ? ', …' : ''})`, true);
+		});
+	}
+}
+
+function summarizePsdLayers(layers: any[] | undefined, colorMode: number, path = 'layer'): LayerNodeSummary[] {
 	if (!Array.isArray(layers)) { return []; }
 	return layers.map((layer, index) => {
 		const kind = psdLayerKind(layer);
-		const adjustmentSupported = !!supportedPsdAdjustment(layer.adjustment);
-		const children = summarizePsdLayers(layer.children, `${path}-${index}`);
+		const adjustmentSupported = !!supportedPsdAdjustment(layer.adjustment, colorMode);
+		const children = summarizePsdLayers(layer.children, colorMode, `${path}-${index}`);
 		const node: LayerNodeSummary = {
 			id: `${path}-${index}`,
 			name: String(layer.name || `Layer ${index + 1}`),
 			kind,
-			support: !DOCUMENT_BLEND_MODE_SET.has(editableBlendMode(layer.blendMode)) && (kind === 'group' || kind === 'raster') ? 'approximate' : kind === 'group' ? (psdPassThroughApproximated(layer) ? 'approximate' : 'native') : kind === 'adjustment' ? (adjustmentSupported ? 'approximate' : 'unsupported') : layer.imageData?.data ? (kind === 'raster' ? 'native' : 'cached-raster') : 'unsupported',
+			support: (psdFillApproximated(layer) || !DOCUMENT_BLEND_MODE_SET.has(editableBlendMode(layer.blendMode))) && (kind === 'group' || kind === 'raster') ? 'approximate' : kind === 'group' ? (psdPassThroughApproximated(layer) ? 'approximate' : 'native') : kind === 'adjustment' ? (adjustmentSupported ? 'approximate' : 'unsupported') : layer.imageData?.data ? (kind === 'raster' ? 'native' : 'cached-raster') : 'unsupported',
 			visible: !layer.hidden,
-			opacity: Number.isFinite(layer.opacity) ? Math.max(0, Math.min(1, layer.opacity)) : 1,
+			opacity: psdLayerOpacity(layer),
 			blendMode: layer.blendMode || 'normal',
 			left: layer.left,
 			top: layer.top,
@@ -1039,21 +977,50 @@ function summarizePsdLayers(layers: any[] | undefined, path = 'layer'): LayerNod
 
 interface PixelRect { x: number; y: number; width: number; height: number }
 
+/** A mask of one value over a rectangle. */
+function solidMask(rect: PixelRect, value: number): { data: Uint8Array; width: number; height: number; x: number; y: number } {
+	assertDimensions(rect.width, rect.height, 1);
+	return { data: new Uint8Array(rect.width * rect.height).fill(value), width: rect.width, height: rect.height, x: rect.x, y: rect.y };
+}
+
+/**
+ * The mask that limits a layer: Photoshop stores the rendered combination of
+ * pixel and vector mask as the user mask, and the pixel mask alone as the
+ * "real" one, which only counts where the first has no pixels.
+ */
+function activePsdMask(layer: any): any {
+	if (layer.mask && (layer.mask.imageData?.data || !layer.realMask?.imageData?.data)) { return layer.mask; }
+	return layer.realMask || layer.mask;
+}
+
 /**
  * A PSD user mask stores only its bounding rectangle; everything outside it
- * takes the mask's default colour. Where that colour is not black, the mask
- * is widened to `cover` (the layer's pixels, or the canvas for an adjustment)
- * so the area outside the stored rectangle stays visible.
+ * takes the mask's default colour. A density below one lets part of the layer
+ * through where the mask is black, inside and outside the rectangle. Where
+ * the outside is not black, the mask is widened to `cover` (the layer's
+ * pixels, or the canvas for an adjustment) so that area stays visible.
  */
-function psdMaskAsset(mask: any, layerLeft: number, layerTop: number, bitDepth: number, cover: PixelRect): LayeredRasterAsset['rasterMask'] | undefined {
-	if (!mask?.imageData?.data || mask.disabled) { return undefined; }
+function psdMaskAsset(layer: any, layerLeft: number, layerTop: number, bitDepth: number, cover: PixelRect): LayeredRasterAsset['rasterMask'] | undefined {
+	const mask = activePsdMask(layer);
+	if (!mask || mask.disabled) { return undefined; }
+	const parameters = layer.mask || mask;
+	const stored = parameters.userMaskDensity ?? parameters.vectorMaskDensity ?? 1;
+	const density = Number.isFinite(stored) ? Math.max(0, Math.min(1, stored)) : 1;
+	const through = (value: number) => density === 1 ? value : Math.round(255 - density * (255 - value));
+	if (!mask.imageData?.data) {
+		// "Hide All" is stored as an empty rectangle in the default colour
+		// black (and "Reveal All" as one in white, which needs no mask).
+		const empty = Number(mask.right) === Number(mask.left) && Number(mask.bottom) === Number(mask.top);
+		if (!empty || mask.fromVectorData || layer.vectorMask || Number(mask.defaultColor) !== 0) { return undefined; }
+		return { ...solidMask(density < 1 ? cover : { ...cover, width: 1, height: 1 }, through(0)), channels: 1, typeMax: 255 };
+	}
 	const source = mask.imageData.data as ArrayLike<number>, width = mask.imageData.width, height = mask.imageData.height, pixels = width * height;
 	const channels = Math.max(1, Math.floor(source.length / Math.max(1, pixels)));
 	const maximum = bitDepth === 32 ? 1 : bitDepth === 16 ? 65535 : 255;
 	const relative = !!mask.positionRelativeToLayer;
 	const x = Math.trunc(Number(mask.left || 0) + (relative ? layerLeft : 0));
 	const y = Math.trunc(Number(mask.top || 0) + (relative ? layerTop : 0));
-	const outside = Math.max(0, Math.min(255, Math.round(Number(mask.defaultColor) || 0)));
+	const outside = through(Math.max(0, Math.min(255, Math.round(Number(mask.defaultColor) || 0))));
 	const left = outside ? Math.min(x, cover.x) : x, top = outside ? Math.min(y, cover.y) : y;
 	const right = outside ? Math.max(x + width, cover.x + cover.width) : x + width;
 	const bottom = outside ? Math.max(y + height, cover.y + cover.height) : y + height;
@@ -1066,7 +1033,7 @@ function psdMaskAsset(mask: any, layerLeft: number, layerTop: number, bitDepth: 
 	for (let row = 0; row < height; row++) {
 		const target = (row + y - top) * fullWidth + (x - left);
 		for (let column = 0; column < width; column++) {
-			data[target + column] = Math.max(0, Math.min(255, Math.round(Number(source[(row * width + column) * channels]) * 255 / maximum)));
+			data[target + column] = through(Math.max(0, Math.min(255, Math.round(Number(source[(row * width + column) * channels]) * 255 / maximum))));
 		}
 	}
 	return { data, width: fullWidth, height: fullHeight, channels: 1, typeMax: 255, x: left, y: top };
@@ -1092,11 +1059,31 @@ function namedPsdChannels(value: any): any {
 	return named;
 }
 
-function supportedPsdAdjustment(value: any): LayerAdjustment | undefined {
+const isDefaultPsdLevels = (channel: any) => !channel || Object.entries(PSD_DEFAULT_LEVELS).every(([key, value]) => (channel[key] ?? value) === value);
+const isDefaultPsdCurve = (channel: any) => !Array.isArray(channel) || !channel.length || channel.every((point: any) => point.input === point.output);
+
+/**
+ * Levels and Curves name the document's own channels after the composite. A
+ * grayscale document has one, which is the whole picture here; the inks of
+ * CMYK are not the red, green and blue this viewer composites.
+ */
+function psdChannelsForColorMode(value: any, colorMode: number): any | undefined {
+	if (colorMode === 3 || !Array.isArray(value.channels)) { return value; }
+	const isDefault = value.type === 'levels' ? isDefaultPsdLevels : isDefaultPsdCurve;
+	const [composite, first] = value.channels;
+	if (colorMode === 1 || colorMode === 8) { return { ...value, channels: [isDefault(first) ? composite : first] }; }
+	return value.channels.slice(1).every(isDefault) ? value : undefined;
+}
+
+function supportedPsdAdjustment(value: any, colorMode: number): LayerAdjustment | undefined {
 	if (!value || !['levels', 'curves', 'hue/saturation', 'brightness/contrast', 'exposure', 'invert', 'channel mixer', 'color balance', 'black & white', 'threshold', 'posterize', 'gradient map'].includes(value.type)) { return undefined; }
 	// Curves drawn with the pencil tool are lookup tables, which the layer model cannot edit.
 	if (value.type === 'curves' && !value.channels && value.values) { return undefined; }
-	if (value.type === 'levels' || value.type === 'curves') { value = namedPsdChannels(value); }
+	if (value.type === 'levels' || value.type === 'curves') {
+		value = psdChannelsForColorMode(value, colorMode);
+		if (!value) { return undefined; }
+		value = namedPsdChannels(value);
+	}
 	if (value.type === 'hue/saturation') {
 		// ag-psd reports the Colorize checkbox as `colorize` and its values as
 		// `colorization`, with the hue in Photoshop's 0..360 range.
@@ -1128,37 +1115,50 @@ function supportedPsdAdjustment(value: any): LayerAdjustment | undefined {
 	return value as LayerAdjustment;
 }
 
-function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth: number, canvas: PixelRect, parentId?: string, groupPath: string[] = [], groupIds: string[] = [], path = 'psd'): LayeredRasterAsset[] {
+/** Whether a layer's "Blend If" sliders are moved: every range is black-black-white-white by default. */
+function hasPsdBlendIf(ranges: any): boolean {
+	if (!ranges) { return false; }
+	const moved = (range: any) => Array.isArray(range) && range.length === 4 && range.some(value => value !== 0) && (range[0] !== 0 || range[1] !== 0 || range[2] !== 255 || range[3] !== 255);
+	return moved(ranges.compositeGrayBlendSource) || moved(ranges.compositeGraphBlendDestinationRange)
+		|| (ranges.ranges || []).some((range: any) => moved(range.sourceRange) || moved(range.destRange));
+}
+
+function buildPsdAssets(layers: any[] | undefined, notes: LayerNotes, bitDepth: number, colorMode: number, canvas: PixelRect, parentId?: string, groupPath: string[] = [], groupIds: string[] = [], path = 'psd'): LayeredRasterAsset[] {
 	if (!Array.isArray(layers)) { return []; }
 	const assets: LayeredRasterAsset[] = [];
 	for (let index = 0; index < layers.length; index++) {
 		const layer = layers[index], id = Number.isFinite(layer.id) ? `psd-${layer.id}` : `${path}-${index}`;
 		const name = String(layer.name || `Layer ${index + 1}`), kind = psdLayerKind(layer);
-		const opacity = Number.isFinite(layer.opacity) ? Math.max(0, Math.min(1, Number(layer.opacity))) : 1;
+		const opacity = psdLayerOpacity(layer);
 		const visible = !layer.hidden, blendMode = editableBlendMode(layer.blendMode);
 		// Photoshop modes the compositors lack (dodge, burn, light, HSL, ...)
 		// render as normal; say so instead of badging the layer exact.
-		const modeExact = DOCUMENT_BLEND_MODE_SET.has(blendMode);
-		if (!modeExact) { warnings.push(`“${name}” uses ${blendMode}; reconstruction currently approximates it as normal`); }
-		const activeMask = layer.realMask || layer.mask;
-		if (activeMask?.userMaskFeather || activeMask?.vectorMaskFeather) { warnings.push(`PSD mask feathering on “${name}” is not reconstructed`); }
-		if (activeMask?.userMaskDensity !== undefined && activeMask.userMaskDensity !== 100) { warnings.push(`PSD mask density on “${name}” is approximated`); }
+		const modeExact = DOCUMENT_BLEND_MODE_SET.has(blendMode) && !psdFillApproximated(layer);
+		if (!DOCUMENT_BLEND_MODE_SET.has(blendMode)) { notes.add(name, (subject, plural) => `${subject} ${plural ? 'use' : 'uses'} ${blendMode}; reconstruction currently approximates ${plural ? 'them' : 'it'} as normal`); }
+		if (psdFillApproximated(layer)) { notes.add(name, subject => `The fill opacity of ${subject} is applied like the ordinary opacity`); }
+		const activeMask = activePsdMask(layer), maskParameters = layer.mask || activeMask;
+		if (maskParameters?.userMaskFeather || maskParameters?.vectorMaskFeather) { notes.add(name, subject => `PSD mask feathering on ${subject} is not reconstructed`); }
+		if (layer.vectorMask && !layer.vectorMask.disable && !layer.vectorFill && !activeMask?.imageData?.data) { notes.add(name, subject => `The vector mask of ${subject} is not applied`); }
+		if (layer.artboard) { notes.add(name, subject => `The artboard background and clipping of ${subject} are not reconstructed`); }
+		if (hasPsdBlendIf(layer.blendingRanges)) { notes.add(name, subject => `The "Blend If" ranges of ${subject} are not applied`); }
+		if (layer.channelBlendingRestrictions?.length) { notes.add(name, subject => `The channel restrictions of ${subject} are not applied`); }
+		if (layer.blendClippendElements === false && layers[index + 1]?.clipping) { notes.add(name, subject => `Layers clipped to ${subject} blend individually in Photoshop, but as a group here`); }
+		const effectNames = activePsdEffects(layer);
+		if (effectNames.length) { notes.add(name, subject => `PSD layer effects on ${subject} (${effectNames.join(', ')}) are not reconstructed; cached pixels or the integrated preview may include them`); }
 		if (kind === 'group') {
-			assets.push({ nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: !modeExact || psdPassThroughApproximated(layer) ? 'approximate' : 'native', clipped: !!layer.clipping, rasterMask: psdMaskAsset(activeMask, 0, 0, bitDepth, canvas) });
-			assets.push(...buildPsdAssets(layer.children, warnings, bitDepth, canvas, id, [...groupPath, name], [...groupIds, id], id));
+			assets.push({ nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: !modeExact || psdPassThroughApproximated(layer) ? 'approximate' : 'native', clipped: !!layer.clipping, rasterMask: psdMaskAsset(layer, 0, 0, bitDepth, canvas) });
+			assets.push(...buildPsdAssets(layer.children, notes, bitDepth, colorMode, canvas, id, [...groupPath, name], [...groupIds, id], id));
 			continue;
 		}
 		const left = Math.trunc(Number(layer.left || 0)), top = Math.trunc(Number(layer.top || 0));
-		const effectNames = layer.effects ? Object.keys(layer.effects).filter(key => key !== 'scale') : [];
-		if (effectNames.length) { warnings.push(`PSD layer effects on “${name}” (${effectNames.join(', ')}) are not reconstructed; cached pixels or the integrated preview may include them`); }
-		const adjustment = supportedPsdAdjustment(layer.adjustment);
+		const adjustment = supportedPsdAdjustment(layer.adjustment, colorMode);
 		if (layer.adjustment) {
 			const supported = !!adjustment;
-			if (!supported) { warnings.push(`PSD adjustment “${name}” (${layer.adjustment.type || 'unknown'}) is inspect-only`); }
-			assets.push({ nodeId: id, name, sourcePath: '', kind: 'adjustment', adjustment, parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: supported ? 'approximate' : 'unsupported', clipped: !!layer.clipping, rasterMask: psdMaskAsset(activeMask, left, top, bitDepth, canvas) });
+			if (!supported) { notes.add(name, (subject, plural) => `PSD ${plural ? 'adjustments' : 'adjustment'} ${subject} (${layer.adjustment.type || 'unknown'}) ${plural ? 'are' : 'is'} inspect-only`); }
+			assets.push({ nodeId: id, name, sourcePath: '', kind: 'adjustment', adjustment, parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: supported ? 'approximate' : 'unsupported', clipped: !!layer.clipping, rasterMask: psdMaskAsset(layer, left, top, bitDepth, canvas) });
 			continue;
 		}
-		if (!layer.imageData?.data) { warnings.push(`PSD ${kind} layer “${name}” has no cached raster pixels`); continue; }
+		if (!layer.imageData?.data) { notes.add(name, (subject, plural) => `PSD ${kind} ${plural ? 'layers' : 'layer'} ${subject} ${plural ? 'have' : 'has'} no cached raster pixels`); continue; }
 		const data = layer.imageData.data as LayeredPixelArray;
 		assets.push({
 			nodeId: id, name, sourcePath: '', kind: 'raster', parentId, data,
@@ -1167,7 +1167,7 @@ function buildPsdAssets(layers: any[] | undefined, warnings: string[], bitDepth:
 			sourceNumericType: bitDepth === 32 ? 'float32' : bitDepth === 16 ? 'uint16' : 'uint8',
 			x: left, y: top, opacity, visible, blendMode, groupPath, groupIds,
 			support: !modeExact ? 'approximate' : kind === 'raster' ? 'native' : 'cached-raster', clipped: !!layer.clipping,
-			rasterMask: psdMaskAsset(activeMask, left, top, bitDepth, { x: left, y: top, width: layer.imageData.width, height: layer.imageData.height }),
+			rasterMask: psdMaskAsset(layer, left, top, bitDepth, { x: left, y: top, width: layer.imageData.width, height: layer.imageData.height }),
 		});
 	}
 	return assets;
@@ -1560,7 +1560,7 @@ function decodePsdDocument(
 	const bitDepth = Number(psd.bitsPerChannel || 8);
 	assertDimensions(psd.width, psd.height, bitDepth === 32 ? 16 : bitDepth === 16 ? 8 : 4);
 	const data = skipComposite ? new Uint8Array() : psd.imageData.data as LayeredPixelArray;
-	const root = summarizePsdLayers(psd.children);
+	const root = summarizePsdLayers(psd.children, Number(psd.colorMode));
 	const layerCount = flattenNodeCount(root);
 	const colorModes: Record<number, string> = { 0: 'Bitmap', 1: 'Grayscale', 2: 'Indexed', 3: 'RGB', 4: 'CMYK', 7: 'Multichannel', 8: 'Duotone', 9: 'Lab' };
 	const colorMode = colorModes[Number(psd.colorMode)] || `Mode ${psd.colorMode}`;
@@ -1568,13 +1568,19 @@ function decodePsdDocument(
 	if (layerDecodeWarning) { warnings.push(layerDecodeWarning); }
 	if (Number(psd.colorMode) !== 3) { warnings.push(`${colorMode} is converted to RGB by the PSD decoder; exact Photoshop color-management parity is unavailable`); }
 	if (bitDepth !== 8) { warnings.push(`${bitDepth}-bit PSD layers depend on decoder conversion and may not match Photoshop exactly`); }
-	const layerAssets = previewOnly ? [] : buildPsdAssets(psd.children, warnings, bitDepth, { x: 0, y: 0, width: psd.width, height: psd.height });
+	const notes = new LayerNotes();
+	const layerAssets = previewOnly ? [] : buildPsdAssets(psd.children, notes, bitDepth, Number(psd.colorMode), { x: 0, y: 0, width: psd.width, height: psd.height });
+	warnings.push(...notes.lines());
+	// Saved without "Maximize Compatibility": the stored composite is a
+	// placeholder, white or a note saying so, and VersionInfo tells.
+	const compositeMissing = psd.imageResources?.versionInfo?.hasRealMergedData === false;
 	const document: LayeredDocumentSummary = {
 		format: psb ? 'psb' : 'psd', width: psd.width, height: psd.height, bitDepth, colorMode,
-		previewKind: 'integrated', previewIsAuthoritative: true,
+		previewKind: 'integrated', previewIsAuthoritative: !compositeMissing,
 		previewWidth: psd.width, previewHeight: psd.height,
 		layerCount, root, warnings,
 		...(previewOnly ? { rasterLayerCount: countPsdRasterLayers(psd.children) } : {}),
+		...(compositeMissing ? { compositeMissing: true } : {}),
 	};
 	return {
 		width: psd.width, height: psd.height, channels: 4, bitDepth,
@@ -1589,7 +1595,7 @@ function decodePsdDocument(
 		document,
 		metadata: {
 			colorMode, bitDepth, layerCount, editableNodeCount: layerAssets.length,
-			previewAuthoritative: true,
+			previewAuthoritative: !compositeMissing,
 			decoder: 'ag-psd',
 			previewOnly,
 			layersOnly,
@@ -1615,7 +1621,7 @@ function decodeAffinityPreview(buffer: ArrayBuffer): DecodedLayeredPreview {
 		throw new Error('Invalid Affinity document signature');
 	}
 	let best: { bytes: Uint8Array; width: number; height: number } | null = null;
-	for (let start = 4; start <= bytes.length - PNG_SIGNATURE.length; start++) {
+	for (let start = bytes.indexOf(PNG_SIGNATURE[0], 4); start >= 0 && start <= bytes.length - PNG_SIGNATURE.length; start = bytes.indexOf(PNG_SIGNATURE[0], start + 1)) {
 		let matches = true;
 		for (let i = 0; i < PNG_SIGNATURE.length; i++) {
 			if (bytes[start + i] !== PNG_SIGNATURE[i]) { matches = false; break; }
@@ -1631,9 +1637,9 @@ function decodeAffinityPreview(buffer: ArrayBuffer): DecodedLayeredPreview {
 		}
 		start = end - 1;
 	}
-	if (!best) { throw new Error('Affinity document contains no supported embedded PNG preview'); }
+	if (!best) { throw new Error('This Affinity document holds no thumbnail, and its own data cannot be read. Turn on "Save thumbnails with documents" in Affinity, or export a TIFF or PSD'); }
 	const decoded = decodePngRgba(best.bytes);
-	const warnings = ['Affinity document layers are proprietary and were not decoded', 'Embedded preview may be smaller or older than the document canvas'];
+	const warnings = [`This is the ${decoded.width} x ${decoded.height} thumbnail Affinity saved; the document itself is proprietary and cannot be read. Export a TIFF or PSD (which keeps the layers) to see it in full`];
 	const document: LayeredDocumentSummary = {
 		format: 'affinity', width: decoded.width, height: decoded.height, bitDepth: 8,
 		colorMode: 'Unknown (embedded RGBA preview)', previewKind: 'embedded',
@@ -1642,7 +1648,7 @@ function decodeAffinityPreview(buffer: ArrayBuffer): DecodedLayeredPreview {
 	};
 	return {
 		...decoded, channels: 4, bitDepth: 8, sampleFormat: 1,
-		formatLabel: 'Affinity embedded preview', formatType: 'affinity', document,
+		formatLabel: 'Affinity thumbnail', formatType: 'affinity', document,
 		metadata: { previewAuthoritative: false, previewWidth: decoded.width, previewHeight: decoded.height, decoder: 'embedded PNG scanner' },
 	};
 }
@@ -1868,6 +1874,22 @@ function decodeXcfRle(reader: XcfReader, start: number, pixelCount: number, bpp:
 	return output;
 }
 
+/** A zlib stream of exactly `byteCount` bytes; stops as soon as it holds more. */
+function inflateExactly(payload: Uint8Array, byteCount: number): Uint8Array {
+	const output = new Uint8Array(byteCount), wrongSize = 'XCF zlib tile decoded to an unexpected size';
+	const inflater = new Inflate({ chunkSize: Math.min(65536, byteCount + 1) });
+	let written = 0;
+	inflater.onData = chunk => {
+		if (written + chunk.length > byteCount) { throw new Error(wrongSize); }
+		output.set(chunk, written);
+		written += chunk.length;
+	};
+	inflater.push(payload, true);
+	if (inflater.err) { throw new Error(`XCF zlib tile is damaged: ${inflater.msg || inflater.err}`); }
+	if (written !== byteCount) { throw new Error(wrongSize); }
+	return output;
+}
+
 function decodeXcfTile(reader: XcfReader, pointer: number, pixelCount: number, bpp: number, compression: number, nextPointer?: number): Uint8Array {
 	const byteCount = pixelCount * bpp;
 	// A view: tiles are only read (copied into the layer or converted).
@@ -1876,9 +1898,7 @@ function decodeXcfTile(reader: XcfReader, pointer: number, pixelCount: number, b
 	if (compression === 2) {
 		const payloadEnd = nextPointer && nextPointer > pointer ? nextPointer : reader.view.byteLength;
 		reader.check(pointer, payloadEnd - pointer);
-		const inflated = inflate(reader.bytes.subarray(pointer, payloadEnd));
-		if (inflated.length !== byteCount) { throw new Error('XCF zlib tile decoded to an unexpected size'); }
-		return inflated;
+		return inflateExactly(reader.bytes.subarray(pointer, payloadEnd), byteCount);
 	}
 	throw new Error(`Unsupported XCF compression: ${compression}`);
 }
@@ -1914,9 +1934,54 @@ function writeXcfTileRgba(pixels: Uint8Array, raw: Uint8Array, tx: number, ty: n
 	}
 }
 
-/** A composite sample as a display byte: rounded and clamped, non-finite as 0. */
-function compositeByte(value: number): number {
-	return Number.isFinite(value) ? Math.max(0, Math.min(255, Math.round(value))) : 0;
+/** The compositor's layers for decoded nodes, bottom to top, exactly as Layers installs them. */
+function compositorStack(bottomToTop: LayeredRasterAsset[]): Layer[] {
+	return bottomToTop.map(asset => ({
+		id: asset.nodeId,
+		data: asset.data,
+		width: asset.width,
+		height: asset.height,
+		channels: asset.channels ?? 4,
+		isFloat: asset.isFloat ?? false,
+		typeMax: asset.typeMax ?? 255,
+		offsetX: asset.x,
+		offsetY: asset.y,
+		opacity: asset.opacity,
+		visible: asset.visible,
+		blendMode: importedBlendMode(asset.blendMode),
+		sourceBlendMode: asset.blendMode,
+		kind: asset.kind,
+		adjustment: asset.adjustment,
+		parentId: asset.parentId,
+		clipped: asset.clipped,
+		rasterMask: asset.rasterMask ? {
+			data: asset.rasterMask.data, width: asset.rasterMask.width, height: asset.rasterMask.height,
+			channels: asset.rasterMask.channels, typeMax: asset.rasterMask.typeMax, offsetX: asset.rasterMask.x, offsetY: asset.rasterMask.y,
+		} : undefined,
+	}));
+}
+
+/** A composite as RGBA in the document's depth; integers are rounded and clamped, non-finite samples become 0. */
+function compositeRaster(rendered: ReturnType<CompositeLayers>, bitDepth: number): LayeredPixelArray {
+	const { data, channels, width, height } = rendered, pixels = width * height;
+	const maximum = bitDepth === 32 ? 1 : bitDepth === 16 ? 65535 : 255;
+	const scale = maximum / (rendered.typeMax || maximum);
+	const output = bitDepth === 32 ? new Float32Array(pixels * 4) : bitDepth === 16 ? new Uint16Array(pixels * 4) : new Uint8Array(pixels * 4);
+	const sample = bitDepth === 32
+		? (value: number) => value * scale
+		: (value: number) => Number.isFinite(value) ? Math.max(0, Math.min(maximum, Math.round(value * scale))) : 0;
+	for (let pixel = 0; pixel < pixels; pixel++) {
+		const source = pixel * channels, target = pixel * 4;
+		output[target] = sample(data[source]);
+		output[target + 1] = sample(data[source + (channels >= 3 ? 1 : 0)]);
+		output[target + 2] = sample(data[source + (channels >= 3 ? 2 : 0)]);
+		output[target + 3] = channels === 4 ? sample(data[source + 3]) : channels === 2 ? sample(data[source + 1]) : channels === 1 && !Number.isFinite(data[source]) ? 0 : maximum;
+	}
+	return output;
+}
+
+function rasterAssetCount(assets: LayeredRasterAsset[] | undefined): number {
+	return assets?.filter(asset => asset.kind !== 'group' && !!asset.data).length ?? 0;
 }
 
 /**
@@ -2011,9 +2076,22 @@ function xcfTileToBytes(raw: Uint8Array, channels: number, hasAlpha: boolean, fo
 	return output;
 }
 
+/** The newest XCF version checked against GIMP's loader. */
+const NEWEST_KNOWN_XCF = 27;
+
 function decodeXcfPreview(buffer: ArrayBuffer): DecodedLayeredPreview {
 	const prepared = prepareXcfPreview(buffer);
 	return prepared.finish(compositeLayers(prepared.stack, prepared.width, prepared.height));
+}
+
+function readXcfLayerHeader(reader: XcfReader, start: number) {
+	const width = reader.u32(start), height = reader.u32(start + 4), type = reader.u32(start + 8);
+	assertDimensions(width, height, 4);
+	const name = reader.string(start + 12);
+	const props = readXcfProperties(reader, name.next);
+	const hierarchyPointer = reader.pointer(props.next);
+	const maskPointer = reader.pointer(props.next + reader.pointerBytes);
+	return { width, height, type, name, props, hierarchyPointer, maskPointer, next: props.next + 2 * reader.pointerBytes };
 }
 
 function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
@@ -2021,7 +2099,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 	if (!signature.startsWith('gimp xcf ')) { throw new Error('Invalid XCF signature'); }
 	const tag = signature.slice(9, 13);
 	const version = tag === 'file' ? 0 : Number(tag.slice(1));
-	if (!Number.isInteger(version) || version < 0 || version > 25) { throw new Error(`Unsupported XCF version tag: ${tag}`); }
+	if (!Number.isInteger(version) || version < 0) { throw new Error(`Unsupported XCF version tag: ${tag}`); }
 	const reader = new XcfReader(buffer, version);
 	let offset = 14;
 	const width = reader.u32(offset), height = reader.u32(offset + 4), baseType = reader.u32(offset + 8); offset += 12;
@@ -2060,29 +2138,73 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		}
 		return output;
 	};
+	/**
+	 * A raster layer's pixels as RGBA. A level without tiles is an empty layer
+	 * and stays transparent; after a damaged tile the ones before it are kept.
+	 */
+	const readXcfLayerPixels = (hierarchyPointer: number, layerWidth: number, layerHeight: number, type: number): { pixels: Uint8Array; tiles: number; present: number; damaged?: unknown } => {
+		const hierarchyWidth = reader.u32(hierarchyPointer), hierarchyHeight = reader.u32(hierarchyPointer + 4), bpp = reader.u32(hierarchyPointer + 8);
+		const channels = [3, 4, 1, 2, 1, 2][type] ?? 0, sampleBytes = type === 4 || type === 5 ? 1 : sampleFormat.bytes;
+		if (hierarchyWidth !== layerWidth || hierarchyHeight !== layerHeight || !channels || bpp !== channels * sampleBytes) { throw new Error('Unsupported XCF layer hierarchy'); }
+		const levelPointer = reader.pointer(hierarchyPointer + 12);
+		if (!levelPointer) { throw new Error('XCF layer has no pixel level'); }
+		if (reader.u32(levelPointer) !== layerWidth || reader.u32(levelPointer + 4) !== layerHeight) { throw new Error('Unsupported XCF level dimensions'); }
+		const tilesAcross = Math.ceil(layerWidth / 64), tiles = tilesAcross * Math.ceil(layerHeight / 64);
+		const tilePointers: number[] = [];
+		for (let cursor = levelPointer + 8; tilePointers.length <= tiles && cursor + reader.pointerBytes <= buffer.byteLength; cursor += reader.pointerBytes) {
+			const pointer = reader.pointer(cursor); if (!pointer) { break; } tilePointers.push(pointer);
+		}
+		const pixels = new Uint8Array(layerWidth * layerHeight * 4);
+		if (!tilePointers.length) { return { pixels, tiles, present: 0 }; }
+		if (tilePointers.length > tiles) { throw new Error('XCF tile count does not match layer dimensions'); }
+		let damaged: unknown = tilePointers.length < tiles ? new Error('XCF tile count does not match layer dimensions') : undefined;
+		let present = 0;
+		for (let tile = 0; tile < tilePointers.length; tile++) {
+			const tx = (tile % tilesAcross) * 64, ty = Math.floor(tile / tilesAcross) * 64;
+			const tw = Math.min(64, layerWidth - tx), th = Math.min(64, layerHeight - ty);
+			let raw: Uint8Array;
+			try { raw = decodeXcfTile(reader, tilePointers[tile], tw * th, bpp, compression, tilePointers[tile + 1]); }
+			catch (error) { damaged = error; break; }
+			const bytes = displayBytes || sampleBytes === 1 && type >= 4 ? raw : xcfTileToBytes(raw, channels, type % 2 === 1, sampleFormat);
+			writeXcfTileRgba(pixels, bytes, tx, ty, tw, th, layerWidth, channels, type, imageProps.colormap);
+			present++;
+		}
+		if (!present) { throw damaged; }
+		return { pixels, tiles, present, ...(damaged === undefined ? {} : { damaged }) };
+	};
 	const precisionWarning = displayBytes ? [] : [`GIMP ${sampleFormat.label} layers are shown and composited as 8-bit sRGB; their original samples are not kept`];
 	const compression = imageProps.compression ?? 1;
 	const layerPointers: number[] = [];
+	let listCut = false;
 	for (let count = 0; count < 100_000; count++, offset += reader.pointerBytes) {
+		if (offset + reader.pointerBytes > buffer.byteLength) { listCut = true; break; }
 		const pointer = reader.pointer(offset); if (!pointer) { offset += reader.pointerBytes; break; }
 		layerPointers.push(pointer);
 	}
 	// Skip the channel pointer list for this first raster-preview implementation.
 	const layers: { node: LayerNodeSummary; pixels?: Uint8Array; mask?: Uint8Array; effects: XcfEffect[]; type: number; opacity: number; x: number; y: number; width: number; height: number; mode: number; parentId?: string; groupPath: string[]; groupIds: string[] }[] = [];
 	const warnings: string[] = [...precisionWarning];
+	// Newer versions only add properties, which carry their length, and
+	// pointers after the ones read here.
+	if (version > NEWEST_KNOWN_XCF) { warnings.push(`Written by a newer GIMP (XCF version ${version}); some features may be missing`); }
+	if (listCut) { warnings.push('The file ends inside its layer list; later layers are missing'); }
+	let firstLayerError: unknown;
 	const groupsByPath = new Map<string, { id: string; names: string[]; ids: string[] }>();
 	let topLevelCount = 0;
 	for (let index = 0; index < layerPointers.length; index++) {
-		let cursor = layerPointers[index];
-		const layerWidth = reader.u32(cursor), layerHeight = reader.u32(cursor + 4), type = reader.u32(cursor + 8); cursor += 12;
-		assertDimensions(layerWidth, layerHeight, 4);
-		const name = reader.string(cursor); cursor = name.next;
-		const props = readXcfProperties(reader, cursor); cursor = props.next;
-		const hierarchyPointer = reader.pointer(cursor); cursor += reader.pointerBytes;
-		const maskPointer = reader.pointer(cursor); cursor += reader.pointerBytes;
+		let header: ReturnType<typeof readXcfLayerHeader>;
+		try { header = readXcfLayerHeader(reader, layerPointers[index]); }
+		catch (error) {
+			// Like GIMP, load the layers that are intact.
+			firstLayerError ??= error;
+			warnings.push(`Layer ${index + 1} could not be read: ${error instanceof Error ? error.message : String(error)}`);
+			continue;
+		}
+		const { width: layerWidth, height: layerHeight, type, name, props, hierarchyPointer, maskPointer } = header;
+		let cursor = header.next;
 		const effects: XcfEffect[] = [];
 		if (version >= 20) {
-			for (let effectIndex = 0; effectIndex < 10_000; effectIndex++, cursor += reader.pointerBytes) {
+			for (let effectIndex = 0; effectIndex < 10_000 && cursor + reader.pointerBytes <= buffer.byteLength; effectIndex++, cursor += reader.pointerBytes) {
 				const effectPointer = reader.pointer(cursor);
 				if (!effectPointer) { break; }
 				try { effects.push(decodeXcfEffect(reader, effectPointer)); }
@@ -2104,28 +2226,17 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		};
 		let pixels: Uint8Array | undefined;
 		if (!props.group && hierarchyPointer) {
-			const hierarchyWidth = reader.u32(hierarchyPointer), hierarchyHeight = reader.u32(hierarchyPointer + 4), bpp = reader.u32(hierarchyPointer + 8);
-			const channels = [3, 4, 1, 2, 1, 2][type] ?? 0, sampleBytes = type === 4 || type === 5 ? 1 : sampleFormat.bytes;
-			if (hierarchyWidth !== layerWidth || hierarchyHeight !== layerHeight || !channels || bpp !== channels * sampleBytes) { throw new Error('Unsupported XCF layer hierarchy'); }
-			const levelPointer = reader.pointer(hierarchyPointer + 12);
-			if (!levelPointer) { throw new Error('XCF layer has no pixel level'); }
-			const levelWidth = reader.u32(levelPointer), levelHeight = reader.u32(levelPointer + 4);
-			if (levelWidth !== layerWidth || levelHeight !== layerHeight) { throw new Error('Unsupported XCF level dimensions'); }
-			let tileCursor = levelPointer + 8;
-			const tilePointers: number[] = [];
-			for (let tile = 0; tile < 1_000_000; tile++, tileCursor += reader.pointerBytes) {
-				const pointer = reader.pointer(tileCursor); if (!pointer) { break; } tilePointers.push(pointer);
-			}
-			const expectedTiles = Math.ceil(layerWidth / 64) * Math.ceil(layerHeight / 64);
-			if (tilePointers.length !== expectedTiles) { throw new Error('XCF tile count does not match layer dimensions'); }
-			pixels = new Uint8Array(layerWidth * layerHeight * 4);
-			const tilesAcross = Math.ceil(layerWidth / 64);
-			for (let tile = 0; tile < tilePointers.length; tile++) {
-				const tx = (tile % tilesAcross) * 64, ty = Math.floor(tile / tilesAcross) * 64;
-				const tw = Math.min(64, layerWidth - tx), th = Math.min(64, layerHeight - ty);
-				const raw = decodeXcfTile(reader, tilePointers[tile], tw * th, bpp, compression, tilePointers[tile + 1]);
-				const bytes = displayBytes || sampleBytes === 1 && type >= 4 ? raw : xcfTileToBytes(raw, channels, type % 2 === 1, sampleFormat);
-				writeXcfTileRgba(pixels, bytes, tx, ty, tw, th, layerWidth, channels, type, imageProps.colormap);
+			try {
+				const layer = readXcfLayerPixels(hierarchyPointer, layerWidth, layerHeight, type);
+				pixels = layer.pixels;
+				if (layer.damaged !== undefined) {
+					node.support = 'approximate';
+					warnings.push(`Layer “${node.name}” is damaged; ${layer.present} of ${layer.tiles} tiles are shown: ${layer.damaged instanceof Error ? layer.damaged.message : String(layer.damaged)}`);
+				}
+			} catch (error) {
+				firstLayerError ??= error;
+				node.support = 'unsupported';
+				warnings.push(`Layer “${node.name}” could not be decoded: ${error instanceof Error ? error.message : String(error)}`);
 			}
 		}
 		if (!displayBytes && !props.group && pixels) { node.support = 'approximate'; }
@@ -2156,11 +2267,13 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 			}
 		}
 		for (const effect of effects) if (!effect.adjustment) { warnings.push(`Layer effect “${effect.name}” (${effect.operation}) on “${node.name}” is not supported by the compositor`); }
-		if (!props.group && !pixels) { warnings.push(`Layer “${node.name}” has no decodable raster payload`); }
+		if (!props.group && !hierarchyPointer) { warnings.push(`Layer “${node.name}” has no decodable raster payload`); }
 		const groupPath = parent?.names || [], groupIds = parent?.ids || [];
 		layers.push({ node, pixels, mask, effects, type, opacity: props.opacity ?? 1, x: props.offsetX || 0, y: props.offsetY || 0, width: layerWidth, height: layerHeight, mode, parentId: parent?.id, groupPath, groupIds });
 		if (props.group) { groupsByPath.set(itemPath.join('/'), { id: node.id, names: [...groupPath, node.name], ids: [...groupIds, node.id] }); }
 	}
+	// Nothing readable: the file is damaged rather than partly so.
+	if (firstLayerError !== undefined && !layers.some(layer => layer.pixels)) { throw firstLayerError; }
 	const colorMode = baseType === 0 ? 'RGB' : baseType === 1 ? 'Grayscale' : 'Indexed';
 	const nodesByParent = new Map<string | undefined, LayerNodeSummary[]>();
 	for (const layer of layers) {
@@ -2205,47 +2318,10 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		previewKind: 'reconstructed', previewIsAuthoritative: warnings.length === 0,
 		previewWidth: width, previewHeight: height, layerCount: layers.length, root, warnings,
 	};
-	// XCF has no authoritative flattened preview. Reconstruct its initial view
-	// with the same compositor model used after opening Layers View, including
-	// imported effects, effect strength, groups, clipping, and blend modes.
-	const previewStack: Layer[] = layerAssets.map(asset => ({
-		id: asset.nodeId,
-		data: asset.data,
-		width: asset.width,
-		height: asset.height,
-		channels: 4,
-		isFloat: false,
-		typeMax: 255,
-		offsetX: asset.x,
-		offsetY: asset.y,
-		opacity: asset.opacity,
-		visible: asset.visible,
-		blendMode: asset.blendMode,
-		sourceBlendMode: asset.blendMode,
-		kind: asset.kind,
-		adjustment: asset.adjustment,
-		parentId: asset.parentId,
-		clipped: asset.clipped,
-		rasterMask: asset.rasterMask ? {
-			data: asset.rasterMask.data, width: asset.rasterMask.width, height: asset.rasterMask.height,
-			channels: asset.rasterMask.channels, typeMax: asset.rasterMask.typeMax, offsetX: asset.rasterMask.x, offsetY: asset.rasterMask.y,
-		} : undefined,
-	}));
+	// XCF has no flattened image. Its initial view is the composite of the
+	// stack that Layers opens, including imported effects, groups and clipping.
 	const finish = (rendered: ReturnType<CompositeLayers>): DecodedLayeredPreview => {
-		const reconstructed = new Uint8Array(width * height * 4);
-		const channels = rendered.channels, data = rendered.data;
-		for (let pixel = 0; pixel < width * height; pixel++) {
-			const source = pixel * channels, destination = pixel * 4;
-			if (channels === 1) {
-				reconstructed[destination] = reconstructed[destination + 1] = reconstructed[destination + 2] = compositeByte(data[source]);
-				reconstructed[destination + 3] = Number.isFinite(data[source]) ? 255 : 0;
-			} else {
-				reconstructed[destination] = compositeByte(data[source]);
-				reconstructed[destination + 1] = compositeByte(data[source + Math.min(1, channels - 1)]);
-				reconstructed[destination + 2] = compositeByte(data[source + Math.min(2, channels - 1)]);
-				reconstructed[destination + 3] = channels >= 4 ? compositeByte(data[source + 3]) : 255;
-			}
-		}
+		const reconstructed = compositeRaster(rendered, 8);
 		return {
 			width, height, channels: 4, bitDepth: 8, sampleFormat: 1, data: reconstructed,
 			formatLabel: 'GIMP XCF reconstructed preview', formatType: 'xcf', document, layerAssets,
@@ -2253,7 +2329,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 			metadata: { xcfVersion: version, colorMode, precision, sampleFormat: sampleFormat.label, compression, layerCount: layers.length, previewAuthoritative: document.previewIsAuthoritative },
 		};
 	};
-	return { stack: previewStack, width, height, finish };
+	return { stack: compositorStack(layerAssets), width, height, finish };
 }
 
 type BandCompositor = (stack: Layer[], width: number, height: number) => Promise<ReturnType<CompositeLayers> | null>;
@@ -2268,19 +2344,59 @@ export function setBandCompositor(compositor: BandCompositor | null): void {
 	bandCompositor = compositor;
 }
 
-/** `decodeLayeredPreview`, with an XCF preview composited by the band compositor when one is set. */
-export async function decodeLayeredPreviewAsync(
-	format: string,
-	buffer: ArrayBuffer,
-	options: { previewOnly?: boolean; layersOnly?: boolean; skipComposite?: boolean; layerSectionOnly?: boolean; prefetchedRows?: PsdPrefetchedRows } = {},
-): Promise<DecodedLayeredPreview> {
-	if (format !== 'xcf' || !bandCompositor) { return decodeLayeredPreview(format, buffer, options); }
+export interface LayeredDecodeOptions {
+	previewOnly?: boolean;
+	layersOnly?: boolean;
+	skipComposite?: boolean;
+	layerSectionOnly?: boolean;
+	prefetchedRows?: PsdPrefetchedRows;
+	/** Also composite the layers, as `reconstructedData`. */
+	reconstruct?: boolean;
+}
+
+/**
+ * The layers to composite after a decode: when asked for, or when the
+ * document was saved without its flattened image and is all layers.
+ */
+function reconstructionStack(result: DecodedLayeredPreview, options: LayeredDecodeOptions): Layer[] | null {
+	if (options.previewOnly || result.document.previewKind === 'reconstructed') { return null; }
+	if (!options.reconstruct && (options.layersOnly || !result.document.compositeMissing)) { return null; }
+	const assets = result.layerAssets || [];
+	if (!rasterAssetCount(assets)) { return null; }
+	return compositorStack(result.layerOrder === 'bottom-to-top' ? assets : [...assets].reverse());
+}
+
+function withReconstruction(result: DecodedLayeredPreview, rendered: ReturnType<CompositeLayers>): DecodedLayeredPreview {
+	const raster = compositeRaster(rendered, result.bitDepth), { document } = result;
+	if (!document.compositeMissing) { return { ...result, reconstructedData: raster }; }
+	const label = result.formatLabel.replace(/(composite|integrated preview)$/, 'layers');
+	return {
+		...result, data: raster, width: document.width, height: document.height, formatLabel: label,
+		document: {
+			...document, previewKind: 'reconstructed', previewIsAuthoritative: false,
+			previewWidth: document.width, previewHeight: document.height,
+			warnings: ['Saved without a flattened image; the picture is composed from the layers', ...document.warnings.filter(warning => !warning.startsWith('Embedded preview is '))],
+		},
+		metadata: { ...result.metadata, previewAuthoritative: false },
+	};
+}
+
+/** `decodeLayeredPreview`, with composites run by the band compositor when one is set. */
+export async function decodeLayeredPreviewAsync(format: string, buffer: ArrayBuffer, options: LayeredDecodeOptions = {}): Promise<DecodedLayeredPreview> {
+	if (!bandCompositor) { return decodeLayeredPreview(format, buffer, options); }
 	const started = performance.now();
+	const run = async (stack: Layer[], width: number, height: number) =>
+		await bandCompositor!(stack, width, height) ?? compositeLayers(stack, width, height);
+	if (format !== 'xcf') {
+		const result = decodeDocument(format, buffer, options);
+		const stack = reconstructionStack(result, options);
+		const complete = stack ? withReconstruction(result, await run(stack, result.document.width, result.document.height)) : result;
+		complete.decodeTimings = [{ name: `decode-${format}-preview`, durationMs: performance.now() - started }];
+		return complete;
+	}
 	const prepared = prepareXcfPreview(buffer);
 	const prepareMs = performance.now() - started;
-	const rendered = await bandCompositor(prepared.stack, prepared.width, prepared.height)
-		?? compositeLayers(prepared.stack, prepared.width, prepared.height);
-	const result = prepared.finish(rendered);
+	const result = prepared.finish(await run(prepared.stack, prepared.width, prepared.height));
 	result.decodeTimings = [
 		{ name: 'decode-xcf-preview', durationMs: performance.now() - started },
 		{ name: 'decode-xcf-layers', durationMs: prepareMs },
@@ -2288,22 +2404,23 @@ export async function decodeLayeredPreviewAsync(
 	return result;
 }
 
-export function decodeLayeredPreview(
-	format: string,
-	buffer: ArrayBuffer,
-	options: { previewOnly?: boolean; layersOnly?: boolean; skipComposite?: boolean; layerSectionOnly?: boolean; prefetchedRows?: PsdPrefetchedRows } = {},
-): DecodedLayeredPreview {
-	const started = performance.now();
-	let result: DecodedLayeredPreview;
+function decodeDocument(format: string, buffer: ArrayBuffer, options: LayeredDecodeOptions): DecodedLayeredPreview {
 	switch (format) {
-		case 'ora': result = archivePreviewResult('ora', buffer, options); break;
-		case 'kra': result = archivePreviewResult('kra', buffer, options); break;
-		case 'psd': result = decodePsdPreview(buffer, false, options); break;
-		case 'psb': result = decodePsdPreview(buffer, true, options); break;
-		case 'xcf': result = decodeXcfPreview(buffer); break;
-		case 'affinity': result = decodeAffinityPreview(buffer); break;
+		case 'ora': return archivePreviewResult('ora', buffer, options);
+		case 'kra': return archivePreviewResult('kra', buffer, options);
+		case 'psd': return decodePsdPreview(buffer, false, options);
+		case 'psb': return decodePsdPreview(buffer, true, options);
+		case 'xcf': return decodeXcfPreview(buffer);
+		case 'affinity': return decodeAffinityPreview(buffer);
 		default: throw new Error(`Unknown layered document format: ${format}`);
 	}
+}
+
+export function decodeLayeredPreview(format: string, buffer: ArrayBuffer, options: LayeredDecodeOptions = {}): DecodedLayeredPreview {
+	const started = performance.now();
+	const decoded = decodeDocument(format, buffer, options);
+	const stack = reconstructionStack(decoded, options);
+	const result = stack ? withReconstruction(decoded, compositeLayers(stack, decoded.document.width, decoded.document.height)) : decoded;
 	result.decodeTimings = [{ name: `decode-${format}-preview`, durationMs: performance.now() - started }];
 	return result;
 }

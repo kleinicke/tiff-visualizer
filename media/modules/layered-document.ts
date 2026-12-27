@@ -37,17 +37,18 @@ export interface LayeredDocumentSummary {
 	layerCount: number;
 	/**
 	 * Layers that will carry pixels once the editable layers are decoded,
-	 * known from the structure alone (PSD/PSB, before their layer decode).
+	 * known from the structure alone.
 	 */
 	rasterLayerCount?: number;
 	root: LayerNodeSummary[];
 	warnings: string[];
-	reconstruction?: {
-		available: boolean;
-		meanAbsoluteError?: number;
-		maxAbsoluteError?: number;
-		differentPixelRatio?: number;
-	};
+	/**
+	 * The file was saved without its flattened image: what it holds instead is
+	 * a placeholder or a thumbnail, and the picture is the composited layers.
+	 */
+	compositeMissing?: boolean;
+	/** How the composited layers compare with the flattened image, over sampled pixels. */
+	reconstruction?: { differentPixelRatio: number; maximumDifference: number };
 }
 
 export type LayeredPixelArray = Uint8Array | Uint8ClampedArray | Uint16Array | Float32Array | Float64Array;
