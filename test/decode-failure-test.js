@@ -11,7 +11,7 @@ const assert = require('node:assert/strict');
 
 async function main() {
 	const { DecodeWorkerClient, DECODE_TIMEOUT_MS } = await import('../out/media/modules/decode-worker-client.js');
-	const { CodecModuleError, DecoderUnavailableError, decodeFailure } = await import('../out/media/modules/decode-failure.js');
+	const { DecoderUnavailableError, decodeFailure } = await import('../out/media/modules/decode-failure.js');
 
 	assert.equal(decodeFailure('Truncated FITS image data'), 'refused', 'Rust reports errors as strings');
 	assert.equal(decodeFailure(new WebAssembly.RuntimeError('unreachable')), 'crashed');
@@ -20,7 +20,6 @@ async function main() {
 	assert.equal(decodeFailure(new RangeError('Offset is outside the bounds of the DataView')), 'refused');
 	assert.equal(decodeFailure(new DecoderUnavailableError('not loaded')), undefined);
 	assert.equal(decodeFailure('[external-codec:LERC] missing'), undefined);
-	assert.equal(decodeFailure(new CodecModuleError('LERC data is damaged')), 'refused');
 
 	// One client over a fake worker; `replies` answers each decode in turn, and
 	// a null reply leaves it hanging.

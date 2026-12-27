@@ -23,6 +23,7 @@ export function failureMessage(error: unknown): string {
 const OUT_OF_MEMORY = /array buffer allocation failed|invalid (typed )?array (buffer )?length|out of memory/i;
 
 export function decodeFailure(error: unknown): DecodeFailure | undefined {
+	if (error instanceof Error && error.cause) { return decodeFailure(error.cause); }
 	if (error instanceof DecoderUnavailableError || externalCodecName(error)
 		|| error instanceof WebAssembly.CompileError || error instanceof WebAssembly.LinkError) { return undefined; }
 	if (error instanceof WebAssembly.RuntimeError) { return 'crashed'; }
