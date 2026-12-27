@@ -82,7 +82,8 @@ import { WebGL2LayerCompositor } from './modules/webgl2-layer-compositor.js';
 import { WebGPULayerCompositor } from './modules/webgpu-layer-compositor.js';
 import { PerfTrace } from './modules/perf-trace.js';
 import { canvasHolds2d, noteCanvas2d, readWebGLCanvasPixels, setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
-import { LayerManager, BLEND_MODES } from './modules/layer-manager.js';
+import { LayerManager } from './modules/layer-manager.js';
+import { importedBlendMode } from './modules/layer-compositor.js';
 import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
 import { OmeAxis, omeCoordinatesToIfd, omeIfdToCoordinates, omeMissingPlaneMessage } from './modules/ome-tiff.js';
@@ -1420,7 +1421,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				if (_layerCompositorSelection === 'auto') {
 					void selectAutomaticLayerBackend(true);
 				}
-				// A PSD's layers decode only now; onLayersReady installs them.
+				// A document's layers decode only now; onLayersReady installs them.
 				layeredPreviewProcessor.requestDeferredLayers();
 				if (!installLayeredDocumentLayers()) { syncBaseLayer(); }
 				const stateRevision = ++_layerStateRevision;
@@ -3145,9 +3146,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const uri = settingsManager.settings.resourceUri || '';
 		if (!raw?.layerAssets?.length) { return false; }
 		if (_expandedLayerDocumentUri === uri && layerManager.layers.length === raw.layerAssets.length) { return true; }
-		// Document modes only: a PSD "subtract" or "divide" is Photoshop's
-		// blend, not the viewer's raw arithmetic mode of the same id.
-		const supportedModes = new Set(BLEND_MODES.filter(mode => !mode.arithmetic && !mode.mask).map(mode => mode.id));
 		const orderedAssets = raw.layerOrder === 'bottom-to-top' ? raw.layerAssets : [...raw.layerAssets].reverse();
 		const layers = orderedAssets.map(asset => layerManager.createLayer({
 			data: asset.data, width: asset.width, height: asset.height, channels: asset.channels ?? 4,
@@ -3171,7 +3169,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}, {
 			offsetX: asset.x, offsetY: asset.y, opacity: asset.opacity,
 			visible: asset.visible,
-			blendMode: supportedModes.has(asset.blendMode) ? asset.blendMode : 'normal',
+			blendMode: importedBlendMode(asset.blendMode),
 			adjustment: asset.adjustment,
 		}));
 		if (!layers.length) { return false; }
@@ -4882,10 +4880,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			for (const [key, value] of Object.entries(layeredPreviewProcessor.metadata)) {
 				fileFields[key.replace(/([a-z])([A-Z])/g, '$1 $2')] = String(value);
 			}
-			if (doc.reconstruction?.available) {
-				fileFields['Reconstruction Difference'] = doc.reconstruction.differentPixelRatio === undefined
-					? 'available; integrated preview dimensions differ'
-					: `${(doc.reconstruction.differentPixelRatio * 100).toFixed(3)}% pixels`;
+			if (doc.reconstruction) {
+				fileFields['Reconstruction Difference'] = `${(doc.reconstruction.differentPixelRatio * 100).toFixed(3)}% of sampled pixels, at most ${doc.reconstruction.maximumDifference} of 255`;
 			}
 			data = layeredPreviewProcessor.activeData();
 		} else if (npyProcessor._lastRaw) {
@@ -6258,7 +6254,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			button.addEventListener('click', async event => {
 				event.preventDefault(); event.stopPropagation(); button.blur();
 				const mode = button.dataset.previewMode as 'integrated' | 'reconstructed';
-				if (!layeredPreviewProcessor.setPreviewMode(mode)) { return; }
+				button.disabled = true;
+				let changed = false;
+				try { changed = await layeredPreviewProcessor.setPreviewMode(mode); }
+				catch (error) { console.warn('[LayeredPreview] The layers could not be composed:', error); }
+				finally { button.disabled = false; }
+				if (!changed) { return; }
 				updateLayeredPreviewOverlay();
 				await updateImageWithNewSettings();
 				if (!layerManager.active) { syncBaseLayer(); }
@@ -6282,7 +6283,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			return;
 		}
 		layeredPreviewOverlay.removeAttribute('hidden');
-		const hasComparison = !!raw.reconstructedData;
+		const hasComparison = layeredPreviewProcessor.hasReconstruction();
 		layeredPreviewOverlay.querySelectorAll<HTMLButtonElement>('button[data-preview-mode]').forEach(button => {
 			button.hidden = !hasComparison;
 			const selected = button.dataset.previewMode === layeredPreviewProcessor.previewMode;
@@ -6294,20 +6295,22 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const label = layeredPreviewOverlay.querySelector<HTMLElement>('.layered-preview-label');
 		if (label) { label.textContent = `${formatNames[raw.formatType]} · ${kindNames[raw.document.previewKind] || raw.document.previewKind} preview`; }
 		const layersButton = layeredPreviewOverlay.querySelector<HTMLButtonElement>('button[data-layer-action]');
-		// Until a PSD's layers are decoded (on opening Layers), its structure
+		// Until the layers are decoded (on opening Layers), the document's structure
 		// says how many will carry pixels.
 		const editableRasterCount = raw.layerAssets?.filter(asset => asset.kind !== 'group' && !!asset.data).length ||
 			(layeredPreviewProcessor.hasDeferredLayersPending() ? raw.document.rasterLayerCount ?? 0 : 0);
 		if (layersButton) { layersButton.hidden = editableRasterCount === 0; }
 		const fidelity = layeredPreviewOverlay.querySelector<HTMLElement>('.layered-preview-fidelity');
-		const difference = raw.document.reconstruction?.differentPixelRatio;
+		const comparison = raw.document.reconstruction;
 		if (fidelity) {
-			if (hasComparison && difference !== undefined) {
-				fidelity.textContent = `${(difference * 100).toFixed(2)}% differ`;
-				fidelity.title = 'Pixels differing by more than one channel value from the integrated preview';
+			if (hasComparison && comparison) {
+				fidelity.textContent = comparison.differentPixelRatio
+					? `${(comparison.differentPixelRatio * 100).toFixed(comparison.differentPixelRatio < 0.1 ? 2 : 0)}% differ, max ${comparison.maximumDifference}`
+					: 'matches the saved image';
+				fidelity.title = 'Sampled pixels whose composed layers differ by more than one of 255 steps from the saved image';
 			} else if (raw.document.previewKind === 'embedded') {
-				fidelity.textContent = 'non-authoritative · layers unavailable';
-				fidelity.title = 'This embedded preview may not match the full document';
+				fidelity.textContent = `${raw.width} x ${raw.height} thumbnail · document cannot be read`;
+				fidelity.title = 'Affinity documents are proprietary. Export a TIFF or PSD to see the full image and its layers.';
 			} else if (editableRasterCount) {
 				fidelity.textContent = `${editableRasterCount} raster layer${editableRasterCount === 1 ? '' : 's'}`;
 				fidelity.title = 'Compatible raster layers can be opened in the Layers View';

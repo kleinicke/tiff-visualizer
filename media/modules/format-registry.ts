@@ -87,11 +87,11 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'lif', label: 'Leica LIF', extensions: ['lif'] },
 	{ kind: 'sdt', label: 'Becker & Hickl SDT', extensions: ['sdt'] },
 	{ kind: 'layered', label: 'OpenRaster', extensions: ['ora'], layeredFormat: 'ora' },
-	{ kind: 'layered', label: 'Krita', extensions: ['kra'], layeredFormat: 'kra' },
+	{ kind: 'layered', label: 'Krita', extensions: ['kra', 'krz'], layeredFormat: 'kra' },
 	{ kind: 'layered', label: 'Photoshop', extensions: ['psd'], layeredFormat: 'psd' },
 	{ kind: 'layered', label: 'Photoshop Large', extensions: ['psb'], layeredFormat: 'psb' },
 	{ kind: 'layered', label: 'GIMP XCF', extensions: ['xcf'], layeredFormat: 'xcf' },
-	{ kind: 'layered', label: 'Affinity Photo', extensions: ['afphoto', 'af'], layeredFormat: 'affinity' },
+	{ kind: 'layered', label: 'Affinity', extensions: ['afphoto', 'afdesign', 'afpub', 'af'], layeredFormat: 'affinity' },
 ];
 
 const BY_EXTENSION: ReadonlyMap<string, FormatEntry> = (() => {
