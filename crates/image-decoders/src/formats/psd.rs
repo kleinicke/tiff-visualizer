@@ -155,29 +155,7 @@ impl PsdRowLayout<'_> {
     }
 }
 
-/// Random access to a document's bytes. The plan reads only the header,
-/// three section lengths and the composite's row-length table, so a caller
-/// whose bytes live outside this memory (the viewer's file, in JavaScript)
-/// copies those few ranges instead of the whole document.
-pub trait PsdBytes {
-    /// The document's length in bytes.
-    fn len(&self) -> usize;
-    /// Whether the document has no bytes.
-    fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-    /// `length` bytes at `offset`; `offset + length` is within `len()`.
-    fn read(&self, offset: usize, length: usize) -> Cow<'_, [u8]>;
-}
-
-impl PsdBytes for [u8] {
-    fn len(&self) -> usize {
-        <[u8]>::len(self)
-    }
-    fn read(&self, offset: usize, length: usize) -> Cow<'_, [u8]> {
-        Cow::Borrowed(&self[offset..offset + length])
-    }
-}
+pub use crate::ImageBytes as PsdBytes;
 
 pub(super) struct Reader<'a, S: PsdBytes + ?Sized> {
     pub(super) data: &'a S,

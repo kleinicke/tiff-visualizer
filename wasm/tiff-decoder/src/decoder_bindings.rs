@@ -1134,8 +1134,8 @@ impl ExrZipPlanJs {
 }
 
 #[wasm_bindgen]
-pub fn exr_zip_f32_plan(data: &[u8]) -> Result<Option<ExrZipPlanJs>, JsValue> {
-    core::exr_zip_f32_plan(data)
+pub fn exr_zip_f32_plan(data: &js_sys::Uint8Array) -> Result<Option<ExrZipPlanJs>, JsValue> {
+    core::exr_zip_plan_from(&JsImageBytes(data), 0, "")
         .map(|plan| plan.map(|inner| ExrZipPlanJs { inner }))
         .map_err(js_error)
 }
@@ -1144,11 +1144,11 @@ pub fn exr_zip_f32_plan(data: &[u8]) -> Result<Option<ExrZipPlanJs>, JsValue> {
 /// numbers them).
 #[wasm_bindgen]
 pub fn exr_zip_f32_plan_channels(
-    data: &[u8],
+    data: &js_sys::Uint8Array,
     group: u32,
     label: &str,
 ) -> Result<Option<ExrZipPlanJs>, JsValue> {
-    core::exr_zip_f32_plan_channels(data, group, label)
+    core::exr_zip_plan_from(&JsImageBytes(data), group, label)
         .map(|plan| plan.map(|inner| ExrZipPlanJs { inner }))
         .map_err(js_error)
 }
@@ -1521,9 +1521,9 @@ pub fn decode_png_rgba8(data: &[u8]) -> Result<PngRgba8Js, JsValue> {
 /// A document left in JavaScript memory: the plan copies only the few ranges
 /// it reads, instead of the whole file into this module's memory (152 MB for
 /// a 5000² document, which the main-thread instance would then keep).
-struct JsPsdBytes<'a>(&'a js_sys::Uint8Array);
+struct JsImageBytes<'a>(&'a js_sys::Uint8Array);
 
-impl core::PsdBytes for JsPsdBytes<'_> {
+impl core::ImageBytes for JsImageBytes<'_> {
     fn len(&self) -> usize {
         self.0.length() as usize
     }
@@ -1614,7 +1614,7 @@ impl PsdCompositePlanJs {
 /// truncated.
 #[wasm_bindgen]
 pub fn psd_composite_plan(data: &js_sys::Uint8Array) -> Result<PsdCompositePlanJs, JsValue> {
-    core::psd_composite_plan(&JsPsdBytes(data))
+    core::psd_composite_plan(&JsImageBytes(data))
         .map(|inner| PsdCompositePlanJs { inner })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
@@ -1753,7 +1753,7 @@ impl PsdChannelListJs {
 /// Not a PSD/PSB, a bitmap document, or truncated.
 #[wasm_bindgen]
 pub fn psd_channels(data: &js_sys::Uint8Array) -> Result<PsdChannelListJs, JsValue> {
-    core::psd_channels(&JsPsdBytes(data))
+    core::psd_channels(&JsImageBytes(data))
         .map(|inner| PsdChannelListJs { inner })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
@@ -1793,7 +1793,7 @@ impl PsdChannelJs {
 /// No such channel, an unknown compression, or damaged rows.
 #[wasm_bindgen]
 pub fn decode_psd_channel(data: &js_sys::Uint8Array, index: u32) -> Result<PsdChannelJs, JsValue> {
-    core::decode_psd_channel(&JsPsdBytes(data), index)
+    core::decode_psd_channel(&JsImageBytes(data), index)
         .map(|inner| PsdChannelJs { inner })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
