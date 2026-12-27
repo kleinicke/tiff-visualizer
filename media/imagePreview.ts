@@ -64,7 +64,7 @@ import type { TagEntry } from './modules/tiff-tag-utils.js';
 import { ColormapConverter } from './modules/colormap-converter.js';
 import { ImageRenderer, ImageStatsCalculator, NormalizationHelper } from './modules/normalization-helper.js';
 import { getWasmModule } from './modules/tiff-wasm-wrapper.js';
-import { largeTiffSource, smallTiffSource, selectFile } from './modules/selected-file.js';
+import { largeTiffSource, smallTiffSource, selectFile, selectedFile } from './modules/selected-file.js';
 import { DecodeWorkerClient } from './modules/decode-worker-client.js';
 import { FastRawWorkerClient } from './modules/fast-raw-worker-client.js';
 import { arrayDecodeOptions, VolumeLayers, type VolumeProcessor } from './modules/volume-layers.js';
@@ -7984,6 +7984,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const { niftiDataset, rawNifti } = arrayDecodeOptions(resourceUri, formatHint);
 			const rangedNpy = uri === rangedNpyUri && lower.endsWith('.npy');
 			npyProcessor.decodeWorker = niftiDataset || rangedNpy ? decodeWorkerClient : fastRawWorkerClient;
+			// An archive read whole after all still tries the fast worker first.
+			npyProcessor.archiveWorker = lower.endsWith('.npz') && (uri === rangedNpyUri || selectedFile(uri)) ? decodeWorkerClient : null;
 			handleScientificArray(npyProcessor, uri, gen, {
 				...(planeOptions || planeSelection), niftiDataset, rangedNpy, rawNifti,
 			});

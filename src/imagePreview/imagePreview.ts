@@ -21,11 +21,11 @@ import type { IImagePreviewManager, LayerExportFormat, LayerExportOption, LayerE
 import type { ImageFormatType, ImageSettings } from './appStateManager';
 import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfFrame, positionOfPage, withPlaneSources, type DatasetManifest, type DatasetPlane } from '../../shared/dataset';
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
-import { isNpyStack } from '../../media/modules/npy-header';
+import { isNpyStack, NPZ_END_BYTES, NPZ_RANGE_MIN_BYTES, npzOpensInRanges } from '../../media/modules/npy-header';
 import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, readsInRanges } from '../../media/modules/ranged-datasets';
 import { processorModulesFor, resolveFormat, type DecoderKind } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
-import { canPushSource, readLocalPrefix, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
+import { canPushSource, readLocalEnd, readLocalPrefix, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
 import { decodeWithSystem, hasSystemImageDecoder } from './system-image-decoder';
 
 // Extended settings for webview (includes preview-local display settings).
@@ -2050,6 +2050,10 @@ export class ImagePreview extends MediaPreview {
 	private async opensInRanges(resource: vscode.Uri, size: number): Promise<boolean> {
 		if (size >= DATASET_RANGE_MIN_BYTES && /\.(?:fits|fit|fts|fz|nc|nc4|cdf)$/i.test(resource.path)) {
 			return readsInRanges(await readLocalPrefix(resource, DATASET_PROBE_BYTES), size);
+		}
+		if (/\.npz$/i.test(resource.path)) {
+			return size >= NPZ_RANGE_MIN_BYTES
+				&& npzOpensInRanges(await readLocalPrefix(resource, 10), await readLocalEnd(resource, NPZ_END_BYTES), size);
 		}
 		if (!/\.npy$/i.test(resource.path)) { return false; }
 		return isNpyStack(await readLocalPrefix(resource, 4096), size);

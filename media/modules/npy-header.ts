@@ -35,6 +35,29 @@ export function parseNpyHeader(buffer: ArrayBufferLike, byteOffset = 0, byteLeng
 
 export const NPY_RANGE_MIN_BYTES = 8 * 1024 * 1024;
 
+/** Below this, reading an NPZ archive whole costs less than the extra round trips. */
+export const NPZ_RANGE_MIN_BYTES = 64 * 1024 * 1024;
+/** No page holds a larger file in one buffer (`WHOLE_READ_MAX` in numpy_dataset.rs). */
+const WHOLE_READ_MAX_BYTES = 2 ** 31 - 1;
+/** The end record of a ZIP archive without a comment, which is what NumPy writes. */
+export const NPZ_END_BYTES = 22;
+
+/**
+ * Whether a `size`-byte NPZ archive opens by range, one array and plane at a
+ * time: one with several stored arrays, or one too large to read whole. A
+ * single stored array is viewed in place by the fast raw worker, and a
+ * compressed one is inflated whole in any case. `start` and `end` are the
+ * first bytes and the last `NPZ_END_BYTES` of the file.
+ */
+export function npzOpensInRanges(start: Uint8Array | undefined, end: Uint8Array | undefined, size: number): boolean {
+	if (!start || !end || size < NPZ_RANGE_MIN_BYTES || start.length < 10 || end.length !== NPZ_END_BYTES) { return false; }
+	if (start[0] !== 0x50 || start[1] !== 0x4b || start[2] !== 3 || start[3] !== 4) { return false; }
+	if (size > WHOLE_READ_MAX_BYTES) { return true; }
+	const stored = start[8] === 0 && start[9] === 0;
+	const isEnd = end[0] === 0x50 && end[1] === 0x4b && end[2] === 5 && end[3] === 6;
+	return stored && isEnd && end[10] + end[11] * 256 > 1;
+}
+
 /** Samples above which a matrix opens as a scene (the float TIFF limit). */
 export const NPY_SCENE_MIN_SAMPLES = 130_000_000;
 const MAX_CANVAS_AREA = 268_435_456;

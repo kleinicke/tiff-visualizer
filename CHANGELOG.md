@@ -117,6 +117,7 @@
 - List every member of an NPZ archive in the Metadata panel, with the reason when one cannot be shown.
 - Adjust the range of inverted X-rays (`MONOCHROME1`) and WhiteIsZero TIFFs without copying and uploading the image again at every step.
 - Open large JPEG 2000 DICOM frames, such as mammograms, about twice as fast by decoding them in several workers.
+- Open large NPZ archives by reading only the array and slice on screen. Local archives above 2 GB, which failed before, now open.
 - Open large masks, label maps and big-endian NumPy arrays with a fraction of the memory and up to a third faster.
 - Read and measure label numbers in DICOM label map segmentations, with the segment's name, instead of the palette colour.
 - Browse enhanced multi-frame DICOM by slice position, time, b-value or echo instead of by stored frame, and pick the segments of a segmentation by name.

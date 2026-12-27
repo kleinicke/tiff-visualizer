@@ -353,6 +353,8 @@ fall into each block. Image-sized members are preferred over small calibration m
 
 Only the selected plane is converted and scanned for display statistics. The
 worker retains the source and the active inflated NPZ member for slice changes.
+NPZ archives of 64 MB or more that hold several stored arrays are read one array
+and plane at a time, and so is every local archive above 2 GB.
 Ordinary C-order 2D float32 NPY files retain the zero-copy loading path. Uint8
 and uint16 planes retain their integer storage; other types use the existing
 float32 display carrier, with full-precision values kept for the readout
