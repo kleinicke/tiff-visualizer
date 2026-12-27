@@ -19,6 +19,7 @@ const { documentRows, indentedDocument } = load(`${contents}/document-tree.ts`);
 const { contentsRows, isWorthListing } = load(`${contents}/contents-rows.ts`);
 const { curveOf, rowNear, traceCurve } = load(`${contents}/curve-plot.ts`);
 const { findPlace, TableMarks } = load(`${contents}/table-marks.ts`);
+const { clearance, freePoint } = load(`${contents}/free-point.ts`);
 const { TableSource } = load(`${contents}/table-source.ts`);
 const { linkedFileCandidates, isRooted, readLinkedPaths } = load('shared/linked-files.ts');
 
@@ -111,6 +112,13 @@ assert.equal(marks.at(2), null);
 assert.equal(marks.onClick({ x: 18, y: 10 }, null, 4), true);
 assert.equal(marks.onClick({ x: 15, y: 25 }, null, 4), false, 'nothing within ten pixels on screen');
 assert.deepEqual([picked, marks.selected], [[1], 1]);
+
+const window = { left: 20, top: 316, right: 740, bottom: 756 }, panel = { left: 780, top: 70, right: 1260, bottom: 760 };
+assert.equal(clearance(400, 500, 1280, 800, [window, panel]), 0, 'under the window');
+assert.equal(clearance(400, 10, 1280, 800, [window, panel]), 10);
+const free = freePoint(1280, 800, [window, panel]);
+assert.ok(clearance(free.x, free.y, 1280, 800, [window, panel]) > 100 && free.y < 316 && free.x < 780, JSON.stringify(free));
+assert.deepEqual(freePoint(1280, 800, []), { x: 640, y: 400 });
 
 // --- names of linked files ---
 assert.deepEqual(linkedFileCandidates('data\\raw\\scan.h5'), ['data/raw/scan.h5', 'scan.h5']);

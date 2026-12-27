@@ -17,6 +17,7 @@ ambiguous. User-facing format support lives in `README.md` and `docs/formats.md`
 | Active image, measurement/histogram adapters and cache snapshots | `media/modules/active-image.ts` |
 | Load installation and navigation/cancellation lifecycle | `media/modules/image-load.ts`, `media/modules/image-navigation.ts` |
 | Cross-host messages and automation validation | `shared/viewer-protocol.ts` |
+| What a file holds besides its picture: list, texts, tables, links, marks | `crates/image-decoders/src/formats/contents.rs`, `media/modules/contents/` |
 | Measurement jobs and collected results | `media/modules/measure/analysis.ts`, `media/modules/measure/results.ts` |
 | Rendering, workers, navigation, measurements, layers | `media/modules/` |
 | Shared controls and panel markup | `ui/components/` |

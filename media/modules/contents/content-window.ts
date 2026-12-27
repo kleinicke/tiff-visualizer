@@ -114,10 +114,4 @@ export class ContentWindow {
 
 	/** Select a row from outside the table, and scroll to it. */
 	selectRow(row: number): void { this.publish({ selectedRow: row, reveal: this.model.reveal + 1 }); }
-
-	/** Whether the window lies over a point of the page. */
-	covers(x: number, y: number): boolean {
-		const rect = document.querySelector('.content-window')?.getBoundingClientRect();
-		return !!rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
-	}
 }

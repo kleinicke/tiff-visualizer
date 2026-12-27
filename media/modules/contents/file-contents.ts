@@ -11,6 +11,7 @@ import { ContentWindow } from './content-window.js';
 import { ContentsReader } from './contents-reader.js';
 import { actionOf, contentsRows, isWorthListing, type EntryAction } from './contents-rows.js';
 import type { ContentsEntry, ContentsList, MarkPlace } from './contents-types.js';
+import { clearance, freePoint } from './free-point.js';
 import { TableMarks } from './table-marks.js';
 import { TableSource } from './table-source.js';
 
@@ -24,7 +25,7 @@ export interface FileContentsHost {
 	getImageSize: () => { width: number, height: number } | null;
 	/** Whether the picture shows its rows in reverse of the stored order. */
 	rowsReversed: () => boolean;
-	/** Move a point (0 to 1 across the picture) to the middle of the view. */
+	/** Move a point (0 to 1 across the picture, or beyond it) to the middle of the view. */
 	centerOn: (x: number, y: number) => void;
 	/** The list changed: render the Metadata panel again. */
 	onChange: () => void;
@@ -257,10 +258,11 @@ export class FileContents {
 		const rect = this.host.getImageElement()?.getBoundingClientRect();
 		if (!point || !size || !rect || point.x < 0 || point.y < 0 || point.x > size.width || point.y > size.height) { return; }
 		const x = rect.left + point.x / size.width * rect.width, y = rect.top + point.y / size.height * rect.height;
-		const margin = 24;
-		const covered = this.window.covers(x, y);
-		if (covered || x < margin || y < margin || x > window.innerWidth - margin || y > window.innerHeight - margin) {
-			this.host.centerOn(point.x / size.width, point.y / size.height);
+		const { innerWidth: width, innerHeight: height } = window;
+		const panels = [...document.querySelectorAll('.metadata-panel')].map(panel => panel.getBoundingClientRect()).filter(panel => panel.width > 0);
+		if (clearance(x, y, width, height, panels) < 24) {
+			const free = freePoint(width, height, panels);
+			this.host.centerOn((point.x / size.width) - (free.x - width / 2) / rect.width, (point.y / size.height) - (free.y - height / 2) / rect.height);
 		}
 	}
 }

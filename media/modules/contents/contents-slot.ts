@@ -37,6 +37,8 @@ export class ContentsSlot {
 
 	/** The list for the Metadata panel, which is read now if it was not before; null for a file that holds only a picture. */
 	model(): ContentsModel | null {
+		// A DICOM file with a picture holds nothing else, and a series has one file per slice.
+		if (this.host.source()?.kind === 'dicom' && this.host.shown()) { return null; }
 		const reading = this.list();
 		if (!reading) { return null; }
 		void reading.catch(error => console.warn('[Contents] could not be loaded', error));

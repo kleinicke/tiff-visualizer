@@ -159,8 +159,12 @@ which loads only for them. Variables in groups appear as `group/name`.
 
 Other HDF5 files (`.h5`, `.hdf5`), as h5py writes them, open the same way: the
 dropdown lists every numeric dataset that can be shown. A last dimension of 3 or 4
-values of 8 or 16 bits is shown as color. Tables, text and data linked from other files are
-not read.
+values of 8 or 16 bits is shown as color.
+
+Everything else in the file is under **Contents** in the Metadata panel (`I`):
+groups, attributes, tables, texts and links to other files. Columns of the same
+length beside each other are also offered as one table. See
+[Contents of a file](./viewing.md#contents-of-a-file).
 
 ## FITS
 
@@ -168,6 +172,10 @@ Numeric HDUs are listed for selection and then behave like any other image, with
 full float support and the usual normalization controls — which matter here more
 than most places, since astronomical dynamic range rarely survives a naive 0–255
 mapping.
+
+Tables, spectra and catalogs of the file are under **Contents** in the Metadata
+panel (`I`), and the rows of a catalog are marked in the image. See
+[Contents of a file](./viewing.md#contents-of-a-file).
 
 ### Playing an axis
 
