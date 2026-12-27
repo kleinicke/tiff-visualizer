@@ -22,6 +22,12 @@ export class ZoomController {
 	canvas: HTMLCanvasElement | null;
 	hasLoadedImage: boolean;
 	/**
+	 * Height of a displayed pixel relative to its width. A volume cut across
+	 * its slices has flat or tall pixels; everything else is 1. `scale` counts
+	 * screen pixels per image pixel along x.
+	 */
+	pixelAspect = 1;
+	/**
 	 * Notified after every scale change. Overlays drawn in viewport coordinates
 	 * (the ROI canvas and its scale bar) otherwise only refresh on scroll and
 	 * resize, which a zoom on an image smaller than the viewport never produces.
@@ -123,6 +129,8 @@ export class ZoomController {
 			this.scale = 'fit';
 			this.imageElement.classList.add('scale-to-fit');
 			this.imageElement.classList.remove('pixelated');
+			// The stylesheet keeps the canvas's own proportions in fit mode.
+			this.imageElement.style.objectFit = this.pixelAspect === 1 ? '' : 'fill';
 			// Clear inline sizing and transforms when returning to fit
 			this.imageElement.style.transform = '';
 			this.imageElement.style.transformOrigin = '';
@@ -134,7 +142,8 @@ export class ZoomController {
 			// numeric zooms below continue to operate in full-resolution scene space.
 			// The same applies to an image smaller than the view: CSS never enlarges it, so a
 			// small image would sit tiny in the middle of the canvas. Fit enlarges it to fill the view.
-			const { width, height } = this._getNaturalSize(this.imageElement);
+			const natural = this._getNaturalSize(this.imageElement);
+			const width = natural.width, height = natural.height * this.pixelAspect;
 			const toView = width > 0 && height > 0
 				? Math.min(constants.MAX_SCALE, Math.max(1, viewport.width - 20) / width, Math.max(1, viewport.height - 20) / height)
 				: 1;
@@ -142,7 +151,7 @@ export class ZoomController {
 			const fit = this.fitUpscale || this.container.classList.contains('web-app') ? toView : Math.min(1, toView);
 			const fitUpscaled = this.fitUpscale && fit > 1;
 			if (fitUpscaled && fit >= constants.PIXELATION_THRESHOLD) { this.imageElement.classList.add('pixelated'); }
-			if (fitUpscaled || this.imageElement.classList.contains('pyramid-scene') || this.container.classList.contains('web-app')) {
+			if (fitUpscaled || this.pixelAspect !== 1 || this.imageElement.classList.contains('pyramid-scene') || this.container.classList.contains('web-app')) {
 				this.imageElement.style.width = `${width * fit}px`;
 				this.imageElement.style.height = `${height * fit}px`;
 				this.imageElement.style.margin = 'auto';
@@ -163,7 +172,8 @@ export class ZoomController {
 			}
 
 			// Compute the image-space point under the viewport center before scaling
-			const { width: naturalWidth, height: naturalHeight } = this._getNaturalSize(this.imageElement);
+			const { width: naturalWidth, height: storedHeight } = this._getNaturalSize(this.imageElement);
+			const naturalHeight = storedHeight * this.pixelAspect;
 			const prevScale = (wasInFitMode)
 				? (this.imageElement.clientWidth / naturalWidth)
 				: (oldScale as number);
@@ -624,7 +634,7 @@ export class ZoomController {
 		if (!(width > 0 && height > 0)) { return constants.MIN_SCALE; }
 		const fit = Math.min(
 			this.container.clientWidth / width,
-			this.container.clientHeight / height,
+			this.container.clientHeight / (height * this.pixelAspect),
 		);
 		if (!(fit > 0)) { return constants.MIN_SCALE; }
 		return Math.min(constants.MIN_SCALE, fit / 2);

@@ -317,14 +317,17 @@ export function calibrationFromVolume(metadata: any, format: string): Calibratio
 	if (!metadata || !['m', 'mm', 'µm', 'nm'].includes(metadata.spatialUnit)) { return null; }
 	const spacing = metadata.spacing;
 	if (!Array.isArray(spacing) || spacing.length < 2) { return null; }
-	let x = Number(spacing[0]), y = Number(spacing[1]);
-	let z = Number(spacing[2]);
+	// The voxel axes shown as x and y; a coronal or sagittal view names them.
+	const [i, j]: number[] = metadata.displayAxes ?? [0, 1];
+	const k = 3 - i - j;
+	let x = Number(spacing[i]), y = Number(spacing[j]);
+	let z = Number(spacing[k]);
 	const a = metadata.voxelToWorld;
 	if (Array.isArray(a) && a.length === 12) {
-		const vx = [Number(a[0]), Number(a[4]), Number(a[8])];
-		const vy = [Number(a[1]), Number(a[5]), Number(a[9])];
+		const column = (axis: number): number[] => [Number(a[axis]), Number(a[4 + axis]), Number(a[8 + axis])];
+		const [vx, vy] = [column(i), column(j)];
 		x = Math.hypot(...vx); y = Math.hypot(...vy);
-		z = Math.hypot(Number(a[2]), Number(a[6]), Number(a[10]));
+		z = Math.hypot(...column(k));
 		const dot = vx[0] * vy[0] + vx[1] * vy[1] + vx[2] * vy[2];
 		if (!Number.isFinite(dot) || Math.abs(dot) > 1e-5 * x * y) { return null; }
 	}
