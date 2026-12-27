@@ -1,6 +1,6 @@
 import type { RememberedLayout } from './raw-layout';
 import type { DatasetManifest, DicomFrameLayout, ViewerDatasetPlane } from './dataset';
-import type { ColorSwitches, ImageSettings } from './viewer-settings';
+import type { ViewSwitches, ImageSettings } from './viewer-settings';
 
 export type ZoomState = { scale: number | string; x?: number; y?: number; offsetX?: number; offsetY?: number };
 export type CopiedPosition = { relativeX: number; relativeY: number; sourceWidth: number; sourceHeight: number; scale: number | string };
@@ -125,7 +125,7 @@ export type ViewerToHostMessage = MessageMap<{
   measureVisibilityChanged: { isVisible: boolean }; histogramVisibilityChanged: { isVisible: boolean };
   histogramPositionChanged: { position: { left: number; top: number } }; histogramScaleModeChanged: { mode: 'linear' | 'sqrt' };
   /** Only the switch that was used: other tabs may have set the other one. */
-  colorSwitchesChanged: { switches: Partial<ColorSwitches> };
+  viewSwitchesChanged: { switches: Partial<ViewSwitches> };
   metadataVisibilityChanged: { isVisible: boolean }; channelsVisibilityChanged: { isVisible: boolean };
   resolveCell: { requestId: number; text: string }; browseCell: { requestId: number };
   configuredCells: { resource: string };

@@ -5,6 +5,8 @@ import { automation, captureViewerMessages, collectProblems } from './viewer-aut
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { encodePng, withChunks } = require('../lib/png-fixture.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { encodeExr } = require('../lib/exr-fixture.js');
 
 /**
  * "Interpret as Light" (PQ and HLG pictures) and "Convert Colors to sRGB" (EXR
@@ -108,8 +110,8 @@ test('the light of a pixel is read out in nits, and the switch stays on for the 
     await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
     await page.mouse.move(box.x + box.width * 52.5 / 64, box.y + box.height * 0.5);
   };
-  await hover();
-  await expect(page.locator('body')).toContainText('1000 nits');
+  // The picture may still be replaced by the one drawn from its light.
+  await expect.poll(async () => { await hover(); return page.locator('body').innerText(); }).toContain('1000 nits');
   await open(page, 'hlg.png', png(18));
   await expect.poll(async () => { await hover(); return page.locator('body').innerText(); }).toMatch(/20[234] nits/);
   await openMenu(page);
@@ -148,27 +150,6 @@ test('a PQ AVIF shows its light and its 10-bit values together', async ({ page }
   expect(await drawn(page, patches, 4)).toEqual(before);
 });
 
-/** An uncompressed float RGB EXR, one scanline a block, with ACES2065-1 primaries. */
-function acesExr(width: number, height: number, rgb: (x: number, y: number) => number[]): Buffer {
-  const i32 = (...values: number[]) => { const out = Buffer.alloc(values.length * 4); values.forEach((v, i) => out.writeInt32LE(v, i * 4)); return out; };
-  const f32 = (...values: number[]) => { const out = Buffer.alloc(values.length * 4); values.forEach((v, i) => out.writeFloatLE(v, i * 4)); return out; };
-  const attribute = (name: string, type: string, value: Buffer) => Buffer.concat([Buffer.from(`${name}\0${type}\0`), i32(value.length), value]);
-  const channels = Buffer.concat([...['B', 'G', 'R'].map(name => Buffer.concat([Buffer.from(`${name}\0`), i32(2, 0, 1, 1)])), Buffer.from([0])]);
-  const window = i32(0, 0, width - 1, height - 1);
-  const header = Buffer.concat([
-    i32(20000630, 2), attribute('channels', 'chlist', channels), attribute('compression', 'compression', Buffer.from([0])),
-    attribute('chromaticities', 'chromaticities', f32(0.7347, 0.2653, 0, 1, 0.0001, -0.077, 0.32168, 0.33767)),
-    attribute('dataWindow', 'box2i', window), attribute('displayWindow', 'box2i', window),
-    attribute('lineOrder', 'lineOrder', Buffer.from([0])), attribute('pixelAspectRatio', 'float', f32(1)),
-    attribute('screenWindowCenter', 'v2f', f32(0, 0)), attribute('screenWindowWidth', 'float', f32(1)), Buffer.from([0]),
-  ]);
-  const blocks = Array.from({ length: height }, (_, y) => Buffer.concat([i32(y, width * 12),
-    ...[2, 1, 0].map(c => f32(...Array.from({ length: width }, (_, x) => rgb(x, y)[c])))]));
-  const table = Buffer.alloc(height * 8);
-  blocks.forEach((block, y) => table.writeBigUInt64LE(BigInt(header.length + table.length + y * block.length), y * 8));
-  return Buffer.concat([header, table, ...blocks]);
-}
-
 test('an ACES EXR can be shown in sRGB colours', async ({ page }) => {
   // Linear sRGB patches, and the same through the published sRGB to ACES2065-1 matrix.
   const srgb = [[1, 1, 1], [0.5, 0.1, 0.1], [0.1, 0.5, 0.1], [0.1, 0.1, 0.5]];
@@ -177,7 +158,8 @@ test('an ACES EXR can be shown in sRGB colours', async ({ page }) => {
   const problems = collectProblems(page);
   await captureViewerMessages(page);
   await page.goto('/');
-  const file = acesExr(32, 8, x => aces[x >> 3]);
+  const file = encodeExr({ width: 32, height: 8, channels: ['R', 'G', 'B'], sample: (x: number, _y: number, c: number) => aces[x >> 3][c],
+    chromaticities: [0.7347, 0.2653, 0, 1, 0.0001, -0.077, 0.32168, 0.33767] });
   await open(page, 'aces.exr', file);
   const xs = [4, 12, 20, 28];
   const before = await drawn(page, xs, 4), stored = await pixel(page, 12, 4);

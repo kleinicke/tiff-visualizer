@@ -14,7 +14,8 @@ import { findJpegExifBlob, parsePngChunks, TagEntry } from './tiff-tag-utils.js'
 import { DeferredRenderOptions } from './types.js';
 import { decodeCodedJpegWithWasm, decodeJpegSamplesWithWasm, decodePng16Into, decodePng8Into, decodePngSamples } from './wasm-decoders.js';
 import { exifOrientation, orientSamples } from './exif-orientation.js';
-import { hdrEncoding, hdrLight, lightView, nitsReader, type ColorSwitch, type HdrEncoding, type LightPixels } from './light-view.js';
+import { hdrEncoding, hdrLight, nitsReader, type HdrEncoding, type LightPixels } from './light-view.js';
+import { shownWith, type ViewSwitch } from './view-switches.js';
 import { PaletteIndex } from './palette-index.js';
 import { decodeStraightAlpha } from './straight-alpha-decode.js';
 import { JPEG_HEAD_BYTES, jpegProcess, readResourceHead, type JpegProcess } from './jpeg-process.js';
@@ -142,6 +143,14 @@ function lightPixels({ light, width, height, hasAlpha }: RawImageData): Omit<Raw
         isRgbaFormat: false, hasAlpha } : null;
 }
 
+/** The picture as the browser decodes it, or null when it cannot. */
+async function browserImage(src: string): Promise<HTMLImageElement | null> {
+    const image = new Image();
+    image.src = src;
+    try { await image.decode(); } catch { return null; }
+    return image;
+}
+
 /** The browser's conversion of `raw` to sRGB as pixels, read once; null when it shows the samples as stored. */
 function convertedPixels({ converted, width, height, channels }: RawImageData): RawImageData | null {
     if (!converted) return null;
@@ -170,7 +179,7 @@ export class PngProcessor {
       const tags = this._lastAllTags;
       const { light } = raw;
       // The switch may have been used since.
-      return { width, height, bytes: retainedBytes(raw, tags), stillCurrent: () => !raw.hdr || (raw.light === light && !!light === lightView.interpretHdr), restore: () => {
+      return { width, height, bytes: retainedBytes(raw, tags), stillCurrent: () => !raw.hdr || (raw.light === light && !!light === shownWith.interpretHdr), restore: () => {
               this._lastRaw = raw;
               this._palette = null;
               this._lastAllTags = tags;
@@ -414,7 +423,7 @@ export class PngProcessor {
             const hdr = cicp && hdrEncoding(cicp[0], cicp[1], cicp[3] === 1);
             if (hdr) {
                 this._lastRaw.hdr = hdr;
-                if (lightView.interpretHdr) { await readLight(this._lastRaw); }
+                if (shownWith.interpretHdr) { await readLight(this._lastRaw); }
                 loadSignal?.throwIfAborted();
             }
 
@@ -428,6 +437,14 @@ export class PngProcessor {
             // settings render. This avoids a visually pointless img→canvas swap.
             const bootstrapImage = bootstrapImageFor(src);
             if (bootstrapImage && !png.incomplete && colorManaged && !animated) { this._lastRaw.converted = { image: bootstrapImage }; }
+            // Without a bootstrap (the website, the next file of a collection)
+            // an HDR picture still opens in the browser's colours: its codes
+            // drawn as they are look flat and grey.
+            else if (hdr && !png.incomplete && !animated) {
+                const image = await browserImage(src);
+                loadSignal?.throwIfAborted();
+                if (image?.naturalWidth === width && image.naturalHeight === height) { this._lastRaw.converted = { image }; }
+            }
             if (bootstrapImage && !png.incomplete && !this._lastRaw.light && this.canDisplayNativeForSettings(this.settingsManager.settings)) {
                 this._postFormatInfo(width, height, channels, pngBitDepth, 'PNG');
                 this._pendingRenderData = false;
@@ -805,8 +822,9 @@ export class PngProcessor {
             !rgbAs24BitMode &&
             !(channels === 1 && hasColormap) &&
             bitDepth === 8) {
-            // Can use original ImageData directly - no processing needed
-            this._lastRenderReusedOriginalImageData = true;
+            // Can use original ImageData directly - no processing needed.
+            // The load has drawn its own samples on the canvas already, not the browser's conversion.
+            this._lastRenderReusedOriginalImageData = raw === stored;
             return originalImageData;
         }
 
@@ -1021,15 +1039,15 @@ export class PngProcessor {
     }
 
     /** "Interpret as Light" for a PQ or HLG picture. */
-    get colorSwitch(): ColorSwitch | null {
+    get viewSwitches(): ViewSwitch[] {
         const raw = this._lastRaw?.painted ?? this._lastRaw;
-        if (!raw?.hdr) return null;
-        return { name: 'interpretHdr', label: 'Interpret as Light (HDR)', on: !!raw.light, set: async on => {
-            lightView.interpretHdr = on;
+        if (!raw?.hdr) return [];
+        return [{ name: 'interpretHdr', label: 'Interpret as Light (HDR)', on: !!raw.light, set: async on => {
+            shownWith.interpretHdr = on;
             if (on) await readLight(raw);
             else raw.light = undefined;
             return true;
-        } };
+        } }];
     }
 
     /** Whether the open image has a palette whose indices can be shown. */

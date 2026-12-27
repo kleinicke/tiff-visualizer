@@ -1795,7 +1795,7 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
     case 'histogramScaleModeChanged':
     case 'measureVisibilityChanged':
     case 'metadataVisibilityChanged':
-    case 'colorSwitchesChanged': // The page keeps them for its next files.
+    case 'viewSwitchesChanged': // The page keeps them for its next files.
     case 'channelsVisibilityChanged':
     // Picked and dropped folders are read in the page (zarr-folder.ts).
     case 'readZarrDocuments':

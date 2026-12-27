@@ -6,7 +6,7 @@ import { extraMetadataFields, shownIncomplete } from './modules/incomplete-image
 import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
-import { lightView, type ColorSwitch } from './modules/light-view.js';
+import { shownWith, type ViewSwitch } from './modules/view-switches.js';
 import { HeldRange } from './modules/held-range.js';
 import { takeViewerInbox } from '../shared/viewer-inbox';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage, type FormatInfo } from '../shared/viewer-protocol';
@@ -166,7 +166,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const originalVscode = nativeBootstrap?.vscode || (window as any).__tiffVisualizerVsCodeApi || acquireVsCodeApi() as { postMessage: (message: any) => any, setState: (state: any) => void, getState: () => any };
 	setPushedSourceChannel(originalVscode);
 	const settingsManager = new SettingsManager();
-	Object.assign(lightView, settingsManager.settings.colorSwitches);
+	Object.assign(shownWith, settingsManager.settings.viewSwitches);
 	let rangedNpyUri = settingsManager.settings.rangedNpy ? settingsManager.settings.src : undefined;
 	/** Byte size of the file being loaded, when the host told us; lets the error view name an empty file. */
 	let loadingSourceBytes: number | undefined = settingsManager.settings.sourceSize;
@@ -3077,6 +3077,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 	}
 
+	/** Height of a displayed pixel relative to its width. */
+	function shownPixelAspect(): number {
+		return isVolumeFormat(currentLoadFormat) ? Number(npyProcessor.metadata?.pixelAspect) || 1 : activeProcessor()?.pixelAspect ?? 1;
+	}
+
 	/**
 	 * Finalize image setup after loading
 	 */
@@ -3091,7 +3096,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 		// Update all controllers with references
 		zoomController.setImageElement(nextImageElement);
-		zoomController.pixelAspect = isVolumeFormat(currentLoadFormat) ? Number(npyProcessor.metadata?.pixelAspect) || 1 : 1;
+		zoomController.pixelAspect = shownPixelAspect();
 		zoomController.setCanvas(canvas);
 		zoomController.setImageLoaded();
 		mouseHandler.setImageElement(nextImageElement);
@@ -6045,9 +6050,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				displayItems.push(createMenuItem(shown ? '✓ Use Palette Index as Value' : 'Use Palette Index as Value', () => { void showPaletteIndex(!shown); }));
 			}
 
-			const colorSwitch = activeProcessor()?.colorSwitch;
-			if (colorSwitch) {
-				displayItems.push(createMenuItem(`${colorSwitch.on ? '✓ ' : ''}${colorSwitch.label}`, () => { void useColorSwitch(colorSwitch); }));
+			for (const viewSwitch of activeProcessor()?.viewSwitches ?? []) {
+				displayItems.push(createMenuItem(`${viewSwitch.on ? '✓ ' : ''}${viewSwitch.label}`, () => { void useViewSwitch(viewSwitch); }));
 			}
 
 			// "Apply Colormap" (pseudocolor): map a single-channel scalar to colors.
@@ -6778,19 +6782,28 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (await pngProcessor.showPaletteIndex(show)) { await showChangedSamples(); }
 	}
 
-	/** Draw the open picture through one of the switches of light-view.ts, or as stored again. */
-	async function useColorSwitch({ name, label, on, set }: ColorSwitch): Promise<void> {
+	/** Draw the open picture through one of the switches of view-switches.ts, or without it. */
+	async function useViewSwitch({ name, label, on, reloads, set }: ViewSwitch): Promise<void> {
 		const generation = navigation.generation;
 		let done = false;
 		try { done = await set(!on); }
-		catch (error) { console.warn(`[ColorSwitch] ${label} failed:`, error); }
-		if (done) { vscode.postMessage({ type: 'colorSwitchesChanged', switches: { [name]: !on } }); }
+		catch (error) { console.warn(`[ViewSwitch] ${label} failed:`, error); }
+		if (done) { vscode.postMessage({ type: 'viewSwitchesChanged', switches: { [name]: !on } }); }
 		if (generation !== navigation.generation) { return; }
 		if (!done) {
 			vscode.postMessage({ type: 'showMessage', level: 'warning', message: `"${label}" cannot be used for this file.` });
 			return;
 		}
+		const { src, resourceUri } = settingsManager.settings;
+		if (reloads && src && resourceUri) {
+			switchToNewImage(src, resourceUri, { planeOptions: { indices: { ...planeSelection.indices } }, planeChange: true });
+			return;
+		}
 		await showChangedSamples();
+		if (zoomController.pixelAspect !== shownPixelAspect()) {
+			zoomController.pixelAspect = shownPixelAspect();
+			zoomController.updateScale(zoomController.scale);
+		}
 		mouseHandler.refreshAtPointer();
 	}
 

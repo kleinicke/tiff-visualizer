@@ -47,7 +47,7 @@ export class MessageRouter {
 		this.handlers.set('restorePeerImage', new RestorePeerImageMessageHandler());
 		this.handlers.set('histogramVisibilityChanged', new HistogramVisibilityChangedMessageHandler());
 		this.handlers.set('metadataVisibilityChanged', new MetadataVisibilityChangedMessageHandler());
-		this.handlers.set('colorSwitchesChanged', new ColorSwitchesChangedMessageHandler());
+		this.handlers.set('viewSwitchesChanged', new ViewSwitchesChangedMessageHandler());
 		this.handlers.set('histogramPositionChanged', new HistogramPositionChangedMessageHandler());
 		this.handlers.set('histogramScaleModeChanged', new HistogramScaleModeChangedMessageHandler());
 		this.handlers.set('executeCommand', new ExecuteCommandMessageHandler());
@@ -360,9 +360,9 @@ class MetadataVisibilityChangedMessageHandler implements MessageHandler {
 	}
 }
 
-class ColorSwitchesChangedMessageHandler implements MessageHandler {
+class ViewSwitchesChangedMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
-		preview.getManager().appStateManager.setColorSwitches(message.switches ?? {});
+		preview.getManager().appStateManager.setViewSwitches(message.switches ?? {});
 	}
 }
 

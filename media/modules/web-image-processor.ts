@@ -8,7 +8,8 @@ import { decodeBmp24 } from './bmp-fast.js';
 import { decodeBmpLocal, decodeIconLocal } from './main-thread-decode.js';
 import { extensionOf } from './format-registry.js';
 import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
-import { hdrLight, lightView, nitsReader, type ColorSwitch, type HdrEncoding, type LightPixels } from './light-view.js';
+import { hdrLight, nitsReader, type HdrEncoding, type LightPixels } from './light-view.js';
+import { shownWith, type ViewSwitch } from './view-switches.js';
 import { findWebpExifBlob, latin1Decode } from './tiff-tag-utils.js';
 import { exifOrientation } from './exif-orientation.js';
 import type { Stats } from './types.js';
@@ -187,7 +188,7 @@ export class WebImageProcessor {
 
                     if (hdr) {
                         this._hdr = { src, formatName, converted: this._lastRaw };
-                        if (lightView.interpretHdr) await this._readLight();
+                        if (shownWith.interpretHdr) await this._readLight();
                     }
                     if (this._keepsNative(bootstrapImage)) {
                         resolve(this._finishNative(image, canvas, hasAlpha, formatName, formatType));
@@ -250,19 +251,19 @@ export class WebImageProcessor {
     }
 
     /** "Interpret as Light" for a PQ or HLG AVIF; it also brings the stored values into the readout. */
-    get colorSwitch(): ColorSwitch | null {
+    get viewSwitches(): ViewSwitch[] {
         const hdr = this._hdr;
-        if (!hdr) return null;
-        return { name: 'interpretHdr', label: 'Interpret as Light (HDR)', on: !!this._lastRaw?.light, set: async on => {
+        if (!hdr) return [];
+        return [{ name: 'interpretHdr', label: 'Interpret as Light (HDR)', on: !!this._lastRaw?.light, set: async on => {
             if (on && !await this._readLight()) return false;
             if (hdr !== this._hdr) return false;
-            lightView.interpretHdr = on;
+            shownWith.interpretHdr = on;
             if (!on) this._lastRaw = hdr.converted;
             this._cachedStats = undefined;
             const { width, height, bitDepth, hasAlpha } = this._lastRaw!;
             this._postFormatInfo(width, height, hasAlpha ? 4 : 3, bitDepth, on ? 'AVIF' : hdr.formatName, 'avif');
             return true;
-        } };
+        } }];
     }
 
     /** An AVIF's 10 or 12-bit samples, or null to read the 8-bit canvas. */
