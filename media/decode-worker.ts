@@ -46,6 +46,7 @@ import { externalCodecName } from './modules/external-codec.js';
 import { isTensorFormat } from './modules/format-registry.js';
 import { requireSampleCount } from './modules/sample-count.js';
 import { DecoderUnavailableError, decodeFailure, failureMessage } from './modules/decode-failure.js';
+import { FAILED_DECODE_RETIRE_BYTES } from './modules/wasm-recovery.js';
 
 // This file runs as a Web Worker entry point. The "dom" lib (see
 // media/tsconfig.json) types `self` as `Window & typeof globalThis`, which
@@ -57,8 +58,6 @@ declare const self: any;
 let tiffWasmReady = false;
 /** Linear memories of the instantiated WASM modules, for growth accounting. */
 const wasmMemories = new Set<WebAssembly.Memory>();
-/** A failed decode that grew WASM memory this much retires its worker. */
-const FAILED_DECODE_RETIRE_BYTES = 64 * 1024 * 1024;
 
 function wasmMemoryBytes(): number {
 	let total = 0;

@@ -10,9 +10,11 @@ declare module '*.min.js' {
 }
 
 declare module '*/wasm/tiff-wasm.js' {
+	/** The instance's exports; needs `module` only before it is initialized. */
+	export function initSync(module?: unknown): { memory: WebAssembly.Memory };
+	export function reset_instance(): void;
     const initTiffWasm: any;
     export default initTiffWasm;
-    export function initSync(input: { module: WebAssembly.Module | ArrayBuffer }): unknown;
     export function swap_sample_bytes(data: Uint8Array, width: number): void;
     export function scalar_range_f32(data: Float32Array): Float64Array;
     export function scalar_range_u16(data: Uint16Array): Float64Array;
@@ -152,6 +154,9 @@ declare module '*/wasm/tiff-wasm.js' {
 // inlines the glue, but its ~2.8 MB payload is only fetched when `init` is
 // called for standalone or TIFF/DICOM-embedded JPEG XL.
 declare module '*/wasm/jxl-wasm.js' {
+	/** The instance's exports; needs `module` only before it is initialized. */
+	export function initSync(module?: unknown): { memory: WebAssembly.Memory };
+	export function reset_instance(): void;
     const initJxlWasm: any;
     export default initJxlWasm;
     export const decode_jxl_plane: any;
@@ -172,6 +177,9 @@ declare module '*/wasm/jxl-wasm.js' {
 // `heavy-codecs` feature on. Its exports are a superset of the core module's;
 // only the ones the fallback dispatch uses are declared here.
 declare module '*/wasm/codec-wasm.js' {
+	/** The instance's exports; needs `module` only before it is initialized. */
+	export function initSync(module?: unknown): { memory: WebAssembly.Memory };
+	export function reset_instance(): void;
     const initCodecWasm: any;
     export default initCodecWasm;
     export const decode_tiff: any;

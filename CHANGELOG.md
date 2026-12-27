@@ -17,10 +17,12 @@
 - Plot the decay curve of lifetime images (`.sdt`): the pixel under the pointer beside the selected ROIs or the whole image. Open **Decay Curve…** from the right-click menu.
 - See all scenes of a CZI slide at their places on it, with **Show All Scenes Together** in the right-click menu.
 - Show the photos of the slide label and the whole slide that slide scanners store in CZI files, with **Slide Label and Overview…** in the right-click menu.
+- Find the right image in a LIF with many series, or an ND2 with many stage positions: **Overview of All Series…** in the right-click menu shows a small picture of each, and a click opens it.
 - Show a stack in one picture: **Maximum Projection** in the right-click menu of CZI, ND2, LIF and FITS files, volumes (NIfTI, NRRD, MetaImage, MRC), NumPy stacks and multi-page TIFFs, with mean, sum and minimum beside it. It works along Z, time or another axis, and for every channel of a composite.
 - Step through Z and time in a channel composite without a grey flash of one channel in between, in OME-TIFF files too.
 - Show the objective, exposure, wavelengths and acquisition date of CZI files in the Metadata panel, and open CZI files with complex samples as their magnitude.
 - Step through the time bins of compressed SDT files without decompressing them again each time.
+- Recover after a damaged file: a crashed decoder is replaced, and the memory a broken header made it reserve is given back instead of being kept until the tab closes.
 - Open NRRD (`.nrrd`), MetaImage (`.mha`) and MRC (`.mrc`, `.mrcs`, `.ccp4`) volumes, compressed ones too, with sliders for slices, time points and vector components. The voxel size reaches the scale bar and Measure, and the Metadata panel lists orientation and header fields.
 - Look at NIfTI, NRRD, MetaImage and MRC volumes in coronal and sagittal slices with the new **View** control. Slices far apart are drawn with their real proportions.
 - Play slices, frames and time points as a film with the play button beside their slider, in every format that has one. DICOM films start at their recorded speed.
