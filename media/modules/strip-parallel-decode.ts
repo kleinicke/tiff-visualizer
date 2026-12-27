@@ -1,6 +1,7 @@
 "use strict";
 
 import { releaseBuffer } from './release-buffer.js';
+import type { TiffExactSamples } from './tiff-format-utils.js';
 import { sharedTiffModule } from './shared-tiff-module.js';
 /**
  * Parallel TIFF decoding across a pool of workers, one range of units each.
@@ -152,6 +153,8 @@ export interface StripParallelResult {
 	geoJson: string | undefined;
 	pageDirectoryJson: string | undefined;
 	data: Float32Array | Uint16Array | Uint8Array;
+	/** int32/uint32/float64 samples in `data`'s layout, when f32 rounds one of them. */
+	exactData?: TiffExactSamples;
 	/** Per-channel planes in `data`'s carrier, when the image has more than one channel. */
 	planes?: Array<Float32Array | Uint16Array | Uint8Array>;
 	min: number;
@@ -1666,19 +1669,41 @@ async function decodeStripPlan(
 	let max = -Infinity;
 	let copyMs = 0;
 	let slowestWorkerMs = 0;
+	/** Copies one range's samples (or the stored samples) to its place. */
+	const place = (target: ArrayLike<number> & { set(values: ArrayLike<number>, offset: number): void },
+		samples: Float32Array | Uint16Array | Uint8Array | TiffExactSamples, part: any) => {
+		if (part.transposed) {
+			const bandWidth = Number(part.bandWidth);
+			const destinationStart = Number(part.destinationStart);
+			for (let row = 0; row < outputHeight; row++) {
+				const sourceStart = row * bandWidth * channels;
+				const destination = (row * outputWidth + destinationStart) * channels;
+				target.set(samples.subarray(sourceStart, sourceStart + bandWidth * channels), destination);
+			}
+		} else {
+			target.set(samples, Number(part.destinationStart) * width * channels);
+		}
+	};
+	// int32/uint32/float64 ranges whose samples f32 rounds send them as
+	// `exact`. The first one allocates the stored-sample image; ranges without
+	// are exact in the carrier and are copied over from it once all arrived.
+	let exactData: TiffExactSamples | undefined;
+	const carrierExactParts: any[] = [];
 	try {
 		await Promise.all(jobs.map(async (job, index) => {
 			const part = await job;
 			const copyStart = performance.now();
 			slowestWorkerMs = Math.max(slowestWorkerMs, Number(part.ms) || 0);
+			if (part.exact) {
+				exactData ??= new (part.exact.constructor as new (length: number) => TiffExactSamples)(total);
+				place(exactData, part.exact, part);
+				releaseBuffer(part.exact);
+			} else {
+				carrierExactParts.push({ transposed: part.transposed, bandWidth: part.bandWidth,
+					destinationStart: part.destinationStart, length: part.samples.length });
+			}
 			if (part.transposed) {
-				const bandWidth = Number(part.bandWidth);
-				const destinationStart = Number(part.destinationStart);
-				for (let row = 0; row < outputHeight; row++) {
-					const sourceStart = row * bandWidth * channels;
-					const destination = (row * outputWidth + destinationStart) * channels;
-					data.set(part.samples.subarray(sourceStart, sourceStart + bandWidth * channels), destination);
-				}
+				place(data, part.samples, part);
 			} else {
 				const bandStart = Number(part.destinationStart) * width * channels;
 				copiedBands.push([bandStart, bandStart + part.samples.length]);
@@ -1702,6 +1727,21 @@ async function decodeStripPlan(
 		return null;
 	} finally {
 		assembled = true;
+	}
+	if (exactData) {
+		const exactStart = performance.now();
+		const copy = (start: number, length: number) => exactData!.set(data.subarray(start, start + length), start);
+		for (const part of carrierExactParts) {
+			if (part.transposed) {
+				const bandValues = Number(part.bandWidth) * channels;
+				for (let row = 0; row < outputHeight; row++) {
+					copy((row * outputWidth + Number(part.destinationStart)) * channels, bandValues);
+				}
+			} else {
+				copy(Number(part.destinationStart) * width * channels, part.length);
+			}
+		}
+		timings.push({ name: 'strip-exact', durationMs: performance.now() - exactStart });
 	}
 	if (prefaultMs > 0) { timings.push({ name: 'strip-prefault-streamed', durationMs: prefaultMs }); }
 	timings.push({ name: 'strip-workers', durationMs: performance.now() - dispatchStart });
@@ -1739,6 +1779,7 @@ async function decodeStripPlan(
 		geoJson: meta?.geo_json || undefined,
 		pageDirectoryJson: meta?.page_directory_json || undefined,
 		data,
+		...(exactData ? { exactData } : {}),
 		planes,
 		min, max,
 		workers: ranges.length,

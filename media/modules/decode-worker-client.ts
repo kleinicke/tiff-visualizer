@@ -338,6 +338,47 @@ export class DecodeWorkerClient {
 		});
 	}
 
+	/**
+	 * `decode` with the input sent after the request, in order: the worker
+	 * assembles `byteLength` bytes from the chunks `send` transfers, may start
+	 * on them as they arrive, and decodes once `end` is called (`end(error)`
+	 * fails the decode instead). Null when the worker can't decode `format`.
+	 */
+	decodeStreamed(format: string, byteLength: number, options: Record<string, any> = {}): {
+		send(chunk: Uint8Array): void;
+		end(error?: string): void;
+		response: Promise<any>;
+	} | null {
+		if (!this.canDecode(format)) { return null; }
+		const worker = this._worker as Worker;
+		const id = this._nextId++;
+		this._cancelIdleRetire();
+		// The timeout runs from the end of the input, as for `decode`.
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const response = new Promise<any>(resolve => {
+			this._pending.set(id, (reply) => {
+				clearTimeout(timer);
+				resolve(reply);
+			});
+		});
+		worker.postMessage({ id, format, streamedBytes: byteLength, options });
+		return {
+			send: chunk => {
+				const own = chunk.byteOffset === 0 && chunk.byteLength === chunk.buffer.byteLength ? chunk : chunk.slice();
+				worker.postMessage({ type: 'stream-chunk', id, bytes: own }, [own.buffer]);
+			},
+			end: error => {
+				worker.postMessage({ type: 'stream-end', id, error });
+				if (!this._pending.has(id)) { return; }
+				timer = setTimeout(() => {
+					console.warn('[DecodeWorker] Decode timed out, terminating worker');
+					this._teardown();
+				}, DECODE_TIMEOUT_MS);
+			},
+			response,
+		};
+	}
+
 	_onMessage(msg: any) {
 		if (msg && msg.type === 'ready') {
 			this._readyResolve?.(msg.caps);

@@ -146,6 +146,15 @@ def main() -> None:
     ds["PixelData"].is_undefined_length = True
     save(ds, "synthetic-ct-jpeglossless-predictor6.dcm")
 
+    # High-Throughput JPEG 2000 Lossless (1.2.840.10008.1.2.4.201): a JPEG
+    # 2000 codestream with HT code blocks, from OpenJPH through imagecodecs.
+    ds = base_dataset(UID("1.2.840.10008.1.2.4.201"))
+    ds.PixelData = encapsulate(
+        [imagecodecs.htj2k_encode(image, level=0, bitspersample=BITS_STORED)]
+    )
+    ds["PixelData"].is_undefined_length = True
+    save(ds, "synthetic-ct-htj2k.dcm")
+
     # JPEG Baseline (1.2.840.10008.1.2.4.50), the one LOSSY syntax here.
     #
     # Its reference cannot be the source array — the encoder discards

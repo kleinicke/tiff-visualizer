@@ -269,6 +269,7 @@ async function run() {
 		await vscode.commands.executeCommand('tiffVisualizer.browseAndAddToCollection', uris[0], uris);
 		const line = await nextPerfLine(logRoot, before);
 		const cdp = await Cdp.connect((await webviewTarget(known)).webSocketDebuggerUrl);
+		if (consoleFilter) await cdp.send('Runtime.enable');
 		await sleep(500);
 		const row = { id: '(collection)', open: line, steps: [] };
 		for (let i = 0; i < rounds * unique.length; i++) {

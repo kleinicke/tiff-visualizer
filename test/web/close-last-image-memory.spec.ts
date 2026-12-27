@@ -1,4 +1,5 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
+import { automation, captureViewerMessages } from './viewer-automation';
 
 const WIDTH = 2048, HEIGHT = 2048;
 
@@ -27,22 +28,32 @@ function floatTiff(): Buffer {
   return bytes;
 }
 
-// The viewer released an image's samples only when the next one opened, so
-// closing the last tab kept the whole decoded image alive.
-test('closing the last image releases its decoded samples', async ({ page, browserName }) => {
-  test.skip(browserName !== 'chromium', 'reads V8 heap usage through CDP');
-  await page.goto('/');
-  await page.locator('#web-file-input').setInputFiles({ name: 'float.tif', mimeType: 'image/tiff', buffer: floatTiff() });
-  await expect(page.locator('body')).toHaveClass(/ready/);
+async function backingMiB(page: Page) {
   const cdp = await page.context().newCDPSession(page);
-  const backingMiB = async () => {
+  return async () => {
     await cdp.send('HeapProfiler.collectGarbage');
     const usage = await cdp.send('Runtime.getHeapUsage') as { backingStorageSize?: number };
     return (usage.backingStorageSize ?? 0) / 1048576;
   };
-  // Sanity check that the measure sees the decoded image while it is open.
-  expect(await backingMiB()).toBeGreaterThan(16);
-  await page.locator('.web-image-tab-close').first().click();
-  await expect(page.locator('.web-image-tab-close')).toHaveCount(0);
-  await expect.poll(backingMiB).toBeLessThan(8);
-});
+}
+
+// The viewer released an image's samples only when the next one opened, so
+// closing the last tab kept the whole decoded image alive. A pixel readout
+// also builds the measurement view of the samples, which outlived the close
+// the same way.
+for (const readout of [false, true]) {
+  test(`closing the last image releases its decoded samples${readout ? ' after a pixel readout' : ''}`, async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'reads V8 heap usage through CDP');
+    await captureViewerMessages(page);
+    await page.goto('/');
+    await page.locator('#web-file-input').setInputFiles({ name: 'float.tif', mimeType: 'image/tiff', buffer: floatTiff() });
+    await expect(page.locator('body')).toHaveClass(/ready/);
+    if (readout) expect((await automation(page, 'pixel', { x: 1, y: 0 })).values).toHaveLength(1);
+    const measure = await backingMiB(page);
+    // Sanity check that the measure sees the decoded image while it is open.
+    expect(await measure()).toBeGreaterThan(16);
+    await page.locator('.web-image-tab-close').first().click();
+    await expect(page.locator('.web-image-tab-close')).toHaveCount(0);
+    await expect.poll(measure).toBeLessThan(8);
+  });
+}

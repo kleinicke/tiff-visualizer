@@ -159,7 +159,126 @@ async function main() {
 	identical('an empty row', format, empty);
 	assert.equal(rowFailures, 1, 'the empty row must fail in Rust once, leaving the document to ag-psd');
 
-	console.log(`PSD layer rows: identical to ag-psd for ${decodedInRust.join(', ')}; an empty row falls back to ag-psd`);
+	// The Layers view reads a PSD/PSB only up to the end of its layer and
+	// mask section (psd-layer-section.ts). Decoded from those bytes, every
+	// document must equal its whole-file decode; one that would need more
+	// must say so rather than decode differently.
+	const { psdLayerSectionEnd, PSD_SECTION_MARGIN } = await import('../out/media/modules/psd-layer-section.js');
+	const { PSD_LAYER_SECTION_INCOMPLETE } = await import('../out/media/modules/layered-preview-decoders.js');
+	const sectionEnd = bytes => psdLayerSectionEnd(async (offset, length) => bytes.subarray(offset, offset + length), bytes.length);
+	const sectionOnly = (format, bytes, filled) => decodeLayeredPreview(format, bytes.slice(0, filled).buffer, { layersOnly: true, layerSectionOnly: true });
+	const sectionChecked = [];
+	// Documents where ag-psd overruns a section even in the whole file.
+	const sectionDeferred = [];
+	for (const [name, format, bytes] of [...generatedDocuments(), ...fileDocuments()]) {
+		const end = await sectionEnd(bytes);
+		let expected;
+		try { expected = decodeLayeredPreview(format, bytes.slice().buffer, { layersOnly: true }); }
+		catch {
+			if (end !== null) { assert.throws(() => sectionOnly(format, bytes, end), { message: PSD_LAYER_SECTION_INCOMPLETE }, `${name}: section read must defer to the whole file`); }
+			continue;
+		}
+		if (end === null) { continue; }
+		assert.ok(end < bytes.length, `${name}: the section ends before the composite`);
+		delete expected.decodeTimings;
+		// With the margin the viewer reads, and cut exactly at the section's end.
+		let deferred = false;
+		for (const filled of [Math.min(bytes.length, end + PSD_SECTION_MARGIN), end]) {
+			let decoded;
+			try { decoded = sectionOnly(format, bytes, filled); }
+			catch (error) {
+				// Allowed (the viewer then reads the whole file), never a different decode.
+				assert.equal(error.message, PSD_LAYER_SECTION_INCOMPLETE, `${name}: section read failed otherwise`);
+				deferred = true;
+				continue;
+			}
+			delete decoded.decodeTimings;
+			assert.deepEqual(comparable(decoded), comparable(expected), `${name}: section read (${filled} of ${bytes.length} bytes) differs`);
+		}
+		(deferred ? sectionDeferred : sectionChecked).push(name);
+	}
+	// Layers decoded while the section arrives (PsdLayerPrefetch) must be
+	// taken only where ag-psd plans the same rows, and change nothing.
+	const { PsdLayerPrefetch } = await import('../out/media/modules/layered-preview-decoders.js');
+	const prefetchedUsed = [];
+	for (const [name, format, bytes] of [...generatedDocuments(), ...fileDocuments()]) {
+		if (!sectionChecked.includes(name)) { continue; }
+		const end = await sectionEnd(bytes);
+		const section = bytes.slice(0, Math.min(bytes.length, end + PSD_SECTION_MARGIN));
+		const prefetch = new PsdLayerPrefetch(section, rust);
+		const step = Math.max(1, Math.floor(section.length / 37));
+		for (let received = 0; received < section.length; received += step) { prefetch.advance(received); }
+		prefetch.advance(section.length);
+		const ahead = prefetch.rows.size;
+		const decoded = decodeLayeredPreview(format, section.buffer, { layersOnly: true, layerSectionOnly: true, prefetchedRows: prefetch.rows });
+		delete decoded.decodeTimings;
+		const expected = decodeLayeredPreview(format, bytes.slice().buffer, { layersOnly: true });
+		delete expected.decodeTimings;
+		assert.deepEqual(comparable(decoded), comparable(expected), `${name}: prefetched layers differ`);
+		assert.equal(prefetch.rows.size, 0, `${name}: every prefetched layer must be taken`);
+		if (ahead) { prefetchedUsed.push(`${name} (${ahead})`); }
+	}
+	for (const name of ['ag-psd writer PSD', 'ag-psd writer PSB', 'eagle_af_5k.psd']) {
+		const present = [...generatedDocuments(), ...fileDocuments()].some(([doc]) => doc === name);
+		assert.ok(!present || prefetchedUsed.some(entry => entry.startsWith(`${name} (`)), `${name} must decode layers ahead`);
+	}
+	{
+		// A prefetched raster whose plan differs from ag-psd's is not taken.
+		const [, format, bytes] = generatedDocuments()[0];
+		const end = await sectionEnd(bytes);
+		const section = bytes.slice(0, end);
+		const prefetch = new PsdLayerPrefetch(section, rust);
+		prefetch.advance(section.length);
+		assert.ok(prefetch.rows.size > 0);
+		for (const entry of prefetch.rows.values()) { entry.plan = { ...entry.plan, width: entry.plan.width + 1 }; entry.data = new Uint8ClampedArray(entry.data.length); }
+		const decoded = decodeLayeredPreview(format, section.buffer, { layersOnly: true, layerSectionOnly: true, prefetchedRows: prefetch.rows });
+		delete decoded.decodeTimings;
+		const expected = decodeLayeredPreview(format, bytes.slice().buffer, { layersOnly: true });
+		delete expected.decodeTimings;
+		assert.deepEqual(comparable(decoded), comparable(expected), 'a different plan must decode again');
+	}
+	for (const name of ['ag-psd writer PSD', 'ag-psd writer PSB', 'pattern.psd', 'psd--eagle_af.psd', 'eagle_af_5k.psd']) {
+		const present = [...generatedDocuments(), ...fileDocuments()].some(([doc]) => doc === name);
+		assert.ok(!present || sectionChecked.includes(name), `${name} must decode from its layer section`);
+	}
+	{
+		// A channel whose stored length runs past the section, and a document
+		// without layers, need the whole file.
+		const [, docFormat, doc] = generatedDocuments()[0];
+		const end = await sectionEnd(doc);
+		const raw = readPsd(doc.slice().buffer, { useRawData: true, skipCompositeImageData: true, skipThumbnail: true });
+		const first = raw.children[0].rawData.channels[0].data;
+		// Find the first channel's id and 4-byte length in the layer records.
+		const long = doc.slice();
+		const records = new DataView(long.buffer);
+		let patched = false;
+		for (let at = 0; at + 6 <= end && !patched; at++) {
+			if (records.getInt16(at) === raw.children[0].rawData.channels[0].id && records.getUint32(at + 2) === first.byteLength + 2) {
+				records.setUint32(at + 2, records.getUint32(at + 2) + doc.length);
+				patched = true;
+			}
+		}
+		assert.ok(patched, 'found the first channel length');
+		assert.throws(() => sectionOnly(docFormat, long, end), { message: PSD_LAYER_SECTION_INCOMPLETE }, 'an overlong channel must need the whole file');
+		// ag-psd writes a placeholder layer; replace the section with empty
+		// layer and global mask info, so the composite is all there is.
+		const written = new Uint8Array(writePsdBuffer({ width: 64, height: 48, imageData: { width: 64, height: 48, data: noise(64 * 48 * 4, 9) } }));
+		const writtenEnd = await sectionEnd(written);
+		const view = new DataView(written.buffer);
+		const colorModeData = view.getUint32(26);
+		const at = 30 + colorModeData + 4 + view.getUint32(30 + colorModeData);
+		const flat = new Uint8Array(at + 12 + written.length - writtenEnd);
+		flat.set(written.subarray(0, at));
+		new DataView(flat.buffer).setUint32(at, 8);
+		flat.set(written.subarray(writtenEnd), at + 12);
+		assert.equal(decodeLayeredPreview('psd', flat.slice().buffer, { layersOnly: true }).document.root.length, 0);
+		assert.equal(await sectionEnd(flat), at + 12);
+		assert.throws(() => sectionOnly('psd', flat, at + 12), { message: PSD_LAYER_SECTION_INCOMPLETE }, 'a document without layers must need the whole file');
+	}
+
+	console.log(`PSD layer rows: identical to ag-psd for ${decodedInRust.join(', ')}; an empty row falls back to ag-psd; `
+		+ `section-only reads identical for ${sectionChecked.join(', ')}; layers decoded ahead for ${prefetchedUsed.join(', ')}`
+		+ (sectionDeferred.length ? `, whole file needed for ${sectionDeferred.join(', ')}` : ''));
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

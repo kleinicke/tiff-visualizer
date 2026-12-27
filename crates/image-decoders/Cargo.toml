@@ -127,8 +127,9 @@ dicom-toolkit-jpeg2000 = { version = "0.5", optional = true }
 # Vendored at crates/jpegxr because the published crate decodes only through a
 # temporary file, which WebAssembly has nowhere to put. See its VENDORING.md.
 jpegxr-wasm = { path = "../jpegxr", optional = true }
-# libjxl/jxl-rs main plus the legacy libjxl gradient-property option, until it is released.
-jxl = { git = "https://github.com/kleinicke/jxl-rs", rev = "10249e6cea8a4f80a1a014acd084dba1da6484c9", optional = true }
+# libjxl/jxl-rs main until a release ships the opt-in workarounds for files old
+# libjxl wrote outside the specification (legacy gradient property).
+jxl = { git = "https://github.com/libjxl/jxl-rs", rev = "9081b4405f2eb75faeda59a826f90b919e002f78", optional = true, features = ["allow-decoding-invalid-files"] }
 pure_jpegls = { version = "2.0", optional = true }
 pure_jpegli = { version = "2.0", optional = true }
 weezl = { version = "0.1.12", optional = true }

@@ -58,6 +58,8 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   sourceChunk: { token: string; offset: number; bytes?: Uint8Array; error?: string;
     rawPreview?: { head: Uint8Array; pixels: Uint8Array; min: number; max: number } };
   rawRegion: { token: string; id: number; bytes?: Uint8Array };
+  /** A byte range of a pushed source, in file order; consumed by pushed-source.ts. */
+  sourceRangeChunk: { token: string; id: number; offset: number; bytes?: Uint8Array; error?: string };
 }>;
 
 export type ViewerToHostMessage = MessageMap<{
@@ -67,6 +69,9 @@ export type ViewerToHostMessage = MessageMap<{
   /** From the webview bootstrap: push the page's source from `offset` on. */
   sourceRequest: { token: string; offset: number; allowPreview?: boolean };
   rawRegionRequest: { token: string; id: number; x: number; y: number; width: number; height: number };
+  /** Push bytes `offset..offset + length` of the source behind `token`; replaces any earlier range push. */
+  sourceRangeRequest: { token: string; id: number; offset: number; length: number };
+  sourceRangeCancel: { token: string; id: number };
   measureCheckSidecar: Empty; requestInitialLayers: Empty;
   restorePeerImage: { peerUri: string }; error: { message: string }; notifyRevert: { message: string }; 'reopen-as-text': Empty;
   'show-loading': Empty; 'comparison-ready': Empty; formatInfo: { value: FormatInfo };

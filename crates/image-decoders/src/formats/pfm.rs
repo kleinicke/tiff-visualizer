@@ -156,16 +156,20 @@ pub(crate) fn decode_pfm_impl(
         return Err(DecodeError::new("Invalid PFM magic"));
     }
 
-    if header_tail.len() < 2 {
-        let mut dims_line = read_line(data, &mut offset);
-        while dims_line.starts_with('#') || dims_line.is_empty() {
-            let before = offset;
-            dims_line = read_line(data, &mut offset);
-            if dims_line.is_empty() && offset == before {
-                break;
-            }
+    // Width, height and scale are whitespace-separated tokens, as Netpbm and
+    // OpenCV read them: one per line, all on one, or any split between.
+    // Comment and blank lines between them are skipped. Each read stops at a
+    // line ending, so the raster starts after the line holding the scale.
+    while header_tail.len() < 3 {
+        let before = offset;
+        let line = read_line(data, &mut offset);
+        if line.starts_with('#') {
+            continue;
         }
-        header_tail.extend(dims_line.split_whitespace().map(str::to_string));
+        if line.is_empty() && offset == before {
+            break;
+        }
+        header_tail.extend(line.split_whitespace().map(str::to_string));
     }
     let dims: Vec<&str> = header_tail.iter().map(String::as_str).collect();
     let width = dims
@@ -183,19 +187,7 @@ pub(crate) fn decode_pfm_impl(
     let width = u32::try_from(width).map_err(|_| invalid_dimensions())? as usize;
     let height = u32::try_from(height).map_err(|_| invalid_dimensions())? as usize;
 
-    let scale_line = if let Some(scale) = header_tail.get(2) {
-        scale.clone()
-    } else {
-        let mut scale_line = read_line(data, &mut offset);
-        while scale_line.starts_with('#') || scale_line.is_empty() {
-            let before = offset;
-            scale_line = read_line(data, &mut offset);
-            if scale_line.is_empty() && offset == before {
-                break;
-            }
-        }
-        scale_line
-    };
+    let scale_line = header_tail.get(2).cloned().unwrap_or_default();
     let scale = parse_float_js(&scale_line);
     let little_endian = scale < 0.0;
 
@@ -289,10 +281,19 @@ mod tests {
     }
 
     #[test]
-    fn header_fields_may_share_a_line() {
+    fn header_fields_may_share_or_split_lines() {
         let samples = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
         let reference = decode_pfm_impl(&pfm("Pf\n3 2\n-1.0\n", &samples), true, false).unwrap();
-        for header in ["Pf 3 2 -1.0\n", "Pf\n3 2 -1.0\n", "Pf 3 2\n-1.0\n"] {
+        for header in [
+            "Pf 3 2 -1.0\n",
+            "Pf\n3 2 -1.0\n",
+            "Pf 3 2\n-1.0\n",
+            // Width and height on lines of their own, as Netpbm and OpenCV
+            // accept, with a comment between them.
+            "Pf\n3\n2\n-1.0\n",
+            "Pf\n3\n# height\n2\n-1.0\n",
+            "Pf 3\n2 -1.0\n",
+        ] {
             let decoded = decode_pfm_impl(&pfm(header, &samples), true, false).unwrap();
             assert_eq!((decoded.width, decoded.height), (3, 2), "{header:?}");
             assert_eq!(decoded.data_f32, reference.data_f32, "{header:?}");

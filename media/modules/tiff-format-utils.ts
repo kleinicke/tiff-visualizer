@@ -28,3 +28,22 @@ export function tiffFormatTypeFor(sampleFormat: number | number[], bitsPerSample
 	if ((bitsPerSample || 0) > 16) { return 'tiff-int-wide'; }
 	return 'tiff-int';
 }
+
+/** Stored int32, uint32 or float64 samples that the Float32 carrier rounds. */
+export type TiffExactSamples = Int32Array | Uint32Array | Float64Array;
+
+/**
+ * The stored samples a WASM TIFF result kept because f32 rounds some of them
+ * (`has_exact` / `take_exact_bytes`), viewed in their own type without a copy.
+ * Read after `take_data_as_f32`; undefined when the carrier is already exact.
+ * A strip-range result carries no sample format, so its caller passes one.
+ */
+export function takeTiffExactSamples(result: any, sampleFormat: number | number[] = result?.sample_format): TiffExactSamples | undefined {
+	if (result?.has_exact !== true || typeof result.take_exact_bytes !== 'function') { return undefined; }
+	let bytes = result.take_exact_bytes() as Uint8Array<ArrayBuffer>;
+	if (!bytes?.byteLength) { return undefined; }
+	if (bytes.byteOffset % 8 !== 0) { bytes = bytes.slice(); }
+	const format = primarySampleFormat(sampleFormat);
+	const Type = format === 3 ? Float64Array : format === 2 ? Int32Array : Uint32Array;
+	return new Type(bytes.buffer, bytes.byteOffset, bytes.byteLength / Type.BYTES_PER_ELEMENT);
+}

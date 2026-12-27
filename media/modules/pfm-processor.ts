@@ -1,4 +1,4 @@
-import { imageRaster, type ActiveImage, type DecodedSnapshot } from './active-image.js';
+import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
@@ -39,7 +39,7 @@ export class PfmProcessor {
           return null;
       const { width, height } = raw;
       const decodedStats = this._decodedStats;
-      return { width, height, restore: () => {
+      return { width, height, bytes: retainedBytes(raw, decodedStats), restore: () => {
               this._lastRaw = raw;
               this._decodedStats = decodedStats;
               this._cachedStats = undefined;

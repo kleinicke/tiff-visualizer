@@ -1254,6 +1254,39 @@ mod tests {
     }
 
     #[test]
+    fn rice_reads_unary_runs_longer_than_a_word() {
+        // 1-byte stream: first value 0, then one FS 0 block (code 001) with
+        // differences 0 and +60. 60 maps to 120, written as 120 zero bits
+        // and a 1, as cfitsio writes an outlier in a low-entropy block.
+        let mut bits = String::from("0011");
+        bits.push_str(&"0".repeat(120));
+        bits.push('1');
+        while bits.len() % 8 != 0 {
+            bits.push('0');
+        }
+        let mut stream = vec![0u8];
+        stream.extend(
+            bits.as_bytes()
+                .chunks(8)
+                .map(|byte| u8::from_str_radix(std::str::from_utf8(byte).unwrap(), 2).unwrap()),
+        );
+        let values = super::super::fits_tiles::rice_decode(&stream, 2, 32, 1).unwrap();
+        assert_eq!(values, vec![0, 60]);
+    }
+
+    #[test]
+    fn integer_rice_tiles_of_a_float_image_are_values() {
+        // astropy writes integer-valued floats under RICE_1 with no ZSCALE:
+        // the tile integers are the values (cfitsio converts them with scale
+        // 1). Each 12-row tile also starts its rows with a long unary run.
+        let got =
+            decode_fits_impl(&scientific_sample("synthetic-ramp-rice-float.fits.fz")).unwrap();
+        assert_eq!((got.width, got.height), (40, 24));
+        let expected: Vec<f32> = (0..24).flat_map(|_| (1..=40u8).map(f32::from)).collect();
+        assert!(same_samples(&got.data, &expected));
+    }
+
+    #[test]
     fn offset_integers_report_their_physical_type() {
         assert_eq!(integer_numeric_type(16, 1.0, 32_768.0), "uint16");
         assert_eq!(integer_numeric_type(32, 1.0, 2_147_483_648.0), "uint32");

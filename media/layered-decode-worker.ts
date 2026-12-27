@@ -1,6 +1,6 @@
 "use strict";
 
-import { decodeLayeredPreviewAsync, setBandCompositor, setFastPngRgbaDecoder, setPsdRowsDecoder } from './modules/layered-preview-decoders.js';
+import { decodeLayeredPreviewAsync, PsdLayerPrefetch, setBandCompositor, setFastPngRgbaDecoder, setPsdRowsDecoder, type PsdRowsDecoder } from './modules/layered-preview-decoders.js';
 import { composite, setExactRgbaCompositor, type CompositeResult, type Layer } from './modules/layer-compositor.js';
 import { canComposeInBands, finiteRangeOf, mergeBands, sliceLayersForBand } from './modules/layer-compositor-bands.js';
 import initTiffWasm, { decode_png_rgba8, decode_psd_composite_rows, ExactRgbaComposite } from './wasm/tiff-wasm.js';
@@ -27,11 +27,14 @@ function collectTransferables(value: any, buffers: Set<ArrayBuffer> = new Set(),
 let rustPng: Promise<void> = Promise.resolve();
 let coreModule: WebAssembly.Module | null = null;
 
+let psdRows: PsdRowsDecoder | null = null;
+
 function useRustPng(module: WebAssembly.Module): Promise<void> {
 	return initTiffWasm({ module_or_path: module }).then(() => {
 		setExactRgbaCompositor(ExactRgbaComposite);
-		setPsdRowsDecoder((blob, counts, width, rows, targets, compression, grayscale) =>
-			decode_psd_composite_rows(blob, counts, width, rows, targets, compression, false, grayscale, false));
+		psdRows = (blob, counts, width, rows, targets, compression, grayscale) =>
+			decode_psd_composite_rows(blob, counts, width, rows, targets, compression, false, grayscale, false);
+		setPsdRowsDecoder(psdRows);
 		setFastPngRgbaDecoder(bytes => {
 			let decoded;
 			try { decoded = decode_png_rgba8(bytes); } catch { return null; }
@@ -107,6 +110,45 @@ async function compositeInBands(stack: Layer[], width: number, height: number): 
 
 setBandCompositor(compositeInBands);
 
+/**
+ * Inputs arriving in chunks after their request (`decodeStreamed`). A PSD/PSB
+ * layer section decodes each plain layer's rows as soon as they are in
+ * (`PsdLayerPrefetch`), while the rest of the section is still arriving.
+ */
+interface InputStream { bytes: Uint8Array; received: number; error?: string; end: () => void; psd: boolean; prefetch: PsdLayerPrefetch | null }
+const streams = new Map<number, InputStream>();
+
+function receiveStream(id: number, byteLength: number, format: string): { input: InputStream; ended: Promise<void> } {
+	let end!: () => void;
+	const ended = new Promise<void>(resolve => { end = resolve; });
+	const input: InputStream = { bytes: new Uint8Array(byteLength), received: 0, end, psd: format === 'psd' || format === 'psb', prefetch: null };
+	streams.set(id, input);
+	return { input, ended };
+}
+
+function onStreamMessage(msg: any): void {
+	const input = streams.get(msg.id);
+	if (!input) { return; }
+	if (msg.type === 'stream-end') {
+		if (msg.error) { input.error = String(msg.error); }
+		streams.delete(msg.id);
+		input.end();
+		return;
+	}
+	const chunk = msg.bytes as Uint8Array;
+	if (input.error) { return; }
+	if (input.received + chunk.length > input.bytes.length) {
+		input.error = 'Streamed input longer than announced';
+		return;
+	}
+	input.bytes.set(chunk, input.received);
+	input.received += chunk.length;
+	releaseBuffer(chunk);
+	// Rows decode here only once the core module is ready; it catches up.
+	if (input.psd && !input.prefetch && psdRows) { input.prefetch = new PsdLayerPrefetch(input.bytes, psdRows); }
+	try { input.prefetch?.advance(input.received); } catch { input.psd = false; input.prefetch = null; }
+}
+
 /** In a band worker: the exact compositor, once its WebAssembly is ready. */
 let bandWasm: Promise<void> = Promise.resolve();
 
@@ -140,14 +182,31 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		self.postMessage({ type: 'ready', caps: { layered: true } });
 		return;
 	}
-	const { id, format, buffer, options } = msg;
+	if (msg.type === 'stream-chunk' || msg.type === 'stream-end') {
+		onStreamMessage(msg);
+		return;
+	}
+	const { id, format, options } = msg;
+	let buffer: ArrayBuffer = msg.buffer;
+	let prefetchedRows;
+	if (msg.streamedBytes) {
+		// Registered before any await: the chunks follow this message.
+		const { input, ended } = receiveStream(id, msg.streamedBytes, format);
+		await ended;
+		if (input.error || input.received !== input.bytes.length) {
+			self.postMessage({ id, ok: false, error: input.error || 'Streamed input ended early' });
+			return;
+		}
+		buffer = input.bytes.buffer;
+		prefetchedRows = input.prefetch?.rows;
+	}
 	// Band workers boot while the XCF's layers decode.
 	if (format === 'xcf' && typeof Worker === 'function') {
 		try { startBandWorkers(); } catch { /* composited on this thread */ }
 	}
 	try {
 		await rustPng;
-		const result: any = await decodeLayeredPreviewAsync(format, buffer, options || {});
+		const result: any = await decodeLayeredPreviewAsync(format, buffer, prefetchedRows ? { ...options, prefetchedRows } : options || {});
 		// `returnSource` hands the untouched input back for a later decode of the
 		// same document, so the caller need not read the file again.
 		if (options?.returnSource) { result.sourceBuffer = buffer; }

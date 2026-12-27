@@ -1,4 +1,4 @@
-import { imageRaster, type ActiveImage, type DecodedSnapshot } from './active-image.js';
+import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 import { bootstrapImageFor } from './bootstrap-image.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, packRgb24, ImageStatsCalculator } from './normalization-helper.js';
@@ -73,7 +73,7 @@ export class PngProcessor {
           return null;
       const { width, height } = raw;
       const tags = this._lastAllTags;
-      return { width, height, restore: () => {
+      return { width, height, bytes: retainedBytes(raw, tags), restore: () => {
               this._lastRaw = raw;
               this._lastAllTags = tags;
               this._cachedStats = undefined;

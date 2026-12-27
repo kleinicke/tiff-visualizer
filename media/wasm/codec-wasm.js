@@ -1053,6 +1053,14 @@ export class F32RangeResult {
         return ret[0] >>> 0;
     }
     /**
+     * Whether `take_exact_bytes` holds the range's stored samples.
+     * @returns {boolean}
+     */
+    get has_exact() {
+        const ret = wasm.f32rangeresult_has_exact(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {number}
      */
     get max() {
@@ -1074,6 +1082,17 @@ export class F32RangeResult {
         const ret = wasm.f32rangeresult_take_data(this.__wbg_ptr);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * The stored little-endian int32, uint32 or float64 samples, in the
+     * layout of `take_data`, when f32 rounds one of them; empty otherwise.
+     * @returns {Uint8Array}
+     */
+    take_exact_bytes() {
+        const ret = wasm.f32rangeresult_take_exact_bytes(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
     }
 }
@@ -3464,6 +3483,15 @@ export class TiffResult {
         return v1;
     }
     /**
+     * Whether `take_exact_bytes` holds the stored int32/uint32/float64
+     * samples the f32 carrier rounds. Read after `take_data_as_f32`.
+     * @returns {boolean}
+     */
+    get has_exact() {
+        const ret = wasm.tiffresult_has_exact(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {number}
      */
     get height() {
@@ -3616,6 +3644,16 @@ export class TiffResult {
      */
     take_data_as_u8() {
         const ret = wasm.tiffresult_take_data_as_u8(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * The stored samples as little-endian bytes; empty when not kept.
+     * @returns {Uint8Array}
+     */
+    take_exact_bytes() {
+        const ret = wasm.tiffresult_take_exact_bytes(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;

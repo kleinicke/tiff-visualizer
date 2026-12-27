@@ -143,7 +143,9 @@ fn decode_jxl_with(
 
     let mut input = data;
     let mut options = JxlDecoderOptions::default();
-    options.legacy_libjxl_gradient_property = legacy_libjxl_gradient_property;
+    options
+        .invalid_file_workarounds
+        .legacy_libjxl_gradient_property = legacy_libjxl_gradient_property;
     let mut decoder = JxlDecoder::new(options);
     advance(
         &mut decoder,

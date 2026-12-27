@@ -637,6 +637,8 @@ pub(crate) fn decode_tiff_impl(
     let mut pack_time = 0.0;
 
     // Determine sample format and convert data to bytes
+    // float64 samples f32 rounds, kept for exact readouts (see TiffResult::exact).
+    let mut exact = Vec::new();
     let (mut data_bytes, mut data_f32, sample_format, min_val, max_val) = match decode_result {
         DecodingResult::U8(data) => {
             // Multi-sample 1-bit pages arrive already unpacked to 0/1.
@@ -791,6 +793,7 @@ pub(crate) fn decode_tiff_impl(
             };
             let pack_start = crate::time::now_ms();
             let values: Vec<f32> = data.iter().map(|&val| val as f32).collect();
+            exact = crate::f64_bytes_if_rounded(&data, &values);
             pack_time += crate::time::now_ms() - pack_start;
             (Vec::new(), values, 3u32, min, max)
         }
@@ -861,6 +864,9 @@ pub(crate) fn decode_tiff_impl(
     } else if !data_f32.is_empty() {
         let (oriented, w, h) = apply_orientation(&data_f32, width, height, channels, orientation);
         data_f32 = oriented;
+        if !exact.is_empty() {
+            exact = apply_orientation(&exact, width, height, channels * 8, orientation).0;
+        }
         (w, h)
     } else {
         (width, height)
@@ -891,6 +897,7 @@ pub(crate) fn decode_tiff_impl(
         direct_decode,
         data: data_bytes,
         data_f32,
+        exact,
         min_value: min_val,
         max_value: max_val,
         timing_metadata_ms: metadata_time,

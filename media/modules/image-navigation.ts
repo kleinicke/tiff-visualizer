@@ -13,7 +13,21 @@ export interface NavigationHost {
   resetFile(): void;
 }
 
-/** Owns load identity, cancellation and the previous-file cache. UI stays in the host. */
+/**
+ * Largest decoded size kept for switching back. A larger image is decoded again
+ * on return rather than held beside the one on screen.
+ */
+export const DECODED_CACHE_MAX_BYTES = 256 * 1024 * 1024;
+
+/**
+ * Owns load identity, cancellation and the previous-file cache. UI stays in the host.
+ *
+ * The cache serves switching back to the image just left (A, B, A): it holds
+ * that image while the next one is shown, and for the length of one open the
+ * one before it as the candidate that open may restore. An image over
+ * `maxCachedBytes` is not kept. The image on screen is not part of the cache
+ * and never evicted.
+ */
 export class ImageNavigation<Metadata> {
   private currentGeneration = 0;
   get generation(): number { return this.currentGeneration; }
@@ -22,7 +36,7 @@ export class ImageNavigation<Metadata> {
   private controller = new AbortController();
   private previous: CachedImage<Metadata> | null = null;
   private candidate: CachedImage<Metadata> | null = null;
-  constructor(private host: NavigationHost) {}
+  constructor(private host: NavigationHost, private maxCachedBytes = DECODED_CACHE_MAX_BYTES) {}
   get signal(): AbortSignal { return this.controller.signal; }
 
   private settle(state: 'loading' | 'ready' | 'failed'): void {
@@ -55,6 +69,7 @@ export class ImageNavigation<Metadata> {
   openFile(outgoing: CachedImage<Metadata> | null): number {
     this.candidate = this.previous;
     this.previous = outgoing;
+    this.evictOverBudget();
     const generation = this.begin(true);
     this.host.resetFile();
     return generation;
@@ -76,6 +91,16 @@ export class ImageNavigation<Metadata> {
     cached.snapshot.restore();
     return cached;
   }
+  /**
+   * The candidate is exempt: this open either restores it, making it the image
+   * on screen, or releases it on the miss, before decoding anything. Evicting
+   * it first would free nothing sooner and turn a hit into a second decode of
+   * the same size. What stays cached beyond this open is the outgoing image.
+   */
+  private evictOverBudget(): void {
+    if ((this.previous?.snapshot.bytes ?? 0) > this.maxCachedBytes) this.previous = null;
+  }
+
   clear(): void {
     this.settle('failed');
     this.currentGeneration++;
