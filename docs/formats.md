@@ -732,8 +732,16 @@ through their saved or embedded preview, and — where the format's layer data i
 readable — can be composed layer by layer in the [layers view](./layers.md).
 8- and 16-bit Lab, duotone and multichannel PSD/PSB documents, whose layers
 the PSD reader cannot parse, open as their composite only: Lab converted to
-sRGB (without the embedded profile), duotone and multichannel as their first
-channel in gray. 16-bit documents keep 16-bit samples.
+sRGB (without the embedded profile), duotone in gray, and multichannel as its
+inks printed on white: the document's spot colours, or cyan, magenta, yellow
+and black where it names none. A multichannel document with one or two plain
+channels shows the first one in gray. 16-bit documents keep 16-bit samples.
+
+A PSD or PSB with saved selections, spot plates or more channels than its
+picture shows has a **Channel** control that shows each stored channel on its
+own, with the name it has in Photoshop. The values are the stored ones: 255 is
+selected in a selection, and 0 is full ink in a CMYK, spot or multichannel
+plate. The picture itself leaves spot plates of RGB and CMYK documents out.
 
 Documents with an RGB or gray colour profile made of curves and a matrix, such
 as Adobe RGB or Display P3, are shown in those colours, flattened and as
