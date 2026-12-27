@@ -1,5 +1,150 @@
 {
   "id": "czi-truncated-subblock",
   "format": "czi",
-  "error": "CZI subblock data is truncated"
+  "width": 32,
+  "height": 9999,
+  "channels": 1,
+  "metadata": {
+    "scalingXUm": 0.09999999999999999,
+    "scalingYUm": 0.09999999999999999,
+    "scalingZUm": 0.5,
+    "channelNames": [
+      "DAPI",
+      "GFP"
+    ],
+    "notice": "2 of 2 tiles are incomplete",
+    "format": "CZI",
+    "pixelTypeName": "Gray8",
+    "subBlockCount": 12,
+    "tileCount": 2,
+    "selectors": [
+      {
+        "name": "C",
+        "size": 2,
+        "value": 0,
+        "labels": [
+          "DAPI",
+          "GFP"
+        ]
+      },
+      {
+        "name": "Z",
+        "size": 3,
+        "value": 0
+      }
+    ],
+    "selectedIndices": {
+      "C": 0,
+      "Z": 0
+    },
+    "channelName": "DAPI"
+  },
+  "numericDomain": {
+    "bitsPerSample": 8,
+    "sampleFormat": 1,
+    "typeMin": 0,
+    "typeMax": 255,
+    "sourceNumericType": "uint8"
+  },
+  "formatLabel": "",
+  "dataLength": 319968,
+  "dataDigest": "sha256:6cb05ecc6157ad6aa74a84aa7ba6b1d5a2bbbc83bcc52a6ccfd5a7e780e40ea3",
+  "samples": [
+    {
+      "i": 0,
+      "v": 0
+    },
+    {
+      "i": 13911,
+      "v": 0
+    },
+    {
+      "i": 27823,
+      "v": 0
+    },
+    {
+      "i": 41734,
+      "v": 0
+    },
+    {
+      "i": 55646,
+      "v": 0
+    },
+    {
+      "i": 69558,
+      "v": 0
+    },
+    {
+      "i": 83469,
+      "v": 0
+    },
+    {
+      "i": 97381,
+      "v": 0
+    },
+    {
+      "i": 111292,
+      "v": 0
+    },
+    {
+      "i": 125204,
+      "v": 0
+    },
+    {
+      "i": 139116,
+      "v": 0
+    },
+    {
+      "i": 153027,
+      "v": 0
+    },
+    {
+      "i": 166939,
+      "v": 0
+    },
+    {
+      "i": 180850,
+      "v": 0
+    },
+    {
+      "i": 194762,
+      "v": 0
+    },
+    {
+      "i": 208674,
+      "v": 0
+    },
+    {
+      "i": 222585,
+      "v": 0
+    },
+    {
+      "i": 236497,
+      "v": 0
+    },
+    {
+      "i": 250408,
+      "v": 0
+    },
+    {
+      "i": 264320,
+      "v": 0
+    },
+    {
+      "i": 278232,
+      "v": 0
+    },
+    {
+      "i": 292143,
+      "v": 0
+    },
+    {
+      "i": 306055,
+      "v": 0
+    },
+    {
+      "i": 319967,
+      "v": 0
+    }
+  ]
 }
