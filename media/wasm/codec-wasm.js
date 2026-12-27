@@ -620,11 +620,11 @@ export class ExactRgbaComposite {
         }
     }
     /**
-     * A levels/curves adjustment: three 256-entry tables (red, green, blue).
+     * A per-channel adjustment: tables for red, green and blue of one length.
      *
      * # Errors
      *
-     * Fails unless `tables` holds 768 values.
+     * Fails unless `tables` holds three tables.
      * @param {Float32Array | number[]} tables
      * @param {number} opacity
      * @param {boolean} clipped
@@ -2730,9 +2730,9 @@ export class RgbaLayerCompositor {
     /**
      * Apply the remaining pixel-local document adjustments. The operation
      * codes and compact parameter layouts are defined by the layer worker:
-     * 2 brightness/contrast, 3 exposure, 4 invert, 5 channel mixer,
-     * 6 color balance, 7 black & white, 8 threshold, 9 posterize,
-     * 10 gradient-map LUT.
+     * 5 channel mixer, 6 color balance, 7 black & white, 8 threshold,
+     * 9 posterize, 10 gradient-map LUT; `directAdjustment` in
+     * layer-adjustment-math.ts lists the numbers of each.
      * @param {number} operation
      * @param {Float32Array | number[]} parameters
      * @param {number} amount
@@ -2748,20 +2748,21 @@ export class RgbaLayerCompositor {
         }
     }
     /**
-     * @param {number} hue_degrees
-     * @param {number} saturation_delta
-     * @param {number} lightness_delta
-     * @param {boolean} colorize
+     * Apply a hue/saturation adjustment; `Hue::read` documents `parameters`.
+     * @param {Float64Array | number[]} parameters
      * @param {number} amount
      */
-    isolated_apply_hue(hue_degrees, saturation_delta, lightness_delta, colorize, amount) {
-        const ret = wasm.rgbalayercompositor_isolated_apply_hue(this.__wbg_ptr, hue_degrees, saturation_delta, lightness_delta, colorize, amount);
+    isolated_apply_hue(parameters, amount) {
+        const val2 = +amount;
+        const ptr0 = passArrayF64ToWasm0(parameters, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.rgbalayercompositor_isolated_apply_hue(this.__wbg_ptr, ptr0, len0, val2);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
     }
     /**
-     * Apply three 256-entry channel LUTs to the active isolated surface.
+     * Apply one LUT per channel, all of one length, to the active isolated surface.
      * Values in the LUT use the compositor's native value range.
      * @param {Float32Array | number[]} tables
      * @param {number} amount
@@ -2771,22 +2772,6 @@ export class RgbaLayerCompositor {
         const ptr0 = passArrayF32ToWasm0(tables, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.rgbalayercompositor_isolated_apply_lut(this.__wbg_ptr, ptr0, len0, val2);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
-        }
-    }
-    /**
-     * Apply master plus six selective hue/saturation ranges. `parameters`
-     * contains master H/S/L followed by six records of
-     * a/b/c/d/H/S/L for red, yellow, green, cyan, blue, and magenta.
-     * @param {Float32Array | number[]} parameters
-     * @param {number} amount
-     */
-    isolated_apply_selective_hue(parameters, amount) {
-        const val2 = +amount;
-        const ptr0 = passArrayF32ToWasm0(parameters, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_isolated_apply_selective_hue(this.__wbg_ptr, ptr0, len0, val2);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -6191,6 +6176,25 @@ export function jpeg2000_code_block_part(data, part, parts, view) {
     var v5 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
     return v5;
+}
+
+/**
+ * @param {Uint8Array | number[]} data
+ * @returns {string}
+ */
+export function jpeg_damage_note(data) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.jpeg_damage_note(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
 }
 
 /**

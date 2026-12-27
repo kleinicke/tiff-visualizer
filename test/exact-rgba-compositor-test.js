@@ -7,7 +7,7 @@
  *
  * Random stacks mix 8-bit and float layers, offsets partly outside the canvas,
  * opacities, alpha 0..255, every document blend mode, clipped and unclipped
- * levels/curves/hue-saturation adjustments (colorize, master, configured and
+ * per-channel and hue-saturation adjustments (colorize, master, configured and
  * default bands) and NaN/Infinity float samples, plus ineligible layers
  * (masks, arithmetic modes, 3-channel data, direct adjustments).
  */
@@ -28,9 +28,13 @@ const ADJUSTMENTS = [
 	{ type: 'hue/saturation', master: { a: 256, b: -131, c: 100, d: -50, hue: 0, saturation: 0, lightness: 0 }, colorizeEnabled: true, colorize: { hue: -131, saturation: 100, lightness: -50 } },
 	{ type: 'hue/saturation', colorizeEnabled: true, colorize: { hue: 103, saturation: 60, lightness: 30 } },
 	{ type: 'hue/saturation', master: { hue: -40, saturation: -30, lightness: 15 }, reds: { a: 315, b: 345, c: 15, d: 45, hue: 30, saturation: 40, lightness: -20 }, greens: { hue: -60, saturation: 10, lightness: 5 }, blues: { a: 195, b: 225, c: 255, d: 285, hue: 10, saturation: -50, lightness: 0 } },
+	{ type: 'hue/saturation', master: { hue: 0, saturation: 0, lightness: 0 }, reds: { hue: 0, saturation: 30, lightness: 40 }, yellows: { hue: 5, saturation: 60, lightness: -70 }, cyans: { hue: 0, saturation: 0, lightness: -100 } },
+	{ type: 'brightness/contrast', brightness: 20, contrast: 15 },
+	{ type: 'exposure', exposure: 0.7, offset: -0.02, gamma: 1.2 },
+	{ type: 'invert' },
 ];
 // Paths the Rust compositor does not take: they must still composite in JavaScript.
-const DIRECT_ADJUSTMENT = { type: 'brightness/contrast', brightness: 20, contrast: 15 };
+const DIRECT_ADJUSTMENT = { type: 'black & white', reds: 20, blues: 90 };
 
 /** A random stack; called twice per seed so the two runs share no cached surfaces. */
 function buildStack(seed, eligibleOnly) {

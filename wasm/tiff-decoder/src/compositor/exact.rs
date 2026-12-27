@@ -118,20 +118,21 @@ fn compose_document_channel(
 }
 
 fn sample_lut(table: &[f32], value: f64, type_max: f64) -> f64 {
-    let position = js_max(0.0, js_min(255.0, value * 255.0 / type_max));
+    let last = f64::from(u32::try_from(table.len() - 1).unwrap_or(u32::MAX));
+    let position = js_max(0.0, js_min(last, value * last / type_max));
     if position.is_nan() {
         // `table[NaN]` is undefined in JavaScript, and so is the arithmetic.
         return f64::NAN;
     }
     let low = position.floor();
-    let high = js_min(255.0, low + 1.0);
+    let high = js_min(last, low + 1.0);
     let fraction = position - low;
     let at = |index: f64| f64::from(table[lut_index(index)]);
     at(low) + (at(high) - at(low)) * fraction
 }
 
-/// An integral LUT position in 0..=255 as an index.
-// `sample_lut` clamps to 0..=255 and floors before indexing.
+/// An integral LUT position as an index.
+// `sample_lut` clamps to the table and floors before indexing.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn lut_index(position: f64) -> usize {
     position as usize
@@ -201,7 +202,7 @@ impl HueBand {
 }
 
 /// A prepared hue/saturation adjustment (`PreparedHue`).
-struct Hue {
+pub(crate) struct Hue {
     colorize: Option<(f64, f64, f64)>,
     master: Option<HueBand>,
     bands: Vec<HueBand>,
@@ -209,7 +210,7 @@ struct Hue {
 
 impl Hue {
     /// `[colorize?, hue, saturation, delta, master?, ...band, ...bands]`, each band `HueBand::FIELDS` values.
-    fn read(values: &[f64]) -> Result<Self, JsValue> {
+    pub(crate) fn read(values: &[f64]) -> Result<Self, JsValue> {
         let head = 5 + HueBand::FIELDS;
         if values.len() < head || !(values.len() - head).is_multiple_of(HueBand::FIELDS) {
             return Err(JsValue::from_str("Malformed hue/saturation parameters"));
@@ -234,13 +235,27 @@ impl Hue {
         clippy::float_cmp,
         clippy::manual_midpoint
     )]
-    fn apply(&self, pixel: &mut [f32], type_max: f64, amount: f64) {
+    pub(crate) fn apply(&self, pixel: &mut [f32], type_max: f64, amount: f64) {
         let original_red = f64::from(pixel[0]);
         let original_green = f64::from(pixel[1]);
         let original_blue = f64::from(pixel[2]);
-        let r = original_red / type_max;
-        let g = original_green / type_max;
-        let b = original_blue / type_max;
+        let mut r = original_red / type_max;
+        let mut g = original_green / type_max;
+        let mut b = original_blue / type_max;
+        let master = self.master.as_ref();
+        let veil = match (self.colorize, master) {
+            (None, Some(master)) => master.lightness_step,
+            _ => 0.0,
+        };
+        if veil > 0.0 {
+            r = r * (1.0 - veil) + veil;
+            g = g * (1.0 - veil) + veil;
+            b = b * (1.0 - veil) + veil;
+        } else if veil < 0.0 {
+            r *= 1.0 + veil;
+            g *= 1.0 + veil;
+            b *= 1.0 + veil;
+        }
         let max = js_max(js_max(r, g), b);
         let min = js_min(js_min(r, g), b);
         let delta = max - min;
@@ -271,21 +286,59 @@ impl Hue {
                 lightness + (1.0 - lightness) * shift
             };
         } else {
-            let source_hue = hue;
-            if let Some(master) = &self.master {
-                hue = (hue + master.hue * 1.0 + 360.0) % 360.0;
-                saturation = js_clamp_unit(saturation + master.saturation_step * 1.0);
-                lightness = js_clamp_unit(lightness + master.lightness_step * 1.0);
-            }
+            let (mut turn, mut light, mut vivid) = (0.0, 0.0, 0.0);
             for band in &self.bands {
-                let weight = band.weight(source_hue);
+                let weight = band.weight(hue);
                 if weight <= 0.0 {
                     continue;
                 }
-                hue = (hue + band.hue * weight + 360.0) % 360.0;
-                saturation = js_clamp_unit(saturation + band.saturation_step * weight);
-                lightness = js_clamp_unit(lightness + band.lightness_step * weight);
+                turn += band.hue * weight;
+                light = js_max(-1.0, js_min(1.0, light + band.lightness_step * weight));
+                let step = band.saturation_step * weight;
+                vivid = if vivid > 0.0 && step > 0.0 {
+                    vivid + step - vivid * step
+                } else {
+                    js_max(-1.0, js_min(1.0, vivid + step))
+                };
             }
+            if light != 0.0 {
+                let mut value = lightness + saturation * js_min(lightness, 1.0 - lightness);
+                let mut purity = if value > 0.0 {
+                    2.0 * (1.0 - lightness / value)
+                } else {
+                    0.0
+                };
+                if light > 0.0 {
+                    purity *= 1.0 - light;
+                } else {
+                    value *= 1.0 + light * purity;
+                    let inverse = 1.0 / (purity + 1e-3);
+                    let divisor = -light - inverse + 1e-3;
+                    purity = if divisor == 0.0 {
+                        1.0
+                    } else {
+                        js_clamp_unit(1.0 + (inverse - 1.0) / divisor)
+                    };
+                }
+                lightness = value * (1.0 - purity / 2.0);
+                let room = js_min(lightness, 1.0 - lightness);
+                saturation = if room > 0.0 {
+                    (value - lightness) / room
+                } else {
+                    0.0
+                };
+            }
+            let base = master.map_or(0.0, |master| master.saturation_step);
+            for step in [base, vivid] {
+                saturation = js_clamp_unit(if step > 0.0 {
+                    saturation / (1.0 - step + 0.01)
+                } else {
+                    saturation * (1.0 + step)
+                });
+            }
+            lightness = js_clamp_unit(lightness);
+            let master_hue = master.map_or(0.0, |master| master.hue);
+            hue = ((hue + turn + master_hue) % 360.0 + 360.0) % 360.0;
         }
         let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
         let x = chroma * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
@@ -738,20 +791,21 @@ impl ExactRgbaComposite {
         (amount > 0.0).then_some(amount)
     }
 
-    /// A levels/curves adjustment: three 256-entry tables (red, green, blue).
+    /// A per-channel adjustment: tables for red, green and blue of one length.
     ///
     /// # Errors
     ///
-    /// Fails unless `tables` holds 768 values.
+    /// Fails unless `tables` holds three tables.
     pub fn apply_lut(
         &mut self,
         tables: &[f32],
         opacity: f64,
         clipped: bool,
     ) -> Result<(), JsValue> {
-        if tables.len() != 768 {
-            return Err(JsValue::from_str("Expected three 256-entry tables"));
+        if tables.is_empty() || !tables.len().is_multiple_of(3) {
+            return Err(JsValue::from_str("Expected three tables of one length"));
         }
+        let size = tables.len() / 3;
         for pixel in 0..self.covered.len() {
             let Some(amount) = self.amount(pixel, opacity, clipped) else {
                 continue;
@@ -759,7 +813,7 @@ impl ExactRgbaComposite {
             let at = pixel * 4;
             for channel in 0..3 {
                 let original = f64::from(self.data[at + channel]);
-                let table = &tables[channel * 256..channel * 256 + 256];
+                let table = &tables[channel * size..(channel + 1) * size];
                 let adjusted = sample_lut(table, original, self.type_max);
                 self.data[at + channel] = store(original + (adjusted - original) * amount);
             }

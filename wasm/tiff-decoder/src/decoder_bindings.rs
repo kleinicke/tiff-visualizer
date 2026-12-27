@@ -619,6 +619,11 @@ pub fn demosaic(
 }
 
 #[wasm_bindgen]
+pub fn jpeg_damage_note(data: &[u8]) -> String {
+    core::jpeg_damage_note(data)
+}
+
+#[wasm_bindgen]
 pub fn decode_jpeg_fast(data: &[u8]) -> Result<JpegResult, JsValue> {
     prepare();
     core::decode_jpeg_fast(data)

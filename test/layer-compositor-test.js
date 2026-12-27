@@ -371,8 +371,9 @@ async function main() {
 			layer({ data: new Uint8Array([...pixel, 255]), width: 1, height: 1, channels: 4, typeMax: 255 }),
 			layer({ kind: 'adjustment', adjustment, width: 1, height: 1, channels: 4, typeMax: 255 }),
 		], 1, 1).data;
-		assert.ok(apply([64, 64, 64], { type: 'brightness/contrast', brightness: 10, contrast: 0 })[0] > 88);
-		assert.ok(approx(apply([64, 64, 64], { type: 'exposure', exposure: 1, offset: 0, gamma: 1 })[0], 128, 0.01));
+		// The values against Photoshop are in psd-adjustments-test.js.
+		assert.ok(apply([64, 64, 64], { type: 'brightness/contrast', brightness: 10, contrast: 0 })[0] > 66);
+		assert.ok(approx(apply([64, 64, 64], { type: 'exposure', exposure: 1, offset: 0, gamma: 1 })[0], 64 * 2 ** (1 / 2.2), 0.01), 'exposure works in linear light');
 		assert.deepStrictEqual(Array.from(apply([10, 20, 30], { type: 'invert' })), [245, 235, 225, 255]);
 		const mixed = apply([10, 20, 30], { type: 'channel mixer', red: { blue: 100 }, green: { green: 100 }, blue: { red: 100 } });
 		assert.deepStrictEqual(Array.from(mixed), [30, 20, 10, 255]);
