@@ -218,22 +218,25 @@ pub(crate) fn get_slice<'a>(
 #[allow(dead_code)] // absent from builds without a ranged decoder
 pub(crate) const NEED_RANGE_MARKER: &str = "[need-range:";
 
-/// The bytes the error `reason` of [`SparseFile`] reads asks for: from the
-/// first to the last of them when it names several ranges.
+/// The ranges the error `reason` of [`SparseFile`] reads asks for; empty for
+/// any other error.
 #[allow(dead_code)] // absent from builds without a ranged decoder
-pub(crate) fn needed_range(reason: &DecodeError) -> Option<std::ops::Range<u64>> {
+pub(crate) fn needed_ranges(reason: &DecodeError) -> Vec<std::ops::Range<u64>> {
     let text = reason.to_string();
     let ranges = text.split(NEED_RANGE_MARKER).skip(1).map(|request| {
         let (offset, length) = request.split_once(']')?.0.split_once(':')?;
         let offset: u64 = offset.parse().ok()?;
         Some(offset..offset.checked_add(length.parse().ok()?)?)
     });
-    ranges
-        .reduce(|all, next| {
-            let (all, next) = (all?, next?);
-            Some(all.start.min(next.start)..all.end.max(next.end))
-        })
-        .flatten()
+    ranges.collect::<Option<_>>().unwrap_or_default()
+}
+
+/// [`needed_ranges`] as one, from the first to the last byte asked for.
+#[allow(dead_code)] // absent from builds without a ranged decoder
+pub(crate) fn needed_range(reason: &DecodeError) -> Option<std::ops::Range<u64>> {
+    needed_ranges(reason)
+        .into_iter()
+        .reduce(|all, next| all.start.min(next.start)..all.end.max(next.end))
 }
 
 /// The bytes of a file of known size of which only some ranges are present,

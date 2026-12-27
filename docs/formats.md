@@ -334,8 +334,10 @@ Open single-file scalar `.nii` and gzip-compressed `.nii.gz` images with 1D to
 and floating-point voxel types are supported in either byte order; intensity
 slope and intercept are applied to the displayed and inspected samples.
 The worker retains the volume and decodes only the selected plane. Compressed
-volumes are inflated once, with a 1 GiB decompressed-size limit; an uncompressed
-`.nii` has none, since its slices are read from the file one at a time.
+volumes are inflated once. Above 1 GiB only the compressed file stays in memory,
+and each slice is unpacked from the nearest of the restart points noted on the
+way through the file; the first jump far ahead waits until that point is
+reached. The compressed file itself may have up to 2 GB. An uncompressed `.nii` has its slices read from the file one at a time.
 
 The Metadata panel lists the volume's shape, voxel size, the directions its axes
 point to (such as LAS), the transform, time step, intensity scaling, intent and
@@ -365,8 +367,8 @@ canvas holds and open on an overview that loads the stored values as you zoom.
 
 These volumes open like NIfTI ones: one stored slice at a time, with sliders for
 slices, time points and further dimensions, and no reorienting or resampling.
-Uncompressed files are read slice by slice; compressed ones are unpacked once, up
-to 1 GiB. Values stored inside each voxel are shown as a colour when the file
+Uncompressed files are read slice by slice; compressed ones are unpacked once, or
+above 1 GiB in parts, like NIfTI ones. Values stored inside each voxel are shown as a colour when the file
 says so (or, in MetaImage, when there are three or four unsigned 8- or 16-bit
 ones) and otherwise get a **Component** control.
 
@@ -464,7 +466,7 @@ and logical variable, including those inside structures and cell arrays, such as
 after the first two gets a slider, numbered as in MATLAB (**Axis 3** is the third
 dimension). Complex variables are listed twice, as real and imaginary part. Sparse
 matrices, text and objects are named in the Metadata panel but not shown. Version 7.3
-files are HDF5 and open with the [HDF5 reader](#fits-dicom-netcdf-czi-nd2-lif-and-sdt);
+files are HDF5, where MATLAB exchanges rows and columns, and open that way with the [HDF5 reader](#fits-dicom-netcdf-czi-nd2-lif-and-sdt);
 files from before MATLAB 5 (1996) are not supported.
 
 VS Code leaves `.mat` to other tools, such as Unity's materials: open these files through
@@ -507,7 +509,11 @@ exactly carry no second copy.
   position, such as fMRI volumes, diffusion weightings or cardiac phases, get
   a control of their own. Enhanced multi-frame files are ordered the same way
   by what they say about each frame, and the segments of a segmentation are
-  listed by name. Every compression the viewer decodes works in
+  listed by name. A Siemens mosaic, which holds all slices of a volume in one
+  image, opens as stored; **Series** also offers its single slices. A whole-slide microscopy image opens on
+  its tiles; **Series** also offers **Whole slide**, the tiles put together, for
+  zoom levels of up to 25 megapixels, and in a folder all such levels of the
+  slide. Every compression the viewer decodes works in
   folders too. The website offers the same as **More → Open DICOM folder…**
   or drop the folder on the page.
   Values are the physical ones: Rescale Slope and Intercept, per frame in

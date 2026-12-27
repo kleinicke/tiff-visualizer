@@ -231,7 +231,8 @@ fn with_frame<T>(
 ) -> Result<T, DecodeError> {
     let context = header(file)?;
     let mut info = dicom_image_info(&context, frame_index)?;
-    if info.frames < 2 {
+    // Past the last frame are pictures put together from many of them.
+    if info.frames < 2 || frame_index >= info.frames {
         return read_whole(file);
     }
     let pixels = or_whole(file, frame_pixels(file, &context, &info))?;

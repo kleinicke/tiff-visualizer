@@ -1089,7 +1089,7 @@ function openVolume(buffer: ArrayBuffer, key: string): VolumeDataset {
 	if (key === damagedVolume) {
 		// The damage is behind the first planes: look there before showing them.
 		try {
-			volume.unpack_more(0xffffffff);
+			while (volume.unpack_more(0xffffffff)) { /* above 4 GB, in parts */ }
 		} catch (error) {
 			volume.free();
 			throw error;
