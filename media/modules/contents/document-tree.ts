@@ -4,20 +4,10 @@
  * a microscope, a JSON string in HDF5.
  */
 import type { TagEntry } from '../tiff-tag-utils.js';
-
-export type DocumentKind = 'xml' | 'json';
+import type { DocumentKind } from './document-kind.js';
 
 /** Documents longer than this are shown as text only. */
 const TREE_MAX_CHARACTERS = 40_000_000;
-
-/** What kind of document `text` starts and ends like; null for any other text. */
-export function documentKind(text: string): DocumentKind | null {
-	// A long value is looked at from its ends only.
-	const start = text.slice(0, 200).trimStart();
-	const end = text.slice(-200).trimEnd().replace(/\0+$/, '').trimEnd();
-	if (/^<[?!a-z_]/i.test(start) && end.endsWith('>')) { return 'xml'; }
-	return (start.startsWith('{') && end.endsWith('}')) || (start.startsWith('[') && end.endsWith(']')) ? 'json' : null;
-}
 
 /** A number of a JSON text that a double cannot hold, as it is written. */
 class WrittenNumber { constructor(readonly source: string) { } }

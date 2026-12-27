@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { TagEntry } from '../../media/modules/tiff-tag-utils';
-  import { documentKind } from '../../media/modules/contents/document-tree';
+  import { opensAsDocument } from '../../media/modules/contents/document-kind';
 
   /**
    * One group of metadata tags: a flat list for most formats, a collapsible
@@ -269,7 +269,7 @@
       <span class="metadata-panel-row-name">{tag.name}</span>
       {#if tag.vr && tag.kind !== 'item'}<span class="tag-tree-vr">{tag.vr}</span>{/if}
       <span class="metadata-panel-row-value">{tag.value}</span>
-      {#if read && !container && !tag.open && documentKind(tag.value)}
+      {#if read && !container && !tag.open && opensAsDocument(tag.value, !!tag.loadFull)}
         <button class="tag-tree-read" title="Read it as a document" aria-label="Read {tag.name}" onclick={(event: MouseEvent) => { event.stopPropagation(); fullValue(index).then(text => read(tag.name, text), () => toggleValue(index)); }}>Read</button>
       {/if}
       {#if !container && !tag.open}

@@ -1,7 +1,8 @@
 /** The window over the viewer that shows one text or one table of the open file. */
 import ContentWindowView from '../../../ui/components/contents/ContentWindow.svelte';
 import { mountView } from '../../../ui/mount.js';
-import { documentKind, documentRows, indentedDocument, type DocumentKind } from './document-tree.js';
+import { documentKind, type DocumentKind } from './document-kind.js';
+import { documentRows, indentedDocument } from './document-tree.js';
 import type { MarkPlace } from './contents-types.js';
 import { findPlace } from './table-marks.js';
 import type { TableSource } from './table-source.js';
