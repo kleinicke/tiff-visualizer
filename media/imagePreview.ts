@@ -266,6 +266,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const layeredDecodeWorkerClient = new DecodeWorkerClient('layeredDecodeWorker.bundle.js', false);
 	const fastRawWorkerClient = new FastRawWorkerClient(decodeWorkerClient);
 	tgaProcessor.decodeWorker = fastRawWorkerClient;
+	webImageProcessor.decodeWorker = decodeWorkerClient;
 	const processorFamilyLoads = new Map<string, Promise<void>>();
 	const installProcessor = (processor: any, worker: DecodeWorkerClient | FastRawWorkerClient = decodeWorkerClient) => {
 		processor.decodeWorker = worker;

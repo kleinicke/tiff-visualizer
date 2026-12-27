@@ -45,12 +45,12 @@ interface WebviewImageSettings extends ImageSettings {
 }
 
 function nativeFormatForPath(path: string): ImageFormatType | undefined {
-	if (/\.png$/i.test(path)) { return 'png'; }
+	if (/\.a?png$/i.test(path)) { return 'png'; }
 	if (/\.jpe?g$/i.test(path)) { return 'jpg'; }
 	if (/\.webp$/i.test(path)) { return 'webp'; }
 	if (/\.avif$/i.test(path)) { return 'avif'; }
-	if (/\.bmp$/i.test(path)) { return 'bmp'; }
-	if (/\.ico$/i.test(path)) { return 'ico'; }
+	if (/\.(?:bmp|dib)$/i.test(path)) { return 'bmp'; }
+	if (/\.(?:ico|cur)$/i.test(path)) { return 'ico'; }
 	return undefined;
 }
 

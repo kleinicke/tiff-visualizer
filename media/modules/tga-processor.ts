@@ -11,7 +11,7 @@ type VsCodeApi = { postMessage: (msg: any) => any };
 
 /**
  * Targa (TGA) Processor for TIFF Visualizer.
- * Common uncompressed layouts expand on the fast raw worker (tga-fast.ts);
+ * Common layouts expand on the fast raw worker (tga-fast.ts);
  * everything else decodes in Rust. Both return 4-channel RGBA whatever the
  * source depth, so the original depth and whether the source has an alpha
  * channel are kept to display correct pixel values and alpha visibility.
@@ -83,8 +83,9 @@ export class TgaProcessor {
             const { width, height, originalBitDepth, originalIsGrey, hasEncoding } = decoded;
             const imageData = new ImageData(decoded.data, width, height);
 
-            // Whether the source carries alpha comes from its header: 32-bit
-            // colour, 16-bit grey, or a declared 16-bit or colour-map alpha.
+            // Whether the source carries alpha comes from the file: 32-bit
+            // colour, 16-bit grey, or a declared 16-bit or colour-map alpha,
+            // unless the channel is unused.
             const hasAlpha = decoded.hasAlpha;
 
             this._lastRaw = {
@@ -105,7 +106,7 @@ export class TgaProcessor {
             canvas.height = height;
 
             // Logical channel count for format info (alpha only if actually present)
-            const logicalChannels = originalIsGrey ? 1 : (hasAlpha ? 4 : 3);
+            const logicalChannels = (originalIsGrey ? 1 : 3) + (hasAlpha ? 1 : 0);
 
             if (this._isInitialLoad) {
                 this._postFormatInfo(width, height, logicalChannels, originalBitDepth, hasEncoding);

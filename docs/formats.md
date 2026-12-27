@@ -27,10 +27,10 @@
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff exr pfm npy npz nii nii.gz ppm pgm pbm pam hdr tga rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf geotiff exr pfm npy npz nii nii.gz ppm pgm pbm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc fits fit fts fz dcm dicom nc cdf czi nd2 lif sdt ora
 kra psd psb xcf afphoto af` open automatically, as do
-`png jpeg jpg bmp ico webp avif heic heif hif`. If another extension or an earlier choice
+`png apng jpeg jpg bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
 Scientific Image Visualizer** (see [Getting started](./getting-started.md)).
 

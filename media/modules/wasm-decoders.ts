@@ -637,15 +637,15 @@ export function decodeHdrWithWasm(
 }
 
 /**
- * TGA to RGBA8 in Rust: every image type, depth, colour map and origin. The
- * fast raw worker expands only the common uncompressed layouts itself
- * (`tga-fast.ts`) and delegates the rest here.
+ * TGA or BMP to RGBA8 in Rust: every depth, colour map and row order. Direct
+ * readers expand the most common layouts themselves (`tga-fast.ts` on the fast
+ * raw worker, `bmp-fast.ts`) and delegate the rest here.
  */
-export function decodeTgaWithWasm(
-	decodeTgaRgba: (bytes: Uint8Array) => any, buffer: ArrayBuffer, context: DecodeContext,
+export function decodeRgbaRasterWithWasm(
+	decode: (bytes: Uint8Array) => any, format: 'tga' | 'bmp', buffer: ArrayBuffer, context: DecodeContext,
 ) {
 	const started = performance.now();
-	const result = decodeTgaRgba(new Uint8Array(buffer));
+	const result = decode(new Uint8Array(buffer));
 	try {
 		const rgba: Uint8Array = result.take_rgba();
 		return {
@@ -656,8 +656,8 @@ export function decodeTgaWithWasm(
 			originalIsGrey: result.is_grey as boolean,
 			hasEncoding: result.run_length as boolean,
 			hasAlpha: result.has_alpha as boolean,
-			decodedWith: `rust-tga-wasm (${context})`,
-			decodeTimings: [{ name: 'decode-tga-rust', durationMs: performance.now() - started }],
+			decodedWith: `rust-${format}-wasm (${context})`,
+			decodeTimings: [{ name: `decode-${format}-rust`, durationMs: performance.now() - started }],
 		};
 	} finally { result.free(); }
 }

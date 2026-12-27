@@ -2482,14 +2482,14 @@ pub fn decode_jpeg_lossless_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
         .map_err(js_error)
 }
 
-/// A TGA decoded to top-down RGBA8, with what the file declared.
+/// A TGA or BMP decoded to top-down RGBA8, with what the file declared.
 #[wasm_bindgen]
-pub struct TgaResult {
-    inner: core::TgaImage,
+pub struct RgbaRasterResult {
+    inner: core::RgbaRaster,
 }
 
 #[wasm_bindgen]
-impl TgaResult {
+impl RgbaRasterResult {
     #[wasm_bindgen(getter)]
     pub fn width(&self) -> u32 {
         self.inner.width
@@ -2521,10 +2521,18 @@ impl TgaResult {
 }
 
 #[wasm_bindgen]
-pub fn decode_tga_rgba(data: &[u8]) -> Result<TgaResult, JsValue> {
+pub fn decode_tga_rgba(data: &[u8]) -> Result<RgbaRasterResult, JsValue> {
     prepare();
     core::decode_tga_rgba(data)
-        .map(|inner| TgaResult { inner })
+        .map(|inner| RgbaRasterResult { inner })
+        .map_err(js_error)
+}
+
+#[wasm_bindgen]
+pub fn decode_bmp_rgba(data: &[u8]) -> Result<RgbaRasterResult, JsValue> {
+    prepare();
+    core::decode_bmp_rgba(data)
+        .map(|inner| RgbaRasterResult { inner })
         .map_err(js_error)
 }
 

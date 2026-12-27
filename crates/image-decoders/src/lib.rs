@@ -3343,12 +3343,18 @@ pub use formats::tiff::remote::{
 
 /// Decode a Truevision TGA to a top-down RGBA8 raster.
 #[cfg(feature = "tga")]
-pub fn decode_tga_rgba(data: &[u8]) -> Result<formats::tga::TgaImage, DecodeError> {
+pub fn decode_tga_rgba(data: &[u8]) -> Result<RgbaRaster, DecodeError> {
     formats::tga::decode(data)
 }
 
-#[cfg(feature = "tga")]
-pub use formats::tga::TgaImage;
+/// Decode a Windows or OS/2 bitmap to a top-down RGBA8 raster.
+#[cfg(feature = "bmp")]
+pub fn decode_bmp_rgba(data: &[u8]) -> Result<RgbaRaster, DecodeError> {
+    formats::bmp::decode(data)
+}
+
+#[cfg(any(feature = "bmp", feature = "tga"))]
+pub use formats::RgbaRaster;
 
 /// Decode SGI RGB (verbatim or RLE, 8/16-bit) to top-down interleaved samples.
 #[cfg(feature = "sgi")]

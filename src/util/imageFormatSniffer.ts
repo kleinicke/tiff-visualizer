@@ -168,9 +168,9 @@ export async function probeRemoteImage(url: string, signal?: AbortSignal): Promi
 }
 
 const FORMAT_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
-	tiff: ['tif', 'tiff', 'tf2', 'tf8', 'btf', 'geotiff'], png: ['png'], jpg: ['jpg', 'jpeg'],
+	tiff: ['tif', 'tiff', 'tf2', 'tf8', 'btf', 'geotiff'], png: ['png', 'apng'], jpg: ['jpg', 'jpeg'],
 	exr: ['exr'], npy: ['npy'], npz: ['npz'], hdr: ['hdr'], pfm: ['pfm'],
-	ppm: ['ppm'], pgm: ['pgm'], pbm: ['pbm'], pam: ['pam'], bmp: ['bmp'], ico: ['ico'],
+	ppm: ['ppm'], pgm: ['pgm'], pbm: ['pbm'], pam: ['pam'], bmp: ['bmp', 'dib'], ico: ['ico', 'cur'],
 	webp: ['webp'], avif: ['avif'], heic: ['heic', 'heif', 'hif'], jxl: ['jxl'], jxr: ['jxr', 'wdp', 'hdp'],
 	jp2: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc'], fits: ['fits', 'fit', 'fts', 'fz'],
 	dicom: ['dcm', 'dicom'], netcdf: ['nc', 'nc4', 'cdf'], czi: ['czi'], nd2: ['nd2'],
