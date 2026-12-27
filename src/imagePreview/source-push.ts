@@ -211,6 +211,9 @@ export function startRawPreview(resource: vscode.Uri, size: number, wasm: string
 	const threads = typeof process !== 'undefined' ? require('worker_threads') as typeof import('worker_threads') : null;
 	if (!threads) { return null; }
 	const worker = new threads.Worker(require('path').join(__dirname, 'raw-preview-worker.mjs'), {
+		// F5 starts the extension host with --inspect-brk. Inheriting that
+		// flag can stall the worker before it even runs the preview script.
+		execArgv: [],
 		workerData: { path: resource.fsPath, size, wasm },
 	});
 	const result = new Promise<RawPreview | null>(resolve => {
