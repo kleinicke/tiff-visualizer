@@ -26,7 +26,7 @@ const FETCH_FAILED = new RegExp([
 	'A server with the specified hostname could not be found',
 	'Could not connect to the server',
 ].join('|'), 'i');
-const NOT_A_TIFF = /Not a TIFF file/;
+const NOT_A_TIFF = /TIFF signature not found|Not a TIFF file/;
 
 export const GENERIC_LOAD_ERROR = 'An error occurred while loading the image.';
 

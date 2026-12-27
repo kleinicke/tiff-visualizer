@@ -9,7 +9,7 @@ import numpy as np
 
 from corpus import H, W, samples
 
-OPTIONS = {'numpyDataset': True, 'niftiDataset': True, 'sourceCacheKey': 'corpus'}
+OPTIONS = {'numpyDataset': True, 'volumeFormat': True, 'sourceCacheKey': 'corpus'}
 
 
 def bgzip(raw, block=60):
