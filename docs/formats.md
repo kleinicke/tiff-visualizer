@@ -13,7 +13,7 @@
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed and lossless frames, T/P/Z/C plane selection |
-| LIF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
+| LIF / LOF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
 | SDT | No | Yes | No | Yes | uint16/uint32/float64 source histograms; intensity, mean-arrival, and raw time-bin views |
 | HDR | No | No | No | Yes | Radiance RGBE or XYZE (converted to RGB), decoded to float32; all eight scanline orientations |
 | PFM / PHM / PF4 | No | No | Yes | Yes | Portable Float Map: greyscale, RGB or (PF4) RGB with alpha |
@@ -466,8 +466,10 @@ exactly carry no second copy.
   and interleaved layouts, Z stacks, time series and mosaics all decode
   through the same arithmetic. Scans without a Y axis (xz, xt) show Z or time
   as rows. Series whose data was never written are marked `(empty)`, and one
-  the file ends in is marked `(incomplete)`. `.lifext` sidecars hold derived data such as
-  histograms and are not needed to read pixels.
+  the file ends in is marked `(incomplete)`. Single images that LAS X saves on their own
+  (`.lof`) open the same way. Raw lifetime recordings (FLIM) are not shown; the
+  controls name them. `.lifext` sidecars hold derived data such as histograms
+  and are not needed to read pixels.
 
   ND2 and LIF files are read in parts: the chunk map, the metadata and the
   one frame (ND2), or the XML header, the memory-block headers and the bytes
