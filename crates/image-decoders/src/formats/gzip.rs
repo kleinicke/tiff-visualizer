@@ -35,6 +35,18 @@ fn gunzip_up_to(data: &[u8], limit: usize) -> Result<Vec<u8>, DecodeError> {
     Ok(out)
 }
 
+/// [`gunzip`] for a format whose reader shows what a cut file still holds: the
+/// first bytes of a damaged stream count when there are at least `useful`.
+pub(crate) fn gunzip_or_start(data: &[u8], useful: usize) -> Result<Vec<u8>, DecodeError> {
+    gunzip(data).or_else(|error| {
+        let mut out = Vec::new();
+        match read_members(data, LIMIT, &mut out) {
+            Err(_) if out.len() >= useful => Ok(out),
+            _ => Err(error),
+        }
+    })
+}
+
 /// The usual case, a file of exactly one member whose stored length and
 /// checksum both match, through the faster decoder. `None` for anything else.
 pub(crate) fn gunzip_single(source: &[u8], needed: usize, limit: usize) -> Option<Vec<u8>> {
