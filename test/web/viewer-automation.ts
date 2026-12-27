@@ -50,8 +50,15 @@ export function collectProblems(page: Page) {
   return problems;
 }
 
-/** Opens `file`, with the other files it refers to as `beside`. */
-export async function openInViewer(page: Page, file: string, beside: string[] = []) {
+/** Files other files refer to, which other hosts find in the folder. */
+const BESIDE: Record<string, string[]> = {
+  'test-samples/scientific/las-x-project/project.xlef':
+    ['Metadata/Stack 1.xlif', 'Stack 1.lof'].map(name => `test-samples/scientific/las-x-project/${name}`),
+};
+
+/** Opens `file`, together with the other files it refers to. */
+export async function openInViewer(page: Page, file: string) {
+  const beside = BESIDE[file] ?? [];
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   const started = Date.now();
   await page.locator('#web-file-input').setInputFiles([file, ...beside].map(name => path.resolve(name)));

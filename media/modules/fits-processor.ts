@@ -18,7 +18,7 @@ export class FitsProcessor extends ArraySceneProcessor {
 	private _options: Record<string, any> = {};
 
 	async load(src: string, decodeOptions: Record<string, any> = {}) {
-		return super.load(src, { ...decodeOptions, scene: true });
+		return super.load(src, { ...decodeOptions, scene: true, color: true });
 	}
 
 	protected async finishLoad(decoded: ScientificDecodedImage, decodeOptions: Record<string, any>) {
@@ -27,12 +27,12 @@ export class FitsProcessor extends ArraySceneProcessor {
 		if (!Array.isArray(size)) { return super.finishLoad(decoded, decodeOptions); }
 		// The decoder answered with one sample: too large to decode whole.
 		const [width, height] = size.map(Number);
-		this._options = { indices: decodeOptions.indices };
+		this._options = { indices: decodeOptions.indices, color: true };
 		const factors = npySceneFactors(width, height);
 		const overview = factors[factors.length - 1];
 		const plane = await this._readOverview(width, height, overview, decoded, this.loadSignal);
 		if (overview > 1) {
-			this.setSceneLevels(width, height, 1, factors, overview);
+			this.setSceneLevels(width, height, plane.channels, factors, overview);
 			plane.metadata = { ...plane.metadata, pyramidLevels: factors.length, displayedLevelReduction: overview };
 		}
 		const result = this._adoptDecoded(plane, { width, height });
@@ -50,13 +50,14 @@ export class FitsProcessor extends ArraySceneProcessor {
 	private async _readOverview(fullWidth: number, fullHeight: number, factor: number, sample: ScientificDecodedImage, signal?: AbortSignal): Promise<ScientificDecodedImage> {
 		const width = Math.ceil(fullWidth / factor);
 		const height = Math.ceil(fullHeight / factor);
-		const rowBytes = fullWidth * sample.numericDomain.bitsPerSample / 8;
+		const { channels } = sample;
+		const rowBytes = fullWidth * channels * sample.numericDomain.bitsPerSample / 8;
 		const rows = Math.max(1, Math.floor(STRIP_BYTES / rowBytes));
-		const data = new Float32Array(width * height);
+		const data = new Float32Array(width * height * channels);
 		const stats = { min: Infinity, max: -Infinity };
 		for (let y = 0; y < height; y += rows) {
 			const strip = await this.readSceneRegion(factor, { x: 0, y, width, height: Math.min(rows, height - y) }, signal);
-			data.set(strip.data, y * width);
+			data.set(strip.data, y * width * channels);
 			if (strip.stats && strip.stats.min <= strip.stats.max) {
 				stats.min = Math.min(stats.min, strip.stats.min);
 				stats.max = Math.max(stats.max, strip.stats.max);

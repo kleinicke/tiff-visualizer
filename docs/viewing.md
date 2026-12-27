@@ -35,7 +35,8 @@ image again.
 Set `tiffVisualizer.scrollToZoom` to `true` to zoom with the wheel or trackpad
 scroll alone, about the cursor, and to pan by dragging the image. Single clicks
 do not zoom in either mode; double-click fits the image when scroll-to-zoom is
-enabled. Turning the setting off clears any drag displacement while keeping the current zoom level. Drag
+enabled. On the website and in JetBrains scroll-to-zoom is on by default; turn
+it off under **More → Scroll to zoom** on the website. Turning the setting off clears any drag displacement while keeping the current zoom level. Drag
 position is preserved with the viewer's zoom state when its tab is restored.
 
 Use **Scientific Image Visualizer: Toggle Scroll to Zoom** in the Command Palette
@@ -49,6 +50,19 @@ Open viewers apply the change immediately.
 Beyond a certain magnification the viewer stops interpolating and draws hard
 pixel edges. Individual samples stay countable, which matters when you are
 checking alignment or looking for single-pixel artefacts.
+
+## Same brightness for every plane
+
+In Auto mode every page, slice or time point gets its own brightness range, so a
+fading star looks equally bright in each. Turn on **Keep Brightness Range Between
+Planes** in the right-click menu (**More > Keep brightness between planes** on the
+website, or `tiffVisualizer.keepPlaneRange`) to keep the range while you step. It
+works for TIFF pages, FITS, NetCDF, NIfTI and other volumes, NumPy, DICOM frames
+and series, CZI, ND2, LIF and SDT.
+
+The status bar then shows **Kept range**. Click it and choose **Fit this plane** to
+use the range of the plane on screen from there on. Another file, series, channel
+or variable starts with its own range.
 
 ## Histogram
 

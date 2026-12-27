@@ -2669,6 +2669,18 @@ body:has(.layered-preview-overlay:not([hidden])) .dataset-overlay { top: 48px; }
 	opacity: 0.8;
 }
 
+.measure-stored-layer {
+	cursor: default;
+}
+
+.measure-stored-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
 .measure-roi-remove {
 	background: transparent;
 	border: none;
@@ -3778,4 +3790,15 @@ body:has(.layered-preview-overlay:not([hidden])) .dataset-overlay { top: 48px; }
 	color: var(--vscode-button-foreground, #ffffff);
 	font: inherit;
 	cursor: pointer;
+}
+
+/* Read by screen readers, not shown (media/modules/page-landmarks.ts). */
+.visually-hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0 0 0 0);
+	white-space: nowrap;
 }

@@ -40,6 +40,8 @@ const decodePng = (page: Page, bytes: Buffer) => page.evaluate(async base64 => {
 async function exported(page: Page) {
   const download = page.waitForEvent('download');
   await run(page, 'tiffVisualizer.exportLayers');
+  // The format popover starts on the PNG that matches the view: with the bar while it is shown.
+  await page.locator('#web-control-popover').getByRole('button', { name: 'Export' }).click();
   return decodePng(page, fs.readFileSync(await (await download).path()));
 }
 
@@ -55,8 +57,10 @@ test('the color bar toggles from the menu and follows the colormap', async ({ pa
   expect(top[0]).toBeGreaterThan(240);
   expect(bottom[0]).toBeLessThan(15);
 
-  page.once('dialog', dialog => dialog.accept('viridis'));
   await run(page, 'tiffVisualizer.applyColormap');
+  await expect(page.locator('#web-control-popover')).toBeVisible();
+  await page.getByRole('combobox', { name: 'Colormap', exact: true }).selectOption('viridis');
+  await page.getByRole('button', { name: 'Apply' }).click();
   await expect.poll(async () => (await ends(page))[0][2], 'viridis ends in yellow').toBeLessThan(60);
   expect((await ends(page))[1][2], 'and starts in purple').toBeGreaterThan(70);
 

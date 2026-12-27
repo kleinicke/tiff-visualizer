@@ -227,4 +227,12 @@ pub struct RgbaRaster {
     pub first_row: u32,
 }
 #[cfg(feature = "heif")]
+pub(crate) mod light;
+#[cfg(feature = "heif")]
 pub(crate) mod yuv;
+#[cfg(feature = "zarr")]
+pub(crate) mod zarr;
+#[cfg(feature = "zarr")]
+mod zarr_codecs;
+#[cfg(feature = "zarr")]
+mod zarr_nodes;

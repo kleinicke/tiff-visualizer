@@ -1,6 +1,6 @@
 import { chromium } from '@playwright/test';
 import { spawn } from 'node:child_process';
-import { readFile, mkdir, stat } from 'node:fs/promises';
+import { access, readFile, mkdir, rm, stat } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,11 +8,13 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin/java') : 'java';
 const classpath = [path.join(root, 'build/classes/java/main'), path.join(root, 'build/resources/main')].join(path.delimiter);
 if (process.argv.length < 3) throw new Error('Pass image sample paths');
+const exportDir = path.join(root, 'build/release-evidence');
+await mkdir(exportDir, { recursive: true });
 const browser = await chromium.launch();
 try {
   for (const [kind, sample] of process.argv.slice(2).map(sample => ['image', sample])) {
     if (!sample) throw new Error('Pass image sample paths');
-    const host = spawn(java, ['-cp', classpath, path.join(root, 'scripts/smoke-server.java'), path.resolve(sample), kind], { stdio: ['pipe', 'pipe', 'inherit'] });
+    const host = spawn(java, ['-cp', classpath, path.join(root, 'scripts/smoke-server.java'), path.resolve(sample), kind, exportDir], { stdio: ['pipe', 'pipe', 'inherit'] });
     try {
       const line = await new Promise((resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error('Java host startup timed out')), 30000);
@@ -184,14 +186,14 @@ try {
         return [canvas.width, canvas.height];
       });
 
-      const downloadPromise = page.waitForEvent('download');
+      const exported = path.join(exportDir, `${path.basename(sample).replace(/\.[^.]+$/, '')}-export.png`);
+      await rm(exported, { force: true });
       await page.evaluate(() => window.scientificImageHost.command('exportLayers'));
-      const download = await downloadPromise.catch(async error => { console.error(await page.locator('body').innerText()); throw error; });
-      assert.equal(download.suggestedFilename(), `${path.basename(sample).replace(/\.[^.]+$/, '')}-export.png`);
-      const exportDir = path.join(root, 'build/release-evidence');
-      await mkdir(exportDir, { recursive: true });
-      const exported = path.join(exportDir, `${path.basename(sample)}.png`);
-      await download.saveAs(exported);
+      // Single-channel images also offer a PNG with the color bar; the plain PNG is chosen first.
+      const popover = page.locator('#web-control-popover');
+      await popover.waitFor({ state: 'visible', timeout: 5000 }).catch(() => undefined);
+      if (await popover.isVisible()) await popover.getByRole('button', { name: 'Export' }).click();
+      for (let wait = 0; wait < 150 && !await access(exported).then(() => true, () => false); wait++) await page.waitForTimeout(100);
       const bytes = await readFile(exported);
       assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
       assert.deepEqual([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], dimensions);
@@ -203,6 +205,8 @@ try {
         if (pixels.length !== window.__exportPixels.length || pixels.some((v, i) => v !== window.__exportPixels[i])) throw new Error('PNG export pixels differ from displayed image');
       }, bytes.toString('base64'));
       await page.evaluate(() => { window.__previousCanvas = document.querySelector('body > canvas:not(.measure-overlay)'); });
+      // PNGs share one gamma, so undo the one set above before opening the exported PNG.
+      await page.evaluate(() => window.scientificImageHost.adjust('gamma', [2.2, 2.2]));
       await page.locator('#web-file-input').setInputFiles(exported);
       // Opaque PNGs can remain a native image until the first pixel read.
       // Verify the replacement itself, including the deferred readback path.

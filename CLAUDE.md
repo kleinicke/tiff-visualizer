@@ -72,6 +72,12 @@ force whole-panel remounts merely to refresh a value. See `docs/SVELTE.md`.
   VS Code display settings are session-scoped; do not introduce workspace
   persistence implicitly. Preserve webview state through `getState`/`setState`
   so tab reloads restore navigation and document state.
+- All image tabs of VS Code share one renderer process and a limited number of
+  WebGL contexts. `CanvasResidency` releases the context of an image hidden for
+  10 s and redraws one that lost it. A host message that reads the displayed
+  pixels belongs in `READS_CANVAS` (`media/imagePreview.ts`), so that it also
+  works for a hidden image. Do not keep a second copy of the canvas pixels or of
+  the source file while an image is open.
 - Keep CSP-compatible external scripts/styles. The standalone site processes
   files locally; never upload image data to its deployment.
 - Keep the TIFF WASM glue import static. A non-literal runtime import can resolve

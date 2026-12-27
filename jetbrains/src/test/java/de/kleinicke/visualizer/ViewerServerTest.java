@@ -156,6 +156,63 @@ public class ViewerServerTest {
         }
     }
 
+    @Test public void servesAZarrFolderAndNothingOutsideIt() throws Exception {
+        Path parent = Files.createTempDirectory("viewer-zarr-");
+        Path directory = Files.createDirectory(parent.resolve("my cells #1.zarr"));
+        Path document = Files.writeString(directory.resolve("zarr.json"), "{}");
+        Path chunks = Files.createDirectory(directory.resolve("c"));
+        Path chunk = Files.write(chunks.resolve("0"), new byte[]{1, 2, 3});
+        Path outside = Files.write(parent.resolve("outside"), new byte[]{5});
+        Path link = directory.resolve("link");
+        try { Files.createSymbolicLink(link, outside); } catch (UnsupportedOperationException | java.io.IOException ignored) { link = null; }
+        try (ViewerServer server = new ViewerServer(directory, "image")) {
+            assertTrue(server.url(), server.url().endsWith("?host=jetbrains&folder=zarr"));
+            HttpClient client = HttpClient.newHttpClient();
+            URI root = URI.create(server.url()).resolve("../");
+            var text = HttpResponse.BodyHandlers.ofString();
+            assertEquals("my cells #1.zarr", client.send(HttpRequest.newBuilder(root.resolve("filename")).build(), text).body());
+            var names = new java.util.TreeSet<>(client.send(HttpRequest.newBuilder(root.resolve("entries/")).build(), text).body().lines().toList());
+            names.remove("link");
+            assertEquals(java.util.Set.of("c/", "zarr.json"), names);
+            assertEquals("0\n", client.send(HttpRequest.newBuilder(root.resolve("entries/c")).build(), text).body());
+            assertEquals("{}", client.send(HttpRequest.newBuilder(root.resolve("folder/zarr.json")).build(), text).body());
+            var part = client.send(HttpRequest.newBuilder(root.resolve("folder/c/0")).header("Range", "bytes=1-1").build(), HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(206, part.statusCode());
+            assertEquals("bytes 1-1/3", part.headers().firstValue("Content-Range").orElse(""));
+            assertArrayEquals(new byte[]{2}, part.body());
+            for (String rejected : new String[]{"folder/c", "folder/c/1", "folder/", "folder/link", "folder/..%2Foutside", "folder/%2Fetc%2Fpasswd",
+                    "entries/zarr.json", "entries/..", "entries/%2Fetc", "source", "rows", "sibling/zarr.json"})
+                assertEquals(rejected, 404, client.send(HttpRequest.newBuilder(URI.create(root + rejected)).build(), HttpResponse.BodyHandlers.discarding()).statusCode());
+        } finally {
+            for (Path path : new Path[]{link, document, chunk, chunks, directory, outside, parent}) if (path != null) Files.deleteIfExists(path);
+        }
+    }
+
+    @Test public void handsExportsOfItsOwnPageToTheIde() throws Exception {
+        Path source = Files.createTempFile("viewer-export-source-", ".tif");
+        var received = new java.util.concurrent.LinkedBlockingQueue<java.util.Map.Entry<String, Path>>();
+        try (ViewerServer server = new ViewerServer(source, "image", (name, content) -> received.add(java.util.Map.entry(name, content)));
+                ViewerServer without = new ViewerServer(source, "image")) {
+            HttpClient client = HttpClient.newHttpClient();
+            byte[] body = new byte[3_000_000];
+            new java.util.Random(1).nextBytes(body);
+            java.util.function.Function<ViewerServer, HttpRequest.Builder> put = target ->
+                HttpRequest.newBuilder(URI.create(target.url()).resolve("../export?name=..%2Fa%20b%2B%C3%A9..x-export.png"))
+                    .PUT(HttpRequest.BodyPublishers.ofByteArray(body));
+            var discard = HttpResponse.BodyHandlers.discarding();
+            assertEquals(403, client.send(put.apply(server).build(), discard).statusCode());
+            assertEquals(403, client.send(put.apply(without).header("Sec-Fetch-Site", "same-origin").build(), discard).statusCode());
+            assertTrue(received.isEmpty());
+            assertEquals(204, client.send(put.apply(server).header("Sec-Fetch-Site", "same-origin").build(), discard).statusCode());
+            var export = received.poll(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertNotNull(export);
+            try {
+                assertEquals(".._a b+\u00e9..x-export.png", export.getKey());
+                assertArrayEquals(body, Files.readAllBytes(export.getValue()));
+            } finally { Files.deleteIfExists(export.getValue()); }
+        } finally { Files.deleteIfExists(source); }
+    }
+
     @Test public void keepsSessionStateForSameOriginWritesOnly() throws Exception {
         ViewerSessionState.clear();
         Path source = Files.createTempFile("viewer-state-", ".tif");

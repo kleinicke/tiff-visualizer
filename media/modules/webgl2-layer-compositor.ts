@@ -448,6 +448,8 @@ export class WebGL2LayerCompositor {
 	}
 
 	private ensureContext(width: number, height: number): boolean {
+		// Taken away by the browser for another tab: start over on a new canvas.
+		if (this.gl?.isContextLost()) { this.dispose(); }
 		if (this.gl && this.canvas && this.blendProgram && this.adjustmentProgram && this.displayProgram && this.reductionProgram
 			&& this.premultiplyProgram && this.vao) {
 			if (this.canvas.width !== width) { this.canvas.width = width; }

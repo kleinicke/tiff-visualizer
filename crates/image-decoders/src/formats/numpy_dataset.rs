@@ -41,19 +41,19 @@ fn u64_at(data: &[u8], offset: usize) -> Result<u64, DecodeError> {
 fn in_memory(value: u64) -> Result<usize, DecodeError> {
     usize::try_from(value).map_err(|_| error("NumPy archive exceeds addressable memory"))
 }
-fn string(value: impl Into<String>) -> J {
+pub(super) fn string(value: impl Into<String>) -> J {
     J::Str(value.into())
 }
-fn number(value: usize) -> J {
+pub(super) fn number(value: usize) -> J {
     J::Num(value as f64)
 }
-fn field(key: &str, value: J) -> (String, J) {
+pub(super) fn field(key: &str, value: J) -> (String, J) {
     (key.to_string(), value)
 }
 /// Views that need every channel at once are offered up to this many bytes.
 const COMBINED_MAX: usize = 256 << 20;
 
-fn index(options: &J, name: &str, size: usize, default: usize) -> usize {
+pub(super) fn index(options: &J, name: &str, size: usize, default: usize) -> usize {
     options
         .get("indices")
         .and_then(|v| v.get(name))
@@ -63,7 +63,7 @@ fn index(options: &J, name: &str, size: usize, default: usize) -> usize {
         .unwrap_or(default)
         .min(size.saturating_sub(1))
 }
-fn selector(name: &str, size: usize, value: usize, labels: Option<Vec<J>>) -> J {
+pub(super) fn selector(name: &str, size: usize, value: usize, labels: Option<Vec<J>>) -> J {
     let mut fields = vec![
         field("name", string(name)),
         field("size", number(size)),
@@ -101,16 +101,16 @@ struct Loaded {
 
 /// Which axes become x, y and colour; every other one gets a slider.
 #[derive(Clone, Copy)]
-struct Layout {
-    label: &'static str,
-    x: Option<usize>,
-    y: Option<usize>,
-    channel: Option<usize>,
+pub(super) struct Layout {
+    pub label: &'static str,
+    pub x: Option<usize>,
+    pub y: Option<usize>,
+    pub channel: Option<usize>,
 }
 
 /// The ways to look at an array of `shape`, the plain stack first, and the
 /// one to open with.
-fn layouts(shape: &[usize]) -> (Vec<Layout>, usize) {
+pub(super) fn layouts(shape: &[usize]) -> (Vec<Layout>, usize) {
     let n = shape.len();
     let mut layouts = vec![Layout {
         label: "Grayscale / stack",

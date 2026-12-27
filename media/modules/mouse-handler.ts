@@ -68,6 +68,8 @@ export class MouseHandler {
 	private _storedValueCache = new Map<string, string>();
 	/** Last viewport position of the pointer while it was over the image. */
 	private _pointerClient: { x: number, y: number } | null = null;
+	/** The image element the pointer was last seen over. */
+	private _hovered: Element | null = null;
 
 	// DOM elements
 	container: HTMLElement;
@@ -93,6 +95,20 @@ export class MouseHandler {
 		this.imageElement = null;
 
 		this._setupKeyboardListeners();
+		this._setupLeaveListeners();
+	}
+
+	/**
+	 * A new plane or image replaces the element under the pointer, and an element
+	 * taken out of the page never hears that the pointer left it. Any later sign
+	 * of the pointer elsewhere ends that readout.
+	 */
+	private _setupLeaveListeners(): void {
+		const elsewhere = (e: MouseEvent) => {
+			if (this._hovered && !(e.target instanceof Node && this._hovered.contains(e.target))) { this._handleMouseLeave(e); }
+		};
+		// `mouseout` covers leaving the window, where no other element follows.
+		for (const type of ['mouseover', 'mousemove', 'mouseout'] as const) { window.addEventListener(type, elsewhere, true); }
 	}
 
 	/**
@@ -167,6 +183,7 @@ export class MouseHandler {
 	_handleMouseEnter(e: MouseEvent) {
 		if (!this.imageElement) return;
 		this._pointerClient = { x: e.clientX, y: e.clientY };
+		this._hovered = e.currentTarget as Element;
 		this._publishAtPointer(e);
 	}
 
@@ -227,6 +244,7 @@ export class MouseHandler {
 	_handleMouseMove(e: MouseEvent) {
 		if (!this.imageElement) return;
 		this._pointerClient = { x: e.clientX, y: e.clientY };
+		this._hovered = e.currentTarget as Element;
 		this._publishAtPointer(e);
 	}
 
@@ -332,6 +350,7 @@ export class MouseHandler {
 	 */
 	_handleMouseLeave(_e: MouseEvent) {
 		this._pointerClient = null;
+		this._hovered = null;
 		this._storedValuePixel = '';
 		this.vscode.postMessage({
 			type: 'pixelBlur'

@@ -8,10 +8,10 @@ function radiance(resolution: string, format = '32-bit_rle_rgbe'): Buffer {
   return Buffer.concat([Buffer.from(`#?RADIANCE\nFORMAT=${format}\n\n${resolution}\n`, 'latin1'), pixels]);
 }
 
-async function open(page: import('@playwright/test').Page, buffer: Buffer) {
+async function open(page: import('@playwright/test').Page, buffer: Buffer, name = 'variant.hdr') {
   await captureViewerMessages(page);
   await page.goto('/');
-  await page.locator('#web-file-input').setInputFiles({ name: 'variant.hdr', mimeType: 'image/vnd.radiance', buffer });
+  await page.locator('#web-file-input').setInputFiles({ name, mimeType: 'image/vnd.radiance', buffer });
 }
 
 test('a bottom-up, right-to-left Radiance file is shown upright', async ({ page }) => {
@@ -25,6 +25,14 @@ test('a bottom-up, right-to-left Radiance file is shown upright', async ({ page 
   expect(topLeft.values[0]).toBeCloseTo(6 * scale, 5);
   expect(bottomRight.values[0]).toBeCloseTo(1 * scale, 5);
   expect(problems).toEqual([]);
+});
+
+test('.rgbe and .xyze files open as Radiance', async ({ page }) => {
+  for (const kind of ['rgbe', 'xyze']) {
+    await open(page, radiance('-Y 2 +X 3', `32-bit_rle_${kind}`), `variant.${kind}`);
+    await expect(page.locator('body')).toHaveClass(/ready/, { timeout: 30_000 });
+    expect(await automation(page, 'inspect')).toMatchObject({ width: 3, height: 2 });
+  }
 });
 
 test('a Radiance file the decoder rejects reports the decoder\'s reason', async ({ page }) => {

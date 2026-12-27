@@ -299,7 +299,7 @@ export function calibrationFromMicroscopy(metadata: {
 	scalingZUm?: unknown;
 	/** What the rows of the picture are when not Y: 'Z' or 'T' of a line scan. */
 	rowAxis?: unknown;
-} | null | undefined, origin: 'czi' | 'nd2' | 'lif'): Calibration | null {
+} | null | undefined, origin: 'czi' | 'nd2' | 'lif' | 'zarr'): Calibration | null {
 	if (!metadata) { return null; }
 	const positive = (raw: unknown): number | undefined => {
 		const value = typeof raw === 'number' ? raw : Number(raw);
@@ -408,7 +408,7 @@ export function describeCalibration(calibration: Calibration): string {
 			: calibration.origin === 'dicom' ? 'from DICOM Pixel Spacing'
 				: calibration.origin === 'dicom-detector' ? 'from DICOM Imager Pixel Spacing (detector plane)'
 				: calibration.origin === 'dicom-scanned' ? 'from DICOM Nominal Scanned Pixel Spacing (film plane)'
-					: calibration.origin === 'czi' || calibration.origin === 'nd2' || calibration.origin === 'lif'
+					: calibration.origin === 'czi' || calibration.origin === 'nd2' || calibration.origin === 'lif' || calibration.origin === 'zarr'
 						? `from ${calibration.origin.toUpperCase()} scaling metadata`
 						: calibration.origin === 'volume' ? `from ${calibration.format ?? 'volume'} voxel geometry`
 						: calibration.origin === 'imported' ? 'from the ROI file'

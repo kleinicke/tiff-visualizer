@@ -194,6 +194,16 @@ export class RangedTiff {
 		return Array.from({ length: held }, (_, plane) => ({ ...page, plane: { offset: offsets[0] + plane * bytes, bytes, stripBytes } }));
 	}
 
+	/** The page with the mask of page `index` at the same size, or null. */
+	maskOf(index: number): number | null {
+		const page = this.pageDirectory[index];
+		if (!page || page.kind === 'mask') { return null; }
+		const owner = page.kind === 'overview' ? page.parent : page.index;
+		const turn = (at: number) => this.pages[at].plan.orientation || 1;
+		return this.pageDirectory.find(entry => entry.kind === 'mask' && entry.parent === owner && entry.samplesPerPixel === 1
+			&& entry.width === page.width && entry.height === page.height && turn(entry.index) === turn(index))?.index ?? null;
+	}
+
 	get inMemory(): boolean { return this.source instanceof MemoryByteSource; }
 
 	/** Go on reading from `file`, which holds the same bytes, and hand it the directories. */

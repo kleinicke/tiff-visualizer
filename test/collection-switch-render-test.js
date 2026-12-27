@@ -109,8 +109,6 @@ function testMessageFlowReplaysOnSameFormatTypeSwitch() {
 		/** @type {any[]} */
 		const sentMessages = [];
 		const preview = {
-			getSizeStatusBarEntry: () => ({ updateFormatInfo: () => {} }),
-			getNormalizationStatusBarEntry: () => ({ updateFormatInfo: () => {} }),
 			getManager: () => ({ appStateManager, settingsManager: { onDidChangeSettings: () => {} } }),
 			setCurrentFormat: () => {},
 			setImageDescription: () => {},
@@ -335,7 +333,7 @@ function testNetCdfControlsUseSeamlessReloads() {
 		'NetCDF must expose one control per non-spatial dimension');
 	assert.match(webviewSource, /function reloadNetCdfSelection[\s\S]*switchToNewImage\(src, resourceUri, \{ netcdfOptions:/,
 		'NetCDF selection changes must use the seamless image replacement path');
-	assert.match(webviewSource, /handleScientificArray\(netcdfProcessor, uri, gen, netcdfOptions \|\| netcdfSelection\)/,
+	assert.match(webviewSource, /handleScientificArray\(netcdfProcessor, uri, gen, \{ \.\.\.\(netcdfOptions \|\| netcdfSelection\)/,
 		'NetCDF variable/dimension options must reach its decoder');
 	console.log('✅ NetCDF variable and dimension controls use seamless decoder reloads');
 }

@@ -1,10 +1,13 @@
 import { robustRange } from './modules/robust-range.js';
 import { encodeDepthPlane } from './modules/depth-plane.js';
-import { installShortcutListKey, menuShortcut, showShortcutList } from './modules/keyboard-shortcuts.js';
+import { updateLandmarks } from './modules/page-landmarks.js';
+import { installPanelKeys, installShortcutListKey, menuShortcut, showShortcutList } from './modules/keyboard-shortcuts.js';
 import { extraMetadataFields, shownIncomplete } from './modules/incomplete-image.js';
 import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
+import { lightView, type ColorSwitch } from './modules/light-view.js';
+import { HeldRange } from './modules/held-range.js';
 import { takeViewerInbox } from '../shared/viewer-inbox';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage, type FormatInfo } from '../shared/viewer-protocol';
 import type { DatasetManifest, ViewerDatasetPlane } from '../shared/dataset';
@@ -93,7 +96,8 @@ import { WebGPULayerCompositor } from './modules/webgpu-layer-compositor.js';
 import { PerfTrace } from './modules/perf-trace.js';
 import { applyDisplayTransform } from './modules/icc-display.js';
 import { ProfileSurface } from './modules/profile-surface.js';
-import { canvasHolds2d, noteCanvas2d, readWebGLCanvasPixels, setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
+import { CanvasResidency } from './modules/canvas-residency.js';
+import { canvasContextLost, canvasHolds2d, noteCanvas2d, readWebGLCanvasPixels, setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
 import { LayerManager } from './modules/layer-manager.js';
 import { importedBlendMode } from './modules/document-blend-modes.js';
 import type { LayerInput } from './modules/layer-manager.js';
@@ -162,6 +166,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const originalVscode = nativeBootstrap?.vscode || (window as any).__tiffVisualizerVsCodeApi || acquireVsCodeApi() as { postMessage: (message: any) => any, setState: (state: any) => void, getState: () => any };
 	setPushedSourceChannel(originalVscode);
 	const settingsManager = new SettingsManager();
+	Object.assign(lightView, settingsManager.settings.colorSwitches);
 	let rangedNpyUri = settingsManager.settings.rangedNpy ? settingsManager.settings.src : undefined;
 	/** Byte size of the file being loaded, when the host told us; lets the error view name an empty file. */
 	let loadingSourceBytes: number | undefined = settingsManager.settings.sourceSize;
@@ -290,6 +295,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let nd2Processor: any = dormantProcessor();
 	let lifProcessor: any = dormantProcessor();
 	let sdtProcessor: any = dormantProcessor();
+	let zarrProcessor: any = dormantProcessor();
 	let sgiProcessor: any = dormantProcessor();
 	let nativeSceneProcessor: any = dormantProcessor();
 	let scientificProcessors: any[] = [];
@@ -313,10 +319,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const fastRawWorkerClient = new FastRawWorkerClient(decodeWorkerClient);
 	tgaProcessor.decodeWorker = fastRawWorkerClient;
 	webImageProcessor.decodeWorker = decodeWorkerClient;
+	/** The display range kept from plane to plane, whichever processor shows them. */
+	const heldRange = new HeldRange(() => settingsManager.settings.keepPlaneRange === true);
 	const processorFamilyLoads = new Map<string, Promise<void>>();
 	const installProcessor = (processor: any, worker: DecodeWorkerClient | FastRawWorkerClient = decodeWorkerClient) => {
 		processor.decodeWorker = worker;
 		processor._isInitialLoad = true;
+		processor.heldRange = heldRange;
 		processor.loadSignal = navigation.signal;
 		allProcessors.push(processor);
 		return processor;
@@ -374,6 +383,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				planeNavProcessors.push(npyProcessor);
 				npyProcessor!.onProjectionProgress = showProjectionProgress;
 
+			} else if (family === 'zarr') {
+				const { ZarrProcessor } = await import('./modules/zarr-processor.js');
+				zarrProcessor = installProcessor(new ZarrProcessor(settingsManager, vscode, { workerFormat: 'zarr', formatLabel: 'Zarr', formatType: 'zarr', parse: () => { throw new Error('Zarr folders are read by the decode worker'); } }));
+				scientificProcessors.push(zarrProcessor);
+				planeNavProcessors.push(zarrProcessor);
+				zarrProcessor!.onProjectionProgress = showProjectionProgress;
+
 			} else if (family === 'pfm') {
 				const { PfmProcessor } = await import('./modules/pfm-processor.js');
 				pfmProcessor = installProcessor(new PfmProcessor(settingsManager, vscode), fastRawWorkerClient);
@@ -409,7 +425,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				sgiProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'sgi', formatLabel: 'SGI RGB', formatType: 'sgi', parse: (buffer: ArrayBuffer) => decoders.decodeSgiLocal(buffer) }));
 				for (const processor of [cziProcessor, nd2Processor, lifProcessor, fitsProcessor]) { processor!.onProjectionProgress = showProjectionProgress; }
 				nativeSceneProcessor = installProcessor(new NativeSceneProcessor(settingsManager, vscode, { workerFormat: 'jpeg', formatLabel: 'JPEG', formatType: 'jpg', parse: () => { throw new Error('The browser decodes this format'); } }));
-				scientificProcessors = [nativeSceneProcessor, sgiProcessor, fitsProcessor, jxrProcessor, jp2Processor, jxlProcessor, dicomProcessor, netcdfProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor];
+				scientificProcessors = [...scientificProcessors, nativeSceneProcessor, sgiProcessor, fitsProcessor, jxrProcessor, jp2Processor, jxlProcessor, dicomProcessor, netcdfProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor];
 
 				planeNavProcessors = [...planeNavProcessors, npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor, jp2Processor, jxrProcessor, jxlProcessor];
 			}
@@ -442,6 +458,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return looksEmpty(imageElement) ? getActiveImage() : null;
 	}, message => vscode.postMessage(message));
 	installShortcutListKey();
+	installPanelKeys(message => vscode.postMessage(message));
 	const metadataPanel = new MetadataPanel(settingsManager, vscode);
 	const debayerPanel = new DebayerPanel(settings => { void handleDebayerSettingsChanged(settings); });
 	// Do not initialize the multi-megabyte WASM module merely because the
@@ -658,21 +675,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					}
 					context.clearRect(0, 0, width, height);
 					context.drawImage(gpuCanvas, 0, 0);
-					// `primaryImageData` has to reflect what is on screen for its
-					// consumers, but reading it back is a synchronous full GPU
-					// readback. Do it per tick only while the histogram overlay
-					// is open (or nothing has been read yet); otherwise mark it
-					// stale and read once after the slider settles. Consumers
-					// that run earlier call `ensureCompositeReadback()`.
-					compositeReadbackContext = context;
-					if (histogramOverlay.getVisibility() || !primaryImageData) {
-						compositeReadbackDirty = true;
-						ensureCompositeReadback();
-					} else {
-						compositeReadbackDirty = true;
-						if (compositeReadbackTimer) { clearTimeout(compositeReadbackTimer); }
-						compositeReadbackTimer = window.setTimeout(ensureCompositeReadback, 150);
-					}
+					primaryImageData = ON_CANVAS;
 					channelBackend = 'webgpu';
 					return;
 				}
@@ -683,27 +686,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const context = ensure2dCanvasContext();
 		if (!context) { return; }
 		void renderImageDataToCanvas(imageData, context);
-		primaryImageData = imageData;
-		compositeReadbackDirty = false;
+		primaryImageData = ON_CANVAS;
 		channelBackend = 'cpu';
-	}
-
-	// Lazy GPU readback of the channel composite into `primaryImageData`.
-	let compositeReadbackDirty = false;
-	let compositeReadbackTimer = 0;
-	let compositeReadbackContext: CanvasRenderingContext2D | null = null;
-
-	/** Bring `primaryImageData` up to date with the composite on screen. */
-	function ensureCompositeReadback(): void {
-		if (compositeReadbackTimer) {
-			clearTimeout(compositeReadbackTimer);
-			compositeReadbackTimer = 0;
-		}
-		if (!compositeReadbackDirty) { return; }
-		compositeReadbackDirty = false;
-		const context = compositeReadbackContext;
-		if (!context || !compositeEnabled || channelPlanes.length < 2) { return; }
-		primaryImageData = context.getImageData(0, 0, context.canvas.width, context.canvas.height);
 	}
 
 	function scheduleCompositeRender(): void {
@@ -1237,6 +1221,19 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		getSource: () => getMeasurementSource(),
 		getScalarPlane: () => getScalarPlane(),
 		getCalibration: () => measureCalibration,
+		getStoredRegions: () => {
+			const processor = planeNavProcessor;
+			const raw = processor?._lastRaw;
+			if (!raw || processor !== nd2Processor || currentLoadFormat !== 'ND2' || !processor.metadata?.storedRegions) { return null; }
+			const { C: _channel, ...indices } = processor.metadata.selectedIndices as Record<string, number> || {};
+			const src = imageSource();
+			return {
+				key: `${currentResource()}|${src}|${JSON.stringify(indices)}`,
+				width: raw.width,
+				height: raw.height,
+				read: async () => (await processor._decodePlane(src, { indices, storedRegions: true })).metadata as never,
+			};
+		},
 		getAxes: () => !navOverlay || navOverlay.style.display === 'none' ? [] : navigationModel.controls.filter(control => !control.labels),
 		setCalibration: calibration => {
 			measureCalibration = calibration;
@@ -1271,6 +1268,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const microscopy = currentLoadFormat === 'CZI' && cziProcessor._lastRaw ? calibrationFromMicroscopy(cziProcessor.metadata, 'czi')
 			: currentLoadFormat === 'ND2' && nd2Processor._lastRaw ? calibrationFromMicroscopy(nd2Processor.metadata, 'nd2')
 				: currentLoadFormat === 'LIF' && lifProcessor._lastRaw ? calibrationFromMicroscopy(lifProcessor.metadata, 'lif')
+					: currentLoadFormat === 'Zarr' && zarrProcessor._lastRaw ? calibrationFromMicroscopy(zarrProcessor.metadata, 'zarr')
 					: null;
 		const volume = npyProcessor._lastRaw && isVolumeFormat(currentLoadFormat) ? calibrationFromVolume(npyProcessor.metadata, currentLoadFormat!) : null;
 		const jp2 = currentLoadFormat === 'JPEG 2000' && jp2Processor._lastRaw ? calibrationFromJpeg2000(jp2Processor.metadata) : null;
@@ -1725,7 +1723,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let _tiffViewportLoadCount = 0;
 	/** Level-space bounds of the detail currently being requested/displayed. */
 	let _pyramidPatchRegion: { level: number, rect: Rect } | null = null;
+	/**
+	 * Null until something is drawn. The pixels themselves are only here while
+	 * a comparison shows the other image on the canvas: a second copy of what the
+	 * canvas holds took 4 bytes per pixel, 600 MB for a 12288x12288 image.
+	 */
 	let primaryImageData: ImageData | null = null;
+	const ON_CANVAS = new ImageData(1, 1);
 	let peerImageData: ImageData | null = null;
 	let peerRawTiffData: any = null;      // Raw TIFF data for peer image (kept separate from primary)
 	let peerLastStatistics: any = null;   // Statistics for peer TIFF image
@@ -2520,6 +2524,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	// has disabled that path, so draw the current image again on the CPU.
 	setWebGLLateFailureHandler(() => { void updateImageWithNewSettings(); });
 
+	const canvasResidency = new CanvasResidency({
+		canvas: () => canvas,
+		canRelease: () => document.body.classList.contains('ready') && !_imageTransitionActive && !planeLoadInFlight && !datasetLoading,
+		redraw: () => updateImageWithNewSettings(),
+	});
+
 	/**
 	 * Start a detailed trace for a direct image load. Collection switches and
 	 * layer adds have their own labels; this covers initial open and reload.
@@ -2933,7 +2943,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			isCurrent: generation => generation === navigation.generation,
 			install: loaded => { canvas = loaded.canvas; primaryImageData = loaded.imageData; imageElement = loaded.displayElement || canvas; },
 			draw: renderImageDataToCanvas,
-			complete: () => { hasLoadedImage = true; },
+			complete: () => {
+				hasLoadedImage = true;
+				if (!result.canvasAlreadyRendered && !(processor._pendingRenderData)) { primaryImageData &&= ON_CANVAS; }
+			},
 		}, processor, result, gen);
 	}
 
@@ -3082,6 +3095,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		zoomController.setCanvas(canvas);
 		zoomController.setImageLoaded();
 		mouseHandler.setImageElement(nextImageElement);
+		updateLandmarks(nextImageElement, currentResource());
 		// A persisted channel composite or an already-open analysis panel can
 		// affect the visible result immediately. Ordinary measurement/cache
 		// invalidation does not, so keep it out of the first-paint task.
@@ -3658,7 +3672,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					await renderImageDataToCanvas(imageData, ctx, () =>
 						stateRevision === _layerStateRevision && layerManager.active);
 					if (stateRevision === _layerStateRevision && layerManager.active) {
-						primaryImageData = imageData;
+						primaryImageData = ON_CANVAS;
 					}
 				}
 				scheduleLayerHistogramRefresh(stateRevision, interactive);
@@ -4232,11 +4246,20 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		vscode.postMessage({ type: 'get-initial-data' });
 	}
 
+	/** Requests that read the displayed pixels, also of a hidden image. */
+	const READS_CANVAS = new Set<HostToViewerMessage['type']>([
+		'automationRequest', 'copyImage', 'exportLayerDocument', 'requestHistogram', 'start-comparison', 'restoreComparisonState',
+	]);
+
 	/**
 	 * Handle messages from VS Code
 	 */
 	async function handleVSCodeMessage(message: HostToViewerMessage) {
+		if (canvasResidency.parked && READS_CANVAS.has(message.type)) { await canvasResidency.ensureDrawn(); }
 		switch (message.type) {
+			case 'viewVisibility':
+				canvasResidency.setVisible(message.visible);
+				break;
 			case 'requestRobustRange': {
 				const source = getMeasurementSource();
 				vscode.postMessage({ type: 'robustRange', value: source && robustRange(source) });
@@ -4441,8 +4464,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					type: 'didGetLayerExportCompatibility',
 					options: layerManager.hasCompositeStack()
 						? layerWriter!.analyzeLayerExports(layerManager.layers)
-						: [{ format: 'png', label: 'PNG', description: '✓ Rendered image', detail: 'Exports exactly the current rendered image.', compatible: true },
-							...(currentColorBar() ? [{ format: 'png', colorBar: true, label: 'PNG with color bar', description: '✓ Rendered image and value scale', detail: 'Adds the color bar with its value labels to the right of the image.', compatible: true }] : [])],
+						: [{ format: 'png', label: 'PNG', description: '✓ Rendered image', detail: 'Keeps the image as you see it, in 8-bit colours. The original sample values are not kept.', compatible: true },
+							...(currentColorBar() ? [{ format: 'png', colorBar: true, label: 'PNG with color bar', description: '✓ Rendered image and value scale', detail: 'Keeps the image as you see it plus the color bar and its value labels on the right, in 8-bit colours. The original sample values are not kept.', compatible: true }] : [])],
 				});
 				break;
 
@@ -4637,7 +4660,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 							const ctx = ensure2dCanvasContext();
 							if (ctx) {
 								await renderImageDataToCanvas(deferredImageData, ctx);
-								primaryImageData = deferredImageData;
+								primaryImageData = ON_CANVAS;
 							}
 						}
 
@@ -4706,7 +4729,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						heicProcessor._pendingRenderData ||
 						scientificProcessors.some(processor => !!processor._pendingRenderData);
 
-					if (hasLoadedImage && !hasPendingRender && currentLoadFormat === 'NetCDF' && netcdfProcessor.rowOrderOutdated) {
+					if (hasLoadedImage && !hasPendingRender && currentLoadFormat === 'NetCDF' && netcdfProcessor.mapOutdated) {
 						reloadNetCdfSelection();
 					} else if (hasLoadedImage && !hasPendingRender && changes.changed) {
 						const startTime = performance.now();
@@ -4741,6 +4764,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				datasetManifest = message.manifest || null;
 				datasetSeriesIndex = Number(message.seriesIndex || 0);
 				datasetCoordinates = { ...(message.coordinates || {}) };
+				heldRange.enterSeries(rangeSeries(datasetSeriesIndex, datasetCoordinates));
 				updateImageCollectionOverlay(imageCollection);
 				updateDatasetOverlay(false);
 				{
@@ -4840,7 +4864,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				// switchToNewImage instead of reporting the time since the file opened.
 				extensionLoadStartTime = 0;
 				{
+					heldRange.enterSeries(rangeSeries(Number(message.seriesIndex || 0), message.coordinates));
 					const step = () => switchToNewImage(message.uri, message.resourceUri, {
+						seriesStep: true,
 						formatHint: message.formatHint,
 						pageIndex: message.pageIndex,
 						frameIndex: message.frameIndex,
@@ -5271,7 +5297,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				'Dimensions': `${width} x ${height}`,
 				'Channels': String(currentFormatInfo?.samplesPerPixel ?? channels),
 				'Bit Depth': String(currentFormatInfo?.bitsPerSample ?? r.bitDepth),
-				...(tgaProcessor._lastRaw ? tgaProcessor.metadataFields() : {}),
+				...(tgaProcessor._lastRaw ? tgaProcessor.metadataFields() : webImageProcessor._lastRaw ? webImageProcessor.metadataFields() : {}),
 				...details?.fields,
 			};
 			tags = details?.tags ?? [];
@@ -5310,6 +5336,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 							currentLoadFormat === 'CZI' ? cziProcessor :
 							currentLoadFormat === 'ND2' ? nd2Processor :
 							currentLoadFormat === 'LIF' ? lifProcessor :
+							currentLoadFormat === 'Zarr' ? zarrProcessor :
 							currentLoadFormat === 'SGI RGB' ? sgiProcessor :
 							currentLoadFormat === 'SDT' ? sdtProcessor :
 															currentLoadFormat === 'Layered Document' ? layeredPreviewProcessor :
@@ -5395,7 +5422,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!histogramOverlay.getVisibility()) {
 			return;
 		}
-		ensureCompositeReadback();
 		if (layerManager.active && layerManager.hasCompositeStack()) {
 			scheduleLayerHistogramRefresh();
 			return;
@@ -5518,7 +5544,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			settingsManager.settings, { nanColor: getNanColorObj() }
 		);
 		await renderImageDataToCanvas(imageData, ctx);
-		primaryImageData = imageData;
+		primaryImageData = ON_CANVAS;
 		updateHistogramData();
 	}
 
@@ -5671,7 +5697,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!canvas || (!primaryImageData && !canRenderLazyPng && !processor?.activeImage?.raster)) {
 			return;
 		}
-		if (canRenderLazyPng && pngProcessor.canUseLazyNativeCanvasForSettings(settingsManager.settings)) {
+		// Hidden without its GPU memory: drawn with these settings once shown.
+		if (canvasResidency.parked) { return; }
+		const contextLost = canvasContextLost(canvas);
+		if (!contextLost && canRenderLazyPng && pngProcessor.canUseLazyNativeCanvasForSettings(settingsManager.settings)) {
 			return;
 		}
 
@@ -5701,8 +5730,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const renderGeneration = navigation.generation;
 		const renderCanvas = canvas;
 		// A CPU render (a colormap on RGB) left a 2D canvas that WebGL cannot draw
-		// on. Offer the GPU renderers a blank one and keep it only if they drew.
-		const gpuCanvas = canvasHolds2d(renderCanvas) ? blankCanvasLike(renderCanvas) : null;
+		// on, and a lost context never draws again. Offer the GPU renderers a blank one and keep it only if they drew.
+		const gpuCanvas = contextLost || canvasHolds2d(renderCanvas) ? blankCanvasLike(renderCanvas) : null;
 		try {
 			// A large JPEG's pixels may still be on their way from the worker
 			// readback; waiting for them keeps the decode off this thread.
@@ -5751,7 +5780,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				if (renderGeneration !== navigation.generation) return;
 			}
 			if (processor === ppmProcessor || imageElement instanceof HTMLImageElement) swapImageElementToCanvas();
-			primaryImageData = newImageData;
+			primaryImageData = ON_CANVAS;
 			updateHistogramData();
 			if (processor === tiffProcessor) void updatePyramidSceneTiles();
 		} catch (error) {
@@ -5772,8 +5801,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
 			container.addEventListener(type, event => zoomController.handleTouch(event as TouchEvent), { passive: false });
 		}
-		// Wheel zoom handling
-		container.addEventListener('wheel', (e) => {
+		// Wheel zoom handling. On the document, not the container: on the website
+		// a zoomed image scrolls the page, which can move the body out from under
+		// the pointer, and the wheel must still reach the image.
+		document.addEventListener('wheel', (e) => {
 			// Prevent pinch to zoom
 			if (e.ctrlKey) {
 				e.preventDefault();
@@ -5988,9 +6019,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Single-channel scalar image (or a decoded colormap): can be pseudocolored.
 			const isSingleChannel = !!currentFormatInfo && (currentFormatInfo.samplesPerPixel ?? 1) <= 1;
 
-			if (currentLoadFormat === 'NetCDF' && netcdfProcessor.metadata.rowsSouthFirst) {
-				displayItems.push(createMenuItem(netcdfProcessor.rowsReversed ? '✓ North Up' : 'North Up', () => {
+			if (currentLoadFormat === 'NetCDF' && ['rowsSouthFirst', 'pictureAxes', 'sidewaysMap'].some(key => netcdfProcessor.metadata[key])) {
+				displayItems.push(createMenuItem(settingsManager.settings.netcdfNorthUp !== false ? '✓ North Up' : 'North Up', () => {
 					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleNetcdfNorthUp' });
+				}));
+			}
+
+			// Beside the page, slice or time controls the setting is about.
+			if (navControls.length && activeProcessor()?.setAutoRange) {
+				displayItems.push(createMenuItem(`${settingsManager.settings.keepPlaneRange ? '✓ ' : ''}Keep Brightness Range Between Planes`, () => {
+					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleKeepPlaneRange' });
 				}));
 			}
 
@@ -6007,6 +6045,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				displayItems.push(createMenuItem(shown ? '✓ Use Palette Index as Value' : 'Use Palette Index as Value', () => { void showPaletteIndex(!shown); }));
 			}
 
+			const colorSwitch = activeProcessor()?.colorSwitch;
+			if (colorSwitch) {
+				displayItems.push(createMenuItem(`${colorSwitch.on ? '✓ ' : ''}${colorSwitch.label}`, () => { void useColorSwitch(colorSwitch); }));
+			}
+
 			// "Apply Colormap" (pseudocolor): map a single-channel scalar to colors.
 			if (isSingleChannel) {
 
@@ -6020,6 +6063,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						handleSetDisplayColormap('none');
 					}));
 				}
+			}
+
+			const maskedPixels = currentLoadFormat === 'TIFF' ? tiffProcessor.maskedPixels : null;
+			if (maskedPixels) {
+				displayItems.push(createMenuItem(maskedPixels === 'hidden' ? 'Show Masked Pixels' : 'Hide Masked Pixels', () => {
+					tiffProcessor.showMaskedPixels(maskedPixels === 'hidden');
+					void navigateTiffToPage(tiffProcessor.pageIndex, true);
+				}));
 			}
 
 			const notes = currentImageNotes();
@@ -6170,9 +6221,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				peerRawExrData = tempRawExrData;
 				peerExrStats = tempExrStats;
 
-				ensureCompositeReadback();
-				const imageData = isShowingPeer ? peerImageData : primaryImageData;
 				const ctx = canvas && canvas.getContext('2d');
+				if (ctx && isShowingPeer) { primaryImageData = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height); }
+				const imageData = isShowingPeer ? peerImageData : primaryImageData;
 				if (ctx && imageData) {
 					await renderImageDataToCanvas(imageData, ctx);
 					updateHistogramData();
@@ -6631,6 +6682,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		vscode.postMessage({ type: 'navigateDataset', seriesIndex, coordinates });
 	}
 
+	/** What the steps of a dataset have to share for the brightness range to be kept. */
+	function rangeSeries(series: number, coordinates?: Record<string, number>): string {
+		return `${series}:${coordinates?.C ?? ''}`;
+	}
+
 	/** The plane in flight was shown (or failed): send the newest waiting position. */
 	function datasetRequestSettled() {
 		clearTimeout(datasetRequestTimer);
@@ -6720,6 +6776,22 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** Read a palette PNG by its class numbers, or by its colours again. */
 	async function showPaletteIndex(show: boolean): Promise<void> {
 		if (await pngProcessor.showPaletteIndex(show)) { await showChangedSamples(); }
+	}
+
+	/** Draw the open picture through one of the switches of light-view.ts, or as stored again. */
+	async function useColorSwitch({ name, label, on, set }: ColorSwitch): Promise<void> {
+		const generation = navigation.generation;
+		let done = false;
+		try { done = await set(!on); }
+		catch (error) { console.warn(`[ColorSwitch] ${label} failed:`, error); }
+		if (done) { vscode.postMessage({ type: 'colorSwitchesChanged', switches: { [name]: !on } }); }
+		if (generation !== navigation.generation) { return; }
+		if (!done) {
+			vscode.postMessage({ type: 'showMessage', level: 'warning', message: `"${label}" cannot be used for this file.` });
+			return;
+		}
+		await showChangedSamples();
+		mouseHandler.refreshAtPointer();
 	}
 
 	/** Another picture of the open file took over: its layers composed, one channel, or palette indices. */
@@ -7508,7 +7580,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** The array processor showing the current image as a scene, if one is. */
 	function arrayScene(processor?: any): any {
-		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' || isVolumeFormat(currentLoadFormat) ? npyProcessor
+		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'Zarr' ? zarrProcessor : currentLoadFormat === 'NPY/NPZ' || isVolumeFormat(currentLoadFormat) ? npyProcessor
 			: currentLoadFormat === 'FITS' ? fitsProcessor : currentLoadFormat === 'JPEG 2000' ? jp2Processor
 				: showsNativeScene() ? nativeSceneProcessor : null;
 		return current?.isScene && (!processor || processor === current) ? current : null;
@@ -8044,7 +8116,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	/** The formats whose files always open on their first plane, also on a return. */
-	const FIRST_PLANE_KINDS: ReadonlySet<string> = new Set(['fits', 'jp2', 'jxr', 'czi', 'nd2', 'lif', 'sdt']);
+	const FIRST_PLANE_KINDS: ReadonlySet<string> = new Set(['fits', 'jp2', 'jxr', 'czi', 'nd2', 'lif', 'sdt', 'zarr']);
 	/** Whether the image on screen is the plane its file opens on. */
 	let showsFirstPlane = true;
 
@@ -8053,10 +8125,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// Separate picks can have identical file names. A blob URL identifies
 		// one browser selection and remains stable for its tab's lifetime.
 		const src = settingsManager.settings.src;
-		const key = src?.startsWith('blob:') ? src : resourceUri;
+		const key = /^(?:blob|zarr-folder):/.test(src || '') ? src! : resourceUri;
 		return kind === 'tiff' ? `${key}#tiff-page=${pageIndex}`
 			: kind === 'dicom' ? `${key}#dicom-frame=${frameIndex}`
-			: kind === 'netcdf' ? `${key}#netcdf=${JSON.stringify([netcdf.variableName, netcdf.indices])}`
+			: kind === 'netcdf' ? `${key}#netcdf=${JSON.stringify([netcdf.variableName, netcdf.indices, settingsManager.settings.netcdfNorthUp !== false])}`
 			: rawFiles.of(resourceUri) ? `${key}#raw=${JSON.stringify(rawFiles.of(resourceUri))}` : key;
 	}
 
@@ -8116,7 +8188,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/**
 	 * Switch to a new image in the collection (legacy - for fallback)
 	 */
-	function switchToNewImage(uri: string, resourceUri: string, options: { initialDisplay?: ImageSettings, formatHint?: string, rawLayout?: { layout: RawLayout, size: number }, pageIndex?: number, frameIndex?: number, netcdfOptions?: Record<string, any>, planeOptions?: Record<string, any>, planeChange?: boolean } = {}) {
+	function switchToNewImage(uri: string, resourceUri: string, options: { initialDisplay?: ImageSettings, formatHint?: string, rawLayout?: { layout: RawLayout, size: number }, pageIndex?: number, frameIndex?: number, netcdfOptions?: Record<string, any>, planeOptions?: Record<string, any>, planeChange?: boolean, seriesStep?: boolean } = {}) {
 		const planeChange = !!options.planeChange;
 		// Two local files can have the same displayed filename and different
 		// blob URLs. Their plane coordinates and pending loads are independent.
@@ -8129,6 +8201,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			planeLoadInFlight = false;
 			planeNavProcessor = null;
 		}
+		// The planes of a file and the files of a series share a kept range.
+		if (!planeChange && !options.netcdfOptions && !options.seriesStep) { heldRange.forget(); }
 		// Any other load supersedes a NetCDF step, which then never settles.
 		netcdfLoadInFlight = !!options.netcdfOptions;
 		netcdfLoadPending = false;
@@ -8248,7 +8322,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 		const layeredFormat = (format?.kind === 'layered' ? format.layeredFormat : null)
 			|| layeredFormatForPath(lower);
-		if (format && ['tiff', 'exr', 'npy', 'pfm', 'netpbm', 'hdr', 'jxr', 'jp2', 'jxl', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'sgi'].includes(format.kind)) {
+		if (format && ['tiff', 'exr', 'npy', 'pfm', 'netpbm', 'hdr', 'jxr', 'jp2', 'jxl', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'sgi', 'zarr'].includes(format.kind)) {
 			await ensureProcessorFamily(format.kind, uri);
 			if (gen !== navigation.generation) { return; }
 			// Attribute the wait for lazy imports separately from the next
@@ -8272,7 +8346,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// overlay is driven by a host message (a DICOM manifest) they could stay
 		// gone entirely. Only a format that can never navigate clears it, and it
 		// is cleared as soon as the format is known rather than on every load.
-		const NAVIGABLE_KINDS = ['npy', 'fits', 'tiff', 'jp2', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'exr'];
+		const NAVIGABLE_KINDS = ['npy', 'fits', 'tiff', 'jp2', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'exr', 'zarr'];
 		if (!format || !NAVIGABLE_KINDS.includes(format.kind)) {
 			hideNavOverlay();
 		}
@@ -8343,7 +8417,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'dicom') {
 			handleScientificArray(dicomProcessor, uri, gen, { frameIndex: Number(frameIndex || 0) });
 		} else if (format?.kind === 'netcdf') {
-			handleScientificArray(netcdfProcessor, uri, gen, netcdfOptions || netcdfSelection);
+			handleScientificArray(netcdfProcessor, uri, gen, { ...(netcdfOptions || netcdfSelection), mapAxes: settingsManager.settings.netcdfNorthUp !== false });
 		} else if (format?.kind === 'czi') {
 			handleScientificArray(cziProcessor, uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'nd2') {
@@ -8352,6 +8426,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			handleScientificArray(lifProcessor, uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'sgi') {
 			handleScientificArray(sgiProcessor, uri, gen);
+		} else if (format?.kind === 'zarr') {
+			handleScientificArray(zarrProcessor, uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'sdt') {
 			handleScientificArray(sdtProcessor, uri, gen, planeOptions || planeSelection);
 		} else {

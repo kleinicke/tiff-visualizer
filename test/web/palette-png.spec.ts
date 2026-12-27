@@ -29,7 +29,10 @@ function mask(depth: 2 | 8, width: number, height: number): Buffer {
 const image = (page: Page) => page.locator('canvas.scale-to-fit, img.scale-to-fit').first();
 
 async function hover(page: Page, at: number): Promise<void> {
-  const box = (await image(page).boundingBox())!;
+  // The canvas that takes the place of the browser's own element may arrive at this moment.
+  let box = await image(page).boundingBox();
+  await expect.poll(async () => box ??= await image(page).boundingBox()).not.toBeNull();
+  if (!box) { throw new Error('the image has no box'); }
   await page.mouse.move(box.x + box.width * at, box.y + box.height / 2);
 }
 

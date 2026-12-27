@@ -81,14 +81,17 @@ rather than being blurred by interpolation.
 
 ## Keyboard shortcuts
 
-These are active when a Scientific Image Visualizer tab has focus:
+These are active when a Scientific Image Visualizer tab has focus. The single
+letters work the same in VS Code, on the website and in JetBrains, on any
+keyboard layout:
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl`/`Cmd` + `H` | Toggle histogram |
-| `Ctrl`/`Cmd` + `M` | Toggle metadata panel |
-| `Ctrl`/`Cmd` + `Shift` + `M` | Toggle measure panel |
-| `Ctrl`/`Cmd` + `Shift` + `I` | Copy image information to clipboard |
+| `G` | Toggle histogram (VS Code also: `Ctrl`/`Cmd` + `H`) |
+| `I` | Toggle metadata panel (VS Code also: `Ctrl`/`Cmd` + `M`) |
+| `A` | Toggle measure panel (VS Code also: `Ctrl`/`Cmd` + `Shift` + `M`) |
+| `Ctrl`/`Cmd` + `Shift` + `I` | Copy image information to clipboard (VS Code) |
+| `?` | List every shortcut |
 | `←` / `→` | Step through the dataset, collection, or TIFF pages (see below) |
 | `[` / `]` or `PageUp` / `PageDown` | Previous / next page of a multi-page TIFF, or CZI channel |
 

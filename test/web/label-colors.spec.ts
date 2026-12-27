@@ -29,8 +29,10 @@ const CENTERS = LABELS.map((_, i) => i * 10 + 5);
 test('every label has its own colour, whatever the display range', async ({ page }) => {
   const problems = collectProblems(page);
   await open(page, 'cells.tif', mask, 16);
-  page.once('dialog', dialog => dialog.accept('labels'));
   await run(page, 'tiffVisualizer.applyColormap');
+  await expect(page.locator('#web-control-popover')).toBeVisible();
+  await page.getByRole('combobox', { name: 'Colormap', exact: true }).selectOption('labels');
+  await page.getByRole('button', { name: 'Apply' }).click();
   await expect.poll(async () => new Set(await colors(page, CENTERS)).size).toBe(6);
   const drawn = await colors(page, CENTERS);
   expect(drawn[0], 'the background is black').toBe('0,0,0');
