@@ -106,8 +106,9 @@ open.
 Pass-through groups (Photoshop's and GIMP's default group mode, Krita's
 pass-through toggle, and OpenRaster stacks without `isolation="isolate"`) let
 their layers' blend modes and adjustments act on everything below the group, as
-the source application does. A pass-through group with partial opacity or a
-group mask is still approximated by an isolated group and carries the badge.
+the source application does. The opacity and mask of a pass-through group mix
+that result with what lies below. Krita instead gives the opacity to every
+layer in the group and ignores the mask, and so does the viewer for its files.
 Exports keep the pass-through mode.
 
 GIMP 2.10 and later layer modes (Normal, Multiply, Screen, Overlay, Difference,

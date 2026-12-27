@@ -22,10 +22,10 @@ import type { ImageFormatType, ImageSettings } from './appStateManager';
 import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfFrame, positionOfPage, withPlaneSources, type DatasetManifest, type DatasetPlane } from '../../shared/dataset';
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
 import { isNpyStack, NPZ_END_BYTES, NPZ_RANGE_MIN_BYTES, npzOpensInRanges } from '../../media/modules/npy-header';
-import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, DICOM_RANGE_MIN_BYTES, readsInRanges } from '../../media/modules/ranged-datasets';
+import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, DICOM_RANGE_MIN_BYTES, readsInRanges, TIFF_RANGE_MIN_BYTES, tiffReadsInRanges } from '../../media/modules/ranged-datasets';
 import { isRawVolume, opensUnwrapped, processorModulesFor, resolveFormat, unwrappedPath, volumeFormatOf, type DecoderKind } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
-import { canPushSource, readLocalEnd, readLocalPrefix, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
+import { canPushSource, readLocalEnd, readLocalPrefix, withLocalFile, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
 import { decodeWithSystem, hasSystemImageDecoder } from './system-image-decoder';
 
 // Extended settings for webview (includes preview-local display settings).
@@ -1235,6 +1235,10 @@ export class ImagePreview extends MediaPreview {
 
 	private readonly _imageRangeWaiters: ((range: { min: number; max: number } | undefined) => void)[] = [];
 
+	public applyRobustRange(): void {
+		void this.postViewerMessage({ type: 'requestRobustRange' });
+	}
+
 	public measuredImageRange(): Promise<{ min: number; max: number } | undefined> {
 		if (this._imageRange) { return Promise.resolve(this._imageRange); }
 		return new Promise(resolve => {
@@ -1467,9 +1471,10 @@ export class ImagePreview extends MediaPreview {
 			try {
 				const { size } = await vscode.workspace.fs.stat(this.resource);
 				streamSourceBytes = isTiff && !packed && size >= STREAMED_TIFF_MIN_BYTES ? size : 0;
-				if (pushable && !isTiff && await this.opensInRanges(this.resource, size)) {
+				if (pushable && await this.opensInRanges(this.resource, size)) {
 					extendedSettings.rangedNpy = true;
 					warmSourceRead = false;
+					streamSourceBytes = 0;
 				}
 				pushedSourceBytes = warmSourceRead && pushable && size >= PUSHED_SOURCE_MIN_BYTES ? size : 0;
 			} catch { /* stream nothing; the ordinary read still works */ }
@@ -2053,6 +2058,9 @@ export class ImagePreview extends MediaPreview {
 	private async opensInRanges(resource: vscode.Uri, size: number): Promise<boolean> {
 		if (size >= DATASET_RANGE_MIN_BYTES && /\.(?:fits|fit|fts|fz|nc|nc4|cdf)$/i.test(resource.path)) {
 			return readsInRanges(await readLocalPrefix(resource, DATASET_PROBE_BYTES), size);
+		}
+		if (size >= TIFF_RANGE_MIN_BYTES && resolveFormat(resource.path, this._manager.getResourceFormatHint(resource))?.kind === 'tiff') {
+			return await withLocalFile(resource, read => tiffReadsInRanges(read, size)) ?? false;
 		}
 		// DICOM files often have no extension, or another one.
 		if (size >= DICOM_RANGE_MIN_BYTES && resolveFormat(resource.path, this._manager.getResourceFormatHint(resource))?.kind === 'dicom') {

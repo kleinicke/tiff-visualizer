@@ -66,6 +66,28 @@ for (const compressed of [false, true]) {
   });
 }
 
+for (const damaged of [false, true]) {
+  test(`a large compressed NIfTI ${damaged ? 'reports damage behind its first slice' : 'unpacks the rest after its first slice'}`, async ({ page }) => {
+    const [side, slices] = [512, 80];
+    const source = Buffer.alloc(352 + side * side * slices * 2);
+    fixture(false).copy(source, 0, 0, 352);
+    [3, side, side, slices, 1, 1, 1, 1].forEach((n, i) => source.writeInt16LE(n, 40 + i * 2));
+    source.writeInt16LE(4, 70); source.writeInt16LE(16, 72);
+    source.writeFloatLE(352, 108); source.writeFloatLE(1, 112); source.writeFloatLE(0, 116);
+    for (let z = 0; z < slices; z++) source.writeInt16LE(100 + z, 352 + z * side * side * 2);
+    const packed = gzipSync(source);
+    if (damaged) packed[packed.length - 6] ^= 1;
+    await page.goto('/');
+    await page.locator('#web-file-input').setInputFiles({ name: 'large.nii.gz', mimeType: 'application/octet-stream', buffer: packed });
+    await expect.poll(() => pixel(page)).toEqual([100]);
+    const z = page.locator('.dataset-overlay [data-axis="Z"] input[type=range]');
+    await expect(z).toBeVisible();
+    await page.waitForTimeout(1500);
+    await z.fill('79'); await z.dispatchEvent('input');
+    if (damaged) await expect(page.getByText(/voxel data is damaged/).first()).toBeVisible();
+    else await expect.poll(() => pixel(page)).toEqual([179]);
+  });
+}
 
 test('large raw NIfTI transfers only the header and selected plane', async ({ page }, testInfo) => {
   const { open } = await import('node:fs/promises');

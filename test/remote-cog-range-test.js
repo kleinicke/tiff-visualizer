@@ -54,21 +54,22 @@ async function main() {
 		global.__tiffVisualizerDecoderWarmup = { wasmModulePromise: WebAssembly.compile(wasmBytes) };
 		/** Attach a file without decoding any of it, as a processor that is already showing it. */
 		const openRemote = async (target, address) => {
-			target._remoteTiff = await RangedTiff.open(new TiffRangeSource(address), wasm);
-			target._remoteTiffUrl = address;
-			target.pageDirectory = target._remoteTiff.pageDirectory;
+			target._rangedTiff = await RangedTiff.open(new TiffRangeSource(address), wasm);
+			target._rangedSrc = address;
+			target._rangedRemotely = true;
+			target.pageDirectory = target._rangedTiff.pageDirectory;
 		};
 		const processor = new TiffProcessor({ settings: {} }, null);
 		processor.settingsManager.settings.remoteTiffUrl = url;
 		await openRemote(processor, url);
-		const actual = await processor._decodeRemoteRegionRaw(0, { x: 200, y: 200, width: 8, height: 8 });
+		const actual = await processor._decodeRangedRegion(0, { x: 200, y: 200, width: 8, height: 8 });
 
 		const expectedRegion = wasm.decode_tiff_region(source, 0, 200, 200, 8, 8);
 		const expected = expectedRegion.take_data_as_f32();
 		assert.deepStrictEqual(Array.from(actual.data), Array.from(expected), 'range and local decoders must return identical samples');
 		processor._cacheRegionSamples(0, 200, 200, actual);
 		const beforeRepeat = rangeRequests;
-		const repeated = await processor._decodeRemoteRegionRaw(0, { x: 200, y: 200, width: 8, height: 8 });
+		const repeated = await processor._decodeRangedRegion(0, { x: 200, y: 200, width: 8, height: 8 });
 		assert.deepStrictEqual(Array.from(repeated.data), Array.from(actual.data));
 		assert.strictEqual(rangeRequests, beforeRepeat, 'retained tiles re-render without a second HTTP fetch');
 		const cachedRegion = Array.from(processor._regionSampleCache.values())[0];
@@ -91,8 +92,8 @@ async function main() {
 		const geoUrl = `http://127.0.0.1:${address.port}/cog_utm_scaled.tif`;
 		const described = [];
 		for (const page of [0, 1]) {
-			const remote = new TiffProcessor({ settings: {} }, { postMessage() {} });
-			await remote._processRemoteTiff(geoUrl, page, undefined, 0);
+			const remote = new TiffProcessor({ settings: { remoteTiffUrl: geoUrl } }, { postMessage() {} });
+			await remote.load('unused', page);
 			assert.strictEqual(remote.rawTiffData.ifd.width, page ? 64 : 128);
 			assert.strictEqual(remote._gdalNodata, 0);
 			described.push({ geo: remote.geoReference, gdal: remote.gdalMetadata });
@@ -146,9 +147,9 @@ async function main() {
 		const superseded = new AbortController();
 		processor.loadSignal = superseded.signal;
 		let finishMetadata;
-		const metadata = processor._remoteTiff.metadata.bind(processor._remoteTiff);
+		const metadata = processor._rangedTiff.metadata.bind(processor._rangedTiff);
 		const started = new Promise(resolve => {
-			processor._remoteTiff.metadata = page => new Promise(done => { finishMetadata = () => done(metadata(page)); resolve(); });
+			processor._rangedTiff.metadata = page => new Promise(done => { finishMetadata = () => done(metadata(page)); resolve(); });
 		});
 		const oldLoad = processor.load('obsolete');
 		await started;

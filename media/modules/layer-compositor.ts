@@ -96,6 +96,11 @@ export interface Layer {
 		offsetY?: number;
 		invert?: boolean;
 	};
+	/**
+	 * Set by `resolvePassThroughGroups` on a group whose children composite onto
+	 * what lies below it; opacity and mask then mix that result with it.
+	 */
+	mixesBackdrop?: boolean;
 	/** Only for blendMode 'mask'. */
 	maskCondition?: { op: string; threshold?: number };
 	/** UI state used to restore clipping after temporarily using Brightness Mask mode. */
@@ -657,9 +662,66 @@ export function resetLayerCompositorCacheStats(): void {
 }
 
 /** Render group children to an isolated surface and replace each group with it. */
-function materializeGroupSurfaces(layers: Layer[], canvasWidth: number, canvasHeight: number, parentId?: string, ancestors = new Set<string>()): Layer[] {
+/** What a `mixesBackdrop` group was last composited from, by group. */
+const backdropCache = new WeakMap<Layer, { snapshots: LayerSnapshot[]; backdrop: Layer; mixed?: { snapshots: LayerSnapshot[]; group: LayerSnapshot; layer: Layer } }>();
+
+/** A finished RGBA surface as the only layer of a stack. */
+function surfaceLayer(id: string | undefined, surface: CompositeResult): Layer {
+	return {
+		id, kind: 'raster', data: surface.data, width: surface.width, height: surface.height, channels: 4,
+		isFloat: surface.isFloat, typeMax: surface.typeMax, offsetX: 0, offsetY: 0, opacity: 1, blendMode: 'normal', visible: true,
+	};
+}
+
+/** Everything composited so far, or undefined if nothing is there or it holds no alpha. */
+function backdropOf(group: Layer, output: Layer[], canvasWidth: number, canvasHeight: number): Layer | undefined {
+	if (!output.some(layer => layer.visible !== false && (layer.opacity ?? 1) > 0 && layer.data)) { return undefined; }
+	const snapshots = output.map(layer => takeLayerSnapshot(layer)), cached = backdropCache.get(group);
+	if (cached && cached.backdrop.width === canvasWidth && cached.backdrop.height === canvasHeight && snapshotsMatch(cached.snapshots, snapshots)) {
+		compositorCacheStats.groupHits++;
+		return cached.backdrop;
+	}
+	compositorCacheStats.groupMisses++;
+	const surface = compositeFlat(output, canvasWidth, canvasHeight);
+	if (surface.channels !== 4) { return undefined; }
+	const backdrop = surfaceLayer(group.id, surface);
+	backdropCache.set(group, { snapshots, backdrop });
+	return backdrop;
+}
+
+function mixedBackdrop(group: Layer, backdrop: Layer, onto: Layer[], canvasWidth: number, canvasHeight: number): Layer {
+	const cached = backdropCache.get(group)!, snapshots = onto.map(layer => takeLayerSnapshot(layer)), own = takeLayerSnapshot(group);
+	if (cached.mixed && snapshotsMatch(cached.mixed.snapshots, snapshots) && snapshotsMatch([cached.mixed.group], [own])) { return cached.mixed.layer; }
+	const result = compositeFlat(onto, canvasWidth, canvasHeight);
+	mixPassThrough(backdrop.data as Float32Array, result.data, group, canvasWidth, canvasHeight);
+	const layer = surfaceLayer(group.id, result);
+	cached.mixed = { snapshots, group: own, layer };
+	return layer;
+}
+
+/**
+ * Take a pass-through group's opacity and mask into account: `result`, the
+ * group's children composited onto `backdrop`, becomes a mix of both. Colors
+ * count by their alpha. Both are RGBA surfaces of the canvas.
+ */
+export function mixPassThrough(backdrop: Float32Array, result: Float32Array, group: Layer, canvasWidth: number, canvasHeight: number): void {
+	const opacity = Math.max(0, Math.min(1, group.opacity ?? 1));
+	for (let y = 0, at = 0; y < canvasHeight; y++) {
+		for (let x = 0; x < canvasWidth; x++, at += 4) {
+			const amount = opacity * rasterMaskFactor(group, x, y);
+			if (amount >= 1) { continue; }
+			const below = backdrop[at + 3] * (1 - amount), above = amount > 0 ? result[at + 3] * amount : 0, alpha = below + above;
+			for (let channel = at; channel < at + 3; channel++) {
+				result[channel] = alpha <= 0 ? 0 : ((below > 0 ? backdrop[channel] * below : 0) + (above > 0 ? result[channel] * above : 0)) / alpha;
+			}
+			result[at + 3] = alpha;
+		}
+	}
+}
+
+function materializeGroupSurfaces(layers: Layer[], canvasWidth: number, canvasHeight: number, parentId?: string, ancestors = new Set<string>(), below: Layer[] = []): Layer[] {
 	const siblings = layers.filter(layer => (layer.parentId || undefined) === parentId);
-	const output: Layer[] = [];
+	let output: Layer[] = [...below];
 	for (let index = 0; index < siblings.length; index++) {
 		const node = siblings[index];
 		if (node.kind !== 'group') {
@@ -669,6 +731,15 @@ function materializeGroupSurfaces(layers: Layer[], canvasWidth: number, canvasHe
 		const id = node.id || '';
 		if (!id || ancestors.has(id)) { continue; }
 		const nextAncestors = new Set(ancestors); nextAncestors.add(id);
+		if (node.mixesBackdrop && node.visible !== false && (node.opacity ?? 1) > 0) {
+			const backdrop = backdropOf(node, output, canvasWidth, canvasHeight);
+			// Over nothing, passing through and being isolated are the same.
+			if (backdrop) {
+				const onto = materializeGroupSurfaces(layers, canvasWidth, canvasHeight, id, nextAncestors, [backdrop]);
+				output = [mixedBackdrop(node, backdrop, onto, canvasWidth, canvasHeight)];
+				continue;
+			}
+		}
 		const children = materializeGroupSurfaces(layers, canvasWidth, canvasHeight, id, nextAncestors);
 		const snapshots = children.map(child => takeLayerSnapshot(child));
 		const cached = groupSurfaceCache.get(node);
@@ -1275,41 +1346,48 @@ export function isPassThroughGroup(layer: Layer): boolean {
 }
 
 /**
- * Whether a pass-through group composites exactly like its children placed
- * directly in the parent stack. Opacity below one, a group mask or clipping
- * across the group boundary need the backdrop-aware form, which stays
- * approximated by an isolated surface.
+ * Whether a pass-through group acts on what lies below it. Clipping across the
+ * group boundary makes it an isolated group, as in Photoshop.
  */
-function flattensPassThrough(group: Layer, next: Layer | undefined, children: Layer[] | undefined): boolean {
-	return isPassThroughGroup(group) && (group.blendMode || 'normal') === 'normal' && (group.opacity ?? 1) >= 1
-		&& group.visible !== false && !group.rasterMask && !group.clipped && !next?.clipped && !children?.[0]?.clipped;
+function passesThrough(group: Layer, next: Layer | undefined, children: Layer[] | undefined): boolean {
+	return isPassThroughGroup(group) && (group.blendMode || 'normal') === 'normal'
+		&& group.visible !== false && !group.clipped && !next?.clipped && !children?.[0]?.clipped;
 }
 
-const passThroughMoves = new WeakMap<Layer, { parentId: string | undefined; dx: number; dy: number; layer: Layer }>();
+/** With Normal layers alone, an isolated group gives the same result for less work. */
+function dependsOnBackdrop(child: Layer): boolean {
+	return !child.clipped && (child.kind === 'adjustment' || !!child.mixesBackdrop || (child.blendMode || 'normal') !== 'normal');
+}
+
+const passThroughCopies = new WeakMap<Layer, Layer>();
+
+/**
+ * A changed copy of a layer. The same object comes back while the layer lives,
+ * so group and clipping surface caches (keyed by layer object) keep hitting,
+ * and it follows edits, which change the layer in place.
+ */
+function copyWith(layer: Layer, dx: number, dy: number, changes: Partial<Layer>): Layer {
+	const mask = layer.rasterMask, previous = passThroughCopies.get(layer);
+	let rasterMask: Layer['rasterMask'] = mask && {
+		...mask, offsetX: (mask.offsetX ?? layer.offsetX ?? 0) + dx, offsetY: (mask.offsetY ?? layer.offsetY ?? 0) + dy,
+	};
+	const last = previous?.rasterMask;
+	if (rasterMask && last && Object.entries({ ...last, ...rasterMask }).every(([key, value]) => last[key as keyof typeof last] === value)) { rasterMask = last; }
+	const copy = { ...layer, offsetX: (layer.offsetX || 0) + dx, offsetY: (layer.offsetY || 0) + dy, rasterMask, ...changes };
+	if (previous) { return Object.assign(previous, copy); }
+	passThroughCopies.set(layer, copy);
+	return copy;
+}
 
 function moveIntoParent(layer: Layer, parentId: string | undefined, dx: number, dy: number): Layer {
-	if ((layer.parentId || undefined) === parentId && !dx && !dy) { return layer; }
-	// Reuse the moved object while the source layer is unchanged, so group and
-	// clipping surface caches (keyed by layer object) keep hitting.
-	const cached = passThroughMoves.get(layer);
-	if (cached && cached.parentId === parentId && cached.dx === dx && cached.dy === dy) { return cached.layer; }
-	const moved: Layer = {
-		...layer, parentId,
-		offsetX: (layer.offsetX || 0) + dx, offsetY: (layer.offsetY || 0) + dy,
-		rasterMask: layer.rasterMask ? {
-			...layer.rasterMask,
-			offsetX: (layer.rasterMask.offsetX ?? layer.offsetX ?? 0) + dx,
-			offsetY: (layer.rasterMask.offsetY ?? layer.offsetY ?? 0) + dy,
-		} : undefined,
-	};
-	passThroughMoves.set(layer, { parentId, dx, dy, layer: moved });
-	return moved;
+	return (layer.parentId || undefined) === parentId && !dx && !dy ? layer : copyWith(layer, dx, dy, { parentId, mixesBackdrop: false });
 }
 
 /**
- * Replace every pass-through group that can be flattened exactly by its
- * children, re-parented in its place: their blend modes and adjustments then
- * act on everything below the group, as they do in the source application.
+ * Replace every opaque pass-through group by its children, re-parented in its
+ * place: their blend modes and adjustments then act on everything below the
+ * group, as they do in the source application. A group with partial opacity or
+ * a mask stays and is marked `mixesBackdrop`, if that makes a difference.
  * Group offsets are folded into the moved children. Returns the input array
  * when the stack has no pass-through group.
  */
@@ -1328,8 +1406,20 @@ export function resolvePassThroughGroups(layers: Layer[]): Layer[] {
 			const node = siblings[index], id = node.id;
 			const expandable = node.kind === 'group' && !!id && !ancestors.has(id);
 			const nextAncestors = expandable ? new Set(ancestors).add(id as string) : ancestors;
-			if (expandable && flattensPassThrough(node, siblings[index + 1], childrenOf.get(id))) {
-				visit(id, targetParent, dx + (node.offsetX || 0), dy + (node.offsetY || 0), nextAncestors);
+			if (expandable && passesThrough(node, siblings[index + 1], childrenOf.get(id))) {
+				const childX = dx + (node.offsetX || 0), childY = dy + (node.offsetY || 0);
+				if ((node.opacity ?? 1) >= 1 && !node.rasterMask) {
+					visit(id, targetParent, childX, childY, nextAncestors);
+					continue;
+				}
+				const at = output.length;
+				// Its offset moves its children and mask, not the mixed surface.
+				output.push(copyWith(node, dx, dy, { parentId: targetParent, offsetX: 0, offsetY: 0, mixesBackdrop: true }));
+				visit(id, id, childX, childY, nextAncestors);
+				if (output.slice(at + 1).some(child => child.parentId === id && dependsOnBackdrop(child))) { continue; }
+				output.length = at;
+				output.push(moveIntoParent(node, targetParent, dx, dy));
+				visit(id, id, 0, 0, nextAncestors);
 				continue;
 			}
 			output.push(moveIntoParent(node, targetParent, dx, dy));

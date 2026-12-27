@@ -77,6 +77,7 @@ pub fn ifd_json(header: &[u8], data: &[u8], offset: u64) -> Result<String, Decod
     let mut values = Vec::new();
     let mut separate_planes = false;
     let mut sub_ifds = String::from("null");
+    let mut orientation = 1;
     let mut facts = TiffPageFacts {
         samples_per_pixel: 1,
         bits_per_sample: 1,
@@ -101,6 +102,7 @@ pub fn ifd_json(header: &[u8], data: &[u8], offset: u64) -> Result<String, Decod
             257 => facts.height = first() as u32,
             258 => facts.bits_per_sample = first() as u32,
             262 => facts.photometric = first() as u32,
+            274 => orientation = first(),
             277 => facts.samples_per_pixel = first() as u32,
             284 => separate_planes = first() == 2,
             278 => facts.rows_per_strip = first() as u32,
@@ -172,7 +174,7 @@ pub fn ifd_json(header: &[u8], data: &[u8], offset: u64) -> Result<String, Decod
         1
     };
     Ok(format!(
-        "{{\"length\":{length},\"nextOffset\":{next},\"planes\":{planes},\"tables\":[{}],\"patches\":[{}],\"values\":[{}],\"subIfds\":{sub_ifds},\"facts\":{:?}}}",
+        "{{\"length\":{length},\"nextOffset\":{next},\"planes\":{planes},\"tables\":[{}],\"patches\":[{}],\"values\":[{}],\"subIfds\":{sub_ifds},\"orientation\":{orientation},\"facts\":{:?}}}",
         tables.join(","),
         patches.join(","),
         values.join(","),
@@ -321,20 +323,16 @@ pub struct BlockWindow {
 /// under `values`, joined in that order. `counts` holds the size of each block
 /// of `window`, row by row (and plane by plane for separate planes); the
 /// caller appends the blocks in that order, leaving out empty ones.
-///
-/// `keep_orientation` is false for a part of a page: its rows and columns
-/// stay as they are stored.
 pub fn page_head(
     header: &[u8],
     ifd: &[u8],
     values: &[u8],
     window: BlockWindow,
     counts: &[f64],
-    keep_orientation: bool,
 ) -> Result<Vec<u8>, DecodeError> {
     let mut out = file_header(header)?;
     let part = Some((window, counts));
-    append_page(&mut out, header, ifd, values, part, keep_orientation, false)?;
+    append_page(&mut out, header, ifd, values, part, false)?;
     Ok(out)
 }
 
@@ -345,7 +343,7 @@ pub fn metadata_file(header: &[u8], pages: &[(&[u8], &[u8])]) -> Result<Vec<u8>,
     let mut out = file_header(header)?;
     for (index, (ifd, values)) in pages.iter().enumerate() {
         let more = index + 1 < pages.len();
-        append_page(&mut out, header, ifd, values, None, true, more)?;
+        append_page(&mut out, header, ifd, values, None, more)?;
     }
     Ok(out)
 }
@@ -372,7 +370,6 @@ fn append_page(
     ifd: &[u8],
     values: &[u8],
     part: Option<(BlockWindow, &[f64])>,
-    keep_orientation: bool,
     more: bool,
 ) -> Result<(), DecodeError> {
     let (little, big, _) = layout(header)?;
@@ -401,9 +398,6 @@ fn append_page(
                 value_at += size as usize;
                 start..value_at
             });
-            if entry.tag == 274 && !keep_orientation {
-                continue;
-            }
             kept.push((entry, range));
         }
     }
@@ -632,15 +626,8 @@ mod tests {
 
     fn page_file(data: &[u8], plan: &Plan, window: BlockWindow, blocks: &[usize]) -> Vec<u8> {
         let counts: Vec<f64> = blocks.iter().map(|&b| plan.blocks[b].1 as f64).collect();
-        let mut file = page_head(
-            data,
-            &data[plan.ifd.clone()],
-            &plan.values,
-            window,
-            &counts,
-            true,
-        )
-        .unwrap();
+        let mut file =
+            page_head(data, &data[plan.ifd.clone()], &plan.values, window, &counts).unwrap();
         for &block in blocks {
             let (offset, size) = plan.blocks[block];
             file.extend_from_slice(&data[offset..offset + size]);
@@ -754,24 +741,15 @@ mod tests {
             columns,
             rows,
         };
-        let head =
-            |values: &[u8], w, counts: &[f64]| page_head(&data, ifd, values, w, counts, true);
+        let head = |values: &[u8], w, counts: &[f64]| page_head(&data, ifd, values, w, counts);
         assert!(head(&plan.values, window(0, 0, 1, 1), &[10.0]).is_ok());
         assert!(head(&plan.values[1..], window(0, 0, 1, 1), &[10.0]).is_err());
         assert!(head(&plan.values, window(99, 0, 1, 1), &[10.0]).is_err());
         assert!(head(&plan.values, window(0, 0, 2, 1), &[10.0]).is_err());
         assert!(head(&plan.values, window(0, 0, 1, 1), &[-1.0]).is_err());
         assert!(head(&plan.values, window(0, 0, 1, 1), &[f64::NAN]).is_err());
-        assert!(page_head(
-            &data,
-            &ifd[..20],
-            &plan.values,
-            window(0, 0, 1, 1),
-            &[1.0],
-            true
-        )
-        .is_err());
-        assert!(page_head(b"no", ifd, &plan.values, window(0, 0, 1, 1), &[1.0], true).is_err());
+        assert!(page_head(&data, &ifd[..20], &plan.values, window(0, 0, 1, 1), &[1.0]).is_err());
+        assert!(page_head(b"no", ifd, &plan.values, window(0, 0, 1, 1), &[1.0]).is_err());
     }
 
     /// A level described with its page reports the page's map position.

@@ -2698,7 +2698,6 @@ pub fn remote_tiff_page_head(
     values: &[u8],
     window: &[u32],
     counts: &[f64],
-    keep_orientation: bool,
 ) -> Result<Vec<u8>, JsValue> {
     let &[column, row, columns, rows] = window else {
         return Err(JsValue::from_str("Invalid TIFF block window"));
@@ -2709,8 +2708,7 @@ pub fn remote_tiff_page_head(
         columns,
         rows,
     };
-    core::remote_tiff_page_head(header, ifd, values, window, counts, keep_orientation)
-        .map_err(js_error)
+    core::remote_tiff_page_head(header, ifd, values, window, counts).map_err(js_error)
 }
 
 /// A TIFF without pixels describing one page, after the page it reduces when
@@ -2814,6 +2812,11 @@ impl VolumeDataset {
         Ok(Self {
             inner: core::VolumeDataset::new(data).map_err(js_error)?,
         })
+    }
+    /// Unpack up to `length` further bytes of a large compressed volume, of
+    /// which `decode` unpacks only what it needs. False once all are.
+    pub fn unpack_more(&mut self, length: usize) -> Result<bool, JsValue> {
+        self.inner.unpack_more(length).map_err(js_error)
     }
     pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, JsValue> {
         self.inner

@@ -8,6 +8,7 @@
  * it (Channels panel, composite, solo) is the same for all of them.
  */
 import type { ChannelPlane } from './channel-composite.js';
+import { levelsForPage, pageOwningIfd, type TiffPageEntry } from './tiff-pages.js';
 import { omeCoordinatesToIfd, omeIfdToCoordinates, omeMissingPlaneMessage, type OmeMetadata } from './ome-tiff.js';
 
 export interface DecodedChannel {
@@ -91,7 +92,9 @@ export async function loadChannelPlanes(axis: ChannelAxis, host: {
 /** What the OME axis needs from the TIFF processor. */
 interface OmePages {
 	omeMetadata: OmeMetadata | null;
+	/** The page on screen, or a level of its pyramid. */
 	pageIndex: number;
+	pageDirectory: TiffPageEntry[];
 	pageCount: number;
 	rawTiffData?: { data?: ArrayLike<number>, ifd: { width: number, height: number, t277?: number } } | null;
 	decodeStoredPage(page: number): Promise<DecodedChannel | null>;
@@ -105,8 +108,14 @@ export function omeChannelAxis(
 ): ChannelAxis | null {
 	const ome = tiff.omeMetadata;
 	if (!ome || !(ome.sizeC > 1) || !src) { return null; }
-	const at = omeIfdToCoordinates(ome, tiff.pageIndex);
-	const pageOf = (c: number) => omeCoordinatesToIfd(ome, { ...at, c }, tiff.pageCount);
+	const shownPage = pageOwningIfd(tiff.pageDirectory, tiff.pageIndex);
+	const at = omeIfdToCoordinates(ome, shownPage);
+	// The other channels are taken at the pyramid level on screen.
+	const level = levelsForPage(tiff.pageDirectory, shownPage).findIndex(entry => entry.index === tiff.pageIndex);
+	const pageOf = (c: number) => {
+		const page = omeCoordinatesToIfd(ome, { ...at, c }, tiff.pageCount);
+		return page === null ? null : levelsForPage(tiff.pageDirectory, page)[level]?.index ?? page;
+	};
 	// One read of the file serves every channel. The worker hands the bytes
 	// back untouched (`returnSource`), so a 41-channel stack costs one fetch
 	// rather than 41 full downloads of the whole file.
@@ -116,7 +125,7 @@ export function omeChannelAxis(
 		current: at.c,
 		names: Array.from(ome.channels || [], channel => channel?.name || undefined),
 		colors: Array.from(ome.channels || [], channel => channel?.colorCss || undefined),
-		position: `z${at.z}|t${at.t}`,
+		position: `z${at.z}|t${at.t}|level${Math.max(0, level)}`,
 		missing: c => pageOf(c) === null ? omeMissingPlaneMessage(ome, 'C', { ...at, c }) : null,
 		async decode(c) {
 			const page = pageOf(c)!;

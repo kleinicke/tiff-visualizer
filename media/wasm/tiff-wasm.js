@@ -4005,6 +4005,19 @@ export class VolumeDataset {
         VolumeDatasetFinalization.register(this, this.__wbg_ptr, this);
         return this;
     }
+    /**
+     * Unpack up to `length` further bytes of a large compressed volume, of
+     * which `decode` unpacks only what it needs. False once all are.
+     * @param {number} length
+     * @returns {boolean}
+     */
+    unpack_more(length) {
+        const ret = wasm.volumedataset_unpack_more(this.__wbg_ptr, length);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] !== 0;
+    }
 }
 if (Symbol.dispose) VolumeDataset.prototype[Symbol.dispose] = VolumeDataset.prototype.free;
 
@@ -6539,11 +6552,9 @@ export function remote_tiff_page_directory(facts) {
  * @param {Uint8Array | number[]} values
  * @param {Uint32Array | number[]} window
  * @param {Float64Array | number[]} counts
- * @param {boolean} keep_orientation
  * @returns {Uint8Array}
  */
-export function remote_tiff_page_head(header, ifd, values, window, counts, keep_orientation) {
-    const val6 = +keep_orientation;
+export function remote_tiff_page_head(header, ifd, values, window, counts) {
     let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
     try {
         ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
@@ -6564,13 +6575,13 @@ export function remote_tiff_page_head(header, ifd, values, window, counts, keep_
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.remote_tiff_page_head(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, val6);
+    const ret = wasm.remote_tiff_page_head(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
-    var v7 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    var v6 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v7;
+    return v6;
 }
 
 /**

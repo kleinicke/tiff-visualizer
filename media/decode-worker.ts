@@ -39,7 +39,7 @@ import initCodecWasm, {
 import { takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeCodedJpegWithWasm, decodeJpeg2000WithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm, decodeCziTileWithWasm } from './modules/wasm-decoders.js';
 import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTiffPlan } from './modules/tiff-parallel-policy.js';
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
-import { linkSubIfdOverviews } from './modules/scene/tiff-subifd.js';
+import { inspectTiffRoot } from './modules/scene/tiff-subifd.js';
 import { externalCodecName } from './modules/external-codec.js';
 import { requireSampleCount } from './modules/sample-count.js';
 import { DecoderUnavailableError, decodeFailure, failureMessage } from './modules/decode-failure.js';
@@ -423,6 +423,10 @@ function hdrWorthParallel(buffer: ArrayBuffer): boolean {
 }
 
 async function decodeTiffSpeculatively(buffer: ArrayBuffer, pageIndex = 0, rangeFormats?: string[]) {
+	// The viewer reads the levels of a SubIFD pyramid by themselves.
+	if (inspectTiffRoot(new Uint8Array(buffer))?.subIfdOffsets.length) {
+		return { deferToParallelTiff: true, width: 0, height: 0, stripCount: 0, decodeTimings: [] };
+	}
 	const metadata = await tiffMetadataBytes(new Uint8Array(buffer));
 	if (pageIndex === 0) {
 		if (tiffWasmInitPromise) {
@@ -873,9 +877,6 @@ function dicomJpeg2000Frame(source: ArrayBuffer, options: Record<string, any>) {
 }
 
 async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record<string, any> = {}) {
-	// A SubIFD pyramid joins the IFD chain in this worker's copy of the file,
-	// so its levels are selectable pages for the open level and for regions.
-	if (format === 'tiff' || format === 'tiff-region') { linkSubIfdOverviews(new Uint8Array(buffer)); }
 	switch (format) {
 		case 'tiff':
 			return options.preferParallelTiff
@@ -891,7 +892,14 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 			if (options?.numpyDataset) {
 				if (!numpyDataset || numpyDataset.key !== options.sourceCacheKey) {
 					numpyDataset?.decoder.free();
-					numpyDataset = { key: options.sourceCacheKey, decoder: options.volumeFormat ? new VolumeDataset(new Uint8Array(buffer)) : new NumpyDataset(new Uint8Array(buffer)) };
+					numpyDataset = null;
+					if (options.volumeFormat) {
+						const volume = openVolume(buffer, options.sourceCacheKey);
+						numpyDataset = { key: options.sourceCacheKey, decoder: volume };
+						unpackBetweenRequests(numpyDataset, volume);
+					} else {
+						numpyDataset = { key: options.sourceCacheKey, decoder: new NumpyDataset(new Uint8Array(buffer)) };
+					}
 				}
 				const decoded: any = decodeNumpySelectedWithWasm(json => numpyDataset!.decoder.decode(json), options, 'worker');
 				// The dataset keeps a copy of the file in this heap for the next
@@ -1023,6 +1031,42 @@ function collectTransferables(value: any, buffers: Set<ArrayBuffer> = new Set(),
  * itself. Only one entry is kept, so a different file simply evicts it.
  */
 let numpyDataset: { key: string, decoder: NumpyDataset | VolumeDataset } | null = null;
+/** The last compressed volume that turned out damaged after its first plane was shown. */
+let damagedVolume = '';
+/** About 25 ms of work, the longest a request waits for it. */
+const UNPACK_STEP_BYTES = 4 * 1024 * 1024;
+
+function openVolume(buffer: ArrayBuffer, key: string): VolumeDataset {
+	const volume = new VolumeDataset(new Uint8Array(buffer));
+	if (key === damagedVolume) {
+		// The damage is behind the first planes: look there before showing them.
+		try {
+			volume.unpack_more(0xffffffff);
+		} catch (error) {
+			volume.free();
+			throw error;
+		}
+	}
+	return volume;
+}
+
+/**
+ * Unpack the rest of a large compressed volume while no request waits, so
+ * that any later plane is there at once.
+ */
+function unpackBetweenRequests(dataset: { key: string }, volume: VolumeDataset): void {
+	setTimeout(() => {
+		if (dataset !== numpyDataset) { return; }
+		try {
+			if (volume.unpack_more(UNPACK_STEP_BYTES)) { unpackBetweenRequests(dataset, volume); }
+		} catch {
+			// The next request sends the file again and is told what is wrong.
+			damagedVolume = dataset.key;
+			volume.free();
+			numpyDataset = null;
+		}
+	}, 0);
+}
 let sourceCache: { key: string, buffer: ArrayBuffer } | null = null;
 /** The open SDT file's last block, decompressed for the next time bin or mode. */
 let sdtViews: { key: string, decoder: SdtViews } | null = null;

@@ -2,6 +2,7 @@ import { expect, type Page } from '@playwright/test';
 import { buildSync } from 'esbuild';
 import fs from 'fs';
 import path from 'path';
+import { composite, type Layer } from '../../media/modules/layer-compositor';
 
 type Stack = Record<string, unknown>[];
 const COMMON = { height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' };
@@ -32,7 +33,7 @@ async function renderStacks(page: Page, module: string, compositorClass: string,
 				const data = new Uint8Array(width * 4).fill(255);
 				(layer.pixels as number[]).forEach((value, index) => { data[Math.floor(index / 3) * 4 + index % 3] = value; });
 				return { ...layer, data };
-			});
+			}).map(layer => layer.rasterMask ? { ...layer, rasterMask: { ...layer.rasterMask as object, data: Uint8Array.from((layer.rasterMask as any).data) } } : layer);
 			const compositor = new (window as any).PhotoshopTest[compositorClass]();
 			try {
 				context.drawImage(await compositor.render(layers, width, 1, 1, settings, { r: 0, g: 0, b: 0 }, true), 0, 0);
@@ -69,5 +70,30 @@ export async function expectPhotoshopResults(page: Page, module: string, composi
 	if (typeof blended === 'string') { return blended; }
 	adjustments.cases.forEach(({ adjustment, pixels }: any, index: number) => expectClose(adjusted[index], pixels, JSON.stringify(adjustment)));
 	modes.forEach(([mode, pixels], index) => expectClose(blended[index], pixels, mode));
+	return undefined;
+}
+
+/**
+ * Compare a GPU compositor with the TypeScript one on groups: pass-through ones
+ * with opacity and mask, nested, and isolated ones after each other.
+ */
+export async function expectGroupParity(page: Page, module: string, compositorClass: string): Promise<string | undefined> {
+	const width = 4, base = raster('base', [40, 200, 90, 180, 60, 30, 250, 250, 20, 10, 80, 240]);
+	const shade = (id: string, parentId: string, blendMode = 'multiply') => ({ ...raster(id, [128, 64, 255, 90, 90, 90, 30, 220, 160, 255, 0, 120], blendMode), parentId });
+	const invert = (parentId: string) => ({ ...COMMON, id: `invert-${parentId}`, kind: 'adjustment', width, adjustment: { type: 'invert' }, parentId, opacity: 0.8 });
+	const group = (id: string, props: object) => ({ ...COMMON, id, kind: 'group', width, sourceBlendMode: 'pass through', ...props });
+	const rasterMask = { data: [255, 0, 60, 190], width, height: 1, channels: 1, typeMax: 255 };
+	const stacks: Stack[] = [
+		[base, group('g', { opacity: 0.5 }), shade('a', 'g'), invert('g')],
+		[base, group('g', { rasterMask }), invert('g'), shade('a', 'g', 'soft light')],
+		[base, group('g', { opacity: 0.7, rasterMask }), shade('a', 'g'), group('inner', { parentId: 'g', opacity: 0.6 }), invert('inner'), shade('b', 'g', 'screen')],
+		[base, group('one', { sourceBlendMode: undefined, opacity: 0.5 }), shade('a', 'one', 'normal'), group('two', { sourceBlendMode: undefined, blendMode: 'screen', rasterMask }), shade('b', 'two')],
+	];
+	const rendered = await renderStacks(page, module, compositorClass, stacks);
+	if (typeof rendered === 'string') { return rendered; }
+	stacks.forEach((stack, index) => {
+		const layers = stack.map(layer => layer.pixels ? { ...layer, data: Uint8Array.from({ length: width * 4 }, (_, i) => i % 4 === 3 ? 255 : (layer.pixels as number[])[Math.floor(i / 4) * 3 + i % 4]) } : layer);
+		expectClose(rendered[index], Array.from(composite(layers as unknown as Layer[], width, 1).data).filter((_, i) => i % 4 !== 3), `group stack ${index}`);
+	});
 	return undefined;
 }
