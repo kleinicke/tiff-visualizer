@@ -9,7 +9,7 @@ import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySe
 import { formatNumber, formatRange } from '../shared/number-format';
 import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
-import { tiffPrefixLinksSecondPage } from '../media/modules/tiff-stream-prefix.js';
+import { countTiffImages } from '../media/modules/ranged-datasets.js';
 import { installPythonHost } from './python-host';
 import { flushSync, hydrate, mount } from 'svelte';
 import App from './App.svelte';
@@ -802,10 +802,11 @@ async function openSelectedFile(): Promise<void> {
   const sourceETag = header.headers.get('ETag') ?? undefined;
   if (formatHint === 'tiff') {
     void sharedTiffModule();
-    // A large stack of several pages may open from its directories and the
-    // first page alone (`TiffProcessor._openStackByRanges`): reading it whole
-    // here would hold the file anyway.
-    if (size < STREAMED_TIFF_MIN_BYTES || !tiffPrefixLinksSecondPage(new Uint8Array(bytes))) {
+    // A large file of several images opens from its directories and the one on
+    // screen (`TiffProcessor._openFileRanges`): reading it whole here would
+    // hold the file anyway.
+    const prefix = new Uint8Array(bytes);
+    if (size < STREAMED_TIFF_MIN_BYTES || await countTiffImages((offset, length) => prefix.subarray(offset, offset + length), 1) < 2) {
       startSelectedTiff(url, size, sourceETag);
     }
   } else if (!(formatHint === 'npy' && isNpyStack(new Uint8Array(bytes), size))) {

@@ -42,7 +42,7 @@ export class CziProcessor extends ScientificArrayProcessor {
 	/** Levels of the plane shown as a scene; empty when the plane is decoded whole. */
 	pageDirectory: TiffPageEntry[] = [];
 	pageIndex = 0;
-	readonly isRemoteSource = false;
+	readonly isRangedSource = false;
 	readonly isProgressiveRemoteBase = false;
 	readonly hasGeneratedPreview = false;
 	/** The scene asks for its missing blocks one by one, so each paints when it is ready. */

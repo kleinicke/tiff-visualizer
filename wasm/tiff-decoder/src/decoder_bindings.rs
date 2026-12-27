@@ -2582,7 +2582,6 @@ pub fn remote_tiff_page_head(
     values: &[u8],
     window: &[u32],
     counts: &[f64],
-    keep_orientation: bool,
 ) -> Result<Vec<u8>, JsValue> {
     let &[column, row, columns, rows] = window else {
         return Err(JsValue::from_str("Invalid TIFF block window"));
@@ -2593,8 +2592,7 @@ pub fn remote_tiff_page_head(
         columns,
         rows,
     };
-    core::remote_tiff_page_head(header, ifd, values, window, counts, keep_orientation)
-        .map_err(js_error)
+    core::remote_tiff_page_head(header, ifd, values, window, counts).map_err(js_error)
 }
 
 /// A TIFF without pixels describing one page, after the page it reduces when

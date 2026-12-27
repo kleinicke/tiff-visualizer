@@ -518,7 +518,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const src = settingsManager.settings.src || '';
 		if (!ome || !src) { return; }
 
-		const current = omeIfdToCoordinates(ome, tiffProcessor.pageIndex);
+		const current = omeIfdToCoordinates(ome, currentTiffPage());
+		// The other channels at the pyramid level on screen.
+		const directory = tiffProcessor.pageDirectory;
+		const level = levelsForPage(directory, currentTiffPage()).findIndex(entry => entry.index === tiffProcessor.pageIndex);
 		const planesKey = omePlaneKey();
 		const planes: ChannelPlane[] = [];
 		const failed: number[] = [];
@@ -535,7 +538,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 		for (let c = 0; c < channelCount; c++) {
 			if (generation !== navigation.generation) { return; }
-			const ifd = omeCoordinatesToIfd(ome, { ...current, c }, tiffProcessor.pageCount);
+			const page = omeCoordinatesToIfd(ome, { ...current, c }, tiffProcessor.pageCount);
+			const ifd = page === null ? null : levelsForPage(directory, page)[level]?.index ?? page;
 			if (ifd === null) { missing.push(omeMissingPlaneMessage(ome, 'C', { ...current, c })); continue; }
 			setStatus(`Loading channel ${c + 1} of ${channelCount}…`);
 
@@ -797,11 +801,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}));
 	}
 
+	/** The page on screen, also while one of its pyramid levels is shown. */
+	function currentTiffPage(): number {
+		return pageOwningIfd(tiffProcessor.pageDirectory, tiffProcessor.pageIndex);
+	}
+
 	/** Identifies the plane set an OME stack's channel planes were built from. */
 	function omePlaneKey(): string | null {
 		const ome = tiffProcessor.omeMetadata;
 		if (!ome || !(ome.sizeC > 1)) { return null; }
-		const at = omeIfdToCoordinates(ome, tiffProcessor.pageIndex);
+		const at = omeIfdToCoordinates(ome, currentTiffPage());
 		return `${settingsManager.settings.resourceUri || settingsManager.settings.src || ''}|z${at.z}|t${at.t}`;
 	}
 
@@ -857,7 +866,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	function currentChannelIndex(): number | null {
 		if (currentLoadFormat !== 'TIFF') { return null; }
 		const ome = tiffProcessor.omeMetadata;
-		if (ome && channelsAreSeparatePages()) { return omeIfdToCoordinates(ome, tiffProcessor.pageIndex).c; }
+		if (ome && channelsAreSeparatePages()) { return omeIfdToCoordinates(ome, currentTiffPage()).c; }
 		if (tiffProcessor.selectableBandCount > 1 && !tiffProcessor.displayRgbBands) { return tiffProcessor.displayBand; }
 		return null;
 	}
@@ -2631,6 +2640,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		currentLoadFormat = 'TIFF';
 		currentLoadDecodeInfo = null;
 		try {
+			tiffProcessor.unpushedSrc = rangedNpyUri ?? null;
 			const result = await tiffProcessor.load(src, pageIndex, chooseLevel ? {
 				// Fit-to-window is the opening view, so the container width is
 				// what a level has to cover.
@@ -4843,10 +4853,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			};
 			const ome = tiffProcessor.omeMetadata;
 			if (ome) {
-				const coordinates = omeIfdToCoordinates(ome, tiffProcessor.pageIndex);
+				const coordinates = omeIfdToCoordinates(ome, currentTiffPage());
 				fileFields['Metadata Convention'] = ome.metadataFormat === 'ImageJ' ? 'ImageJ' : 'OME';
 				fileFields['Stack Dimensions'] = `C ${ome.planeSizeC} × Z ${ome.sizeZ} × T ${ome.sizeT}`;
-				fileFields['Current Plane'] = `C ${coordinates.c + 1}, Z ${coordinates.z + 1}, T ${coordinates.t + 1} (IFD ${tiffProcessor.pageIndex})`;
+				fileFields['Current Plane'] = `C ${coordinates.c + 1}, Z ${coordinates.z + 1}, T ${coordinates.t + 1} (IFD ${currentTiffPage()})`;
 				fileFields['Dimension Order'] = ome.dimensionOrder;
 				if (ome.imageName) { fileFields['Image Name'] = ome.imageName; }
 				if (ome.pixelType) { fileFields['Pixel Type'] = ome.pixelType; }
@@ -6565,7 +6575,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				value: tiffProcessor.pageIndex,
 			}], (_selector, index) => { void navigateTiffToPage(index); }), ...bandControls];
 		}
-		const coordinates = omeIfdToCoordinates(ome, tiffProcessor.pageIndex);
+		const coordinates = omeIfdToCoordinates(ome, currentTiffPage());
 		const current: Record<OmeAxis, number> = { C: coordinates.c, Z: coordinates.z, T: coordinates.t };
 		const sizes: Record<OmeAxis, number> = { C: ome.planeSizeC, Z: ome.sizeZ, T: ome.sizeT };
 		const channelNames = ome.channels.map((channel: any) => String(channel?.name || ''));
@@ -6927,7 +6937,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (isPyramidal(tiffProcessor.pageDirectory)) {
 			const pages = imagePages(tiffProcessor.pageDirectory);
 			if (pages.length <= 1) { return; }
-			const current = pages.findIndex(page => page.index === pageOwningIfd(tiffProcessor.pageDirectory, tiffProcessor.pageIndex));
+			const current = pages.findIndex(page => page.index === currentTiffPage());
 			await navigateTiffToPage(pages[(current + delta + pages.length) % pages.length].index);
 			return;
 		}
@@ -6940,7 +6950,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	async function navigateOmeAxis(axis: OmeAxis, value: number): Promise<void> {
 		const ome = tiffProcessor.omeMetadata;
 		if (!ome) { return; }
-		const coordinates = omeIfdToCoordinates(ome, tiffProcessor.pageIndex);
+		const coordinates = omeIfdToCoordinates(ome, currentTiffPage());
 		if (axis === 'C') { coordinates.c = value; }
 		else if (axis === 'Z') { coordinates.z = value; }
 		else { coordinates.t = value; }
@@ -7294,7 +7304,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const full = provider.pageDirectory.find((entry: TiffPageEntry) => entry.index === page) ?? levels[0];
 		const generated = provider.hasGeneratedPreview;
 		const strips = generated && full.blockWidth === full.width;
-		const streamBlocks = provider.isRemoteSource || provider.streamsBlocks || (generated
+		const streamBlocks = provider.isRangedSource || provider.streamsBlocks || (generated
 			&& (strips || !base.lineArt) && full.blockWidth * full.blockHeight <= 8_000_000);
 		// Multiple visible columns share one strip decode. Preserve centre-first
 		// row order, including when a pan uncovers just one more column.
@@ -7347,7 +7357,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					rendered = original && !requestController.signal.aborted
 						? resizeDetailForDisplay(original, rect.width, rect.height) : null;
 				} else {
-					rendered = provider.isRemoteSource
+					rendered = provider.isRangedSource
 						? await provider.renderRegionCanvas(wanted.index, rect, requestController.signal)
 						: await provider.renderRegion(wanted.index, rect, requestController.signal);
 				}
@@ -7380,7 +7390,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Match the remote decoder pool: enough parallel ranges to fill the
 			// connection without waiting for every block before the first paint.
 			// A provider that queues its own jobs gets all blocks at once.
-			const streams = provider.streamsBlocks ? requests.length : Math.min(requests.length, provider.isRemoteSource
+			const streams = provider.streamsBlocks ? requests.length : Math.min(requests.length, provider.isRangedSource
 				? remoteTileConcurrency(wanted.blockWidth, wanted.blockHeight, wanted.samplesPerPixel)
 				: streamBlocks ? 4 : 1);
 			await Promise.all(Array.from({ length: streams }, () => paintNext(requests)));
@@ -7567,7 +7577,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	async function navigateTiffToPage(target: number, options: { scaleMultiplier?: number } = {}): Promise<void> {
 		if (tiffProcessor.hasGeneratedPreview) { return; }
-		const total = tiffProcessor.pageCount;
+		// Levels of a page can stand behind the last page.
+		const total = Math.max(tiffProcessor.pageCount, tiffProcessor.pageDirectory.length);
 		if (target < 0 || target >= total) { return; }
 		if (target === tiffProcessor.pageIndex) { return; }
 
@@ -7597,10 +7608,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// level switch keeps it: coarsening the base while zooming out would
 		// otherwise take the detail out of the middle of the view. Moving to a
 		// different page is a different image, and takes the patch with it.
-		if (pageOwningIfd(tiffProcessor.pageDirectory, target)
-			!== pageOwningIfd(tiffProcessor.pageDirectory, tiffProcessor.pageIndex)) {
-			removeDetailPatch();
-		}
+		const otherPage = pageOwningIfd(tiffProcessor.pageDirectory, target)
+			!== currentTiffPage();
+		if (otherPage) { removeDetailPatch(); }
 		tiffProcessor.pageIndex = target;
 		tiffProcessor._isInitialLoad = true;
 		tiffProcessor._pendingRenderData = null;
@@ -7616,8 +7626,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		primaryImageData = null;
 		updateTiffPageOverlay(true);
 		saveState();
-		// A navigation is a request for THIS level; see handleTiff's chooseLevel.
-		await handleTiff(src, gen, target, { chooseLevel: false });
+		// Another page opens at the level for this window, as the first one did.
+		// Within a page the request is for THIS level; see handleTiff's chooseLevel.
+		await handleTiff(src, gen, target, { chooseLevel: otherPage });
 	}
 
 	/**

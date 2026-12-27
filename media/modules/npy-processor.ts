@@ -71,7 +71,7 @@ export class NpyProcessor {
      */
     pageDirectory: TiffPageEntry[] = [];
     pageIndex = 0;
-    readonly isRemoteSource = false;
+    readonly isRangedSource = false;
     readonly isProgressiveRemoteBase = false;
     readonly hasGeneratedPreview = false;
     readonly hasLocalFilePreview = false;

@@ -38,7 +38,7 @@ import initCodecWasm, {
 import { takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeCodedJpegWithWasm, decodeJpeg2000WithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm, decodeCziTileWithWasm } from './modules/wasm-decoders.js';
 import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTiffPlan } from './modules/tiff-parallel-policy.js';
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
-import { linkSubIfdOverviews } from './modules/scene/tiff-subifd.js';
+import { inspectTiffRoot } from './modules/scene/tiff-subifd.js';
 import { externalCodecName } from './modules/external-codec.js';
 import { requireSampleCount } from './modules/sample-count.js';
 import { CodecModuleError, DecoderUnavailableError, decodeFailure, failureMessage } from './modules/decode-failure.js';
@@ -422,6 +422,10 @@ function hdrWorthParallel(buffer: ArrayBuffer): boolean {
 }
 
 async function decodeTiffSpeculatively(buffer: ArrayBuffer, pageIndex = 0, rangeFormats?: string[]) {
+	// The viewer reads the levels of a SubIFD pyramid by themselves.
+	if (inspectTiffRoot(new Uint8Array(buffer))?.subIfdOffsets.length) {
+		return { deferToParallelTiff: true, width: 0, height: 0, stripCount: 0, decodeTimings: [] };
+	}
 	const metadata = await tiffMetadataBytes(new Uint8Array(buffer));
 	if (pageIndex === 0) {
 		if (tiffWasmInitPromise) {
@@ -872,9 +876,6 @@ async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, o
 }
 
 async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record<string, any> = {}) {
-	// A SubIFD pyramid joins the IFD chain in this worker's copy of the file,
-	// so its levels are selectable pages for the open level and for regions.
-	if (format === 'tiff' || format === 'tiff-region') { linkSubIfdOverviews(new Uint8Array(buffer)); }
 	switch (format) {
 		case 'tiff':
 			return options.preferParallelTiff
