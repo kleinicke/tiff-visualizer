@@ -8289,6 +8289,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const savedExrStats = exrProcessor._cachedStats;
 				const savedExrMetadata = exrProcessor.metadata;
 				const savedExrTags = exrProcessor._lastAllTags;
+				const savedExrStatsUnreported = exrProcessor._statsUnreported;
 
 				result = await exrProcessor.load(peerUri);
 				peerImageData = result.imageData;
@@ -8297,6 +8298,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				peerExrStats = exrProcessor._cachedStats;
 				exrProcessor.rawExrData = savedExrData;
 				exrProcessor._cachedStats = savedExrStats;
+				exrProcessor._statsUnreported = savedExrStatsUnreported;
 				exrProcessor.metadata = savedExrMetadata;
 				exrProcessor._lastAllTags = savedExrTags;
 			} else {
