@@ -96,6 +96,9 @@ test('a tiled fax keeps intermediate detail when full pixels exceed the tile cac
     await expect(page.locator('[data-resolution="detail"]')).toHaveText(label, { timeout: 15_000 });
     await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/, { timeout: 15_000 });
     await expect(page.locator('[data-resolution="preview"]')).toHaveCount(0);
+    const tooltip = await page.locator('.dataset-resolution').getAttribute('title');
+    expect(tooltip).toContain(`Resolution: ${label === '1:1' ? 'Full' : label},`);
+    expect(tooltip).toMatch(/, [1-9]\d* tiles?, each /);
     const pixels = await tiles.first().evaluate(firstPixels, 64);
     expect(pixels.map(value => value >= 128)).toEqual(pixels.map((_, x) => Math.floor(x / stripe) % 2 === 0));
     const retained = await tiles.evaluateAll(nodes => nodes.reduce((sum, node) => {
@@ -143,3 +146,49 @@ for (const workers of [true, false]) {
     expect(exact).toEqual([255, 255, 0, 0, 255, 255, 0, 0]);
   });
 }
+
+test('a pan that exposes half a source pixel loads the adjoining detail tile', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles({
+    name: 'fractional.tif', mimeType: 'image/tiff', buffer: stripedFaxTiff(4096, true),
+  });
+  await expect(page.locator('[data-resolution="preview"]')).toBeVisible();
+  await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 2 }, '*'));
+  await expect(page.locator('[data-resolution="detail"]')).toHaveText('1:1');
+  // At 2x, source pixels 512.5 through 1024.5 reach the viewport.
+  // Requesting just floor(512.5) + 512 leaves a strip of preview on the right.
+  await page.evaluate(() => window.scrollTo(1025, 0));
+  const scene = page.locator('.pyramid-scene');
+  await expect.poll(() => scene.evaluate(element => element.getBoundingClientRect().left)).toBe(-1025);
+  await expect.poll(() => scene.locator('.pyramid-tile').evaluateAll(tiles =>
+    tiles.some(tile => {
+      const rect = tile.getBoundingClientRect();
+      return rect.left < innerWidth && rect.right >= innerWidth && rect.top < innerHeight / 2 && rect.bottom >= innerHeight / 2;
+    }))).toBe(true);
+  await expect(page.locator('[data-resolution="detail"]')).toHaveText('1:1');
+});
+
+test('a wide viewport gets averaged 1/6 detail when 1/4 would exceed the cache', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 4920, height: 1940 });
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles({
+    name: 'large-scan.tif', mimeType: 'image/tiff', buffer: stripedFaxTiff(14592),
+  });
+  await expect(page.locator('[data-resolution="preview"]')).toHaveText('1/8', { timeout: 20_000 });
+  await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 0.13 }, '*'));
+  const detail = page.locator('[data-resolution="detail"]');
+  await expect(detail).toHaveText('1/6', { timeout: 15_000 });
+  await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/, { timeout: 15_000 });
+  const tiles = page.locator('.pyramid-tile');
+  // Six source pixels per output sample in a repeating white-8, black-8 pattern.
+  expect(await tiles.first().evaluate(firstPixels, 8)).toEqual([255, 85, 85, 255, 0, 170, 170, 0]);
+  const pixels = await tiles.evaluateAll(nodes => nodes.reduce((sum, node) => {
+    const tile = node as HTMLCanvasElement;
+    return sum + tile.width * tile.height;
+  }, 0));
+  expect(pixels).toBeLessThanOrEqual(32_000_000);
+  await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 0.15 }, '*'));
+  await expect(detail).toHaveText('1/4', { timeout: 15_000 });
+});

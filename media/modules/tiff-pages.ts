@@ -27,6 +27,8 @@ export interface TiffPageEntry {
 	lineArt?: boolean;
 	/** Display-only detail, synthesized from this real source page. */
 	sourceIndex?: number;
+	/** Use this intermediate fax grid only when the preferred tiles exceed the cache. */
+	cacheFallback?: boolean;
 	/** Index in the IFD chain — what `decode_tiff_page` takes. */
 	index: number;
 	width: number;
@@ -145,7 +147,7 @@ export function levelForDisplayWidth(
 	// still covers `needed` is the cheapest acceptable one.
 	let chosen = levels[0];
 	for (const level of levels) {
-		if (level.width >= needed) { chosen = level; }
+		if (!level.cacheFallback && level.width >= needed) { chosen = level; }
 	}
 	return chosen;
 }
@@ -312,6 +314,22 @@ export function scenePageDirectory(directory: TiffPageEntry[], fileBacked = fals
 			generated: true, sourceIndex: full.index, reduction,
 			width: Math.ceil(full.width / reduction), height: Math.ceil(full.height / reduction),
 			blockWidth: Math.ceil(full.blockWidth / reduction), blockHeight: rows / reduction });
+	}
+	// On a 4K display, just above the overview scale, the next power
+	// of two can need more than 32 MP. Fax runs can also be averaged in
+	// groups of three. Align each request with both the source blocks
+	// and that grid so neighbouring requests never decode the same block.
+	if (base.lineArt && base.reduction % 4 === 0) {
+		const reduction = 3 * base.reduction / 4;
+		const span = (stored: number, grouped: number) => 3 * stored * Math.max(1, Math.round(grouped / (3 * stored)));
+		const columns = stripped ? full.width : span(source.blockWidth, full.blockWidth);
+		const rows = span(source.blockHeight, detailRows(base.reduction / 2));
+		if (rows % reduction === 0 && (stripped || columns % reduction === 0) && columns * rows <= 8_000_000) {
+			extra.push({ ...full, index: -reduction, parent: full.index, kind: 'overview',
+				generated: true, sourceIndex: full.index, reduction, cacheFallback: true,
+				width: Math.ceil(full.width / reduction), height: Math.ceil(full.height / reduction),
+				blockWidth: Math.ceil(columns / reduction), blockHeight: rows / reduction });
+		}
 	}
 	if (!stripped) {
 		return [...directory.map(level => level === source ? full : level), ...extra];

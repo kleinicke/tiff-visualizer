@@ -62,6 +62,19 @@ async function main() {
 			}
 		}
 		const fax = { ...base, lineArt: true };
+		// 3840 × 2160 at 26% zoom into a 1/4 overview. Even the bare
+		// 1/2 view spans nearly the full 32 MP before snapping to tiles.
+		const scan = { ...full, width: 19866, height: 28087, blockWidth: 512, blockHeight: 512 };
+		const overview = { ...fax, width: 4967, height: 7022, reduction: 4 };
+		const levels = pages.scenePageDirectory([scan, overview]);
+		const fallback = levels.find(level => level.cacheFallback);
+		assert.equal(fallback.reduction, 3);
+		assert.equal(fallback.blockWidth * 3 % scan.blockWidth, 0);
+		assert.equal(fallback.blockHeight * 3 % scan.blockHeight, 0);
+		assert.equal(levelForDisplayWidth(levels, 0, scan.width * 0.26).reduction, 2,
+			'never select the fallback ahead of normal detail when there is space');
+		assert.equal(levelForDisplayWidth(levels, 0, scan.width * 0.25).reduction, 4);
+		assert.ok(!detail.some(level => level.cacheFallback), 'only fax runs support this reduction');
 		for (const tile of [64, 256, 512, 2048]) {
 			const stored = { ...full, blockWidth: tile, blockHeight: tile };
 			const grouped = pages.scenePageDirectory([stored, fax]);

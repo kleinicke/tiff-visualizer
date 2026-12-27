@@ -7594,72 +7594,47 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** A stable read-only scale strip; details describe pixels already painted. */
 	function tiffResolutionStatus(): { preview: string, detail: string, description: string } | undefined {
-		const description = pyramidStatusNote();
-		if (!description) { return undefined; }
 		const directory: TiffPageEntry[] = scenePageDirectory(tiffProcessor.pageDirectory, tiffProcessor.hasLocalFilePreview);
 		const current = directory.find(entry => entry.index === tiffProcessor.pageIndex);
 		if (!current || current.reduction <= 1) { return undefined; }
-		const patch = _pyramidPatchRegion;
-		const level = patch && directory.find(entry => entry.index === patch.level);
-		const hasDetail = level && level.reduction < current.reduction
-			&& !!_pyramidScene?.loadedSummary(level, patch!.rect).blocks;
+		const pyramid = isPyramidal(directory);
+		if (!pyramid && !_pyramidScene && !tiffProcessor.isProgressiveRemoteBase) { return undefined; }
+		const page = pageOwningIfd(directory, current.index);
+		const levels = levelsForPage(directory, page);
+		const full = levels[0];
+		if (!full) { return undefined; }
+
 		const scale = (reduction: number) => reduction <= 1 ? '1:1' : `1/${reduction}`;
-		const full = directory.find(entry => entry.index === pageOwningIfd(directory, current.index));
+		const preview = scale(current.reduction);
+		let description = current.generated ? `Generated preview: ${preview}` : pyramid
+			? `Scene overview: ${preview}` : `Resolution: ${preview}`;
+		if (tiffProcessor.isProgressiveRemoteBase) {
+			const columns = Math.ceil(current.width / Math.max(1, current.blockWidth));
+			const rows = Math.ceil(current.height / Math.max(1, current.blockHeight));
+			const loaded = _pyramidScene?.baseBlockCount ?? 0;
+			if (!pyramid || loaded < columns * rows) {
+				description += ` · ${loaded}/${columns * rows} tiles loaded`;
+			}
+		}
+
+		// The visible label and its tooltip must describe the same painted blocks.
+		const patch = _pyramidPatchRegion;
+		const level = patch && levels.find(entry => entry.index === patch.level);
+		let detail = '';
+		if (_pyramidScene && patch && level && level.reduction < current.reduction) {
+			const { blocks } = _pyramidScene.loadedSummary(level, patch.rect);
+			if (blocks) {
+				detail = scale(level.reduction);
+				description += ` · Resolution: ${level.reduction <= 1 ? 'Full' : detail}, ${blocks} tile${blocks === 1 ? '' : 's'},`
+					+ ` each ${Math.max(1, level.blockWidth)}x${Math.max(1, level.blockHeight)}px`;
+			}
+		}
 		return {
-			preview: scale(current.reduction),
-			detail: hasDetail ? scale(level.reduction) : '',
-			description: `${description}. Original: ${full?.width ?? current.width} × ${full?.height ?? current.height}px. Resolution adjusts automatically as you zoom.`,
+			preview, detail,
+			description: `${description}. Original: ${full.width} × ${full.height}px. Resolution adjusts automatically as you zoom.`,
 		};
 	}
 
-	/** One-line whole-scene and visible-detail information for a pyramid. */
-	function pyramidStatusNote(): string {
-		const directory = scenePageDirectory(tiffProcessor.pageDirectory, tiffProcessor.hasLocalFilePreview);
-		const pyramid = isPyramidal(directory);
-		if (!pyramid && !_pyramidScene && !tiffProcessor.isProgressiveRemoteBase) { return ''; }
-		const page = pageOwningIfd(directory, tiffProcessor.pageIndex);
-		const levels = levelsForPage(directory, page);
-		const full = levels[0];
-		const current = directory.find((entry: TiffPageEntry) => entry.index === tiffProcessor.pageIndex);
-		if (!full || !current) { return ''; }
-
-		// Keep the overview first, followed by only the detail facts needed to
-		// understand what has actually arrived under the viewport.
-		const overviewResolution = current.reduction <= 1 ? 'Full' : `1/${current.reduction}`;
-		const parts = [current.generated ? `Generated preview: ${overviewResolution}` : pyramid
-			? `Scene overview: ${overviewResolution}`
-			: `Resolution: ${overviewResolution}`];
-		if (!_pyramidScene && tiffProcessor.isProgressiveRemoteBase) {
-			const columns = Math.ceil(current.width / Math.max(1, current.blockWidth));
-			const rows = Math.ceil(current.height / Math.max(1, current.blockHeight));
-			parts[0] += ` · 0/${columns * rows} tiles loaded`;
-		}
-
-		if (_pyramidScene) {
-			if (tiffProcessor.isProgressiveRemoteBase) {
-				const baseProgress = _pyramidScene.baseLoadedSummary(current, {
-					x: 0, y: 0, width: current.width, height: current.height,
-				});
-				if (baseProgress.totalBlocks > 0
-					&& (!pyramid || baseProgress.blocks < baseProgress.totalBlocks)) {
-					parts[0] += ` · ${baseProgress.blocks}/${baseProgress.totalBlocks} tiles loaded`;
-				}
-			}
-			const patch = _pyramidPatchRegion;
-			const patchLevel = patch
-				? levels.find(level => level.index === patch.level)
-				: undefined;
-			if (patch && patchLevel) {
-				const loaded = _pyramidScene.loadedSummary(patchLevel, patch.rect);
-				const resolution = patchLevel.reduction <= 1 ? 'Full' : `1/${patchLevel.reduction}`;
-				parts[0] += ` · Resolution: ${resolution}, ${loaded.blocks} tile${loaded.blocks === 1 ? '' : 's'},`
-					+ ` each ${Math.max(1, patchLevel.blockWidth)}x${Math.max(1, patchLevel.blockHeight)}px`;
-			}
-			return parts[0];
-		}
-
-		return parts[0];
-	}
 	async function navigateTiffPage(delta: number): Promise<void> {
 		if (tiffProcessor.projection?.axis === 'Page') { return; }
 		if (isPyramidal(tiffProcessor.pageDirectory)) {
@@ -7801,7 +7776,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const page = pageOwningIfd(directory, provider.pageIndex);
 		const levels = levelsForPage(directory, page);
 		const base = directory.find((entry: TiffPageEntry) => entry.index === provider.pageIndex);
-		const target = levelForDisplayWidth(directory, page, displayedImageWidthPx());
+		const elementRect = scene.element.getBoundingClientRect();
+		const target = levelForDisplayWidth(directory, page, elementRect.width * (window.devicePixelRatio || 1));
 		if (!base || !target) { return; }
 		const streamingBase = provider.isProgressiveRemoteBase && target.index === base.index;
 		if (target.width <= base.width && !streamingBase) {
@@ -7815,16 +7791,18 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			return;
 		}
 
-		const elementRect = scene.element.getBoundingClientRect();
-		const sceneScale = scene.sceneScale();
-		if (!(sceneScale > 0)) { return; }
+		// Use the fractional layout dimensions on both axes. clientWidth
+		// rounds to CSS pixels and can hide a sliver of an adjoining tile.
+		const width = Math.min(window.innerWidth, elementRect.right) - Math.max(0, elementRect.left);
+		const height = Math.min(window.innerHeight, elementRect.bottom) - Math.max(0, elementRect.top);
+		if (!(width > 0 && height > 0)) { return; }
 		const visibleInFull = visibleImageRect(
 			{ imageWidth: scene.fullWidth, imageHeight: scene.fullHeight },
-			Math.min(window.innerWidth, elementRect.width),
-			Math.min(window.innerHeight, elementRect.height),
-			sceneScale,
+			width, height,
+			elementRect.width / scene.fullWidth,
 			Math.max(0, -elementRect.left),
 			Math.max(0, -elementRect.top),
+			elementRect.height / scene.fullHeight,
 		);
 		const atLevel = (level: TiffPageEntry) => ({
 			x: visibleInFull.x / level.reduction, y: visibleInFull.y / level.reduction,
@@ -8031,13 +8009,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// GPU readback and a second upload for every intermediate zoom tile.
 		source.width = source.height = 0;
 		return target;
-	}
-
-	/** How many screen pixels the image currently spans, in device pixels. */
-	function displayedImageWidthPx(): number {
-		const element = imageElement as HTMLElement | null;
-		const cssWidth = element?.clientWidth || canvas?.width || 0;
-		return cssWidth * (window.devicePixelRatio || 1);
 	}
 
 	/**

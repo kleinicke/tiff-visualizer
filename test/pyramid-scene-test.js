@@ -37,7 +37,7 @@ class FakeElement {
 	}
 	getContext(kind) {
 		if (this.tagName !== 'CANVAS' || kind !== '2d') return null;
-		return { putImageData: (...args) => { this.lastPut = args; } };
+		return { clearRect: () => {}, putImageData: (...args) => { this.lastPut = args; } };
 	}
 }
 
@@ -115,6 +115,13 @@ async function main() {
 	});
 	assert.strictEqual(base.lastPut[1], baseMissing[0].x);
 	assert.strictEqual(base.lastPut[2], baseMissing[0].y);
+	assert.strictEqual(scene.baseBlockCount, 1);
+	scene.commitBaseRegion(baseLevel, baseMissing[0], baseImageData);
+	assert.strictEqual(scene.baseBlockCount, 1, 'repainting a block does not double-count it');
+	scene.commitBaseRegion(baseLevel, baseMissing[1], baseImageData);
+	assert.strictEqual(scene.baseBlockCount, 2);
+	scene.clearBase();
+	assert.strictEqual(scene.baseBlockCount, 0, 'progress resets with the base image');
 	console.log('✅ A remote overview can paint and report each base block independently');
 
 	const progressive = scene.missingRects(full, { x: 0, y: 0, width: 1024, height: 1024 });
@@ -124,6 +131,16 @@ async function main() {
 	assert.strictEqual(scene.canRetain(full, { x: 0, y: 0, width: 1024, height: 1024 }), true);
 	assert.strictEqual(scene.canRetain(full, { x: 0, y: 0, width: 1536, height: 1024 }), false,
 		'a detail viewport larger than the cache is rejected before it can evict itself');
+	// Reject an enormous fine level without allocating a list of its
+	// tiles. A fractional edge still counts the entire intersected tile.
+	const partial = { ...full, width: 1031, height: 521 };
+	const exact = new PyramidScene(new FakeElement('canvas'), 1031, 521, 519 * 521);
+	assert.strictEqual(exact.canRetain(partial, { x: 512, y: 0, width: 513, height: 513 }), true);
+	assert.strictEqual(exact.canRetain(partial, { x: 511.5, y: 0, width: 513, height: 513 }), false);
+	const tinyBlocks = { ...full, blockWidth: 16, blockHeight: 16 };
+	const enormous = new PyramidScene(new FakeElement('canvas'), full.width, full.height);
+	enormous._addresses = () => { throw new Error('enumerated 6.25 million blocks to reject a viewport'); };
+	assert.strictEqual(enormous.canRetain(tinyBlocks, { x: 0, y: 0, width: 40000, height: 40000 }), false);
 	console.log('✅ Remote detail can paint block-by-block within the cache budget');
 
 	const request = scene.missingRect(full, { x: 520, y: 20, width: 100, height: 100 });

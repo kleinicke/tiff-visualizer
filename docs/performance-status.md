@@ -13,6 +13,33 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Refinement at fractional viewport edges, 27 December 2026
+
+At 2× zoom, scrolling 1,025 CSS pixels into a scan with a 1,024-pixel
+viewport exposes source coordinates 512.5 through 1,024.5. The last half
+pixel needs the next detail tile. Round both outer edges away from the
+visible area and use the actual layout scale of each axis. The regression
+in `test/web/huge-fax.spec.ts` checks the painted right edge as well as
+the resolution label. The tooltip and label now use one tile count.
+
+In a 3,840 × 2,160 viewport, the A0 fax could still stay at its 1/4
+overview at 25.1–27.5% zoom. Half-resolution detail plus block alignment
+exceeded the 32 MP limit. Where the source blocks align, the fax decoder
+can average 3 × 3 source pixels instead and keep the original limit.
+A 1/8 preview has a corresponding 1/6 fallback. The ordinary levels
+retain priority. The browser test checks the averages and the return to
+1/4 detail when it fits. The picker continues to use original samples.
+
+The cache budget check uses the area of the intersecting block grid,
+including the clipped last row and column. The progress label reads the
+size of the set of overview blocks already painted. Neither operation
+needs to allocate an array of tile addresses. For an 8,192 × 8,192 image
+with 16 × 16 blocks, the budget check used to take about 25 ms and
+counting 1,024 loaded blocks across the whole overview took about 23 ms.
+Both took less than 0.01 ms in isolation in Node. These are CPU timings
+for a deliberately dense grid. Decoding and painting visible tiles still
+take time.
+
 ## Packed integer TIFFs, 27 December 2026
 
 Compared with `61276797`. Grouping eight samples lets the compiler use

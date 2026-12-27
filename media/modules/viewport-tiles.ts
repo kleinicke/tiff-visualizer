@@ -61,18 +61,21 @@ export const WHOLE_PAGE_FRACTION = 0.6;
 function clampRect(rect: Rect, width: number, height: number): Rect {
 	const x = Math.max(0, Math.min(Math.floor(rect.x), Math.max(0, width - 1)));
 	const y = Math.max(0, Math.min(Math.floor(rect.y), Math.max(0, height - 1)));
+	// Round the far edges outwards, too. Rounding just the extent after
+	// flooring a fractional origin can drop the last visible row or column.
 	return {
 		x,
 		y,
-		width: Math.max(1, Math.min(Math.ceil(rect.width), width - x)),
-		height: Math.max(1, Math.min(Math.ceil(rect.height), height - y)),
+		width: Math.max(1, Math.min(Math.ceil(rect.x + rect.width) - x, width - x)),
+		height: Math.max(1, Math.min(Math.ceil(rect.y + rect.height) - y, height - y)),
 	};
 }
 
 /**
  * The visible part of the image, in the image's own pixels.
  *
- * `scale` is CSS pixels per image pixel; `offsetX/Y` is how far the image's
+ * `scale` is CSS pixels per image pixel. Use `scaleY` if layout rounded the
+ * two axes differently. `offsetX/Y` is how far the image's
  * top-left corner sits outside the viewport's top-left, in CSS pixels (what a
  * scroll position gives you).
  */
@@ -83,15 +86,16 @@ export function visibleImageRect(
 	scale: number,
 	offsetX: number,
 	offsetY: number,
+	scaleY = scale,
 ): Rect {
-	if (!(scale > 0)) {
+	if (!(scale > 0 && scaleY > 0)) {
 		return { x: 0, y: 0, width: geometry.imageWidth, height: geometry.imageHeight };
 	}
 	return clampRect({
 		x: offsetX / scale,
-		y: offsetY / scale,
+		y: offsetY / scaleY,
 		width: viewportWidth / scale,
-		height: viewportHeight / scale,
+		height: viewportHeight / scaleY,
 	}, geometry.imageWidth, geometry.imageHeight);
 }
 
