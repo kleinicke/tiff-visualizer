@@ -1506,7 +1506,7 @@ export class ImagePreview extends MediaPreview {
 			wasm: wasmUri.toString(),
 			barcode: {
 				worker: this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'barcodeWorker.bundle.js')).toString(),
-				wasm: this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'wasm', 'tapirscan-medium.wasm')).toString(),
+				wasm: this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'wasm', 'tapirscan.wasm')).toString(),
 			},
 			workers: {
 				'decodeWorker.bundle.js': decodeWorkerUri.toString(),

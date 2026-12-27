@@ -207,7 +207,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	const barcodes = new BarcodeController({
-		getCanvas: () => canvas,
+		// A picture the browser shows itself has an empty canvas behind it.
+		getPicture: () => imageElement instanceof HTMLImageElement ? imageElement : canvas,
 		getImageElement: () => imageElement,
 		getAssets: () => (window as any).__tiffVisualizerVendorAssets?.barcode ?? {},
 		notify: (message, type) => showNotification(message, type),

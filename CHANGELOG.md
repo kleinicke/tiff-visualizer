@@ -93,7 +93,7 @@
 - List the Exif data, colour space and coding of JPEG XL files in the Metadata panel.
 - Decode JPEG XL faster and with far less memory for 8- and 16-bit pictures. TIFF and DICOM files with JPEG XL inside no longer freeze the viewer while they decode.
 - Open more JPEG XL-compressed TIFFs: extra bands, half floats, 9 to 15 bits, and files whose opaque alpha channel the encoder left out.
-- Add optional barcode and QR code scanning with Tapirscan. Turn on **Scan Barcodes** in the image's right-click menu to scan every image you view; each code shows its type and text on the image, ready to select or copy.
+- Add optional barcode and QR code scanning with Tapirscan. Turn on **Scan Barcodes** in the image's right-click menu to scan every image you view; each code shows its type and text on the image, ready to select or copy. It reads QR Code, Data Matrix, PDF417, Aztec, MaxiCode, EAN, UPC, Code 128, Code 39, Code 93, ITF, Codabar and DataBar.
 - Group the Explorer right-click entries in a **Visualizer** submenu, shared with the 3D Visualizer.
 - Show the stored values in 8- and 16-bit `WhiteIsZero` TIFFs and invert only what is painted. Compressed and tiled files used to report inverted values, and uncompressed ones were not painted inverted.
 - Step through the planes of FITS cubes, compressed TIFF stacks and NetCDF-4 files several times faster and with less memory, and open integer FITS images about twice as fast. NetCDF-4 variables too large to load whole now open too.

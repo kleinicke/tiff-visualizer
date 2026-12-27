@@ -13,7 +13,7 @@ window.__tiffVisualizerVendorAssets = {
 		'xeniumCellsWorker.bundle.js': './media/xeniumCellsWorker.bundle.js',
 	},
 	transcriptsWasm: './media/wasm/transcripts-wasm.wasm',
-	barcode: { worker: './media/barcodeWorker.bundle.js', wasm: './media/wasm/tapirscan-medium.wasm' },
+	barcode: { worker: './media/barcodeWorker.bundle.js', wasm: './media/wasm/tapirscan.wasm' },
 	jxlWasm: './media/wasm/jxl-wasm.wasm',
 	codecWasm: './media/wasm/codec-wasm.wasm',
 	geotiff: './media/geotiff.min.js',
