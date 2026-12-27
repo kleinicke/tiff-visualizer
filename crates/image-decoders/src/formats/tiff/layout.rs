@@ -325,6 +325,8 @@ impl PageLayout {
             // Two PackBits bytes repeat one 128 times. Uncompressed data gets
             // the same room, as cut-off files are shown as far as they go.
             1 | 32773 => 64,
+            // LZMA and Zstandard have no exact limit; real ones stay far below.
+            34925 | 50000 => 100_000,
             _ => return Ok(()),
         };
         // The last strip may be shorter, which one block of slack covers.

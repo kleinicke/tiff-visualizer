@@ -241,7 +241,7 @@ const DECODERS = {
   jxr: (w, d) => attempt(() => w.decode_jpegxr_fast(d)),
   jp2: (w, d) => attempt(() => w.decode_jpeg2000_fast(d)),
   j2k: (w, d) => attempt(() => w.decode_jpeg2000_fast(d)),
-  jxl: (w, d) => attempt(() => w.decode_jxl_fast(d)),
+  jxl: (w, d) => attempt(() => w.decode_jxl_plane(d, "{}")),
 };
 /** Read by the page's own parsers or the browser, or no image at all. */
 const NOT_DECODED_HERE = new Set(["webp", "avif", "ico", "ora", "kra", "bin", "txt", "md", "json", ""]);
