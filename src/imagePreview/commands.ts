@@ -2,7 +2,7 @@ import { expandGlobPatternAsync as expandFilePattern, hasGlob, pathModuleFor, pa
 import { openSelectedDepth } from './pointCloud';
 import type { AutomationArguments, AutomationOperation } from '../../shared/viewer-protocol';
 import { COLORMAPS, DISPLAY_COLORMAPS } from '../../media/modules/colormap-choices';
-import { allExtensions, COMPOUND_EXTENSIONS, isImageFileName } from '../../media/modules/format-registry';
+import { allExtensions, COMPOUND_EXTENSIONS, isFolderImage, isImageFileName } from '../../media/modules/format-registry';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { Utils } from 'vscode-uri';
@@ -154,7 +154,7 @@ async function collectImageFiles(uris: vscode.Uri[]): Promise<vscode.Uri[]> {
 			for (const [name, entryType] of entries) {
 				if ((entryType & vscode.FileType.File) === 0) { continue; }
 				const child = Utils.joinPath(uri, name);
-				if (isImageUri(child)) { out.set(child.toString(), child); }
+				if (isFolderImage(name)) { out.set(child.toString(), child); }
 			}
 		} else if ((type & vscode.FileType.File) && isImageUri(uri)) {
 			out.set(uri.toString(), uri);
@@ -1229,6 +1229,18 @@ export function registerImagePreviewCommands(
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.clearDownloadedImages', async () => {
 		logCommand('clearDownloadedImages', 'start');
 		logCommand('clearDownloadedImages', 'success', await clearDownloads(context));
+	}));
+
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.openRawFile', async (resource?: vscode.Uri) => {
+		logCommand('openRawFile', 'start');
+		const target = resource ?? (await vscode.window.showOpenDialog({
+			canSelectMany: false,
+			openLabel: 'Open as Raw Data',
+			title: 'Select a file of samples without a header',
+		}))?.[0];
+		if (!target) { logCommand('openRawFile', 'success', 'cancelled'); return; }
+		const preview = await openPreviewForResource(target, 'raw');
+		logCommand('openRawFile', preview ? 'success' : 'error', preview ? undefined : 'the viewer did not open');
 	}));
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.openDicomFolder', async (resource?: vscode.Uri) => {

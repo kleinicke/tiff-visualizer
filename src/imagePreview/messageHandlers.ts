@@ -52,6 +52,7 @@ export class MessageRouter {
 		this.handlers.set('requestInitialLayers', new RequestInitialLayersMessageHandler());
 		this.handlers.set('log', new LogMessageHandler());
 		this.handlers.set('positionCopied', new PositionCopiedMessageHandler());
+		this.handlers.set('rawLayoutsChanged', new RawLayoutsMessageHandler());
 		this.handlers.set('showMessage', new ShowMessageMessageHandler());
 		this.handlers.set('measureSaveText', new MeasureSaveTextMessageHandler());
 		this.handlers.set('measureSaveBinary', new MeasureSaveBinaryMessageHandler());
@@ -393,6 +394,13 @@ class ResolveLayerUrisMessageHandler implements MessageHandler {
 class RequestInitialLayersMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
 		preview.sendInitialLayers();
+	}
+}
+
+/** How the user described a file without a header, for the next one. */
+class RawLayoutsMessageHandler implements MessageHandler {
+	handle(message: any, preview: ImagePreview): void {
+		preview.getManager().rememberRawLayouts(message.layouts);
 	}
 }
 
