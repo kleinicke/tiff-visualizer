@@ -140,7 +140,9 @@ value behind each colour, so no bar is drawn for them.
 
 The bar spans the current display range, with both ends labelled in the units of the pixel
 readout. Its axis is linear in value: gamma and exposure change where the colours fall, not
-the labels. Drag it to move it, and double-click it to put it back beside the image. Exports can
+the labels. A fitted image
+leaves room for it on the right. Drag it to move it, which gives the image the whole window again,
+and double-click it to put it back beside the image. Exports can
 [include it](./export.md#exporting-with-the-color-bar).
 
 ### Decoding a colormapped image

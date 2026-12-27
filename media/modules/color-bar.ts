@@ -187,7 +187,7 @@ interface Area { left: number; top: number; right: number; bottom: number }
 
 /** Beside the image when there is room, otherwise over its right edge; always inside the viewer. */
 export function placeColorBar(image: Area, viewer: Area, width: number, position: ColorBarPosition | null): { x: number; y: number; height: number } {
-	const gap = 10;
+	const gap = SCREEN_GAP;
 	const top = Math.max(image.top, viewer.top + gap), bottom = Math.min(image.bottom, viewer.bottom - gap);
 	const available = Math.max(0, viewer.bottom - viewer.top - 2 * gap);
 	const height = Math.round(Math.min(available, Math.max(120, Math.min(400, bottom - top))));
@@ -202,6 +202,10 @@ export function placeColorBar(image: Area, viewer: Area, width: number, position
 }
 
 const SCREEN_FONT_SIZE = 11;
+/** Space between the bar and the image, and between the bar and the viewer's edge. */
+const SCREEN_GAP = 10;
+/** Room is reserved in steps, so a label gaining a digit rarely resizes the image. */
+const ROOM_STEP = 16;
 
 export interface ColorBarHost {
 	getImageElement: () => HTMLElement | null;
@@ -209,6 +213,8 @@ export interface ColorBarHost {
 	getInsets: () => { top: number; bottom: number };
 	/** A drag ended or the position was reset: persist it. */
 	onPositionChanged: () => void;
+	/** Viewer pixels a fitted image should leave free on its right; 0 when the bar is hidden or was moved by hand. */
+	onRoomChanged: (room: number) => void;
 }
 
 /** The bar on screen. Drag it to move it; double-click returns it beside the image. */
@@ -219,6 +225,7 @@ export class ColorBarOverlay {
 	private position: ColorBarPosition | null = null;
 	private drag: { x: number; y: number } | null = null;
 	private handle = 0;
+	private room = 0;
 	/** What the canvas holds, so scrolling only moves it. */
 	private painted: { model: ColorBarModel; height: number; dpr: number } | null = null;
 
@@ -250,6 +257,7 @@ export class ColorBarOverlay {
 		});
 		this.root.addEventListener('lostpointercapture', () => {
 			this.drag = null;
+			this.updateRoom();
 			this.host.onPositionChanged();
 		});
 	}
@@ -258,6 +266,7 @@ export class ColorBarOverlay {
 	setModel(model: ColorBarModel | null): void {
 		if (!model && !this.model) { return; }
 		this.model = model;
+		this.updateRoom();
 		this.scheduleRedraw();
 	}
 
@@ -265,12 +274,23 @@ export class ColorBarOverlay {
 
 	setPosition(position: ColorBarPosition | null): void {
 		this.position = position && Number.isFinite(position.x) && Number.isFinite(position.y) ? { x: position.x, y: position.y } : null;
+		this.updateRoom();
 		this.scheduleRedraw();
 	}
 
 	scheduleRedraw(): void {
 		if (this.handle || (!this.model && this.root.hidden)) { return; }
 		this.handle = requestAnimationFrame(() => { this.handle = 0; this.redraw(); });
+	}
+
+	/** Only grows while the bar stays, so changing the display range does not make the image shake. */
+	private updateRoom(): void {
+		const ctx = this.model && !this.position ? this.canvas.getContext('2d') : null;
+		const needed = ctx && this.model ? colorBarWidth(ctx, this.model, SCREEN_FONT_SIZE) + 2 * SCREEN_GAP : 0;
+		const room = needed && Math.max(this.room, Math.ceil(needed / ROOM_STEP) * ROOM_STEP);
+		if (room === this.room) { return; }
+		this.room = room;
+		this.host.onRoomChanged(room);
 	}
 
 	private commit(position: ColorBarPosition | null): void {
