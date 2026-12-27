@@ -137,12 +137,24 @@ be read. A notice and the Metadata panel say how much that is; the rest is NaN
 in float images and 0 in integer ones, and does not count for the display range.
 This needs the page directory, which some writers put at the end of the file.
 
+Pixels that a mask page declares to be outside the scene, as GDAL writes them
+for aerial images, are hidden: they have the no-value colour, read `nodata` and
+do not count in the automatic range, the histogram and measurements. **Show
+Masked Pixels** in the right-click menu shows them as they are stored, until the
+next file is opened. A picture of more than 300 million samples (100 megapixels in
+RGB) without smaller levels opens without its mask.
+
 Multi-page files are navigable with `[` and `]`. OME-TIFF adds semantic
 dimensions and multi-file datasets — see [datasets](./datasets.md).
 A plane that the file set does not hold is marked as not available, and the
 channel composite leaves it out and says so.
 ImageJ TIFF hyperstacks also expose separate channel (C), slice (Z), and time
 (T) controls when their declared dimensions match the stored pages.
+A TIFF from ImageJ opens with the display range it was saved with, for each
+channel of a composite. In the range menu it is called **Saved in ImageJ**, and
+**Full range** beside it uses the minimum and maximum of the image. An 8-bit
+image has a saved range only when its contrast was changed in ImageJ. Minimum
+and maximum values that GDAL notes in a file are not used for display.
 
 Scientific TIFFs with multiple data bands show a **Band** selector alongside
 the page controls and automatic resolution readout. GDAL band names appear when available, and
@@ -584,6 +596,11 @@ exactly carry no second copy.
   Images open on the zscale range known from DS9 and IRAF, so a few bright stars
   do not turn the sky black. Click the range in the status bar to choose the full
   range or set your own.
+  Three planes that are red, green and blue, as Siril, PixInsight and ASTAP
+  store them, open as one color picture. **Color** in the plane control, or
+  `[` and `]`, switches between RGB, Red, Green and Blue and back. Planes count as
+  colors when the third axis is named RGB, or has no name, value, step or unit;
+  three separate exposures stored without any of these open in color as well.
   For raw images from colour cameras, the debayer panel starts with the
   pattern in the header (`BAYERPAT`, `XBAYROFF`, `YBAYROFF`, `ROWORDER`).
 - **DICOM** — series, slices, frames, echoes and time points. Use
@@ -647,9 +664,11 @@ exactly carry no second copy.
   attributes are listed in the Metadata panel. From 32 MB on, only the plane
   on screen is read, so files larger than memory open. Maps whose rows are stored
   from south to north are turned so that north is at the top, and the readout adds
-  the stored row. If you work with row numbers, turn off
+  the stored row. Maps stored on their side (longitude by latitude, or with time as
+  the last axis) are turned upright. If you work with row numbers, turn off
   `tiffVisualizer.netcdfNorthUp`, or **North Up** in the right-click menu of such
-  a map (**More > North up for NetCDF maps** on the website); JetBrains keeps the
+  a map (**More > North up for NetCDF maps** on the website), which shows rows and
+  columns as they are stored; JetBrains keeps the
   choice until the IDE is closed.
 - **NetCDF-4 and HDF5** (`.nc`, `.nc4`) — NetCDF-4 files are HDF5 underneath and
   are read by a pure-Rust HDF5 reader with contiguous, compact and chunked

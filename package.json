@@ -308,6 +308,11 @@
         "category": "Scientific Image Visualizer"
       },
       {
+        "command": "tiffVisualizer.toggleKeepPlaneRange",
+        "title": "Toggle Keep Brightness Range Between Planes",
+        "category": "Scientific Image Visualizer"
+      },
+      {
         "command": "tiffVisualizer.toggleHistogram",
         "title": "Toggle Histogram",
         "category": "Scientific Image Visualizer"
@@ -547,7 +552,12 @@
         "tiffVisualizer.netcdfNorthUp": {
           "type": "boolean",
           "default": true,
-          "description": "Show NetCDF maps with north at the top, also when the file stores its rows from south to north. The readout then adds the stored row. Turn it off to show every file in its stored row order."
+          "description": "Show NetCDF maps with north at the top, also when the file stores its rows from south to north, and upright when it stores longitude before latitude or has time as its last axis. The readout then adds the stored row. Turn it off to show every file as its rows and columns are stored."
+        },
+        "tiffVisualizer.keepPlaneRange": {
+          "type": "boolean",
+          "default": false,
+          "description": "Keep the brightness range while stepping through the pages, slices or times of a file or DICOM series, so that brightness can be compared between them. Applies to Auto-Normalize; choose \"Fit this plane\" in the normalization menu to use the shown plane's own range from there on. Off by default: every plane gets its own range."
         },
         "tiffVisualizer.scaleBar.anchorToImage": {
           "type": "boolean",

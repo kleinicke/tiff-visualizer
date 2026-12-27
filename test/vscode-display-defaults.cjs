@@ -58,7 +58,44 @@ exports.run = async () => {
 			await close();
 		}
 	}
-	console.log(`${CASES.length - failures.length}/${CASES.length} display defaults passed in VS Code`);
+	const sample = file => vscode.Uri.file(path.join(root, 'test-samples/display-defaults', file));
+	const poll = async (uri, operation, args, accept, when) => {
+		let actual;
+		for (const deadline = Date.now() + 30_000; Date.now() < deadline; await sleep(150)) {
+			try { actual = await automate(uri, operation, args); } catch { continue; }
+			if (accept(actual)) return actual;
+		}
+		assert.fail(`${when}: ${JSON.stringify(actual).slice(0, 200)}`);
+	};
+	const values = (uri, x, y, accept, when) => poll(uri, 'pixel', { x, y }, answer => accept(answer.values), when);
+	for (const [name, check] of [
+		['three FITS planes open in color', async () => {
+			const uri = sample('color-nebula.fits');
+			await open(uri);
+			await values(uri, 175, 130, found => found.length === 3, 'opened');
+		}],
+		['a sideways map opens upright, and as stored with north up off', async () => {
+			const uri = sample('rain-lon-by-lat.nc');
+			await open(uri);
+			const { values: [rain] } = await values(uri, 100, 29, found => found.length === 1, 'opened');
+			await toggleNorthUp();
+			await values(uri, 60, 100, ([found]) => found === rain, 'as stored');
+			await toggleNorthUp();
+			await values(uri, 100, 29, ([found]) => found === rain, 'upright again');
+		}],
+	]) {
+		try {
+			await check();
+			console.log(`PASS ${name}`);
+		} catch (error) {
+			failures.push(name);
+			console.log(`FAIL ${name}: ${error instanceof Error ? error.message : String(error)}`);
+		} finally {
+			await vscode.workspace.getConfiguration('tiffVisualizer').update('netcdfNorthUp', undefined, vscode.ConfigurationTarget.Global);
+			await close();
+		}
+	}
+	console.log(failures.length ? `${failures.length} display defaults failed in VS Code` : 'All display defaults passed in VS Code');
 	if (failures.length) throw new Error(`Display defaults failed in VS Code: ${failures.join(', ')}`);
 };
 

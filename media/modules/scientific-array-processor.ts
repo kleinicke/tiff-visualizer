@@ -16,7 +16,8 @@ import type { DeferredRenderOptions } from './types.js';
 import type { ScientificDecodedImage } from './types.js';
 import type { TagEntry } from './tiff-tag-utils.js';
 import { pictureFormat } from '../../shared/display-settings.js';
-import { autoRanges, type AutoRange } from './auto-ranges.js';
+import { autoRanges, KEPT_RANGE, FIT_PLANE, type AutoRange } from './auto-ranges.js';
+import { HeldRange, planeQuantity } from './held-range.js';
 
 /** The attributes a decoder reports with a plane: `[{ group, entries: [[name, value]] }]`. */
 function attributeTags(groups: unknown): TagEntry[] {
@@ -152,7 +153,16 @@ export class ScientificArrayProcessor extends PfmProcessor {
   }
 
   setAutoRange(label: string): void {
-      this._rangeChoice = label;
+      if (label === KEPT_RANGE) { return; }
+      if (label !== FIT_PLANE.label) { this._rangeChoice = label; }
+      this.heldRange.refit();
+  }
+
+  /** The range kept from plane to plane (`keepPlaneRange`). */
+  heldRange = new HeldRange();
+
+  _rangeDrawn(range: { min: number, max: number } | undefined): void {
+      this.heldRange.drawn(range);
   }
 
   /** Runs `step`, which opens another slice of the same series, with the picked range kept. */
@@ -162,6 +172,9 @@ export class ScientificArrayProcessor extends PfmProcessor {
   }
 
   _suggestedRange(): AutoRange | null {
+      const { selectedIndices, frameIndex, variable, projection } = this.metadata;
+      const held = this._lastRaw && this.heldRange.at(JSON.stringify([this._loadedSrc, selectedIndices, frameIndex, variable, projection]), planeQuantity(this.metadata));
+      if (held) { return { label: KEPT_RANGE, range: held }; }
       const ranges = this.autoRanges;
       return ranges.find(range => range.label === this._rangeChoice) ?? ranges[0] ?? null;
   }
@@ -196,7 +209,9 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (!labels || !this._lastRaw) {
 			const value = super.getColorAtPixel(x, y, naturalWidth, naturalHeight);
 			// A turned map also names the row the value has in the file.
-			return value && this.rowsReversed ? `${value} (stored row ${naturalHeight - 1 - y})` : value;
+			if (!value || !this.rowsReversed) { return value; }
+			const [rowAxis] = this.metadata.pictureAxes ?? [];
+			return `${value} (${rowAxis ? `${rowAxis} index` : 'stored row'} ${naturalHeight - 1 - y})`;
 		}
 		if (this._lastRaw.width !== naturalWidth || this._lastRaw.height !== naturalHeight) { return ''; }
 		const label = labels[y * naturalWidth + x];
@@ -439,6 +454,11 @@ export class ScientificArrayProcessor extends PfmProcessor {
 
 	/** Whether the shown rows are the stored ones in reverse order. */
 	get rowsReversed(): boolean { return !!this._lastRaw && reversedRows.has(this._lastRaw.data); }
+
+	/** `netcdfNorthUp` asks for other rows and columns than the decoder was asked for. */
+	get mapOutdated(): boolean {
+		return this.rowOrderOutdated || !!(this.settingsManager.settings.netcdfNorthUp === false ? this.metadata.pictureAxes : this.metadata.sidewaysMap);
+	}
 
 	/** A map stored from the south pole up is drawn with north at the top, unless `netcdfNorthUp` is off. */
 	get rowOrderOutdated(): boolean {
