@@ -3010,9 +3010,11 @@ pub struct VolumeDataset {
 #[wasm_bindgen]
 impl VolumeDataset {
     #[wasm_bindgen(constructor)]
-    pub fn new(data: Vec<u8>) -> Result<VolumeDataset, JsValue> {
+    /// `options_json` matters only for a file without a header: it holds the layout.
+    pub fn new(data: Vec<u8>, options_json: Option<String>) -> Result<VolumeDataset, JsValue> {
+        let options = options_json.as_deref().unwrap_or("{}");
         Ok(Self {
-            inner: core::VolumeDataset::new(data).map_err(js_error)?,
+            inner: core::VolumeDataset::open(data, options).map_err(js_error)?,
         })
     }
     /// Unpack up to `length` further bytes of a large compressed volume, of

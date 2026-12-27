@@ -1,3 +1,4 @@
+import type { RememberedLayout } from './raw-layout';
 import type { DisplaySettings } from './display-settings';
 
 export type DebayerAlgorithm = 'nearest' | 'bilinear' | 'malvar';
@@ -52,6 +53,8 @@ export interface ImageSettings extends Partial<DisplaySettings> {
   scrollToZoom?: boolean;
   /** NetCDF maps stored from the south up are drawn with north at the top; false keeps the stored order. */
   netcdfNorthUp?: boolean;
+  /** How files without a header were described before, the newest first. */
+  rawLayouts?: RememberedLayout[];
   /** Fit enlarges images smaller than the view; false keeps them at their natural size. */
   fitUpscale?: boolean;
   channelDefaults?: ChannelDefaults;
