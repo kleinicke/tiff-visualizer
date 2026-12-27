@@ -2,7 +2,9 @@
  * A plain `.npy` matrix too large to decode whole, read in pieces.
  *
  * The raster of a C-order array is stored row by row, so any rectangle at any
- * integer reduction is a set of byte spans at known offsets. This module only
+ * integer reduction is a set of byte spans at known offsets. A Fortran-order
+ * array is the same with rows and columns exchanged: its rectangles are read
+ * that way round and turned afterwards. This module only
  * moves stored bytes: it gathers the spans for a rectangle, keeps every
  * `factor`-th element, and wraps them in a small NPY header with the original
  * `descr`. The ordinary Rust NPY decoder then converts that small array, so
@@ -50,6 +52,28 @@ function npyHeader(plane: NpyPlane, width: number, height: number): Uint8Array {
 	return header;
 }
 
+/** The same bytes as the C-order array they are in the file: rows are the plane's columns. */
+function asStored(plane: NpyPlane): NpyPlane {
+	return { ...plane, width: plane.height, height: plane.width, columnMajor: false };
+}
+
+/** `data`, `width` x `height` in rows, turned so that its columns become rows. */
+function transposed<T extends Uint8Array | Uint16Array | Uint32Array | Float32Array | BigUint64Array>(data: T, width: number, height: number): T {
+	const out = new (data.constructor as new (length: number) => T)(data.length);
+	// Small blocks keep both sides in the cache.
+	const BLOCK = 32;
+	for (let top = 0; top < height; top += BLOCK) {
+		for (let left = 0; left < width; left += BLOCK) {
+			for (let y = top; y < Math.min(top + BLOCK, height); y++) {
+				for (let x = left; x < Math.min(left + BLOCK, width); x++) { out[x * height + y] = data[y * width + x]; }
+			}
+		}
+	}
+	return out;
+}
+
+const WORDS = { 1: Uint8Array, 2: Uint16Array, 4: Uint32Array, 8: BigUint64Array } as const;
+
 /** Copy every `factor`-th pixel of `span` into `out` at `at`. */
 function keepPixels(span: Uint8Array, out: Uint8Array, at: number, count: number, factor: number, pixelBytes: number): void {
 	if (factor === 1) { out.set(span.subarray(0, count * pixelBytes), at); return; }
@@ -65,9 +89,20 @@ function keepPixels(span: Uint8Array, out: Uint8Array, at: number, count: number
  * `rect` is in that level's coordinates and must lie inside it.
  */
 export async function readNpyRegion(reader: NpyReader, plane: NpyPlane, factor: number, rect: NpyRect, signal?: AbortSignal): Promise<{ buffer: ArrayBuffer, bytesRead: number }> {
+	const { width, height } = rect;
+	if (plane.columnMajor) {
+		const stored = asStored(plane);
+		const piece = await readNpyRegion(reader, stored, factor, { x: rect.y, y: rect.x, width: height, height: width }, signal);
+		// The raster starts on a 64-byte boundary, so every word size fits.
+		const samples = new WORDS[plane.itemBytes as keyof typeof WORDS](piece.buffer, npyHeader(stored, height, width).length);
+		const header = npyHeader(plane, width, height);
+		const out = new Uint8Array(header.length + samples.byteLength);
+		out.set(header);
+		out.set(new Uint8Array(transposed(samples, height, width).buffer), header.length);
+		return { buffer: out.buffer, bytesRead: piece.bytesRead };
+	}
 	const pixelBytes = plane.itemBytes * plane.channels;
 	const rowBytes = plane.width * pixelBytes;
-	const { width, height } = rect;
 	if (!(width > 0 && height > 0) || rect.x < 0 || rect.y < 0
 		|| (rect.x + width - 1) * factor >= plane.width || (rect.y + height - 1) * factor >= plane.height) {
 		throw new Error('NPY region outside the array');
@@ -152,6 +187,8 @@ export async function scanNpyPlane(wasm: any, sample: typeof import('./native-ti
 	if (!bits) { return null; }
 	const end = plane.dataOffset + plane.width * plane.height * plane.channels * plane.itemBytes;
 	const source = readAhead(reader, plane.dataOffset, end, signal);
-	const sampled = await sample(wasm, plane.width, plane.height, factor, (offset, length) => source.read(offset, length), bits, plane.channels);
-	return { ...sampled, bytesRead: source.bytesRead };
+	const { width, height } = plane.columnMajor ? asStored(plane) : plane;
+	const sampled = await sample(wasm, width, height, factor, (offset, length) => source.read(offset, length), bits, plane.channels);
+	const data = plane.columnMajor ? transposed(sampled.data, Math.ceil(width / factor), Math.ceil(height / factor)) : sampled.data;
+	return { ...sampled, data, bytesRead: source.bytesRead };
 }

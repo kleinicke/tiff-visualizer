@@ -803,6 +803,25 @@ bitmap and canvas; the main thread then keeps the 4-byte-per-pixel readback
 `createImageBitmap(imgElement)` was tried for gain-map files: it ignores the
 gain map too and decodes synchronously on the main thread (131 ms for 30 MP).
 
+## NPZ archives by range (2026-12-27)
+
+A local NPZ archive of 64 MiB or more with several stored arrays, and any above
+2 GB, opens like an `.npy` stack: its directory, the header of each array and
+the plane on screen are read (`npzOpensInRanges`, `NumpyDataset::decode_ranged`).
+A smaller compressed or sparse archive is still read whole, because the inflated
+array is kept for slice changes, and so is one with a single array, which the
+fast raw worker views in place.
+
+Standalone site in headless Chromium on a 4-core cloud machine, local file,
+fresh page, two runs each, whole read against ranges. **Not measured on a Mac or
+in VS Code.**
+
+| Archive | Whole | By range |
+| --- | --- | --- |
+| Eight 3-megapixel float32 arrays, 100 MB | 205–247 ms | 111–112 ms |
+| Two float32 stacks, 500 MB | 795–915 ms | 112–117 ms |
+| Two float32 stacks, 3.25 GB | cannot be read | 113–118 ms |
+
 ## NumPy dataset navigation (2026-10-11)
 
 NPY/NPZ now feeds the shared dataset selectors. An indexed Rust session retains
