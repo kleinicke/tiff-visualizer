@@ -400,7 +400,9 @@ exactly carry no second copy.
   groups by series, drops duplicate SOP instances, and orders slices
   spatially. Series list their description. Images that share a slice
   position, such as fMRI volumes, diffusion weightings or cardiac phases, get
-  a control of their own. Every compression the viewer decodes works in
+  a control of their own. Enhanced multi-frame files are ordered the same way
+  by what they say about each frame, and the segments of a segmentation are
+  listed by name. Every compression the viewer decodes works in
   folders too. The website offers the same as **More → Open DICOM folder…**
   or drop the folder on the page.
   Values are the physical ones: Rescale Slope and Intercept, per frame in

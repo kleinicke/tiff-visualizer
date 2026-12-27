@@ -1979,6 +1979,62 @@ pub fn decode_czi_region(
         .map_err(js_error)
 }
 
+/// One subblock of a CZI plane; see `scientific_image_decoders::CziTile`.
+#[wasm_bindgen]
+pub struct CziTile(core::CziTile);
+
+#[wasm_bindgen]
+impl CziTile {
+    #[wasm_bindgen(getter)]
+    pub fn x(&self) -> u32 {
+        self.0.x
+    }
+    #[wasm_bindgen(getter)]
+    pub fn y(&self) -> u32 {
+        self.0.y
+    }
+    #[wasm_bindgen(getter)]
+    pub fn width(&self) -> u32 {
+        self.0.width
+    }
+    #[wasm_bindgen(getter)]
+    pub fn height(&self) -> u32 {
+        self.0.height
+    }
+    #[wasm_bindgen(getter)]
+    pub fn channels(&self) -> u32 {
+        self.0.channels
+    }
+    #[wasm_bindgen(getter)]
+    pub fn bytes_per_sample(&self) -> u32 {
+        self.0.bytes_per_sample
+    }
+    #[wasm_bindgen(getter)]
+    pub fn min(&self) -> f64 {
+        self.0.min
+    }
+    #[wasm_bindgen(getter)]
+    pub fn max(&self) -> f64 {
+        self.0.max
+    }
+    #[wasm_bindgen(getter)]
+    pub fn complete(&self) -> bool {
+        self.0.complete
+    }
+    /// The samples, little-endian. A one-shot move.
+    pub fn take_bytes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.0.bytes)
+    }
+}
+
+#[wasm_bindgen]
+pub fn decode_czi_tile(options_json: &str, blob: &[u8]) -> Result<CziTile, JsValue> {
+    prepare();
+    core::decode_czi_tile(options_json, blob)
+        .map(CziTile)
+        .map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn decode_nd2_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
     prepare();

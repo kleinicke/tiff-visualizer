@@ -185,25 +185,6 @@ function rangedReader(wasm, bytes) {
 	return {
 		read,
 		layout: indices => JSON.parse(wasm.czi_layout(directory, metadata, JSON.stringify({ indices }))),
-		/** The pool path: one decode per tile, merged (czi-tile-merge.ts). */
-		regionByTiles(merge, indices, factor, rect) {
-			const options = { indices, factor, ...(rect ? { rect } : {}), fileSize: bytes.length, boundaries };
-			const plan = JSON.parse(wasm.czi_region_plan(directory, JSON.stringify(options)));
-			const clamp = (value, max) => Math.min(Math.max(0, Math.floor(value)), max);
-			const layout = JSON.parse(wasm.czi_layout(directory, metadata, JSON.stringify({ indices })));
-			const region = { x: clamp(rect?.x ?? 0, layout.width), y: clamp(rect?.y ?? 0, layout.height) };
-			const jobs = merge.cziTileJobs(region, factor, plan.width, plan.height, plan.rects);
-			const output = new Float32Array(plan.width * plan.height * layout.channels);
-			jobs.forEach((job, i) => {
-				if (!job) return;
-				const [position, length] = plan.ranges[i];
-				const tileOptions = JSON.stringify({ ...options, rect: job.rect, positions: [position] });
-				const result = wasm.decode_czi_region(directory, tileOptions, read(position, length), Uint32Array.of(0));
-				assert.ok(merge.mergeCziTile(output, plan.width, layout.channels, job,
-					{ width: result.width, height: result.height, samples: result.take_data_as_f32() }), 'tile size');
-			});
-			return output;
-		},
 		region(indices, factor, rect) {
 			const options = JSON.stringify({ indices, factor, ...(rect ? { rect } : {}), fileSize: bytes.length, boundaries });
 			const plan = JSON.parse(wasm.czi_region_plan(directory, options));
@@ -218,6 +199,127 @@ function rangedReader(wasm, bytes) {
 	};
 }
 
+/** `czi-source.ts` on an in-memory file, with the decode worker's CZI answers. */
+async function openSource(wasm, bytes) {
+	const { CziSource } = await import(path.join(root, 'out', 'media', 'modules', 'czi-source.js'));
+	const { decodeCziTileWithWasm } = await import(path.join(root, 'out', 'media', 'modules', 'wasm-decoders.js'));
+	const decodes = [];
+	const worker = {
+		canDecode: () => true,
+		async decode(format, buffer, options) {
+			try {
+				const { key, directory, metadata, codec, ...rest } = options;
+				const json = JSON.stringify(rest);
+				switch (format) {
+					case 'czi-layout': return { ok: true, result: JSON.parse(wasm.czi_layout(new Uint8Array(directory), new Uint8Array(metadata), json)) };
+					case 'czi-plan': return { ok: true, result: JSON.parse(wasm.czi_region_plan(new Uint8Array(directory), json)) };
+					case 'czi-tile':
+						decodes.push(JSON.stringify(JSON.parse(options.tile).entry));
+						return { ok: true, result: decodeCziTileWithWasm(wasm.decode_czi_tile, options.tile, buffer) };
+				}
+				throw new Error(`unexpected ${format}`);
+			} catch (error) { return { ok: false, error: String(error.message ?? error) }; }
+		},
+	};
+	globalThis.fetch = async (_url, init) => {
+		if (!init?.headers?.Range) { throw new TypeError('no pool in this test'); }
+		const [from, to] = /(\d+)-(\d+)/.exec(init.headers.Range).slice(1).map(Number);
+		const body = bytes.subarray(from, to + 1);
+		return new Response(body, { status: 206, headers: { 'content-range': `bytes ${from}-${from + body.length - 1}/${bytes.length}` } });
+	};
+	return { source: await CziSource.open('memory.czi', worker), decodes };
+}
+
+/** The scene path: subblocks decoded by themselves, reused and drawn in order. */
+async function checkScene(wasm) {
+	const fetch = globalThis.fetch;
+	const warn = console.warn;
+	console.warn = () => {};
+	try {
+		const { bytes, extent } = syntheticPyramid();
+		const reader = rangedReader(wasm, bytes);
+		const { source, decodes } = await openSource(wasm, bytes);
+		for (const C of [0, 1]) for (const factor of [1, 2, 4]) {
+			decodes.length = 0;
+			const width = Math.ceil(extent.width / factor), height = Math.ceil(extent.height / factor);
+			// Blocks asked for at once, as the scene does, then a pan.
+			const blocks = [];
+			for (let y = 0; y < height; y += 16) for (let x = 0; x < width; x += 16) {
+				blocks.push({ x, y, width: Math.min(16, width - x), height: Math.min(16, height - y) });
+			}
+			blocks.push({ x: 3, y: 2, width: width - 5, height: height - 4 });
+			const parts = await Promise.all(blocks.map(rect => source.sceneRegion({ C }, factor, rect)));
+			blocks.forEach((rect, i) => {
+				const full = { x: rect.x * factor, y: rect.y * factor, width: rect.width * factor, height: rect.height * factor };
+				sameSamples(parts[i].data, reader.region({ C }, factor, full).data, `C${C} 1/${factor} block ${i}`);
+			});
+			const tiles = reader.region({ C }, factor).plan.ranges.length;
+			assert.equal(decodes.length, tiles, 'each subblock decodes once');
+			const cached = await source.cachedLevel({ C }, factor);
+			assert.deepEqual(cached(9, 7), [value(extent.x + 9 * factor, extent.y + 7 * factor, C)]);
+			const overview = await source.overview({ C }, factor);
+			const whole = reader.region({ C }, factor);
+			sameSamples(overview.data, whole.data, `C${C} 1/${factor} overview`);
+			assert.deepEqual(overview.stats, { min: whole.data.reduce((a, b) => Math.min(a, b)), max: whole.data.reduce((a, b) => Math.max(a, b)) });
+			assert.equal(overview.notice, undefined);
+		}
+
+		// Coarser than any stored level: each pixel is the mean of those it stands for.
+		const single = mosaicFile([{ dims: [['X', 0, 10, 10], ['Y', 0, 6, 6]], fill: 0 }, { dims: [['X', 10, 6, 6], ['Y', 0, 6, 6]], fill: 900 }]);
+		const start = single.indexOf('ZISRAWSUBBLOCK') + 32 + 256;
+		for (let i = 0; i < 60; i++) { single.writeUInt16LE(i % 10 < 4 ? 100 + (i % 2) * 101 : 7, start + i * 2); }
+		const averaged = await (await openSource(wasm, single)).source.overview({}, 4);
+		assert.deepEqual([averaged.width, averaged.height], [4, 2]);
+		// 100 and 201 in turn average to 150.5, which an integer type rounds.
+		assert.deepEqual(Array.from(averaged.data), [151, 7, 7, 900, 151, 7, 7, 900]);
+		assert.deepEqual(averaged.stats, { min: 7, max: 900 });
+
+		// A damaged subblock leaves the others in place and is reported.
+		const damaged = Buffer.from(single);
+		damaged.write('XXXX', damaged.indexOf('ZISRAWSUBBLOCK'));
+		const broken = (await openSource(wasm, damaged)).source;
+		const rest = await broken.overview({}, 1);
+		assert.match(rest.notice, /^1 of 2 tiles could not be read/);
+		assert.deepEqual([rest.data[0], rest.data[12]], [0, 900]);
+		assert.deepEqual(rest.stats, { min: 900, max: 900 });
+		await assert.rejects(broken.sceneRegion({}, 1, { x: 0, y: 0, width: 4, height: 4 }), /ZISRAWSUBBLOCK/);
+		assert.equal((await broken.sceneRegion({}, 1, { x: 8, y: 0, width: 4, height: 1 })).data[3], 900);
+	} finally {
+		globalThis.fetch = fetch;
+		console.warn = warn;
+	}
+}
+
+/** Jobs of a view that is gone do not start; the cache stays within its size. */
+async function checkTileCache() {
+	const { CziTileCache } = await import(path.join(root, 'out', 'media', 'modules', 'czi-tiles.js'));
+	const cache = new CziTileCache(2, 250);
+	const started = [];
+	const finish = new Map();
+	const job = name => () => { started.push(name); return new Promise(resolve => finish.set(name, () => resolve({ samples: new Uint8Array(100) }))); };
+	const old = new AbortController(), current = new AbortController();
+	const settled = Promise.allSettled(['a', 'b', 'c', 'd'].map(name => cache.get(name, job(name), old.signal)));
+	const shared = cache.get('d', job('d'), current.signal);
+	old.abort();
+	const later = cache.get('e', job('e'), current.signal);
+	assert.deepEqual(started, ['a', 'b']);
+	finish.get('a')();
+	await new Promise(setImmediate);
+	assert.deepEqual(started, ['a', 'b', 'd'], 'c was wanted by the old view only');
+	finish.get('b')(); finish.get('d')();
+	await shared;
+	await new Promise(setImmediate);
+	finish.get('e')();
+	await later;
+	assert.deepEqual((await settled).map(result => result.status), ['fulfilled', 'fulfilled', 'rejected', 'fulfilled']);
+	assert.deepEqual(['a', 'b', 'c', 'd', 'e'].filter(name => cache.peek(name)), ['d', 'e'], 'oldest first out');
+	// What was cancelled can be asked for again.
+	const again = cache.get('c', job('c'), current.signal);
+	await new Promise(setImmediate);
+	finish.get('c')();
+	assert.equal((await again).samples.length, 100);
+}
+
 function sameSamples(actual, expected, label) {
 	assert.equal(actual.length, expected.length, `${label}: sample count`);
 	for (let i = 0; i < expected.length; i++) {
@@ -227,7 +329,6 @@ function sameSamples(actual, expected, label) {
 
 async function main() {
 	const wasm = await import(path.join(root, 'media', 'wasm', 'tiff-wasm.js'));
-	const merge = await import(path.join(root, 'out', 'media', 'modules', 'czi-tile-merge.js'));
 	await wasm.default({ module_or_path: fs.readFileSync(path.join(root, 'media', 'wasm', 'tiff-wasm.wasm')) });
 
 	// Repository files: ranged equals whole, for every plane, plus a region.
@@ -288,10 +389,6 @@ async function main() {
 		// Between stored levels the coarser-or-equal one is read.
 		assert.equal(reader.region({ C: c }, 3).plan.sourceFactor, 2);
 		assert.equal(reader.region({ C: c }, 64).plan.sourceFactor, 4);
-		// One decode per tile, merged in plan order, equals the single decode.
-		for (const [factor, rect] of [[1, undefined], [1, { x: 30, y: 7, width: 70, height: 40 }], [2, undefined], [3, { x: 9, y: 5, width: 61, height: 33 }]]) {
-			sameSamples(reader.regionByTiles(merge, { C: c }, factor, rect), reader.region({ C: c }, factor, rect).data, `C${c} factor ${factor} tiles merged`);
-		}
 		// A region reads only the subblocks it touches.
 		assert.equal(reader.region({ C: c }, 1, { x: 0, y: 0, width: 10, height: 10 }).plan.ranges.length, 1);
 	}
@@ -316,6 +413,8 @@ async function main() {
 	assert.ok(empty.data.every(sample => sample === 0));
 	assert.equal(JSON.parse(missing.layout({ C: 1, Z: 0 }).metadataJson).notice, 'This plane was not acquired');
 
+	await checkScene(wasm);
+	await checkTileCache();
 	await checkFailures();
 	console.log(`CZI ranged access: ${planes} planes of ${samples.length} files equal the whole-file decode; synthetic pyramid levels exact at factors 2 and 4`);
 }

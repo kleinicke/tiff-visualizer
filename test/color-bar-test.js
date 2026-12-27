@@ -5,12 +5,12 @@ global.ImageData = class { constructor(data, width, height) { this.data = data; 
 console.log = (log => (...args) => { if (!/^\[(Render|LUT|Stats)\]/.test(String(args[0]))) { log(...args); } })(console.log);
 
 const result = buildSync({
-	stdin: { contents: `export * from './media/modules/color-bar.ts'; export { ImageRenderer } from './media/modules/normalization-helper.ts'; export { mirrorWhiteIsZero } from './media/modules/white-is-zero.ts';`, resolveDir: process.cwd() },
+	stdin: { contents: `export * from './media/modules/color-bar.ts'; export { ImageRenderer } from './media/modules/normalization-helper.ts'; export { mirrorDisplay, mirrorSamples } from './media/modules/white-is-zero.ts';`, resolveDir: process.cwd() },
 	bundle: true, platform: 'node', format: 'cjs', write: false, logLevel: 'error',
 });
 const loaded = { exports: {} };
 new Function('module', 'exports', 'require', result.outputFiles[0].text)(loaded, loaded.exports, require);
-const { colorBarModel, colorBarTicks, placeColorBar, ImageRenderer, mirrorWhiteIsZero } = loaded.exports;
+const { colorBarModel, colorBarTicks, placeColorBar, ImageRenderer, mirrorDisplay, mirrorSamples } = loaded.exports;
 
 const identity = { gamma: { in: 1, out: 1 }, brightness: { offset: 0 } };
 const auto = { ...identity, normalization: { min: 0, max: 1, autoNormalize: true, gammaMode: false } };
@@ -52,8 +52,8 @@ function testColorsAreTheRenderersColors() {
 function testInvertedDisplayPutsWhiteAtTheLowEnd() {
 	const data = new Uint8Array([0, 51, 255]);
 	const raster = { isFloat: false, typeMax: 255, sourceNumericType: 'uint8' };
-	const mirrored = mirrorWhiteIsZero({ data, channels: 1, isFloat: false, pivot: 255, settings: auto, stats: { min: 0, max: 255 } });
-	const painted = ImageRenderer.render(mirrored.data, 3, 1, 1, false, mirrored.stats, mirrored.settings, {}).data;
+	const mirrored = mirrorDisplay({ isFloat: false, pivot: 255, settings: auto, stats: { min: 0, max: 255 } });
+	const painted = ImageRenderer.render(mirrorSamples(data, 1, 255), 3, 1, 1, false, mirrored.stats, mirrored.settings, {}).data;
 	const { colors } = colorBarModel(image(data, { stats: { min: 0, max: 255 }, display: { channels: 1, inverted: true } }, raster), auto);
 	assert.deepEqual([colors[0], colors.at(-1)], [painted[0], painted[8]]);
 	assert.deepEqual([colors[0], colors.at(-1)], [255, 0]);

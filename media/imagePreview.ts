@@ -7291,7 +7291,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const full = provider.pageDirectory.find((entry: TiffPageEntry) => entry.index === page) ?? levels[0];
 		const generated = provider.hasGeneratedPreview;
 		const strips = generated && full.blockWidth === full.width;
-		const streamBlocks = provider.isRemoteSource || (generated
+		const streamBlocks = provider.isRemoteSource || provider.streamsBlocks || (generated
 			&& (strips || !base.lineArt) && full.blockWidth * full.blockHeight <= 8_000_000);
 		// Multiple visible columns share one strip decode. Preserve centre-first
 		// row order, including when a pan uncovers just one more column.
@@ -7376,7 +7376,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			};
 			// Match the remote decoder pool: enough parallel ranges to fill the
 			// connection without waiting for every block before the first paint.
-			const streams = Math.min(requests.length, provider.isRemoteSource
+			// A provider that queues its own jobs gets all blocks at once.
+			const streams = provider.streamsBlocks ? requests.length : Math.min(requests.length, provider.isRemoteSource
 				? remoteTileConcurrency(wanted.blockWidth, wanted.blockHeight, wanted.samplesPerPixel)
 				: streamBlocks ? 4 : 1);
 			await Promise.all(Array.from({ length: streams }, () => paintNext(requests)));
@@ -7747,6 +7748,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				type: 'registerDicomFrames',
 				frames: Number(dicomProcessor.metadata.frames),
 				frameLabels: Array.isArray(dicomProcessor.metadata.frameLabels) ? dicomProcessor.metadata.frameLabels : undefined,
+				frameLayout: dicomProcessor.metadata.frameLayout,
 			});
 		}
 	}

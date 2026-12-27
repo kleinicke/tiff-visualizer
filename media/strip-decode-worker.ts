@@ -12,11 +12,11 @@
  * (compiled once, instantiated N times) because this runs from a blob URL and
  * cannot fetch webview-resource URLs itself.
  */
-import initTiffWasm, { decode_czi_region, decode_exr_blocks_selected, decode_exr_zip_f32_blocks_selected, decode_exr_zip_f32_blocks_stats, decode_hdr_rows, decode_hdr_rgbe_rows, decode_psd_composite_rows, decode_tiff_float_strip_range_stats, decode_tiff_preview_range, decode_tiff_strip_range_raw_stats, decode_jpeg2000_from_parts, jpeg2000_code_block_part } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_czi_tile, decode_exr_blocks_selected, decode_exr_zip_f32_blocks_selected, decode_exr_zip_f32_blocks_stats, decode_hdr_rows, decode_hdr_rgbe_rows, decode_psd_composite_rows, decode_tiff_float_strip_range_stats, decode_tiff_preview_range, decode_tiff_strip_range_raw_stats, decode_jpeg2000_from_parts, jpeg2000_code_block_part } from './wasm/tiff-wasm.js';
 import { cropDetailSamples } from './modules/native-tiff.js';
 import { orientTiffRange } from './modules/tiff-orientation-range.js';
 import { takeTiffExactSamples, type TiffExactSamples } from './modules/tiff-format-utils.js';
-import { decodeJpeg2000FromPartsWithWasm } from './modules/wasm-decoders.js';
+import { decodeCziTileWithWasm, decodeJpeg2000FromPartsWithWasm } from './modules/wasm-decoders.js';
 
 let ready: Promise<unknown> | null = null;
 
@@ -224,15 +224,8 @@ self.onmessage = async (event: MessageEvent) => {
 			return;
 		}
 		if (job.kind === 'czi-tile') {
-			// One CZI subblock into the output pixels it covers (czi-source.ts merges).
-			const decoded = decode_czi_region(new Uint8Array(job.directory), job.optionsJson,
-				new Uint8Array(job.blob), Uint32Array.of(0));
-			const width = decoded.width;
-			const height = decoded.height;
-			const channels = decoded.channels;
-			const samples = decoded.take_data_as_f32();
-			decoded.free();
-			(self as any).postMessage({ id: job.id, samples, width, height, channels, ms: performance.now() - started }, [samples.buffer]);
+			const tile = decodeCziTileWithWasm(decode_czi_tile, job.optionsJson, job.blob);
+			(self as any).postMessage({ id: job.id, tile, ms: performance.now() - started }, [tile.samples.buffer]);
 			return;
 		}
 		if (job.kind === 'hdr-rows' && job.packed && job.rowOffsets) {

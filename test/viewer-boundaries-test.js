@@ -105,6 +105,9 @@ async function main() {
 
   const data = new Float32Array([-3, 4]);
   const image = { raster: {data,width:2,height:1,channels:1,isFloat:false,typeMax:32767,sourceNumericType:'int16'}, typeMin:-32768, page:2, pageCount:4, stats:{min:-3,max:4} };
+  const labels = { data: new Float64Array([1, 2]), width: 2, height: 1, channels: 1, isFloat: false, typeMax: 65535 };
+  assert.equal(imageMeasurement({ ...image, labels }, 'a').data, labels.data, 'a label map is measured by its numbers');
+  assert.equal(imageHistogram({ ...image, labels }).rawData, imageHistogram(image).rawData, 'its histogram keeps to the displayed colours');
   const measured = imageMeasurement(image, 'a');
   const histogram = imageHistogram(image);
   assert.equal(measured.data, data); assert.equal(histogram.rawData, data);
