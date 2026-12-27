@@ -5761,8 +5761,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}, 'tiffVisualizer.copyImageInfo'));
 
 			if (hasCompositableChannels()) {
-				// Opens the panel at the Channels section, or unfolds it when the panel is already open.
-				displayItems.push(createMenuItem('Channels…', () => { channelsPanel.reveal('channels'); scheduleSaveState(); }));
+				// A closed panel opens at its Channels section.
+				const shown = channelsPanel.isVisible();
+				displayItems.push(createMenuItem(shown ? 'Hide Channels Panel' : 'Show Channels Panel', () => {
+					if (shown) { channelsPanel.hide(); } else { channelsPanel.reveal('channels'); }
+					scheduleSaveState();
+				}));
 			}
 
 			const photos = slidePhotos?.resource === currentResource() ? slidePhotos.photos : [];
@@ -5780,7 +5784,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}
 
 			if (decaySource()) {
-				inspectItems.push(createMenuItem(decayPanel.isVisible() ? 'Close Decay Curve' : 'Decay Curve…', () => decayPanel.toggle()));
+				inspectItems.push(createMenuItem(decayPanel.isVisible() ? 'Hide Decay Curve' : 'Show Decay Curve', () => decayPanel.toggle()));
 			}
 
 			if (planeNavProcessor?.metadata?.scenesTogether && planeSelection.indices.S !== ALL_SCENES) {
@@ -5799,7 +5803,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Measurement is one entry, not a submenu of eleven: the tools live
 			// inside the panel, so the menu stays as short as it is today.
 			measureItems.push(createMenuItem(
-				measurePanel.isVisible() ? 'Close Measure Panel' : 'Measure…',
+				measurePanel.isVisible() ? 'Hide Measure Panel' : 'Show Measure Panel',
 				() => { vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleMeasure' }); },
 				'tiffVisualizer.toggleMeasure',
 			));

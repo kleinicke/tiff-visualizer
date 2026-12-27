@@ -654,7 +654,7 @@ exactly carry no second copy.
   are drawn as one row per curve. Uncompressed, ZIP- and LZ4-compressed blocks
   are supported. Pixels without photons have no mean arrival time (NaN).
   Mean arrival is an exploratory visualization, not a fitted fluorescence
-  lifetime. **Decay Curve…** in the right-click menu plots the photons over
+  lifetime. **Show Decay Curve** in the right-click menu plots the photons over
   time of the pixel under the pointer, beside those of the selected ROIs or the
   whole image, each scaled to its own peak. A click in the plot shows the image
   at that time, and **Copy** puts the counts on the clipboard as CSV.
