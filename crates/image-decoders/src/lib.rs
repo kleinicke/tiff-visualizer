@@ -67,7 +67,8 @@ pub fn swap_sample_bytes(data: &mut [u8], width: usize) {
 
 #[cfg(feature = "czi")]
 use formats::czi::{
-    czi_header_json, czi_layout_json, czi_region_plan_json, decode_czi_impl, decode_czi_region_impl,
+    czi_header_json, czi_layout_json, czi_region_plan_json, decode_czi_impl,
+    decode_czi_region_impl, decode_czi_tile_impl,
 };
 #[cfg(feature = "dicom")]
 use formats::dicom::decode_dicom_impl;
@@ -280,7 +281,8 @@ pub struct DecodedArray {
     data_u16: Vec<u16>,
     /// Each sample at full precision, for readouts, when the float32
     /// carrier would round some of them (float64, 64-bit and large 32-bit
-    /// integers); empty otherwise. Same layout as `data_f32`.
+    /// integers); empty otherwise. Same layout as `data_f32`, except for a
+    /// DICOM label map: its label numbers, beside the colours in `data_f32`.
     data_exact: Vec<f64>,
     /// After `narrow_integers`: how many u8 or u16 samples (`sample_kind`)
     /// are packed at the start of `data_f32`'s memory.
@@ -2650,10 +2652,17 @@ pub fn dicom_tag_value(data: &[u8], index: usize) -> String {
 
 #[cfg(feature = "dicom")]
 pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, DecodeError> {
-    let formats::dicom::DicomImage { image, padding } = decode_dicom_impl(data, frame_index)?;
+    let formats::dicom::DicomImage {
+        image,
+        padding,
+        labels,
+    } = decode_dicom_impl(data, frame_index)?;
     let mut decoded = DecodedArray::from(image);
     if let Some((low, high)) = padding {
         decoded.leave_out_of_range(low, high);
+    }
+    if !labels.is_empty() {
+        decoded.data_exact = labels;
     }
     Ok(decoded)
 }
@@ -2740,6 +2749,16 @@ pub fn decode_czi_region(
 ) -> Result<DecodedArray, DecodeError> {
     let pixels = decode_czi_region_impl(directory, options_json, blob, offsets)?;
     Ok(czi_array(pixels))
+}
+
+#[cfg(feature = "czi")]
+pub use formats::czi::CziTile;
+
+/// Ranged CZI access for scenes: decode one planned subblock by itself, from
+/// its byte range and the plan's `plane` and `entry`, without the directory.
+#[cfg(feature = "czi")]
+pub fn decode_czi_tile(options_json: &str, blob: &[u8]) -> Result<CziTile, DecodeError> {
+    decode_czi_tile_impl(options_json, blob)
 }
 
 /// Decode one plane of a Nikon ND2. `options_json` is the same
