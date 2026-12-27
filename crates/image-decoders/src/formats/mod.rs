@@ -226,3 +226,5 @@ pub struct RgbaRaster {
     /// The first of them in `rgba`: not 0 when the bottom row is stored first.
     pub first_row: u32,
 }
+#[cfg(feature = "heif")]
+pub(crate) mod yuv;
