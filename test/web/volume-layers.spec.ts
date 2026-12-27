@@ -72,6 +72,18 @@ for (const compressed of [false, true]) {
   });
 }
 
+test('a mask follows its scan into a coronal view', async ({ page }) => {
+  await page.goto('/');
+  await open(page, 'scan.nii', volume([6, 5, 4], x => x));
+  await expect(page.locator('.dataset-overlay [data-axis="Z"]')).toBeVisible();
+  await open(page, 'mask.nii', volume([6, 5, 4], (x, y) => (x === y ? 1 : 0)), true);
+  await expect(page.locator('.layers-panel .layer-row')).toHaveCount(2);
+  await page.locator('.dataset-overlay [data-axis="View"] select').selectOption('1');
+  await expect.poll(() => brightColumn(page)).toBe(2);
+  await step(page, 'Y', '3');
+  await expect.poll(() => brightColumn(page)).toBe(3);
+});
+
 test('a volume with another number of slices stays on its first slice', async ({ page }) => {
   await page.goto('/');
   await open(page, 'scan.nii', volume([6, 4, 5], (x, y) => x + y));
