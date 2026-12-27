@@ -83,7 +83,7 @@ test('gray and deep JPEG 2000 opens on its own range', async ({ page }) => {
   }
 });
 
-test('a large 8-bit colour JPEG 2000 opens with its stored colours too, one with more components does not', async ({ page }) => {
+test('a large 8-bit colour JPEG 2000 opens with its stored colours too, one with bands does not', async ({ page }) => {
   await captureViewerMessages(page);
   await page.addInitScript(() => {
     (globalThis as any).__tiffVisualizerJp2SceneMinPixels = 1000;
@@ -99,9 +99,11 @@ test('a large 8-bit colour JPEG 2000 opens with its stored colours too, one with
   await openInViewer(page, 'test-samples/standalone_gray8.jp2');
   await expect(page.locator('.pyramid-scene')).toHaveCount(1);
   expect(await formatType()).toBe('jp2');
-  // The first three of five components are not known to be colours.
-  await openInViewer(page, FILES + 'comps5.jp2');
-  expect(await formatType()).toBe('jp2');
+  // Bands, of which the first three are not known to be colours.
+  for (const file of ['comps4_noalpha.jp2', 'comps5.jp2']) {
+    await openInViewer(page, FILES + file);
+    expect(await formatType(), file).toBe('jp2');
+  }
 });
 
 test('a large JPEG 2000 opens reduced and measures the stored samples', async ({ page }) => {

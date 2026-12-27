@@ -15,6 +15,7 @@ import type { SettingsManager } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
 import type { ScientificDecodedImage } from './types.js';
 import type { TagEntry } from './tiff-tag-utils.js';
+import { pictureFormat } from '../../shared/display-settings.js';
 import { autoRanges, type AutoRange } from './auto-ranges.js';
 
 /** The attributes a decoder reports with a plane: `[{ group, entries: [[name, value]] }]`. */
@@ -70,14 +71,13 @@ export interface ScientificArrayProcessorConfig {
 	formatLabel: string;
 	formatType: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl' | 'jpg' | 'png';
 	/**
-	 * Report a different format type for some files, which then get their own
-	 * default display. An 8-bit .jxl is a photograph and wants gamma mode, while
-	 * a float .jxl carries scene-referred values that gamma mode's [0, 1] would
-	 * clip. An 8-bit colour JPEG 2000 is a photograph too, any other one is
-	 * usually a measurement. Every other format here answers with one type
-	 * regardless of what it decoded.
+	 * Report a different format type for some files. JPEG XL is the only user:
+	 * an 8-bit .jxl is a photograph and wants gamma mode, while a float .jxl
+	 * carries scene-referred values that gamma mode's [0, 1] would clip, so the
+	 * two need different per-format defaults. Every other format here answers
+	 * with one type regardless of what it decoded.
 	 */
-	formatTypeFor?: (numericDomain: ScientificDecodedImage['numericDomain'], channels: number, metadata: Record<string, any>) => string;
+	formatTypeFor?: (numericDomain: ScientificDecodedImage['numericDomain']) => string;
 	parse: (buffer: ArrayBuffer, options?: Record<string, any>) => ScientificDecodedImage | Promise<ScientificDecodedImage>;
 	/**
 	 * Read the file's complete tag listing for the Metadata panel. Called only
@@ -175,7 +175,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
           ...(typeof uptake?.factor === 'number' ? { uptakeFactor: uptake.factor } : {}),
           ...(typeof paddingMin === 'number' && paddingMin === paddingMax ? { nodataValue: paddingMin } : {}),
           // Every sample type is drawn through the float path; see _toImageDataFloat.
-          display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax), gammaMax: this._cameraMaximum() } : undefined,
+          display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax), gammaMax: this._gammaMaximum() } : undefined,
           ...(this._labels ? { labels: imageRaster({ ...this._lastRaw!, data: this._labels, channels: 1 }, { isFloat: false, typeMax: 65535, sourceNumericType: 'uint16' }) } : {}),
           raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._labels ? this._lastRaw.data : this._lastRaw.exactData ?? this._lastRaw.data }, { isFloat: true, typeMax: this.numericDomain.typeMax, sourceNumericType: this.numericDomain.sourceNumericType }),
           readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'float', cfaPattern: this.metadata.cfaPattern };
@@ -496,6 +496,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	_postScientificFormatInfo(decoded: Pick<ScientificDecodedImage, 'width' | 'height' | 'channels'> & { metadata?: Record<string, any> }) {
 		// The attributes, Exif tags and XML are only for the metadata panel.
 		const { attributes: _attributes, tags: _tags, xml: _xml, ...metadata } = decoded.metadata || this.metadata;
+		// More than four JPEG 2000 components, or a fourth that is not opacity: bands, not a colour picture.
+		const bands = metadata.extraSamplesAreAlpha === false || metadata.components > 4;
 		this.vscode.postMessage({
 			type: 'formatInfo',
 			value: {
@@ -509,11 +511,13 @@ export class ScientificArrayProcessor extends PfmProcessor {
 				sampleFormat: this.numericDomain.sampleFormat,
 				typeMin: this.numericDomain.typeMin,
 				typeMax: this.numericDomain.typeMax,
-				gammaMax: this._cameraMaximum(),
+				gammaMax: this._gammaMaximum(),
 				sourceNumericType: this.numericDomain.sourceNumericType,
 				floatCarrier: true,
 				formatLabel: this.config.formatLabel,
-				formatType: this.config.formatTypeFor?.(this.numericDomain, decoded.channels, metadata) ?? this.config.formatType,
+				formatType: this.config.formatTypeFor?.(this.numericDomain) ?? pictureFormat(this.config.formatType, {
+					...this.numericDomain, channels: bands ? 1 : decoded.channels, hdrWhite: metadata.hdrWhite,
+				}),
 				isInitialLoad: this._isInitialLoad,
 				...metadata,
 			},
@@ -538,6 +542,11 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (!this._lastRaw) { return null; }
 		const { width, height, data, channels } = this._lastRaw;
 		return this._toImageDataFloat(data, width, height, channels, this._withNumericDomain(renderOptions));
+	}
+
+	/** The white of gamma mode where it is not the largest value of the sample type. */
+	_gammaMaximum(): number | undefined {
+		return typeof this.metadata.hdrWhite === 'number' ? this.metadata.hdrWhite : this._cameraMaximum();
 	}
 
 	/**
@@ -566,7 +575,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		return {
 			...renderOptions,
 			typeMin: this.numericDomain.typeMin,
-			typeMax: (this.settingsManager.settings.normalization?.gammaMode && this._cameraMaximum()) || this.numericDomain.typeMax,
+			typeMax: this.numericDomain.typeMax,
+			gammaMax: this._gammaMaximum(),
 			// A band beyond the colours is opacity only if the file says so.
 			...(typeof this.metadata.extraSamplesAreAlpha === 'boolean'
 				? { extraSamplesAreAlpha: this.metadata.extraSamplesAreAlpha } : {}),

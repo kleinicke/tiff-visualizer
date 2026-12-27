@@ -25,16 +25,31 @@ export interface DisplaySettings {
 }
 
 // Image format types for per-format settings
-export type ImageFormatType = 'png' | 'jpg' | 'ppm' | 'tiff-float' | 'tiff-float-gray' | 'tiff-int' | 'tiff-int-signed' | 'tiff-int-wide' | 'tiff-uint16' | 'exr-float' | 'exr-color' | 'pfm' | 'pfm-gray' | 'hdr' | 'npy-float' | 'npy-uint' | 'sgi' | 'tga' | 'webp' | 'avif' | 'heic' | 'bmp' | 'ico' | 'jxl' | 'jxl-float' | 'jxr' | 'jp2' | 'jp2-color' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'ora' | 'kra' | 'psd' | 'psb' | 'xcf' | 'affinity';
+export type ImageFormatType = 'png' | 'jpg' | 'ppm' | 'tiff-float' | 'tiff-float-gray' | 'tiff-int' | 'tiff-int-signed' | 'tiff-int-wide' | 'tiff-uint16' | 'exr-float' | 'exr-color' | 'pfm' | 'pfm-gray' | 'hdr' | 'npy-float' | 'npy-uint' | 'sgi' | 'tga' | 'webp' | 'avif' | 'heic' | 'bmp' | 'ico' | 'jxl' | 'jxl-float' | 'jxr' | 'jxr-color' | 'jxr-hdr' | 'jp2' | 'jp2-color' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'czi-color' | 'nd2' | 'nd2-color' | 'lif' | 'lif-color' | 'sdt' | 'ora' | 'kra' | 'psd' | 'psb' | 'xcf' | 'affinity';
 
 /** Authored images retain their display range; scientific arrays use their data range. */
 const GAMMA_FORMATS: ReadonlySet<string> = new Set([
-  'tiff-int', 'ppm', 'png', 'jpg', 'sgi', 'tga', 'webp', 'avif', 'heic', 'bmp', 'ico', 'jxl', 'jp2-color',
+  'tiff-int', 'ppm', 'png', 'jpg', 'sgi', 'tga', 'webp', 'avif', 'heic', 'bmp', 'ico', 'jxl',
   'ora', 'kra', 'psd', 'psb', 'xcf', 'affinity', 'tiff-float', 'pfm', 'hdr', 'exr-color',
+  'jxr-color', 'jxr-hdr', 'jp2-color', 'czi-color', 'nd2-color', 'lif-color',
 ]);
 
 /** Formats that hold linear light, which the screen does not: 1.0 is white and gamma is applied. */
-const LINEAR_FORMATS: ReadonlySet<string> = new Set(['exr-color', 'hdr', 'pfm']);
+const LINEAR_FORMATS: ReadonlySet<string> = new Set(['exr-color', 'hdr', 'pfm', 'jxr-hdr']);
+
+/** Scientific formats whose colour pictures of 8 bits per sample open as they were stored. */
+const STORED_COLOR_FORMATS: ReadonlySet<string> = new Set(['jxr', 'jp2', 'czi', 'nd2', 'lif']);
+
+/**
+ * The settings key of a decoded picture. Pictures with 8 bits per colour show
+ * the recorded colours, like a PNG, and an HDR colour picture is linear light;
+ * gray and 16-bit samples of the same format are measurements.
+ */
+export function pictureFormat(format: string, picture: { channels: number; bitsPerSample: number; sampleFormat: number; hdrWhite?: unknown }): string {
+  if (picture.hdrWhite) { return `${format}-hdr`; }
+  const recorded = picture.channels >= 3 && picture.sampleFormat === 1 && picture.bitsPerSample <= 8;
+  return recorded && STORED_COLOR_FORMATS.has(format) ? `${format}-color` : format;
+}
 
 export function defaultDisplaySettings(format?: string): DisplaySettings {
   const gammaMode = format !== undefined && GAMMA_FORMATS.has(format);
