@@ -14,6 +14,7 @@ open image.
 | --- | --- | --- |
 | Open Image from URL… | `tiffVisualizer.openImageFromUrl` |  |
 | Clear Downloaded Images… | `tiffVisualizer.clearDownloadedImages` |  |
+| Open Raw Data File… | `tiffVisualizer.openRawFile` |  |
 | Open Folder as DICOM Dataset | `tiffVisualizer.openDicomFolder` |  |
 | Toggle Scroll to Zoom | `tiffVisualizer.toggleScrollToZoom` |  |
 | Zoom In | `tiffVisualizer.zoomIn` |  |

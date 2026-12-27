@@ -99,6 +99,10 @@ async function main() {
 	}
 	assert.equal(fs.readdirSync(path.join(samples, 'jpegxr')).length, FILES.length, 'every sample has its expectation');
 
+	const screenshot = decode(read('standalone_hdr_screenshot.jxr'));
+	assert.equal(screenshot.metadata.hdrWhite, 2.5, 'the desktop is white, not the lamp');
+	assert.equal(Math.max(...screenshot.data), 12.5);
+
 	// A file that ends early shows the rows it holds and says so. The decoder
 	// used to go on with whatever was in its buffer.
 	const whole = read('standalone_rgb8.jxr');

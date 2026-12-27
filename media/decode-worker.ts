@@ -939,7 +939,7 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 					numpyDataset?.decoder.free();
 					numpyDataset = null;
 					if (options.volumeFormat && !isTensorFormat(options.volumeFormat)) {
-						const volume = openVolume(buffer, options.sourceCacheKey);
+						const volume = openVolume(buffer, options.sourceCacheKey, options.rawLayout);
 						numpyDataset = { key: options.sourceCacheKey, decoder: volume };
 						unpackBetweenRequests(numpyDataset, volume);
 					} else {
@@ -1084,8 +1084,8 @@ let damagedVolume = '';
 /** About 25 ms of work, the longest a request waits for it. */
 const UNPACK_STEP_BYTES = 4 * 1024 * 1024;
 
-function openVolume(buffer: ArrayBuffer, key: string): VolumeDataset {
-	const volume = new VolumeDataset(new Uint8Array(buffer));
+function openVolume(buffer: ArrayBuffer, key: string, rawLayout?: object): VolumeDataset {
+	const volume = new VolumeDataset(new Uint8Array(buffer), rawLayout && JSON.stringify({ rawLayout }));
 	if (key === damagedVolume) {
 		// The damage is behind the first planes: look there before showing them.
 		try {

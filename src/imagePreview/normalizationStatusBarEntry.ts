@@ -10,6 +10,8 @@ interface SampleFormatInfo {
 	sampleFormat?: number;
 	typeMin?: number;
 	typeMax?: number;
+	/** White of gamma mode where a camera fills only part of the sample type. */
+	gammaMax?: number;
 }
 
 /** Use decoder bounds when present. Other formats report TIFF sample codes. */
@@ -37,6 +39,7 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 	private _sampleFormat: number | undefined;
 	private _typeMin: number | undefined;
 	private _typeMax: number | undefined;
+	private _gammaMax: number | undefined;
 
 	constructor() {
 		super(
@@ -102,7 +105,7 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 			} else if (isFloat) {
 				tooltip += `Normalization: ${formatRange(typeMinValue, typeMaxValue)}\n`;
 			} else {
-				tooltip += `Normalization: [${typeMinValue}, ${typeMaxValue}]\n`;
+				tooltip += `Normalization: [${typeMinValue}, ${this._gammaMax ?? typeMaxValue}]\n`;
 			}
 		} else if (!autoNormalize && this._normMin !== undefined && this._normMax !== undefined) {
 			// For manual mode, show the normalization range in tooltip as well
@@ -144,10 +147,11 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 		this._normalizedFloatMode = enabled;
 	}
 
-	public updateFormatInfo(formatInfo: { bitsPerSample: number, sampleFormat: number, typeMin?: number, typeMax?: number }) {
+	public updateFormatInfo(formatInfo: { bitsPerSample: number, sampleFormat: number, typeMin?: number, typeMax?: number, gammaMax?: number }) {
 		const bounds = sampleBounds(formatInfo);
 		this._sampleFormat = formatInfo.sampleFormat;
 		this._typeMin = bounds.min;
 		this._typeMax = bounds.max;
+		this._gammaMax = formatInfo.gammaMax;
 	}
 }

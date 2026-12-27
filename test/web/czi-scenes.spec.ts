@@ -36,6 +36,6 @@ test('the scenes of a slide show together at their positions', async ({ page }) 
   await page.keyboard.press('Escape');
   await scenes.selectOption({ label: 'Scene 3' });
   await expect.poll(size).toEqual([10, 10]);
-  await expect(page.locator('.dataset-overlay [data-axis="S"] input[type=range]')).toHaveValue('2');
+  await expect(page.locator('.dataset-overlay [data-axis="Scene"] input[type=range]')).toHaveValue('2');
   expect(problems).toEqual([]);
 });

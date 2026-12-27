@@ -43,6 +43,20 @@ use std::io::Cursor;
 /// Axis order used for the plane selector UI; unknown axes are appended.
 const CZI_AXIS_ORDER: [&str; 10] = ["S", "I", "V", "H", "R", "T", "C", "Z", "B", "M"];
 
+/// What an axis letter stands for, where it is not common knowledge.
+fn axis_word(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "S" => "Scene",
+        "I" => "Illumination",
+        "V" => "View",
+        "H" => "Phase",
+        "R" => "Rotation",
+        "B" => "Block",
+        "M" => "Tile",
+        _ => return None,
+    })
+}
+
 fn compression_name(id: i32) -> String {
     match id {
         1 => "JPEG".to_string(),
@@ -2157,6 +2171,11 @@ fn plane_metadata(
                         ("size".to_string(), num_i64(*size)),
                         ("value".to_string(), num_i64(*value)),
                     ];
+                    push_opt(
+                        &mut entry,
+                        "label",
+                        axis_word(name).map(|word| JsonValue::Str(word.to_string())),
+                    );
                     // A selector whose options the FILE names carries them here.
                     // The viewer has one rule — named options are a choice,
                     // unnamed ones are an axis — and no knowledge of formats, so
