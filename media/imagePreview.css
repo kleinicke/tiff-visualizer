@@ -2604,6 +2604,18 @@ body:has(.layered-preview-overlay:not([hidden])) .dataset-overlay { top: 48px; }
 	opacity: 0.8;
 }
 
+.measure-stored-layer {
+	cursor: default;
+}
+
+.measure-stored-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
 .measure-roi-remove {
 	background: transparent;
 	border: none;

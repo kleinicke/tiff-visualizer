@@ -1200,6 +1200,19 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		getSource: () => getMeasurementSource(),
 		getScalarPlane: () => getScalarPlane(),
 		getCalibration: () => measureCalibration,
+		getStoredRegions: () => {
+			const processor = planeNavProcessor;
+			const raw = processor?._lastRaw;
+			if (!raw || processor !== nd2Processor || currentLoadFormat !== 'ND2' || !processor.metadata?.storedRegions) { return null; }
+			const { C: _channel, ...indices } = processor.metadata.selectedIndices as Record<string, number> || {};
+			const src = imageSource();
+			return {
+				key: `${currentResource()}|${src}|${JSON.stringify(indices)}`,
+				width: raw.width,
+				height: raw.height,
+				read: async () => (await processor._decodePlane(src, { indices, storedRegions: true })).metadata as never,
+			};
+		},
 		getAxes: () => !navOverlay || navOverlay.style.display === 'none' ? [] : navigationModel.controls.filter(control => !control.labels),
 		setCalibration: calibration => {
 			measureCalibration = calibration;
