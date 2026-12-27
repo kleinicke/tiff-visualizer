@@ -50,6 +50,8 @@ pub(crate) mod gzip;
 pub(crate) mod half;
 #[cfg(feature = "codec-hdf5")]
 pub(crate) mod hdf5_filters;
+#[cfg(feature = "npy")]
+pub(crate) mod headerless;
 #[cfg(feature = "heif")]
 pub(crate) mod heif;
 #[cfg(all(feature = "bmp", feature = "png"))]

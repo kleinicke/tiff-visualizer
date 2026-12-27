@@ -1,5 +1,5 @@
 //! Volumes stored as one run of packed samples behind a header: NIfTI, NRRD,
-//! MetaImage and MRC. Each header module describes its file as a
+//! MetaImage and MRC, or behind none at all. Each header module describes its file as a
 //! [`RawVolume`]; this one reads the planes. The source is retained so
 //! navigating planes does not inflate a compressed volume or copy its samples
 //! again.
@@ -12,7 +12,7 @@ use super::json_value::{self, JsonValue as J};
 use super::npy::{numeric_info_from_dtype, read_npy_exact, read_npy_samples};
 use super::numpy_dataset::{complex_part_bytes, complex_view, COMPLEX_COMPONENTS};
 use super::scientific_common::{needed_range, needed_ranges, scaled_domain, SparseFile};
-use super::{metaimage, mrc, nifti, nrrd};
+use super::{headerless, metaimage, mrc, nifti, nrrd};
 use crate::{DecodeError, DecodedArray};
 
 pub(super) fn field(k: &str, v: J) -> (String, J) {
@@ -143,7 +143,34 @@ fn large_volume_in_gzip(source: &[u8]) -> Option<RawVolume> {
     (packing == Packing::Raw && volume.end > INDEX_ABOVE && possible).then_some(volume)
 }
 
+/// The layout the user gave for a file without a header, if `options_json`
+/// holds one.
+fn given_layout(options_json: &str, size: u64) -> Result<Option<RawVolume>, DecodeError> {
+    let options = json_value::parse(options_json).map_err(DecodeError::new)?;
+    options
+        .get(headerless::LAYOUT)
+        .map(|layout| headerless::parse(layout, size))
+        .transpose()
+}
+
 impl VolumeDataset {
+    /// Open a volume, or a file without a header that `options_json` describes.
+    ///
+    /// # Errors
+    ///
+    /// As [`VolumeDataset::new`], or when the description does not fit the file.
+    pub fn open(source: Vec<u8>, options_json: &str) -> Result<Self, DecodeError> {
+        match given_layout(options_json, source.len() as u64)? {
+            Some(volume) => Ok(Self {
+                source,
+                volume,
+                unpacking: None,
+                indexed: None,
+            }),
+            None => Self::new(source),
+        }
+    }
+
     /// # Errors
     ///
     /// Returns [`DecodeError`] for a file that is none of the volume formats,
@@ -245,6 +272,9 @@ impl VolumeDataset {
         file: &SparseFile<'_>,
         options_json: &str,
     ) -> Result<DecodedArray, DecodeError> {
+        if let Some(volume) = given_layout(options_json, file.size())? {
+            return volume.decode_plane(file, options_json);
+        }
         let (volume, packing) = read_header(file)?;
         if packing != Packing::Raw {
             // Ask for all of it, which the page answers by reading the file whole.
@@ -261,6 +291,10 @@ impl VolumeDataset {
     /// Returns [`DecodeError`] for unparseable options, or when a compressed
     /// volume turns out damaged on the way to the plane.
     pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, DecodeError> {
+        // The user may correct the layout of an open file.
+        if let Some(volume) = given_layout(options_json, self.source.len() as u64)? {
+            self.volume = volume;
+        }
         if let Some(indexed) = &mut self.indexed {
             return indexed.decode(&self.volume, options_json);
         }

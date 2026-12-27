@@ -1192,6 +1192,7 @@ export class ImagePreview extends MediaPreview {
 				show: this._imageCollection.length > 1
 			},
 			source, rangedNpy,
+			rawLayouts: this._manager.rawLayouts,
 		});
 
 		const dataset = this._collectionDatasets.get(newResource.toString());
@@ -1381,6 +1382,7 @@ export class ImagePreview extends MediaPreview {
 			scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 			systemImageDecoder: hasSystemImageDecoder(),
 			remoteRangeHost: true,
+			rawLayouts: this._manager.rawLayouts,
 			plyVisualizerInstalled: !!vscode.extensions.getExtension('kleinicke.ply-visualizer'),
 			navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 			gpuAcceleration: this.getGpuAccelerationEnabled(),
@@ -1940,6 +1942,7 @@ export class ImagePreview extends MediaPreview {
 	<div class="loading-indicator" aria-label="Loading image"></div>
 	<div class="image-load-error">
 		<p>${vscode.l10n.t("An error occurred while loading the image.")}</p>
+		<button type="button" class="measure-button" data-open-raw hidden>${vscode.l10n.t("Open as raw data…")}</button>
 	</div>
 	${nativeFirstPaint ? `<img id="native-fast-preview" class="scale-to-fit" data-format="${nativeFormat}" src="${escapeAttribute(uri.toString())}" alt="">` : ''}
 

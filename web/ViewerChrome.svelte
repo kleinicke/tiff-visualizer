@@ -41,6 +41,7 @@
     <p>The image could not be displayed.</p>
     <div class="image-load-error-actions">
       {#if site}<button type="button" data-web-action="open">Open another file</button>{/if}
+      <button type="button" data-open-raw hidden>Open as raw data…</button>
       <button type="button" data-web-action="copy-load-error">Copy message</button>
       {#if site}<a href="https://github.com/kleinicke/tiff-visualizer/blob/main/docs/formats.md" target="_blank" rel="noreferrer">Supported formats</a>{/if}
     </div>
