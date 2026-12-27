@@ -333,7 +333,7 @@ export function decodeNativeNpyFast(buffer: ArrayBuffer, statsMode: boolean | { 
 		metadata: datasetMode ? {
 			dtype, shape, array: member?.name ?? 'array', fortranOrder: false,
 			arrays: [{ name: member?.name ?? 'array', shape, dtype }], selectors: [] as never[],
-			selectorResets: { Array: ['Layout', 'Field'] }, selectedIndices: { Array: 0, Layout: 0 },
+			selectorResets: { Array: ['Layout', 'Field', 'Channels'], Layout: ['Channels'] }, selectedIndices: { Array: 0, Layout: 0 },
 		} : { dtype },
 		sourceRetained: false,
 		formatLabel: 'NumPy',
