@@ -489,6 +489,7 @@ const EXTENDED_TIFF_COMPRESSIONS = new Set([
 	34925, // LZMA
 	34712, 33003, 33004, 33005, // JPEG 2000 variants
 	34934, 22610, // JPEG XR variants
+	50001, // WebP
 ]);
 
 /** Use the extended build for the same codecs at every resolution. */

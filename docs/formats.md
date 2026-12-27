@@ -76,31 +76,36 @@ are not shown.
 
 ### TIFF and OME-TIFF
 
-Decoded by a Rust/WebAssembly decoder built on
-[image-tiff](https://github.com/image-rs/image-tiff), with a JavaScript fallback
-for files it cannot yet handle. Handles horizontal and floating-point
-predictors, tiled and stripped layouts, both planar configurations,
-multi-channel data, and bit depths of 8, 16, 32 and 64 in unsigned, signed and
-floating-point sample formats. Big TIFF (`tf8`, `btf`) is included. Tiles that
-a sparse GeoTIFF never wrote read as zeros.
+Decoded by a Rust/WebAssembly decoder, with a JavaScript fallback for files it
+cannot yet handle. Handles horizontal and floating-point predictors, tiled and
+stripped layouts, both planar configurations, multi-channel data, integer
+samples of 1 to 32 and 64 bits, signed or unsigned, and floating-point samples
+of 16, 32 and 64 bits, in every combination. Big TIFF (`tf8`, `btf`) is
+included. Tiles that a sparse GeoTIFF never wrote read as zeros, and byte counts
+that a writer left out are worked out from the file.
+
+Gray, RGB and multi-band samples keep their stored values. Palette, YCbCr, CMYK
+and L\*a\*b\* (CIELab, ICCLab and ITULab) images are shown, and read out, as RGB.
+SGI LogL and LogLuv images decode to luminance and linear RGB in floating point.
 
 Compression: none, LZW, Deflate, PackBits, Zstd, LZMA, LERC (including GDAL's
 LERC_DEFLATE and LERC_ZSTD), PNG-in-TIFF, JPEG, JPEG 2000 (including the
 Aperio 33003/33004/33005 codes slide scanners write), JPEG XR (34934, and the
 22610 code Hamamatsu NDPI files use), JPEG XL (50002, and the 52546 that DNG 1.7
-defines), WebP, and CCITT Group 3/4 and Modified Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so they
-work the same in VS Code Web as on the desktop. LERC is lossy when it was
+defines), WebP, SGILog, and CCITT Group 3/4 and Modified Huffman fax (stripped
+or tiled). JPEG includes the lossless and 12-bit kinds. Every one of these is
+decoded in pure Rust, so they work the same in VS Code Web as on the desktop. LERC is lossy when it was
 written that way; the decoder reproduces the reconstruction its own encoder
 defines. Pixels a LERC blob marks invalid read as NaN in float rasters, as
 libtiff and GDAL do, and as zero in integer ones. JPEG 2000 decodes
 at its native bit depth, so a 16-bit image stays 16-bit.
 
-JPEG 2000, JPEG XR, LERC, LZMA and WebP are decoded by a second WebAssembly
-module downloaded only when a file declares one of them — see "How the decoder
+JPEG 2000, JPEG XR, LERC, LZMA, WebP and lossless or 12-bit JPEG are decoded by
+a second WebAssembly module downloaded only when a file declares one of them — see "How the decoder
 is packaged" below.
 
 Not decoded: old-style JPEG (compression 6), and the legacy
-PixarLog, SGILog, ThunderScan, NeXT and JBIG codecs. Files using any of these
+PixarLog, ThunderScan, NeXT and JBIG codecs. Files using any of these
 report the codec by name rather than failing silently.
 
 Multi-page files are navigable with `[` and `]`. OME-TIFF adds semantic

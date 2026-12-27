@@ -92,14 +92,25 @@ def make(c):
         a = tifffile.imread(c.path(name))
         assert np.array_equal(a, stored), f'{name}: tifffile reads other samples'
 
-    for bits, codec, order in itertools.product([1, 2, 4, 6, 10, 12, 14], CODECS, '<>'):
-        dt = 'u1' if bits <= 8 else 'u2'
+    for bits, codec, order in itertools.product([1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 20, 24, 28, 31], CODECS, '<>'):
+        dt = 'u1' if bits <= 8 else 'u2' if bits <= 16 else 'u4'
+        if bits == 24 and order == '<':
+            continue  # packints writes the bits of a sample from the highest down, which whole bytes only are in 'MM' files.
         data = rng(f'bits{bits}').integers(0, 1 << bits, (H, W)).astype(dt)
         name = f'gray{bits}-{codec or "raw"}-{"le" if order == "<" else "be"}.tif'
         # The viewer shows bilevel images as black and white.
         packed(name, data, bits, data * 255 if bits == 1 else data, codec, byteorder=order)
         with c.variant(name + ' read back'):
             readable(name, data)
+        # Reversed bit order, as fax hardware writes it.
+        reverse = bytes(int(f'{byte:08b}'[::-1], 2) for byte in range(256))
+        if codec in (None, 'zlib'):
+            with c.variant('fill2-' + name):
+                strips = [encode(codec, b''.join(imagecodecs.packints_encode(row, bits) for row in data[y:y + 10])).translate(reverse)
+                          for y in range(0, H, 10)]
+                c.path('fill2-' + name).write_bytes(tiff(W, H, strips, 10, [
+                    (258, 3, [bits]), (259, 3, [CODECS[codec]]), (262, 3, [1]), (266, 3, [2])], order))
+                c.add('fill2-' + name, data * 255 if bits == 1 else data)
     for bits, codec in itertools.product([1, 2, 4, 8], CODECS):
         data = rng(f'index{bits}').integers(0, 1 << bits, (H, W)).astype('u1')
         colormap = rng(f'palette{bits}').integers(0, 65536, (3, 1 << bits)).astype('u2')

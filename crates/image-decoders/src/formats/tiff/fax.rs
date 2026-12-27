@@ -169,8 +169,8 @@ impl Bits<'_> {
         }
     }
 
-    fn align(&mut self) {
-        self.pos = (self.pos + 7) & !7;
+    fn align(&mut self, bits: usize) {
+        self.pos = self.pos.next_multiple_of(bits);
     }
 
     fn at_end(&self) -> bool {
@@ -313,7 +313,7 @@ pub(crate) fn decode(
     columns: u32,
     rows: u32,
     scheme: Scheme,
-    byte_aligned: bool,
+    row_alignment: u32,
 ) -> Option<Rows> {
     if columns == 0 || rows == 0 {
         return None;
@@ -339,8 +339,8 @@ pub(crate) fn decode(
             out.ends.push(out.changes.len());
             std::mem::swap(cur, reference);
             cur.clear();
-            if byte_aligned {
-                bits.align();
+            if row_alignment > 1 {
+                bits.align(row_alignment as usize);
             }
         };
     match scheme {
@@ -356,7 +356,7 @@ pub(crate) fn decode(
             // One more advances to the right edge, completing an identical
             // row. The zero-padded lookahead cannot invent a missing 1.
             let ones = (prefix << 8).leading_ones() as usize;
-            if !byte_aligned && ones > reference.len() {
+            if row_alignment == 1 && ones > reference.len() {
                 let width = reference.len() + 1;
                 let repeats = (ones / width).min(rows as usize - out.ends.len());
                 bits.pos += repeats * width;
@@ -660,7 +660,7 @@ mod tests {
                 }
             }
             for limit in [1, 23, 24, 27, 28, 29, 59, 100] {
-                let rows = decode(&bytes, lsb, 8, limit, Scheme::Group4, false).unwrap();
+                let rows = decode(&bytes, lsb, 8, limit, Scheme::Group4, 1).unwrap();
                 assert_eq!(rows.len(), limit.min(59) as usize);
                 for i in 0..rows.len() {
                     let expected: &[u32] = if i < 27 { &[] } else { &[0] };
@@ -669,7 +669,7 @@ mod tests {
             }
         }
         // No bits in the decoder's lookahead padding may become extra rows.
-        let white = decode(&[0xff], false, 8, 24, Scheme::Group4, false).unwrap();
+        let white = decode(&[0xff], false, 8, 24, Scheme::Group4, 1).unwrap();
         assert_eq!(white.len(), 8);
     }
 }

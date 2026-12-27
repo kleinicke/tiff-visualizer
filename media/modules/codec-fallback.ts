@@ -17,7 +17,7 @@
  * The formats listed are exactly the containers that can carry a heavy codec:
  *
  *   TIFF   JPEG 2000 (34712, 33003-5), JPEG XR (34934, 22610), LERC (34887),
- *          LZMA (34925), WebP (34927)
+ *          LZMA (34925), WebP (50001, 34927), lossless and 12-bit JPEG (7)
  *   DICOM  JPEG 2000 (.4.90/.91), JPEG-LS (.4.80/.81), lossless JPEG (.4.57/.70),
  *          12-bit JPEG Extended (.4.51)
  *   CZI    JPEG XR subblocks
