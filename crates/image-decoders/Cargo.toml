@@ -73,7 +73,7 @@ codec-webp = ["dep:image-webp"]
 # codec module; a classic CDF file never loads it.
 codec-hdf5 = ["netcdf", "dep:hdf5-pure", "dep:flate2", "dep:ruzstd"]
 
-tiff = ["demosaic", "dep:tiff", "dep:ruzstd", "dep:weezl", "dep:flate2", "dep:zune-inflate", "dep:zune-jpeg", "dep:hayro-ccitt", "dep:png"]
+tiff = ["demosaic", "dep:tiff", "dep:ruzstd", "dep:zrip-decode", "dep:weezl", "dep:flate2", "dep:zune-inflate", "dep:zune-jpeg", "dep:hayro-ccitt", "dep:png"]
 exr = ["dep:exr", "dep:ruzstd", "dep:zune-inflate"]
 png = ["dep:png"]
 hdr = []
@@ -118,6 +118,8 @@ exr = { version = "1.74", default-features = false, optional = true }
 zune-inflate = { version = "0.2.54", default-features = false, features = ["zlib"], optional = true }
 png = { version = "0.18", default-features = false, optional = true }
 ruzstd = { version = "0.9", optional = true }
+# Two to several times faster than ruzstd, which stays for what it refuses.
+zrip-decode = { version = "0.8", optional = true }
 xz4rust = { version = "0.2.1", default-features = false, features = ["alloc", "bcj", "crc64", "delta", "sha256", "std"], optional = true }
 # WebP in TIFF (compression 50001, and 34927 in old files).
 image-webp = { version = "0.2", default-features = false, optional = true }
