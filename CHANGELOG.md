@@ -15,6 +15,9 @@
 - Show the channels of CZI, ND2 and LIF files together as a coloured composite. Open **Channels…** from the right-click menu; names and colours come from the file. Files still open on one channel unless `tiffVisualizer.channels.autoComposite` is on.
 - Open single Leica images (`.lof`), which LAS X saves next to its projects. LIF files name the lifetime (FLIM) recordings the viewer cannot show instead of leaving them out silently.
 - Plot the decay curve of lifetime images (`.sdt`): the pixel under the pointer beside the selected ROIs or the whole image. Open **Decay Curve…** from the right-click menu.
+- Open large colour CZI images faster and in less memory: they load in tiles from 16.7 megapixels on, and pointing at a pixel still reads its exact value.
+- Use the real range of 12 and 14-bit cameras in gamma mode for CZI, ND2 and LIF files, instead of the full 16 bits, which showed them almost black.
+- Name the CZI sliders Scene, Phase, Illumination, View, Rotation and Block instead of single letters.
 - See all scenes of a CZI slide at their places on it, with **Show All Scenes Together** in the right-click menu.
 - Show the photos of the slide label and the whole slide that slide scanners store in CZI files, with **Slide Label and Overview…** in the right-click menu.
 - Find the right image in a LIF with many series, or an ND2 with many stage positions: **Overview of All Series…** in the right-click menu shows a small picture of each, and a click opens it.

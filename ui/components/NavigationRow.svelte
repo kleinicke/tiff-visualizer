@@ -15,7 +15,7 @@
   function change() { if (control) { displayed = Number(control.value); spec.go(displayed); } }
 </script>
 <label class={spec.labels ? 'dataset-series-row' : 'dataset-axis'} data-nav-key={spec.key} data-axis={spec.label}>
-  <span class="dataset-axis-label">{spec.label}</span>
+  <span class="dataset-axis-label" title={spec.letter ? `${spec.label}, axis ${spec.letter} in the file` : undefined}>{spec.label}</span>
   {#if spec.labels}
     <select class="dataset-series" tabindex="-1" bind:this={control} onchange={change}>
       {#each spec.labels as text, index}{@const missing = spec.available?.(index) === false}<option value={index} disabled={missing}>{text || `${spec.label} ${index + 1}`}{missing ? ' (not available)' : ''}</option>{/each}

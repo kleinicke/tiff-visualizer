@@ -1,6 +1,8 @@
 export interface NavigationControl {
   readonly key: string;
   readonly label: string;
+  /** The axis letter of the file, where `label` is a word for it. */
+  readonly letter?: string;
   readonly size: number;
   readonly value: number;
   readonly labels?: readonly string[];
