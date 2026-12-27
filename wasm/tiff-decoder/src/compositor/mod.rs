@@ -3,11 +3,9 @@ mod blend;
 mod exact;
 
 pub use exact::ExactRgbaComposite;
+use exact::Hue;
 
-use adjustments::{
-    apply_direct_adjustment, configured_hue_range_weight_f32, hsl_to_rgb_f32, rgb_to_hsl_f32,
-    validate_direct_adjustment,
-};
+use adjustments::{apply_direct_adjustment, validate_direct_adjustment};
 use blend::{arithmetic_layer_channel, composite_rgba_channel};
 use wasm_bindgen::prelude::*;
 
@@ -777,14 +775,16 @@ impl RgbaLayerCompositor {
         )
     }
 
-    /// Apply three 256-entry channel LUTs to the active isolated surface.
+    /// Apply one LUT per channel, all of one length, to the active isolated surface.
     /// Values in the LUT use the compositor's native value range.
     pub fn isolated_apply_lut(&mut self, tables: &[f32], amount: f32) -> Result<(), JsValue> {
-        if tables.len() != 256 * 3 {
+        if tables.is_empty() || !tables.len().is_multiple_of(3) {
             return Err(JsValue::from_str(
-                "Layer adjustment LUT must contain three 256-entry tables",
+                "Layer adjustment LUT must contain three tables of one length",
             ));
         }
+        let size = tables.len() / 3;
+        let last = size - 1;
         let amount = amount.clamp(0.0, 1.0);
         let type_max = self.type_max;
         let surface = self
@@ -803,11 +803,11 @@ impl RgbaLayerCompositor {
                 if !original.is_finite() {
                     continue;
                 }
-                let position = (original * 255.0 / type_max).clamp(0.0, 255.0);
+                let position = (original * last as f32 / type_max).clamp(0.0, last as f32);
                 let low = position.floor() as usize;
-                let high = (low + 1).min(255);
+                let high = (low + 1).min(last);
                 let fraction = position - low as f32;
-                let base = channel * 256;
+                let base = channel * size;
                 let adjusted =
                     tables[base + low] + (tables[base + high] - tables[base + low]) * fraction;
                 *sample = original + (adjusted - original) * amount;
@@ -816,16 +816,11 @@ impl RgbaLayerCompositor {
         Ok(())
     }
 
-    pub fn isolated_apply_hue(
-        &mut self,
-        hue_degrees: f32,
-        saturation_delta: f32,
-        lightness_delta: f32,
-        colorize: bool,
-        amount: f32,
-    ) -> Result<(), JsValue> {
-        let amount = amount.clamp(0.0, 1.0);
-        let type_max = self.type_max;
+    /// Apply a hue/saturation adjustment; `Hue::read` documents `parameters`.
+    pub fn isolated_apply_hue(&mut self, parameters: &[f64], amount: f32) -> Result<(), JsValue> {
+        let hue = Hue::read(parameters)?;
+        let amount = f64::from(amount.clamp(0.0, 1.0));
+        let type_max = f64::from(self.type_max);
         let surface = self
             .isolated
             .as_mut()
@@ -834,95 +829,8 @@ impl RgbaLayerCompositor {
             return Ok(());
         }
         for pixel in surface.as_chunks_mut::<4>().0 {
-            if pixel[3] <= 0.0 || pixel[..3].iter().any(|value| !value.is_finite()) {
-                continue;
-            }
-            let original = [pixel[0], pixel[1], pixel[2]];
-            let (mut hue, mut saturation, mut lightness) = rgb_to_hsl_f32(
-                original[0] / type_max,
-                original[1] / type_max,
-                original[2] / type_max,
-            );
-            if colorize {
-                hue = hue_degrees.rem_euclid(360.0);
-                saturation = saturation_delta.clamp(0.0, 1.0);
-                let delta = lightness_delta.clamp(-1.0, 1.0);
-                lightness = if delta < 0.0 {
-                    lightness * (1.0 + delta)
-                } else {
-                    lightness + (1.0 - lightness) * delta
-                };
-            } else {
-                hue = (hue + hue_degrees).rem_euclid(360.0);
-                saturation = (saturation + saturation_delta).clamp(0.0, 1.0);
-                lightness = (lightness + lightness_delta).clamp(0.0, 1.0);
-            }
-            let adjusted = hsl_to_rgb_f32(hue, saturation, lightness);
-            for channel in 0..3 {
-                let value = adjusted[channel] * type_max;
-                pixel[channel] = original[channel] + (value - original[channel]) * amount;
-            }
-        }
-        Ok(())
-    }
-
-    /// Apply master plus six selective hue/saturation ranges. `parameters`
-    /// contains master H/S/L followed by six records of
-    /// a/b/c/d/H/S/L for red, yellow, green, cyan, blue, and magenta.
-    pub fn isolated_apply_selective_hue(
-        &mut self,
-        parameters: &[f32],
-        amount: f32,
-    ) -> Result<(), JsValue> {
-        if parameters.len() != 45 {
-            return Err(JsValue::from_str(
-                "Selective hue parameters must contain 45 values",
-            ));
-        }
-        let amount = amount.clamp(0.0, 1.0);
-        let type_max = self.type_max;
-        let surface = self
-            .isolated
-            .as_mut()
-            .ok_or_else(|| JsValue::from_str("No active isolated layer surface"))?;
-        if amount <= 0.0 {
-            return Ok(());
-        }
-        let centers = [0.0, 60.0, 120.0, 180.0, 240.0, 300.0];
-        for pixel in surface.as_chunks_mut::<4>().0 {
-            if pixel[3] <= 0.0 || pixel[..3].iter().any(|value| !value.is_finite()) {
-                continue;
-            }
-            let original = [pixel[0], pixel[1], pixel[2]];
-            let (mut hue, mut saturation, mut lightness) = rgb_to_hsl_f32(
-                original[0] / type_max,
-                original[1] / type_max,
-                original[2] / type_max,
-            );
-            let source_hue = hue;
-            hue = (hue + parameters[0]).rem_euclid(360.0);
-            saturation = (saturation + parameters[1] / 100.0).clamp(0.0, 1.0);
-            lightness = (lightness + parameters[2] / 100.0).clamp(0.0, 1.0);
-            for (range, &center) in centers.iter().enumerate() {
-                let base = 3 + range * 7;
-                let weight = configured_hue_range_weight_f32(
-                    source_hue,
-                    [
-                        parameters[base],
-                        parameters[base + 1],
-                        parameters[base + 2],
-                        parameters[base + 3],
-                    ],
-                    center,
-                );
-                hue = (hue + parameters[base + 4] * weight).rem_euclid(360.0);
-                saturation = (saturation + parameters[base + 5] / 100.0 * weight).clamp(0.0, 1.0);
-                lightness = (lightness + parameters[base + 6] / 100.0 * weight).clamp(0.0, 1.0);
-            }
-            let adjusted = hsl_to_rgb_f32(hue, saturation, lightness);
-            for channel in 0..3 {
-                let value = adjusted[channel] * type_max;
-                pixel[channel] = original[channel] + (value - original[channel]) * amount;
+            if pixel[3] > 0.0 && pixel[..3].iter().all(|value| value.is_finite()) {
+                hue.apply(pixel, type_max, amount);
             }
         }
         Ok(())
@@ -930,9 +838,9 @@ impl RgbaLayerCompositor {
 
     /// Apply the remaining pixel-local document adjustments. The operation
     /// codes and compact parameter layouts are defined by the layer worker:
-    /// 2 brightness/contrast, 3 exposure, 4 invert, 5 channel mixer,
-    /// 6 color balance, 7 black & white, 8 threshold, 9 posterize,
-    /// 10 gradient-map LUT.
+    /// 5 channel mixer, 6 color balance, 7 black & white, 8 threshold,
+    /// 9 posterize, 10 gradient-map LUT; `directAdjustment` in
+    /// layer-adjustment-math.ts lists the numbers of each.
     pub fn isolated_apply_direct(
         &mut self,
         operation: u32,
