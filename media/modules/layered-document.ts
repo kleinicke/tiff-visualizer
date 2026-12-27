@@ -103,5 +103,8 @@ export interface DecodedLayeredPreview {
 	formatType: LayeredDocumentFormat;
 	document: LayeredDocumentSummary;
 	metadata: Record<string, string | number | boolean>;
+	/** The ICC profile of `data` and the layers, and the components it describes (1 gray, 3 RGB). */
+	iccProfile?: Uint8Array;
+	iccChannels?: 1 | 3;
 	decodeTimings?: { name: string; durationMs: number }[];
 }

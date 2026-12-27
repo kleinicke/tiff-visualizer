@@ -17,7 +17,7 @@
 - Plot the decay curve of lifetime images (`.sdt`): the pixel under the pointer beside the selected ROIs or the whole image. Open **Decay Curve…** from the right-click menu.
 - See all scenes of a CZI slide at their places on it, with **Show All Scenes Together** in the right-click menu.
 - Show the photos of the slide label and the whole slide that slide scanners store in CZI files, with **Slide Label and Overview…** in the right-click menu.
-- Show a stack in one picture: **Maximum Projection** in the right-click menu of CZI, ND2, LIF and FITS files, with mean, sum and minimum beside it. It works along Z, time or another axis, and for every channel of a composite.
+- Show a stack in one picture: **Maximum Projection** in the right-click menu of CZI, ND2, LIF and FITS files, volumes (NIfTI, NRRD, MetaImage, MRC) and NumPy stacks, with mean, sum and minimum beside it. It works along Z, time or another axis, and for every channel of a composite.
 - Step through Z and time in a channel composite without a grey flash of one channel in between, in OME-TIFF files too.
 - Show the objective, exposure, wavelengths and acquisition date of CZI files in the Metadata panel, and open CZI files with complex samples as their magnitude.
 - Step through the time bins of compressed SDT files without decompressing them again each time.
@@ -112,6 +112,8 @@
 - Draw Photoshop's adjustment layers with Photoshop's own formulas. Levels, Curves, Exposure, Brightness/Contrast, Hue/Saturation, Black & White (now with its tint), Posterize and Threshold used to look clearly different; the filters you add yourself change in the same way.
 - Draw Photoshop fill layers and shapes whose pixels the file does not store: solid colours, gradients, vector masks and artboards with their background. They used to be missing or uncut.
 - Fix Photoshop gradient map layers, which were read and exported with their colours at the wrong positions.
+- Show Photoshop, Krita, OpenRaster and GIMP files in the colours of their embedded profile (Adobe RGB, Display P3 and similar), flattened and as layers. They used to look dull. The Metadata panel names the profile; pixel values stay the stored ones.
+- Open `.pdd`, `.psdt` and `.xcf.gz` files.
 - Open GIMP files with a damaged or empty layer, and files of the newest GIMP versions. The first view of a GIMP file now blends pass-through groups as the Layers view does.
 - Keep blend modes the viewer cannot draw, such as Dissolve, when exporting layers to a format that has them, keep group masks in PSD and KRA, and name what is lost before and after the export.
 - Decode the layers of Krita and OpenRaster files only when the Layers view is opened, which saves memory. Layer names containing ">" no longer lose layers.

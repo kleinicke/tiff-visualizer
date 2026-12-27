@@ -76,6 +76,7 @@
     "pam.gz",
     "pbm",
     "pbm.gz",
+    "pdd",
     "pf4",
     "pfm",
     "pfm.gz",
@@ -88,6 +89,7 @@
     "ppm.gz",
     "psb",
     "psd",
+    "psdt",
     "qptiff",
     "rgb",
     "rgba",
@@ -107,6 +109,7 @@
     "vda",
     "wdp",
     "webp",
-    "xcf"
+    "xcf",
+    "xcf.gz"
   ]
 }
