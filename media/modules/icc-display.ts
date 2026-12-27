@@ -111,6 +111,12 @@ export function profileName(profile: Uint8Array): string {
  * samples, or means sRGB within one level, where the browser changes nothing.
  */
 export function displayTransform(profile: Uint8Array, channels: number): DisplayTransform | null {
+	const transform = profileTransform(profile, channels);
+	return transform && changesColours(transform, channels) ? transform : null;
+}
+
+/** The transform of a profile made of curves and a matrix, also where it changes nothing; null for others. */
+export function profileTransform(profile: Uint8Array, channels: number): DisplayTransform | null {
 	const view = new DataView(profile.buffer, profile.byteOffset, profile.byteLength);
 	const tags = profileTags(view);
 	// The browser ignores a profile of a later version or for another white.
@@ -137,16 +143,18 @@ export function displayTransform(profile: Uint8Array, channels: number): Display
 		}
 	}
 	if (![...curves, ...matrix].every(Number.isFinite)) { return null; }
-	const transform = { curves, matrix, name: profileName(profile) };
+	return { curves, matrix, name: profileName(profile) };
+}
 
+function changesColours(transform: DisplayTransform, channels: number): boolean {
 	const probe = new Uint8ClampedArray(4 * 4 * 256);
 	for (let i = 0; i < 256; i++) {
 		probe.set([i, i, i, 255, i, 0, 0, 255, 0, i, 0, 255, 0, 0, i, 255], 16 * i);
 	}
 	const seen = probe.slice();
 	applyDisplayTransform(seen, transform);
-	const colours = grey ? 1 : 4;
-	return seen.some((v, i) => (i >> 2) % 4 < colours && Math.abs(v - probe[i]) > 1) ? transform : null;
+	const colours = channels === 1 ? 1 : 4;
+	return seen.some((v, i) => (i >> 2) % 4 < colours && Math.abs(v - probe[i]) > 1);
 }
 
 /** Turn rendered RGBA bytes, encoded as the profile says, into sRGB in place. */

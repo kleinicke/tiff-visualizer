@@ -30,8 +30,8 @@
 File extensions registered by the extension:
 `tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
-kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
-`tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz` (up to 1 GiB unpacked) and
+kra krz psd pdd psdt psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
+`tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz xcf.gz` (up to 1 GiB unpacked) and
 `png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
 Scientific Image Visualizer** (see [Getting started](./getting-started.md)).
@@ -523,7 +523,8 @@ exactly carry no second copy.
   of the shown plane (LIF). A large file opens without being read whole, and
   stepping through planes reads only each new plane.
 
-  **Projections.** In CZI, ND2, LIF and FITS files, the right-click menu has
+  **Projections.** In CZI, ND2, LIF and FITS files, in volumes (NIfTI, NRRD,
+  MetaImage, MRC) and in NumPy stacks, the right-click menu has
   **Maximum Projection over Z** (or over T, a detector axis, ...). It shows all
   planes of the axis as one picture; the axis' slider turns into a list with
   mean, sum and minimum, and **Single planes** to go back. Values, histogram and
@@ -654,13 +655,20 @@ blocks with extra bands, half floats and 9 to 15 bits are read as well.
 
 ### Layered documents
 
-OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity files open
+OpenRaster, Krita, Photoshop PSD/PSB (also `.pdd` and `.psdt`), GIMP XCF and Affinity files open
 through their saved or embedded preview, and — where the format's layer data is
 readable — can be composed layer by layer in the [layers view](./layers.md).
 8- and 16-bit Lab, duotone and multichannel PSD/PSB documents, whose layers
 the PSD reader cannot parse, open as their composite only: Lab converted to
 sRGB (without the embedded profile), duotone and multichannel as their first
 channel in gray. 16-bit documents keep 16-bit samples.
+
+Documents with an RGB or gray colour profile made of curves and a matrix, such
+as Adobe RGB or Display P3, are shown in those colours, flattened and as
+layers; the pixel values stay the stored ones. The Metadata panel names the
+profile and says when it is not applied: CMYK and table-based profiles, and
+32-bit documents. OpenRaster and Krita use the profile of the merged image for
+the flattened view.
 
 The rule this follows: an operation that cannot be reproduced exactly is
 reported as approximated or unsupported rather than silently skipped. A
