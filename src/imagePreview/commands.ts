@@ -1,7 +1,7 @@
 import { expandGlobPatternAsync as expandFilePattern, hasGlob, pathModuleFor, pathToUri, readDirPath, resolveWildcardDirsAsync, segmentToRegex, statPath } from '../util/globPaths';
 import { openSelectedDepth } from './pointCloud';
 import type { AutomationArguments, AutomationOperation } from '../../shared/viewer-protocol';
-import { COLORMAPS } from '../../media/modules/colormap-choices';
+import { COLORMAPS, DISPLAY_COLORMAPS } from '../../media/modules/colormap-choices';
 import { allExtensions, COMPOUND_EXTENSIONS, isImageFileName } from '../../media/modules/format-registry';
 import * as vscode from 'vscode';
 import * as path from 'path';
@@ -450,6 +450,15 @@ export function registerImagePreviewCommands(
 			}
 		];
 
+		if (!convertedValues) {
+			options.splice(2, 0, {
+				label: '$(square) Range Without Outliers',
+				description: 'Leave out the lowest and highest 0.1% of the pixels',
+				detail: 'For images that a few very bright or dark pixels make look flat',
+				action: 'robust'
+			});
+		}
+
 		if (canCenterOnZero) {
 			options.splice(2, 0, {
 				label: '$(square) Range Centered on Zero',
@@ -524,6 +533,9 @@ export function registerImagePreviewCommands(
 				activePreview.updateStatusBar();
 			}
 			logCommand('setNormalizationRange', 'success', 'Gamma/brightness mode enabled');
+		} else if (selected.action === 'robust') {
+			activePreview?.applyRobustRange();
+			logCommand('setNormalizationRange', 'success', 'Range without outliers');
 		} else if (selected.action === 'centered' && activePreview) {
 			let measured = imageRange;
 			if (!measured) {
@@ -1724,7 +1736,7 @@ export function registerImagePreviewCommands(
 		// Pseudocolor a single-channel image: pick a colormap (or None to clear).
 		const colormapOptions = [
 			{ label: 'None', description: 'Show as grayscale (remove colormap)', value: 'none' },
-			...COLORMAPS
+			...DISPLAY_COLORMAPS
 		];
 
 		const selected = await vscode.window.showQuickPick(colormapOptions, {

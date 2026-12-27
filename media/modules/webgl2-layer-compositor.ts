@@ -1,6 +1,7 @@
 "use strict";
 
 import type { ImageSettings } from './settings-manager.js';
+import { LABEL_COLORMAP } from './colormap-choices.js';
 import { adjustmentTables, adjustmentTableSize, directAdjustment, gradientTables } from './layer-adjustment-math.js';
 import { compositeRegion, DOCUMENT_MODE_NUMBERS, resolvePassThroughGroups, type Layer, type LayerAdjustment } from './layer-compositor.js';
 import { getColormapLut } from './colormaps.js';
@@ -1187,6 +1188,7 @@ export class WebGL2LayerCompositor {
 		gl.uniform1f(gl.getUniformLocation(program, 'u_exposure'), settings.brightness?.offset ?? 0);
 		gl.uniform3f(gl.getUniformLocation(program, 'u_nanColor'), nanColor.r / 255, nanColor.g / 255, nanColor.b / 255);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_useDisplayColormap'), this.colormapName !== 'none' && !!this.colormapTexture ? 1 : 0);
+		gl.uniform1i(gl.getUniformLocation(program, 'u_labels'), colormapName === LABEL_COLORMAP && !!this.colormapTexture ? 1 : 0);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_rgb24'), rgb24 ? 1 : 0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24Maximum'), outputTypeMax);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24Divisor'), outputTypeMax > 255 ? 257 : 1);
@@ -1723,12 +1725,18 @@ uniform float u_gammaOut;
 uniform float u_exposure;
 uniform vec3 u_nanColor;
 uniform int u_useDisplayColormap;
+uniform int u_labels;
 uniform int u_rgb24;
 uniform float u_rgb24Maximum;
 uniform float u_rgb24Divisor;
 uniform float u_rgb24Min;
 uniform float u_rgb24InverseRange;
 out vec4 outColor;
+// As labelColorIndex in colormaps.ts.
+int labelIndex(float value) {
+	int label = int(floor(abs(value) + 0.5));
+	return label == 0 ? 0 : (label - 1) % 255 + 1;
+}
 void main() {
 	ivec2 outputPixel = ivec2(gl_FragCoord.xy);
 	ivec2 compositePixel = outputPixel;
@@ -1744,6 +1752,10 @@ void main() {
 		gray *= exp2(u_exposure);
 		gray = pow(max(gray, 0.0), 1.0 / max(0.0001, u_gammaOut));
 		outColor = vec4(vec3(clamp(gray, 0.0, 1.0)), value.a);
+		return;
+	}
+	if (u_labels == 1) {
+		outColor = vec4(texelFetch(u_displayColormap, ivec2(labelIndex(value.r * u_rgb24Maximum), 0), 0).rgb, value.a);
 		return;
 	}
 	vec3 normalized = clamp((value.rgb - vec3(u_min)) * u_inverseRange, 0.0, 1.0);
