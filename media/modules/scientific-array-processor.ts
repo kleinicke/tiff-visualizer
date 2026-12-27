@@ -2,6 +2,7 @@ import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } fr
 "use strict";
 
 import { PfmProcessor } from './pfm-processor.js';
+import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { DecoderVerdict, RangedFile } from './ranged-source.js';
 import { isSourceOffered } from './pushed-source.js';
@@ -245,6 +246,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (this.metadata.decodeWarning && this._warnedSrc !== this._loadedSrc) {
 			this.vscode.postMessage({ type: 'showMessage', level: 'warning', message: this.metadata.decodeWarning });
 		}
+		if (this._warnedSrc !== this._loadedSrc) { reportIncompleteImage(this.vscode, this.metadata.incomplete); }
 		this._warnedSrc = this._loadedSrc;
 
 		const canvas = document.createElement('canvas');
@@ -265,6 +267,11 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		const imageData = this._toImageDataFloat(decoded.data, decoded.width, decoded.height, decoded.channels, this._withNumericDomain({}));
 		this.vscode.postMessage({ type: 'refresh-status' });
 		return { canvas, imageData };
+	}
+
+	/** The metadata panel lists `metadata` itself; only the incomplete report is worded here. */
+	metadataFields(): Record<string, string> {
+		return extraMetadataFields({ incomplete: this.metadata.incomplete });
 	}
 
 	_postScientificFormatInfo(decoded: Pick<ScientificDecodedImage, 'width' | 'height' | 'channels'> & { metadata?: Record<string, any> }) {

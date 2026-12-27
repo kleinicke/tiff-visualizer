@@ -102,6 +102,7 @@ async function main() {
 				dataMax: eager.data_max,
 			},
 		};
+		const dataType = eager.data_type;
 		const range = [eager.data_min, eager.data_max];
 		eager.free();
 		assertMatchesGolden(kase, live);
@@ -124,27 +125,24 @@ async function main() {
 		// The parallel path decodes the same group from its block plan.
 		const plan = wasm.exr_zip_f32_plan_channels(bytes, group, '');
 		if (plan) {
-			if (kase.sourceFile === 'exr_multipart_aovs.exr') {
-				assert.equal(plan.offsets.length, 0, `${kase.id}: one part's blocks are joined`);
-			}
 			assert.deepEqual(Array.from(plan.displayed_names), displayed, `${kase.id}: plan channels`);
 			assert.deepEqual(JSON.parse(plan.metadata_json), metadata, `${kase.id}: plan selector`);
 			const counts = plan.counts;
 			const offsets = plan.offsets;
-			const blob = offsets.length ? joinBlocks(bytes, offsets, counts) : plan.take_compressed();
+			const blob = joinBlocks(bytes, offsets, counts);
 			const rows = Uint32Array.from(plan.y_coordinates, y => Math.min(16, plan.height - (y - plan.data_y)));
-			const part = wasm.decode_exr_zip_f32_blocks_selected(blob, counts, rows, plan.width, plan.channel_kinds, plan.selection);
+			const header = plan.take_header();
+			const part = header.length
+				? wasm.decode_exr_blocks_selected(header, blob, counts, plan.y_coordinates, plan.width, plan.channel_kinds, plan.selection)
+				: wasm.decode_exr_zip_f32_blocks_selected(blob, counts, rows, plan.width, plan.channel_kinds, plan.selection);
 			assert.ok(sameBits(part.take_data(), data), `${kase.id}: block-plan samples`);
 			assert.deepEqual([part.min, part.max], range, `${kase.id}: block-plan range`);
 			part.free();
 			plan.free();
 		} else {
-			// The PIZ-compressed albedo part is the only multi-part choice without a plan;
-			// subsampled channels have none either.
-			const pizPart = metadata.exrPart === 'albedo';
-			const subsampled = /luminance_chroma|subsampled/.test(kase.sourceFile);
-			assert.ok(subsampled || (!kase.sourceFile.includes('zip') && (kase.sourceFile !== 'exr_multipart_aovs.exr' || pizPart)),
-				`${kase.id}: a ZIP16 image must keep its block plan`);
+			// Only subsampled channels need the whole image at once; integers come back exactly.
+			assert.ok(/luminance_chroma|subsampled/.test(kase.sourceFile) || dataType === 1014,
+				`${kase.id}: must keep its block plan`);
 		}
 
 		if (kase.sourceFile === 'exr_multipart_aovs.exr') {

@@ -55,6 +55,9 @@
 - Add optional scroll-to-zoom and drag-to-pan controls.
 - Zoom about the cursor with modifier-wheel and trackpad pinch
 - Improve Fit for small images and window resizing.
+- Show the readable part of HDR, PFM, PGM, PPM, PBM, PAM and SGI files that are cut off or still being written, with a note of how many rows are there, instead of only an error. Missing rows do not count for the display range.
+- Open `.pnm`, `.phm` (half-float) and `.pf4` (RGB with alpha) files, PGM and PPM files redirected to a file in Windows PowerShell as text, and more header variants of NetPBM, PFM and Radiance HDR files. PAM files whose last band is not transparency are no longer shown partly transparent, and CMYK ones appear in colour.
+- Say more about simple image files in the Metadata panel: a PFM scale factor (which is not applied to the values), samples outside the range a PGM or PPM header declares, and how many images a file holds. An `.hdr` file that is really an ENVI, ESRI or NIfTI header is named as such.
 - Add SGI RGB image support.
 - Open TIFFs from a URL with the same decoder as local files. Remote JPEG, ZSTD, WebP, LERC, JPEG 2000, JPEG XL, LZMA, palette, CMYK, sparse and rotated TIFFs used to fail or show wrong colours or values, and placement in the metadata now matches too. A busy server is asked again instead of leaving the image or a tile empty.
 - Recognize the levels of slide scans that do not mark them as reduced (Aperio SVS and similar layouts), so the thumbnail, label and overview photo stay separate pages.
@@ -110,6 +113,9 @@
 - Read PNG samples exactly in every variant: 8-bit files with a colour profile or gamma tag, sub-byte and palette images, `tRNS` keys and interlaced files. PNGs saved under a `.jpg` name open, rotated PNGs stand upright, and files with a wrong checksum or a missing end open.
 - Read BMPs with palettes, run lengths, 16-bit colour and channel masks in the background instead of through the browser. A grey-palette BMP reports one channel.
 - Show 32-bit TGAs whose alpha channel is unused, which opened as an empty picture, and open run-length and palette TGAs without waiting for a second decoder to start.
+- Show the readable part of EXR files that are cut off, damaged in places or still being rendered, and say how much of the image is missing. They used to fail.
+- Decode tiled, DWAA, DWAB, ZSTD and multi-part EXR files across the parallel workers as well, and open files with deep parts beside ordinary ones, unusual header attributes or rows stored bottom to top.
+- Find EXR channels by name in any case (`r`, `Red`), read integer ids exactly, and list the header in the Metadata panel in plain words: windows, compression, channel types, time code, frame rate and colour primaries.
 - Open `.apng`, `.dib`, `.cur`, `.icb` and `.vda` files.
 
 ## 1.11.0 (2026-09-06)

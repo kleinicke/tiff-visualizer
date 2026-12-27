@@ -1,5 +1,108 @@
 {
   "id": "netpbm-truncated-binary-raster",
   "format": "ppm",
-  "error": "Insufficient data for binary PPM/PGM"
+  "width": 4,
+  "height": 4,
+  "channels": 1,
+  "metadata": {
+    "incomplete": {
+      "present": 1,
+      "total": 4,
+      "unit": "rows"
+    }
+  },
+  "numericDomain": {
+    "bitsPerSample": 8,
+    "sampleFormat": 1,
+    "typeMin": 0,
+    "typeMax": 255,
+    "sourceNumericType": "uint8"
+  },
+  "formatLabel": "PGM (Binary)",
+  "dataLength": 16,
+  "dataDigest": "sha256:e75776025bf1207a3b389f410c22dcfa0c4acb3ae28eba93f016429f50988f19",
+  "data": [
+    1,
+    2,
+    3,
+    4,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "samples": [
+    {
+      "i": 0,
+      "v": 1
+    },
+    {
+      "i": 1,
+      "v": 2
+    },
+    {
+      "i": 2,
+      "v": 3
+    },
+    {
+      "i": 3,
+      "v": 4
+    },
+    {
+      "i": 4,
+      "v": 0
+    },
+    {
+      "i": 5,
+      "v": 0
+    },
+    {
+      "i": 6,
+      "v": 0
+    },
+    {
+      "i": 7,
+      "v": 0
+    },
+    {
+      "i": 8,
+      "v": 0
+    },
+    {
+      "i": 9,
+      "v": 0
+    },
+    {
+      "i": 10,
+      "v": 0
+    },
+    {
+      "i": 11,
+      "v": 0
+    },
+    {
+      "i": 12,
+      "v": 0
+    },
+    {
+      "i": 13,
+      "v": 0
+    },
+    {
+      "i": 14,
+      "v": 0
+    },
+    {
+      "i": 15,
+      "v": 0
+    }
+  ]
 }

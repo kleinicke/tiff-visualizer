@@ -40,6 +40,7 @@ async function main() {
     for (const extension of ['rgb', 'RGB', 'rgba', 'sgi', 'bw']) {
         assert.equal(resolveFormat(`image.${extension}`).kind, 'sgi');
     }
+    const decode = bytes => decodeSgiWithWasm(wasm.decode_sgi_fast, Uint8Array.from(bytes).buffer, 'test');
     for (const bpc of [1, 2]) for (const channels of [1, 2, 3, 4]) for (const rle of [false, true]) {
         const { bytes, expected } = fixture(bpc, channels, rle);
         for (const context of ['worker', 'main']) {
@@ -53,19 +54,25 @@ async function main() {
             assert.equal(result.stats.min, Math.min(...expected));
             assert.equal(result.stats.max, Math.max(...expected));
         }
-        assert.throws(() => wasm.decode_sgi_fast(bytes.subarray(0, bytes.length - 1)), /SGI:/);
+        // Cut by one byte: an RLE row is whole without its closing zero, an uncompressed one is not.
+        const { incomplete } = decode(bytes.subarray(0, bytes.length - 1)).metadata;
+        assert.deepStrictEqual(incomplete, rle ? undefined : { present: 2 * channels - 1, total: 2 * channels, unit: 'rows' });
     }
     const valid = fixture(1, 3, true).bytes;
+    const mutated = mutate => { const broken = Buffer.from(valid); mutate(broken); return broken; };
     for (const mutate of [
         b => b.writeUInt16BE(0, 0), b => { b[2] = 2; }, b => { b[3] = 4; },
         b => b.writeUInt16BE(0, 6), b => b.writeUInt16BE(0, 10),
-        b => b.writeUInt32BE(1, 104), b => b.writeUInt32BE(12, 512),
+        b => b.writeUInt32BE(1, 104), b => b.writeUInt16BE(5, 10),
+    ]) { assert.throws(() => wasm.decode_sgi_fast(mutated(mutate)), /SGI:/); }
+    // A damaged row, or one whose place in the file is wrong, costs only itself.
+    for (const mutate of [
+        b => b.writeUInt32BE(12, 512),
         b => b.writeUInt32BE(0xffffffff, 512), b => b.writeUInt32BE(0xffffffff, 536),
         b => { b[b.readUInt32BE(512)] = 127; }, // row overrun
         b => { b[b.readUInt32BE(512)] = 0; }, // premature terminator
     ]) {
-        const broken = Buffer.from(valid); mutate(broken);
-        assert.throws(() => wasm.decode_sgi_fast(broken), /SGI:/);
+        assert.deepStrictEqual(decode(mutated(mutate)).metadata.incomplete, { present: 5, total: 6, unit: 'rows' });
     }
     // Identical rows can legally share one RLE payload.
     const shared = Buffer.from(valid);

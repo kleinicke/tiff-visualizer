@@ -12,7 +12,6 @@ that retrying another decoder will help.
 | Core → JXL WASM | Standalone and embedded JPEG XL without increasing the common module | JXL/TIFF/DICOM fixtures |
 | Worker → local decoder | Hosts can reject worker startup or lack worker capability | Main-thread WASM wiring and worker tests |
 | TIFF → geotiff.js | HTTP-range COG source plus remaining unsupported layouts | Remote COG/range tests and TIFF layout matrix |
-| EXR → parse-exr | Compatibility path for files rejected by the Rust implementation | Format/EXR fixtures; preserve the original failure diagnostic |
 | PNG → browser/UPNG | Native display/readback and remaining specialized PNG variants | PNG bit-depth/channel fixtures and browser tests |
 | GPU → CPU/WASM compositor | Unsupported devices/features and an export correctness reference | Compositor conformance and browser GPU tests |
 | Narrow raw TS accelerators → Rust | Zero-copy compatible inputs; Rust handles the other encodings | Fast-raw tests and sample equality |
