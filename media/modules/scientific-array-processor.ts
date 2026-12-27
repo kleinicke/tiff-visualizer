@@ -1,3 +1,4 @@
+import { distinctChannelColors, type ChannelAxis } from './channel-axis.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
 
@@ -200,13 +201,42 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	_rangedTried = '';
 
 	async load(src: string, decodeOptions: Record<string, any> = {}) {
+		const decoded = await this._decodePlane(src, decodeOptions);
+		this._loadedSrc = src;
+		return this._adoptDecoded(decoded);
+	}
+
+	/**
+	 * The channels of a file that stores each one behind the `C` selector, for
+	 * the composite; null when the shown plane is the whole picture. A colour
+	 * plane, or a mosaic shown level by level, has no axis.
+	 */
+	channelAxis(): ChannelAxis | null {
+		const raw = this._lastRaw;
+		const src = this._loadedSrc;
+		const selector = this.metadata.selectors?.find((entry: { name: string }) => entry.name === 'C');
+		if (!raw || !src || raw.channels !== 1 || !(selector?.size > 1)) { return null; }
+		const { C: current = 0, ...position } = this.metadata.selectedIndices as Record<string, number> || {};
+		return {
+			count: selector.size,
+			current,
+			names: this.metadata.channelNames || selector.labels || [],
+			colors: distinctChannelColors((this.metadata.channelColors || []).map((color: string) => color || undefined)),
+			position: JSON.stringify(position),
+			decode: async channel => {
+				const decoded = channel === current ? { ...raw, metadata: this.metadata }
+					: await this._decodePlane(src, { indices: { ...position, C: channel } });
+				return { data: decoded.data, width: decoded.width, height: decoded.height, channels: decoded.channels, notice: decoded.metadata?.notice };
+			},
+		};
+	}
+
+	/** Decode one plane without showing it. */
+	async _decodePlane(src: string, decodeOptions: Record<string, any>): Promise<ScientificDecodedImage> {
 		const signal = this.loadSignal;
 		if (this.config.ranged && this.decodeWorker) {
 			const decoded = await this._loadRanged(src, decodeOptions);
-			if (decoded) {
-				this._loadedSrc = src;
-				return this._adoptDecoded(decoded);
-			}
+			if (decoded) { return decoded; }
 		}
 		// When the worker still holds this file, send no bytes at all: refetching
 		// a large stack per plane costs far more than the decode does. On a miss
@@ -245,8 +275,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		}
 		// The worker lets go of a file that holds a single plane.
 		this._workerCachedSource = decoded.sourceRetained === false ? '' : cacheKey;
-		this._loadedSrc = src;
-		return this._adoptDecoded(decoded);
+		return decoded;
 	}
 
 	/** The ranged decode of `src`, or null to read it whole instead. */

@@ -7,6 +7,7 @@ import io
 import itertools
 import struct
 import zlib
+from pathlib import PurePath
 
 import czifile
 import imagecodecs
@@ -183,7 +184,7 @@ def make_lif(c):
     # Layouts readlif does not know; liffile is the reference.
     def add(name, channels, dims, block, planes):
         with c.variant(name):
-            write = {'.lif': lif_file, '.lof': object_file}.get(Path(name).suffix)
+            write = {'.lif': lif_file, '.lof': object_file}.get(PurePath(name).suffix)
             c.path(name).write_bytes(write(channels, dims, block))
             with liffile.LifFile(c.path(name)) as f:
                 read = f.images[0].asarray()
