@@ -134,6 +134,11 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 		if (this._resourceFormatHints.has(key) && !this._contentFormatHints.has(key)) { return; }
 		let mismatch: ReturnType<typeof contentFormatMismatch> = null;
 		try {
+			// The only folders that open are Zarr ones, also in a restored window.
+			if ((await vscode.workspace.fs.stat(uri)).type & vscode.FileType.Directory) {
+				this._resourceFormatHints.set(key, 'zarr');
+				return;
+			}
 			const prefix = await readLocalPrefix(uri, IMAGE_HEADER_PROBE_BYTES);
 			mismatch = prefix ? contentFormatMismatch(uri.path, prefix) : null;
 		} catch { /* the ordinary open reports an unreadable file */ }

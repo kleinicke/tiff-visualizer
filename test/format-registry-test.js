@@ -79,7 +79,7 @@ async function main() {
 		// VS Code ask. `.pt`, `.pth` and `.mat` are also text files, of Zope, Python and Unity,
 		// and `.raw` files are often no images at all.
 		// The browser viewer and the Explorer entries still take them.
-		const NOT_BY_DEFAULT = ['nrrd', 'pt', 'pth', 'mat', 'raw'];
+		const NOT_BY_DEFAULT = ['nrrd', 'pt', 'pth', 'mat', 'raw', 'zarr'];
 		const missingFromPackage = [...registered].filter(e => !declared.has(e) && !NOT_BY_DEFAULT.includes(e)).sort();
 		assert.ok(NOT_BY_DEFAULT.every(e => !declared.has(e)));
 		assert.deepStrictEqual(missingFromPackage, [],
@@ -95,11 +95,12 @@ async function main() {
 
 	// The Explorer entries name every extension, so a new format reaches them too.
 	{
-		const listed = packageJson.contributes.menus['visualizer.submenu'].filter(item => /resourceFilename =~/.test(item.when));
+		const listed = packageJson.contributes.menus['visualizer.submenu'].filter(item => /resourceFilename =~/.test(item.when) && item.command !== 'tiffVisualizer.openZarrFolder');
 		assert.equal(listed.length, 2, 'Add Image to Visualizer Collection, Add Image as Layer');
 		for (const { title, when } of listed) {
 			const pattern = new RegExp(/resourceFilename =~ \/(.*?)\/i/.exec(when)[1], 'i');
-			const missing = [...allExtensions(), ...COMPOUND_EXTENSIONS].filter(extension => !pattern.test(`image.${extension}`));
+			// A Zarr dataset is a folder, which has a command of its own.
+			const missing = [...allExtensions(), ...COMPOUND_EXTENSIONS].filter(extension => extension !== 'zarr' && !pattern.test(`image.${extension}`));
 			assert.deepStrictEqual(missing, [], `"${title}" is missing for: ${missing.join(', ')}`);
 			for (const name of ['a.ppg', 'a.txt', 'a.gz', 'tif']) { assert.ok(!pattern.test(name), `"${title}" is not offered for ${name}`); }
 		}

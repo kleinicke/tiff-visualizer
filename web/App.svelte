@@ -22,6 +22,7 @@
     <div class="web-more-menu" id="web-more-menu" hidden>
       <button type="button" data-web-action="install">Install app…</button>
       <button type="button" data-web-command="tiffVisualizer.openDicomFolder">Open DICOM folder…</button>
+      <button type="button" data-web-command="tiffVisualizer.openZarrFolder">Open Zarr folder…</button>
       <button type="button" data-web-command="tiffVisualizer.selectForCompare">Select for compare</button>
       <button type="button" data-web-command="tiffVisualizer.compareWithSelected">Compare side by side with selected</button>
       <button type="button" data-web-command="tiffVisualizer.copyImage">Copy image</button>

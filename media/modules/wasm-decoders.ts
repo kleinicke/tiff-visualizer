@@ -536,6 +536,15 @@ export function decodeCziRegionWithWasm(
 	return assembleDecoded<Float32Array>(result, 'czi', context, startedAt);
 }
 
+/** A rectangle of a Zarr folder's plane from the parts of files read for it (`zarr-source.ts`). */
+export function decodeZarrRegionWithWasm(
+	dataset: { region: (optionsJson: string, partsJson: string, blob: Uint8Array) => any },
+	options: Record<string, any>, blob: ArrayBuffer, context: DecodeContext,
+) {
+	const startedAt = performance.now();
+	return assembleDecoded<ScientificSamples>(dataset.region(options.request, options.parts, new Uint8Array(blob)), 'zarr', context, startedAt);
+}
+
 /** One subblock of a CZI scene (czi-tiles.ts), by itself. */
 export function decodeCziTileWithWasm(
 	decodeCziTile: (optionsJson: string, blob: Uint8Array) => any,

@@ -1,4 +1,6 @@
 import { isNpyStack } from '../media/modules/npy-header.js';
+import { releaseZarrFiles } from '../media/modules/zarr-files.js';
+import { droppedFolder, pickedFolder, zarrDatasets } from './zarr-folder.js';
 import { readRememberedLayouts, type RememberedLayout } from '../shared/raw-layout.js';
 import { isFolderImage, isImageFileName, POINT_CLOUD_FORMATS, resolveFormat } from '../media/modules/format-registry.js';
 import { nextNanColor } from '../media/modules/nan-color.js';
@@ -366,7 +368,7 @@ function syncStatusBar(): void {
   syncReadout();
   if (bytes) {
     const entry = files[fileIndex];
-    bytes.textContent = entry ? (entry.size === null ? 'Remote' : formatBytes(entry.size)) : '—';
+    bytes.textContent = entry ? (entry.size === null ? entry.formatHint === 'zarr' ? 'Folder' : 'Remote' : formatBytes(entry.size)) : '—';
   }
   if (zoom) zoom.textContent = currentZoom === 'fit' ? 'Whole Image' : `${Math.round(currentZoom * 100)}%`;
   if (normalization) {
@@ -667,6 +669,7 @@ function closeImageAt(index: number, restoreFocus = false): void {
   const closingActiveImage = index === fileIndex;
   const [removed] = files.splice(index, 1);
   if (removed.ownsObjectUrl) { URL.revokeObjectURL(removed.url); }
+  releaseZarrFiles(removed.url);
   for (const url of removed.datasetUrls || []) { if (url !== removed.url) URL.revokeObjectURL(url); }
   if (files.length === 0) {
     fileIndex = 0;
@@ -952,6 +955,13 @@ async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promis
   return true;
 }
 
+/** Open Zarr datasets as tabs, the first one shown. */
+function openZarrDatasets(datasets: { name: string, url: string }[]): boolean {
+  if (datasets.length === 0) return false;
+  openEntries(datasets.map(({ name, url }) => ({ name: `${name}/`, size: null, url, resourceUri: name, ownsObjectUrl: false, formatHint: 'zarr' })));
+  return true;
+}
+
 /** Every file below the dropped folders, with its path from the dropped folder. */
 async function readDroppedFolders(entries: FileSystemDirectoryEntry[], limit = 10_000): Promise<File[]> {
   const files: File[] = [];
@@ -985,8 +995,16 @@ async function openDrop(transfer: DataTransfer | null): Promise<void> {
   const folders = entries.filter((entry): entry is FileSystemDirectoryEntry => !!entry?.isDirectory);
   const plainFiles = Array.from(transfer.files).filter((_, index) => !entries[index]?.isDirectory);
   if (folders.length === 0) { await openFiles(plainFiles); return; }
+  // A folder that cannot be searched for Zarr metadata is treated like any other.
+  const zarrIn = async (itselfOnly: boolean) =>
+    (await Promise.all(folders.map(folder => zarrDatasets(droppedFolder(folder), itselfOnly).catch(() => [])))).flat();
   let contents: File[];
   try {
+    if (plainFiles.length === 0) {
+      // A Zarr folder can hold more files than anyone would want listed.
+      const zarr = await zarrIn(true);
+      if (zarr.length === folders.length) { openZarrDatasets(zarr); return; }
+    }
     contents = await readDroppedFolders(folders);
   } catch {
     showToast('The browser could not read the dropped folder.');
@@ -996,6 +1014,7 @@ async function openDrop(transfer: DataTransfer | null): Promise<void> {
   // Extensionless names are left out here: inside a folder they are rarely images.
   const images = [...plainFiles, ...contents.filter(file => isFolderImage(file.name))].filter(file =>
     isImageFileName(file.name));
+  if (images.length === 0 && openZarrDatasets(await zarrIn(false))) return;
   if (images.length === 0) { showToast('The dropped folder contains no supported images.'); return; }
   await openFiles(images);
 }
@@ -1123,12 +1142,18 @@ if (comparePane) {
   });
 }
 
-function pickDicomFolder(): void {
+function pickFolder(open: (files: File[]) => void): void {
   const input = document.createElement('input');
   input.type = 'file';
   input.webkitdirectory = true;
-  input.addEventListener('change', () => { void openDicomFolder(Array.from(input.files || [])); }, { once: true });
+  input.addEventListener('change', () => { open(Array.from(input.files || [])); }, { once: true });
   input.click();
+}
+
+async function openZarrFolder(selected: File[]): Promise<void> {
+  if (!openZarrDatasets(await zarrDatasets(pickedFolder(selected, folderPath)))) {
+    showToast('The selected folder holds no Zarr metadata (zarr.json, .zgroup or .zarray).');
+  }
 }
 
 /**
@@ -1506,7 +1531,9 @@ function executeCommand(command: string): void {
   } else if (command === 'tiffVisualizer.compareWithSelected') {
     compareWithSelected();
   } else if (command === 'tiffVisualizer.openDicomFolder') {
-    pickDicomFolder();
+    pickFolder(files => { void openDicomFolder(files); });
+  } else if (command === 'tiffVisualizer.openZarrFolder') {
+    pickFolder(files => { void openZarrFolder(files); });
   } else if (command === 'tiffVisualizer.openAsPointCloud') {
     void openCurrentAsPointCloud();
   } else {
@@ -1696,6 +1723,8 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
     case 'measureVisibilityChanged':
     case 'metadataVisibilityChanged':
     case 'channelsVisibilityChanged':
+    // Picked and dropped folders are read in the page (zarr-folder.ts).
+    case 'readZarrDocuments':
       break;
     default:
       message satisfies never;
