@@ -331,7 +331,7 @@ function testNetCdfControlsUseSeamlessReloads() {
 		'NetCDF must expose the variable choice as a named dropdown control');
 	assert.match(webviewSource, /function netcdfControls[\s\S]*?for \(const selector of readSelectors\(metadata\)\)/,
 		'NetCDF must expose one control per non-spatial dimension');
-	assert.match(webviewSource, /function reloadNetCdfSelection[\s\S]*switchToNewImage\(src, resourceUri, \{ netcdfOptions:/,
+	assert.match(webviewSource, /function reloadNetCdfSelection[\s\S]*switchToNewImage\(src, resourceUri, \{ formatHint: settingsManager\.settings\.formatHint, netcdfOptions:/,
 		'NetCDF selection changes must use the seamless image replacement path');
 	assert.match(webviewSource, /handleScientificArray\(netcdfProcessor, uri, gen, \{ \.\.\.\(netcdfOptions \|\| netcdfSelection\)/,
 		'NetCDF variable/dimension options must reach its decoder');
