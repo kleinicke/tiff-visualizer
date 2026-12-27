@@ -311,7 +311,7 @@ fn decode_jpeg_block(block: &[u8], layout: &BlockLayout) -> Result<Vec<u8>, Deco
     let complete = (!tables.is_empty()).then(|| super::codecs::build_jpeg(Some(tables), block));
     let jpeg = complete.as_deref().unwrap_or(block);
     let lossless = crate::formats::ljpeg::is_lossless(jpeg);
-    if lossless || crate::formats::ljpeg::sequential_precision(jpeg).is_some_and(|p| p != 8) {
+    if lossless || crate::formats::ljpeg::huffman_dct_precision(jpeg).is_some_and(|p| p != 8) {
         return decode_deep_jpeg(jpeg, lossless, layout);
     }
     if layout.bits_per_sample != 8 {

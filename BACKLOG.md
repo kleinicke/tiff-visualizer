@@ -2108,9 +2108,11 @@ Scope, measured rather than assumed:
 simd128's 4-32% decode win. `node scripts/capture-goldens.js` rewrote exactly one
 of 140 goldens — `dicom-fixture-external-0002-dcm`, one `dataDigest` line, with
 dimensions and per-sample structure unchanged — which is itself confirmation
-that the effect is confined to lossy JPEG. The reasoning lives on
-`decode_jpeg_fast` in [lib.rs](crates/image-decoders/src/lib.rs) so it is found
-from the code rather than only here.
+that the effect is confined to lossy JPEG.
+
+**Closed since:** zune-jpeg 0.5.17 and later give libjpeg-turbo's samples exactly,
+in the shipped WebAssembly too, so there is one right answer again and tests hold
+on to it (`jpeg_tests`, `npm run test:reference-readers`).
 
 **This does not transfer to the extension.** In the webview the same Rust
 compiles to WASM, and `wasm/tiff-decoder/Cargo.toml` has neither `rayon` nor
