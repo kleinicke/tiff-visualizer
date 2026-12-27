@@ -751,7 +751,8 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
   });
   if (entry.dataset && !preserveDataset) {
     // A DICOM folder tab: its series navigation applies to the plane just requested.
-    setDataset(entry.dataset, 0, { ...entry.dataset.series[0]?.planes[0]?.coordinates });
+    const first = entry.dataset.initialSeriesIndex || 0;
+    setDataset(entry.dataset, first, { ...entry.dataset.series[first]?.planes[0]?.coordinates });
   }
   updateCollectionOverlay();
   syncStatusBar();
@@ -901,7 +902,7 @@ async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promis
   }
   const urls = new Map(images.map(image => [image.resourceUri, URL.createObjectURL(image.file)]));
   const dataset = withPlaneSources(manifest, resourceUri => urls.get(resourceUri)!);
-  const firstPlane = dataset.series[0].planes[0];
+  const firstPlane = dataset.series[dataset.initialSeriesIndex || 0].planes[0];
   const firstFile = images.find(image => image.resourceUri === firstPlane.resourceUri)!.file;
   files.push({
     name: `${folderName}/`,
