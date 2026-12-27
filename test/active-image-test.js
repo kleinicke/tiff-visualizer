@@ -44,6 +44,7 @@ async function main() {
   }
   const { ScientificArrayProcessor } = await import(moduleUrl('scientific-array-processor'));
   const scientific = Object.create(ScientificArrayProcessor.prototype);
+  scientific.heldRange = { range: null };
   scientific.config = { workerFormat: 'dicom' };
   scientific._lastRaw = raw;
   scientific.metadata = { frameIndex: 3 };
