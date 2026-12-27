@@ -19,6 +19,7 @@
 - Use the real range of 12 and 14-bit cameras in gamma mode for CZI, ND2 and LIF files, instead of the full 16 bits, which showed them almost black.
 - Show colour pictures with 8 bits per colour in CZI, ND2, LIF and JPEG XR files as they were stored, instead of stretching their brightness.
 - Open HDR screenshots from Windows (`.jxr`) with a white desktop instead of almost black. The pixel readout still shows the stored values.
+- Offer the brightness range last set in ZEN for CZI files, as **Saved in ZEN** in the range menu.
 - Name the CZI sliders Scene, Phase, Illumination, View, Rotation and Block instead of single letters.
 - Plot the decay curve of lifetime images (`.sdt`): the pixel under the pointer beside the selected ROIs or the whole image. Choose **Show Decay Curve** in the right-click menu.
 - See all scenes of a CZI slide at their places on it, with **Show All Scenes Together** in the right-click menu.
@@ -146,6 +147,8 @@
 - Fix Photoshop gradient map layers, which were read and exported with their colours at the wrong positions.
 - Show Photoshop, Krita, OpenRaster and GIMP files in the colours of their embedded profile (Adobe RGB, Display P3 and similar), flattened and as layers. They used to look dull. The Metadata panel names the profile; pixel values stay the stored ones.
 - Open 16-bit Photoshop files of up to 100 megapixels (they stopped at 78), and decode 16 and 32-bit ones and their layers faster, on several processor cores.
+- Report files that are cut off or damaged to Python, REST and MCP clients: `inspect` says how many rows or tiles could be read.
+- Open PAM files with more than four bands, one at a time with the new **Band** control.
 - Pick one EXR layer after another without reading the file again each time (files up to 128 MB).
 - View the saved selections, spot plates and other extra channels of Photoshop files one by one with the new **Channel** control, under the names they have in Photoshop. Multichannel files show their inks on white instead of only the first channel in gray.
 - Fix the browser viewer covering the bar with **Open Layers** and the preview choice of layered documents with its toolbar.
@@ -237,6 +240,9 @@
 - Read int32, uint32 and float64 values exactly while a TIFF is shown at a reduced level; values past seven digits were rounded.
 - Say why a TIFF took too long or needed too much memory, instead of decoding it a second time while the window is blocked. The Metadata panel names the fallback decoder when it was used.
 - Open TIFF files with old-style JPEG compression (compression 6), as older scanners and document archives wrote them.
+- Show the class number of palette TIFFs, such as land-cover maps and masks, before the colour in the pixel readout. Their nodata value no longer hides colours that happen to contain the same number.
+- Show TIFFs in their right colours when their tags call JPEG data RGB although it states that it is YCbCr. The Metadata panel says so.
+- Set the contrast of very large web TIFFs without a small overview from about nine blocks across the image instead of the first one, which could be all cloud or water.
 - Show the readable part of TIFF files that are cut short or have damaged strips or tiles, and say how much is missing, instead of refusing them.
 - Open TIFF files in VS Code from servers that do not allow web pages to read them (no CORS headers).
 - Set Gamma and Set Brightness offer to switch to gamma mode when an automatic or manual range is active, instead of accepting a value that changes nothing.

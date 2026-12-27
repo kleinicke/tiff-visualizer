@@ -11,6 +11,7 @@ for (const metadata of [null, undefined, { format: 'DICOM' }, { format: 'DICOM',
 	assert.deepEqual(autoRanges(metadata), [], 'without a stored window the minimum and maximum apply');
 }
 assert.deepEqual(autoRanges({ format: 'FITS', zscale: { min: 1, max: 5 } }).map(range => range.label), ['zscale', 'Full range']);
+assert.deepEqual(autoRanges({ format: 'CZI', savedRange: { min: 1, max: 5 } }).map(range => range.label), ['Full range', 'Saved in ZEN'], 'the automatic range stays the default');
 
 const { zscale, zscaleLimits } = loadSource('media/modules/zscale.ts');
 // Repeating sky levels plus 100 bright values, against astropy 8 ZScaleInterval().get_limits.

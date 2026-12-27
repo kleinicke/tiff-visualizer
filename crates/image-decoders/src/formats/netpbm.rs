@@ -241,12 +241,11 @@ fn read_pam_header(data: &[u8], mut offset: usize) -> Result<Header, DecodeError
     if width == 0 || height == 0 || depth == 0 || !(1..=65535).contains(&maxval) {
         return Err(DecodeError::new("Invalid PAM dimensions, depth or maxval"));
     }
-    if depth > 4 {
-        return Err(DecodeError::new(format!(
-            "PAM with DEPTH {depth} is not supported; only 1 to 4 samples per pixel (grayscale, RGB, with or without alpha) can be shown"
-        )));
-    }
-    let channels = usize::try_from(depth).unwrap_or(4);
+    let channels = u32::try_from(depth)
+        .ok()
+        .and_then(|depth| usize::try_from(depth).ok())
+        .filter(|&depth| depth <= usize::MAX / 2)
+        .ok_or_else(|| DecodeError::new(format!("PAM with DEPTH {depth} is too large")))?;
     let (width, height) = checked_size(width, height, channels, "PAM")?;
     Ok(Header {
         label: if tuple_type.is_empty() {
@@ -490,12 +489,29 @@ pub(crate) fn decode_ppm_impl(
     data: &[u8],
     compute_stats: bool,
 ) -> Result<DecodedArray, DecodeError> {
+    decode_ppm_band(data, compute_stats, 0)
+}
+
+/// A PAM with more bands than a picture has channels is shown one band at a
+/// time: `band`, or the last one. Other files ignore it.
+pub(crate) fn decode_ppm_band(
+    data: &[u8],
+    compute_stats: bool,
+    band: usize,
+) -> Result<DecodedArray, DecodeError> {
     let data = undo_text_encoding(data)?;
     let data: &[u8] = &data;
     let mut header = read_header(data, 0)?;
+    let bands = header.channels;
+    let one_band = bands > 4;
+    let band = band.min(bands - 1);
     let use16bit = header.maxval > 255;
     let bitmap = matches!(header.raster, Raster::Bits | Raster::BitDigits);
-    let row_samples = header.row_samples();
+    let row_samples = if one_band {
+        header.width
+    } else {
+        header.row_samples()
+    };
     let row_out_bytes = row_samples * if use16bit { 2 } else { 1 };
     let mut out_of_range = OutOfRange::default();
     let (mut data_u8, mut data_u16) = (Vec::new(), Vec::new());
@@ -514,6 +530,11 @@ pub(crate) fn decode_ppm_impl(
             let raster = &raster[..rows.present * row_bytes];
             if header.raster == Raster::Bits {
                 data_u8 = unpack_bits(raster, header.width);
+            } else if one_band && use16bit {
+                let samples = raster.as_chunks::<2>().0.iter().skip(band).step_by(bands);
+                data_u16 = samples.map(|b| u16::from_be_bytes(*b)).collect();
+            } else if one_band {
+                data_u8 = raster.iter().skip(band).step_by(bands).copied().collect();
             } else if use16bit {
                 data_u16 = raster
                     .as_chunks::<2>()
@@ -550,7 +571,15 @@ pub(crate) fn decode_ppm_impl(
         out_of_range.json(&header),
         (images > 1).then(|| format!(r#""Images":"{images} in the file, the first is shown""#)),
         (matches!(header.channels, 2 | 4) && !alpha).then(|| r#""hasAlpha":false"#.to_string()),
+        one_band.then(|| {
+            format!(
+                r#""Bands":{bands},"selectors":[{{"name":"Band","size":{bands},"value":{band}}}],"selectedIndices":{{"Band":{band}}}"#
+            )
+        }),
     ]);
+    if one_band {
+        header.channels = 1;
+    }
     if header.channels == 4 && header.tuple_type.eq_ignore_ascii_case("CMYK") {
         data_u8 = cmyk_to_rgb(&data_u8, header.maxval);
         data_u16 = cmyk_to_rgb(&data_u16, header.maxval);
@@ -918,6 +947,38 @@ mod tests {
     }
 
     #[test]
+    fn pam_with_many_bands_shows_one_at_a_time() {
+        let raster: Vec<u8> = (0..20).collect();
+        let file = pam("WIDTH 2\nHEIGHT 2\nDEPTH 5\nMAXVAL 255\n", &raster);
+        for (band, expected) in [
+            (0, [0, 5, 10, 15]),
+            (3, [3, 8, 13, 18]),
+            (9, [4, 9, 14, 19]),
+        ] {
+            let decoded = decode_ppm_band(&file, true, band).unwrap();
+            assert_eq!((decoded.channels, &decoded.data_u8[..]), (1, &expected[..]));
+            assert_eq!(decoded.data_max, f64::from(expected[3]));
+            let shown = band.min(4);
+            assert_eq!(
+                decoded.metadata_json,
+                format!(
+                    r#"{{"Bands":5,"selectors":[{{"name":"Band","size":5,"value":{shown}}}],"selectedIndices":{{"Band":{shown}}}}}"#
+                )
+            );
+        }
+        // 16-bit, and a file cut in its second row.
+        let deep = pam("WIDTH 1\nHEIGHT 2\nDEPTH 5\nMAXVAL 999\n", &raster[..14]);
+        let decoded = decode_ppm_display_owned_impl(deep).unwrap();
+        assert_eq!(decoded.data_u16, vec![1, 0]);
+        assert!(decoded.metadata_json.contains("incomplete"));
+        assert!(decode_ppm_impl(
+            &pam("WIDTH 1\nHEIGHT 1\nDEPTH 99999999999\nMAXVAL 1\n", &[0]),
+            false
+        )
+        .is_err());
+    }
+
+    #[test]
     fn pam_header_errors_are_explained() {
         let error = |bytes: &[u8]| match decode_ppm_impl(bytes, false) {
             Err(e) => e.to_string(),
@@ -925,9 +986,6 @@ mod tests {
         };
         assert!(error(b"P7\nWIDTH 1\nHEIGHT 1\nDEPTH 1\n").contains("missing ENDHDR"));
         assert!(error(b"P7\nWIDTH 1\nHEIGHT 1\nMAXVAL 1\nENDHDR\n\0").contains("DEPTH is missing"));
-        assert!(
-            error(&pam("WIDTH 1\nHEIGHT 1\nDEPTH 5\nMAXVAL 255\n", &[0; 5])).contains("DEPTH 5")
-        );
         assert!(
             error(&pam("WIDTH 4\nHEIGHT 4\nDEPTH 3\nMAXVAL 255\n", &[0; 5]))
                 .contains("Insufficient data")

@@ -1,7 +1,7 @@
 import { robustRange } from './modules/robust-range.js';
 import { encodeDepthPlane } from './modules/depth-plane.js';
 import { installShortcutListKey, menuShortcut, showShortcutList } from './modules/keyboard-shortcuts.js';
-import { extraMetadataFields } from './modules/incomplete-image.js';
+import { extraMetadataFields, shownIncomplete } from './modules/incomplete-image.js';
 import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
@@ -380,6 +380,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			} else if (family === 'netpbm') {
 				const { PpmProcessor } = await import('./modules/ppm-processor.js');
 				ppmProcessor = installProcessor(new PpmProcessor(settingsManager, vscode), fastRawWorkerClient);
+				planeNavProcessors.push(ppmProcessor);
 
 			} else if (family === 'hdr') {
 				const { HdrProcessor } = await import('./modules/hdr-processor.js');
@@ -4308,7 +4309,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 							// Report the source's numeric domain, not the carrier array: an
 							// 8-bit JPEG 2000 or 16-bit DICOM can be decoded into a Float32Array.
 							const sourceNumericType=source.sourceNumericType;
-							result={width:source.width,height:source.height,...(source.fullSize?{fullWidth:source.fullSize.width,fullHeight:source.fullSize.height}:{}),channels:source.storedChannels??source.channels,isFloat:sourceNumericType?.startsWith('float')??source.isFloat,sourceNumericType,typeMax:source.typeMax,decodedWith:currentLoadDecodeInfo?.engine,settings:settingsManager.settings};
+							const incomplete=shownIncomplete(activeProcessor());
+							result={width:source.width,height:source.height,...(source.fullSize?{fullWidth:source.fullSize.width,fullHeight:source.fullSize.height}:{}),channels:source.storedChannels??source.channels,isFloat:sourceNumericType?.startsWith('float')??source.isFloat,sourceNumericType,typeMax:source.typeMax,decodedWith:currentLoadDecodeInfo?.engine,...(incomplete?{incomplete}:{}),settings:settingsManager.settings};
 						}
 						else throw new Error('Unknown image operation');
 					}
@@ -5143,6 +5145,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			};
 			if (currentLoadDecodeInfo?.engine.startsWith('geotiff.js')) {
 				fileFields['Decoder'] = 'geotiff.js (fallback; colors, tags and pages may be incomplete)';
+			}
+			if (tiffProcessor.rawTiffData.mislabeledJpeg) {
+				fileFields['Colors'] = 'YCbCr, as the JPEG data states (the TIFF tag says RGB)';
 			}
 			Object.assign(fileFields, extraMetadataFields({ incomplete: tiffProcessor.rawTiffData.incomplete }));
 			const ome = tiffProcessor.omeMetadata;
@@ -8292,7 +8297,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'pfm') {
 			handleImageLoad(pfmProcessor, 'PFM', uri, gen);
 		} else if (format?.kind === 'netpbm') {
-			handleImageLoad(ppmProcessor, 'PPM/PGM', uri, gen);
+			handleImageLoad(ppmProcessor, 'PPM/PGM', uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'png') {
 			handleImageLoad(pngProcessor, 'PNG/JPEG', uri, gen);
 		} else if (format?.kind === 'npy') {
