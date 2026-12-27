@@ -12,3 +12,8 @@ for lossless files, within 1 for `ht_lossy_g_0.01` and `tile_97_in_53`, and equa
 to a floating-point conversion of OpenJPEG's samples for the YCbCr and CMYK
 files. `trunc_tiles_60` differs in the missing tiles, which are mid-gray here and
 black there. Checked by `test/jpeg2000-variants-test.mjs`.
+
+The `tiff_*.tif` files hold one JPEG 2000 strip each that differs from what the
+TIFF tags declare: a fourth component, a block wider than the image, 16-bit
+samples in an 8-bit file, YCbCr under Aperio's compression 33003 with an RGB
+photometric tag, and RGB (the codestream's own transform) under a YCbCr tag.

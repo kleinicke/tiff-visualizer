@@ -1264,7 +1264,7 @@ pub(crate) fn try_decode_general_strips_tiles(
 
     // Tag 50674 (LercParameters) is [version, additional compression]; the
     // second value names the codec GDAL wrapped the LERC blob in.
-    let codec_info = BlockCodecInfo {
+    let mut codec_info = BlockCodecInfo {
         bits_per_sample,
         sample_format,
         little_endian,
@@ -1413,6 +1413,7 @@ pub(crate) fn try_decode_general_strips_tiles(
                 // bottom of the image.
                 let rows_present = if is_tiled { block_height } else { valid_rows };
                 let expected_bytes = row_bytes.saturating_mul(rows_present as usize);
+                codec_info.jpeg_extent = Some((block_width as usize, rows_present as usize));
                 let decompressed = decompress_block(
                     block_bytes,
                     compression,

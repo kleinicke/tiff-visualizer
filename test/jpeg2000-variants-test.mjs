@@ -51,4 +51,20 @@ for (let component = 0; component < 3; component++) {
 }
 assert.equal(wasm.decode_jpeg2000_fast(bands, 5).channels, 1, 'the last component');
 
+// TIFF blocks whose codestream does not hold exactly what the tags declare. All
+// carry the same 80x64 ramp; the YCbCr one went through 8-bit rounding.
+const ramp = Array.from({ length: 64 * 80 * 3 }, (_, i) => {
+	const pixel = Math.floor(i / 3);
+	return ((pixel % 80) * 3 + (i % 3) * 40 + Math.floor(pixel / 80) * 2) % 256;
+});
+for (const [file, tolerance] of [['4comp_in_spp3', 0], ['wide_block', 0], ['rct_34712_phot6', 0], ['ycc_33003_phot2', 1]]) {
+	const result = wasm.decode_tiff_fast(new Uint8Array(fs.readFileSync(path.join(samples, `tiff_${file}.tif`))));
+	assert.deepEqual([result.width, result.height, result.channels], [80, 64, 3], file);
+	const data = result.take_data_as_u8();
+	assert.equal(data.length, ramp.length, file);
+	assert.ok(data.every((value, i) => Math.abs(value - ramp[i]) <= tolerance), `${file}: samples`);
+}
+assert.throws(() => wasm.decode_tiff_fast(new Uint8Array(fs.readFileSync(path.join(samples, 'tiff_16bit_in_8bit.tif')))),
+	/does not match .* the TIFF tags declare/);
+
 console.log(`✅ ${Object.keys(expected).length} JPEG 2000 variants match OpenJPEG, whole and in shares`);
