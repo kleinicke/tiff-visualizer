@@ -4903,6 +4903,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				'Bits/Sample': String(bitsPerSample),
 				'Sample Format': sampleFormatLabel
 			};
+			if (currentLoadDecodeInfo?.engine.startsWith('geotiff.js')) {
+				fileFields['Decoder'] = 'geotiff.js (fallback; colors, tags and pages may be incomplete)';
+			}
 			const ome = tiffProcessor.omeMetadata;
 			if (ome) {
 				const coordinates = omeIfdToCoordinates(ome, currentTiffPage());

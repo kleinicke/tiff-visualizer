@@ -107,7 +107,7 @@ export function omeChannelAxis(
 	worker: { canDecode(format: string): boolean, start(): Promise<unknown>, decode(format: string, buffer: ArrayBuffer, options: Record<string, unknown>): Promise<any> | null },
 ): ChannelAxis | null {
 	const ome = tiff.omeMetadata;
-	if (!ome || !(ome.sizeC > 1) || !src) { return null; }
+	if (!ome || !(ome.planeSizeC > 1) || !src) { return null; }
 	const shownPage = pageOwningIfd(tiff.pageDirectory, tiff.pageIndex);
 	const at = omeIfdToCoordinates(ome, shownPage);
 	// The other channels are taken at the pyramid level on screen.
@@ -121,7 +121,7 @@ export function omeChannelAxis(
 	// rather than 41 full downloads of the whole file.
 	let fileBytes: ArrayBuffer | null = null;
 	return {
-		count: ome.sizeC,
+		count: ome.planeSizeC,
 		current: at.c,
 		names: Array.from(ome.channels || [], channel => channel?.name || undefined),
 		colors: Array.from(ome.channels || [], channel => channel?.colorCss || undefined),

@@ -29,3 +29,8 @@ export function decodeFailure(error: unknown): DecodeFailure | undefined {
 	if (error instanceof WebAssembly.RuntimeError) { return 'crashed'; }
 	return error instanceof RangeError && OUT_OF_MEMORY.test(error.message) ? 'crashed' : 'refused';
 }
+
+/** What to tell the user when the decoder itself gave up; another one would not do better. */
+export function crashMessage(error: unknown): string {
+	return `The decoder stopped unexpectedly on this file, which may be damaged or need more memory than is available (${failureMessage(error)})`;
+}
