@@ -59,7 +59,7 @@ fn label(item: &ItemFields, tag: u32) -> Option<String> {
 }
 
 /// The names of the segments, by number.
-fn segment_names(data: &[u8], sequence: Nested, little: bool) -> HashMap<u16, String> {
+pub(super) fn segment_names(data: &[u8], sequence: Nested, little: bool) -> HashMap<u16, String> {
     items(data, sequence, little)
         .filter_map(|item| {
             let item = ItemFields::read(data, item, little);

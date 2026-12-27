@@ -31,7 +31,7 @@
 //!
 //! Held equal to the frozen goldens by `test/rust-scientific-conformance-test.js`.
 
-use super::dicom_frames::{frame_layout, FrameSequences};
+use super::dicom_frames::{frame_layout, segment_names, FrameSequences};
 use super::dicom_items::{items, ItemFields, Nested};
 use super::json_value::{push_opt, to_json_string, JsonValue};
 use super::scientific_common::{ascii, get_slice, js_number, scaled_domain, ScientificParsed};
@@ -2344,6 +2344,8 @@ pub(super) fn inflate_deflated_dataset(data: &[u8]) -> Option<Vec<u8>> {
 pub(crate) struct DicomImage {
     pub(crate) image: ScientificParsed,
     pub(crate) padding: Option<(f32, f32)>,
+    /// The label numbers of a palette segmentation, one per pixel.
+    pub(crate) labels: Vec<f64>,
 }
 
 /// Decode one DICOM frame — native (uncompressed) or compressed (JPEG
@@ -2823,6 +2825,27 @@ pub(crate) fn decode_dicom_impl(data: &[u8], frame_index: u32) -> Result<DicomIm
             JsonValue::Num(palette.channels[0].len() as f64),
         ));
         let depth = palette.depth;
+        // In a segmentation the number is the data and the palette only its
+        // key, so the numbers go along for the readout and measurements.
+        let modality = context.tags.get(&0x0008_0060);
+        let modality = modality
+            .map(|el| ascii(context.data, el.offset, el.length as usize))
+            .unwrap_or_default();
+        let mut labels = Vec::new();
+        if trim_dicom_string(&modality) == "SEG" {
+            labels = output.iter().map(|&index| f64::from(index)).collect();
+            let little = context.encoding.little;
+            let names = context
+                .sequences
+                .get(&SEGMENTS)
+                .map(|&sequence| segment_names(context.data, sequence, little));
+            let mut names: Vec<_> = names.unwrap_or_default().into_iter().collect();
+            names.sort();
+            let names = names
+                .into_iter()
+                .map(|(number, name)| (number.to_string(), JsonValue::Str(name)));
+            fields.push(("labelNames".to_string(), JsonValue::Obj(names.collect())));
+        }
         let image = ScientificParsed {
             width: info.columns,
             height: info.rows,
@@ -2839,6 +2862,7 @@ pub(crate) fn decode_dicom_impl(data: &[u8], frame_index: u32) -> Result<DicomIm
         return Ok(DicomImage {
             image,
             padding: None,
+            labels,
         });
     }
     let metadata_json = to_json_string(&JsonValue::Obj(fields));
@@ -2859,6 +2883,7 @@ pub(crate) fn decode_dicom_impl(data: &[u8], frame_index: u32) -> Result<DicomIm
     Ok(DicomImage {
         image,
         padding: info.padding,
+        labels: Vec::new(),
     })
 }
 
