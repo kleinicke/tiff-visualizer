@@ -40,7 +40,7 @@ async function main() {
 		console.log('⚠️  out/media/modules/format-registry.js not found — run `npm run compile` first. Skipping.');
 		return;
 	}
-	const { FORMATS, allExtensions, isImageFileName, resolveFormat, extensionOf, isTiffPath, layeredFormatOf, undecodableImageMessage } =
+	const { FORMATS, COMPOUND_EXTENSIONS, allExtensions, isImageFileName, resolveFormat, extensionOf, isTiffPath, layeredFormatOf, undecodableImageMessage } =
 		await import(registryPath.replace(/\\/g, '/'));
 	const packageJson = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
 
@@ -95,9 +95,12 @@ async function main() {
 		assert.strictEqual(layeredFormatOf('/x/a.afphoto'), 'affinity');
 		assert.strictEqual(layeredFormatOf('/x/a.tif'), null, 'a TIFF is not a layered document');
 		assert.ok(isTiffPath('/x/a.btf'), 'BigTIFF spellings count as TIFF');
-		for (const name of ['scan.BTF', 'photo.sgi', 'brain.nii.gz', 'a.b.tif']) { assert.ok(isImageFileName(name), `${name} is collected from a folder`); }
+		for (const name of ['scan.BTF', 'photo.sgi', 'brain.nii.gz', 'm31.FITS.gz', 'm31.fit.gz', 'm31.ftz', 'a.b.tif']) { assert.ok(isImageFileName(name), `${name} is collected from a folder`); }
 		for (const name of ['IM000001', 'notes.txt', 'data.gz', 'tif']) { assert.ok(!isImageFileName(name), `${name} is not collected from a folder`); }
 		assert.ok(isTiffPath('/x/dem.GeoTIFF'), 'the .geotiff suffix opens as TIFF');
+		assert.strictEqual(resolveFormat('/x/m31.fits.gz').kind, 'fits', 'a compressed FITS file opens as FITS');
+		assert.deepStrictEqual(COMPOUND_EXTENSIONS.filter(suffix => !packageJson.contributes.customEditors.some(editor =>
+			editor.selector.some(({ filenamePattern }) => filenamePattern === `*.${suffix}`))), [], 'package.json opens every compound suffix');
 		assert.strictEqual(resolveFormat('/x/unknown.xyz'), null, 'unknown extensions resolve to null');
 		assert.strictEqual(extensionOf('/x/noextension'), '', 'a name without a dot has no extension');
 

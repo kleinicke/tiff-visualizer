@@ -2,7 +2,7 @@ import { expandGlobPatternAsync as expandFilePattern, hasGlob, pathModuleFor, pa
 import { openSelectedDepth } from './pointCloud';
 import type { AutomationArguments, AutomationOperation } from '../../shared/viewer-protocol';
 import { COLORMAPS } from '../../media/modules/colormap-choices';
-import { allExtensions, isImageFileName } from '../../media/modules/format-registry';
+import { allExtensions, COMPOUND_EXTENSIONS, isImageFileName } from '../../media/modules/format-registry';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { Utils } from 'vscode-uri';
@@ -835,7 +835,7 @@ export function registerImagePreviewCommands(
 				canSelectFolders: false,
 				canSelectMany: true,
 				openLabel: 'Add as layer(s)',
-				filters: { 'Images': [...allExtensions(), 'nii.gz'] },
+				filters: { 'Images': [...allExtensions(), ...COMPOUND_EXTENSIONS] },
 			});
 			if (!picked || picked.length === 0) {
 				logCommand('addLayer', 'error', 'User cancelled');
