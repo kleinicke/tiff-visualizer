@@ -215,7 +215,7 @@ const DECODERS = {
     dataset("NumpyDataset")(w, d);
   },
   npz: dataset("NumpyDataset"),
-  pt: dataset("NumpyDataset"), pth: dataset("NumpyDataset"), safetensors: dataset("NumpyDataset"),
+  pt: dataset("NumpyDataset"), pth: dataset("NumpyDataset"), mat: dataset("NumpyDataset"), safetensors: dataset("NumpyDataset"),
   nii: volume, nrrd: volume, mha: volume, mrc: volume,
   fits, fz: fits,
   nc: (w, d) => {

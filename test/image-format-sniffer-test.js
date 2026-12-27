@@ -81,6 +81,8 @@ async function main() {
 	assert.equal(hint(at(1024, [208, 'MAP DA'])), 'mrc');
 	assert.equal(hint(at(64, [0, [64, 1]], [8, '{"image":{"dtype"'])), 'safetensors');
 	assert.equal(hint(at(64, [8, '{"image":{"dtype"'], [4, [1]])), undefined, 'a header of 4 GB');
+	assert.equal(hint(at(512, [0, 'MATLAB 5.0 MAT-file'], [124, [0, 1, 0x49, 0x4d]])), 'mat');
+	assert.equal(hint(at(1024, [0, 'MATLAB 7.3 MAT-file'], [124, [0, 2, 0x49, 0x4d]], [512, '\x89HDF\r\n\x1a\n'])), 'nc4');
 	const member = name => at(96, [0, 'PK\x03\x04'], [26, [name.length]], [30, name]);
 	assert.equal(hint(member('checkpoint/data.pkl')), 'pt');
 	assert.equal(hint(member('checkpoint/other.pkl')), undefined);

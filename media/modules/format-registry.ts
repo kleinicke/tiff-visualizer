@@ -75,9 +75,10 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'npy', label: 'NRRD', extensions: ['nrrd'], volume: true },
 	{ kind: 'npy', label: 'MetaImage', extensions: ['mha'], volume: true },
 	{ kind: 'npy', label: 'MRC', extensions: ['mrc', 'mrcs', 'ccp4'], volume: true },
-	// Tensors of machine learning tools, listed like the members of an NPZ.
+	// Tensors of machine learning tools and MATLAB variables, listed like the members of an NPZ.
 	{ kind: 'npy', label: 'safetensors', extensions: ['safetensors'], volume: true },
 	{ kind: 'npy', label: 'PyTorch', extensions: ['pt', 'pth'], volume: true },
+	{ kind: 'npy', label: 'MATLAB', extensions: ['mat'], volume: true },
 	{ kind: 'hdr', label: 'Radiance HDR', extensions: ['hdr'] },
 	{ kind: 'sgi', label: 'SGI RGB', extensions: ['rgb', 'rgba', 'sgi', 'bw'] },
 	{ kind: 'tga', label: 'TGA', extensions: ['tga', 'icb', 'vda'] },
@@ -221,7 +222,7 @@ export function isVolumeFormat(label: string | null | undefined): boolean {
 
 /** Whether `label` is a format whose tensors the NumPy decoder lists as arrays. */
 export function isTensorFormat(label: string | null | undefined): boolean {
-	return label === 'safetensors' || label === 'PyTorch';
+	return label === 'safetensors' || label === 'PyTorch' || label === 'MATLAB';
 }
 
 /** Formats whose decoded data can be opened as a point cloud, by settings key. */
