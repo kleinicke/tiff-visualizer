@@ -12,6 +12,7 @@ pub(crate) mod directory;
 pub(crate) mod fax;
 pub(crate) mod geokeys;
 mod layout;
+mod ojpeg;
 mod orientation;
 pub(crate) mod pages;
 pub(crate) mod region;
@@ -26,7 +27,7 @@ use crate::pipeline::stats::{compute_stats_f32, compute_stats_u8};
 use crate::{swap_sample_bytes, DecodeError, TiffResult};
 pub(crate) use color::convert_cmyk_u8_to_rgb;
 use directory::{self as tag, Directory, TiffFile};
-pub(crate) use layout::float_strip_plan_for_page;
+pub(crate) use layout::{float_strip_plan_for_page, region_plan_for_page};
 use layout::{PageLayout, MAX_BUFFER};
 use orientation::{apply_orientation, TiffOrientation};
 use strips::{decode_unit_into, BlockScratch, FloatStripPlan};
@@ -136,6 +137,9 @@ fn decode_samples(
     let color_codec = matches!(codec, 7 | 33003 | 34712 | 34934 | 50001 | 50002);
     if matches!(codec, 34676 | 34677) {
         return decode_sgilog(data, page, layout);
+    }
+    if codec == 6 {
+        return ojpeg::decode(data, page, layout);
     }
     if photometric == 6 && layout.channels == 3 && !color_codec {
         return decode_ycbcr(data, page, layout);
@@ -719,8 +723,9 @@ mod page_tests {
     #[test]
     fn a_later_page_has_its_own_strip_plan_and_tags() {
         let tiff = gray_pages(&[(4, 2, 0), (3, 5, 1), (2, 2, 0)]);
-        // WhiteIsZero has no strip plan; the next page does.
-        assert!(crate::tiff_float_strip_plan(&tiff).is_none());
+        // WhiteIsZero keeps its stored values, so it is planned like any gray.
+        let first = crate::tiff_float_strip_plan(&tiff).unwrap();
+        assert_eq!((first.width, first.photometric_interpretation), (4, 0));
         let second = crate::tiff_float_strip_plan_page(&tiff, 1).unwrap();
         assert_eq!((second.width, second.height), (3, 5));
         assert_eq!(second.counts, vec![15]);
