@@ -182,7 +182,8 @@
 - Open `.apng`, `.dib`, `.cur`, `.icb` and `.vda` files.
 - Show GDAL band names and units as written instead of with XML escapes such as `&amp;`, and name bands of converted netCDF files by their `long_name`.
 - Read OME-TIFF files whose channel names contain `>`, whose RGB pages do not say that they hold three samples, or whose pages refer to their own file by name.
-- Open single-band TIFFs of signed, 32- and 64-bit samples that are too large for a canvas, such as int16 elevation models, with a preview and detail on zoom.
+- Open single-band TIFFs of signed, 32- and 64-bit samples that are too large for a canvas, such as int16 elevation models, with a preview and detail on zoom. White-is-zero and palette images, such as film scans and land-cover maps, open the same way.
+- Load white-is-zero TIFFs across the parallel workers, and keep them the right way round when zooming into remote ones.
 - Read int32, uint32 and float64 values exactly while a TIFF is shown at a reduced level; values past seven digits were rounded.
 - Say why a TIFF took too long or needed too much memory, instead of decoding it a second time while the window is blocked. The Metadata panel names the fallback decoder when it was used.
 

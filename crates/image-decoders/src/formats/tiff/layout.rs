@@ -291,6 +291,7 @@ impl PageLayout {
                 7 => page.bytes(tag::JPEG_TABLES).unwrap_or_default().to_vec(),
                 _ => Vec::new(),
             },
+            palette: Vec::new(),
             // JPEG streams are always written most significant bit first.
             reverse_bits: self.fill_order == 2 && !fax && codec != 7,
             fax: fax.then(|| {
@@ -370,6 +371,16 @@ fn repair_counts(
 /// that unit's compressed bytes can return rows the caller drops in at one
 /// offset. `data` may be the start of a file that ends after its directories.
 pub(crate) fn float_strip_plan_for_page(data: &[u8], page_index: u32) -> Option<FloatStripPlan> {
+    plan_for_page(data, page_index, false)
+}
+
+/// As [`float_strip_plan_for_page`], and for palette pages too: their blocks
+/// hold indices, which the caller turns into colours with `palette`.
+pub(crate) fn region_plan_for_page(data: &[u8], page_index: u32) -> Option<FloatStripPlan> {
+    plan_for_page(data, page_index, true)
+}
+
+fn plan_for_page(data: &[u8], page_index: u32, with_palette: bool) -> Option<FloatStripPlan> {
     let file = tag::TiffFile::open(data).ok()?;
     let page = file.page(page_index).ok()?;
     let layout = PageLayout::read(&page).ok()?;
@@ -385,15 +396,26 @@ pub(crate) fn float_strip_plan_for_page(data: &[u8], page_index: u32) -> Option<
     ) || !matches!(bits, 8 | 16 | 32 | 64)
         || layout.fill_order == 2
         || (codec == 32773 && layout.predictor != 1)
-        || page.entry(tag::COLOR_MAP).is_some()
     {
         return None;
     }
+    let palette = page.uints(tag::COLOR_MAP);
+    if palette.is_some() && !(with_palette && layout.photometric == 3) {
+        return None;
+    }
     let supported = match layout.photometric {
-        1 | 2 if codec == 7 => {
-            chunky_bytes && channels == if layout.photometric == 1 { 1 } else { 3 }
+        0..=2 if codec == 7 => {
+            chunky_bytes && channels == if layout.photometric == 2 { 3 } else { 1 }
         }
-        1 | 2 => true,
+        0..=2 => true,
+        3 => {
+            matches!(codec, 1 | 5 | 8 | 32773 | 34925 | 50000)
+                && (channels, layout.sample_format) == (1, 1)
+                && matches!(bits, 8 | 16)
+                && palette
+                    .as_ref()
+                    .is_some_and(|map| !map.is_empty() && map.len().is_multiple_of(3))
+        }
         // Each worker applies the same CMYK conversion to its own rows.
         5 => codec != 7 && channels == 4 && chunky_bytes,
         // A JPEG codec converts to RGB itself.
@@ -408,7 +430,8 @@ pub(crate) fn float_strip_plan_for_page(data: &[u8], page_index: u32) -> Option<
     {
         return None;
     }
-    let found = layout.plan(&page).ok()?;
+    let mut found = layout.plan(&page).ok()?;
+    found.plan.palette = palette.unwrap_or_default();
     if found.guessed_counts {
         return None;
     }

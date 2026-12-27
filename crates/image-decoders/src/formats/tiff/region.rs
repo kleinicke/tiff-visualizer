@@ -85,7 +85,7 @@ impl PagePlan {
         if let Some(plan) = super::bilevel::bilevel_plan(data, page_index) {
             return Ok(Self::Fax(plan));
         }
-        super::float_strip_plan_for_page(data, page_index)
+        super::region_plan_for_page(data, page_index)
             .map(Self::Raster)
             .ok_or_else(|| {
                 DecodeError::new("Region decode: this file's layout is decoded as a whole image")
@@ -141,6 +141,16 @@ pub fn region_decode_supported(plan: &FloatStripPlan) -> bool {
     plan.planar_configuration == 1
         && plan.orientation == 1
         && plan.bits_per_sample as usize == plan.sample_bytes() * 8
+}
+
+/// The 8-bit colours of palette indices as the blocks hold them, with their
+/// channel count, as the whole-image decode gives them.
+pub(crate) fn palette_colors(mut indices: Vec<u8>, plan: &FloatStripPlan) -> (Vec<u8>, u32) {
+    let size = plan.sample_bytes();
+    if size > 1 && !plan.decodes_little_endian() {
+        crate::swap_sample_bytes(&mut indices, size);
+    }
+    super::color::palette_to_rgb(&indices, size, 1, &plan.palette)
 }
 
 /// Decode `region` of the page described by `plan`.
@@ -300,6 +310,19 @@ pub fn decode_region(
     } else {
         (raster, plan.channels)
     };
+
+    if !plan.palette.is_empty() {
+        let (colors, channels) = palette_colors(raster, plan);
+        return Ok(TiffRegionResult {
+            region,
+            channels,
+            bits_per_sample: 8,
+            sample_format: 1,
+            data_f32: colors.into_iter().map(f32::from).collect(),
+            exact: Vec::new(),
+            blocks_decoded,
+        });
+    }
 
     // Conversion reads sample layout and byte order only. The slice
     // determines the sample count, so even a one-pixel crop can borrow

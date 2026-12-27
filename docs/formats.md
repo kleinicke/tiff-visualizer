@@ -144,7 +144,8 @@ Large single-page grayscale TIFFs can open without stored overviews. The
 viewer generates a preview for signed and unsigned integer and floating-point
 images of 8 to 64 bits when either side exceeds 32,767 pixels or the image exceeds
 268,435,456 pixels. Float32 images also use this path above 130 megapixels.
-This requires upright, black-is-zero data with independently decodable strips
+WhiteIsZero images and 8- or 16-bit palette images such as land-cover maps are
+included. This requires upright data with independently decodable strips
 or tiles of at most 8 million pixels. Contiguous uncompressed strips can be
 split into smaller bands, even when the file contains only one strip.
 
