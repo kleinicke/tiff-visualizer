@@ -28,6 +28,14 @@ const VIEW: &str = "View";
 /// The dimensions shown as x and y in each view, the stored slices first, and
 /// the one stepped through.
 const VIEWS: [(usize, usize, usize); 3] = [(0, 1, 2), (0, 2, 1), (1, 2, 0)];
+/// Selector name of how a slice lies on screen, and its choices.
+const ORIENTATION: &str = "Orientation";
+const ORIENTATIONS: [&str; 3] = ["As stored", "Radiological", "Neurological"];
+/// How a stored slice becomes the picture: rows and columns are exchanged
+/// first, then the picture is mirrored.
+const TRANSPOSE: usize = 1;
+const MIRROR_X: usize = 2;
+const MIRROR_Y: usize = 4;
 /// A volume up to this size is read in one piece to cut it across its slices.
 const READ_WHOLE_VOLUME: usize = 16 << 20;
 
@@ -539,6 +547,31 @@ impl RawVolume {
         }))
     }
 
+    /// The turn that shows `axes` as brain viewers do: front or top of the head
+    /// up, and the patient's left on the right side of the picture
+    /// (radiological, sagittal slices facing left) or the other way around.
+    /// None when the header does not say how the patient lies.
+    fn turn(&self, axes: (usize, usize), radiological: bool) -> Option<usize> {
+        if self.axes != (0, 1) {
+            return None;
+        }
+        let directions: Vec<char> = orientation(&self.affine)?.chars().collect();
+        let (x, y) = (directions[axes.0], directions[axes.1]);
+        let is = |direction: char, ends: &str| ends.contains(direction);
+        // The head's height runs down the picture, else its length does.
+        let transposed = is(x, "SI") || (is(x, "AP") && !is(y, "SI"));
+        let (across, down) = if transposed { (y, x) } else { (x, y) };
+        let right = if radiological { "LP" } else { "RA" };
+        let mut turn = usize::from(transposed) * TRANSPOSE;
+        if !is(across, right) {
+            turn |= MIRROR_X;
+        }
+        if !is(down, "IP") {
+            turn |= MIRROR_Y;
+        }
+        Some(turn)
+    }
+
     /// The plane of `view` out of the volume whose first voxel is at `start`,
     /// `position` steps along the direction it steps in.
     fn cut<'a>(
@@ -636,6 +669,19 @@ impl RawVolume {
         } else {
             self.axes
         };
+        let can_turn = self.turn(axes, true).is_some();
+        let orientation = if can_turn {
+            coordinate(ORIENTATION, ORIENTATIONS.len())
+        } else {
+            0
+        };
+        // `"turn"` lays a mask as the scan under it lies, whatever its own
+        // header says.
+        let turn = match options.get("turn").and_then(J::as_num) {
+            Some(turn) => turn as usize & (TRANSPOSE | MIRROR_X | MIRROR_Y),
+            None if orientation > 0 => self.turn(axes, orientation == 1).unwrap_or(0),
+            None => 0,
+        };
         let (width, height) = (dims[axes.0], dims[axes.1]);
         let count = width
             .checked_mul(height)
@@ -677,6 +723,16 @@ impl RawVolume {
         } else {
             let context = format!("{} plane", self.format);
             Cow::Borrowed(file.slice_at(start, length, length, &context)?)
+        };
+        let stored = if turn > 0 {
+            Cow::Owned(turned(&stored, (width, height), size, turn))
+        } else {
+            stored
+        };
+        let (axes, width, height) = if turn & TRANSPOSE > 0 {
+            ((axes.1, axes.0), height, width)
+        } else {
+            (axes, width, height)
         };
         let plane = &stored[..];
         // One component of a vector volume, or every channel of a colour one.
@@ -763,6 +819,18 @@ impl RawVolume {
             ]));
             coordinates.push((COMPONENT, COMPLEX_COMPONENTS.len(), part));
         }
+        // Last, so that the other axes keep their keys.
+        if can_turn {
+            let labels = ORIENTATIONS.map(|name| J::Str(name.into())).to_vec();
+            selectors.push(J::Obj(vec![
+                field("name", J::Str(ORIENTATION.into())),
+                field("label", J::Str("Turn".into())),
+                field("size", J::Num(ORIENTATIONS.len() as f64)),
+                field("value", J::Num(orientation as f64)),
+                field("labels", J::Arr(labels)),
+            ]));
+            coordinates.push((ORIENTATION, ORIENTATIONS.len(), orientation));
+        }
         let mut metadata = vec![
             field("dtype", J::Str(self.shown_dtype.clone())),
             field(
@@ -789,11 +857,16 @@ impl RawVolume {
             ),
             field("spatialUnit", J::Str(self.spatial_unit.into())),
         ];
-        if view > 0 {
+        if turn > 0 {
+            metadata.push(field("turn", J::Num(turn as f64)));
+        }
+        if view > 0 || turn & TRANSPOSE > 0 {
             metadata.push(field(
                 "displayAxes",
                 J::Arr(vec![J::Num(axes.0 as f64), J::Num(axes.1 as f64)]),
             ));
+        }
+        if view > 0 {
             // Slices are often much further apart than their pixels.
             if let (Some(x), Some(y)) = (self.spacing.get(axes.0), self.spacing.get(axes.1)) {
                 let aspect = (y / x).abs();
@@ -890,6 +963,39 @@ impl RawVolume {
         }
         Ok(result.finalize_stats())
     }
+}
+
+/// A `width` x `height` plane of `voxel`-byte voxels, turned by [`TRANSPOSE`],
+/// [`MIRROR_X`] and [`MIRROR_Y`].
+fn turned(plane: &[u8], (width, height): (usize, usize), voxel: usize, turn: usize) -> Vec<u8> {
+    let transposed = turn & TRANSPOSE > 0;
+    let (columns, rows) = if transposed {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let mut out = Vec::with_capacity(plane.len());
+    for row in 0..rows {
+        let y = if turn & MIRROR_Y > 0 {
+            rows - 1 - row
+        } else {
+            row
+        };
+        for column in 0..columns {
+            let x = if turn & MIRROR_X > 0 {
+                columns - 1 - column
+            } else {
+                column
+            };
+            let index = if transposed {
+                x * width + y
+            } else {
+                y * width + x
+            };
+            out.extend_from_slice(&plane[index * voxel..][..voxel]);
+        }
+    }
+    out
 }
 
 /// `count` white-space separated numbers as little-endian samples of `dtype`.
@@ -1206,6 +1312,78 @@ mod tests {
         let stored = whole.decode("{}").unwrap();
         assert_eq!((stored.width, stored.height), (5, 4));
         assert!(!stored.metadata_json.contains("pixelAspect"));
+    }
+
+    #[test]
+    fn slices_turn_as_brain_viewers_show_them() {
+        // Every voxel holds where it is in the head: 1 left, 2 front, 4 top.
+        let head = |space: &str, directions: &str, code: &str| {
+            let mut samples = Vec::new();
+            for i in 0..8usize {
+                let at = [i & 1, i >> 1 & 1, i >> 2 & 1];
+                let value: i16 = code
+                    .chars()
+                    .zip(at)
+                    .map(|(direction, end)| match (direction, end) {
+                        ('L', 1) | ('R', 0) => 1,
+                        ('A', 1) | ('P', 0) => 2,
+                        ('S', 1) | ('I', 0) => 4,
+                        _ => 0,
+                    })
+                    .sum();
+                samples.extend(value.to_le_bytes());
+            }
+            let header = NRRD.replace("3 2 2", "2 2 2");
+            file(
+                &format!("{header}space: {space}\nspace directions: {directions}\n\n"),
+                &samples,
+            )
+        };
+        for (space, directions, code) in [
+            ("RAS", "(1,0,0) (0,1,0) (0,0,1)", "RAS"),
+            ("LPS", "(1,0,0) (0,1,0) (0,0,1)", "LPS"),
+            // Stored in sagittal and in coronal slices.
+            ("RAS", "(0,1,0) (0,0,-1) (1,0,0)", "AIR"),
+            ("RAS", "(0,0,1) (-1,0,0) (0,1,0)", "SLA"),
+        ] {
+            let mut volume = VolumeDataset::new(head(space, directions, code)).unwrap();
+            for view in 0..3 {
+                let mut show = |orientation: usize| {
+                    let options = format!(
+                        r#"{{"indices":{{"View":{view},"Orientation":{orientation},"X":0,"Y":0,"Z":0}}}}"#
+                    );
+                    volume.decode(&options).unwrap()
+                };
+                let shown = show(1);
+                let corner: Vec<i16> = shown.data_f32.iter().map(|&v| v as i16).collect();
+                let json = &shown.metadata_json;
+                let view_name = ["Axial", "Coronal", "Sagittal"].into_iter().find(|name| {
+                    let labels = json.split(r#""labels":["#).nth(1).unwrap();
+                    labels.split(',').nth(view).unwrap().contains(name)
+                });
+                // Top left, top right, bottom left and bottom right.
+                let (right, down) = match view_name.unwrap() {
+                    "Axial" => (1, -2),
+                    "Coronal" => (1, -4),
+                    _ => (-2, -4),
+                };
+                assert_eq!(corner[1] - corner[0], right, "{code} {view_name:?}");
+                assert_eq!(corner[2] - corner[0], down, "{code} {view_name:?}");
+                assert_eq!(corner[3] - corner[0], right + down);
+                let mirrored = show(2).data_f32;
+                let expected = [corner[1], corner[0], corner[3], corner[2]].map(f32::from);
+                assert_eq!(mirrored, expected, "{code} {view_name:?}");
+            }
+        }
+        // Without a transform there is nothing to turn by, except as told.
+        let plain = file(&format!("{NRRD}\n"), &samples());
+        let mut plain = VolumeDataset::new(plain).unwrap();
+        let stored = plain.decode(r#"{"indices":{"Orientation":1}}"#).unwrap();
+        assert!(!stored.metadata_json.contains("Orientation"));
+        assert_eq!(stored.data_f32, [0., 1., 2., 3., 4., 5.]);
+        let turned = plain.decode(r#"{"turn":3}"#).unwrap();
+        assert_eq!((turned.width, turned.height), (2, 3));
+        assert_eq!(turned.data_f32, [3., 0., 4., 1., 5., 2.]);
     }
 
     #[test]
