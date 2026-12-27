@@ -11,6 +11,7 @@ pub(crate) mod dicom_dictionary;
 pub(crate) mod dicom_items;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_tags;
+pub(crate) mod exif;
 #[cfg(feature = "exr")]
 pub(crate) mod exr;
 #[cfg(feature = "exr")]
@@ -76,6 +77,8 @@ pub(crate) mod jxl;
 pub(crate) mod lif;
 #[cfg(any(feature = "png", feature = "dicom", feature = "tiff"))]
 pub(crate) mod ljpeg;
+#[cfg(feature = "codec-jpegls")]
+pub(crate) mod ljpeg_fast;
 #[cfg(any(
     feature = "tiff",
     feature = "exr",

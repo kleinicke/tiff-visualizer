@@ -419,7 +419,7 @@ pub(crate) fn float_strip_plan_for_page(data: &[u8], page_index: u32) -> Option<
             .ok()
             .zip(usize::try_from(*first.1).ok())
             .and_then(|(start, count)| data.get(start..start.checked_add(count)?));
-        if block.is_some_and(|block| crate::formats::ljpeg::lossless_frame(block).is_some()) {
+        if block.is_some_and(crate::formats::ljpeg::is_lossless) {
             return None;
         }
     }

@@ -54,7 +54,7 @@ const READ_WHOLE_KINDS: ReadonlySet<DecoderKind> = new Set<DecoderKind>([
 
 function nativeFormatForPath(path: string): ImageFormatType | undefined {
 	if (/\.a?png$/i.test(path)) { return 'png'; }
-	if (/\.jpe?g$/i.test(path)) { return 'jpg'; }
+	if (/\.(?:jpe?g|jpe|jfif|jif|jps|mpo|thm|jls)$/i.test(path)) { return 'jpg'; }
 	if (/\.webp$/i.test(path)) { return 'webp'; }
 	if (/\.avif$/i.test(path)) { return 'avif'; }
 	if (/\.(?:bmp|dib)$/i.test(path)) { return 'bmp'; }

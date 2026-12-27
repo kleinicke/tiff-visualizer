@@ -310,11 +310,9 @@ fn decode_jpeg_block(block: &[u8], layout: &BlockLayout) -> Result<Vec<u8>, Deco
     let tables = layout.jpeg_tables;
     let complete = (!tables.is_empty()).then(|| super::codecs::build_jpeg(Some(tables), block));
     let jpeg = complete.as_deref().unwrap_or(block);
-    if let Some(precision) = crate::formats::ljpeg::sequential_precision(jpeg).filter(|&p| p != 8) {
-        return decode_deep_jpeg(jpeg, precision, false, layout);
-    }
-    if let Some(frame) = crate::formats::ljpeg::lossless_frame(jpeg) {
-        return decode_deep_jpeg(jpeg, frame.precision, true, layout);
+    let lossless = crate::formats::ljpeg::is_lossless(jpeg);
+    if lossless || crate::formats::ljpeg::sequential_precision(jpeg).is_some_and(|p| p != 8) {
+        return decode_deep_jpeg(jpeg, lossless, layout);
     }
     if layout.bits_per_sample != 8 {
         return Err(DecodeError::new(format!(
@@ -358,29 +356,30 @@ fn decode_jpeg_block(block: &[u8], layout: &BlockLayout) -> Result<Vec<u8>, Deco
 #[cfg(feature = "codec-jpegls")]
 fn decode_deep_jpeg(
     jpeg: &[u8],
-    precision: u8,
     lossless: bool,
     layout: &BlockLayout,
 ) -> Result<Vec<u8>, DecodeError> {
-    let (samples, width, rows, channels) = if lossless {
-        let frame = crate::formats::ljpeg::lossless_frame(jpeg)
-            .ok_or_else(|| DecodeError::new(format!("{CTX}: lossless JPEG without a frame")))?;
-        jpegli::decode_interleaved(jpeg, u32::from(frame.width), u32::from(frame.height))
-            .map(|(samples, width, rows, channels)| (samples, width, rows, usize::from(channels)))
-            .map_err(|e| DecodeError::new(format!("{CTX}: lossless JPEG: {e:?}")))?
+    let (samples, precision, width, rows, channels) = if lossless {
+        let image = crate::formats::ljpeg::decode_lossless(jpeg, false)
+            .map_err(|e| DecodeError::new(format!("{CTX}: {e}")))?;
+        let channels = image.components as usize;
+        let (width, rows) = (image.width, image.height);
+        (image.samples, image.precision, width, rows, channels)
     } else {
         let mut image = crate::formats::jpeg_extended::decode(jpeg)?;
         if layout.photometric == 6 && image.components == 3 {
             crate::formats::jpeg_extended::ycc_to_rgb(&mut image.samples, image.precision);
         }
         let channels = usize::from(image.components);
-        (image.samples, image.width, image.height, channels)
+        let precision = u32::from(image.precision);
+        let (width, rows) = (image.width, image.height);
+        (image.samples, precision, width, rows, channels)
     };
     let (width, rows) = (width as usize, rows as usize);
     if width != layout.width || rows < layout.rows || channels != layout.channels {
         return Err(mismatch("JPEG", (width, rows, channels), layout));
     }
-    if u32::from(precision) > layout.bits_per_sample || layout.bits_per_sample > 16 {
+    if precision > layout.bits_per_sample || layout.bits_per_sample > 16 {
         return Err(DecodeError::new(format!(
             "{CTX}: {precision}-bit JPEG data in a page that declares {} bits",
             layout.bits_per_sample
@@ -399,12 +398,7 @@ fn decode_deep_jpeg(
 }
 
 #[cfg(not(feature = "codec-jpegls"))]
-fn decode_deep_jpeg(
-    _: &[u8],
-    _: u8,
-    lossless: bool,
-    _: &BlockLayout,
-) -> Result<Vec<u8>, DecodeError> {
+fn decode_deep_jpeg(_: &[u8], lossless: bool, _: &BlockLayout) -> Result<Vec<u8>, DecodeError> {
     let name = if lossless {
         "lossless JPEG"
     } else {

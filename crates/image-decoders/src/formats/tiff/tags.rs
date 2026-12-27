@@ -2,7 +2,7 @@
 
 use super::directory::{self as tag, Directory, Entry, TiffFile};
 use super::pages::{page_directory, TiffPageKind, SUBFILE_REDUCED_RESOLUTION};
-use crate::formats::metadata::{json_escape, push_generic_attr_row};
+use crate::formats::metadata::json_escape;
 
 const EXIF_DIRECTORY: u16 = 0x8769;
 const GPS_DIRECTORY: u16 = 0x8825;
@@ -248,16 +248,4 @@ pub(crate) fn extract_geo_json(data: &[u8], page_index: u32) -> String {
     page_and_full_image(data, page_index)
         .and_then(|(page, full_image)| read_geo_reference(&full_image.unwrap_or(page)))
         .map_or_else(String::new, |geo| geo.to_json())
-}
-
-/// Entry point for `extract_exif_tags`: parse a bare Exif-structured blob
-/// (JPEG APP1 payload sans "Exif\0\0", or a PNG eXIf chunk) into JSON tags.
-pub(crate) fn extract_bare_ifd_tags_json(data: &[u8]) -> String {
-    let mut out = Vec::new();
-    if let Ok(page) = TiffFile::open(data).and_then(|file| file.page(0)) {
-        for_each_tag(&page, &page.entries, "Exif", 0, &mut |id, group, value| {
-            push_generic_attr_row(&mut out, group, &tag_name(id), value);
-        });
-    }
-    format!("[{}]", out.join(","))
 }

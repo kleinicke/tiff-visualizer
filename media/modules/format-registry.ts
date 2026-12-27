@@ -66,7 +66,7 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'exr', label: 'OpenEXR', extensions: ['exr'] },
 	{ kind: 'pfm', label: 'PFM', extensions: ['pfm', 'phm', 'pf4'] },
 	{ kind: 'netpbm', label: 'NetPBM', extensions: ['ppm', 'pgm', 'pbm', 'pnm', 'pam'] },
-	{ kind: 'png', label: 'PNG/JPEG', extensions: ['png', 'apng', 'jpg', 'jpeg'] },
+	{ kind: 'png', label: 'PNG/JPEG', extensions: ['png', 'apng', 'jpg', 'jpeg', 'jpe', 'jfif', 'jif', 'jps', 'mpo', 'thm', 'jls'] },
 	{ kind: 'npy', label: 'NumPy / NIfTI', extensions: ['npy', 'npz', 'nii'] },
 	{ kind: 'hdr', label: 'Radiance HDR', extensions: ['hdr'] },
 	{ kind: 'sgi', label: 'SGI RGB', extensions: ['rgb', 'rgba', 'sgi', 'bw'] },
