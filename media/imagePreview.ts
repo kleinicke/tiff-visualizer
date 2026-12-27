@@ -1,5 +1,6 @@
 import { robustRange } from './modules/robust-range.js';
 import { encodeDepthPlane } from './modules/depth-plane.js';
+import { installShortcutListKey, menuShortcut, showShortcutList } from './modules/keyboard-shortcuts.js';
 import { extraMetadataFields } from './modules/incomplete-image.js';
 import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
@@ -418,6 +419,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	pngProcessor.codecWorker = decodeWorkerClient;
 	layeredPreviewProcessor.decodeWorker = layeredDecodeWorkerClient;
 	const histogramOverlay = new HistogramOverlay(settingsManager, vscode);
+	installShortcutListKey();
 	const metadataPanel = new MetadataPanel(settingsManager, vscode);
 	const debayerPanel = new DebayerPanel(settings => { void handleDebayerSettingsChanged(settings); });
 	// Do not initialize the multi-megabyte WASM module merely because the
@@ -5664,12 +5666,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			e.preventDefault();
 
 			const fileItems: MenuItem[] = [], displayItems: MenuItem[] = [], inspectItems: MenuItem[] = [], measureItems: MenuItem[] = [];
-			const createMenuItem = (label: string, action: () => void): MenuItem => ({ label, action: () => { setTimeout(action, 0); } });
+			const createMenuItem = (label: string, action: () => void, command?: string): MenuItem => ({ label, shortcut: command ? menuShortcut(command) : undefined, action: () => { setTimeout(action, 0); } });
 
 			// Add Copy option (triggers command via extension for logging)
 			fileItems.push(createMenuItem('Copy Image and Position', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.copyImage' });
-			}));
+			}, 'tiffVisualizer.copyImage'));
 
 			if (settingsManager.settings.showColorBar && currentColorBar()) {
 				fileItems.push(createMenuItem('Copy Image with Color Bar', () => { void copyImageWithColorBar(); }));
@@ -5678,7 +5680,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Add Paste Position option (uses extension command for cross-webview support)
 			fileItems.push(createMenuItem('Paste Position', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.pastePosition' });
-			}));
+			}, 'tiffVisualizer.pastePosition'));
 
 			// The unified exporter evaluates compatibility before choosing a format.
 			fileItems.push(createMenuItem('Export…', () => {
@@ -5695,13 +5697,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Show or hide the histogram (triggers command via extension for logging)
 			inspectItems.push(createMenuItem(histogramOverlay.getVisibility() ? 'Hide Histogram' : 'Show Histogram', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleHistogram' });
-			}));
+			}, 'tiffVisualizer.toggleHistogram'));
 
 			// Size, type and the current display settings as text, for notes and
 			// bug reports; outside VS Code there is no command palette to find it in.
 			inspectItems.push(createMenuItem('Copy Image Information', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.copyImageInfo' });
-			}));
+			}, 'tiffVisualizer.copyImageInfo'));
 
 			if (hasCompositableChannels()) {
 				// Opens the panel at the Channels section, or unfolds it when the panel is already open.
@@ -5744,6 +5746,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			measureItems.push(createMenuItem(
 				measurePanel.isVisible() ? 'Close Measure Panel' : 'Measure…',
 				() => { vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleMeasure' }); },
+				'tiffVisualizer.toggleMeasure',
 			));
 
 			// The command palette exists only in VS Code; on the website and in
@@ -5854,7 +5857,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 			inspectItems.push(createMenuItem(metadataPanel.getVisibility() ? 'Hide Metadata Panel' : 'Show Metadata Panel', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleMetadata' });
-			}));
+			}, 'tiffVisualizer.toggleMetadata'));
 
 			// Open as Point Cloud — only when ply-visualizer is installed and format is supported
 			if (settingsManager.settings.plyVisualizerInstalled && currentFormatInfo && POINT_CLOUD_FORMATS.includes(currentFormatInfo.formatType ?? '')) {
@@ -5866,6 +5869,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				{ heading: true, label: 'Display' }, ...displayItems,
 				{ heading: true, label: 'Inspect' }, ...inspectItems, ...measureItems,
 				{ heading: true, label: 'File' }, ...fileItems,
+				{ separator: true }, { ...createMenuItem('Keyboard Shortcuts', showShortcutList), shortcut: '?' },
 			];
 
 			openContextMenu(items, e.clientX, e.clientY);
