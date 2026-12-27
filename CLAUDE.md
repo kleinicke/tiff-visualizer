@@ -86,6 +86,7 @@ install dependencies at the repository root.
 npm run compile:quick       # TS/Svelte bundles; uses existing WASM artifacts
 npm run typecheck           # extension, engine, browser and Svelte
 npm run lint
+npm run test:malformed-inputs # damaged versions of every small fixture; build:wasm:checked adds overflow checks (see the file)
 npm run lint:rust          # Clippy, all features/targets, warnings are errors
 npm run lint:rust:wasm     # also check wasm32-specific paths
 npm run format:rust:check  # use format:rust to apply Rust formatting

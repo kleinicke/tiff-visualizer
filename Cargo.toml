@@ -14,3 +14,8 @@ opt-level = 3
 lto = true
 codegen-units = 1
 
+
+# Also in test builds with overflow checks (scripts/build-wasm-checked.sh): its
+# sample arithmetic comes from C and counts on wrapping.
+[profile.release.package.jpegxr-wasm]
+overflow-checks = false

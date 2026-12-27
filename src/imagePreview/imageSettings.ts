@@ -23,6 +23,8 @@ export class ImageSettingsManager {
 	private _showScaleBar: boolean = true;
 	/** Whether the intensity color bar is drawn, for the whole session. */
 	private _showColorBar: boolean = false;
+	/** Letters for the patient's sides on medical slices; also session-only. */
+	private _showPatientSides: boolean = true;
 
 	public get imageStats(): Readonly<ImageStats> | undefined {
 		return this._imageStats;
@@ -84,6 +86,16 @@ export class ImageSettingsManager {
 
 	public getShowColorBar(): boolean {
 		return this._showColorBar;
+	}
+
+	public toggleOrientationLetters(): boolean {
+		this._showPatientSides = !this._showPatientSides;
+		this._fireSettingsChanged();
+		return this._showPatientSides;
+	}
+
+	public getShowPatientSides(): boolean {
+		return this._showPatientSides;
 	}
 
 	public updateImageStats(min: number, max: number): void {

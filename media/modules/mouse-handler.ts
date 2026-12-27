@@ -43,12 +43,15 @@ export class MouseHandler {
 	 * images, which carry none.
 	 */
 	geoReference: GeoReference | null;
+	/** The position as programs for the file's format count it, for the readout. */
+	formatPosition: (x: number, y: number) => string = () => '';
 	/**
 	 * Set when a stored-value read comes back empty — the file's layout cannot
 	 * be read a rectangle at a time — which is the only case where the readout
 	 * is permanently approximate and has to say so.
 	 */
 	private _storedValueUnavailable = false;
+	private turned: { turn: number, width: number, height: number } | null = null;
 	/** See setStoredValueResolver. */
 	storedValueResolver: ((x: number, y: number) => Promise<string | null>) | null = null;
 	/** Best value already resident in a rendered tile, with no async hop. */
@@ -97,6 +100,11 @@ export class MouseHandler {
 	 */
 	setImageElement(element: HTMLElement) {
 		this.imageElement = element;
+	}
+
+	/** A slice turned for display (`turn` in the volume metadata) still reads out its stored positions. */
+	setTurn(turn: number, width: number, height: number): void {
+		this.turned = turn ? { turn, width, height } : null;
 	}
 
 	setPhysicalPixelSize(spacing: { x?: number; y?: number; xUnit?: string; yUnit?: string } | null): void {
@@ -379,15 +387,23 @@ export class MouseHandler {
 		// Resolution belongs in the image overlay, never in the pixel readout.
 		x = Math.round(x);
 		y = Math.round(y);
-		const mapPosition = formatMapPosition(this.geoReference, x, y);
+		const { turned } = this;
+		if (turned) {
+			// 1 exchanged rows and columns, then 2 and 4 mirrored the picture.
+			if (turned.turn & 2) { x = turned.width - 1 - x; }
+			if (turned.turn & 4) { y = turned.height - 1 - y; }
+			if (turned.turn & 1) { [x, y] = [y, x]; }
+		}
+		const mapPosition = formatMapPosition(this.geoReference, x, y) || this.formatPosition(x, y);
 		if (mapPosition) {
 			return `${x}x${y} (${mapPosition}) ${value}`;
 		}
 
 		const spacing = this.physicalPixelSize;
 		if (spacing && Number.isFinite(spacing.x) && Number.isFinite(spacing.y)) {
-			const physicalX = x * Number(spacing.x);
-			const physicalY = y * Number(spacing.y);
+			const exchanged = !!turned && (turned.turn & 1) === 1;
+			const physicalX = x * Number(exchanged ? spacing.y : spacing.x);
+			const physicalY = y * Number(exchanged ? spacing.x : spacing.y);
 			const xUnit = spacing.xUnit || '';
 			const yUnit = spacing.yUnit || xUnit;
 			const physical = xUnit === yUnit

@@ -87,6 +87,11 @@ function sniffZip(bytes: Uint8Array): DetectedImageFormat | null {
 }
 
 export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null {
+	// DICOM's 128-byte preamble is application-defined, and PS3.10 7.1 names a
+	// TIFF header there as a use: such "dual personality" files start with
+	// `II*\0`/`MM\0*`. The `DICM` marker after the preamble is the stronger
+	// signature, so it is checked before any magic at offset 0.
+	if (ascii(bytes, 128, 4) === 'DICM') { return detected('dicom', 'dcm', 'DICOM'); }
 	if (has(bytes, 0, [0x49, 0x49, 0x2a, 0x00]) || has(bytes, 0, [0x4d, 0x4d, 0x00, 0x2a])
 		|| has(bytes, 0, [0x49, 0x49, 0x2b, 0x00]) || has(bytes, 0, [0x4d, 0x4d, 0x00, 0x2b])) {
 		return detected('tiff', 'tif', 'TIFF');
@@ -133,7 +138,7 @@ export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null 
 	if (ascii(bytes, 0, 9) === 'SIMPLE  =' || ascii(bytes, 0, 9) === 'XTENSION=') {
 		return detected('fits', 'fits', 'FITS');
 	}
-	if (ascii(bytes, 128, 4) === 'DICM' || isDicomWithoutPreamble(bytes)) { return detected('dicom', 'dcm', 'DICOM'); }
+	if (isDicomWithoutPreamble(bytes)) { return detected('dicom', 'dcm', 'DICOM'); }
 	if (ascii(bytes, 0, 3) === 'CDF' && [1, 2, 5].includes(bytes[3])) {
 		return detected('netcdf', 'nc', 'NetCDF');
 	}
@@ -229,7 +234,7 @@ const FORMAT_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
 	nii: ['nii'], nrrd: ['nrrd'], mha: ['mha'], mrc: ['mrc', 'mrcs', 'ccp4'], safetensors: ['safetensors'], pt: ['pt', 'pth'], mat: ['mat'], nc4: ['nc', 'nc4', 'cdf'],
 	jp2: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc', 'jph', 'jhc'], fits: ['fits', 'fit', 'fts', 'fz', 'ftz', 'fits.gz', 'fit.gz', 'fts.gz'],
 	dicom: ['dcm', 'dicom'], netcdf: ['nc', 'nc4', 'cdf'], czi: ['czi'], nd2: ['nd2'],
-	rgb: ['rgb', 'rgba', 'sgi', 'bw'], lif: ['lif', 'lof'], ora: ['ora'], kra: ['kra', 'krz'], psd: ['psd', 'pdd', 'psdt'], psb: ['psb'], xcf: ['xcf'],
+	rgb: ['rgb', 'rgba', 'sgi', 'bw'], lif: ['lif', 'lof', 'xlef', 'xlcf', 'xlif'], ora: ['ora'], kra: ['kra', 'krz'], psd: ['psd', 'pdd', 'psdt'], psb: ['psb'], xcf: ['xcf'],
 };
 
 export function filenameForDetectedFormat(name: string, format: DetectedImageFormat): string {

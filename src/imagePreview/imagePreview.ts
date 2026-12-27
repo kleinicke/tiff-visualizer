@@ -23,10 +23,12 @@ import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfFrame
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
 import { isNpyStack, NPZ_END_BYTES, NPZ_RANGE_MIN_BYTES, npzOpensInRanges } from '../../media/modules/npy-header';
 import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, DICOM_RANGE_MIN_BYTES, readsInRanges, TIFF_RANGE_MIN_BYTES, tiffReadsInRanges } from '../../media/modules/ranged-datasets';
+import { autoRanges, type AutoRange } from '../../media/modules/auto-ranges';
 import { isRawVolume, opensUnwrapped, processorModulesFor, resolveFormat, unwrappedPath, volumeFormatOf, type DecoderKind } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
 import { canPushSource, readLocalEnd, readLocalPrefix, withLocalFile, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
 import { decodeWithSystem, hasSystemImageDecoder } from './system-image-decoder';
+import { fetchRemoteRange } from './remoteRange';
 
 // Extended settings for webview (includes preview-local display settings).
 interface WebviewImageSettings extends ImageSettings {
@@ -41,8 +43,6 @@ interface WebviewImageSettings extends ImageSettings {
 	channelDefaults: ChannelDefaults;
 	cellsAutoOpenPanel: 'auto' | 'always' | 'never';
 	cellIdCols: string[];
-	/** Experimental rectangle reads; see the setting's description. */
-	experimentalRegionDecode: boolean;
 }
 
 /** Decoded by the general decode worker, which is worth starting with the page. */
@@ -116,6 +116,7 @@ export class ImagePreview extends MediaPreview {
 
 	// Image collection management
 	private _imageCollection: vscode.Uri[] = [];
+	private readonly _remoteRanges = new Map<string, AbortController>();
 	private _currentImageIndex: number = 0;
 	// True while the Layers compositing panel is active for this view. A view is
 	// either a layer view or a collection, never both.
@@ -229,6 +230,14 @@ export class ImagePreview extends MediaPreview {
 					error => this.postViewerMessage({ type: 'systemDecodeResult', id, error: error instanceof Error ? error.message : String(error) }));
 				return;
 			}
+			if (message?.type === 'remoteRangeRequest') {
+				void this.onRemoteRangeRequest(message);
+				return;
+			}
+			if (message?.type === 'remoteRangeCancel') {
+				this._remoteRanges.get(String(message.id))?.abort();
+				return;
+			}
 			if (message?.type === 'sourceRequest') {
 				void this.onSourceRequest(message);
 				return;
@@ -277,7 +286,11 @@ export class ImagePreview extends MediaPreview {
 
 		// Single unified settings update handler
 		const updateSettings = (reason: string) => {
-			// Get current settings from both managers
+			// Get current settings from both managers. A visible preview of another
+			// format than the active one keeps its own format's display settings.
+			const display = this._currentFormat
+				? this._manager.appStateManager.getSettingsForFormat(this._currentFormat)
+				: this._manager.appStateManager.imageSettings;
 			// Update status bar entries
 			this._gammaStatusBarEntry.updateGamma(this._manager.appStateManager.imageSettings.gamma.in, this._manager.appStateManager.imageSettings.gamma.out);
 			this._brightnessStatusBarEntry.updateBrightness(this._manager.appStateManager.imageSettings.brightness.offset);
@@ -286,26 +299,27 @@ export class ImagePreview extends MediaPreview {
 
 			// Create full settings object
 			const webviewSettings = {
-				normalization: this._manager.appStateManager.imageSettings.normalization,
-				gamma: this._manager.appStateManager.imageSettings.gamma,
-				brightness: this._manager.appStateManager.imageSettings.brightness,
-				rgbAs24BitGrayscale: this._manager.appStateManager.imageSettings.rgbAs24BitGrayscale,
-				scale24BitFactor: this._manager.appStateManager.imageSettings.scale24BitFactor,
-				normalizedFloatMode: this._manager.appStateManager.imageSettings.normalizedFloatMode,
+				normalization: display.normalization,
+				gamma: display.gamma,
+				brightness: display.brightness,
+				rgbAs24BitGrayscale: display.rgbAs24BitGrayscale,
+				scale24BitFactor: display.scale24BitFactor,
+				normalizedFloatMode: display.normalizedFloatMode,
 				colorPickerShowModified: this._manager.settingsManager.getColorPickerShowModified(),
 				nanColor: this._manager.settingsManager.getNanColor(),
 				showScaleBar: this._manager.settingsManager.getShowScaleBar(),
 				showColorBar: this._manager.settingsManager.getShowColorBar(),
+				showPatientSides: this._manager.settingsManager.getShowPatientSides(),
 				scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 				navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 				gpuAcceleration: this.getGpuAccelerationEnabled(),
 				scrollToZoom: this.getScrollToZoom(),
+				netcdfNorthUp: this.getNetcdfNorthUp(),
 				fitUpscale: this.getFitUpscale(),
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 				channelDefaults: this.getChannelDefaults(),
 				cellsAutoOpenPanel: this.getCellsAutoOpenPanel(),
-				cellIdCols: getCellIdColumns(),
-				experimentalRegionDecode: this.getRegionDecodeEnabled()
+				cellIdCols: getCellIdColumns()
 			};
 
 			// Send to webview once
@@ -325,9 +339,9 @@ export class ImagePreview extends MediaPreview {
 		this._register(vscode.workspace.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration('tiffVisualizer.navigationShortcuts')
 				|| e.affectsConfiguration('tiffVisualizer.gpuAcceleration')
-				|| e.affectsConfiguration('tiffVisualizer.experimentalRegionDecode')
 				|| e.affectsConfiguration('tiffVisualizer.scrollToZoom')
 				|| e.affectsConfiguration('tiffVisualizer.fitUpscale')
+				|| e.affectsConfiguration('tiffVisualizer.netcdfNorthUp')
 				|| e.affectsConfiguration('tiffVisualizer.scaleBar.anchorToImage')
 				|| e.affectsConfiguration('tiffVisualizer.channels')
 				|| e.affectsConfiguration('tiffVisualizer.cells.autoOpenPanel')
@@ -495,16 +509,17 @@ export class ImagePreview extends MediaPreview {
 			colorPickerShowModified: this._manager.settingsManager.getColorPickerShowModified(),
 			showScaleBar: this._manager.settingsManager.getShowScaleBar(),
 			showColorBar: this._manager.settingsManager.getShowColorBar(),
+			showPatientSides: this._manager.settingsManager.getShowPatientSides(),
 			scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 			navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 			gpuAcceleration: this.getGpuAccelerationEnabled(),
 			scrollToZoom: this.getScrollToZoom(),
+			netcdfNorthUp: this.getNetcdfNorthUp(),
 			fitUpscale: this.getFitUpscale(),
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 			channelDefaults: this.getChannelDefaults(),
 			cellsAutoOpenPanel: this.getCellsAutoOpenPanel(),
-			cellIdCols: getCellIdColumns(),
-			experimentalRegionDecode: this.getRegionDecodeEnabled()
+			cellIdCols: getCellIdColumns()
 		};
 
 		// Send to webview
@@ -523,6 +538,10 @@ export class ImagePreview extends MediaPreview {
 
 	private getFitUpscale(): boolean {
 		return vscode.workspace.getConfiguration('tiffVisualizer').get<boolean>('fitUpscale', true);
+	}
+
+	private getNetcdfNorthUp(): boolean {
+		return vscode.workspace.getConfiguration('tiffVisualizer').get<boolean>('netcdfNorthUp', true);
 	}
 
 	private getScrollToZoom(): boolean {
@@ -545,12 +564,6 @@ export class ImagePreview extends MediaPreview {
 		return value === 'always' || value === 'never' ? value : 'auto';
 	}
 
-	private getRegionDecodeEnabled(): boolean {
-		return vscode.workspace
-			.getConfiguration('tiffVisualizer')
-			.get<boolean>('experimentalRegionDecode', false);
-	}
-
 	public setImageSize(size: string): void {
 		this._imageSize = size;
 	}
@@ -565,6 +578,22 @@ export class ImagePreview extends MediaPreview {
 
 	public setCurrentFormat(format: import('./appStateManager').ImageFormatType): void {
 		this._currentFormat = format;
+	}
+
+	/** What the viewer reported about the shown image (its `formatInfo`). */
+	private _imageDescription: Record<string, unknown> | undefined;
+
+	public setImageDescription(info: Record<string, unknown> | undefined): void {
+		this._imageDescription = info;
+	}
+
+	/** The ranges Auto mode can use for the shown image, the default first; empty when only its minimum and maximum. */
+	public getAutoRanges(): AutoRange[] {
+		return autoRanges(this._imageDescription);
+	}
+
+	public setAutoRange(label: string): void {
+		this.postViewerMessage({ type: 'setAutoRange', label });
 	}
 
 	public getCurrentFormat(): import('./appStateManager').ImageFormatType | undefined {
@@ -652,6 +681,13 @@ export class ImagePreview extends MediaPreview {
 		const shown = this._manager.settingsManager.toggleScaleBar();
 		if (this.previewState === PreviewState.Active) {
 			this.postViewerMessage({ type: 'toggleScaleBar', shown });
+		}
+	}
+
+	public toggleOrientationLetters(): void {
+		const shown = this._manager.settingsManager.toggleOrientationLetters();
+		if (this.previewState === PreviewState.Active) {
+			this.postViewerMessage({ type: 'toggleOrientationLetters', shown });
 		}
 	}
 
@@ -1165,6 +1201,7 @@ export class ImagePreview extends MediaPreview {
 				show: this._imageCollection.length > 1
 			},
 			source, rangedNpy,
+			rawLayouts: this._manager.rawLayouts,
 		});
 
 		const dataset = this._collectionDatasets.get(newResource.toString());
@@ -1351,12 +1388,16 @@ export class ImagePreview extends MediaPreview {
 			colorPickerShowModified: this._manager.settingsManager.getColorPickerShowModified(),
 			showScaleBar: this._manager.settingsManager.getShowScaleBar(),
 			showColorBar: this._manager.settingsManager.getShowColorBar(),
+			showPatientSides: this._manager.settingsManager.getShowPatientSides(),
 			scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 			systemImageDecoder: hasSystemImageDecoder(),
+			remoteRangeHost: true,
+			rawLayouts: this._manager.rawLayouts,
 			plyVisualizerInstalled: !!vscode.extensions.getExtension('kleinicke.ply-visualizer'),
 			navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 			gpuAcceleration: this.getGpuAccelerationEnabled(),
 			scrollToZoom: this.getScrollToZoom(),
+			netcdfNorthUp: this.getNetcdfNorthUp(),
 			fitUpscale: this.getFitUpscale(),
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 			channelDefaults: this.getChannelDefaults(),
@@ -1489,7 +1530,7 @@ export class ImagePreview extends MediaPreview {
 		const speculativeStats = speculativeDecodeFormat === 'npy'
 			? numpyRangeModes(format => this._manager.appStateManager.getSettingsForFormat(format))
 			: needsDisplayRange(targetImageSettings);
-		const rangeFormats = isTiff ? (['tiff-int', 'tiff-uint16', 'tiff-float'] as const).filter(format => {
+		const rangeFormats = isTiff ? (['tiff-int', 'tiff-uint16', 'tiff-float', 'tiff-float-gray'] as const).filter(format => {
 			const display = this._manager.appStateManager.getSettingsForFormat(format);
 			return needsDisplayRange(display) && !display.rgbAs24BitGrayscale;
 		}) : null;
@@ -1911,6 +1952,7 @@ export class ImagePreview extends MediaPreview {
 	<div class="loading-indicator" aria-label="Loading image"></div>
 	<div class="image-load-error">
 		<p>${vscode.l10n.t("An error occurred while loading the image.")}</p>
+		<button type="button" class="measure-button" data-open-raw hidden>${vscode.l10n.t("Open as raw data…")}</button>
 	</div>
 	${nativeFirstPaint ? `<img id="native-fast-preview" class="scale-to-fit" data-format="${nativeFormat}" src="${escapeAttribute(uri.toString())}" alt="">` : ''}
 
@@ -2024,6 +2066,22 @@ export class ImagePreview extends MediaPreview {
 		}
 		const current = () => generation === this._rangePushGeneration && this.previewState !== PreviewState.Disposed;
 		void pushSourceRange(webview, source.resource, source.size, token, id, offset, length, current);
+	}
+
+	/** Reads a range of an image that is open here; the page cannot send the host anywhere else. */
+	private async onRemoteRangeRequest(message: { id?: unknown; url?: unknown; offset?: unknown; length?: unknown }): Promise<void> {
+		const id = String(message.id);
+		const resource = [this.resource, ...this._imageCollection].find(uri =>
+			/^https?$/.test(uri.scheme) && uri.toString() === message.url);
+		const controller = new AbortController();
+		this._remoteRanges.set(id, controller);
+		const answer = resource
+			? await fetchRemoteRange(resource.toString(), Number(message.offset), Number(message.length), controller.signal)
+			: { error: 'this image is not open' };
+		this._remoteRanges.delete(id);
+		if (!controller.signal.aborted && this.previewState !== PreviewState.Disposed) {
+			void this.postViewerMessage({ type: 'remoteRangeResult', id, ...answer });
+		}
 	}
 
 	private registerPushableSource(token: string, resource: vscode.Uri, size: number, warmPreview = false): void {

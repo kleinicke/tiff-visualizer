@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
 import { automation, captureViewerMessages, openInViewer } from './viewer-automation';
 
@@ -37,7 +37,18 @@ test('a JPEG 2000 that is cut short opens with a notice', async ({ page }) => {
 });
 
 /** The distinct opacities of the drawn picture. */
-async function alphas(page: import('@playwright/test').Page): Promise<number[]> {
+async function alphas(page: Page): Promise<number[]> {
+  return [...new Set((await drawn(page)).filter((_, i) => i % 4 === 3))].sort((a, b) => a - b);
+}
+
+/** The darkest and the brightest value drawn in any colour. */
+async function drawnRange(page: Page): Promise<number[]> {
+  const colors = (await drawn(page)).filter((_, i) => i % 4 !== 3);
+  return [Math.min(...colors), Math.max(...colors)];
+}
+
+/** The RGBA bytes of the drawn picture. */
+async function drawn(page: Page): Promise<number[]> {
   const { png } = await automation(page, 'capture');
   return page.evaluate(async source => {
     const image = new Image();
@@ -47,10 +58,53 @@ async function alphas(page: import('@playwright/test').Page): Promise<number[]> 
     canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
     const context = canvas.getContext('2d')!;
     context.drawImage(image, 0, 0);
-    const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
-    return [...new Set(data.filter((_, i) => i % 4 === 3))].sort((a, b) => a - b);
+    return [...context.getImageData(0, 0, canvas.width, canvas.height).data];
   }, png);
 }
+
+// The ranges are those OpenJPEG decodes, over all colours.
+for (const [file, range] of [['icc_srgb.jp2', [2, 249]], ['palette.jp2', [1, 243]], ['pil_YCbCr.jp2', [1, 247]]] as const) {
+  test(`8-bit colour JPEG 2000 opens with its stored colours: ${file}`, async ({ page }) => {
+    await captureViewerMessages(page);
+    await openInViewer(page, FILES + file);
+    const [darkest, brightest] = await drawnRange(page);
+    // One level for the rounding of lossy files.
+    expect(Math.abs(darkest - range[0])).toBeLessThanOrEqual(1);
+    expect(Math.abs(brightest - range[1])).toBeLessThanOrEqual(1);
+  });
+}
+
+test('gray and deep JPEG 2000 opens on its own range', async ({ page }) => {
+  await captureViewerMessages(page);
+  // 8-bit gray, 12-bit signed, colours of 8, 12 and 5 bits.
+  for (const file of ['ht_lossy_g_0.01.j2k', 'signed_12.jp2', 'mixed_prec.jp2']) {
+    await openInViewer(page, FILES + file);
+    expect(await drawnRange(page), file).toEqual([0, 255]);
+  }
+});
+
+test('a large 8-bit colour JPEG 2000 opens with its stored colours too, one with bands does not', async ({ page }) => {
+  await captureViewerMessages(page);
+  await page.addInitScript(() => {
+    (globalThis as any).__tiffVisualizerJp2SceneMinPixels = 1000;
+    window.addEventListener('__testViewerMessage', event => {
+      const { type, value } = (event as CustomEvent).detail;
+      if (type === 'formatInfo') { (globalThis as any).__formatType = value.formatType; }
+    });
+  });
+  const formatType = () => page.evaluate(() => (globalThis as any).__formatType);
+  await openInViewer(page, 'test-samples/standalone_rgb8.jp2');
+  await expect(page.locator('.pyramid-scene')).toHaveCount(1);
+  expect(await formatType()).toBe('jp2-color');
+  await openInViewer(page, 'test-samples/standalone_gray8.jp2');
+  await expect(page.locator('.pyramid-scene')).toHaveCount(1);
+  expect(await formatType()).toBe('jp2');
+  // Bands, of which the first three are not known to be colours.
+  for (const file of ['comps4_noalpha.jp2', 'comps5.jp2']) {
+    await openInViewer(page, FILES + file);
+    expect(await formatType(), file).toBe('jp2');
+  }
+});
 
 test('a large JPEG 2000 opens reduced and measures the stored samples', async ({ page }) => {
   await captureViewerMessages(page);
@@ -71,4 +125,47 @@ test('a large JPEG 2000 opens reduced and measures the stored samples', async ({
   await expect(scene).toHaveAttribute('data-scene-height', '48');
   expect([inspect.width, inspect.height, inspect.fullWidth, inspect.fullHeight]).toEqual([32, 24, 64, 48]);
   expect(await measured({ x: 4, y: 3, width: 20, height: 17 })).toEqual(whole);
+});
+
+test('a georeferenced JPEG 2000 shows the map position under the pointer', async ({ page }) => {
+  await captureViewerMessages(page);
+  await openInViewer(page, FILES + 'geo_utm.jp2');
+  const position = page.evaluate(() => new Promise<string>(resolve => {
+    window.addEventListener('__testViewerMessage', event => {
+      const message = (event as CustomEvent).detail;
+      if (message.type === 'pixelFocus' && /E \d/.test(String(message.value))) { resolve(String(message.value)); }
+    });
+  }));
+  const { width, height } = page.viewportSize()!;
+  await page.mouse.move(width / 2, height / 2);
+  await page.mouse.move(width / 2 + 3, height / 2 + 3);
+  const [, x, y, east, north] = /(\d+)x(\d+).*E ([\d.]+) m, N ([\d.]+) m/.exec(await position)!.map(Number);
+  expect([east, north]).toEqual([399960 + 10 * (x + 0.5), 5800020 - 10 * (y + 0.5)]);
+});
+
+test('moving on from a large JPEG 2000 ends its decode', async ({ page }) => {
+  // The committed sample decodes in shares only with a lower threshold.
+  await page.addInitScript(() => {
+    (globalThis as any).__tiffVisualizerJp2SharesMinBytes = 0;
+    const post = Worker.prototype.postMessage;
+    const terminate = Worker.prototype.terminate;
+    const busy = new WeakSet<Worker>();
+    (globalThis as any).__ended = 0;
+    Worker.prototype.postMessage = function (this: Worker, message: any, ...rest: any[]) {
+      if (message?.kind === 'jp2-blocks' && !(globalThis as any).__letThrough) { busy.add(this); return; }
+      return (post as any).call(this, message, ...rest);
+    };
+    Worker.prototype.terminate = function (this: Worker) {
+      if (busy.has(this)) { (globalThis as any).__ended++; }
+      return terminate.call(this);
+    };
+  });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await page.locator('#web-file-input').setInputFiles(FILES + 'geo_utm.jp2');
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate(() => (globalThis as any).__ended)).toBe(0);
+  await page.evaluate(() => { (globalThis as any).__letThrough = true; });
+  await page.locator('#web-file-input').setInputFiles('test-samples/standalone_rgb8.jp2');
+  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+  expect(await page.evaluate(() => (globalThis as any).__ended)).toBeGreaterThan(1);
 });

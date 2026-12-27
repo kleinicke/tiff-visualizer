@@ -376,6 +376,7 @@ impl Masking {
     }
 }
 
+#[derive(Clone)]
 struct Variable {
     name: String,
     dim_ids: Vec<usize>,
@@ -1943,6 +1944,135 @@ fn nothing_to_show(variables: &[Variable], dimensions: &[Dimension]) -> DecodeEr
     ))
 }
 
+fn lower_attr(variable: &Variable, key: &str) -> String {
+    let text = text_attr(&variable.attrs, key).unwrap_or("");
+    text.trim().to_ascii_lowercase()
+}
+
+/// Whether `variable` holds a coordinate that grows towards the north:
+/// latitude, or a projected y axis.
+fn is_northward(variable: &Variable) -> bool {
+    let text = |key: &str| lower_attr(variable, key);
+    matches!(
+        text("units").as_str(),
+        "degrees_north" | "degree_north" | "degrees_n" | "degree_n" | "degreesn" | "degreen"
+    ) || matches!(
+        text("standard_name").as_str(),
+        "latitude" | "projection_y_coordinate" | "grid_latitude"
+    ) || text("axis") == "y"
+}
+
+/// The coordinate variable that says how far north each row of `selected`
+/// lies: the variable of the row dimension `row`, else one named in
+/// `coordinates`, else a 2-D latitude over the same rows (WRF's `XLAT`, which older files do
+/// not list).
+fn northward_variable(
+    variables: &[Variable],
+    dimensions: &[Dimension],
+    selected: usize,
+    row: usize,
+) -> Option<usize> {
+    let suits = |i: usize| {
+        i != selected
+            && is_numeric(&variables[i])
+            && variables[i].dim_ids.contains(&row)
+            && is_northward(&variables[i])
+    };
+    let named = |name: &str| {
+        variables
+            .iter()
+            .position(|v| v.name == name)
+            .filter(|&i| suits(i))
+    };
+    named(&dimensions[row].name)
+        .or_else(
+            || match find_attr(&variables[selected].attrs, "coordinates") {
+                Some(AttrValue::Str(list)) => list.split_whitespace().find_map(named),
+                _ => None,
+            },
+        )
+        .or_else(|| (0..variables.len()).find(|&i| suits(i)))
+}
+
+/// True when the northward coordinate `variable` grows from the first row to
+/// the last, so that drawing row 0 at the top puts the south there. An
+/// unreadable or missing value answers false; only a wish for more bytes of a
+/// partially read file is an error.
+fn rows_run_north(
+    storage: &Storage<'_>,
+    variables: &[Variable],
+    dimensions: &[Dimension],
+    variable: usize,
+    row_dimension: usize,
+) -> Result<bool, DecodeError> {
+    let last = dimensions[row_dimension].size.saturating_sub(1);
+    let ends = if variables[variable].dim_ids.len() == 1 {
+        storage
+            .coordinate(variables, dimensions, variable, 0)
+            .and_then(|first| {
+                let end = storage.coordinate(variables, dimensions, variable, last)?;
+                Ok((first, end))
+            })
+    } else {
+        column_ends(storage, variables, dimensions, variable, row_dimension)
+    };
+    match ends {
+        Ok((first, end)) => Ok(first < end),
+        Err(error) if is_need_range(&error) => Err(error),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The first and last value of `variable` along `row_dimension`, at entry 0
+/// of its other dimensions.
+#[allow(clippy::cast_precision_loss, reason = "row counts are far below 2^53")]
+fn column_ends(
+    storage: &Storage<'_>,
+    variables: &[Variable],
+    dimensions: &[Dimension],
+    variable: usize,
+    row_dimension: usize,
+) -> Result<(f64, f64), DecodeError> {
+    let ids = &variables[variable].dim_ids;
+    let last = dimensions[row_dimension].size.saturating_sub(1) as f64;
+    let ends = |data: &[u8], v: &Variable, dimensions: &[Dimension], record_size: f64| {
+        let at = |row: f64| {
+            let indices: Vec<f64> = ids
+                .iter()
+                .map(|&d| if d == row_dimension { row } else { 0.0 })
+                .collect();
+            stored_value(data, v, dimensions, record_size, &indices)
+        };
+        Ok((at(0.0)?, at(last)?))
+    };
+    let pinned: Vec<Option<usize>> = ids
+        .iter()
+        .map(|&d| (d != row_dimension).then_some(0))
+        .collect();
+    let (mut own, mut dims) = (variables.to_vec(), dimensions.to_vec());
+    let column = match storage {
+        Storage::Classic { data, record_size } => {
+            return ends(data, &variables[variable], dimensions, *record_size)
+        }
+        Storage::Sparse { file, record_size } => load_sparse(
+            file,
+            *record_size,
+            &mut own,
+            &mut dims,
+            &[variable],
+            &pinned,
+        )?,
+        #[cfg(feature = "codec-hdf5")]
+        Storage::Hdf5(source) => source.load(&mut own, &mut dims, &[variable], &pinned)?,
+    };
+    for (axis, &id) in ids.iter().enumerate() {
+        if pinned[axis].is_some() {
+            dims[id].size = 1;
+        }
+    }
+    ends(&column, &own[variable], &dims, 0.0)
+}
+
 /// Everything after the header: pick the variable, read it, describe it.
 #[allow(
     clippy::cast_precision_loss,
@@ -2083,6 +2213,13 @@ fn decode_parsed(
     if mesh_indices.contains(&selected_idx) {
         for name in ["latVertex", "lonVertex", "verticesOnCell", "nEdgesOnCell"] {
             needed.extend(variable_by_name.get(name).copied());
+        }
+    }
+    let mut rows_south_first = false;
+    if let Some(p) = picture {
+        let row = variables[selected_idx].dim_ids[p.row];
+        if let Some(v) = northward_variable(&variables, &dimensions, selected_idx, row) {
+            rows_south_first = rows_run_north(&storage, &variables, &dimensions, v, row)?;
         }
     }
     // Except from a classic file in memory, only the plane shown is read:
@@ -2528,6 +2665,10 @@ fn decode_parsed(
         find_attr(&selected.attrs, "long_name").map(attr_to_json),
     );
     fields.push(("viewMode".to_string(), JsonValue::Str("raster".to_string())));
+    // The samples stay in stored order; the viewer decides which way up.
+    if rows_south_first {
+        fields.push(("rowsSouthFirst".to_string(), JsonValue::Bool(true)));
+    }
     fields.push(("variables".to_string(), JsonValue::Arr(variable_choices)));
     fields.push(("selectors".to_string(), JsonValue::Arr(selectors)));
     fields.push(("attributes".to_string(), attributes));
@@ -2952,6 +3093,80 @@ mod tests {
             h.extend(be_f32(v));
         }
         (h, raw)
+    }
+
+    /// `v` over `dims` (name, size, units of its coordinate or ""), counting
+    /// up from 0 in storage order. Coordinates count up from 0 as well.
+    fn build_grid(dims: &[(&str, u32, &str)]) -> Vec<u8> {
+        let mut h = b"CDF\x01".to_vec();
+        h.extend(0u32.to_be_bytes());
+        h.extend(10u32.to_be_bytes());
+        h.extend((dims.len() as u32).to_be_bytes());
+        for &(n, size, _) in dims {
+            name(&mut h, n);
+            h.extend(size.to_be_bytes());
+        }
+        h.extend([0u8; 8]);
+        let all: Vec<u32> = (0..dims.len() as u32).collect();
+        let mut vars = vec![("v", all, dims.iter().map(|d| d.1).product(), "")];
+        for (i, &(n, size, units)) in dims.iter().enumerate() {
+            if !units.is_empty() {
+                vars.push((n, vec![i as u32], size, units));
+            }
+        }
+        h.extend(11u32.to_be_bytes());
+        h.extend((vars.len() as u32).to_be_bytes());
+        let mut begins = Vec::new();
+        for (n, ids, count, units) in &vars {
+            name(&mut h, n);
+            h.extend((ids.len() as u32).to_be_bytes());
+            for id in ids {
+                h.extend(id.to_be_bytes());
+            }
+            if units.is_empty() {
+                h.extend([0u8; 8]);
+            } else {
+                h.extend(12u32.to_be_bytes());
+                h.extend(1u32.to_be_bytes());
+                name(&mut h, "units");
+                h.extend(2u32.to_be_bytes());
+                h.extend((units.len() as u32).to_be_bytes());
+                h.extend(units.as_bytes());
+                pad4(&mut h);
+            }
+            h.extend(5u32.to_be_bytes());
+            h.extend((count * 4).to_be_bytes());
+            begins.push((h.len(), *count));
+            h.extend([0u8; 4]);
+        }
+        for (at, count) in begins {
+            let begin = h.len() as u32;
+            h[at..at + 4].copy_from_slice(&begin.to_be_bytes());
+            for v in 0..count {
+                h.extend(be_f32(v as f32));
+            }
+        }
+        h
+    }
+
+    const NORTH: &str = "degrees_north";
+    #[test]
+    fn a_grid_stored_from_the_south_up_says_so() {
+        let decode = |dims: &[(&str, u32, &str)]| {
+            let parsed = decode_netcdf_impl(&build_grid(dims), "{}").unwrap();
+            // The samples stay in stored order either way.
+            assert_eq!(parsed.data[..2], [0.0, 1.0]);
+            parsed.metadata_json.contains("\"rowsSouthFirst\":true")
+        };
+        assert!(decode(&[("lat", 3, NORTH), ("lon", 2, "degrees_east")]));
+        assert!(decode(&[
+            ("t", 2, "days"),
+            ("lat", 3, NORTH),
+            ("lon", 2, "")
+        ]));
+        // No latitude down the rows, or one that says nothing about north.
+        assert!(!decode(&[("lat", 3, ""), ("lon", 2, "")]));
+        assert!(!decode(&[("depth", 3, "m"), ("lat", 2, NORTH)]));
     }
 
     /// CDF-1 file with one unattributed `v(y, x)` of `var_type` (4 int or

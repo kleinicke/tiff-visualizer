@@ -103,7 +103,7 @@ test('a Channels panel left open is restored on the next visit instead of blanki
   await page.locator('#web-file-input').setInputFiles(rgb);
   await expect(page.locator('body')).toHaveClass(/ready/, { timeout: 30_000 });
   await page.locator('body > canvas:not(.measure-overlay)').click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Channels…', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Show Channels Panel', exact: true }).click();
   await expect(page.locator('.channels-panel .channel-row')).toHaveCount(3);
   // The open panel is part of the saved viewer state.
   await expect.poll(() => page.evaluate(() => localStorage.getItem('scientific-image-visualizer.webview-state') || '')).toContain('"isChannelsPanelVisible":true');

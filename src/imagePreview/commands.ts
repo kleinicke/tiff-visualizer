@@ -2,7 +2,7 @@ import { expandGlobPatternAsync as expandFilePattern, hasGlob, pathModuleFor, pa
 import { openSelectedDepth } from './pointCloud';
 import type { AutomationArguments, AutomationOperation } from '../../shared/viewer-protocol';
 import { COLORMAPS, DISPLAY_COLORMAPS } from '../../media/modules/colormap-choices';
-import { allExtensions, COMPOUND_EXTENSIONS, isImageFileName } from '../../media/modules/format-registry';
+import { allExtensions, COMPOUND_EXTENSIONS, isFolderImage, isImageFileName } from '../../media/modules/format-registry';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { Utils } from 'vscode-uri';
@@ -10,6 +10,7 @@ import { BinarySizeStatusBarEntry } from '../binarySizeStatusBarEntry';
 import { sampleBounds } from './normalizationStatusBarEntry';
 import { formatRange } from '../../shared/number-format';
 import { SizeStatusBarEntry } from './sizeStatusBarEntry';
+import type { ImagePreview } from './imagePreview';
 import { ImagePreviewManager } from './imagePreviewManager';
 import { getOutputChannel } from '../extension';
 import { scanDicomFolder } from './dicomDataset';
@@ -17,6 +18,7 @@ import { skippedFilesNote } from '../util/dicomManifest';
 import type { DatasetManifest } from '../../shared/dataset';
 import { normalizeRemoteImageUrl } from '../util/remoteImageUrl';
 import { parseUserNumber, userNumberError } from './userNumber';
+import { clearDownloads, pruneDownloads, storeDownload } from './urlDownloads';
 import { normalizeUrlHistory, rememberUrl, UrlHistoryCursor } from '../util/urlHistory';
 import {
 	filenameForDetectedFormat,
@@ -152,7 +154,7 @@ async function collectImageFiles(uris: vscode.Uri[]): Promise<vscode.Uri[]> {
 			for (const [name, entryType] of entries) {
 				if ((entryType & vscode.FileType.File) === 0) { continue; }
 				const child = Utils.joinPath(uri, name);
-				if (isImageUri(child)) { out.set(child.toString(), child); }
+				if (isFolderImage(name)) { out.set(child.toString(), child); }
 			}
 		} else if ((type & vscode.FileType.File) && isImageUri(uri)) {
 			out.set(uri.toString(), uri);
@@ -412,7 +414,7 @@ export function registerImagePreviewCommands(
 		const { min: gammaMin, max: gammaMax } = normalizedFloatModeEnabled || !formatInfo
 			? { min: 0, max: 1 } : sampleBounds(formatInfo);
 		const gammaRangeLabel = formatInfo
-			? `[${gammaMin}, ${gammaMax}]`
+			? `[${gammaMin}, ${(!normalizedFloatModeEnabled && formatInfo.gammaMax) || gammaMax}]`
 			: '0-1 (float) or 0-255/0-65535 (integer)';
 
 		// In these two modes a range is in converted units, not the image's own values.
@@ -428,8 +430,12 @@ export function registerImagePreviewCommands(
 			? imageRange.min < 0 && imageRange.max > 0
 			: formatInfo?.sampleFormat === 2 || formatInfo?.sampleFormat === 3);
 
+		// Ranges the file suggests, such as the windows stored in a DICOM.
+		const ranges = (activePreview as ImagePreview | undefined)?.getAutoRanges?.() ?? [];
+		const rangeLabel = (activePreview as ImagePreview | undefined)?.getNormalizationStatusBarEntry?.().rangeLabel;
+
 		// First show a QuickPick with options
-		const options: Array<vscode.QuickPickItem & { action?: string }> = [
+		const options: Array<vscode.QuickPickItem & { action?: string; range?: string }> = [
 			{
 				label: (!currentConfig.autoNormalize && !currentConfig.gammaMode) ? '$(check) Manual Range' : '$(square) Manual Range',
 				description: 'Set custom min/max values',
@@ -466,6 +472,15 @@ export function registerImagePreviewCommands(
 				detail: 'For signed data such as differences: zero gets the middle color, which suits the Blue-white-red colormap',
 				action: 'centered'
 			});
+		}
+
+		if (ranges.length > 0) {
+			options.splice(1, 1, ...ranges.map(({ label, range }) => ({
+				label: `${currentConfig.autoNormalize && label === rangeLabel ? '$(check)' : '$(square)'} Auto: ${label}`,
+				description: range ? formatRange(range.min, range.max) : 'From the image minimum to its maximum',
+				action: 'auto',
+				range: label,
+			})));
 		}
 
 		// Add normalized float mode option for single-channel integer images
@@ -522,6 +537,7 @@ export function registerImagePreviewCommands(
 		}
 
 		if (selected.action === 'auto') {
+			if (selected.range) { (activePreview as ImagePreview | undefined)?.setAutoRange(selected.range); }
 			previewManager.setAutoNormalize(true);
 			if (activePreview) {
 				activePreview.updateStatusBar();
@@ -602,76 +618,43 @@ export function registerImagePreviewCommands(
 		}
 	}));
 
+	/**
+	 * Gamma and brightness belong to gamma mode; an automatic or manual range
+	 * stays separate from them. Outside gamma mode the commands offer to switch
+	 * and change nothing when the user declines. Returns whether to go on.
+	 */
+	const offerGammaMode = async (command: string): Promise<boolean> => {
+		const preview = previewManager.activePreview;
+		if (!preview || previewManager.getNormalizationConfig().gammaMode) {
+			return true;
+		}
+		const switchItem: vscode.QuickPickItem = {
+			label: '$(arrow-right) Switch to Gamma/Brightness Mode',
+			detail: 'Replaces the current range with the full range of the data type',
+		};
+		const choice = await vscode.window.showQuickPick([
+			switchItem,
+			{ label: '$(x) Cancel', detail: 'Keep the current range' },
+		], { title: 'Gamma and Brightness', placeHolder: 'Gamma and brightness only apply in Gamma/Brightness Mode' });
+		if (choice !== switchItem) {
+			logCommand(command, 'error', 'User cancelled');
+			return false;
+		}
+		// The user may have moved to another image while the menu was open.
+		if (previewManager.activePreview !== preview) {
+			logCommand(command, 'error', 'Active image changed');
+			return false;
+		}
+		previewManager.setGammaMode(true);
+		preview.updateStatusBar();
+		return true;
+	};
+
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.setGamma', async () => {
 		logCommand('setGamma', 'start');
 		const currentPreview = previewManager.activePreview;
-		const normConfig = previewManager.getNormalizationConfig();
-
-		// Check if not in gamma mode (offer to switch to gamma mode)
-		if (currentPreview && !normConfig.gammaMode) {
-			const gammaOptions = [
-				{
-					label: '$(arrow-right) Switch to Gamma/Brightness Mode',
-					description: 'Enable gamma correction for this image',
-					detail: 'Use current normalization range with gamma/brightness controls',
-					action: 'switch'
-				},
-				{
-					label: '$(edit) Set Gamma (Manual Mode)',
-					description: 'Set gamma values for manual normalization',
-					detail: 'Keep current normalization mode and set gamma values',
-					action: 'manual'
-				},
-				{
-					label: '$(x) Cancel',
-					description: 'Go back without changes',
-					action: 'cancel'
-				}
-			];
-
-			// Create a custom QuickPick to disable input
-			const gammaQuickPick = vscode.window.createQuickPick<typeof gammaOptions[0]>();
-			gammaQuickPick.items = gammaOptions;
-			gammaQuickPick.placeholder = 'Not in gamma mode - Choose how to apply gamma correction';
-			gammaQuickPick.title = 'Gamma Correction';
-			gammaQuickPick.canSelectMany = false;
-			gammaQuickPick.ignoreFocusOut = false;
-			gammaQuickPick.value = '';
-
-			const choice = await new Promise<typeof gammaOptions[0] | undefined>((resolve) => {
-				gammaQuickPick.onDidChangeSelection(selection => {
-					if (selection.length > 0) {
-						resolve(selection[0]);
-						gammaQuickPick.hide();
-					}
-				});
-
-				gammaQuickPick.onDidHide(() => {
-					resolve(undefined);
-					gammaQuickPick.dispose();
-				});
-
-				// Prevent typing by immediately clearing any input
-				gammaQuickPick.onDidChangeValue(() => {
-					gammaQuickPick.value = '';
-				});
-
-				gammaQuickPick.show();
-			});
-
-			if (!choice || choice.action === 'cancel') {
-				logCommand('setGamma', 'error', 'User cancelled');
-				return;
-			}
-
-			if (choice.action === 'switch') {
-				previewManager.setGammaMode(true);
-				if (currentPreview) {
-					currentPreview.updateStatusBar();
-				}
-				logCommand('setGamma', 'success', 'Switched to gamma/brightness mode');
-				return;
-			}
+		if (!await offerGammaMode('setGamma')) {
+			return;
 		}
 
 		const currentConfig = previewManager.getGammaConfig();
@@ -710,6 +693,10 @@ export function registerImagePreviewCommands(
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.setBrightness', async () => {
 		logCommand('setBrightness', 'start');
+		if (!await offerGammaMode('setBrightness')) {
+			return;
+		}
+
 		const currentConfig = previewManager.getBrightnessConfig();
 		const currentPreview = previewManager.activePreview;
 
@@ -1127,6 +1114,10 @@ export function registerImagePreviewCommands(
 		return previewManager.getPreviewFor(uri);
 	}
 
+	const cleanDownloads = (keep?: vscode.Uri) => pruneDownloads(context, keep).catch(error => {
+		getOutputChannel().appendLine(`[URL] Old downloads were not deleted (${String(error)})`);
+	});
+
 	/**
 	 * Open an image straight from an https:// link.
 	 *
@@ -1217,11 +1208,8 @@ export function registerImagePreviewCommands(
 				// Downloads live under the extension's storage, not the user's
 				// workspace: nothing appears in their source tree, and the folder
 				// is the one place to look when clearing them out.
-				const folder = vscode.Uri.joinPath(context.globalStorageUri, 'downloads');
-				await vscode.workspace.fs.createDirectory(folder);
-				const storedName = detected ? filenameForDetectedFormat(name, detected) : name;
-				const uri = vscode.Uri.joinPath(folder, storedName);
-				await vscode.workspace.fs.writeFile(uri, bytes);
+				const uri = await storeDownload(context, parsed.toString(), detected ? filenameForDetectedFormat(name, detected) : name, bytes);
+				void cleanDownloads(uri);
 				return uri;
 			});
 
@@ -1235,6 +1223,24 @@ export function registerImagePreviewCommands(
 			vscode.window.showErrorMessage(`Could not open ${name}: ${message}`);
 			logCommand('openImageFromUrl', 'error', message);
 		}
+	}));
+
+	void cleanDownloads();
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.clearDownloadedImages', async () => {
+		logCommand('clearDownloadedImages', 'start');
+		logCommand('clearDownloadedImages', 'success', await clearDownloads(context));
+	}));
+
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.openRawFile', async (resource?: vscode.Uri) => {
+		logCommand('openRawFile', 'start');
+		const target = resource ?? (await vscode.window.showOpenDialog({
+			canSelectMany: false,
+			openLabel: 'Open as Raw Data',
+			title: 'Select a file of samples without a header',
+		}))?.[0];
+		if (!target) { logCommand('openRawFile', 'success', 'cancelled'); return; }
+		const preview = await openPreviewForResource(target, 'raw');
+		logCommand('openRawFile', preview ? 'success' : 'error', preview ? undefined : 'the viewer did not open');
 	}));
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.openDicomFolder', async (resource?: vscode.Uri) => {
@@ -1444,14 +1450,16 @@ export function registerImagePreviewCommands(
 		}
 	}));
 
-	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleScrollToZoom', async () => {
+	const toggleSetting = async (name: string, standard: boolean) => {
 		const config = vscode.workspace.getConfiguration('tiffVisualizer');
-		const inspected = config.inspect<boolean>('scrollToZoom');
+		const inspected = config.inspect<boolean>(name);
 		// Respect an existing workspace preference; otherwise save the user preference.
 		const target = inspected?.workspaceValue !== undefined
 			? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
-		await config.update('scrollToZoom', !config.get<boolean>('scrollToZoom', false), target);
-	}));
+		await config.update(name, !config.get<boolean>(name, standard), target);
+	};
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleScrollToZoom', () => toggleSetting('scrollToZoom', false)));
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleNetcdfNorthUp', () => toggleSetting('netcdfNorthUp', true)));
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleHistogram', () => {
 		logCommand('toggleHistogram', 'start');
@@ -1489,6 +1497,18 @@ export function registerImagePreviewCommands(
 		}
 		preview.toggleColorBar();
 		logCommand('toggleColorBar', 'success');
+	}));
+
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleOrientationLetters', () => {
+		logCommand('toggleOrientationLetters', 'start');
+		const preview = previewManager.activePreview;
+		if (!preview) {
+			vscode.window.showErrorMessage(NO_ACTIVE_PREVIEW);
+			logCommand('toggleOrientationLetters', 'error', 'No active preview');
+			return;
+		}
+		preview.toggleOrientationLetters();
+		logCommand('toggleOrientationLetters', 'success');
 	}));
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleMeasure', () => {

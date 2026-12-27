@@ -13,9 +13,11 @@
 //   node test/malformed-inputs-test.mjs --seconds 600 --seed 7 --only jp2 --save DIR
 //
 //   node test/malformed-inputs-test.mjs --replay FILE
+//   node test/malformed-inputs-test.mjs --modules target/wasm-checked
 //
 // The second form keeps going with new seeds and writes failing inputs to DIR;
-// the third shows what one of those does.
+// the third shows what one of those does. The last uses the build that also
+// stops at an overflow (npm run build:wasm:checked); it adds to any other form.
 
 import assert from "node:assert";
 import { fork } from "node:child_process";
@@ -25,8 +27,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+/** The value after `name` on the command line. */
+function argument(name) {
+  const at = process.argv.indexOf(name);
+  return at < 0 ? undefined : process.argv[at + 1];
+}
 const wasmPath = (module, ext) =>
-  path.join(root, "media", "wasm", `${module}-wasm.${ext}`);
+  path.join(path.resolve(root, argument("--modules") ?? "media/wasm"), `${module}-wasm.${ext}`);
 const MUTATIONS = 60;
 /** Growth from one input beyond what any fixture here needs: a corrupt count reserved. */
 const DEFAULT_GROWTH_MB = 256;
@@ -35,10 +42,6 @@ const TIME_LIMIT_MS = 3000;
 /** Largest committed file that is changed: small ones reach their headers and tables more often. */
 const FIXTURE_BYTES = 40 * 1024;
 
-const argument = (name) => {
-  const at = process.argv.indexOf(name);
-  return at < 0 ? undefined : process.argv[at + 1];
-};
 const seconds = Number(argument("--seconds") ?? 0);
 const firstSeed = Number(argument("--seed") ?? 0);
 const only = argument("--only") ?? "";
@@ -197,6 +200,20 @@ const volume = (w, d) => {
   attempt(() => w.decode_volume_ranged(...start(d), "{}"));
   dataset("VolumeDataset")(w, d);
 };
+/** The layout comes from the user, so a file cannot be damaged; its answers and its length can. */
+const raw = (w, d) => {
+  const n = (i) => d[i % d.length] ?? 0;
+  for (const layout of [{ width: 24, height: 16, type: "u2" }, { width: 5, height: 3, type: "f8", channels: 2, offset: 7 },
+    { width: 1 + n(0) * n(1), height: 1 + n(2), type: ["u1", "i4", "f2"][n(3) % 3], channels: 1 + n(4) % 5, offset: n(5) * n(6) },
+    { width: 2 ** 32 - 1, height: 2 ** 31, type: "f8", channels: 1024 }]) {
+    const options = JSON.stringify({ rawLayout: layout, indices: { Z: n(7), View: n(8) % 3 } });
+    attempt(() => w.decode_volume_ranged(...start(d), options));
+    attempt(() => {
+      const open = new w.VolumeDataset(d, options);
+      try { return open.decode(options); } finally { open.free(); }
+    });
+  }
+};
 const fits = (w, d) => {
   attempt(() => w.decode_fits_fast(d));
   attempt(() => w.decode_fits_ranged(...start(d), "{}"));
@@ -216,7 +233,7 @@ const DECODERS = {
   },
   npz: dataset("NumpyDataset"),
   pt: dataset("NumpyDataset"), pth: dataset("NumpyDataset"), mat: dataset("NumpyDataset"), safetensors: dataset("NumpyDataset"),
-  nii: volume, nrrd: volume, mha: volume, mrc: volume,
+  raw, nii: volume, nrrd: volume, mha: volume, mrc: volume,
   fits, fz: fits,
   nc: (w, d) => {
     attempt(() => w.decode_netcdf_fast(d, "{}"));
@@ -245,7 +262,7 @@ const DECODERS = {
   jxl: (w, d) => attempt(() => w.decode_jxl_plane(d, "{}")),
 };
 /** Read by the page's own parsers or the browser, or no image at all. */
-const NOT_DECODED_HERE = new Set(["webp", "avif", "ico", "ora", "kra", "bin", "txt", "md", "json", ""]);
+const NOT_DECODED_HERE = new Set(["xlef", "xlcf", "xlif", "webp", "avif", "ico", "ora", "kra", "bin", "txt", "md", "json", ""]);
 /** Fixtures of files that are refused on purpose: only a header, or an unsupported version. */
 const REFUSED = new Set(["huge_20000.jxl", "huge_60000.jxl", "before-1.6.pt"]);
 /** Extensions only the heavy-codec and JPEG XL modules read; TIFF and DICOM files are given to both. */
@@ -346,7 +363,7 @@ function judge(wasm, extension, input) {
   const took = performance.now() - started;
   const grown = wasm.memorySize() - before;
   if (grown > GROWTH_LIMIT) {
-    return `memory grew by ${grown >> 20} MB`;
+    return `memory grew by ${Math.round(grown / 2 ** 20)} MB`;
   }
   return took > TIME_LIMIT_MS ? `took ${Math.round(took)} ms` : "";
 }
@@ -434,6 +451,27 @@ if (replay) {
 // and must fail on the float copy instead. Only traps are judged here: the
 // second legitimately grows memory while it decodes.
 async function declaredSizes() {
+// JPEG 2000 images a damaged byte makes a gigabyte wide, in the codestream and
+// in the TIFF tags around it. These are refused before memory is taken, by the
+// module without the codec as well.
+for (const [relative, at, value, module] of [
+  ["jpeg2000/palette.jp2", 176, 0x38, "codec"],
+  ["jp2_rgb8.tif", 20, 0xc0, "codec"],
+  ["jp2_aperio_rgb8.tif", 20, 0xc0, "codec"],
+  ["jp2_aperio_rgb8.tif", 20, 0xc0, "tiff"],
+]) {
+  const wasm = loadWasm(module);
+  const bytes = new Uint8Array(fs.readFileSync(path.join(samples, relative)));
+  bytes[at] = value;
+  inputs += 1;
+  decoded = 0;
+  const before = wasm.memorySize();
+  const problem = judge(wasm, path.extname(relative).slice(1), bytes);
+  const grown = wasm.memorySize() - before;
+  if (problem || grown > 64 * 2 ** 20) {
+    problems.push(`${relative} (${module}) with a damaged width: ${problem || `memory grew by ${grown >> 20} MB`}`);
+  }
+}
 for (const [relative, at, patch] of [
   ["standalone_f32.jxr", 146, [0x80, 0x80, 0x80, 0x80]],
   ["standalone_rgb8.jxr", 145, [0x60, 0x72, 0x49, 0x3c]],

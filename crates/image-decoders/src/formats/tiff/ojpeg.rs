@@ -341,6 +341,7 @@ pub(super) fn decode(
         bytes,
         floats: Vec::new(),
         exact: Vec::new(),
+        palette_index: Vec::new(),
         channels: layout.channels,
         bits: layout.bits,
         format: 1,

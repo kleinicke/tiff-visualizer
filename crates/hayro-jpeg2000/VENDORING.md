@@ -59,6 +59,10 @@ samples equal those of the whole decode exactly.
 
 Memory: large allocations fail with `ImageTooLarge` instead of aborting. A
 single-tile image takes over the wavelet's output instead of copying it.
+Before that, `check_data_size` in `src/j2c/codestream.rs` refuses a large image
+whose file is shorter than the empty packets of its tiles, a component count
+that does not match the length of SIZ is refused, and `src/j2c/build.rs` limits
+the precincts, code-blocks and layers of a tile.
 
 Left out: the examples, the `image` crate integration and the integration
 tests that need the upstream corpus.

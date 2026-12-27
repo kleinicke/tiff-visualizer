@@ -4,6 +4,8 @@
      strip; the extension host leaves the variable unset and keeps inset 0. */
   --measure-scale-bar-bottom-inset: 28px;
   --context-menu-bottom-inset: 28px;
+  /* Height of the legal links where they take a line of their own. */
+  --web-legal-line: 0px;
   --web-accent: #a7f36b;
   --web-accent-strong: #c4ff91;
   --web-on-accent: #10200b;
@@ -306,8 +308,9 @@ body.web-app {
   background: var(--web-panel);
   box-shadow: 0 18px 45px rgba(0, 0, 0, 0.34);
   text-align: left;
-  /* A short window must still reach the last entry. */
-  max-height: calc(100dvh - 96px);
+  /* A short window must still reach the last entry, above the bottom bar. */
+  max-height: calc(100dvh - 124px - var(--web-legal-line));
+  box-sizing: border-box;
   overflow-y: auto;
 }
 
@@ -633,7 +636,7 @@ body.web-app {
 .web-toast-region {
   position: fixed;
   right: 20px;
-  bottom: 54px;
+  bottom: calc(54px + var(--web-legal-line));
   z-index: 10020;
   display: grid;
   gap: 8px;
@@ -642,15 +645,15 @@ body.web-app {
 
 .web-legal-nav {
   position: fixed;
-  right: calc(16px + env(safe-area-inset-right, 0px));
-  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  right: calc(8px + env(safe-area-inset-right, 0px));
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
   z-index: 4100;
   display: flex;
-  gap: 10px;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .web-legal-nav a {
+  padding: 5px 9px;
   color: var(--web-muted);
   text-decoration: none;
 }
@@ -661,11 +664,36 @@ body.web-app {
   text-decoration: underline;
 }
 
-.web-app.web-has-image .web-legal-nav {
-  bottom: calc(37px + env(safe-area-inset-bottom, 0px));
-  /* Beside an image the links sit where the histogram and the other panels
-     open (z-index 1000); above them they were printed across panel text. */
-  z-index: 900;
+/* With an image open the links share the bottom bar with the status controls,
+   which scroll beside them when they do not all fit. */
+.web-app.web-has-image .web-bottom-bar {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 5200;
+  display: flex;
+  border-top: 1px solid var(--web-border);
+  background: var(--web-panel);
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.16);
+  backdrop-filter: blur(16px);
+}
+
+.web-app.web-has-image .web-bottom-bar .web-legal-nav {
+  position: static;
+  flex: none;
+  align-items: center;
+  padding-left: calc(6px + env(safe-area-inset-left, 0px));
+}
+
+.web-bottom-bar .web-status-bar {
+  position: static;
+  flex: 1 1 auto;
+  min-width: 0;
+  border-top: 0;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
 }
 
 /* iOS may ignore programmatic clicks on file inputs removed from rendering. */
@@ -691,12 +719,12 @@ body.web-app {
 
 .web-app.web-has-image {
   min-height: 100%;
-  padding: 58px 0 34px;
+  padding: 58px 0 calc(34px + var(--web-legal-line));
 }
 
 .web-app.web-has-image > canvas.scale-to-fit,
 .web-app.web-has-image > img.scale-to-fit {
-  max-height: calc(100vh - 98px) !important;
+  max-height: calc(100vh - 98px - var(--web-legal-line)) !important;
 }
 
 .web-app.web-has-image > canvas:not(.scale-to-fit),
@@ -713,6 +741,8 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 
 .web-app .tiff-page-overlay,
 .web-app .dataset-overlay { top: 58px; }
+.web-app .layered-preview-overlay { top: 58px; }
+.web-app:has(.layered-preview-overlay:not([hidden])) .dataset-overlay { top: 94px; }
 
 .web-status-bar {
   position: fixed;
@@ -761,7 +791,7 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 .web-control-popover {
   position: fixed;
   right: 12px;
-  bottom: 36px;
+  bottom: calc(36px + var(--web-legal-line));
   z-index: 5300;
   width: min(390px, calc(100vw - 24px));
   max-height: min(600px, calc(100vh - 120px));
@@ -817,6 +847,20 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
   .web-image-tabs-shell { align-self: stretch; }
   .web-empty-state { padding-top: 90px; }
   .web-status-bar { justify-content: flex-start; }
+
+  /* The controls need the whole width: the legal links get a line above. */
+  html:not(.jetbrains-host, .web-compare-pane) {
+    --web-legal-line: 27px;
+    --measure-scale-bar-bottom-inset: 55px;
+    --context-menu-bottom-inset: 55px;
+  }
+  .web-app.web-has-image .web-bottom-bar { flex-direction: column; }
+  .web-app.web-has-image .web-bottom-bar .web-legal-nav {
+    justify-content: center;
+    height: 27px;
+    box-sizing: border-box;
+    padding: 0;
+  }
 }
 
 @media (max-width: 520px) {
@@ -838,13 +882,13 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 
 /* Where the start page has to scroll, its links get a strip of their own
    instead of being printed across the examples scrolling underneath. */
-@media (max-width: 520px), (max-height: 620px) {
+@media (max-width: 1040px), (max-height: 620px) {
   .web-app:not(.web-has-image) .web-legal-nav {
     left: 0;
     right: 0;
     bottom: 0;
-    justify-content: flex-end;
-    padding: 8px calc(16px + env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px));
+    justify-content: center;
+    padding: 4px 16px calc(4px + env(safe-area-inset-bottom, 0px));
     background: var(--web-bg);
   }
 }
@@ -876,11 +920,11 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 /* Keep shared viewer panels clear of the browser's fixed toolbar/status strip. */
 .web-app :is(.metadata-panel, .channels-panel, .layers-panel, .measure-panel) {
   top: var(--web-toolbar-bottom, 88px);
-  max-height: calc(100dvh - var(--web-toolbar-bottom, 88px) - 40px);
+  max-height: calc(100dvh - var(--web-toolbar-bottom, 88px) - 40px - var(--web-legal-line));
   max-width: calc(100vw - 40px);
 }
 .web-app :is(.histogram-overlay, .debayer-panel) {
-  bottom: 40px;
+  bottom: calc(40px + var(--web-legal-line));
   max-width: calc(100vw - 40px);
 }
 

@@ -541,12 +541,27 @@ async function main() {
 	]) {
 		const decoded = decodeLayeredPreview('xcf', asArrayBuffer(highPrecisionXcf(version, precision, bytes, encode)));
 		const deep = decoded.layerAssets.find(asset => asset.name === 'Deep');
-		// 0.2158 linear is sRGB 0.5; 0.5 and 0.25 linear are sRGB 188 and 137.
-		const expected = linear ? [255, 188, 137, 255, 0, 128, 255, 128] : [255, 128, 64, 255, 0, 55, 255, 128];
-		assert.deepStrictEqual(Array.from(deep.data.slice(0, 8)), expected, label);
-		assert.strictEqual(deep.support, 'approximate', `${label} is reduced to 8 bits`);
-		assert.ok(decoded.document.warnings.some(warning => warning.includes('8-bit sRGB')), `${label} warns`);
+		const encoded = x => linear ? x <= 0.0031308 ? x * 12.92 : 1.055 * x ** (1 / 2.4) - 0.055 : x;
+		const expected = [encoded(1), encoded(0.5), encoded(0.25), 1, encoded(0), encoded(0.2158), encoded(1), 0.5];
+		assert.ok(deep.data instanceof Uint16Array && decoded.data instanceof Uint16Array && decoded.bitDepth === 16, label);
+		// A half float has fewer digits than 16 bits.
+		expected.forEach((value, index) => assert.ok(Math.abs(deep.data[index] - value * 65535) <= (label.startsWith('half') ? 20 : 1), `${label}: sample ${index} is ${deep.data[index]}`));
+		assert.deepStrictEqual(Array.from(decoded.data), Array.from(deep.data), `${label}: the picture has the layer's precision`);
+		const kept = label.includes('u16');
+		assert.strictEqual(deep.support, kept ? 'native' : 'approximate', label);
+		assert.strictEqual(decoded.document.warnings.some(warning => warning.includes('16-bit sRGB')), !kept, `${label} warning`);
 	}
+	// The picture alone needs only the layers that show; Layers reads them all.
+	const partlyHidden = asArrayBuffer(writeLayerStackAsXcf([
+		{ id: 'base', kind: 'raster', name: 'Base', data: new Uint8Array([9, 8, 7, 255]), width: 1, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' },
+		{ id: 'folder', kind: 'group', name: 'Folder', width: 1, height: 1, channels: 4, typeMax: 255, visible: false, opacity: 1, blendMode: 'normal' },
+		{ id: 'inner', parentId: 'folder', kind: 'raster', name: 'Inner', data: new Uint8Array([99, 98, 97, 255]), width: 1, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' },
+		{ id: 'invert', parentId: 'folder', kind: 'adjustment', name: 'Invert', clipped: true, adjustment: { type: 'invert' }, width: 1, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' },
+	], 1, 1).data);
+	const pictureOnly = decodeLayeredPreview('xcf', partlyHidden, { previewOnly: true }), layersOnly = decodeLayeredPreview('xcf', partlyHidden, { layersOnly: true });
+	assert.deepStrictEqual([Array.from(pictureOnly.data), pictureOnly.layerAssets, pictureOnly.document.rasterLayerCount], [[9, 8, 7, 255], [], 2]);
+	assert.deepStrictEqual([layersOnly.data.length, layersOnly.layerAssets.map(asset => asset.name)], [0, decodeLayeredPreview('xcf', partlyHidden).layerAssets.map(asset => asset.name)]);
+	assert.strictEqual(layersOnly.layerAssets.length, 4);
 	assert.throws(() => decodeLayeredPreview('xcf', asArrayBuffer(highPrecisionXcf(7, 999, 4, (v, at, x) => v.setFloat32(at, x)))), /Invalid XCF precision 999/);
 	// Layer masks: decoded when PROP_APPLY_MASK is set, in the image precision.
 	const maskedXcf = (apply, precision = 150, bytes = 1, encode = (v, at, x) => v.setUint8(at, Math.round(x * 255))) => {

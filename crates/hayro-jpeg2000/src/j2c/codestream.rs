@@ -10,6 +10,10 @@ use crate::reader::BitReader;
 
 const MAX_RESOLUTION_COUNT: u8 = 32;
 const MAX_PRECINCT_EXPONENT: u8 = 31;
+/// Images up to this many samples are decoded however little of them is there.
+const SMALL_IMAGE_SAMPLES: u64 = 1 << 25;
+/// The marker segments every tile has: SOT and SOD.
+const TILE_HEADER_BYTES: u64 = 14;
 
 #[derive(Debug)]
 pub(crate) struct Header {
@@ -215,6 +219,7 @@ pub(crate) fn read_header<'a>(
     };
 
     validate(&header)?;
+    check_data_size(&header, reader.tail().map_or(0, <[u8]>::len))?;
 
     Ok(header)
 }
@@ -242,6 +247,35 @@ fn validate(header: &Header) -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+/// Refuse a large image when the file is shorter than its tiles are without any
+/// coefficient, before memory is taken for it. A damaged width or height
+/// declares thousands of tiles, while a file that is merely cut short, or blank,
+/// holds more than that.
+fn check_data_size(header: &Header, bytes: usize) -> Result<()> {
+    let size = &header.size_data;
+    let width = u64::from(size.reference_grid_width - size.image_area_x_offset);
+    let height = u64::from(size.reference_grid_height - size.image_area_y_offset);
+    let samples = width
+        .saturating_mul(height)
+        .saturating_mul(header.component_infos.len() as u64);
+    if samples <= SMALL_IMAGE_SAMPLES {
+        return Ok(());
+    }
+    // Each resolution level of a component takes at least one packet, and a
+    // packet at least one byte.
+    let packets: u64 = header
+        .component_infos
+        .iter()
+        .map(|info| u64::from(info.num_resolution_levels()))
+        .sum();
+    let tiles = u64::from(size.num_tiles()?);
+    // One tile may well be all there is.
+    if tiles > 1 && (bytes as u64) < tiles * (TILE_HEADER_BYTES + packets) {
+        bail!(ValidationError::TooLittleData);
+    }
     Ok(())
 }
 
@@ -638,7 +672,7 @@ fn size_marker(reader: &mut BitReader<'_>) -> Result<SizeData> {
 }
 
 fn size_marker_inner(reader: &mut BitReader<'_>) -> Option<SizeData> {
-    let _ = reader.read_u16()?;
+    let length = reader.read_u16()?;
     let _ = reader.read_u16()?;
 
     let xsiz = reader.read_u32()?;
@@ -655,7 +689,8 @@ fn size_marker_inner(reader: &mut BitReader<'_>) -> Option<SizeData> {
         return None;
     }
 
-    if csiz == 0 {
+    // A damaged count would read what follows as further components.
+    if csiz == 0 || u32::from(length) != 38 + 3 * u32::from(csiz) {
         return None;
     }
 

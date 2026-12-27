@@ -321,6 +321,19 @@ export function calibrationFromMicroscopy(metadata: {
 }
 
 /**
+ * The pixel size of a JPEG 2000 with a capture resolution box, which counts
+ * pixels per metre, in the unit that suits it: scans in micrometres, plans in
+ * millimetres, orthophotos in metres.
+ */
+export function calibrationFromJpeg2000(metadata: { pixelSizeMetres?: unknown } | null | undefined): Calibration | null {
+	const size = metadata?.pixelSizeMetres;
+	if (!Array.isArray(size) || size.length !== 2 || !size.every(value => Number.isFinite(value) && value > 0)) { return null; }
+	const larger = Math.max(...size);
+	const [unit, perMetre] = larger < 1e-3 ? ['µm', 1e6] as const : larger < 0.1 ? ['mm', 1e3] as const : ['m', 1] as const;
+	return { pixelWidth: size[0] * perMetre, pixelHeight: size[1] * perMetre, unit, origin: 'tiff-metadata', format: 'JPEG 2000' };
+}
+
+/**
  * Pick the best available automatic calibration.
  *
  * OME wins over baseline tags: when a file carries both, the OME block is the

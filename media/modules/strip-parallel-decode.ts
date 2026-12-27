@@ -165,7 +165,7 @@ export interface StripParallelResult {
 
 type PoolWorker = {
 	worker: Worker;
-	pending: Map<number, { resolve(value: any): void; reject(error: Error): void }>;
+	pending: Map<number, { resolve(value: any): void; reject(error: Error): void; signal?: AbortSignal }>;
 };
 
 class StripDecodePool {
@@ -289,18 +289,36 @@ class StripDecodePool {
 		return true;
 	}
 
-	/** Run `job` on worker `index`, or on the one with the least to do. */
-	async run(job: Record<string, unknown>, transfer: Transferable[], index?: number): Promise<any> {
+	/** Run `job` on worker `index`, or on the one with the least to do, until `signal` ends it. */
+	async run(job: Record<string, unknown>, transfer: Transferable[], index?: number, signal?: AbortSignal): Promise<any> {
 		// Another load can retire the pool while this range waits for bytes.
 		if (!this.size && !await this.ensure()) { throw new Error('Strip pool unavailable'); }
 		const entry = index === undefined
 			? this._workers.reduce((least, worker) => worker.pending.size < least.pending.size ? worker : least)
 			: this._workers[index % this._workers.length];
+		signal?.throwIfAborted();
+		signal?.addEventListener('abort', () => this._stop(signal), { once: true });
 		const id = this._nextId++;
 		return new Promise((resolve, reject) => {
-			entry.pending.set(id, { resolve, reject });
+			entry.pending.set(id, { resolve, reject, signal });
 			try { entry.worker.postMessage({ id, ...job }, transfer); }
 			catch (error) { entry.pending.delete(id); reject(error); }
+		});
+	}
+
+	/**
+	 * End the jobs of a load nobody waits for any more. WebAssembly cannot be
+	 * interrupted, so their workers are terminated, except those that also
+	 * hold a job of another load; `ensure` replaces them.
+	 */
+	private _stop(signal: AbortSignal) {
+		this._workers = this._workers.filter(entry => {
+			const requests = [...entry.pending.values()];
+			if (!requests.length || requests.some(request => request.signal !== signal)) { return true; }
+			entry.worker.terminate();
+			entry.pending.clear();
+			for (const request of requests) { request.reject(signal.reason); }
+			return false;
 		});
 	}
 
@@ -684,17 +702,25 @@ export async function decodeHdrParallel(
 	return { width, height, exposure, gamma, allTagsJson, samples, workers: ranges.length, timings };
 }
 
+/** As the layered decoders' limit for one picture. */
+const MAX_PSD_COMPOSITE_BYTES = 600 * 1024 * 1024;
+
 export interface ParallelPsdResult {
 	width: number;
 	height: number;
-	/** RGBA, byte for byte ag-psd's composite. */
-	data: Uint8ClampedArray;
+	/**
+	 * RGBA, the samples of ag-psd's composite. A 16 or 32-bit one without
+	 * stored alpha is RGB: at 100 megapixels the fourth sample is 200 MB.
+	 */
+	data: Uint8ClampedArray | Uint16Array | Float32Array;
+	channels: 3 | 4;
+	bitDepth: 8 | 16 | 32;
 	workers: number;
 	timings: { name: string; durationMs: number }[];
 }
 
 /**
- * The composite of an 8-bit RGB or grayscale PSD/PSB, its rows split across
+ * The composite of an RGB or grayscale PSD/PSB, its rows split across
  * the pool (see `psd_composite_plan`). Every range's bytes are copied out of
  * `buffer` before this first awaits anything, the pool's boot included, so
  * `onSourceCopied` may hand the buffer to another thread while the pool
@@ -718,18 +744,21 @@ export async function decodePsdCompositeParallel(
 	const lab: boolean = plan.lab === true;
 	const globalAlpha: boolean = plan.global_alpha;
 	const compression: number = plan.compression;
+	const bitDepth: 8 | 16 | 32 = plan.depth;
 	const offsets: Float64Array = plan.row_offsets;
 	const counts: Uint32Array = plan.row_counts;
 	plan.free?.();
 	const timings = [{ name: 'psd-plan', durationMs: performance.now() - planStart }];
-	if (height < MIN_PARALLEL_TIFF_STRIPS || width * height < MIN_PARALLEL_TIFF_PIXELS) { return null; }
+	const outputChannels = bitDepth === 8 || targets.includes(3) ? 4 : 3;
+	if (height < MIN_PARALLEL_TIFF_STRIPS || width * height < MIN_PARALLEL_TIFF_PIXELS
+		|| width * height * outputChannels * bitDepth / 8 > MAX_PSD_COMPOSITE_BYTES) { return null; }
 
 	// The ranges are cut and copied (and the source handed on) while the pool
 	// may still be booting; a smaller pool runs several ranges per worker.
 	const channels = targets.length;
 	const workerCount = Math.min(pool.size || pool.targetSize(), height);
 	const rowCost = (y: number) => {
-		let cost = 0.5 * width * 4;
+		let cost = 0.5 * width * 4 * bitDepth / 8;
 		for (let c = 0; c < channels; c++) { cost += counts[c * height + y]; }
 		return cost;
 	};
@@ -776,16 +805,18 @@ export async function decodePsdCompositeParallel(
 	const ensureStart = performance.now();
 	if (!await pool.ensure() || pool.size < 2) { return null; }
 	timings.push({ name: 'psd-await-pool', durationMs: performance.now() - ensureStart });
-	const output = new Uint8ClampedArray(width * height * 4);
+	const Samples = bitDepth === 32 ? Float32Array : bitDepth === 16 ? Uint16Array : Uint8ClampedArray;
+	const output = new Samples(width * height * outputChannels);
 	let slowest = 0;
 	try {
 		await Promise.all(jobs.map(async (job, workerIndex) => {
 			const part = await pool.run({
-				kind: 'psd-rows', blob: job.blob.buffer, counts: job.rangeCounts, width, rows: job.rows,
+				kind: 'psd-rows', depth: bitDepth, blob: job.blob.buffer, counts: job.rangeCounts, width, rows: job.rows,
 				targets, compression, globalAlpha, grayscale, lab,
 			}, [job.blob.buffer, job.rangeCounts.buffer], workerIndex);
 			slowest = Math.max(slowest, Number(part.ms) || 0);
-			output.set(part.rgba, job.range.first * width * 4);
+			const rows: Uint8Array = part.rgba;
+			output.set(new Samples(rows.buffer as ArrayBuffer, rows.byteOffset, rows.byteLength / Samples.BYTES_PER_ELEMENT), job.range.first * width * outputChannels);
 			releaseBuffer(part.rgba);
 		}));
 	} catch (error) {
@@ -798,7 +829,7 @@ export async function decodePsdCompositeParallel(
 	// never shrinks; after a large composite, retiring the pool returns that
 	// (the next decode boots it again, which costs less than the decode).
 	if (output.byteLength >= 64 * 1024 * 1024 && pool.retire()) { timings.push({ name: 'strip-pool-retired', durationMs: 0 }); }
-	return { width, height, data: output, workers: ranges.length, timings };
+	return { width, height, data: output, channels: outputChannels, bitDepth, workers: ranges.length, timings };
 }
 
 /**
@@ -1052,6 +1083,7 @@ export function previewResult(header: any, data: Float32Array | Uint8Array | Uin
 		omeXml: header.ome_xml || undefined,
 		geoJson: header.geo_json || undefined,
 		pageDirectoryJson: header.page_directory_json || undefined,
+		...(header.mislabeled_jpeg ? { mislabeledJpeg: true } : {}),
 		decodedWith,
 		decodeTimings: timings,
 	};
@@ -1272,13 +1304,15 @@ export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, options:
 	/** Halvings of the picture. */
 	reduction?: number;
 	dicom?: { header: Uint8Array; frameIndex: number };
+	/** Ends the decode, whose workers are replaced for the next one. */
+	signal?: AbortSignal;
 } = {}): Promise<{
 	decoded: any;
 	workers: number;
 	slowestWorkerMs: number;
 	finishMs: number;
 } | null> {
-	const { view, reduction, dicom } = options;
+	const { view, reduction, dicom, signal } = options;
 	if (buffer.byteLength < minParallelJpeg2000Bytes()) { return null; }
 	try {
 		const { codecWasmModule } = await import('./codec-wasm-wrapper.js');
@@ -1291,10 +1325,10 @@ export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, options:
 		// Every worker reads the whole codestream; each gets its own copy.
 		shares = await Promise.all(Array.from({ length: parts }, (_, part) => {
 			const blob = buffer.slice(0);
-			return codecPool.run({ kind: 'jp2-blocks', blob, part, parts, view, reduction }, [blob], part);
+			return codecPool.run({ kind: 'jp2-blocks', blob, part, parts, view, reduction }, [blob], part, signal);
 		}));
 	} catch (error) {
-		if (isJpeg2000Refusal(error)) { throw error; }
+		if (signal?.aborted || isJpeg2000Refusal(error)) { throw error; }
 		console.warn('[StripPool] JPEG 2000 code-block share failed, decoding in one call:', error);
 		return null;
 	}
@@ -1313,9 +1347,9 @@ export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, options:
 		// The shares move on to the finishing worker without a copy here.
 		const blob = buffer.slice(0);
 		const shareBuffers = shares.map(share => share.coefficients.buffer);
-		finished = await codecPool.run({ kind: 'jp2-finish', blob, parts: shareBuffers, view, reduction, dicom }, [blob, ...shareBuffers], 0);
+		finished = await codecPool.run({ kind: 'jp2-finish', blob, parts: shareBuffers, view, reduction, dicom }, [blob, ...shareBuffers], 0, signal);
 	} catch (error) {
-		if (isJpeg2000Refusal(error)) { throw error; }
+		if (signal?.aborted || isJpeg2000Refusal(error)) { throw error; }
 		console.warn('[StripPool] JPEG 2000 finish failed, decoding in one call:', error);
 		return null;
 	} finally {
@@ -1550,6 +1584,7 @@ async function decodeStripPlan(
 				photometric_interpretation: tags.photometric_interpretation, page_count: tags.page_count,
 				all_tags_json: tags.all_tags_json, ome_xml: tags.ome_xml,
 				geo_json: tags.geo_json, page_directory_json: tags.page_directory_json,
+				mislabeled_jpeg: tags.mislabeled_jpeg,
 			};
 		} finally { tags.free(); }
 		timings.push({ name: 'strip-metadata', durationMs: performance.now() - metaStart });
@@ -1817,6 +1852,7 @@ async function decodeStripPlan(
 		omeXml: meta?.ome_xml || undefined,
 		geoJson: meta?.geo_json || undefined,
 		pageDirectoryJson: meta?.page_directory_json || undefined,
+		...(meta?.mislabeled_jpeg ? { mislabeledJpeg: true } : {}),
 		data,
 		...(exactData ? { exactData } : {}),
 		planes,

@@ -43,6 +43,20 @@ use std::io::Cursor;
 /// Axis order used for the plane selector UI; unknown axes are appended.
 const CZI_AXIS_ORDER: [&str; 10] = ["S", "I", "V", "H", "R", "T", "C", "Z", "B", "M"];
 
+/// What an axis letter stands for, where it is not common knowledge.
+fn axis_word(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "S" => "Scene",
+        "I" => "Illumination",
+        "V" => "View",
+        "H" => "Phase",
+        "R" => "Rotation",
+        "B" => "Block",
+        "M" => "Tile",
+        _ => return None,
+    })
+}
+
 fn compression_name(id: i32) -> String {
     match id {
         1 => "JPEG".to_string(),
@@ -810,13 +824,22 @@ fn scaling_distance(metadata: &Node, axis: &str) -> Option<f64> {
         .ok()
 }
 
-/// The dye, or else the name, of every channel of the image in the order of
-/// the `C` axis, and the colour it is displayed in; `None` where the file has
-/// neither.
+/// What the file says about showing one channel; `None` where it says nothing.
+#[derive(Clone, Default)]
+struct ChannelDisplay {
+    /// The dye, or else the name.
+    name: Option<String>,
+    color: Option<[u8; 3]>,
+    /// The brightness range set when the file was saved, as fractions of the
+    /// range of the sample type.
+    range: Option<(f64, f64)>,
+}
+
+/// The channels of the image in the order of the `C` axis.
 ///
 /// Only the image's own channel list counts. The experiment settings list
 /// channels too, including ones that were switched off.
-fn channel_names(metadata: &Node) -> Vec<(Option<String>, Option<[u8; 3]>)> {
+fn channel_displays(metadata: &Node) -> Vec<ChannelDisplay> {
     let list = |path: &[&str]| -> Vec<&Node> {
         metadata.path(path).map_or_else(Vec::new, |channels| {
             channels.children_named("Channel").collect()
@@ -840,7 +863,17 @@ fn channel_names(metadata: &Node) -> Vec<(Option<String>, Option<[u8; 3]>)> {
         let [_, red, green, blue] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
         (red | green | blue != 0).then_some([red, green, blue])
     };
-    let mut colors = Vec::new();
+    // An end that is not written is the end of the sample type.
+    let range = |node: Option<&Node>| -> Option<(f64, f64)> {
+        let end = |tag: &str, missing: f64| match text(node, tag) {
+            Some(text) => text.parse::<f64>().ok(),
+            None => Some(missing),
+        };
+        let (low, high) = (end("Low", 0.0)?, end("High", 1.0)?);
+        let within = 0.0 <= low && low < high && high <= 1.0;
+        (within && (low > 0.0 || high < 1.0)).then_some((low, high))
+    };
+    let mut looks = Vec::new();
     let mut names: Vec<(Option<String>, Option<String>)> = Vec::new();
     for at in 0..image.len().max(display.len()) {
         let channel = image.get(at).copied();
@@ -870,7 +903,7 @@ fn channel_names(metadata: &Node) -> Vec<(Option<String>, Option<[u8; 3]>)> {
             .or_else(|| text(shown, "ShortName"))
             .or_else(|| text(channel, "Name"));
         names.push((dye, name));
-        colors.push(color(shown).or_else(|| color(channel)));
+        looks.push((color(shown).or_else(|| color(channel)), range(shown)));
     }
     // Two channels of one dye are told apart by their names.
     let repeated =
@@ -884,7 +917,8 @@ fn channel_names(metadata: &Node) -> Vec<(Option<String>, Option<[u8; 3]>)> {
             (Some(dye), _) => Some(dye.clone()),
             (None, name) => name.clone(),
         })
-        .zip(colors)
+        .zip(looks)
+        .map(|(name, (color, range))| ChannelDisplay { name, color, range })
         .collect()
 }
 
@@ -1016,7 +1050,7 @@ fn scene_names(metadata: &Node) -> Vec<(i64, String)> {
 #[derive(Default)]
 struct XmlMetadata {
     fields: Vec<(String, JsonValue)>,
-    channels: Vec<(Option<String>, Option<[u8; 3]>)>,
+    channels: Vec<ChannelDisplay>,
     /// Seconds between the time points of a regular series.
     time_step: Option<f64>,
     scenes: Vec<(i64, String)>,
@@ -1054,8 +1088,11 @@ fn czi_xml_metadata(xml: &str) -> XmlMetadata {
         .and_then(|bits| bits.text.trim().parse::<f64>().ok())
         .filter(|bits| (1.0..=64.0).contains(bits));
     push_opt(&mut fields, "significantBits", bits.map(JsonValue::Num));
-    let channels = metadata.map(channel_names).unwrap_or_default();
-    let names: Vec<_> = channels.iter().map(|(name, _)| name.clone()).collect();
+    let channels = metadata.map(channel_displays).unwrap_or_default();
+    let names: Vec<_> = channels
+        .iter()
+        .map(|channel| channel.name.clone())
+        .collect();
     push_opt(
         &mut fields,
         "attributes",
@@ -2049,7 +2086,7 @@ fn plane_metadata(
     let channel_count = axes.get("C").map_or(1, |(min, max)| max - min + 1);
     let channel_label = |at: i64| -> Option<String> {
         let position = usize::try_from(first_channel.checked_add(at)?).ok()?;
-        xml.channels.get(position)?.0.clone()
+        xml.channels.get(position)?.name.clone()
     };
     let channel_labels: Option<Vec<String>> = (0..channel_count)
         .any(|at| channel_label(at).is_some())
@@ -2077,9 +2114,13 @@ fn plane_metadata(
     let channel_colors: Vec<Option<[u8; 3]>> = (0..channel_count)
         .map(|at| {
             let position = usize::try_from(first_channel.checked_add(at)?).ok()?;
-            xml.channels.get(position)?.1
+            xml.channels.get(position)?.color
         })
         .collect();
+    let saved_range = selected_channel
+        .checked_add(first_channel)
+        .and_then(|at| xml.channels.get(usize::try_from(at).ok()?)?.range)
+        .filter(|_| plane.pixel_type.sample_format == 1);
     let z_step = xml
         .fields
         .iter()
@@ -2102,6 +2143,18 @@ fn plane_metadata(
         &mut fields,
         "channelColors",
         channel_colors_json(&channel_colors),
+    );
+    push_opt(
+        &mut fields,
+        "savedRange",
+        saved_range.map(|(low, high)| {
+            let sample =
+                |fraction: f64| JsonValue::Num((fraction * plane.pixel_type.type_max).round());
+            JsonValue::Obj(vec![
+                ("min".to_string(), sample(low)),
+                ("max".to_string(), sample(high)),
+            ])
+        }),
     );
     if let Some(names) = &channel_labels {
         fields.push((
@@ -2157,6 +2210,11 @@ fn plane_metadata(
                         ("size".to_string(), num_i64(*size)),
                         ("value".to_string(), num_i64(*value)),
                     ];
+                    push_opt(
+                        &mut entry,
+                        "label",
+                        axis_word(name).map(|word| JsonValue::Str(word.to_string())),
+                    );
                     // A selector whose options the FILE names carries them here.
                     // The viewer has one rule — named options are a choice,
                     // unnamed ones are an axis — and no knowledge of formats, so
@@ -3532,7 +3590,7 @@ mod tests {
             ))
             .channels
             .into_iter()
-            .map(|(name, _)| name)
+            .map(|channel| channel.name)
             .collect::<Vec<_>>()
         };
         let some = |name: &str| Some(name.to_string());
@@ -3596,11 +3654,32 @@ mod tests {
         let colors: Vec<_> = super::czi_xml_metadata(xml)
             .channels
             .into_iter()
-            .map(|(_, color)| color)
+            .map(|channel| channel.color)
             .collect();
         assert_eq!(
             colors,
             [Some([0, 255, 0x33]), Some([0, 0, 255]), None, None]
         );
+    }
+
+    #[test]
+    fn channels_carry_the_range_set_in_zen() {
+        let range = |ends: &str| {
+            let xml = format!(
+                "<ImageDocument><Metadata><DisplaySetting><Channels><Channel Id=\"Channel:0\">{ends}\
+                 </Channel></Channels></DisplaySetting></Metadata></ImageDocument>"
+            );
+            super::czi_xml_metadata(&xml).channels[0].range
+        };
+        assert_eq!(range("<Low>0.1</Low><High>0.5</High>"), Some((0.1, 0.5)));
+        assert_eq!(range("<High>0.5</High>"), Some((0.0, 0.5)));
+        for unset in [
+            "",
+            "<Low>0</Low><High>1</High>",
+            "<Low>0.5</Low><High>0.1</High>",
+            "<High>x</High>",
+        ] {
+            assert_eq!(range(unset), None, "{unset}");
+        }
     }
 }

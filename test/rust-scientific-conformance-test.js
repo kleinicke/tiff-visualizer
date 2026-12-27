@@ -47,6 +47,20 @@ const { assertMatchesGolden, expectsRejection } = require('./lib/golden-io');
  * scientific-array-processor.ts's/pfm-processor.ts's load path relies on
  * implicitly by trusting the decoder's stats instead of rescanning.
  */
+/**
+ * The display windows a DICOM stores (media/modules/auto-ranges.ts). Checked
+ * against the other fields here, then set aside, because the goldens record
+ * the decoded image and a window never changes it.
+ */
+function checkWindows(id, metadata) {
+	if (!metadata.windows) return;
+	const [first] = metadata.windows;
+	assert.deepStrictEqual([first.center, first.width], [metadata.windowCenter, metadata.windowWidth], `${id}: the first window is the file's default`);
+	// DICOM PS3.3 C.11.2.1.2: a linear window spans width - 1.
+	for (const window of metadata.windows) assert.strictEqual(window.max - window.min, window.width - 1, `${id}: window span`);
+	delete metadata.windows;
+}
+
 function assertDecoderStats(rust, data, width, height, channels, label, ImageStatsCalculator) {
 	const js = ImageStatsCalculator.calculateFloatStats(data, width, height, channels);
 	assert.ok(Object.is(rust.data_min, js.min), `${label}: data_min — rust=${rust.data_min} js=${js.min}`);
@@ -218,6 +232,8 @@ async function main() {
 					`${kase.id}: Rust sample ${i} = ${rustData[i]}, expected ${kase.expectedData[i]} — decode bug?`);
 			}
 		}
+
+		checkWindows(kase.id, rustMeta);
 
 		// Golden check: only proves Rust's decoded output/metadata hasn't
 		// changed since capture, not that it's correct — that's what the

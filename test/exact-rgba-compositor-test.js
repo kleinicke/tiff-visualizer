@@ -46,7 +46,7 @@ function buildStack(seed, eligibleOnly) {
 	const rand = random(seed * 7919);
 	const pick = list => list[Math.floor(rand() * list.length)];
 	const width = 9 + Math.floor(rand() * 40), height = 7 + Math.floor(rand() * 40);
-	const floatStack = rand() < 0.3, typeMax = floatStack ? pick([1, 255]) : 255;
+	const floatStack = rand() < 0.3, deepStack = !floatStack && rand() < 0.3, typeMax = floatStack ? pick([1, 255]) : deepStack ? 65535 : 255;
 	/** Of its own size and place, now and then with more channels or inverted. */
 	const mask = () => {
 		if (rand() >= 0.3) { return undefined; }
@@ -71,12 +71,12 @@ function buildStack(seed, eligibleOnly) {
 		const mode = rand() < 0.5 ? pick(DOCUMENT_MODES) : 'normal';
 		const w = full ? width : 1 + Math.floor(rand() * width * 1.2), h = full ? height : 1 + Math.floor(rand() * height * 1.2);
 		const channels = !eligibleOnly && rand() < 0.08 ? 3 : 4;
-		const data = floatStack ? new Float32Array(w * h * channels) : new Uint8Array(w * h * channels);
+		const data = new (floatStack ? Float32Array : deepStack ? Uint16Array : Uint8Array)(w * h * channels);
 		for (let p = 0; p < data.length; p++) {
 			const alpha = channels === 4 && p % 4 === 3;
 			data[p] = floatStack
 				? (rand() < 0.02 ? pick([NaN, Infinity, -Infinity, -0]) : alpha ? pick([0, typeMax, rand() * typeMax]) : rand() * typeMax * 1.1 - typeMax * 0.05)
-				: alpha ? pick([0, 255, Math.floor(rand() * 256)]) : Math.floor(rand() * 256);
+				: alpha ? pick([0, typeMax, Math.floor(rand() * (typeMax + 1))]) : Math.floor(rand() * (typeMax + 1));
 		}
 		const layer = {
 			...base, kind: 'raster', width: w, height: h, channels, data, blendMode: mode,

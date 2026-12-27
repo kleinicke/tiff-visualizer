@@ -1,4 +1,5 @@
 use super::compression::{DEFLATE_MAX_RATIO, LARGE_IMAGE_BYTES};
+use super::partial::Rows;
 use crate::DecodeError;
 use crate::PngResult;
 use std::io::{BufRead, Cursor, Seek};
@@ -99,9 +100,11 @@ fn stored_rows(info: &png::Info<'_>) -> usize {
     .sum()
 }
 
-/// Fill `frame` with the first image. A file that ends (or breaks) after its
-/// last row is complete: what is missing holds no samples.
-fn read_frame(reader: &mut SliceReader<'_>, frame: &mut [u8]) -> Result<(), Stopped> {
+/// Fill `frame` with the first image and return how many rows it has. A file
+/// that ends (or breaks) after its last row is complete: what is missing holds
+/// no samples. One that ends earlier keeps its rows, and zeros after them; the
+/// rows of an interlaced image are spread over the frame, so it is an error.
+fn read_frame(reader: &mut SliceReader<'_>, frame: &mut [u8]) -> Result<usize, Stopped> {
     let what = "decode PNG frame";
     let (color_type, depth) = reader.output_color_type();
     let (interlaced, width) = (reader.info().interlaced, reader.info().width);
@@ -122,16 +125,35 @@ fn read_frame(reader: &mut SliceReader<'_>, frame: &mut [u8]) -> Result<(), Stop
                 true
             })
         } else {
-            reader
-                .read_row(&mut frame[index * line..(index + 1) * line])
-                .map_err(|e| Stopped::png(what, &e))?
-                .is_some()
+            let row = &mut frame[index * line..(index + 1) * line];
+            match reader.read_row(row) {
+                Ok(read) => read.is_some(),
+                Err(error) => {
+                    let present = rows_before(Stopped::png(what, &error), index, rows, line)?;
+                    row.fill(0);
+                    return Ok(present);
+                }
+            }
         };
         if !row {
             return Err(DecodeError::new("PNG decoded byte count is smaller than expected").into());
         }
     }
-    Ok(())
+    Ok(reader.info().height as usize)
+}
+
+/// The rows read before a decode `stopped`, if they can be shown without the
+/// others: not when a wrong checksum stopped it, which is retried first.
+fn rows_before(
+    stopped: Stopped,
+    present: usize,
+    rows: usize,
+    line: usize,
+) -> Result<usize, Stopped> {
+    if stopped.checksum || Rows::checked(present, rows, line, "PNG").is_err() {
+        return Err(stopped);
+    }
+    Ok(present)
 }
 
 fn channel_count(color_type: png::ColorType) -> u32 {
@@ -157,7 +179,7 @@ fn decode_png16_once(data: &[u8], lenient: bool) -> Result<PngResult, Stopped> {
     // image would otherwise keep a second 150 MiB frame alive for conversion.
     let decode_start = crate::time::now_ms();
     let mut values = vec![0u16; output_buffer_size(&reader, data.len())? / 2];
-    read_frame(&mut reader, u16::bytes_mut(&mut values))?;
+    let rows_present = read_frame(&mut reader, u16::bytes_mut(&mut values))?;
     let decode_time = crate::time::now_ms() - decode_start;
 
     let convert_start = crate::time::now_ms();
@@ -169,6 +191,7 @@ fn decode_png16_once(data: &[u8], lenient: bool) -> Result<PngResult, Stopped> {
         color_type,
         info.trns.as_deref(),
         u16::MAX,
+        info.width as usize * rows_present,
     );
     let convert_time = crate::time::now_ms() - convert_start;
     let total_time = crate::time::now_ms() - start_time;
@@ -180,6 +203,7 @@ fn decode_png16_once(data: &[u8], lenient: bool) -> Result<PngResult, Stopped> {
         bit_depth: 16,
         color_type: png_color_type_to_u32(color_type),
         data_u16: values,
+        rows_present: rows_present as u32,
         timing_read_info_ms: read_info_time,
         timing_decode_ms: decode_time,
         timing_convert_ms: convert_time,
@@ -234,14 +258,15 @@ pub struct Png16Shape {
 /// it out afterwards. `start` receives the shape before the first band; each
 /// `band` call gets the index of its first row and native-endian samples.
 ///
-/// Returns `Ok(false)` without calling either closure for a PNG this cannot
-/// stream identically (not 16-bit, indexed, interlaced, animated, or with a
+/// Returns how many rows the file holds; `band` is not called for the rest of
+/// a file that ends early. `Ok(None)`, without calling either closure, is a
+/// PNG this cannot stream identically (not 16-bit, indexed, interlaced, animated, or with a
 /// `tRNS` key that adds an alpha channel): decode those with
 /// [`decode_png16_impl`].
 ///
 /// # Errors
 ///
-/// The errors of [`decode_png16_impl`] for a malformed or truncated stream,
+/// The errors of [`decode_png16_impl`] for a stream without a readable row,
 /// and any error a closure returns. Bands already delivered are then invalid.
 /// After a wrong checksum the bands are delivered again from the first row.
 pub fn decode_png16_bands(
@@ -249,7 +274,7 @@ pub fn decode_png16_bands(
     band_bytes: usize,
     start: impl FnOnce(Png16Shape) -> Result<(), DecodeError>,
     band: impl FnMut(usize, &[u16]) -> Result<(), DecodeError>,
-) -> Result<bool, DecodeError> {
+) -> Result<Option<usize>, DecodeError> {
     decode_bands(data, band_bytes, png::BitDepth::Sixteen, start, band)
 }
 
@@ -263,7 +288,7 @@ pub fn decode_png8_bands(
     band_bytes: usize,
     start: impl FnOnce(Png16Shape) -> Result<(), DecodeError>,
     band: impl FnMut(usize, &[u8]) -> Result<(), DecodeError>,
-) -> Result<bool, DecodeError> {
+) -> Result<Option<usize>, DecodeError> {
     decode_bands(data, band_bytes, png::BitDepth::Eight, start, band)
 }
 
@@ -300,13 +325,13 @@ fn decode_bands<T: Sample>(
     depth: png::BitDepth,
     start: impl FnOnce(Png16Shape) -> Result<(), DecodeError>,
     mut band: impl FnMut(usize, &[T]) -> Result<(), DecodeError>,
-) -> Result<bool, DecodeError> {
+) -> Result<Option<usize>, DecodeError> {
     let mut start = Some(start);
     retry_without_checksums(|lenient| {
         let mut reader = open(data, png::Transformations::IDENTITY, lenient)
             .map_err(|e| Stopped::png("read PNG info", &e))?;
         let Some((shape, line)) = streamable_shape(&reader, depth) else {
-            return Ok(false);
+            return Ok(None);
         };
         // Validates the frame size against the platform, as the whole decode does.
         output_buffer_size(&reader, data.len())?;
@@ -319,19 +344,20 @@ fn decode_bands<T: Sample>(
             line,
             band_bytes,
             &mut band,
-        )?;
-        Ok(true)
+        )
+        .map(Some)
     })
 }
 
-/// Decode `rows` rows of `line` samples, a band of about `band_bytes` at a time.
+/// Decode `rows` rows of `line` samples, a band of about `band_bytes` at a
+/// time, and return how many of them the file holds.
 fn read_bands<T: Sample>(
     reader: &mut SliceReader<'_>,
     rows: usize,
     line: usize,
     band_bytes: usize,
     band: &mut impl FnMut(usize, &[T]) -> Result<(), DecodeError>,
-) -> Result<(), Stopped> {
+) -> Result<usize, Stopped> {
     let row_bytes = line * std::mem::size_of::<T>();
     let band_rows = (band_bytes / row_bytes.max(1)).clamp(1, rows.max(1));
     let mut values = vec![T::default(); band_rows * line];
@@ -339,22 +365,35 @@ fn read_bands<T: Sample>(
     while first < rows {
         let count = band_rows.min(rows - first);
         let samples = &mut values[..count * line];
-        for row in T::bytes_mut(samples).chunks_exact_mut(row_bytes) {
-            if reader
-                .read_row(row)
-                .map_err(|e| Stopped::png("decode PNG frame", &e))?
-                .is_none()
-            {
-                return Err(
-                    DecodeError::new("PNG decoded byte count is smaller than expected").into(),
-                );
+        for (index, row) in T::bytes_mut(samples)
+            .chunks_exact_mut(row_bytes)
+            .enumerate()
+        {
+            match reader.read_row(row) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return Err(DecodeError::new(
+                        "PNG decoded byte count is smaller than expected",
+                    )
+                    .into());
+                }
+                Err(error) => {
+                    let stopped = Stopped::png("decode PNG frame", &error);
+                    let present = rows_before(stopped, first + index, rows, row_bytes)?;
+                    let samples = &mut samples[..index * line];
+                    T::to_native(samples);
+                    if index > 0 {
+                        band(first, samples)?;
+                    }
+                    return Ok(present);
+                }
             }
         }
         T::to_native(samples);
         band(first, samples)?;
         first += count;
     }
-    Ok(())
+    Ok(rows)
 }
 
 /// Stored samples of an 8- or 16-bit greyscale/RGB(A) PNG, 8-bit ones
@@ -381,7 +420,7 @@ fn decode_png_samples_once(data: &[u8], lenient: bool) -> Result<PngResult, Stop
     let read_info_time = crate::time::now_ms() - start_time;
     let decode_start = crate::time::now_ms();
     let mut samples = vec![0u8; output_buffer_size(&reader, data.len())?];
-    read_frame(&mut reader, &mut samples)?;
+    let rows_present = read_frame(&mut reader, &mut samples)?;
     let decode_time = crate::time::now_ms() - decode_start;
     let info = reader.info();
     let convert_start = crate::time::now_ms();
@@ -392,6 +431,7 @@ fn decode_png_samples_once(data: &[u8], lenient: bool) -> Result<PngResult, Stop
         color_type,
         info.trns.as_deref(),
         255,
+        info.width as usize * rows_present,
     );
     let convert_time = crate::time::now_ms() - convert_start;
     Ok(PngResult {
@@ -401,6 +441,7 @@ fn decode_png_samples_once(data: &[u8], lenient: bool) -> Result<PngResult, Stop
         bit_depth: 8,
         color_type: png_color_type_to_u32(color_type),
         data_u16: values,
+        rows_present: rows_present as u32,
         timing_read_info_ms: read_info_time,
         timing_decode_ms: decode_time,
         timing_convert_ms: convert_time,
@@ -411,13 +452,15 @@ fn decode_png_samples_once(data: &[u8], lenient: bool) -> Result<PngResult, Stop
 /// A greyscale or RGB PNG's `tRNS` chunk names one sample value (one per
 /// channel) that is fully transparent. Browsers honour it, so
 /// the stored samples gain the alpha channel it implies: 0 for the keyed
-/// value, `opaque` elsewhere. Other colour types pass through unchanged.
+/// value, `opaque` elsewhere in the first `present` pixels (the others are not
+/// in the file). Other colour types pass through unchanged.
 fn apply_transparency_key(
     values: Vec<u16>,
     channels: u32,
     color_type: png::ColorType,
     trns: Option<&[u8]>,
     opaque: u16,
+    present: usize,
 ) -> (Vec<u16>, u32, png::ColorType) {
     let (Some(trns), Some(expanded)) = (
         trns,
@@ -446,9 +489,10 @@ fn apply_transparency_key(
         return (values, channels, color_type);
     }
     let mut out = Vec::with_capacity(values.len() / width * (width + 1));
-    for pixel in values.chunks_exact(width) {
+    for (index, pixel) in values.chunks_exact(width).enumerate() {
         out.extend_from_slice(pixel);
-        out.push(if pixel == key.as_slice() { 0 } else { opaque });
+        let hidden = index >= present || pixel == key.as_slice();
+        out.push(if hidden { 0 } else { opaque });
     }
     (out, channels + 1, expanded)
 }
@@ -469,6 +513,8 @@ pub struct LowBitPng {
     pub height: u32,
     pub bit_depth: u32,
     pub color_type: u32,
+    /// Rows the file holds; the others are 0.
+    pub rows_present: u32,
     pub data: Vec<u8>,
 }
 
@@ -491,7 +537,7 @@ fn decode_png_low_once(data: &[u8], lenient: bool) -> Result<LowBitPng, Stopped>
     }
     let gray = stored == png::ColorType::Grayscale;
     let mut samples = vec![0; output_buffer_size(&reader, data.len())?];
-    read_frame(&mut reader, &mut samples)?;
+    let rows_present = read_frame(&mut reader, &mut samples)?;
     if gray {
         // EXPAND scales grayscale to 0..255 and adds binary alpha for tRNS.
         // Every possible value is an exact multiple of 255, 85 or 17.
@@ -505,6 +551,55 @@ fn decode_png_low_once(data: &[u8], lenient: bool) -> Result<LowBitPng, Stopped>
         height: reader.info().height,
         bit_depth: if gray { depth } else { 8 },
         color_type: png_color_type_to_u32(reader.output_color_type().0),
+        rows_present: rows_present as u32,
+        data: samples,
+    })
+}
+
+/// The palette index of every pixel of a palette PNG, one byte each, as the
+/// labels of a segmentation mask are stored.
+///
+/// # Errors
+/// Returns an error for invalid PNGs and for those without a palette.
+pub fn decode_png_index(data: &[u8]) -> Result<LowBitPng, DecodeError> {
+    retry_without_checksums(|lenient| decode_png_index_once(data, lenient))
+}
+
+fn decode_png_index_once(data: &[u8], lenient: bool) -> Result<LowBitPng, Stopped> {
+    let mut reader = open(data, png::Transformations::IDENTITY, lenient)
+        .map_err(|e| Stopped::png("read PNG info", &e))?;
+    if reader.info().color_type != png::ColorType::Indexed {
+        return Err(DecodeError::new("Expected a palette PNG").into());
+    }
+    let mut packed = vec![0; output_buffer_size(&reader, data.len())?];
+    let rows_present = read_frame(&mut reader, &mut packed)?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    let depth = reader.info().bit_depth as usize;
+    let samples = if depth == 8 {
+        packed
+    } else {
+        // Rows start on a whole byte, their first pixel in its high bits.
+        let (width, per_byte) = (width as usize, 8 / depth);
+        let mask = (1u8 << depth) - 1;
+        let mut samples = Vec::new();
+        width
+            .checked_mul(height as usize)
+            .and_then(|pixels| samples.try_reserve_exact(pixels).ok())
+            .ok_or_else(|| DecodeError::new("PNG frame is too large for this platform"))?;
+        for row in packed.chunks_exact(width.div_ceil(per_byte)) {
+            samples.extend((0..width).map(|x| {
+                let shift = 8 - depth * (x % per_byte + 1);
+                row[x / per_byte] >> shift & mask
+            }));
+        }
+        samples
+    };
+    Ok(LowBitPng {
+        width,
+        height,
+        bit_depth: depth as u32,
+        color_type: png_color_type_to_u32(png::ColorType::Indexed),
+        rows_present: rows_present as u32,
         data: samples,
     })
 }
@@ -776,7 +871,7 @@ mod band_tests {
             },
         )
         .unwrap();
-        streamed.then(|| (shape.get().unwrap(), values, calls))
+        streamed.map(|_| (shape.get().unwrap(), values, calls))
     }
 
     #[test]
@@ -836,7 +931,7 @@ mod band_tests {
                     Ok(())
                 },
             );
-            assert!(streamed.unwrap());
+            assert_eq!(streamed.unwrap(), Some(7));
             assert_eq!(values, data);
         }
         assert!(bands(&file, 1 << 20).is_none());
@@ -871,10 +966,28 @@ mod band_tests {
     #[test]
     fn keyed_and_truncated_images_are_not_streamed() {
         assert!(bands(&encode(3, 3, png::ColorType::Rgb, true), 1 << 20).is_none());
+    }
+
+    #[test]
+    fn a_cut_image_keeps_the_rows_before_the_cut() {
+        for color in [png::ColorType::Grayscale, png::ColorType::Rgba] {
+            let png = encode(33, 60, color, false);
+            let whole = decode_png16_impl(&png).unwrap().data_u16;
+            let line = whole.len() / 60;
+            let cut = &png[..png.len() * 2 / 3];
+            let part = decode_png16_impl(cut).unwrap();
+            let present = part.rows_present as usize;
+            assert!((20..60).contains(&present), "{present} rows");
+            assert_eq!(part.data_u16[..present * line], whole[..present * line]);
+            assert!(part.data_u16[present * line..].iter().all(|&v| v == 0));
+            for band_bytes in [1, 1000, 1 << 20] {
+                let (_, values, _) = bands(cut, band_bytes).unwrap();
+                assert_eq!(values, whole[..present * line]);
+            }
+        }
+        // Without one row there is nothing to show.
         let png = encode(9, 9, png::ColorType::Grayscale, false);
-        let cut = &png[..png.len() - 40];
-        assert!(decode_png16_impl(cut).is_err());
-        let error = decode_png16_bands(cut, 1 << 20, |_| Ok(()), |_, _| Ok(()));
-        assert!(error.is_err());
+        let start = chunk_at(&png, b"IDAT");
+        assert!(decode_png16_impl(&png[..start + 12]).is_err());
     }
 }

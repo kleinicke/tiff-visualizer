@@ -50,10 +50,11 @@ export function collectProblems(page: Page) {
   return problems;
 }
 
-export async function openInViewer(page: Page, file: string) {
+/** Opens `file`, with the other files it refers to as `beside`. */
+export async function openInViewer(page: Page, file: string, beside: string[] = []) {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   const started = Date.now();
-  await page.locator('#web-file-input').setInputFiles(path.resolve(file));
+  await page.locator('#web-file-input').setInputFiles([file, ...beside].map(name => path.resolve(name)));
   await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
   const inspect = await automation(page, 'inspect');
   return { inspect, elapsedMs: Date.now() - started };

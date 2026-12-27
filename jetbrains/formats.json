@@ -111,6 +111,9 @@
     "wdp",
     "webp",
     "xcf",
-    "xcf.gz"
+    "xcf.gz",
+    "xlcf",
+    "xlef",
+    "xlif"
   ]
 }

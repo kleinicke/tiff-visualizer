@@ -1,11 +1,12 @@
 "use strict";
 
 import { sharedTiffModule } from './shared-tiff-module.js';
+import { recoverAfterFailure } from './wasm-recovery.js';
 
 import { parseAllTagsJson, TagEntry } from './tiff-tag-utils.js';
 import type { IncompleteImage } from './incomplete-image.js';
 import { requireSampleCount } from './sample-count.js';
-import { takeTiffExactSamples, type TiffExactSamples } from './tiff-format-utils.js';
+import { takeTiffExactSamples, takeTiffPageNotes, type TiffExactSamples, type TiffPageNotes } from './tiff-format-utils.js';
 // Imported STATICALLY, exactly as media/decode-worker.ts does it, so esbuild
 // inlines the wasm-pack glue into the bundle. That matters for how the glue
 // finds its .wasm payload: it contains
@@ -16,17 +17,18 @@ import { takeTiffExactSamples, type TiffExactSamples } from './tiff-format-utils
 // `media/wasm/` and the payload resolve to `media/wasm/wasm/…` (404).
 // Importing the module does not instantiate wasm; `init()` below does.
 import initTiffWasm, {
-	heic_plan, decode_czi_fast, decode_dicom_fast, dicom_tags, dicom_tag_value, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, SdtViews, label_components_fast, fill_mask_holes_fast, distance_transform_fast, gaussian_blur_fast, subtract_background_fast, decode_fits_plane, gunzip, decode_netcdf_fast, decode_npy_display_fast, decode_numpy_selected, VolumeDataset,
+	initSync, reset_instance,
+	heic_plan, image_details, yuv_rows_to_rgb16, decode_czi_fast, decode_dicom_fast, dicom_tags, dicom_tag_value, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, SdtViews, label_components_fast, fill_mask_holes_fast, distance_transform_fast, gaussian_blur_fast, subtract_background_fast, decode_fits_plane, gunzip, decode_netcdf_fast, decode_npy_display_fast, decode_numpy_selected, VolumeDataset,
     decode_sgi_fast, decode_pfm_display_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_page,
     demosaic, extract_exif_tags, jpeg_damage_note, decode_jpeg_samples, tiff_page_count, tiff_page_directory,
-    decode_png_low, decode_tiff_region, tiff_region_decode_available, decode_tiff_preview, tiff_preview_reduction,
+    decode_png_low, decode_png_index, decode_tiff_region, tiff_region_decode_available, decode_tiff_preview, tiff_preview_reduction,
     remote_tiff_header, remote_tiff_ifd, remote_tiff_index_values, remote_tiff_page_directory, remote_tiff_page_head, remote_tiff_metadata_file,
     remote_tiff_stack_planes, remote_tiff_stack_planes_held,
     compute_image_stats_f32, compute_image_stats_u8, compute_image_stats_u16, scalar_range_f32,
     build_histogram_fast, auto_threshold_bin_fast, global_threshold_mask_fast,
     local_threshold_mask_fast, local_auto_threshold_mask_fast, compute_stability_curve_fast,
     tiff_float_strip_plan, tiff_float_strip_plan_page, tiff_strip_metadata, tiff_strip_metadata_page, swap_sample_bytes,
-    decode_exr_channels, decode_hdr_fast, decode_tga_rgba, decode_bmp_rgba, hdr_scanline_plan, expand_hdr_rgbe, hdr_exponent_scales, psd_composite_plan, decode_psd_composite, tiff_preview_header, decode_tiff_preview_range,
+    decode_exr_channels, decode_hdr_fast, decode_tga_rgba, decode_bmp_rgba, decode_icon, hdr_scanline_plan, expand_hdr_rgbe, hdr_exponent_scales, psd_composite_plan, decode_psd_composite, psd_channels, decode_psd_channel, tiff_preview_header, decode_tiff_preview_range,
 } from '../wasm/tiff-wasm.js';
 
 /**
@@ -66,11 +68,12 @@ async function initWasm(): Promise<any> {
             // in `main-thread-decode.ts`, taken when the decode worker is
             // unavailable. They share this one cached module instance rather
             // than initializing a second copy.
-            wasmModule = {
+            wasmModule = recoverAfterFailure({
                 heic_plan,
+                image_details, yuv_rows_to_rgb16,
                 decode_tiff, decode_tiff_page, tiff_page_count, tiff_page_directory, extract_exif_tags, jpeg_damage_note, decode_jpeg_samples, demosaic,
                 // Rectangle reads: the cost of a view follows the window, not the file.
-                decode_png_low, decode_tiff_region, tiff_region_decode_available, decode_tiff_preview, tiff_preview_reduction,
+                decode_png_low, decode_png_index, decode_tiff_region, tiff_region_decode_available, decode_tiff_preview, tiff_preview_reduction,
     remote_tiff_header, remote_tiff_ifd, remote_tiff_index_values, remote_tiff_page_directory, remote_tiff_page_head, remote_tiff_metadata_file,
     remote_tiff_stack_planes, remote_tiff_stack_planes_held,
                 decode_sgi_fast, decode_pfm_display_fast, decode_ppm_display_fast, decode_npy_display_fast, decode_numpy_selected, VolumeDataset, decode_fits_plane, gunzip,
@@ -83,14 +86,16 @@ async function initWasm(): Promise<any> {
                 tiff_float_strip_plan, tiff_float_strip_plan_page, tiff_strip_metadata, tiff_strip_metadata_page, swap_sample_bytes,
                 decode_exr_channels,
                 // Scanline offsets backing the parallel HDR decode.
-                decode_hdr_fast, decode_tga_rgba, decode_bmp_rgba, hdr_scanline_plan, expand_hdr_rgbe, hdr_exponent_scales,
+                decode_hdr_fast, decode_tga_rgba, decode_bmp_rgba, decode_icon, hdr_scanline_plan, expand_hdr_rgbe, hdr_exponent_scales,
                 // Composite row offsets backing the parallel PSD/PSB preview.
                 psd_composite_plan,
                 // The whole composite of colour modes ag-psd refuses (Lab, duotone, multichannel).
                 decode_psd_composite,
+                // One stored channel of a PSD/PSB, such as a saved selection or a spot plate.
+                psd_channels, decode_psd_channel,
                 // Header of a bounded preview whose pixels the strip pool decodes.
                 tiff_preview_header, decode_tiff_preview_range,
-            };
+            }, () => initSync().memory.buffer.byteLength, reset_instance);
             return wasmModule;
         } catch (error) {
             // In the webview this is a real problem worth surfacing. Under
@@ -126,7 +131,7 @@ export function getWasmModuleSync(): any {
     return wasmModule;
 }
 
-export interface TiffDecodeResult {
+export interface TiffDecodeResult extends TiffPageNotes {
 	pageIndex: number;
 	pageCount: number;
     width: number;
@@ -289,6 +294,7 @@ export class TiffWasmProcessor {
             directDecode: result.direct_decode,
 			data,
 			...(exactData ? { exactData } : {}),
+			...takeTiffPageNotes(result),
 			...(result.incomplete_json ? { incomplete: JSON.parse(result.incomplete_json) } : {}),
             min: result.min_value,
             max: result.max_value,

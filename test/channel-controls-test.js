@@ -61,7 +61,7 @@ async function main() {
         queueMicrotask, NATIVE_ELEMENT_PIXELS: 100_000,
     };
     run(extract('media/modules/png-processor.ts', ['greySamples']), png);
-    run('class Reader {\n' + extract('media/modules/png-processor.ts', ['_processWithNativeAPI', 'getColorAtPixel']) + '\n}\nglobalThis.Reader = Reader;', png);
+    run('class Reader {\n' + extract('media/modules/png-processor.ts', ['_processWithNativeAPI', 'getColorAtPixel', '_colorAtPixel']) + '\n}\nglobalThis.Reader = Reader;', png);
     for (const [sourceChannels, values, expected] of [
         [1, [32, 32, 32, 255, 64, 64, 64, 255], '64'],
         [2, [32, 32, 32, 255, 64, 64, 64, 128], '64 α:0.50'],

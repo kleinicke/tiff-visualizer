@@ -83,7 +83,8 @@ jpegxr = ["codec-jpegxr"]
 # Standalone `.jp2`/`.jpf`/`.jpx`/`.j2k`/`.j2c`/`.jpc` files. As with `jpegxr`,
 # the decoder itself is the heavy `codec-jpeg2000`; this only adds the mapping
 # a bare file needs. Sentinel-2 bands are the reason it exists.
-jpeg2000 = ["codec-jpeg2000"]
+# (`tiff` reads the GeoTIFF inside a GeoJP2 box)
+jpeg2000 = ["codec-jpeg2000", "tiff"]
 # Deliberately NOT in `all-formats`: jxl-rs is large enough that including it
 # would grow the main WebAssembly module by more than a megabyte, which every
 # TIFF open would pay for. `wasm/jxl-decoder` builds this feature on its own.
@@ -93,10 +94,10 @@ sgi = []
 bmp = []
 tga = []
 # The merged image of 8-bit RGB Photoshop documents, in parallel row ranges.
-psd = []
+psd = ["dep:flate2", "dep:zune-inflate"]
 pfm = []
 netpbm = []
-npy = ["dep:flate2", "dep:zune-inflate"]
+npy = ["dep:flate2", "dep:miniz_oxide", "dep:zune-inflate"]
 fits = ["dep:flate2", "dep:zune-inflate"]
 netcdf = []
 # `jpeg` is not optional here: DICOM's JPEG Baseline transfer syntax is decoded
@@ -146,6 +147,8 @@ pure_jpegls = { version = "=4.1.0", default-features = false, optional = true }
 pure_jpegli = { version = "=4.1.0", default-features = false, optional = true }
 weezl = { version = "0.1.12", optional = true }
 flate2 = { version = "1.1", optional = true }
+# The one inside flate2, whose own interface cannot copy a decoder's state.
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"], optional = true }
 zune-jpeg = { version = "0.5", optional = true }
 hayro-ccitt = { version = "0.6", default-features = false, optional = true }
 # Pure-Rust HDF5 reader (no libhdf5), for NetCDF-4. `deflate` uses the same

@@ -36,9 +36,10 @@ export type DecodeTiming = { name: string, durationMs: number };
 
 import type { CziTile } from './czi-tiles.js';
 import { exifOrientation, orientSamples } from './exif-orientation.js';
+import { missingRows } from './incomplete-image.js';
 import { requireSampleCount } from './sample-count.js';
 import { findJpegExifBlob } from './tiff-tag-utils.js';
-import { takeTiffExactSamples } from './tiff-format-utils.js';
+import { takePaletteIndices, takeTiffExactSamples } from './tiff-format-utils.js';
 
 /** Where the decode ran, used only for the human-readable `decodedWith` tag. */
 export type DecodeContext = 'worker' | 'main';
@@ -58,13 +59,14 @@ export function decodePngSamples(
 		return {
 			width: result.width, height: result.height, depth: result.bit_depth, ctype: result.color_type,
 			decodedData,
+			incomplete: missingRows(result.rows_present, result.height),
 			decodedWith: tag('png', context),
 			decodeTimings: [{ name: packed ? 'decode-png-low-rust' : 'decode-png16-rust', durationMs: performance.now() - started }],
 		};
 	} finally { result.free(); }
 }
 
-type PngDecodeInto<T> = (bytes: Uint8Array, allocate: (width: number, height: number, channels: number, colorType: number) => T) => boolean;
+type PngDecodeInto<T> = (bytes: Uint8Array, allocate: (width: number, height: number, channels: number, colorType: number) => T) => number | undefined;
 
 /**
  * `decodePngSamples` with the samples written by Rust into an array allocated
@@ -78,14 +80,15 @@ function decodePngInto<T extends Uint8Array | Uint16Array>(
 ) {
 	const started = performance.now();
 	let shape: { width: number, height: number, ctype: number, decodedData: T } | undefined;
-	const streamed = decodeInto(new Uint8Array(buffer), (width, height, channels, ctype) => {
+	const rowsPresent = decodeInto(new Uint8Array(buffer), (width, height, channels, ctype) => {
 		shape = { width, height, ctype, decodedData: new Samples(width * height * channels) };
 		return shape.decodedData;
 	});
-	if (!streamed || !shape) return null;
+	if (!rowsPresent || !shape) return null;
 	return {
 		width: shape.width, height: shape.height, depth, ctype: shape.ctype,
 		decodedData: shape.decodedData,
+		incomplete: missingRows(rowsPresent, shape.height),
 		decodedWith: tag('png', context),
 		decodeTimings: [{ name: `decode-png${depth}-rust`, durationMs: performance.now() - started }],
 	};
@@ -275,12 +278,13 @@ export function decodePfmWithWasm(
 
 /** NetPBM. The carrier is u16 only when the header's maxval exceeds 255. */
 export function decodePpmWithWasm(
-	decodePpmFast: (bytes: Uint8Array) => any,
+	decodePpmFast: (bytes: Uint8Array, band?: number) => any,
 	buffer: ArrayBuffer,
 	context: DecodeContext,
+	options: { band?: number } = {},
 ) {
 	const startedAt = performance.now();
-	const result = decodePpmFast(new Uint8Array(buffer));
+	const result = decodePpmFast(new Uint8Array(buffer), options.band);
 	return assembleDecoded<Uint8Array | Uint16Array>(result, 'ppm', context, startedAt, false, buffer);
 }
 
@@ -752,7 +756,7 @@ export function decodeHdrWithWasm(
  * raw worker, `bmp-fast.ts`) and delegate the rest here.
  */
 export function decodeRgbaRasterWithWasm(
-	decode: (bytes: Uint8Array) => any, format: 'tga' | 'bmp', buffer: ArrayBuffer, context: DecodeContext,
+	decode: (bytes: Uint8Array) => any, format: 'tga' | 'bmp' | 'icon', buffer: ArrayBuffer, context: DecodeContext,
 ) {
 	const started = performance.now();
 	const result = decode(new Uint8Array(buffer));
@@ -767,10 +771,24 @@ export function decodeRgbaRasterWithWasm(
 			originalIsGrey: result.is_grey as boolean,
 			hasEncoding: result.run_length as boolean,
 			hasAlpha: result.has_alpha as boolean,
+			incomplete: missingRows(result.rows_present, result.height),
+			firstRow: result.first_row as number,
 			decodedWith: `rust-${format}-wasm (${context})`,
 			decodeTimings: [{ name: `decode-${format}-rust`, durationMs: performance.now() - started }],
 		};
 	} finally { result.free(); }
+}
+
+/** One picture of an icon file, the largest when `index` is undefined, and the names of all. */
+export function decodeIconWithWasm(
+	decodeIcon: (bytes: Uint8Array, index: number | undefined, describe: (index: number, names: string) => void) => any,
+	buffer: ArrayBuffer, index: number | undefined, context: DecodeContext,
+) {
+	let picture = 0;
+	let names: string[] = [];
+	const raster = decodeRgbaRasterWithWasm(
+		bytes => decodeIcon(bytes, index, (at, text) => { picture = at; names = text.split('\n'); }), 'icon', buffer, context);
+	return { ...raster, picture, names };
 }
 
 export function decodeSgiWithWasm(
@@ -796,6 +814,7 @@ export function takeTiffRegion(region: any) {
 	try {
 		const data = region.take_data_as_f32() as Float32Array;
 		const exactData = takeTiffExactSamples(region);
+		const paletteIndex = takePaletteIndices(region);
 		return {
 			width: Number(region.width),
 			height: Number(region.height),
@@ -805,6 +824,7 @@ export function takeTiffRegion(region: any) {
 			blocksDecoded: Number(region.blocks_decoded),
 			data,
 			...(exactData ? { exactData } : {}),
+			...(paletteIndex ? { paletteIndex } : {}),
 		};
 	} finally { region.free(); }
 }
