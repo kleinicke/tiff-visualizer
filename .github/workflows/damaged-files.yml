@@ -1,0 +1,44 @@
+name: Damaged files
+
+# test:malformed-inputs changes every small fixture 60 times on each push. Once
+# a week this goes on for 20 minutes with new changes, in a build that also
+# stops when a 32-bit size overflows.
+
+on:
+  schedule:
+    - cron: '23 2 * * 0'
+  workflow_dispatch:
+
+jobs:
+  decode:
+    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version-file: .nvmrc
+
+    - name: Install Rust toolchain
+      run: rustup toolchain install
+
+    - name: Install wasm-pack
+      run: cargo install wasm-pack --locked
+
+    - name: Build the decoders with overflow checks
+      run: npm run build:wasm:checked
+
+    - name: Decode damaged files
+      run: >-
+        node test/malformed-inputs-test.mjs --modules target/wasm-checked
+        --seconds 1200 --seed ${{ github.run_number }}0000 --save damaged
+
+    - name: Keep the files that failed
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: damaged-files
+        path: damaged
+        if-no-files-found: ignore

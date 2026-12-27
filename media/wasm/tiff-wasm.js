@@ -9225,6 +9225,15 @@ export function scalar_range_u8(data) {
 }
 
 /**
+ * Installed when the module starts: a first panic without the hook would leave
+ * the thread panicking, and installing it afterwards aborts every later call.
+ */
+export function start() {
+    __wbg_call_guard();
+    wasm.start();
+}
+
+/**
  * Background subtraction by morphological opening.
  * @param {Float32Array | number[]} plane
  * @param {number} width
