@@ -22,7 +22,7 @@ Controls follow `tiffVisualizer.scrollToZoom`, off by default, just like the ord
 
 - Each channel file is read whole before tiles are decoded. Ranged reads are the next step for whole-slide bundles.
 - Compositing runs on the CPU.
-- Xenium pyramids are stored as TIFF SubIFDs, which the Rust page classifier lists but cannot select. `media/modules/scene/tiff-subifd.ts` chains them in an in-memory copy so the existing region decoder can reach every level. The durable fix is to select SubIFD levels in the Rust parser.
+- Xenium pyramids are stored as TIFF SubIFDs, which the decoder does not follow in a file it is given whole. `media/modules/scene/tiff-subifd.ts` chains them in an in-memory copy so the region decoder can reach every level. Ordinary TIFFs read their SubIFD levels through `media/modules/ranged-tiff.ts` instead.
 - Only `morphology_focus` bundles are supported.
 - Transcript positions are read per gene, one row group at a time, so memory use follows the genes you show, not the file size. Adding genes still has to decode the position columns of every row group that holds them (about 0.35 s per 500k-row group in software Chromium), so the first genes on a very large file take a while; the panel shows progress.
 

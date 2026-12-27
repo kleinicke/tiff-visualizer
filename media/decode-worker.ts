@@ -22,7 +22,7 @@ import { takeTiffExactSamples, tiffFormatTypeFor } from './modules/tiff-format-u
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import { planHdr } from './modules/hdr-plan.js';
-import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, gunzip, decode_netcdf_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_czi_tile, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, dicom_jpeg2000_frame, dicom_jpeg2000_frame_ranged, decode_dicom_ranged, decode_exr_channels, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, SdtViews, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, gunzip, decode_netcdf_ranged, decode_npy_ranged, decode_volume_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_czi_tile, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, dicom_jpeg2000_frame, dicom_jpeg2000_frame_ranged, decode_dicom_ranged, decode_exr_channels, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, VolumeDataset, SdtViews, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
 // few KB of bundle; the ~2.2 MB payload is fetched by `initJxlWasm` below only
 // for standalone JXL worker jobs. Embedded JXL takes the main-thread module
@@ -39,7 +39,7 @@ import initCodecWasm, {
 import { takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeCodedJpegWithWasm, decodeJpeg2000WithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm, decodeCziTileWithWasm } from './modules/wasm-decoders.js';
 import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTiffPlan } from './modules/tiff-parallel-policy.js';
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
-import { linkSubIfdOverviews } from './modules/scene/tiff-subifd.js';
+import { inspectTiffRoot } from './modules/scene/tiff-subifd.js';
 import { externalCodecName } from './modules/external-codec.js';
 import { requireSampleCount } from './modules/sample-count.js';
 import { DecoderUnavailableError, decodeFailure, failureMessage } from './modules/decode-failure.js';
@@ -423,6 +423,10 @@ function hdrWorthParallel(buffer: ArrayBuffer): boolean {
 }
 
 async function decodeTiffSpeculatively(buffer: ArrayBuffer, pageIndex = 0, rangeFormats?: string[]) {
+	// The viewer reads the levels of a SubIFD pyramid by themselves.
+	if (inspectTiffRoot(new Uint8Array(buffer))?.subIfdOffsets.length) {
+		return { deferToParallelTiff: true, width: 0, height: 0, stripCount: 0, decodeTimings: [] };
+	}
 	const metadata = await tiffMetadataBytes(new Uint8Array(buffer));
 	if (pageIndex === 0) {
 		if (tiffWasmInitPromise) {
@@ -873,9 +877,6 @@ function dicomJpeg2000Frame(source: ArrayBuffer, options: Record<string, any>) {
 }
 
 async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record<string, any> = {}) {
-	// A SubIFD pyramid joins the IFD chain in this worker's copy of the file,
-	// so its levels are selectable pages for the open level and for regions.
-	if (format === 'tiff' || format === 'tiff-region') { linkSubIfdOverviews(new Uint8Array(buffer)); }
 	switch (format) {
 		case 'tiff':
 			return options.preferParallelTiff
@@ -891,14 +892,14 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 			if (options?.numpyDataset) {
 				if (!numpyDataset || numpyDataset.key !== options.sourceCacheKey) {
 					numpyDataset?.decoder.free();
-					numpyDataset = { key: options.sourceCacheKey, decoder: options.niftiDataset ? new NiftiDataset(new Uint8Array(buffer)) : new NumpyDataset(new Uint8Array(buffer)) };
+					numpyDataset = { key: options.sourceCacheKey, decoder: options.volumeFormat ? new VolumeDataset(new Uint8Array(buffer)) : new NumpyDataset(new Uint8Array(buffer)) };
 				}
 				const decoded: any = decodeNumpySelectedWithWasm(json => numpyDataset!.decoder.decode(json), options, 'worker');
 				// The dataset keeps a copy of the file in this heap for the next
 				// slice, array, layout or component. With none of those to choose
 				// there is no next request, so release it and say so.
 				const selectors = decoded?.metadata?.selectors;
-				if (!options.niftiDataset && Array.isArray(selectors) && selectors.length === 0
+				if (!options.volumeFormat && Array.isArray(selectors) && selectors.length === 0
 					&& (decoded.metadata.arrays?.length ?? 1) <= 1) {
 					numpyDataset.decoder.free();
 					numpyDataset = null;
@@ -952,9 +953,9 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 		case 'npy-ranged':
 			await requireWasm('NumPy');
 			return decodeRangedWithWasm(decode_npy_ranged, 'npy', buffer, options, 'worker');
-		case 'nifti-ranged':
-			await requireWasm('NIfTI');
-			return decodeRangedWithWasm(decode_nifti_ranged, 'nifti', buffer, options, 'worker');
+		case 'volume-ranged':
+			await requireWasm('volume');
+			return decodeRangedWithWasm(decode_volume_ranged, 'volume', buffer, options, 'worker');
 		case 'nd2-ranged':
 			await requireWasm('ND2');
 			return decodeRangedWithWasm(decode_nd2_ranged, 'nd2', buffer, options, 'worker');
@@ -1022,7 +1023,7 @@ function collectTransferables(value: any, buffers: Set<ArrayBuffer> = new Set(),
  * the user steps Z, and refetching plus re-transferring it dominates the decode
  * itself. Only one entry is kept, so a different file simply evicts it.
  */
-let numpyDataset: { key: string, decoder: NumpyDataset | NiftiDataset } | null = null;
+let numpyDataset: { key: string, decoder: NumpyDataset | VolumeDataset } | null = null;
 let sourceCache: { key: string, buffer: ArrayBuffer } | null = null;
 /** The open SDT file's last block, decompressed for the next time bin or mode. */
 let sdtViews: { key: string, decoder: SdtViews } | null = null;

@@ -311,10 +311,10 @@ export function calibrationFromKnownDistance(
 	};
 }
 
-/** Use NIfTI spatial units and voxel geometry only when the two displayed axes
+/** Use a volume's spatial units and voxel geometry only when the two displayed axes
  * are orthogonal; the measurement model cannot represent shear. */
-export function calibrationFromNifti(metadata: any): Calibration | null {
-	if (!metadata || !['m', 'mm', 'µm'].includes(metadata.spatialUnit)) { return null; }
+export function calibrationFromVolume(metadata: any, format: string): Calibration | null {
+	if (!metadata || !['m', 'mm', 'µm', 'nm'].includes(metadata.spatialUnit)) { return null; }
 	const spacing = metadata.spacing;
 	if (!Array.isArray(spacing) || spacing.length < 2) { return null; }
 	let x = Number(spacing[0]), y = Number(spacing[1]);
@@ -330,7 +330,7 @@ export function calibrationFromNifti(metadata: any): Calibration | null {
 	}
 	if (!(x > 0) || !(y > 0) || !Number.isFinite(x) || !Number.isFinite(y)) { return null; }
 	return { pixelWidth: x, pixelHeight: y, pixelDepth: z > 0 && Number.isFinite(z) ? z : undefined,
-		unit: metadata.spatialUnit, origin: 'nifti' };
+		unit: metadata.spatialUnit, origin: 'volume', format };
 }
 
 /** Human-readable one-line description, for the panel and for exports. */
@@ -347,7 +347,7 @@ export function describeCalibration(calibration: Calibration): string {
 				: calibration.origin === 'dicom-scanned' ? 'from DICOM Nominal Scanned Pixel Spacing (film plane)'
 					: calibration.origin === 'czi' || calibration.origin === 'nd2' || calibration.origin === 'lif'
 						? `from ${calibration.origin.toUpperCase()} scaling metadata`
-						: calibration.origin === 'nifti' ? 'from NIfTI voxel geometry'
+						: calibration.origin === 'volume' ? `from ${calibration.format ?? 'volume'} voxel geometry`
 						: calibration.origin === 'imported' ? 'from the ROI file'
 						: 'set manually';
 	return `${size} (${sourceLabel})`;

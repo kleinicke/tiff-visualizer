@@ -2,7 +2,8 @@
 
 import { finiteRange, rgbaByteRange } from './finite-range.js';
 import { PerfTrace } from './perf-trace.js';
-import { getColormapLut } from './colormaps.js';
+import { LABEL_COLORMAP } from './colormap-choices.js';
+import { getColormapLut, labelColorIndex } from './colormaps.js';
 import { demosaicPlane, extractViewWithStats, shouldDebayer } from './debayer.js';
 import type { ImageSettings } from './settings-manager.js';
 import { getWasmModuleSync } from './tiff-wasm-wrapper.js';
@@ -863,6 +864,7 @@ export class ImageRenderer {
         if (!lut) { return; }
         const out = imageData.data;
         const n = imageData.width * imageData.height;
+        const labels = colormapName === LABEL_COLORMAP;
         for (let i = 0; i < n; i++) {
             // Only float sources can hold NaN/Inf; integer sources never do.
             if (isFloat && !Number.isFinite(data[i])) { continue; }
@@ -870,7 +872,8 @@ export class ImageRenderer {
             // keeps it, as on the GPU.
             if (data[i] === nodataValue) { continue; }
             const p = i * 4;
-            const ci = out[p] * 3; // grayscale intensity (r === g === b) as index
+            // The grayscale intensity (r === g === b), or the label itself, as index.
+            const ci = (labels ? labelColorIndex(data[i]) : out[p]) * 3;
             out[p] = lut[ci];
             out[p + 1] = lut[ci + 1];
             out[p + 2] = lut[ci + 2];

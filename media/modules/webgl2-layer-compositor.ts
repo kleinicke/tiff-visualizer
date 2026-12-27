@@ -1,8 +1,9 @@
 "use strict";
 
 import type { ImageSettings } from './settings-manager.js';
+import { LABEL_COLORMAP } from './colormap-choices.js';
 import { adjustmentTables, adjustmentTableSize, directAdjustment, gradientTables } from './layer-adjustment-math.js';
-import { compositeRegion, DOCUMENT_MODE_NUMBERS, type Layer, type LayerAdjustment } from './layer-compositor.js';
+import { compositeRegion, DOCUMENT_MODE_NUMBERS, resolvePassThroughGroups, type Layer, type LayerAdjustment } from './layer-compositor.js';
 import { getColormapLut } from './colormaps.js';
 
 type SupportedPixels =
@@ -41,6 +42,8 @@ const GPU_BLEND_MODES = new Map<string, number>([
 	['max', 14],
 	['average', 15],
 	['mask', 16],
+	// Not a layer's mode: how a `mixesBackdrop` group returns to the stack.
+	['mix', 35],
 ]);
 
 /**
@@ -164,7 +167,7 @@ export class WebGL2LayerCompositor {
 			if (width > maximumTextureSize || height > maximumTextureSize) {
 				throw new Error(`document surface ${width}×${height} exceeds MAX_TEXTURE_SIZE ${maximumTextureSize}`);
 			}
-			const renderLayers = this.foldGroupOffsets(layers);
+			const renderLayers = this.foldGroupOffsets(resolvePassThroughGroups(layers));
 			this.pruneTextureCache(new Set(
 				renderLayers.flatMap(layer => [
 					...(layer.data && this.isSupportedPixels(layer.data) ? [layer.data as object] : []),
@@ -286,12 +289,16 @@ export class WebGL2LayerCompositor {
 		});
 	}
 
-	private drawStack(layers: Layer[], parentId: string | undefined, scale: number, depth: number, ancestors: Set<string>): number {
+	private drawStack(layers: Layer[], parentId: string | undefined, scale: number, depth: number, ancestors: Set<string>, below?: number): number {
 		const first = depth * 2, second = first + 1;
 		// Every destination pass covers the complete surface; only the initial
 		// transparent "below" surface must be cleared.
 		this.clearSurface(first);
 		let previous = first;
+		if (below !== undefined) {
+			this.drawSurfaceLayer((this.outputTextures as WebGLTexture[])[below], first, second, 1, 'normal');
+			previous = second;
+		}
 		const siblings = layers.filter(layer => (layer.parentId || undefined) === parentId);
 		for (let index = 0; index < siblings.length;) {
 			const layer = siblings[index];
@@ -303,8 +310,14 @@ export class WebGL2LayerCompositor {
 				const id = layer.id || '';
 				if (!id || ancestors.has(id)) { index = end; continue; }
 				const nextAncestors = new Set(ancestors); nextAncestors.add(id);
-				const childSurface = this.drawStack(layers, id, scale, depth + 1, nextAncestors);
-				previous = this.drawIsolatedSurfaceStack(layer, effects, childSurface, scale, previous);
+				const childSurface = this.drawStack(layers, id, scale, depth + 1, nextAncestors, layer.mixesBackdrop ? previous : undefined);
+				if (layer.mixesBackdrop) {
+					const destination = previous === first ? second : first;
+					this.drawSurfaceLayer((this.outputTextures as WebGLTexture[])[childSurface], previous, destination, layer.opacity ?? 1, 'mix', 0, 0, layer, scale);
+					previous = destination;
+				} else {
+					previous = this.drawIsolatedSurfaceStack(layer, effects, childSurface, scale, previous);
+				}
 			} else if (layer.data) {
 				if (effects.length) {
 					previous = this.drawIsolatedStack(layer, effects, scale, previous);
@@ -684,6 +697,7 @@ export class WebGL2LayerCompositor {
 			blendMode: layer.blendMode || 'normal',
 			visible: layer.visible !== false,
 			clipped: !!layer.clipped,
+			mixesBackdrop: !!layer.mixesBackdrop,
 			maskCondition: layer.maskCondition,
 			rasterMask: layer.rasterMask ? {
 				data: this.objectId(layer.rasterMask.data as object),
@@ -1174,6 +1188,7 @@ export class WebGL2LayerCompositor {
 		gl.uniform1f(gl.getUniformLocation(program, 'u_exposure'), settings.brightness?.offset ?? 0);
 		gl.uniform3f(gl.getUniformLocation(program, 'u_nanColor'), nanColor.r / 255, nanColor.g / 255, nanColor.b / 255);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_useDisplayColormap'), this.colormapName !== 'none' && !!this.colormapTexture ? 1 : 0);
+		gl.uniform1i(gl.getUniformLocation(program, 'u_labels'), colormapName === LABEL_COLORMAP && !!this.colormapTexture ? 1 : 0);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_rgb24'), rgb24 ? 1 : 0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24Maximum'), outputTypeMax);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24Divisor'), outputTypeMax > 255 ? 257 : 1);
@@ -1446,6 +1461,14 @@ void main() {
 		return;
 	}
 	if (isnan(source.a) || isinf(source.a)) { outColor = vec4(vec3(nanValue()), 1.0); return; }
+	if (u_blendMode == 35) {
+		// mixPassThrough in layer-compositor.ts.
+		float amount = clamp(u_opacity * maskFactor(outputPixel, logicalY), 0.0, 1.0);
+		float kept = below.a * (1.0 - amount), added = source.a * amount, alpha = kept + added;
+		vec3 total = (kept > 0.0 ? below.rgb * kept : vec3(0.0)) + (added > 0.0 ? source.rgb * added : vec3(0.0));
+		outColor = alpha > 0.0 ? vec4(total / alpha, alpha) : vec4(0.0);
+		return;
+	}
 	float clipAlpha = u_hasClip == 1 ? texelFetch(u_clipSurface, outputPixel, 0).a : 1.0;
 	float sourceAlpha = clamp(source.a * u_opacity * maskFactor(outputPixel, logicalY) * clipAlpha, 0.0, 1.0);
 	if (sourceAlpha <= 0.0) { outColor = below; return; }
@@ -1702,12 +1725,18 @@ uniform float u_gammaOut;
 uniform float u_exposure;
 uniform vec3 u_nanColor;
 uniform int u_useDisplayColormap;
+uniform int u_labels;
 uniform int u_rgb24;
 uniform float u_rgb24Maximum;
 uniform float u_rgb24Divisor;
 uniform float u_rgb24Min;
 uniform float u_rgb24InverseRange;
 out vec4 outColor;
+// As labelColorIndex in colormaps.ts.
+int labelIndex(float value) {
+	int label = int(floor(abs(value) + 0.5));
+	return label == 0 ? 0 : (label - 1) % 255 + 1;
+}
 void main() {
 	ivec2 outputPixel = ivec2(gl_FragCoord.xy);
 	ivec2 compositePixel = outputPixel;
@@ -1723,6 +1752,10 @@ void main() {
 		gray *= exp2(u_exposure);
 		gray = pow(max(gray, 0.0), 1.0 / max(0.0001, u_gammaOut));
 		outColor = vec4(vec3(clamp(gray, 0.0, 1.0)), value.a);
+		return;
+	}
+	if (u_labels == 1) {
+		outColor = vec4(texelFetch(u_displayColormap, ivec2(labelIndex(value.r * u_rgb24Maximum), 0), 0).rgb, value.a);
 		return;
 	}
 	vec3 normalized = clamp((value.rgb - vec3(u_min)) * u_inverseRange, 0.0, 1.0);

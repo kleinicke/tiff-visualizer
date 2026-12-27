@@ -106,7 +106,7 @@ export class FastRawWorkerClient implements DecodeWorkerLike {
 		if (format !== 'ppm' && format !== 'npy' && format !== 'pfm' && format !== 'tga') return null;
 		// An NPZ goes to the Rust dataset unless it is one stored array, which
 		// the fast path views in place instead of copying it into a WASM heap.
-		if (options.numpyDataset && this.fallback && (options.niftiDataset || !buffer.byteLength
+		if (options.numpyDataset && this.fallback && (options.volumeFormat || !buffer.byteLength
 			|| (new Uint8Array(buffer)[0] === 0x50 && !storedNpzMember(buffer)))) {
 			return this.fallback.start().then(() => this.fallback!.decode(format, buffer, options));
 		}

@@ -17,6 +17,8 @@ export type AutomationRequest = { type: 'automationRequest'; id: string; operati
 
 export type HostToViewerMessage = AutomationRequest | MessageMap<{
   requestDepthPlane: { id: string };
+  /** Answered by `robustRange`. */
+  requestRobustRange: Empty;
   /** PNG bytes for a `systemDecodeRequest`, or why there are none; consumed by system-decode.ts. */
   systemDecodeResult: { id: string; bytes?: Uint8Array; error?: string };
   clearImage: Empty; setScale: { scale: number | string };
@@ -78,6 +80,8 @@ export type ViewerToHostMessage = MessageMap<{
   restorePeerImage: { peerUri: string }; error: { message: string }; notifyRevert: { message: string }; 'reopen-as-text': Empty;
   'show-loading': Empty; 'comparison-ready': Empty; formatInfo: { value: FormatInfo };
   size: { value: string }; zoom: { value: number | string }; pixelFocus: { value: string }; pixelBlur: Empty;
+  /** The range without the few lowest and highest samples; null when there is none. */
+  robustRange: { value: { min: number; max: number } | null };
   stats: { value: { min: number; max: number } }; 'refresh-status': Empty;
   executeCommand: { command: string }; toggleImage: Empty; toggleImageReverse: Empty;
   jumpToCollectionIndex: { index: number }; removeFromCollection: Empty;

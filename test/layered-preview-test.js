@@ -311,6 +311,8 @@ async function main() {
 	assert.strictEqual(kritaMode('dodge').layerAssets[0].support, 'native');
 	assert.strictEqual(kritaMode('penumbra a').layerAssets[0].support, 'approximate');
 	assert.ok(kritaMode('penumbra a').document.warnings.some(warning => warning.includes("Krita's penumbra a; reconstruction currently approximates it as normal")), 'unsupported Krita modes warn');
+	const kritaPass = kraKritaIds('<layer name="Folder" nodetype="grouplayer" opacity="128" visible="1" passthrough="1"><layers><layer name="Top" nodetype="paintlayer" filename="top" opacity="128" visible="1" compositeop="multiply"/></layers></layer><layer name="Base" nodetype="paintlayer" filename="base" opacity="255" visible="1" compositeop="normal"/>');
+	assert.deepStrictEqual(['Folder', 'Top', 'Base'].map(name => Math.round(kritaPass.layerAssets.find(asset => asset.name === name).opacity * 255)), [255, 64, 255], 'Krita gives the opacity of a pass-through group to its layers');
 	const kraPreviewOnly = decodeLayeredPreview('kra', asArrayBuffer(kraWithPaint), { previewOnly: true });
 	assert.deepStrictEqual(Array.from(kraPreviewOnly.data), Array.from(paintedKra.data));
 	assert.strictEqual(kraPreviewOnly.layerAssets.length, 0);
@@ -416,16 +418,16 @@ async function main() {
 	}))));
 	assert.strictEqual(clippedGroupPsd.layerAssets.find(asset => asset.kind === 'group').clipped, true, 'a PSD group clipped to the layer below stays clipped');
 	// A mask on the group itself hides its children, in normal and in
-	// pass-through groups (where the drawing stays marked as approximate).
+	// pass-through groups.
 	const maskedGroupPsd = blendMode => decodeLayeredPreview('psd', asArrayBuffer(new Uint8Array(writePsd({
 		width: 2, height: 1, imageData,
 		children: [{ name: 'Masked group', blendMode, mask: { left: 1, top: 0, right: 2, bottom: 1, defaultColor: 255, imageData: { width: 1, height: 1, data: new Uint8ClampedArray([64, 64, 64, 255]) } }, children: [{ name: 'Inside', left: 0, top: 0, imageData }] }],
 	})))).layerAssets;
-	for (const [blendMode, support] of [['normal', 'native'], ['pass through', 'approximate']]) {
+	for (const blendMode of ['normal', 'pass through']) {
 		const [maskedGroup, inside] = maskedGroupPsd(blendMode);
 		assert.strictEqual(inside.parentId, maskedGroup.nodeId);
 		assert.deepStrictEqual([maskedGroup.rasterMask.x, maskedGroup.rasterMask.y, maskedGroup.rasterMask.width, Array.from(maskedGroup.rasterMask.data)], [0, 0, 2, [255, 64]], `mask of a ${blendMode} group`);
-		assert.strictEqual(maskedGroup.support, support);
+		assert.strictEqual(maskedGroup.support, 'native');
 	}
 	const adjustmentMask = maskedPsd(255, { type: 'invert' }).layerAssets[0].rasterMask;
 	assert.deepStrictEqual([adjustmentMask.x, adjustmentMask.width, Array.from(adjustmentMask.data)], [0, 4, [255, 0, 255, 255]], 'an adjustment mask widens to the canvas');
