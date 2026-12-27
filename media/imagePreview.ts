@@ -2811,6 +2811,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 		// Update all controllers with references
 		zoomController.setImageElement(nextImageElement);
+		zoomController.pixelAspect = isVolumeFormat(currentLoadFormat) ? Number(npyProcessor.metadata?.pixelAspect) || 1 : 1;
 		zoomController.setCanvas(canvas);
 		zoomController.setImageLoaded();
 		mouseHandler.setImageElement(nextImageElement);

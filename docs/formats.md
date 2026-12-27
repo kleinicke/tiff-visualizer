@@ -309,7 +309,12 @@ volumes are inflated once, with a 1 GiB decompressed-size limit; an uncompressed
 The Metadata panel lists the volume's shape, voxel size, the directions its axes
 point to (such as LAS), the transform, time step, intensity scaling, intent and
 description. Slices are shown in stored voxel order: the viewer does not reorient
-or resample them. Measurements use the spatial units and voxel spacing when the
+or resample them. **View** cuts the volume in the two other directions, named
+Axial, Coronal and Sagittal when the file says how the patient lies and by the
+voxel axes (XY, XZ, YZ) otherwise. Those views are stretched on screen to the
+slice distance; exports, readouts and measurements keep one pixel per voxel.
+Stepping through one of an uncompressed file reads one row per slice, or the
+file whole (up to 1 GiB) when it cuts every row. Measurements use the spatial units and voxel spacing when the
 displayed axes are orthogonal; unknown units or sheared axes remain uncalibrated.
 Wide integers, float64 and scaled samples are drawn from a float32 carrier,
 while the pixel readout and measurements report them exactly (scaled in

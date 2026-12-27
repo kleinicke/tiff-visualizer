@@ -25,8 +25,8 @@ interface VolumeLayer {
 	shown: Record<string, number>;
 }
 
-/** Axes that count planes. The Array, Layout and Component choices of an NPZ are each file's own. */
-const PLANE_AXIS = /^(?:[ZTUVW]|Axis \d+)$/;
+/** Axes that count planes, and the direction they are cut in. The Array, Layout and Component choices of an NPZ are each file's own. */
+const PLANE_AXIS = /^(?:[XYZTUVW]|View|Axis \d+)$/;
 
 function planeAxes(metadata: PlaneGuide): Map<string, { size: number, value: number }> {
 	const selectors: any[] = Array.isArray(metadata?.selectors) ? metadata.selectors : [];

@@ -22,6 +22,13 @@ pub(super) fn field(k: &str, v: J) -> (String, J) {
 pub(super) const PLANE_AXES: [&str; 5] = ["Z", "T", "U", "V", "W"];
 /// Selector name of the values one voxel holds.
 const COMPONENT: &str = "Component";
+/// Selector name of the direction a volume is cut in.
+const VIEW: &str = "View";
+/// The dimensions shown as x and y in each view, the stored slices first, and
+/// the one stepped through.
+const VIEWS: [(usize, usize, usize); 3] = [(0, 1, 2), (0, 2, 1), (1, 2, 0)];
+/// A volume up to this size is read in one piece to cut it across its slices.
+const READ_WHOLE_VOLUME: usize = 16 << 20;
 
 pub(super) struct RawVolume {
     /// The format's name, as messages and the viewer show it.
@@ -403,6 +410,92 @@ impl RawVolume {
         Ok(out)
     }
 
+    /// Names of the [`VIEWS`], for a volume that can be cut in three
+    /// directions: anatomical ones when the header says how the patient lies.
+    fn view_names(&self) -> Option<[&'static str; 3]> {
+        let spatial = self.axes == (0, 1)
+            && self.plane_names.first().is_some_and(|name| name == "Z")
+            && self.dims.len() > 2
+            && self.dims[..3].iter().all(|&size| size > 1);
+        if !spatial {
+            return None;
+        }
+        let Some(code) = orientation(&self.affine) else {
+            return Some(["XY", "XZ", "YZ"]);
+        };
+        // The slices of a view lie across the direction it steps in.
+        let directions: Vec<char> = code.chars().collect();
+        Some(VIEWS.map(|(_, _, across)| match directions[across] {
+            'L' | 'R' => "Sagittal",
+            'P' | 'A' => "Coronal",
+            _ => "Axial",
+        }))
+    }
+
+    /// The plane of `view` out of the volume whose first voxel is at `start`,
+    /// `position` steps along the direction it steps in.
+    fn cut<'a>(
+        &self,
+        file: &SparseFile<'a>,
+        start: u64,
+        view: usize,
+        position: usize,
+        voxel: usize,
+    ) -> Result<Cow<'a, [u8]>, DecodeError> {
+        let (columns, rows, slices) = (self.dims[0], self.dims[1], self.dims[2]);
+        let context = format!("{} view", self.format);
+        let (row, slice) = (columns * voxel, columns as u64 * rows as u64 * voxel as u64);
+        let whole = usize::try_from(slice.saturating_mul(slices as u64))
+            .ok()
+            .filter(|&length| length <= gzip::LIMIT);
+        let volume = whole.map(|length| file.slice_at(start, length, length, &context));
+        match volume {
+            Some(Ok(volume)) => {
+                let mut out = Vec::new();
+                for slice in volume.chunks_exact(slice as usize) {
+                    if view == 1 {
+                        out.extend_from_slice(&slice[position * row..][..row]);
+                    } else {
+                        for row in slice.chunks_exact(row) {
+                            out.extend_from_slice(&row[position * voxel..][..voxel]);
+                        }
+                    }
+                }
+                return Ok(Cow::Owned(out));
+            }
+            Some(Err(missing)) if whole.is_some_and(|length| length <= READ_WHOLE_VOLUME) => {
+                return Err(missing);
+            }
+            _ => {}
+        }
+        if view == 1 {
+            // One row of every slice; the missing ones are asked for together.
+            let mut out = Vec::with_capacity(row * slices);
+            let mut missing = String::new();
+            for z in 0..slices as u64 {
+                let at = start + z * slice + (position * row) as u64;
+                match file.slice_at(at, row, row, &context) {
+                    Ok(bytes) => out.extend_from_slice(bytes),
+                    Err(error) => missing.push_str(&error.to_string()),
+                }
+            }
+            return if missing.is_empty() {
+                Ok(Cow::Owned(out))
+            } else {
+                Err(DecodeError::new(missing))
+            };
+        }
+        // Voxels from every row: keep the whole file in memory if it fits, so
+        // that the next plane needs no read.
+        if file.size() <= gzip::LIMIT as u64 {
+            file.slice(0, file.len(), &context)?;
+        }
+        match volume {
+            Some(Err(missing)) => Err(missing),
+            _ => Err(self.error("volume is above 1 GiB, too large for this view")),
+        }
+    }
+
     pub(super) fn decode_plane(
         &self,
         file: &SparseFile<'_>,
@@ -410,42 +503,65 @@ impl RawVolume {
     ) -> Result<DecodedArray, DecodeError> {
         let options = json_value::parse(options_json).map_err(DecodeError::new)?;
         let dims = &self.dims;
-        let coordinate = |name: &str, size: usize| -> usize {
+        let chosen = |name: &str, size: usize| -> Option<usize> {
             options
                 .get("indices")
                 .and_then(|v| v.get(name))
                 .and_then(J::as_num)
                 .filter(|n| n.is_finite() && *n >= 0.0)
-                .map(|n| n as usize)
-                .unwrap_or(0)
-                .min(size - 1)
+                .map(|n| (n as usize).min(size - 1))
         };
-        let (width, height) = (dims[self.axes.0], dims[self.axes.1]);
+        let coordinate = |name: &str, size: usize| chosen(name, size).unwrap_or(0);
+        let views = self.view_names();
+        let view = views.map_or(0, |names| coordinate(VIEW, names.len()));
+        let axes = if view > 0 {
+            (VIEWS[view].0, VIEWS[view].1)
+        } else {
+            self.axes
+        };
+        let (width, height) = (dims[axes.0], dims[axes.1]);
         let count = width
             .checked_mul(height)
             .ok_or_else(|| self.error("plane overflow"))?;
         // Every other dimension picks a plane: z, t, then u, v, w. Those
-        // before the shown two have size 1, so a plane is contiguous.
-        let mut plane_index = 0u64;
+        // before the stored two have size 1, so a stored plane is contiguous.
+        let mut first_voxel = 0u64;
+        let mut across = 0;
         let mut stride = 1u64;
         let mut coordinates = Vec::new();
-        for (axis, &size) in dims.iter().enumerate().skip(2) {
-            if axis == self.axes.0 || axis == self.axes.1 {
-                continue;
+        for (axis, &size) in dims.iter().enumerate() {
+            if axis != axes.0 && axis != axes.1 && (axis >= 2 || view > 0) {
+                let name = match axis {
+                    0 => "X",
+                    1 => "Y",
+                    _ => self.plane_names[axis - 2].as_str(),
+                };
+                let value = if view > 0 && axis == VIEWS[view].2 {
+                    // The outermost planes of a volume are mostly empty.
+                    across = chosen(name, size).unwrap_or(size / 2);
+                    across
+                } else {
+                    let value = coordinate(name, size);
+                    first_voxel += value as u64 * stride;
+                    value
+                };
+                coordinates.push((name, size, value));
             }
-            let name = self.plane_names[axis - 2].as_str();
-            let value = coordinate(name, size);
-            plane_index += value as u64 * stride;
             stride *= size as u64;
-            coordinates.push((name, size, value));
         }
         let sample_bytes = sample_bytes(&self.dtype);
         let size = sample_bytes * self.channels;
-        let start = self.offset + plane_index * count as u64 * size as u64;
+        let start = self.offset + first_voxel * size as u64;
         let length = count
             .checked_mul(size)
             .ok_or_else(|| self.error("plane overflow"))?;
-        let plane = file.slice_at(start, length, length, &format!("{} plane", self.format))?;
+        let stored = if view > 0 {
+            self.cut(file, start, view, across, size)?
+        } else {
+            let context = format!("{} plane", self.format);
+            Cow::Borrowed(file.slice_at(start, length, length, &context)?)
+        };
+        let plane = &stored[..];
         // One component of a vector volume, or every channel of a colour one.
         let (picked, component) = match &self.components {
             Some(_) => {
@@ -479,6 +595,24 @@ impl RawVolume {
                     field("size", J::Num(size as f64)),
                     field("value", J::Num(value as f64)),
                 ]));
+            }
+        }
+        if let Some(names) = views {
+            let labels = names.iter().map(|&name| J::Str(name.into())).collect();
+            selectors.push(J::Obj(vec![
+                field("name", J::Str(VIEW.into())),
+                field("size", J::Num(names.len() as f64)),
+                field("value", J::Num(view as f64)),
+                field("labels", J::Arr(labels)),
+            ]));
+            coordinates.push((VIEW, names.len(), view));
+            // Where the other views were left, for when they are shown again.
+            for (name, size) in [("X", dims[0]), ("Y", dims[1]), ("Z", dims[2])] {
+                if !coordinates.iter().any(|&(shown, _, _)| shown == name) {
+                    if let Some(value) = chosen(name, size) {
+                        coordinates.push((name, size, value));
+                    }
+                }
             }
         }
         if let Some(labels) = &self.components {
@@ -538,6 +672,19 @@ impl RawVolume {
             ),
             field("spatialUnit", J::Str(self.spatial_unit.into())),
         ];
+        if view > 0 {
+            metadata.push(field(
+                "displayAxes",
+                J::Arr(vec![J::Num(axes.0 as f64), J::Num(axes.1 as f64)]),
+            ));
+            // Slices are often much further apart than their pixels.
+            if let (Some(x), Some(y)) = (self.spacing.get(axes.0), self.spacing.get(axes.1)) {
+                let aspect = (y / x).abs();
+                if (0.02..=50.0).contains(&aspect) {
+                    metadata.push(field("pixelAspect", J::Num(aspect)));
+                }
+            }
+        }
         metadata.extend(self.facts.iter().cloned());
         let metadata = J::Obj(metadata);
         let scaled = self.slope != 1.0 || self.intercept != 0.0;
@@ -832,6 +979,89 @@ mod tests {
             // A file cut short is refused at once.
             assert!(VolumeDataset::new(packed[..packed.len() / 2].to_vec()).is_err());
         }
+    }
+
+    #[test]
+    fn a_volume_is_cut_in_three_directions() {
+        // 5 x 4 x 3 voxels at 2 time points, value = x + 10 y + 100 z + 1000 t.
+        let (nx, ny, nz) = (5usize, 4usize, 3usize);
+        let value =
+            |x: usize, y: usize, z: usize, t: usize| (x + 10 * y + 100 * z + 1000 * t) as i16;
+        let mut samples = Vec::new();
+        for i in 0..nx * ny * nz * 2 {
+            let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny) % nz);
+            samples.extend(value(x, y, z, i / (nx * ny * nz)).to_le_bytes());
+        }
+        let header = NRRD
+            .replace("3 2 2", "5 4 3 2")
+            .replace("dimension: 3", "dimension: 4");
+        let header = format!(
+            "{header}space: left-posterior-superior\nspace directions: (0.5,0,0) (0,0.5,0) (0,0,2) none\nkinds: domain domain domain time\n\n"
+        );
+        let source = file(&header, &samples);
+        let mut whole = VolumeDataset::new(source.clone()).unwrap();
+        for (view, position, t) in [(1, 2, 0), (1, 3, 1), (2, 0, 0), (2, 4, 1)] {
+            let name = if view == 1 { "Y" } else { "X" };
+            let options =
+                format!(r#"{{"indices":{{"View":{view},"{name}":{position},"T":{t},"Z":1}}}}"#);
+            let plane = whole.decode(&options).unwrap();
+            let width = if view == 1 { nx } else { ny };
+            assert_eq!((plane.width as usize, plane.height as usize), (width, nz));
+            for (i, &shown) in plane.data_f32.iter().enumerate() {
+                let (column, z) = (i % width, i / width);
+                let expected = if view == 1 {
+                    value(column, position, z, t)
+                } else {
+                    value(position, column, z, t)
+                };
+                assert_eq!(shown, f32::from(expected), "view {view} at {i}");
+            }
+            let json = &plane.metadata_json;
+            assert!(
+                json.contains(r#""labels":["Axial","Coronal","Sagittal"]"#),
+                "{json}"
+            );
+            assert!(json.contains(r#""pixelAspect":4"#), "{json}");
+            // The slice shown before is still known.
+            assert!(json.contains(r#""Z":1"#), "{json}");
+        }
+        // A new view starts in the middle, and the stored slices are as before.
+        let middle = whole.decode(r#"{"indices":{"View":1}}"#).unwrap();
+        assert_eq!(middle.data_f32[0], 20.0);
+        let stored = whole.decode("{}").unwrap();
+        assert_eq!((stored.width, stored.height), (5, 4));
+        assert!(!stored.metadata_json.contains("pixelAspect"));
+    }
+
+    #[test]
+    fn a_large_file_is_cut_with_few_reads() {
+        // Of 16-bit volumes of 1024 x 512 x `slices` at 2 time points.
+        let ask = |slices: usize, options: &str| {
+            let header = format!("{NRRD}\n")
+                .replace("3 2 2", &format!("1024 512 {slices} 2"))
+                .replace("dimension: 3", "dimension: 4");
+            let size = header.len() + (slices << 21);
+            let mut head = header.clone().into_bytes();
+            head.resize(4096, 0);
+            let sparse = SparseFile::new(size, vec![(0, &head)]);
+            let request = VolumeDataset::decode_ranged(&sparse, options);
+            (header.len() as u64, size as u64, request.err().unwrap())
+        };
+        // A small time point is read in one piece.
+        let (header, _, request) = ask(4, r#"{"indices":{"View":2,"T":1}}"#);
+        let start = header + (4 << 20);
+        assert_eq!(needed_range(&request), Some(start..start + (4 << 20)));
+        // Of a large one a view needs one row of every slice,
+        let (header, _, request) = ask(20, r#"{"indices":{"View":1,"Y":3}}"#);
+        assert_eq!(request.to_string().matches(":2048]").count(), 20);
+        let first = header + 3 * 2048;
+        assert_eq!(
+            needed_range(&request),
+            Some(first..first + (19 << 20) + 2048)
+        );
+        // or the other bytes of every row, so everything.
+        let (_, size, request) = ask(20, r#"{"indices":{"View":2}}"#);
+        assert_eq!(needed_range(&request), Some(0..size));
     }
 
     #[test]
