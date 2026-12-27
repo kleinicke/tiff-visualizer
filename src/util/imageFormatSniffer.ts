@@ -142,6 +142,10 @@ export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null 
 	if (ascii(bytes, 344, 4) === 'n+1\0' || ascii(bytes, 4, 8) === 'n+2\0\r\n\x1a\n') {
 		return detected('nii', 'nii', 'NIfTI');
 	}
+	if (/^NRRD000\d$/.test(ascii(bytes, 0, 8))) { return detected('nrrd', 'nrrd', 'NRRD'); }
+	if (/^(?:ObjectType|NDims) *= *(?:Image|\d)/.test(ascii(bytes, 0, 24))) { return detected('mha', 'mha', 'MetaImage'); }
+	// The volume's machine stamp follows, which old writers left empty.
+	if (/^MAP[ \0]$/.test(ascii(bytes, 208, 4))) { return detected('mrc', 'mrc', 'MRC'); }
 	if (ascii(bytes, 0, 10) === 'ZISRAWFILE') { return detected('czi', 'czi', 'Zeiss CZI'); }
 	if (has(bytes, 0, [0xda, 0xce, 0xbe, 0x0a])) { return detected('nd2', 'nd2', 'Nikon ND2'); }
 	// Bytes 4-7 hold the length of the XML header block, which begins with 0x2a.
@@ -216,7 +220,7 @@ const FORMAT_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
 	exr: ['exr'], npy: ['npy'], npz: ['npz'], hdr: ['hdr'], pfm: ['pfm', 'phm', 'pf4'],
 	ppm: ['ppm', 'pnm'], pgm: ['pgm', 'pnm'], pbm: ['pbm', 'pnm'], pam: ['pam', 'pnm'], bmp: ['bmp', 'dib'], ico: ['ico', 'cur'],
 	webp: ['webp'], avif: ['avif'], heic: ['heic', 'heif', 'hif'], jxl: ['jxl'], jxr: ['jxr', 'wdp', 'hdp'],
-	nii: ['nii'], nc4: ['nc', 'nc4', 'cdf'],
+	nii: ['nii'], nrrd: ['nrrd'], mha: ['mha'], mrc: ['mrc', 'mrcs', 'ccp4'], nc4: ['nc', 'nc4', 'cdf'],
 	jp2: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc', 'jph', 'jhc'], fits: ['fits', 'fit', 'fts', 'fz', 'ftz', 'fits.gz', 'fit.gz', 'fts.gz'],
 	dicom: ['dcm', 'dicom'], netcdf: ['nc', 'nc4', 'cdf'], czi: ['czi'], nd2: ['nd2'],
 	rgb: ['rgb', 'rgba', 'sgi', 'bw'], lif: ['lif', 'lof'], ora: ['ora'], kra: ['kra', 'krz'], psd: ['psd'], psb: ['psb'], xcf: ['xcf'],

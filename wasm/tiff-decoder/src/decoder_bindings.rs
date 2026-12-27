@@ -1976,7 +1976,7 @@ pub fn decode_npy_ranged(
 }
 
 #[wasm_bindgen]
-pub fn decode_nifti_ranged(
+pub fn decode_volume_ranged(
     blob: &[u8],
     offsets: &[f64],
     lengths: &[u32],
@@ -1984,7 +1984,7 @@ pub fn decode_nifti_ranged(
     options_json: &str,
 ) -> Result<DecodedArray, JsValue> {
     prepare();
-    core::decode_nifti_ranged(blob, offsets, lengths, file_size, options_json)
+    core::decode_volume_ranged(blob, offsets, lengths, file_size, options_json)
         .map(Into::into)
         .map_err(js_error)
 }
@@ -2803,16 +2803,16 @@ pub fn decode_sgi_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 /// Persistent NIfTI source. Take ownership of wasm-bindgen's input allocation
 /// so a raw volume does not need a second full-size copy in linear memory.
 #[wasm_bindgen]
-pub struct NiftiDataset {
-    inner: core::NiftiDataset,
+pub struct VolumeDataset {
+    inner: core::VolumeDataset,
 }
 #[wasm_bindgen]
-impl NiftiDataset {
+impl VolumeDataset {
     #[wasm_bindgen(constructor)]
-    pub fn new(data: Vec<u8>) -> Result<NiftiDataset, JsValue> {
+    pub fn new(data: Vec<u8>) -> Result<VolumeDataset, JsValue> {
         prepare();
         Ok(Self {
-            inner: core::NiftiDataset::new(data).map_err(js_error)?,
+            inner: core::VolumeDataset::new(data).map_err(js_error)?,
         })
     }
     pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, JsValue> {
