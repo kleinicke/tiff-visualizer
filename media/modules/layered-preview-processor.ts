@@ -118,7 +118,9 @@ export class LayeredPreviewProcessor {
 		const signal = this.loadSignal;
 		this._parkedLayerDecode = null;
 		const splitLayeredDecode = this.decodeEditableLayers &&
-			(format === 'psd' || format === 'psb' || format === 'ora' || format === 'kra');
+			(format === 'psd' || format === 'psb' || format === 'ora' || format === 'kra'
+				// An XCF's picture is its layers: decode them once if they are wanted now.
+				|| format === 'xcf' && !this.layersWanted());
 		// The composite of a PSD/PSB decodes on the strip pool; boot it (and the
 		// WebAssembly it plans with) while the file is read.
 		const psdPool = splitLayeredDecode && (format === 'psd' || format === 'psb') ? startPsdPool() : null;
