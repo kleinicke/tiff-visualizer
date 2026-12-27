@@ -885,7 +885,7 @@ pub fn develop_rows(
     rows: usize,
     how: &Development,
 ) -> Result<Vec<u8>, DecodeError> {
-    let height = if width == 0 { 0 } else { mosaic.len() / width };
+    let height = mosaic.len().checked_div(width).unwrap_or(0);
     if rows == 0 || skip.checked_add(rows).is_none_or(|end| end > height) {
         return Err(DecodeError::new(format!(
             "develop: {} values for rows {skip} to {skip}+{rows} of {width}",
@@ -927,7 +927,7 @@ pub fn develop_rows(
     )?;
     let channels = colours.channels as usize;
     for pixel in colours.data[shown.start * channels..shown.end * channels].chunks_exact(channels) {
-        for row in how.matrix.chunks_exact(4) {
+        for row in how.matrix.as_chunks::<4>().0 {
             out.push(byte(row.iter().zip(pixel).map(|(m, v)| m * v).sum()));
         }
         out.push(255);

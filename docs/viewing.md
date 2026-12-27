@@ -181,6 +181,9 @@ The nearest-neighbour warning is worth repeating: every interpolating demosaic
 algorithm fabricates two thirds of the colour data. That is fine for looking and
 wrong for measuring.
 
+For the sensor values of a [camera raw photo](./formats.md#camera-raw), the panel starts with the pattern, levels
+and white balance of the file.
+
 **Revert to Original Image** returns to the stored mosaic.
 
 ## Point clouds

@@ -170,3 +170,27 @@ test('a photo without a JPEG opens with its sensor values, and a damaged one say
   await page.locator('#web-file-input').setInputFiles({ name: 'cut.dng', mimeType: 'application/octet-stream', buffer: file.subarray(0, 90_000) });
   await expect(page.locator('body')).toContainText(/Failed to load Camera raw/);
 });
+
+test('VS Code on a Mac also offers the photo as macOS develops it', async ({ page }) => {
+  const png = readFileSync('test-samples/heic_reference.png').toString('base64');
+  await page.addInitScript(png => {
+    // Stands in for the host: it offers the converter and answers with a PNG.
+    new MutationObserver((_records, observer) => {
+      const meta = document.getElementById('image-preview-settings');
+      if (!meta) { return; }
+      meta.dataset.settings = JSON.stringify({ ...JSON.parse(meta.dataset.settings!), systemImageDecoder: true });
+      observer.disconnect();
+    }).observe(document, { childList: true, subtree: true });
+    window.addEventListener('__testViewerMessage', event => {
+      const message = (event as CustomEvent).detail;
+      if (message.type !== 'systemDecodeRequest') { return; }
+      window.postMessage({ type: 'systemDecodeResult', id: message.id,
+        ...(message.extension === 'dng' ? { bytes: Uint8Array.from(atob(png), c => c.charCodeAt(0)) } : { error: `not a photo: ${message.extension}` }) }, location.origin);
+    });
+  }, png);
+  await captureViewerMessages(page);
+  await openInViewer(page, FILE);
+  await expect(chosen(page).locator('option')).toHaveText(['Embedded JPEG', 'Sensor values', 'Converted by macOS']);
+  await chosen(page).selectOption({ label: 'Converted by macOS' });
+  await expect.poll(async () => (await automation(page, 'inspect')).width).toBe(300);
+});

@@ -112,7 +112,7 @@ const POINT_CLOUD_URL = 'https://3d.f-kleinicke.de/';
 const POINT_CLOUD_ORIGIN = new URL(POINT_CLOUD_URL).origin;
 /** Files whose first bytes the page wants beside them, to read the rest plane by plane. */
 const HEADER_FIRST = /\.(?:nii|npy|nrrd|mha|mrcs?|ccp4|safetensors|pth?|mat)$/i;
-const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, NIfTI, NRRD, MetaImage (.mha), MRC, safetensors, PyTorch (.pt), MATLAB (.mat), PNG, JPEG, WebP, AVIF, HEIC (needs an HEVC decoder on the computer), HDR, JPEG XL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM/PGM/PBM/PAM, FITS, DICOM, NetCDF, CZI, ND2, LIF, SDT, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
+const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, NIfTI, NRRD, MetaImage (.mha), MRC, safetensors, PyTorch (.pt), MATLAB (.mat), PNG, JPEG, WebP, AVIF, HEIC (needs an HEVC decoder on the computer), camera raw (DNG, CR2, CR3, NEF, ARW, RAF and others), HDR, JPEG XL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM/PGM/PBM/PAM, FITS, DICOM, NetCDF, CZI, ND2, LIF, SDT, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
 // The JetBrains host injects its session state into the page: each editor runs
 // on its own loopback origin, so localStorage would start empty every time.
 const ideInitialState: { document?: any; formats?: Record<string, ViewerSettings> } | null =

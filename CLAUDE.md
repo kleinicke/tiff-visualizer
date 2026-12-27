@@ -10,7 +10,7 @@ ambiguous. User-facing format support lives in `README.md` and `docs/formats.md`
 | Responsibility | Location |
 | --- | --- |
 | Byte parsing, decoded samples, pixel algorithms, statistics | `crates/image-decoders/` |
-| WASM bindings and viewer-specific numerical kernels | `wasm/tiff-decoder/`, `wasm/jxl-decoder/` |
+| WASM bindings and viewer-specific numerical kernels | `wasm/tiff-decoder/`, `wasm/jxl-decoder/`, `wasm/raw-decoder/` (camera sensor values, LGPL code stays in this module) |
 | Shared display defaults, types and mode policy | `shared/display-settings.ts` |
 | Extension routing | `media/modules/format-registry.ts` |
 | Decoder lifecycle and active-image adapters | `media/modules/*-processor.ts` |

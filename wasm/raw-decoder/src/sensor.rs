@@ -380,15 +380,16 @@ fn develop(sensor: &mut Sensor) {
         })
     };
     if sensor.floats.is_empty() {
-        for pixel in sensor.samples.chunks_exact_mut(3) {
-            let done = finish([pixel[0], pixel[1], pixel[2]].map(f32::from));
-            pixel.copy_from_slice(&done);
+        for pixel in sensor.samples.as_chunks_mut::<3>().0 {
+            *pixel = finish(pixel.map(f32::from));
         }
     } else {
         let floats = std::mem::take(&mut sensor.floats);
         sensor.samples = floats
-            .chunks_exact(3)
-            .flat_map(|pixel| finish([pixel[0], pixel[1], pixel[2]]))
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&pixel| finish(pixel))
             .collect();
     }
     sensor.developed = true;

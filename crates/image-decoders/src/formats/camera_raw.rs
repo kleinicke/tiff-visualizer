@@ -299,7 +299,9 @@ impl<'f, 'd> Tiff<'f, 'd> {
             .file
             .slice_at(at + 2, count * 12, NEARBY, "photo directory")?;
         let entries = table
-            .chunks_exact(12)
+            .as_chunks::<12>()
+            .0
+            .iter()
             .zip(0u64..)
             .map(|(b, index)| {
                 let kind = self.u16(&b[2..4]);

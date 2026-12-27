@@ -36,6 +36,15 @@ async function main() {
 	assert.equal(sniffImageFormat(text('\0\0\0\x18ftypheic\0\0\0\0mif1heic')).hint, 'heic');
 	assert.equal(sniffImageFormat(text('\0\0\0\x18ftypmif1\0\0\0\0mif1avif')).hint, 'avif', 'an AVIF that names the general HEIF brand first');
 	assert.equal(filenameForDetectedFormat('IMG_1.HIF', { hint: 'heic', extension: 'heic', label: 'HEIC' }), 'IMG_1.HIF');
+	for (const [signature, hint] of [['II*\0\x10\0\0\0CR\x02', 'cr2'], ['\0\0\0\x18ftypcrx \0\0\0\x01crx isom', 'cr3'],
+		['FUJIFILMCCD-RAW 0201', 'raf'], ['IIRO\x08\0\0\0', 'orf'], ['IIU\0\x18\0\0\0', 'rw2'], ['\0MRM\0\0', 'mrw']]) {
+		assert.equal(sniffImageFormat(text(signature)).hint, hint, `${hint} is recognised by content`);
+	}
+	// Most camera raw formats are TIFF files; there the name decides.
+	assert.equal(sniffImageFormat(bytes(0x49, 0x49, 0x2a, 0x00), 'DSC_1.NEF').hint, 'nef');
+	assert.equal(sniffImageFormat(bytes(0x49, 0x49, 0x2a, 0x00), 'https://example.org/a.dng?x=1').hint, 'dng');
+	assert.equal(sniffImageFormat(bytes(0x49, 0x49, 0x2a, 0x00), 'a.tif').hint, 'tiff');
+	assert.equal(filenameForDetectedFormat('DSC_1.NEF', { hint: 'nef', extension: 'nef', label: 'Camera raw' }), 'DSC_1.NEF');
 	assert.equal(sniffImageFormat(bytes(0xff, 0x4f, 0xff, 0x51)).hint, 'jp2');
 	assert.equal(sniffImageFormat(text('SIMPLE  =                    T')).hint, 'fits');
 	const dicom = new Uint8Array(132); dicom.set(text('DICM'), 128);

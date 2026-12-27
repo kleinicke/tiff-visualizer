@@ -27,6 +27,7 @@
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
 | JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit; most 10 and 12-bit AVIF keep their depth |
 | HEIC (`.heic`, `.heif`, `.hif`) | Yes | No | No | No | Needs an HEVC decoder on the computer; see [HEIC](#heic) |
+| Camera raw (`.dng`, `.cr2`, `.cr3`, `.nef`, `.arw`, `.raf`, …) | Yes | Yes | No | No | The camera's JPEG first, the sensor values on request; see [Camera raw](#camera-raw) |
 | Lossless JPEG and JPEG-LS (`.jpg`, `.jls`) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit); near-lossless files state their largest error in the Metadata panel. So are 12-bit lossy JPEG, sequential or progressive, and arithmetic-coded 8-bit JPEG; hierarchical JPEG reports an error instead of a blank image |
 | JPEG XL (`.jxl`) | Yes | Yes | No | Yes | Decoded in Rust; 8/16-bit and float, greyscale or RGB(A) |
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
@@ -36,7 +37,8 @@ File extensions registered by the extension:
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf h5 hdf5 czi nd2 lif lof xlef xlcf xlif sdt ora
 kra krz psd pdd psdt psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
 `tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz xcf.gz` (up to 1 GiB unpacked) and
-`png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
+`png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif` and the camera raw formats
+`dng cr2 cr3 nef nrw arw srf sr2 raf rw2 rwl orf ori pef srw 3fr fff iiq mrw erf dcr kdc mef mos`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
 Scientific Image Visualizer** (see [Getting started](./getting-started.md)).
 
@@ -79,6 +81,34 @@ If neither works, the viewer says so. Pictures are shown as 8-bit sRGB, like a
 JPEG in the browser; 10-bit photos lose their extra precision. HEIF files with
 AV1 or JPEG data, HDR gain maps, depth maps and further pictures in the file
 are not shown.
+
+### Camera raw
+
+Photos of Canon, Nikon, Sony, Fujifilm, Panasonic, Olympus, Pentax, Samsung,
+Leica, Hasselblad, Phase One and other cameras, and DNG files. **View** in the plane control,
+or `[` and `]`, chooses what is shown:
+
+- **Embedded JPEG** opens first. Cameras store a finished JPEG beside the sensor
+  values, and the viewer reads only that part of the file. It is the picture as
+  the camera developed it, with 8 bits per color. Some cameras store only a small one.
+- **Sensor values** are what the sensor counted, one color per pixel. The pixel readout
+  shows the stored number and the color of its filter, such as `2817 G`; the
+  histogram and measurements use the same numbers. The colors on screen are calculated
+  while drawing, on the graphics card where there is one: black and white level,
+  the camera's white balance, [debayering](./viewing.md#debayer-demosaic), the camera's color
+  matrix, and a brightness at which the brightest hundredth of the photo reaches white.
+  No noise reduction, sharpening, lens correction or tone curve is applied, so the
+  picture looks plainer than the camera's own.
+- **Converted by macOS** is offered in VS Code when the extension runs on a
+  Mac. The `sips` tool of macOS develops the photo, for the cameras macOS knows. This too is
+  a finished picture, not the sensor's values.
+
+A photo without a JPEG opens with its sensor values. They are read by a separate decoder
+of about 1.3 MB (compressed), which is loaded the first time it is needed. Cameras it does not know, and
+layouts of color filters without a debayer pattern, get a message instead. A choice
+of range in the status bar replaces the black and white level.
+Files that end in `.raw` open as [raw data](#raw-data), unless their first bytes
+are those of a Panasonic or Leica photo.
 
 ### TIFF and OME-TIFF
 
@@ -473,8 +503,8 @@ the same layout.
 - **Browser version:** open or drop the `.raw` file. Any other file the viewer does not
   recognise offers **Open as raw data…** below its message.
 
-Packed 10- and 12-bit samples and the raw photos of cameras (`.cr2`, `.nef`, …) are not
-supported.
+Packed 10- and 12-bit samples are not supported. The photos of cameras (`.cr2`, `.nef`, …)
+open as [camera raw](#camera-raw).
 
 ### NPY / NPZ
 

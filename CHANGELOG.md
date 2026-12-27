@@ -1,5 +1,9 @@
 # Change Log
 
+## Unreleased
+
+- Open the raw photos of cameras (`.dng`, `.cr2`, `.cr3`, `.nef`, `.arw`, `.raf`, `.rw2`, `.orf` and others). The JPEG the camera stored shows first, for which only a part of the file is read. **View** in the plane control loads the sensor values: the readout, histogram and measurements then use the stored numbers, and the graphics card calculates the colors with the camera's white balance and color matrix. In VS Code on a Mac, the photo as macOS develops it can be chosen as well.
+
 ## 1.12.0
 
 ### What works differently now

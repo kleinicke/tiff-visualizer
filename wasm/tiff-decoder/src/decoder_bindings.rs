@@ -642,6 +642,7 @@ pub fn demosaic(
 
 /// RGBA of some rows of a camera's mosaic; see `develop_rows`.
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
 pub fn develop_mosaic_rows(
     mosaic: &[u16],
     width: usize,
