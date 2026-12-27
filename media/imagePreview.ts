@@ -4593,7 +4593,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						heicProcessor._pendingRenderData ||
 						scientificProcessors.some(processor => !!processor._pendingRenderData);
 
-					if (hasLoadedImage && !hasPendingRender && changes.changed) {
+					if (hasLoadedImage && !hasPendingRender && currentLoadFormat === 'NetCDF' && netcdfProcessor.rowOrderOutdated) {
+						reloadNetCdfSelection();
+					} else if (hasLoadedImage && !hasPendingRender && changes.changed) {
 						const startTime = performance.now();
 						await updateImageWithNewSettings();
 						const endTime = performance.now();
@@ -5827,6 +5829,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const isRgbImage = currentFormatInfo && (currentFormatInfo.samplesPerPixel ?? 0) >= 3;
 			// Single-channel scalar image (or a decoded colormap): can be pseudocolored.
 			const isSingleChannel = !!currentFormatInfo && (currentFormatInfo.samplesPerPixel ?? 1) <= 1;
+
+			if (currentLoadFormat === 'NetCDF' && netcdfProcessor.metadata.rowsSouthFirst) {
+				displayItems.push(createMenuItem(netcdfProcessor.rowsReversed ? '✓ North Up' : 'North Up', () => {
+					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleNetcdfNorthUp' });
+				}));
+			}
 
 			if (isRgb8BitUint) {
 
@@ -8099,6 +8107,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			npyProcessor.archiveWorker = lower.endsWith('.npz') && (uri === rangedNpyUri || selectedFile(uri)) ? decodeWorkerClient : null;
 			handleScientificArray(npyProcessor, uri, gen, {
 				...(planeOptions || planeSelection), volumeFormat, rangedNpy, rawVolume,
+				// The outer slices of a scan are mostly empty.
+				...(volumeFormat === 'NIfTI' ? { startSlice: 'middle' } : {}),
 			});
 		} else if (format?.kind === 'hdr') {
 			handleImageLoad(hdrProcessor, 'HDR', uri, gen);

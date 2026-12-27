@@ -95,6 +95,7 @@ if (toolbar) toolbarObserver.observe(toolbar);
 const STORAGE_STATE = 'scientific-image-visualizer.webview-state';
 const STORAGE_THEME = 'scientific-image-visualizer.theme';
 const STORAGE_SCROLL_TO_ZOOM = 'scientific-image-visualizer.scroll-to-zoom';
+const STORAGE_NETCDF_NORTH_UP = 'scientific-image-visualizer.netcdf-north-up';
 const STORAGE_URL_HISTORY = 'scientific-image-visualizer.url-history';
 const POINT_CLOUD_URL = 'https://3d.f-kleinicke.de/';
 const POINT_CLOUD_ORIGIN = new URL(POINT_CLOUD_URL).origin;
@@ -182,6 +183,7 @@ function baseSettings(): ViewerSettings {
     showScaleBar,
     showColorBar,
     scrollToZoom: readScrollToZoom(),
+    netcdfNorthUp: readNetcdfNorthUp(),
     gpuAcceleration: true,
     // Matches the extension's default: the region path is proven against the
     // whole-image one by tests, but not yet the default anywhere.
@@ -196,6 +198,13 @@ function baseSettings(): ViewerSettings {
 /** The extension's `tiffVisualizer.scrollToZoom` preference, kept in this browser. */
 function readScrollToZoom(): boolean {
   try { return localStorage.getItem(STORAGE_SCROLL_TO_ZOOM) === 'true'; } catch { return false; }
+}
+
+/** The extension's `tiffVisualizer.netcdfNorthUp` preference, on unless turned off here. */
+function readNetcdfNorthUp(): boolean {
+  // JetBrains editors keep it with the NetCDF display settings of the IDE session.
+  if (embeddedIde) return formatSettings.get('netcdf')?.netcdfNorthUp !== false;
+  try { return localStorage.getItem(STORAGE_NETCDF_NORTH_UP) !== 'false'; } catch { return true; }
 }
 
 function defaultsForFormat(format: string): ViewerSettings {
@@ -1415,6 +1424,13 @@ function executeCommand(command: string): void {
     for (const settings of formatSettings.values()) settings.scrollToZoom = enabled;
     sendCurrentSettings('browser-scroll-to-zoom');
     showToast(enabled ? 'Scroll to zoom on: the wheel zooms and dragging pans.' : 'Scroll to zoom off: hold Ctrl (⌥ on Mac) to zoom with the wheel.');
+  } else if (command === 'tiffVisualizer.toggleNetcdfNorthUp') {
+    const enabled = !currentSettings.netcdfNorthUp;
+    try { localStorage.setItem(STORAGE_NETCDF_NORTH_UP, String(enabled)); } catch { /* storage unavailable */ }
+    currentSettings.netcdfNorthUp = enabled;
+    for (const settings of formatSettings.values()) settings.netcdfNorthUp = enabled;
+    sendCurrentSettings('browser-netcdf-north-up');
+    showToast(enabled ? 'NetCDF maps are shown with north at the top.' : 'NetCDF maps are shown in their stored row order.');
   } else if (command === 'tiffVisualizer.resetAllSettings') {
     if (!window.confirm('Reset all display settings to defaults? This clears the normalization, gamma and brightness kept for every image format.')) return;
     formatSettings.clear();
@@ -1790,6 +1806,8 @@ document.addEventListener('DOMContentLoaded', () => {
     moreMenu.hidden = !moreMenu.hidden;
     const scrollToZoom = moreMenu.querySelector('[data-web-command="tiffVisualizer.toggleScrollToZoom"]');
     if (scrollToZoom) scrollToZoom.textContent = readScrollToZoom() ? '✓ Scroll to zoom' : 'Scroll to zoom';
+    const northUp = moreMenu.querySelector('[data-web-command="tiffVisualizer.toggleNetcdfNorthUp"]');
+    if (northUp) northUp.textContent = `${readNetcdfNorthUp() ? '✓ ' : ''}North up for NetCDF maps`;
     moreButton.setAttribute('aria-expanded', String(!moreMenu.hidden));
   });
   document.querySelector('[data-web-action="close-compare"]')?.addEventListener('click', () => closeCompare?.());

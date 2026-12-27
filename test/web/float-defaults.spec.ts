@@ -67,7 +67,9 @@ for (const [kind, make] of [['pfm', pfm], ['tif', tiff]] as const) {
     const other = await browser.newPage();
     await open(other, make(`colour.${kind}`, COLOR, 3));
     await expect(status(other)).toHaveText('Gamma-Norm');
-    expect([await shown(other, 0, 0), await shown(other, 2, 0)]).toEqual([[0, 64, 255], [255, 0, 0]]);
+    // A colour PFM is linear light; what a colour TIFF holds is not known, so it is shown as stored.
+    await expect(other.locator('#web-status-gamma')).toHaveText(kind === 'pfm' ? 'γ: 1.0→2.2' : 'γ: 2.2→2.2');
+    expect([await shown(other, 0, 0), await shown(other, 2, 0)]).toEqual([[0, kind === 'pfm' ? 136 : 64, 255], [255, 0, 0]]);
     await other.close();
   });
 }
@@ -81,6 +83,14 @@ test('a colour EXR shows 1.0 as white with gamma, whatever its brightest pixel i
   const { values } = await automation(page, 'pixel', { x: 210, y: 150 });
   const pixel = await shown(page, 210, 150);
   pixel.forEach((level, c) => expect(Math.abs(level - 255 * values[c] ** (1 / 2.2))).toBeLessThanOrEqual(1));
+});
+
+test('a Radiance HDR shows 1.0 as white with gamma', async ({ page }) => {
+  await open(page, { name: 'pool.hdr', mimeType: 'image/vnd.radiance', buffer: fs.readFileSync('test-samples/hdr_pool_rgb.hdr') });
+  await expect(page.locator('#web-status-gamma')).toHaveText('γ: 1.0→2.2');
+  const { values } = await automation(page, 'pixel', { x: 5, y: 5 });
+  const pixel = await shown(page, 5, 5);
+  pixel.forEach((level, c) => expect(Math.abs(level - 255 * Math.min(1, values[c]) ** (1 / 2.2))).toBeLessThanOrEqual(1));
 });
 
 test('switching between colour and data layers of one EXR switches the display', async ({ page }) => {

@@ -315,6 +315,7 @@ export class ImagePreview extends MediaPreview {
 				navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 				gpuAcceleration: this.getGpuAccelerationEnabled(),
 				scrollToZoom: this.getScrollToZoom(),
+				netcdfNorthUp: this.getNetcdfNorthUp(),
 				fitUpscale: this.getFitUpscale(),
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 				channelDefaults: this.getChannelDefaults(),
@@ -343,6 +344,7 @@ export class ImagePreview extends MediaPreview {
 				|| e.affectsConfiguration('tiffVisualizer.experimentalRegionDecode')
 				|| e.affectsConfiguration('tiffVisualizer.scrollToZoom')
 				|| e.affectsConfiguration('tiffVisualizer.fitUpscale')
+				|| e.affectsConfiguration('tiffVisualizer.netcdfNorthUp')
 				|| e.affectsConfiguration('tiffVisualizer.scaleBar.anchorToImage')
 				|| e.affectsConfiguration('tiffVisualizer.channels')
 				|| e.affectsConfiguration('tiffVisualizer.cells.autoOpenPanel')
@@ -514,6 +516,7 @@ export class ImagePreview extends MediaPreview {
 			navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 			gpuAcceleration: this.getGpuAccelerationEnabled(),
 			scrollToZoom: this.getScrollToZoom(),
+			netcdfNorthUp: this.getNetcdfNorthUp(),
 			fitUpscale: this.getFitUpscale(),
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 			channelDefaults: this.getChannelDefaults(),
@@ -538,6 +541,10 @@ export class ImagePreview extends MediaPreview {
 
 	private getFitUpscale(): boolean {
 		return vscode.workspace.getConfiguration('tiffVisualizer').get<boolean>('fitUpscale', true);
+	}
+
+	private getNetcdfNorthUp(): boolean {
+		return vscode.workspace.getConfiguration('tiffVisualizer').get<boolean>('netcdfNorthUp', true);
 	}
 
 	private getScrollToZoom(): boolean {
@@ -1389,6 +1396,7 @@ export class ImagePreview extends MediaPreview {
 			navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 			gpuAcceleration: this.getGpuAccelerationEnabled(),
 			scrollToZoom: this.getScrollToZoom(),
+			netcdfNorthUp: this.getNetcdfNorthUp(),
 			fitUpscale: this.getFitUpscale(),
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 			channelDefaults: this.getChannelDefaults(),

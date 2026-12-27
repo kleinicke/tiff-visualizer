@@ -618,7 +618,17 @@ impl RawVolume {
                 .filter(|n| n.is_finite() && *n >= 0.0)
                 .map(|n| (n as usize).min(size - 1))
         };
-        let coordinate = |name: &str, size: usize| chosen(name, size).unwrap_or(0);
+        // `"startSlice":"middle"`: without a chosen slice, show the middle of
+        // the Z axis, because the first slice of a scan is usually empty.
+        let start_middle =
+            matches!(options.get("startSlice"), Some(J::Str(start)) if start == "middle");
+        let coordinate = |name: &str, size: usize| {
+            chosen(name, size).unwrap_or(if start_middle && name == "Z" {
+                size / 2
+            } else {
+                0
+            })
+        };
         let views = self.view_names();
         let view = views.map_or(0, |names| coordinate(VIEW, names.len()));
         let axes = if view > 0 {

@@ -1,10 +1,15 @@
 import * as path from 'node:path';
 
 import { expect, test } from '@playwright/test';
+import { buildSync } from 'esbuild';
 
 /** Two halves, exported by the viewer's own writer. */
 async function xcfFile() {
-  const { writeLayerStackAsXcf } = await import('../../media/modules/xcf-writer');
+  // Playwright does not resolve the module's own `.js` imports to TypeScript.
+  const bundle = buildSync({ entryPoints: [path.resolve('media/modules/xcf-writer.ts')], bundle: true, format: 'cjs', write: false });
+  const loaded = { exports: {} as typeof import('../../media/modules/xcf-writer') };
+  new Function('module', 'exports', bundle.outputFiles[0].text)(loaded, loaded.exports);
+  const { writeLayerStackAsXcf } = loaded.exports;
   const half = (name: string, offsetX: number, color: number[]) => ({
     id: name, name, kind: 'raster', width: 16, height: 32, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal',
     offsetX, offsetY: 0, data: Uint8Array.from({ length: 16 * 32 * 4 }, (_, index) => color[index % 4]),
