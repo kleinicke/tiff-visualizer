@@ -10,7 +10,7 @@
  */
 
 export type JpegProcess =
-	| { kind: 'native' }
+	| { kind: 'native'; components?: number }
 	| { kind: 'lossless'; precision: number; components: number }
 	| { kind: 'extended'; precision: number; components: number }
 	| { kind: 'unsupported'; description: string };
@@ -46,7 +46,7 @@ export function jpegProcess(bytes: Uint8Array): JpegProcess {
 				return { kind: 'extended', precision, components };
 			}
 			if (precision !== 8) { return { kind: 'unsupported', description: `${precision}-bit samples` }; }
-			return { kind: 'native' };
+			return { kind: 'native', components };
 		}
 		if (marker === 0xda) { return { kind: 'native' }; }
 		at += 2 + Math.max(2, length);

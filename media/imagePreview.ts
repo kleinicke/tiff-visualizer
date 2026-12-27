@@ -4729,6 +4729,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			case 'setDisplayColormap':
 				// Apply (or clear) a render-time pseudocolor colormap.
 				await handleSetDisplayColormap(message.colormap || 'none');
+				if (message.colormap && message.colormap !== 'none' && !decodedColormapSource && !layerManager.active
+					&& (currentFormatInfo?.samplesPerPixel ?? 1) >= 3) {
+					vscode.postMessage({
+						type: 'showMessage',
+						message: 'A colormap colours single-channel images. This image has colours of its own, so its display stays as it is.'
+					});
+				}
 				break;
 
 			case 'rawRegion':

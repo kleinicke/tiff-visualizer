@@ -30,6 +30,9 @@ interface RawImageData {
     originalImageData?: ImageData;
 }
 
+/** Larger images stay the browser's own element until samples are needed. */
+const NATIVE_ELEMENT_PIXELS = 100_000;
+
 /** Stored channels by PNG colour type. */
 const CHANNELS_BY_COLOR_TYPE: Record<number, number> = { 0: 1, 2: 3, 4: 2, 6: 4 };
 
@@ -52,9 +55,29 @@ interface LazyNativeReadback {
     prefetch?: Promise<void>;
 }
 
+/**
+ * The grey levels of a readback the browser expanded to RGBA, or null when a
+ * pixel turns out to have colour (a profile can tint neutral samples).
+ */
+function greySamples(rgba: Uint8ClampedArray): Uint8Array | null {
+    const grey = new Uint8Array(rgba.length / 4);
+    for (let i = 0, p = 0; i < grey.length; i++, p += 4) {
+        const value = rgba[p];
+        if (rgba[p + 1] !== value || rgba[p + 2] !== value) return null;
+        grey[i] = value;
+    }
+    return grey;
+}
+
 function rawFromReadback(lazy: LazyNativeReadback, originalImageData: ImageData): RawImageData {
     const { width, height, sourceChannels } = lazy;
-    return { width, height, sourceChannels, data: originalImageData.data,
+    // One stored channel stays one channel: a colormap, the statistics and
+    // the layers then see a scalar image, at a quarter of the memory.
+    const grey = sourceChannels === 1 ? greySamples(originalImageData.data) : null;
+    if (grey) {
+        return { width, height, sourceChannels, data: grey, channels: 1, bitDepth: 8, maxValue: 255, isRgbaFormat: false };
+    }
+    return { width, height, sourceChannels: sourceChannels === 1 ? 3 : sourceChannels, data: originalImageData.data,
         channels: 4, bitDepth: 8, maxValue: 255, isRgbaFormat: true, hasAlpha: false, originalImageData };
 }
 
@@ -189,7 +212,7 @@ export class PngProcessor {
                 // Give the visible native decode first access to the resource.
                 // Starting an independent full-file Exif fetch first made the two
                 // reads contend and delayed first paint for large JPEGs.
-                const result = await this._processWithNativeAPI(src, { isJpeg: true });
+                const result = await this._processWithNativeAPI(src, { isJpeg: true, encodedChannels: process.components === 1 ? 1 : 3 });
                 if (!loadSignal?.aborted) { this._scheduleJpegExifTags(src, loadSignal); }
                 return result;
             }
@@ -217,7 +240,7 @@ export class PngProcessor {
                 }
                 const exif = findJpegExifBlob(bytes);
                 if (exif) this._scheduleEmbeddedExifTags(exif.slice(), loadSignal, false);
-                return this._processWithNativeAPI(src, { isJpeg: true, encodedBytes: arrayBuffer });
+                return this._processWithNativeAPI(src, { isJpeg: true, encodedBytes: arrayBuffer, encodedChannels: process.components === 1 ? 1 : 3 });
             }
             const { exifBlob, textEntries, hasTransparency, animated, colorManaged } = await parsePngChunks(bytes);
             loadSignal?.throwIfAborted();
@@ -502,7 +525,7 @@ export class PngProcessor {
                     // Keep the native image on screen. Avoid copying four bytes
                     // per pixel until a full-resolution consumer needs them.
                     const lazyPng = opaquePng && this.canDisplayNativeForSettings(this.settingsManager.settings);
-                    if ((lazyPng || isJpeg) && (bootstrapImage || canvas.width * canvas.height > 100_000)) {
+                    if ((lazyPng || isJpeg) && (bootstrapImage || canvas.width * canvas.height > NATIVE_ELEMENT_PIXELS)) {
                         image.classList.add('scale-to-fit');
                         this._lastRaw = null;
                         this._cachedStats = undefined;
@@ -544,20 +567,22 @@ export class PngProcessor {
 
                     this._cachedStats = undefined;
                     this._cachedStatsRgb24Mode = false;
+                    const grey = encodedChannels === 1 && !hasAlpha ? greySamples(rawData) : null;
                     this._lastRaw = {
                         width: canvas.width,
                         height: canvas.height,
-                        data: rawData,
-                        channels: 4,
-                        sourceChannels: isJpeg ? 3 : encodedChannels ?? undefined,
+                        data: grey ?? rawData,
+                        channels: grey ? 1 : 4,
+                        sourceChannels: encodedChannels === 1 && !hasAlpha && !grey ? 3 : encodedChannels ?? (isJpeg ? 3 : undefined),
                         bitDepth: 8,
                         maxValue: 255,
-                        isRgbaFormat: true,
-                        hasAlpha,
-                        originalImageData: imageData
+                        isRgbaFormat: !grey,
+                        hasAlpha: grey ? undefined : hasAlpha,
+                        // Lets a small image keep the canvas already drawn.
+                        originalImageData: grey && grey.length > NATIVE_ELEMENT_PIXELS ? undefined : imageData
                     };
 
-                    const reportedChannels = isJpeg ? 3 : encodedChannels || (hasAlpha ? 4 : 3);
+                    const reportedChannels = encodedChannels || (hasAlpha ? 4 : 3);
                     this._postFormatInfo(canvas.width, canvas.height, reportedChannels, 8, format);
 
                     if (bootstrapImage && this.canDisplayNativeForSettings(this.settingsManager.settings)) {
@@ -619,11 +644,13 @@ export class PngProcessor {
         const isIdentity = NormalizationHelper.isIdentityTransformation(settings);
         const isGammaMode = settings.normalization?.gammaMode || false;
         const rgbAs24BitMode = settings.rgbAs24BitGrayscale && channels >= 3;
+        const hasColormap = !!settings.displayColormap && settings.displayColormap !== 'none';
 
         if (originalImageData &&
             isGammaMode &&
             isIdentity &&
             !rgbAs24BitMode &&
+            !(channels === 1 && hasColormap) &&
             bitDepth === 8) {
             // Can use original ImageData directly - no processing needed
             this._lastRenderReusedOriginalImageData = true;
@@ -658,7 +685,6 @@ export class PngProcessor {
         const alphaMax = channels === 4 && this._lastRaw.hasAlpha !== false ? maxValue : undefined;
         // A colormap leaves a colour image's colours alone; the GPU then draws
         // through the CPU renderer's own tables, so its bytes are the CPU's.
-        const hasColormap = !!settings.displayColormap && settings.displayColormap !== 'none';
         const tables = hasColormap && channels >= 3 && !alphaMax
             ? ImageRenderer.colorTables(data, width, height, channels, isFloat, stats, settings, options) : null;
         const exactColorTable = tables ? { color: tables.color, bits: tables.bits } : undefined;
@@ -747,12 +773,13 @@ export class PngProcessor {
         return this.canDisplayNativeForSettings(settings);
     }
 
-    _ensureLazyNativeImageData(): ImageData | null {
-        if (this._lastRaw?.originalImageData) return this._lastRaw.originalImageData;
-        if (!this._lazyNativeReadback) return null;
+    /** Turn a lazily shown image into samples; false when there is none. */
+    _ensureNativeSamples(): boolean {
+        if (this._lastRaw) return true;
+        if (!this._lazyNativeReadback) return false;
         this._lastRaw = nativePixels(this._lazyNativeReadback);
         this._lazyNativeReadback = null;
-        return this._lastRaw.originalImageData!;
+        return true;
     }
 
     getLazyNativeHistogramImageData(maxPixels = 1_000_000): ImageData | null {
@@ -772,7 +799,7 @@ export class PngProcessor {
     }
 
     renderWithSettings(renderOptions: DeferredRenderOptions = {}): ImageData | null {
-        if (!this._lastRaw && !this._ensureLazyNativeImageData()) return null;
+        if (!this._ensureNativeSamples()) return null;
         return this._renderToImageData(renderOptions);
     }
 
