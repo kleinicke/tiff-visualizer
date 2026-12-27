@@ -94,6 +94,82 @@ test('packed and linear RGB textures render identically to RGB textures', async 
 	}
 });
 
+// WhiteIsZero and MONOCHROME1 images are subtracted in the shader. That must
+// draw what the mirrored copy draws, and a new range must not upload again.
+test('mirroring in the shader draws the same as a mirrored copy, from one upload', async ({ page }) => {
+	const bundle = buildSync({
+		stdin: {
+			contents: `export * from './media/modules/webgl2-float-renderer.ts'; export * from './media/modules/white-is-zero.ts';`,
+			resolveDir: path.join(__dirname, '..', '..'),
+		},
+		bundle: true,
+		write: false,
+		format: 'iife',
+		globalName: 'FloatRendererTest',
+		platform: 'browser',
+		target: 'chrome100',
+	}).outputFiles[0].text;
+	await page.addScriptTag({ content: bundle });
+	const results = await page.evaluate(() => {
+		const { WebGL2FloatRenderer, mirrorDisplay, mirrorSamples } = (window as any).FloatRendererTest;
+		const [width, height] = [64, 48];
+		const fill = (Carrier: any, scale: number, offset = 0) =>
+			new Carrier(width * height).map((_: number, i: number) => ((i * 37) % 251) * scale + offset);
+		const floats = fill(Float32Array, 0.004);
+		floats[5] = NaN;
+		floats[9] = Infinity;
+		const cases = [
+			{ name: 'uint8', data: fill(Uint8Array, 1), isFloat: false, typeMin: 0, typeMax: 255, nodata: 37 },
+			{ name: 'uint16', data: fill(Uint16Array, 261), isFloat: false, typeMin: 0, typeMax: 65535, nodata: 9657 },
+			{ name: 'int16', data: fill(Float32Array, 130, -16000), isFloat: false, typeMin: -32768, typeMax: 32767, nodata: -16000 },
+			{ name: 'float', data: floats, isFloat: true, typeMin: 0, typeMax: 1, nodata: undefined },
+		];
+		return cases.map(item => {
+			const pivot = item.typeMin + item.typeMax;
+			const span = item.typeMax - item.typeMin;
+			const renderer = new WebGL2FloatRenderer();
+			const canvas = document.createElement('canvas');
+			let differences = 0;
+			let distinct = 0;
+			const textures = new Set();
+			for (const [low, high] of [[0, 1], [0.1, 0.8], [0.3, 0.6]]) {
+				const { settings } = mirrorDisplay({
+					isFloat: item.isFloat, pivot, stats: null,
+					settings: {
+						normalization: { min: item.typeMin + low * span, max: item.typeMin + high * span, autoNormalize: false, gammaMode: false },
+						gamma: { in: 1, out: 1 }, brightness: { offset: 0 }, displayColormap: 'none',
+					},
+				});
+				const params = {
+					width, height, channels: 1, isFloat: item.isFloat, settings,
+					min: item.typeMin, max: item.typeMax, typeMin: item.typeMin, typeMax: item.typeMax,
+					nanColor: { r: 255, g: 0, b: 255 },
+				};
+				const read = (target: HTMLCanvasElement) => {
+					const copy = document.createElement('canvas');
+					copy.width = width; copy.height = height;
+					const context = copy.getContext('2d')!;
+					context.drawImage(target, 0, 0);
+					return context.getImageData(0, 0, width, height).data;
+				};
+				if (!renderer.render(canvas, { ...params, data: item.data, nodataValue: item.nodata, mirrorPivot: pivot })) { throw new Error('render failed'); }
+				textures.add(renderer.texture);
+				const shader = read(canvas);
+				const reference = document.createElement('canvas');
+				if (!new WebGL2FloatRenderer().render(reference, {
+					...params, data: mirrorSamples(item.data, 1, pivot),
+					nodataValue: item.nodata === undefined ? undefined : pivot - item.nodata,
+				})) { throw new Error('reference failed'); }
+				const copied = read(reference);
+				differences += shader.filter((value, i) => value !== copied[i]).length;
+				distinct = Math.max(distinct, new Set(shader).size);
+			}
+			return { name: item.name, differences, uploads: textures.size, varied: distinct > 20 };
+		});
+	});
+	expect(results).toEqual(['uint8', 'uint16', 'int16', 'float'].map(name => ({ name, differences: 0, uploads: 1, varied: true })));
+});
+
 // Which decoded layouts take the GPU path. Integer-domain samples held in a
 // Float32Array (NPY/FITS/DICOM i16/i32/u32) must not fall back to the CPU
 // renderer; layouts the shader cannot draw must keep doing so.

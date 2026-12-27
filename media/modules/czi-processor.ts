@@ -13,7 +13,9 @@
  */
 import { ScientificArrayProcessor } from './scientific-array-processor.js';
 import { CziSource, type CziLayout } from './czi-source.js';
+import { DecoderVerdict } from './ranged-source.js';
 import { ImageRenderer, NormalizationHelper } from './normalization-helper.js';
+import type { DecodedSnapshot } from './active-image.js';
 import type { TiffPageEntry } from './tiff-pages.js';
 import { PerfTrace } from './perf-trace.js';
 
@@ -21,19 +23,20 @@ import { PerfTrace } from './perf-trace.js';
 const SCENE_MIN_PIXELS = 50_000_000;
 /** The overview: the finest level whose plane stays within this many pixels. */
 const OVERVIEW_MAX_PIXELS = 8_000_000;
-const REGION_CACHE_MAX_BYTES = 96 * 1024 * 1024;
 const READOUT_BLOCK = 256;
 
 type Rect = { x: number, y: number, width: number, height: number };
-interface CachedRegion { level: number, x: number, y: number, width: number, height: number, channels: number, data: Float32Array, bytes: number }
+/** Reads a pixel of a level from the subblocks at hand; null when its subblock is not. */
+type CachedLevel = (x: number, y: number) => number[] | null;
 
 export class CziProcessor extends ScientificArrayProcessor {
 	private _source: CziSource | null = null;
 	private _sourceTried = '';
+	private _damageReported = '';
 	private _indices: Record<string, number> = {};
 	private _layout: CziLayout | null = null;
-	private _regionCache = new Map<string, CachedRegion>();
-	private _regionCacheBytes = 0;
+	/** The levels painted so far, by index, for the readout. */
+	private _cachedLevels = new Map<number, CachedLevel>();
 	private _sceneGeneration = 0;
 
 	/** Levels of the plane shown as a scene; empty when the plane is decoded whole. */
@@ -42,9 +45,16 @@ export class CziProcessor extends ScientificArrayProcessor {
 	readonly isRemoteSource = false;
 	readonly isProgressiveRemoteBase = false;
 	readonly hasGeneratedPreview = false;
+	/** The scene asks for its missing blocks one by one, so each paints when it is ready. */
+	readonly streamsBlocks = true;
 	_lastStatistics: { min: number, max: number } | null = null;
 
 	get isScene(): boolean { return this.pageDirectory.length > 1; }
+
+	/** A scene holds one stored level and its loaded regions, not the whole plane. */
+	captureDecoded(): DecodedSnapshot | null {
+		return this.isScene ? null : super.captureDecoded();
+	}
 
 	resetForNewFile(): void {
 		super.resetForNewFile();
@@ -55,8 +65,7 @@ export class CziProcessor extends ScientificArrayProcessor {
 		this.pageDirectory = [];
 		this.pageIndex = 0;
 		this._lastStatistics = null;
-		this._regionCache.clear();
-		this._regionCacheBytes = 0;
+		this._cachedLevels.clear();
 		this._sceneGeneration++;
 	}
 
@@ -76,8 +85,13 @@ export class CziProcessor extends ScientificArrayProcessor {
 			return await this._loadCziRanged(source, decodeOptions);
 		} catch (error) {
 			if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) { throw error; }
+			// The decoder has seen this plane's bytes; the whole file holds no
+			// others. Only a damaged directory is searched for tiles there.
+			if (error instanceof DecoderVerdict && !error.message.includes('directory is damaged')) { throw error; }
 			console.warn('[CZI] ranged read failed, reading the file whole:', error);
 			this._source = null;
+			// A failed transfer may work for the next plane.
+			if (!(error instanceof DecoderVerdict)) { this._sourceTried = ''; }
 			this._clearScene();
 			return super.load(src, decodeOptions);
 		}
@@ -94,7 +108,9 @@ export class CziProcessor extends ScientificArrayProcessor {
 		const sceneFactors = full > SCENE_MIN_PIXELS ? sceneLevels(layout.width, layout.height, factors) : [1];
 		const overview = sceneFactors.find(factor => (layout.width / factor) * (layout.height / factor) <= OVERVIEW_MAX_PIXELS)
 			?? sceneFactors[sceneFactors.length - 1];
-		const decoded = await source.region({ indices, factor: overview }, signal);
+		const decoded = sceneFactors.length > 1
+			? await this._decodeOverview(source, layout, indices, overview, signal)
+			: await source.region({ indices, factor: 1 }, signal);
 		if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 		PerfTrace.detail('czi-ranged-read+decode', performance.now() - started);
 		PerfTrace.note('czi-ranged-bytes', `${(source.bytesRead / 1048576).toFixed(1)}MB of ${(source.size / 1048576).toFixed(0)}MB`);
@@ -125,27 +141,22 @@ export class CziProcessor extends ScientificArrayProcessor {
 		const result = this._adoptDecoded(decoded, { width: layout.width, height: layout.height });
 		if (this.isScene) {
 			this._lastStatistics = this._decodedStats ? { ...this._decodedStats } : null;
-			this._cacheRegion(this.pageIndex, 0, 0, decoded.width, decoded.height, decoded.channels, decoded.data);
 		}
 		return result;
 	}
 
-	private _cacheRegion(level: number, x: number, y: number, width: number, height: number, channels: number, data: Float32Array): void {
-		const bytes = data.byteLength;
-		if (!(bytes > 0) || bytes > REGION_CACHE_MAX_BYTES) { return; }
-		const key = `${level}:${x}:${y}:${width}:${height}`;
-		const previous = this._regionCache.get(key);
-		if (previous) { this._regionCacheBytes -= previous.bytes; }
-		this._regionCache.delete(key);
-		this._regionCache.set(key, { level, x, y, width, height, channels, data, bytes });
-		this._regionCacheBytes += bytes;
-		while (this._regionCacheBytes > REGION_CACHE_MAX_BYTES) {
-			// Keep the overview's samples: it stays visible under every detail tile.
-			const oldest = [...this._regionCache.entries()].find(([, region]) => region.level !== this.pageIndex);
-			if (!oldest) { break; }
-			this._regionCache.delete(oldest[0]);
-			this._regionCacheBytes -= oldest[1].bytes;
-		}
+	/** The overview, drawn subblock by subblock, in the shape of a decoded plane. */
+	private async _decodeOverview(source: CziSource, layout: CziLayout, indices: Record<string, number>, factor: number, signal?: AbortSignal): Promise<any> {
+		const overview = await source.overview(indices, factor, signal);
+		return {
+			width: overview.width, height: overview.height, channels: overview.channels, data: overview.data,
+			metadata: overview.notice ? { notice: overview.notice } : {},
+			numericDomain: {
+				bitsPerSample: layout.bitsPerSample, sampleFormat: layout.sampleFormat,
+				typeMin: layout.typeMin, typeMax: layout.typeMax, sourceNumericType: layout.sourceNumericType,
+			},
+			stats: overview.stats,
+		};
 	}
 
 	private _formatSamples(samples: number[]): string {
@@ -154,14 +165,14 @@ export class CziProcessor extends ScientificArrayProcessor {
 	}
 
 	private _readCached(level: number, x: number, y: number): string | null {
-		for (const [key, region] of this._regionCache) {
-			if (region.level !== level || x < region.x || y < region.y || x >= region.x + region.width || y >= region.y + region.height) { continue; }
-			this._regionCache.delete(key);
-			this._regionCache.set(key, region);
-			const offset = ((y - region.y) * region.width + (x - region.x)) * region.channels;
-			return this._formatSamples(Array.from(region.data.subarray(offset, offset + region.channels)));
+		const raw = this._lastRaw;
+		if (level === this.pageIndex && raw) {
+			if (x < 0 || y < 0 || x >= raw.width || y >= raw.height) { return null; }
+			const at = (y * raw.width + x) * raw.channels;
+			return this._formatSamples(Array.from(raw.data.subarray(at, at + raw.channels) as ArrayLike<number>));
 		}
-		return null;
+		const samples = this._cachedLevels.get(level)?.(x, y);
+		return samples ? this._formatSamples(samples) : null;
 	}
 
 	/** Best already-decoded value at a full-resolution coordinate, finest level first. Never reads. */
@@ -174,7 +185,7 @@ export class CziProcessor extends ScientificArrayProcessor {
 		return null;
 	}
 
-	/** Exact full-resolution value; decodes and keeps the block around it. */
+	/** Exact full-resolution value; decodes and keeps the subblocks around it. */
 	async readFullResolutionPixel(x: number, y: number): Promise<string | null> {
 		const storedX = Math.floor(x);
 		const storedY = Math.floor(y);
@@ -200,17 +211,14 @@ export class CziProcessor extends ScientificArrayProcessor {
 
 	private async _decodeLevelRegion(levelIndex: number, rect: Rect, signal?: AbortSignal): Promise<{ width: number, height: number, channels: number, data: Float32Array } | null> {
 		const level = this.pageDirectory[levelIndex];
-		if (!this._source || !level) { return null; }
+		const source = this._source;
+		if (!source || !level) { return null; }
 		const generation = this._sceneGeneration;
 		const factor = Math.max(1, level.reduction);
-		const decoded = await this._source.region({
-			indices: this._indices,
-			factor,
-			rect: { x: rect.x * factor, y: rect.y * factor, width: rect.width * factor, height: rect.height * factor },
-			parallel: true,
-		}, signal);
-		if (generation !== this._sceneGeneration || signal?.aborted || !decoded?.data?.length) { return null; }
-		this._cacheRegion(levelIndex, rect.x, rect.y, decoded.width, decoded.height, decoded.channels, decoded.data);
+		const decoded = await source.sceneRegion(this._indices, factor, rect, signal);
+		const cached = await source.cachedLevel(this._indices, factor);
+		if (generation !== this._sceneGeneration || signal?.aborted) { return null; }
+		this._cachedLevels.set(levelIndex, cached);
 		return decoded;
 	}
 
@@ -232,7 +240,14 @@ export class CziProcessor extends ScientificArrayProcessor {
 				} as any,
 			);
 		} catch (error) {
-			if (!signal?.aborted) { console.warn('[CZI] region decode failed:', error); }
+			if (!signal?.aborted) {
+				console.warn('[CZI] region decode failed:', error);
+				// Blurred detail must not pass for all there is. Once per file.
+				if (error instanceof DecoderVerdict && this._damageReported !== this._sourceTried) {
+					this._damageReported = this._sourceTried;
+					this.vscode.postMessage({ type: 'showMessage', level: 'warning', message: `Part of this CZI cannot be read at full detail: ${error.message}` });
+				}
+			}
 			return null;
 		}
 	}

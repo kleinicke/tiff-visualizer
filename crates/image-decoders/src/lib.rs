@@ -67,10 +67,13 @@ pub fn swap_sample_bytes(data: &mut [u8], width: usize) {
 
 #[cfg(feature = "czi")]
 use formats::czi::{
-    czi_header_json, czi_layout_json, czi_region_plan_json, decode_czi_impl, decode_czi_region_impl,
+    czi_header_json, czi_layout_json, czi_region_plan_json, decode_czi_impl,
+    decode_czi_region_impl, decode_czi_tile_impl,
 };
 #[cfg(feature = "dicom")]
 use formats::dicom::decode_dicom_impl;
+#[cfg(feature = "tiff")]
+use formats::exif::exif_tags_json;
 #[cfg(feature = "exr")]
 use formats::exr::decode_exr_impl;
 #[cfg(feature = "fits")]
@@ -93,8 +96,7 @@ use formats::pfm::decode_pfm_impl;
 use formats::png::decode_png16_impl;
 #[cfg(feature = "sdt")]
 use formats::sdt::decode_sdt_impl;
-#[cfg(feature = "tiff")]
-use formats::tiff::{decode_tiff_impl, tags::extract_bare_ifd_tags_json};
+use formats::tiff::decode_tiff_impl;
 
 #[cfg(any(feature = "jpeg", feature = "tiff"))]
 use std::io::Cursor;
@@ -175,8 +177,10 @@ pub struct ExrResult {
     // whole image in JavaScript purely to get the normalization range.
     data_min: f64,
     data_max: f64,
-    // JSON array of every EXR header attribute (image + layer, named fields
-    // plus the crate's generic "other"/custom-attribute bags), in the same
+    // The integer samples, interleaved, of an image whose f32 samples cannot
+    // hold them all; else empty.
+    exact_u32: Vec<u32>,
+    // JSON array of every EXR header attribute, in the same
     // {"tag","name","group","value"} shape as TiffResult.all_tags_json.
     all_tags_json: String,
     // The "Channels" selector (`selectors`/`selectedIndices`, as the
@@ -202,10 +206,8 @@ pub struct ExrZipPlan {
     /// shown as 1.0), as `decode_exr_fast` selects them.
     pub selection: Vec<i32>,
     pub displayed_names: Vec<String>,
-    /// The blocks joined, only when `offsets` is empty.
-    pub compressed: Vec<u8>,
-    /// Where each block's compressed bytes start in the planned file, in block
-    /// order, or empty when the blocks are in `compressed` instead.
+    /// Where each block's compressed bytes start in the planned file, top to
+    /// bottom.
     pub offsets: Vec<u32>,
     pub counts: Vec<u32>,
     pub y_coordinates: Vec<i32>,
@@ -216,9 +218,10 @@ pub struct ExrZipPlan {
     pub compression: u32,
     /// Scanlines per block (the last block may hold fewer).
     pub lines_per_block: u32,
-    /// The file's headers, for codecs other than ZIP16, whose blocks
-    /// [`decode_exr_blocks_selected`] decompresses with the `exr` crate's own
-    /// block decoder. Empty for ZIP16.
+    /// Blocks side by side: 1, or the tiles in a row of tiles.
+    pub blocks_across: u32,
+    /// The shown part's header, for [`decode_exr_blocks_selected`]. Empty for
+    /// ZIP16 scanlines, which need none.
     pub header: Vec<u8>,
 }
 
@@ -278,7 +281,8 @@ pub struct DecodedArray {
     data_u16: Vec<u16>,
     /// Each sample at full precision, for readouts, when the float32
     /// carrier would round some of them (float64, 64-bit and large 32-bit
-    /// integers); empty otherwise. Same layout as `data_f32`.
+    /// integers); empty otherwise. Same layout as `data_f32`, except for a
+    /// DICOM label map: its label numbers, beside the colours in `data_f32`.
     data_exact: Vec<f64>,
     /// After `narrow_integers`: how many u8 or u16 samples (`sample_kind`)
     /// are packed at the start of `data_f32`'s memory.
@@ -615,8 +619,8 @@ impl PackedSample for u8 {}
 impl PackedSample for u16 {}
 
 impl DecodedArray {
-    /// Unsigned 16-bit-carrier samples whose numeric range is `0..=type_max`
-    /// (a 12-bit source keeps 4095, not the carrier's 65535).
+    /// Unsigned samples whose numeric range is `0..=type_max` (a 12-bit source
+    /// keeps 4095, not the carrier's 65535). Up to 8 bits they become bytes.
     #[allow(dead_code)]
     pub(crate) fn from_u16(
         width: u32,
@@ -627,6 +631,12 @@ impl DecodedArray {
         format_label: String,
         samples: Vec<u16>,
     ) -> Self {
+        let bytes = bits_per_sample <= 8;
+        let (data_u8, data_u16) = if bytes {
+            (samples.into_iter().map(|v| v as u8).collect(), Vec::new())
+        } else {
+            (Vec::new(), samples)
+        };
         DecodedArray {
             width,
             height,
@@ -635,13 +645,13 @@ impl DecodedArray {
             sample_format: 1,
             type_min: 0.0,
             type_max,
-            source_numeric_type: "uint16".into(),
-            sample_kind: 2,
+            source_numeric_type: if bytes { "uint8" } else { "uint16" }.into(),
+            sample_kind: if bytes { 1 } else { 2 },
             format_label,
             metadata_json: "{}".into(),
             data_f32: Vec::new(),
-            data_u8: Vec::new(),
-            data_u16: samples,
+            data_u8,
+            data_u16,
             data_exact: Vec::new(),
             packed_len: None,
             source_data_offset: 0,
@@ -653,6 +663,12 @@ impl DecodedArray {
             valid_count: 0.0,
         }
         .finalize_stats()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn with_metadata(mut self, fields: &formats::json_value::JsonValue) -> Self {
+        self.metadata_json = formats::json_value::to_json_string(fields);
+        self
     }
 
     /// Enforces the one-shot contract shared by the three takers. The samples
@@ -719,6 +735,24 @@ impl DecodedArray {
         self
     }
 
+    /// Take the range of the samples outside `low..=high`, which marks pixels
+    /// that hold no data. The samples stay as they are, and so does the range
+    /// when nothing else is left.
+    #[cfg(feature = "dicom")]
+    fn leave_out_of_range(&mut self, low: f32, high: f32) {
+        let mut range: Option<(f32, f32)> = None;
+        for &value in &self.data_f32 {
+            if value.is_finite() && !(low..=high).contains(&value) {
+                let (min, max) = range.unwrap_or((value, value));
+                range = Some((min.min(value), max.max(value)));
+            }
+        }
+        if let Some((min, max)) = range {
+            self.data_min = f64::from(min);
+            self.data_max = f64::from(max);
+        }
+    }
+
     #[allow(dead_code)]
     fn maybe_finalize_stats(self, compute_stats: bool) -> Self {
         if compute_stats {
@@ -728,7 +762,7 @@ impl DecodedArray {
         }
     }
 
-    #[cfg(feature = "npy")]
+    #[cfg(any(feature = "npy", feature = "netpbm"))]
     fn with_precomputed_range(mut self, stats: pipeline::stats::ImageRange) -> Self {
         self.data_min = stats.min;
         self.data_max = stats.max;
@@ -1048,6 +1082,12 @@ impl PngResult {
 }
 
 impl ExrResult {
+    /// The exact samples of an integer image with values beyond an f32's
+    /// 24 bits; empty when the f32 samples are exact, or not integers.
+    pub fn take_exact_u32(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.exact_u32)
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }
@@ -2137,13 +2177,13 @@ pub fn decode_tiff_page(data: &[u8], page_index: u32) -> Result<TiffResult, Deco
 /// These blobs are TIFF-*structured* (byte order + magic 42 + IFD entries)
 /// but are not full TIFF files — they carry no ImageWidth/PhotometricInterpretation/
 /// etc., so the `tiff` crate's `Decoder::new()` (which always validates a
-/// full image directory) rejects them. `extract_bare_ifd_tags_json` reads
+/// full image directory) rejects them. `exif_tags_json` reads
 /// the IFD structure directly instead, bypassing `Decoder` entirely; real
 /// `.tif`/`.tiff` files keep using the `Decoder`-based `extract_all_tags_json`
 /// via `decode_tiff`/`decode_tiff_fast` above.
 #[cfg(feature = "tiff")]
 pub fn extract_exif_tags(data: &[u8]) -> String {
-    extract_bare_ifd_tags_json(data)
+    exif_tags_json(data)
 }
 
 /// Decode a TIFF file without eagerly computing min/max statistics.
@@ -2203,7 +2243,9 @@ pub fn decode_exr_planar_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
 }
 
 #[cfg(feature = "png")]
-pub use formats::png::{decode_png16_bands, decode_png_low, LowBitPng, Png16Shape, PngRgba8};
+pub use formats::png::{
+    decode_png16_bands, decode_png8_bands, decode_png_low, LowBitPng, Png16Shape, PngRgba8,
+};
 
 /// A PNG as 8-bit RGBA, identical to UPNG's `toRGBA8` for every PNG it
 /// accepts (see the format module).
@@ -2407,6 +2449,19 @@ pub fn decode_fits_plane_fast(
     Ok(formats::fits::decode_fits_with(data, options_json)?.into())
 }
 
+/// `decode_fits_plane_fast` on a partially read file; see `decode_nd2_ranged`.
+#[cfg(feature = "fits")]
+pub fn decode_fits_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<DecodedArray, DecodeError> {
+    let file = sparse_pieces_wide(blob, offsets, lengths, file_size)?;
+    Ok(formats::fits::decode_fits_sparse(&file, options_json)?.into())
+}
+
 /// Decode a classic NetCDF (CDF-1/CDF-2) file as either a regular raster or
 /// an MPAS `nCells` polygon mesh. `options_json` is the JSON-serialized
 /// `NetCdfDecodeOptions` (`{ variableName?, indices? }`).
@@ -2420,6 +2475,37 @@ pub fn decode_netcdf_fast(data: &[u8], options_json: &str) -> Result<DecodedArra
 #[cfg(feature = "netcdf")]
 pub fn decode_netcdf_owned(data: Vec<u8>, options_json: &str) -> Result<DecodedArray, DecodeError> {
     Ok(decode_netcdf_impl(data.into(), options_json)?.into())
+}
+
+/// [`decode_netcdf_fast`] on a partially read file (see `sparse_pieces_wide`).
+/// Bytes that are missing are asked for as `[need-range:OFFSET:LENGTH]`, once
+/// for each range; the page reads them all and retries. `blob` is owned
+/// because the HDF5 reader keeps it.
+#[cfg(feature = "netcdf")]
+pub fn decode_netcdf_ranged(
+    blob: Vec<u8>,
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<DecodedArray, DecodeError> {
+    let file = sparse_pieces_wide(&blob, offsets, lengths, file_size)?;
+    let size = file.size();
+    drop(file);
+    let mut at = 0usize;
+    let pieces = offsets
+        .iter()
+        .zip(lengths)
+        .map(|(&offset, &length)| {
+            let start = at;
+            at += length as usize;
+            // Checked by `sparse_pieces_wide`: a file offset below 2^53.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let offset = offset as u64;
+            (offset, start, length as usize)
+        })
+        .collect();
+    Ok(formats::netcdf::decode_netcdf_sparse(blob, pieces, size, options_json)?.into())
 }
 
 /// Decode one native (uncompressed) DICOM frame. `frame_index` selects a
@@ -2446,9 +2532,13 @@ pub fn decode_jpegxr_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
 /// it, and because its precision has to be read off the codestream: a
 /// Sentinel-2 band is 12 bits stored in 16, and normalizing it against the
 /// storage width would render it at a sixteenth brightness.
+///
+/// A file with more than four components is shown a part at a time: `view` 0
+/// is components 1 to 3 as colours, `view` n component n, and `None` whichever
+/// suits the file. The metadata's selector lists them. Others ignore `view`.
 #[cfg(feature = "jpeg2000")]
-pub fn decode_jpeg2000_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
-    Ok(formats::jpeg2000::decode_jpeg2000_impl(data)?.into())
+pub fn decode_jpeg2000_fast(data: &[u8], view: Option<u32>) -> Result<DecodedArray, DecodeError> {
+    Ok(formats::jpeg2000::decode_jpeg2000_impl(data, view)?.into())
 }
 
 /// One share of a standalone JPEG 2000 file's code blocks, entropy-decoded:
@@ -2463,21 +2553,21 @@ pub fn decode_jpeg2000_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
 ///
 /// # Errors
 ///
-/// When the file is not JPEG 2000, `part` is not below `parts`, the
-/// codestream is damaged or HTJ2K (decoded whole), or this build has no
-/// JPEG 2000 decoder.
+/// When the file is not JPEG 2000 or cannot be shown, `part` is not below
+/// `parts`, or this build has no JPEG 2000 decoder.
 pub fn jpeg2000_code_block_part(
     data: &[u8],
     part: u32,
     parts: u32,
+    view: Option<u32>,
 ) -> Result<Vec<f32>, DecodeError> {
     #[cfg(feature = "jpeg2000")]
     {
-        formats::jpeg2000::jpeg2000_code_block_part_impl(data, part, parts)
+        formats::jpeg2000::jpeg2000_code_block_part_impl(data, part, parts, view)
     }
     #[cfg(not(feature = "jpeg2000"))]
     {
-        let _ = (data, part, parts);
+        let _ = (data, part, parts, view);
         Err(formats::external_codec::needed(
             "JPEG 2000",
             "A JPEG 2000 file",
@@ -2497,17 +2587,21 @@ pub fn decode_jpeg2000_from_parts(
     data: &[u8],
     coefficients: Vec<f32>,
     part_lengths: &[usize],
+    view: Option<u32>,
 ) -> Result<DecodedArray, DecodeError> {
     #[cfg(feature = "jpeg2000")]
     {
-        Ok(
-            formats::jpeg2000::decode_jpeg2000_from_parts_impl(data, coefficients, part_lengths)?
-                .into(),
-        )
+        Ok(formats::jpeg2000::decode_jpeg2000_from_parts_impl(
+            data,
+            coefficients,
+            part_lengths,
+            view,
+        )?
+        .into())
     }
     #[cfg(not(feature = "jpeg2000"))]
     {
-        let _ = (data, coefficients, part_lengths);
+        let _ = (data, coefficients, part_lengths, view);
         Err(formats::external_codec::needed(
             "JPEG 2000",
             "A JPEG 2000 file",
@@ -2548,7 +2642,19 @@ pub fn dicom_tag_value(data: &[u8], index: usize) -> String {
 
 #[cfg(feature = "dicom")]
 pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, DecodeError> {
-    Ok(decode_dicom_impl(data, frame_index)?.into())
+    let formats::dicom::DicomImage {
+        image,
+        padding,
+        labels,
+    } = decode_dicom_impl(data, frame_index)?;
+    let mut decoded = DecodedArray::from(image);
+    if let Some((low, high)) = padding {
+        decoded.leave_out_of_range(low, high);
+    }
+    if !labels.is_empty() {
+        decoded.data_exact = labels;
+    }
+    Ok(decoded)
 }
 
 /// Decode a Zeiss CZI plane. `options_json` is the JSON-serialized
@@ -2558,7 +2664,38 @@ pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, 
 /// uses the same lazy heavy-codec retry as TIFF and standalone `.jxr` files.
 #[cfg(feature = "czi")]
 pub fn decode_czi_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, DecodeError> {
-    Ok(decode_czi_impl(data, options_json)?.into())
+    Ok(czi_array(decode_czi_impl(data, options_json)?))
+}
+
+/// Assemble a CZI picture whose value range leaves out what no tile covers:
+/// the zeros there are not measurements.
+#[cfg(feature = "czi")]
+fn czi_array(pixels: formats::czi::CziPixels) -> DecodedArray {
+    let formats::czi::CziPixels { mut image, covered } = pixels;
+    let channels = image.channels as usize;
+    let gaps = covered.and_then(|covered| {
+        let first = covered.iter().position(|&covered| covered)?;
+        Some((covered, first))
+    });
+    let Some((covered, first)) = gaps else {
+        return image.into();
+    };
+    // While the range is measured, the gaps repeat a covered pixel.
+    let sample = image.data[first * channels..(first + 1) * channels].to_vec();
+    let fill = |data: &mut [f32], value: &[f32]| {
+        for (pixel, &covered) in data.chunks_exact_mut(channels).zip(&covered) {
+            if !covered {
+                pixel.copy_from_slice(value);
+            }
+        }
+    };
+    fill(&mut image.data, &sample);
+    // The exact copy is compared with the carrier, so it is attached after.
+    let exact = std::mem::take(&mut image.exact);
+    let mut array = DecodedArray::from(image);
+    fill(&mut array.data_f32, &vec![0.0; channels]);
+    array.data_exact = exact_if_rounded(exact, &array.data_f32);
+    array
 }
 
 /// Ranged CZI access, step 1: the directory and metadata positions, from
@@ -2600,7 +2737,18 @@ pub fn decode_czi_region(
     blob: &[u8],
     offsets: &[u32],
 ) -> Result<DecodedArray, DecodeError> {
-    Ok(decode_czi_region_impl(directory, options_json, blob, offsets)?.into())
+    let pixels = decode_czi_region_impl(directory, options_json, blob, offsets)?;
+    Ok(czi_array(pixels))
+}
+
+#[cfg(feature = "czi")]
+pub use formats::czi::CziTile;
+
+/// Ranged CZI access for scenes: decode one planned subblock by itself, from
+/// its byte range and the plan's `plane` and `entry`, without the directory.
+#[cfg(feature = "czi")]
+pub fn decode_czi_tile(options_json: &str, blob: &[u8]) -> Result<CziTile, DecodeError> {
+    decode_czi_tile_impl(options_json, blob)
 }
 
 /// Decode one plane of a Nikon ND2. `options_json` is the same
@@ -2622,18 +2770,24 @@ pub fn decode_lif_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, 
 
 /// The pieces of a partially read file as a `SparseFile`: `blob` holds them
 /// back to back, `lengths[i]` bytes each, read from file offset `offsets[i]`.
-#[cfg(any(feature = "nd2", feature = "lif", feature = "npy"))]
-fn sparse_pieces<'a>(
+#[cfg(any(
+    feature = "nd2",
+    feature = "lif",
+    feature = "npy",
+    feature = "fits",
+    feature = "netcdf"
+))]
+fn sparse_pieces_wide<'a>(
     blob: &'a [u8],
     offsets: &[f64],
     lengths: &[u32],
     file_size: f64,
 ) -> Result<formats::scientific_common::SparseFile<'a>, DecodeError> {
-    let as_usize = |value: f64, what: &str| -> Result<usize, DecodeError> {
-        if value.is_finite() && value >= 0.0 && value <= usize::MAX as f64 && value.fract() == 0.0 {
-            // Checked just above: a non-negative integer within usize.
+    let as_offset = |value: f64, what: &str| -> Result<u64, DecodeError> {
+        if (0.0..=9_007_199_254_740_991.0).contains(&value) && value.fract() == 0.0 {
+            // Checked just above: a non-negative integer f64 holds exactly.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            Ok(value as usize)
+            Ok(value as u64)
         } else {
             Err(DecodeError::new(format!(
                 "Ranged read: invalid {what} {value}"
@@ -2654,13 +2808,30 @@ fn sparse_pieces<'a>(
             .checked_add(length)
             .filter(|&end| end <= blob.len())
             .ok_or_else(|| DecodeError::new("Ranged read: pieces exceed the buffer"))?;
-        pieces.push((as_usize(offset, "offset")?, &blob[at..end]));
+        pieces.push((as_offset(offset, "offset")?, &blob[at..end]));
         at = end;
     }
-    Ok(formats::scientific_common::SparseFile::new(
-        as_usize(file_size, "file size")?,
+    Ok(formats::scientific_common::SparseFile::new_wide(
+        as_offset(file_size, "file size")?,
         pieces,
     ))
+}
+
+/// [`sparse_pieces_wide`] for the decoders that address a file with `usize`.
+#[cfg(any(feature = "nd2", feature = "lif", feature = "npy"))]
+fn sparse_pieces<'a>(
+    blob: &'a [u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+) -> Result<formats::scientific_common::SparseFile<'a>, DecodeError> {
+    let file = sparse_pieces_wide(blob, offsets, lengths, file_size)?;
+    if usize::try_from(file.size()).is_err() {
+        return Err(DecodeError::new(format!(
+            "Ranged read: invalid file size {file_size}"
+        )));
+    }
+    Ok(file)
 }
 
 /// Decode one C-order NPY plane with only its header and sample range.
@@ -2672,7 +2843,7 @@ pub fn decode_npy_ranged(
     file_size: f64,
     options_json: &str,
 ) -> Result<DecodedArray, DecodeError> {
-    let file = sparse_pieces(blob, offsets, lengths, file_size)?;
+    let file = sparse_pieces_wide(blob, offsets, lengths, file_size)?;
     NumpyDataset::decode_ranged(&file, options_json)
 }
 
@@ -2685,7 +2856,7 @@ pub fn decode_nifti_ranged(
     file_size: f64,
     options_json: &str,
 ) -> Result<DecodedArray, DecodeError> {
-    let file = sparse_pieces(blob, offsets, lengths, file_size)?;
+    let file = sparse_pieces_wide(blob, offsets, lengths, file_size)?;
     NiftiDataset::decode_ranged(&file, options_json)
 }
 
@@ -2794,9 +2965,8 @@ pub fn decode_exr_zip_f32_blocks_selected(
     formats::exr::decode_zip_f32_blocks_selected(blob, counts, rows, width, kinds, selection)
 }
 
-/// Rows of independently compressed EXR scanline blocks of any codec the
-/// `exr` crate reads (PIZ, RLE, ZIP1, PXR24, B44), decompressed by its own
-/// block decoder and shown as `decode_zip_f32_blocks_selected` shows ZIP16:
+/// Rows of independently compressed EXR blocks (scanlines, or whole rows of
+/// tiles) of any codec but HTJ2K, decompressed as the full decode does and shown as `decode_zip_f32_blocks_selected` shows ZIP16:
 /// the samples are those `decode_exr_fast` returns. `header` is the planned
 /// file's header bytes ([`ExrZipPlan::header`]).
 ///
@@ -3335,18 +3505,26 @@ fn raw_range_f32_le(raster: &[u8]) -> (f64, f64) {
 
 #[cfg(feature = "tiff")]
 pub use formats::tiff::remote::{
-    header_json as remote_tiff_header, ifd_json as remote_tiff_ifd,
-    index_values as remote_tiff_index_values,
+    directory_json as remote_tiff_page_directory, header_json as remote_tiff_header,
+    ifd_json as remote_tiff_ifd, index_values as remote_tiff_index_values,
+    metadata_file as remote_tiff_metadata_file, page_head as remote_tiff_page_head,
+    BlockWindow as RemoteTiffWindow,
 };
 
 /// Decode a Truevision TGA to a top-down RGBA8 raster.
 #[cfg(feature = "tga")]
-pub fn decode_tga_rgba(data: &[u8]) -> Result<formats::tga::TgaImage, DecodeError> {
+pub fn decode_tga_rgba(data: &[u8]) -> Result<RgbaRaster, DecodeError> {
     formats::tga::decode(data)
 }
 
-#[cfg(feature = "tga")]
-pub use formats::tga::TgaImage;
+/// Decode a Windows or OS/2 bitmap to a top-down RGBA8 raster.
+#[cfg(feature = "bmp")]
+pub fn decode_bmp_rgba(data: &[u8]) -> Result<RgbaRaster, DecodeError> {
+    formats::bmp::decode(data)
+}
+
+#[cfg(any(feature = "bmp", feature = "tga"))]
+pub use formats::RgbaRaster;
 
 /// Decode SGI RGB (verbatim or RLE, 8/16-bit) to top-down interleaved samples.
 #[cfg(feature = "sgi")]

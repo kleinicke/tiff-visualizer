@@ -8,23 +8,14 @@
 //! 15/16-bit colour expands each 5-bit channel with `v * 255 / 31` (Pillow's
 //! rule). The 16-bit attribute bit is alpha only when the descriptor declares
 //! an alpha bit; 32-bit colour keeps its alpha byte, and 16-bit greyscale is
-//! grey plus alpha.
+//! grey plus alpha. An alpha channel the TGA 2.0 extension area calls unused,
+//! or that is zero everywhere without one calling it real, is dropped: such
+//! files would otherwise open as an empty picture.
+use super::RgbaRaster;
 use crate::DecodeError;
 
 fn invalid(message: &str) -> DecodeError {
     DecodeError::new(format!("TGA: {message}"))
-}
-
-/// An RGBA8 raster plus what the source declared.
-pub struct TgaImage {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-    /// Bits per pixel as stored (the index size for colour-mapped images).
-    pub pixel_depth: u32,
-    pub is_grey: bool,
-    pub run_length: bool,
-    pub has_alpha: bool,
 }
 
 fn u16le(data: &[u8], at: usize) -> u16 {
@@ -33,6 +24,24 @@ fn u16le(data: &[u8], at: usize) -> u16 {
 
 fn expand5(v: u16) -> u8 {
     ((u32::from(v & 31) * 255) / 31) as u8
+}
+
+/// What the TGA 2.0 extension area says about the alpha channel: 0 to 2 mean
+/// there is none, 3 is straight and 4 premultiplied alpha.
+fn attributes_type(data: &[u8]) -> Option<u8> {
+    let footer = data.get(data.len().checked_sub(26)?..)?;
+    if &footer[8..25] != b"TRUEVISION-XFILE." {
+        return None;
+    }
+    let area = u32::from_le_bytes([footer[0], footer[1], footer[2], footer[3]]) as usize;
+    if area == 0 {
+        return None;
+    }
+    let area = data.get(area..)?;
+    if area.len() < 495 || u16le(area, 0) < 495 {
+        return None;
+    }
+    Some(area[494])
 }
 
 /// One stored colour value (a pixel or a colour-map entry) to RGBA.
@@ -52,7 +61,7 @@ fn colour(bytes: &[u8], depth: u32, alpha_bit: bool) -> [u8; 4] {
     }
 }
 
-pub(crate) fn decode(data: &[u8]) -> Result<TgaImage, DecodeError> {
+pub(crate) fn decode(data: &[u8]) -> Result<RgbaRaster, DecodeError> {
     if data.len() < 18 {
         return Err(invalid("file is shorter than its 18-byte header"));
     }
@@ -96,7 +105,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<TgaImage, DecodeError> {
     // The colour map, expanded once. A map may also be present in a
     // true-colour file; it is skipped there.
     let mut palette: Vec<[u8; 4]> = Vec::new();
-    if map_type == 1 {
+    if map_type == 1 && (mapped || map_length > 0) {
         if !matches!(map_depth, 15 | 16 | 24 | 32) {
             return Err(invalid(&format!(
                 "{map_depth}-bit colour-map entries are not supported"
@@ -161,7 +170,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<TgaImage, DecodeError> {
         std::borrow::Cow::Borrowed(&body[..stored])
     };
 
-    let has_alpha = if mapped {
+    let mut has_alpha = if mapped {
         map_depth == 32 || (map_depth == 16 && alpha_bits > 0)
     } else if is_grey {
         depth == 16
@@ -201,7 +210,21 @@ pub(crate) fn decode(data: &[u8]) -> Result<TgaImage, DecodeError> {
         }
     }
 
-    Ok(TgaImage {
+    if has_alpha {
+        let (pixels, _) = rgba.as_chunks_mut::<4>();
+        has_alpha = match attributes_type(data) {
+            Some(0..=2) => false,
+            Some(3) => true,
+            _ => pixels.iter().any(|pixel| pixel[3] != 0),
+        };
+        if !has_alpha {
+            for pixel in pixels {
+                pixel[3] = 255;
+            }
+        }
+    }
+
+    Ok(RgbaRaster {
         width: width as u32,
         height: height as u32,
         rgba,
@@ -236,11 +259,44 @@ mod tests {
         assert_eq!(image.rgba, vec![255, 131, 8, 255]);
         assert!(!image.has_alpha);
 
-        let mut with_alpha = header(2, 1, 1, 16, 0x21);
+        let mut with_alpha = header(2, 2, 1, 16, 0x21);
         with_alpha.extend_from_slice(&value.to_le_bytes());
+        with_alpha.extend_from_slice(&(value | 0x8000).to_le_bytes());
         let image = decode(&with_alpha).unwrap();
-        assert_eq!(image.rgba, vec![255, 131, 8, 0]);
+        assert_eq!(image.rgba, vec![255, 131, 8, 0, 255, 131, 8, 255]);
         assert!(image.has_alpha);
+    }
+
+    #[test]
+    fn an_unused_alpha_channel_is_dropped() {
+        let file = |alpha: u8, attributes: Option<u8>| {
+            let mut file = header(2, 1, 1, 32, 0x28);
+            file.extend_from_slice(&[1, 2, 3, alpha]);
+            if let Some(attributes) = attributes {
+                let area = file.len() as u32;
+                file.extend_from_slice(&495u16.to_le_bytes());
+                file.resize(file.len() + 492, 0);
+                file.push(attributes);
+                file.extend_from_slice(&area.to_le_bytes());
+                file.extend_from_slice(b"\0\0\0\0TRUEVISION-XFILE.\0");
+            }
+            let image = decode(&file).unwrap();
+            (image.rgba[3], image.has_alpha)
+        };
+        assert_eq!(file(7, None), (7, true));
+        assert_eq!(file(0, None), (255, false));
+        assert_eq!(file(7, Some(0)), (255, false));
+        assert_eq!(file(7, Some(2)), (255, false));
+        assert_eq!(file(0, Some(3)), (0, true));
+        assert_eq!(file(7, Some(4)), (7, true));
+    }
+
+    #[test]
+    fn an_empty_colour_map_needs_no_entry_size() {
+        let mut file = header(2, 1, 1, 24, 0x20);
+        file[1] = 1;
+        file.extend_from_slice(&[1, 2, 3]);
+        assert_eq!(decode(&file).unwrap().rgba, vec![3, 2, 1, 255]);
     }
 
     #[test]

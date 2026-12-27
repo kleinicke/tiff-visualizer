@@ -1,4 +1,4 @@
-import type { DatasetManifest, ViewerDatasetPlane } from './dataset';
+import type { DatasetManifest, DicomFrameLayout, ViewerDatasetPlane } from './dataset';
 import type { ImageSettings } from './viewer-settings';
 
 export type ZoomState = { scale: number | string; x?: number; y?: number; offsetX?: number; offsetY?: number };
@@ -81,7 +81,7 @@ export type ViewerToHostMessage = MessageMap<{
   stats: { value: { min: number; max: number } }; 'refresh-status': Empty;
   executeCommand: { command: string }; toggleImage: Empty; toggleImageReverse: Empty;
   jumpToCollectionIndex: { index: number }; removeFromCollection: Empty;
-  registerDicomFrames: { frames: number; frameLabels?: string[] };
+  registerDicomFrames: { frames: number; frameLabels?: string[]; frameLayout?: DicomFrameLayout };
   registerOmeDataset: { dataset: Record<string, unknown> };
   navigateDataset: { seriesIndex: number; coordinates: Record<string, number> };
   resolveLayerUris: { resourceUris: string[] };

@@ -50,6 +50,8 @@ export interface DeferredRenderOptions {
   topDown?: boolean;
   typeMin?: number;
   typeMax?: number;
+  /** Whether the sample after the colours is opacity; see RenderOptions. */
+  extraSamplesAreAlpha?: boolean;
 }
 
 /** Basic min/max statistics for image data. */

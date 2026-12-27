@@ -367,22 +367,25 @@ pub(crate) fn decompress_block(
             expected_len,
             context,
             codec_info(info, context, "JPEG 2000")?,
+            compression == 33003,
         ),
         #[cfg(not(feature = "codec-jpeg2000"))]
         34712 | 33003 | 33004 | 33005 => {
             Err(crate::formats::external_codec::needed("JPEG 2000", context))
         }
-        // JPEG XL in TIFF, registered as compression 50002. It lives in the
-        // separate lazy JXL module, which builds this same container parser.
+        // JPEG XL in TIFF: 50002 is the registered code, 52546 the one DNG 1.7
+        // introduced and GDAL has written since 3.11. The blocks are the same
+        // codestreams. It lives in the separate lazy JXL module, which builds
+        // this same container parser.
         #[cfg(feature = "jxl")]
-        50002 => decode_jxl_block(
+        50002 | 52546 => decode_jxl_block(
             block,
             expected_len,
             context,
             codec_info(info, context, "JPEG XL")?,
         ),
         #[cfg(not(feature = "jxl"))]
-        50002 => Err(crate::formats::external_codec::needed("JPEG XL", context)),
+        50002 | 52546 => Err(crate::formats::external_codec::needed("JPEG XL", context)),
         _ => Err(DecodeError::new(format!(
             "{}: compression {} is not supported",
             context, compression
@@ -474,6 +477,9 @@ fn decode_jpeg_block(
     // Workers already supply complete streams. Borrow them directly.
     let complete = tables.map(|t| super::codecs::build_jpeg(Some(t), block));
     let jpeg = complete.as_deref().unwrap_or(block);
+    if crate::formats::ljpeg::needs_codec_module(jpeg) {
+        return decode_deep_jpeg_block(jpeg, expected_len, context, info);
+    }
     let mut decoder = super::codecs::jpeg_decoder(jpeg, info.and_then(|i| i.jpeg_extent));
     if info.is_some_and(|info| !info.ycbcr) {
         // Match tiff's whole-image decoder. JPEG component IDs alone do
@@ -497,6 +503,117 @@ fn decode_jpeg_block(
         )));
     }
     Ok(pixels)
+}
+
+#[cfg(not(feature = "codec-jpegls"))]
+fn decode_deep_jpeg_block(
+    _jpeg: &[u8],
+    _expected_len: usize,
+    context: &str,
+    _info: Option<&BlockCodecInfo>,
+) -> Result<Vec<u8>, DecodeError> {
+    Err(crate::formats::external_codec::needed(
+        "lossless or 12-bit JPEG",
+        context,
+    ))
+}
+
+/// Decode a JPEG block of more than 8 bits, lossless (as DNG and scanners
+/// write) or 12-bit sequential (GDAL's `NBITS=12`), into the packed samples
+/// the TIFF tags declare.
+#[cfg(feature = "codec-jpegls")]
+fn decode_deep_jpeg_block(
+    jpeg: &[u8],
+    expected_len: usize,
+    context: &str,
+    info: Option<&BlockCodecInfo>,
+) -> Result<Vec<u8>, DecodeError> {
+    let info = codec_info(info, context, "JPEG")?;
+    let image = crate::formats::ljpeg::decode_deep(jpeg, info.ycbcr)?;
+    let (from_width, from_rows) = (image.width as usize, image.height as usize);
+    let components = image.components as usize;
+    let bits = info.bits_per_sample as usize;
+    let (width, rows) = info.jpeg_extent.unwrap_or((from_width, from_rows));
+    // Samples per row, from the packed row the tags ask for.
+    let row_bytes = expected_len / rows.max(1);
+    let row = (row_bytes * 8 / bits)
+        .checked_div(width)
+        .map_or(0, |channels| channels * width);
+    let from_row = from_width * components;
+    let same_shape = row == width * components && from_width >= width && from_rows >= rows;
+    // DNG codes a mosaic as two or four components of a narrower image: the
+    // samples are in row order already, only the frame is folded differently.
+    let folded = row != 0 && image.samples.len() == row * rows;
+    if row == 0
+        || info.sample_format != 1
+        || image.precision as usize > bits
+        || bits > 16
+        || !(same_shape || folded)
+    {
+        return Err(DecodeError::new(format!(
+            "{context}: a JPEG block holds {from_width}x{from_rows} pixels of {components} samples with {} bits, which does not match the {width}x{rows} pixels with {bits} bits the TIFF tags declare",
+            image.precision
+        )));
+    }
+    let stride = if same_shape { from_row } else { row };
+    let mut out = Vec::with_capacity(row_bytes * rows);
+    for samples in image.samples.chunks_exact(stride).take(rows) {
+        let samples = &samples[..row];
+        match bits {
+            8 => out.extend(samples.iter().map(|&value| value as u8)),
+            16 => {
+                for &value in samples {
+                    out.extend_from_slice(&to_file_order_2(value, info.little_endian));
+                }
+            }
+            // Packed most significant bit first, each row from a new byte.
+            _ => {
+                let (mut held, mut count) = (0u32, 0usize);
+                for &value in samples {
+                    held = held << bits | u32::from(value);
+                    count += bits;
+                    while count >= 8 {
+                        count -= 8;
+                        out.push((held >> count) as u8);
+                    }
+                }
+                if count > 0 {
+                    out.push((held << (8 - count)) as u8);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the blocks of a compression 7 image are JPEG processes of more
+/// than 8 bits, which only the codec module decodes.
+pub(crate) fn has_deep_jpeg_blocks(
+    data: &[u8],
+    decoder: &mut Decoder<Cursor<&[u8]>>,
+    compression: u32,
+) -> bool {
+    use tiff::tags::Tag;
+    if compression != 7 {
+        return false;
+    }
+    let mut values = |tile: Tag, strip: Tag| {
+        decoder
+            .get_tag_u64_vec(tile)
+            .or_else(|_| decoder.get_tag_u64_vec(strip))
+            .unwrap_or_default()
+    };
+    let offsets = values(Tag::TileOffsets, Tag::StripOffsets);
+    let counts = values(Tag::TileByteCounts, Tag::StripByteCounts);
+    offsets
+        .iter()
+        .zip(&counts)
+        .find(|(_, &count)| count != 0)
+        .and_then(|(&offset, &count)| {
+            let start = usize::try_from(offset).ok()?;
+            data.get(start..start.checked_add(usize::try_from(count).ok()?)?)
+        })
+        .is_some_and(crate::formats::ljpeg::needs_codec_module)
 }
 
 /// Decode one PNG-compressed strip/tile. The PNG crate returns 16-bit samples
@@ -645,49 +762,77 @@ fn decode_lerc_block(
 }
 
 #[cfg(feature = "codec-jpeg2000")]
-/// Decode one JPEG 2000-compressed strip/tile.
-///
-/// `decode_native` is deliberate: this crate's other entry point returns 8-bit
-/// RGBA for display, which would silently throw away half of a 16-bit
-/// scientific image.
+/// Decode one JPEG 2000-compressed strip/tile into the layout the tags
+/// declare, which the codestream does not have to share exactly.
+/// `aperio_ycbcr` is compression 33003, whose very code says YCbCr.
 fn decode_jpeg2000_block(
     block: &[u8],
     expected_len: usize,
     context: &str,
     info: &BlockCodecInfo,
+    aperio_ycbcr: bool,
 ) -> Result<Vec<u8>, DecodeError> {
-    let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
-    let image = dicom_toolkit_jpeg2000::Image::new(block, &settings)
-        .map_err(|e| DecodeError::new(format!("{}: JPEG 2000 header: {:?}", context, e)))?;
-    let raw = image
-        .decode_native()
-        .map_err(|e| DecodeError::new(format!("{}: JPEG 2000 decode failed: {:?}", context, e)))?;
-    let mut raw = raw;
-    crate::formats::jpeg2000_signed::restore_signed_components(block, &mut raw);
-    let mut data = raw.data;
+    let (mut raw, coding) = crate::formats::jpeg2000_embedded::decode_embedded(block, context)?;
+    let components = usize::from(raw.num_components);
 
-    // An Aperio 33003 block holds YCbCr, which the codestream does not convert
-    // for us; the TIFF says so through PhotometricInterpretation 6.
-    if info.ycbcr && raw.num_components >= 3 && raw.bytes_per_sample == 1 {
-        ycbcr_to_rgb_in_place(&mut data, raw.num_components as usize);
+    // The codestream does not convert these to RGB for us. When it applied its
+    // own colour transform the samples are RGB already, whatever the tag says.
+    let ycbcr = aperio_ycbcr || (info.ycbcr && !coding.color_transform);
+    if ycbcr && components >= 3 && raw.bytes_per_sample == 1 {
+        ycbcr_to_rgb_in_place(&mut raw.data, components);
     }
 
-    // The crate returns native little-endian samples; a big-endian TIFF wants
-    // them the other way round.
-    if raw.bytes_per_sample == 2 && !info.little_endian {
-        for pair in data.as_chunks_mut::<2>().0 {
-            pair.swap(0, 1);
-        }
-    }
-    if data.len() < expected_len {
+    let (from_width, from_rows) = (raw.width as usize, raw.height as usize);
+    let sample_bytes = usize::from(raw.bytes_per_sample);
+    let target_bytes = info.bits_per_sample as usize / 8;
+    let (width, rows) = info.jpeg_extent.unwrap_or((from_width, from_rows));
+    let channels = match (width * rows * target_bytes, info.jpeg_extent) {
+        (0, _) => 0,
+        (pixels, Some(_)) => expected_len / pixels,
+        (_, None) => components,
+    };
+    if !info.bits_per_sample.is_multiple_of(8)
+        || sample_bytes > target_bytes
+        || channels == 0
+        || channels > components
+        || width > from_width
+        || rows > from_rows
+        || width * rows * channels * target_bytes < expected_len
+    {
         return Err(DecodeError::new(format!(
-            "{}: JPEG 2000 block holds {} bytes, expected {}",
-            context,
-            data.len(),
-            expected_len
+            "{context}: a JPEG 2000 block holds {from_width}x{from_rows} pixels of {components} samples with {} bits, which does not match the {width}x{rows} pixels of {channels} samples with {} bits the TIFF tags declare",
+            raw.bit_depth, info.bits_per_sample
         )));
     }
-    Ok(data)
+
+    // The crate returns little-endian samples; a big-endian TIFF wants them the
+    // other way round.
+    if sample_bytes == target_bytes
+        && channels == components
+        && width == from_width
+        && (sample_bytes == 1 || info.little_endian)
+    {
+        return Ok(raw.data);
+    }
+    let mut out = Vec::with_capacity(width * rows * channels * target_bytes);
+    for row in raw
+        .data
+        .chunks_exact(from_width * components * sample_bytes)
+        .take(rows)
+    {
+        for pixel in row.chunks_exact(components * sample_bytes).take(width) {
+            for sample in pixel.chunks_exact(sample_bytes).take(channels) {
+                let negative = raw.signed && sample[sample_bytes - 1] & 0x80 != 0;
+                let start = out.len();
+                out.extend_from_slice(sample);
+                out.resize(start + target_bytes, if negative { 0xff } else { 0 });
+                if !info.little_endian {
+                    out[start..].reverse();
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(feature = "codec-jpegxr")]
@@ -704,7 +849,38 @@ fn decode_jpegxr_block(
 ) -> Result<Vec<u8>, DecodeError> {
     let decoded = crate::formats::jpegxr::decode_jpegxr_pixels(block, context)?;
     let bytes_per_sample = (decoded.bits_per_sample as usize).div_ceil(8);
+    // A coded image of another shape or type can hold enough bytes and would
+    // still show folded rows or misread samples.
+    let float = decoded.format.sample_format() == jpegxr::SampleFormat::FloatingPoint;
+    if decoded.bits_per_sample != info.bits_per_sample || float != (info.sample_format == 3) {
+        return Err(DecodeError::new(format!(
+            "{context}: JPEG XR block holds {}-bit {:?} samples, the TIFF declares {} bits",
+            decoded.bits_per_sample,
+            decoded.format.sample_format(),
+            info.bits_per_sample
+        )));
+    }
+    let coded_width = decoded.width as usize;
+    let coded_row = decoded.row_bytes();
     let mut data = decoded.pixels;
+    if let Some((width, height)) = info.jpeg_extent {
+        if coded_width < width
+            || coded_row * width / coded_width * (decoded.height as usize) < expected_len
+        {
+            return Err(DecodeError::new(format!(
+                "{context}: JPEG XR block is {coded_width}x{} with {} channels, too small for {width}x{height}",
+                decoded.height, decoded.channels
+            )));
+        }
+        // An encoder may round the coded width up.
+        if coded_width > width && bytes_per_sample * 8 == decoded.bits_per_sample as usize {
+            let row = coded_row / coded_width * width;
+            for at in 1..data.len() / coded_row {
+                data.copy_within(at * coded_row..at * coded_row + row, at * row);
+            }
+            data.truncate(data.len() / coded_row * row);
+        }
+    }
     if bytes_per_sample > 1 && !info.little_endian {
         for sample in data.chunks_exact_mut(bytes_per_sample) {
             sample.reverse();
@@ -739,9 +915,11 @@ fn ycbcr_to_rgb_in_place(data: &mut [u8], channels: usize) {
         let y = pixel[0] as f32;
         let cb = pixel[1] as f32 - 128.0;
         let cr = pixel[2] as f32 - 128.0;
-        pixel[0] = (y + 1.402 * cr).clamp(0.0, 255.0) as u8;
-        pixel[1] = (y - 0.344_136 * cb - 0.714_136 * cr).clamp(0.0, 255.0) as u8;
-        pixel[2] = (y + 1.772 * cb).clamp(0.0, 255.0) as u8;
+        pixel[0] = (y + 1.402 * cr).round().clamp(0.0, 255.0) as u8;
+        pixel[1] = (y - 0.344_136 * cb - 0.714_136 * cr)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        pixel[2] = (y + 1.772 * cb).round().clamp(0.0, 255.0) as u8;
     }
 }
 
@@ -1143,8 +1321,8 @@ pub(crate) fn try_decode_general_strips_tiles(
     // of them is claimed here, strips included.
     let block_only_codec = matches!(
         compression,
-        34887 | 34925 | 34933 | 34712 | 33003 | 33004 | 33005 | 34934 | 22610 | 50002
-    );
+        34887 | 34925 | 34933 | 34712 | 33003 | 33004 | 33005 | 34934 | 22610 | 50002 | 52546
+    ) || has_deep_jpeg_blocks(data, decoder, compression);
     let claim = planar_configuration == 2
         || (is_tiled && matches!(compression, 5 | 50000))
         || block_only_codec
@@ -1233,7 +1411,7 @@ pub(crate) fn try_decode_general_strips_tiles(
 
     // Tag 50674 (LercParameters) is [version, additional compression]; the
     // second value names the codec GDAL wrapped the LERC blob in.
-    let codec_info = BlockCodecInfo {
+    let mut codec_info = BlockCodecInfo {
         bits_per_sample,
         sample_format,
         little_endian,
@@ -1247,7 +1425,13 @@ pub(crate) fn try_decode_general_strips_tiles(
             .map(|value| value == 6)
             .unwrap_or(false),
         jpeg_extent: None,
-        jpeg_tables: Vec::new(),
+        jpeg_tables: if compression == 7 {
+            decoder
+                .get_tag_u8_vec(Tag::Unknown(347))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        },
     };
 
     let planes = if planar_configuration == 2 {
@@ -1382,6 +1566,7 @@ pub(crate) fn try_decode_general_strips_tiles(
                 // bottom of the image.
                 let rows_present = if is_tiled { block_height } else { valid_rows };
                 let expected_bytes = row_bytes.saturating_mul(rows_present as usize);
+                codec_info.jpeg_extent = Some((block_width as usize, rows_present as usize));
                 let decompressed = decompress_block(
                     block_bytes,
                     compression,

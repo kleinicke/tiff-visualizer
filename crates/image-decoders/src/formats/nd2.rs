@@ -18,18 +18,26 @@
 //! carries the frame geometry (`ImageAttributesLV`), the pixel calibration
 //! (`ImageCalibrationLV`) and the loop structure (`ImageMetadataLV`).
 //!
-//! Only uncompressed frames (`eCompression == 2`) decode. Nikon's lossless and
-//! lossy modes are rejected by name rather than guessed at, matching how
-//! `czi.rs` handles codecs it does not implement.
+//! Uncompressed frames (`eCompression == 2`) and lossless ones (`0`, one zlib
+//! stream after the timestamp) decode. Nikon's lossy mode is rejected by name
+//! rather than guessed at.
 
+use super::compression::inflate_zlib_upto;
 use super::half::f16_to_f32;
 use super::json_value::{push_opt, to_json_string, JsonValue};
 use super::scientific_common::{get_slice, is_need_range, ScientificParsed, SparseFile};
+use super::xml::{tag_end, unescape_xml};
 use crate::DecodeError;
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 
 const CHUNK_MAGIC: u32 = 0x0ABE_CEDA;
 const MAP_SIGNATURE: &str = "ND2 CHUNK MAP SIGNATURE 0000001!";
+
+/// LV type of a level stored as a zlib stream.
+const LV_COMPRESSED: u8 = 76;
+/// Bound on such a level, far above any real metadata.
+const MAX_INFLATED_METADATA: usize = 64 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Little-endian readers
@@ -158,6 +166,14 @@ fn parse_lv(data: &[u8], mut offset: usize, end: usize, depth: u32) -> (Vec<(Str
         let name_units = data[offset + 1] as usize;
         if value_type == 0 {
             break;
+        }
+        if value_type == LV_COMPRESSED {
+            // The rest of the level is one zlib stream holding its fields.
+            let stream = data.get(offset + 12..end).unwrap_or_default();
+            if let Ok(inner) = inflate_zlib_upto(stream, MAX_INFLATED_METADATA, "ND2 metadata") {
+                fields.extend(parse_lv(&inner, 0, inner.len(), depth + 1).0);
+            }
+            return (fields, end);
         }
         let header_start = offset;
         offset += 2;
@@ -307,17 +323,6 @@ fn xml_attribute(tag: &str, name: &str) -> Option<String> {
     Some(unescape_xml(&rest[..end]))
 }
 
-fn unescape_xml(text: &str) -> String {
-    if !text.contains('&') {
-        return text.to_string();
-    }
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
-}
-
 /// Parse sibling elements until the enclosing element closes, returning the
 /// fields collected and stopping at the parent's closing tag.
 fn parse_xml_level(bytes: &[u8], cursor: &mut usize, depth: u32) -> (Vec<(String, Lv)>, bool) {
@@ -331,10 +336,9 @@ fn parse_xml_level(bytes: &[u8], cursor: &mut usize, depth: u32) -> (Vec<(String
             return (fields, true);
         };
         let open = *cursor + open_rel;
-        let Some(close_rel) = bytes[open..].iter().position(|&b| b == b'>') else {
+        let Some(close) = tag_end(bytes, open) else {
             return (fields, true);
         };
-        let close = open + close_rel;
         let tag = String::from_utf8_lossy(&bytes[open + 1..close]).into_owned();
         *cursor = close + 1;
 
@@ -470,17 +474,17 @@ struct Chunk {
 const CHUNK_FETCH_SLACK: usize = 4096;
 /// How much of the file's end is requested first: the trailer plus, usually,
 /// the whole chunk map.
-const TAIL_FETCH: usize = 64 * 1024;
+const TAIL_FETCH: u64 = 64 * 1024;
 /// Metadata chunks closer together than this are fetched in one request.
-const METADATA_SPAN_LIMIT: usize = 2 * 1024 * 1024;
+const METADATA_SPAN_LIMIT: u64 = 2 * 1024 * 1024;
 
-fn u32_at(file: &SparseFile<'_>, offset: usize, want: usize) -> Result<u32, DecodeError> {
-    let bytes = file.slice_want(offset, 4, want, "ND2")?;
+fn u32_at(file: &SparseFile<'_>, offset: u64, want: usize) -> Result<u32, DecodeError> {
+    let bytes = file.slice_at(offset, 4, want, "ND2")?;
     Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
-fn u64_at(file: &SparseFile<'_>, offset: usize, want: usize) -> Result<u64, DecodeError> {
-    let bytes = file.slice_want(offset, 8, want, "ND2")?;
+fn u64_at(file: &SparseFile<'_>, offset: u64, want: usize) -> Result<u64, DecodeError> {
+    let bytes = file.slice_at(offset, 8, want, "ND2")?;
     let mut array = [0u8; 8];
     array.copy_from_slice(bytes);
     Ok(u64::from_le_bytes(array))
@@ -503,21 +507,22 @@ fn chunk_payload<'a>(
     position: u64,
     want: usize,
 ) -> Result<&'a [u8], DecodeError> {
-    let start = u64_to_usize(position, "chunk offset")?;
-    let magic = u32_at(file, start, want)?;
+    let after = |bytes: u64| {
+        position
+            .checked_add(bytes)
+            .ok_or_else(|| DecodeError::new("ND2 offset arithmetic overflowed"))
+    };
+    let magic = u32_at(file, position, want)?;
     if magic != CHUNK_MAGIC {
         return Err(DecodeError::new(format!(
             "Bad ND2 chunk magic 0x{:08X} at offset {}",
             magic, position
         )));
     }
-    let name_length = u64_to_usize(
-        u64::from(u32_at(file, add(start, 4)?, 4)?),
-        "chunk name length",
-    )?;
-    let data_length = u64_to_usize(u64_at(file, add(start, 8)?, 8)?, "chunk length")?;
-    let payload_start = add(add(start, 16)?, name_length)?;
-    file.slice(payload_start, data_length, "ND2 chunk")
+    let name_length = u64::from(u32_at(file, after(4)?, 4)?);
+    let data_length = u64_to_usize(u64_at(file, after(8)?, 8)?, "chunk length")?;
+    let payload_start = after(16 + name_length)?;
+    file.slice_at(payload_start, data_length, data_length, "ND2 chunk")
 }
 
 /// A metadata chunk that is optional: any failure but a request for more
@@ -541,17 +546,19 @@ fn optional_payload<'a>(
 /// not one per chunk. Purely an optimisation: failures other than "bytes not
 /// read yet" are ignored and left to the real reads.
 fn prefetch_metadata(file: &SparseFile<'_>, chunks: &[Option<&Chunk>]) -> Result<(), DecodeError> {
-    let mut spans: Vec<(usize, usize)> = chunks
+    let mut spans: Vec<(u64, u64)> = chunks
         .iter()
         .flatten()
         .filter_map(|chunk| {
-            let start = usize::try_from(chunk.offset).ok()?;
-            let end = start.saturating_add(chunk_want(chunk)).min(file.len());
+            let start = chunk.offset;
+            let end = start
+                .saturating_add(chunk_want(chunk) as u64)
+                .min(file.size());
             (start < end).then_some((start, end))
         })
         .collect();
     spans.sort_unstable();
-    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut groups: Vec<(u64, u64)> = Vec::new();
     for (start, end) in spans {
         match groups.last_mut() {
             Some(group) if end - group.0 <= METADATA_SPAN_LIMIT => group.1 = group.1.max(end),
@@ -559,7 +566,8 @@ fn prefetch_metadata(file: &SparseFile<'_>, chunks: &[Option<&Chunk>]) -> Result
         }
     }
     for (start, end) in groups {
-        match file.slice(start, end - start, "ND2 chunk") {
+        let length = u64_to_usize(end - start, "metadata")?;
+        match file.slice_at(start, length, length, "ND2 chunk") {
             Err(error) if is_need_range(&error) => return Err(error),
             _ => {}
         }
@@ -600,6 +608,57 @@ fn parse_chunk_map(map: &[u8]) -> HashMap<String, Chunk> {
         offset = name_end + 16;
     }
     chunks
+}
+
+/// Rebuild the chunk map of a file whose end is missing, by walking the chunks
+/// from the start. NIS-Elements writes the map last, so an acquisition that was
+/// interrupted, or a copy that was cut short, has all its frames but no index.
+///
+/// Chunks usually start on 4096-byte boundaries; whatever lies between the end
+/// of one and the next magic is skipped. A chunk reaching past the end of the
+/// file is incomplete and left out.
+fn recover_chunk_map(data: &[u8]) -> HashMap<String, Chunk> {
+    let magic = CHUNK_MAGIC.to_le_bytes();
+    let mut chunks = HashMap::new();
+    let mut position = 0usize;
+    while let Some(found) = data
+        .get(position..)
+        .and_then(|rest| rest.windows(4).position(|window| window == magic))
+    {
+        let start = position + found;
+        position = start + 4;
+        let Some((name, payload_length, end)) = chunk_at(data, start) else {
+            continue;
+        };
+        position = end;
+        chunks.insert(
+            name,
+            Chunk {
+                offset: start as u64,
+                length: payload_length as u64,
+            },
+        );
+    }
+    chunks
+}
+
+/// Name, payload length and end of the complete chunk at `start`, if there is one.
+fn chunk_at(data: &[u8], start: usize) -> Option<(String, usize, usize)> {
+    let name_length = usize::try_from(u32_le(data, start + 4).ok()?).ok()?;
+    let payload_length = usize::try_from(u64_le(data, start + 8).ok()?).ok()?;
+    let name_start = start + 16;
+    let payload_start = name_start.checked_add(name_length)?;
+    let end = payload_start.checked_add(payload_length)?;
+    let name = data.get(name_start..payload_start)?;
+    let name = &name[..=name.iter().position(|&b| b == b'!')?];
+    if end > data.len() || !name.iter().all(|b| (0x20..0x7f).contains(b)) {
+        return None;
+    }
+    Some((
+        String::from_utf8_lossy(name).into_owned(),
+        payload_length,
+        end,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -701,8 +760,8 @@ fn read_sample(data: &[u8], kind: &PixelType, offset: usize) -> Result<f32, Deco
 }
 
 /// Where the samples of one frame sit: `channels` interleaved samples per
-/// pixel, rows `row_stride` bytes apart; an 8-bit RGB frame is read as three
-/// output channels, anything else as the single `requested_channel`.
+/// pixel, rows `row_stride` bytes apart. The output is the component
+/// `requested_channel`, or with `is_rgb` the three components from there on.
 struct FrameLayout {
     width: usize,
     height: usize,
@@ -731,11 +790,23 @@ fn fill_rows(
     let bytes = kind.bytes_per_sample;
     // Samples of one output row: where the first one starts, the distance
     // between consecutive ones, and the last byte one past the final sample.
-    let (first, stride) = if layout.is_rgb {
-        (0, bytes)
+    // An RGB plane beside other channels has gaps between its triples.
+    let packed_rgb = layout.is_rgb && layout.channels == 3;
+    let (first, stride) = if packed_rgb {
+        (layout.requested_channel * bytes, bytes)
     } else {
         (layout.requested_channel * bytes, layout.channels * bytes)
     };
+    if layout.is_rgb && !packed_rgb {
+        for (row, target) in out
+            .chunks_exact_mut(row_len)
+            .take(layout.height)
+            .enumerate()
+        {
+            fill_row_per_sample(pixels, kind, layout, row, target)?;
+        }
+        return Ok(());
+    }
     let fast_end = (row_len - 1)
         .checked_mul(stride)
         .and_then(|v| v.checked_add(first))
@@ -801,6 +872,43 @@ fn convert_samples(kind: &PixelType, src: &[u8], stride: usize, dst: &mut [f32])
 
 /// One output row, sample by sample with every offset checked: the reference
 /// for [`fill_rows`] and its fallback for rows the chunked path declines.
+/// The plane at full precision, when float32 rounds one of its samples.
+fn exact_samples(pixels: &[u8], kind: &PixelType, layout: &FrameLayout) -> Vec<f64> {
+    let read: fn(&[u8]) -> f64 = match kind.source_numeric_type {
+        "uint32" => |b| f64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+        "float64" => |b| f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]),
+        _ => return Vec::new(),
+    };
+    let bytes = kind.bytes_per_sample;
+    let components = if layout.is_rgb { 3 } else { 1 };
+    // `fill_rows` has already read every one of these samples.
+    let samples = || {
+        (0..layout.height).flat_map(move |row| {
+            (0..layout.width * components).map(move |index| {
+                let sample = index / components * layout.channels
+                    + layout.requested_channel
+                    + index % components;
+                read(&pixels[row * layout.row_stride + sample * bytes..][..bytes])
+            })
+        })
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "tests what narrowing loses"
+    )]
+    let rounded = samples().any(|value| f64::from(value as f32) != value && !value.is_nan());
+    let mut exact = Vec::new();
+    // Without the memory for a second copy the plane is shown as float32.
+    if rounded
+        && exact
+            .try_reserve_exact(layout.width * layout.height * components)
+            .is_ok()
+    {
+        exact.extend(samples());
+    }
+    exact
+}
+
 fn fill_row_per_sample(
     pixels: &[u8],
     kind: &PixelType,
@@ -816,7 +924,10 @@ fn fill_row_per_sample(
         )?;
         if layout.is_rgb {
             for channel in 0..3 {
-                let offset = add(pixel_start, mul(channel, kind.bytes_per_sample)?)?;
+                let offset = add(
+                    pixel_start,
+                    mul(layout.requested_channel + channel, kind.bytes_per_sample)?,
+                )?;
                 target[column * 3 + channel] = read_sample(pixels, kind, offset)?;
             }
         } else {
@@ -915,12 +1026,45 @@ fn collect_loops(node: &Lv, level: usize, loops: &mut Vec<(usize, i64, usize)>) 
     }
 }
 
+/// The first loop of the experiment, outermost first, for which `accept` holds.
+fn find_loop<'a>(node: &'a Lv, accept: &dyn Fn(&Lv) -> bool, depth: u32) -> Option<&'a Lv> {
+    if depth > 8 {
+        return None;
+    }
+    if accept(node) {
+        return Some(node);
+    }
+    match node.get("ppNextLevelEx").or(node.get("pNextLevelEx"))? {
+        level if level.get("eType").is_some() => find_loop(level, accept, depth + 1),
+        Lv::Map(children) => children.iter().find_map(|(_, child)| {
+            find_loop(unwrap_root(child, "SLxExperiment"), accept, depth + 1)
+        }),
+        _ => None,
+    }
+}
+
+/// Distance between the planes of the Z axis in micrometres. Zero or absent
+/// for stacks taken at irregular positions.
+fn z_step(experiment: &Lv, axes: &[Axis]) -> Option<f64> {
+    axes.iter().find(|axis| axis.name == "Z")?;
+    let is_stack = |node: &Lv| {
+        matches!(node.get("eType").and_then(Lv::as_i64), Some(4 | 10)) && loop_count(node) > 1
+    };
+    find_loop(unwrap_root(experiment, "SLxExperiment"), &is_stack, 0)?
+        .path(&["uLoopPars", "dZStep"])
+        .and_then(Lv::as_f64)
+        .map(f64::abs)
+}
+
 /// Reconstruct the dimension order from the experiment loop descriptors.
 ///
 /// The loops are stored outermost-first, and the frame index is their mixed
 /// radix. When the declared loops leave an exact integer factor unaccounted
 /// for, one synthetic innermost axis absorbs it. Nothing says what that axis
 /// is, so it is called `Frame` rather than guessed.
+///
+/// A run that was stopped early has fewer frames than its loops declare: the
+/// outermost axis then ends at the last step that was started.
 ///
 /// If the declared loops do not divide the frame count at all, the whole model
 /// collapses to a single flat `Frame` axis. That is always addressable, so a
@@ -947,6 +1091,10 @@ fn axis_model(experiment: &Lv, frame_count: usize) -> Vec<Axis> {
         .iter()
         .try_fold(1usize, |product, (_, size)| product.checked_mul(*size));
     match declared_product {
+        Some(product) if frame_count < product => {
+            let inner = product / axes[0].1;
+            axes[0].1 = frame_count.div_ceil(inner);
+        }
         Some(product) if frame_count.is_multiple_of(product) => {
             let remainder = frame_count / product;
             if remainder > 1 {
@@ -1018,7 +1166,7 @@ pub(crate) fn decode_nd2_sparse(
     file: &SparseFile<'_>,
     options_json: &str,
 ) -> Result<ScientificParsed, DecodeError> {
-    let size = file.len();
+    let size = file.size();
     if size < 64 {
         return Err(DecodeError::new("ND2 file is truncated"));
     }
@@ -1039,27 +1187,26 @@ pub(crate) fn decode_nd2_sparse(
         ));
     }
     // The trailer is the 32-byte signature followed by the 8-byte map offset.
-    let signature_start = size - 40;
     // Ask for a generous tail so a small chunk map comes along.
     let tail_start = size.saturating_sub(TAIL_FETCH);
-    let tail = file.slice(tail_start, size - tail_start, "ND2")?;
-    let trailer = &tail[signature_start - tail_start..];
+    let tail_length = u64_to_usize(size - tail_start, "trailer")?;
+    let tail = file.slice_at(tail_start, tail_length, tail_length, "ND2")?;
+    let trailer = &tail[tail.len() - 40..];
     let signature = String::from_utf8_lossy(&trailer[..MAP_SIGNATURE.len()]);
-    if signature != MAP_SIGNATURE {
+    let recovered = signature != MAP_SIGNATURE;
+    let chunks = if recovered {
         if head_magic.is_none() && u32_at(file, 0, 4)? != CHUNK_MAGIC {
             return Err(DecodeError::new(
                 "This is a legacy (pre-2012) ND2 file; only modern chunk-based ND2 files are supported",
             ));
         }
-        return Err(DecodeError::new(
-            "ND2 file has no chunk map; only modern (Ver3.0+) ND2 files are supported",
-        ));
-    }
-    let map_position = u64_at(file, size - 8, 8)?;
-    // The chunk map is the last chunk: request everything from it to the end.
-    let map_want = size.saturating_sub(usize::try_from(map_position).unwrap_or(size));
-    let map_bytes = chunk_payload(file, map_position, map_want)?;
-    let chunks = parse_chunk_map(map_bytes);
+        recover_chunk_map(file.slice(0, u64_to_usize(size, "file without an index")?, "ND2")?)
+    } else {
+        let map_position = u64_at(file, size - 8, 8)?;
+        // The chunk map is the last chunk: request everything from it to the end.
+        let map_want = usize::try_from(size.saturating_sub(map_position)).unwrap_or(0);
+        parse_chunk_map(chunk_payload(file, map_position, map_want)?)
+    };
     if chunks.is_empty() {
         return Err(DecodeError::new("ND2 chunk map is empty"));
     }
@@ -1067,8 +1214,13 @@ pub(crate) fn decode_nd2_sparse(
     let options = parse_options(options_json);
 
     // --- Geometry --------------------------------------------------------
-    let attributes_chunk = find_chunk(&chunks, "ImageAttributes")
-        .ok_or_else(|| DecodeError::new("ND2 file has no image attributes chunk"))?;
+    let attributes_chunk = find_chunk(&chunks, "ImageAttributes").ok_or_else(|| {
+        DecodeError::new(if recovered {
+            "ND2 file is incomplete: its end is missing, and so is the description of its images"
+        } else {
+            "ND2 file has no image attributes chunk"
+        })
+    })?;
     // The metadata chunks are independent of each other: request them together
     // before anything that depends on what they say.
     prefetch_metadata(
@@ -1106,10 +1258,11 @@ pub(crate) fn decode_nd2_sparse(
         .get("uiBpcInMemory")
         .and_then(Lv::as_i64)
         .unwrap_or(16) as u32;
+    // Writers that omit the type store float whenever a sample has 32 bits.
     let pixel_type_id = attributes
         .get("ePixelType")
         .and_then(Lv::as_i64)
-        .unwrap_or(1);
+        .unwrap_or(if bits == 32 { 2 } else { 1 });
     let kind = pixel_type(bits, pixel_type_id).ok_or_else(|| {
         DecodeError::new(format!(
             "Unsupported ND2 pixel layout: {} bits, pixel type {}",
@@ -1118,16 +1271,11 @@ pub(crate) fn decode_nd2_sparse(
     })?;
 
     let compression = attributes.get("eCompression").and_then(Lv::as_i64);
-    // 2 means "no compression". Files written without the field at all are
-    // uncompressed too, which is why only an explicit 0/1 is refused.
-    if let Some(mode) = compression {
-        if mode == 0 || mode == 1 {
-            let name = if mode == 0 { "lossless" } else { "lossy" };
-            return Err(DecodeError::new(format!(
-                "Compressed ND2 is not supported yet ({} compression); only uncompressed frames decode",
-                name
-            )));
-        }
+    // 2 means "no compression", as does the absence of the field.
+    if compression == Some(1) {
+        return Err(DecodeError::new(
+            "ND2 files with lossy compression are not supported; uncompressed and lossless files are",
+        ));
     }
 
     // `uiWidthBytes` is the stored row stride and may exceed the packed row
@@ -1147,7 +1295,9 @@ pub(crate) fn decode_nd2_sparse(
     };
 
     // --- Frames ----------------------------------------------------------
-    let mut frames: Vec<(usize, u64, u64)> = Vec::new();
+    // Keyed by sequence index, so a frame that was never written leaves a gap
+    // instead of moving every later frame to another coordinate.
+    let mut frames: BTreeMap<usize, &Chunk> = BTreeMap::new();
     for (name, chunk) in &chunks {
         let Some(rest) = name.strip_prefix("ImageDataSeq|") else {
             continue;
@@ -1155,34 +1305,38 @@ pub(crate) fn decode_nd2_sparse(
         let Ok(index) = rest.trim_end_matches('!').parse::<usize>() else {
             continue;
         };
-        frames.push((index, chunk.offset, chunk.length));
+        frames.insert(index, chunk);
     }
-    if frames.is_empty() {
+    let (Some((&first_stored, _)), Some((&last_stored, _))) =
+        (frames.first_key_value(), frames.last_key_value())
+    else {
         return Err(DecodeError::new("ND2 file contains no image frames"));
-    }
-    frames.sort_by_key(|(index, _, _)| *index);
-    let stored_frame_count = frames.len();
-
-    // `uiSequenceCount` describes the acquisition that was planned. A run
-    // stopped mid-loop leaves extra frames on disk beyond it; an aborted run
-    // leaves fewer. Navigation uses whichever is smaller so that every
-    // addressable coordinate corresponds to a frame that actually exists.
-    let planned_count = attributes
-        .get("uiSequenceCount")
-        .and_then(Lv::as_i64)
-        .filter(|v| *v > 0)
-        .map(|v| v as usize)
-        .unwrap_or(stored_frame_count);
-    let frame_count = planned_count.min(stored_frame_count);
-
-    let experiment =
-        optional_payload(file, find_chunk(&chunks, "ImageMetadata"))?.map(metadata_tree);
-    let axes = match &experiment {
-        Some(tree) => axis_model(tree, frame_count),
-        None => Vec::new(),
     };
 
+    // `uiSequenceCount` describes the acquisition that was planned. A run
+    // stopped mid-loop can leave extra frames on disk beyond it; an aborted run
+    // leaves fewer, so the axes end where the stored frames do.
+    let frame_count = attributes
+        .get("uiSequenceCount")
+        .and_then(Lv::as_i64)
+        .and_then(|v| usize::try_from(v).ok())
+        .filter(|v| *v > first_stored)
+        .unwrap_or(usize::MAX)
+        .min(last_stored.saturating_add(1));
+
+    let experiment = optional_payload(file, find_chunk(&chunks, "ImageMetadata"))?
+        .map_or_else(|| Lv::Map(Vec::new()), metadata_tree);
+    let axes = axis_model(&experiment, frame_count);
+    let grid_size = axes
+        .iter()
+        .fold(1usize, |size, axis| size.saturating_mul(axis.size));
+    let addressable = frames.range(..grid_size).count();
+
     // Resolve the requested coordinate on every axis, then flatten to a frame.
+    // A file opens on its first stored frame, which is not always frame 0.
+    let opening = !axes
+        .iter()
+        .any(|axis| options.indices.contains_key(&axis.name));
     let mut selected: Vec<usize> = Vec::new();
     let mut frame_index = 0usize;
     for axis in &axes {
@@ -1192,16 +1346,24 @@ pub(crate) fn decode_nd2_sparse(
             .copied()
             .filter(|v| v.is_finite())
             .map(|v| v.round() as i64)
-            .unwrap_or(0);
+            .unwrap_or(if opening {
+                (first_stored / axis.stride % axis.size) as i64
+            } else {
+                0
+            });
         let clamped = requested.max(0).min(axis.size as i64 - 1) as usize;
         selected.push(clamped);
         frame_index = frame_index.saturating_add(clamped.saturating_mul(axis.stride));
     }
-    let frame_index = frame_index.min(frame_count.saturating_sub(1));
 
     // The channel axis is not an experiment loop: channels are interleaved
-    // inside one frame, so it selects a component rather than a frame.
-    let requested_channel = options
+    // inside one frame, so it selects a component rather than a frame. The
+    // planes, not the components, are the channels: a colour camera's plane has
+    // three components and is emitted as RGB, whatever its bit depth. A dye is
+    // an independent measurement and is shown on its own, because compositing
+    // dyes into RGB would misreport values in the pixel inspector.
+    let planes = channel_planes(&chunks, file, channels, kind.bits_per_sample)?;
+    let requested_plane = options
         .indices
         .get("C")
         .copied()
@@ -1209,30 +1371,15 @@ pub(crate) fn decode_nd2_sparse(
         .map(|v| v.round() as i64)
         .unwrap_or(0)
         .max(0)
-        .min(channels as i64 - 1) as usize;
-
-    let (_, frame_offset, frame_length) = frames
-        .get(frame_index)
-        .copied()
-        .ok_or_else(|| DecodeError::new("ND2 frame index is out of range"))?;
-    let frame_chunk = Chunk {
-        offset: frame_offset,
-        length: frame_length,
-    };
-    let payload = chunk_payload(file, frame_offset, chunk_want(&frame_chunk))?;
-    // Every frame payload opens with an f64 acquisition timestamp.
-    let pixels = get_slice(payload, 8, payload.len().saturating_sub(8), "ND2 frame")?;
-    let timestamp_ms = f64_le(payload, 0).unwrap_or(f64::NAN);
-
-    // An 8-bit three-component frame comes from a colour camera and is a real
-    // RGB image (brightfield, H&E histology); it is emitted as three channels
-    // so it displays in colour. Anything else with multiple components is
-    // fluorescence, where each channel is an independent measurement: those
-    // are emitted one plane at a time behind a `C` selector, because
-    // compositing them into RGB would misreport values in the pixel inspector.
-    let is_rgb = channels == 3 && kind.bits_per_sample == 8;
+        .min(planes.len() as i64 - 1) as usize;
+    let Plane {
+        first_component: requested_channel,
+        is_rgb,
+        ..
+    } = planes[requested_plane];
     let output_channels = if is_rgb { 3 } else { 1 };
 
+    let samples = mul(mul(width, height)?, output_channels)?;
     let layout = FrameLayout {
         width,
         height,
@@ -1241,30 +1388,78 @@ pub(crate) fn decode_nd2_sparse(
         is_rgb,
         requested_channel,
     };
-    // Frames are uncompressed, so a frame shorter than its rows fails in
-    // `fill_rows` anyway; checking first keeps a damaged size from
-    // allocating gigabytes before that.
+    // A frame shorter than its rows fails in `fill_rows` anyway; checking first
+    // keeps a damaged size from allocating gigabytes before that.
     let last_row_end = mul(mul(width, channels)?, kind.bytes_per_sample)?;
     let needed = mul(height.saturating_sub(1), row_stride)?.saturating_add(last_row_end);
-    if height > 0 && needed > pixels.len() {
-        return Err(DecodeError::new(format!(
-            "ND2 frame holds {} bytes, fewer than its {}x{} pixels need",
-            pixels.len(),
-            width,
-            height
-        )));
+    let mut timestamp_ms = f64::NAN;
+    let frame_missing;
+    let mut out = Vec::new();
+    let mut exact = Vec::new();
+    if let Some(chunk) = frames.get(&frame_index) {
+        frame_missing = false;
+        let payload = chunk_payload(file, chunk.offset, chunk_want(chunk))?;
+        // Every frame payload opens with an f64 acquisition timestamp.
+        let stored = get_slice(payload, 8, payload.len().saturating_sub(8), "ND2 frame")?;
+        timestamp_ms = f64_le(payload, 0).unwrap_or(f64::NAN);
+        let pixels = if compression == Some(0) {
+            Cow::Owned(inflate_zlib_upto(
+                stored,
+                mul(row_stride, height)?,
+                "ND2 frame",
+            )?)
+        } else {
+            Cow::Borrowed(stored)
+        };
+        if needed > pixels.len() {
+            return Err(DecodeError::new(format!(
+                "ND2 frame holds {} bytes, fewer than its {}x{} pixels need",
+                pixels.len(),
+                width,
+                height
+            )));
+        }
+        out.resize(samples, 0f32);
+        fill_rows(&pixels, &kind, &layout, &mut out)?;
+        exact = exact_samples(&pixels, &kind, &layout);
+    } else {
+        // The coordinate belongs to the acquisition but its frame was never
+        // written. It stays selectable and empty, so its neighbours keep their
+        // coordinates.
+        frame_missing = true;
+        out.try_reserve_exact(samples).map_err(|_| {
+            DecodeError::new(format!(
+                "ND2 frame of {width}x{height} does not fit in memory; the file may be damaged"
+            ))
+        })?;
+        out.resize(
+            samples,
+            if kind.sample_format == 3 {
+                f32::NAN
+            } else {
+                0.0
+            },
+        );
     }
-    let mut out = vec![0f32; mul(mul(width, height)?, output_channels)?];
-    fill_rows(pixels, &kind, &layout, &mut out)?;
 
     // --- Metadata --------------------------------------------------------
     let calibration =
         optional_payload(file, find_chunk(&chunks, "ImageCalibration"))?.map(metadata_tree);
+    let positive = |v: &f64| v.is_finite() && *v > 0.0;
+    // An uncalibrated file may still carry a placeholder size of 1.
     let micrometres_per_pixel = calibration
         .as_ref()
-        .and_then(|tree| unwrap_root(tree, "SLxCalibration").get("dCalibration"))
+        .map(|tree| unwrap_root(tree, "SLxCalibration"))
+        .filter(|root| root.get("bCalibrated").and_then(Lv::as_i64) != Some(0))
+        .and_then(|root| root.get("dCalibration"))
         .and_then(Lv::as_f64)
-        .filter(|v| v.is_finite() && *v > 0.0);
+        .filter(positive);
+    let z_step = z_step(&experiment, &axes).filter(positive);
+    let significant_bits = attributes
+        .get("uiBpcSignificant")
+        .and_then(Lv::as_i64)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|v| *v > 0 && *v < bits);
     let objective = calibration
         .as_ref()
         .and_then(|tree| unwrap_root(tree, "SLxCalibration").get("sObjective"))
@@ -1272,7 +1467,10 @@ pub(crate) fn decode_nd2_sparse(
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
 
-    let channel_names = channel_names(&chunks, file, channels)?;
+    let channel_names: Vec<String> = planes
+        .iter()
+        .filter_map(|plane| plane.name.clone())
+        .collect();
 
     // `labels` present => the options are NAMED and the viewer renders a
     // choice; absent => a homogeneous axis and it renders a scrub. Every
@@ -1283,13 +1481,9 @@ pub(crate) fn decode_nd2_sparse(
         .filter(|(axis, _)| axis.size > 1)
         .map(|(axis, value)| (axis.name.clone(), axis.size, *value, None))
         .collect();
-    if channels > 1 && !is_rgb {
-        let labels = if channel_names.len() == channels {
-            Some(channel_names.clone())
-        } else {
-            None
-        };
-        selectors.push(("C".to_string(), channels, requested_channel, labels));
+    if planes.len() > 1 {
+        let labels = (channel_names.len() == planes.len()).then(|| channel_names.clone());
+        selectors.push(("C".to_string(), planes.len(), requested_plane, labels));
     }
 
     let mut fields: Vec<(String, JsonValue)> = Vec::new();
@@ -1298,14 +1492,41 @@ pub(crate) fn decode_nd2_sparse(
         "pixelTypeName".to_string(),
         JsonValue::Str(kind.name.to_string()),
     ));
-    fields.push(("frameCount".to_string(), JsonValue::Num(frame_count as f64)));
+    fields.push(("frameCount".to_string(), JsonValue::Num(grid_size as f64)));
+    if grid_size > addressable {
+        fields.push((
+            "missingFrames".to_string(),
+            JsonValue::Num((grid_size - addressable) as f64),
+        ));
+    }
+    if frame_missing {
+        fields.push(("frameMissing".to_string(), JsonValue::Bool(true)));
+    }
+    if recovered {
+        fields.push(("recoveredIndex".to_string(), JsonValue::Bool(true)));
+    }
+    let mut notice = Vec::new();
+    if frame_missing {
+        notice.push("This frame is missing from the file".to_string());
+    } else if grid_size > addressable {
+        notice.push(format!(
+            "{} of {grid_size} frames are missing from the file",
+            grid_size - addressable
+        ));
+    }
+    if recovered {
+        notice.push("The file has no index; its frames were found by searching".to_string());
+    }
+    if !notice.is_empty() {
+        fields.push(("notice".to_string(), JsonValue::Str(notice.join(". "))));
+    }
     // Surfaced rather than hidden: a run stopped mid-loop leaves frames on
     // disk that the dimension grid cannot address, and silently dropping them
     // would look like data loss.
-    if stored_frame_count != frame_count {
+    if frames.len() > addressable {
         fields.push((
             "unaddressableFrames".to_string(),
-            JsonValue::Num((stored_frame_count as f64) - (frame_count as f64)),
+            JsonValue::Num((frames.len() - addressable) as f64),
         ));
     }
     if timestamp_ms.is_finite() {
@@ -1320,6 +1541,12 @@ pub(crate) fn decode_nd2_sparse(
         &mut fields,
         "scalingYUm",
         micrometres_per_pixel.map(JsonValue::Num),
+    );
+    push_opt(&mut fields, "scalingZUm", z_step.map(JsonValue::Num));
+    push_opt(
+        &mut fields,
+        "significantBits",
+        significant_bits.map(|v| JsonValue::Num(f64::from(v))),
     );
     push_opt(&mut fields, "objective", objective.map(JsonValue::Str));
     if !channel_names.is_empty() {
@@ -1379,50 +1606,79 @@ pub(crate) fn decode_nd2_sparse(
         source_numeric_type: kind.source_numeric_type.to_string(),
         metadata_json,
         data: out,
-        exact: Vec::new(),
+        exact,
     })
 }
 
-/// Channel names from `ImageMetadataSeqLV|0`, where each plane's descriptor
-/// carries the probe or filter name. Falls back to positional names so the
-/// selector always has a label.
-fn channel_names(
+/// One channel of the acquisition: a dye (one component of the frame) or a
+/// colour camera's picture (three).
+struct Plane {
+    first_component: usize,
+    is_rgb: bool,
+    name: Option<String>,
+}
+
+/// The channels a frame's `components` belong to, from `ImageMetadataSeqLV|0`,
+/// where each plane's descriptor carries its component count and the probe or
+/// filter name. Names are reported for all planes or for none: a synthesized
+/// "Channel 2" is not a name.
+fn channel_planes(
     chunks: &HashMap<String, Chunk>,
     file: &SparseFile<'_>,
-    channels: usize,
-) -> Result<Vec<String>, DecodeError> {
-    let mut names: Vec<String> = Vec::new();
-    {
-        if let Some(payload) = optional_payload(file, find_chunk(chunks, "ImageMetadataSeq"))? {
-            let tree = metadata_tree(payload);
-            let root = unwrap_root(&tree, "SLxPictureMetadata");
-            let planes = root
-                .path(&["sPicturePlanes", "sPlaneNew"])
-                .or_else(|| root.path(&["sPicturePlanes", "sPlane"]));
-            if let Some(Lv::Map(planes)) = planes {
-                for (_, plane) in planes {
-                    let name = plane
-                        .get("sDescription")
-                        .and_then(Lv::as_str)
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| plane.get("sOpticalConfigName").and_then(Lv::as_str))
-                        .filter(|s| !s.is_empty());
-                    match name {
-                        Some(text) => names.push(text.to_string()),
-                        // An unnamed plane makes the whole set unnamed: a
-                        // synthesized "Channel 2" is not a name.
-                        None => return Ok(Vec::new()),
-                    }
-                }
+    components: usize,
+    bits: u32,
+) -> Result<Vec<Plane>, DecodeError> {
+    let mut described: Vec<(usize, Option<String>)> = Vec::new();
+    if let Some(payload) = optional_payload(file, find_chunk(chunks, "ImageMetadataSeq"))? {
+        let tree = metadata_tree(payload);
+        let root = unwrap_root(&tree, "SLxPictureMetadata");
+        let planes = root
+            .path(&["sPicturePlanes", "sPlaneNew"])
+            .or_else(|| root.path(&["sPicturePlanes", "sPlane"]));
+        if let Some(Lv::Map(planes)) = planes {
+            for (_, plane) in planes {
+                let count = plane
+                    .get("uiCompCount")
+                    .and_then(Lv::as_i64)
+                    .and_then(|count| usize::try_from(count).ok())
+                    .unwrap_or(1);
+                let name = ["sDescription", "sOpticalConfigName"]
+                    .iter()
+                    .filter_map(|key| plane.get(key).and_then(Lv::as_str))
+                    .find(|name| !name.is_empty());
+                described.push((count, name.map(str::to_string)));
             }
         }
     }
-    names.truncate(channels);
-    // Partial naming is no naming: report all or nothing.
-    if names.len() != channels {
-        return Ok(Vec::new());
+    let total = described
+        .iter()
+        .fold(0usize, |total, (count, _)| total.saturating_add(*count));
+    if total != components || described.iter().any(|(count, _)| !matches!(count, 1 | 3)) {
+        // Without a usable description, three 8-bit components are taken for a
+        // colour camera and anything else for separate dyes.
+        described = if components == 3 && bits == 8 {
+            vec![(3, None)]
+        } else {
+            let names: Vec<_> = described.into_iter().map(|(_, name)| name).collect();
+            (0..components)
+                .map(|index| (1, names.get(index).cloned().flatten()))
+                .collect()
+        };
     }
-    Ok(names)
+    let named = described.iter().all(|(_, name)| name.is_some());
+    let mut first_component = 0;
+    Ok(described
+        .into_iter()
+        .map(|(count, name)| {
+            let plane = Plane {
+                first_component,
+                is_rgb: count == 3,
+                name: name.filter(|_| named),
+            };
+            first_component += count;
+            plane
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -1665,14 +1921,12 @@ mod tests {
                 (3, false),
                 (3, true),
                 (4, false),
+                (5, true),
             ] {
-                if is_rgb && bits != 8 {
-                    continue;
-                }
                 for width in [0usize, 1, 2, 5, 17] {
                     for padding in [0usize, 3] {
                         let row_stride = width * channels * b + padding;
-                        for requested_channel in 0..channels {
+                        for requested_channel in 0..channels - if is_rgb { 2 } else { 0 } {
                             let height = 4;
                             let layout = FrameLayout {
                                 width,
@@ -1756,9 +2010,10 @@ mod tests {
         for iteration in 1..=64 {
             let pieces = ranges
                 .iter()
-                .map(|&(offset, length)| (offset, &file[offset..offset + length]))
+                .map(|&(offset, length)| (offset as u64, &file[offset..offset + length]))
                 .collect();
-            let result = decode_nd2_sparse(&SparseFile::new(file.len(), pieces), options);
+            let result =
+                decode_nd2_sparse(&SparseFile::new_wide(file.len() as u64, pieces), options);
             match result {
                 Err(ref error) if is_need_range(error) => {
                     let (offset, length) = parse_need(error);

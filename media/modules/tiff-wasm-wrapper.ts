@@ -3,6 +3,7 @@
 import { sharedTiffModule } from './shared-tiff-module.js';
 
 import { parseAllTagsJson, TagEntry } from './tiff-tag-utils.js';
+import { requireSampleCount } from './sample-count.js';
 import { takeTiffExactSamples, type TiffExactSamples } from './tiff-format-utils.js';
 // Imported STATICALLY, exactly as media/decode-worker.ts does it, so esbuild
 // inlines the wasm-pack glue into the bundle. That matters for how the glue
@@ -18,12 +19,12 @@ import initTiffWasm, {
     decode_sgi_fast, decode_pfm_display_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_page,
     demosaic, extract_exif_tags, tiff_page_count, tiff_page_directory,
     decode_png_low, decode_tiff_region, tiff_region_decode_available, decode_tiff_preview, tiff_preview_reduction,
-    remote_tiff_header, remote_tiff_ifd, remote_tiff_index_values,
+    remote_tiff_header, remote_tiff_ifd, remote_tiff_index_values, remote_tiff_page_directory, remote_tiff_page_head, remote_tiff_metadata_file,
     compute_image_stats_f32, compute_image_stats_u8, compute_image_stats_u16, scalar_range_f32,
     build_histogram_fast, auto_threshold_bin_fast, global_threshold_mask_fast,
     local_threshold_mask_fast, local_auto_threshold_mask_fast, compute_stability_curve_fast,
     tiff_float_strip_plan, tiff_float_strip_plan_page, tiff_strip_metadata, tiff_strip_metadata_page, swap_sample_bytes,
-    exr_zip_f32_plan, decode_hdr_fast, decode_tga_rgba, hdr_scanline_plan, expand_hdr_rgbe, hdr_exponent_scales, psd_composite_plan, decode_psd_composite, tiff_preview_header, decode_tiff_preview_range,
+    decode_exr_channels, decode_hdr_fast, decode_tga_rgba, decode_bmp_rgba, hdr_scanline_plan, expand_hdr_rgbe, hdr_exponent_scales, psd_composite_plan, decode_psd_composite, tiff_preview_header, decode_tiff_preview_range,
 } from '../wasm/tiff-wasm.js';
 
 /**
@@ -68,7 +69,7 @@ async function initWasm(): Promise<any> {
                 decode_tiff, decode_tiff_page, tiff_page_count, tiff_page_directory, extract_exif_tags, demosaic,
                 // Rectangle reads: the cost of a view follows the window, not the file.
                 decode_png_low, decode_tiff_region, tiff_region_decode_available, decode_tiff_preview, tiff_preview_reduction,
-    remote_tiff_header, remote_tiff_ifd, remote_tiff_index_values,
+    remote_tiff_header, remote_tiff_ifd, remote_tiff_index_values, remote_tiff_page_directory, remote_tiff_page_head, remote_tiff_metadata_file,
                 decode_sgi_fast, decode_pfm_display_fast, decode_ppm_display_fast, decode_npy_display_fast, decode_numpy_selected, NiftiDataset, decode_fits_plane,
 				decode_netcdf_fast, decode_dicom_fast, dicom_tags, dicom_tag_value, decode_czi_fast, decode_nd2_fast, decode_lif_fast, decode_sdt_fast,
                 compute_image_stats_f32, compute_image_stats_u8, compute_image_stats_u16, scalar_range_f32,
@@ -77,9 +78,9 @@ async function initWasm(): Promise<any> {
                 local_threshold_mask_fast, local_auto_threshold_mask_fast, compute_stability_curve_fast,
                 // IFD-only reads backing the strip-parallel decode path.
                 tiff_float_strip_plan, tiff_float_strip_plan_page, tiff_strip_metadata, tiff_strip_metadata_page, swap_sample_bytes,
-                exr_zip_f32_plan,
+                decode_exr_channels,
                 // Scanline offsets backing the parallel HDR decode.
-                decode_hdr_fast, decode_tga_rgba, hdr_scanline_plan, expand_hdr_rgbe, hdr_exponent_scales,
+                decode_hdr_fast, decode_tga_rgba, decode_bmp_rgba, hdr_scanline_plan, expand_hdr_rgbe, hdr_exponent_scales,
                 // Composite row offsets backing the parallel PSD/PSB preview.
                 psd_composite_plan,
                 // The whole composite of colour modes ag-psd refuses (Lab, duotone, multichannel).
@@ -257,6 +258,7 @@ export class TiffWasmProcessor {
 				? result.take_data_as_f32()
 				: new Float32Array(result.get_data_as_f32());
 		}
+		requireSampleCount('tiff', data.length, result.width, result.height, result.channels);
 		const exactData = takeTiffExactSamples(result);
 
         const decodeResult: TiffDecodeResult = {

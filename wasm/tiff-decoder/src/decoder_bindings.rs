@@ -287,6 +287,11 @@ pub struct ExrResult {
 
 #[wasm_bindgen]
 impl ExrResult {
+    /// The exact samples of an integer image with values an f32 rounds;
+    /// empty otherwise.
+    pub fn take_exact_u32(&mut self) -> Vec<u32> {
+        self.inner.take_exact_u32()
+    }
     #[wasm_bindgen(getter)]
     pub fn width(&self) -> u32 {
         self.inner.width()
@@ -1029,8 +1034,7 @@ impl ExrZipPlanJs {
     pub fn counts(&self) -> Vec<u32> {
         self.inner.counts.clone()
     }
-    /// Each block's start in the planned file; empty when the blocks were
-    /// joined into `take_compressed` instead.
+    /// Each block's start in the planned file.
     #[wasm_bindgen(getter)]
     pub fn offsets(&self) -> Vec<u32> {
         self.inner.offsets.clone()
@@ -1048,14 +1052,9 @@ impl ExrZipPlanJs {
     pub fn metadata_json(&self) -> String {
         self.inner.metadata_json.clone()
     }
-    /// Move the compressed payload into JavaScript without retaining a second
-    /// copy in the plan object.
-    pub fn take_compressed(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.inner.compressed)
-    }
-    /// The OpenEXR compression id of the blocks: 3 for ZIP16, whose blocks
-    /// `decode_exr_zip_f32_blocks_*` inflate; any other goes to
-    /// `decode_exr_blocks_selected` with `take_header`.
+    /// The OpenEXR compression id of the blocks. ZIP16 (3) scanline blocks,
+    /// which come without a header, go to `decode_exr_zip_f32_blocks_*`, all
+    /// others to `decode_exr_blocks_selected` with `take_header`.
     #[wasm_bindgen(getter)]
     pub fn compression(&self) -> u32 {
         self.inner.compression
@@ -1064,7 +1063,12 @@ impl ExrZipPlanJs {
     pub fn lines_per_block(&self) -> u32 {
         self.inner.lines_per_block
     }
-    /// The file's header bytes, empty for ZIP16.
+    /// Blocks side by side: 1, or the tiles in a row of tiles.
+    #[wasm_bindgen(getter)]
+    pub fn blocks_across(&self) -> u32 {
+        self.inner.blocks_across
+    }
+    /// The shown part's header bytes, empty for ZIP16 scanlines.
     pub fn take_header(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.inner.header)
     }
@@ -1260,44 +1264,89 @@ pub fn decode_png16_fast(data: &[u8]) -> Result<PngResult, JsValue> {
 /// large enough `Uint16Array`.
 #[wasm_bindgen]
 pub fn decode_png16_into(data: &[u8], allocate: &js_sys::Function) -> Result<bool, JsValue> {
-    use wasm_bindgen::JsCast;
     prepare();
-    let target = std::cell::OnceCell::<(js_sys::Uint16Array, usize)>::new();
+    let target = PngTarget::<js_sys::Uint16Array>::default();
     core::decode_png16_bands(
         data,
         1 << 20,
-        |shape| {
-            let line = shape.width as usize * shape.channels as usize;
-            let samples = line * shape.height as usize;
-            let array = allocate
-                .call4(
-                    &JsValue::NULL,
-                    &shape.width.into(),
-                    &shape.height.into(),
-                    &shape.channels.into(),
-                    &shape.color_type.into(),
-                )
-                .ok()
-                .and_then(|value| value.dyn_into::<js_sys::Uint16Array>().ok())
-                .filter(|array| array.length() as usize >= samples)
-                .ok_or_else(|| core::DecodeError::new("PNG sample target unavailable"))?;
-            // `start` runs once, so the cell is always empty here.
-            let _ = target.set((array, line));
-            Ok(())
-        },
+        |shape| target.allocate(shape, allocate, js_sys::Uint16Array::length),
         |first, samples| {
-            let (array, line) = target
-                .get()
-                .ok_or_else(|| core::DecodeError::new("PNG sample target unavailable"))?;
-            let start = u32::try_from(first * line)
-                .map_err(|_| core::DecodeError::new("PNG too large for a Uint16Array"))?;
-            let end = u32::try_from(first * line + samples.len())
-                .map_err(|_| core::DecodeError::new("PNG too large for a Uint16Array"))?;
+            let (array, start, end) = target.range(first, samples.len())?;
             array.subarray(start, end).copy_from(samples);
             Ok(())
         },
     )
     .map_err(js_error)
+}
+
+/// As [`decode_png16_into`], for an 8-bit PNG and a `Uint8Array`.
+///
+/// # Errors
+///
+/// As [`decode_png16_into`].
+#[wasm_bindgen]
+pub fn decode_png8_into(data: &[u8], allocate: &js_sys::Function) -> Result<bool, JsValue> {
+    prepare();
+    let target = PngTarget::<js_sys::Uint8Array>::default();
+    core::decode_png8_bands(
+        data,
+        1 << 20,
+        |shape| target.allocate(shape, allocate, js_sys::Uint8Array::length),
+        |first, samples| {
+            let (array, start, end) = target.range(first, samples.len())?;
+            array.subarray(start, end).copy_from(samples);
+            Ok(())
+        },
+    )
+    .map_err(js_error)
+}
+
+/// The JavaScript array a PNG is decoded into, and its samples per row.
+struct PngTarget<A>(std::cell::OnceCell<(A, usize)>);
+
+impl<A> Default for PngTarget<A> {
+    fn default() -> Self {
+        Self(std::cell::OnceCell::new())
+    }
+}
+
+impl<A: wasm_bindgen::JsCast> PngTarget<A> {
+    fn allocate(
+        &self,
+        shape: core::Png16Shape,
+        allocate: &js_sys::Function,
+        length: impl Fn(&A) -> u32,
+    ) -> Result<(), core::DecodeError> {
+        let line = shape.width as usize * shape.channels as usize;
+        let samples = line * shape.height as usize;
+        let array = allocate
+            .call4(
+                &JsValue::NULL,
+                &shape.width.into(),
+                &shape.height.into(),
+                &shape.channels.into(),
+                &shape.color_type.into(),
+            )
+            .ok()
+            .and_then(|value| value.dyn_into::<A>().ok())
+            .filter(|array| length(array) as usize >= samples)
+            .ok_or_else(|| core::DecodeError::new("PNG sample target unavailable"))?;
+        // The shape arrives once, so the cell is always empty here.
+        let _ = self.0.set((array, line));
+        Ok(())
+    }
+
+    /// The array and the sample range of `count` samples from row `first` on.
+    fn range(&self, first: usize, count: usize) -> Result<(&A, u32, u32), core::DecodeError> {
+        let (array, line) = self
+            .0
+            .get()
+            .ok_or_else(|| core::DecodeError::new("PNG sample target unavailable"))?;
+        let index = |at: usize| {
+            u32::try_from(at).map_err(|_| core::DecodeError::new("PNG too large for a typed array"))
+        };
+        Ok((array, index(first * line)?, index(first * line + count)?))
+    }
 }
 
 #[wasm_bindgen]
@@ -1713,9 +1762,9 @@ pub fn decode_jpegxr_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 /// format in the core build needs the JPEG 2000 decoder.
 #[cfg(feature = "heavy-codecs")]
 #[wasm_bindgen]
-pub fn decode_jpeg2000_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
+pub fn decode_jpeg2000_fast(data: &[u8], view: Option<u32>) -> Result<DecodedArray, JsValue> {
     prepare();
-    core::decode_jpeg2000_fast(data)
+    core::decode_jpeg2000_fast(data, view)
         .map(Into::into)
         .map_err(js_error)
 }
@@ -1724,9 +1773,14 @@ pub fn decode_jpeg2000_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 /// worker; see `core::jpeg2000_code_block_part`. In both builds so the core
 /// glue the workers load exports it; only the codec module implements it.
 #[wasm_bindgen]
-pub fn jpeg2000_code_block_part(data: &[u8], part: u32, parts: u32) -> Result<Vec<f32>, JsValue> {
+pub fn jpeg2000_code_block_part(
+    data: &[u8],
+    part: u32,
+    parts: u32,
+    view: Option<u32>,
+) -> Result<Vec<f32>, JsValue> {
     prepare();
-    core::jpeg2000_code_block_part(data, part, parts).map_err(js_error)
+    core::jpeg2000_code_block_part(data, part, parts, view).map_err(js_error)
 }
 
 /// Finish a JPEG 2000 decode from every worker's share, concatenated in
@@ -1736,10 +1790,11 @@ pub fn decode_jpeg2000_from_parts(
     data: &[u8],
     coefficients: Vec<f32>,
     part_lengths: &[u32],
+    view: Option<u32>,
 ) -> Result<DecodedArray, JsValue> {
     prepare();
     let lengths: Vec<usize> = part_lengths.iter().map(|&length| length as usize).collect();
-    core::decode_jpeg2000_from_parts(data, coefficients, &lengths)
+    core::decode_jpeg2000_from_parts(data, coefficients, &lengths, view)
         .map(Into::into)
         .map_err(js_error)
 }
@@ -1765,6 +1820,21 @@ pub fn decode_fits_plane(data: &[u8], options_json: &str) -> Result<DecodedArray
 pub fn decode_netcdf_fast(data: Vec<u8>, options_json: &str) -> Result<DecodedArray, JsValue> {
     prepare();
     core::decode_netcdf_owned(data, options_json)
+        .map(Into::into)
+        .map_err(js_error)
+}
+
+/// `decode_netcdf_fast` on a partially read file; see `decode_nd2_ranged`.
+#[wasm_bindgen]
+pub fn decode_netcdf_ranged(
+    blob: Vec<u8>,
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<DecodedArray, JsValue> {
+    prepare();
+    core::decode_netcdf_ranged(blob, offsets, lengths, file_size, options_json)
         .map(Into::into)
         .map_err(js_error)
 }
@@ -1855,6 +1925,20 @@ pub fn decode_lif_ranged(
 }
 
 #[wasm_bindgen]
+pub fn decode_fits_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<DecodedArray, JsValue> {
+    prepare();
+    core::decode_fits_ranged(blob, offsets, lengths, file_size, options_json)
+        .map(Into::into)
+        .map_err(js_error)
+}
+
+#[wasm_bindgen]
 pub fn heic_plan(data: &[u8]) -> Result<String, JsValue> {
     prepare();
     core::heic_plan(data).map_err(js_error)
@@ -1892,6 +1976,62 @@ pub fn decode_czi_region(
     prepare();
     core::decode_czi_region(directory, options_json, blob, offsets)
         .map(Into::into)
+        .map_err(js_error)
+}
+
+/// One subblock of a CZI plane; see `scientific_image_decoders::CziTile`.
+#[wasm_bindgen]
+pub struct CziTile(core::CziTile);
+
+#[wasm_bindgen]
+impl CziTile {
+    #[wasm_bindgen(getter)]
+    pub fn x(&self) -> u32 {
+        self.0.x
+    }
+    #[wasm_bindgen(getter)]
+    pub fn y(&self) -> u32 {
+        self.0.y
+    }
+    #[wasm_bindgen(getter)]
+    pub fn width(&self) -> u32 {
+        self.0.width
+    }
+    #[wasm_bindgen(getter)]
+    pub fn height(&self) -> u32 {
+        self.0.height
+    }
+    #[wasm_bindgen(getter)]
+    pub fn channels(&self) -> u32 {
+        self.0.channels
+    }
+    #[wasm_bindgen(getter)]
+    pub fn bytes_per_sample(&self) -> u32 {
+        self.0.bytes_per_sample
+    }
+    #[wasm_bindgen(getter)]
+    pub fn min(&self) -> f64 {
+        self.0.min
+    }
+    #[wasm_bindgen(getter)]
+    pub fn max(&self) -> f64 {
+        self.0.max
+    }
+    #[wasm_bindgen(getter)]
+    pub fn complete(&self) -> bool {
+        self.0.complete
+    }
+    /// The samples, little-endian. A one-shot move.
+    pub fn take_bytes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.0.bytes)
+    }
+}
+
+#[wasm_bindgen]
+pub fn decode_czi_tile(options_json: &str, blob: &[u8]) -> Result<CziTile, JsValue> {
+    prepare();
+    core::decode_czi_tile(options_json, blob)
+        .map(CziTile)
         .map_err(js_error)
 }
 
@@ -2427,6 +2567,51 @@ pub fn remote_tiff_index_values(
     core::remote_tiff_index_values(data, item_bytes, little).map_err(js_error)
 }
 
+/// The page directory of a TIFF read by range, from each directory's `facts`.
+#[wasm_bindgen]
+pub fn remote_tiff_page_directory(facts: &[f64]) -> String {
+    core::remote_tiff_page_directory(facts)
+}
+
+/// The start of a TIFF holding one page, or a window of its blocks. `window`
+/// is column, row, columns and rows, in blocks; the caller appends the blocks.
+#[wasm_bindgen]
+pub fn remote_tiff_page_head(
+    header: &[u8],
+    ifd: &[u8],
+    values: &[u8],
+    window: &[u32],
+    counts: &[f64],
+    keep_orientation: bool,
+) -> Result<Vec<u8>, JsValue> {
+    let &[column, row, columns, rows] = window else {
+        return Err(JsValue::from_str("Invalid TIFF block window"));
+    };
+    let window = core::RemoteTiffWindow {
+        column,
+        row,
+        columns,
+        rows,
+    };
+    core::remote_tiff_page_head(header, ifd, values, window, counts, keep_orientation)
+        .map_err(js_error)
+}
+
+/// A TIFF without pixels describing one page, after the page it reduces when
+/// `parent_ifd` is not empty.
+#[wasm_bindgen]
+pub fn remote_tiff_metadata_file(
+    header: &[u8],
+    parent_ifd: &[u8],
+    parent_values: &[u8],
+    ifd: &[u8],
+    values: &[u8],
+) -> Result<Vec<u8>, JsValue> {
+    let pages = [(parent_ifd, parent_values), (ifd, values)];
+    let first = usize::from(parent_ifd.is_empty());
+    core::remote_tiff_metadata_file(header, &pages[first..]).map_err(js_error)
+}
+
 /// Standalone lossless JPEG. The core build reports `[external-codec:…]`;
 /// the heavy-codec build decodes it.
 #[wasm_bindgen]
@@ -2437,14 +2622,14 @@ pub fn decode_jpeg_lossless_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
         .map_err(js_error)
 }
 
-/// A TGA decoded to top-down RGBA8, with what the file declared.
+/// A TGA or BMP decoded to top-down RGBA8, with what the file declared.
 #[wasm_bindgen]
-pub struct TgaResult {
-    inner: core::TgaImage,
+pub struct RgbaRasterResult {
+    inner: core::RgbaRaster,
 }
 
 #[wasm_bindgen]
-impl TgaResult {
+impl RgbaRasterResult {
     #[wasm_bindgen(getter)]
     pub fn width(&self) -> u32 {
         self.inner.width
@@ -2476,10 +2661,18 @@ impl TgaResult {
 }
 
 #[wasm_bindgen]
-pub fn decode_tga_rgba(data: &[u8]) -> Result<TgaResult, JsValue> {
+pub fn decode_tga_rgba(data: &[u8]) -> Result<RgbaRasterResult, JsValue> {
     prepare();
     core::decode_tga_rgba(data)
-        .map(|inner| TgaResult { inner })
+        .map(|inner| RgbaRasterResult { inner })
+        .map_err(js_error)
+}
+
+#[wasm_bindgen]
+pub fn decode_bmp_rgba(data: &[u8]) -> Result<RgbaRasterResult, JsValue> {
+    prepare();
+    core::decode_bmp_rgba(data)
+        .map(|inner| RgbaRasterResult { inner })
         .map_err(js_error)
 }
 

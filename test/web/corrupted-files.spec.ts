@@ -9,7 +9,7 @@ import { automation, captureViewerMessages } from './viewer-automation';
  * past its first 64 overwritten (three fixed seeds). The viewer has to stay
  * responsive and settle on an image or a visible error, without page errors,
  * and the next file has to open. A corrupt multi-layer EXR once froze the
- * page: the Rust decoder refused it and the parse-exr fallback looped.
+ * page: the Rust decoder refused it and a former JavaScript fallback looped.
  */
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { GOLDEN_PATH } = require('../format-matrix-common.cjs');

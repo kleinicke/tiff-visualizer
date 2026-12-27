@@ -4,6 +4,8 @@ export interface NavigationControl {
   readonly size: number;
   readonly value: number;
   readonly labels?: readonly string[];
+  /** What the decoded position stands for, such as a date or a pressure. */
+  readonly reading?: { readonly value: number; readonly text: string };
   /** False for a position without a plane; absent when every position has one. */
   readonly available?: (value: number) => boolean;
   readonly go: (value: number) => void;

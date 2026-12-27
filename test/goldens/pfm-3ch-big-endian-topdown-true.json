@@ -4,7 +4,9 @@
   "width": 4,
   "height": 3,
   "channels": 3,
-  "metadata": {},
+  "metadata": {
+    "Byte Order": "big endian"
+  },
   "numericDomain": {
     "bitsPerSample": 32,
     "sampleFormat": 3,

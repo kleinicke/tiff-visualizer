@@ -276,12 +276,17 @@ fn plan_composite<S: PsdBytes + ?Sized>(
     let (named, first_name) = alpha_names;
     // ag-psd also takes a first channel named "Transparency" as alpha when the
     // layers sit in the global layer info; that structure is not read here,
-    // so leave such a document to ag-psd.
+    // so leave such a document to ag-psd. A whole decode is of a document
+    // ag-psd refuses: there the name decides, and the composite is matted
+    // with white as with a negative layer count.
     if !global_alpha && extra > 0 && named == extra && first_name.as_deref() == Some("Transparency")
     {
-        return Err(DecodeError::new(
-            "PSD: named transparency channel is left to ag-psd",
-        ));
+        if !deep {
+            return Err(DecodeError::new(
+                "PSD: named transparency channel is left to ag-psd",
+            ));
+        }
+        global_alpha = true;
     }
     let transparency = color_mode != 7 && (global_alpha || extra > named);
     let mut list: Vec<u16> = (0..colour_channels).collect();
@@ -464,17 +469,22 @@ fn decode_deep_composite(data: &[u8], plan: &PsdCompositePlan) -> Result<Vec<u8>
                 value[1] = value[0];
                 value[2] = value[0];
             }
+            let matted = plan.global_alpha && value[3] != 0 && value[3] != 65535;
             if plan.lab {
-                let encoded = lab_to_encoded(
+                let mut lab = [
                     f64::from(value[0]) * 100.0 / 65535.0,
                     (f64::from(value[1]) - 32768.0) / 256.0,
                     (f64::from(value[2]) - 32768.0) / 256.0,
-                );
+                ];
+                if matted {
+                    lab = remove_lab_matte(lab, f64::from(value[3]) / 65535.0);
+                }
+                let encoded = lab_to_encoded(lab[0], lab[1], lab[2]);
                 for (sample, e) in value.iter_mut().zip(encoded) {
                     *sample = to_u16(e * 65535.0);
                 }
             }
-            if plan.global_alpha && value[3] != 0 && value[3] != 65535 {
+            if matted && !plan.lab {
                 let ra = 65535.0 / f64::from(value[3]);
                 let inv_a = 65535.0 * (1.0 - ra);
                 for sample in &mut value[..3] {
@@ -495,17 +505,31 @@ fn to_u16(value: f64) -> u16 {
     value.clamp(0.0, 65535.0).round() as u16
 }
 
-/// One 8-bit Photoshop Lab pixel (L 0-255 for 0-100, a and b offset by 128)
-/// as sRGB bytes.
+/// A Lab colour blended with white (L 100, a and b 0) by `alpha`, as it was
+/// before: blending happened in Lab, so it is undone there.
+fn remove_lab_matte([l, a, b]: [f64; 3], alpha: f64) -> [f64; 3] {
+    [
+        ((l - 100.0) / alpha + 100.0).clamp(0.0, 100.0),
+        (a / alpha).clamp(-128.0, 128.0),
+        (b / alpha).clamp(-128.0, 128.0),
+    ]
+}
+
+/// One 8-bit Photoshop Lab pixel (L 0-255 for 0-100, a and b offset by 128),
+/// blended with white by `alpha` below 1, as sRGB bytes.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // in 0..=255
-fn lab_to_srgb(l: u8, a: u8, b: u8) -> [u8; 3] {
-    lab_to_encoded(
+fn lab_to_srgb(l: u8, a: u8, b: u8, alpha: f64) -> [u8; 3] {
+    let mut lab = [
         f64::from(l) * 100.0 / 255.0,
         f64::from(a) - 128.0,
         f64::from(b) - 128.0,
-    )
-    // In 0..=1 after the clamp in `lab_to_encoded`.
-    .map(|encoded| (encoded * 255.0).round() as u8)
+    ];
+    if alpha < 1.0 {
+        lab = remove_lab_matte(lab, alpha);
+    }
+    lab_to_encoded(lab[0], lab[1], lab[2])
+        // In 0..=1 after the clamp in `lab_to_encoded`.
+        .map(|encoded| (encoded * 255.0).round() as u8)
 }
 
 /// CIE L*a*b* (L 0-100) as encoded sRGB in 0-1: D50 Lab to XYZ, then the
@@ -651,11 +675,16 @@ pub(crate) fn decode_psd_composite_rows(
         }
         if lab {
             for pixel in row.as_chunks_mut::<4>().0 {
-                let [r, g, b] = lab_to_srgb(pixel[0], pixel[1], pixel[2]);
+                let matted = global_alpha && pixel[3] != 0 && pixel[3] != 255;
+                let alpha = if matted {
+                    f64::from(pixel[3]) / 255.0
+                } else {
+                    1.0
+                };
+                let [r, g, b] = lab_to_srgb(pixel[0], pixel[1], pixel[2], alpha);
                 pixel[..3].copy_from_slice(&[r, g, b]);
             }
-        }
-        if global_alpha {
+        } else if global_alpha {
             remove_white_matte(row);
         }
     }
@@ -771,7 +800,7 @@ mod tests {
             ([20, 140, 120], [35, 17, 34]),
         ];
         for ([l, a, b], expected) in cases {
-            let got = lab_to_srgb(l, a, b);
+            let got = lab_to_srgb(l, a, b, 1.0);
             for (g, e) in got.iter().zip(expected) {
                 assert!(
                     g.abs_diff(e) <= 2,
@@ -779,8 +808,8 @@ mod tests {
                 );
             }
         }
-        assert_eq!(lab_to_srgb(255, 128, 128), [255, 255, 255]);
-        assert_eq!(lab_to_srgb(0, 128, 128), [0, 0, 0]);
+        assert_eq!(lab_to_srgb(255, 128, 128, 1.0), [255, 255, 255]);
+        assert_eq!(lab_to_srgb(0, 128, 128, 1.0), [0, 0, 0]);
     }
 
     /// A Lab, a duotone and a multichannel document, which ag-psd refuses,
@@ -878,6 +907,49 @@ mod tests {
         }
     }
 
+    /// A first extra channel named "Transparency" is alpha in a document only
+    /// this decoder opens; its half covered pixel gets its own colour back.
+    #[test]
+    fn named_transparency_of_a_lab_document_is_alpha() {
+        for (depth, half) in [(8u16, 128u16), (16, 32896)] {
+            let mut file = b"8BPS\x00\x01\0\0\0\0\0\0\x00\x04".to_vec();
+            file.extend(1u32.to_be_bytes());
+            file.extend(2u32.to_be_bytes());
+            file.extend(depth.to_be_bytes());
+            file.extend(9u16.to_be_bytes());
+            file.extend(0u32.to_be_bytes());
+            let names = b"8BIM\x03\xee\0\0\0\0\0\x0d\x0cTransparency\0";
+            file.extend(u32::try_from(names.len()).unwrap().to_be_bytes());
+            file.extend(names);
+            file.extend([0; 6]);
+            // Black at full and at half coverage, matted with white.
+            let full = if depth == 8 { 255 } else { 65535 };
+            let neutral = if depth == 8 { 128 } else { 32768 };
+            for plane in [[0, full - half], [neutral; 2], [neutral; 2], [full, half]] {
+                for value in plane {
+                    if depth == 8 {
+                        file.push(u8::try_from(value).unwrap());
+                    } else {
+                        file.extend(value.to_be_bytes());
+                    }
+                }
+            }
+            assert!(psd_composite_plan(&file[..]).is_err());
+            let decoded = decode_psd_composite(&file).unwrap();
+            let expected: Vec<u8> = [0, 0, 0, full, 0, 0, 0, half]
+                .iter()
+                .flat_map(|&v: &u16| {
+                    if depth == 8 {
+                        vec![u8::try_from(v).unwrap()]
+                    } else {
+                        v.to_le_bytes().to_vec()
+                    }
+                })
+                .collect();
+            assert_eq!(decoded.data, expected);
+        }
+    }
+
     /// A 16-bit document of `mode` with `planes` big-endian sample planes
     /// of two rows of three pixels, raw or as `PackBits` literal rows.
     fn deep_document(mode: u16, planes: &[[u16; 6]], packed: bool) -> Vec<u8> {
@@ -963,7 +1035,7 @@ mod tests {
         assert_eq!(values[..4], [65535, 65535, 65535, 65535]);
         assert_eq!(values[4..8], [0, 0, 0, 65535]);
         for (pixel, twin) in values.as_chunks::<4>().0.iter().zip(twins) {
-            let eight = lab_to_srgb(twin[0], twin[1], twin[2]);
+            let eight = lab_to_srgb(twin[0], twin[1], twin[2], 1.0);
             for (deep, byte) in pixel.iter().zip(eight) {
                 assert!((f64::from(*deep) / 257.0 - f64::from(byte)).abs() <= 1.0);
             }

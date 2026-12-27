@@ -64,7 +64,19 @@
       {
         "name": "time",
         "size": 2,
-        "value": 0
+        "value": 0,
+        "valueLabel": "0"
+      }
+    ],
+    "attributes": [
+      {
+        "group": "Variable attributes",
+        "entries": [
+          [
+            "scale_factor",
+            0.5
+          ]
+        ]
       }
     ],
     "selectedIndices": {

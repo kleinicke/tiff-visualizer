@@ -1,6 +1,6 @@
 import { dicomFrameSeries, omeSeries, positionOfPage, withPlaneSources, type DatasetManifest, type ViewerDatasetPlane } from '../shared/dataset';
 
-export { findDatasetPlane } from '../shared/dataset';
+export { findDatasetPlane, positionOfFrame } from '../shared/dataset';
 
 export interface BrowserDatasetFile {
   name: string;
@@ -9,8 +9,8 @@ export interface BrowserDatasetFile {
 
 export type BrowserDatasetManifest = DatasetManifest<ViewerDatasetPlane>;
 
-export function createDicomFrameDataset(file: BrowserDatasetFile, frameCount: unknown, frameLabels?: unknown): BrowserDatasetManifest | null {
-  const series = dicomFrameSeries(file.name, frameCount, frameLabels);
+export function createDicomFrameDataset(file: BrowserDatasetFile, frameCount: unknown, frameLabels?: unknown, frameLayout?: unknown): BrowserDatasetManifest | null {
+  const series = dicomFrameSeries(file.name, frameCount, frameLabels, frameLayout);
   return series && withPlaneSources({ id: `dicom-frames-${file.name}`, kind: 'dicom', label: file.name, series }, () => file.url);
 }
 

@@ -15,6 +15,9 @@ import { AppStateManager } from './appStateManager';
 import { ImagePreview } from './imagePreview';
 import type { IImagePreview, IImagePreviewManager, IViewerCommandTarget, IViewerRegistry } from './types';
 import { getOutputChannel } from '../extension';
+import { readLocalPrefix } from './source-push';
+import { contentFormatMismatch } from '../util/contentFormat';
+import { IMAGE_HEADER_PROBE_BYTES } from '../util/imageFormatSniffer';
 
 // Stored position state for cross-webview paste position feature
 export interface CopiedPositionState {
@@ -39,6 +42,8 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 	private readonly _previews = new Set<IImagePreview>();
 	/** Content-derived hints for resources whose URL/path is misleading. */
 	private readonly _resourceFormatHints = new Map<string, string>();
+	/** Those of `_resourceFormatHints` that came from the file's own bytes. */
+	private readonly _contentFormatHints = new Set<string>();
 	private _activePreview: IImagePreview | undefined;
 	/** The viewer commands act on: the active image preview, or another viewer (Xenium) registered through `registerViewer`. */
 	private _activeViewer: IViewerCommandTarget | undefined;
@@ -102,7 +107,32 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 	}
 
 	public setResourceFormatHint(uri: vscode.Uri, formatHint: string): void {
+		this._contentFormatHints.delete(uri.toString());
 		this._resourceFormatHints.set(uri.toString(), formatHint);
+	}
+
+	/**
+	 * Look at the first bytes of a local file and, when they are another format
+	 * than its name says, set its format hint. A hint a command gave stays.
+	 */
+	public async identifyResource(uri: vscode.Uri): Promise<void> {
+		const key = uri.toString();
+		if (this._resourceFormatHints.has(key) && !this._contentFormatHints.has(key)) { return; }
+		let mismatch: ReturnType<typeof contentFormatMismatch> = null;
+		try {
+			const prefix = await readLocalPrefix(uri, IMAGE_HEADER_PROBE_BYTES);
+			mismatch = prefix ? contentFormatMismatch(uri.path, prefix) : null;
+		} catch { /* the ordinary open reports an unreadable file */ }
+		if (this._resourceFormatHints.has(key) && !this._contentFormatHints.has(key)) { return; }
+		if (mismatch) {
+			if (this._resourceFormatHints.get(key) !== mismatch.hint) {
+				getOutputChannel().appendLine(`[Format] ${Utils.basename(uri)} contains ${mismatch.label} data; opening it as such`);
+			}
+			this._contentFormatHints.add(key);
+			this._resourceFormatHints.set(key, mismatch.hint);
+		} else if (this._contentFormatHints.delete(key)) {
+			this._resourceFormatHints.delete(key);
+		}
 	}
 
 	public getResourceFormatHint(uri: vscode.Uri): string | undefined {

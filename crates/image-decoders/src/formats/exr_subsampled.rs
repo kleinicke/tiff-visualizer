@@ -1,12 +1,9 @@
-//! EXR parts with subsampled channels, which the `exr` crate's image reader
-//! refuses: luminance/chroma images (`Y` with `RY` and `BY` at half
+//! EXR parts with subsampled channels: luminance/chroma images (`Y` with `RY` and `BY` at half
 //! resolution in both directions, as OpenEXR's `RgbaOutputFile` writes them
 //! with `WRITE_YC`/`WRITE_YCA`) and any other channel stored at a coarser
 //! sampling.
 //!
-//! The blocks are read and decompressed here, block by block, with the
-//! crate's own decompressors (which already lay subsampled lines out
-//! correctly). A luminance/chroma image is then converted to RGB exactly as
+//! `exr_table` reads the blocks. A luminance/chroma image is then converted to RGB exactly as
 //! OpenEXR's `RgbaInputFile` does (`ImfRgbaYca.cpp`): the same 27-tap chroma
 //! reconstruction filters, the same half-precision rounding after each step,
 //! the same edge handling and the same correction of over-saturated pixels,
@@ -15,11 +12,8 @@
 //! covers.
 
 use crate::DecodeError;
-use exr::block::chunk::{Chunk, CompressedBlock, CompressedScanLineBlock};
-use exr::block::UncompressedBlock;
 use exr::meta::attribute::SampleType;
 use exr::prelude::{f16, FlatSamples};
-use std::io::Cursor;
 
 /// One decoded channel at its own sampling: `width / x_sampling` by
 /// `height / y_sampling` samples.
@@ -38,43 +32,12 @@ pub(crate) fn has_subsampled_channels(header: &exr::meta::header::Header) -> boo
         .any(|channel| channel.sampling.0 != 1 || channel.sampling.1 != 1)
 }
 
-fn sample_bytes(kind: SampleType) -> usize {
-    match kind {
-        SampleType::F16 => 2,
-        SampleType::F32 | SampleType::U32 => 4,
-    }
-}
-
-/// Decode the channels of scanline part `part` that `wanted` marks, each at
-/// its own sampling, in the part's channel order (`None` for the others).
-pub(crate) fn read_sampled_channels(
-    data: &[u8],
-    part: usize,
-    wanted: &[bool],
-) -> Result<Vec<Option<SampledChannel>>, DecodeError> {
-    // The crate's block reader validates the headers and refuses subsampled
-    // channels, so the chunks are located through the offset table here.
-    let meta = exr::meta::MetaData::read_from_buffered(Cursor::new(data), false)
-        .map_err(|e| DecodeError::new(format!("Failed to read EXR header: {e}")))?;
-    let header = meta
-        .headers
-        .get(part)
-        .ok_or_else(|| DecodeError::new("EXR part index out of range"))?;
-    let width = header.layer_size.0;
-    let height = header.layer_size.1;
-    if width == 0 || height == 0 {
-        return Err(DecodeError::new("EXR has empty dimensions"));
-    }
+/// OpenEXR requires a subsampled channel's samples to line up with the data
+/// window: its origin and size are multiples of the sampling.
+pub(crate) fn check_sampling(header: &exr::meta::header::Header) -> Result<(), DecodeError> {
+    let (width, height) = (header.layer_size.0, header.layer_size.1);
     let origin = header.own_attributes.layer_position;
-    let channels = &header.channels.list;
-    if wanted.len() != channels.len() {
-        return Err(DecodeError::new(
-            "EXR channel selection does not match its part",
-        ));
-    }
-    // OpenEXR requires a subsampled channel's samples to line up with the
-    // data window: its origin and size are multiples of the sampling.
-    for channel in channels {
+    for channel in &header.channels.list {
         let (xs, ys) = (channel.sampling.0, channel.sampling.1);
         if xs == 0
             || ys == 0
@@ -89,128 +52,13 @@ pub(crate) fn read_sampled_channels(
             )));
         }
     }
-    let mut planes: Vec<Option<SampledChannel>> = channels
-        .iter()
-        .zip(wanted)
-        .map(|(channel, &wanted)| {
-            wanted.then(|| {
-                let count = (width / channel.sampling.0) * (height / channel.sampling.1);
-                SampledChannel {
-                    samples: match channel.sample_type {
-                        SampleType::F16 => FlatSamples::F16(vec![f16::ZERO; count]),
-                        SampleType::F32 => FlatSamples::F32(vec![0.0; count]),
-                        SampleType::U32 => FlatSamples::U32(vec![0; count]),
-                    },
-                    x_sampling: channel.sampling.0,
-                    y_sampling: channel.sampling.1,
-                }
-            })
-        })
-        .collect();
-
-    let offsets = part_chunk_offsets(data, &meta.headers, part)?;
-    // The crate's decompressors lay subsampled lines out correctly but expect
-    // `bytes_per_pixel` times the block's pixels; a copy of the metadata
-    // carries each block's true average instead.
-    let mut block_meta = meta.clone();
-    let mut rows_seen = 0usize;
-    for offset in offsets {
-        let mut cursor = Cursor::new(data);
-        cursor.set_position(offset);
-        let chunk = Chunk::read(&mut cursor, &meta)
-            .map_err(|e| DecodeError::new(format!("Failed to read EXR chunk: {e}")))?;
-        if chunk.layer_index != part {
-            return Err(DecodeError::new(
-                "EXR offset table points at another part's chunk",
-            ));
-        }
-        let CompressedBlock::ScanLine(CompressedScanLineBlock {
-            compressed_pixels_le,
-            ..
-        }) = &chunk.compressed_block
-        else {
-            return Err(DecodeError::new(
-                "EXR subsampled channels are only valid in scanline images",
-            ));
-        };
-        let bounds = header
-            .get_block_data_indices(&chunk.compressed_block)
-            .and_then(|indices| header.get_absolute_block_pixel_coordinates(indices))
-            .map_err(|e| DecodeError::new(format!("Invalid EXR block: {e}")))?;
-        let first_row = usize::try_from(bounds.position.y())
-            .map_err(|_| DecodeError::new("Invalid EXR block position"))?;
-        let rows = bounds.size.height();
-        if first_row + rows > height {
-            return Err(DecodeError::new("EXR block lies outside its data window"));
-        }
-        // The decompressed size of this block, subsampled lines counted.
-        let mut raw_size = 0usize;
-        for row in first_row..first_row + rows {
-            for channel in channels {
-                if row.is_multiple_of(channel.sampling.1) {
-                    raw_size += width / channel.sampling.0 * sample_bytes(channel.sample_type);
-                }
-            }
-        }
-        // A block that would not compress is stored raw, at exactly that
-        // size; the crate expects the full-resolution size instead.
-        let (bytes, little_endian) = if compressed_pixels_le.len() == raw_size {
-            (compressed_pixels_le.clone(), true)
-        } else if matches!(
-            header.compression,
-            exr::prelude::Compression::B44 | exr::prelude::Compression::B44A
-        ) {
-            // The crate's B44 reader sizes subsampled channels wrongly.
-            (
-                decompress_b44(compressed_pixels_le, channels, first_row, rows, width)?,
-                true,
-            )
-        } else {
-            let pixels = width * rows;
-            if pixels == 0 || !raw_size.is_multiple_of(pixels) {
-                return Err(DecodeError::new(
-                    "EXR subsampled block layout is not supported",
-                ));
-            }
-            block_meta.headers[part].channels.bytes_per_pixel = raw_size / pixels;
-            let block = UncompressedBlock::decompress_chunk(chunk, &block_meta, false)
-                .map_err(|e| DecodeError::new(format!("Failed to decode EXR block: {e}")))?;
-            (block.data, cfg!(target_endian = "little"))
-        };
-        if bytes.len() != raw_size {
-            return Err(DecodeError::new(
-                "EXR block decompressed to the wrong size for its subsampled channels",
-            ));
-        }
-        let mut offset = 0usize;
-        for row in first_row..first_row + rows {
-            for (channel, plane) in channels.iter().zip(planes.iter_mut()) {
-                if !row.is_multiple_of(channel.sampling.1) {
-                    continue;
-                }
-                let count = width / channel.sampling.0;
-                let size = count * sample_bytes(channel.sample_type);
-                let line = &bytes[offset..offset + size];
-                offset += size;
-                let Some(plane) = plane else {
-                    continue;
-                };
-                let start = row / channel.sampling.1 * count;
-                store_line(&mut plane.samples, start, line, little_endian);
-            }
-        }
-        rows_seen += rows;
-    }
-    if rows_seen != height {
-        return Err(DecodeError::new("EXR is missing scanline blocks"));
-    }
-    Ok(planes)
+    Ok(())
 }
 
 /// `B44Compressor::uncompress` for one scanline block: every HALF channel
 /// as 4x4 blocks of 14 (or, for a flat block, 3) bytes, every other channel
 /// raw, one channel after another; returned as little-endian scanlines.
-fn decompress_b44(
+pub(crate) fn decompress_b44(
     compressed: &[u8],
     channels: &[exr::meta::attribute::ChannelDescription],
     first_row: usize,
@@ -345,109 +193,6 @@ fn unpack14(b: &[u8], s: &mut [u16; 16]) {
 fn unpack3(b: &[u8], s: &mut [u16; 16]) {
     let value = b44_sign((u16::from(b[0]) << 8) | u16::from(b[1]));
     s.fill(value);
-}
-
-/// Where the end of the header list is: the magic number and version, then
-/// each header's attributes (`name\0type\0size value`) up to an empty name,
-/// and after the headers of a multi-part file one more empty header.
-fn headers_end(data: &[u8]) -> Option<usize> {
-    let version = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?);
-    let multi_part = version & 0x1000 != 0;
-    let mut position = 8usize;
-    let terminated = |position: usize| -> Option<usize> {
-        let length = data.get(position..)?.iter().position(|&byte| byte == 0)?;
-        Some(position + length + 1)
-    };
-    loop {
-        // One header.
-        loop {
-            if *data.get(position)? == 0 {
-                position += 1;
-                break;
-            }
-            position = terminated(position)?;
-            position = terminated(position)?;
-            let size = i32::from_le_bytes(data.get(position..position + 4)?.try_into().ok()?);
-            position = position.checked_add(4 + usize::try_from(size).ok()?)?;
-        }
-        if !multi_part {
-            return Some(position);
-        }
-        if *data.get(position)? == 0 {
-            return Some(position + 1);
-        }
-    }
-}
-
-/// The file offsets of part `part`'s chunks, from its offset table.
-fn part_chunk_offsets(
-    data: &[u8],
-    headers: &[exr::meta::header::Header],
-    part: usize,
-) -> Result<Vec<u64>, DecodeError> {
-    let invalid = || DecodeError::new("EXR offset table is truncated");
-    let mut table = headers_end(data).ok_or_else(invalid)?;
-    for header in &headers[..part] {
-        table = header
-            .chunk_count
-            .checked_mul(8)
-            .and_then(|bytes| table.checked_add(bytes))
-            .ok_or_else(invalid)?;
-    }
-    let count = headers[part].chunk_count;
-    let bytes = count
-        .checked_mul(8)
-        .and_then(|bytes| data.get(table..table.checked_add(bytes)?))
-        .ok_or_else(invalid)?;
-    let offsets: Vec<u64> = bytes
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|entry| u64::from_le_bytes(*entry))
-        .collect();
-    if offsets
-        .iter()
-        .any(|&offset| offset == 0 || offset >= data.len() as u64)
-    {
-        // OpenEXR leaves a chunk it never wrote at 0: the file is incomplete.
-        return Err(DecodeError::new("EXR is missing scanline blocks"));
-    }
-    Ok(offsets)
-}
-
-fn store_line(samples: &mut FlatSamples, start: usize, line: &[u8], little_endian: bool) {
-    match samples {
-        FlatSamples::F16(out) => {
-            for (value, bytes) in out[start..].iter_mut().zip(line.as_chunks::<2>().0.iter()) {
-                let bytes = [bytes[0], bytes[1]];
-                *value = f16::from_bits(if little_endian {
-                    u16::from_le_bytes(bytes)
-                } else {
-                    u16::from_ne_bytes(bytes)
-                });
-            }
-        }
-        FlatSamples::F32(out) => {
-            for (value, bytes) in out[start..].iter_mut().zip(line.as_chunks::<4>().0.iter()) {
-                let bytes = [bytes[0], bytes[1], bytes[2], bytes[3]];
-                *value = if little_endian {
-                    f32::from_le_bytes(bytes)
-                } else {
-                    f32::from_ne_bytes(bytes)
-                };
-            }
-        }
-        FlatSamples::U32(out) => {
-            for (value, bytes) in out[start..].iter_mut().zip(line.as_chunks::<4>().0.iter()) {
-                let bytes = [bytes[0], bytes[1], bytes[2], bytes[3]];
-                *value = if little_endian {
-                    u32::from_le_bytes(bytes)
-                } else {
-                    u32::from_ne_bytes(bytes)
-                };
-            }
-        }
-    }
 }
 
 /// A channel at full resolution: each sample repeated over the
@@ -918,8 +663,8 @@ mod tests {
             listed(&["B", "G", "R", "preview.BY", "preview.RY", "preview.Y"]),
             ["RGB", "preview.RGB", "preview.Y"]
         );
-        // Luminance without chroma stays a grey image.
-        assert_eq!(listed(&["A", "Y"]), ["Y", "A"]);
+        // Luminance without chroma stays a grey image, with its alpha.
+        assert_eq!(listed(&["A", "Y"]), ["YA"]);
     }
 
     /// `b44_log` against OpenEXR's generated table:

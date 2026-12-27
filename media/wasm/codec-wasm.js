@@ -1,5 +1,101 @@
 /* @ts-self-types="./tiff_wasm.d.ts" */
 
+/**
+ * One subblock of a CZI plane; see `scientific_image_decoders::CziTile`.
+ */
+export class CziTile {
+    static __wrap(ptr) {
+        const obj = Object.create(CziTile.prototype);
+        obj.__wbg_ptr = ptr;
+        CziTileFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        CziTileFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_czitile_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    get bytes_per_sample() {
+        const ret = wasm.czitile_bytes_per_sample(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get channels() {
+        const ret = wasm.czitile_channels(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    get complete() {
+        const ret = wasm.czitile_complete(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get height() {
+        const ret = wasm.czitile_height(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get max() {
+        const ret = wasm.czitile_max(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get min() {
+        const ret = wasm.czitile_min(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * The samples, little-endian. A one-shot move.
+     * @returns {Uint8Array}
+     */
+    take_bytes() {
+        const ret = wasm.czitile_take_bytes(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @returns {number}
+     */
+    get width() {
+        const ret = wasm.czitile_width(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get x() {
+        const ret = wasm.czitile_x(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get y() {
+        const ret = wasm.czitile_y(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) CziTile.prototype[Symbol.dispose] = CziTile.prototype.free;
+
 export class DecodedArray {
     static __wrap(ptr) {
         const obj = Object.create(DecodedArray.prototype);
@@ -791,6 +887,17 @@ export class ExrResult {
         return v1;
     }
     /**
+     * The exact samples of an integer image with values an f32 rounds;
+     * empty otherwise.
+     * @returns {Uint32Array}
+     */
+    take_exact_u32() {
+        const ret = wasm.exrresult_take_exact_u32(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
      * @returns {number}
      */
     get timing_pack_ms() {
@@ -859,6 +966,14 @@ export class ExrZipPlanJs {
         }
     }
     /**
+     * Blocks side by side: 1, or the tiles in a row of tiles.
+     * @returns {number}
+     */
+    get blocks_across() {
+        const ret = wasm.exrzipplanjs_blocks_across(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * Each channel's pixel type: 0 u32, 1 half, 2 float.
      * @returns {Uint32Array}
      */
@@ -894,9 +1009,9 @@ export class ExrZipPlanJs {
         return v1;
     }
     /**
-     * The OpenEXR compression id of the blocks: 3 for ZIP16, whose blocks
-     * `decode_exr_zip_f32_blocks_*` inflate; any other goes to
-     * `decode_exr_blocks_selected` with `take_header`.
+     * The OpenEXR compression id of the blocks. ZIP16 (3) scanline blocks,
+     * which come without a header, go to `decode_exr_zip_f32_blocks_*`, all
+     * others to `decode_exr_blocks_selected` with `take_header`.
      * @returns {number}
      */
     get compression() {
@@ -959,8 +1074,7 @@ export class ExrZipPlanJs {
         }
     }
     /**
-     * Each block's start in the planned file; empty when the blocks were
-     * joined into `take_compressed` instead.
+     * Each block's start in the planned file.
      * @returns {Uint32Array}
      */
     get offsets() {
@@ -980,18 +1094,7 @@ export class ExrZipPlanJs {
         return v1;
     }
     /**
-     * Move the compressed payload into JavaScript without retaining a second
-     * copy in the plan object.
-     * @returns {Uint8Array}
-     */
-    take_compressed() {
-        const ret = wasm.exrzipplanjs_take_compressed(this.__wbg_ptr);
-        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-        return v1;
-    }
-    /**
-     * The file's header bytes, empty for ZIP16.
+     * The shown part's header bytes, empty for ZIP16 scanlines.
      * @returns {Uint8Array}
      */
     take_header() {
@@ -2791,6 +2894,81 @@ export class RgbaLayerCompositor {
 if (Symbol.dispose) RgbaLayerCompositor.prototype[Symbol.dispose] = RgbaLayerCompositor.prototype.free;
 
 /**
+ * A TGA or BMP decoded to top-down RGBA8, with what the file declared.
+ */
+export class RgbaRasterResult {
+    static __wrap(ptr) {
+        const obj = Object.create(RgbaRasterResult.prototype);
+        obj.__wbg_ptr = ptr;
+        RgbaRasterResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        RgbaRasterResultFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_rgbarasterresult_free(ptr, 0);
+    }
+    /**
+     * @returns {boolean}
+     */
+    get has_alpha() {
+        const ret = wasm.rgbarasterresult_has_alpha(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get height() {
+        const ret = wasm.rgbarasterresult_height(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    get is_grey() {
+        const ret = wasm.rgbarasterresult_is_grey(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get pixel_depth() {
+        const ret = wasm.rgbarasterresult_pixel_depth(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    get run_length() {
+        const ret = wasm.rgbarasterresult_run_length(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * One-shot move of the RGBA8 raster.
+     * @returns {Uint8Array}
+     */
+    take_rgba() {
+        const ret = wasm.rgbarasterresult_take_rgba(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @returns {number}
+     */
+    get width() {
+        const ret = wasm.rgbarasterresult_width(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) RgbaRasterResult.prototype[Symbol.dispose] = RgbaRasterResult.prototype.free;
+
+/**
  * Object count / area-fraction as a function of threshold, for the stability
  * curve UI. Small result (default 64 points), so getters clone.
  */
@@ -2863,81 +3041,6 @@ export class StabilityCurveResult {
     }
 }
 if (Symbol.dispose) StabilityCurveResult.prototype[Symbol.dispose] = StabilityCurveResult.prototype.free;
-
-/**
- * A TGA decoded to top-down RGBA8, with what the file declared.
- */
-export class TgaResult {
-    static __wrap(ptr) {
-        const obj = Object.create(TgaResult.prototype);
-        obj.__wbg_ptr = ptr;
-        TgaResultFinalization.register(obj, obj.__wbg_ptr, obj);
-        return obj;
-    }
-    __destroy_into_raw() {
-        const ptr = this.__wbg_ptr;
-        this.__wbg_ptr = 0;
-        TgaResultFinalization.unregister(this);
-        return ptr;
-    }
-    free() {
-        const ptr = this.__destroy_into_raw();
-        wasm.__wbg_tgaresult_free(ptr, 0);
-    }
-    /**
-     * @returns {boolean}
-     */
-    get has_alpha() {
-        const ret = wasm.tgaresult_has_alpha(this.__wbg_ptr);
-        return ret !== 0;
-    }
-    /**
-     * @returns {number}
-     */
-    get height() {
-        const ret = wasm.tgaresult_height(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * @returns {boolean}
-     */
-    get is_grey() {
-        const ret = wasm.tgaresult_is_grey(this.__wbg_ptr);
-        return ret !== 0;
-    }
-    /**
-     * @returns {number}
-     */
-    get pixel_depth() {
-        const ret = wasm.tgaresult_pixel_depth(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * @returns {boolean}
-     */
-    get run_length() {
-        const ret = wasm.tgaresult_run_length(this.__wbg_ptr);
-        return ret !== 0;
-    }
-    /**
-     * One-shot move of the RGBA8 raster.
-     * @returns {Uint8Array}
-     */
-    take_rgba() {
-        const ret = wasm.tgaresult_take_rgba(this.__wbg_ptr);
-        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-        return v1;
-    }
-    /**
-     * @returns {number}
-     */
-    get width() {
-        const ret = wasm.tgaresult_width(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-}
-if (Symbol.dispose) TgaResult.prototype[Symbol.dispose] = TgaResult.prototype.free;
 
 export class TiffFloatStripPlanJs {
     static __wrap(ptr) {
@@ -4071,6 +4174,20 @@ export function czi_region_plan(directory, options_json) {
 
 /**
  * @param {Uint8Array | number[]} data
+ * @returns {RgbaRasterResult}
+ */
+export function decode_bmp_rgba(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_bmp_rgba(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return RgbaRasterResult.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array | number[]} data
  * @param {string} options_json
  * @returns {DecodedArray}
  */
@@ -4123,6 +4240,30 @@ export function decode_czi_region(directory, options_json, blob, offsets) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return DecodedArray.__wrap(ret[0]);
+}
+
+/**
+ * @param {string} options_json
+ * @param {Uint8Array | number[]} blob
+ * @returns {CziTile}
+ */
+export function decode_czi_tile(options_json, blob) {
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.decode_czi_tile(ptr0, len0, ptr1, len1);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return CziTile.__wrap(ret[0]);
 }
 
 /**
@@ -4397,6 +4538,40 @@ export function decode_fits_plane(data, options_json) {
 }
 
 /**
+ * @param {Uint8Array | number[]} blob
+ * @param {Float64Array | number[]} offsets
+ * @param {Uint32Array | number[]} lengths
+ * @param {number} file_size
+ * @param {string} options_json
+ * @returns {DecodedArray}
+ */
+export function decode_fits_ranged(blob, offsets, lengths, file_size, options_json) {
+    const val5 = +file_size;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.decode_fits_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return DecodedArray.__wrap(ret[0]);
+}
+
+/**
  * @param {Uint8Array | number[]} data
  * @returns {HdrResult}
  */
@@ -4463,12 +4638,14 @@ export function decode_hdr_rows(blob, width, rows) {
  * Present only in the codec module, for the same reason as JPEG XR above: no
  * format in the core build needs the JPEG 2000 decoder.
  * @param {Uint8Array | number[]} data
+ * @param {number | null} [view]
  * @returns {DecodedArray}
  */
-export function decode_jpeg2000_fast(data) {
+export function decode_jpeg2000_fast(data, view) {
+    const val2 = +(isLikeNone(view) ? Number.MAX_SAFE_INTEGER : (view) >>> 0);
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.decode_jpeg2000_fast(ptr0, len0);
+    const ret = wasm.decode_jpeg2000_fast(ptr0, len0, val2);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4481,9 +4658,11 @@ export function decode_jpeg2000_fast(data) {
  * @param {Uint8Array | number[]} data
  * @param {Float32Array | number[]} coefficients
  * @param {Uint32Array | number[]} part_lengths
+ * @param {number | null} [view]
  * @returns {DecodedArray}
  */
-export function decode_jpeg2000_from_parts(data, coefficients, part_lengths) {
+export function decode_jpeg2000_from_parts(data, coefficients, part_lengths, view) {
+    const val4 = +(isLikeNone(view) ? Number.MAX_SAFE_INTEGER : (view) >>> 0);
     let ptr0, len0, ptr1, len1, ptr2, len2;
     try {
         ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
@@ -4498,7 +4677,7 @@ export function decode_jpeg2000_from_parts(data, coefficients, part_lengths) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_jpeg2000_from_parts(ptr0, len0, ptr1, len1, ptr2, len2);
+    const ret = wasm.decode_jpeg2000_from_parts(ptr0, len0, ptr1, len1, ptr2, len2, val4);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4689,6 +4868,41 @@ export function decode_netcdf_fast(data, options_json) {
         throw e;
     }
     const ret = wasm.decode_netcdf_fast(ptr0, len0, ptr1, len1);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return DecodedArray.__wrap(ret[0]);
+}
+
+/**
+ * `decode_netcdf_fast` on a partially read file; see `decode_nd2_ranged`.
+ * @param {Uint8Array | number[]} blob
+ * @param {Float64Array | number[]} offsets
+ * @param {Uint32Array | number[]} lengths
+ * @param {number} file_size
+ * @param {string} options_json
+ * @returns {DecodedArray}
+ */
+export function decode_netcdf_ranged(blob, offsets, lengths, file_size, options_json) {
+    const val5 = +file_size;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.decode_netcdf_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4889,6 +5103,26 @@ export function decode_png16_into(data, allocate) {
 }
 
 /**
+ * As [`decode_png16_into`], for an 8-bit PNG and a `Uint8Array`.
+ *
+ * # Errors
+ *
+ * As [`decode_png16_into`].
+ * @param {Uint8Array | number[]} data
+ * @param {Function} allocate
+ * @returns {boolean}
+ */
+export function decode_png8_into(data, allocate) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_png8_into(ptr0, len0, allocate);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ret[0] !== 0;
+}
+
+/**
  * # Errors
  * Returns an error for invalid images or a PNG with a depth above four.
  * @param {Uint8Array | number[]} data
@@ -5072,7 +5306,7 @@ export function decode_sgi_fast(data) {
 
 /**
  * @param {Uint8Array | number[]} data
- * @returns {TgaResult}
+ * @returns {RgbaRasterResult}
  */
 export function decode_tga_rgba(data) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
@@ -5081,7 +5315,7 @@ export function decode_tga_rgba(data) {
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
-    return TgaResult.__wrap(ret[0]);
+    return RgbaRasterResult.__wrap(ret[0]);
 }
 
 /**
@@ -5825,20 +6059,22 @@ export function heic_plan(data) {
  * @param {Uint8Array | number[]} data
  * @param {number} part
  * @param {number} parts
+ * @param {number | null} [view]
  * @returns {Float32Array}
  */
-export function jpeg2000_code_block_part(data, part, parts) {
+export function jpeg2000_code_block_part(data, part, parts, view) {
     const val2 = +part;
     const val3 = +parts;
+    const val4 = +(isLikeNone(view) ? Number.MAX_SAFE_INTEGER : (view) >>> 0);
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.jpeg2000_code_block_part(ptr0, len0, val2, val3);
+    const ret = wasm.jpeg2000_code_block_part(ptr0, len0, val2, val3, val4);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
-    var v4 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    var v5 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-    return v4;
+    return v5;
 }
 
 /**
@@ -6040,6 +6276,108 @@ export function remote_tiff_index_values(data, item_bytes, little) {
     var v4 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
     return v4;
+}
+
+/**
+ * A TIFF without pixels describing one page, after the page it reduces when
+ * `parent_ifd` is not empty.
+ * @param {Uint8Array | number[]} header
+ * @param {Uint8Array | number[]} parent_ifd
+ * @param {Uint8Array | number[]} parent_values
+ * @param {Uint8Array | number[]} ifd
+ * @param {Uint8Array | number[]} values
+ * @returns {Uint8Array}
+ */
+export function remote_tiff_metadata_file(header, parent_ifd, parent_values, ifd, values) {
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
+    try {
+        ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(parent_ifd, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray8ToWasm0(parent_values, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArray8ToWasm0(ifd, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+        ptr4 = passArray8ToWasm0(values, wasm.__wbindgen_malloc);
+        len4 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.remote_tiff_metadata_file(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v6 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v6;
+}
+
+/**
+ * The page directory of a TIFF read by range, from each directory's `facts`.
+ * @param {Float64Array | number[]} facts
+ * @returns {string}
+ */
+export function remote_tiff_page_directory(facts) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passArrayF64ToWasm0(facts, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.remote_tiff_page_directory(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The start of a TIFF holding one page, or a window of its blocks. `window`
+ * is column, row, columns and rows, in blocks; the caller appends the blocks.
+ * @param {Uint8Array | number[]} header
+ * @param {Uint8Array | number[]} ifd
+ * @param {Uint8Array | number[]} values
+ * @param {Uint32Array | number[]} window
+ * @param {Float64Array | number[]} counts
+ * @param {boolean} keep_orientation
+ * @returns {Uint8Array}
+ */
+export function remote_tiff_page_head(header, ifd, values, window, counts, keep_orientation) {
+    const val6 = +keep_orientation;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
+    try {
+        ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(ifd, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray8ToWasm0(values, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArray32ToWasm0(window, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+        ptr4 = passArrayF64ToWasm0(counts, wasm.__wbindgen_malloc);
+        len4 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 8, 8); }
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.remote_tiff_page_head(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, val6);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v7 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v7;
 }
 
 /**
@@ -6296,6 +6634,16 @@ function __wbg_get_imports() {
             const ret = result;
             return ret;
         },
+        __wbg_instanceof_Uint8Array_d7aeb0dcb3108fea: function(arg0) {
+            let result;
+            try {
+                result = arg0 instanceof Uint8Array;
+            } catch (_) {
+                result = false;
+            }
+            const ret = result;
+            return ret;
+        },
         __wbg_length_186163212ffe79c3: function(arg0) {
             const ret = arg0.length;
             return ret;
@@ -6380,6 +6728,9 @@ function __wbg_get_imports() {
     };
 }
 
+const CziTileFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_czitile_free(ptr, 1));
 const DecodedArrayFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_decodedarray_free(ptr, 1));
@@ -6443,12 +6794,12 @@ const RawRangeResultFinalization = (typeof FinalizationRegistry === 'undefined')
 const RgbaLayerCompositorFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_rgbalayercompositor_free(ptr, 1));
+const RgbaRasterResultFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_rgbarasterresult_free(ptr, 1));
 const StabilityCurveResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_stabilitycurveresult_free(ptr, 1));
-const TgaResultFinalization = (typeof FinalizationRegistry === 'undefined')
-    ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_tgaresult_free(ptr, 1));
 const TiffFloatStripPlanJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_tifffloatstripplanjs_free(ptr, 1));

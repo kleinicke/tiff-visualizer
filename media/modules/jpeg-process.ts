@@ -10,8 +10,9 @@
  */
 
 export type JpegProcess =
-	| { kind: 'native' }
+	| { kind: 'native'; components?: number }
 	| { kind: 'lossless'; precision: number; components: number }
+	| { kind: 'jpeg-ls'; precision: number; components: number }
 	| { kind: 'extended'; precision: number; components: number }
 	| { kind: 'unsupported'; description: string };
 
@@ -31,6 +32,10 @@ export function jpegProcess(bytes: Uint8Array): JpegProcess {
 		if (marker === 0xff || marker === 0x00) { at += 1; continue; }
 		if ((marker >= 0xd0 && marker <= 0xd9) || marker === 0x01) { at += 2; continue; }
 		const length = (bytes[at + 2] << 8) | bytes[at + 3];
+		// SOF55, JPEG-LS.
+		if (marker === 0xf7 && at + 9 < bytes.length) {
+			return { kind: 'jpeg-ls', precision: bytes[at + 4], components: bytes[at + 9] };
+		}
 		// SOF0-SOF15, except DHT (C4), JPG (C8) and DAC (CC).
 		if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
 			if (at + 9 >= bytes.length) { return { kind: 'native' }; }
@@ -46,7 +51,7 @@ export function jpegProcess(bytes: Uint8Array): JpegProcess {
 				return { kind: 'extended', precision, components };
 			}
 			if (precision !== 8) { return { kind: 'unsupported', description: `${precision}-bit samples` }; }
-			return { kind: 'native' };
+			return { kind: 'native', components };
 		}
 		if (marker === 0xda) { return { kind: 'native' }; }
 		at += 2 + Math.max(2, length);

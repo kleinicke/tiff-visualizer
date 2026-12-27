@@ -11,7 +11,7 @@
  *
  *   - `media/decode-worker.ts`, the normal off-thread path;
  *   - the format processors' main-thread path, taken when the decode worker is
- *     unavailable or its response is not ok (see
+ *     unavailable or lacks a module (see
  *     `DecodeWorkerClient.decodeWithFallback`).
  *
  * The two callers differ ONLY in how the wasm module gets initialized, so the
@@ -33,6 +33,9 @@
  */
 
 export type DecodeTiming = { name: string, durationMs: number };
+
+import type { CziTile } from './czi-tiles.js';
+import { requireSampleCount } from './sample-count.js';
 
 /** Where the decode ran, used only for the human-readable `decodedWith` tag. */
 export type DecodeContext = 'worker' | 'main';
@@ -58,31 +61,40 @@ export function decodePngSamples(
 	} finally { result.free(); }
 }
 
+type PngDecodeInto<T> = (bytes: Uint8Array, allocate: (width: number, height: number, channels: number, colorType: number) => T) => boolean;
+
 /**
- * `decodePngSamples` for a 16-bit PNG, with the samples written by Rust into
- * a Uint16Array allocated here a band of rows at a time: the image is never
- * held in the WebAssembly heap, which cannot shrink, nor copied out of it.
- * Returns null, having decoded nothing, for a PNG Rust streams only whole
- * (tRNS, interlaced, indexed): pass that to `decodePngSamples`.
+ * `decodePngSamples` with the samples written by Rust into an array allocated
+ * here a band of rows at a time: the image is never held in the WebAssembly
+ * heap, which cannot shrink, nor copied out of it. Returns null, having
+ * decoded nothing, for a PNG Rust streams only whole (tRNS, interlaced,
+ * indexed): pass that to `decodePngSamples`.
  */
-export function decodePng16Into(
-	buffer: ArrayBuffer,
-	decodeInto: (bytes: Uint8Array, allocate: (width: number, height: number, channels: number, colorType: number) => Uint16Array) => boolean,
-	context: DecodeContext,
+function decodePngInto<T extends Uint8Array | Uint16Array>(
+	buffer: ArrayBuffer, decodeInto: PngDecodeInto<T>, Samples: new (length: number) => T, depth: 8 | 16, context: DecodeContext,
 ) {
 	const started = performance.now();
-	let shape: { width: number, height: number, ctype: number, decodedData: Uint16Array } | undefined;
+	let shape: { width: number, height: number, ctype: number, decodedData: T } | undefined;
 	const streamed = decodeInto(new Uint8Array(buffer), (width, height, channels, ctype) => {
-		shape = { width, height, ctype, decodedData: new Uint16Array(width * height * channels) };
+		shape = { width, height, ctype, decodedData: new Samples(width * height * channels) };
 		return shape.decodedData;
 	});
 	if (!streamed || !shape) return null;
 	return {
-		width: shape.width, height: shape.height, depth: 16, ctype: shape.ctype,
+		width: shape.width, height: shape.height, depth, ctype: shape.ctype,
 		decodedData: shape.decodedData,
 		decodedWith: tag('png', context),
-		decodeTimings: [{ name: 'decode-png16-rust', durationMs: performance.now() - started }],
+		decodeTimings: [{ name: `decode-png${depth}-rust`, durationMs: performance.now() - started }],
 	};
+}
+
+export function decodePng16Into(buffer: ArrayBuffer, decodeInto: PngDecodeInto<Uint16Array>, context: DecodeContext) {
+	return decodePngInto(buffer, decodeInto, Uint16Array, 16, context);
+}
+
+/** As {@link decodePng16Into}, for 8-bit samples. */
+export function decodePng8Into(buffer: ArrayBuffer, decodeInto: PngDecodeInto<Uint8Array>, context: DecodeContext) {
+	return decodePngInto(buffer, decodeInto, Uint8Array, 8, context);
 }
 
 function timing(format: string, startedAt: number): DecodeTiming[] {
@@ -191,6 +203,7 @@ function assembleDecoded<
 ) {
 	if (NARROWED_FORMATS.has(format)) { result.narrow_integers?.(); }
 	const data = takeDecodedData(result, reusableBuffer) as T;
+	requireSampleCount(format, data.length, result.width, result.height, result.channels);
 	const metadata = JSON.parse(result.metadata_json);
 	// Full-precision samples for readouts, present only when the float32
 	// carrier rounds some value (float64, 64-bit and large 32-bit integers).
@@ -211,8 +224,9 @@ function assembleDecoded<
 		},
 		// Array/scientific decoders compute this eagerly. PFM/NetPBM's display
 		// entry points skip it because their initial gamma mode does not consume
-		// stats; those processors calculate it lazily if the mode changes.
-		stats: statsReady ? { min: result.data_min as number, max: result.data_max as number } : undefined,
+		// stats; those processors calculate it lazily if the mode changes. A
+		// range that leaves out a cut file's missing rows only the decoder knows.
+		stats: statsReady || metadata.incomplete ? { min: result.data_min as number, max: result.data_max as number } : undefined,
 		nonFiniteCount: result.non_finite_count as number,
 		validCount: result.valid_count as number,
 		formatLabel: result.format_label as string,
@@ -304,6 +318,17 @@ export function decodeJxlWithWasm(
 	return assembleDecoded<Float32Array>(result, 'jxl', context, startedAt);
 }
 
+/** Lossless JPEG, JPEG-LS and 12-bit JPEG, as 8- or 16-bit samples. */
+export function decodeCodedJpegWithWasm(
+	decodeJpegLosslessFast: (bytes: Uint8Array) => any,
+	buffer: ArrayBuffer,
+	context: DecodeContext,
+) {
+	const startedAt = performance.now();
+	const result = decodeJpegLosslessFast(new Uint8Array(buffer));
+	return assembleDecoded<Uint8Array | Uint16Array>(result, 'jpeg-lossless', context, startedAt, false);
+}
+
 export function decodeJpegxrWithWasm(
 	decodeJpegxrFast: (bytes: Uint8Array) => any,
 	buffer: ArrayBuffer,
@@ -314,13 +339,23 @@ export function decodeJpegxrWithWasm(
 	return assembleDecoded<ScientificSamples>(result, 'jxr', context, startedAt);
 }
 
+/**
+ * The components to show of a JPEG 2000 with more than four of them: the
+ * position of the decoder's `Component` selector, or its own choice.
+ */
+export function jpeg2000View(options: Record<string, any> | undefined): number | undefined {
+	const position = options?.indices?.Component;
+	return Number.isInteger(position) ? position : undefined;
+}
+
 export function decodeJpeg2000WithWasm(
-	decodeJpeg2000Fast: (bytes: Uint8Array) => any,
+	decodeJpeg2000Fast: (bytes: Uint8Array, view?: number) => any,
 	buffer: ArrayBuffer,
 	context: DecodeContext,
+	options?: Record<string, any>,
 ) {
 	const startedAt = performance.now();
-	const result = decodeJpeg2000Fast(new Uint8Array(buffer));
+	const result = decodeJpeg2000Fast(new Uint8Array(buffer), jpeg2000View(options));
 	return assembleDecoded<ScientificSamples>(result, 'jp2', context, startedAt);
 }
 
@@ -329,14 +364,15 @@ export function decodeJpeg2000WithWasm(
  * (`decodeJpeg2000BlocksParallel`); the samples equal `decodeJpeg2000WithWasm`'s.
  */
 export function decodeJpeg2000FromPartsWithWasm(
-	decodeFromParts: (bytes: Uint8Array, coefficients: Float32Array, lengths: Uint32Array) => any,
+	decodeFromParts: (bytes: Uint8Array, coefficients: Float32Array, lengths: Uint32Array, view?: number) => any,
 	buffer: ArrayBuffer,
 	coefficients: Float32Array,
 	lengths: Uint32Array,
 	context: DecodeContext,
 	startedAt: number,
+	view?: number,
 ) {
-	const result = decodeFromParts(new Uint8Array(buffer), coefficients, lengths);
+	const result = decodeFromParts(new Uint8Array(buffer), coefficients, lengths, view);
 	return assembleDecoded<ScientificSamples>(result, 'jp2', context, startedAt);
 }
 
@@ -440,6 +476,25 @@ export function decodeCziRegionWithWasm(
 	return assembleDecoded<Float32Array>(result, 'czi', context, startedAt);
 }
 
+/** One subblock of a CZI scene (czi-tiles.ts), by itself. */
+export function decodeCziTileWithWasm(
+	decodeCziTile: (optionsJson: string, blob: Uint8Array) => any,
+	optionsJson: string,
+	blob: ArrayBuffer,
+): CziTile {
+	const tile = decodeCziTile(optionsJson, new Uint8Array(blob));
+	try {
+		const bytes: Uint8Array = tile.take_bytes();
+		const samples = tile.bytes_per_sample === 1 ? bytes
+			: tile.bytes_per_sample === 2 ? new Uint16Array(bytes.buffer) : new Float32Array(bytes.buffer);
+		requireSampleCount('czi', samples.length, tile.width, tile.height, tile.channels);
+		return {
+			x: tile.x, y: tile.y, width: tile.width, height: tile.height, channels: tile.channels,
+			samples, min: tile.min, max: tile.max, complete: tile.complete,
+		};
+	} finally { tile.free(); }
+}
+
 /**
  * Nikon ND2. `decode_nd2_fast` reads the chunk map, resolves `options.indices`
  * (T/P/Z/C) against the experiment loop structure and returns that one frame.
@@ -529,8 +584,7 @@ function interleaveExrInBands(result: any): Float32Array {
 
 /**
  * Decode an EXR with `decode_exr_channels` of the core module (in the decode
- * worker) or of the codec module (HTJ2K files, on the main thread), returning
- * a parse-exr-compatible shape for the EXR processor.
+ * worker) or of the codec module (HTJ2K files).
  */
 export function decodeExrWithWasm(
 	decodeExrChannels: (bytes: Uint8Array, group: number, label: string, planar: boolean) => any,
@@ -552,23 +606,28 @@ export function decodeExrWithWasm(
 
 	phaseStart = now;
 	const data = result.planar ? interleaveExrInBands(result) : result.take_data_as_f32();
+	requireSampleCount('exr', data.length, result.width, result.height, result.channels);
 	now = performance.now();
 	timings.push({ name: 'decode-exr-to-f32', durationMs: now - phaseStart });
 
 	const channelNames = String(result.channel_names_csv || '').split(',').filter(Boolean);
 	const displayedChannels = String(result.displayed_channels_csv || '').split(',').filter(Boolean);
+	const metadata = parseExrChannelMetadata(result.metadata_json);
+	const exactData: Uint32Array = result.take_exact_u32();
 	const decoded = {
 		width: result.width,
 		height: result.height,
 		data,
 		format: result.format,
+		// Integer ids too large for the f32 samples; see ExrImageData.
+		...(exactData.length ? { exactData } : {}),
 		type: result.data_type,
 		channelNames,
 		displayedChannels,
 		shape: [result.width, result.height],
-		flipY: false,
 		allTagsJson: result.all_tags_json,
-		metadata: parseExrChannelMetadata(result.metadata_json),
+		metadata,
+		incomplete: metadata?.incomplete,
 		// Range computed by the Rust pack pass; the processor uses it instead of
 		// re-scanning every sample in JavaScript.
 		stats: { min: result.data_min, max: result.data_max },
@@ -604,7 +663,10 @@ export function decodeHdrWithWasm(
 			timingHeader = NaN,
 			timingDecode = NaN,
 			timingConvert = NaN,
+			present = 0,
+			total = 0,
 		] = metadata;
+		requireSampleCount('hdr', data.length, width, height, result.channels);
 		if (Number.isFinite(timingHeader)) {
 			timings.push({ name: 'decode-hdr-header', durationMs: timingHeader });
 		}
@@ -621,6 +683,7 @@ export function decodeHdrWithWasm(
 			gamma,
 			data,
 			allTagsJson: result.all_tags_json,
+			...(present < total ? { incomplete: { present, total, unit: 'rows' as const } } : {}),
 			decodedWith: `rust-hdr-wasm (${context})`,
 			decodeTimings: timings,
 		};
@@ -628,17 +691,18 @@ export function decodeHdrWithWasm(
 }
 
 /**
- * TGA to RGBA8 in Rust: every image type, depth, colour map and origin. The
- * fast raw worker expands only the common uncompressed layouts itself
- * (`tga-fast.ts`) and delegates the rest here.
+ * TGA or BMP to RGBA8 in Rust: every depth, colour map and row order. Direct
+ * readers expand the most common layouts themselves (`tga-fast.ts` on the fast
+ * raw worker, `bmp-fast.ts`) and delegate the rest here.
  */
-export function decodeTgaWithWasm(
-	decodeTgaRgba: (bytes: Uint8Array) => any, buffer: ArrayBuffer, context: DecodeContext,
+export function decodeRgbaRasterWithWasm(
+	decode: (bytes: Uint8Array) => any, format: 'tga' | 'bmp', buffer: ArrayBuffer, context: DecodeContext,
 ) {
 	const started = performance.now();
-	const result = decodeTgaRgba(new Uint8Array(buffer));
+	const result = decode(new Uint8Array(buffer));
 	try {
 		const rgba: Uint8Array = result.take_rgba();
+		requireSampleCount('tga', rgba.length, result.width, result.height, 4);
 		return {
 			width: result.width as number,
 			height: result.height as number,
@@ -647,8 +711,8 @@ export function decodeTgaWithWasm(
 			originalIsGrey: result.is_grey as boolean,
 			hasEncoding: result.run_length as boolean,
 			hasAlpha: result.has_alpha as boolean,
-			decodedWith: `rust-tga-wasm (${context})`,
-			decodeTimings: [{ name: 'decode-tga-rust', durationMs: performance.now() - started }],
+			decodedWith: `rust-${format}-wasm (${context})`,
+			decodeTimings: [{ name: `decode-${format}-rust`, durationMs: performance.now() - started }],
 		};
 	} finally { result.free(); }
 }
