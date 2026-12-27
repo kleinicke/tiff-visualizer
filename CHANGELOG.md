@@ -80,7 +80,7 @@
 - Open FITS images too large to show whole, such as survey mosaics, on an overview that loads the stored values as you zoom.
 - Show the readable part of FITS files that are cut short or have damaged compressed tiles, with a warning, instead of failing.
 - Start the debayer panel with the colour filter pattern a FITS file from an astronomy camera names.
-- Decode tile-compressed FITS files (`.fits.fz`) faster.
+- Decode tile-compressed FITS files (`.fits.fz`) faster, and those of 6 MB and more on several processor cores.
 - List the FITS header, and the attributes of NetCDF variables and files, in the Metadata panel.
 - Show the date, pressure level, frequency or other coordinate of each step beside the plane controls of NetCDF and FITS files.
 - Read only the plane on screen from classic NetCDF files of 32 MB and more and NetCDF-4 files of 128 MB and more, so files larger than 2 GB open.

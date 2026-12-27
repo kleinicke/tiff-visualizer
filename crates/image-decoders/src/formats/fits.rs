@@ -845,6 +845,8 @@ fn inflate_file(data: &[u8]) -> Result<Vec<u8>, DecodeError> {
 /// `factor`-th sample only, in coordinates of the picture so reduced, and
 /// reports the picture's full size as `imageSize`. `"scene": true` does the
 /// same for one sample if the picture is too large to decode whole.
+/// `"band": [k, n]` asks for the k-th of n parts of a tile-compressed picture,
+/// each made of whole tile rows, and reports its first row as `imageRow`.
 pub(crate) fn decode_fits_with(
     data: &[u8],
     options_json: &str,
@@ -881,7 +883,10 @@ pub(crate) fn decode_fits_sparse(
         })
         .collect();
     let picture = Picture {
-        window: requested_window(&options, &hdu.geometry)?,
+        window: match options.get("band") {
+            Some(band) => Some(tile_band(band, hdu)?),
+            None => requested_window(&options, &hdu.geometry)?,
+        },
         hdus: &hdus,
         primary: &primary,
         selected_hdu: selected,
@@ -939,6 +944,40 @@ fn requested_window(
     };
     let outside = || DecodeError::new("FITS region outside the image");
     window().map(Some).ok_or_else(outside)
+}
+
+/// Part `k` of `n` of a tile-compressed picture, for decoding the parts at the
+/// same time. No tile belongs to two parts.
+fn tile_band(band: &JsonValue, hdu: &PictureHdu) -> Result<Window, DecodeError> {
+    let (width, height) = hdu.geometry.size();
+    let row_axis = hdu.geometry.row;
+    // Whole rows are the default tile.
+    let whole = if row_axis == 0 { height } else { 1 };
+    let tile = header_usize(&hdu.header, &format!("ZTILE{}", row_axis + 1)).unwrap_or(whole);
+    let tile = tile.clamp(1, height.max(1));
+    let tiles = height.div_ceil(tile);
+    let numbers: &[JsonValue] = match band {
+        JsonValue::Arr(numbers) => numbers,
+        _ => &[],
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let parts: Vec<usize> = numbers
+        .iter()
+        .filter_map(|n| n.as_num().map(|n| n as usize))
+        .collect();
+    match parts[..] {
+        [part, count] if hdu.tiled && part < count && count <= tiles => {
+            let row = tiles * part / count * tile;
+            Ok(Window {
+                column: 0,
+                row,
+                width,
+                height: (tiles * (part + 1) / count * tile).min(height) - row,
+                factor: 1,
+            })
+        }
+        _ => Err(DecodeError::new("FITS image does not split into bands")),
+    }
 }
 
 /// The stored samples of a `window` into the plane at `plane_start`, packed
@@ -1509,10 +1548,14 @@ fn decode_samples(
         "cfaPattern",
         displayed_bayer_pattern(header, geometry.size().1).map(|s| JsonValue::Str(s.to_string())),
     );
-    if window.is_some() {
+    if let Some(window) = window {
         let size = [geometry.axes[geometry.column], geometry.axes[geometry.row]];
         let size = size.map(JsonValue::Num).to_vec();
         fields.push(("imageSize".to_string(), JsonValue::Arr(size)));
+        // Rows run upwards in the file.
+        let last = window.row + (window.height - 1) * window.factor;
+        let first = geometry.size().1.saturating_sub(last + 1);
+        fields.push(("imageRow".to_string(), JsonValue::Num(first as f64)));
     }
     push_opt(&mut fields, "decodeWarning", damage.map(JsonValue::Str));
     // The plane-navigation contract the other dataset formats share.
@@ -2486,6 +2529,40 @@ mod tests {
             );
             assert!(decode_fits_with(&bytes, &outside).is_err());
         }
+    }
+
+    #[test]
+    fn bands_make_up_the_whole_picture() {
+        for name in [
+            "synthetic-gradient-rice.fits.fz",
+            "synthetic-hcompress-smooth.fits.fz",
+            "synthetic-float-dither.fits.fz",
+            "synthetic-cube-rice.fits.fz",
+        ] {
+            let bytes = scientific_sample(name);
+            let whole = decode_fits_impl(&bytes).unwrap();
+            let count = 2;
+            let mut samples = Vec::new();
+            // The first band holds the bottom rows.
+            for part in (0..count).rev() {
+                let band =
+                    decode_fits_with(&bytes, &format!(r#"{{"band":[{part},{count}]}}"#)).unwrap();
+                let row = samples.len() / whole.width as usize;
+                let at = format!(
+                    r#""imageSize":[{},{}],"imageRow":{row}"#,
+                    whole.width, whole.height
+                );
+                assert!(band.metadata_json.contains(&at), "{name} {at}");
+                assert_eq!(band.width, whole.width);
+                samples.extend(band.data);
+            }
+            assert!(same_samples(&samples, &whole.data), "{name}");
+            for refused in ["[0,9999]", "[2,2]", "[0,0]", "[]", "true"] {
+                assert!(decode_fits_with(&bytes, &format!(r#"{{"band":{refused}}}"#)).is_err());
+            }
+        }
+        let plain = scientific_sample("synthetic-gradient.fits");
+        assert!(decode_fits_with(&plain, r#"{"band":[0,2]}"#).is_err());
     }
 
     #[test]

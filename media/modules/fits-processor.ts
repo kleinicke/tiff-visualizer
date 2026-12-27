@@ -5,6 +5,7 @@
  * (`region` in `crates/image-decoders/src/formats/fits.rs`).
  */
 import { ArraySceneProcessor, type SceneRect } from './array-scene-processor.js';
+import { decodeFitsBands } from './fits-bands.js';
 import { npySceneFactors } from './npy-scene.js';
 import { sampleText } from './number-text.js';
 import type { ScientificDecodedImage } from './types.js';
@@ -59,6 +60,11 @@ export class FitsProcessor extends ArraySceneProcessor {
 
 	protected readSceneRegion(factor: number, rect: SceneRect, signal?: AbortSignal): Promise<ScientificDecodedImage> {
 		return this.decodeAgain({ ...this._options, region: { ...rect, factor } }, signal);
+	}
+
+	/** Pictures shown as a scene are read region by region instead. */
+	protected async decodeInParts(buffer: ArrayBuffer, options: Record<string, any>, signal?: AbortSignal): Promise<ScientificDecodedImage | null> {
+		return options.region ? null : decodeFitsBands(buffer, options, signal);
 	}
 
 	protected formatSamples(samples: number[]): string {

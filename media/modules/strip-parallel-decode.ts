@@ -1244,6 +1244,20 @@ export async function decodeCziTilesParallel(request: {
 	return output ? { data: output, channels, workers: Math.min(activePool.size, tiles.length) } : null;
 }
 
+/**
+ * The pool for the bands of one tile-compressed FITS picture (fits-bands.ts),
+ * or null when it is unavailable. `done` ends the picture: a large one leaves
+ * expanded heaps, which are released before the upload as for TIFF.
+ */
+export async function fitsBandPool() {
+	if (!await pool.ensure() || pool.size < 2) { return null; }
+	return {
+		size: pool.size,
+		run: (job: Record<string, unknown>, transfer: Transferable[], index: number) => pool.run({ kind: 'fits-band', ...job }, transfer, index),
+		done: (bytes: number) => { if (bytes >= 32 * 1024 * 1024) { pool.retire(); } },
+	};
+}
+
 /** Whether the JPEG 2000 decoder named a reason, rather than its worker failing. */
 export const isJpeg2000Refusal = (error: unknown): boolean =>
 	/^(?:JPEG 2000|Not a JPEG 2000)/.test(error instanceof Error ? error.message : String(error));

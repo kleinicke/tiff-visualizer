@@ -177,6 +177,11 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			: this._decodeWhole(this._loadedSrc, decodeOptions, signal);
 	}
 
+	/** Decode on several workers, leaving `buffer` as it is, or null to use one. */
+	protected async decodeInParts(_buffer: ArrayBuffer, _decodeOptions: Record<string, any>, _signal?: AbortSignal): Promise<ScientificDecodedImage | null> {
+		return null;
+	}
+
 	private async _decodeWhole(src: string, decodeOptions: Record<string, any>, signal?: AbortSignal): Promise<ScientificDecodedImage> {
 		// When the worker still holds this file, send no bytes at all: refetching
 		// a large stack per plane costs far more than the decode does. On a miss
@@ -189,6 +194,11 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			? new ArrayBuffer(0)
 			: await DecodeWorkerClient.fetchArrayBuffer(src, signal, this.config.workerFormat);
 		if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+		const split = reuseWorkerSource ? null : await this.decodeInParts(buffer, decodeOptions, signal);
+		if (split) {
+			this._workerCachedSource = '';
+			return split;
+		}
 		const options = cacheKey ? { ...decodeOptions, sourceCacheKey: cacheKey } : decodeOptions;
 		let decoded: ScientificDecodedImage;
 		try {

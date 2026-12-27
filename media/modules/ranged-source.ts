@@ -89,6 +89,15 @@ export class RangedFile {
 		this.size = size;
 	}
 
+	/** A file already in memory, for handing workers only the parts they ask for. */
+	static ofBuffer(buffer: ArrayBuffer): RangedFile {
+		const source = {
+			size: buffer.byteLength,
+			read: async (start: number, length: number) => new Uint8Array(buffer, start, length),
+		};
+		return new RangedFile('', buffer.byteLength, source as unknown as RangeSource);
+	}
+
 	/** Open `src` for ranged reads, or null when its host answers none. */
 	static async open(src: string, signal?: AbortSignal): Promise<RangedFile | null> {
 		try {
