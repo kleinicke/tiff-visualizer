@@ -6678,6 +6678,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return selectors.map(selector => ({
 			key: `${namespace}:${selector.name}`,
 			label: selector.label ?? selector.name,
+			letter: selector.label && selector.name.length === 1 ? selector.name : undefined,
 			reading: selector.reading,
 			size: Math.max(1, selector.size),
 			value: selector.value,
@@ -6728,7 +6729,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// A row of its own, so that one scene still opens with the usual control.
 			controls.unshift({
 				key: 'all-scenes',
-				label: 'S',
+				label: scenes.label ?? scenes.name,
+				letter: scenes.label ? scenes.name : undefined,
 				size: scenes.size + 1,
 				value: 0,
 				labels: ['All scenes', ...Array.from({ length: scenes.size }, (_, index) => scenes.labels?.[index] ?? `Scene ${index + 1}`)],
@@ -6980,6 +6982,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		/** Stable identity, used for row reuse and focus restoration. */
 		readonly key: string;
 		readonly label: string;
+		/** The axis letter of the file, where `label` is a word for it. */
+		readonly letter?: string;
 		readonly size: number;
 		readonly value: number;
 		/** Present => render a dropdown; absent => render a slider. */
@@ -7414,8 +7418,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					exactOnly: true,
 					// Stored pyramids report resident samples. Generated previews also
 					// request an original block on hover so decimation never replaces
-					// the exact scalar readout; later positions reuse that block.
-					upgradeApproximate: source.hasGeneratedPreview,
+					// the exact scalar readout; later positions reuse that block. So
+					// does a colour CZI that is a scene only to save memory.
+					upgradeApproximate: source.hasGeneratedPreview || !!source.readsExactOnHover,
 					immediateResolver: (x: number, y: number) =>
 						source.readCachedScenePixel(x, y),
 				},

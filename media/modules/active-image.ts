@@ -40,9 +40,10 @@ export interface ActiveImage {
    * How the renderer paints `raster` where that differs from its layout: one
    * selected band of several is one channel, `inverted` paints the lowest value
    * lightest (WhiteIsZero, MONOCHROME1), and `isFloat` is the domain the display
-   * range is applied in.
+   * range is applied in. `gammaMax` is the white of gamma mode where a camera
+   * fills only part of the sample type.
    */
-  display?: { channels: number; inverted?: boolean; isFloat?: boolean };
+  display?: { channels: number; inverted?: boolean; isFloat?: boolean; gammaMax?: number };
 }
 
 export function imageRaster(
@@ -121,7 +122,7 @@ export function imageHistogram(image: ActiveImage | null | undefined): Histogram
   if (!raster) return {};
   return { rawData: image.planar ? undefined : raster.data, planarData: image.planar,
     channels: raster.channels, isFloat: raster.sourceNumericType?.startsWith('float') ?? raster.isFloat,
-    nodataValue: image.nodataValue, typeMax: raster.typeMax,
+    nodataValue: image.nodataValue, typeMax: raster.typeMax, gammaMax: image.display?.gammaMax,
     typeMin: image.typeMin, stats: image.stats };
 }
 

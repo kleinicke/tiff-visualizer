@@ -634,8 +634,8 @@ exactly carry no second copy.
   scroll into view, each with its own contrast. Click one to show it.
 
 - **CZI** — Zeiss microscopy (ZISRAW). Each plane is stored as its own
-  subblock, so the overlay gives one slider per non-spatial axis (Z, C, T, ...)
-  and mosaic tiles are assembled into the full frame. Arrow keys step through Z
+  subblock, so the overlay gives one slider per non-spatial axis (Z, C, T,
+  Scene, Phase, ...; the tooltip names the letter ZEN uses) and mosaic tiles are assembled into the full frame. Arrow keys step through Z
   and `[` / `]` through channels, as for a dataset. Channel sliders are
   labelled with the dye name from the embedded metadata, scenes with their
   names, and pixel scaling is reported in micrometres. A plane that was never
@@ -651,9 +651,13 @@ exactly carry no second copy.
   LZ4 chunks plus the optional 16-bit hi-lo preprocessing.
   Only the file's directory and the subblocks a view needs are read, so a
   plane of a large stack opens without reading the whole file. Mosaics above
-  50 megapixels open at the stored pyramid level that fits the window and
+  50 megapixels of grey or 16.7 of colour (200 MB decoded) open at the stored pyramid level that fits the window and
   load finer levels for the visible region while zooming, like large TIFF
-  pyramids; a mosaic without stored levels is reduced from its tiles.
+  pyramids; a mosaic without stored levels is reduced from its tiles. Up to 50
+  megapixels, pointing at a pixel reads its exact value from the file.
+
+  A 9 to 15-bit camera whose file states its bit depth (CZI, ND2, LIF) uses
+  that range in gamma mode, 0 to 4095 for 12 bits, unless a sample is above it.
 
 - **SDT** — Becker & Hickl FLIM/TCSPC measurements. Each spatial pixel stores
   a photon-arrival histogram rather than one intensity. The `Mode` control

@@ -41,7 +41,8 @@ export function colorBarModel(image: ActiveImage | null | undefined, settings: I
 
 	const typeMin = rgb24 ? 0 : image.typeMin ?? 0;
 	const typeMax = rgb24 ? 0xffffff : raster.typeMax ?? 1;
-	const range = NormalizationHelper.getNormalizationRange(settings, image.stats, typeMax, isFloat, typeMin);
+	const range = NormalizationHelper.getNormalizationRange(settings, image.stats,
+		(settings.normalization?.gammaMode && !rgb24 && image.display?.gammaMax) || typeMax, isFloat, typeMin);
 	if (!Number.isFinite(range.min) || !Number.isFinite(range.max) || range.max <= range.min) { return null; }
 
 	// Labels use the units of the pixel readout.
