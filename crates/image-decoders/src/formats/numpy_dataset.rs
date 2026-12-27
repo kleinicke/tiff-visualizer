@@ -246,7 +246,7 @@ impl NumpyDataset {
         let header = file.slice(0, end, "NPY header")?;
         Self {
             source: Vec::new(),
-            entries: vec![Self::single_array(header, file.len_usize()?)],
+            entries: vec![Self::single_array(header, file.len())],
             inflated: None,
         }
         .decode_plane(options_json, Some(file))
@@ -493,10 +493,7 @@ impl NumpyDataset {
             if header.fortran {
                 return Err(error("Ranged NPY requires C order"));
             }
-            (
-                file.slice(base as u64, count * header.item_size, "NPY plane")?,
-                0,
-            )
+            (file.slice(base, count * header.item_size, "NPY plane")?, 0)
         } else if entry.method == 0 {
             (bytes(&self.source, entry.offset, entry.size)?, base)
         } else {

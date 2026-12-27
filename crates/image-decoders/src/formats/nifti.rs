@@ -172,8 +172,8 @@ impl NiftiDataset {
         let size = file.slice(0, 4, "NIfTI header")?;
         let nifti2 = size == 540i32.to_le_bytes() || size == 540i32.to_be_bytes();
         let length = if nifti2 { 544 } else { 352 };
-        let header = file.slice(0, length.min(file.len_usize()?), "NIfTI header")?;
-        Self::parse(header.to_vec(), file.len_usize()?)?.decode_plane(file, options_json)
+        let header = file.slice(0, length.min(file.len()), "NIfTI header")?;
+        Self::parse(header.to_vec(), file.len())?.decode_plane(file, options_json)
     }
 
     fn parse(source: Vec<u8>, file_size: usize) -> Result<Self, DecodeError> {
@@ -357,7 +357,7 @@ impl NiftiDataset {
         }
         let size = self.voxel_bytes;
         let start = self.offset + plane_index * count * size;
-        let plane = file.slice(start as u64, count * size, "NIfTI plane")?;
+        let plane = file.slice(start, count * size, "NIfTI plane")?;
         let colour = self.dtype.ends_with(RGB) || self.dtype.ends_with(RGBA);
         let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) =
             numeric_info_from_dtype(if colour { "|u1" } else { &self.dtype });

@@ -2,7 +2,7 @@
 
 Rust-based image decoding and GPU accelerated rendering for high-bit-depth, floating-point, scientific, and standard image files inside Visual Studio Code.
 
-Supports TIFF/OME-TIFF (including embedded multi-file filesets), EXR, NPY/NPZ, NIfTI-1/2, PNG, JPEG, WebP, AVIF, HDR, JXL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM, PFM, PBM, PGM, PAM, FITS (including fpack .fz), DICOM, NetCDF (classic and NetCDF-4), Zeiss CZI, Nikon ND2, Leica LIF, and Becker & Hickl SDT.
+Supports TIFF/OME-TIFF (including embedded multi-file filesets), EXR, NPY/NPZ, NIfTI-1/2, PNG, JPEG, WebP, AVIF, HDR, JXL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM, PFM, PBM, PGM, PAM, FITS (including fpack .fz and .fits.gz), DICOM, NetCDF (classic and NetCDF-4), Zeiss CZI, Nikon ND2, Leica LIF, and Becker & Hickl SDT.
 Layered creative documents
 are previewed from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF, and Affinity Photo files.
 

@@ -45,12 +45,12 @@ const HEADER_WANT: usize = 4096;
 const PREFETCH: usize = 64 * 1024;
 
 fn u32_le(data: &SparseFile<'_>, offset: u64) -> Result<u32, DecodeError> {
-    let bytes = data.slice_want(offset, 4, HEADER_WANT, "LIF")?;
+    let bytes = data.slice_at(offset, 4, HEADER_WANT, "LIF")?;
     Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
 fn u64_le(data: &SparseFile<'_>, offset: u64) -> Result<u64, DecodeError> {
-    let bytes = data.slice_want(offset, 8, HEADER_WANT, "LIF")?;
+    let bytes = data.slice_at(offset, 8, HEADER_WANT, "LIF")?;
     Ok(u64::from_le_bytes([
         bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
     ]))
@@ -82,7 +82,7 @@ fn utf16_at(data: &SparseFile<'_>, offset: u64, units: usize) -> Result<String, 
     let len = mul(units, 2)?;
     // Ask for the header that follows the text too: for the XML that is the
     // first memory block's header, for a block name nothing is wasted.
-    let bytes = data.slice_want(offset, len, len.saturating_add(HEADER_WANT), "LIF name")?;
+    let bytes = data.slice_at(offset, len, len.saturating_add(HEADER_WANT), "LIF name")?;
     let code_units: Vec<u16> = bytes
         .as_chunks::<2>()
         .0
@@ -507,11 +507,11 @@ fn block_header(
     cursor: u64,
     version: i64,
 ) -> Result<Option<BlockHeader>, DecodeError> {
-    if advance(cursor, 13)? >= data.len() || u32_le(data, cursor)? != TEST_CODE {
+    if advance(cursor, 13)? >= data.size() || u32_le(data, cursor)? != TEST_CODE {
         return Ok(None);
     }
     let marker = |offset: u64| -> Result<bool, DecodeError> {
-        Ok(data.slice_want(offset, 1, HEADER_WANT, "LIF block")?[0] == MARKER)
+        Ok(data.slice_at(offset, 1, HEADER_WANT, "LIF block")?[0] == MARKER)
     };
     if !marker(cursor + 8)? {
         return Ok(None);
@@ -593,7 +593,7 @@ fn predicted_blocks(
         blocks.insert(id.to_string(), (offset, size));
         cursor = advance(offset, size)?;
     }
-    Ok((cursor == data.len()).then_some(blocks))
+    Ok((cursor == data.size()).then_some(blocks))
 }
 
 /// Whether the header in front of `block` says what the prediction assumed.
@@ -839,7 +839,7 @@ fn choose_series<'a>(
             let shown = |needed: fn(&PlaneRequest<'_>) -> usize| {
                 offered.iter().position(|series| {
                     PlaneRequest::new(series, &DecodeOptions::default()).is_ok_and(|plane| {
-                        plane.stored_bytes(blocks[&series.memory_block], data.len())
+                        plane.stored_bytes(blocks[&series.memory_block], data.size())
                             >= needed(&plane)
                     })
                 })
@@ -877,11 +877,11 @@ pub(crate) fn decode_lif_sparse(
     data: &SparseFile<'_>,
     options_json: &str,
 ) -> Result<ScientificParsed, DecodeError> {
-    if data.len() < 16 {
+    if data.size() < 16 {
         return Err(DecodeError::new("Invalid LIF signature"));
     }
     // One round trip for the signature and (usually) the whole XML header.
-    data.slice_want(0, 13, PREFETCH, "LIF")?;
+    data.slice_at(0, 13, PREFETCH, "LIF")?;
     if u32_le(data, 0)? != TEST_CODE {
         return Err(DecodeError::new("Invalid LIF signature"));
     }
@@ -930,7 +930,7 @@ pub(crate) fn decode_lif_sparse(
 
     // --- Assemble --------------------------------------------------------
     let block = blocks[&series.memory_block];
-    let stored = plane.stored_bytes(block, data.len());
+    let stored = plane.stored_bytes(block, data.size());
     // Allocated fallibly: the size comes from the XML, which a damaged file
     // can set to terabytes.
     let samples = mul(mul(width, height)?, output_channels)?;
@@ -956,7 +956,12 @@ pub(crate) fn decode_lif_sparse(
         // around it stay reachable.
         out.resize(samples, if is_float { f32::NAN } else { 0.0 });
     } else {
-        let bytes = data.slice(advance(block.0, plane.start)?, stored, "LIF memory block")?;
+        let bytes = data.slice_at(
+            advance(block.0, plane.start)?,
+            stored,
+            stored,
+            "LIF memory block",
+        )?;
         let bytes = if incomplete {
             let mut padded = bytes.to_vec();
             padded.resize(plane.length, 0);
@@ -1015,7 +1020,7 @@ pub(crate) fn decode_lif_sparse(
                         let (offset, size) = blocks[&item.memory_block];
                         if size == 0 {
                             format!("{} (empty)", item.name)
-                        } else if offset.saturating_add(size) > data.len() {
+                        } else if offset.saturating_add(size) > data.size() {
                             format!("{} (incomplete)", item.name)
                         } else {
                             item.name.clone()
@@ -1497,7 +1502,7 @@ mod tests {
                     .iter()
                     .map(|(o, b)| (*o as u64, b.as_slice()))
                     .collect();
-                decode_lif_sparse(&SparseFile::new(file.len() as u64, refs), options)
+                decode_lif_sparse(&SparseFile::new_wide(file.len() as u64, refs), options)
             };
             match result {
                 Err(error) if super::super::scientific_common::is_need_range(&error) => {

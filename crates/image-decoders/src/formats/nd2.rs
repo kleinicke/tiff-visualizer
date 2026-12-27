@@ -480,12 +480,12 @@ const TAIL_FETCH: u64 = 64 * 1024;
 const METADATA_SPAN_LIMIT: u64 = 2 * 1024 * 1024;
 
 fn u32_at(file: &SparseFile<'_>, offset: u64, want: usize) -> Result<u32, DecodeError> {
-    let bytes = file.slice_want(offset, 4, want, "ND2")?;
+    let bytes = file.slice_at(offset, 4, want, "ND2")?;
     Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
 fn u64_at(file: &SparseFile<'_>, offset: u64, want: usize) -> Result<u64, DecodeError> {
-    let bytes = file.slice_want(offset, 8, want, "ND2")?;
+    let bytes = file.slice_at(offset, 8, want, "ND2")?;
     let mut array = [0u8; 8];
     array.copy_from_slice(bytes);
     Ok(u64::from_le_bytes(array))
@@ -523,7 +523,7 @@ fn chunk_payload<'a>(
     let name_length = u64::from(u32_at(file, after(4)?, 4)?);
     let data_length = u64_to_usize(u64_at(file, after(8)?, 8)?, "chunk length")?;
     let payload_start = after(16 + name_length)?;
-    file.slice(payload_start, data_length, "ND2 chunk")
+    file.slice_at(payload_start, data_length, data_length, "ND2 chunk")
 }
 
 /// A metadata chunk that is optional: any failure but a request for more
@@ -554,7 +554,7 @@ fn prefetch_metadata(file: &SparseFile<'_>, chunks: &[Option<&Chunk>]) -> Result
             let start = chunk.offset;
             let end = start
                 .saturating_add(chunk_want(chunk) as u64)
-                .min(file.len());
+                .min(file.size());
             (start < end).then_some((start, end))
         })
         .collect();
@@ -568,7 +568,7 @@ fn prefetch_metadata(file: &SparseFile<'_>, chunks: &[Option<&Chunk>]) -> Result
     }
     for (start, end) in groups {
         let length = u64_to_usize(end - start, "metadata")?;
-        match file.slice(start, length, "ND2 chunk") {
+        match file.slice_at(start, length, length, "ND2 chunk") {
             Err(error) if is_need_range(&error) => return Err(error),
             _ => {}
         }
@@ -1167,7 +1167,7 @@ pub(crate) fn decode_nd2_sparse(
     file: &SparseFile<'_>,
     options_json: &str,
 ) -> Result<ScientificParsed, DecodeError> {
-    let size = file.len();
+    let size = file.size();
     if size < 64 {
         return Err(DecodeError::new("ND2 file is truncated"));
     }
@@ -1190,11 +1190,8 @@ pub(crate) fn decode_nd2_sparse(
     // The trailer is the 32-byte signature followed by the 8-byte map offset.
     // Ask for a generous tail so a small chunk map comes along.
     let tail_start = size.saturating_sub(TAIL_FETCH);
-    let tail = file.slice(
-        tail_start,
-        u64_to_usize(size - tail_start, "trailer")?,
-        "ND2",
-    )?;
+    let tail_length = u64_to_usize(size - tail_start, "trailer")?;
+    let tail = file.slice_at(tail_start, tail_length, tail_length, "ND2")?;
     let trailer = &tail[tail.len() - 40..];
     let signature = String::from_utf8_lossy(&trailer[..MAP_SIGNATURE.len()]);
     let recovered = signature != MAP_SIGNATURE;
@@ -2016,7 +2013,8 @@ mod tests {
                 .iter()
                 .map(|&(offset, length)| (offset as u64, &file[offset..offset + length]))
                 .collect();
-            let result = decode_nd2_sparse(&SparseFile::new(file.len() as u64, pieces), options);
+            let result =
+                decode_nd2_sparse(&SparseFile::new_wide(file.len() as u64, pieces), options);
             match result {
                 Err(ref error) if is_need_range(error) => {
                     let (offset, length) = parse_need(error);

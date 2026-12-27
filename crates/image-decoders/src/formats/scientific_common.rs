@@ -116,8 +116,7 @@ pub(crate) const NEED_RANGE_MARKER: &str = "[need-range:";
 /// fails with a [`NEED_RANGE_MARKER`] error naming the range to fetch.
 #[allow(dead_code)] // absent from builds without a ranged decoder
 pub(crate) struct SparseFile<'a> {
-    /// Sizes and offsets are 64-bit: a file read by ranges may be far larger
-    /// than the memory of the 32-bit WebAssembly target.
+    // 64-bit, so that WebAssembly reaches parts of files above 4 GB.
     size: u64,
     /// `(file offset, bytes)`, sorted by offset.
     pieces: Vec<(u64, &'a [u8])>,
@@ -134,35 +133,53 @@ impl<'a> SparseFile<'a> {
     }
 
     /// `size` bytes of which `pieces` (file offset, bytes) are present.
-    pub(crate) fn new(size: u64, mut pieces: Vec<(u64, &'a [u8])>) -> Self {
+    pub(crate) fn new(size: usize, pieces: Vec<(usize, &'a [u8])>) -> Self {
+        let pieces = pieces.into_iter().map(|(at, b)| (at as u64, b)).collect();
+        Self::new_wide(size as u64, pieces)
+    }
+
+    /// [`SparseFile::new`] for a file of any size, read with
+    /// [`SparseFile::slice_at`].
+    pub(crate) fn new_wide(size: u64, mut pieces: Vec<(u64, &'a [u8])>) -> Self {
         pieces.sort_by_key(|(offset, _)| *offset);
         Self { size, pieces }
     }
 
+    /// The file's size (not the bytes present). Decoders that use it read
+    /// files whose size fits `usize`; the others use [`SparseFile::size`].
+    pub(crate) fn len(&self) -> usize {
+        usize::try_from(self.size).unwrap_or(usize::MAX)
+    }
+
     /// The file's size (not the bytes present).
-    pub(crate) fn len(&self) -> u64 {
+    pub(crate) fn size(&self) -> u64 {
         self.size
+    }
+
+    /// How many separately read pieces are present.
+    pub(crate) fn piece_count(&self) -> usize {
+        self.pieces.len()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         self.size == 0
     }
 
-    /// The file's size for a decoder that addresses it with `usize`, which on
-    /// the WebAssembly target ends at 4 GiB.
-    pub(crate) fn len_usize(&self) -> Result<usize, DecodeError> {
-        usize::try_from(self.size).map_err(|_| {
-            DecodeError::new(format!(
-                "Files of 4 GiB and more are not supported here ({} bytes)",
-                self.size
-            ))
-        })
-    }
-
     /// `len` bytes at `offset`. When they are missing, ask for at least
     /// `want` bytes from `offset` (clamped to the file), so one fetch can
     /// cover what usually follows, e.g. a whole chunk after its header.
     pub(crate) fn slice_want(
+        &self,
+        offset: usize,
+        len: usize,
+        want: usize,
+        context: &str,
+    ) -> Result<&'a [u8], DecodeError> {
+        self.slice_at(offset as u64, len, want, context)
+    }
+
+    /// [`SparseFile::slice_want`] at a 64-bit offset.
+    pub(crate) fn slice_at(
         &self,
         offset: u64,
         len: usize,
@@ -180,10 +197,9 @@ impl<'a> SparseFile<'a> {
         let after = self.pieces.partition_point(|(start, _)| *start <= offset);
         for &(start, bytes) in self.pieces[..after].iter().rev() {
             if start + bytes.len() as u64 >= end {
-                // Both ends lie inside `bytes`, so the difference fits.
+                // Both ends lie within the piece, which is in memory.
                 #[allow(clippy::cast_possible_truncation)]
-                let from = (offset - start) as usize;
-                return Ok(&bytes[from..from + len]);
+                return Ok(&bytes[(offset - start) as usize..(end - start) as usize]);
             }
         }
         let wanted = (len.max(want) as u64).min(self.size - offset);
@@ -195,7 +211,7 @@ impl<'a> SparseFile<'a> {
     /// `len` bytes at `offset`; see [`SparseFile::slice_want`].
     pub(crate) fn slice(
         &self,
-        offset: u64,
+        offset: usize,
         len: usize,
         context: &str,
     ) -> Result<&'a [u8], DecodeError> {
