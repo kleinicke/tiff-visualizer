@@ -1317,6 +1317,42 @@ mod tests {
         ];
         let decoded = decompress_block(&encoded, 34925, 6, &BYTES).unwrap();
         assert_eq!(decoded, [75, 58, 42, 77, 60, 44]);
+
+        for cut in [0, 20, 42, encoded.len() - 1] {
+            assert!(decompress_block(&encoded[..cut], 34925, 6, &BYTES).is_err());
+        }
+        let mut damaged = encoded;
+        damaged[39] ^= 1;
+        assert!(decompress_block(&damaged, 34925, 6, &BYTES).is_err());
+        // The last strip may be padded past its declared height.
+        let padded = decompress_block(&encoded, 34925, 3, &BYTES).unwrap();
+        assert_eq!(&padded[..3], &[75, 58, 42]);
+        assert!(padded.len() <= 4);
+    }
+
+    #[test]
+    fn lzma_rejects_bad_chunk_lengths_and_oversized_dictionaries() {
+        // Python lzma.compress(b"abc" * 500, preset=0). Set the XZ block
+        // header to request a 96 MiB dictionary, with the corresponding CRC.
+        let mut plain = [
+            0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x04, 0xe6, 0xd6, 0xb4, 0x46, 0x02, 0x00,
+            0x21, 0x01, 0x0c, 0x00, 0x00, 0x00, 0x8f, 0x98, 0x41, 0x9c, 0xe0, 0x05, 0xdb, 0x00,
+            0x11, 0x5d, 0x00, 0x30, 0x98, 0x88, 0xad, 0x4b, 0x37, 0x12, 0xa3, 0x31, 0x85, 0xdd,
+            0xfa, 0x52, 0x0f, 0x56, 0xc1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2e, 0x0d, 0x6b, 0xe3,
+            0x83, 0xc4, 0xde, 0x37, 0x00, 0x01, 0x2d, 0xdc, 0x0b, 0x00, 0x00, 0x00, 0x6c, 0xd7,
+            0x63, 0xe3, 0xb1, 0xc4, 0x67, 0xfb, 0x02, 0x00, 0x00, 0x00, 0x00, 0x04, 0x59, 0x5a,
+        ];
+        assert_eq!(
+            decompress_block(&plain, 34925, 1500, &BYTES).unwrap(),
+            b"abc".repeat(500)
+        );
+        // A corrupt LZMA2 length can produce an extra byte before the
+        // reader checks the footer. The index says this strip has no padding.
+        let mut too_long = plain;
+        too_long[24] ^= 1;
+        assert!(decompress_block(&too_long, 34925, 1500, &BYTES).is_err());
+        plain[12..24].copy_from_slice(&[2, 0, 33, 1, 29, 0, 0, 0, 117, 168, 228, 116]);
+        assert!(decompress_block(&plain, 34925, 1500, &BYTES).is_err());
     }
 }
 

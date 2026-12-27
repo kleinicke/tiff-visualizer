@@ -289,23 +289,26 @@ pub(crate) fn decode_zstd_block(block: &[u8], expected: usize) -> Result<Vec<u8>
 fn decode_lzma_block(block: &[u8], expected: usize) -> Result<Vec<u8>, DecodeError> {
     use std::io::Read;
 
-    // Preset 9 needs a dictionary of 64 MiB. Without the limit a damaged
-    // stream can ask for 3 GiB.
-    let xz =
-        xz4rust::XzDecoder::in_heap_with_alloc_dict_size(xz4rust::DICT_SIZE_MIN, 64 * 1024 * 1024);
-    let mut decoder = xz4rust::XzReader::new_with_buffer_size_and_decoder(
-        std::io::Cursor::new(block.to_vec()),
-        std::num::NonZeroUsize::new(8192).unwrap(),
-        xz,
-    );
-    let mut out = Vec::with_capacity(expected);
+    // Preset 9 needs a 64 MiB dictionary. Include the decoder's own overhead
+    // in the limit, and reject larger dictionaries before allocation.
+    let limit = lzma_rust2::lzma2_get_memory_usage(64 * 1024 * 1024);
+    let decoder = lzma_rust2::XzReader::new_mem_limit(block, false, limit);
+    let mut out = Vec::with_capacity(expected.saturating_add(1));
     // One byte more than needed, so that the end of an exact stream is read
     // and its checksum compared.
     decoder
-        .by_ref()
         .take(expected as u64 + 1)
         .read_to_end(&mut out)
         .map_err(|e| DecodeError::new(format!("{CTX}: LZMA decode failed: {e}")))?;
+    // A final strip can contain extra rows. A damaged LZMA2 length can
+    // also yield an extra byte before the reader reaches its checksum.
+    // Require the XZ index to confirm padding without expanding the tail.
+    if out.len() > expected
+        && !lzma_rust2::xz_uncompressed_size(std::io::Cursor::new(block))
+            .is_ok_and(|size| size > expected as u64)
+    {
+        return Err(DecodeError::new("TIFF LZMA: invalid padded strip"));
+    }
     Ok(out)
 }
 

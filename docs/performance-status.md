@@ -13,6 +13,46 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## LZMA TIFF strips and tiles, 28 December 2026
+
+The extended codec build now reads XZ streams directly from each compressed
+block with `lzma-rust2`. The core TIFF module is byte-identical to
+`9b2747da`. Reusing the previous decoder's dictionary helped the libtiff RGB
+file by 6% and left the largest file within measurement noise.
+
+These are warm medians in milliseconds before → after, with the same files
+from `tiff-codec-tag-matrix` on both builds.
+
+| Input | One WASM decoder | VS Code visible | Website frame | JetBrains host frame |
+| --- | ---: | ---: | ---: | ---: |
+| `depth_f32_lzma_pred3_rows32.tif` | 2322 → 1711 | 699 → 625 | 569 → 468 | 617 → 523 |
+| `photo_imagemagick_gray_lzma.tif` | 293 → 221 | 244 → 238 | 183 → 162 | 278 → 263 |
+| `photo_libtiff_lzma_pred2_rows32.tif` | 568 → 474 | 368 → 299 | 243 → 210 | 345 → 312 |
+| `photo_rgb8_lzma_pred2_rows32.tif` | 516 → 412 | 297 → 278 | 218 → 183 | 308 → 295 |
+
+- Save `codec-wasm.js` and `codec-wasm.wasm` from the reference build. Run
+  `CODEC=1 ITER=10 node scripts/benchmark-tiff-ranges.mjs /path/to/reference /path/to/tiff-codec-tag-matrix/*lzma*.tif`.
+  This alternates the modules on prepacked data and checks every output byte.
+  The first call on the depth file took 2418 → 1756 ms. With `UNITS=6 ITER=16`,
+  its first six strips took 18.8 → 14.9 ms warm.
+- Run `scripts/benchmark-vscode.mjs` with `BENCH_DIR` pointing to the matrix,
+  `ONLY=lzma ITER=9 BATCH=4`. VS Code 1.151 ran four fresh windows in
+  reference, candidate, candidate, reference order. All 144 opens reported
+  visible times without timer fallbacks. Each build has 16 warm opens per
+  file. System load varied, so small end-to-end differences are uncertain.
+- Use `scripts/benchmark-web.mjs` with `WEB_REFERENCE` and `ITER=11`.
+  The browser numbers include the first animation frame after the GPU
+  fence, with ten warm measurements per build. The website starts at file
+  selection. The JetBrains measurement starts at page navigation in a fresh
+  Chromium page backed by the Java smoke server, excluding IDE startup.
+  Compare builds within each column because their starting points differ.
+
+The 64 MiB dictionary limit still applies. An oversized decoded strip must
+also have an XZ index that declares the extra data. A corrupt LZMA2 length
+can otherwise look like a padded final strip. In addition to the Rust
+checks, `scripts/compare-wasm-builds.mjs --with-codecs` matched all 211
+TIFFs in the fixture and codec sets.
+
 ## Refinement at fractional viewport edges, 27 December 2026
 
 At 2× zoom, scrolling 1,025 CSS pixels into a scan with a 1,024-pixel
