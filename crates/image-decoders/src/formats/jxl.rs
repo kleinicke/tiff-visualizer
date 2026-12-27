@@ -798,9 +798,21 @@ fn number(value: usize) -> JsonValue {
     JsonValue::Num(value as f64)
 }
 
-/// Name of a frame and when it begins; pages do not play and have no time.
+/// Whether a frame is shown for a time; a page is not.
+fn plays(frame: &VisibleFrameInfo) -> bool {
+    (1..u32::MAX).contains(&frame.duration_ticks)
+}
+
+/// Frames per second on average, of an animation.
+fn frame_rate(frames: &[VisibleFrameInfo]) -> Option<f64> {
+    let playing = || frames.iter().filter(|frame| plays(frame));
+    let duration: f64 = playing().map(|frame| frame.duration_ms).sum();
+    let rate = playing().count() as f64 * 1000.0 / duration;
+    (duration > 0.0 && rate.is_finite()).then(|| (rate * 1000.0).round() / 1000.0)
+}
+
+/// Name of a frame and when it begins.
 fn frame_label(frames: &[VisibleFrameInfo], at: usize) -> String {
-    let plays = |frame: &VisibleFrameInfo| (1..u32::MAX).contains(&frame.duration_ticks);
     let name = &frames[at].name;
     if !frames.iter().any(plays) {
         return name.clone();
@@ -903,6 +915,9 @@ fn describe(about: &Description) -> Vec<(String, JsonValue)> {
     if frames.len() > 1 {
         let label = text(frame_label(frames, about.frame));
         select("Frame", frames.len(), about.frame, ("valueLabel", label));
+        if let Some(rate) = frame_rate(frames) {
+            fields.push(("frameRate", JsonValue::Num(rate)));
+        }
     }
     if !extras.is_empty() {
         let picture = if about.grayscale { "Gray" } else { "Color" };
@@ -969,7 +984,8 @@ impl JxlImage {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_once, decode_shown, read_boxes, Samples, Wanted};
+    use super::{decode, decode_once, decode_shown, read_boxes, JxlImage, Samples, Wanted};
+    use crate::formats::json_value::{to_json_string, JsonValue};
 
     /// One TIFF compression 50002 strip (5120×12 float32 depth) written by
     /// libjxl ≤ 0.12, whose gradient-only fast path clamped the gradient
@@ -1002,5 +1018,144 @@ mod tests {
         }
         assert_eq!(finite, 11_955);
         assert_eq!(hash, 0x12af_a16b_d5fd_208f);
+    }
+
+    macro_rules! sample_file {
+        ($name:literal) => {
+            include_bytes!(concat!("../../../../test-samples/jxl/", $name)).as_slice()
+        };
+    }
+
+    fn shown(data: &[u8], options: &str) -> JxlImage {
+        match decode_shown(data, options) {
+            Ok(image) => image,
+            Err(error) => panic!("{}", error.message()),
+        }
+    }
+
+    fn values(image: &JxlImage) -> Vec<f32> {
+        match &image.samples {
+            Samples::U8(samples) => samples.iter().map(|&sample| sample.into()).collect(),
+            Samples::U16(samples) => samples.iter().map(|&sample| sample.into()).collect(),
+            Samples::F32(samples) => samples.clone(),
+        }
+    }
+
+    fn described(image: &JxlImage) -> String {
+        to_json_string(&JsonValue::Obj(image.metadata.clone()))
+    }
+
+    #[test]
+    fn keeps_the_stored_integers() {
+        let image = shown(sample_file!("int16.jxl"), "{}");
+        assert_eq!(values(&image)[..4], [5613.0, 15519.0, 52512.0, 38152.0]);
+        assert_eq!((image.bits_per_sample, image.type_max), (16, 65535.0));
+        // More than 16 bits, of which float32 still holds every one.
+        let image = shown(sample_file!("int20.jxl"), "{}");
+        assert_eq!(
+            values(&image)[..4],
+            [89810.0, 248_314.0, 840_196.0, 610_441.0]
+        );
+        assert_eq!((image.bits_per_sample, image.type_max), (20, 1_048_575.0));
+        assert_eq!(image.source_numeric_type, "uint32");
+    }
+
+    #[test]
+    fn turns_the_picture_upright() {
+        let upright = shown(sample_file!("orientation1.jxl"), "{}");
+        let turned = shown(sample_file!("orientation6.jxl"), "{}");
+        assert_eq!((upright.width, upright.height), (100, 256));
+        assert_eq!((turned.width, turned.height), (256, 100));
+        let (upright, turned) = (values(&upright), values(&turned));
+        for (at, pixel) in turned.chunks_exact(3).enumerate() {
+            let (x, y) = (at % 256, at / 256);
+            let from = ((255 - x) * 100 + y) * 3;
+            assert_eq!(pixel, &upright[from..from + 3], "at {x}, {y}");
+        }
+    }
+
+    #[test]
+    fn steps_through_the_frames() {
+        let file = sample_file!("animation6.jxl");
+        let first = shown(file, "{}");
+        assert!(described(&first).contains(r#""name":"Frame","size":6,"value":0"#));
+        let second = shown(file, r#"{"indices":{"Frame":1}}"#);
+        assert!(described(&second).contains(r#""selectedIndices":{"Frame":1}"#));
+        assert_ne!(values(&first), values(&second));
+        // Past the end is the last one.
+        let last = shown(file, r#"{"indices":{"Frame":99}}"#);
+        assert!(described(&last).contains(r#""selectedIndices":{"Frame":5}"#));
+    }
+
+    #[test]
+    fn shows_the_channels_beyond_the_colours() {
+        let file = sample_file!("g16_depthf16.jxl");
+        let gray = shown(file, "{}");
+        assert!(described(&gray).contains(r#""labels":["Gray","Depth"]"#));
+        assert_eq!((gray.channels, gray.bits_per_sample), (1, 16));
+        let depth = shown(file, r#"{"indices":{"Channel":1}}"#);
+        assert_eq!((depth.channels, depth.sample_format), (1, 3));
+        assert_eq!(values(&depth)[..4], [2041.0, -2556.0, 418.0, -568.0]);
+    }
+
+    #[test]
+    fn paints_black_ink() {
+        let image = shown(sample_file!("cmyk_konly.jxl"), "{}");
+        assert_eq!((image.width, image.height, image.channels), (96, 64, 3));
+        for (at, pixel) in values(&image).chunks_exact(3).enumerate() {
+            let inked = (24..72).contains(&(at % 96)) && (16..48).contains(&(at / 96));
+            assert_eq!(pixel, [if inked { 0.0 } else { 255.0 }; 3]);
+        }
+    }
+
+    #[test]
+    fn divides_premultiplied_integers_by_their_alpha() {
+        let image = shown(sample_file!("rgba8_premul.jxl"), "{}");
+        assert_eq!((image.channels, image.cut), (4, false));
+        assert!(described(&image).contains("premultiplied in the file"));
+        let stored = decode(sample_file!("rgba8_premul.jxl"), Wanted::Stored)
+            .unwrap_or_else(|error| panic!("{}", error.message()));
+        for (shown, stored) in values(&image)
+            .chunks_exact(4)
+            .zip(values(&stored).chunks_exact(4))
+        {
+            assert_eq!(shown[3], stored[3]);
+            for (colour, stored_colour) in shown[..3].iter().zip(stored) {
+                let back = colour * shown[3] / 255.0;
+                assert!((back - stored_colour).abs() <= 1.0 || shown[3] == 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn hands_over_the_profile_of_other_colours_than_srgb() {
+        let image = shown(sample_file!("cs_p3_xyb.jxl"), "{}");
+        assert!(described(&image).contains(r#""colorSpace":"Display P3""#));
+        assert_eq!(image.display_profile.get(36..40), Some(&b"acsp"[..]));
+        let image = shown(sample_file!("extra_channels.jxl"), "{}");
+        assert!(image.display_profile.is_empty());
+    }
+
+    #[test]
+    fn names_a_repacked_jpeg() {
+        let image = shown(sample_file!("3x3_jpeg_recompression.jxl"), "{}");
+        assert_eq!((image.width, image.height, image.channels), (3, 3, 3));
+        assert!(described(&image).contains("repacked JPEG, lossless"));
+    }
+
+    #[test]
+    fn shows_what_a_cut_file_holds() {
+        let whole = include_bytes!("../../../../test-samples/jxl_legacy_gradient_f32.jxl");
+        assert!(decode_shown(&whole[..20], "{}").is_err());
+        let (full, cut) = (shown(whole, "{}"), shown(&whole[..12_000], "{}"));
+        assert_eq!((full.cut, cut.cut), (false, true));
+        assert!(described(&cut).contains("decodeWarning"));
+        // A sample is the right one or not there at all.
+        let mut found = 0;
+        for (got, want) in values(&cut).iter().zip(values(&full)) {
+            assert!(got.is_nan() || got.to_bits() == want.to_bits());
+            found += usize::from(!got.is_nan());
+        }
+        assert!((1000..11_955).contains(&found), "{found} samples");
     }
 }

@@ -99,9 +99,9 @@ export async function decodeNpyLocal(buffer: ArrayBuffer) {
  * JPEG XL. This one does NOT go through `requireWasm`: its decoder is a
  * separate module (see `jxl-wasm-wrapper.ts`), initialized on first use.
  */
-export async function decodeJxlLocal(buffer: ArrayBuffer) {
+export async function decodeJxlLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	const wasm = await initJxlDecoder();
-	return decodeJxlWithWasm(wasm.decode_jxl_fast, buffer, 'main');
+	return decodeJxlWithWasm(wasm.decode_jxl_plane, buffer, 'main', options);
 }
 
 /**

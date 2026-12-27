@@ -2621,14 +2621,6 @@ pub fn decode_jpeg2000_from_parts(
     }
 }
 
-/// Standalone JPEG XL (`.jxl`). Built only into the separate `jxl-decoder`
-/// WebAssembly module — see `formats::jxl` for why it is not part of
-/// `all-formats`.
-#[cfg(feature = "jxl")]
-pub fn decode_jxl_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
-    Ok(decode_jxl_plane(data, "{}")?.image)
-}
-
 /// A decoded frame or channel of a JPEG XL file.
 #[cfg(feature = "jxl")]
 pub struct JxlPlane {
@@ -2638,9 +2630,11 @@ pub struct JxlPlane {
     pub display_profile: Vec<u8>,
 }
 
-/// [`decode_jxl_fast`] at the frame and channel that `options_json` selects
-/// (`{"indices":{"Frame":2,"Channel":1}}`); the metadata lists what there is
-/// to choose as `selectors`.
+/// Standalone JPEG XL (`.jxl`) at the frame and channel that `options_json`
+/// selects (`{"indices":{"Frame":2,"Channel":1}}`); the metadata lists what
+/// there is to choose as `selectors`. Built only into the separate
+/// `jxl-decoder` WebAssembly module; see `formats::jxl` for why it is not part
+/// of `all-formats`.
 #[cfg(feature = "jxl")]
 pub fn decode_jxl_plane(data: &[u8], options_json: &str) -> Result<JxlPlane, DecodeError> {
     use formats::jxl::Samples;

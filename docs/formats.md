@@ -604,16 +604,27 @@ it needs. A file that uses none of them never pays for any of it.
 
 Decoded by [jxl-rs](https://github.com/libjxl/jxl-rs) at the file's own sample
 type: an 8-bit `.jxl` arrives as 8-bit, a 16-bit one as 16-bit, and a float one
-as float32 with its range intact. Greyscale and RGB are supported, with or
-without alpha; the first frame of an animation is shown.
+as float32 with its range intact. Integers of 17 to 24 bits keep their exact
+values. Animations and multi-page files have a **Frame** control, which plays
+at the file's own speed, and files with more than colour in them, such as a
+depth map, a thermal image or a mask, a **Channel** control. An integer
+picture shows in the colours of its profile, while the readout keeps
+the stored values; PQ and HLG pictures are drawn as they are stored. CMYK files
+are shown as RGB without their profile. Alpha that is premultiplied in an
+integer file is divided out; a float file keeps its stored values and is shown
+on black.
+
+A file that is cut short shows the parts and the sharpness that arrived, with a
+notice. What is missing is 0, or NaN in a float file.
 
 Its decoder is a **separate WebAssembly module** from the one every other
 format shares, downloaded the first time you open a `.jxl` or a TIFF/DICOM
 declaring JPEG XL, and never otherwise
 — it is large enough that carrying it in the main module would slow down every
 TIFF open to no purpose. TIFF compressions 50002 and 52546 and DICOM transfer syntaxes
-`.4.110`, `.4.111`, and `.4.112` retry the complete container through this
-module, preserving page, metadata, sample-type, and Bits Stored handling.
+`.4.110`, `.4.111`, and `.4.112` decode with this module in the same background
+worker, preserving page, metadata, sample-type, and Bits Stored handling. TIFF
+blocks with extra bands, half floats and 9 to 15 bits are read as well.
 
 ### Layered documents
 
