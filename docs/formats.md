@@ -554,6 +554,10 @@ exactly carry no second copy.
   slide. Every compression the viewer decodes works in
   folders too. The website offers the same as **More → Open DICOM folder…**
   or drop the folder on the page.
+  Notes, marks and regions kept in overlay planes, including those in unused
+  bits of the pixels, stay hidden until you choose **Show Notes and Marks** in
+  the right-click menu. They lie over the image and change neither values nor
+  exports. Annotations in separate presentation state files are not read.
   Values are the physical ones: Rescale Slope and Intercept, per frame in
   enhanced multi-frame files, a Modality LUT, or the scaling of a dose grid.
   The pixel readout adds the unit the file states, such as `HU`, `Bq/ml` or

@@ -107,6 +107,7 @@ import { DecayPanel, type DecaySource } from './modules/decay-panel.js';
 import { loadChannelPlanes, omeChannelAxis, type ChannelAxis } from './modules/channel-axis.js';
 import { OmeAxis, omeCoordinatesToIfd, omeIfdToCoordinates, omeMissingPlaneMessage } from './modules/ome-tiff.js';
 import { installRangeDoubleClickReset, datasetAxisSignature } from './modules/range-controls.js';
+import { ImageNotesOverlay, noteNames, type ImageNotes } from './modules/image-notes.js';
 import { ColorBarOverlay, colorBarModel, withColorBar, type ColorBarModel } from './modules/color-bar.js';
 import type { LayerExportFormat } from './modules/layer-document-writers.js';
 import { LayeredPreviewProcessor } from './modules/layered-preview-processor.js';
@@ -1116,6 +1117,22 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		onPositionChanged: () => scheduleSaveState(),
 	});
 
+	/** Notes and marks stored in a DICOM file; off until asked for, then for the files after it too. */
+	const imageNotes = new ImageNotesOverlay(() => hasLoadedImage ? imageElement : null);
+	let showImageNotes = false;
+
+	/** The planes that belong on the displayed image. */
+	function currentImageNotes(): ImageNotes[] | null {
+		if (!hasLoadedImage || currentLoadFormat !== 'DICOM'
+			|| (layerManager.active && layerManager.hasCompositeStack())) { return null; }
+		return dicomProcessor.metadata?.overlays ?? null;
+	}
+
+	function updateImageNotes(): void {
+		const raw = dicomProcessor?._lastRaw;
+		imageNotes.setNotes(showImageNotes ? currentImageNotes() : null, raw?.width, raw?.height);
+	}
+
 	function explainMissingScaleBar(): void {
 		vscode.postMessage({
 			type: 'showMessage',
@@ -1137,6 +1154,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	function updateColorBar(): void {
+		updateImageNotes();
 		colorBar.setModel(settingsManager.settings.showColorBar ? currentColorBar() : null);
 	}
 
@@ -1166,6 +1184,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		invalidatePyramidViewport();
 		roiOverlay.scheduleRedraw();
 		colorBar.scheduleRedraw();
+		imageNotes.scheduleRedraw();
 		imageCells?.redraw();
 		mouseHandler.refreshAtPointer();
 		// Zooming past a pyramid level's resolution is exactly when the finer
@@ -1651,7 +1670,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * it.
 	 */
 	function isOverlayChrome(element: Element): boolean {
-		return !!element.closest('.histogram-overlay, .color-bar-overlay')
+		return !!element.closest('.histogram-overlay, .color-bar-overlay, .image-notes-overlay')
 			|| element.classList.contains('measure-overlay')
 			|| element.classList.contains('cells-overlay')
 			|| element.classList.contains('detail-patch');
@@ -1947,6 +1966,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (persistedState.scaleBarPosition) {
 			roiOverlay.setScaleBarPosition(persistedState.scaleBarPosition);
 		}
+		showImageNotes = !!persistedState.showImageNotes;
 		if (persistedState.colorBarPosition) { colorBar.setPosition(persistedState.colorBarPosition); }
 		if (Array.isArray(persistedState.measureRois) && persistedState.measureRois.length > 0) {
 			const restored = deserializeRoisFromState(persistedState.measureRois);
@@ -2099,6 +2119,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			measureCalibration,
 			scaleBarPosition: roiOverlay.getScaleBarPosition(),
 			colorBarPosition: colorBar.getPosition(),
+			showImageNotes,
 			isHistogramVisible: histogramOverlay.getVisibility(),
 			netcdfSelection,
 			planeSelection,
@@ -2729,6 +2750,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}
 		});
 		colorBar.setModel(null);
+		imageNotes.setNotes(null);
 		container.classList.add('error');
 		container.classList.remove('loading');
 		const errorEl = container.querySelector('.image-load-error p');
@@ -4280,6 +4302,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				_pyramidPatchRegion = null;
 				hasLoadedImage = false;
 				colorBar.setModel(null);
+				imageNotes.setNotes(null);
 				zoomController.hasLoadedImage = false;
 				zoomController.imageElement = null;
 				zoomController.canvas = null;
@@ -5939,6 +5962,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						handleSetDisplayColormap('none');
 					}));
 				}
+			}
+
+			const notes = currentImageNotes();
+			if (notes) {
+				const names = noteNames(notes);
+				displayItems.push(createMenuItem(`${showImageNotes ? 'Hide' : 'Show'} Notes and Marks${names ? ` (${names})` : ''}`, () => {
+					showImageNotes = !showImageNotes;
+					updateImageNotes();
+					saveState();
+				}));
 			}
 
 			if (currentColorBar()) {
