@@ -341,7 +341,8 @@ reached. The compressed file itself may have up to 2 GB. An uncompressed `.nii` 
 
 The Metadata panel lists the volume's shape, voxel size, the directions its axes
 point to (such as LAS), the transform, time step, intensity scaling, intent and
-description. Slices are shown in stored voxel order: the viewer does not reorient
+description. A volume opens on its middle Z slice, because the outer slices of a
+scan are mostly empty. Slices are shown in stored voxel order: the viewer does not reorient
 or resample them. **View** cuts the volume in the two other directions, named
 Axial, Coronal and Sagittal when the file says how the patient lies and by the
 voxel axes (XY, XZ, YZ) otherwise. Those views are stretched on screen to the
@@ -499,6 +500,9 @@ exactly carry no second copy.
   pixels, open on a reduced overview (every n-th sample) and load the stored
   values as you zoom. Files that are cut short, and `.fz` files with damaged
   tiles, show what can be read with a warning; the missing part stays empty.
+  Images open on the zscale range known from DS9 and IRAF, so a few bright stars
+  do not turn the sky black. Click the range in the status bar to choose the full
+  range or set your own.
   For raw images from colour cameras, the debayer panel starts with the
   pattern in the header (`BAYERPAT`, `XBAYROFF`, `YBAYROFF`, `ROWORDER`).
 - **DICOM** — series, slices, frames, echoes and time points. Use
@@ -549,7 +553,12 @@ exactly carry no second copy.
   render as rasters; MPAS `nCells` fields render on their unstructured cell
   polygons in an equirectangular mesh view. The variable's and the file's
   attributes are listed in the Metadata panel. From 32 MB on, only the plane
-  on screen is read, so files larger than memory open.
+  on screen is read, so files larger than memory open. Maps whose rows are stored
+  from south to north are turned so that north is at the top, and the readout adds
+  the stored row. If you work with row numbers, turn off
+  `tiffVisualizer.netcdfNorthUp`, or **North Up** in the right-click menu of such
+  a map (**More > North up for NetCDF maps** on the website); JetBrains keeps the
+  choice until the IDE is closed.
 - **NetCDF-4 and HDF5** (`.nc`, `.nc4`) — NetCDF-4 files are HDF5 underneath and
   are read by a pure-Rust HDF5 reader with contiguous, compact and chunked
   storage and these filters: deflate, shuffle, Fletcher-32, LZF, SZIP,
@@ -654,7 +663,8 @@ See [datasets](./datasets.md) for navigation.
 ### HDR, PFM, PPM/PGM/PBM/PAM
 
 Small, plain formats with no surprises. HDR is Radiance RGBE expanded to
-float32. PFM is float32 (PHM half-float) with the scale-sign endianness
+float32. HDR and color PFM hold linear light, so they open like color EXR: 1.0 is
+white and a gamma of 2.2 is applied. Grayscale PFM opens on its own range. PFM is float32 (PHM half-float) with the scale-sign endianness
 convention; programs disagree on what the size of the scale means, so the
 stored values are shown and a scale other than 1 is named in the metadata. The
 NetPBM family supports both binary and ASCII variants. PAM (`P7`) reads 1 to 4

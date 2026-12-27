@@ -1467,14 +1467,16 @@ export function registerImagePreviewCommands(
 		}
 	}));
 
-	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleScrollToZoom', async () => {
+	const toggleSetting = async (name: string, standard: boolean) => {
 		const config = vscode.workspace.getConfiguration('tiffVisualizer');
-		const inspected = config.inspect<boolean>('scrollToZoom');
+		const inspected = config.inspect<boolean>(name);
 		// Respect an existing workspace preference; otherwise save the user preference.
 		const target = inspected?.workspaceValue !== undefined
 			? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
-		await config.update('scrollToZoom', !config.get<boolean>('scrollToZoom', false), target);
-	}));
+		await config.update(name, !config.get<boolean>(name, standard), target);
+	};
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleScrollToZoom', () => toggleSetting('scrollToZoom', false)));
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleNetcdfNorthUp', () => toggleSetting('netcdfNorthUp', true)));
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleHistogram', () => {
 		logCommand('toggleHistogram', 'start');

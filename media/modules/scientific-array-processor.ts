@@ -85,6 +85,19 @@ export interface ScientificArrayProcessorConfig {
 	metadataTags?: (src: string) => Promise<{ tags: TagEntry[], note?: string }>;
 }
 
+/** Samples held with their rows in reverse of the stored order (`netcdfNorthUp`). */
+const reversedRows = new WeakSet<object>();
+
+/** Reverse the order of the rows in place. */
+function reverseRows(data: ScientificDecodedImage['data'] | Float64Array, rowLength: number): void {
+	const spare = data.slice(0, rowLength);
+	for (let top = 0, bottom = data.length - rowLength; top < bottom; top += rowLength, bottom -= rowLength) {
+		spare.set(data.subarray(top, top + rowLength));
+		data.copyWithin(top, bottom, bottom + rowLength);
+		data.set(spare, bottom);
+	}
+}
+
 /**
  * Shared renderer/lifecycle adapter for self-describing arrays.
  *
@@ -113,6 +126,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
               this.numericDomain = raw.numericDomain;
               this._decodedStats = decodedStats;
               this._displayTransform = displayTransform;
+              this._orientRows();
               this._cachedStats = undefined;
               this._isInitialLoad = true;
               this._pendingRenderData = { displayData: image.data, width: image.width, height: image.height, channels: image.channels };
@@ -178,7 +192,11 @@ export class ScientificArrayProcessor extends PfmProcessor {
 
 	getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
 		const labels = this._labels;
-		if (!labels || !this._lastRaw) { return super.getColorAtPixel(x, y, naturalWidth, naturalHeight); }
+		if (!labels || !this._lastRaw) {
+			const value = super.getColorAtPixel(x, y, naturalWidth, naturalHeight);
+			// A turned map also names the row the value has in the file.
+			return value && this.rowsReversed ? `${value} (stored row ${naturalHeight - 1 - y})` : value;
+		}
 		if (this._lastRaw.width !== naturalWidth || this._lastRaw.height !== naturalHeight) { return ''; }
 		const label = labels[y * naturalWidth + x];
 		if (label === undefined) { return ''; }
@@ -403,6 +421,24 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		}
 	}
 
+	/** Whether the shown rows are the stored ones in reverse order. */
+	get rowsReversed(): boolean { return !!this._lastRaw && reversedRows.has(this._lastRaw.data); }
+
+	/** A map stored from the south pole up is drawn with north at the top, unless `netcdfNorthUp` is off. */
+	get rowOrderOutdated(): boolean {
+		const reverse = this.metadata.rowsSouthFirst === true && this.settingsManager.settings.netcdfNorthUp !== false;
+		return !!this._lastRaw && reverse !== this.rowsReversed;
+	}
+
+	private _orientRows(): void {
+		if (!this._lastRaw || !this.rowOrderOutdated) { return; }
+		const { data, exactData, width, channels } = this._lastRaw;
+		const reversed = this.rowsReversed;
+		reverseRows(data, width * channels);
+		if (exactData) { reverseRows(exactData, width * channels); }
+		if (reversed) { reversedRows.delete(data); } else { reversedRows.add(data); }
+	}
+
 	/** Keep a decoded plane and hand the viewer its canvas (deferred on first load). */
 	_adoptDecoded(decoded: ScientificDecodedImage, formatInfoSize?: { width: number, height: number }) {
 		this._cachedStats = undefined;
@@ -418,6 +454,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			...(decoded.exactData ? { exactData: decoded.exactData } : {}),
 			channels: decoded.channels,
 		};
+		this._orientRows();
 
 		// A picture with missing parts must not pass for a complete one.
 		if (this.metadata.decodeWarning && this._warnedSrc !== this._loadedSrc) {
@@ -530,6 +567,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	 * hid the same omission.
 	 */
 	performDeferredRender(renderOptions: DeferredRenderOptions = {}): ImageData | null {
+		// The first image is decoded before the host has sent its settings.
+		this._orientRows();
 		return super.performDeferredRender(this._withNumericDomain(renderOptions));
 	}
 }

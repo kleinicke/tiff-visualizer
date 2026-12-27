@@ -69,7 +69,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 - **DICOM**: frames of multi-frame objects, including JPEG Baseline.
 - **CZI / ND2 / LIF**: arrow keys for Z, `[` and `]` for channels, or one slider per axis; channel sliders show the dye name. Mosaic tiles are assembled into the full frame. ND2 adds time and stage-position axes; LIF adds a series selector.
 - **SDT**: FLIM/TCSPC histograms as integrated intensity, mean photon arrival time in nanoseconds, or a single time bin.
-- **NetCDF**: pick a numeric variable and step through its non-spatial dimensions. X/Y grids render as rasters; MPAS `nCells` fields render as cell polygons.
+- **NetCDF**: pick a numeric variable and step through its non-spatial dimensions. X/Y grids render as rasters; MPAS `nCells` fields render as cell polygons. Maps open with north at the top; **North Up** in the right-click menu switches to the stored row order.
 
 ## Requirements and limitations
 

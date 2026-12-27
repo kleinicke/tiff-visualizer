@@ -29,6 +29,7 @@
       <button type="button" data-web-command="tiffVisualizer.openAsPointCloud" data-web-point-cloud hidden>Open as point cloud</button>
       <button type="button" data-web-command="tiffVisualizer.toggleNanColor">Cycle no-value colour</button>
       <button type="button" data-web-command="tiffVisualizer.toggleScrollToZoom">Scroll to zoom</button>
+      <button type="button" data-web-command="tiffVisualizer.toggleNetcdfNorthUp">North up for NetCDF maps</button>
       <button type="button" data-web-command="tiffVisualizer.resetAllSettings">Reset display settings…</button>
       <button type="button" data-web-action="theme">Light theme</button>
       <button type="button" data-web-action="loading-log">Loading log</button>
