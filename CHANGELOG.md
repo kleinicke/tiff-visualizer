@@ -97,7 +97,7 @@
 - Name Exif and GPS tags of photos and show their values in readable form.
 - Convert Aperio slides with compression 33003 from YCbCr whatever their photometric tag says, and refuse JPEG 2000 TIFF blocks that do not match the TIFF's own tags instead of showing noise.
 - Decode 16-bit and float64 TIFFs, FITS, NumPy, NetCDF, SGI and uncompressed CZI files faster.
-- Decode DICOM, Becker & Hickl SDT, ND2, LIF, EXR, MPAS NetCDF meshes and 16-bit PGM/PPM files faster.
+- Decode DICOM, Becker & Hickl SDT, ND2, LIF, EXR, MPAS NetCDF meshes and 16-bit PGM/PPM files faster. Zstandard TIFFs decode two to four times faster in most cases.
 - Decode LZW-compressed TIFFs about twice as fast, and Deflate TIFFs with a horizontal predictor and tiled Deflate/LZW TIFFs faster.
 - Open uncompressed TIFFs and switch between TIFF pages faster.
 - Show large compressed TIFFs sooner in the browser viewer: decoding starts in smaller pieces while the file is still being read, so a 536 MB tiled Deflate float image appears about a quarter sooner and an 80 MB one about a tenth sooner.
