@@ -24,6 +24,18 @@ const sceneMinPixels = (): number => (globalThis as any).__tiffVisualizerJp2Scen
 
 interface Jp2Scene { src: string; width: number; height: number; factors: number[] }
 
+/**
+ * The settings key of a decoded file. Eight-bit colour is a photograph, shown
+ * as stored like a PNG; gray, deeper and signed samples are usually
+ * measurements and open on their own range. So does a file with a component
+ * selector (more than four components), whose first three are not known to be
+ * colours, and which must not change its mapping from one component to the next.
+ */
+export function jp2FormatType(domain: ScientificDecodedImage['numericDomain'], channels: number, metadata: Record<string, any>): 'jp2' | 'jp2-color' {
+	const color = channels >= 3 && domain.sampleFormat === 1 && domain.typeMax <= 255 && !metadata.selectors;
+	return color ? 'jp2-color' : 'jp2';
+}
+
 export class Jp2Processor extends ArraySceneProcessor {
 	/** The file being opened, and the one shown as a scene with its selected components. */
 	private _opening = '';

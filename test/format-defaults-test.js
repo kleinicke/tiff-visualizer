@@ -31,6 +31,8 @@ const AUTO_NORMALIZE = [
 	// below — the decoder reports which it produced, so the two formats do
 	// not have to share one compromise.
 	'jxr', 'jxl-float',
+	// Gray or deep JPEG 2000 is mostly remote sensing and medical data.
+	'jp2',
 	// One channel of float samples is a measurement: depth, disparity, height.
 	'tiff-float-gray', 'pfm-gray', 'exr-float',
 ];
@@ -38,6 +40,8 @@ const AUTO_NORMALIZE = [
 const GAMMA_MODE = [
 	// Authored pictures whose integer samples do span the type's range.
 	'png', 'jpg', 'ppm', 'tiff-int', 'sgi', 'tga', 'webp', 'avif', 'heic', 'bmp', 'ico', 'jxl',
+	// Eight-bit colour JPEG 2000 is a photograph or a scan.
+	'jp2-color',
 	// Layered creative documents are authored pictures too.
 	'ora', 'kra', 'psd', 'psb', 'xcf', 'affinity',
 	// Float images conventionally stored in 0..1.

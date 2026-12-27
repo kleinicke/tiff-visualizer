@@ -70,13 +70,14 @@ export interface ScientificArrayProcessorConfig {
 	formatLabel: string;
 	formatType: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl' | 'jpg' | 'png';
 	/**
-	 * Report a different format type for some files. JPEG XL is the only user:
-	 * an 8-bit .jxl is a photograph and wants gamma mode, while a float .jxl
-	 * carries scene-referred values that gamma mode's [0, 1] would clip, so the
-	 * two need different per-format defaults. Every other format here answers
-	 * with one type regardless of what it decoded.
+	 * Report a different format type for some files, which then get their own
+	 * default display. An 8-bit .jxl is a photograph and wants gamma mode, while
+	 * a float .jxl carries scene-referred values that gamma mode's [0, 1] would
+	 * clip. An 8-bit colour JPEG 2000 is a photograph too, any other one is
+	 * usually a measurement. Every other format here answers with one type
+	 * regardless of what it decoded.
 	 */
-	formatTypeFor?: (numericDomain: ScientificDecodedImage['numericDomain']) => string;
+	formatTypeFor?: (numericDomain: ScientificDecodedImage['numericDomain'], channels: number, metadata: Record<string, any>) => string;
 	parse: (buffer: ArrayBuffer, options?: Record<string, any>) => ScientificDecodedImage | Promise<ScientificDecodedImage>;
 	/**
 	 * Read the file's complete tag listing for the Metadata panel. Called only
@@ -512,7 +513,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 				sourceNumericType: this.numericDomain.sourceNumericType,
 				floatCarrier: true,
 				formatLabel: this.config.formatLabel,
-				formatType: this.config.formatTypeFor?.(this.numericDomain) ?? this.config.formatType,
+				formatType: this.config.formatTypeFor?.(this.numericDomain, decoded.channels, metadata) ?? this.config.formatType,
 				isInitialLoad: this._isInitialLoad,
 				...metadata,
 			},
