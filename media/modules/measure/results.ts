@@ -1,4 +1,5 @@
 import { measureRoi } from './statistics.js';
+import { EXACT_MAX_PIXELS, roiReach, roiWithin, rowOfImage } from './reduced.js';
 import type { Calibration, MeasurementProvenance, MeasurementRow, MeasurementSource, Roi } from './types.js';
 
 interface ResultsHost {
@@ -9,6 +10,7 @@ interface ResultsHost {
   extraColumns(): Record<string, string>;
   changed(): void;
 }
+const EDIT_PAUSE_MS = 200;
 interface CollectedResult {
   rows: MeasurementRow[];
   provenance: MeasurementProvenance;
@@ -30,6 +32,11 @@ export class MeasurementResults {
    * are dropped on each pass.
    */
   private cache = new WeakMap<MeasurementSource, Map<string, MeasurementRow>>();
+  /** Waits for an edit to end before the stored pixels under the ROIs are read. */
+  private exactTimer: ReturnType<typeof setTimeout> | undefined;
+  private exactRun: Promise<void> | undefined;
+  /** ROIs whose stored pixels could not be read. */
+  private unread = new WeakSet<Roi>();
   constructor(private host: ResultsHost) {}
   schedule(): void {
     if (this.frame) return;
@@ -40,6 +47,7 @@ export class MeasurementResults {
     });
   }
   measure(): void {
+    clearTimeout(this.exactTimer);
     // Asking for the source can materialize a full native or packed raster.
     const rois = this.host.getRois();
     if (!rois.length) { this.rows = []; return; }
@@ -67,9 +75,51 @@ export class MeasurementResults {
     }
     this.cache.set(source, next);
     this.rows = rows;
+    if (!this.exactRun && this.inexact(source).length) this.exactTimer = setTimeout(() => { void this.measureExactly(); }, EDIT_PAUSE_MS);
     if (this.collecting && source.fileName && this.rows.length) {
       this.collected.set(source.fileName, { rows: this.rows.map(row => ({ ...row })),
         provenance: this.host.provenance(), extraColumns: this.host.extraColumns() });
+    }
+  }
+  /** ROIs measured on a smaller level that are small enough to read. */
+  private inexact(source: MeasurementSource): Roi[] {
+    if (!source.readFull || !source.fullSize) return [];
+    const size = source.fullSize;
+    const ids = new Set(this.rows.filter(row => row.intensityReduction !== undefined).map(row => row.roiId));
+    return this.host.getRois().filter(roi => {
+      const reach = ids.has(roi.id) && !this.unread.has(roi) ? roiReach(roi, size) : null;
+      return !!reach && reach.width * reach.height <= EXACT_MAX_PIXELS;
+    });
+  }
+  /** Measure the stored pixels under ROIs so far measured on a smaller level. Resolves when all are. */
+  measureExactly(): Promise<void> {
+    clearTimeout(this.exactTimer);
+    return this.exactRun ??= this.readInexact().finally(() => { this.exactRun = undefined; });
+  }
+  private async readInexact(): Promise<void> {
+    for (;;) {
+      const source = this.host.getSource();
+      const rois = source ? this.inexact(source) : [];
+      if (!source || !rois.length) return;
+      const shown = performance.now();
+      // The edits made meanwhile, and the ROIs left over, are taken up by the next round.
+      for (const roi of rois) {
+        await this.readRoi(roi, source);
+        if (performance.now() - shown > EDIT_PAUSE_MS || this.host.getSource() !== source) break;
+      }
+      this.measure();
+      this.host.changed();
+    }
+  }
+  private async readRoi(roi: Roi, source: MeasurementSource): Promise<void> {
+    const reach = roiReach(roi, source.fullSize!)!;
+    const part = await source.readFull!(reach).catch((): null => null);
+    if (!part) { this.unread.add(roi); return; }
+    const calibration = this.host.getCalibration();
+    const stored: MeasurementSource = { ...source, planar: undefined, data: undefined, ...part, fullSize: undefined, readFull: undefined };
+    const within = roiWithin(roi, reach), shared = {}, rows = this.cache.get(source);
+    for (const { channel } of this.rows.filter(row => row.roiId === roi.id)) {
+      rows?.set(rowKey(roi, channel, calibration), rowOfImage(measureRoi(within, stored, calibration, channel, shared), reach, calibration));
     }
   }
   getRows(): MeasurementRow[] { return this.rows; }

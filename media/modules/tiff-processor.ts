@@ -2073,37 +2073,12 @@ export class TiffProcessor {
 		return imageData;
 	}
 
-	/**
-	 * The value stored at one pixel of the FULL-resolution page, read directly
-	 * from the file.
-	 *
-	 * While a pyramid's reduced level is on screen, every value the viewer can
-	 * show comes from that level — an average of several stored pixels. That is
-	 * fine for finding your way around and wrong for reading a measurement off
-	 * the screen; the image overlay reports the display resolution.
-	 * A rectangle read makes the true value affordable: one block, a couple of
-	 * milliseconds, however large the page is.
-	 *
-	 * `x`/`y` are in the coordinates of the level currently displayed; they are
-	 * scaled up by that level's reduction. Returns null when the file's layout
-	 * is not one that can be read a region at a time, or when anything fails —
-	 * a caveated value is better than a wrong one, and the caller keeps what it
-	 * already had.
-	 */
-	async readStoredPixel(x: number, y: number): Promise<string | null> {
-		if (!this._sourceBuffer && !this._rangedTiff && !this.hasLocalFilePreview) { return null; }
-		const current = this.pageDirectory.find(entry => entry.index === this.pageIndex);
-		if (!current || current.reduction <= 1 || !Number.isFinite(x) || !Number.isFinite(y)
-			|| x < 0 || y < 0 || x >= current.width || y >= current.height) { return null; }
-		const full = this.pageDirectory.find(entry => entry.index === (current.parent ?? 0));
-		if (!full) { return null; }
-		// Choose the centre of the represented block. A partial final block
-		// can be narrower than half the reduction, even just one pixel.
-		const centre = (coord: number, extent: number) => {
-			const first = Math.floor(coord) * current.reduction;
-			return Math.floor(first + Math.min(current.reduction, extent - first) / 2);
-		};
-		return this.readFullResolutionPixel(centre(x, full.width), centre(y, full.height));
+	/** The stored samples in a rectangle of the full page, for measuring. */
+	async readFullRegion(rect: { x: number, y: number, width: number, height: number }): Promise<{ width: number, height: number, channels: number, data?: Float32Array, planar?: ArrayLike<number>[] } | null> {
+		const region = await this._decodeRegionRaw(pageOwningIfd(this.pageDirectory, this.pageIndex), rect);
+		if (!region?.data?.length) { return null; }
+		const { width, height, channels, data, sourceRasters } = region;
+		return sourceRasters?.length === channels ? { width, height, channels, planar: sourceRasters } : { width, height, channels, data };
 	}
 
 	/** Exact full-resolution value for a stable pyramid-scene coordinate. */

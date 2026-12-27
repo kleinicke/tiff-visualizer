@@ -19,6 +19,8 @@
 - Step through the time bins of compressed SDT files without decompressing them again each time.
 - Open NRRD (`.nrrd`), MetaImage (`.mha`) and MRC (`.mrc`, `.mrcs`, `.ccp4`) volumes, compressed ones too, with sliders for slices, time points and vector components. The voxel size reaches the scale bar and Measure, and the Metadata panel lists orientation and header fields.
 - Look at NIfTI, NRRD, MetaImage and MRC volumes in coronal and sagittal slices with the new **View** control. Slices far apart are drawn with their real proportions.
+- Play slices, frames and time points as a film with the play button beside their slider, in every format that has one. DICOM films start at their recorded speed.
+- Plot an ROI along the slices, frames or time points of a file, such as the time course of a region, and export it as CSV.
 - Show the first slice of large compressed NIfTI, NRRD and MRC volumes several times sooner, and unpack the rest while you look at it.
 - Open Becker & Hickl SDT files from FIFO imaging, with several detector channels in one block, with LZ4 compression, or that begin with a decay curve. Files that are cut short show the part that is there.
 - Open CZI files whose channels, slices or time points do not all exist, whose channels differ in bit depth, or that contain a damaged tile or a damaged directory. What is missing stays empty and is named instead of failing the file.
@@ -63,6 +65,7 @@
 - Open TIFF pyramids stored in SubIFDs, such as pyramidal OME-TIFF, at the level that fits the window and load detail as you zoom, like pyramids stored as reduced-resolution pages. A 16384 × 16384 RGB pyramid that took about four seconds now appears in well under one.
 - Open TIFF stacks and pyramids from disk by reading only the page or level on screen, as files on the web already do. A pyramid of several gigabytes opens within the browser viewer's memory, each channel or page of a multi-page pyramid opens at the level that fits the window, and zooming in loads full detail for every compression and colour type, including palettes, WebP, LERC and turned images.
 - Show the right channel, Z and T when an OME-TIFF pyramid opens at a reduced level.
+- Measure and draw on images too large to load whole, such as slides, large maps and CZI mosaics, where shapes, lines, points and the scale bar did nothing above 50 megapixels and had the wrong scale between 40 and 50. Positions and lengths are in pixels of the whole image. Intensities of regions up to 16 megapixels are read from the stored pixels; those of larger regions come from the smaller version of the image and are marked.
 - Show images two to three times sooner on computers without a graphics card (cloud machines, VMs, remote desktops) whose browser draws WebGL in software: the viewer now uses its own CPU renderer there. A 4000 × 3000 photo appears after about 0.3 s instead of 0.8 s, and a display change takes about 0.1 s instead of 0.3 s. Computers with a graphics card are unaffected.
 - Open images a little sooner in VS Code: the viewer code an image needs is fetched at once instead of piece by piece, most noticeably on the first TIFF of a session.
 - Update the histogram of 8- and 16-bit images almost instantly when display settings change, and show the exact histogram of large images right away.
@@ -88,6 +91,9 @@
 - Draw the blend modes that layers used to lose: Color Burn, Linear Burn, Darker Color, Color Dodge, Linear Dodge, Lighter Color, Soft Light, Hard Light, Vivid Light, Linear Light, Pin Light, Hard Mix, Hue, Saturation, Color, Luminosity, and Photoshop's Subtract and Divide. They were shown as Normal. You can also choose them for your own layers.
 - Draw pass-through groups that have partial opacity or a mask as Photoshop and GIMP do. Adjustments in them used to have no effect, and blend modes ignored the layers below the group.
 - Fix edits to a layer inside a pass-through group, such as its opacity or blend mode, which did not change the picture.
+- Composite documents with layer masks, clipped layers or moved layers in a blend mode two to three times faster where WebAssembly does it.
+- Use less memory for documents with many groups or clipped layers: a group takes the size of its layers instead of the whole canvas.
+- Fix a group turning the whole picture invalid when it held only layers clipped to a hidden one.
 - Draw Photoshop's adjustment layers with Photoshop's own formulas. Levels, Curves, Exposure, Brightness/Contrast, Hue/Saturation, Black & White (now with its tint), Posterize and Threshold used to look clearly different; the filters you add yourself change in the same way.
 - Open GIMP files with a damaged or empty layer, and files of the newest GIMP versions. The first view of a GIMP file now blends pass-through groups as the Layers view does.
 - Keep blend modes the viewer cannot draw, such as Dissolve, when exporting layers to a format that has them, keep group masks in PSD and KRA, and name what is lost before and after the export.

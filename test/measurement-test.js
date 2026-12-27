@@ -1545,6 +1545,67 @@ async function main() {
 		assert.deepStrictEqual([...copy], [...first], 'a new array traces to the same outline');
 	});
 
+	await test('an image held as a smaller level is measured in its own pixels', async () => {
+		const { MeasurementResults } = await import(moduleUrl('results.js'));
+		const { scaleRoi } = await import(moduleUrl('reduced.js'));
+		const width = 240, height = 160, reduction = 8;
+		const value = (x, y) => x + 3 * y;
+		const image = { width, height, channels: 1, data: Float32Array.from({ length: width * height }, (_, i) => value(i % width, Math.floor(i / width))), isFloat: true, typeMax: 1 };
+		const level = { width: width / reduction, height: height / reduction, channels: 1, isFloat: true, typeMax: 1,
+			data: Float32Array.from({ length: width * height / reduction ** 2 }, (_, i) => value((i % 30) * reduction + 3.5, Math.floor(i / 30) * reduction + 3.5)) };
+		const reads = [];
+		const source = { ...level, fullSize: { width, height }, readFull: async rect => {
+			reads.push(rect);
+			const data = new Float32Array(rect.width * rect.height);
+			for (let y = 0; y < rect.height; y++) { for (let x = 0; x < rect.width; x++) { data[y * rect.width + x] = value(rect.x + x, rect.y + y); } }
+			return { width: rect.width, height: rect.height, channels: 1, data };
+		} };
+		const mask = new Uint8Array(40 * 30).fill(1); mask[0] = 0;
+		const rois = [
+			{ id: 'rect', kind: 'rect', name: 'r', x: 40, y: 24, width: 80, height: 56 },
+			{ id: 'turned', kind: 'rect', name: 't', x: 60, y: 40, width: 64, height: 32, angle: 0.4 },
+			{ id: 'ellipse', kind: 'ellipse', name: 'e', x: 100.5, y: 40, width: 70, height: 50 },
+			{ id: 'polygon', kind: 'polygon', name: 'p', points: [20, 20, 120, 30, 90, 120, 30, 100] },
+			{ id: 'mask', kind: 'mask', name: 'm', x: 50, y: 60, width: 40, height: 30, mask },
+			{ id: 'line', kind: 'line', name: 'l', points: [10, 10, 210, 110], lineWidth: 3 },
+			{ id: 'point', kind: 'point', name: 'q', points: [17, 33, 100, 90] },
+			{ id: 'tiny', kind: 'rect', name: 'u', x: 101, y: 51, width: 2, height: 2 },
+			{ id: 'edge', kind: 'rect', name: 'v', x: -10, y: 130, width: 40, height: 60 },
+		];
+		const calibration = { pixelWidth: 0.5, pixelHeight: 0.5, unit: 'um', origin: 'ome' };
+		const expected = Object.fromEntries(statistics.measureAll(rois, image, calibration, [0]).map(row => [row.roiId, row]));
+		const geometry = ['pixelCount', 'area', 'perimeter', 'length', 'bx', 'by', 'width', 'height', 'major', 'minor', 'feret', 'centroidX', 'centroidY'];
+		for (const roi of rois) {
+			const row = statistics.measureRoi(roi, source, calibration, 0);
+			assert.strictEqual(row.intensityReduction, reduction, roi.id);
+			for (const key of geometry) {
+				assert.strictEqual(row[key] === undefined, expected[roi.id][key] === undefined, `${roi.id} ${key}`);
+				if (row[key] !== undefined) { close(row[key], expected[roi.id][key], 0.02, `${roi.id} ${key}`); }
+			}
+			assert.ok(Math.abs(row.mean - expected[roi.id].mean) < 3 * reduction, `${roi.id} mean ${row.mean} ${expected[roi.id].mean}`);
+		}
+		const profile = statistics.sampleLineProfile(source, rois[5], 0);
+		close(profile.distance.at(-1), Math.hypot(200, 100), 0.05, 'profile length');
+		assert.strictEqual(scaleRoi({ kind: 'point', points: [17, 33] }, 1 / 8, 1 / 8).points.join(), '2,4');
+
+		// Read from the file, every number is the one of the whole image.
+		const results = new MeasurementResults({ getSource: () => source, getCalibration: () => calibration, getRois: () => rois,
+			provenance: () => ({}), extraColumns: () => ({}), changed() {} });
+		results.measure();
+		await results.measureExactly();
+		for (const row of results.getRows()) {
+			for (const [key, wanted] of Object.entries(expected[row.roiId])) {
+				if (typeof wanted !== 'number' || Number.isNaN(wanted)) { assert.deepStrictEqual(row[key], wanted, `${row.roiId} ${key}`); continue; }
+				assert.ok(Math.abs(row[key] - wanted) <= 1e-6 * Math.max(1, Math.abs(wanted)), `${row.roiId} ${key}: ${row[key]} instead of ${wanted}`);
+			}
+			assert.strictEqual(row.intensityReduction, undefined);
+		}
+		const count = reads.length;
+		results.measure();
+		await results.measureExactly();
+		assert.strictEqual(reads.length, count, 'measured regions are not read again');
+	});
+
 	console.log('\n' + '─'.repeat(60));
 	if (failed === 0) {
 		console.log(`🎉 All ${passed} measurement tests passed.`);

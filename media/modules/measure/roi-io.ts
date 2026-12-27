@@ -284,7 +284,7 @@ const ROW_KEYS: (keyof MeasurementRow)[] = [
 	'centroidX', 'centroidY', 'centerOfMassX', 'centerOfMassY',
 	'mean', 'stdDev', 'min', 'max', 'median', 'mode',
 	'skewness', 'kurtosis',
-	'integratedDensity', 'rawIntegratedDensity', 'nonFiniteCount',
+	'integratedDensity', 'rawIntegratedDensity', 'nonFiniteCount', 'intensityReduction',
 ];
 
 /**
