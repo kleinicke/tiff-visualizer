@@ -100,3 +100,25 @@ test('paints PALETTE COLOR DICOM through its lookup tables', async ({ page }) =>
   await hover(page, canvas, 0.75);
   await expect(page.locator('#web-status-size')).toContainText('0 0 65535');
 });
+
+test('leaves padding out of the range and shows the unit', async ({ page }) => {
+  const buffer = halvesDicom('MONOCHROME2', 0, 2000, [
+    element(0x0008, 0x0060, 'CS', text('CT')),
+    element(0x0028, 0x0120, 'US', us(0)),
+    element(0x0028, 0x1052, 'DS', text('-1024')),
+    element(0x0028, 0x1053, 'DS', text('1')),
+  ]);
+  // The right half runs from 500 to 2000; row 8, where the colour is read, holds 1000.
+  const pixels = buffer.length - SIZE * SIZE * 2;
+  for (let x = SIZE / 2; x < SIZE; x++) {
+    buffer.writeUInt16LE(500, pixels + x * 2);
+    buffer.writeUInt16LE(1000, pixels + (8 * SIZE + x) * 2);
+  }
+  const canvas = await open(page, buffer);
+  // (1000 - 500) / (2000 - 500); with the padding in the range it would be 1000 / 2000.
+  await expect.poll(async () => (await painted(canvas)).map(pixel => pixel[0])).toEqual([0, 85]);
+  await hover(page, canvas, 0.75);
+  await expect(page.locator('#web-status-size')).toContainText('976 HU');
+  await hover(page, canvas, 0.25);
+  await expect(page.locator('#web-status-size')).toContainText('-1024 HU');
+});

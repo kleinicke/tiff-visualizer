@@ -373,17 +373,19 @@ pub(crate) fn decompress_block(
         34712 | 33003 | 33004 | 33005 => {
             Err(crate::formats::external_codec::needed("JPEG 2000", context))
         }
-        // JPEG XL in TIFF, registered as compression 50002. It lives in the
-        // separate lazy JXL module, which builds this same container parser.
+        // JPEG XL in TIFF: 50002 is the registered code, 52546 the one DNG 1.7
+        // introduced and GDAL has written since 3.11. The blocks are the same
+        // codestreams. It lives in the separate lazy JXL module, which builds
+        // this same container parser.
         #[cfg(feature = "jxl")]
-        50002 => decode_jxl_block(
+        50002 | 52546 => decode_jxl_block(
             block,
             expected_len,
             context,
             codec_info(info, context, "JPEG XL")?,
         ),
         #[cfg(not(feature = "jxl"))]
-        50002 => Err(crate::formats::external_codec::needed("JPEG XL", context)),
+        50002 | 52546 => Err(crate::formats::external_codec::needed("JPEG XL", context)),
         _ => Err(DecodeError::new(format!(
             "{}: compression {} is not supported",
             context, compression
@@ -1174,7 +1176,7 @@ pub(crate) fn try_decode_general_strips_tiles(
     // of them is claimed here, strips included.
     let block_only_codec = matches!(
         compression,
-        34887 | 34925 | 34933 | 34712 | 33003 | 33004 | 33005 | 34934 | 22610 | 50002
+        34887 | 34925 | 34933 | 34712 | 33003 | 33004 | 33005 | 34934 | 22610 | 50002 | 52546
     );
     let claim = planar_configuration == 2
         || (is_tiled && matches!(compression, 5 | 50000))

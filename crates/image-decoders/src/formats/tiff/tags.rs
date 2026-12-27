@@ -1,11 +1,11 @@
 use super::pages::{
-    SUBFILE_REDUCED_RESOLUTION as REDUCED_RESOLUTION,
-    SUBFILE_TRANSPARENCY_MASK as TRANSPARENCY_MASK,
+    page_directory, TiffPageKind, SUBFILE_REDUCED_RESOLUTION as REDUCED_RESOLUTION,
 };
 use crate::cfa_safe_bytes;
 use crate::formats::metadata::{json_escape, push_generic_attr_row};
 use std::io::Cursor;
 use tiff::decoder::Decoder;
+use tiff::tags::Tag;
 
 /// Render any TIFF tag value as a human-readable string, regardless of its
 /// underlying type. Falls back to `Debug` for the rarer/deprecated variants
@@ -50,8 +50,6 @@ fn append_ifd_tags(
     group: &str,
     out: &mut Vec<String>,
 ) {
-    use tiff::tags::Tag;
-
     for (tag, value) in entries {
         if matches!(tag, Tag::ExifDirectory | Tag::GpsDirectory) {
             if let Ok(ptr) = value.clone().into_ifd_pointer() {
@@ -116,29 +114,29 @@ const FULL_RESOLUTION_TAGS: [u16; 7] = [33550, 33922, 34264, 34735, 34736, 34737
 /// The same for ImageDescription and GDAL_NODATA, but a level may carry its own.
 const INHERITED_TAGS: [u16; 2] = [270, 42113];
 
-/// Move `decoder` to a zero-based page. For a reduced-resolution page, returns
-/// the page it reduces: the nearest full image before it, as in
-/// [`super::pages::page_directory`].
+/// Move `decoder` to a zero-based page. For a pyramid level, returns the page
+/// it reduces, as in [`super::pages::page_directory`].
 fn seek_to_page(
     decoder: &mut Decoder<Cursor<&[u8]>>,
+    data: &[u8],
     page_index: u32,
 ) -> tiff::TiffResult<Option<u32>> {
-    let mut full_image = 0;
-    for index in 0..page_index {
-        if index > 0 && new_subfile_type(decoder) & (REDUCED_RESOLUTION | TRANSPARENCY_MASK) == 0 {
-            full_image = index;
-        }
+    let first_width = decoder.dimensions()?.0;
+    for _ in 0..page_index {
         decoder.next_image()?;
     }
-    let is_level =
-        new_subfile_type(decoder) & (REDUCED_RESOLUTION | TRANSPARENCY_MASK) == REDUCED_RESOLUTION;
-    Ok((page_index > 0 && is_level).then_some(full_image))
-}
-
-fn new_subfile_type(decoder: &mut Decoder<Cursor<&[u8]>>) -> u64 {
-    decoder
-        .get_tag_u64(tiff::tags::Tag::NewSubfileType)
-        .unwrap_or(0)
+    // Only a marked or a smaller tiled image can be a level. Not asking for
+    // the others spares a long stack another walk over its directories.
+    let marked = decoder.get_tag_u64(Tag::NewSubfileType).unwrap_or(0) & REDUCED_RESOLUTION != 0;
+    let smaller =
+        decoder.dimensions()?.0 < first_width && decoder.get_tag_u64(Tag::TileWidth).is_ok();
+    if page_index == 0 || !(marked || smaller) {
+        return Ok(None);
+    }
+    Ok(page_directory(data)
+        .get(page_index as usize)
+        .filter(|page| page.kind == TiffPageKind::Overview)
+        .and_then(|page| page.parent))
 }
 
 fn current_ifd_entries(
@@ -161,7 +159,7 @@ pub(crate) fn extract_page_tags_json(data: &[u8], page_index: u32) -> String {
         Ok(d) => d,
         Err(_) => return "[]".to_string(),
     };
-    let Ok(full_image) = seek_to_page(&mut decoder, page_index) else {
+    let Ok(full_image) = seek_to_page(&mut decoder, data.as_ref(), page_index) else {
         return "[]".to_string();
     };
     let mut entries = current_ifd_entries(&mut decoder);
@@ -205,7 +203,6 @@ pub(crate) fn extract_page_tags_json(data: &[u8], page_index: u32) -> String {
 pub(crate) fn read_geo_reference(
     decoder: &mut Decoder<Cursor<&[u8]>>,
 ) -> Option<super::geokeys::GeoReference> {
-    use tiff::tags::Tag;
     let directory = decoder.get_tag_u16_vec(Tag::Unknown(34735)).ok()?;
     let doubles = decoder
         .get_tag_f64_vec(Tag::Unknown(34736))
@@ -241,7 +238,7 @@ pub(crate) fn extract_geo_json(data: &[u8], page_index: u32) -> String {
         Ok(d) => d,
         Err(_) => return String::new(),
     };
-    match seek_to_page(&mut decoder, page_index) {
+    match seek_to_page(&mut decoder, data.as_ref(), page_index) {
         Ok(None) => {}
         Ok(Some(full_image)) if decoder.seek_to_image(full_image as usize).is_ok() => {}
         _ => return String::new(),

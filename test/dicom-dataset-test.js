@@ -142,6 +142,14 @@ async function testHeaderPrefix({ parseDicomImageHeader, readDicomImageHeader })
 	assert.strictEqual(await readDicomImageHeader(other.length, async length => { lengths.push(length); return other.subarray(0, length); }), null);
 	assert.strictEqual(lengths.length, 1, 'other files are recognized by their first bytes');
 
+	// Without the preamble, and declared implicit but written explicit.
+	const facts = header => [header?.transferSyntax, header?.rows, header?.columns, header?.hasPixelData];
+	assert.deepStrictEqual(facts(parseDicomImageHeader(file.subarray(128))), facts(whole));
+	assert.deepStrictEqual(facts(parseDicomImageHeader(file.subarray(132))), facts(whole));
+	const misnamed = Buffer.from(file);
+	misnamed.write('1.2.840.10008.1.2\0\0\0', misnamed.indexOf('1.2.840.10008.1.2.1'), 'latin1');
+	assert.deepStrictEqual(facts(parseDicomImageHeader(misnamed)), ['1.2.840.10008.1.2', 4, 5, true]);
+
 	const deflated = fs.readFileSync(path.join(SAMPLES, 'synthetic-ct-deflated.dcm'));
 	const reference = parseDicomImageHeader(fs.readFileSync(path.join(SAMPLES, 'synthetic-ct-codec-ref.dcm')));
 	const inflated = await readDicomImageHeader(deflated.length, async length => deflated.subarray(0, length));

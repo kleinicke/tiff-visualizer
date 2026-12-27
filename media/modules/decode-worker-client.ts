@@ -10,14 +10,16 @@ import { sharedTiffModule } from './shared-tiff-module.js';
  * directly from webview URIs — same bootstrap the RAW processor uses) and
  * exchanges file bytes / decoded results via zero-copy transfers.
  *
- * Resilient by design: if the worker can't be created, isn't ready yet,
- * crashes, or a decode fails, callers fall back to their local decoder —
- * behavior and performance are then identical to not having a worker at all.
+ * If the worker can't be created or lacks a module, callers fall back to
+ * their local decoder. A worker that did try the file has given the answer
+ * about it (decode-failure.ts): running the same decoder again on the page
+ * would only freeze the viewer to fail once more.
  */
 
 import { takePushedSource } from './pushed-source.js';
 import { PerfTrace } from './perf-trace.js';
 import { externalCodecName } from './external-codec.js';
+import type { DecodeFailure } from './decode-failure.js';
 
 /**
  * Worker errors that are a verdict on the file rather than on the decoder: it
@@ -30,7 +32,14 @@ const DAMAGED_FILE = /reference to missing bytes|failed to fill whole buffer|une
 /** The worker's answer to a request without bytes for a file it no longer holds. */
 const SOURCE_NOT_CACHED = /not cached in the decode worker/;
 
-const DECODE_TIMEOUT_MS = 30000;
+/**
+ * Long enough for a large file on a slow computer: a decode stopped here is not
+ * tried again. Opening another image cancels a decode at any time.
+ */
+export const DECODE_TIMEOUT_MS = 5 * 60_000;
+export const DECODE_TIMEOUT_MESSAGE = 'Decoding took longer than 5 minutes and was stopped. The file may be damaged.';
+/** Formats whose decoder on the page is another library than the worker's. */
+const LOCAL_DECODER_DIFFERS = new Set(['exr']);
 /** How long a worker whose heap grew for a large input waits for another request. */
 const IDLE_RETIRE_MS = 5000;
 const WASM_FETCH_TIMEOUT_MS = 3000;
@@ -73,6 +82,8 @@ export class DecodeWorkerClient {
 	_caps: { tiff?: boolean; tiffWasm?: boolean };
 	_pending: Map<number, (response: any) => void>;
 	_nextId: number;
+	/** Decodes the current worker has answered. */
+	_answered = 0;
 	_startPromise: Promise<void> | null;
 	_readyResolve: ((caps: any) => void) | undefined;
 	_blobUrl: string | null;
@@ -153,7 +164,7 @@ export class DecodeWorkerClient {
 				adopted.worker.onerror = event => {
 					if (this._worker !== adopted.worker) { return; }
 					console.warn('[DecodeWorker] Adopted worker error:', event.message || event);
-					this._teardown();
+					this._teardown('crashed', event.message);
 				};
 				this._ready = true;
 				console.log(`[DecodeWorker] Adopted warm worker (tiff=${!!this._caps.tiff}, tiffWasm=${!!this._caps.tiffWasm})`);
@@ -210,7 +221,7 @@ export class DecodeWorkerClient {
 				return;
 			}
 			console.warn('[DecodeWorker] Worker error:', event.message || event);
-			this._teardown();
+			this._teardown('crashed', event.message);
 		};
 
 		const tiffWasmModule = this._tiffWasmModule ?? await compiling;
@@ -333,10 +344,8 @@ export class DecodeWorkerClient {
 				stop: () => clearTimeout(timeout),
 				start: () => {
 					timeout = setTimeout(() => {
-						// A hung decode (e.g. a WASM panic loop) must not wedge image
-						// loading; kill the worker and let callers decode locally.
-						console.warn('[DecodeWorker] Decode timed out, terminating worker');
-						this._teardown();
+						// A hung decode must not hold the worker for ever.
+						this._stopDecode(id);
 					}, DECODE_TIMEOUT_MS);
 				},
 			};
@@ -398,10 +407,7 @@ export class DecodeWorkerClient {
 			end: error => {
 				worker.postMessage({ type: 'stream-end', id, error });
 				if (!this._pending.has(id)) { return; }
-				timer = setTimeout(() => {
-					console.warn('[DecodeWorker] Decode timed out, terminating worker');
-					this._teardown();
-				}, DECODE_TIMEOUT_MS);
+				timer = setTimeout(() => this._stopDecode(id), DECODE_TIMEOUT_MS);
 			},
 			response,
 		};
@@ -424,6 +430,8 @@ export class DecodeWorkerClient {
 		const resolve = this._pending.get(msg?.id);
 		if (resolve) {
 			this._pending.delete(msg.id);
+			if (msg.reason === 'crashed') { msg.workerWasUsed = this._answered > 0; }
+			this._answered++;
 			if (msg?.retireWhenIdle === true && this._pending.size === 0) {
 				this._scheduleIdleRetire();
 			}
@@ -474,7 +482,17 @@ export class DecodeWorkerClient {
 		setTimeout(() => { void this.start(); }, 0);
 	}
 
-	_teardown(): void {
+	/** Give up on one decode; only ending the worker stops it. */
+	private _stopDecode(id: number): void {
+		console.warn('[DecodeWorker] Decode timed out, terminating worker');
+		const resolve = this._pending.get(id);
+		this._pending.delete(id);
+		resolve?.({ ok: false, error: DECODE_TIMEOUT_MESSAGE, reason: 'timeout' satisfies DecodeFailure });
+		this._teardown();
+	}
+
+	/** `reason` is set when the worker ended by itself, not when it was cancelled. */
+	_teardown(reason?: DecodeFailure, message?: string): void {
 		this._cancelIdleRetire();
 		this._ready = false;
 		const worker = this._worker;
@@ -483,9 +501,10 @@ export class DecodeWorkerClient {
 			worker?.terminate();
 		} catch { /* already gone */ }
 		for (const resolve of this._pending.values()) {
-			resolve({ ok: false, error: 'decode worker unavailable' });
+			resolve({ ok: false, error: message || 'decode worker unavailable', reason, workerWasUsed: this._answered > 0 });
 		}
 		this._pending.clear();
+		this._answered = 0;
 		if (this._blobUrl) {
 			URL.revokeObjectURL(this._blobUrl);
 			this._blobUrl = null;
@@ -671,6 +690,13 @@ export class DecodeWorkerClient {
 			const source = await this.fetchArrayBuffer(src, signal, format);
 			response = await client!.decode(format, source, options) ?? { ok: false, error: 'decode worker unavailable', buffer: source };
 		}
+		if (response?.reason === 'crashed' && response.workerWasUsed && !signal?.aborted) {
+			// Earlier files may have filled that worker's memory or left its
+			// module broken, so a fresh one gets to try, still off this thread.
+			const source = response.buffer?.byteLength ? response.buffer : await this.fetchArrayBuffer(src, signal, format);
+			await client!.start();
+			response = await client!.decode(format, source, options) ?? { ok: false, error: 'decode worker unavailable', buffer: source };
+		}
 		const workerDuration = performance.now() - workerStart;
 		if (signal?.aborted) {
 			throw new DOMException('Load superseded', 'AbortError');
@@ -704,6 +730,11 @@ export class DecodeWorkerClient {
 			// fallback without bounds checks can hang the page instead of
 			// failing (parse-exr did on cut and on corrupted EXRs).
 			throw new Error(response.error);
+		}
+		if (response?.reason && (response.reason === 'timeout' || response.codecModule || !LOCAL_DECODER_DIFFERS.has(format))) {
+			throw new Error(response.reason === 'crashed'
+				? `The decoder stopped unexpectedly on this file, which may be damaged or need more memory than is available (${response.error})`
+				: response.error);
 		}
 		if (response) {
 			console.warn(`[DecodeWorker] ${decoder} worker decode failed, decoding locally:`, response.error);

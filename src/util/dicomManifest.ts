@@ -54,7 +54,9 @@ const DEFLATED = '1.2.840.10008.1.2.1.99';
 /** Transfer syntaxes the image decoder opens (`parse_dicom_context` in dicom.rs). */
 export const DECODABLE_TRANSFER_SYNTAXES: ReadonlySet<string> = new Set([
 	IMPLICIT_LITTLE, EXPLICIT_LITTLE, EXPLICIT_BIG, DEFLATED,
+	'1.2.840.10008.1.2.1.98', '1.2.840.10008.1.2.8.1', // native and deflated frames in items
 	'1.2.840.10008.1.2.4.50', '1.2.840.10008.1.2.4.51', // JPEG Baseline, Extended
+	'1.2.840.10008.1.2.4.53', '1.2.840.10008.1.2.4.55', // progressive JPEG
 	'1.2.840.10008.1.2.4.57', '1.2.840.10008.1.2.4.70', // lossless JPEG
 	'1.2.840.10008.1.2.4.80', '1.2.840.10008.1.2.4.81', // JPEG-LS
 	'1.2.840.10008.1.2.4.90', '1.2.840.10008.1.2.4.91', // JPEG 2000
@@ -134,19 +136,25 @@ const TEXT_ENCODINGS: Record<string, string> = {
 	'ISO 2022 IR 87': 'iso-2022-jp', 'ISO 2022 IR 149': 'euc-kr', GB18030: 'gb18030', GBK: 'gbk',
 };
 
-interface DicomPreamble { offset: number; hasPreamble: boolean; transferSyntax: string }
+/** `named`: a file meta group was found, so `transferSyntax` is the file's own. */
+interface DicomPreamble { offset: number; named: boolean; transferSyntax: string }
+
+const VRS = new Set('AE AS AT CS DA DS DT FD FL IS LO LT OB OD OF OL OV OW PN SH SL SQ SS ST SV TM UC UI UL UN UR US UT UV'.split(' '));
 
 /** The file meta group: where the dataset starts and how it is encoded. */
 function readPreamble(view: DataView, bytes: Uint8Array): DicomPreamble | null {
-	const hasPreamble = bytes.byteLength >= 132 && ascii(bytes, 128, 4) === 'DICM';
-	if (!hasPreamble) {
+	// The group follows the 128-byte preamble and `DICM`; some files lack the
+	// preamble, others both.
+	let offset = bytes.byteLength >= 132 && ascii(bytes, 128, 4) === 'DICM' ? 132 : ascii(bytes, 0, 4) === 'DICM' ? 4 : 0;
+	if (offset === 0) {
 		// Without the magic word only a dataset that opens with one of the
 		// lowest groups is worth reading further: other files need no scan.
 		const group = view.getUint16(0, true);
 		if (group !== 0x0002 && group !== 0x0008) { return null; }
-		return { offset: 0, hasPreamble, transferSyntax: IMPLICIT_LITTLE };
+		if (group === 0x0008 || !VRS.has(ascii(bytes, 4, 2))) {
+			return { offset, named: false, transferSyntax: IMPLICIT_LITTLE };
+		}
 	}
-	let offset = 132;
 	let transferSyntax = IMPLICIT_LITTLE;
 	while (offset + 8 <= bytes.byteLength) {
 		const el = readElement(view, bytes, offset, true, true);
@@ -156,7 +164,7 @@ function readPreamble(view: DataView, bytes: Uint8Array): DicomPreamble | null {
 		}
 		offset = el.valueOffset + el.length;
 	}
-	return { offset, hasPreamble, transferSyntax };
+	return { offset, named: true, transferSyntax };
 }
 
 /** The dataset of a deflated file, as far as `bytes` reaches. */
@@ -216,15 +224,14 @@ export function parseDicomImageHeader(data: Uint8Array): DicomImageHeader | null
 
 /** The header, null for a damaged one, or undefined when `bytes` is a prefix that ends inside it. */
 function parseDataset(bytes: Uint8Array, preamble: DicomPreamble, complete: boolean): DicomImageHeader | null | undefined {
-	const { hasPreamble, transferSyntax } = preamble;
+	const { named, transferSyntax } = preamble;
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	let offset = preamble.offset;
 	const encoding = { explicit: transferSyntax !== IMPLICIT_LITTLE, little: transferSyntax !== EXPLICIT_BIG };
-	// Without a preamble nothing names the encoding, and some writers declare
-	// an explicit one and then write implicit: the first VR tells.
-	if (!hasPreamble || encoding.explicit) {
-		encoding.explicit = /^[A-Z]{2}$/.test(ascii(bytes, offset + 4, 2));
-	}
+	// Without a meta group nothing names the encoding, and some writers declare
+	// one and then write the other: the first VR tells.
+	const vr = ascii(bytes, offset + 4, 2);
+	encoding.explicit = !named || encoding.explicit ? /^[A-Z]{2}$/.test(vr) : VRS.has(vr);
 
 	const tags = new Map<number, ElementLocation>();
 	let hasPixelData = false;
@@ -282,7 +289,7 @@ function parseDataset(bytes: Uint8Array, preamble: DicomPreamble, complete: bool
 
 	const studyUid = text(0x0020000d);
 	const seriesUid = text(0x0020000e);
-	if (!hasPreamble && !studyUid && !seriesUid && !hasPixelData) { return null; }
+	if (!named && !studyUid && !seriesUid && !hasPixelData) { return null; }
 	return {
 		studyUid,
 		seriesUid,

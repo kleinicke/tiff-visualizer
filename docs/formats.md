@@ -87,8 +87,8 @@ a sparse GeoTIFF never wrote read as zeros.
 Compression: none, LZW, Deflate, PackBits, Zstd, LZMA, LERC (including GDAL's
 LERC_DEFLATE and LERC_ZSTD), PNG-in-TIFF, JPEG, JPEG 2000 (including the
 Aperio 33003/33004/33005 codes slide scanners write), JPEG XR (34934, and the
-22610 code Hamamatsu NDPI files use), JPEG XL (50002), WebP, and CCITT Group 3/4 and Modified
-Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so they
+22610 code Hamamatsu NDPI files use), JPEG XL (50002, and the 52546 that DNG 1.7
+defines), WebP, and CCITT Group 3/4 and Modified Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so they
 work the same in VS Code Web as on the desktop. LERC is lossy when it was
 written that way; the decoder reproduces the reconstruction its own encoder
 defines. Pixels a LERC blob marks invalid read as NaN in float rasters, as
@@ -376,6 +376,13 @@ exactly carry no second copy.
   a control of their own. Every compression the viewer decodes works in
   folders too. The website offers the same as **More → Open DICOM folder…**
   or drop the folder on the page.
+  Values are the physical ones: Rescale Slope and Intercept, per frame in
+  enhanced multi-frame files, a Modality LUT, or the scaling of a dose grid.
+  The pixel readout adds the unit the file states, such as `HU`, `Bq/ml` or
+  `Gy`. Pixel Padding stays readable but does not count in the automatic range,
+  the histogram or measurements. Measurements take their scale from Pixel
+  Spacing, the 2D regions of an ultrasound image, or the detector or film
+  scanner spacing.
   `MONOCHROME1` images are painted inverted, while the pixel picker,
   histogram and measurements report the stored (rescaled) values.
   `PALETTE COLOR` images expand through their lookup tables (plain or
@@ -442,8 +449,11 @@ exactly carry no second copy.
   subblock, so the overlay gives one slider per non-spatial axis (Z, C, T, ...)
   and mosaic tiles are assembled into the full frame. Arrow keys step through Z
   and `[` / `]` through channels, as for a dataset. Channel sliders are
-  labelled with the dye name from the embedded metadata, and pixel scaling is
-  reported in micrometres. Uncompressed, JPEG, LZW, JPEG XR, Zstd-0/Zstd-1,
+  labelled with the dye name from the embedded metadata, scenes with their
+  names, and pixel scaling is reported in micrometres. A plane that was never
+  acquired is shown empty, and tiles that cannot be read are left out; the
+  overlay says so. Pixels without a tile read 0 but do not count towards the
+  value range. Line scans show one row per time point or slice. Uncompressed, JPEG, LZW, JPEG XR, Zstd-0/Zstd-1,
   and experimental CHUNKED subblocks decode. CHUNKED supports both zstd and
   LZ4 chunks plus the optional 16-bit hi-lo preprocessing.
   Only the file's directory and the subblocks a view needs are read, so a
@@ -521,7 +531,7 @@ Its decoder is a **separate WebAssembly module** from the one every other
 format shares, downloaded the first time you open a `.jxl` or a TIFF/DICOM
 declaring JPEG XL, and never otherwise
 — it is large enough that carrying it in the main module would slow down every
-TIFF open to no purpose. TIFF compression 50002 and DICOM transfer syntaxes
+TIFF open to no purpose. TIFF compressions 50002 and 52546 and DICOM transfer syntaxes
 `.4.110`, `.4.111`, and `.4.112` retry the complete container through this
 module, preserving page, metadata, sample-type, and Bits Stored handling.
 
@@ -548,7 +558,7 @@ one that looks plausible and is wrong.
   ND2 files written with Nikon's lossy compression
 - Multi-file CZI sets. CZI subblocks decode when uncompressed or compressed
   with JPEG, LZW, JPEG XR, Zstd-0/Zstd-1, or experimental CHUNKED
-- DICOM JPEG XR transfer syntaxes and the MPEG/HEVC video ones
+- DICOM videos (MPEG-2, MPEG-4 and HEVC transfer syntaxes)
 - Writing back to any scientific format — export targets are listed in
   [export](./export.md)
 

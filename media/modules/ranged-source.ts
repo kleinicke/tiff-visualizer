@@ -51,6 +51,12 @@ export async function readFileRange(src: string, position: number, length: numbe
 		: readRange(src, position, length, signal);
 }
 
+/** The first bytes of `src`, up to `limit` of them. */
+export async function readFileStart(src: string, limit: number, signal?: AbortSignal): Promise<Uint8Array> {
+	const size = selectedFile(src)?.source?.size;
+	return (await readFileRange(src, 0, Math.min(limit, size ?? limit), signal)).bytes;
+}
+
 const NEED_RANGE = /\[need-range:(\d+):(\d+)\]/g;
 /** Ranges of one request that are read at the same time. */
 const PARALLEL_READS = 8;
