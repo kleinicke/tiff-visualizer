@@ -14,6 +14,7 @@
 import { ScientificArrayProcessor } from './scientific-array-processor.js';
 import { CziSource, type CziLayout } from './czi-source.js';
 import { ImageRenderer, NormalizationHelper } from './normalization-helper.js';
+import type { DecodedSnapshot } from './active-image.js';
 import type { TiffPageEntry } from './tiff-pages.js';
 import { PerfTrace } from './perf-trace.js';
 
@@ -45,6 +46,11 @@ export class CziProcessor extends ScientificArrayProcessor {
 	_lastStatistics: { min: number, max: number } | null = null;
 
 	get isScene(): boolean { return this.pageDirectory.length > 1; }
+
+	/** A scene holds one stored level and its loaded regions, not the whole plane. */
+	captureDecoded(): DecodedSnapshot | null {
+		return this.isScene ? null : super.captureDecoded();
+	}
 
 	resetForNewFile(): void {
 		super.resetForNewFile();

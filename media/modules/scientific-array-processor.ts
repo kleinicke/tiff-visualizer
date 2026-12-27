@@ -55,8 +55,9 @@ export interface ScientificArrayProcessorConfig {
  */
 export class ScientificArrayProcessor extends PfmProcessor {
   captureDecoded(): DecodedSnapshot | null {
-      if (this.config.workerFormat !== 'dicom' || !this._lastRaw?.data)
+      if (!this._lastRaw?.data)
           return null;
+      const loadedSrc = this._loadedSrc;
       const raw = { image: this._lastRaw, metadata: { ...this.metadata }, numericDomain: { ...this.numericDomain } };
       const { width, height } = raw.image;
       const decodedStats = this._decodedStats;
@@ -66,6 +67,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
                   return;
               }
               this._lastRaw = image;
+              this._loadedSrc = loadedSrc;
               this.metadata = raw.metadata;
               this.numericDomain = raw.numericDomain;
               this._decodedStats = decodedStats;
