@@ -40,6 +40,8 @@ interface RawImageData {
     incomplete?: IncompleteImage;
     /** For the indices of a palette PNG: the same pixels in their colours. */
     painted?: RawImageData;
+    /** The picture on screen, where the browser converted the colours of these samples. */
+    converted?: { image: HTMLImageElement; pixels?: RawImageData };
     /** Turns rendered samples into sRGB when a colour profile says they are something else. */
     display?: DisplayTransform;
     /** Original ImageData from getImageData for zero-copy fast path */
@@ -119,6 +121,21 @@ function nativePixels(lazy: LazyNativeReadback): RawImageData {
     if (!lazy.settle) lazy.raw = raw;
     PerfTrace.detail('native-readback-main', performance.now() - startedAt);
     return raw;
+}
+
+/** The browser's conversion of `raw` to sRGB as pixels, read once; null when it shows the samples as stored. */
+function convertedPixels({ converted, width, height, channels }: RawImageData): RawImageData | null {
+    if (!converted) return null;
+    if (converted.pixels) return converted.pixels;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(converted.image, 0, 0);
+    const originalImageData = ctx.getImageData(0, 0, width, height);
+    return converted.pixels = { width, height, data: originalImageData.data, channels: 4, bitDepth: 8, maxValue: 255,
+        isRgbaFormat: true, hasAlpha: channels === 2 || channels === 4, originalImageData };
 }
 
 /**
@@ -384,6 +401,7 @@ export class PngProcessor {
             // settings render. This avoids a visually pointless img→canvas swap.
             const bootstrapImage = bootstrapImageFor(src);
             if (bootstrapImage && !png.incomplete && this.canDisplayNativeForSettings(this.settingsManager.settings)) {
+                if (colorManaged && !animated) { this._lastRaw.converted = { image: bootstrapImage }; }
                 this._postFormatInfo(width, height, channels, pngBitDepth, 'PNG');
                 this._pendingRenderData = false;
                 this._isInitialLoad = false;
@@ -740,7 +758,10 @@ export class PngProcessor {
         const settings = this.settingsManager.settings;
         const hasColormap = !!settings.displayColormap && settings.displayColormap !== 'none';
         // Palette indices keep their colours until a colormap paints them.
-        const raw = hasColormap ? this._lastRaw : this._lastRaw.painted ?? this._lastRaw;
+        const stored = hasColormap ? this._lastRaw : this._lastRaw.painted ?? this._lastRaw;
+        // Gamma and brightness start from the picture on screen, which the
+        // browser may have converted. A range is given in stored values.
+        const raw = (settings.normalization?.gammaMode && !hasColormap && !settings.rgbAs24BitGrayscale && convertedPixels(stored)) || stored;
         const { width, height, data, channels, bitDepth, maxValue, originalImageData, display } = raw;
         const isFloat = false; // PNG is always integer
 
