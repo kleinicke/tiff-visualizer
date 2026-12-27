@@ -68,7 +68,7 @@ export function decodeNonTiffWithCodecModule(
 		case 'jxr':
 			return decodeJpegxrWithWasm(wasm.decode_jpegxr_fast, buffer, context);
 		case 'jp2':
-			return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, buffer, context);
+			return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, buffer, context, options);
 		case 'netcdf':
 			return decodeNetcdfWithWasm(wasm.decode_netcdf_fast, buffer, options || {}, context);
 		case 'exr':

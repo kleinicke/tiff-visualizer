@@ -20,6 +20,10 @@
 - Use less memory for 8- and 16-bit DICOM, FITS, ND2, LIF, JPEG 2000 and JPEG XR images.
 - Decode small or few-strip floating-point TIFFs faster.
 - Decode CCITT fax TIFFs (Group 3, Group 4 and Modified Huffman) faster: an A0 drawing at 600 dpi now builds its preview about 14 times faster.
+- Open JPEG 2000 files that used to fail: files that are cut short (with a message that parts are missing), images with more than four components (a **Component** selector switches between them), 17 to 20 bits per sample, unusual colour spaces, more than 32 quality layers, changed progression orders and very wide images. `.jph` and `.jhc` files (HTJ2K) open too.
+- Show JPEG 2000 colours correctly: palette images in their colours, sYCC and CMYK as RGB, and a fourth component as transparency only when the file says so. Lossy files are up to a few brightness levels closer to the original, and files with a region of interest, mixed bit depths or settings that change between tiles show their correct values.
+- Decode JPEG 2000 about a quarter faster.
+- Convert Aperio slides with compression 33003 from YCbCr whatever their photometric tag says, and refuse JPEG 2000 TIFF blocks that do not match the TIFF's own tags instead of showing noise.
 - Decode 16-bit and float64 TIFFs, FITS, NumPy, NetCDF, SGI and uncompressed CZI files faster.
 - Decode DICOM, Becker & Hickl SDT, ND2, LIF, EXR, MPAS NetCDF meshes and 16-bit PGM/PPM files faster.
 - Decode LZW-compressed TIFFs about twice as fast, and Deflate TIFFs with a horizontal predictor and tiled Deflate/LZW TIFFs faster.
@@ -48,6 +52,10 @@
 - Zoom about the cursor with modifier-wheel and trackpad pinch
 - Improve Fit for small images and window resizing.
 - Add SGI RGB image support.
+- Open TIFFs from a URL with the same decoder as local files. Remote JPEG, ZSTD, WebP, LERC, JPEG 2000, JPEG XL, LZMA, palette, CMYK, sparse and rotated TIFFs used to fail or show wrong colours or values, and placement in the metadata now matches too. A busy server is asked again instead of leaving the image or a tile empty.
+- Recognize the levels of slide scans that do not mark them as reduced (Aperio SVS and similar layouts), so the thumbnail, label and overview photo stay separate pages.
+- Open TIFFs that name JPEG XL by its newer compression number (52546).
+- Fix a browser viewer page that stayed blank after a reload when a measurement region had been drawn, and a shared link that sometimes opened to an empty page.
 - Open CCITT fax TIFFs (Group 3, Group 4 and Modified Huffman) stored as tiles, not only as strips.
 - Fix Group 3 fax TIFFs with fill bits, which failed to open or showed wrong pixels.
 - Fix 1-bit `WhiteIsZero` TIFFs without fax compression showing inverted.
@@ -69,6 +77,9 @@
 - Open FITS files whose first extension is a spectrum or an unsupported table, and drop axes of length 1.
 - Open DICOM folders with JPEG 2000, JPEG-LS, lossless JPEG, JPEG XL, RLE and deflated files, search their subfolders in VS Code too, and reach every volume, diffusion weighting and cardiac phase of a series instead of one image per slice position. Series show their description, and scanning reads only the file headers.
 - Add NIfTI files as layers, such as a segmentation over its scan, which used to fail. Volumes and NumPy stacks in the Layers view follow the slice of the image below them.
+- Show the real values of more DICOM files: enhanced CT, MR and PET used to ignore the rescale of their frames (air read 0 instead of -1000), dose files read raw integers instead of gray, and lookup tables, 64-bit integers, left-aligned samples and 10- to 16-bit YBR colour were read wrongly. The pixel readout adds the unit, such as HU.
+- Measure in millimetres in enhanced DICOM, ultrasound and scanned film, and leave the padding around a CT out of the automatic range.
+- Open more DICOM files: frames split into fragments without an offset table, the complete frames of a file that ends early, files without a preamble, and deflated, uncompressed-in-items and progressive JPEG frames. Files that hold no image, such as reports or PDFs, say what they are.
 - Leave an OME-TIFF channel out of the composite when the open file does not hold it, instead of drawing another plane under its name.
 - Show small float values such as `1.61e-17` in the pixel readout, which used to read `0`.
 - Report a damaged or unsupported file once instead of decoding it a second time on the viewer's own thread, which could freeze the tab, and let a slow decode of a large file finish instead of stopping it after 30 seconds and starting over.

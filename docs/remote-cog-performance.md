@@ -3,15 +3,23 @@
 The remote reader was implemented independently; no code from the Source
 Cooperative viewer was incorporated.
 
-TIFF headers and index entries are interpreted by the Rust core. The HTTP
-adapter reads the directory without eagerly downloading all tile-offset and
-byte-count arrays, then fetches index entries as tiles become visible. A
-metadata-only view lets the existing geotiff.js dependency continue to interpret
-other tags. Original TIFF bytes and pixel decoding are unchanged.
+Rust interprets every directory. `RangedTiff` (`media/modules/ranged-tiff.ts`)
+only moves bytes: it reads the page directories, the tag values stored outside
+them, and the parts of the tile-offset and byte-count arrays that a view needs.
+For a page or a region, Rust (`remote_tiff_page_head`) writes the header of a
+small standalone TIFF whose block index lists only the requested blocks. The
+blocks are appended to it, and the decoders that open local files decode the
+result. Remote and local files therefore show the same samples for every
+compression, photometric interpretation and sample type. geotiff.js is loaded
+only if the Rust decoder refuses a page.
+
+Neighbouring blocks are read in one request (gaps up to 4 KiB, at most 4 MiB per
+request). A request that fails with 429, 5xx or a dropped connection is repeated
+up to three times.
 
 Range requests bypass the browser HTTP cache and use a bounded 16 MiB memory
 cache for directory/index chunks. Tile downloads run with up to 16 concurrent
-requests, reduced for larger blocks; decompression still uses up to four workers.
+requests, reduced for larger blocks; the strip workers decompress them.
 Retained original sample planes support both redraws and the color picker.
 Supported scalar tiles use the existing GPU renderer and are copied into the
 persistent overview or retained 2D detail canvases. Colormaps use the CPU path.
@@ -43,8 +51,11 @@ reports tile completion, so setup alone must not be presented as image load time
 
 ## Correctness checks
 
-- 195 region comparisons against ordinary geotiff.js reads, including planar,
-  tiled, striped, BigTIFF, multiple bands, and 1/2/4/8 concurrent reads.
+- Every page and three regions of each TIFF in `test-samples` are read by range
+  and compared with the decode of the complete file: samples, tags, placement and
+  page kinds (`test:remote-tiff-source`).
+- `test/web/remote-tiff.spec.ts` opens one file per codec and colour layout from
+  a URL and from disk and compares the measurements and the rendered picture.
 - Synthetic million-entry indices verify that opening does not fetch whole
   arrays; cancellation and HTTP range requirements have regression coverage.
 - 80 core-supported TIFF fixtures produced identical samples with the previous

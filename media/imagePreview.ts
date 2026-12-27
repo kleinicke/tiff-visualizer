@@ -356,7 +356,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				sgiProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'sgi', formatLabel: 'SGI RGB', formatType: 'sgi', parse: (buffer: ArrayBuffer) => decoders.decodeSgiLocal(buffer) }));
 				scientificProcessors = [sgiProcessor, fitsProcessor, jxrProcessor, jp2Processor, jxlProcessor, dicomProcessor, netcdfProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor];
 
-				planeNavProcessors = [npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor];
+				planeNavProcessors = [npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor, jp2Processor];
 			}
 		})();
 		processorFamilyLoads.set(family, load);
@@ -1843,9 +1843,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const restored = deserializeRoisFromState(persistedState.measureRois);
 			// No history entry: restoring is not an edit the user should be able
 			// to undo into an empty document.
-			roiManager.withoutHistory(() => roiManager.replaceAll(restored, { recordHistory: false }));
+			// After setup, as for the channels panel below: restoring measures the
+			// regions and saves the state, both through variables declared later.
+			queueMicrotask(() => roiManager.withoutHistory(() => roiManager.replaceAll(restored, { recordHistory: false })));
 		}
-		if (persistedState.isMeasurePanelVisible) { measurePanel.show(); }
+		if (persistedState.isMeasurePanelVisible) { queueMicrotask(() => measurePanel.show()); }
 		if (Array.isArray(persistedState.channelSettings)) {
 			channelSettings = persistedState.channelSettings;
 		}
@@ -7748,7 +7750,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	/** The formats whose files always open on their first plane, also on a return. */
-	const FIRST_PLANE_KINDS: ReadonlySet<string> = new Set(['fits', 'czi', 'nd2', 'lif', 'sdt']);
+	const FIRST_PLANE_KINDS: ReadonlySet<string> = new Set(['fits', 'jp2', 'czi', 'nd2', 'lif', 'sdt']);
 	/** Whether the image on screen is the plane its file opens on. */
 	let showsFirstPlane = true;
 
@@ -7944,7 +7946,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// overlay is driven by a host message (a DICOM manifest) they could stay
 		// gone entirely. Only a format that can never navigate clears it, and it
 		// is cleared as soon as the format is known rather than on every load.
-		const NAVIGABLE_KINDS = ['npy', 'fits', 'tiff', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'exr'];
+		const NAVIGABLE_KINDS = ['npy', 'fits', 'tiff', 'jp2', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'exr'];
 		if (!format || !NAVIGABLE_KINDS.includes(format.kind)) {
 			hideNavOverlay();
 		}
@@ -8002,7 +8004,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'jxr') {
 			handleScientificArray(jxrProcessor, uri, gen);
 		} else if (format?.kind === 'jp2') {
-			handleScientificArray(jp2Processor, uri, gen);
+			handleScientificArray(jp2Processor, uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'fits') {
 			handleScientificArray(fitsProcessor, uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'dicom') {

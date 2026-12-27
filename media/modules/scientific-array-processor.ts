@@ -84,7 +84,12 @@ export class ScientificArrayProcessor extends PfmProcessor {
   }
 
   get activeImage(): ActiveImage {
+      // DICOM Pixel Padding: pixels outside the scanned area. The decoder leaves
+      // them out of the value range; statistics and the histogram do so too.
+      const { unit, paddingMin, paddingMax } = this.metadata;
       return { stats: this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this.numericDomain.typeMin,
+          ...(typeof unit === 'string' ? { unit } : {}),
+          ...(typeof paddingMin === 'number' && paddingMin === paddingMax ? { nodataValue: paddingMin } : {}),
           // Every sample type is drawn through the float path; see _toImageDataFloat.
           display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax) } : undefined,
           raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._lastRaw.exactData ?? this._lastRaw.data }, { isFloat: true, typeMax: this.numericDomain.typeMax, sourceNumericType: this.numericDomain.sourceNumericType }),
@@ -110,6 +115,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 
 	/** The file the current plane was decoded from. */
 	_loadedSrc = '';
+	/** The file whose `decodeWarning` was shown last. */
+	_warnedSrc = '';
 	_metadataTags: { src: string, header?: { tags: TagEntry[], note?: string }, error?: string } | null = null;
 
 	/**
@@ -227,6 +234,12 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			channels: decoded.channels,
 		};
 
+		// A picture with missing parts must not pass for a complete one.
+		if (this.metadata.decodeWarning && this._warnedSrc !== this._loadedSrc) {
+			this.vscode.postMessage({ type: 'showMessage', level: 'warning', message: this.metadata.decodeWarning });
+		}
+		this._warnedSrc = this._loadedSrc;
+
 		const canvas = document.createElement('canvas');
 		canvas.width = decoded.width;
 		canvas.height = decoded.height;
@@ -242,10 +255,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			return { canvas, imageData: new ImageData(1, 1) };
 		}
 
-		const imageData = this._toImageDataFloat(decoded.data, decoded.width, decoded.height, decoded.channels, {
-			typeMin: this.numericDomain.typeMin,
-			typeMax: this.numericDomain.typeMax,
-		});
+		const imageData = this._toImageDataFloat(decoded.data, decoded.width, decoded.height, decoded.channels, this._withNumericDomain({}));
 		this.vscode.postMessage({ type: 'refresh-status' });
 		return { canvas, imageData };
 	}
@@ -307,6 +317,9 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			...renderOptions,
 			typeMin: this.numericDomain.typeMin,
 			typeMax: this.numericDomain.typeMax,
+			// A band beyond the colours is opacity only if the file says so.
+			...(typeof this.metadata.extraSamplesAreAlpha === 'boolean'
+				? { extraSamplesAreAlpha: this.metadata.extraSamplesAreAlpha } : {}),
 		};
 	}
 
