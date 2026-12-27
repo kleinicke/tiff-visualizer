@@ -61,7 +61,7 @@ const GROUPS = [
 	{
 		title: 'Opening and navigation',
 		doc: './getting-started.md',
-		ids: ['tiffVisualizer.openImageFromUrl', 'tiffVisualizer.clearDownloadedImages', 'tiffVisualizer.openRawFile', 'tiffVisualizer.openDicomFolder', 'tiffVisualizer.toggleScrollToZoom', 'tiffVisualizer.zoomIn', 'tiffVisualizer.zoomOut',
+		ids: ['tiffVisualizer.openImageFromUrl', 'tiffVisualizer.clearDownloadedImages', 'tiffVisualizer.openRawFile', 'tiffVisualizer.openDicomFolder', 'tiffVisualizer.openZarrFolder', 'tiffVisualizer.toggleScrollToZoom', 'tiffVisualizer.zoomIn', 'tiffVisualizer.zoomOut',
 			'tiffVisualizer.resetZoom', 'tiffVisualizer.pastePosition'],
 	},
 	{

@@ -4000,6 +4000,8 @@ mod raw_range_tests {
 pub use formats::numpy_dataset::NumpyDataset;
 #[cfg(feature = "npy")]
 pub use formats::raw_volume::VolumeDataset;
+#[cfg(feature = "zarr")]
+pub use formats::zarr::ZarrDataset;
 
 #[cfg(all(test, feature = "npy"))]
 #[allow(clippy::cast_precision_loss)]

@@ -290,6 +290,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let nd2Processor: any = dormantProcessor();
 	let lifProcessor: any = dormantProcessor();
 	let sdtProcessor: any = dormantProcessor();
+	let zarrProcessor: any = dormantProcessor();
 	let sgiProcessor: any = dormantProcessor();
 	let nativeSceneProcessor: any = dormantProcessor();
 	let scientificProcessors: any[] = [];
@@ -374,6 +375,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				planeNavProcessors.push(npyProcessor);
 				npyProcessor!.onProjectionProgress = showProjectionProgress;
 
+			} else if (family === 'zarr') {
+				const { ZarrProcessor } = await import('./modules/zarr-processor.js');
+				zarrProcessor = installProcessor(new ZarrProcessor(settingsManager, vscode, { workerFormat: 'zarr', formatLabel: 'Zarr', formatType: 'zarr', parse: () => { throw new Error('Zarr folders are read by the decode worker'); } }));
+				scientificProcessors.push(zarrProcessor);
+				planeNavProcessors.push(zarrProcessor);
+				zarrProcessor!.onProjectionProgress = showProjectionProgress;
+
 			} else if (family === 'pfm') {
 				const { PfmProcessor } = await import('./modules/pfm-processor.js');
 				pfmProcessor = installProcessor(new PfmProcessor(settingsManager, vscode), fastRawWorkerClient);
@@ -409,7 +417,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				sgiProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'sgi', formatLabel: 'SGI RGB', formatType: 'sgi', parse: (buffer: ArrayBuffer) => decoders.decodeSgiLocal(buffer) }));
 				for (const processor of [cziProcessor, nd2Processor, lifProcessor, fitsProcessor]) { processor!.onProjectionProgress = showProjectionProgress; }
 				nativeSceneProcessor = installProcessor(new NativeSceneProcessor(settingsManager, vscode, { workerFormat: 'jpeg', formatLabel: 'JPEG', formatType: 'jpg', parse: () => { throw new Error('The browser decodes this format'); } }));
-				scientificProcessors = [nativeSceneProcessor, sgiProcessor, fitsProcessor, jxrProcessor, jp2Processor, jxlProcessor, dicomProcessor, netcdfProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor];
+				scientificProcessors = [...scientificProcessors, nativeSceneProcessor, sgiProcessor, fitsProcessor, jxrProcessor, jp2Processor, jxlProcessor, dicomProcessor, netcdfProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor];
 
 				planeNavProcessors = [...planeNavProcessors, npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor, jp2Processor, jxrProcessor, jxlProcessor];
 			}
@@ -1284,6 +1292,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const microscopy = currentLoadFormat === 'CZI' && cziProcessor._lastRaw ? calibrationFromMicroscopy(cziProcessor.metadata, 'czi')
 			: currentLoadFormat === 'ND2' && nd2Processor._lastRaw ? calibrationFromMicroscopy(nd2Processor.metadata, 'nd2')
 				: currentLoadFormat === 'LIF' && lifProcessor._lastRaw ? calibrationFromMicroscopy(lifProcessor.metadata, 'lif')
+					: currentLoadFormat === 'Zarr' && zarrProcessor._lastRaw ? calibrationFromMicroscopy(zarrProcessor.metadata, 'zarr')
 					: null;
 		const volume = npyProcessor._lastRaw && isVolumeFormat(currentLoadFormat) ? calibrationFromVolume(npyProcessor.metadata, currentLoadFormat!) : null;
 		const jp2 = currentLoadFormat === 'JPEG 2000' && jp2Processor._lastRaw ? calibrationFromJpeg2000(jp2Processor.metadata) : null;
@@ -5323,6 +5332,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 							currentLoadFormat === 'CZI' ? cziProcessor :
 							currentLoadFormat === 'ND2' ? nd2Processor :
 							currentLoadFormat === 'LIF' ? lifProcessor :
+							currentLoadFormat === 'Zarr' ? zarrProcessor :
 							currentLoadFormat === 'SGI RGB' ? sgiProcessor :
 							currentLoadFormat === 'SDT' ? sdtProcessor :
 															currentLoadFormat === 'Layered Document' ? layeredPreviewProcessor :
@@ -7529,7 +7539,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** The array processor showing the current image as a scene, if one is. */
 	function arrayScene(processor?: any): any {
-		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' || isVolumeFormat(currentLoadFormat) ? npyProcessor
+		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'Zarr' ? zarrProcessor : currentLoadFormat === 'NPY/NPZ' || isVolumeFormat(currentLoadFormat) ? npyProcessor
 			: currentLoadFormat === 'FITS' ? fitsProcessor : currentLoadFormat === 'JPEG 2000' ? jp2Processor
 				: showsNativeScene() ? nativeSceneProcessor : null;
 		return current?.isScene && (!processor || processor === current) ? current : null;
@@ -8065,7 +8075,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	/** The formats whose files always open on their first plane, also on a return. */
-	const FIRST_PLANE_KINDS: ReadonlySet<string> = new Set(['fits', 'jp2', 'jxr', 'czi', 'nd2', 'lif', 'sdt']);
+	const FIRST_PLANE_KINDS: ReadonlySet<string> = new Set(['fits', 'jp2', 'jxr', 'czi', 'nd2', 'lif', 'sdt', 'zarr']);
 	/** Whether the image on screen is the plane its file opens on. */
 	let showsFirstPlane = true;
 
@@ -8074,7 +8084,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// Separate picks can have identical file names. A blob URL identifies
 		// one browser selection and remains stable for its tab's lifetime.
 		const src = settingsManager.settings.src;
-		const key = src?.startsWith('blob:') ? src : resourceUri;
+		const key = /^(?:blob|zarr-folder):/.test(src || '') ? src! : resourceUri;
 		return kind === 'tiff' ? `${key}#tiff-page=${pageIndex}`
 			: kind === 'dicom' ? `${key}#dicom-frame=${frameIndex}`
 			: kind === 'netcdf' ? `${key}#netcdf=${JSON.stringify([netcdf.variableName, netcdf.indices])}`
@@ -8269,7 +8279,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 		const layeredFormat = (format?.kind === 'layered' ? format.layeredFormat : null)
 			|| layeredFormatForPath(lower);
-		if (format && ['tiff', 'exr', 'npy', 'pfm', 'netpbm', 'hdr', 'jxr', 'jp2', 'jxl', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'sgi'].includes(format.kind)) {
+		if (format && ['tiff', 'exr', 'npy', 'pfm', 'netpbm', 'hdr', 'jxr', 'jp2', 'jxl', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'sgi', 'zarr'].includes(format.kind)) {
 			await ensureProcessorFamily(format.kind, uri);
 			if (gen !== navigation.generation) { return; }
 			// Attribute the wait for lazy imports separately from the next
@@ -8293,7 +8303,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// overlay is driven by a host message (a DICOM manifest) they could stay
 		// gone entirely. Only a format that can never navigate clears it, and it
 		// is cleared as soon as the format is known rather than on every load.
-		const NAVIGABLE_KINDS = ['npy', 'fits', 'tiff', 'jp2', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'exr'];
+		const NAVIGABLE_KINDS = ['npy', 'fits', 'tiff', 'jp2', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'exr', 'zarr'];
 		if (!format || !NAVIGABLE_KINDS.includes(format.kind)) {
 			hideNavOverlay();
 		}
@@ -8373,6 +8383,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			handleScientificArray(lifProcessor, uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'sgi') {
 			handleScientificArray(sgiProcessor, uri, gen);
+		} else if (format?.kind === 'zarr') {
+			handleScientificArray(zarrProcessor, uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'sdt') {
 			handleScientificArray(sdtProcessor, uri, gen, planeOptions || planeSelection);
 		} else {

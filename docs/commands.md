@@ -16,6 +16,7 @@ open image.
 | Clear Downloaded Images… | `tiffVisualizer.clearDownloadedImages` |  |
 | Open Raw Data File… | `tiffVisualizer.openRawFile` |  |
 | Open Folder as DICOM Dataset | `tiffVisualizer.openDicomFolder` |  |
+| Open Folder as Zarr Dataset | `tiffVisualizer.openZarrFolder` |  |
 | Toggle Scroll to Zoom | `tiffVisualizer.toggleScrollToZoom` |  |
 | Zoom In | `tiffVisualizer.zoomIn` |  |
 | Zoom Out | `tiffVisualizer.zoomOut` |  |

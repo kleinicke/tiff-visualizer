@@ -35,14 +35,15 @@ import initCodecWasm, {
 	decode_czi_fast as codec_decode_czi_fast, decode_dicom_fast as codec_decode_dicom_fast, decode_dicom_ranged as codec_decode_dicom_ranged,
 	decode_exr_channels as codec_decode_exr_channels, decode_jpeg2000_fast, Jpeg2000Source, decode_jpeg_lossless_fast, decode_jpegxr_fast,
 	decode_netcdf_fast as codec_decode_netcdf_fast, decode_netcdf_ranged as codec_decode_netcdf_ranged, decode_tiff as codec_decode_tiff,
-	decode_tiff_page as codec_decode_tiff_page, decode_tiff_preview as codec_decode_tiff_preview,
+	decode_tiff_page as codec_decode_tiff_page, ZarrDataset, decode_tiff_preview as codec_decode_tiff_preview,
 	tiff_page_count as codec_tiff_page_count, tiff_preview_reduction as codec_tiff_preview_reduction,
 } from './wasm/codec-wasm.js';
-import { takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeCodedJpegWithWasm, decodeJpeg2000WithWasm, decodeJpeg2000RegionWithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm, decodeCziTileWithWasm } from './modules/wasm-decoders.js';
+import { takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeCodedJpegWithWasm, decodeJpeg2000WithWasm, decodeJpeg2000RegionWithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm, decodeCziTileWithWasm, decodeZarrRegionWithWasm } from './modules/wasm-decoders.js';
 import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTiffPlan } from './modules/tiff-parallel-policy.js';
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
 import { inspectTiffRoot } from './modules/scene/tiff-subifd.js';
 import { externalCodecName } from './modules/external-codec.js';
+import { NO_ZARR_DOCUMENTS } from './modules/zarr-files.js';
 import { isTensorFormat } from './modules/format-registry.js';
 import { requireSampleCount } from './modules/sample-count.js';
 import { DecoderUnavailableError, decodeFailure, failureMessage } from './modules/decode-failure.js';
@@ -800,6 +801,26 @@ function isHdf5(source: ArrayBuffer): boolean {
 	return source.byteLength >= 8 && new DataView(source).getUint32(0) === 0x89484446;
 }
 
+/** The Zarr folders opened last: two can be compared side by side. */
+const zarrDatasets = new Map<string, ZarrDataset>();
+
+function decodeZarr(buffer: ArrayBuffer, options: Record<string, any>) {
+	const key = String(options.key);
+	if (typeof options.documents === 'string') {
+		zarrDatasets.get(key)?.free();
+		zarrDatasets.delete(key);
+		zarrDatasets.set(key, new ZarrDataset(options.documents));
+		for (const [oldest, dataset] of zarrDatasets) {
+			if (zarrDatasets.size <= 2) { break; }
+			zarrDatasets.delete(oldest);
+			dataset.free();
+		}
+	}
+	const dataset = zarrDatasets.get(key);
+	if (!dataset) { throw new Error(NO_ZARR_DOCUMENTS); }
+	return options.call === 'describe' ? JSON.parse(dataset.describe(options.request)) : decodeZarrRegionWithWasm(dataset, options, buffer, 'worker');
+}
+
 /** The layout or a region of a large JPEG 2000 (`modules/jp2-processor.ts`), whose file the codec module keeps. */
 function decodeJp2Scene(buffer: ArrayBuffer, options: Record<string, any>) {
 	if (!jp2Source) { jp2Source = { key: options.sourceCacheKey, source: new Jpeg2000Source(new Uint8Array(buffer)) }; }
@@ -819,6 +840,7 @@ async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, option
 		case 'czi': return decodeCziWithWasm(codec_decode_czi_fast, buffer, options, 'worker');
 		case 'jxr': return decodeJpegxrWithWasm(decode_jpegxr_fast, buffer, 'worker');
 		case 'jp2': return options.jp2Scene ? decodeJp2Scene(buffer, options) : decodeJpeg2000WithWasm(decode_jpeg2000_fast, buffer, 'worker', options);
+		case 'zarr': return decodeZarr(buffer, options);
 		case 'jpeg-lossless': return decodeCodedJpegWithWasm(decode_jpeg_lossless_fast, buffer, 'worker');
 		default: throw new Error(`${format} has no codec-module decoder`);
 	}
@@ -836,7 +858,9 @@ async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, o
 	const cacheKey = String(options?.sourceCacheKey || '');
 	let missing: unknown;
 	const ranged = format.endsWith('-ranged');
-	if (ranged && suppliesCodec && isHdf5(source)) {
+	if (format === 'zarr' && suppliesCodec) {
+		missing = new Error('Zarr needs the codec module');
+	} else if (ranged && suppliesCodec && isHdf5(source)) {
 		missing = new Error('HDF5 needs the codec module');
 	} else if (!cacheKey || codecSourceKey !== cacheKey) {
 		try { return await decodeFormat(format, source, options); }
