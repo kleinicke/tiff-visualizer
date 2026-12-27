@@ -17,6 +17,7 @@
 - Show the objective, exposure, wavelengths and acquisition date of CZI files in the Metadata panel, and open CZI files with complex samples as their magnitude.
 - Step through the time bins of compressed SDT files without decompressing them again each time.
 - Open NRRD (`.nrrd`), MetaImage (`.mha`) and MRC (`.mrc`, `.mrcs`, `.ccp4`) volumes, compressed ones too, with sliders for slices, time points and vector components. The voxel size reaches the scale bar and Measure, and the Metadata panel lists orientation and header fields.
+- Show the first slice of large compressed NIfTI, NRRD and MRC volumes several times sooner, and unpack the rest while you look at it.
 - Open Becker & Hickl SDT files from FIFO imaging, with several detector channels in one block, with LZ4 compression, or that begin with a decay curve. Files that are cut short show the part that is there.
 - Open CZI files whose channels, slices or time points do not all exist, whose channels differ in bit depth, or that contain a damaged tile or a damaged directory. What is missing stays empty and is named instead of failing the file.
 - Fix CZI mosaics that drew overlapping tiles in the wrong order or lost the edge of a pyramid level, and channel names taken from the experiment settings instead of the image. Line scans show as an image, and scenes carry their names.
@@ -81,6 +82,8 @@
 - Show Photoshop files saved without "Maximize Compatibility", and Krita and OpenRaster files without a merged image, as composed from their layers. They used to show the white placeholder or a small thumbnail.
 - Draw Photoshop layers closer to the original: fill opacity, mask density, "Hide All" masks and layers with both a pixel and a vector mask are applied, and Levels and Curves of grayscale documents no longer tint the picture red. 16-bit Lab documents with transparency open.
 - Draw the blend modes that layers used to lose: Color Burn, Linear Burn, Darker Color, Color Dodge, Linear Dodge, Lighter Color, Soft Light, Hard Light, Vivid Light, Linear Light, Pin Light, Hard Mix, Hue, Saturation, Color, Luminosity, and Photoshop's Subtract and Divide. They were shown as Normal. You can also choose them for your own layers.
+- Draw pass-through groups that have partial opacity or a mask as Photoshop and GIMP do. Adjustments in them used to have no effect, and blend modes ignored the layers below the group.
+- Fix edits to a layer inside a pass-through group, such as its opacity or blend mode, which did not change the picture.
 - Draw Photoshop's adjustment layers with Photoshop's own formulas. Levels, Curves, Exposure, Brightness/Contrast, Hue/Saturation, Black & White (now with its tint), Posterize and Threshold used to look clearly different; the filters you add yourself change in the same way.
 - Open GIMP files with a damaged or empty layer, and files of the newest GIMP versions. The first view of a GIMP file now blends pass-through groups as the Layers view does.
 - Keep blend modes the viewer cannot draw, such as Dissolve, when exporting layers to a format that has them, keep group masks in PSD and KRA, and name what is lost before and after the export.

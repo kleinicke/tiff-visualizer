@@ -77,6 +77,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export class VolumeDataset {
         constructor(data: Uint8Array);
         decode(options: string): any;
+        unpack_more(length: number): boolean;
         free(): void;
     }
     export class SdtViews {
