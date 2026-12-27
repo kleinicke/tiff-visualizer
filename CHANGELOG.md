@@ -9,6 +9,7 @@
 - Open FITS files with red, green and blue planes as one color picture. **Color** in the plane control, or `[` and `]`, shows each color alone and switches back.
 - Turn NetCDF maps stored on their side (longitude by latitude, or time last) upright. **North Up** in the right-click menu still switches to the stored rows and columns.
 - Keep the same brightness range while stepping through pages, slices or time points: **Keep Brightness Range Between Planes** in the right-click menu, off by default. **Fit this plane** in the range menu sets a new range.
+- Name the real range on images that open nearly black or white, such as 12-bit data in a 16-bit PNG or a mask, with a **Fit range** button that shows them. Nothing changes until it is clicked.
 - Start a manual display range from the range on screen instead of 0 to 1.
 - Click a metadata row to read its whole value, wrapped and selectable, instead of a value cut off with "…". Long DICOM values are read in full when opened.
 - Keep the Metadata panel open for files opened in new VS Code tabs once it is turned on, like the histogram.
@@ -22,6 +23,8 @@
 - Use the real range of 12 and 14-bit cameras in gamma mode for CZI, ND2 and LIF files, instead of the full 16 bits, which showed them almost black.
 - Show colour pictures with 8 bits per colour in CZI, ND2, LIF and JPEG XR files as they were stored, instead of stretching their brightness.
 - Open HDR screenshots from Windows (`.jxr`) with a white desktop instead of almost black. The pixel readout still shows the stored values.
+- Open Leica LAS X projects (`.xlef`) with all their images from LOF and TIFF files.
+- Offer the brightness range last set in ZEN for CZI files, as **Saved in ZEN** in the range menu.
 - Name the CZI sliders Scene, Phase, Illumination, View, Rotation and Block instead of single letters.
 - Plot the decay curve of lifetime images (`.sdt`): the pixel under the pointer beside the selected ROIs or the whole image. Choose **Show Decay Curve** in the right-click menu.
 - See all scenes of a CZI slide at their places on it, with **Show All Scenes Together** in the right-click menu.
@@ -36,6 +39,13 @@
 - Open NRRD (`.nrrd`), MetaImage (`.mha`) and MRC (`.mrc`, `.mrcs`, `.ccp4`) volumes, compressed ones too, with sliders for slices, time points and vector components. The voxel size reaches the scale bar and Measure, and the Metadata panel lists orientation and header fields.
 - Open compressed NIfTI, NRRD, MetaImage and MRC volumes that unpack to more than 1 GiB, such as long fMRI series.
 - Look at NIfTI, NRRD, MetaImage and MRC volumes in coronal and sagittal slices with the new **View** control. Slices far apart are drawn with their real proportions.
+- Turn the slices of NIfTI, NRRD and MetaImage volumes the way brain viewers show them with the new **Turn** control: front or top up, with the patient's left on the right (**Radiological**) or on the left (**Neurological**). Files still open as stored, and the pixel readout keeps naming the stored position.
+- Stay on the same slice when stepping to another volume or NumPy stack of the same shape, to compare scans and masks.
+- Open NIfTI files that say they hold labels (intent code 1002) with the **Labels** colormap.
+- Open a DICOM folder on the series with the most slices instead of the first one, which is often an overview scan.
+- Show the notes, marks and regions stored in DICOM files over the image with **Show Notes and Marks** in the right-click menu. They are off until you turn them on.
+- See which side is which on medical slices: letters at the edges name the patient's left (L), right (R), front (A), back (P), head and feet, in DICOM, NIfTI, NRRD and MetaImage files that say how the patient lies. **Hide Orientation Letters** in the right-click menu turns them off.
+- Show color DICOM pictures, such as endoscopy, ultrasound and tissue slides, as they were recorded, instead of stretching their brightness. CT, MRI and other gray images keep the automatic range.
 - Play slices, frames and time points as a film with the play button beside their slider, in every format that has one. DICOM films start at their recorded speed.
 - Open the numeric variables of MATLAB `.mat` files, versions 5 to 7.
 - Open files without a header (`.raw` and others) by entering their width, height and number type. The form suggests sizes that fit the file and remembers your answers, so the next file of the same size opens at once. In VS Code, run **Open Raw Data File…**.
@@ -77,6 +87,7 @@
 - Decode CCITT fax TIFFs (Group 3, Group 4 and Modified Huffman) faster: an A0 drawing at 600 dpi now builds its preview about 14 times faster.
 - Open JPEG 2000 files that used to fail: files that are cut short (with a message that parts are missing), images with more than four components (a **Component** selector switches between them), 17 to 20 bits per sample, unusual colour spaces, more than 32 quality layers, changed progression orders and very wide images. `.jph` and `.jhc` files (HTJ2K) open too.
 - Show JPEG 2000 colours correctly: palette images in their colours, sYCC and CMYK as RGB, and a fourth component as transparency only when the file says so. Lossy files are up to a few brightness levels closer to the original, and files with a region of interest, mixed bit depths or settings that change between tiles show their correct values.
+- Open 8-bit colour JPEG 2000 files with their stored colours, like a PNG, instead of stretching their contrast. Gray and deeper files still open on the range of their values.
 - Decode JPEG 2000 about a quarter faster.
 - Open JPEG-LS files (`.jls`), with the largest error of near-lossless files in the Metadata panel, and JPEGs named `.jfif`, `.jpe`, `.jif`, `.jps`, `.mpo` or `.thm`.
 - Open lossless JPEGs that used to fail, such as files with separate scans per colour or subsampled components, and show the readable part of files that are cut short. Lossless JPEG, also inside DICOM, decodes about three times faster and no longer blocks the viewer. A fourth component is no longer drawn as transparency.
@@ -142,6 +153,8 @@
 - Fix Photoshop gradient map layers, which were read and exported with their colours at the wrong positions.
 - Show Photoshop, Krita, OpenRaster and GIMP files in the colours of their embedded profile (Adobe RGB, Display P3 and similar), flattened and as layers. They used to look dull. The Metadata panel names the profile; pixel values stay the stored ones.
 - Open 16-bit Photoshop files of up to 100 megapixels (they stopped at 78), and decode 16 and 32-bit ones and their layers faster, on several processor cores.
+- Report files that are cut off or damaged to Python, REST and MCP clients: `inspect` says how many rows or tiles could be read.
+- Open PAM files with more than four bands, one at a time with the new **Band** control.
 - Pick one EXR layer after another without reading the file again each time (files up to 128 MB).
 - View the saved selections, spot plates and other extra channels of Photoshop files one by one with the new **Channel** control, under the names they have in Photoshop. Multichannel files show their inks on white instead of only the first channel in gray.
 - Fix the browser viewer covering the bar with **Open Layers** and the preview choice of layered documents with its toolbar.
@@ -233,6 +246,9 @@
 - Read int32, uint32 and float64 values exactly while a TIFF is shown at a reduced level; values past seven digits were rounded.
 - Say why a TIFF took too long or needed too much memory, instead of decoding it a second time while the window is blocked. The Metadata panel names the fallback decoder when it was used.
 - Open TIFF files with old-style JPEG compression (compression 6), as older scanners and document archives wrote them.
+- Show the class number of palette TIFFs, such as land-cover maps and masks, before the colour in the pixel readout. Their nodata value no longer hides colours that happen to contain the same number.
+- Show TIFFs in their right colours when their tags call JPEG data RGB although it states that it is YCbCr. The Metadata panel says so.
+- Set the contrast of very large web TIFFs without a small overview from about nine blocks across the image instead of the first one, which could be all cloud or water.
 - Show the readable part of TIFF files that are cut short or have damaged strips or tiles, and say how much is missing, instead of refusing them.
 - Open TIFF files in VS Code from servers that do not allow web pages to read them (no CORS headers).
 - Set Gamma and Set Brightness offer to switch to gamma mode when an automatic or manual range is active, instead of accepting a value that changes nothing.

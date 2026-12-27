@@ -19,6 +19,7 @@ type PendingBytes = {
 const page = globalThis as typeof globalThis & {
 	__tiffSelectedRead?: PendingRead;
 	__selectedSourceBytes?: PendingBytes;
+	__siblingUrl?: SiblingLookup;
 };
 
 /** Formats whose processors read the whole source (DecodeWorkerClient.fetchArrayBuffer). */
@@ -113,6 +114,20 @@ export function takeSelectedTiff(uri: string, signal?: AbortSignal) {
 	if (signal?.aborted) { abort(); }
 	else { signal?.addEventListener('abort', abort, { once: true }); }
 	return pending.result;
+}
+
+/** Finds the file at `path`, relative to the folder of the opened file `uri`, among the files a page host holds. */
+export type SiblingLookup = (uri: string, path: string) => string | undefined;
+
+/** For hosts whose addresses say nothing about folders, such as a browser's blob: URLs. */
+export function setSiblingLookup(lookup: SiblingLookup): void {
+	page.__siblingUrl = lookup;
+}
+
+/** The address of the file at `path`, relative to the folder of `uri`; undefined when the host does not have it. */
+export function siblingUrl(uri: string, path: string): string | undefined {
+	if (page.__siblingUrl) { return page.__siblingUrl(uri, path); }
+	try { return new URL(path.split('/').map(encodeURIComponent).join('/'), uri).href; } catch { return undefined; }
 }
 
 export interface RangeSource {

@@ -1,3 +1,4 @@
+import type { PatientSides } from './patient-sides.js';
 import { isRawVolume, volumeFormatOf } from './format-registry.js';
 import type { RawLayout } from '../../shared/raw-layout.js';
 import type { ActiveImage } from './active-image.js';
@@ -24,6 +25,8 @@ interface VolumeLayer {
 	options: Record<string, any>;
 	/** The plane indices the layer shows, limited to the axes it can share. */
 	shown: Record<string, number>;
+	/** How the base image lies on screen: voxels stay on the voxels they belong to. */
+	turn: number;
 }
 
 /** Axes that count planes, and the direction they are cut in. The Array, Layout and Component choices of an NPZ are each file's own. */
@@ -42,6 +45,34 @@ export function sharedPlaneIndices(base: PlaneGuide, own: PlaneGuide): Record<st
 		.filter(([name, axis]) => axes.get(name)?.size === axis.size)
 		.map(([name, axis]) => [name, axis.value]));
 }
+
+/**
+ * Where a file opens after `previous`: on the same slice when both have the
+ * same shape, so that scans and masks of one head can be compared. Volumes
+ * need the same three spatial dimensions, a run and its anatomy differ in
+ * time. Null when the file is already there or has another shape.
+ */
+export function carriedPlaneIndices(previous: PlaneGuide, own: PlaneGuide): Record<string, number> | null {
+	const shapeOf = (metadata: PlaneGuide): number[] => {
+		const shape: number[] = Array.isArray(metadata?.shape) ? metadata.shape.map(Number) : [];
+		return Array.isArray(metadata?.voxelToWorld) ? shape.slice(0, 3) : shape;
+	};
+	const [before, now] = [shapeOf(previous), shapeOf(own)];
+	if (now.length < 3 || before.length !== now.length || before.some((size, axis) => size !== now[axis])) { return null; }
+	const indices = sharedPlaneIndices(previous, own);
+	const views = planeAxes(previous), ownViews = planeAxes(own);
+	if (views.has('View') && ownViews.has('View')) {
+		// Where the other views were left counts too: the file opens in one of them.
+		for (const name of ['X', 'Y', 'Z']) {
+			const value = previous?.selectedIndices?.[name];
+			if (value !== undefined) { indices[name] = Number(value); }
+		}
+	}
+	const shown = own?.selectedIndices ?? {};
+	return Object.entries(indices).some(([name, value]) => shown[name] !== value) ? indices : null;
+}
+
+const turnOf = (metadata: PlaneGuide): number => Number(metadata?.turn) || 0;
 
 const sameIndices = (a: Record<string, number>, b: Record<string, number>): boolean =>
 	Object.keys({ ...a, ...b }).every(name => (a[name] ?? 0) === (b[name] ?? 0));
@@ -87,7 +118,7 @@ export class VolumeLayers {
 		// The base's indices are a guess until this file's axes are known; the
 		// decoder ignores axes it lacks and clamps the others.
 		const guess = Object.fromEntries([...planeAxes(guide)].map(([name, axis]) => [name, axis.value]));
-		const layer: VolumeLayer = { processor, src, options, shown: guess };
+		const layer: VolumeLayer = { processor, src, options, shown: guess, turn: turnOf(guide) };
 		await this.show(layer, guess);
 		const shared = sharedPlaneIndices(guide, processor.metadata);
 		const mismatched = [...planeAxes(processor.metadata)].some(([name, axis]) => axis.value !== (shared[name] ?? 0));
@@ -96,6 +127,12 @@ export class VolumeLayers {
 		if (planeAxes(processor.metadata).size > 0) { this.layers.set(resourceUri, layer); }
 		else if (this.layers.size === 0) { this.release(); }
 		return processor.activeImage;
+	}
+
+	/** How the plane of a volume layer lies (`sides`), null when its file does not say; undefined for any other layer. */
+	sidesOf(resourceUri: string): PatientSides | null | undefined {
+		const layer = this.layers.get(resourceUri);
+		return layer && (layer.processor.metadata?.sides ?? null);
 	}
 
 	/**
@@ -116,9 +153,11 @@ export class VolumeLayers {
 			settled = true;
 			for (const [uri, layer] of [...this.layers]) {
 				const indices = sharedPlaneIndices(this.guide, layer.processor.metadata);
-				if (sameIndices(indices, layer.shown)) { continue; }
+				const turn = turnOf(this.guide);
+				if (turn === layer.turn && sameIndices(indices, layer.shown)) { continue; }
 				settled = false;
 				layer.shown = indices;
+				layer.turn = turn;
 				try {
 					await this.show(layer, indices);
 					if (this.layers.get(uri) === layer) { moved(uri, layer.processor.activeImage); }
@@ -133,7 +172,7 @@ export class VolumeLayers {
 	private async show(layer: VolumeLayer, indices: Record<string, number>): Promise<void> {
 		// An initial load is deferred, so nothing is rendered for the layer.
 		(layer.processor as { _isInitialLoad?: boolean })._isInitialLoad = true;
-		await layer.processor.load(layer.src, { ...layer.options, indices });
+		await layer.processor.load(layer.src, { ...layer.options, indices, turn: layer.turn });
 	}
 
 	private release(): void {

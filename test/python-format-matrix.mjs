@@ -17,7 +17,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { GOLDEN_PATH, blockMeans, compare } = createRequire(import.meta.url)('./format-matrix-common.cjs');
 const goldens = JSON.parse(readFileSync(GOLDEN_PATH, 'utf8'));
 const filter = process.env.FORMAT_FILTER;
-const files = Object.keys(goldens).filter(file => !filter || file.includes(filter));
+// A session serves the paths it was given; a LAS X project needs its other files too.
+const files = Object.keys(goldens).filter(file => (!filter || file.includes(filter)) && !file.endsWith('.xlef'));
 
 const python = spawn(process.env.IMAGE_VIEWER_PYTHON || 'python3', [path.join(root, 'packages/python/tests/browser_host.py')], { stdio: ['pipe', 'pipe', 'pipe'] });
 let stderr = '';

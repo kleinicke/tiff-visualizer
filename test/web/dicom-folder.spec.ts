@@ -25,7 +25,8 @@ test('opens a picked folder as one DICOM dataset with series and position-ordere
   const series = page.locator('.dataset-overlay select');
   await expect(series).toBeVisible();
   await expect(series.locator('option')).toHaveText(['Series 1 · CT', 'Series 2 · CT']);
-  await series.selectOption({ label: 'Series 2 · CT' });
+  // The scout comes first by number, the scan has more slices.
+  await expect(series.locator('option:checked')).toHaveText('Series 2 · CT');
 
   const valueAt = async () => {
     await expect(page.locator('body')).toHaveClass(/ready/);

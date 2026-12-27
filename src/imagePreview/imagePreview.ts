@@ -309,6 +309,7 @@ export class ImagePreview extends MediaPreview {
 				nanColor: this._manager.settingsManager.getNanColor(),
 				showScaleBar: this._manager.settingsManager.getShowScaleBar(),
 				showColorBar: this._manager.settingsManager.getShowColorBar(),
+				showPatientSides: this._manager.settingsManager.getShowPatientSides(),
 				scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 				navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 				gpuAcceleration: this.getGpuAccelerationEnabled(),
@@ -510,6 +511,7 @@ export class ImagePreview extends MediaPreview {
 			colorPickerShowModified: this._manager.settingsManager.getColorPickerShowModified(),
 			showScaleBar: this._manager.settingsManager.getShowScaleBar(),
 			showColorBar: this._manager.settingsManager.getShowColorBar(),
+			showPatientSides: this._manager.settingsManager.getShowPatientSides(),
 			scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 			navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 			gpuAcceleration: this.getGpuAccelerationEnabled(),
@@ -686,6 +688,13 @@ export class ImagePreview extends MediaPreview {
 		const shown = this._manager.settingsManager.toggleScaleBar();
 		if (this.previewState === PreviewState.Active) {
 			this.postViewerMessage({ type: 'toggleScaleBar', shown });
+		}
+	}
+
+	public toggleOrientationLetters(): void {
+		const shown = this._manager.settingsManager.toggleOrientationLetters();
+		if (this.previewState === PreviewState.Active) {
+			this.postViewerMessage({ type: 'toggleOrientationLetters', shown });
 		}
 	}
 
@@ -1386,6 +1395,7 @@ export class ImagePreview extends MediaPreview {
 			colorPickerShowModified: this._manager.settingsManager.getColorPickerShowModified(),
 			showScaleBar: this._manager.settingsManager.getShowScaleBar(),
 			showColorBar: this._manager.settingsManager.getShowColorBar(),
+			showPatientSides: this._manager.settingsManager.getShowPatientSides(),
 			scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 			systemImageDecoder: hasSystemImageDecoder(),
 			remoteRangeHost: true,

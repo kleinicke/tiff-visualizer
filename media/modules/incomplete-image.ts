@@ -20,6 +20,12 @@ export function incompleteImage(value: unknown): IncompleteImage | null {
 		? report as IncompleteImage : null;
 }
 
+/** The report about the image a format's processor holds, wherever it keeps it. */
+export function shownIncomplete(processor: object | null | undefined): IncompleteImage | null {
+	const { rawTiffData, _lastRaw, metadata } = (processor ?? {}) as Record<string, any>;
+	return incompleteImage(rawTiffData?.incomplete ?? _lastRaw?.incomplete ?? _lastRaw?.metadata?.incomplete ?? metadata?.incomplete);
+}
+
 /** The report of a raster with `present` of its `total` rows; undefined when they are all there. */
 export function missingRows(present: number, total: number): IncompleteImage | undefined {
 	return present < total ? { present, total, unit: 'rows' } : undefined;

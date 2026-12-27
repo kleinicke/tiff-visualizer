@@ -132,6 +132,30 @@ public class ViewerServerTest {
         }
     }
 
+    @Test public void servesTheImagesOfALasXProjectBelowItsDirectory() throws Exception {
+        Path parent = Files.createTempDirectory("viewer-lasx-");
+        Path directory = Files.createDirectory(parent.resolve("project"));
+        Path project = Files.write(directory.resolve("project.xlef"), new byte[]{1});
+        Path folder = Files.createDirectory(directory.resolve("Metadata"));
+        Path member = Files.write(folder.resolve("Stack 1.xlif"), new byte[]{2, 3});
+        Path hidden = Files.write(folder.resolve(".hidden.tif"), new byte[]{4});
+        Path notes = Files.write(folder.resolve("notes.txt"), new byte[]{4});
+        Path outside = Files.write(parent.resolve("outside.tif"), new byte[]{5});
+        Path link = directory.resolve("link");
+        try { Files.createSymbolicLink(link, parent); } catch (UnsupportedOperationException | java.io.IOException ignored) { link = null; }
+        try (ViewerServer server = new ViewerServer(project, "image")) {
+            HttpClient client = HttpClient.newHttpClient();
+            URI root = URI.create(server.url()).resolve("../");
+            var response = client.send(HttpRequest.newBuilder(root.resolve("sibling/Metadata/Stack%201.xlif")).build(), HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, response.statusCode());
+            assertArrayEquals(new byte[]{2, 3}, response.body());
+            for (String rejected : new String[]{"sibling/Metadata", "sibling/Metadata/.hidden.tif", "sibling/Metadata/notes.txt", "sibling/Metadata%2F..%2F..%2Foutside.tif", "sibling/..%2Foutside.tif", "sibling/%2Fetc%2Fx.tif", "sibling/link/outside.tif"})
+                assertEquals(rejected, 404, client.send(HttpRequest.newBuilder(root.resolve(rejected)).build(), HttpResponse.BodyHandlers.discarding()).statusCode());
+        } finally {
+            for (Path path : new Path[]{link, member, hidden, notes, folder, project, directory, outside, parent}) if (path != null) Files.deleteIfExists(path);
+        }
+    }
+
     @Test public void keepsSessionStateForSameOriginWritesOnly() throws Exception {
         ViewerSessionState.clear();
         Path source = Files.createTempFile("viewer-state-", ".tif");

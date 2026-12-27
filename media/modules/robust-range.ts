@@ -10,7 +10,7 @@ const MAX_SAMPLES = 1_000_000;
  * a few hot pixels do not flatten the picture. Colour channels count together,
  * an alpha channel does not. Null when nearly all samples are the same.
  */
-export function robustRange(source: MeasurementSource): { min: number; max: number } | null {
+export function robustRange(source: MeasurementSource, clipped = CLIPPED): { min: number; max: number } | null {
 	const pixels = source.width * source.height;
 	const channels = source.channels === 2 || source.channels === 4 ? source.channels - 1 : source.channels;
 	let step = Math.max(1, Math.ceil(pixels * channels / MAX_SAMPLES));
@@ -27,7 +27,7 @@ export function robustRange(source: MeasurementSource): { min: number; max: numb
 	}
 	const sorted = Float64Array.from(values).sort();
 	const last = sorted.length - 1;
-	const min = sorted[Math.round(last * CLIPPED)];
-	const max = sorted[Math.round(last * (1 - CLIPPED))];
+	const min = sorted[Math.round(last * clipped)];
+	const max = sorted[Math.round(last * (1 - clipped))];
 	return max > min ? { min, max } : null;
 }

@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LMSDataContainerHeader Version="2"><Element Name="project" UniqueID="00000000-0000-0000-0000-70726f6a6563"><Data><Experiment/></Data><Children><Reference File=".\Metadata\Stack%201.xlif" UUID=""/><Reference File=".\Cells%20A\Cells%20A.xlcf" UUID=""/><Reference File=".\Metadata\Lost.xlif" UUID=""/></Children></Element></LMSDataContainerHeader>

@@ -45,6 +45,8 @@ export interface ImageSettings extends Partial<DisplaySettings> {
   showScaleBar?: boolean;
   /** `tiffVisualizer.scaleBar.anchorToImage`: the scale bar starts at the bottom of the image and a moved bar stays at its place in the image. */
   scaleBarAnchorToImage?: boolean;
+  /** Session-wide letters for the patient's sides at the edges of medical slices, owned by the host; shown unless false. */
+  showPatientSides?: boolean;
   /** Session-wide intensity color bar visibility, owned by the host. */
   showColorBar?: boolean;
   gpuAcceleration?: boolean;
