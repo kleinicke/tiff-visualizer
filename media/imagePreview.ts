@@ -1077,6 +1077,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		getSource: () => getMeasurementSource(),
 		getScalarPlane: () => getScalarPlane(),
 		getCalibration: () => measureCalibration,
+		getAxes: () => !navOverlay || navOverlay.style.display === 'none' ? [] : navigationModel.controls.filter(control => !control.labels),
 		setCalibration: calibration => {
 			measureCalibration = calibration;
 			roiOverlay.scheduleRedraw();

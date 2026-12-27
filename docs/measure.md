@@ -99,6 +99,15 @@ averages a perpendicular band, which suppresses noise without blurring the
 image. This is the standard way to check an edge response, a gradient, or the
 flatness of a background.
 
+### Plots along slices and time
+
+With one ROI selected in a file with sliders, **Plot along T** (or Z, Frame and
+so on) steps through every position, measures the ROI there and plots its mean:
+the time course of a region, or its intensity through the slices. A point ROI
+gives the values of a single pixel. Click the plot to show a position, and export mean, minimum
+and maximum as CSV. The viewer returns to where it was; moving a slider ends the
+run early.
+
 ## Measurements
 
 The table in the Results tab shows the columns you look at while working:
