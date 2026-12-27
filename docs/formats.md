@@ -593,6 +593,12 @@ exactly carry no second copy.
   controls. Mosaics too large to hold whole, pyramidal TIFFs and TIFFs with a
   nodata value cannot be projected.
 
+  **Overview.** A LIF with several series, or an ND2 with several stage
+  positions, has **Overview of All Series…** (or **Positions…**) in the
+  right-click menu: a small picture of each with its name, size and axes, taken
+  from the middle of the stack in the first channel. Pictures are read as they
+  scroll into view, each with its own contrast. Click one to show it.
+
 - **CZI** — Zeiss microscopy (ZISRAW). Each plane is stored as its own
   subblock, so the overlay gives one slider per non-spatial axis (Z, C, T, ...)
   and mosaic tiles are assembled into the full frame. Arrow keys step through Z

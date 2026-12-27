@@ -15,6 +15,15 @@
 use scientific_image_decoders as core;
 use wasm_bindgen::prelude::*;
 
+/// Replace the instance by a fresh one: a crash can leave it in a bad state, and
+/// memory it once grew to is never given back. Objects that are still alive are
+/// lost. This makes wasm-bindgen emit what that takes; the build then has the
+/// bindings do it at once (`finishBindings` in `scripts/strip-wasm-names.mjs`).
+#[wasm_bindgen]
+pub fn reset_instance() {
+    wasm_bindgen::handler::schedule_reinit();
+}
+
 /// The decoded image, shaped so `assembleDecoded` in
 /// `media/modules/wasm-decoders.ts` can read it unchanged.
 ///
