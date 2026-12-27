@@ -55,7 +55,7 @@ export interface FormatEntry {
 	 * to it; `undefined` for every other kind.
 	 */
 	readonly layeredFormat?: 'ora' | 'kra' | 'psd' | 'psb' | 'xcf' | 'affinity';
-	/** An `npy` entry read by the volume decoder instead of the NumPy one. */
+	/** An `npy` entry read by a decoder of its own (see `isTensorFormat`), in ranges when it is large. */
 	readonly volume?: true;
 }
 
@@ -75,6 +75,9 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'npy', label: 'NRRD', extensions: ['nrrd'], volume: true },
 	{ kind: 'npy', label: 'MetaImage', extensions: ['mha'], volume: true },
 	{ kind: 'npy', label: 'MRC', extensions: ['mrc', 'mrcs', 'ccp4'], volume: true },
+	// Tensors of machine learning tools, listed like the members of an NPZ.
+	{ kind: 'npy', label: 'safetensors', extensions: ['safetensors'], volume: true },
+	{ kind: 'npy', label: 'PyTorch', extensions: ['pt', 'pth'], volume: true },
 	{ kind: 'hdr', label: 'Radiance HDR', extensions: ['hdr'] },
 	{ kind: 'sgi', label: 'SGI RGB', extensions: ['rgb', 'rgba', 'sgi', 'bw'] },
 	{ kind: 'tga', label: 'TGA', extensions: ['tga', 'icb', 'vda'] },
@@ -214,6 +217,11 @@ export function isRawVolume(path: string, formatHint?: string): boolean {
 /** Whether `label`, a loaded image's format, is one of the volume formats. */
 export function isVolumeFormat(label: string | null | undefined): boolean {
 	return FORMATS.some(entry => entry.volume && entry.label === label);
+}
+
+/** Whether `label` is a format whose tensors the NumPy decoder lists as arrays. */
+export function isTensorFormat(label: string | null | undefined): boolean {
+	return label === 'safetensors' || label === 'PyTorch';
 }
 
 /** Formats whose decoded data can be opened as a point cloud, by settings key. */

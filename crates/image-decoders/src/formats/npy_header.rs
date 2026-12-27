@@ -9,6 +9,9 @@ fn error(message: &str) -> DecodeError {
     DecodeError::new(message)
 }
 
+/// The upper half of a float32, which NumPy has no name for.
+pub(super) const BFLOAT16: &str = "bfloat16";
+
 /// The Python literals a header can hold.
 enum Literal {
     Text(String),
@@ -143,6 +146,9 @@ pub(super) struct Header {
     /// The record's fields that cannot, as `name: dtype`.
     pub skipped: Vec<String>,
     pub structured: bool,
+    /// Bytes between neighbours along each axis, where the order of the axes
+    /// does not say it: a view of a larger tensor.
+    pub strides: Option<Vec<u64>>,
 }
 
 impl Header {
@@ -178,6 +184,7 @@ impl Header {
             fields: Vec::new(),
             skipped: Vec::new(),
             structured: false,
+            strides: None,
         };
         match get("descr")? {
             Literal::Text(descr) => {
@@ -209,6 +216,39 @@ impl Header {
             _ => return Err(error("Invalid NPY dtype")),
         }
         Ok(header)
+    }
+
+    /// Values of one `dtype`, whose first is the `first`th, `strides` values
+    /// apart along each axis.
+    pub(super) fn plain(
+        dtype: &str,
+        shape: Vec<usize>,
+        first: usize,
+        strides: Option<Vec<usize>>,
+    ) -> Self {
+        let size = match dtype {
+            BFLOAT16 => 2,
+            dtype => self::dtype(dtype).map_or(1, |(_, size)| size),
+        };
+        Self {
+            shape,
+            offset: first.saturating_mul(size),
+            item_size: size,
+            fortran: false,
+            fields: vec![Field {
+                name: String::new(),
+                dtype: dtype.to_string(),
+                size,
+                offset: 0,
+                shape: Vec::new(),
+            }],
+            skipped: Vec::new(),
+            structured: false,
+            strides: strides.map(|strides| {
+                let bytes = |&n: &usize| (n as u64).saturating_mul(size as u64);
+                strides.iter().map(bytes).collect()
+            }),
+        }
     }
 
     /// Add the fields of a record starting at byte `start`, and return its
@@ -294,6 +334,14 @@ impl Header {
 
     /// Bytes of all elements. 64-bit, for files above 4 GB in WebAssembly.
     pub(super) fn length(&self) -> Result<u64, DecodeError> {
+        if let Some(strides) = &self.strides {
+            // To the end of the last element; those of a view can lie apart.
+            let steps = self.shape.iter().zip(strides);
+            return steps
+                .map(|(&n, stride)| (n as u64).saturating_sub(1).checked_mul(*stride))
+                .try_fold(self.item_size as u64, |sum, step| sum.checked_add(step?))
+                .ok_or_else(|| error("Tensor shape overflows addressable memory"));
+        }
         self.shape.iter().try_fold(self.item_size as u64, |n, d| {
             n.checked_mul(*d as u64)
                 .ok_or_else(|| error("NPY shape overflows addressable memory"))
