@@ -93,6 +93,7 @@
     "qptiff",
     "rgb",
     "rgba",
+    "rgbe",
     "safetensors",
     "scn",
     "sdt",
@@ -114,6 +115,7 @@
     "xcf.gz",
     "xlcf",
     "xlef",
-    "xlif"
+    "xlif",
+    "xyze"
   ]
 }

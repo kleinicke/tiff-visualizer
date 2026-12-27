@@ -45,6 +45,20 @@ function tga(descriptor: number): Buffer {
   return Buffer.concat([header, noise(SIZE * SIZE * 3)]);
 }
 
+function bmp(bits: 24 | 32): Buffer {
+  const pixels = noise(SIZE * SIZE * bits / 8);
+  const header = Buffer.alloc(54);
+  header.write('BM');
+  header.writeUInt32LE(54 + pixels.length, 2);
+  header.writeUInt32LE(54, 10);
+  header.writeUInt32LE(40, 14);
+  header.writeInt32LE(SIZE, 18);
+  header.writeInt32LE(SIZE, 22);
+  header.writeUInt16LE(1, 26);
+  header.writeUInt16LE(bits, 28);
+  return Buffer.concat([header, pixels]);
+}
+
 /**
  * A file cut short shows the part that is there, says how much that is, and
  * leaves the missing part out of the image's range.
@@ -71,6 +85,8 @@ const CASES: { file: string; bytes?: Buffer; keep: number; unit: string; bottomU
   // A Targa stores its bottom row first, or its top row with this flag.
   { file: 'bottom.tga', bytes: tga(0), keep: 0.6, unit: 'rows', bottomUp: true, zeros: true },
   { file: 'top.tga', bytes: tga(0x20), keep: 0.6, unit: 'rows', zeros: true },
+  { file: 'rgb24.bmp', bytes: bmp(24), keep: 0.6, unit: 'rows', bottomUp: true, zeros: true },
+  { file: 'rgb32.bmp', bytes: bmp(32), keep: 0.6, unit: 'rows', bottomUp: true, zeros: true },
 ];
 
 for (const { file, bytes: generated, keep, unit, bottomUp, zeros } of CASES) {
@@ -110,6 +126,7 @@ for (const { file, bytes: generated, keep, unit, bottomUp, zeros } of CASES) {
 
 for (const [name, bytes, fields] of [
   ['cut.tga', tga(0).subarray(0, 18 + SIZE * 3 * 20), ['TGA (24-bit)', '64 x 64', 'Only 20 of 64 rows could be read']],
+  ['cut.bmp', bmp(24).subarray(0, 54 + SIZE * 3 * 20), ['BMP', '64 x 64', 'Only 20 of 64 rows could be read']],
   ['cut.png', png(2, 16).subarray(0, 4000), ['PNG', '64 x 64', 'rows could be read']],
   ['whole.webp', fs.readFileSync('test-samples/webp_exif_rotate90.webp'), ['WebP', 'Dimensions', 'Coding', 'Orientation']],
   ['deep.avif', fs.readFileSync('test-samples/avif_rgb10.avif'), ['AVIF (10-bit)', 'Bits per sample in the file']],

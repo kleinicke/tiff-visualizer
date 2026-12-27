@@ -5271,7 +5271,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				'Dimensions': `${width} x ${height}`,
 				'Channels': String(currentFormatInfo?.samplesPerPixel ?? channels),
 				'Bit Depth': String(currentFormatInfo?.bitsPerSample ?? r.bitDepth),
-				...(tgaProcessor._lastRaw ? tgaProcessor.metadataFields() : {}),
+				...(tgaProcessor._lastRaw ? tgaProcessor.metadataFields() : webImageProcessor._lastRaw ? webImageProcessor.metadataFields() : {}),
 				...details?.fields,
 			};
 			tags = details?.tags ?? [];

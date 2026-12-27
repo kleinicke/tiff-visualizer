@@ -7,6 +7,7 @@ import { DecodeWorkerClient } from './decode-worker-client.js';
 import { decodeBmp24 } from './bmp-fast.js';
 import { decodeBmpLocal, decodeIconLocal } from './main-thread-decode.js';
 import { extensionOf } from './format-registry.js';
+import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
 import { findWebpExifBlob, latin1Decode } from './tiff-tag-utils.js';
 import { exifOrientation } from './exif-orientation.js';
 import type { Stats } from './types.js';
@@ -79,8 +80,11 @@ export class WebImageProcessor {
         this.loadSignal = undefined; // Set before each load; superseded loads are discarded by the caller's generation check
     }
 
-    /** An icon's pictures, for the navigation controls; empty for other files. */
+    /** An icon's pictures, for the navigation controls, or what a cut BMP misses. */
     metadata: Record<string, any> = {};
+    /** The first row a cut BMP holds; most store the last one first. */
+    private _firstRow = 0;
+    metadataFields(): Record<string, string> { return extraMetadataFields({ incomplete: this.metadata.incomplete }); }
     readonly config = { formatLabel: 'Icon' };
 
     async load(src: string, options: { indices?: Record<string, number> } = {}): Promise<{ canvas: HTMLCanvasElement; imageData: ImageData | null; canvasAlreadyRendered?: boolean; displayElement?: HTMLElement }> {
@@ -96,6 +100,7 @@ export class WebImageProcessor {
 
         this._cachedStats = undefined;
         this.metadata = {};
+        this._firstRow = 0;
 
         if (formatType === 'ico') {
             const icon = await this._loadIcon(src, options.indices?.Picture);
@@ -319,8 +324,13 @@ export class WebImageProcessor {
         if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
         const decoded = decodeBmp24(buffer) ?? await this._decodeBmp(buffer, src, loadSignal);
         if (!decoded) return null;
-        const { originalIsGrey: isGrey = false, hasAlpha = false, hasEncoding = false } =
+        const { originalIsGrey: isGrey = false, hasAlpha = false, hasEncoding = false, incomplete, firstRow = 0 } =
             decoded as Partial<Awaited<ReturnType<typeof decodeBmpLocal>>>;
+        if (incomplete) {
+            this.metadata = { incomplete };
+            this._firstRow = firstRow;
+            if (this._isInitialLoad) { reportIncompleteImage(this.vscode, incomplete); }
+        }
         return this._finishRaster(decoded, isGrey, hasAlpha, 'BMP', 'bmp', hasEncoding ? 'RLE' : 'None');
     }
 
@@ -376,7 +386,8 @@ export class WebImageProcessor {
             loadSignal?.throwIfAborted();
             return await DecodeWorkerClient.decodeWithFallback(this.decodeWorker, 'bmp', buffer, src, loadSignal, decodeBmpLocal);
         } catch (error) {
-            if (loadSignal?.aborted) throw error;
+            // Chromium shows a file without pixels as a blank image.
+            if (loadSignal?.aborted || /pixel data is missing/.test(String(error))) throw error;
             return null;
         }
     }
@@ -410,7 +421,9 @@ export class WebImageProcessor {
 
         let stats = this._cachedStatsRgb24 === rgbAs24BitMode ? this._cachedStats : undefined;
         if (!stats && NormalizationHelper.needsStats(settings)) {
-            stats = ImageStatsCalculator.calculateIntegerStats(data, width, height, channels, rgbAs24BitMode);
+            // Missing rows hold zeros that are not samples of the image.
+            const rows = this.metadata.incomplete?.present ?? height, line = width * channels;
+            stats = ImageStatsCalculator.calculateIntegerStats(data.subarray(this._firstRow * line, (this._firstRow + rows) * line), width, rows, channels, rgbAs24BitMode);
             this._cachedStatsRgb24 = rgbAs24BitMode;
             this._cachedStats = stats;
             if (this.vscode) {
