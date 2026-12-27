@@ -11,8 +11,21 @@ function extensions(pkg) {
     return p.slice(2).replace(/[{}]/g, '').toLowerCase().split(',');
   }))].sort();
 }
-const image = extensions(JSON.parse(await readFile(path.join(root, '../package.json'), 'utf8')));
-const data = `image=${image.join(',')}\n`;
+/** Suffixes VS Code offers in the Explorer only, because other tools use them too. */
+function onRequest(pkg, image) {
+  const menu = pkg.contributes.menus['visualizer.submenu'];
+  const alternatives = (command, key) => {
+    const pattern = new RegExp(`${key} =~ /[^(]*\\(([\\w|]+)`).exec(menu.find(item => item.command === command && item.when.includes(key))?.when);
+    if (!pattern) throw new Error(`Explorer entry of ${command} not understood`);
+    return pattern[1].split('|').filter(Boolean);
+  };
+  return [...new Set([...alternatives('tiffVisualizer.addLayer', 'resourceFilename'), ...alternatives('tiffVisualizer.openRawFile', 'resourceExtname')])]
+    .filter(suffix => !image.includes(suffix)).sort();
+}
+const pkg = JSON.parse(await readFile(path.join(root, '../package.json'), 'utf8'));
+const image = extensions(pkg);
+const requested = onRequest(pkg, image);
+const data = `image=${image.join(',')}\nonRequest=${requested.join(',')}\n`;
 const target = path.join(root, 'src/main/resources/formats.properties');
 const xmlPath = path.join(root, 'src/main/resources/META-INF/plugin.xml');
 let xml = await readFile(xmlPath, 'utf8');
@@ -21,10 +34,10 @@ const native = new Set(['png','jpeg','jpg','bmp','ico','webp','avif','tif','tiff
 const patterns = image.filter(e => e.includes('.')).map(e => '*.' + e).join(';');
 const registrations = `<!-- generated file types -->\n    <fileType name="Scientific Image" implementationClass="de.kleinicke.visualizer.ScientificImageFileType" fieldName="INSTANCE" extensions="${image.filter(e => !native.has(e) && !e.includes('.')).join(';')}" patterns="${patterns}"/>\n    <!-- end generated file types -->`;
 xml = xml.replace(/<!-- generated file types -->[\s\S]*?<!-- end generated file types -->/, registrations);
-const manifest = JSON.stringify({image}, null, 2) + '\n';
+const manifest = JSON.stringify({image, onRequest: requested}, null, 2) + '\n';
 for (const [file, value] of [[target, data], [xmlPath, xml], [path.join(root,'formats.json'), manifest]]) {
   if (process.argv.includes('--check')) {
     if (await readFile(file,'utf8') !== value) throw new Error(`Stale format registration: ${file}`);
   } else await writeFile(file, value);
 }
-console.log(`Registered ${image.length} image suffixes.`);
+console.log(`Registered ${image.length} image suffixes, ${requested.length} on request.`);

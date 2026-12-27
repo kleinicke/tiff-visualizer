@@ -231,43 +231,50 @@ body.web-app {
   color: var(--vscode-editor-foreground);
 }
 
-.web-image-tab-select,
-.web-image-tab-close {
+.web-image-tab-select {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
+  padding: 2px 2px 2px 8px;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
+  text-align: left;
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.web-image-tab-select {
+.web-image-tab-name {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
-  padding: 7px 8px;
-  text-align: left;
+  padding: 5px 0;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
+/* The × is part of its tab button, not a second control. */
 .web-image-tab-close {
   flex: none;
   width: 25px;
   height: 25px;
-  margin-right: 2px;
-  padding: 0;
   border-radius: 5px;
   font-size: 16px;
-  line-height: 1;
+  line-height: 25px;
+  text-align: center;
 }
 
 .web-image-tab:hover,
 .web-image-tab:focus-within { background: rgba(127, 171, 104, 0.12); }
-.web-image-tab-select:focus-visible,
-.web-image-tab-close:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -2px; }
+.web-image-tab-select:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -2px; }
 .web-image-tab-close:hover { background: rgba(127, 171, 104, 0.18); }
 
+/* One line each at any width: a taller toolbar would cover what lies below it.
+   The tabs give way instead, and scroll. */
 .web-actions {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -285,7 +292,7 @@ body.web-app {
   cursor: pointer;
 }
 
-.web-actions button { padding: 9px 11px; }
+.web-actions button { padding: 9px 11px; white-space: nowrap; }
 .web-actions button:hover,
 .web-actions button:focus-visible,
 .web-more-menu button:hover,
@@ -325,6 +332,21 @@ body.web-app {
   text-align: left;
   text-decoration: none;
 }
+
+/* The More menu in sections, each with a small heading and a line above it. */
+.web-more-heading {
+  margin-top: 5px;
+  padding: 8px 10px 3px;
+  border-top: 1px solid var(--web-border);
+  color: var(--web-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.web-more-heading:first-child { margin-top: 0; padding-top: 3px; border-top: 0; }
+/* Open URL sits in the toolbar, except on a phone with an image open (below). */
+.web-more-menu .web-more-open-url { display: none; }
 
 .web-log-panel {
   position: fixed;
@@ -843,8 +865,6 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 .web-control-form .web-control-submit { justify-self: end; padding-inline: 16px; background: var(--vscode-button-background); color: var(--vscode-button-foreground); font-weight: 700; }
 
 @media (max-width: 900px) {
-  .web-toolbar { align-items: flex-start; }
-  .web-image-tabs-shell { align-self: stretch; }
   .web-empty-state { padding-top: 90px; }
   .web-status-bar { justify-content: flex-start; }
 
@@ -863,21 +883,27 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
   }
 }
 
+/* The tabs need the room of the name. */
+@media (max-width: 760px) {
+  .web-app.web-has-image .web-brand > span:last-child { display: none; }
+}
+
 @media (max-width: 520px) {
   .web-toolbar { top: 8px; left: 8px; right: 8px; }
   .web-brand strong { max-width: 150px; }
   .web-brand small { max-width: 150px; }
-  .web-app.web-has-image .web-brand > span:last-child { display: none; }
   .web-image-tab { min-width: 82px; flex-basis: 125px; }
   /* The three actions keep their width and one line each; the brand name gives way. */
   .web-toolbar { gap: 8px; }
-  .web-brand { flex: 0 1 auto; }
+  .web-app:not(.web-has-image) .web-brand { flex: 0 1 auto; }
   .web-brand > span:last-child { min-width: 0; }
-  .web-actions { flex: none; }
-  .web-actions button { padding: 9px 8px; white-space: nowrap; }
+  .web-actions button { padding: 9px 8px; }
   .web-empty-state { padding-inline: 22px; }
   .web-drop-zone { width: 100%; min-height: 55vh; padding: 28px 18px; }
   .web-log-panel { top: 58px; bottom: 8px; }
+  /* With an image open, Open URL moves into More so the image keeps the room. */
+  .web-app.web-has-image .web-actions [data-web-action="open-url"] { display: none; }
+  .web-app.web-has-image .web-more-menu .web-more-open-url { display: block; }
 }
 
 /* Where the start page has to scroll, its links get a strip of their own
@@ -993,8 +1019,7 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
   outline-offset: 2px;
 }
 .web-status-bar button:focus-visible,
-.web-image-tab-select:focus-visible,
-.web-image-tab-close:focus-visible {
+.web-image-tab-select:focus-visible {
   outline: 2px solid var(--vscode-focusBorder);
   outline-offset: -2px;
 }
@@ -1022,3 +1047,9 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 .web-status-bar button:disabled { opacity: 0.5; cursor: default; background: transparent; }
 .web-zoom-steps { display: flex; gap: 8px; }
 .web-zoom-steps button { flex: 1; }
+
+/* Export popover: each format says what it keeps. */
+.web-export-choices .web-radio > span { display: grid; gap: 2px; }
+.web-export-choices .web-export-summary { font-size: 12px; }
+.web-export-choices small { color: var(--web-muted); font-size: 11px; line-height: 1.45; }
+.web-export-choices .web-radio:has(input:disabled) { opacity: 0.55; }

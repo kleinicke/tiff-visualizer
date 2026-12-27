@@ -7,7 +7,7 @@ const commands = new Map();
 let picks, inputs, asked;
 const item = { show() {}, hide() {}, dispose() {} };
 const vscode = {
-	commands: { registerCommand: (id, run) => { commands.set(id, run); return item; } },
+	commands: { registerCommand: (id, run) => { commands.set(id, run); return item; }, executeCommand: async () => {} },
 	Disposable: { from: () => item },
 	window: {
 		showQuickPick: async items => { asked.push('offer'); return items[picks.shift()]; },

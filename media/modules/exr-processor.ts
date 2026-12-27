@@ -13,6 +13,9 @@ import type { DeferredRenderOptions, RenderOptions, Stats } from './types.js';
 import { incompleteImage, incompleteImageText, reportIncompleteImage } from './incomplete-image.js';
 import { decodeExrLocal } from './main-thread-decode.js';
 import { isColorPicture } from './exr-color.js';
+import { convertToSrgb } from './light-view.js';
+import { shownWith, type ViewSwitch } from './view-switches.js';
+import { exrFrame, placeInFrame, type ExrFrame } from './exr-frame.js';
 import { tryParallelExrDecode } from './exr-parallel-decode.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
@@ -42,6 +45,20 @@ interface ExrImageData {
 	 * channel counts and source-sample consumers are unchanged.
 	 */
 	impliedAlpha: boolean;
+	/** Chromaticities of a colour picture that is not in Rec. 709: x and y of red, green, blue and white. */
+	primaries?: Float32Array;
+	/** `data` in sRGB primaries, while the picture is shown converted. */
+	converted?: Float32Array;
+	/** The file stores a part of this frame; `framed` when `data` holds the whole frame. */
+	frame?: ExrFrame & { storedWidth: number; storedHeight: number; framed: boolean };
+}
+
+/** The coordinates in the text of a `chromaticities` attribute, unless they are those of the screen. */
+function otherPrimaries(chromaticities: string): Float32Array | undefined {
+	if (!chromaticities || chromaticities.startsWith('Rec. 709')) { return undefined; }
+	const points = chromaticities.slice(chromaticities.indexOf('red ')).match(/-?\d+(?:\.\d+)?(?:e-?\d+)?/g)?.map(Number);
+	// Some writers leave the attribute empty; a white point has a height.
+	return points?.length === 8 && points[7] > 0 ? Float32Array.from(points) : undefined;
 }
 
 /** Three.js's codes for the sample types, which the decoder reports. */
@@ -69,7 +86,9 @@ export class ExrProcessor {
       const metadata = this.metadata;
       const preferred = this.preferredChannelLabel;
       // Picking another layer since makes a decode show that layer instead.
-      return { width, height, bytes: retainedBytes(raw, tags, metadata), stillCurrent: () => this.preferredChannelLabel === preferred, restore: () => {
+      return { width, height, bytes: retainedBytes(raw, tags, metadata), stillCurrent: () => this.preferredChannelLabel === preferred
+              && (!raw.primaries || !!raw.converted === shownWith.convertPrimaries)
+              && (!raw.frame || raw.frame.framed === shownWith.fullFrame), restore: () => {
               this.rawExrData = raw;
               this._lastAllTags = tags;
               this.metadata = metadata;
@@ -104,10 +123,11 @@ export class ExrProcessor {
           // Integers are drawn through the float path as well.
           display: raw ? { channels: raw.channels, isFloat: true } : undefined,
           readPixel: (x, y) => {
+              if (this.isOutsideStoredPart(x, y)) { return 'not stored'; }
               const values = this.getPixelValue(x, y);
               const text = raw?.type === UINT_TYPE ? String : paddedSampleText;
               return values ? Array.from(values, (v: number, i) => `${i === 3 && values.length === 4 ? 'α:' : ''}${text(v)}`).join(' ') : '';
-          }, pixelDisplay: 'float', impliedAlpha: raw?.impliedAlpha ? 1 : undefined };
+          }, pixelDisplay: 'float', impliedAlpha: raw?.impliedAlpha ? 1 : undefined, premultipliedAlpha: raw?.channels === 4 || raw?.channels === 2 };
   }
 
 	settingsManager: SettingsManager;
@@ -269,7 +289,8 @@ export class ExrProcessor {
 				this._lastDecodeInfo = { engine: String(exrResult.decodedWith), durationMs };
 			}
 
-			const { width, height, data, format, type, channelNames, displayedChannels } = exrResult;
+			let { width, height, data, exactData } = exrResult;
+			const { format, type, channelNames, displayedChannels } = exrResult;
 			this._lastAllTags = parseAllTagsJson(exrResult.allTagsJson);
 			this.metadata = exrResult.metadata && typeof exrResult.metadata === 'object' ? exrResult.metadata : {};
 			if (picked) {
@@ -298,6 +319,17 @@ export class ExrProcessor {
 			const impliedAlpha = format === 1023 && channels === 3;
 			const shownChannels = impliedAlpha ? 4 : channels;
 
+			const place = exrFrame(width, height, this._attribute('dataWindow'), this._attribute('displayWindow'));
+			const frame = place && { ...place, storedWidth: width, storedHeight: height, framed: shownWith.fullFrame };
+			if (frame?.framed) {
+				const fill = { alpha: channels === 2 || channels === 4, integers: type === UINT_TYPE };
+				data = placeInFrame(data, width, channels, frame, fill);
+				if (exactData instanceof Uint32Array) {
+					exactData = placeInFrame(exactData, width, channels, frame, fill, new Uint32Array(frame.width * frame.height * channels));
+				}
+				({ width, height } = frame);
+			}
+
 			// Create canvas
 			const canvas = document.createElement('canvas');
 			canvas.width = width;
@@ -323,7 +355,8 @@ export class ExrProcessor {
 				width,
 				height,
 				data: data, // Float32Array or Uint16Array
-				...(exrResult.exactData instanceof Uint32Array ? { exactData: exrResult.exactData } : {}),
+				...(exactData instanceof Uint32Array ? { exactData } : {}),
+				...(frame ? { frame } : {}),
 				channels,
 				type,
 				format,
@@ -331,6 +364,13 @@ export class ExrProcessor {
 				channelNames: channelNames || [], // Original EXR channel names
 				impliedAlpha
 			};
+			const primaries = isColorPicture(displayedChannels) && channels >= 3 && data instanceof Float32Array
+				? otherPrimaries(this._attribute('chromaticities')) : undefined;
+			if (primaries) {
+				this.rawExrData.primaries = primaries;
+				if (shownWith.convertPrimaries) { await this._convertPrimaries(true); }
+				if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+			}
 
 			// Send format information to VS Code BEFORE rendering. A "Channels"
 			// change re-sends it (not as an initial load) so the status bar
@@ -374,11 +414,60 @@ export class ExrProcessor {
 		}
 	}
 
+	private _attribute(name: string): string {
+		return String(this._lastAllTags.find(tag => tag.name === name)?.value ?? '');
+	}
+
+	/** Show a colour picture in other primaries as sRGB, or as stored again. */
+	private async _convertPrimaries(on: boolean): Promise<boolean> {
+		const raw = this.rawExrData;
+		if (!raw?.primaries || !(raw.data instanceof Float32Array)) { return false; }
+		shownWith.convertPrimaries = on;
+		raw.converted = on ? raw.converted ?? await convertToSrgb(raw.data, raw.channels, raw.primaries) : undefined;
+		return true;
+	}
+
+	/** Height of the file's pixels relative to their width. */
+	private get _storedPixelAspect(): number {
+		const widthToHeight = Number(this._attribute('pixelAspectRatio'));
+		return widthToHeight >= 0.05 && widthToHeight <= 20 && Math.abs(widthToHeight - 1) > 0.001 ? 1 / widthToHeight : 1;
+	}
+
+	get pixelAspect(): number { return shownWith.pixelShape ? this._storedPixelAspect : 1; }
+
+	/** Whether the pixel belongs to the frame but not to the part the file stores. */
+	isOutsideStoredPart(x: number, y: number): boolean {
+		const frame = this.rawExrData?.frame;
+		return !!frame?.framed && (x < frame.x || y < frame.y || x >= frame.x + frame.storedWidth || y >= frame.y + frame.storedHeight);
+	}
+
+	get viewSwitches(): ViewSwitch[] {
+		const raw = this.rawExrData;
+		if (!raw) { return []; }
+		const offered: ViewSwitch[] = [];
+		if (raw.frame) {
+			offered.push({ name: 'fullFrame', label: 'Show Full Frame', on: raw.frame.framed, reloads: true, set: async on => {
+				shownWith.fullFrame = on;
+				return true;
+			} });
+		}
+		if (this._storedPixelAspect !== 1) {
+			offered.push({ name: 'pixelShape', label: 'Show Real Pixel Shape', on: shownWith.pixelShape, set: async on => {
+				shownWith.pixelShape = on;
+				return true;
+			} });
+		}
+		if (raw.primaries) {
+			offered.push({ name: 'convertPrimaries', label: 'Convert Colors to sRGB', on: !!raw.converted, set: on => this._convertPrimaries(on) });
+		}
+		return offered;
+	}
+
 	/** The Metadata panel's summary; every header attribute is listed below it. */
 	metadataFields(): Record<string, string> {
 		const raw = this.rawExrData;
 		if (!raw) { return {}; }
-		const attribute = (name: string) => String(this._lastAllTags.find(tag => tag.name === name)?.value ?? '');
+		const attribute = (name: string) => this._attribute(name);
 		const fields: Record<string, string> = {
 			'Dimensions': `${raw.width} x ${raw.height}`,
 			'Channels': String(raw.impliedAlpha ? 4 : raw.channels),
@@ -391,11 +480,11 @@ export class ExrProcessor {
 		// Said only where the image is not simply the whole picture.
 		const dataWindow = attribute('dataWindow');
 		const displayWindow = attribute('displayWindow');
-		if (dataWindow && dataWindow !== displayWindow) { fields['Data Window'] = `${dataWindow} in ${displayWindow}`; }
+		if (dataWindow && dataWindow !== displayWindow) { fields['Data Window'] = `${dataWindow} in ${displayWindow}${raw.frame?.framed ? ', shown in the full frame' : ''}`; }
 		const aspect = attribute('pixelAspectRatio');
-		if (aspect && aspect !== '1') { fields['Pixel Aspect Ratio'] = `${aspect} (shown with square pixels)`; }
+		if (aspect && aspect !== '1') { fields['Pixel Aspect Ratio'] = `${aspect} (shown ${this.pixelAspect === 1 ? 'with square pixels' : 'in this shape'})`; }
 		const primaries = attribute('chromaticities');
-		if (primaries && !primaries.startsWith('Rec. 709')) { fields['Primaries'] = `${primaries.replace(/: .*/, '')} (shown without conversion)`; }
+		if (primaries && !primaries.startsWith('Rec. 709')) { fields['Primaries'] = `${primaries.replace(/: .*/, '')} (${raw.converted ? 'shown as sRGB' : 'shown without conversion'})`; }
 		return fields;
 	}
 
@@ -430,13 +519,14 @@ export class ExrProcessor {
 			throw new Error('No EXR data loaded');
 		}
 
-		const { width, height, data, channels, impliedAlpha } = this.rawExrData;
+		const { width, height, channels, impliedAlpha, converted } = this.rawExrData;
+		const data = converted ?? this.rawExrData.data;
 		const isGammaMode = settings.normalization?.gammaMode || false;
 
 		// Calculate stats if needed (for auto-normalize or just to have them)
 		let stats: Stats | undefined = this._cachedStats;
 		if (!stats && NormalizationHelper.needsStats(settings)) {
-			stats = ImageStatsCalculator.calculateFloatStats(data as Float32Array, width, height, channels);
+			stats = ImageStatsCalculator.calculateFloatStats(this.rawExrData.data as Float32Array, width, height, channels);
 			this._cachedStats = stats;
 			this._statsUnreported = true;
 		}
@@ -464,7 +554,7 @@ export class ExrProcessor {
 			channels,
 			isFloat: true,
 			settings,
-			collectHistogram: renderOptions.collectHistogram === true
+			collectHistogram: renderOptions.collectHistogram === true && !converted
 		})) {
 			const rendered = this._webglRenderer.render(renderOptions.targetCanvas, {
 				data,
@@ -477,6 +567,7 @@ export class ExrProcessor {
 				// implied alpha keeps the same alpha-capable canvas, which the
 				// browser scales slightly differently from an opaque one.
 				alphaMax: channels === 4 || impliedAlpha ? 1.0 : undefined,
+				premultipliedAlpha: channels === 4,
 				settings,
 				nanColor,
 				channels
@@ -490,7 +581,9 @@ export class ExrProcessor {
 		// Create options object
 		const options: RenderOptions = {
 			nanColor: nanColor,
-			collectHistogram: renderOptions.collectHistogram === true
+			// OpenEXR colours already contain their alpha.
+			premultipliedAlpha: true,
+			collectHistogram: renderOptions.collectHistogram === true && !converted
 		};
 
 		const imageData = ImageRenderer.render(

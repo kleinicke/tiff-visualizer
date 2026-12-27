@@ -16,6 +16,7 @@ open image.
 | Clear Downloaded Images… | `tiffVisualizer.clearDownloadedImages` |  |
 | Open Raw Data File… | `tiffVisualizer.openRawFile` |  |
 | Open Folder as DICOM Dataset | `tiffVisualizer.openDicomFolder` |  |
+| Open Folder as Zarr Dataset | `tiffVisualizer.openZarrFolder` |  |
 | Toggle Scroll to Zoom | `tiffVisualizer.toggleScrollToZoom` |  |
 | Zoom In | `tiffVisualizer.zoomIn` |  |
 | Zoom Out | `tiffVisualizer.zoomOut` |  |
@@ -44,8 +45,8 @@ See [rendering](./rendering.md).
 
 | Command | ID | Keybinding |
 | --- | --- | --- |
-| Toggle Histogram | `tiffVisualizer.toggleHistogram` | `ctrl` + `h` / `cmd` + `h (macOS)` |
-| Toggle Metadata Panel | `tiffVisualizer.toggleMetadata` | `ctrl` + `m` / `cmd` + `m (macOS)` |
+| Toggle Histogram | `tiffVisualizer.toggleHistogram` | `ctrl` + `h` |
+| Toggle Metadata Panel | `tiffVisualizer.toggleMetadata` | `ctrl` + `m` |
 | Toggle Measure Panel | `tiffVisualizer.toggleMeasure` | `ctrl` + `shift` + `m` / `cmd` + `shift` + `m (macOS)` |
 | Toggle Channels Panel | `tiffVisualizer.toggleChannels` |  |
 | Toggle Cells | `tiffVisualizer.toggleCells` |  |
@@ -101,6 +102,7 @@ See [index](./index.md).
 | Command | ID | Keybinding |
 | --- | --- | --- |
 | Toggle North Up for NetCDF Maps | `tiffVisualizer.toggleNetcdfNorthUp` |  |
+| Toggle Keep Brightness Range Between Planes | `tiffVisualizer.toggleKeepPlaneRange` |  |
 | Toggle Orientation Letters | `tiffVisualizer.toggleOrientationLetters` |  |
 
 ## Keybindings
@@ -110,8 +112,8 @@ they do not shadow your normal editor bindings.
 
 | Keybinding | Command |
 | --- | --- |
-| `ctrl` + `h` / `cmd` + `h (macOS)` | Toggle Histogram |
-| `ctrl` + `m` / `cmd` + `m (macOS)` | Toggle Metadata Panel |
+| `ctrl` + `h` | Toggle Histogram |
+| `ctrl` + `m` | Toggle Metadata Panel |
 | `ctrl` + `shift` + `m` / `cmd` + `shift` + `m (macOS)` | Toggle Measure Panel |
 | `ctrl` + `shift` + `i` / `cmd` + `shift` + `i (macOS)` | Copy Image Information to Clipboard |
 
@@ -128,7 +130,8 @@ letters select tools — see [measurement](./measure.md).
 | --- | --- | --- |
 | `tiffVisualizer.navigationShortcuts` | `{}` | Override shared image navigation keys by control position (1–4). Each pair is [previous, next]. Use physical codes such as `KeyJ`, `KeyK`, `BracketLeft`, or `Shift+Comma`; a single character such as `j` or `ü` follows the layout. Example: `{"1": ["KeyJ", "KeyK"]}`. Omitted/invalid pairs use defaults. A lone slice slider uses pair 2. Hints show the active bindings. Shortcuts apply while the preview has focus; avoid keys used by other viewer tools. |
 | `tiffVisualizer.scrollToZoom` | `false` | Zoom with the mouse wheel or trackpad scroll about the cursor without holding a modifier key, and pan by dragging the image. Single clicks do not zoom; double-click fits the image. Off by default: the wheel scrolls the image and Option (macOS) or Ctrl zooms. |
-| `tiffVisualizer.netcdfNorthUp` | `true` | Show NetCDF maps with north at the top, also when the file stores its rows from south to north. The readout then adds the stored row. Turn it off to show every file in its stored row order. |
+| `tiffVisualizer.netcdfNorthUp` | `true` | Show NetCDF maps with north at the top, also when the file stores its rows from south to north, and upright when it stores longitude before latitude or has time as its last axis. The readout then adds the stored row. Turn it off to show every file as its rows and columns are stored. |
+| `tiffVisualizer.keepPlaneRange` | `false` | Keep the brightness range while stepping through the pages, slices or times of a file or DICOM series, so that brightness can be compared between them. Applies to Auto-Normalize; choose "Fit this plane" in the normalization menu to use the shown plane's own range from there on. Off by default: every plane gets its own range. |
 | `tiffVisualizer.scaleBar.anchorToImage` | `true` | Start the scale bar at the bottom left of the image instead of the bottom left of the viewer, kept inside the viewer. A bar you move is pinned to that place in the image and can leave the screen as you pan; drop it on the image's bottom-left corner to snap it back. With this off it stays at that place in the viewer. |
 | `tiffVisualizer.fitUpscale` | `true` | Fit enlarges images smaller than the window to fill it (with hard pixel edges above 3x) and sizes them again when the window is resized. Turn it off to keep small images at their natural size, as before. |
 | `tiffVisualizer.channels.autoComposite` | `false` | Open images whose channels are described by OME-TIFF, ImageJ, CZI, ND2 or LIF metadata (fluorescence stacks, hyperstacks) in composite mode. Ordinary RGB images are not affected. Turning composite off by hand keeps it off for that preview. |
@@ -153,7 +156,7 @@ closes. See [rendering](./rendering.md).
 
 | Editor | Opens |
 | --- | --- |
-| Scientific Image Visualizer (`tiffVisualizer.previewEditor`) | `*.nii.gz`, `*.fits.gz`, `*.fit.gz`, `*.fts.gz`, `*.tif.gz`, `*.tiff.gz`, `*.exr.gz`, `*.pfm.gz`, `*.ppm.gz`, `*.pgm.gz`, `*.pbm.gz`, `*.pam.gz`, `*.npy.gz`, `*.nc.gz`, `*.dcm.gz`, `*.mrc.gz`, `*.xcf.gz`, `*.{tif,tiff,tf2,tf8,btf,geotiff,svs,qptiff,scn,stk,lsm,exr,pfm,phm,pf4,npy,npz,nii,mha,mrc,mrcs,ccp4,safetensors,ppm,pgm,pbm,pnm,pam,hdr,tga,icb,vda,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,jph,jhc,jls,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,czi,nd2,lif,lof,xlef,xlcf,xlif,sdt,ora,kra,krz,psd,pdd,psdt,psb,xcf,afphoto,afdesign,afpub,af}`, `*.{png,apng,jpeg,jpg,jpe,jfif,jif,jps,mpo,thm,bmp,dib,ico,cur,webp,avif,heic,heif,hif}` |
+| Scientific Image Visualizer (`tiffVisualizer.previewEditor`) | `*.nii.gz`, `*.fits.gz`, `*.fit.gz`, `*.fts.gz`, `*.tif.gz`, `*.tiff.gz`, `*.exr.gz`, `*.pfm.gz`, `*.ppm.gz`, `*.pgm.gz`, `*.pbm.gz`, `*.pam.gz`, `*.npy.gz`, `*.nc.gz`, `*.dcm.gz`, `*.mrc.gz`, `*.xcf.gz`, `*.{tif,tiff,tf2,tf8,btf,geotiff,svs,qptiff,scn,stk,lsm,exr,pfm,phm,pf4,npy,npz,nii,mha,mrc,mrcs,ccp4,safetensors,ppm,pgm,pbm,pnm,pam,hdr,rgbe,xyze,tga,icb,vda,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,jph,jhc,jls,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,czi,nd2,lif,lof,xlef,xlcf,xlif,sdt,ora,kra,krz,psd,pdd,psdt,psb,xcf,afphoto,afdesign,afpub,af}`, `*.{png,apng,jpeg,jpg,jpe,jfif,jif,jps,mpo,thm,bmp,dib,ico,cur,webp,avif,heic,heif,hif}` |
 | Xenium Viewer (`tiffVisualizer.xeniumViewer`) | `*.xenium` |
 
 All supported formats use Scientific Image Visualizer by default, including

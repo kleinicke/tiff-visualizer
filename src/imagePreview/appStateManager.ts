@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 
+import { DEFAULT_VIEW_SWITCHES, type ViewSwitches } from '../../shared/viewer-settings';
 import { defaultDisplaySettings, copyDisplaySettings, setDisplayMode, type DisplaySettings as ImageSettings, type ImageFormatType } from '../../shared/display-settings';
 export type { DisplaySettings as ImageSettings, ImageFormatType, NormalizationSettings, GammaSettings, BrightnessSettings } from '../../shared/display-settings';
 
@@ -120,6 +121,21 @@ export class AppStateManager {
 
 	public setMetadataVisible(isVisible: boolean): void {
 		this._metadataVisible = isVisible;
+	}
+
+	/**
+	 * The switches of the context menu for how a picture is shown
+	 * (view-switches.ts). Session-scoped: a file opened in another tab starts
+	 * with them as they were last set.
+	 */
+	private _viewSwitches: Readonly<ViewSwitches> = DEFAULT_VIEW_SWITCHES;
+
+	public get viewSwitches(): Readonly<ViewSwitches> {
+		return this._viewSwitches;
+	}
+
+	public setViewSwitches(changed: Partial<ViewSwitches>): void {
+		this._viewSwitches = { ...this._viewSwitches, ...changed };
 	}
 
 	// Histogram State Management

@@ -1,4 +1,5 @@
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
+import { Film, frameMetadata } from './animation.js';
 import { bootstrapImageFor } from './bootstrap-image.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, packRgb24, ImageStatsCalculator } from './normalization-helper.js';
@@ -14,15 +15,19 @@ import { findJpegExifBlob, parsePngChunks, TagEntry } from './tiff-tag-utils.js'
 import { DeferredRenderOptions } from './types.js';
 import { decodeCodedJpegWithWasm, decodeJpegSamplesWithWasm, decodePng16Into, decodePng8Into, decodePngSamples } from './wasm-decoders.js';
 import { exifOrientation, orientSamples } from './exif-orientation.js';
+import { hdrEncoding, hdrLight, nitsReader, type HdrEncoding, type LightPixels } from './light-view.js';
+import { shownWith, type ViewSwitch } from './view-switches.js';
 import { PaletteIndex } from './palette-index.js';
 import { decodeStraightAlpha } from './straight-alpha-decode.js';
 import { JPEG_HEAD_BYTES, jpegProcess, readResourceHead, type JpegProcess } from './jpeg-process.js';
 import { jpegReadbackOffThreadExact, readJpegPixelsOffThread } from './jpeg-readback.js';
 
+type Samples = Uint8Array | Uint8ClampedArray | Uint16Array;
+
 interface RawImageData {
     width: number;
     height: number;
-    data: Uint8Array | Uint8ClampedArray | Uint16Array;
+    data: Samples;
     channels: number;
     /** Source layout before the browser expands grayscale pixels to RGBA. */
     sourceChannels?: number;
@@ -40,6 +45,11 @@ interface RawImageData {
     incomplete?: IncompleteImage;
     /** For the indices of a palette PNG: the same pixels in their colours. */
     painted?: RawImageData;
+    /** The picture on screen, where the browser converted the colours of these samples. */
+    converted?: { image: HTMLImageElement | HTMLCanvasElement; pixels?: RawImageData };
+    /** Set for PQ and HLG samples; `light` is their picture while it is shown. */
+    hdr?: HdrEncoding;
+    light?: LightPixels & { nits: (pixel: ArrayLike<number>) => string };
     /** Turns rendered samples into sRGB when a colour profile says they are something else. */
     display?: DisplayTransform;
     /** Original ImageData from getImageData for zero-copy fast path */
@@ -121,6 +131,42 @@ function nativePixels(lazy: LazyNativeReadback): RawImageData {
     return raw;
 }
 
+/** Fill in `raw.light`. */
+async function readLight(raw: RawImageData): Promise<void> {
+    if (!raw.hdr || raw.light) return;
+    const { data, channels, bitDepth, hdr } = raw;
+    raw.light = { ...await hdrLight(data, channels, bitDepth, hdr), nits: await nitsReader(hdr, bitDepth) };
+}
+
+/** The light of an HDR picture in the shape it is drawn in; null when it is not shown. */
+function lightPixels({ light, width, height, hasAlpha }: RawImageData): Omit<RawImageData, 'data'> & { data: Float32Array } | null {
+    return light ? { width, height, data: light.data, channels: light.channels, bitDepth: 32, maxValue: 1,
+        isRgbaFormat: false, hasAlpha } : null;
+}
+
+/** The picture as the browser decodes it, or null when it cannot. */
+async function browserImage(src: string): Promise<HTMLImageElement | null> {
+    const image = new Image();
+    image.src = src;
+    try { await image.decode(); } catch { return null; }
+    return image;
+}
+
+/** The browser's conversion of `raw` to sRGB as pixels, read once; null when it shows the samples as stored. */
+function convertedPixels({ converted, width, height, channels }: RawImageData): RawImageData | null {
+    if (!converted) return null;
+    if (converted.pixels) return converted.pixels;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(converted.image, 0, 0);
+    const originalImageData = ctx.getImageData(0, 0, width, height);
+    return converted.pixels = { width, height, data: originalImageData.data, channels: 4, bitDepth: 8, maxValue: 255,
+        isRgbaFormat: true, hasAlpha: channels === 2 || channels === 4, originalImageData };
+}
+
 /**
  * PNG and JPEG. The browser decodes 8-bit files; the Rust decoder reads
  * 16-bit, packed and colour-tagged PNGs, whose stored samples it would change.
@@ -128,11 +174,13 @@ function nativePixels(lazy: LazyNativeReadback): RawImageData {
 export class PngProcessor {
   captureDecoded(): DecodedSnapshot | null {
       const raw = this._lastRaw;
-      if (!raw?.data || raw.bitDepth <= 8)
+      if (!raw?.data || raw.bitDepth <= 8 || this._frames)
           return null;
       const { width, height } = raw;
       const tags = this._lastAllTags;
-      return { width, height, bytes: retainedBytes(raw, tags), restore: () => {
+      const { light } = raw;
+      // The switch may have been used since.
+      return { width, height, bytes: retainedBytes(raw, tags), stillCurrent: () => !raw.hdr || (raw.light === light && !!light === shownWith.interpretHdr), restore: () => {
               this._lastRaw = raw;
               this._palette = null;
               this._lastAllTags = tags;
@@ -148,6 +196,11 @@ export class PngProcessor {
     this._pendingRenderData = null;
     this._lastRaw = null; this._lazyNativeReadback = null;
     this._palette = null;
+    this._frames?.free();
+    this._frames = null;
+    this.film?.close();
+    this.film = null;
+    this.metadata = {};
   }
 
   get activeImage(): ActiveImage {
@@ -177,7 +230,42 @@ export class PngProcessor {
       };
   }
 
-  metadataFields(): Record<string, string> { return extraMetadataFields({ incomplete: this._lastRaw?.incomplete }); }
+  metadataFields(): Record<string, string> {
+      const { animation } = this.metadata;
+      return { ...extraMetadataFields({ incomplete: this._lastRaw?.incomplete }), ...(animation ? { Animation: animation } : {}) };
+  }
+
+  /** The frames of an animated PNG at their stored depth, read in Rust. */
+  private _frames: { count: number, read(index: number): any, free(): void } | null = null;
+  /** The same frames as the browser plays them, where it hands them out. */
+  film: Film | null = null;
+  /** An animation's frames for the navigation controls; empty for a still picture. */
+  metadata: Record<string, any> = {};
+  readonly config = { formatLabel: 'Animation' };
+
+  /** Whether the open PNG is an animation whose frames can be read one by one. */
+  private async _openFrames(bytes: ArrayBuffer): Promise<boolean> {
+      if (this._frames) return true;
+      const signal = this.loadSignal;
+      try {
+          const { getWasmModule } = await import('./tiff-wasm-wrapper.js');
+          const wasm = await getWasmModule();
+          signal?.throwIfAborted();
+          const frames = new wasm.PngFrames(new Uint8Array(bytes));
+          if (frames.count < 2) { frames.free(); return false; }
+          this._frames = frames;
+          const film = await Film.open(bytes, 'image/png');
+          if (signal?.aborted) film?.close();
+          signal?.throwIfAborted();
+          this.film = film?.count === frames.count ? film : null;
+          if (film && !this.film) film.close();
+          return true;
+      } catch (error) {
+          signal?.throwIfAborted();
+          console.warn('[PngProcessor] Showing the first frame of the animation only:', error);
+          return false;
+      }
+  }
 
   get rawForMetadata(): RawImageData | null {
       const lazy = this._lazyNativeReadback;
@@ -239,7 +327,7 @@ export class PngProcessor {
      * Note: JPEG handling is included here since JPEGs are always 8-bit and use the same native Image API path
      * @param src - Source URI
      */
-    async load(src: string): Promise<ImageLoadResult> {
+    async load(src: string, options: { indices?: Record<string, number> } = {}): Promise<ImageLoadResult> {
         const loadSignal = this.loadSignal;
         loadSignal?.throwIfAborted();
         // JPEG files always use native browser Image API (they don't support 16-bit)
@@ -298,7 +386,7 @@ export class PngProcessor {
                 if (exif) this._scheduleEmbeddedExifTags(exif.slice(), loadSignal, true);
                 return this._processWithNativeAPI(src, { isJpeg: true, encodedBytes: arrayBuffer, encodedChannels: process.components === 1 ? 1 : 3, display: jpegDisplay(bytes, process.components) });
             }
-            const { exifBlob, textEntries, hasTransparency, animated, colorManaged, complete } = await parsePngChunks(bytes);
+            const { exifBlob, textEntries, hasTransparency, animated, colorManaged, cicp, complete } = await parsePngChunks(bytes);
             loadSignal?.throwIfAborted();
             this._lastAllTags = textEntries.map(({ name, value }): TagEntry => ({ tag: null, name, group: 'PNG', value }));
             if (exifBlob) {
@@ -323,7 +411,10 @@ export class PngProcessor {
             // refuses without a word; only it shows part of an interlaced one.
             const cutShort = !complete && bytes[28] === 0;
             const exactEight = bitDepth === 8 && (colorManaged === true || cutShort) && !animated;
-            if ((bitDepth === 8 || bitDepth === null) && !exactEight) {
+            const held = options.indices?.Frame;
+            const frames = animated && await this._openFrames(arrayBuffer) ? this._frames : null;
+            const frame = frames ? Math.min(held ?? 0, frames.count - 1) : 0;
+            if ((bitDepth === 8 || bitDepth === null) && !exactEight && !frames) {
                 // The bytes are already resident for IHDR/metadata inspection.
                 // Decode this exact buffer through Chromium instead of making
                 // the Image element fetch the same resource a second time.
@@ -334,13 +425,13 @@ export class PngProcessor {
 
 			// Ordinary 8-bit PNGs never pay for the multi-megabyte decode worker.
 			// Start it only for precise 16-bit or packed samples.
-			await this.decodeWorker?.start();
+			if (!frames) { await this.decodeWorker?.start(); }
 			if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 
 			// Decode with the precise Rust worker, or the same decoder here when
 			// the worker could not start. Palettes expand to RGB(A) bytes.
             const packed = bitDepth < 8 || bytes[25] === 3;
-            const png = await DecodeWorkerClient.decodeWithFallback(
+            const png = frames ? decodePngSamples(arrayBuffer, () => frames.read(frame), false, 'main') : await DecodeWorkerClient.decodeWithFallback(
                 this.decodeWorker, packed ? 'png-low' : exactEight ? 'png8' : 'png16', arrayBuffer, src, loadSignal,
                 async (b) => {
                     const { getWasmModule } = await import('./tiff-wasm-wrapper.js');
@@ -373,6 +464,14 @@ export class PngProcessor {
                 ...(png.incomplete ? { incomplete: png.incomplete } : {})
             };
             if (this._isInitialLoad) { reportIncompleteImage(this.vscode, png.incomplete); }
+            this.metadata = frames ? await frameMetadata(this.film, frames.count, frame, held !== undefined) : {};
+            loadSignal?.throwIfAborted();
+            const hdr = cicp && hdrEncoding(cicp[0], cicp[1], cicp[3] === 1);
+            if (hdr) {
+                this._lastRaw.hdr = hdr;
+                if (shownWith.interpretHdr) { await readLight(this._lastRaw); }
+                loadSignal?.throwIfAborted();
+            }
 
             const canvas = document.createElement('canvas');
             canvas.width = width;
@@ -382,8 +481,24 @@ export class PngProcessor {
             // Keep that exact element for identity display while retaining the
             // precise decoded samples for the picker, histogram and any later
             // settings render. This avoids a visually pointless img→canvas swap.
-            const bootstrapImage = bootstrapImageFor(src);
-            if (bootstrapImage && !png.incomplete && this.canDisplayNativeForSettings(this.settingsManager.settings)) {
+            const nativeImage = bootstrapImageFor(src);
+            // Of an animation the page shows one frame at a time itself.
+            const bootstrapImage = frames ? null : nativeImage;
+            if (bootstrapImage && !png.incomplete && colorManaged && !animated) { this._lastRaw.converted = { image: bootstrapImage }; }
+            // Without a bootstrap (the website, the next file of a collection)
+            // an HDR picture still opens in the browser's colours: its codes
+            // drawn as they are look flat and grey.
+            else if (frames && (colorManaged || hdr)) {
+                const image = await this.film?.canvas(frame);
+                loadSignal?.throwIfAborted();
+                if (image?.width === width && image.height === height) { this._lastRaw.converted = { image }; }
+            }
+            else if (hdr && !png.incomplete && !animated) {
+                const image = await browserImage(src);
+                loadSignal?.throwIfAborted();
+                if (image?.naturalWidth === width && image.naturalHeight === height) { this._lastRaw.converted = { image }; }
+            }
+            if (bootstrapImage && !png.incomplete && !this._lastRaw.light && this.canDisplayNativeForSettings(this.settingsManager.settings)) {
                 this._postFormatInfo(width, height, channels, pngBitDepth, 'PNG');
                 this._pendingRenderData = false;
                 this._isInitialLoad = false;
@@ -740,9 +855,13 @@ export class PngProcessor {
         const settings = this.settingsManager.settings;
         const hasColormap = !!settings.displayColormap && settings.displayColormap !== 'none';
         // Palette indices keep their colours until a colormap paints them.
-        const raw = hasColormap ? this._lastRaw : this._lastRaw.painted ?? this._lastRaw;
+        const stored = hasColormap ? this._lastRaw : this._lastRaw.painted ?? this._lastRaw;
+        // Gamma and brightness start from the picture on screen, which the
+        // browser may have converted. A range is given in stored values.
+        const adjustsPicture = settings.normalization?.gammaMode && !hasColormap && !settings.rgbAs24BitGrayscale;
+        const raw = (adjustsPicture && (lightPixels(stored) ?? convertedPixels(stored))) || stored;
         const { width, height, data, channels, bitDepth, maxValue, originalImageData, display } = raw;
-        const isFloat = false; // PNG is always integer
+        const isFloat = data instanceof Float32Array; // PNG is always integer; its light is not
 
         // Ultra-fast path: If we have the original ImageData from getImageData and no processing is needed, return it directly
         // This is a zero-copy optimization for the common case: 8-bit PNG/JPEG with no normalization or effects
@@ -756,8 +875,9 @@ export class PngProcessor {
             !rgbAs24BitMode &&
             !(channels === 1 && hasColormap) &&
             bitDepth === 8) {
-            // Can use original ImageData directly - no processing needed
-            this._lastRenderReusedOriginalImageData = true;
+            // Can use original ImageData directly - no processing needed.
+            // The load has drawn its own samples on the canvas already, not the browser's conversion.
+            this._lastRenderReusedOriginalImageData = raw === stored;
             return originalImageData;
         }
 
@@ -797,22 +917,22 @@ export class PngProcessor {
             ? ImageRenderer.colorTables(data, width, height, channels, isFloat, stats, settings, options) : null;
         const exactColorTable = tables ? { color: tables.color, bits: tables.bits } : undefined;
         if (renderOptions.targetCanvas && this._webglRenderer.canRender({
-            data: data as Uint8Array | Uint16Array,
+            data: data as Uint8Array | Uint16Array | Float32Array,
             width,
             height,
             channels,
-            isFloat: false,
+            isFloat,
             settings,
             alphaMax,
             exactColorTable,
             displayTransform: display
         })) {
             const rendered = this._webglRenderer.render(renderOptions.targetCanvas, {
-                data: data as Uint16Array,
+                data: data as Uint8Array | Uint16Array | Float32Array,
                 width,
                 height,
                 channels,
-                isFloat: false,
+                isFloat,
                 min: (stats && Number.isFinite(stats.min)) ? stats.min : 0,
                 max: (stats && Number.isFinite(stats.max)) ? stats.max : typeMax,
                 typeMax,
@@ -955,6 +1075,11 @@ export class PngProcessor {
      */
     getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
         const color = this._colorAtPixel(x, y, naturalWidth, naturalHeight);
+        const raw = this._lastRaw;
+        if (raw?.light && color) {
+            const at = (y * raw.width + x) * raw.channels;
+            return `${color} (${raw.light.nits(raw.data.subarray(at, at + raw.channels))})`;
+        }
         const palette = this._palette;
         if (!palette || !color) return color;
         const { plane } = palette;
@@ -964,6 +1089,18 @@ export class PngProcessor {
         }
         void palette.read().then(ready => { if (ready && palette === this._palette) this.onPaletteIndexReady?.(); });
         return color;
+    }
+
+    /** "Interpret as Light" for a PQ or HLG picture. */
+    get viewSwitches(): ViewSwitch[] {
+        const raw = this._lastRaw?.painted ?? this._lastRaw;
+        if (!raw?.hdr) return [];
+        return [{ name: 'interpretHdr', label: 'Interpret as Light (HDR)', on: !!raw.light, set: async on => {
+            shownWith.interpretHdr = on;
+            if (on) await readLight(raw);
+            else raw.light = undefined;
+            return true;
+        } }];
     }
 
     /** Whether the open image has a palette whose indices can be shown. */

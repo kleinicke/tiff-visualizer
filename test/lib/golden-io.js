@@ -165,6 +165,23 @@ function expectsRejection(kase) {
 	return !!(golden && typeof golden.error === 'string');
 }
 
+/**
+ * The part of `live` that `golden` records. A golden of the external corpus can
+ * only be captured where those files are, so a decoder that starts to report one
+ * more field must not fail it: the goldens of the committed cases record the new
+ * field. A recorded field that changes or disappears still fails.
+ */
+function recordedPart(golden, live) {
+	if (Array.isArray(golden) && Array.isArray(live)) {
+		return live.map((value, i) => i < golden.length ? recordedPart(golden[i], value) : value);
+	}
+	if (golden && live && typeof golden === 'object' && typeof live === 'object') {
+		return Object.fromEntries(Object.keys(golden).filter(key => key in live)
+			.map(key => [key, recordedPart(golden[key], live[key])]));
+	}
+	return live;
+}
+
 function assertMatchesGolden(kase, live) {
 	const golden = readGolden(kase.id, kase.external);
 	if (golden === null) {
@@ -204,8 +221,9 @@ function assertMatchesGolden(kase, live) {
 		// BTreeMap) — same reason the TS-vs-Rust check elsewhere uses
 		// assert.deepStrictEqual rather than a string compare. Only the
 		// *values* are a correctness invariant, not JSON key order.
-		if (!util.isDeepStrictEqual(golden.metadata, live.metadata)) {
-			mismatch(`metadata differs (golden=${JSON.stringify(golden.metadata)}, live=${JSON.stringify(live.metadata)})`);
+		const metadata = kase.external ? recordedPart(golden.metadata, live.metadata) : live.metadata;
+		if (!util.isDeepStrictEqual(golden.metadata, metadata)) {
+			mismatch(`metadata differs (golden=${JSON.stringify(golden.metadata)}, live=${JSON.stringify(metadata)})`);
 		}
 	}
 	if (golden.numericDomain !== undefined) {

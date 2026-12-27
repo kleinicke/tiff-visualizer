@@ -34,6 +34,22 @@ export interface ChannelDefaults {
     groups?: Record<string, unknown>;
 }
 
+/** The switches of the context menu for how a picture is shown (view-switches.ts). */
+export interface ViewSwitches {
+  /** PQ and HLG pictures are drawn by the light they stand for. */
+  interpretHdr: boolean;
+  /** EXR files in other primaries are drawn as sRGB. */
+  convertPrimaries: boolean;
+  /** An EXR file that stores part of a frame is shown at its place in the frame. */
+  fullFrame: boolean;
+  /** EXR pixels that are not square are drawn in their real shape. */
+  pixelShape: boolean;
+}
+
+export const DEFAULT_VIEW_SWITCHES: Readonly<ViewSwitches> = {
+  interpretHdr: false, convertPrimaries: false, fullFrame: true, pixelShape: true,
+};
+
 export interface ImageSettings extends Partial<DisplaySettings> {
   nanColor?: string;
   displayColormap?: string;
@@ -53,8 +69,12 @@ export interface ImageSettings extends Partial<DisplaySettings> {
   navigationShortcuts?: Record<string, string[]>;
   /** Wheel zooms about the cursor without a modifier key, and dragging the image pans it. */
   scrollToZoom?: boolean;
-  /** NetCDF maps stored from the south up are drawn with north at the top; false keeps the stored order. */
+  /** NetCDF maps stored from the south up are drawn with north at the top, and sideways ones upright; false keeps the stored order. */
   netcdfNorthUp?: boolean;
+  /** Auto mode keeps the display range from one plane of a file or series to the next. */
+  keepPlaneRange?: boolean;
+  /** The view switches as this session last set them; a page starts with them and reports its changes. */
+  viewSwitches?: ViewSwitches;
   /** How files without a header were described before, the newest first. */
   rawLayouts?: RememberedLayout[];
   /** Fit enlarges images smaller than the view; false keeps them at their natural size. */

@@ -20,20 +20,31 @@
       <button type="button" class="web-more-button" data-web-action="more" aria-expanded="false" aria-controls="web-more-menu">More</button>
     </nav>
     <div class="web-more-menu" id="web-more-menu" hidden>
+      <div class="web-more-heading" role="presentation">File</div>
+      <!-- Phones with an image open have no room for Open URL in the toolbar; it moves here. -->
+      <button type="button" class="web-more-open-url" data-web-action="open-url">Open URL…</button>
       <button type="button" data-web-action="install">Install app…</button>
       <button type="button" data-web-command="tiffVisualizer.openDicomFolder">Open DICOM folder…</button>
+      <button type="button" data-web-command="tiffVisualizer.openZarrFolder">Open Zarr folder…</button>
+      <button type="button" data-web-command="tiffVisualizer.copyImage">Copy image</button>
+      <button type="button" data-web-command="tiffVisualizer.exportLayers">Export current view…</button>
+      <button type="button" data-web-command="tiffVisualizer.openAsPointCloud" data-web-point-cloud hidden>Open as point cloud</button>
+      <div class="web-more-heading" role="presentation">Compare</div>
       <button type="button" data-web-command="tiffVisualizer.selectForCompare">Select for compare</button>
       <button type="button" data-web-command="tiffVisualizer.compareWithSelected">Compare side by side with selected</button>
-      <button type="button" data-web-command="tiffVisualizer.copyImage">Copy image</button>
-      <button type="button" data-web-command="tiffVisualizer.exportLayers">Export current view</button>
-      <button type="button" data-web-command="tiffVisualizer.openAsPointCloud" data-web-point-cloud hidden>Open as point cloud</button>
+      <div class="web-more-heading" role="presentation">Analyze</div>
+      <button type="button" data-web-command="tiffVisualizer.toggleDebayer">Debayer…</button>
+      <button type="button" data-web-command="tiffVisualizer.toggleCells">Cells…</button>
+      <div class="web-more-heading" role="presentation">View</div>
       <button type="button" data-web-command="tiffVisualizer.toggleNanColor">Cycle no-value colour</button>
       <button type="button" data-web-command="tiffVisualizer.toggleScrollToZoom">Scroll to zoom</button>
       <button type="button" data-web-command="tiffVisualizer.toggleNetcdfNorthUp">North up for NetCDF maps</button>
-      <button type="button" data-web-command="tiffVisualizer.resetAllSettings">Reset display settings…</button>
+      <button type="button" data-web-command="tiffVisualizer.toggleKeepPlaneRange">Keep brightness between planes</button>
       <button type="button" data-web-action="theme">Light theme</button>
-      <button type="button" data-web-action="loading-log">Loading log</button>
+      <button type="button" data-web-command="tiffVisualizer.resetAllSettings">Reset display settings…</button>
+      <div class="web-more-heading" role="presentation">Help</div>
       <a href="/guide.html" target="_blank" rel="noreferrer">Help</a>
+      <button type="button" data-web-action="loading-log">Loading log</button>
       <a href="https://f-kleinicke.de/" target="_blank" rel="noreferrer">About</a>
       <a href="https://github.com/kleinicke/tiff-visualizer" target="_blank" rel="noreferrer">Source and documentation</a>
     </div>

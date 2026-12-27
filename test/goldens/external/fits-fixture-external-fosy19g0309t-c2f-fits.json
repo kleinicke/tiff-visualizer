@@ -14,8 +14,7 @@
     ],
     "bscale": 1,
     "bzero": 0,
-    "unit": "ERGS/CM**2/S/A",
-    "firstPlaneOnly": false
+    "unit": "ERGS/CM**2/S/A"
   },
   "numericDomain": {
     "bitsPerSample": 32,

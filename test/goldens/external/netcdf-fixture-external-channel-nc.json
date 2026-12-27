@@ -12,26 +12,6 @@
     "meshLocation": "nCells",
     "variables": [
       {
-        "name": "maxLevelCell",
-        "label": "maxLevelCell",
-        "dimensions": [
-          {
-            "name": "nCells",
-            "size": 2660
-          }
-        ]
-      },
-      {
-        "name": "areaCell",
-        "label": "areaCell",
-        "dimensions": [
-          {
-            "name": "nCells",
-            "size": 2660
-          }
-        ]
-      },
-      {
         "name": "h_s",
         "label": "h_s",
         "dimensions": [
@@ -152,6 +132,26 @@
             "size": 3
           }
         ]
+      },
+      {
+        "name": "maxLevelCell",
+        "label": "maxLevelCell",
+        "dimensions": [
+          {
+            "name": "nCells",
+            "size": 2660
+          }
+        ]
+      },
+      {
+        "name": "areaCell",
+        "label": "areaCell",
+        "dimensions": [
+          {
+            "name": "nCells",
+            "size": 2660
+          }
+        ]
       }
     ],
     "selectors": [
@@ -181,7 +181,7 @@
   },
   "formatLabel": "",
   "dataLength": 259200,
-  "dataDigest": "sha256:2e9cd9da1e6a81ab7a1f9d39c00174670af82018235e3aa19446bf1be3aa3ebf",
+  "dataDigest": "sha256:862b974e982ca6c40880ea3176de70e3ddf775c66b7202d47785db18bea033f8",
   "samples": [
     {
       "i": 0,

@@ -154,6 +154,9 @@ export class SettingsManager {
     const debayerChanged = newSettings.debayer !== undefined &&
       JSON.stringify(oldSettings.debayer ?? null) !== JSON.stringify(newSettings.debayer);
 
+    const keepPlaneRangeChanged = newSettings.keepPlaneRange !== undefined &&
+      !!oldSettings.keepPlaneRange !== newSettings.keepPlaneRange;
+
     const colorPickerModeChanged = newSettings.colorPickerShowModified !== undefined &&
       oldSettings.colorPickerShowModified !== newSettings.colorPickerShowModified;
 
@@ -171,6 +174,7 @@ export class SettingsManager {
       [debayerChanged, 'debayer'],
       [gpuAccelerationChanged, 'gpuAcceleration'],
       [colorPickerModeChanged, 'colorPickerShowModified'],
+      [keepPlaneRangeChanged, 'keepPlaneRange'],
     ];
     changes.changedKeys = changedFields.filter(([changed]) => changed).map(([, key]) => key);
     changes.changed = changes.changedKeys.length > 0;

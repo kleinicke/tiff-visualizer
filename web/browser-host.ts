@@ -1,4 +1,7 @@
 import { isNpyStack } from '../media/modules/npy-header.js';
+import { registerZarrFiles, releaseZarrFiles, ResourceFiles } from '../media/modules/zarr-files.js';
+import { readZarrDocuments } from '../media/modules/zarr-folder.js';
+import { droppedFolder, pickedFolder, zarrDatasets } from './zarr-folder.js';
 import { readRememberedLayouts, type RememberedLayout } from '../shared/raw-layout.js';
 import { isFolderImage, isImageFileName, POINT_CLOUD_FORMATS, resolveFormat } from '../media/modules/format-registry.js';
 import { nextNanColor } from '../media/modules/nan-color.js';
@@ -11,7 +14,7 @@ import { formatNumber, formatRange } from '../shared/number-format';
 import { setSiblingLookup, startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { countTiffImages } from '../media/modules/ranged-datasets.js';
-import { autoRanges } from '../media/modules/auto-ranges.js';
+import { offeredRanges } from '../media/modules/auto-ranges.js';
 import { installPythonHost } from './python-host';
 import { flushSync, hydrate, mount } from 'svelte';
 import App from './App.svelte';
@@ -96,11 +99,13 @@ if (toolbar) toolbarObserver.observe(toolbar);
 const STORAGE_STATE = 'scientific-image-visualizer.webview-state';
 const STORAGE_THEME = 'scientific-image-visualizer.theme';
 const STORAGE_SCROLL_TO_ZOOM = 'scientific-image-visualizer.scroll-to-zoom';
+const STORAGE_KEEP_PLANE_RANGE = 'scientific-image-visualizer.keep-plane-range';
 const STORAGE_NETCDF_NORTH_UP = 'scientific-image-visualizer.netcdf-north-up';
 const STORAGE_RAW_LAYOUTS = 'scientific-image-visualizer.raw-layouts';
 const STORAGE_URL_HISTORY = 'scientific-image-visualizer.url-history';
 /** Beside the formats' settings in a JetBrains session. */
 const RAW_LAYOUTS_KEY = 'raw-layouts';
+const KEEP_PLANE_RANGE_KEY = 'keep-plane-range';
 const POINT_CLOUD_URL = 'https://3d.f-kleinicke.de/';
 const POINT_CLOUD_ORIGIN = new URL(POINT_CLOUD_URL).origin;
 /** Files whose first bytes the page wants beside them, to read the rest plane by plane. */
@@ -177,7 +182,10 @@ let currentDatasetCoordinates: Record<string, number> = {};
 let layersActive = false;
 const loadingLog: string[] = [];
 let loadingLogArmed = false;
-type ControlPopoverKind = 'normalization' | 'gamma' | 'exposure' | 'zoom';
+type ControlPopoverKind = 'normalization' | 'gamma' | 'exposure' | 'zoom' | 'colormap' | 'decodeColormap' | 'export';
+type ExportOption = { format: string; colorBar?: boolean; compatible: boolean; label?: string; description?: string; detail?: string };
+/** What the viewer offered for the export popover. */
+let pendingExportOptions: ExportOption[] = [];
 let activeControlPopover: ControlPopoverKind | null = null;
 
 function baseSettings(): ViewerSettings {
@@ -190,6 +198,7 @@ function baseSettings(): ViewerSettings {
     showPatientSides,
     scrollToZoom: readScrollToZoom(),
     netcdfNorthUp: readNetcdfNorthUp(),
+    keepPlaneRange: readKeepPlaneRange(),
     gpuAcceleration: true,
     plyVisualizerInstalled: true,
     extensionVersion: 'web-1',
@@ -200,7 +209,9 @@ function baseSettings(): ViewerSettings {
 
 /** The extension's `tiffVisualizer.scrollToZoom` preference, kept in this browser. */
 function readScrollToZoom(): boolean {
-  try { return localStorage.getItem(STORAGE_SCROLL_TO_ZOOM) === 'true'; } catch { return false; }
+  // On the website and in JetBrains plain scrolling zooms until the user turns
+  // it off under More; VS Code keeps its own default (off).
+  try { return localStorage.getItem(STORAGE_SCROLL_TO_ZOOM) !== 'false'; } catch { return true; }
 }
 
 /** The extension's `tiffVisualizer.netcdfNorthUp` preference, on unless turned off here. */
@@ -208,6 +219,13 @@ function readNetcdfNorthUp(): boolean {
   // JetBrains editors keep it with the NetCDF display settings of the IDE session.
   if (embeddedIde) return formatSettings.get('netcdf')?.netcdfNorthUp !== false;
   try { return localStorage.getItem(STORAGE_NETCDF_NORTH_UP) !== 'false'; } catch { return true; }
+}
+
+/** The extension's `tiffVisualizer.keepPlaneRange` preference, off unless turned on here. */
+function readKeepPlaneRange(): boolean {
+  // JetBrains editors keep it with the settings of the IDE session.
+  if (embeddedIde) return formatSettings.get(KEEP_PLANE_RANGE_KEY)?.keepPlaneRange === true;
+  try { return localStorage.getItem(STORAGE_KEEP_PLANE_RANGE) === 'true'; } catch { return false; }
 }
 
 /** How files without a header were described before. */
@@ -366,7 +384,7 @@ function syncStatusBar(): void {
   syncReadout();
   if (bytes) {
     const entry = files[fileIndex];
-    bytes.textContent = entry ? (entry.size === null ? 'Remote' : formatBytes(entry.size)) : '—';
+    bytes.textContent = entry ? (entry.size === null ? entry.formatHint === 'zarr' ? 'Folder' : 'Remote' : formatBytes(entry.size)) : '—';
   }
   if (zoom) zoom.textContent = currentZoom === 'fit' ? 'Whole Image' : `${Math.round(currentZoom * 100)}%`;
   if (normalization) {
@@ -463,11 +481,21 @@ async function openCurrentAsPointCloud(): Promise<void> {
   sendProbe();
 }
 
-function sendCurrentSettings(reason: string): void {
-  if (files[fileIndex]) {
-    currentSettings.resourceUri = files[fileIndex].resourceUri;
-    currentSettings.src = files[fileIndex].url;
+/** Name the file on screen in the settings: in a dataset, that of the shown plane. */
+function nameShownSource(): void {
+  const plane = currentDataset && findDatasetPlane(currentDataset, currentDatasetSeries, currentDatasetCoordinates)?.plane;
+  const entry = files[fileIndex];
+  if (plane) {
+    currentSettings.resourceUri = plane.resourceUri;
+    currentSettings.src = plane.src;
+  } else if (entry) {
+    currentSettings.resourceUri = entry.resourceUri;
+    currentSettings.src = entry.url;
   }
+}
+
+function sendCurrentSettings(reason: string): void {
+  nameShownSource();
   formatSettings.set(currentFormat, structuredClone(currentSettings));
   saveIdeState('formats');
   sendToViewer({ type: 'updateSettings', settings: currentSettings, reason });
@@ -579,6 +607,39 @@ function openControlPopover(kind: ControlPopoverKind): void {
       sendCurrentSettings('browser-exposure');
       closeControlPopover(true);
     };
+  } else if (kind === 'colormap') {
+    title.textContent = 'Apply colormap';
+    submit = event => {
+      event.preventDefault();
+      const colormap = String(new FormData(event.currentTarget as HTMLFormElement).get('colormap') || 'none');
+      currentSettings.displayColormap = colormap;
+      sendToViewer({ type: 'setDisplayColormap', colormap });
+      closeControlPopover(true);
+    };
+  } else if (kind === 'decodeColormap') {
+    title.textContent = 'Decode colormap to values';
+    submit = event => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget as HTMLFormElement);
+      const min = Number(data.get('minimum'));
+      const max = Number(data.get('maximum'));
+      if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
+        showToast('The value at the end must be greater than the value at the start.');
+        return;
+      }
+      sendToViewer({ type: 'convertColormapToFloat', colormap: String(data.get('colormap') || 'viridis'), min, max,
+        logarithmic: data.get('logarithmic') === 'on', inverted: data.get('inverted') === 'on' });
+      closeControlPopover(true);
+    };
+  } else if (kind === 'export') {
+    title.textContent = 'Export current view';
+    submit = event => {
+      event.preventDefault();
+      const option = pendingExportOptions[Number(new FormData(event.currentTarget as HTMLFormElement).get('format'))];
+      if (!option?.compatible) { showToast('Choose a format to export.'); return; }
+      sendToViewer({ type: 'exportLayerDocument', format: option.format, colorBar: !!option.colorBar });
+      closeControlPopover(true);
+    };
   } else {
     title.textContent = 'Zoom';
     submit = event => {
@@ -589,13 +650,24 @@ function openControlPopover(kind: ControlPopoverKind): void {
     };
   }
   controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, imageRange, canCenterOnZero, canSkipOutliers: !convertedValues, submit,
-    autoRanges: autoRanges(currentFormatInfo), autoRange: currentStats?.label,
+    autoRanges: offeredRanges(currentFormatInfo, currentStats), autoRange: currentStats?.label,
+    colormaps: kind === 'colormap' ? DISPLAY_COLORMAPS : COLORMAPS,
+    activeColormap: currentSettings.displayColormap && currentSettings.displayColormap !== 'none' ? currentSettings.displayColormap : 'viridis',
+    exportOptions: pendingExportOptions, exportChoice: preferredExport(pendingExportOptions),
     step: (direction: 'zoomIn' | 'zoomOut') => sendToViewer({ type: direction }) } }));
   popover.hidden = false;
   (content.querySelector('input, select') as HTMLElement | null)?.focus();
 }
 
+/** The IDE asks where to save; downloads in its embedded browser depend on the IDE version and platform. */
+function exportToIde(fileName: string, bytes: Uint8Array): void {
+  void fetch(`../export?name=${encodeURIComponent(fileName)}`, { method: 'PUT', body: bytes.slice() })
+    .then(response => { if (!response.ok) throw new Error(`status ${response.status}`); })
+    .catch(error => showToast(`Could not export ${fileName}: ${error instanceof Error ? error.message : error}`));
+}
+
 function downloadBytes(fileName: string, bytes: Uint8Array, type = 'application/octet-stream'): void {
+  if (embeddedIde) { exportToIde(fileName, bytes); return; }
   const payload = bytes.slice().buffer as ArrayBuffer;
   const url = URL.createObjectURL(new Blob([payload], { type }));
   const link = document.createElement('a');
@@ -667,6 +739,7 @@ function closeImageAt(index: number, restoreFocus = false): void {
   const closingActiveImage = index === fileIndex;
   const [removed] = files.splice(index, 1);
   if (removed.ownsObjectUrl) { URL.revokeObjectURL(removed.url); }
+  releaseZarrFiles(removed.url);
   for (const url of removed.datasetUrls || []) { if (url !== removed.url) URL.revokeObjectURL(url); }
   if (files.length === 0) {
     fileIndex = 0;
@@ -819,6 +892,7 @@ function openEntries(entries: BrowserFileEntry[]): void {
 /** Only the IDE server's selected file is addressable. Keep its private URL
  * out of history and use the local decoder, including for non-COG TIFFs. */
 async function openSelectedFile(): Promise<void> {
+  if (new URLSearchParams(location.search).has('folder')) { await openSelectedFolder(); return; }
   // The header and decoder can load while the viewer starts, but the selection
   // is a window message: posted before the viewer's module graph has installed
   // its listener, it is lost and the view stays empty. DOMContentLoaded is not
@@ -841,7 +915,8 @@ async function openSelectedFile(): Promise<void> {
       bytes.byteLength !== Math.min(size, IMAGE_HEADER_PROBE_BYTES) || Number(range[1]) !== bytes.byteLength - 1) {
     throw new Error('Incomplete file header.');
   }
-  const formatHint = sniffImageFormat(new Uint8Array(bytes))?.hint;
+  // A file no decoder knows was opened on request: ask for its layout.
+  const formatHint = sniffImageFormat(new Uint8Array(bytes))?.hint ?? (resolveFormat(name) ? undefined : 'raw');
   const sourceETag = header.headers.get('ETag') ?? undefined;
   if (formatHint === 'tiff') {
     void sharedTiffModule();
@@ -862,6 +937,26 @@ async function openSelectedFile(): Promise<void> {
     sourceETag,
     sourceHeader: HEADER_FIRST.test(name) ? new Uint8Array(bytes) : undefined,
     formatHint }]);
+}
+
+/** The Zarr folder an IDE serves instead of a file. */
+async function openSelectedFolder(): Promise<void> {
+  const at = (path: string) => new URL(`../${path.split('/').map(encodeURIComponent).join('/')}`, location.href).href;
+  const read = async (path: string) => {
+    const response = await fetch(at(path), { redirect: 'error' });
+    if (response.ok) return response.text();
+    if (response.status === 404) return null;
+    throw new Error(`${path} could not be read (${response.status}).`);
+  };
+  const url = at('folder');
+  registerZarrFiles(url, new ResourceFiles(url, () => readZarrDocuments({
+    text: path => read(`folder/${path}`),
+    list: async path => (await read(`entries/${path}`) ?? '').split('\n').filter(Boolean)
+      .map(name => ({ name: name.replace(/\/$/, ''), directory: name.endsWith('/') })),
+  })));
+  const name = await read('filename') || 'Zarr';
+  await viewerListening;
+  openEntries([{ name: `${name}/`, size: null, url, resourceUri: name, ownsObjectUrl: false, formatHint: 'zarr' }]);
 }
 
 /**
@@ -952,6 +1047,13 @@ async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promis
   return true;
 }
 
+/** Open Zarr datasets as tabs, the first one shown. */
+function openZarrDatasets(datasets: { name: string, url: string }[]): boolean {
+  if (datasets.length === 0) return false;
+  openEntries(datasets.map(({ name, url }) => ({ name: `${name}/`, size: null, url, resourceUri: name, ownsObjectUrl: false, formatHint: 'zarr' })));
+  return true;
+}
+
 /** Every file below the dropped folders, with its path from the dropped folder. */
 async function readDroppedFolders(entries: FileSystemDirectoryEntry[], limit = 10_000): Promise<File[]> {
   const files: File[] = [];
@@ -985,8 +1087,16 @@ async function openDrop(transfer: DataTransfer | null): Promise<void> {
   const folders = entries.filter((entry): entry is FileSystemDirectoryEntry => !!entry?.isDirectory);
   const plainFiles = Array.from(transfer.files).filter((_, index) => !entries[index]?.isDirectory);
   if (folders.length === 0) { await openFiles(plainFiles); return; }
+  // A folder that cannot be searched for Zarr metadata is treated like any other.
+  const zarrIn = async (itselfOnly: boolean) =>
+    (await Promise.all(folders.map(folder => zarrDatasets(droppedFolder(folder), itselfOnly).catch(() => [])))).flat();
   let contents: File[];
   try {
+    if (plainFiles.length === 0) {
+      // A Zarr folder can hold more files than anyone would want listed.
+      const zarr = await zarrIn(true);
+      if (zarr.length === folders.length) { openZarrDatasets(zarr); return; }
+    }
     contents = await readDroppedFolders(folders);
   } catch {
     showToast('The browser could not read the dropped folder.');
@@ -996,6 +1106,7 @@ async function openDrop(transfer: DataTransfer | null): Promise<void> {
   // Extensionless names are left out here: inside a folder they are rarely images.
   const images = [...plainFiles, ...contents.filter(file => isFolderImage(file.name))].filter(file =>
     isImageFileName(file.name));
+  if (images.length === 0 && openZarrDatasets(await zarrIn(false))) return;
   if (images.length === 0) { showToast('The dropped folder contains no supported images.'); return; }
   await openFiles(images);
 }
@@ -1123,12 +1234,18 @@ if (comparePane) {
   });
 }
 
-function pickDicomFolder(): void {
+function pickFolder(open: (files: File[]) => void): void {
   const input = document.createElement('input');
   input.type = 'file';
   input.webkitdirectory = true;
-  input.addEventListener('change', () => { void openDicomFolder(Array.from(input.files || [])); }, { once: true });
+  input.addEventListener('change', () => { open(Array.from(input.files || [])); }, { once: true });
   input.click();
+}
+
+async function openZarrFolder(selected: File[]): Promise<void> {
+  if (!openZarrDatasets(await zarrDatasets(pickedFolder(selected, folderPath)))) {
+    showToast('The selected folder holds no Zarr metadata (zarr.json, .zgroup or .zarray).');
+  }
 }
 
 /**
@@ -1351,10 +1468,7 @@ function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatI
     }
   }
   currentSettings = structuredClone(formatSettings.get(format) || defaultsForFormat(format));
-  if (files[fileIndex]) {
-    currentSettings.resourceUri = files[fileIndex].resourceUri;
-    currentSettings.src = files[fileIndex].url;
-  }
+  nameShownSource();
   if (message.value?.isInitialLoad) {
     sendToViewer({
       type: 'updateSettings',
@@ -1369,19 +1483,10 @@ function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatI
   syncStatusBar();
 }
 
-const COLORMAP_CHOICES = COLORMAPS.map(colormap => colormap.value);
-const DISPLAY_COLORMAP_CHOICES = DISPLAY_COLORMAPS.map(colormap => colormap.value);
-
-/** A typed colormap name, or null after saying why it cannot be used. An
- *  unknown name used to be stored as the active colormap and drew nothing. */
-function chooseColormap(answer: string | null, allowNone: boolean): string | null {
-  if (answer === null) return null;
-  const name = answer.trim().toLowerCase();
-  if (!name) return null;
-  const choices = allowNone ? DISPLAY_COLORMAP_CHOICES : COLORMAP_CHOICES;
-  if (choices.includes(name) || (allowNone && name === 'none')) return name;
-  showToast(`"${answer.trim()}" is not a colormap. Choose one of: ${choices.join(', ')}${allowNone ? ', or none' : ''}.`);
-  return null;
+/** A colour bar on screen is part of the view, so the PNG that includes it comes first. */
+function preferredExport(options: ExportOption[]): number {
+  const index = options.findIndex(option => option.format === 'png' && option.compatible && !!option.colorBar === showColorBar);
+  return index >= 0 ? index : Math.max(0, options.findIndex(option => option.compatible));
 }
 
 function executeCommand(command: string): void {
@@ -1447,28 +1552,9 @@ function executeCommand(command: string): void {
     currentSettings.rgbAs24BitGrayscale = !currentSettings.rgbAs24BitGrayscale;
     sendCurrentSettings('browser-rgb24-mode');
   } else if (command === 'tiffVisualizer.applyColormap') {
-    const active = currentSettings.displayColormap && currentSettings.displayColormap !== 'none' ? currentSettings.displayColormap : 'viridis';
-    const colormap = chooseColormap(window.prompt(`Colormap: ${DISPLAY_COLORMAP_CHOICES.join(', ')}, or none to remove it`, active), true);
-    if (colormap) {
-      currentSettings.displayColormap = colormap;
-      sendToViewer({ type: 'setDisplayColormap', colormap });
-    }
+    openControlPopover('colormap');
   } else if (command === 'tiffVisualizer.convertColormapToFloat') {
-    const colormap = chooseColormap(window.prompt(`Colormap used by the image: ${COLORMAP_CHOICES.join(', ')}`, 'viridis'), false);
-    if (!colormap) return;
-    const minimum = window.prompt('Minimum decoded value', '0');
-    if (minimum === null) return;
-    const maximum = window.prompt('Maximum decoded value', '1');
-    if (maximum === null) return;
-    const min = Number(minimum);
-    const max = Number(maximum);
-    if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
-      showToast('The maximum decoded value must be greater than the minimum.');
-      return;
-    }
-    const logarithmic = window.confirm('Use logarithmic value mapping? Select Cancel for linear mapping.');
-    const inverted = window.confirm('Invert the colormap direction? Select Cancel for normal direction.');
-    sendToViewer({ type: 'convertColormapToFloat', colormap, min, max, logarithmic, inverted });
+    openControlPopover('decodeColormap');
   } else if (command === 'tiffVisualizer.toggleScrollToZoom') {
     const enabled = !readScrollToZoom();
     try { localStorage.setItem(STORAGE_SCROLL_TO_ZOOM, String(enabled)); } catch { /* storage unavailable */ }
@@ -1483,6 +1569,14 @@ function executeCommand(command: string): void {
     for (const settings of formatSettings.values()) settings.netcdfNorthUp = enabled;
     sendCurrentSettings('browser-netcdf-north-up');
     showToast(enabled ? 'NetCDF maps are shown with north at the top.' : 'NetCDF maps are shown in their stored row order.');
+  } else if (command === 'tiffVisualizer.toggleKeepPlaneRange') {
+    const enabled = !currentSettings.keepPlaneRange;
+    if (embeddedIde) formatSettings.set(KEEP_PLANE_RANGE_KEY, { ...baseSettings() });
+    else try { localStorage.setItem(STORAGE_KEEP_PLANE_RANGE, String(enabled)); } catch { /* storage unavailable */ }
+    currentSettings.keepPlaneRange = enabled;
+    for (const settings of formatSettings.values()) settings.keepPlaneRange = enabled;
+    sendCurrentSettings('browser-keep-plane-range');
+    showToast(enabled ? 'Brightness stays the same from plane to plane. "Fit this plane" in the range menu sets a new range.' : 'Every plane gets its own brightness range.');
   } else if (command === 'tiffVisualizer.resetAllSettings') {
     if (!window.confirm('Reset all display settings to defaults? This clears the normalization, gamma and brightness kept for every image format.')) return;
     formatSettings.clear();
@@ -1506,7 +1600,9 @@ function executeCommand(command: string): void {
   } else if (command === 'tiffVisualizer.compareWithSelected') {
     compareWithSelected();
   } else if (command === 'tiffVisualizer.openDicomFolder') {
-    pickDicomFolder();
+    pickFolder(files => { void openDicomFolder(files); });
+  } else if (command === 'tiffVisualizer.openZarrFolder') {
+    pickFolder(files => { void openZarrFolder(files); });
   } else if (command === 'tiffVisualizer.openAsPointCloud') {
     void openCurrentAsPointCloud();
   } else {
@@ -1624,12 +1720,16 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       syncStatusBar();
       break;
     case 'didGetLayerExportCompatibility': {
-      const options = Array.isArray(message.options) ? message.options : [];
-      // This page has no format picker: a color bar on screen is part of the view being exported.
-      const selected = options.find((option: any) => option.format === 'png' && option.compatible && !!option.colorBar === showColorBar)
-        || options.find((option: any) => option.format === 'png' && option.compatible) || options.find((option: any) => option.compatible);
-      if (selected) sendToViewer({ type: 'exportLayerDocument', format: selected.format, colorBar: !!selected.colorBar });
-      else showToast('No compatible export format is available for this view.');
+      const options: ExportOption[] = Array.isArray(message.options) ? message.options : [];
+      const compatible = options.filter(option => option.compatible);
+      if (!compatible.length) { showToast('No compatible export format is available for this view.'); break; }
+      if (compatible.length === 1) {
+        sendToViewer({ type: 'exportLayerDocument', format: compatible[0].format, colorBar: !!compatible[0].colorBar });
+        break;
+      }
+      // Several formats: each says what it keeps, and the one matching the view is chosen first.
+      pendingExportOptions = options;
+      openControlPopover('export');
       break;
     }
     case 'didExportLayerDocument':
@@ -1695,7 +1795,10 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
     case 'histogramScaleModeChanged':
     case 'measureVisibilityChanged':
     case 'metadataVisibilityChanged':
+    case 'viewSwitchesChanged': // The page keeps them for its next files.
     case 'channelsVisibilityChanged':
+    // Picked and dropped folders are read in the page (zarr-folder.ts).
+    case 'readZarrDocuments':
       break;
     default:
       message satisfies never;
@@ -1872,6 +1975,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (scrollToZoom) scrollToZoom.textContent = readScrollToZoom() ? '✓ Scroll to zoom' : 'Scroll to zoom';
     const northUp = moreMenu.querySelector('[data-web-command="tiffVisualizer.toggleNetcdfNorthUp"]');
     if (northUp) northUp.textContent = `${readNetcdfNorthUp() ? '✓ ' : ''}North up for NetCDF maps`;
+    const keepRange = moreMenu.querySelector('[data-web-command="tiffVisualizer.toggleKeepPlaneRange"]');
+    if (keepRange) keepRange.textContent = `${readKeepPlaneRange() ? '✓ ' : ''}Keep brightness between planes`;
     moreButton.setAttribute('aria-expanded', String(!moreMenu.hidden));
   });
   document.querySelector('[data-web-action="close-compare"]')?.addEventListener('click', () => closeCompare?.());
@@ -1924,7 +2029,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Up/Down walk the More menu like any menu; Tab keeps working.
     if (moreMenu && !moreMenu.hidden && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)
       && (document.activeElement === moreButton || moreMenu.contains(document.activeElement))) {
-      const entries = Array.from(moreMenu.querySelectorAll<HTMLElement>('button, a')).filter(entry => !entry.hidden);
+      const entries = Array.from(moreMenu.querySelectorAll<HTMLElement>('button, a')).filter(entry => !entry.hidden && entry.getClientRects().length > 0);
       const current = entries.indexOf(document.activeElement as HTMLElement);
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? entries.length - 1
         : event.key === 'ArrowDown' ? (current + 1) % entries.length : (current <= 0 ? entries.length - 1 : current - 1);

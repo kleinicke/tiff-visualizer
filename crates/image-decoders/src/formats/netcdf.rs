@@ -1224,17 +1224,19 @@ fn attr_to_json(v: &AttrValue) -> JsonValue {
     }
 }
 
-/// `{ variableName?: string, indices?: Record<string, number> }`, parsed
-/// from the small JSON blob the worker sends.
+/// `{ variableName?: string, indices?: Record<string, number>,
+/// mapAxes?: boolean }`, parsed from the small JSON blob the worker sends.
 struct DecodeOptions {
     variable_name: Option<String>,
     indices: HashMap<String, f64>,
+    map_axes: bool,
 }
 
 fn parse_options(options_json: &str) -> DecodeOptions {
     let mut out = DecodeOptions {
         variable_name: None,
         indices: HashMap::new(),
+        map_axes: false,
     };
     if options_json.trim().is_empty() {
         return out;
@@ -1242,6 +1244,7 @@ fn parse_options(options_json: &str) -> DecodeOptions {
     let Ok(root) = super::json_value::parse(options_json) else {
         return out;
     };
+    out.map_axes = matches!(root.get("mapAxes"), Some(JsonValue::Bool(true)));
     if let Some(name) = root.get("variableName").and_then(|v| v.as_str()) {
         out.variable_name = Some(name.to_string());
     }
@@ -1839,6 +1842,47 @@ fn picture_axes(var_type: u32, dims: &[&Dimension]) -> Option<Picture> {
     }
 }
 
+/// The latitude and longitude (or projected y and x) axes of a variable, when
+/// it has one of each: a map drawn by meaning, whatever the storage order.
+fn map_axes(
+    variables: &[Variable],
+    dimensions: &[Dimension],
+    variable: &Variable,
+) -> Option<Picture> {
+    let only = |names: &[&str], suits: fn(&Variable) -> bool| {
+        let mut found = variable.dim_ids.iter().enumerate().filter(|&(_, &id)| {
+            let d = &dimensions[id];
+            let name = d.name.rsplit('/').next().unwrap_or(&d.name);
+            d.size > 1
+                && coordinate_of(variables, dimensions, id).map_or_else(
+                    || names.contains(&name.to_lowercase().as_str()),
+                    |at| {
+                        suits(&variables[at])
+                            || (names.contains(&name.to_lowercase().as_str())
+                                && text_attr(&variables[at].attrs, "units").is_none())
+                    },
+                )
+        });
+        match (found.next(), found.next()) {
+            (Some((axis, _)), None) => Some(axis),
+            _ => None,
+        }
+    };
+    let row = only(
+        &["lat", "latitude", "nlat", "rlat", "y", "yc", "south_north"],
+        is_northward,
+    )?;
+    let column = only(
+        &["lon", "longitude", "nlon", "rlon", "x", "xc", "west_east"],
+        is_eastward,
+    )?;
+    (row != column).then_some(Picture {
+        row,
+        column,
+        channels: None,
+    })
+}
+
 /// The variables that describe others rather than hold data of their own:
 /// everything named in a bounds, coordinates or similar attribute, and
 /// latitudes, longitudes, cell bounds and quality flags.
@@ -1875,8 +1919,10 @@ fn supporting_variables(variables: &[Variable], dimensions: &[Dimension]) -> Vec
                 })
             };
             let dims = variable_dimensions(v, dimensions).unwrap_or_default();
-            // Two to four entries nobody named, at the end: cell corners.
+            // Two to four entries nobody named, at the end: cell corners. On an
+            // MPAS mesh they are levels or tracers, and the corners have names.
             let corners = dims.len() > 1
+                && dims.iter().all(|d| d.name != "nCells")
                 && dims.last().is_some_and(|d| (2..=4).contains(&d.size))
                 && !v
                     .dim_ids
@@ -1947,6 +1993,18 @@ fn nothing_to_show(variables: &[Variable], dimensions: &[Dimension]) -> DecodeEr
 fn lower_attr(variable: &Variable, key: &str) -> String {
     let text = text_attr(&variable.attrs, key).unwrap_or("");
     text.trim().to_ascii_lowercase()
+}
+
+/// Whether `variable` holds a coordinate that grows towards the east:
+/// longitude, or a projected x axis.
+fn is_eastward(variable: &Variable) -> bool {
+    matches!(
+        lower_attr(variable, "units").as_str(),
+        "degrees_east" | "degree_east" | "degrees_e" | "degree_e" | "degreese" | "degreee"
+    ) || matches!(
+        lower_attr(variable, "standard_name").as_str(),
+        "longitude" | "projection_x_coordinate" | "grid_longitude"
+    ) || lower_attr(variable, "axis") == "x"
 }
 
 /// Whether `variable` holds a coordinate that grows towards the north:
@@ -2089,6 +2147,20 @@ fn decode_parsed(
 ) -> Result<ScientificParsed, DecodeError> {
     let options = parse_options(options_json);
 
+    // `"mapAxes": true` draws a map with latitude down and longitude across,
+    // whatever order they are stored in.
+    let picture_of = |variables: &[Variable], dimensions: &[Dimension], i: usize| {
+        let v = &variables[i];
+        let dims = variable_dimensions(v, dimensions).ok()?;
+        let usual = picture_axes(v.var_type, &dims)?;
+        let map = if options.map_axes && usual.channels.is_none() {
+            map_axes(variables, dimensions, v)
+        } else {
+            None
+        };
+        Some(map.unwrap_or(usual))
+    };
+
     let mut variable_by_name: HashMap<String, usize> = HashMap::new();
     for (i, v) in variables.iter().enumerate() {
         variable_by_name.insert(v.name.clone(), i);
@@ -2122,7 +2194,7 @@ fn decode_parsed(
             if dims.iter().any(|d| d.size == 0) {
                 return None;
             }
-            picture_axes(v.var_type, &dims).map(|_| i)
+            picture_of(&variables, &dimensions, i).map(|_| i)
         })
         .collect();
 
@@ -2145,7 +2217,7 @@ fn decode_parsed(
         let v = &variables[i];
         let dims = variable_dimensions(v, &dimensions).unwrap_or_default();
         let plane = if mesh_indices.is_empty() {
-            picture_axes(v.var_type, &dims)
+            picture_of(&variables, &dimensions, i)
                 .map_or(0, |p| dims[p.row].size.saturating_mul(dims[p.column].size))
         } else {
             0
@@ -2183,9 +2255,19 @@ fn decode_parsed(
     let picture = if is_mesh {
         None
     } else {
-        let dims = variable_dimensions(&variables[selected_idx], &dimensions)?;
-        picture_axes(variables[selected_idx].var_type, &dims)
+        picture_of(&variables, &dimensions, selected_idx)
     };
+    // Whether the map's own rows and columns are not the stored ones. Asked
+    // here: below, the axes of the selectors may have a single entry left.
+    let sideways = picture.is_some_and(|shown| {
+        let v = &variables[selected_idx];
+        shown.channels.is_none()
+            && variable_dimensions(v, &dimensions)
+                .ok()
+                .and_then(|dims| picture_axes(v.var_type, &dims))
+                .zip(map_axes(&variables, &dimensions, v))
+                .is_some_and(|(stored, map)| (stored.row, stored.column) != (map.row, map.column))
+    });
     let shown: Vec<usize> = match picture {
         Some(p) => [Some(p.row), Some(p.column), p.channels]
             .into_iter()
@@ -2665,6 +2747,17 @@ fn decode_parsed(
         find_attr(&selected.attrs, "long_name").map(attr_to_json),
     );
     fields.push(("viewMode".to_string(), JsonValue::Str("raster".to_string())));
+    // A map whose stored axes are not latitude down and longitude across: the
+    // axes it is drawn with, or that `mapAxes` would turn it.
+    if sideways && options.map_axes {
+        let name = |axis: usize| JsonValue::Str(selected_dimensions[axis].name.clone());
+        fields.push((
+            "pictureAxes".to_string(),
+            JsonValue::Arr(vec![name(picture.row), name(picture.column)]),
+        ));
+    } else if sideways {
+        fields.push(("sidewaysMap".to_string(), JsonValue::Bool(true)));
+    }
     // The samples stay in stored order; the viewer decides which way up.
     if rows_south_first {
         fields.push(("rowsSouthFirst".to_string(), JsonValue::Bool(true)));
@@ -3150,6 +3243,8 @@ mod tests {
     }
 
     const NORTH: &str = "degrees_north";
+    const EAST: &str = "degrees_east";
+
     #[test]
     fn a_grid_stored_from_the_south_up_says_so() {
         let decode = |dims: &[(&str, u32, &str)]| {
@@ -3167,6 +3262,49 @@ mod tests {
         // No latitude down the rows, or one that says nothing about north.
         assert!(!decode(&[("lat", 3, ""), ("lon", 2, "")]));
         assert!(!decode(&[("depth", 3, "m"), ("lat", 2, NORTH)]));
+    }
+
+    #[test]
+    fn maps_are_drawn_by_the_meaning_of_their_axes_on_request() {
+        let decode = |dims: &[(&str, u32, &str)], options: &str| {
+            decode_netcdf_impl(&build_grid(dims), options).unwrap()
+        };
+        let map = r#"{"mapAxes":true}"#;
+        // Longitude by latitude, as GPM IMERG stores it; square on purpose,
+        // where only the samples tell the two pictures apart.
+        let square = [("lon", 3, EAST), ("lat", 3, NORTH)];
+        let stored: Vec<f32> = (0..9u8).map(f32::from).collect();
+        assert_eq!(decode(&square, "{}").data, stored);
+        let turned = decode(&square, map);
+        assert_eq!(turned.data, [0.0, 3.0, 6.0, 1.0, 4.0, 7.0, 2.0, 5.0, 8.0]);
+        assert!(turned
+            .metadata_json
+            .contains(r#""pictureAxes":["lat","lon"]"#));
+        // The row is a latitude now, which runs north; before it was not.
+        assert!(turned.metadata_json.contains("rowsSouthFirst"));
+        let plain = decode(&square, "{}").metadata_json;
+        assert!(!plain.contains("rowsSouthFirst") && plain.contains("sidewaysMap"));
+
+        // Time last: latitude by longitude is the map, time the selector.
+        let last = [("lat", 2, NORTH), ("lon", 3, EAST), ("time", 4, "days")];
+        let at_time = decode(&last, r#"{"mapAxes":true,"indices":{"time":1}}"#);
+        assert_eq!((at_time.width, at_time.height), (3, 2));
+        assert_eq!(at_time.data, [1.0, 5.0, 9.0, 13.0, 17.0, 21.0]);
+        assert!(at_time
+            .metadata_json
+            .contains(r#""pictureAxes":["lat","lon"]"#));
+
+        // Axes without coordinates go by name, and what is no map stays.
+        assert_eq!(decode(&[("x", 2, ""), ("y", 3, "")], map).data[1], 3.0);
+        for other in [
+            [("lat", 2, NORTH), ("lon", 3, EAST)],
+            [("time", 2, "days"), ("lat", 3, NORTH)],
+            [("lon", 2, EAST), ("lev", 3, "hPa")],
+        ] {
+            let (off, on) = (decode(&other, "{}"), decode(&other, map));
+            assert_eq!((off.width, off.data), (on.width, on.data));
+            assert_eq!(off.metadata_json, on.metadata_json);
+        }
     }
 
     /// CDF-1 file with one unattributed `v(y, x)` of `var_type` (4 int or

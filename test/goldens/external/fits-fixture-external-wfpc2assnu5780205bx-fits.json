@@ -14,8 +14,7 @@
     ],
     "bscale": 1,
     "bzero": 0,
-    "object": "U5780205B[1/4]",
-    "firstPlaneOnly": false
+    "object": "U5780205B[1/4]"
   },
   "numericDomain": {
     "bitsPerSample": 32,

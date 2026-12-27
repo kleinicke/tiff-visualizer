@@ -1,0 +1,202 @@
+{
+  "id": "netcdf-mpas-mesh",
+  "format": "netcdf",
+  "width": 720,
+  "height": 360,
+  "channels": 1,
+  "metadata": {
+    "format": "NetCDF CDF-2",
+    "variable": "h",
+    "viewMode": "mpas-mesh",
+    "projection": "Equirectangular",
+    "meshLocation": "nCells",
+    "variables": [
+      {
+        "name": "h_s",
+        "label": "h_s",
+        "dimensions": [
+          {
+            "name": "nCells",
+            "size": 2
+          }
+        ]
+      },
+      {
+        "name": "h",
+        "label": "h",
+        "dimensions": [
+          {
+            "name": "Time",
+            "size": 1
+          },
+          {
+            "name": "nCells",
+            "size": 2
+          },
+          {
+            "name": "nVertLevels",
+            "size": 3
+          }
+        ]
+      },
+      {
+        "name": "tracers",
+        "label": "tracers",
+        "dimensions": [
+          {
+            "name": "Time",
+            "size": 1
+          },
+          {
+            "name": "nCells",
+            "size": 2
+          },
+          {
+            "name": "nVertLevels",
+            "size": 3
+          },
+          {
+            "name": "nTracers",
+            "size": 2
+          }
+        ]
+      },
+      {
+        "name": "areaCell",
+        "label": "areaCell",
+        "dimensions": [
+          {
+            "name": "nCells",
+            "size": 2
+          }
+        ]
+      }
+    ],
+    "selectors": [
+      {
+        "name": "Time",
+        "size": 1,
+        "value": 0
+      },
+      {
+        "name": "nVertLevels",
+        "size": 3,
+        "value": 0
+      }
+    ],
+    "attributes": [],
+    "selectedIndices": {
+      "Time": 0,
+      "nCells": 0,
+      "nVertLevels": 0
+    }
+  },
+  "numericDomain": {
+    "bitsPerSample": 64,
+    "sampleFormat": 3,
+    "typeMin": 0,
+    "typeMax": 1,
+    "sourceNumericType": "float64"
+  },
+  "formatLabel": "",
+  "dataLength": 259200,
+  "dataDigest": "sha256:ac300fecbb7fbe53222c9df4fc595d6bfc4951056e15984b22b08e73c9809b1e",
+  "samples": [
+    {
+      "i": 0,
+      "v": "NaN"
+    },
+    {
+      "i": 11269,
+      "v": "NaN"
+    },
+    {
+      "i": 22539,
+      "v": "NaN"
+    },
+    {
+      "i": 33808,
+      "v": "NaN"
+    },
+    {
+      "i": 45078,
+      "v": "NaN"
+    },
+    {
+      "i": 56347,
+      "v": "NaN"
+    },
+    {
+      "i": 67617,
+      "v": "NaN"
+    },
+    {
+      "i": 78886,
+      "v": "NaN"
+    },
+    {
+      "i": 90156,
+      "v": "NaN"
+    },
+    {
+      "i": 101425,
+      "v": "NaN"
+    },
+    {
+      "i": 112695,
+      "v": 1001
+    },
+    {
+      "i": 123964,
+      "v": "NaN"
+    },
+    {
+      "i": 135234,
+      "v": "NaN"
+    },
+    {
+      "i": 146503,
+      "v": 1000
+    },
+    {
+      "i": 157773,
+      "v": "NaN"
+    },
+    {
+      "i": 169042,
+      "v": "NaN"
+    },
+    {
+      "i": 180312,
+      "v": "NaN"
+    },
+    {
+      "i": 191581,
+      "v": "NaN"
+    },
+    {
+      "i": 202851,
+      "v": "NaN"
+    },
+    {
+      "i": 214120,
+      "v": "NaN"
+    },
+    {
+      "i": 225390,
+      "v": "NaN"
+    },
+    {
+      "i": 236659,
+      "v": "NaN"
+    },
+    {
+      "i": 247929,
+      "v": "NaN"
+    },
+    {
+      "i": 259199,
+      "v": "NaN"
+    }
+  ]
+}

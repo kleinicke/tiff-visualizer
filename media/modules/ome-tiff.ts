@@ -354,53 +354,86 @@ export function parseOmeXml(xml: string | undefined | null, file: OmeFileFacts =
 	return images[0];
 }
 
+interface TagLike { tag: number | null; name: string; value: string }
+
 /**
- * The slice labels ImageJ keeps in its private IJMetadata tags.
+ * One kind of record from ImageJ's private IJMetadata tags.
  *
  * Tag 50839 holds the data: a header (magic plus one `type, count` pair per
  * kind of record) followed by the records, and tag 50838 lists the byte length
  * of the header and then of every record in order. A `labl` record is a UTF-16
  * string, in the file's byte order. In a hyperstack the labels are those of the
  * first Z/T plane's channels, which is where ImageJ users put channel names.
+ * A `rang` record holds the display range of every channel.
  *
  * Anything malformed yields an empty list rather than an error: names are a
  * convenience and the image must open without them.
  */
-export function parseImageJLabels(tags: ReadonlyArray<{ tag: number | null; name: string; value: string }>): string[] {
+function imageJRecords(tags: readonly TagLike[] | null | undefined, wanted: 'labl' | 'rang'): { littleEndian: boolean; records: Uint8Array[] } {
+	const none = { littleEndian: false, records: [] as Uint8Array[] };
 	const find = (id: number) => (tags || []).find(entry => entry?.tag === id || entry?.name === `Unknown(${id})`);
 	const numbers = (value: string | undefined) => (String(value || '').match(/\d+/g) || []).map(Number);
 	const counts = numbers(find(50838)?.value);
 	const bytes = Uint8Array.from(numbers(find(50839)?.value));
-	if (counts.length < 2 || bytes.length < 4) { return []; }
+	if (counts.length < 2 || bytes.length < 4) { return none; }
 	const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
 	// "IJIJ" read as a big-endian integer; a little-endian file stores it reversed.
 	const littleEndian = magic === 'JIJI';
-	if (magic !== 'IJIJ' && !littleEndian) { return []; }
+	if (magic !== 'IJIJ' && !littleEndian) { return none; }
 
 	const headerSize = counts[0];
-	if (headerSize < 12 || (headerSize - 4) % 8 !== 0 || headerSize > bytes.length) { return []; }
+	if (headerSize < 12 || (headerSize - 4) % 8 !== 0 || headerSize > bytes.length) { return none; }
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	const labels: string[] = [];
+	const records: Uint8Array[] = [];
 	let countIndex = 1;
 	let offset = headerSize;
 	for (let position = 4; position < headerSize; position += 8) {
 		const code = String.fromCharCode(bytes[position], bytes[position + 1], bytes[position + 2], bytes[position + 3]);
 		const type = littleEndian ? [...code].reverse().join('') : code;
-		const records = view.getUint32(position + 4, littleEndian);
-		for (let record = 0; record < records; record++) {
+		const count = view.getUint32(position + 4, littleEndian);
+		for (let record = 0; record < count; record++) {
 			const length = counts[countIndex++];
-			if (!Number.isInteger(length) || offset + length > bytes.length) { return labels; }
-			if (type === 'labl') {
-				let text = '';
-				for (let at = offset; at + 1 < offset + length; at += 2) {
-					text += String.fromCharCode(view.getUint16(at, littleEndian));
-				}
-				labels.push(text.replace(/\0+$/, '').trim());
-			}
+			if (!Number.isInteger(length) || offset + length > bytes.length) { return { littleEndian, records }; }
+			if (type === wanted) { records.push(bytes.subarray(offset, offset + length)); }
 			offset += length;
 		}
 	}
-	return labels;
+	return { littleEndian, records };
+}
+
+/** The slice labels of an ImageJ stack, one per plane. */
+export function parseImageJLabels(tags: readonly TagLike[] | null | undefined): string[] {
+	const { littleEndian, records } = imageJRecords(tags, 'labl');
+	return records.map(record => {
+		const view = new DataView(record.buffer, record.byteOffset, record.byteLength);
+		let text = '';
+		for (let at = 0; at + 1 < record.length; at += 2) { text += String.fromCharCode(view.getUint16(at, littleEndian)); }
+		return text.replace(/\0+$/, '').trim();
+	});
+}
+
+export interface SavedRange { min: number; max: number }
+
+const usableRange = (min: number, max: number): SavedRange | null =>
+	Number.isFinite(min) && Number.isFinite(max) && max > min ? { min, max } : null;
+
+/**
+ * The display ranges ImageJ saved with an image, in stored samples: one per
+ * channel of a composite (null where it is empty), otherwise a single one.
+ * An 8-bit image has one only when its contrast was changed.
+ */
+export function parseImageJRanges(description: string, tags?: readonly TagLike[] | null): (SavedRange | null)[] {
+	if (!description.startsWith('ImageJ=')) { return []; }
+	const { littleEndian, records } = imageJRecords(tags, 'rang');
+	const record = records[0];
+	if (record?.length >= 16) {
+		const view = new DataView(record.buffer, record.byteOffset, record.byteLength);
+		return Array.from({ length: Math.floor(record.length / 16) }, (_unused, channel) =>
+			usableRange(view.getFloat64(channel * 16, littleEndian), view.getFloat64(channel * 16 + 8, littleEndian)));
+	}
+	const field = (name: string) => Number(new RegExp(`^${name}=(.+)$`, 'm').exec(description)?.[1] ?? NaN);
+	const range = usableRange(field('min'), field('max'));
+	return range ? [range] : [];
 }
 
 /**

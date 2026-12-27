@@ -1,3 +1,4 @@
+import type { ViewSwitch } from './view-switches.js';
 import type { DeferredRenderOptions } from './types';
 import type { MeasurementSource } from './measure/types';
 import type { HistogramOptions, HistogramSnapshot } from './histogram-types';
@@ -30,6 +31,8 @@ export interface ActiveImage {
    * automation samples and layers see it as a fourth channel, built on demand.
    */
   impliedAlpha?: number;
+  /** The colours of `raster` already contain its alpha (EXR). Layers get straight ones. */
+  premultipliedAlpha?: boolean;
   /**
    * The channels the file stores when `raster` expands them: a browser-decoded
    * 8-bit PNG or JPEG is RGBA even when the file is grey (1), grey and alpha
@@ -63,7 +66,7 @@ export function imageRaster(
 function withImpliedAlpha(image: ActiveImage): ActiveImage['raster'] {
   const raster = image.raster;
   const alpha = image.impliedAlpha;
-  if (!raster || alpha === undefined || raster.channels !== 3) return raster;
+  if (!raster?.data || alpha === undefined || raster.channels !== 3) return raster;
   const pixels = raster.width * raster.height;
   const rgb = raster.data;
   // Integer ids do not all fit a 32-bit float.
@@ -87,12 +90,46 @@ function widenedForLayer(raster: NonNullable<ActiveImage['raster']>): Float32Arr
   return samples;
 }
 
+const straightSamples = new WeakMap<object, Float32Array>();
+
+/**
+ * The straight colours a layer stack composes, for samples that contain their
+ * alpha. Light without coverage gets as much alpha as it is bright. The samples
+ * themselves come back when every pixel is opaque.
+ */
+function straightForLayer(samples: Float32Array, channels: number): Float32Array {
+  const known = straightSamples.get(samples);
+  if (known) { return known; }
+  let straight = samples;
+  const last = channels - 1;
+  for (let i = 0; i < samples.length; i += channels) {
+    const alpha = samples[i + last];
+    if (alpha >= 1 || !Number.isFinite(alpha)) { continue; }
+    if (alpha === 0 && !Number.isFinite(samples[i])) {
+      // Around a part of a frame.
+      if (straight === samples) { straight = samples.slice(); }
+      straight.fill(0, i, i + channels);
+      continue;
+    }
+    let brightest = 0;
+    for (let c = 0; c < last; c++) { brightest = Math.max(brightest, samples[i + c]); }
+    const cover = Math.max(alpha, Math.min(1, brightest));
+    if (!(cover > 0)) { continue; }
+    if (straight === samples) { straight = samples.slice(); }
+    for (let c = 0; c < last; c++) { straight[i + c] = samples[i + c] / cover; }
+    straight[i + last] = cover;
+  }
+  straightSamples.set(samples, straight);
+  return straight;
+}
+
 export function imageLayer(image: ActiveImage | null | undefined, name: string, uri: string): LayerInput | null {
   const raster = image ? withImpliedAlpha(image) : null;
   if (!raster) return null;
   const { data } = raster;
   const widen = raster.isFloat && (data instanceof Uint8Array || data instanceof Uint16Array);
-  return { ...raster, ...(widen ? { data: widenedForLayer(raster) } : {}), name, uri };
+  const straighten = image!.premultipliedAlpha && data instanceof Float32Array;
+  return { ...raster, ...(widen ? { data: widenedForLayer(raster) } : straighten ? { data: straightForLayer(data, raster.channels) } : {}), name, uri };
 }
 
 /** Holds immutable decoded buffers and a processor-owned restore operation. */
@@ -112,7 +149,7 @@ export interface DecodedSnapshot {
 /** Adapt source samples without allocating a second pixel buffer (except to add an implied alpha). */
 export function imageMeasurement(image: ActiveImage | null | undefined, fileName?: string): MeasurementSource | null {
   const raster = image?.labels ?? (image ? withImpliedAlpha(image) : null);
-  if (!raster?.width || !raster.height) return null;
+  if (!image || !raster?.width || !raster.height) return null;
   return { ...raster, data: raster.data, typeMin: image.typeMin, nodataValue: image.nodataValue, uptakeFactor: image.uptakeFactor,
     storedChannels: raster.channels === 4 ? image.storedChannels : undefined, fileName, page: image.page, pageCount: image.pageCount };
 }
@@ -135,6 +172,10 @@ export interface ActiveImageProcessor {
   /** Picks one of the ranges the file suggests for Auto mode (auto-ranges.ts). */
   setAutoRange?: (label: string) => void;
   renderWithSettings(options: DeferredRenderOptions): ImageData | null | Promise<ImageData | null>;
+  /** The switches of view-switches.ts that this picture offers. */
+  viewSwitches?: ViewSwitch[];
+  /** Height of a pixel relative to its width on screen, where it is not 1. */
+  pixelAspect?: number;
 }
 
 /**

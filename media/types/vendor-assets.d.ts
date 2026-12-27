@@ -97,6 +97,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export const decode_png16_fast: any;
     export const decode_png_samples_fast: any;
     export const decode_png_low: any;
+    export const PngFrames: any;
     export const decode_png_index: any;
     export const decode_ppm_fast: any;
     export const decode_ppm_display_fast: any;
@@ -143,6 +144,10 @@ declare module '*/wasm/tiff-wasm.js' {
 	export const psd_composite_plan: any;
 	export const decode_psd_composite_rows: any;
 	export const decode_psd_zip_layer: any;
+	export const yuv_rows_to_rgb16: any;
+	export const linear_rgb_to_srgb: any;
+	export const hdr_to_display: any;
+	export const hdr_pixel_nits: any;
 	export const decode_psd_composite: any;
 	export const psd_channels: any;
 	export const decode_psd_channel: any;
@@ -212,6 +217,12 @@ declare module '*/wasm/codec-wasm.js' {
     export const decode_exr_channels: any;
     export const decode_netcdf_fast: any;
     export const decode_jpeg2000_fast: any;
+    export class ZarrDataset {
+        constructor(documentsJson: string);
+        describe(optionsJson: string): string;
+        region(optionsJson: string, partsJson: string, blob: Uint8Array): any;
+        free(): void;
+    }
     export class Jpeg2000Source {
         constructor(data: Uint8Array);
         layout(): Uint32Array;

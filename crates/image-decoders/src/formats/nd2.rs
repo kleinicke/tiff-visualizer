@@ -34,6 +34,8 @@ use crate::DecodeError;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
+mod regions;
+
 const CHUNK_MAGIC: u32 = 0x0ABE_CEDA;
 const MAP_SIGNATURE: &str = "ND2 CHUNK MAP SIGNATURE 0000001!";
 
@@ -1168,11 +1170,14 @@ fn axis_model(experiment: &Lv, frame_count: usize) -> Vec<Axis> {
 
 struct DecodeOptions {
     indices: HashMap<String, f64>,
+    /// Answer with the regions stored for the frame instead of its pixels.
+    stored_regions: bool,
 }
 
 fn parse_options(options_json: &str) -> DecodeOptions {
     let mut out = DecodeOptions {
         indices: HashMap::new(),
+        stored_regions: false,
     };
     if options_json.trim().is_empty() {
         return out;
@@ -1180,6 +1185,7 @@ fn parse_options(options_json: &str) -> DecodeOptions {
     let Ok(root) = super::json_value::parse(options_json) else {
         return out;
     };
+    out.stored_regions = matches!(root.get("storedRegions"), Some(JsonValue::Bool(true)));
     if let Some(indices) = root.get("indices").and_then(|v| v.as_obj()) {
         for (key, value) in indices {
             if let Some(number) = value.as_num() {
@@ -1399,6 +1405,36 @@ pub(crate) fn decode_nd2_sparse(
         frame_index = frame_index.saturating_add(clamped.saturating_mul(axis.stride));
     }
 
+    if options.stored_regions {
+        let time_ms = match frames.get(&frame_index) {
+            Some(chunk) => f64_le(chunk_payload(file, chunk.offset, chunk_want(chunk))?, 0)?,
+            None => 0.0,
+        };
+        let shown = regions::Shown {
+            width,
+            height,
+            frame: frame_index,
+            position: axes
+                .iter()
+                .position(|axis| axis.name == "P")
+                .map_or(0, |at| selected[at]),
+            time_ms,
+        };
+        return Ok(ScientificParsed {
+            width: 1,
+            height: 1,
+            channels: 1,
+            bits_per_sample: kind.bits_per_sample,
+            sample_format: kind.sample_format,
+            type_min: kind.type_min,
+            type_max: kind.type_max,
+            source_numeric_type: kind.source_numeric_type.to_string(),
+            metadata_json: to_json_string(&regions::read(file, &chunks, &shown)?),
+            data: vec![0.0],
+            exact: Vec::new(),
+        });
+    }
+
     // The channel axis is not an experiment loop: channels are interleaved
     // inside one frame, so it selects a component rather than a frame. The
     // planes, not the components, are the channels: a colour camera's plane has
@@ -1556,6 +1592,9 @@ pub(crate) fn decode_nd2_sparse(
             "missingFrames".to_string(),
             JsonValue::Num((grid_size - addressable) as f64),
         ));
+    }
+    if regions::present(&chunks) {
+        fields.push(("storedRegions".to_string(), JsonValue::Bool(true)));
     }
     if frame_missing {
         fields.push(("frameMissing".to_string(), JsonValue::Bool(true)));

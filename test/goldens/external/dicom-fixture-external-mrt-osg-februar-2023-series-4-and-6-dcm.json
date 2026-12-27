@@ -78,8 +78,8 @@
     ],
     "rescaleSlope": 1,
     "rescaleIntercept": 0,
-    "windowCenter": null,
-    "windowWidth": null,
+    "windowCenter": 199,
+    "windowWidth": 426,
     "modality": "OT",
     "frameIndex": 0
   },

@@ -15,6 +15,8 @@ interface PixelEncoding {
 	rgbeScales?: Float32Array;
 	/** Explicit RGBA coverage. Packed RGB and scientific extra bands stay opaque. */
 	alphaMax?: number;
+	/** The colours already contain the alpha (EXR); see `withoutMultipliedAlpha` in normalization-helper.ts. */
+	premultipliedAlpha?: boolean;
 	/**
 	 * Opaque integer colour data drawn through the CPU renderer's own
 	 * per-sample table (`ImageRenderer.colorTables`), so the canvas holds
@@ -135,6 +137,32 @@ export function setWebGLLateFailureHandler(handler: (() => void) | null): void {
 	lateFailureHandler = handler;
 }
 
+let contextLostHandler: ((canvas: HTMLCanvasElement) => void) | null = null;
+/** Called when the browser or the GPU took away a canvas's WebGL context. */
+export function setWebGLContextLostHandler(handler: ((canvas: HTMLCanvasElement) => void) | null): void {
+	contextLostHandler = handler;
+}
+
+/** Whether a canvas drawn here lost its context, and with it its pixels. */
+export function canvasContextLost(canvas: HTMLCanvasElement | null | undefined): boolean {
+	return !!canvas && !!renderersByCanvas.get(canvas)?.gl?.isContextLost();
+}
+
+/** Free the GPU memory of a canvas drawn here. It can only be replaced then. Returns what happened. */
+export function releaseCanvasContext(canvas: HTMLCanvasElement | null | undefined): string {
+	const gl = canvas && renderersByCanvas.get(canvas)?.gl;
+	if (!gl) { return 'skipped: not drawn with WebGL'; }
+	if (gl.isContextLost()) { return 'released'; }
+	const extension = gl.getExtension('WEBGL_lose_context');
+	if (!extension) { return 'skipped: WEBGL_lose_context is missing'; }
+	extension.loseContext();
+	return gl.isContextLost() ? 'released' : 'without effect';
+}
+
+let webGLGivenUp = false;
+/** Draw every later image of this page on the CPU. */
+export function giveUpWebGL(): void { webGLGivenUp = true; }
+
 /**
  * Small WebGL2 renderer for the hot scientific-image paths:
  * scalar/float RGB/uint16 data rendered directly to the visible canvas.
@@ -231,7 +259,7 @@ export class WebGL2FloatRenderer {
 	canRender(params: CanRenderParams): boolean {
 		if (params.settings?.gpuAcceleration === false) { return false; }
 		if (softwareRasterizer && !softwareWebGLAllowed()) { return false; }
-		if (this.failed) { return false; }
+		if (this.failed || webGLGivenUp) { return false; }
 		if (!ArrayBuffer.isView(params.data)) { return false; }
 		// A buffer shorter than the image cannot be uploaded; trying would fail
 		// and switch this texture path off for every later image too.
@@ -408,6 +436,7 @@ export class WebGL2FloatRenderer {
 			return false;
 		}
 
+		canvas.addEventListener('webglcontextlost', () => contextLostHandler?.(canvas), { once: true });
 		if (softwareRasterizer === null) {
 			softwareRasterizer = isSoftwareRasterizer(gl);
 			if (softwareRasterizer && !softwareWebGLAllowed()) {
@@ -757,6 +786,7 @@ export class WebGL2FloatRenderer {
 		gl.uniform1i(gl.getUniformLocation(program, 'u_renderMode'), renderMode);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_tableRgb'), renderMode === 5 && params.exactColorTable ? 1 : 0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_alphaMax'), channels === 4 ? params.alphaMax ?? 0 : 0);
+		gl.uniform1i(gl.getUniformLocation(program, 'u_premultiplied'), channels === 4 && params.premultipliedAlpha ? 1 : 0);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_packedRgb'), this.texturePacked ? 1 : 0);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_linearRgb'), this.textureLinear ? 1 : 0);
 		gl.uniform2i(gl.getUniformLocation(program, 'u_imageSize'), this.textureWidth, this.textureHeight);
@@ -866,6 +896,7 @@ uniform float u_invRange;
 uniform float u_gammaExponent;
 uniform float u_rgb24ChannelDivisor;
 uniform float u_alphaMax;
+uniform bool u_premultiplied;
 uniform bool u_flipY;
 uniform int u_renderMode;
 uniform bool u_useColormap;
@@ -985,7 +1016,9 @@ void shade() {
 		}
 		if (isnan(sampleRgb.r) || isinf(sampleRgb.r) || isnan(sampleRgb.g) || isinf(sampleRgb.g) || isnan(sampleRgb.b) || isinf(sampleRgb.b)
 			|| (u_hasNodata && (sampleRgb.r == u_nodata || sampleRgb.g == u_nodata || sampleRgb.b == u_nodata))) {
-			outColor = u_nanColor;
+			// No value and no coverage: nothing is there.
+			bool empty = u_premultiplied && isnan(sampleRgb.r) && texture(u_dataFloat, texCoord).a == 0.0;
+			outColor = empty ? vec4(0.0) : u_nanColor;
 			return;
 		}
 		float alpha = 1.0;
@@ -999,6 +1032,13 @@ void shade() {
 			applyGamma(sampleRgb.b),
 			alpha
 		);
+		if (u_premultiplied) {
+			// In bytes, as the CPU renderer's withoutMultipliedAlpha.
+			vec4 k = floor(outColor * 255.0 + 0.5);
+			k.a = max(k.a, max(k.r, max(k.g, k.b)));
+			if (k.a > 0.0) { k.rgb = floor(k.rgb * 255.0 / k.a + 0.5); }
+			outColor = k / 255.0;
+		}
 		return;
 	}
 	float value = u_renderMode == 1

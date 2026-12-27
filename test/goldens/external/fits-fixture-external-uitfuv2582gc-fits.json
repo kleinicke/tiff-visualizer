@@ -15,8 +15,7 @@
     "bscale": 2.0587209e-16,
     "bzero": 0,
     "object": "NGC4151",
-    "unit": "ERGS/CM**2/S/ANGSTRM",
-    "firstPlaneOnly": false
+    "unit": "ERGS/CM**2/S/ANGSTRM"
   },
   "numericDomain": {
     "bitsPerSample": 16,

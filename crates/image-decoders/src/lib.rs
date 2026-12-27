@@ -2333,6 +2333,9 @@ pub use formats::png::{
     PngRgba8,
 };
 
+#[cfg(feature = "png")]
+pub use formats::png_animation::PngAnimation;
+
 /// A PNG as 8-bit RGBA, identical to UPNG's `toRGBA8` for every PNG it
 /// accepts (see the format module).
 ///
@@ -3240,6 +3243,13 @@ pub fn heic_plan(data: &[u8]) -> Result<String, DecodeError> {
     formats::heif::heif_plan_json(data)
 }
 
+#[cfg(feature = "heif")]
+pub use formats::light::{
+    hdr_pixel_nits, hdr_to_display, linear_rgb_to_srgb, HdrEncoding, HdrTransfer,
+};
+#[cfg(feature = "heif")]
+pub use formats::yuv::{yuv_rows_to_rgb16, PlaneRows, YuvLayout};
+
 /// What the headers of a `webp`, `avif`, `heic`, `bmp`, `ico` or `tga` file say
 /// besides the pixels, as JSON for the Metadata panel.
 #[cfg(all(feature = "heif", feature = "bmp", feature = "png"))]
@@ -3997,6 +4007,8 @@ mod raw_range_tests {
 pub use formats::numpy_dataset::NumpyDataset;
 #[cfg(feature = "npy")]
 pub use formats::raw_volume::VolumeDataset;
+#[cfg(feature = "zarr")]
+pub use formats::zarr::ZarrDataset;
 
 #[cfg(all(test, feature = "npy"))]
 #[allow(clippy::cast_precision_loss)]

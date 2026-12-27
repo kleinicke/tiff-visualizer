@@ -1,6 +1,6 @@
 import type { RememberedLayout } from './raw-layout';
 import type { DatasetManifest, DicomFrameLayout, ViewerDatasetPlane } from './dataset';
-import type { ImageSettings } from './viewer-settings';
+import type { ViewSwitches, ImageSettings } from './viewer-settings';
 
 export type ZoomState = { scale: number | string; x?: number; y?: number; offsetX?: number; offsetY?: number };
 export type CopiedPosition = { relativeX: number; relativeY: number; sourceWidth: number; sourceHeight: number; scale: number | string };
@@ -22,8 +22,12 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   requestRobustRange: Empty;
   /** PNG bytes for a `systemDecodeRequest`, or why there are none; consumed by system-decode.ts. */
   systemDecodeResult: { id: string; bytes?: Uint8Array; error?: string };
+  /** The answer to `readZarrDocuments`: the text of each metadata file by path, or why there is none; consumed by zarr-files.ts. */
+  zarrDocuments: { resource: string; documents?: Record<string, string>; error?: string };
   /** The server's answer to a `remoteRangeRequest`, or why there is none; consumed by host-range.ts. */
   remoteRangeResult: { id: string; status?: number; statusText?: string; contentRange?: string; retryAfter?: string; bytes?: Uint8Array; error?: string };
+  /** Whether the image's tab is showing; a hidden one gives its GPU memory back. */
+  viewVisibility: { visible: boolean };
   clearImage: Empty; setScale: { scale: number | string };
   addLayerImages: { images: { src: string; resourceUri: string }[] };
   layerUrisResolved: { map: Record<string, string> };
@@ -108,6 +112,8 @@ export type ViewerToHostMessage = MessageMap<{
   'show-error': { message: string }; showMessage: { message: string; level?: 'info' | 'warning' | 'error' };
   /** How files without a header were described, for the host to keep; the newest first. */
   rawLayoutsChanged: { layouts: RememberedLayout[] };
+  /** Ask for the metadata documents of the Zarr folder shown as `resource`. */
+  readZarrDocuments: { resource: string };
   positionCopied: { state: CopiedPosition }; layerModeChanged: { active: boolean };
   didGetLayerExportCompatibility: { options: { format: string; colorBar?: boolean; compatible: boolean; label?: string; description?: string; detail?: string }[] };
   didExportLayerDocument: { format?: string; payload?: string; error?: string; warnings?: string[] };
@@ -118,6 +124,8 @@ export type ViewerToHostMessage = MessageMap<{
   comparisonStateResponse: { state: { peerUris: string[]; isShowingPeer: boolean } };
   measureVisibilityChanged: { isVisible: boolean }; histogramVisibilityChanged: { isVisible: boolean };
   histogramPositionChanged: { position: { left: number; top: number } }; histogramScaleModeChanged: { mode: 'linear' | 'sqrt' };
+  /** Only the switch that was used: other tabs may have set the other one. */
+  viewSwitchesChanged: { switches: Partial<ViewSwitches> };
   metadataVisibilityChanged: { isVisible: boolean }; channelsVisibilityChanged: { isVisible: boolean };
   resolveCell: { requestId: number; text: string }; browseCell: { requestId: number };
   configuredCells: { resource: string };

@@ -24,17 +24,18 @@ export function joinFitsBands(bands: Band[]): Band | null {
 	const [first] = bands;
 	const { imageSize, imageRow: _row, ...metadata } = first.metadata;
 	const [width, height] = imageSize.map(Number);
+	const rowLength = width * first.channels;
 	if (bands.some(band => band.metadata.decodeWarning)) { return null; }
 	// One band may hold only values its narrower type can carry.
 	const Carrier: any = bands.every(band => band.data.constructor === first.data.constructor) ? first.data.constructor : Float32Array;
-	const data = new Carrier(width * height);
-	const exactData = bands.some(band => band.exactData) ? new Float64Array(width * height) : undefined;
+	const data = new Carrier(rowLength * height);
+	const exactData = bands.some(band => band.exactData) ? new Float64Array(rowLength * height) : undefined;
 	const stats = { min: Infinity, max: -Infinity };
 	let rows = 0;
 	for (const band of bands) {
 		if (band.metadata.imageRow !== rows || band.width !== width) { return null; }
-		data.set(band.data, rows * width);
-		exactData?.set(band.exactData ?? band.data, rows * width);
+		data.set(band.data, rows * rowLength);
+		exactData?.set(band.exactData ?? band.data, rows * rowLength);
 		if (band.stats && band.stats.min <= band.stats.max) {
 			stats.min = Math.min(stats.min, band.stats.min);
 			stats.max = Math.max(stats.max, band.stats.max);
@@ -75,7 +76,7 @@ export async function decodeFitsBands(buffer: ArrayBuffer, options: Record<strin
 				},
 			};
 			// The first band of the file holds the bottom rows.
-			return file.decode(worker, 'fits', { indices: options.indices, band: [count - 1 - index, count] }, signal, false);
+			return file.decode(worker, 'fits', { indices: options.indices, color: options.color, band: [count - 1 - index, count] }, signal, false);
 		}));
 		const joined = joinFitsBands(bands);
 		if (!joined) { return null; }

@@ -46,6 +46,15 @@ Used as the primary TIFF decoder, compiled to WebAssembly.
 
 ---
 
+## zrip (Rust crate)
+
+Decodes Zstandard-compressed TIFF strips and tiles (compression 50000).
+
+- **Homepage**: https://github.com/paddor/zrip
+- **License**: MIT
+
+---
+
 ## lerc-reader (Rust crate)
 
 Pure-Rust decoder for LERC-compressed TIFF strips and tiles (compression 34887).

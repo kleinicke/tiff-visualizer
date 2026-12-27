@@ -299,9 +299,9 @@ function restoreNumericLayerSidecars(files: Record<string, Uint8Array>, assets: 
 			});
 			restored++;
 		}
-		if (restored) { warnings.push(`${restored} high-precision raster layer${restored === 1 ? '' : 's'} restored with exact TIFF Visualizer sample data`); }
+		if (restored) { warnings.push(`${restored} high-precision raster layer${restored === 1 ? '' : 's'} restored with exact Scientific Image Visualizer sample data`); }
 	} catch (error) {
-		warnings.push(`TIFF Visualizer high-precision layer metadata could not be restored: ${error instanceof Error ? error.message : String(error)}`);
+		warnings.push(`Scientific Image Visualizer high-precision layer metadata could not be restored: ${error instanceof Error ? error.message : String(error)}`);
 	}
 }
 

@@ -168,6 +168,8 @@ pub(crate) mod partial;
 pub(crate) mod pfm;
 #[cfg(feature = "png")]
 pub(crate) mod png;
+#[cfg(feature = "png")]
+pub(crate) mod png_animation;
 #[cfg(feature = "psd")]
 pub(crate) mod psd;
 #[cfg(feature = "psd")]
@@ -226,3 +228,13 @@ pub struct RgbaRaster {
     /// The first of them in `rgba`: not 0 when the bottom row is stored first.
     pub first_row: u32,
 }
+#[cfg(feature = "heif")]
+pub(crate) mod light;
+#[cfg(feature = "heif")]
+pub(crate) mod yuv;
+#[cfg(feature = "zarr")]
+pub(crate) mod zarr;
+#[cfg(feature = "zarr")]
+mod zarr_codecs;
+#[cfg(feature = "zarr")]
+mod zarr_nodes;

@@ -294,6 +294,8 @@ export interface PngChunkMetadata {
 	animated?: boolean;
 	/** A browser decode converts the stored samples to sRGB. */
 	colorManaged?: boolean;
+	/** The cICP chunk: primaries, transfer, matrix and full range flag. */
+	cicp?: readonly number[];
 	/** The file goes on to its end chunk; one that does not may lack rows. */
 	complete?: boolean;
 	/** raw TIFF-structured bytes from the eXIf chunk, if present */
@@ -434,5 +436,6 @@ export async function parsePngChunks(bytes: Uint8Array): Promise<PngChunkMetadat
 		offset = dataEnd + 4; // skip CRC
 	}
 	result.colorManaged = browserConvertsColor(color);
+	if (color.cICP?.length === 4) { result.cicp = [...color.cICP]; }
 	return result;
 }

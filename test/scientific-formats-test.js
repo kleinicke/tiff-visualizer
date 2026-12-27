@@ -453,8 +453,8 @@ function testMpasNetCdf() {
 		'should default to a time-varying field rather than mesh geometry');
 	assert.ok(!mesh.metadata.variable.endsWith('Cell'),
 		'mesh geometry must never be the default variable');
-	assert.deepStrictEqual(mesh.metadata.variables.map(variable => variable.name), ['areaCell', 'h_s', 'h', 'ke', 'tracers'],
-		'every nCells variable stays selectable, including the geometry');
+	assert.deepStrictEqual(mesh.metadata.variables.map(variable => variable.name), ['h_s', 'h', 'ke', 'tracers', 'areaCell'],
+		'every nCells variable stays selectable, the geometry after the data');
 	const finite = Array.from(mesh.data).filter(Number.isFinite);
 	assert.ok(finite.length > 200000, 'MPAS polygons should cover most projection pixels');
 	const range = finite.reduce((current, value) => ({ min: Math.min(current.min, value), max: Math.max(current.max, value) }), { min: Infinity, max: -Infinity });
@@ -570,6 +570,47 @@ function testNd2() {
 		'a non-chunk ND2 reports that it is a legacy file');
 }
 
+/** `synthetic-regions.nd2` from `scripts/make-nd2-regions-testdata.py`, which the nd2 package reads. */
+function testNd2Regions() {
+	const buffer = arrayBuffer('synthetic-regions.nd2');
+	const expected = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'test-samples', 'scientific', 'synthetic-regions.expected.json'), 'utf8'));
+	assert.strictEqual(parseNd2(buffer).metadata.storedRegions, true, 'opening the file says that regions can be asked for');
+	assert.strictEqual(parseNd2(arrayBuffer('synthetic-stack.nd2')).metadata.storedRegions, undefined);
+
+	const width = 48;
+	const read = (T, P) => parseNd2(buffer, { indices: { T, P }, storedRegions: true }).metadata;
+	for (let frame = 0; frame < 4; frame++) {
+		const { layers } = read(frame >> 1, frame & 1);
+		assert.deepStrictEqual(layers.map(({ name, color, error }) => [name, color, error]), [['Nuclei', '#80ff00', undefined], ['Unused', '#ff0000', undefined]]);
+		assert.deepStrictEqual(layers[1].objects, [], 'a layer without objects in this frame');
+		const objects = Object.fromEntries(layers[0].objects.map(object => {
+			const pixels = [];
+			let at = 0;
+			object.runs.forEach((length, index) => {
+				for (const end = at + length; at < end; at++) {
+					if (index % 2) { pixels.push((object.y + Math.floor(at / object.width)) * width + object.x + at % object.width); }
+				}
+			});
+			return [object.id, pixels];
+		}));
+		assert.deepStrictEqual(objects, expected[frame], `objects of frame ${frame}`);
+	}
+	assert.deepStrictEqual((({ x, y, width: w, height }) => [x, y, w, height])(read(0, 0).layers[0].objects[1]), [40, 20, 8, 7]);
+
+	const early = read(0, 0);
+	assert.strictEqual(early.skippedRois, 1, 'the Bezier curve');
+	assert.deepStrictEqual(early.rois, [
+		{ kind: 'rect', x: 6, y: 6, width: 12, height: 4, name: 'Cell', color: '#ff0000' },
+		{ kind: 'ellipse', x: 21, y: 12, width: 6, height: 8, name: 'Moving', color: '#00ff00' },
+		{ kind: 'polygon', points: [30, 20, 42, 20, 36, 28], color: '#0000ff', unconfirmed: true },
+	], 'the region switched off is left out');
+	const late = read(1, 1);
+	assert.deepStrictEqual([late.rois[1].x, late.rois[1].y], [33, 16], 'the region has moved after 1 s');
+	const { name, kind, ...bleach } = late.rois[3];
+	assert.deepStrictEqual([name, kind], ['Bleach', 'ellipse'], 'a region of the second position');
+	assert.ok(Math.abs(bleach.x - 20) + Math.abs(bleach.y - 12) + Math.abs(bleach.width - 8) + Math.abs(bleach.height - 8) < 1e-9);
+}
+
 /**
  * `synthetic-stack.lif` is 4x3, uint16, 2 channels, 2 Z, one series, with each
  * sample encoding `1000*channel + 100*z + 10*y + x`. It exercises the
@@ -657,6 +698,7 @@ async function main() {
 	testCziCompressedSubblocks();
 	testCziJpegLzwAndJpegXr();
 	testNd2();
+	testNd2Regions();
 	testLif();
 	testSdt();
 	testMpasNetCdf();

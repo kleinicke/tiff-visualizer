@@ -109,8 +109,6 @@ function testMessageFlowReplaysOnSameFormatTypeSwitch() {
 		/** @type {any[]} */
 		const sentMessages = [];
 		const preview = {
-			getSizeStatusBarEntry: () => ({ updateFormatInfo: () => {} }),
-			getNormalizationStatusBarEntry: () => ({ updateFormatInfo: () => {} }),
 			getManager: () => ({ appStateManager, settingsManager: { onDidChangeSettings: () => {} } }),
 			setCurrentFormat: () => {},
 			setImageDescription: () => {},
@@ -265,7 +263,7 @@ function testSwitchKeepsOutgoingFrameUntilReplacementIsReady() {
 	// (a DICOM manifest) they never came back.
 	assert.doesNotMatch(webviewSource, /const format = resolveFormat\(resourceUri, formatHint\);\s*\n\s*hideNavOverlay\(\);/,
 		'the navigation overlay must not be hidden before the incoming format is known');
-	assert.match(webviewSource, /NAVIGABLE_KINDS[\s\S]{0,200}?if \(!format \|\| !NAVIGABLE_KINDS\.includes\(format\.kind\)\) \{\s*\n\s*hideNavOverlay\(\);/,
+	assert.match(webviewSource, /NAVIGABLE_KINDS[\s\S]{0,200}?if \(!planeChange && \(!format \|\| !NAVIGABLE_KINDS\.includes\(format\.kind\)\)\) \{\s*\n\s*hideNavOverlay\(\);/,
 		'only a format that can never navigate may clear the overlay on load');
 	assert.match(webviewSource, /function switchToNewImage[\s\S]*?releaseNavOverlay\(\);/,
 		'a real switch must release overlay ownership without hiding it');
@@ -335,7 +333,7 @@ function testNetCdfControlsUseSeamlessReloads() {
 		'NetCDF must expose one control per non-spatial dimension');
 	assert.match(webviewSource, /function reloadNetCdfSelection[\s\S]*switchToNewImage\(src, resourceUri, \{ netcdfOptions:/,
 		'NetCDF selection changes must use the seamless image replacement path');
-	assert.match(webviewSource, /handleScientificArray\(netcdfProcessor, uri, gen, netcdfOptions \|\| netcdfSelection\)/,
+	assert.match(webviewSource, /handleScientificArray\(netcdfProcessor, uri, gen, \{ \.\.\.\(netcdfOptions \|\| netcdfSelection\)/,
 		'NetCDF variable/dimension options must reach its decoder');
 	console.log('✅ NetCDF variable and dimension controls use seamless decoder reloads');
 }

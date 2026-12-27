@@ -188,7 +188,7 @@ async function main() {
 		return { rust, rustData };
 	}
 
-	for (const kase of listCases().filter(c => c.format === 'fits' || c.format === 'netcdf' || c.format === 'dicom' || c.format === 'czi')) {
+	function checkCase(kase) {
 		let rust = null;
 		let rustData = null;
 		const rustError = getErrorMessage(() => {
@@ -201,8 +201,7 @@ async function main() {
 			assert.ok(expectsRejection(kase), `${kase.id}: unexpected rejection "${rustError}"`);
 			assertMatchesGolden(kase, { error: rustError });
 			console.log(`✅ ${kase.id} rejected: "${rustError}"`);
-			count++;
-			continue;
+			return;
 		}
 		assert.ok(!expectsRejection(kase), `${kase.id}: expected a rejection but decoded successfully`);
 
@@ -214,6 +213,12 @@ async function main() {
 			}
 			if (kase.expectedMeta.variable !== undefined) {
 				assert.strictEqual(rustMeta.variable, kase.expectedMeta.variable, `${kase.id}: metadata.variable`);
+			}
+			if (kase.expectedMeta.variables !== undefined) {
+				assert.deepStrictEqual(rustMeta.variables.map(v => v.name), kase.expectedMeta.variables, `${kase.id}: metadata.variables`);
+			}
+			if (kase.expectedMeta.frameRate !== undefined) {
+				assert.strictEqual(rustMeta.frameRate, kase.expectedMeta.frameRate, `${kase.id}: metadata.frameRate`);
 			}
 		}
 
@@ -255,8 +260,21 @@ async function main() {
 		}
 
 		console.log(`✅ ${kase.id} -> ${rust.width}x${rust.height} ch=${rust.channels} type=${rust.source_numeric_type}`);
-		count++;
 	}
+
+	// Every case runs before a failure ends the test: the external files exist on
+	// one computer only, so a run there has to name all of them at once.
+	const failures = [];
+	for (const kase of listCases().filter(c => c.format === 'fits' || c.format === 'netcdf' || c.format === 'dicom' || c.format === 'czi')) {
+		try {
+			checkCase(kase);
+			count++;
+		} catch (error) {
+			console.log(`❌ ${error.message}`);
+			failures.push(kase.id);
+		}
+	}
+	assert.deepStrictEqual(failures, [], 'cases that failed, each described above');
 
 	assert.deepStrictEqual([...narrowed].sort(), [16, 8], 'both unsigned types were narrowed by some case');
 

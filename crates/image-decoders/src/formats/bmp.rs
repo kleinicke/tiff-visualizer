@@ -12,6 +12,9 @@
 use super::RgbaRaster;
 use crate::DecodeError;
 
+/// The viewer matches this text: a browser would show such a file as blank.
+const NO_PIXELS: &str = "the pixel data is missing";
+
 const BI_RGB: u32 = 0;
 const BI_RLE8: u32 = 1;
 const BI_RLE4: u32 = 2;
@@ -195,26 +198,31 @@ pub(crate) fn decode(data: &[u8]) -> Result<RgbaRaster, DecodeError> {
         .ok_or_else(|| invalid("image is too large"))?;
     let run_length = matches!(header.compression, BI_RLE8 | BI_RLE4);
     let row_bytes = (width * usize::from(header.bits)).div_ceil(32) * 4;
-    // The last row may lack its padding.
-    let needed = row_bytes * (height - 1) + (width * usize::from(header.bits)).div_ceil(8);
-    if !run_length && stored.len() < needed {
-        return Err(invalid("pixel data is truncated"));
-    }
-    // A run-length stream may skip to the end, but not claim an image out of
-    // all proportion to its size.
-    if run_length && pixels / 4096 > stored.len() {
-        return Err(invalid("pixel data is truncated"));
+    // A cut file shows the rows it has, and a run-length stream may skip to the
+    // end, but neither may claim an image out of all proportion to its size.
+    if pixels / 4096 > stored.len() {
+        return Err(invalid(NO_PIXELS));
     }
     let mut rgba = vec![0u8; pixels * 4];
-    let has_alpha = if run_length {
-        decode_run_length(&header, stored, &mut rgba);
-        false
+    let (present, has_alpha) = if run_length {
+        (decode_run_length(&header, stored, &mut rgba), false)
     } else {
-        decode_rows(&header, stored, row_bytes, &mut rgba)
+        // The last row may lack its padding.
+        let padding = row_bytes - (width * usize::from(header.bits)).div_ceil(8);
+        let present = ((stored.len() + padding) / row_bytes).min(height);
+        let has_alpha = decode_rows(&header, stored, row_bytes, present, &mut rgba);
+        (present, has_alpha)
     };
+    if present == 0 {
+        return Err(invalid(NO_PIXELS));
+    }
+    let first_row = if header.top_down { 0 } else { height - present };
+    // Missing rows are empty, not black.
+    rgba[..first_row * width * 4].fill(0);
+    rgba[(first_row + present) * width * 4..].fill(0);
     Ok(RgbaRaster {
-        rows_present: height as u32,
-        first_row: 0,
+        rows_present: present as u32,
+        first_row: first_row as u32,
         width: width as u32,
         height: height as u32,
         rgba,
@@ -232,8 +240,15 @@ fn palette_colour(palette: &[[u8; 3]], index: usize) -> [u8; 4] {
     [r, g, b, 255]
 }
 
-/// Expand uncompressed rows; returns whether the image has an alpha channel.
-fn decode_rows(header: &Header, stored: &[u8], row_bytes: usize, rgba: &mut [u8]) -> bool {
+/// Expand the first `present` uncompressed rows; returns whether the image has
+/// an alpha channel.
+fn decode_rows(
+    header: &Header,
+    stored: &[u8],
+    row_bytes: usize,
+    present: usize,
+    rgba: &mut [u8],
+) -> bool {
     let (width, height) = (header.width, header.height);
     let bits = usize::from(header.bits);
     let colours: Vec<[u8; 4]> = if bits <= 8 {
@@ -248,7 +263,7 @@ fn decode_rows(header: &Header, stored: &[u8], row_bytes: usize, rgba: &mut [u8]
     let bgr = bits == 32 && header.masks[..3] == [0x00ff_0000, 0xff00, 0xff];
     let bgra = bgr && matches!(header.masks[3], 0 | 0xff00_0000);
     let mut any_alpha = false;
-    for (index, row) in stored.chunks(row_bytes).take(height).enumerate() {
+    for (index, row) in stored.chunks(row_bytes).take(present).enumerate() {
         let y = if header.top_down {
             index
         } else {
@@ -306,8 +321,8 @@ fn decode_rows(header: &Header, stored: &[u8], row_bytes: usize, rgba: &mut [u8]
 }
 
 /// Expand an RLE4 or RLE8 stream as far as it goes; pixels it leaves out are
-/// black.
-fn decode_run_length(header: &Header, stored: &[u8], rgba: &mut [u8]) {
+/// black. Returns the number of stored rows it reached the end of.
+fn decode_run_length(header: &Header, stored: &[u8], rgba: &mut [u8]) -> usize {
     let (width, height) = (header.width, header.height);
     let nibbles = header.compression == BI_RLE4;
     let (pixels, _) = rgba.as_chunks_mut::<4>();
@@ -327,7 +342,7 @@ fn decode_run_length(header: &Header, stored: &[u8], rgba: &mut [u8]) {
                 x = 0;
                 y += 1;
             }
-            (0, 1) => break,
+            (0, 1) => return height,
             (0, 2) => {
                 let (Some(dx), Some(dy)) = (codes.next(), codes.next()) else {
                     break;
@@ -370,9 +385,11 @@ fn decode_run_length(header: &Header, stored: &[u8], rgba: &mut [u8]) {
             }
         }
         if y >= height {
-            break;
+            return height;
         }
     }
+    // Cut off before its end mark.
+    y + usize::from(x >= width)
 }
 
 #[cfg(test)]
@@ -442,13 +459,31 @@ mod tests {
         assert_eq!(&image.rgba[..8], [3, 2, 1, 255, 6, 5, 4, 255]);
         assert!(!image.has_alpha);
         let image = decode(&bmp(3, 2, 8, 1, &table, &stream[..4])).unwrap();
-        assert_eq!(&image.rgba[..4], [0, 0, 0, 255]);
+        assert_eq!((image.rows_present, image.first_row), (1, 1));
+        assert_eq!(&image.rgba[..4], [0; 4]);
         assert!(!image.has_alpha);
     }
 
     #[test]
+    fn a_cut_file_keeps_its_complete_rows() {
+        // Four rows of twelve bytes, the third one cut.
+        let image = decode(&bmp(4, 4, 24, 0, &[], &[7; 30])).unwrap();
+        assert_eq!((image.rows_present, image.first_row), (2, 2));
+        assert_eq!(image.rgba[..32], [0; 32]);
+        assert_eq!(image.rgba[32..36], [7, 7, 7, 255]);
+        let image = decode(&bmp(4, -4, 24, 0, &[], &[7; 30])).unwrap();
+        assert_eq!((image.rows_present, image.first_row), (2, 0));
+        assert_eq!(image.rgba[28..36], [7, 7, 7, 255, 0, 0, 0, 0]);
+        // Two run-length rows, then nothing.
+        let palette = [[0; 4], [9, 9, 9, 0]].concat();
+        let image = decode(&bmp(4, 4, 8, 1, &palette, &[4, 1, 0, 0, 4, 1])).unwrap();
+        assert_eq!((image.rows_present, image.first_row), (2, 2));
+        assert_eq!(image.rgba[24..36], [0, 0, 0, 0, 0, 0, 0, 0, 9, 9, 9, 255]);
+    }
+
+    #[test]
     fn damaged_headers_are_errors() {
-        assert!(decode(&bmp(4, 4, 24, 0, &[], &[0; 40])).is_err());
+        assert!(decode(&bmp(4, 4, 24, 0, &[], &[0; 8])).is_err());
         assert!(decode(&bmp(i32::MAX, i32::MAX, 32, 0, &[], &[0; 40])).is_err());
         assert!(decode(&bmp(i32::MAX, i32::MAX, 8, 1, &[], &[0; 40])).is_err());
         assert!(decode(&bmp(4, i32::MIN, 8, 0, &[], &[0; 40])).is_err());

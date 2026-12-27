@@ -1336,6 +1336,35 @@ pub fn decode_png8_into(
     .map_err(js_error)
 }
 
+/// The frames of an animated PNG as whole pictures, see [`core::PngAnimation`].
+#[wasm_bindgen]
+pub struct PngFrames(core::PngAnimation);
+
+#[wasm_bindgen]
+impl PngFrames {
+    /// # Errors
+    /// Malformed PNGs and those without an animation.
+    #[wasm_bindgen(constructor)]
+    pub fn new(data: &[u8]) -> Result<Self, JsValue> {
+        core::PngAnimation::new(data).map(Self).map_err(js_error)
+    }
+
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn count(&self) -> u32 {
+        self.0.frames()
+    }
+
+    /// # Errors
+    /// An index outside the animation, and files damaged before that frame.
+    pub fn read(&mut self, index: u32) -> Result<PngResult, JsValue> {
+        self.0
+            .frame(index)
+            .map(|inner| PngResult { inner })
+            .map_err(js_error)
+    }
+}
+
 /// The JavaScript array a PNG is decoded into, and its samples per row.
 struct PngTarget<A>(std::cell::OnceCell<(A, usize)>);
 
@@ -2235,6 +2264,121 @@ pub fn heic_plan(data: &[u8]) -> Result<String, JsValue> {
     core::heic_plan(data).map_err(js_error)
 }
 
+/// Linear RGB or RGBA samples in other primaries (x and y of red, green, blue
+/// and white) as linear sRGB.
+///
+/// # Errors
+///
+/// Samples that are not RGB or RGBA, or primaries that span no colour space.
+#[wasm_bindgen]
+pub fn linear_rgb_to_srgb(
+    samples: &[f32],
+    channels: usize,
+    primaries: &[f32],
+) -> Result<Vec<f32>, JsValue> {
+    core::linear_rgb_to_srgb(samples, channels, primaries).map_err(js_error)
+}
+
+fn hdr_encoding(
+    transfer: u32,
+    primaries: &[f32],
+    bits: u32,
+    full_range: bool,
+) -> Result<core::HdrEncoding<'_>, JsValue> {
+    Ok(core::HdrEncoding {
+        transfer: core::HdrTransfer::from_cicp(transfer)
+            .ok_or_else(|| JsValue::from_str("Colour: neither PQ nor HLG"))?,
+        primaries,
+        bits,
+        full_range,
+    })
+}
+
+/// PQ (CICP transfer 16) or HLG (18) samples for the default display settings,
+/// 1 being white paper.
+///
+/// # Errors
+///
+/// Unsupported transfers, depths, channel counts or primaries.
+#[wasm_bindgen]
+pub fn hdr_to_display(
+    samples: &[u16],
+    channels: usize,
+    transfer: u32,
+    primaries: &[f32],
+    bits: u32,
+    full_range: bool,
+) -> Result<Vec<f32>, JsValue> {
+    let encoding = hdr_encoding(transfer, primaries, bits, full_range)?;
+    core::hdr_to_display(samples, channels, &encoding).map_err(js_error)
+}
+
+/// The luminance of one PQ or HLG pixel in nits.
+///
+/// # Errors
+///
+/// Unsupported transfers, depths, channel counts or primaries.
+#[wasm_bindgen]
+pub fn hdr_pixel_nits(
+    pixel: &[u16],
+    transfer: u32,
+    primaries: &[f32],
+    bits: u32,
+    full_range: bool,
+) -> Result<f32, JsValue> {
+    let encoding = hdr_encoding(transfer, primaries, bits, full_range)?;
+    core::hdr_pixel_nits(pixel, &encoding).map_err(js_error)
+}
+
+/// Rows `first..end` of a 10 or 12-bit picture given as Y'CbCr planes, as RGB
+/// of the same depth. `y` starts at row `first`, `u` and `v` at `chroma_first`.
+///
+/// # Errors
+///
+/// An unsupported matrix, or planes without the rows this needs.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)] // a WASM signature takes no struct
+#[allow(clippy::fn_params_excessive_bools)]
+pub fn yuv_rows_to_rgb16(
+    y: &[u16],
+    u: &[u16],
+    v: &[u16],
+    strides: &[u32],
+    first: usize,
+    end: usize,
+    chroma_first: usize,
+    width: u32,
+    height: u32,
+    halved_columns: bool,
+    halved_rows: bool,
+    bits: u32,
+    matrix: u16,
+    full_range: bool,
+) -> Result<Vec<u16>, JsValue> {
+    let &[y_stride, u_stride, v_stride] = strides else {
+        return Err(JsValue::from_str("YUV: three planes are needed"));
+    };
+    let plane = |samples, stride: u32, first| core::PlaneRows {
+        samples,
+        stride: stride as usize,
+        first,
+    };
+    let layout = core::YuvLayout {
+        width,
+        height,
+        halved: (halved_columns, halved_rows),
+        bits,
+        matrix,
+        full_range,
+    };
+    let planes = [
+        plane(y, y_stride, first),
+        plane(u, u_stride, chroma_first),
+        plane(v, v_stride, chroma_first),
+    ];
+    core::yuv_rows_to_rgb16(planes, first..end, &layout).map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn image_details(data: &[u8], format: &str) -> Result<String, JsValue> {
     core::image_details(data, format).map_err(js_error)
@@ -3086,6 +3230,40 @@ impl VolumeDataset {
     pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, JsValue> {
         self.inner
             .decode(options_json)
+            .map(Into::into)
+            .map_err(js_error)
+    }
+}
+
+/// A Zarr folder, whose files the page reads (`media/modules/zarr-source.ts`).
+#[cfg(feature = "heavy-codecs")]
+#[wasm_bindgen]
+pub struct ZarrDataset {
+    inner: core::ZarrDataset,
+}
+#[cfg(feature = "heavy-codecs")]
+#[wasm_bindgen]
+impl ZarrDataset {
+    /// `documents_json` maps the path of each metadata file to its text.
+    #[wasm_bindgen(constructor)]
+    pub fn new(documents_json: &str) -> Result<ZarrDataset, JsValue> {
+        let inner = core::ZarrDataset::new(documents_json).map_err(js_error)?;
+        Ok(Self { inner })
+    }
+    /// The metadata of the selected plane and the size of its resolutions.
+    pub fn describe(&self, options_json: &str) -> Result<String, JsValue> {
+        self.inner.describe(options_json).map_err(js_error)
+    }
+    /// A rectangle of the selected plane; fails with `[need-chunks]` and a
+    /// list of the parts of files to read first.
+    pub fn region(
+        &mut self,
+        options_json: &str,
+        parts_json: &str,
+        blob: &[u8],
+    ) -> Result<DecodedArray, JsValue> {
+        self.inner
+            .region(options_json, parts_json, blob)
             .map(Into::into)
             .map_err(js_error)
     }
