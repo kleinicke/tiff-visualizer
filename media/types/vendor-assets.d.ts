@@ -37,6 +37,8 @@ declare module '*/wasm/tiff-wasm.js' {
     export const decode_sdt_fast: any;
     export function heic_plan(data: Uint8Array): string;
     export const decode_dicom_fast: any;
+    export const dicom_jpeg2000_frame: any;
+    export const decode_dicom_from_parts: any;
     export const dicom_tags: any;
     export const dicom_tag_value: any;
     export const label_components_fast: any;
@@ -52,10 +54,12 @@ declare module '*/wasm/tiff-wasm.js' {
     export const compute_stability_curve_fast: any;
     export const demosaic: any;
     export const extract_exif_tags: any;
+    export const jpeg_damage_note: any;
     export const decode_exr_fast: any;
     export const decode_exr_planar_fast: any;
     export const decode_exr_channels: any;
     export const decode_fits_fast: any;
+    export const gunzip: (data: Uint8Array) => Uint8Array<ArrayBuffer>;
     export const decode_fits_plane: (data: Uint8Array, optionsJson: string) => any;
     export const decode_hdr_fast: any;
     export const decode_jpeg_fast: any;
@@ -138,6 +142,8 @@ declare module '*/wasm/jxl-wasm.js' {
     export default initJxlWasm;
     export const decode_jxl_fast: any;
     export const decode_dicom_fast: any;
+    export const dicom_jpeg2000_frame: any;
+    export const decode_dicom_from_parts: any;
     export const decode_tiff: any;
     export const decode_tiff_fast: any;
     export const decode_tiff_page: any;
@@ -167,6 +173,8 @@ declare module '*/wasm/codec-wasm.js' {
 	export const remote_tiff_ifd: any;
 	export const remote_tiff_index_values: any;
     export const decode_dicom_fast: any;
+    export const dicom_jpeg2000_frame: any;
+    export const decode_dicom_from_parts: any;
     export const decode_exr_channels: any;
     export const decode_netcdf_fast: any;
     export const decode_jpeg2000_fast: any;

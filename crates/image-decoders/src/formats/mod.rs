@@ -39,6 +39,8 @@ pub(crate) mod hdr;
 #[cfg(feature = "netcdf")]
 pub(crate) mod cf_time;
 pub(crate) mod external_codec;
+#[cfg(any(feature = "fits", feature = "npy"))]
+pub(crate) mod gzip;
 pub(crate) mod half;
 #[cfg(feature = "codec-hdf5")]
 pub(crate) mod hdf5_filters;
@@ -51,7 +53,10 @@ pub(crate) mod jpeg2000;
     any(feature = "tiff", feature = "dicom", feature = "exr")
 ))]
 pub(crate) mod jpeg2000_embedded;
-#[cfg(all(feature = "codec-jpegls", any(feature = "png", feature = "dicom")))]
+#[cfg(all(
+    feature = "codec-jpegls",
+    any(feature = "png", feature = "dicom", feature = "tiff")
+))]
 pub(crate) mod jpeg_extended;
 #[cfg(feature = "jpegxr")]
 pub(crate) mod jpegxr;
@@ -74,7 +79,7 @@ pub(crate) mod json_value;
 pub(crate) mod jxl;
 #[cfg(feature = "lif")]
 pub(crate) mod lif;
-#[cfg(any(feature = "png", feature = "dicom"))]
+#[cfg(any(feature = "png", feature = "dicom", feature = "tiff"))]
 pub(crate) mod ljpeg;
 #[cfg(feature = "codec-jpegls")]
 pub(crate) mod ljpeg_fast;

@@ -1,6 +1,7 @@
 "use strict";
 
-import { composite, compositeRegion, evaluateCurvePoints, type AdjustmentChannel, type CompositeResult, type Layer, type LayerAdjustment } from './modules/layer-compositor.js';
+import { composite, compositeRegion, type CompositeResult, type Layer, type LayerAdjustment } from './modules/layer-compositor.js';
+import { adjustmentTables, adjustmentTableSize, directAdjustment, packHueAdjustment, prepareHueAdjustment } from './modules/layer-adjustment-math.js';
 import initTiffWasm, { RgbaLayerCompositor } from './wasm/tiff-wasm.js';
 
 declare const self: any;
@@ -35,132 +36,6 @@ function rustOutputChannels(layers: Layer[]): 1 | 3 | 4 {
 	}
 	if (visible.some(layer => layer.channels === 2 || layer.channels === 4)) { return 4; }
 	return visible.some(layer => layer.channels >= 3) ? 3 : 1;
-}
-
-function adjustmentCurve(value: number, channel: AdjustmentChannel | undefined, typeMax: number): number {
-	if (!channel) { return value; }
-	if (Array.isArray(channel)) {
-		return evaluateCurvePoints(channel, value * 255 / typeMax) * typeMax / 255;
-	}
-	const input = value * 255 / typeMax;
-	const low = channel.shadowInput ?? 0, high = channel.highlightInput ?? 255;
-	const gamma = Math.max(0.01, channel.midtoneInput ?? 1);
-	const normalized = Math.max(0, Math.min(1, (input - low) / Math.max(1e-6, high - low)));
-	const outputLow = channel.shadowOutput ?? 0, outputHigh = channel.highlightOutput ?? 255;
-	return (outputLow + Math.pow(normalized, 1 / gamma) * (outputHigh - outputLow)) * typeMax / 255;
-}
-
-function rustAdjustmentLut(adjustment: Extract<LayerAdjustment, { type: 'levels' | 'curves' }>, typeMax: number): Float32Array {
-	const tables = new Float32Array(256 * 3);
-	for (let channel = 0; channel < 3; channel++) {
-		const name = ['red', 'green', 'blue'][channel] as 'red' | 'green' | 'blue';
-		for (let input = 0; input < 256; input++) {
-			const value = input * typeMax / 255;
-			tables[channel * 256 + input] = adjustmentCurve(
-				adjustmentCurve(value, adjustment.rgb, typeMax),
-				adjustment[name],
-				typeMax,
-			);
-		}
-	}
-	return tables;
-}
-
-function rustGradientLut(adjustment: Extract<LayerAdjustment, { type: 'gradient map' }>): Float32Array {
-	const defaults = [{ position: 0, color: { r: 0, g: 0, b: 0 } }, { position: 1, color: { r: 255, g: 255, b: 255 } }];
-	const stops = (adjustment.stops?.length ? adjustment.stops : defaults)
-		.map(stop => ({ ...stop, position: Math.max(0, Math.min(1, stop.position)) }))
-		.sort((a, b) => a.position - b.position);
-	const output = new Float32Array(256 * 3);
-	for (let input = 0; input < 256; input++) {
-		const position = adjustment.reverse ? 1 - input / 255 : input / 255;
-		let low = stops[0], high = stops[0], amount = 0;
-		if (position >= stops[stops.length - 1].position) {
-			low = high = stops[stops.length - 1];
-		} else if (position > stops[0].position) {
-			for (let index = 1; index < stops.length; index++) {
-				if (position <= stops[index].position) {
-					low = stops[index - 1];
-					high = stops[index];
-					amount = (position - low.position) / Math.max(1e-6, high.position - low.position);
-					break;
-				}
-			}
-		}
-		for (let channel = 0; channel < 3; channel++) {
-			const name = ['r', 'g', 'b'][channel] as 'r' | 'g' | 'b';
-			output[channel * 256 + input] = (low.color[name] + (high.color[name] - low.color[name]) * amount) / 255;
-		}
-	}
-	return output;
-}
-
-function rustDirectAdjustment(adjustment: Exclude<LayerAdjustment, { type: 'levels' | 'curves' | 'hue/saturation' }>): { operation: number; parameters: Float32Array } {
-	const mixer = (channel: any, fallback: Record<string, number>) => {
-		const value = channel || fallback;
-		return [value.red ?? 0, value.green ?? 0, value.blue ?? 0, value.constant ?? 0];
-	};
-	const balance = (value: any) => [value?.cyanRed || 0, value?.magentaGreen || 0, value?.yellowBlue || 0];
-	switch (adjustment.type) {
-		case 'brightness/contrast':
-			return { operation: 2, parameters: new Float32Array([adjustment.brightness || 0, adjustment.contrast || 0]) };
-		case 'exposure':
-			return { operation: 3, parameters: new Float32Array([adjustment.exposure || 0, adjustment.offset || 0, adjustment.gamma ?? 1]) };
-		case 'invert':
-			return { operation: 4, parameters: new Float32Array() };
-		case 'channel mixer':
-			return {
-				operation: 5,
-				parameters: new Float32Array([
-					adjustment.monochrome ? 1 : 0,
-					...mixer(adjustment.red, { red: 100 }),
-					...mixer(adjustment.green, { green: 100 }),
-					...mixer(adjustment.blue, { blue: 100 }),
-					...mixer(adjustment.gray, { red: 40, green: 40, blue: 20 }),
-				]),
-			};
-		case 'color balance':
-			return {
-				operation: 6,
-				parameters: new Float32Array([
-					...balance(adjustment.shadows), ...balance(adjustment.midtones), ...balance(adjustment.highlights),
-					adjustment.preserveLuminosity ? 1 : 0,
-				]),
-			};
-		case 'black & white':
-			return { operation: 7, parameters: new Float32Array([
-				adjustment.reds ?? 40, adjustment.yellows ?? 60, adjustment.greens ?? 40,
-				adjustment.cyans ?? 60, adjustment.blues ?? 20, adjustment.magentas ?? 80,
-			]) };
-		case 'threshold':
-			return { operation: 8, parameters: new Float32Array([adjustment.level ?? 128]) };
-		case 'posterize':
-			return { operation: 9, parameters: new Float32Array([adjustment.levels ?? 4]) };
-		case 'gradient map':
-			return { operation: 10, parameters: rustGradientLut(adjustment) };
-	}
-}
-
-function rustSelectiveHue(adjustment: Extract<LayerAdjustment, { type: 'hue/saturation' }>): Float32Array {
-	const values: number[] = [];
-	const appendSettings = (settings: Record<string, number> | undefined) => {
-		values.push(settings?.hue || 0, settings?.saturation || 0, settings?.lightness || 0);
-	};
-	appendSettings(adjustment.master);
-	for (const name of ['reds', 'yellows', 'greens', 'cyans', 'blues', 'magentas'] as const) {
-		const settings = adjustment[name];
-		const hasBoundaries = !!settings && ['a', 'b', 'c', 'd'].every(key => Number.isFinite(settings[key]));
-		values.push(
-			hasBoundaries ? settings!.a : Number.NaN,
-			hasBoundaries ? settings!.b : Number.NaN,
-			hasBoundaries ? settings!.c : Number.NaN,
-			hasBoundaries ? settings!.d : Number.NaN,
-			settings?.hue || 0,
-			settings?.saturation || 0,
-			settings?.lightness || 0,
-		);
-	}
-	return new Float32Array(values);
 }
 
 function rustSupportsAdjustment(adjustment: LayerAdjustment | undefined): boolean {
@@ -230,25 +105,17 @@ function rustBeginIsolated(compositor: any, layer: Layer, width: number, height:
 }
 
 function rustApplyAdjustment(compositor: any, adjustment: LayerAdjustment, amount: number, typeMax: number): void {
-	if (adjustment.type === 'levels' || adjustment.type === 'curves') {
-		compositor.isolated_apply_lut(rustAdjustmentLut(adjustment, typeMax), amount);
-	} else if (adjustment.type === 'hue/saturation') {
-		const colorize = !!adjustment.colorize && adjustment.colorizeEnabled !== false;
-		if (colorize) {
-			const settings = adjustment.colorize!;
-			compositor.isolated_apply_hue(
-				settings.hue || 0,
-				(settings.saturation || 0) / 100,
-				(settings.lightness || 0) / 100,
-				true,
-				amount,
-			);
-		} else {
-			compositor.isolated_apply_selective_hue(rustSelectiveHue(adjustment), amount);
+	switch (adjustment.type) {
+		case 'hue/saturation':
+			compositor.isolated_apply_hue(packHueAdjustment(prepareHueAdjustment(adjustment)), amount);
+			return;
+		case 'levels': case 'curves': case 'brightness/contrast': case 'exposure': case 'invert':
+			compositor.isolated_apply_lut(adjustmentTables(adjustment, adjustmentTableSize(typeMax), typeMax), amount);
+			return;
+		default: {
+			const direct = directAdjustment(adjustment, typeMax);
+			compositor.isolated_apply_direct(direct.operation, direct.parameters, amount);
 		}
-	} else {
-		const direct = rustDirectAdjustment(adjustment);
-		compositor.isolated_apply_direct(direct.operation, direct.parameters, amount);
 	}
 }
 

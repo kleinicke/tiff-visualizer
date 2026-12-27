@@ -134,7 +134,7 @@ async function main() {
 	// A TIFF strip must be coded in the shape and type the TIFF declares.
 	const tiff = (...options) => wasm.decode_tiff_fast(tiffAround(...options));
 	assert.deepEqual(Array.from(tiff(whole, 64, 48, 8, 3, 1).take_data_as_u8()), Array.from(full.data));
-	assert.throws(() => tiff(whole, 48, 64, 8, 3, 1), /JPEG XR block is 64x48/);
+	assert.throws(() => tiff(whole, 48, 64, 8, 3, 1), /JPEG XR data holds 64x48/);
 	assert.throws(() => tiff(read('jpegxr/rgbx64-half.jxr'), W, H, 16, 3, 1), /FloatingPoint/);
 
 	console.log(`JPEG XR: ${FILES.length} pixel layouts exact, ${partial} cut files keep their rows, mismatched files refused`);

@@ -89,6 +89,7 @@ const DECODERS = {
   czi: (w, d) => free(w.decode_czi_fast(d, "{}")),
   nd2: (w, d) => free(w.decode_nd2_fast(d, "{}")),
   lif: (w, d) => free(w.decode_lif_fast(d, "{}")),
+  lof: (w, d) => free(w.decode_lif_fast(d, "{}")),
   sdt: (w, d) => free(w.decode_sdt_fast(d, "{}")),
   jxr: (w, d) => free(w.decode_jpegxr_fast(d)),
 };
@@ -122,6 +123,7 @@ const FIXTURES = [
   "scientific/synthetic-czi-zstd0.czi",
   "scientific/synthetic-stack.nd2",
   "scientific/synthetic-stack.lif",
+  "scientific/synthetic-object.lof",
   "scientific/synthetic-flim.sdt",
   // JPEG XR lives in the heavy-codec module. A corrupt coefficient run once
   // indexed past a table in the vendored decoder and trapped it.

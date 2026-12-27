@@ -101,8 +101,6 @@ use formats::tiff::decode_tiff_impl;
 #[cfg(any(feature = "jpeg", feature = "tiff"))]
 use std::io::Cursor;
 use std::mem;
-#[cfg(feature = "tiff")]
-use tiff::decoder::Decoder;
 
 /// Result type for TIFF decoding operations
 pub struct TiffResult {
@@ -848,26 +846,6 @@ fn integer_samples_round(bytes: &[u8], signed: bool, carrier: &[f32]) -> bool {
         })
 }
 
-/// The little-endian bytes of `samples` when float32 rounds at least one of
-/// them (NaN aside), as `exact_if_rounded` decides; otherwise nothing.
-#[cfg(feature = "tiff")]
-#[allow(clippy::float_cmp)] // whether the f32 value is exactly the stored one
-pub(crate) fn f64_bytes_if_rounded(samples: &[f64], carrier: &[f32]) -> Vec<u8> {
-    let rounded = samples.len() == carrier.len()
-        && samples
-            .iter()
-            .zip(carrier)
-            .any(|(&e, &c)| !(e.is_nan() && c.is_nan()) && f64::from(c) != e);
-    if !rounded {
-        return Vec::new();
-    }
-    let mut bytes = Vec::with_capacity(samples.len() * 8);
-    for value in samples {
-        bytes.extend_from_slice(&value.to_le_bytes());
-    }
-    bytes
-}
-
 /// Small, format-neutral result used when a container (currently DICOM)
 /// supplies an individual JPEG codestream to the shared Rust decoder.
 pub struct JpegResult {
@@ -875,6 +853,8 @@ pub struct JpegResult {
     height: u32,
     channels: u32,
     data_u8: Vec<u8>,
+    /// Rows at the bottom that a stream cut short does not hold.
+    missing_rows: u32,
 }
 
 impl JpegResult {
@@ -985,14 +965,21 @@ fn decode_jpeg_impl(
 ) -> Result<JpegResult, DecodeError> {
     use zune_jpeg::JpegDecoder;
 
-    let mut decoder = match colorspace {
-        Some(colorspace) => JpegDecoder::new_with_options(
-            Cursor::new(data),
-            zune_jpeg::zune_core::options::DecoderOptions::default()
-                .jpeg_set_out_colorspace(colorspace),
-        ),
-        None => JpegDecoder::new(Cursor::new(data)),
-    };
+    let mut options = zune_jpeg::zune_core::options::DecoderOptions::default();
+    if let Some(colorspace) = colorspace {
+        options = options.jpeg_set_out_colorspace(colorspace);
+    }
+    // Any side the format can state, such as a line scan of 20,000 columns,
+    // while the pixel count stays within the decoder's own limit.
+    let pixels = options.max_width() * options.max_height();
+    if let Some((width, height)) = jpeg_frame_size(data) {
+        if width * height <= pixels {
+            options = options
+                .set_max_width(options.max_width().max(width))
+                .set_max_height(options.max_height().max(height));
+        }
+    }
+    let mut decoder = JpegDecoder::new_with_options(Cursor::new(data), options);
     let pixels = match decoder.decode() {
         Ok(pixels) => pixels,
         // libjpeg ignores an Adobe APP14 too short to hold its transform
@@ -1018,7 +1005,72 @@ fn decode_jpeg_impl(
         height: info.height as u32,
         channels,
         data_u8: pixels,
+        missing_rows: missing_jpeg_rows(data, options, info.height as u32),
     })
+}
+
+/// What to tell the user about a JPEG whose data ends early; empty for a
+/// complete one, which costs only a look for its end marker. A progressive
+/// file cut short lacks detail, not rows, and is not recognised.
+#[cfg(feature = "jpeg")]
+pub fn jpeg_damage_note(data: &[u8]) -> String {
+    let Some((_, height)) = jpeg_frame_size(data) else {
+        return String::new();
+    };
+    let options = zune_jpeg::zune_core::options::DecoderOptions::default();
+    match missing_jpeg_rows(data, options, height as u32) {
+        0 => String::new(),
+        missing => formats::ljpeg::cut_short(missing, height as u32),
+    }
+}
+
+/// Width and height the frame header states.
+#[cfg(feature = "jpeg")]
+fn jpeg_frame_size(data: &[u8]) -> Option<(usize, usize)> {
+    let (_, body) = formats::ljpeg::segments(data).find(|(marker, _)| {
+        matches!(marker, 0xc0..=0xcf) && !matches!(marker, 0xc4 | 0xc8 | 0xcc)
+    })?;
+    let side = |at: usize| {
+        Some(usize::from(u16::from_be_bytes([
+            *body.get(at)?,
+            *body.get(at + 1)?,
+        ])))
+    };
+    Some((side(3)?, side(1)?))
+}
+
+/// How many rows at the bottom of a sequential JPEG are filler because the
+/// data ends early. The decoder fills them in silence, so a stream without its
+/// end marker is decoded once more, strictly, which stops at the gap.
+#[cfg(feature = "jpeg")]
+fn missing_jpeg_rows(
+    data: &[u8],
+    options: zune_jpeg::zune_core::options::DecoderOptions,
+    height: u32,
+) -> u32 {
+    let scan = formats::ljpeg::segments(data)
+        .find(|(marker, _)| *marker == 0xda)
+        .map(|(_, body)| body.as_ptr() as usize - data.as_ptr() as usize);
+    let Some(scan) = scan else { return 0 };
+    if data[scan..]
+        .windows(2)
+        .rev()
+        .any(|pair| pair == [0xff, 0xd9])
+    {
+        return 0;
+    }
+    let closed = [data, &[0xff, 0xd9]].concat();
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(
+        Cursor::new(&closed),
+        options.set_strict_mode(true),
+    );
+    match decoder.decode() {
+        Err(zune_jpeg::errors::DecodeErrors::ExhaustedData) => {
+            height.saturating_sub(decoder.decoded_scanlines().unwrap_or(0) as u32)
+        }
+        // Whole, or refused for another reason than a gap.
+        _ => 0,
+    }
 }
 
 impl HdrResult {
@@ -1480,49 +1532,14 @@ pub fn decode_tiff(data: &[u8]) -> Result<TiffResult, DecodeError> {
     decode_tiff_impl(data, true, 0)
 }
 
-/// Bytes safe to hand to `Decoder::new`, with a CFA photometric neutralized.
-///
-/// The `tiff` crate rejects PhotometricInterpretation 32803 when it opens a
-/// file, so *every* entry point that constructs a `Decoder` has to go through
-/// this or CFA/Bayer files fail before any pixels are touched. Borrows the
-/// input unchanged when there is no CFA tag, so the common path copies nothing.
-#[cfg(feature = "tiff")]
-pub fn cfa_safe_bytes(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    if let Some(patched) = demosaic::neutralize_cfa_photometric(data) {
-        return std::borrow::Cow::Owned(patched);
-    }
-    // SGI Log photometrics (32844 CIE Log2(L), 32845 CIE Log2(Luv)) are refused
-    // by the tiff crate in `Decoder::new` just as CFA is. Page counting does not
-    // care what the photometric means, only how many IFDs there are, so
-    // neutralize it here too — otherwise enumerating pages fails for a file
-    // whose pixels decode perfectly well.
-    #[cfg(feature = "tiff")]
-    {
-        let photometric = formats::tiff::raw_tag_u32(data, 0, 262).unwrap_or(1);
-        if matches!(photometric, 32844 | 32845) {
-            let mut patched = data.to_vec();
-            if formats::tiff::patch_photometric_to_grayscale(&mut patched, 0) {
-                return std::borrow::Cow::Owned(patched);
-            }
-        }
-    }
-    std::borrow::Cow::Borrowed(data)
-}
-
 /// Return the number of top-level image file directories (pages) in a TIFF.
+///
+/// # Errors
+///
+/// Not a TIFF, or a header that is cut short.
 #[cfg(feature = "tiff")]
 pub fn tiff_page_count(data: &[u8]) -> Result<u32, DecodeError> {
-    let bytes = cfa_safe_bytes(data);
-    let mut decoder = Decoder::new(Cursor::new(bytes.as_ref()))
-        .map_err(|e| DecodeError::new(format!("Failed to create decoder: {}", e)))?;
-    let mut count = 1u32;
-    while decoder.more_images() {
-        decoder
-            .next_image()
-            .map_err(|e| DecodeError::new(format!("Failed to enumerate TIFF pages: {}", e)))?;
-        count = count.saturating_add(1);
-    }
-    Ok(count)
+    Ok(formats::tiff::directory::TiffFile::open(data)?.page_count())
 }
 
 /// Classify every image in a TIFF's main IFD chain: which are pages of their
@@ -2449,6 +2466,16 @@ pub fn decode_fits_plane_fast(
     Ok(formats::fits::decode_fits_with(data, options_json)?.into())
 }
 
+/// The file inside a gzip stream of one or more members, up to 1 GiB.
+///
+/// # Errors
+///
+/// When the stream is damaged or cut short, or holds more than the limit.
+#[cfg(feature = "fits")]
+pub fn gunzip(data: &[u8]) -> Result<Vec<u8>, DecodeError> {
+    formats::gzip::gunzip(data)
+}
+
 /// `decode_fits_plane_fast` on a partially read file; see `decode_nd2_ranged`.
 #[cfg(feature = "fits")]
 pub fn decode_fits_ranged(
@@ -2642,11 +2669,16 @@ pub fn dicom_tag_value(data: &[u8], index: usize) -> String {
 
 #[cfg(feature = "dicom")]
 pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, DecodeError> {
+    Ok(dicom_array(decode_dicom_impl(data, frame_index)?))
+}
+
+#[cfg(feature = "dicom")]
+fn dicom_array(decoded: formats::dicom::DicomImage) -> DecodedArray {
     let formats::dicom::DicomImage {
         image,
         padding,
         labels,
-    } = decode_dicom_impl(data, frame_index)?;
+    } = decoded;
     let mut decoded = DecodedArray::from(image);
     if let Some((low, high)) = padding {
         decoded.leave_out_of_range(low, high);
@@ -2654,7 +2686,48 @@ pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, 
     if !labels.is_empty() {
         decoded.data_exact = labels;
     }
-    Ok(decoded)
+    decoded
+}
+
+#[cfg(feature = "dicom")]
+pub use formats::dicom::DicomJpeg2000Frame;
+
+/// The codestream of a DICOM frame worth decoding in several workers: JPEG
+/// 2000 of at least `min_bytes`. The workers each take a share of it with
+/// [`jpeg2000_code_block_part`] and [`decode_dicom_from_parts`] finishes.
+///
+/// # Errors
+///
+/// As [`decode_dicom_fast`] for a file whose header or frame cannot be read.
+#[cfg(feature = "dicom")]
+pub fn dicom_jpeg2000_frame(
+    data: &[u8],
+    frame_index: u32,
+    min_bytes: usize,
+) -> Result<Option<DicomJpeg2000Frame>, DecodeError> {
+    formats::dicom::dicom_jpeg2000_frame_impl(data, frame_index, min_bytes)
+}
+
+/// Finish a [`DicomJpeg2000Frame`] from every worker's share, concatenated in
+/// `part` order; the result equals [`decode_dicom_fast`]'s.
+///
+/// # Errors
+///
+/// As [`decode_dicom_fast`], and when the shares do not fit the codestream.
+#[cfg(feature = "dicom")]
+pub fn decode_dicom_from_parts(
+    header: &[u8],
+    codestream: &[u8],
+    frame_index: u32,
+    coefficients: Vec<f32>,
+    part_lengths: &[usize],
+) -> Result<DecodedArray, DecodeError> {
+    let shares = formats::dicom::Jpeg2000Shares {
+        codestream,
+        coefficients,
+        part_lengths,
+    };
+    formats::dicom::decode_dicom_with(header, frame_index, Some(shares)).map(dicom_array)
 }
 
 /// Decode a Zeiss CZI plane. `options_json` is the JSON-serialized
@@ -3265,6 +3338,9 @@ fn inner_plan(plan: &TiffFloatStripPlan) -> formats::tiff::strips::FloatStripPla
         offsets: Vec::new(),
         counts: Vec::new(),
         jpeg_tables: plan.jpeg_tables.clone(),
+        // Such pages have no parallel plan.
+        reverse_bits: false,
+        fax: None,
     }
 }
 
@@ -3696,5 +3772,32 @@ mod narrow_tests {
         let mut array = decoded("uint16", 65535.0, vec![7.0; 9]);
         array.data_exact = vec![7.0; 9];
         assert!(!array.narrow_integers());
+    }
+}
+
+#[cfg(all(test, feature = "jpeg"))]
+mod jpeg_tests {
+    /// The rows a cut stream still holds equal the whole picture's, and the
+    /// filler below them is counted.
+    #[test]
+    fn a_cut_baseline_jpeg_counts_its_missing_rows() {
+        let data = include_bytes!("../../../test-samples/jpegfamily/baseline-420.jpg");
+        let whole = super::decode_jpeg_with_channels(data, 3).unwrap();
+        assert_eq!(whole.missing_rows, 0);
+        let row = whole.width as usize * 3;
+        for percent in [25, 50, 95] {
+            let cut = super::decode_jpeg_with_channels(&data[..data.len() * percent / 100], 3);
+            let cut = cut.unwrap();
+            let rows = (cut.height - cut.missing_rows) as usize;
+            assert!(cut.missing_rows > 0 && rows > 0, "{percent}: {rows}");
+            assert_eq!(cut.data_u8[..rows * row], whole.data_u8[..rows * row]);
+        }
+        assert!(super::jpeg_damage_note(data).is_empty());
+        assert!(super::jpeg_damage_note(&data[..data.len() / 2]).contains(" of 200 rows"));
+        // Only the end marker is missing, or a DICOM padding byte follows it.
+        let open = &data[..data.len() - 2];
+        assert_eq!(super::decode_jpeg_fast(open).unwrap().missing_rows, 0);
+        let padded = [data.as_slice(), &[0]].concat();
+        assert_eq!(super::decode_jpeg_fast(&padded).unwrap().missing_rows, 0);
     }
 }

@@ -2,9 +2,10 @@
 
 import type { ImageSettings } from './settings-manager.js';
 import {
-	compositeRegion, evaluateCurvePoints, resolvePassThroughGroups,
-	type AdjustmentChannel, type Layer, type LayerAdjustment,
+	compositeRegion, resolvePassThroughGroups,
+	type Layer, type LayerAdjustment,
 } from './layer-compositor.js';
+import { adjustmentTables, adjustmentTableSize, directAdjustment, gradientTables } from './layer-adjustment-math.js';
 import { getColormapLut } from './colormaps.js';
 
 /** The first `length` bytes of a Uint8ClampedArray as a Uint8Array, without copying. */
@@ -738,7 +739,7 @@ export class WebGPULayerCompositor {
 			if (base.visible === false || (base.opacity ?? 1) <= 0) { index = end; continue; }
 			if (base.kind === 'adjustment' && base.adjustment) {
 				const destination = previous === first ? second : first;
-				this.drawAdjustment(encoder, buffers, base, previous, destination, width, height, scale);
+				this.drawAdjustment(encoder, buffers, base, previous, destination, width, height, scale, typeMax);
 				previous = destination; index = end; continue;
 			}
 			if (base.kind === 'group') {
@@ -771,7 +772,7 @@ export class WebGPULayerCompositor {
 					if (effect.visible === false || (effect.opacity ?? 1) <= 0) { continue; }
 					const destination = isolated === scratchFirst ? scratchSecond : scratchFirst;
 					if (effect.kind === 'adjustment' && effect.adjustment) {
-						this.drawAdjustment(encoder, buffers, effect, isolated, destination, width, height, scale);
+						this.drawAdjustment(encoder, buffers, effect, isolated, destination, width, height, scale, typeMax);
 					} else if (effect.data) {
 						this.drawLayer(encoder, buffers, effect, isolated, destination, width, height, scale, typeMax, {
 							clipTexture: this.surfaces[scratchBase],
@@ -812,7 +813,7 @@ export class WebGPULayerCompositor {
 			if (effect.visible === false || (effect.opacity ?? 1) <= 0) { continue; }
 			const destination = isolated === scratchFirst ? scratchSecond : scratchFirst;
 			if (effect.kind === 'adjustment' && effect.adjustment) {
-				this.drawAdjustment(encoder, buffers, effect, isolated, destination, width, height, scale);
+				this.drawAdjustment(encoder, buffers, effect, isolated, destination, width, height, scale, typeMax);
 			} else if (effect.data) {
 				this.drawLayer(encoder, buffers, effect, isolated, destination, width, height, scale, typeMax, {
 					clipTexture: this.surfaces[scratchBase],
@@ -952,7 +953,7 @@ export class WebGPULayerCompositor {
 
 	private drawAdjustment(
 		encoder: any, buffers: any[], layer: Layer, source: number, destination: number,
-		width: number, height: number, scale: number,
+		width: number, height: number, scale: number, typeMax: number,
 	): void {
 		const adjustment = layer.adjustment as LayerAdjustment;
 		const mask = layer.rasterMask
@@ -960,7 +961,7 @@ export class WebGPULayerCompositor {
 				layer.rasterMask.data as Pixels, layer.rasterMask.width, layer.rasterMask.height,
 				Math.max(1, layer.rasterMask.channels || 1), layer.rasterMask.typeMax || 1,
 			) : null;
-		const params = this.adjustmentParameters(adjustment);
+		const params = this.adjustmentParameters(adjustment, typeMax);
 		params[1] = Math.max(0, Math.min(1, layer.opacity ?? 1));
 		params.set([
 			mask ? 1 : 0,
@@ -983,18 +984,23 @@ export class WebGPULayerCompositor {
 		this.renderPass(encoder, this.adjustmentPipeline, bindGroup, this.surfaces[destination]);
 	}
 
-	private adjustmentParameters(adjustment: LayerAdjustment): Float32Array {
-		const output = new Float32Array(896);
-		const type = ['levels', 'curves'].includes(adjustment.type) ? 0
-			: adjustment.type === 'hue/saturation' ? 1
-				: ['brightness/contrast', 'exposure', 'invert', 'channel mixer', 'color balance',
-					'black & white', 'threshold', 'posterize', 'gradient map'].indexOf(adjustment.type) + 2;
-		output[0] = type;
+	/**
+	 * Layout: [0] operation, [1..11] amount and mask, [32..76] numbers,
+	 * [80..86] hue flags, [88] entries per table, [96..] red, green and blue tables.
+	 */
+	private adjustmentParameters(adjustment: LayerAdjustment, typeMax: number): Float32Array {
+		const size = adjustmentTableSize(typeMax);
+		const tables = adjustmentTables(adjustment, size);
+		const output = new Float32Array(tables ? 96 + size * 3 : 896);
+		if (tables) {
+			output[88] = size;
+			output.set(tables, 96);
+			return output;
+		}
 		const values = output.subarray(32, 77);
 		const flags = output.subarray(80, 88);
-		if (adjustment.type === 'levels' || adjustment.type === 'curves') {
-			this.fillAdjustmentLut(output.subarray(96, 864), adjustment);
-		} else if (adjustment.type === 'hue/saturation') {
+		if (adjustment.type === 'hue/saturation') {
+			output[0] = 1;
 			const colorize = !!adjustment.colorize && adjustment.colorizeEnabled !== false;
 			flags[0] = colorize ? 1 : 0;
 			if (colorize) {
@@ -1016,73 +1022,17 @@ export class WebGPULayerCompositor {
 					], base);
 				}
 			}
-		} else { this.fillDirectParameters(output, adjustment, flags); }
+		} else if (adjustment.type === 'gradient map') {
+			output[0] = 10;
+			output[88] = 256;
+			output.set(gradientTables(adjustment.stops, adjustment.reverse), 96);
+		} else if (adjustment.type === 'channel mixer' || adjustment.type === 'color balance' || adjustment.type === 'black & white'
+			|| adjustment.type === 'threshold' || adjustment.type === 'posterize') {
+			const direct = directAdjustment(adjustment, typeMax);
+			output[0] = direct.operation;
+			values.set(direct.parameters);
+		}
 		return output;
-	}
-
-	private fillDirectParameters(output: Float32Array, adjustment: LayerAdjustment, flags: Float32Array): void {
-		const values = output.subarray(32, 77);
-		const mixer = (channel: any, fallback: Record<string, number>) => {
-			const value = channel || fallback;
-			return [value.red ?? 0, value.green ?? 0, value.blue ?? 0, value.constant ?? 0];
-		};
-		if (adjustment.type === 'brightness/contrast') { values.set([adjustment.brightness || 0, adjustment.contrast || 0]); }
-		else if (adjustment.type === 'exposure') { values.set([adjustment.exposure || 0, adjustment.offset || 0, adjustment.gamma ?? 1]); }
-		else if (adjustment.type === 'channel mixer') {
-			flags[0] = adjustment.monochrome ? 1 : 0;
-			values.set([
-				...mixer(adjustment.red, { red: 100 }), ...mixer(adjustment.green, { green: 100 }),
-				...mixer(adjustment.blue, { blue: 100 }), ...mixer(adjustment.gray, { red: 40, green: 40, blue: 20 }),
-			]);
-		} else if (adjustment.type === 'color balance') {
-			flags[0] = adjustment.preserveLuminosity ? 1 : 0;
-			const balance = (range: any) => [range?.cyanRed || 0, range?.magentaGreen || 0, range?.yellowBlue || 0];
-			values.set([...balance(adjustment.shadows), ...balance(adjustment.midtones), ...balance(adjustment.highlights)]);
-		} else if (adjustment.type === 'black & white') {
-			values.set([adjustment.reds ?? 40, adjustment.yellows ?? 60, adjustment.greens ?? 40,
-				adjustment.cyans ?? 60, adjustment.blues ?? 20, adjustment.magentas ?? 80]);
-		} else if (adjustment.type === 'threshold') { values[0] = adjustment.level ?? 128; }
-		else if (adjustment.type === 'posterize') { values[0] = adjustment.levels ?? 4; }
-		else if (adjustment.type === 'gradient map') { this.fillGradientLut(output.subarray(96, 864), adjustment); }
-	}
-
-	private fillAdjustmentLut(target: Float32Array, adjustment: Extract<LayerAdjustment, { type: 'levels' | 'curves' }>): void {
-		for (let channel = 0; channel < 3; channel++) {
-			const name = ['red', 'green', 'blue'][channel] as 'red' | 'green' | 'blue';
-			for (let input = 0; input < 256; input++) {
-				target[channel * 256 + input] = this.adjustmentCurve(
-					this.adjustmentCurve(input, adjustment.rgb), adjustment[name],
-				) / 255;
-			}
-		}
-	}
-
-	private adjustmentCurve(value: number, channel: AdjustmentChannel | undefined): number {
-		if (!channel) { return value; }
-		if (Array.isArray(channel)) { return evaluateCurvePoints(channel, value); }
-		const low = channel.shadowInput ?? 0, high = channel.highlightInput ?? 255;
-		const normalized = Math.max(0, Math.min(1, (value - low) / Math.max(1e-6, high - low)));
-		return (channel.shadowOutput ?? 0) + Math.pow(normalized, 1 / Math.max(0.01, channel.midtoneInput ?? 1))
-			* ((channel.highlightOutput ?? 255) - (channel.shadowOutput ?? 0));
-	}
-
-	private fillGradientLut(target: Float32Array, adjustment: Extract<LayerAdjustment, { type: 'gradient map' }>): void {
-		const defaults = [{ position: 0, color: { r: 0, g: 0, b: 0 } }, { position: 1, color: { r: 255, g: 255, b: 255 } }];
-		const stops = (adjustment.stops?.length ? adjustment.stops : defaults)
-			.map(stop => ({ ...stop, position: Math.max(0, Math.min(1, stop.position)) })).sort((a, b) => a.position - b.position);
-		for (let input = 0; input < 256; input++) {
-			const position = adjustment.reverse ? 1 - input / 255 : input / 255;
-			let low = stops[0], high = stops[0], amount = 0;
-			if (position >= stops.at(-1)!.position) { low = high = stops.at(-1)!; }
-			else for (let index = 1; index < stops.length; index++) if (position <= stops[index].position) {
-				low = stops[index - 1]; high = stops[index];
-				amount = (position - low.position) / Math.max(1e-6, high.position - low.position); break;
-			}
-			for (let channel = 0; channel < 3; channel++) {
-				const name = ['r', 'g', 'b'][channel] as 'r' | 'g' | 'b';
-				target[channel * 256 + input] = (low.color[name] + (high.color[name] - low.color[name]) * amount) / 255;
-			}
-		}
 	}
 
 	private renderPass(
@@ -1749,6 +1699,35 @@ fn hslToRgb(hsl: vec3f) -> vec3f {
 	return rgb + vec3f(hsl.z - c * 0.5);
 }
 fn luminance(color: vec3f) -> f32 { return dot(color, vec3f(0.2126, 0.7152, 0.0722)); }
+// The luminosity of Photoshop and of the PDF blend modes, on encoded values.
+fn documentLuminosity(color: vec3f) -> f32 { return dot(color, vec3f(0.3, 0.59, 0.11)); }
+// A color moved to a luminosity, desaturated as far as it leaves the range.
+fn withLuminosity(color: vec3f, luminosity: f32) -> vec3f {
+	let shifted = color + vec3f(luminosity - documentLuminosity(color)); var scale = 1.0;
+	let low = min(shifted.r, min(shifted.g, shifted.b)); let high = max(shifted.r, max(shifted.g, shifted.b));
+	if (low < 0.0) { scale = min(scale, luminosity / (luminosity - low)); }
+	if (high > 1.0) { scale = min(scale, (1.0 - luminosity) / (high - luminosity)); }
+	return vec3f(luminosity) + (shifted - vec3f(luminosity)) * scale;
+}
+// The saturation and lightness steps of Hue::apply in exact.rs.
+fn saturated(hsl: vec3f, amount: f32) -> vec3f {
+	var saturation = hsl.y * (1.0 + amount);
+	if (amount > 0.0) { saturation = hsl.y / (1.0 - amount + 0.01); }
+	return vec3f(hsl.x, clamp(saturation, 0.0, 1.0), hsl.z);
+}
+fn rangeLightness(hsl: vec3f, light: f32) -> vec3f {
+	var value = hsl.z + hsl.y * min(hsl.z, 1.0 - hsl.z); var purity = 0.0;
+	if (value > 0.0) { purity = 2.0 * (1.0 - hsl.z / value); }
+	if (light > 0.0) { purity *= 1.0 - light; }
+	else {
+		value *= 1.0 + light * purity;
+		let inverse = 1.0 / (purity + 0.001); let divisor = -light - inverse + 0.001;
+		if (divisor == 0.0) { purity = 1.0; } else { purity = clamp(1.0 + (inverse - 1.0) / divisor, 0.0, 1.0); }
+	}
+	let lightness = value * (1.0 - purity * 0.5); let room = min(lightness, 1.0 - lightness);
+	var saturation = 0.0; if (room > 0.0) { saturation = (value - lightness) / room; }
+	return vec3f(hsl.x, saturation, lightness);
+}
 fn hueWeight(hue: f32, center: f32) -> f32 {
 	let distance = abs((hue - center + 540.0) % 360.0 - 180.0);
 	return select(select((60.0 - distance) / 30.0, 0.0, distance >= 60.0), 1.0, distance <= 30.0);
@@ -1770,10 +1749,11 @@ fn configuredHueWeight(hue: f32, range: u32) -> f32 {
 	return clamp(weight, 0.0, 1.0);
 }
 fn lut(color: vec3f) -> vec3f {
-	let position = clamp(color, vec3f(0.0), vec3f(1.0)) * 255.0;
-	let low = vec3u(floor(position)); let high = min(low + 1u, vec3u(255)); let fraction = position - vec3f(low);
-	let a = vec3f(p[96u + low.r], p[352u + low.g], p[608u + low.b]);
-	let b = vec3f(p[96u + high.r], p[352u + high.g], p[608u + high.b]);
+	let size = u32(p[88]); let start = vec3u(96u, 96u + size, 96u + 2u * size);
+	let position = clamp(color, vec3f(0.0), vec3f(1.0)) * f32(size - 1u);
+	let low = vec3u(floor(position)); let high = min(low + 1u, vec3u(size - 1u)); let fraction = position - vec3f(low);
+	let a = vec3f(p[start.r + low.r], p[start.g + low.g], p[start.b + low.b]);
+	let b = vec3f(p[start.r + high.r], p[start.g + high.g], p[start.b + high.b]);
 	return mix(a, b, fraction);
 }
 fn mixer(color: vec3f, base: u32) -> f32 {
@@ -1781,23 +1761,36 @@ fn mixer(color: vec3f, base: u32) -> f32 {
 }
 fn direct(color: vec3f, kind: i32) -> vec3f {
 	var result = color;
-	if (kind == 2) {
-		let contrast = clamp(p[33] / 100.0, -0.99, 0.99); let factor = (1.0 + contrast) / (1.0 - contrast);
-		result = (result - 0.5) * factor + 0.5 + p[32] / 100.0;
-	} else if (kind == 3) { result = pow(max(vec3f(0.0), result * exp2(p[32]) + p[33]), vec3f(1.0 / max(0.01, p[34]))); }
-	else if (kind == 4) { result = vec3f(1.0) - result; }
-	else if (kind == 5) { result = select(vec3f(mixer(result, 0u), mixer(result, 4u), mixer(result, 8u)), vec3f(mixer(result, 12u)), i32(p[80]) == 1); }
+	if (kind == 5) {
+		if (p[32] > 0.5) { result = vec3f(mixer(result, 13u)); }
+		else { result = vec3f(mixer(result, 1u), mixer(result, 5u), mixer(result, 9u)); }
+	}
 	else if (kind == 6) {
 		let originalLightness = rgbToHsl(result).z; let light = luminance(result);
 		let weights = vec3f(clamp((0.5-light)*2.0,0.0,1.0),1.0-abs(light-0.5)*2.0,clamp((light-0.5)*2.0,0.0,1.0));
 		for (var range = 0u; range < 3u; range++) { let base=32u+range*3u; result += vec3f(p[base],p[base+1u],p[base+2u])/100.0*weights[range]; }
-		if (i32(p[80]) == 1) { let hsl=rgbToHsl(clamp(result,vec3f(0.0),vec3f(1.0))); result=hslToRgb(vec3f(hsl.xy,originalLightness)); }
+		if (p[41] > 0.5) { let hsl=rgbToHsl(clamp(result,vec3f(0.0),vec3f(1.0))); result=hslToRgb(vec3f(hsl.xy,originalLightness)); }
 	} else if (kind == 7) {
-		let hsl=rgbToHsl(result); var weighted=0.0; var total=0.0;
-		for(var range=0u;range<6u;range++){let weight=hueWeight(hsl.x,f32(range)*60.0);weighted+=p[32u+range]*weight;total+=weight;}
-		result=vec3f(luminance(result)+((select(50.0,weighted/total,total>0.0)-50.0)/100.0)*hsl.y*0.5);
-	} else if (kind == 8) { result=vec3f(select(0.0,1.0,luminance(result)*255.0>=p[32])); }
-	else if (kind == 9) { let levels=clamp(floor(p[32]+0.5),2.0,255.0);result=floor(result*(levels-1.0)+0.5)/(levels-1.0); }
+		let maximum = max(result.r, max(result.g, result.b)); let minimum = min(result.r, min(result.g, result.b));
+		let delta = maximum - minimum; var sextant = 0.0;
+		if (delta > 0.0) {
+			if (maximum == result.r) { sextant = ((result.g - result.b) / delta + 6.0) % 6.0; }
+			else if (maximum == result.g) { sextant = (result.b - result.r) / delta + 2.0; }
+			else { sextant = (result.r - result.g) / delta + 4.0; }
+		}
+		let low = min(5u, u32(floor(sextant)));
+		let weight = mix(p[32u + low], p[32u + (low + 1u) % 6u], sextant - f32(low));
+		let gray = clamp(minimum + delta * weight / 100.0, 0.0, 1.0);
+		if (p[38] > 0.5) { result = withLuminosity(vec3f(p[39], p[40], p[41]), gray); } else { result = vec3f(gray); }
+	} else if (kind == 8) {
+		let gray = floor(documentLuminosity(result) * p[33] + 0.5) / p[33];
+		result = vec3f(select(0.0, 1.0, gray * 255.0 + 0.001 >= p[32]));
+	} else if (kind == 9) {
+		let levels = clamp(floor(p[32] + 0.5), 2.0, 255.0);
+		let source = clamp(result, vec3f(0.0), vec3f(1.0)); let samples = floor(source * p[33] + 0.5);
+		result = floor(samples / (p[33] + 1.0) * levels + 0.001) / (levels - 1.0);
+		if (p[34] > 0.5) { result = floor(source * (levels - 1.0) + 0.5) / (levels - 1.0); }
+	}
 	else if (kind == 10) { result=lut(vec3f(luminance(result))); }
 	return clamp(result,vec3f(0.0),vec3f(1.0));
 }
@@ -1815,12 +1808,20 @@ fn maskFactor(pixel: vec2i) -> f32 {
 	let kind=i32(p[0]);var adjusted=source.rgb;
 	if(kind==0){adjusted=lut(source.rgb);}
 	else if(kind==1){
-		var hsl=rgbToHsl(clamp(source.rgb,vec3f(0.0),vec3f(1.0)));
+		let color=clamp(source.rgb,vec3f(0.0),vec3f(1.0));var veil=0.0;
+		if(i32(p[80])!=1){veil=clamp(p[34]/100.0,-1.0,1.0);}
+		var hsl=rgbToHsl(select(color*(1.0+veil),mix(color,vec3f(1.0),veil),veil>0.0));
 		if(i32(p[80])==1){hsl.x=(p[32]+360.0)%360.0;hsl.y=clamp(p[33],0.0,1.0);let d=clamp(p[34],-1.0,1.0);hsl.z=select(hsl.z+(1.0-hsl.z)*d,hsl.z*(1.0+d),d<0.0);}
 		else{
-			let sourceHue=hsl.x;hsl.x=(hsl.x+p[32]+360.0)%360.0;hsl.y=clamp(hsl.y+p[33]/100.0,0.0,1.0);hsl.z=clamp(hsl.z+p[34]/100.0,0.0,1.0);
-			for(var range=0u;range<6u;range++){let base=35u+range*7u;let weight=configuredHueWeight(sourceHue,range);
-				hsl.x=(hsl.x+p[base+4u]*weight+360.0)%360.0;hsl.y=clamp(hsl.y+p[base+5u]/100.0*weight,0.0,1.0);hsl.z=clamp(hsl.z+p[base+6u]/100.0*weight,0.0,1.0);}
+			var turn=0.0;var light=0.0;var vivid=0.0;
+			for(var range=0u;range<6u;range++){
+				let base=35u+range*7u;let weight=configuredHueWeight(hsl.x,range);let amount=p[base+5u]/100.0*weight;
+				turn+=p[base+4u]*weight;light=clamp(light+p[base+6u]/100.0*weight,-1.0,1.0);
+				if(vivid>0.0&&amount>0.0){vivid=vivid+amount-vivid*amount;}else{vivid=clamp(vivid+amount,-1.0,1.0);}
+			}
+			if(light!=0.0){hsl=rangeLightness(hsl,light);}
+			hsl=saturated(saturated(hsl,p[33]/100.0),vivid);
+			hsl.x=(hsl.x+turn+p[32]+720.0)%360.0;
 		}
 		adjusted=hslToRgb(hsl);
 	}else{adjusted=direct(source.rgb,kind);}

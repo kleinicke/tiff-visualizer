@@ -449,7 +449,7 @@ function kraAdjustment(filterName: string | undefined, xml: string): LayerAdjust
 	if (id === 'threshold') { return { type: 'threshold', level: configNumber(params, ['threshold', 'level', 'value'], 128) }; }
 	if (id === 'posterize') { return { type: 'posterize', levels: configNumber(params, ['steps', 'levels', 'value'], 4) }; }
 	if (['brightnesscontrast', 'brightnessandcontrast'].includes(id)) {
-		return { type: 'brightness/contrast', brightness: configNumber(params, ['brightness'], 0), contrast: configNumber(params, ['contrast'], 0) };
+		return { type: 'brightness/contrast', brightness: configNumber(params, ['brightness'], 0), contrast: configNumber(params, ['contrast'], 0), formula: 'gimp' };
 	}
 	if (id === 'colorbalance') {
 		const range = (prefix: string) => ({
@@ -1758,14 +1758,14 @@ function xcfEffectAdjustment(operation: string, args: Record<string, string | nu
 		return fallback;
 	};
 	if (op === 'brightness-contrast') {
-		return { type: 'brightness/contrast', brightness: number(['brightness'], 0) * 100, contrast: number(['contrast'], 0) * 100 };
+		return { type: 'brightness/contrast', brightness: number(['brightness'], 0) * 100, contrast: number(['contrast'], 0) * 100, formula: 'gimp' };
 	}
 	if (op === 'exposure') {
 		return { type: 'exposure', exposure: number(['exposure'], 0), offset: -number(['black-level', 'black_level'], 0), gamma: 1 };
 	}
 	if (['invert', 'invert-linear', 'invert-gamma', 'value-invert'].includes(op)) { return { type: 'invert' }; }
 	if (op === 'threshold') { return { type: 'threshold', level: number(['value', 'threshold'], 0.5) * 255 }; }
-	if (op === 'posterize') { return { type: 'posterize', levels: number(['levels'], 4) }; }
+	if (op === 'posterize') { return { type: 'posterize', levels: number(['levels'], 4), formula: 'gimp' }; }
 	if (['hue-chroma', 'hue-saturation'].includes(op)) {
 		return { type: 'hue/saturation', master: { hue: number(['hue'], 0), saturation: number(['chroma', 'saturation'], 0), lightness: number(['lightness'], 0) }, colorize: { hue: 0, saturation: 100, lightness: 0 }, colorizeEnabled: false };
 	}

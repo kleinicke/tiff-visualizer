@@ -1,8 +1,1 @@
-{
-	"tiff/i8-?ch-lzma-*": "int64 in LZMA blocks loses half of its samples",
-	"tiff/gray1-lzma-*": "bilevel samples in LZMA are refused",
-	"tiff/gray1?-packbits-*": "10, 12 and 14 bit samples in PackBits are refused",
-	"tiff/gray?-zstd-*": "2, 4 and 6 bit samples in ZSTD come out packed, a quarter to three quarters of the image",
-	"tiff/palette?-lzma.tif": "1, 2 and 4 bit palettes in LZMA are refused",
-	"tiff/palette?-zstd.tif": "1, 2 and 4 bit palettes in ZSTD are refused"
-}
+{}

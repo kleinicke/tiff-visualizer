@@ -15,6 +15,8 @@ checks plus parser regression tests:
   planes deep, and `synthetic-cube-dither.fits.fz` a dithered float cube with
   astropy's decode in `-dither-decompressed.fits`. All of these are written by
   `scripts/make-fits-tile-testdata.py`, which needs astropy.
+- `synthetic-object.lof`: the pixels of `synthetic-stack.lif` as a single Leica
+  image file, whose description follows the pixels. `liffile` reads it.
 - `synthetic-ct.dcm`: uncompressed Explicit VR Little Endian DICOM with 12-bit
   grayscale pixels, rescale slope/intercept, and window metadata. It contains
   no patient, study, institution, or device identifiers.

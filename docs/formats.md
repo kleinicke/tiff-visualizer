@@ -13,7 +13,7 @@
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed and lossless frames, T/P/Z/C plane selection |
-| LIF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
+| LIF / LOF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
 | SDT | No | Yes | No | Yes | uint16/uint32/float64 source histograms; intensity, mean-arrival, and raw time-bin views |
 | HDR | No | No | No | Yes | Radiance RGBE or XYZE (converted to RGB), decoded to float32; all eight scanline orientations |
 | PFM / PHM / PF4 | No | No | Yes | Yes | Portable Float Map: greyscale, RGB or (PF4) RGB with alpha |
@@ -29,7 +29,8 @@
 File extensions registered by the extension:
 `tif tiff tf2 tf8 btf geotiff exr pfm phm pf4 npy npz nii nii.gz ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
-kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do
+kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
+`tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz` (up to 1 GiB unpacked) and
 `png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
 Scientific Image Visualizer** (see [Getting started](./getting-started.md)).
@@ -76,31 +77,36 @@ are not shown.
 
 ### TIFF and OME-TIFF
 
-Decoded by a Rust/WebAssembly decoder built on
-[image-tiff](https://github.com/image-rs/image-tiff), with a JavaScript fallback
-for files it cannot yet handle. Handles horizontal and floating-point
-predictors, tiled and stripped layouts, both planar configurations,
-multi-channel data, and bit depths of 8, 16, 32 and 64 in unsigned, signed and
-floating-point sample formats. Big TIFF (`tf8`, `btf`) is included. Tiles that
-a sparse GeoTIFF never wrote read as zeros.
+Decoded by a Rust/WebAssembly decoder, with a JavaScript fallback for files it
+cannot yet handle. Handles horizontal and floating-point predictors, tiled and
+stripped layouts, both planar configurations, multi-channel data, integer
+samples of 1 to 32 and 64 bits, signed or unsigned, and floating-point samples
+of 16, 32 and 64 bits, in every combination. Big TIFF (`tf8`, `btf`) is
+included. Tiles that a sparse GeoTIFF never wrote read as zeros, and byte counts
+that a writer left out are worked out from the file.
+
+Gray, RGB and multi-band samples keep their stored values. Palette, YCbCr, CMYK
+and L\*a\*b\* (CIELab, ICCLab and ITULab) images are shown, and read out, as RGB.
+SGI LogL and LogLuv images decode to luminance and linear RGB in floating point.
 
 Compression: none, LZW, Deflate, PackBits, Zstd, LZMA, LERC (including GDAL's
-LERC_DEFLATE and LERC_ZSTD), PNG-in-TIFF, JPEG (also lossless and 12-bit), JPEG 2000 (including the
-Aperio 33003/33004/33005 codes slide scanners write), JPEG XR (34934, and the
-22610 code Hamamatsu NDPI files use), JPEG XL (50002, and the 52546 that DNG 1.7
-defines), WebP, and CCITT Group 3/4 and Modified Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so they
-work the same in VS Code Web as on the desktop. LERC is lossy when it was
+LERC_DEFLATE and LERC_ZSTD), PNG-in-TIFF, JPEG (also lossless and 12-bit), JPEG
+2000 (including the Aperio 33003/33004/33005 codes slide scanners write), JPEG
+XR (34934, and the 22610 code Hamamatsu NDPI files use), JPEG XL (50002, and the
+52546 that DNG 1.7 defines), WebP, SGILog, and CCITT Group 3/4 and Modified
+Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so
+they work the same in VS Code Web as on the desktop. LERC is lossy when it was
 written that way; the decoder reproduces the reconstruction its own encoder
 defines. Pixels a LERC blob marks invalid read as NaN in float rasters, as
-libtiff and GDAL do, and as zero in integer ones. JPEG 2000 decodes
-at its native bit depth, so a 16-bit image stays 16-bit.
+libtiff and GDAL do, and as zero in integer ones. JPEG 2000 decodes at its
+native bit depth, so a 16-bit image stays 16-bit.
 
-JPEG 2000, JPEG XR, LERC, LZMA and WebP are decoded by a second WebAssembly
-module downloaded only when a file declares one of them — see "How the decoder
-is packaged" below.
+JPEG 2000, JPEG XR, LERC, LZMA, WebP and lossless or 12-bit JPEG are decoded by
+a second WebAssembly module downloaded only when a file declares one of them —
+see "How the decoder is packaged" below.
 
 Not decoded: old-style JPEG (compression 6), and the legacy
-PixarLog, SGILog, ThunderScan, NeXT and JBIG codecs. Files using any of these
+PixarLog, ThunderScan, NeXT and JBIG codecs. Files using any of these
 report the codec by name rather than failing silently.
 
 Multi-page files are navigable with `[` and `]`. OME-TIFF adds semantic
@@ -466,8 +472,10 @@ exactly carry no second copy.
   and interleaved layouts, Z stacks, time series and mosaics all decode
   through the same arithmetic. Scans without a Y axis (xz, xt) show Z or time
   as rows. Series whose data was never written are marked `(empty)`, and one
-  the file ends in is marked `(incomplete)`. `.lifext` sidecars hold derived data such as
-  histograms and are not needed to read pixels.
+  the file ends in is marked `(incomplete)`. Single images that LAS X saves on their own
+  (`.lof`) open the same way. Raw lifetime recordings (FLIM) are not shown; the
+  controls name them. `.lifext` sidecars hold derived data such as histograms
+  and are not needed to read pixels.
 
   ND2 and LIF files are read in parts: the chunk map, the metadata and the
   one frame (ND2), or the XML header, the memory-block headers and the bytes

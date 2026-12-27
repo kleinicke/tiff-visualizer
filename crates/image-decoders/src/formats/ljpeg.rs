@@ -14,6 +14,7 @@ use std::borrow::Cow;
 
 #[cfg(feature = "codec-jpegls")]
 use super::json_value::JsonValue;
+#[cfg(any(feature = "codec-jpegls", feature = "png"))]
 use crate::{DecodeError, DecodedArray};
 
 /// The marker segments before the first scan, as `(marker, body)` pairs.
@@ -57,10 +58,11 @@ fn frame_marker(data: &[u8]) -> Option<u8> {
         .filter(|&marker| marker != 0xda)
 }
 
-fn is_lossless(data: &[u8]) -> bool {
+pub(crate) fn is_lossless(data: &[u8]) -> bool {
     frame_marker(data) == Some(0xc3)
 }
 
+#[cfg(any(feature = "codec-jpegls", feature = "png"))]
 fn is_jpegls(data: &[u8]) -> bool {
     frame_marker(data) == Some(0xf7)
 }
@@ -80,15 +82,11 @@ pub(crate) fn sequential_precision(data: &[u8]) -> Option<u8> {
         .flatten()
 }
 
-/// Whether a JPEG inside a container holds samples of other than 8 bits, in a
-/// process only the codec module decodes.
-pub(crate) fn needs_codec_module(data: &[u8]) -> bool {
-    match frame_marker(data) {
-        Some(0xc3) => segments(data)
-            .find(|(marker, _)| *marker == 0xc3)
-            .is_some_and(|(_, body)| body.first() != Some(&8)),
-        _ => sequential_precision(data) == Some(12),
-    }
+/// What to tell the user about an image whose data ends early.
+pub(crate) fn cut_short(missing_rows: u32, height: u32) -> String {
+    format!(
+        "The image data is cut short or damaged: {missing_rows} of {height} rows are incomplete and hold no measured values."
+    )
 }
 
 /// Decode such a stream. The container says whether the samples are YCbCr.
@@ -109,28 +107,8 @@ pub(crate) fn decode_deep(data: &[u8], ycbcr: bool) -> Result<CodedImage, Decode
         precision: u32::from(image.precision),
         samples: image.samples,
         max_error: 0,
-        missing_rows: 0,
+        missing_rows: image.missing_rows,
     })
-}
-
-/// A 12-bit sequential JPEG, which neither browsers nor zune-jpeg decode.
-#[cfg(feature = "codec-jpegls")]
-fn decode_extended(data: &[u8]) -> Result<DecodedArray, DecodeError> {
-    use super::jpeg_extended;
-    let mut image = jpeg_extended::decode(data)?;
-    // As libjpeg does: three components are YCbCr unless marked RGB.
-    if image.components == 3 && jpeg_extended::three_components_are_ycc(data) {
-        jpeg_extended::ycc_to_rgb(&mut image.samples, image.precision);
-    }
-    Ok(DecodedArray::from_u16(
-        image.width,
-        image.height,
-        u32::from(image.components),
-        u32::from(image.precision),
-        f64::from((1u32 << image.precision) - 1),
-        format!("JPEG ({}-bit)", image.precision),
-        image.samples,
-    ))
 }
 
 /// Samples of a lossless JPEG or JPEG-LS stream, pixel-interleaved in frame
@@ -346,7 +324,9 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     } else if is_lossless(data) {
         (decode_lossless(data, true)?, "Lossless JPEG")
     } else if sequential_precision(data).is_some() {
-        return decode_extended(data);
+        // As libjpeg does: three components are YCbCr unless marked RGB.
+        let ycbcr = super::jpeg_extended::three_components_are_ycc(data);
+        (decode_deep(data, ycbcr)?, "JPEG")
     } else {
         return Err(DecodeError::new("Lossless JPEG: no SOF3 frame header"));
     };
@@ -366,10 +346,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     if image.missing_rows > 0 {
         fields.push((
             "decodeWarning".to_string(),
-            JsonValue::Str(format!(
-                "The file is cut short or damaged: {} of {} rows are incomplete and read zero.",
-                image.missing_rows, image.height
-            )),
+            JsonValue::Str(cut_short(image.missing_rows, image.height)),
         ));
     }
     Ok(DecodedArray::from_u16(
@@ -384,7 +361,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     .with_metadata(&JsonValue::Obj(fields)))
 }
 
-#[cfg(not(feature = "codec-jpegls"))]
+#[cfg(all(not(feature = "codec-jpegls"), feature = "png"))]
 pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     if is_jpegls(data) {
         return Err(super::external_codec::needed(

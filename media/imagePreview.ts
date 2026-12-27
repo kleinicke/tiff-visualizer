@@ -93,7 +93,8 @@ import type { LayerExportFormat } from './modules/layer-document-writers.js';
 import { LayeredPreviewProcessor } from './modules/layered-preview-processor.js';
 import { offerPrefetch, offerPushedSource, setPushedSourceChannel, startPrefetch } from './modules/pushed-source.js';
 import type { LayeredDocumentFormat } from './modules/layered-document.js';
-import { isTiffPath, layeredFormatOf, POINT_CLOUD_FORMATS, resolveFormat, undecodableImageMessage } from './modules/format-registry.js';
+import { isTiffPath, layeredFormatOf, opensUnwrapped, POINT_CLOUD_FORMATS, resolveFormat, undecodableImageMessage, unwrappedPath } from './modules/format-registry.js';
+import type { GzipSources } from './modules/gzip-source.js';
 import { describeLoadError, emptyFileMessage } from './modules/load-error-message.js';
 import { PyramidScene } from './modules/pyramid-scene.js';
 import { TwoToneDownscale } from './modules/two-tone-downscale.js';
@@ -265,6 +266,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	// need it; eagerly compiling the full WASM module made native JPEG/PNG/WebP
 	// loads compete with a decoder they never use.
 	const decodeWorkerClient = new DecodeWorkerClient();
+	let gzipSources: Promise<GzipSources> | undefined;
+	const unpackedSources = () => gzipSources ??= import('./modules/gzip-source.js').then(({ GzipSources }) => new GzipSources(decodeWorkerClient));
+	let unpackedImage: { src?: string, url: string } | undefined;
+	/** Where the open image's bytes are read from: for a gzip-compressed one, the file inside. */
+	const imageSource = (): string => {
+		const { src = '' } = settingsManager.settings;
+		return unpackedImage?.src === src ? unpackedImage.url : src;
+	};
 	const pngDecodeWorkerClient = new DecodeWorkerClient('pngDecodeWorker.bundle.js');
 	const layeredDecodeWorkerClient = new DecodeWorkerClient('layeredDecodeWorker.bundle.js', false);
 	const fastRawWorkerClient = new FastRawWorkerClient(decodeWorkerClient);
@@ -347,7 +356,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				jxrProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxr', formatLabel: 'JPEG XR', formatType: 'jxr', parse: decoders.decodeJxrLocal }));
 				jp2Processor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jp2', formatLabel: 'JPEG 2000', formatType: 'jp2', parse: decoders.decodeJp2Local }));
 				jxlProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxl', formatLabel: 'JPEG XL', formatType: 'jxl', formatTypeFor: domain => (domain.sampleFormat === 3 ? 'jxl-float' : 'jxl'), parse: decoders.decodeJxlLocal }));
-				dicomProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'dicom', formatLabel: 'DICOM', formatType: 'dicom', cacheSourceInWorker: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeDicomLocal(buffer, { frameIndex: Number(options?.frameIndex || 0) }), metadataTags: async (src: string) => (await import('./modules/dicom-tags.js')).loadDicomHeader(src, decoders.dicomTagsLocal, decoders.dicomTagValueLocal) }));
+				dicomProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'dicom', formatLabel: 'DICOM', formatType: 'dicom', cacheSourceInWorker: true, sharesJpeg2000: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeDicomLocal(buffer, { frameIndex: Number(options?.frameIndex || 0) }), metadataTags: async (src: string) => (await import('./modules/dicom-tags.js')).loadDicomHeader(src, decoders.dicomTagsLocal, decoders.dicomTagValueLocal) }));
 				netcdfProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'netcdf', formatLabel: 'NetCDF', formatType: 'netcdf', cacheSourceInWorker: true, ranged: 'netcdf', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeNetcdfLocal(buffer, options || {}) }));
 				cziProcessor = installProcessor(new CziProcessor(settingsManager, vscode, { workerFormat: 'czi', formatLabel: 'CZI', formatType: 'czi', cacheSourceInWorker: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeCziLocal(buffer, options || {}) }));
 				nd2Processor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'nd2', formatLabel: 'ND2', formatType: 'nd2', cacheSourceInWorker: true, ranged: 'nd2', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeNd2Local(buffer, options || {}) }));
@@ -516,7 +525,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 */
 	async function loadOmeChannelPlanes(channelCount: number, generation: number): Promise<void> {
 		const ome = tiffProcessor.omeMetadata;
-		const src = settingsManager.settings.src || '';
+		const src = imageSource();
 		if (!ome || !src) { return; }
 
 		const current = omeIfdToCoordinates(ome, tiffProcessor.pageIndex);
@@ -1505,6 +1514,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const parsed = new URL(resourceUri);
 			const hintedTiff = resolveFormat('', formatHint)?.kind === 'tiff';
 			return /^(?:http|https):$/.test(parsed.protocol)
+				&& !opensUnwrapped(parsed.pathname)
 				&& (hintedTiff || isTiffExtension(parsed.pathname.toLowerCase()))
 				? resourceUri : undefined;
 		} catch { return undefined; }
@@ -2236,6 +2246,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 		// Load image based on file extension
 		const reloadSrc = settings.src ?? '';
+		void gzipSources?.then(sources => sources.forget(reloadSrc));
 		beginDirectLoadTrace('reload', resourceUri);
 		loadImageByType(reloadSrc, resourceUri, navigation.generation, settings.formatHint);
 	}
@@ -2577,7 +2588,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** Replace a decoder's message when the file's first bytes explain the failure better. */
 	async function explainUnreadableFile(errorEl: Element, generation: number): Promise<void> {
-		const { src, resourceUri } = settingsManager.settings;
+		const { resourceUri } = settingsManager.settings;
+		const src = imageSource();
 		if (loadingSourceBytes === 0 || !src || !resourceUri) { return; }
 		try {
 			const [{ readFileStart }, { describeUnreadableFile }] = await Promise.all([
@@ -3066,11 +3078,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	async function decodeLayer(src: string, resourceUri: string): Promise<LayerInput | null> {
 		const name = layerBaseName(resourceUri || src);
 		const format = resolveFormat(resourceUri || src);
+		let unpacked = '';
 		const noop = { postMessage() {}, setState() {}, getState: (): undefined => undefined };
 		try {
 			if (!format) return decodeViaImage(src, name, resourceUri);
+			if (opensUnwrapped(resourceUri)) {
+				unpacked = await (await unpackedSources()).unpack(src);
+				src = unpacked;
+			}
 			await ensureProcessorFamily(format.kind, src);
 			if (format.kind === 'npy') {
+				unpacked = ''; // A volume may be read again for another slice.
 				const image = await volumeLayers.load(src, resourceUri, planeNavProcessor?.metadata);
 				return imageLayer(image, name, resourceUri) || decodeViaImage(src, name, resourceUri);
 			}
@@ -3093,6 +3111,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} catch (error) {
 			console.error('Failed to decode layer', resourceUri, error);
 			return null;
+		} finally {
+			if (unpacked) { URL.revokeObjectURL(unpacked); }
 		}
 	}
 
@@ -7575,7 +7595,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (target < 0 || target >= total) { return; }
 		if (target === tiffProcessor.pageIndex) { return; }
 
-		const src = settingsManager.settings.src || '';
+		const src = imageSource();
 		if (!src) { return; }
 		const gen = navigation.changeLevel();
 		resetVisibleTiming();
@@ -7761,7 +7781,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	/** The formats whose files always open on their first plane, also on a return. */
-	const FIRST_PLANE_KINDS: ReadonlySet<string> = new Set(['fits', 'jp2', 'czi', 'nd2', 'lif', 'sdt']);
+	const FIRST_PLANE_KINDS: ReadonlySet<string> = new Set(['fits', 'jp2', 'jxr', 'czi', 'nd2', 'lif', 'sdt']);
 	/** Whether the image on screen is the plane its file opens on. */
 	let showsFirstPlane = true;
 
@@ -7918,7 +7938,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 		if (gen !== navigation.generation) { return; }
 		PerfTrace.mark(shouldYieldForLoadingUi ? 'paint-yield' : 'load-start');
-		const lower = resourceUri.toLowerCase();
+		if (opensUnwrapped(resourceUri)) {
+			try {
+				uri = await (await unpackedSources()).forImage(uri, resourceUri, navigation.signal);
+			} catch (error) {
+				if (gen === navigation.generation) { onImageError(`Failed to unpack the file: ${error instanceof Error ? error.message : String(error)}`); }
+				return;
+			}
+			if (gen !== navigation.generation) { return; }
+			unpackedImage = { src: settingsManager.settings.src, url: uri };
+		}
+		const lower = unwrappedPath(resourceUri).toLowerCase();
 		const format = resolveFormat(resourceUri, formatHint);
 		const layeredFormat = (format?.kind === 'layered' ? format.layeredFormat : null)
 			|| layeredFormatForPath(lower);

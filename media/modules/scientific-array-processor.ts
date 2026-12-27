@@ -7,6 +7,7 @@ import { DecodeWorkerClient } from './decode-worker-client.js';
 import { DecoderVerdict, RangedFile } from './ranged-source.js';
 import { isSourceOffered } from './pushed-source.js';
 import { PerfTrace } from './perf-trace.js';
+import { decodeJpeg2000BlocksParallel, minParallelJpeg2000Bytes } from './strip-parallel-decode.js';
 import type { SettingsManager } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
 import type { ScientificDecodedImage } from './types.js';
@@ -20,6 +21,28 @@ function attributeTags(groups: unknown): TagEntry[] {
 }
 
 type VsCodeApi = { postMessage: (msg: any) => any };
+
+interface Jpeg2000Frame { header: Uint8Array; codestream: Uint8Array; frameIndex: number }
+
+/**
+ * Decode a DICOM frame's codestream on the codec pool; null when the pool is
+ * unavailable or refuses it, and one worker then says what is wrong.
+ */
+async function decodeJpeg2000Frame({ header, codestream, frameIndex }: Jpeg2000Frame): Promise<ScientificDecodedImage | null> {
+	const started = performance.now();
+	try {
+		const parallel = await decodeJpeg2000BlocksParallel(codestream.buffer as ArrayBuffer, undefined, { header, frameIndex });
+		if (!parallel) { return null; }
+		PerfTrace.mark('decode-dicom-jp2-shares');
+		PerfTrace.detail(`decode-dicom-jp2-${parallel.workers}-workers`, performance.now() - started);
+		PerfTrace.detail('decode-dicom-jp2-slowest-worker', parallel.slowestWorkerMs);
+		PerfTrace.detail('decode-dicom-jp2-finish-worker', parallel.finishMs);
+		return parallel.decoded;
+	} catch (error) {
+		console.warn('[DICOM] shared JPEG 2000 decode failed, decoding in one worker:', error);
+		return null;
+	}
+}
 
 export interface ScientificArrayProcessorConfig {
 	workerFormat: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl';
@@ -35,6 +58,11 @@ export interface ScientificArrayProcessorConfig {
 	 * read. Falls back to reading the file whole when ranges are unavailable.
 	 */
 	ranged?: 'nd2' | 'lif' | 'fits' | 'netcdf';
+	/**
+	 * Let several workers share a large JPEG 2000 frame. DICOM only: the
+	 * decode worker hands such a frame over instead of decoding it alone.
+	 */
+	sharesJpeg2000?: boolean;
 	formatLabel: string;
 	formatType: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl';
 	/**
@@ -220,17 +248,24 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			return split;
 		}
 		const options = cacheKey ? { ...decodeOptions, sourceCacheKey: cacheKey } : decodeOptions;
+		const decode = (bytes: ArrayBuffer, extra: Record<string, any> = {}) => DecodeWorkerClient.decodeWithFallback(
+			this.decodeWorker,
+			this.config.workerFormat,
+			bytes,
+			src,
+			signal,
+			(localBuffer, opts) => this.config.parse(localBuffer, opts),
+			{ ...options, ...extra },
+		);
 		let decoded: ScientificDecodedImage;
 		try {
-			decoded = await DecodeWorkerClient.decodeWithFallback(
-				this.decodeWorker,
-				this.config.workerFormat,
-				buffer,
-				src,
-				signal,
-				(localBuffer, opts) => this.config.parse(localBuffer, opts),
-				options,
-			);
+			decoded = await decode(buffer, this.config.sharesJpeg2000 && cacheKey ? { jpeg2000SharesMinBytes: minParallelJpeg2000Bytes() } : {});
+			const { jpeg2000Frame } = decoded as { jpeg2000Frame?: Jpeg2000Frame };
+			if (jpeg2000Frame) {
+				// The worker kept the file, so it can still decode the frame alone.
+				decoded = await decodeJpeg2000Frame(jpeg2000Frame) ?? await decode(new ArrayBuffer(0));
+				if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+			}
 		} catch (error) {
 			// Never let a stale cache assumption strand the next load.
 			this._workerCachedSource = '';
