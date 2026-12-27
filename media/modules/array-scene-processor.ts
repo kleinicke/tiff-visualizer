@@ -38,7 +38,7 @@ export abstract class ArraySceneProcessor extends ScientificArrayProcessor {
 	/** Levels of the plane shown as a scene; empty when the plane is decoded whole. */
 	pageDirectory: TiffPageEntry[] = [];
 	pageIndex = 0;
-	readonly isRemoteSource = false;
+	readonly isRangedSource = false;
 	readonly isProgressiveRemoteBase = false;
 	readonly hasGeneratedPreview = false;
 	_lastStatistics: { min: number, max: number } | null = null;

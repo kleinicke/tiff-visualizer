@@ -747,7 +747,7 @@ export function decodeNumpySelectedWithWasm(
 ) {
     const startedAt = performance.now();
     return assembleDecoded<Float32Array | Uint8Array | Uint16Array>(
-        decode(JSON.stringify(options)), options.niftiDataset ? 'nifti' : 'npy', context, startedAt);
+        decode(JSON.stringify(options)), options.volumeFormat ? 'volume' : 'npy', context, startedAt);
 }
 
 /** Copy the owned samples out once and release the small WASM result too. */

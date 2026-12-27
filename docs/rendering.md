@@ -34,6 +34,10 @@ status bar or run **Set Normalization Range**, and enter min and max. This is
 the mode to use whenever you are comparing images, because the mapping stays
 fixed as you step through a collection.
 
+**Range Without Outliers**, in the same menu, sets a manual range that leaves
+out the lowest and highest 0.1% of the pixels. Use it when a few hot or dead
+pixels make the rest of the image look flat.
+
 **Gamma mode (type range)** maps the type's nominal range: 0–255 for uint8,
 0–65535 for uint16, 0–1 for floats. This is the "show me what a normal viewer
 would show" mode, and the default for ordinary pictures; see
@@ -91,8 +95,9 @@ Measurement excludes non-finite samples and reports how many it excluded.
 
 ## Colormaps
 
-Ten colormaps are available: **viridis**, **plasma**, **inferno**, **magma**,
-**turbo**, **jet**, **hot**, **cool**, **gray** and **blue-white-red** (`rdbu`).
+Ten colormaps show a value range: **viridis**, **plasma**, **inferno**,
+**magma**, **turbo**, **jet**, **hot**, **cool**, **gray** and
+**blue-white-red** (`rdbu`). An eleventh, **labels**, is for masks.
 
 **Apply Colormap (Pseudocolor)** colours a single-channel image at render time.
 It is non-destructive, does not touch the data, and works inside the layers
@@ -103,8 +108,11 @@ that is not in your data.
 
 Blue-white-red is for signed data: differences, residuals, elevation change or
 anomalies. Combine it with a range centered on zero (**Range Centered on Zero**
-in the normalization menu, **Range centered on zero** in the browser viewer), so that
-zero is white and equal amounts above and below it are equally strong.
+in the same menu as the manual range), so that zero is white and equal amounts above and below it are equally strong.
+
+**Labels** is for masks and segmentations. Every whole number gets its own
+color whatever the display range is, and 0 stays black. The 255 colors repeat
+for larger numbers. It has no color bar, because the colors form no scale.
 
 ### The color bar
 

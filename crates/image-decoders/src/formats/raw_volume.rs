@@ -1,0 +1,704 @@
+//! Volumes stored as one run of packed samples behind a header: NIfTI, NRRD,
+//! MetaImage and MRC. Each header module describes its file as a
+//! [`RawVolume`]; this one reads the planes. The source is retained so
+//! navigating planes does not inflate a compressed volume or copy its samples
+//! again.
+use std::borrow::Cow;
+use std::io::Read;
+
+use super::gzip::{self, gunzip_single, is_gzip, read_members};
+use super::json_value::{self, JsonValue as J};
+use super::npy::{numeric_info_from_dtype, read_npy_exact, read_npy_samples};
+use super::numpy_dataset::{complex_part_bytes, complex_view, COMPLEX_COMPONENTS};
+use super::scientific_common::{scaled_domain, SparseFile};
+use super::{metaimage, mrc, nifti, nrrd};
+use crate::{DecodeError, DecodedArray};
+
+pub(super) fn field(k: &str, v: J) -> (String, J) {
+    (k.into(), v)
+}
+
+/// Selector names of the dimensions after x and y.
+pub(super) const PLANE_AXES: [&str; 5] = ["Z", "T", "U", "V", "W"];
+/// Selector name of the values one voxel holds.
+const COMPONENT: &str = "Component";
+
+pub(super) struct RawVolume {
+    /// The format's name, as messages and the viewer show it.
+    pub format: &'static str,
+    /// File offset just past the last voxel.
+    pub end: u64,
+    /// Sizes from the fastest dimension on, without the values inside a voxel.
+    pub dims: Vec<usize>,
+    /// The dimensions shown as x and y. Storage order: every dimension
+    /// before `axes.0` and between the two has size 1.
+    pub axes: (usize, usize),
+    /// Selector names of `dims[2..]`.
+    pub plane_names: Vec<String>,
+    /// NumPy code of one stored sample.
+    pub dtype: String,
+    /// The sample type as the metadata names it.
+    pub shown_dtype: String,
+    /// Interleaved samples per voxel.
+    pub channels: usize,
+    /// Set when `channels` are values to step through (a gradient, a tensor)
+    /// instead of a colour: their labels, or empty when they have none.
+    pub components: Option<Vec<&'static str>>,
+    pub offset: u64,
+    pub slope: f64,
+    pub intercept: f64,
+    pub spacing: Vec<f64>,
+    /// Voxel index to world position (right, anterior, superior), 3 x 4 by
+    /// row, or empty.
+    pub affine: Vec<f64>,
+    pub spatial_unit: &'static str,
+    /// Further header facts for the metadata panel, in display order.
+    pub facts: Vec<(String, J)>,
+}
+
+/// How the samples behind a header are packed.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Packing {
+    Raw,
+    Gzip,
+    Zlib,
+    /// Numbers written out, separated by white space.
+    Text,
+}
+
+/// A volume held in memory, whatever its format.
+pub struct VolumeDataset {
+    pub(super) source: Vec<u8>,
+    pub(super) volume: RawVolume,
+}
+
+impl VolumeDataset {
+    /// # Errors
+    ///
+    /// Returns [`DecodeError`] for a file that is none of the volume formats,
+    /// or whose header is damaged or describes more samples than it holds.
+    pub fn new(mut source: Vec<u8>) -> Result<Self, DecodeError> {
+        if is_gzip(&source) {
+            source = nifti::gunzip(&source)?;
+        }
+        let size = source.len() as u64;
+        let (volume, packing) = read_header(&SparseFile::whole(&source))?;
+        if packing == Packing::Raw {
+            return Ok(Self { source, volume });
+        }
+        let mut volume = volume;
+        let start = usize::try_from(volume.offset).unwrap_or(usize::MAX);
+        let packed = source.get(start..).unwrap_or(&[]);
+        debug_assert!(volume.offset <= size);
+        let source = volume.unpack(packed, packing)?;
+        volume.end -= volume.offset;
+        volume.offset = 0;
+        Ok(Self { source, volume })
+    }
+
+    pub(crate) fn decode_ranged(
+        file: &SparseFile<'_>,
+        options_json: &str,
+    ) -> Result<DecodedArray, DecodeError> {
+        let (volume, packing) = read_header(file)?;
+        if packing != Packing::Raw {
+            // Ask for all of it, which the page answers by reading the file whole.
+            let source = file.slice(0, file.len(), volume.format)?;
+            return Self::new(source.to_vec())?.decode(options_json);
+        }
+        volume.decode_plane(file, options_json)
+    }
+
+    /// Decode the plane `options_json` selects.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DecodeError`] for unparseable options.
+    pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, DecodeError> {
+        self.volume
+            .decode_plane(&SparseFile::whole(&self.source), options_json)
+    }
+}
+
+fn read_header(file: &SparseFile<'_>) -> Result<(RawVolume, Packing), DecodeError> {
+    let first = file.slice(0, 4.min(file.len()), "volume header")?;
+    if first == b"NRRD" {
+        return nrrd::parse(file);
+    }
+    if metaimage::is_metaimage(first) {
+        return metaimage::parse(file);
+    }
+    if nifti::is_nifti(first) {
+        let length = nifti::header_length(first).min(file.len());
+        let header = file.slice(0, length, "NIfTI header")?;
+        return Ok((nifti::parse(header, file.size())?, Packing::Raw));
+    }
+    Ok((mrc::parse(file)?, Packing::Raw))
+}
+
+/// The header text of `file`, for which `end` finds where the samples start.
+/// Reads more of the file until it does.
+pub(super) fn text_header<'a>(
+    file: &SparseFile<'a>,
+    format: &str,
+    end: impl Fn(&[u8]) -> Option<usize>,
+) -> Result<&'a [u8], DecodeError> {
+    let mut length = 4096;
+    loop {
+        let head = file.slice(0, length.min(file.len()), format)?;
+        if let Some(end) = end(head) {
+            return Ok(&head[..end]);
+        }
+        if length >= file.len() || length >= 16 << 20 {
+            return Err(DecodeError::new(format!("The {format} header has no end")));
+        }
+        length *= 8;
+    }
+}
+
+/// Bytes of one sample of a NumPy type code.
+fn sample_bytes(dtype: &str) -> usize {
+    dtype[2..].parse().unwrap_or(1)
+}
+
+/// `take` bytes at `at` from every `stride` bytes.
+fn pick(plane: &[u8], stride: usize, at: usize, take: usize) -> Cow<'_, [u8]> {
+    let mut out = Vec::with_capacity(plane.len() / stride * take);
+    for voxel in plane.chunks_exact(stride) {
+        out.extend_from_slice(&voxel[at..at + take]);
+    }
+    Cow::Owned(out)
+}
+
+/// Whether the values inside a voxel are a colour, for formats that do not
+/// say: photographs hold 3 or 4 unsigned bytes or words, vectors anything else.
+pub(super) fn looks_like_colour(channels: usize, dtype: &str) -> bool {
+    matches!(channels, 3 | 4) && matches!(&dtype[1..], "u1" | "u2")
+}
+
+/// A lossless `dtype` code for `kind`, such as `u2`, in the given byte order.
+pub(super) fn dtype_code(kind: &str, little: bool) -> String {
+    let order = match (kind.ends_with('1'), little) {
+        (true, _) => '|',
+        (_, true) => '<',
+        _ => '>',
+    };
+    format!("{order}{kind}")
+}
+
+impl RawVolume {
+    fn error(&self, what: &str) -> DecodeError {
+        DecodeError::new(format!("{} {what}", self.format))
+    }
+
+    /// Bytes of all samples, or `None` when that overflows.
+    pub fn voxel_data_length(dims: &[usize], voxel_bytes: usize) -> Option<u64> {
+        dims.iter()
+            .try_fold(voxel_bytes as u64, |n, &d| n.checked_mul(d as u64))
+    }
+
+    /// The packed samples behind the header.
+    fn unpack(&mut self, packed: &[u8], packing: Packing) -> Result<Vec<u8>, DecodeError> {
+        let needed = self.end - self.offset;
+        if needed > gzip::LIMIT as u64 {
+            return Err(DecodeError::new(format!(
+                "This compressed {} volume needs {:.1} GiB in memory, above the 1 GiB limit; an uncompressed copy opens slice by slice",
+                self.format,
+                needed as f64 / gzip::LIMIT as f64
+            )));
+        }
+        let needed = needed as usize;
+        let short = |format: &str| DecodeError::new(format!("Truncated {format} voxel data"));
+        if packing == Packing::Text {
+            let samples = parse_text(packed, &self.dtype, needed / sample_bytes(&self.dtype))
+                .ok_or_else(|| short(self.format))?;
+            // The numbers were written in this machine's order.
+            self.dtype = self.dtype.replace('>', "<");
+            return Ok(samples);
+        }
+        // Deflate shrinks at most 1032 times, so a larger claim is a short file.
+        if needed > packed.len().saturating_mul(1032).saturating_add(1024) {
+            return Err(short(self.format));
+        }
+        if packing == Packing::Gzip {
+            if let Some(out) = gunzip_single(packed, needed, gzip::LIMIT) {
+                return Ok(out);
+            }
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(needed + 64)
+            .map_err(|_| self.error("volume is too large to allocate"))?;
+        let read = if packing == Packing::Gzip {
+            read_members(packed, needed, &mut out)
+        } else {
+            flate2::bufread::ZlibDecoder::new(packed)
+                .take(needed as u64)
+                .read_to_end(&mut out)
+                .map(|_| ())
+        };
+        if out.len() < needed {
+            return Err(match read {
+                Err(error) if error.kind() != std::io::ErrorKind::UnexpectedEof => {
+                    self.error(&format!("voxel data is damaged: {error}"))
+                }
+                _ => short(self.format),
+            });
+        }
+        Ok(out)
+    }
+
+    pub(super) fn decode_plane(
+        &self,
+        file: &SparseFile<'_>,
+        options_json: &str,
+    ) -> Result<DecodedArray, DecodeError> {
+        let options = json_value::parse(options_json).map_err(DecodeError::new)?;
+        let dims = &self.dims;
+        let coordinate = |name: &str, size: usize| -> usize {
+            options
+                .get("indices")
+                .and_then(|v| v.get(name))
+                .and_then(J::as_num)
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .map(|n| n as usize)
+                .unwrap_or(0)
+                .min(size - 1)
+        };
+        let (width, height) = (dims[self.axes.0], dims[self.axes.1]);
+        let count = width
+            .checked_mul(height)
+            .ok_or_else(|| self.error("plane overflow"))?;
+        // Every other dimension picks a plane: z, t, then u, v, w. Those
+        // before the shown two have size 1, so a plane is contiguous.
+        let mut plane_index = 0u64;
+        let mut stride = 1u64;
+        let mut coordinates = Vec::new();
+        for (axis, &size) in dims.iter().enumerate().skip(2) {
+            if axis == self.axes.0 || axis == self.axes.1 {
+                continue;
+            }
+            let name = self.plane_names[axis - 2].as_str();
+            let value = coordinate(name, size);
+            plane_index += value as u64 * stride;
+            stride *= size as u64;
+            coordinates.push((name, size, value));
+        }
+        let sample_bytes = sample_bytes(&self.dtype);
+        let size = sample_bytes * self.channels;
+        let start = self.offset + plane_index * count as u64 * size as u64;
+        let length = count
+            .checked_mul(size)
+            .ok_or_else(|| self.error("plane overflow"))?;
+        let plane = file.slice_at(start, length, length, &format!("{} plane", self.format))?;
+        // One component of a vector volume, or every channel of a colour one.
+        let (picked, component) = match &self.components {
+            Some(_) => {
+                let component = coordinate(COMPONENT, self.channels);
+                (
+                    pick(plane, size, component * sample_bytes, sample_bytes),
+                    component,
+                )
+            }
+            None => (Cow::Borrowed(plane), 0),
+        };
+        let plane = &picked[..];
+        let channels = if self.components.is_some() {
+            1
+        } else {
+            self.channels
+        };
+        let samples = count * channels;
+        let complex_part = complex_part_bytes(&self.dtype);
+        let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) =
+            numeric_info_from_dtype(match complex_part {
+                Some(4) => "<f4",
+                Some(_) => "<f8",
+                None => &self.dtype,
+            });
+        let mut selectors = Vec::new();
+        for &(name, size, value) in &coordinates {
+            if size > 1 {
+                selectors.push(J::Obj(vec![
+                    field("name", J::Str(name.into())),
+                    field("size", J::Num(size as f64)),
+                    field("value", J::Num(value as f64)),
+                ]));
+            }
+        }
+        if let Some(labels) = &self.components {
+            let mut axis = vec![
+                field("name", J::Str(COMPONENT.into())),
+                field("size", J::Num(self.channels as f64)),
+                field("value", J::Num(component as f64)),
+            ];
+            if !labels.is_empty() {
+                let labels = labels.iter().map(|&label| J::Str(label.into())).collect();
+                axis.push(field("labels", J::Arr(labels)));
+            }
+            selectors.push(J::Obj(axis));
+            coordinates.push((COMPONENT, self.channels, component));
+        }
+        let part = coordinate(COMPONENT, COMPLEX_COMPONENTS.len());
+        if complex_part.is_some() {
+            selectors.push(J::Obj(vec![
+                field("name", J::Str(COMPONENT.into())),
+                field("size", J::Num(COMPLEX_COMPONENTS.len() as f64)),
+                field("value", J::Num(part as f64)),
+                field(
+                    "labels",
+                    J::Arr(
+                        COMPLEX_COMPONENTS
+                            .iter()
+                            .map(|&c| J::Str(c.into()))
+                            .collect(),
+                    ),
+                ),
+            ]));
+            coordinates.push((COMPONENT, COMPLEX_COMPONENTS.len(), part));
+        }
+        let mut metadata = vec![
+            field("dtype", J::Str(self.shown_dtype.clone())),
+            field(
+                "shape",
+                J::Arr(dims.iter().map(|n| J::Num(*n as f64)).collect()),
+            ),
+            field("selectors", J::Arr(selectors)),
+            field(
+                "selectedIndices",
+                J::Obj(
+                    coordinates
+                        .iter()
+                        .map(|&(name, _, value)| field(name, J::Num(value as f64)))
+                        .collect(),
+                ),
+            ),
+            field(
+                "spacing",
+                J::Arr(self.spacing.iter().map(|n| J::Num(*n)).collect()),
+            ),
+            field(
+                "voxelToWorld",
+                J::Arr(self.affine.iter().map(|n| J::Num(*n)).collect()),
+            ),
+            field("spatialUnit", J::Str(self.spatial_unit.into())),
+        ];
+        metadata.extend(self.facts.iter().cloned());
+        let metadata = J::Obj(metadata);
+        let scaled = self.slope != 1.0 || self.intercept != 0.0;
+        let mut result = DecodedArray {
+            width: width as u32,
+            height: height as u32,
+            channels: channels as u32,
+            bits_per_sample,
+            sample_format,
+            source_numeric_type,
+            type_min,
+            type_max,
+            sample_kind: 0,
+            format_label: self.format.into(),
+            metadata_json: json_value::to_json_string(&metadata),
+            data_f32: Vec::new(),
+            data_u8: Vec::new(),
+            data_u16: Vec::new(),
+            data_exact: Vec::new(),
+            packed_len: None,
+            source_data_offset: 0,
+            can_reuse_source: false,
+            taken: false,
+            data_min: 0.0,
+            data_max: 0.0,
+            non_finite_count: 0.0,
+            valid_count: 0.0,
+        };
+        if !scaled && self.dtype.ends_with("u1") {
+            result.sample_kind = 1;
+            result.data_u8 = plane.to_vec();
+        } else if !scaled && self.dtype.ends_with("u2") {
+            result.sample_kind = 2;
+            let little = self.dtype.starts_with('<');
+            result.data_u16 = plane
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| {
+                    if little {
+                        u16::from_le_bytes([b[0], b[1]])
+                    } else {
+                        u16::from_be_bytes([b[0], b[1]])
+                    }
+                })
+                .collect();
+        } else if let Some(bytes) = complex_part {
+            result.data_f32 = complex_view(
+                plane,
+                bytes,
+                self.dtype.starts_with('<'),
+                part,
+                (self.slope, self.intercept),
+            );
+        } else {
+            result.data_f32 = read_npy_samples(plane, 0, samples, &self.dtype)?;
+            // Full precision for readouts where float32 rounds: doubles,
+            // 32- and 64-bit integers, and scaled values (scaled in f64, as
+            // nibabel's get_fdata does).
+            let mut exact = read_npy_exact(plane, 0, samples, &self.dtype)?;
+            if scaled {
+                if exact.is_empty() {
+                    exact = result.data_f32.iter().map(|v| f64::from(*v)).collect();
+                }
+                // One conversion, from the scaled double: scaling in float32
+                // rounds twice and overflows for extreme slopes.
+                for (v, shown) in exact.iter_mut().zip(&mut result.data_f32) {
+                    *v = *v * self.slope + self.intercept;
+                    *shown = *v as f32;
+                }
+                // The carrier is float32, but the source keeps its dtype: an
+                // integer volume's range is its type's range, scaled (as
+                // DICOM and FITS report rescaled samples).
+                let integer_source = result.sample_format != 3;
+                result.sample_format = 3;
+                result.bits_per_sample = 32;
+                if integer_source {
+                    (result.type_min, result.type_max) =
+                        scaled_domain(result.type_min, result.type_max, self.slope, self.intercept);
+                } else {
+                    result.type_min = f64::from(f32::MIN);
+                    result.type_max = f64::from(f32::MAX);
+                }
+            }
+            result.data_exact = crate::exact_if_rounded(exact, &result.data_f32);
+        }
+        Ok(result.finalize_stats())
+    }
+}
+
+/// `count` white-space separated numbers as little-endian samples of `dtype`.
+fn parse_text(text: &[u8], dtype: &str, count: usize) -> Option<Vec<u8>> {
+    // Every number takes a digit and a separator.
+    if count > text.len() / 2 + 1 {
+        return None;
+    }
+    let text = std::str::from_utf8(text).ok()?;
+    let mut out = Vec::with_capacity(count * sample_bytes(dtype));
+    let mut words = text.split_ascii_whitespace();
+    let (float, bytes) = (dtype[1..].starts_with('f'), sample_bytes(dtype));
+    for _ in 0..count {
+        let word = words.next()?;
+        match (float, bytes) {
+            (true, 4) => out.extend(word.parse::<f32>().ok()?.to_le_bytes()),
+            (true, 8) => out.extend(word.parse::<f64>().ok()?.to_le_bytes()),
+            (true, _) => return None,
+            (false, _) => {
+                let value = word.parse::<i128>().ok()?;
+                out.extend(&value.to_le_bytes()[..bytes]);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The directions voxel indices i, j and k grow towards, such as "LAS" for
+/// left, anterior, superior: each index gets the world axis it follows most,
+/// strongest first, as nibabel's `aff2axcodes` assigns them.
+pub(super) fn orientation(affine: &[f64]) -> Option<String> {
+    if affine.len() != 12 {
+        return None;
+    }
+    let mut cosine = [[0f64; 3]; 3];
+    for column in 0..3 {
+        let length = (0..3)
+            .map(|row| affine[row * 4 + column].powi(2))
+            .sum::<f64>()
+            .sqrt();
+        if length <= 0.0 {
+            return None;
+        }
+        for row in 0..3 {
+            cosine[row][column] = affine[row * 4 + column] / length;
+        }
+    }
+    let mut code = ['?'; 3];
+    let (mut rows, mut columns) = ([false; 3], [false; 3]);
+    for _ in 0..3 {
+        let (row, column) = (0..9)
+            .map(|i| (i / 3, i % 3))
+            .filter(|&(r, c)| !rows[r] && !columns[c])
+            .max_by(|&(r, c), &(p, q)| cosine[r][c].abs().total_cmp(&cosine[p][q].abs()))?;
+        rows[row] = true;
+        columns[column] = true;
+        let ends = [['L', 'R'], ['P', 'A'], ['I', 'S']][row];
+        code[column] = ends[usize::from(cosine[row][column] > 0.0)];
+    }
+    Some(code.iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// A 3 x 2 x 2 volume of 16-bit samples 0 to 11.
+    fn samples() -> Vec<u8> {
+        (0..12i16).flat_map(i16::to_le_bytes).collect()
+    }
+
+    fn file(header: &str, samples: &[u8]) -> Vec<u8> {
+        [header.as_bytes(), samples].concat()
+    }
+
+    fn mrc(space_group: i32, sections_per_volume: i32) -> Vec<u8> {
+        let mut b = vec![0u8; 1024];
+        let words = [3, 2, 2, 1, 0, 0, 0, 3, 2, sections_per_volume];
+        for (i, word) in words.into_iter().enumerate() {
+            b[i * 4..i * 4 + 4].copy_from_slice(&i32::to_le_bytes(word));
+        }
+        for (i, cell) in [3.21f32, 2.14, 2.14].into_iter().enumerate() {
+            b[40 + i * 4..44 + i * 4].copy_from_slice(&cell.to_le_bytes());
+        }
+        for i in 0..3 {
+            b[64 + i * 4] = i as u8 + 1;
+        }
+        b[88..92].copy_from_slice(&space_group.to_le_bytes());
+        b[208..216].copy_from_slice(b"MAP \x44\x44\0\0");
+        b[220] = 1;
+        b[224..228].copy_from_slice(b"mine");
+        b.extend(samples());
+        b
+    }
+
+    const NRRD: &str =
+        "NRRD0004\ntype: short\ndimension: 3\nsizes: 3 2 2\nendian: little\nencoding: raw\n";
+    const MHA: &str = "ObjectType = Image\nNDims = 3\nDimSize = 3 2 2\nElementType = MET_SHORT\n";
+
+    #[test]
+    fn every_header_leads_to_the_same_planes() {
+        let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        zlib.write_all(&samples()).unwrap();
+        let files = [
+            file(&format!("{NRRD}\n"), &samples()),
+            file(&format!("{MHA}ElementDataFile = LOCAL\n"), &samples()),
+            file(
+                &format!("{MHA}CompressedData = True\nElementDataFile = LOCAL\n"),
+                &zlib.finish().unwrap(),
+            ),
+            file(
+                &format!("{MHA}BinaryData = False\nElementDataFile = LOCAL\n"),
+                b"0 1 2 3 4 5\n6 7 8 9 10 11\n",
+            ),
+            mrc(1, 2),
+        ];
+        for source in files {
+            let whole = VolumeDataset::new(source.clone())
+                .unwrap()
+                .decode(r#"{"indices":{"Z":1}}"#)
+                .unwrap();
+            assert_eq!((whole.width, whole.height), (3, 2));
+            assert_eq!(whole.data_f32, [6.0, 7.0, 8.0, 9.0, 10.0, 11.0]);
+            // Cut short, the same file is refused.
+            assert!(VolumeDataset::new(source[..source.len() - 8].to_vec()).is_err());
+            // In pieces, it asks for what it needs until it has it.
+            let mut pieces = vec![(0usize, 544.min(source.len()))];
+            for _ in 0..4 {
+                let present = pieces.iter().map(|&(at, n)| (at, &source[at..at + n]));
+                let sparse = SparseFile::new(source.len(), present.collect());
+                match VolumeDataset::decode_ranged(&sparse, r#"{"indices":{"Z":1}}"#) {
+                    Ok(plane) => {
+                        assert_eq!(plane.data_f32, whole.data_f32);
+                        break;
+                    }
+                    Err(error) => {
+                        let text = error.to_string();
+                        let range = text.split([':', ']']).skip(1).take(2);
+                        let range: Vec<usize> = range.map(|n| n.parse().unwrap()).collect();
+                        pieces.push((range[0], range[1]));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_packed_volume_is_not_read_in_pieces() {
+        let source = file(&format!("{NRRD}\n").replace("raw", "gzip"), &[0; 20]);
+        let head = [(0, &source[..source.len() - 1])].to_vec();
+        let error = VolumeDataset::decode_ranged(&SparseFile::new(source.len(), head), "{}");
+        let error = error.err().unwrap().to_string();
+        assert!(error.contains(&format!("0:{}]", source.len())), "{error}");
+    }
+
+    #[test]
+    fn patient_positions_grow_right_anterior_superior() {
+        let nrrd = format!(
+            "{NRRD}space: left-posterior-superior\nspace directions: (0.5,0,0) (0,0,2) (0,1,0)\nspace origin: (10,20,30)\nkey:=value: with colon\n\n"
+        );
+        let mha = format!(
+            "{MHA}TransformMatrix = 1 0 0 0 0 1 0 1 0\nOffset = 10 20 30\nElementSpacing = 0.5 2 1\nElementDataFile = LOCAL\n"
+        );
+        for header in [nrrd, mha] {
+            let volume = VolumeDataset::new(file(&header, &samples()))
+                .unwrap()
+                .volume;
+            assert_eq!(volume.spacing, [0.5, 2.0, 1.0]);
+            assert_eq!(volume.spatial_unit, "mm");
+            assert_eq!(
+                volume.affine,
+                [-0.5, 0.0, 0.0, -10.0, 0.0, 0.0, -1.0, -20.0, 0.0, 2.0, 0.0, 30.0]
+            );
+        }
+    }
+
+    #[test]
+    fn values_inside_a_voxel_are_a_colour_or_steps() {
+        let header = NRRD
+            .replace("3 2 2", "3 2 2 1")
+            .replace("dimension: 3", "dimension: 4");
+        let read = |kinds: &str, component: usize| {
+            let source = file(&format!("{header}kinds: {kinds}\n\n"), &samples());
+            let options = format!(r#"{{"indices":{{"Component":{component}}}}}"#);
+            VolumeDataset::new(source)
+                .unwrap()
+                .decode(&options)
+                .unwrap()
+        };
+        let colour = read("RGB-color domain domain domain", 0);
+        assert_eq!((colour.channels, colour.width, colour.height), (3, 2, 2));
+        let vector = read("vector domain domain domain", 2);
+        assert_eq!((vector.channels, vector.width), (1, 2));
+        assert_eq!(vector.data_f32, [2.0, 5.0, 8.0, 11.0]);
+        assert!(vector.metadata_json.contains(r#""labels":["x","y","z"]"#));
+        let time = read("domain domain time domain", 0);
+        assert_eq!((time.width, time.height), (3, 2));
+        assert!(time.metadata_json.contains(r#""name":"T","size":2"#));
+    }
+
+    #[test]
+    fn mrc_cells_stacks_and_labels() {
+        let volume = VolumeDataset::new(mrc(1, 2)).unwrap().volume;
+        assert_eq!(volume.spacing, [0.107, 0.107, 0.107]);
+        assert_eq!(volume.spatial_unit, "nm");
+        let description = volume.facts.iter().find(|(key, _)| key == "description");
+        assert!(matches!(description, Some((_, J::Str(text))) if text == "mine"));
+        let mut stack = VolumeDataset::new(mrc(401, 1)).unwrap();
+        assert_eq!(stack.volume.dims, [3, 2, 1, 2]);
+        let second = stack.decode(r#"{"indices":{"Volume":1}}"#).unwrap();
+        assert_eq!(second.data_f32[0], 6.0);
+    }
+
+    #[test]
+    fn detached_and_damaged_headers_say_why() {
+        let message = |source: Vec<u8>| VolumeDataset::new(source).err().unwrap().to_string();
+        assert!(message(file(&format!("{NRRD}data file: a.raw\n\n"), &[])).contains("a.raw"));
+        assert!(message(file(&format!("{MHA}ElementDataFile = b.raw\n"), &[])).contains("b.raw"));
+        assert!(message(NRRD.into()).contains("no end"));
+        assert!(message(file(&format!("{NRRD}\n").replace("raw", "bzip2"), &[])).contains("bzip2"));
+        assert!(
+            message(file(&format!("{NRRD}\n").replace("3 2 2", "3 0 2"), &[])).contains("sizes")
+        );
+        let huge = "2000000000 2000000000 2000000000";
+        assert!(
+            message(file(&format!("{NRRD}\n").replace("3 2 2", huge), &[])).contains("overflow")
+        );
+        assert!(message(vec![7; 2000]).contains("no NIfTI, NRRD, MetaImage or MRC"));
+        assert!(message(vec![]).contains("no NIfTI"));
+    }
+}

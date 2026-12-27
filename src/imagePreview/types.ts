@@ -76,6 +76,8 @@ export interface IImagePreview extends IViewerCommandTarget {
 	updateStatusBar(): void;
 	/** The range Auto mode draws this image over; undefined until its statistics are known. */
 	readonly imageRange: { min: number; max: number } | undefined;
+	/** Asks the viewer for the range without outliers, which then becomes the manual one. */
+	applyRobustRange(): void;
 	/** Resolves with the range once Auto mode has measured it, or undefined when that takes too long. */
 	measuredImageRange(): Promise<{ min: number; max: number } | undefined>;
 	readonly imageCollection: readonly vscode.Uri[];

@@ -35,7 +35,7 @@ test.beforeEach(async ({ page }) => {
     (window as any).__numpyRequests = [];
     window.Worker = class extends NativeWorker {
       postMessage(message: any, transfer: any) {
-        if (message?.format === 'npy' || message?.format === 'nifti-ranged') {
+        if (message?.format === 'npy' || message?.format === 'volume-ranged') {
           (window as any).__numpyRequests.push({ bytes: message.buffer?.byteLength, offsets: message.options?.rangedOffsets });
         }
         super.postMessage(message, transfer);
@@ -53,7 +53,7 @@ for (const compressed of [false, true]) {
     await expect.poll(() => pixel(page)).toEqual([-1]);
     const overlay = page.locator('.dataset-overlay');
     await expect(overlay.locator('.dataset-title-label')).toHaveText('NIfTI');
-    expect((await timing).text()).toContain('[nifti (worker)]');
+    expect((await timing).text()).toContain('[volume (worker)]');
     const z = overlay.locator('[data-axis="Z"] input[type=range]');
     const t = overlay.locator('[data-axis="T"] input[type=range]');
     await expect(z).toBeVisible(); await expect(t).toBeVisible();
