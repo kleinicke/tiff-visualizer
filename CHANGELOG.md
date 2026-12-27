@@ -76,9 +76,10 @@
 - Say more about simple image files in the Metadata panel: a PFM scale factor (which is not applied to the values), samples outside the range a PGM or PPM header declares, and how many images a file holds. An `.hdr` file that is really an ENVI, ESRI or NIfTI header is named as such.
 - Show Photoshop files saved without "Maximize Compatibility", and Krita and OpenRaster files without a merged image, as composed from their layers. They used to show the white placeholder or a small thumbnail.
 - Draw Photoshop layers closer to the original: fill opacity, mask density, "Hide All" masks and layers with both a pixel and a vector mask are applied, and Levels and Curves of grayscale documents no longer tint the picture red. 16-bit Lab documents with transparency open.
+- Draw the blend modes that layers used to lose: Color Burn, Linear Burn, Darker Color, Color Dodge, Linear Dodge, Lighter Color, Soft Light, Hard Light, Vivid Light, Linear Light, Pin Light, Hard Mix, Hue, Saturation, Color, Luminosity, and Photoshop's Subtract and Divide. They were shown as Normal. You can also choose them for your own layers.
 - Draw Photoshop's adjustment layers with Photoshop's own formulas. Levels, Curves, Exposure, Brightness/Contrast, Hue/Saturation, Black & White (now with its tint), Posterize and Threshold used to look clearly different; the filters you add yourself change in the same way.
 - Open GIMP files with a damaged or empty layer, and files of the newest GIMP versions. The first view of a GIMP file now blends pass-through groups as the Layers view does.
-- Keep blend modes the viewer cannot draw, such as Color Burn or Soft Light, when exporting layers to a format that has them, keep group masks in PSD and KRA, and name what is lost before and after the export.
+- Keep blend modes the viewer cannot draw, such as Dissolve, when exporting layers to a format that has them, keep group masks in PSD and KRA, and name what is lost before and after the export.
 - Decode the layers of Krita and OpenRaster files only when the Layers view is opened, which saves memory. Layer names containing ">" no longer lose layers.
 - Open `.krz`, `.afdesign` and `.afpub` files. Affinity files say that only their thumbnail can be shown, and its size.
 - Add SGI RGB image support.
@@ -124,6 +125,7 @@
 - List every member of an NPZ archive in the Metadata panel, with the reason when one cannot be shown.
 - Adjust the range of inverted X-rays (`MONOCHROME1`) and WhiteIsZero TIFFs without copying and uploading the image again at every step.
 - Open large JPEG 2000 DICOM frames, such as mammograms, about twice as fast by decoding them in several workers.
+- Open large multi-frame DICOM files, such as enhanced CT or tomosynthesis, by reading only the header and the frame on screen.
 - Open large NPZ archives by reading only the array and slice on screen. Local archives above 2 GB, which failed before, now open.
 - Open Fortran-order NumPy matrices that are too large to open whole, such as those written by MATLAB or Julia, by zooming into pieces like other large matrices.
 - Open large masks, label maps and big-endian NumPy arrays with a fraction of the memory and up to a third faster.

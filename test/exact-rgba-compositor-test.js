@@ -19,7 +19,7 @@ function random(seed) {
 	return () => { state ^= state << 13; state ^= state >>> 17; state ^= state << 5; return (state >>> 0) / 4294967296; };
 }
 
-const DOCUMENT_MODES = ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion'];
+let DOCUMENT_MODES;
 const ADJUSTMENTS = [
 	{ type: 'levels', rgb: { shadowInput: 10, highlightInput: 240, midtoneInput: 1.3, shadowOutput: 0, highlightOutput: 255 } },
 	{ type: 'levels', rgb: { shadowInput: 0, highlightInput: 62.00000010430813 }, red: { shadowInput: 5, highlightInput: 250 } },
@@ -90,7 +90,8 @@ function sameSamples(actual, expected, label) {
 async function main() {
 	const wasm = await import('../media/wasm/tiff-wasm.js');
 	await wasm.default({ module_or_path: fs.readFileSync('media/wasm/tiff-wasm.wasm') });
-	const { composite, setExactRgbaCompositor } = await import('../out/media/modules/layer-compositor.js');
+	const { composite, setExactRgbaCompositor, DOCUMENT_MODE_NUMBERS } = await import('../out/media/modules/layer-compositor.js');
+	DOCUMENT_MODES = [...DOCUMENT_MODE_NUMBERS.keys()];
 	let used = 0;
 	class Counting extends wasm.ExactRgbaComposite {
 		constructor(...args) { super(...args); used++; }
