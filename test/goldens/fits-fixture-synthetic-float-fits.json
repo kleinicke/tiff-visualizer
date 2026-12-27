@@ -14,7 +14,37 @@
     ],
     "bscale": 1,
     "bzero": 0,
-    "firstPlaneOnly": false
+    "attributes": [
+      {
+        "group": "FITS header",
+        "entries": [
+          [
+            "SIMPLE",
+            "T / conforms to FITS standard"
+          ],
+          [
+            "BITPIX",
+            "-32 / array data type"
+          ],
+          [
+            "NAXIS",
+            "2 / number of array dimensions"
+          ],
+          [
+            "NAXIS1",
+            "40"
+          ],
+          [
+            "NAXIS2",
+            "24"
+          ],
+          [
+            "EXTEND",
+            "T"
+          ]
+        ]
+      }
+    ]
   },
   "numericDomain": {
     "bitsPerSample": 32,

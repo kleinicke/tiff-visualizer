@@ -2465,6 +2465,37 @@ pub fn decode_netcdf_owned(data: Vec<u8>, options_json: &str) -> Result<DecodedA
     Ok(decode_netcdf_impl(data.into(), options_json)?.into())
 }
 
+/// [`decode_netcdf_fast`] on a partially read file (see `sparse_pieces_wide`).
+/// Bytes that are missing are asked for as `[need-range:OFFSET:LENGTH]`, once
+/// for each range; the page reads them all and retries. `blob` is owned
+/// because the HDF5 reader keeps it.
+#[cfg(feature = "netcdf")]
+pub fn decode_netcdf_ranged(
+    blob: Vec<u8>,
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<DecodedArray, DecodeError> {
+    let file = sparse_pieces_wide(&blob, offsets, lengths, file_size)?;
+    let size = file.size();
+    drop(file);
+    let mut at = 0usize;
+    let pieces = offsets
+        .iter()
+        .zip(lengths)
+        .map(|(&offset, &length)| {
+            let start = at;
+            at += length as usize;
+            // Checked by `sparse_pieces_wide`: a file offset below 2^53.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let offset = offset as u64;
+            (offset, start, length as usize)
+        })
+        .collect();
+    Ok(formats::netcdf::decode_netcdf_sparse(blob, pieces, size, options_json)?.into())
+}
+
 /// Decode one native (uncompressed) DICOM frame. `frame_index` selects a
 /// frame from a multi-frame `NumberOfFrames` dataset (clamped to range).
 /// Compressed (encapsulated) Pixel Data is rejected with the same error text

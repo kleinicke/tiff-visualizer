@@ -29,10 +29,14 @@ pub(crate) mod fits_tiles;
 pub(crate) mod hdr;
 // Needed by both the TIFF strip decoders and the microscopy formats, with no
 // feature implying both; ungated so there is exactly one implementation.
+#[cfg(feature = "netcdf")]
+pub(crate) mod cf_time;
 pub(crate) mod external_codec;
 #[cfg(any(feature = "fits", feature = "npy"))]
 pub(crate) mod gzip;
 pub(crate) mod half;
+#[cfg(feature = "codec-hdf5")]
+pub(crate) mod hdf5_filters;
 #[cfg(feature = "heif")]
 pub(crate) mod heif;
 #[cfg(feature = "jpeg2000")]

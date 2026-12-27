@@ -37,6 +37,17 @@
       }
     ],
     "selectors": [],
+    "attributes": [
+      {
+        "group": "Variable attributes",
+        "entries": [
+          [
+            "units",
+            "K"
+          ]
+        ]
+      }
+    ],
     "selectedIndices": {
       "lat": 0,
       "lon": 0

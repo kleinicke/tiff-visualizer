@@ -354,7 +354,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				jp2Processor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jp2', formatLabel: 'JPEG 2000', formatType: 'jp2', parse: decoders.decodeJp2Local }));
 				jxlProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxl', formatLabel: 'JPEG XL', formatType: 'jxl', formatTypeFor: domain => (domain.sampleFormat === 3 ? 'jxl-float' : 'jxl'), parse: decoders.decodeJxlLocal }));
 				dicomProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'dicom', formatLabel: 'DICOM', formatType: 'dicom', cacheSourceInWorker: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeDicomLocal(buffer, { frameIndex: Number(options?.frameIndex || 0) }), metadataTags: async (src: string) => (await import('./modules/dicom-tags.js')).loadDicomHeader(src, decoders.dicomTagsLocal, decoders.dicomTagValueLocal) }));
-				netcdfProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'netcdf', formatLabel: 'NetCDF', formatType: 'netcdf', cacheSourceInWorker: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeNetcdfLocal(buffer, options || {}) }));
+				netcdfProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'netcdf', formatLabel: 'NetCDF', formatType: 'netcdf', cacheSourceInWorker: true, ranged: 'netcdf', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeNetcdfLocal(buffer, options || {}) }));
 				cziProcessor = installProcessor(new CziProcessor(settingsManager, vscode, { workerFormat: 'czi', formatLabel: 'CZI', formatType: 'czi', cacheSourceInWorker: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeCziLocal(buffer, options || {}) }));
 				nd2Processor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'nd2', formatLabel: 'ND2', formatType: 'nd2', cacheSourceInWorker: true, ranged: 'nd2', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeNd2Local(buffer, options || {}) }));
 				lifProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'lif', formatLabel: 'LIF', formatType: 'lif', cacheSourceInWorker: true, ranged: 'lif', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeLifLocal(buffer, options || {}) }));
@@ -362,7 +362,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				sgiProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'sgi', formatLabel: 'SGI RGB', formatType: 'sgi', parse: (buffer: ArrayBuffer) => decoders.decodeSgiLocal(buffer) }));
 				scientificProcessors = [sgiProcessor, fitsProcessor, jxrProcessor, jp2Processor, jxlProcessor, dicomProcessor, netcdfProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor];
 
-				planeNavProcessors = [npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor, jp2Processor];
+				planeNavProcessors = [npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor, jp2Processor, jxrProcessor];
 			}
 		})();
 		processorFamilyLoads.set(family, load);
@@ -6361,6 +6361,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		readonly labels?: readonly string[];
 		/** False for a position without a plane in the open file or dataset. */
 		readonly available?: (index: number) => boolean;
+		/** Shown instead of `name`, such as a FITS axis type. */
+		readonly label?: string;
+		/** What the decoded position stands for, such as a date or a pressure. */
+		readonly reading?: { readonly value: number, readonly text: string };
 	}
 
 	/** The one and only selector -> control conversion. */
@@ -6371,7 +6375,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	): NavControlSpec[] {
 		return selectors.map(selector => ({
 			key: `${namespace}:${selector.name}`,
-			label: selector.name,
+			label: selector.label ?? selector.name,
+			reading: selector.reading,
 			size: Math.max(1, selector.size),
 			value: selector.value,
 			labels: selector.labels && selector.labels.length === selector.size
@@ -6392,6 +6397,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			labels: Array.isArray(selector.labels) && selector.labels.length
 				? selector.labels.map((entry: any) => String(entry))
 				: undefined,
+			label: selector.label ? String(selector.label) : undefined,
+			reading: selector.valueLabel ? { value: Number(selector.value ?? 0) || 0, text: String(selector.valueLabel) } : undefined,
 		}));
 	}
 
@@ -6613,6 +6620,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		readonly value: number;
 		/** Present => render a dropdown; absent => render a slider. */
 		readonly labels?: readonly string[];
+		readonly reading?: { readonly value: number, readonly text: string };
 		/** False for a position without a plane in the open file or dataset. */
 		readonly available?: (index: number) => boolean;
 		readonly go: (index: number) => void;
@@ -7758,7 +7766,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	/** The formats whose files always open on their first plane, also on a return. */
-	const FIRST_PLANE_KINDS: ReadonlySet<string> = new Set(['fits', 'jp2', 'czi', 'nd2', 'lif', 'sdt']);
+	const FIRST_PLANE_KINDS: ReadonlySet<string> = new Set(['fits', 'jp2', 'jxr', 'czi', 'nd2', 'lif', 'sdt']);
 	/** Whether the image on screen is the plane its file opens on. */
 	let showsFirstPlane = true;
 

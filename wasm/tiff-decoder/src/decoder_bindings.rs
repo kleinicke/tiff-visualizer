@@ -1827,6 +1827,21 @@ pub fn decode_netcdf_fast(data: Vec<u8>, options_json: &str) -> Result<DecodedAr
         .map_err(js_error)
 }
 
+/// `decode_netcdf_fast` on a partially read file; see `decode_nd2_ranged`.
+#[wasm_bindgen]
+pub fn decode_netcdf_ranged(
+    blob: Vec<u8>,
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<DecodedArray, JsValue> {
+    prepare();
+    core::decode_netcdf_ranged(blob, offsets, lengths, file_size, options_json)
+        .map(Into::into)
+        .map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, JsValue> {
     prepare();

@@ -11,6 +11,8 @@
 - Open Becker & Hickl SDT files from FIFO imaging, with several detector channels in one block, with LZ4 compression, or that begin with a decay curve. Files that are cut short show the part that is there.
 - Open CZI files whose channels, slices or time points do not all exist, whose channels differ in bit depth, or that contain a damaged tile or a damaged directory. What is missing stays empty and is named instead of failing the file.
 - Fix CZI mosaics that drew overlapping tiles in the wrong order or lost the edge of a pyramid level, and channel names taken from the experiment settings instead of the image. Line scans show as an image, and scenes carry their names.
+- Open more JPEG XR files: fixed-point, RGBE, 5:5:5, 5:6:5, 10:10:10, black-and-white, and files with five to eight channels. Fix scrambled pixels in formats with an unused fourth channel (32-bit BGR, 64-bit half, 128-bit float), invisible images whose alpha is stored inside the image, and wrong CMYK colours.
+- Show the rows a cut JPEG XR file holds, and say how many are missing, instead of filling the rest with invented pixels. JPEG XR tiles in TIFF and CZI files are checked in the same way.
 - Take the pixel size of ND2 and LIF files for the scale bar and Measure.
 - Open `.geotiff` files as TIFFs in VS Code, the browser viewer and JetBrains IDEs.
 - Open JPEG XL images and JPEG XL-compressed TIFFs written by libjxl 0.12 or older that strictly conforming decoders reject, such as some lossless float32 depth maps.
@@ -77,6 +79,13 @@
 - Step through FITS cubes with the arrow keys without losing the slider.
 - Fix wrong values in some FITS files: unsigned 64-bit integers were rounded twice, PLIO-compressed masks and older `.fz` files with 8- or 16-bit GZIP or RICE tiles were misread, and `BLANK` was applied to floating-point images, where it has no meaning.
 - Open FITS files whose first extension is a spectrum or an unsupported table, and drop axes of length 1.
+- List the FITS header, and the attributes of NetCDF variables and files, in the Metadata panel.
+- Show the date, pressure level, frequency or other coordinate of each step beside the plane controls of NetCDF and FITS files.
+- Read only the plane on screen from classic NetCDF files of 32 MB and more and NetCDF-4 files of 128 MB and more, so files larger than 2 GB open.
+- Open NetCDF and HDF5 files on their first field instead of on cell bounds or coordinates, and list supporting variables last.
+- Open HDF5 and NetCDF-4 variables compressed with Zstandard, LZ4, bitshuffle, Blosc, SZIP or JPEG-LS, and half-precision, boolean and enum variables. A file with an unsupported filter now says which one.
+- Fix wrong values in some NetCDF files: bytes equal to -127 or 255 were hidden as missing, 64-bit fill values near other values hid those too, and files with a single record variable of an odd size were read with a shift.
+- Open NetCDF files that are still being written, use other calendars, or name their axes unusually.
 - Open DICOM folders with JPEG 2000, JPEG-LS, lossless JPEG, JPEG XL, RLE and deflated files, search their subfolders in VS Code too, and reach every volume, diffusion weighting and cardiac phase of a series instead of one image per slice position. Series show their description, and scanning reads only the file headers.
 - Add NIfTI files as layers, such as a segmentation over its scan, which used to fail. Volumes and NumPy stacks in the Layers view follow the slice of the image below them.
 - Show the real values of more DICOM files: enhanced CT, MR and PET used to ignore the rescale of their frames (air read 0 instead of -1000), dose files read raw integers instead of gray, and lookup tables, 64-bit integers, left-aligned samples and 10- to 16-bit YBR colour were read wrongly. The pixel readout adds the unit, such as HU.

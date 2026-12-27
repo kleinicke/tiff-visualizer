@@ -11,6 +11,13 @@ import type { DeferredRenderOptions } from './types.js';
 import type { ScientificDecodedImage } from './types.js';
 import type { TagEntry } from './tiff-tag-utils.js';
 
+/** The attributes a decoder reports with a plane: `[{ group, entries: [[name, value]] }]`. */
+function attributeTags(groups: unknown): TagEntry[] {
+	if (!Array.isArray(groups)) { return []; }
+	return groups.flatMap(({ group, entries }: { group: string, entries: [string, unknown][] }) =>
+		entries.map(([name, value]): TagEntry => ({ tag: null, name, group, value: Array.isArray(value) ? value.join(', ') : String(value) })));
+}
+
 type VsCodeApi = { postMessage: (msg: any) => any };
 
 export interface ScientificArrayProcessorConfig {
@@ -26,7 +33,7 @@ export interface ScientificArrayProcessorConfig {
 	 * `<ranged>-ranged` format: only the parts of the file a plane needs are
 	 * read. Falls back to reading the file whole when ranges are unavailable.
 	 */
-	ranged?: 'nd2' | 'lif' | 'fits';
+	ranged?: 'nd2' | 'lif' | 'fits' | 'netcdf';
 	formatLabel: string;
 	formatType: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl';
 	/**
@@ -127,7 +134,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	metadataTags(onReady: () => void): { tags: TagEntry[], note?: string } {
 		const read = this.config.metadataTags;
 		const src = this._loadedSrc;
-		if (!read || !src) { return { tags: [] }; }
+		if (!read || !src) { return { tags: attributeTags(this.metadata.attributes) }; }
 		if (this._metadataTags?.src !== src) {
 			const entry: NonNullable<ScientificArrayProcessor['_metadataTags']> = { src };
 			this._metadataTags = entry;
@@ -197,7 +204,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (this._rangedTried !== src) {
 			this._rangedTried = src;
 			// A file the host already sends whole needs no reads of its own.
-			this._rangedFile = this.config.ranged !== 'fits' ? await RangedFile.open(src, signal)
+			this._rangedFile = this.config.ranged === 'nd2' || this.config.ranged === 'lif' ? await RangedFile.open(src, signal)
 				: isSourceOffered(src) ? null : await RangedFile.openDataset(src, signal);
 		}
 		const file = this._rangedFile;
@@ -261,7 +268,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	}
 
 	_postScientificFormatInfo(decoded: Pick<ScientificDecodedImage, 'width' | 'height' | 'channels'> & { metadata?: Record<string, any> }) {
-		const metadata = decoded.metadata || this.metadata;
+		// The attributes are only for the metadata panel.
+		const { attributes: _attributes, ...metadata } = decoded.metadata || this.metadata;
 		this.vscode.postMessage({
 			type: 'formatInfo',
 			value: {

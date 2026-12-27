@@ -15,7 +15,7 @@
 //! display, which would throw away half of a 12- or 16-bit scientific image.
 
 use super::json_value::{to_json_string, JsonValue};
-use super::scientific_common::ScientificParsed;
+use super::scientific_common::{cmyk_to_rgb, ScientificParsed};
 use crate::DecodeError;
 use hayro_jpeg2000::{ChannelRole, ColorConversion, DecodeSettings, Image, RawBitmap};
 
@@ -453,26 +453,6 @@ fn samples(raw: &RawBitmap) -> Vec<f32> {
             .map(|b| i32::from_le_bytes(*b) as f32)
             .collect(),
     }
-}
-
-/// Replace the four inks by red, green and blue, as `formats::tiff` does for
-/// CMYK TIFFs, and keep what follows them. Returns the new channel count.
-fn cmyk_to_rgb(samples: &mut Vec<f32>, channels: usize, max: f32) -> usize {
-    let kept = channels - 1;
-    let pixels = samples.len() / channels;
-    for pixel in 0..pixels {
-        let from = pixel * channels;
-        let to = pixel * kept;
-        let light = max - samples[from + 3];
-        for ink in 0..3 {
-            samples[to + ink] = ((max - samples[from + ink]) * light / max).round();
-        }
-        for extra in 4..channels {
-            samples[to + extra - 1] = samples[from + extra];
-        }
-    }
-    samples.truncate(pixels * kept);
-    kept
 }
 
 /// The profile's name out of its description tag.

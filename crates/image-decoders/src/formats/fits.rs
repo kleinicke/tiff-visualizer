@@ -151,6 +151,24 @@ struct Card {
     key: String,
     value: HeaderValue,
     comment: String,
+    /// A value that is not a string, as the file writes it.
+    written: String,
+}
+
+impl Card {
+    /// `[keyword, "value / comment"]`, for the metadata panel.
+    fn listed(&self) -> JsonValue {
+        let value = match &self.value {
+            HeaderValue::Str(text) if self.written.is_empty() => text.as_str(),
+            _ => self.written.as_str(),
+        };
+        let text = match (value.is_empty(), self.comment.is_empty()) {
+            (true, _) => self.comment.clone(),
+            (false, true) => value.to_string(),
+            (false, false) => format!("{value} / {}", self.comment),
+        };
+        JsonValue::Arr(vec![JsonValue::Str(self.key.clone()), JsonValue::Str(text)])
+    }
 }
 
 /// Parse one 80-byte card. A quoted value is a string whatever it holds
@@ -165,6 +183,7 @@ fn parse_card(card: &[u8]) -> Card {
         key,
         value: HeaderValue::Null,
         comment: ascii(card, from, 80).trim().to_string(),
+        written: String::new(),
     };
     let value_at = if card.get(8) == Some(&b'=') {
         9
@@ -205,6 +224,7 @@ fn parse_card(card: &[u8]) -> Card {
         i += 1;
     }
     let comment = ascii(raw, i + 1, 80).trim().to_string();
+    let written = if quoted { "" } else { value.trim() }.to_string();
     let value = if quoted {
         // Only trailing spaces are padding.
         HeaderValue::Str(value.trim_end().to_string())
@@ -222,6 +242,7 @@ fn parse_card(card: &[u8]) -> Card {
         key,
         value,
         comment,
+        written,
     }
 }
 
@@ -442,6 +463,114 @@ impl Geometry {
     }
 }
 
+/// The most cards of one header sent along.
+const LISTED_CARDS: usize = 5000;
+
+/// The `attributes` metadata: groups of `[name, value]` pairs.
+fn attribute_groups(listings: Vec<(&str, &[JsonValue])>) -> JsonValue {
+    JsonValue::Arr(
+        listings
+            .into_iter()
+            .filter(|(_, entries)| !entries.is_empty())
+            .map(|(group, entries)| {
+                JsonValue::Obj(vec![
+                    ("group".to_string(), JsonValue::Str(group.to_string())),
+                    ("entries".to_string(), JsonValue::Arr(entries.to_vec())),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// The world coordinate of plane `index` along a linear `axis`, such as
+/// `1420.40 MHz`, or the name of a Stokes parameter.
+#[allow(clippy::cast_precision_loss)]
+fn axis_value(header: &Header, axes: &[f64], axis: usize, index: usize) -> Option<String> {
+    let n = axis + 1;
+    let number = |key: String| {
+        let value = finite_number(header.get(&key), f64::NAN);
+        value.is_finite().then_some(value)
+    };
+    let kind = header_str(header, &format!("CTYPE{n}"))
+        .unwrap_or_default()
+        .to_uppercase();
+    // `WAVE-LOG`, `FREQ-TAB`, `VOPT-F2W`: not a linear axis.
+    let code = kind
+        .split_once('-')
+        .map_or("", |(_, code)| code)
+        .trim_matches('-');
+    let bytes = code.as_bytes();
+    if matches!(code, "LOG" | "TAB" | "GRI" | "GRA") || (bytes.len() == 3 && bytes[1] == b'2') {
+        return None;
+    }
+    // An axis mixed with another one has no value of its own.
+    for other in (1..=axes.len()).filter(|&other| other != n) {
+        for key in [format!("CD{n}_{other}"), format!("PC{n}_{other}")] {
+            if number(key).is_some_and(|value| value != 0.0) {
+                return None;
+            }
+        }
+    }
+    let step = number(format!("CD{n}_{n}")).or_else(|| {
+        Some(number(format!("CDELT{n}"))? * number(format!("PC{n}_{n}")).unwrap_or(1.0))
+    })?;
+    let start = number(format!("CRVAL{n}"))?;
+    let reference = number(format!("CRPIX{n}")).unwrap_or(0.0);
+    let at = |index: f64| start + (index + 1.0 - reference) * step;
+    let value = at(index as f64);
+    if kind == "STOKES" {
+        let names = [
+            (1.0, "I"),
+            (2.0, "Q"),
+            (3.0, "U"),
+            (4.0, "V"),
+            (-1.0, "RR"),
+            (-2.0, "LL"),
+            (-3.0, "RL"),
+            (-4.0, "LR"),
+            (-5.0, "XX"),
+            (-6.0, "YY"),
+            (-7.0, "XY"),
+            (-8.0, "YX"),
+        ];
+        return names
+            .iter()
+            .find(|(code, _)| *code == value.round())
+            .map(|(_, name)| (*name).to_string());
+    }
+    let unit = header_str(header, &format!("CUNIT{n}")).unwrap_or_default();
+    let unit = match (unit.as_str(), &kind[..kind.len().min(4)]) {
+        ("", "FREQ") => "Hz",
+        ("", "VELO" | "FELO" | "VRAD" | "VOPT") => "m/s",
+        ("", "WAVE" | "AWAV") => "m",
+        (unit, _) => unit,
+    };
+    // One unit for the whole axis, chosen by its largest value.
+    let largest = at(0.0).abs().max(at(axes[axis] - 1.0).abs());
+    let (scale, unit) = match unit {
+        "Hz" | "HZ" if largest >= 1e9 => (1e-9, "GHz"),
+        "Hz" | "HZ" if largest >= 1e6 => (1e-6, "MHz"),
+        "m/s" | "M/S" | "m s-1" if largest >= 1e3 => (1e-3, "km/s"),
+        "m" if largest < 1.5e-6 => (1e9, "nm"),
+        "m" if largest < 1e-3 => (1e6, "µm"),
+        "m" if largest < 1.0 => (1e3, "mm"),
+        unit => (1.0, unit),
+    };
+    // As many decimals as neighbouring planes need to differ.
+    let step = (step * scale).abs();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let decimals = if step > 0.0 && step.fract() != 0.0 {
+        (1.0 - step.log10()).ceil().clamp(0.0, 12.0) as usize
+    } else {
+        usize::from((start * scale).fract() != 0.0) * 3
+    };
+    Some(
+        format!("{:.decimals$} {unit}", value * scale)
+            .trim_end()
+            .to_string(),
+    )
+}
+
 fn axis_name(axis: usize) -> String {
     format!("Axis {}", axis + 1)
 }
@@ -450,6 +579,8 @@ fn axis_name(axis: usize) -> String {
 struct PictureHdu {
     index: u32,
     header: Header,
+    /// Its cards as `[keyword, text]`, in file order.
+    listing: Vec<JsonValue>,
     data_offset: u64,
     bitpix: f64,
     geometry: Geometry,
@@ -518,7 +649,7 @@ fn header_axes(header: &Header, prefix: &str) -> Vec<f64> {
 
 /// Every HDU of the file that holds a picture, in file order.
 #[allow(clippy::too_many_lines)]
-fn picture_hdus(file: &SparseFile<'_>) -> Result<Vec<PictureHdu>, DecodeError> {
+fn picture_hdus(file: &SparseFile<'_>) -> Result<(Vec<PictureHdu>, Vec<JsonValue>), DecodeError> {
     // Reading a partially read file header by header takes one request per
     // HDU. Beyond this many the rest of a long file is not listed.
     const LISTED_REQUESTS: usize = 128;
@@ -531,6 +662,7 @@ fn picture_hdus(file: &SparseFile<'_>) -> Result<Vec<PictureHdu>, DecodeError> {
     let mut kinds: Vec<String> = Vec::new();
     let mut unknown_compression: Option<String> = None;
     let mut one_dimensional = false;
+    let mut primary: Vec<JsonValue> = Vec::new();
     let mut offset: u64 = 0;
     let mut index: u32 = 0;
     while offset + 80 <= file.size() {
@@ -543,6 +675,7 @@ fn picture_hdus(file: &SparseFile<'_>) -> Result<Vec<PictureHdu>, DecodeError> {
             // Bytes after the last HDU, or a cut-off file: show what is there.
             Err(_) => break,
         };
+        let listing: Vec<JsonValue> = cards.iter().take(LISTED_CARDS).map(Card::listed).collect();
         let header: Header = cards
             .into_iter()
             .map(|card| (card.key, card.value))
@@ -607,11 +740,14 @@ fn picture_hdus(file: &SparseFile<'_>) -> Result<Vec<PictureHdu>, DecodeError> {
             pictures.push(PictureHdu {
                 index,
                 header,
+                listing,
                 data_offset,
                 bitpix,
                 geometry,
                 tiled,
             });
+        } else if index == 0 {
+            primary = listing;
         }
 
         let next = data_offset as f64 + ceil_2880_f64(data_bytes);
@@ -625,7 +761,7 @@ fn picture_hdus(file: &SparseFile<'_>) -> Result<Vec<PictureHdu>, DecodeError> {
         index = index.saturating_add(1);
     }
     if !pictures.is_empty() {
-        return Ok(pictures);
+        return Ok((pictures, primary));
     }
     if let Some(name) = unknown_compression {
         return Err(DecodeError::new(format!(
@@ -686,7 +822,7 @@ pub(crate) fn decode_fits_sparse(
         super::json_value::parse(options_json)
             .map_err(|e| DecodeError::new(format!("FITS options: {e}")))?
     };
-    let hdus = picture_hdus(file)?;
+    let (hdus, primary) = picture_hdus(file)?;
     let selected = selected_index(&options, "HDU", hdus.len());
     let hdu = &hdus[selected];
     let plane: Vec<usize> = hdu
@@ -701,6 +837,7 @@ pub(crate) fn decode_fits_sparse(
         .collect();
     let picture = Picture {
         hdus: &hdus,
+        primary: &primary,
         selected_hdu: selected,
         plane: &plane,
     };
@@ -726,6 +863,8 @@ fn selected_index(options: &JsonValue, name: &str, size: usize) -> usize {
 /// What to decode: one plane of one of the file's pictures.
 struct Picture<'a> {
     hdus: &'a [PictureHdu],
+    /// The cards of a primary HDU that holds no picture.
+    primary: &'a [JsonValue],
     selected_hdu: usize,
     /// One index for each of the picture's `geometry.planes`.
     plane: &'a [usize],
@@ -906,6 +1045,7 @@ fn decode_samples(
 ) -> Result<ScientificParsed, DecodeError> {
     let &Picture {
         hdus,
+        primary,
         selected_hdu,
         plane,
     } = picture;
@@ -1119,8 +1259,31 @@ fn decode_samples(
         .filter(|v| truthy(Some(v)))
         .map(header_value_to_json);
     push_opt(&mut fields, "unit", unit_val);
-    // Every plane is reachable now; kept for readers of older metadata.
-    fields.push(("firstPlaneOnly".to_string(), JsonValue::Bool(false)));
+    // What people look for first in a header.
+    for (field, keys) in [
+        ("telescope", &["TELESCOP"][..]),
+        ("instrument", &["INSTRUME"][..]),
+        ("filter", &["FILTER", "FILTER1"][..]),
+        ("exposureTime", &["EXPTIME", "EXPOSURE"][..]),
+        ("dateObserved", &["DATE-OBS"][..]),
+    ] {
+        let value = keys.iter().find_map(|key| header.get(*key));
+        push_opt(
+            &mut fields,
+            field,
+            value.filter(|v| truthy(Some(v))).map(header_value_to_json),
+        );
+    }
+    let mut listings = vec![("FITS header", &hdus[selected_hdu].listing[..])];
+    // An extension may rely on the primary header (INHERIT).
+    if hdu_index > 0 {
+        let first = hdus.first().filter(|hdu| hdu.index == 0);
+        listings.push((
+            "FITS primary header",
+            first.map_or(primary, |hdu| &hdu.listing[..]),
+        ));
+    }
+    fields.push(("attributes".to_string(), attribute_groups(listings)));
     if let Some(compression) = compression {
         fields.push((
             "compression".to_string(),
@@ -1153,10 +1316,15 @@ fn decode_samples(
         ];
         push_opt(
             &mut selector,
-            "axisType",
+            "label",
             header_str(header, &format!("CTYPE{}", axis + 1))
                 .filter(|s| !s.is_empty())
                 .map(JsonValue::Str),
+        );
+        push_opt(
+            &mut selector,
+            "valueLabel",
+            axis_value(header, &geometry.axes, axis, index).map(JsonValue::Str),
         );
         selectors.push(JsonValue::Obj(selector));
         selected.push((name, JsonValue::Num(index as f64)));
@@ -1459,10 +1627,9 @@ mod tests {
         let file = cube(&[3, 2], &["CTYPE3  = 'FREQ    '"]);
         let first = decode_fits_impl(&file).unwrap();
         assert_eq!(first.data, [0.0; 4]);
-        assert!(first.metadata_json.contains("\"firstPlaneOnly\":false"));
         assert!(first
             .metadata_json
-            .contains("{\"name\":\"Axis 3\",\"size\":3,\"value\":0,\"axisType\":\"FREQ\"}"));
+            .contains("{\"name\":\"Axis 3\",\"size\":3,\"value\":0,\"label\":\"FREQ\"}"));
         assert!(first
             .metadata_json
             .contains("{\"name\":\"Axis 4\",\"size\":2,\"value\":0}"));
@@ -1973,6 +2140,89 @@ mod tests {
         let parsed = decode_fits_impl(&build(64, 4, 1, &[zero, blank], &small)).unwrap();
         assert!(parsed.data[0].is_nan());
         assert_eq!(parsed.data[1..], [1.0, 161.0, 600.0]);
+    }
+
+    #[test]
+    fn plane_axes_name_their_world_coordinate() {
+        let value = |cards: &[&str], index: usize| {
+            let parsed = decode_fits_with(
+                &cube(&[4], cards),
+                &format!("{{\"indices\":{{\"Axis 3\":{index}}}}}"),
+            )
+            .unwrap();
+            let metadata = super::super::json_value::parse(&parsed.metadata_json).unwrap();
+            let Some(JsonValue::Arr(selectors)) = metadata.get("selectors") else {
+                panic!("no selectors");
+            };
+            match selectors[0].get("valueLabel") {
+                Some(JsonValue::Str(text)) => Some(text.clone()),
+                _ => None,
+            }
+        };
+        let frequency = [
+            "CTYPE3  = 'FREQ    '",
+            "CRVAL3  = 1.420405752E9",
+            "CDELT3  = 1.0E3",
+            "CRPIX3  = 1.0",
+            "CUNIT3  = 'Hz      '",
+        ];
+        assert_eq!(value(&frequency, 2).unwrap(), "1.4204078 GHz");
+        let velocity = [
+            "CTYPE3  = 'VELO-LSR'",
+            "CRVAL3  = -5000.0",
+            "CDELT3  = 2500.0",
+        ];
+        assert_eq!(value(&velocity, 0).unwrap(), "-2.5 km/s");
+        let wave = [
+            "CTYPE3  = 'WAVE    '",
+            "CRVAL3  = 4.75E-7",
+            "CD3_3   = 1.25E-10",
+            "CRPIX3  = 1",
+            "CUNIT3  = 'm'",
+        ];
+        assert_eq!(value(&wave, 1).unwrap(), "475.12 nm");
+        let stokes = [
+            "CTYPE3  = 'STOKES  '",
+            "CRVAL3  = 1.0",
+            "CDELT3  = 1.0",
+            "CRPIX3  = 1.0",
+        ];
+        assert_eq!(value(&stokes, 3).unwrap(), "V");
+        // A logarithmic axis, a rotated one and one without a scale.
+        assert!(value(
+            &["CTYPE3  = 'WAVE-LOG'", "CRVAL3  = 1.0", "CDELT3  = 1.0"],
+            0
+        )
+        .is_none());
+        assert!(value(&["CRVAL3  = 1.0", "CD3_3   = 1.0", "CD3_1   = 0.1"], 0).is_none());
+        assert!(value(&["CTYPE3  = 'FREQ    '"], 0).is_none());
+    }
+
+    #[test]
+    fn the_header_is_listed_as_written() {
+        let file = build(
+            16,
+            1,
+            1,
+            &[
+                "GAIN    =                 1.50 / electrons per count",
+                "FILTER  = 'Ha      '",
+                "HISTORY flat fielded",
+            ],
+            &[0, 1],
+        );
+        let json = decode_fits_impl(&file).unwrap().metadata_json;
+        assert!(
+            json.contains(r#"{"group":"FITS header","entries":["#),
+            "{json}"
+        );
+        assert!(
+            json.contains(r#"["GAIN","1.50 / electrons per count"]"#),
+            "{json}"
+        );
+        assert!(json.contains(r#"["FILTER","Ha"]"#), "{json}");
+        assert!(json.contains(r#"["HISTORY","flat fielded"]"#), "{json}");
+        assert!(json.contains(r#""filter":"Ha""#), "{json}");
     }
 
     #[test]

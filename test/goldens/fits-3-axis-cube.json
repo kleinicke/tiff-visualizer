@@ -15,7 +15,37 @@
     ],
     "bscale": 1,
     "bzero": 0,
-    "firstPlaneOnly": false,
+    "attributes": [
+      {
+        "group": "FITS header",
+        "entries": [
+          [
+            "SIMPLE",
+            "T"
+          ],
+          [
+            "BITPIX",
+            "16"
+          ],
+          [
+            "NAXIS",
+            "3"
+          ],
+          [
+            "NAXIS1",
+            "3"
+          ],
+          [
+            "NAXIS2",
+            "2"
+          ],
+          [
+            "NAXIS3",
+            "4"
+          ]
+        ]
+      }
+    ],
     "selectors": [
       {
         "name": "Axis 3",
