@@ -233,8 +233,12 @@ function testSwitchKeepsOutgoingFrameUntilReplacementIsReady() {
 		'remote COG blocks must be committed independently as their range requests complete');
 	assert.match(webviewSource, /scene\.missingBaseRects\(wanted, visibleInLevel\)[\s\S]*?scene\.commitBaseRegion\(wanted, rect, rendered\)/,
 		'the lowest remote overview must also be painted progressively');
-	assert.match(webviewSource, /new AbortController\(\)[\s\S]*?renderRegion\(wanted\.index, rect, requestController\.signal\)/,
+	assert.match(webviewSource, /new AbortController\(\)[\s\S]*?renderRegionCanvas\(wanted\.index, rect, requestController\.signal\)/,
 		'superseded remote viewport requests must be cancellable');
+	assert.match(webviewSource, /renderRegion\(wanted\.index, rect, requestController\.signal[,)]/,
+		'full-resolution requests must carry the viewport cancellation signal');
+	assert.match(webviewSource, /renderRegion\(source\.index, sourceRect, requestController\.signal[,)]/,
+		'intermediate detail requests must carry the viewport cancellation signal');
 	assert.doesNotMatch(webviewSource, /viewing \$\{Math\.round\(visible\.x\)/,
 		'pyramid status must not regress to the dense coordinate-and-coverage sentence');
 	assert.match(webviewSource, /const restoreDefaultPosition = \(\) => \{[\s\S]*?overlayPositions\.delete\(key\);[\s\S]*?overlay\.style\.removeProperty\(property\);/,

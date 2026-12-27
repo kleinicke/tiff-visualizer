@@ -5554,6 +5554,30 @@ export class TiffRegionDecoder {
         return TiffRegionJs.__wrap(ret[0]);
     }
     /**
+     * Return a byte tile without widening line art to floats for display.
+     * @param {number} page_index
+     * @param {number} x
+     * @param {number} y
+     * @param {number} width
+     * @param {number} height
+     * @param {number} reduction
+     * @returns {Uint8Array}
+     */
+    decode_fax_display(page_index, x, y, width, height, reduction) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregiondecoder_decode_fax_display(this.__wbg_ptr, page_index, x, y, width, height, reduction);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
      * @param {Uint8Array | number[]} data
      */
     constructor(data) {

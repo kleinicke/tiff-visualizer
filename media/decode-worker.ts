@@ -38,7 +38,7 @@ import initCodecWasm, {
 	decode_tiff_page as codec_decode_tiff_page, ZarrDataset, read_contents_ranged, decode_tiff_preview as codec_decode_tiff_preview,
 	tiff_page_count as codec_tiff_page_count, tiff_preview_reduction as codec_tiff_preview_reduction,
 } from './wasm/codec-wasm.js';
-import { takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeCodedJpegWithWasm, decodeJpeg2000WithWasm, decodeJpeg2000RegionWithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm, decodeCziTileWithWasm, decodeZarrRegionWithWasm, readContentsWithWasm } from './modules/wasm-decoders.js';
+import { decodeFaxDisplay, takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeCodedJpegWithWasm, decodeJpeg2000WithWasm, decodeJpeg2000RegionWithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm, decodeCziTileWithWasm, decodeZarrRegionWithWasm, readContentsWithWasm } from './modules/wasm-decoders.js';
 import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTiffPlan } from './modules/tiff-parallel-policy.js';
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
 import { inspectTiffRoot } from './modules/scene/tiff-subifd.js';
@@ -392,6 +392,9 @@ async function decodeTiffRegion(buffer: ArrayBuffer, options: Record<string, any
 			};
 		}
 		decoder = tiffRegionDecoder.decoder;
+	}
+	if (decoder && options.faxReduction) {
+		return decodeFaxDisplay(decoder, Number(options.pageIndex || 0), rect, options.faxReduction);
 	}
 	const region = decoder
 		? decoder.decode(

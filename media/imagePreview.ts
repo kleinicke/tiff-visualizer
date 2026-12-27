@@ -7867,7 +7867,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const generated = provider.hasGeneratedPreview;
 		const strips = generated && full.blockWidth === full.width;
 		const streamBlocks = provider.isRangedSource || provider.streamsBlocks || (generated
-			&& (strips || !base.lineArt) && full.blockWidth * full.blockHeight <= 8_000_000);
+			&& full.blockWidth * full.blockHeight <= 8_000_000);
 		// Multiple visible columns share one strip decode. Preserve centre-first
 		// row order, including when a pan uncovers just one more column.
 		const requests = strips && streamBlocks
@@ -7915,13 +7915,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					const sourceRect = { x: rect.x * factor, y: rect.y * factor,
 						width: Math.min(rect.width * factor, source.width - rect.x * factor),
 						height: Math.min(rect.height * factor, source.height - rect.y * factor) };
-					const original = await provider.renderRegion(source.index, sourceRect, requestController.signal);
-					rendered = original && !requestController.signal.aborted
-						? resizeDetailForDisplay(original, rect.width, rect.height) : null;
+					// The fax decoder averages runs on the display grid before
+					// transferring pixels, just like its initial overview.
+					const tile = await provider.renderRegion(source.index, sourceRect, requestController.signal, base.lineArt ? factor : undefined);
+					rendered = !tile || requestController.signal.aborted ? null
+						: base.lineArt ? tile : resizeDetailForDisplay(tile, rect.width, rect.height);
 				} else {
 					rendered = provider.isRangedSource
 						? await provider.renderRegionCanvas(wanted.index, rect, requestController.signal)
-						: await provider.renderRegion(wanted.index, rect, requestController.signal);
+						: await provider.renderRegion(wanted.index, rect, requestController.signal, base.lineArt ? 1 : undefined);
 				}
 				// A block remains useful after a pan because its scene position is
 				// absolute. A different image, however, must never receive it.

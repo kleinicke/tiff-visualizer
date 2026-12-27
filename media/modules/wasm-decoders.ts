@@ -832,6 +832,17 @@ export function decodeNumpySelectedWithWasm(
         decode(JSON.stringify(options)), options.volumeFormat ? 'volume' : 'npy', context, startedAt);
 }
 
+/** Keep exact line art and area-averaged display tiles in byte form. */
+export function decodeFaxDisplay(
+    decoder: { decode_fax_display(page: number, x: number, y: number, width: number, height: number, reduction: number): Uint8Array },
+    pageIndex: number, rect: { x: number, y: number, width: number, height: number }, reduction: number,
+) {
+    const data = decoder.decode_fax_display(pageIndex, rect.x, rect.y, rect.width, rect.height, reduction);
+    const width = Math.ceil(rect.width / reduction), height = Math.ceil(rect.height / reduction);
+    if (data.length !== width * height) { throw new Error('Unexpected fax tile dimensions'); }
+    return { width, height, channels: 1, bitsPerSample: 8, sampleFormat: 1, data };
+}
+
 /** Copy the owned samples out once and release the small WASM result too. */
 export function takeTiffRegion(region: any) {
 	try {

@@ -791,6 +791,30 @@ impl TiffRegionDecoder {
             .map(|inner| TiffRegionJs { inner })
             .map_err(js_error)
     }
+
+    /// Return a byte tile without widening line art to floats for display.
+    pub fn decode_fax_display(
+        &mut self,
+        page_index: u32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        reduction: u32,
+    ) -> Result<Vec<u8>, JsValue> {
+        self.source
+            .decode_fax_display(
+                page_index,
+                core::TiffRegion {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+                reduction,
+            )
+            .map_err(js_error)
+    }
 }
 
 /// Whether a page can be served a region at a time, without decoding anything.
