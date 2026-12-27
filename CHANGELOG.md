@@ -35,6 +35,7 @@
 - Decode JPEG 2000 about a quarter faster.
 - Open JPEG-LS files (`.jls`), with the largest error of near-lossless files in the Metadata panel, and JPEGs named `.jfif`, `.jpe`, `.jif`, `.jps`, `.mpo` or `.thm`.
 - Open lossless JPEGs that used to fail, such as files with separate scans per colour or subsampled components, and show the readable part of files that are cut short. Lossless JPEG, also inside DICOM, decodes about three times faster and no longer blocks the viewer. A fourth component is no longer drawn as transparency.
+- Say how many rows are missing when a JPEG is cut short, as a photo or inside DICOM and CZI, instead of showing grey filler as if it were measured. Cut-off lossless and 12-bit JPEG frames in DICOM show their readable part. JPEG frames wider than 16,384 pixels open in DICOM and CZI.
 - Open TIFFs whose blocks are lossless JPEG or 12-bit JPEG, as scanners, DNG converters and GDAL (`NBITS=12`) write them.
 - Apply colormaps to 8-bit grey JPEG and PNG images, which also take a quarter of the memory once their pixels are read.
 - Name Exif and GPS tags of photos and show their values in readable form.
@@ -130,6 +131,7 @@
 - Show an error when a decoder returns too few or too many samples for the image size, instead of a black or shifted picture.
 - Open local files in VS Code by their content when the name is wrong, such as a PNG called `scan.tif` or a FITS image called `frame.dat`, as the browser viewer already does. NIfTI, NetCDF-4 and DICOM files without a preamble are now recognised by content everywhere.
 - Say what a file really is when it is not an image: a Git LFS pointer that still needs `git lfs pull`, a web page saved by a failed download, a PDF, an archive or a raw photo.
+- Open gzip-compressed TIFF, EXR, NumPy, NetCDF, DICOM, PFM and PNM files directly, such as `image.tif.gz`, and read `.nii.gz` files that were compressed in several blocks, as `bgzip` does.
 - Show the previous image at once when you switch back to a FITS, CZI, ND2, LIF, SDT, NetCDF, JPEG XL, JPEG XR, JPEG 2000 or SGI file, instead of reading and decoding it again.
 - Offer **Add Image to Visualizer Collection** and **Add Image as Layer** in the Explorer for every supported format; PGM, PBM, NIfTI, JPEG 2000, JPEG XR, SDT and others were missing. `.nc4`, ND2, LIF, SDT, JPEG XR and JPEG 2000 files open a little sooner in VS Code.
 - Apply brightness, gamma, normalisation and colour maps to WebP, AVIF, ICO and BMP images again. After the fast first display they were ignored.

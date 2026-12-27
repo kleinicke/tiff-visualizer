@@ -1,13 +1,12 @@
 //! Scalar and RGB(A) NIfTI-1 and NIfTI-2 volumes. The source is retained so
 //! navigating planes does not inflate a compressed volume or copy its samples
 //! again.
-use super::compression::inflate_checked;
+use super::gzip::{gunzip_single, is_gzip, read_members};
 use super::json_value::{self, JsonValue as J};
 use super::npy::{numeric_info_from_dtype, read_npy_exact, read_npy_samples};
 use super::numpy_dataset::{complex_part_bytes, complex_view, COMPLEX_COMPONENTS};
 use super::scientific_common::{scaled_domain, SparseFile};
 use crate::{DecodeError, DecodedArray};
-use std::io::Read;
 
 fn err(s: &str) -> DecodeError {
     DecodeError::new(s)
@@ -342,7 +341,7 @@ pub struct NiftiDataset {
 }
 
 /// Largest compressed volume inflated in memory.
-const INFLATE_LIMIT: usize = 1024 * 1024 * 1024;
+const INFLATE_LIMIT: usize = super::gzip::LIMIT;
 
 /// Everything `source`, one or more gzip members back to back (as bgzip
 /// writes them), holds. Bytes after a member that do not start another one
@@ -369,7 +368,7 @@ fn gunzip(source: &[u8]) -> Result<Vec<u8>, DecodeError> {
         return Err(err("Truncated NIfTI voxel data"));
     }
     if needed > 0 {
-        if let Some(out) = gunzip_single(source, needed) {
+        if let Some(out) = gunzip_single(source, needed, INFLATE_LIMIT) {
             return Ok(out);
         }
     }
@@ -383,36 +382,9 @@ fn gunzip(source: &[u8]) -> Result<Vec<u8>, DecodeError> {
     Ok(out)
 }
 
-/// The usual case, a file of exactly one member whose stored length and
-/// checksum both match, through the faster decoder. `None` for anything else.
-fn gunzip_single(source: &[u8], needed: usize) -> Option<Vec<u8>> {
-    // The decoder has read the member's header; what is left is the stream.
-    let reader = flate2::bufread::GzDecoder::new(source);
-    reader.header()?;
-    let body = reader.into_inner();
-    let (stream, trailer) = body.split_at_checked(body.len().checked_sub(8)?)?;
-    let size = u32::from_le_bytes(trailer[4..].try_into().ok()?) as usize;
-    if size < needed || size > INFLATE_LIMIT {
-        return None;
-    }
-    let crc = u32::from_le_bytes(trailer[..4].try_into().ok()?);
-    inflate_checked(stream, size, crc)
-}
-
-/// Append up to `limit` bytes of the gzip members in `source` to `out`.
-fn read_members(mut source: &[u8], limit: usize, out: &mut Vec<u8>) -> std::io::Result<()> {
-    while source.starts_with(&[0x1f, 0x8b]) && out.len() < limit {
-        let mut member = flate2::bufread::GzDecoder::new(source).take((limit - out.len()) as u64);
-        member.read_to_end(out)?;
-        source = member.into_inner().into_inner();
-        let padding = source.iter().take_while(|&&b| b == 0).count();
-        source = &source[padding..];
-    }
-    Ok(())
-}
 impl NiftiDataset {
     pub fn new(mut source: Vec<u8>) -> Result<Self, DecodeError> {
-        if source.starts_with(&[0x1f, 0x8b]) {
+        if is_gzip(&source) {
             source = gunzip(&source)?;
         }
         let size = source.len() as u64;

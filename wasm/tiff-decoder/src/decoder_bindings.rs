@@ -619,6 +619,11 @@ pub fn demosaic(
 }
 
 #[wasm_bindgen]
+pub fn jpeg_damage_note(data: &[u8]) -> String {
+    core::jpeg_damage_note(data)
+}
+
+#[wasm_bindgen]
 pub fn decode_jpeg_fast(data: &[u8]) -> Result<JpegResult, JsValue> {
     prepare();
     core::decode_jpeg_fast(data)
@@ -1805,6 +1810,13 @@ pub fn decode_fits_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
     core::decode_fits_fast(data)
         .map(Into::into)
         .map_err(js_error)
+}
+
+/// The file inside a gzip stream of one or more members.
+#[wasm_bindgen]
+pub fn gunzip(data: &[u8]) -> Result<Vec<u8>, JsValue> {
+    prepare();
+    core::gunzip(data).map_err(js_error)
 }
 
 /// A FITS cube's plane: `{"indices":{"Axis 3":k,...}}`.

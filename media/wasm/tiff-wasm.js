@@ -6042,6 +6042,23 @@ export function global_threshold_mask_fast(plane, low, high) {
 }
 
 /**
+ * The file inside a gzip stream of one or more members.
+ * @param {Uint8Array | number[]} data
+ * @returns {Uint8Array}
+ */
+export function gunzip(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.gunzip(ptr0, len0);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v2;
+}
+
+/**
  * @returns {Float32Array}
  */
 export function hdr_exponent_scales() {
@@ -6116,6 +6133,25 @@ export function jpeg2000_code_block_part(data, part, parts, view) {
     var v5 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
     return v5;
+}
+
+/**
+ * @param {Uint8Array | number[]} data
+ * @returns {string}
+ */
+export function jpeg_damage_note(data) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.jpeg_damage_note(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
 }
 
 /**

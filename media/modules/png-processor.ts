@@ -245,6 +245,7 @@ export class PngProcessor {
                     nonNativeJpeg = true;
                     return await this._loadNonNativeJpeg(src, process, arrayBuffer);
                 }
+                void this._reportCutJpeg(bytes, loadSignal);
                 const exif = findJpegExifBlob(bytes);
                 if (exif) this._scheduleEmbeddedExifTags(exif.slice(), loadSignal, false);
                 return this._processWithNativeAPI(src, { isJpeg: true, encodedBytes: arrayBuffer, encodedChannels: process.components === 1 ? 1 : 3 });
@@ -437,6 +438,23 @@ export class PngProcessor {
         }
     }
 
+    /**
+     * The browser fills the missing part of a cut-off JPEG with grey and says
+     * nothing. Costs two byte reads for a file that ends as it should.
+     */
+    async _reportCutJpeg(bytes: Uint8Array, loadSignal: AbortSignal | undefined): Promise<void> {
+        if (bytes.length < 4 || (bytes[bytes.length - 2] === 0xff && bytes[bytes.length - 1] === 0xd9)) { return; }
+        // The worker readback may take the bytes over meanwhile.
+        const copy = bytes.slice();
+        try {
+            const { jpegDamageNote } = await import('./tiff-wasm-wrapper.js');
+            const message = await jpegDamageNote(copy);
+            if (message && !loadSignal?.aborted) { this.vscode.postMessage({ type: 'showMessage', level: 'warning', message }); }
+        } catch (error) {
+            console.warn('[PngProcessor] Could not check a JPEG without an end marker:', error);
+        }
+    }
+
 	_scheduleEmbeddedExifTags(exifBlob: Uint8Array, loadSignal: AbortSignal | undefined, append: boolean): void {
 		const load = async () => {
 			if (loadSignal?.aborted) { return; }
@@ -472,6 +490,7 @@ export class PngProcessor {
             if (loadSignal?.aborted) { return; }
             const exifBlob = findJpegExifBlob(new Uint8Array(arrayBuffer));
             if (exifBlob) { this._scheduleEmbeddedExifTags(exifBlob.slice(), loadSignal, false); }
+            await this._reportCutJpeg(new Uint8Array(arrayBuffer), loadSignal);
             // The same bytes feed the worker readback; the Exif payload is a copy.
             if (lazy && lazy === this._lazyNativeReadback) { this._prefetchNativePixels(lazy, arrayBuffer, loadSignal); }
         } catch (error) {

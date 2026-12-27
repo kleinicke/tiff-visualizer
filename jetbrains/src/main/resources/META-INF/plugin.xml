@@ -8,7 +8,7 @@
   <depends optional="true" config-file="jcef.xml">com.intellij.modules.jcef</depends>
   <extensions defaultExtensionNs="com.intellij">
     <!-- generated file types -->
-    <fileType name="Scientific Image" implementationClass="de.kleinicke.visualizer.ScientificImageFileType" fieldName="INSTANCE" extensions="af;afdesign;afphoto;afpub;apng;btf;bw;cdf;cur;czi;dcm;dib;dicom;exr;fit;fits;fts;ftz;fz;geotiff;hdp;hdr;heic;heif;hif;icb;j2c;j2k;jfif;jhc;jif;jls;jp2;jpc;jpe;jpf;jph;jps;jpx;jxl;jxr;kra;krz;lif;lof;mpo;nc;nc4;nd2;nii;npy;npz;ora;pam;pbm;pf4;pfm;pgm;phm;pnm;ppm;psb;psd;rgb;rgba;sdt;sgi;tf2;tf8;tga;thm;vda;wdp;xcf" patterns="*.fit.gz;*.fits.gz;*.fts.gz;*.nii.gz"/>
+    <fileType name="Scientific Image" implementationClass="de.kleinicke.visualizer.ScientificImageFileType" fieldName="INSTANCE" extensions="af;afdesign;afphoto;afpub;apng;btf;bw;cdf;cur;czi;dcm;dib;dicom;exr;fit;fits;fts;ftz;fz;geotiff;hdp;hdr;heic;heif;hif;icb;j2c;j2k;jfif;jhc;jif;jls;jp2;jpc;jpe;jpf;jph;jps;jpx;jxl;jxr;kra;krz;lif;lof;mpo;nc;nc4;nd2;nii;npy;npz;ora;pam;pbm;pf4;pfm;pgm;phm;pnm;ppm;psb;psd;rgb;rgba;sdt;sgi;tf2;tf8;tga;thm;vda;wdp;xcf" patterns="*.dcm.gz;*.exr.gz;*.fit.gz;*.fits.gz;*.fts.gz;*.nc.gz;*.nii.gz;*.npy.gz;*.pam.gz;*.pbm.gz;*.pfm.gz;*.pgm.gz;*.ppm.gz;*.tif.gz;*.tiff.gz"/>
     <!-- end generated file types -->
     <fileEditorProvider implementation="de.kleinicke.visualizer.VisualizerEditorProvider"/>
     <statusBarWidgetFactory id="ScientificImage.zoom" implementation="de.kleinicke.visualizer.ImageStatusWidgetFactory$Zoom"/>
