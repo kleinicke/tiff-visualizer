@@ -1,46 +1,21 @@
 import { expect, test, type Page } from '@playwright/test';
 import { automation, captureViewerMessages, collectProblems } from './viewer-automation';
+import { dicomImage, element, us } from './dicom-file';
 
 /** Notes and marks in DICOM overlay planes: over the image, off until asked for. */
 
-function element(group: number, tag: number, vr: string, value: Buffer | string): Buffer {
-  let bytes = typeof value === 'string' ? Buffer.from(value, 'latin1') : value;
-  if (bytes.length % 2) bytes = Buffer.concat([bytes, Buffer.from(vr === 'UI' ? '\0' : ' ')]);
-  const long = ['OB', 'OW'].includes(vr);
-  const head = Buffer.alloc(long ? 12 : 8);
-  head.writeUInt16LE(group, 0);
-  head.writeUInt16LE(tag, 2);
-  head.write(vr, 4, 'latin1');
-  if (long) { head.writeUInt32LE(bytes.length, 8); } else { head.writeUInt16LE(bytes.length, 6); }
-  return Buffer.concat([head, bytes]);
-}
-const us = (value: number) => { const b = Buffer.alloc(2); b.writeUInt16LE(value); return b; };
-
-/** A 40 x 30 image of value 500, with a plane that draws a 10 x 4 block at (20, 5). */
+/** An image of value 500, with a plane that draws a 10 x 4 block at (20, 5). */
 function dicom(name?: string): Buffer {
   const [columns, rows] = [40, 30];
   const bits = Buffer.alloc(Math.ceil(columns * rows / 8));
   for (let y = 5; y < 9; y++) for (let x = 20; x < 30; x++) { const i = y * columns + x; bits[i >> 3] |= 1 << (i & 7); }
-  const pixels = Buffer.alloc(columns * rows * 2);
-  for (let i = 0; i < columns * rows; i++) pixels.writeUInt16LE(500, i * 2);
-  const meta = element(0x0002, 0x0010, 'UI', '1.2.840.10008.1.2.1');
-  const length = Buffer.alloc(4);
-  length.writeUInt32LE(meta.length);
-  return Buffer.concat([
-    Buffer.alloc(128), Buffer.from('DICM'), element(0x0002, 0x0000, 'UL', length), meta,
-    element(0x0028, 0x0002, 'US', us(1)), element(0x0028, 0x0004, 'CS', 'MONOCHROME2'),
-    element(0x0028, 0x0010, 'US', us(rows)), element(0x0028, 0x0011, 'US', us(columns)),
-    element(0x0028, 0x0100, 'US', us(16)), element(0x0028, 0x0101, 'US', us(16)),
-    element(0x0028, 0x0102, 'US', us(15)), element(0x0028, 0x0103, 'US', us(0)),
-    ...(name === undefined ? [] : [
-      element(0x6000, 0x0010, 'US', us(rows)), element(0x6000, 0x0011, 'US', us(columns)),
-      element(0x6000, 0x0022, 'LO', name), element(0x6000, 0x0040, 'CS', 'G'),
-      element(0x6000, 0x0050, 'SS', Buffer.concat([us(1), us(1)])),
-      element(0x6000, 0x0100, 'US', us(1)), element(0x6000, 0x0102, 'US', us(0)),
-      element(0x6000, 0x3000, 'OW', bits),
-    ]),
-    element(0x7fe0, 0x0010, 'OW', pixels),
-  ]);
+  return dicomImage(500, { extra: name === undefined ? [] : [
+    element(0x6000, 0x0010, 'US', us(rows)), element(0x6000, 0x0011, 'US', us(columns)),
+    element(0x6000, 0x0022, 'LO', name), element(0x6000, 0x0040, 'CS', 'G'),
+    element(0x6000, 0x0050, 'SS', Buffer.concat([us(1), us(1)])),
+    element(0x6000, 0x0100, 'US', us(1)), element(0x6000, 0x0102, 'US', us(0)),
+    element(0x6000, 0x3000, 'OW', bits),
+  ] });
 }
 
 const image = (page: Page) => page.locator('body > canvas:not(.measure-overlay)').first();

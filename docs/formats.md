@@ -25,7 +25,7 @@
 | PPM / PGM / PBM / PNM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha, or CMYK |
 | SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`) | Yes | Yes | No | No | Uncompressed and RLE; grayscale, grayscale-alpha, RGB and RGBA. Obsolete colormap modes are unsupported. |
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
-| JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit |
+| JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit; most 10 and 12-bit AVIF keep their depth |
 | HEIC (`.heic`, `.heif`, `.hif`) | Yes | No | No | No | Needs an HEVC decoder on the computer; see [HEIC](#heic) |
 | Lossless JPEG and JPEG-LS (`.jpg`, `.jls`) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit); near-lossless files state their largest error in the Metadata panel. So are 12-bit lossy JPEG, sequential or progressive, and arithmetic-coded 8-bit JPEG; hierarchical JPEG reports an error instead of a blank image |
 | JPEG XL (`.jxl`) | Yes | Yes | No | Yes | Decoded in Rust; 8/16-bit and float, greyscale or RGB(A) |
@@ -370,6 +370,12 @@ shows them as brain viewers do, with the front or the top of the head up:
 left, **Neurological** is the mirror image. The choice stays
 for the volumes opened after it, layers turn along, and the pixel readout keeps
 naming the stored position; measurements and exports use the turned picture.
+Letters at the edges name the sides of the patient when the file says how they
+lie: **L** left, **R** right, **A** front (anterior), **P** back (posterior),
+**S** top of the head (superior), **I** towards the feet (inferior). On a slice
+tilted by more than about 20° a second letter follows, such as **AS**. They turn
+with the picture, stay on screen when you zoom in, and are left out of exports.
+**Hide Orientation Letters** in the right-click menu turns them off for all files.
 **View** cuts the volume in the two other directions, named
 Axial, Coronal and Sagittal when the file says how the patient lies and by the
 voxel axes (XY, XZ, YZ) otherwise. Those views are stretched on screen to the
@@ -593,6 +599,12 @@ exactly carry no second copy.
   bits of the pixels, stay hidden until you choose **Show Notes and Marks** in
   the right-click menu. They lie over the image and change neither values nor
   exports. Annotations in separate presentation state files are not read.
+  Letters at the edges name the sides of the patient: **R** right, **L** left,
+  **A** front, **P** back, **H** head and **F** feet. They come from the slice's
+  directions or, in radiographs, from the letters in the file; a file with
+  neither, and one of a four-legged animal, shows none.
+  Colour pictures with 8 bits per colour or a colour palette open as they were
+  recorded; gray images, such as CT and MRI, use the automatic range.
   Values are the physical ones: Rescale Slope and Intercept, per frame in
   enhanced multi-frame files, a Modality LUT, or the scaling of a dose grid.
   The pixel readout adds the unit the file states, such as `HU`, `Bq/ml` or
@@ -659,7 +671,9 @@ exactly carry no second copy.
   decode. A frame that was never written stays selectable, is empty, and the
   controls say that it is missing. A run stopped early ends at its last stored
   step. A file that lost its index, for example because the acquisition
-  crashed, is searched for its frames.
+  crashed, is searched for its frames. **Regions and binary layers** that
+  NIS-Elements stored are offered in the ROIs tab of the
+  [Measure panel](./measure.md).
 
 - **LIF** — Leica microscopy. One file holds many image series of different
   shapes, selected with the `S` slider. Addressing is entirely stride-driven
@@ -769,8 +783,9 @@ PNG carries real bit depth information, and 16-bit PNG is preserved rather than
 being crushed to 8. JPEG, WebP, AVIF, BMP, ICO and TGA are decoded as 8-bit
 image data. These formats are worth opening here mainly when you want pixel
 inspection, the histogram, measurement, or comparison against a scientific
-image. An AVIF with 10 or 12 bits per sample is named as such, because the
-browser rounds it to 8. The Metadata panel lists what these files say about
+image. An AVIF with 10 or 12 bits per sample keeps them, unless it has
+transparency, an animation, or HDR or wide-gamut colours: the browser rounds
+those to 8 bits, and the format label says so. The Metadata panel lists what these files say about
 themselves, such as Exif data, colour profile and coding.
 
 Icon and cursor files hold the same picture in several sizes. The largest opens,

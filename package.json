@@ -343,6 +343,11 @@
         "category": "Scientific Image Visualizer"
       },
       {
+        "command": "tiffVisualizer.toggleOrientationLetters",
+        "title": "Toggle Orientation Letters",
+        "category": "Scientific Image Visualizer"
+      },
+      {
         "command": "tiffVisualizer.convertColormapToFloat",
         "title": "Decode Colormap Image to Float",
         "category": "Scientific Image Visualizer"
@@ -813,6 +818,7 @@
     "test:vscode:raw-files": "node test/vscode-raw-files.cjs",
     "test:vscode:zarr-folder": "node test/vscode-zarr-folder.cjs",
     "test:vscode:display-defaults": "node test/vscode-display-defaults.cjs",
+    "test:vscode:range-hint": "node test/vscode-range-hint.cjs",
     "test:cells-relevance": "node test/cells-relevance-test.js",
     "test:cells-tables": "node test/cells-tables-test.js",
     "test:cells-sample-name": "node test/cells-sample-name-test.js",

@@ -8,7 +8,7 @@ import { COLORMAPS, DISPLAY_COLORMAPS } from '../media/modules/colormap-choices.
 import { positionOfFrame, withPlaneSources } from '../shared/dataset';
 import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
-import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
+import { defaultDisplayMode, defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
 import { formatNumber, formatRange } from '../shared/number-format';
 import { setSiblingLookup, startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
@@ -66,6 +66,7 @@ interface ViewerSettings extends DisplaySettings {
   colorPickerShowModified?: boolean;
   showScaleBar?: boolean;
   showColorBar?: boolean;
+  showPatientSides?: boolean;
   gpuAcceleration?: boolean;
   resourceUri?: string;
   src?: string;
@@ -161,6 +162,7 @@ let state: any = (ideInitialState ? ideInitialState.document : comparePane ? nul
 let compareBase: BrowserFileEntry | null = null;
 let showScaleBar = true;
 let showColorBar = false;
+let showPatientSides = true;
 let currentSettings = baseSettings();
 let pendingImportKind: 'imagej' | 'sidecar' = 'sidecar';
 let dragDepth = 0;
@@ -187,6 +189,7 @@ function baseSettings(): ViewerSettings {
     colorPickerShowModified: false,
     showScaleBar,
     showColorBar,
+    showPatientSides,
     scrollToZoom: readScrollToZoom(),
     netcdfNorthUp: readNetcdfNorthUp(),
     gpuAcceleration: true,
@@ -1435,6 +1438,11 @@ function executeCommand(command: string): void {
     currentSettings.showColorBar = showColorBar;
     for (const settings of formatSettings.values()) { settings.showColorBar = showColorBar; }
     sendToViewer({ type: 'toggleColorBar', shown: showColorBar });
+  } else if (command === 'tiffVisualizer.toggleOrientationLetters') {
+    showPatientSides = !showPatientSides;
+    currentSettings.showPatientSides = showPatientSides;
+    for (const settings of formatSettings.values()) { settings.showPatientSides = showPatientSides; }
+    sendToViewer({ type: 'toggleOrientationLetters', shown: showPatientSides });
   } else if (command === 'tiffVisualizer.browseAndAddToCollection') {
     document.getElementById('web-file-input')?.click();
   } else if (command === 'tiffVisualizer.addLayer') {
@@ -1576,6 +1584,15 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
         sendCurrentSettings('browser-normalization');
       } else showToast('Almost all pixels have the same value, so the display range stays as it is.');
       break;
+    case 'displayRange': {
+      const range = message.value;
+      if (range) {
+        if (!(range.min < range.max)) break;
+        currentSettings.normalization = { min: range.min, max: range.max, autoNormalize: false, gammaMode: false };
+      } else setDisplayMode(currentSettings, message.mode ?? defaultDisplayMode(currentFormat));
+      sendCurrentSettings('browser-normalization');
+      break;
+    }
     case 'stats':
       currentStats = message.value && Number.isFinite(Number(message.value.min)) && Number.isFinite(Number(message.value.max))
         ? { min: Number(message.value.min), max: Number(message.value.max), label: message.value.label }

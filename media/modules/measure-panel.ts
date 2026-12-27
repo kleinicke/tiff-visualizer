@@ -1,5 +1,6 @@
 import { MeasurementResults } from './measure/results';
 import { MeasurementAnalysis } from './measure/analysis';
+import { StoredRegions, type StoredRegionsSource, type StoredRegionsView } from './measure/stored-regions';
 import { AxisProfiler, axisProfileCsv, type ProfileAxis } from './measure/axis-profile';
 import Measure from '../../ui/components/Measure.svelte';
 import { mountView } from '../../ui/mount';
@@ -82,6 +83,8 @@ export interface MeasurePanelHost {
 	getCalibration: () => Calibration;
 	/** Sliders of the open file that step through its planes. */
 	getAxes: () => readonly ProfileAxis[];
+	/** Regions stored in the open file for the shown plane, if it may have any. */
+	getStoredRegions: () => StoredRegionsSource | null;
 	setCalibration: (calibration: Calibration) => void;
 	/** Ask the extension host to write a file and open it in an editor tab. */
 	saveTextFile: (fileName: string, content: string, options?: { open?: boolean }) => void;
@@ -113,6 +116,7 @@ export class MeasurePanel {
 	readonly analysis: MeasurementAnalysis;
 	readonly results: MeasurementResults;
 	readonly axisProfiler: AxisProfiler;
+	readonly storedRegions: StoredRegions;
 	overlayRoot!: HTMLDivElement;
 	body!: HTMLDivElement;
 	private hint = "";
@@ -152,6 +156,11 @@ export class MeasurePanel {
 			getSource: host.getSource, getCalibration: host.getCalibration, getAxes: host.getAxes,
 			changed: () => { if (this.tab === 'tools') this.render(); },
 		});
+		this.storedRegions = new StoredRegions({
+			source: host.getStoredRegions, manager: host.manager,
+			showMask: canvas => host.overlay.setStoredMask(canvas),
+			changed: () => { if (this.tab === 'rois') { this.render(); } }, hint: text => this.setHint(text),
+		});
 		this.view = mountView(Measure, this.snapshot());
 		this.syncHeaderToggles();
 	}
@@ -183,6 +192,7 @@ export class MeasurePanel {
 				canUndo: this.host.manager.canUndo(), canRedo: this.host.manager.canRedo(),
 				calibration: { ...this.host.getCalibration() }, pendingDistance: this.pendingCalibrationDistance,
 				wandTolerance: this.host.overlay.getWandTolerance(), brushRadius: this.host.overlay.getBrushRadius(),
+				stored: this.visible ? this.storedRegions.view() : null,
 				hasSource: !!source, reduced: !!source?.fullSize,
 				axes: this.visible ? this.axisProfiler.axes().map(({ key, label, size, value }) => ({ key, label, size, value })) : [],
 				measuringAxis: this.axisProfiler.running,
@@ -199,6 +209,7 @@ export class MeasurePanel {
 	show(): void {
 		this.visible = true;
 		this.host.overlay.setActive(true);
+		this.storedRegions.sync();
 		this.refresh();
 	}
 
@@ -234,6 +245,7 @@ export class MeasurePanel {
 		this.showMaskOverlay = true;
 		this.host.overlay.invalidateImage();
 		this.axisProfiler.imageChanged();
+		if (this.visible) { this.storedRegions.sync(); }
 		this.scheduleMeasure();
 	}
 
@@ -1201,7 +1213,7 @@ export interface MeasureModel {
   tools: {
     tool: MeasureTool; selected: Roi[]; rois: Roi[]; selectedIds: Set<string>;
     canUndo: boolean; canRedo: boolean; calibration: Calibration; pendingDistance: number;
-    wandTolerance: number | null; brushRadius: number; hasSource: boolean; reduced: boolean;
+    stored: StoredRegionsView | null; wandTolerance: number | null; brushRadius: number; hasSource: boolean; reduced: boolean;
     axes: Pick<ProfileAxis, 'key' | 'label' | 'size' | 'value'>[]; measuringAxis: boolean; axisProfile: AxisProfiler['result'];
   };
 }

@@ -15,6 +15,16 @@
     </div>
   {/each}</div>{/if}
 </Section>
+{#if viewData.stored}{@const stored = viewData.stored}
+<Section title="Stored in the file">
+  {#if stored.rois}<div class="measure-button-row"><button class="measure-button" onclick={() => panel.storedRegions.addRois()}>Add {stored.rois} {stored.rois === 1 ? 'region' : 'regions'}</button></div>{/if}
+  {#each stored.layers as layer, index}<div class="measure-roi-row measure-stored-layer">
+    <span class="measure-roi-swatch" style:background={layer.color}></span>
+    <label class="measure-stored-name" title={layer.error || 'Draw this binary layer over the image'}><input type="checkbox" checked={layer.shown} disabled={!!layer.error} onchange={() => panel.storedRegions.toggleLayer(index)}> {layer.name}</label>
+    <span class="measure-roi-kind">{layer.error ? 'not readable' : `${layer.count} ${layer.count === 1 ? 'object' : 'objects'}`}</span>
+    <button class="measure-button" disabled={!layer.count} title="Add each object of this plane as an ROI" onclick={() => panel.storedRegions.addLayer(index)}>Add as ROIs</button>
+  </div>{/each}
+</Section>{/if}
 <Section title="Edit"><div class="measure-button-row">
   <button class="measure-button" disabled={!viewData.canUndo} onclick={() => manager.undo()}>Undo</button><button class="measure-button" disabled={!viewData.canRedo} onclick={() => manager.redo()}>Redo</button>
   <button class="measure-button" disabled={!viewData.selectedIds.size} onclick={() => manager.remove(manager.selectedIds())}>Delete selected</button>

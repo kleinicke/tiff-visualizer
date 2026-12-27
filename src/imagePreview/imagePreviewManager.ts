@@ -1,3 +1,4 @@
+import { defaultDisplayMode } from '../../shared/display-settings';
 import * as vscode from 'vscode';
 import { Utils } from 'vscode-uri';
 import { BinarySizeStatusBarEntry } from '../binarySizeStatusBarEntry';
@@ -191,6 +192,22 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 		const format = this._appStateManager.currentFormat;
 		getOutputChannel().appendLine(`[${format}] Normalization: ${formatRange(min, max)}`);
 		this._appStateManager.updateNormalization(min, max);
+	}
+
+	/** Set a manual range in one step; only the last one of a drag is logged. */
+	public setDisplayRange(min: number, max: number, final: boolean) {
+		this.ensureActivePreviewFormat();
+		if (final) { getOutputChannel().appendLine(`[${this._appStateManager.currentFormat}] Normalization: ${formatRange(min, max)}`); }
+		this._appStateManager.setManualRange(min, max);
+	}
+
+	/** Leave a manual range for `mode`, or for the mode the format opens in. */
+	public resetDisplayRange(mode?: 'auto' | 'gamma') {
+		this.ensureActivePreviewFormat();
+		const format = this._appStateManager.currentFormat;
+		const target = mode ?? defaultDisplayMode(format);
+		getOutputChannel().appendLine(`[${format}] Display range reset: ${target}`);
+		if (target === 'auto') { this._appStateManager.setAutoNormalize(true); } else { this._appStateManager.setGammaMode(true); }
 	}
 
 	public setAutoNormalize(enabled: boolean) {

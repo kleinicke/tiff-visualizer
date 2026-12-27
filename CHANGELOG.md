@@ -6,6 +6,7 @@
 - Add a blue-white-red colormap for signed data such as differences, and a display range centered on zero to go with it.
 - Add a **Labels** colormap that gives every whole number in a mask or segmentation its own color.
 - Add a display range without outliers, which leaves out the lowest and highest 0.1% of the pixels.
+- Name the real range on images that open nearly black or white, such as 12-bit data in a 16-bit PNG or a mask, with a **Fit range** button that shows them. Nothing changes until it is clicked.
 - Start a manual display range from the range on screen instead of 0 to 1.
 - Click a metadata row to read its whole value, wrapped and selectable, instead of a value cut off with "…". Long DICOM values are read in full when opened.
 - Keep the Metadata panel open for files opened in new VS Code tabs once it is turned on, like the histogram.
@@ -14,11 +15,11 @@
 - Open LIF files that contain xz, xt or line scans, empty or aborted series, channels of different bit depths, or colour images stored as blue, green, red. Channels carry their dye names.
 - Show the channels of CZI, ND2 and LIF files together as a coloured composite. Choose **Show Channels Panel** in the right-click menu; names and colours come from the file. Files still open on one channel unless `tiffVisualizer.channels.autoComposite` is on.
 - Open single Leica images (`.lof`), which LAS X saves next to its projects. LIF files name the lifetime (FLIM) recordings the viewer cannot show instead of leaving them out silently.
-- Plot the decay curve of lifetime images (`.sdt`): the pixel under the pointer beside the selected ROIs or the whole image. Open **Decay Curve…** from the right-click menu.
 - Open large colour CZI images faster and in less memory: they load in tiles from 16.7 megapixels on, and pointing at a pixel still reads its exact value.
 - Use the real range of 12 and 14-bit cameras in gamma mode for CZI, ND2 and LIF files, instead of the full 16 bits, which showed them almost black.
 - Show colour pictures with 8 bits per colour in CZI, ND2, LIF and JPEG XR files as they were stored, instead of stretching their brightness.
 - Open HDR screenshots from Windows (`.jxr`) with a white desktop instead of almost black. The pixel readout still shows the stored values.
+- Use the regions and binary layers that NIS-Elements stores in ND2 files: the **ROIs** tab of the Measure panel draws a layer over the image and adds stored regions and objects as ROIs, ready to count and measure.
 - Open Leica LAS X projects (`.xlef`) with all their images from LOF and TIFF files.
 - Offer the brightness range last set in ZEN for CZI files, as **Saved in ZEN** in the range menu.
 - Name the CZI sliders Scene, Phase, Illumination, View, Rotation and Block instead of single letters.
@@ -40,6 +41,8 @@
 - Open NIfTI files that say they hold labels (intent code 1002) with the **Labels** colormap.
 - Open a DICOM folder on the series with the most slices instead of the first one, which is often an overview scan.
 - Show the notes, marks and regions stored in DICOM files over the image with **Show Notes and Marks** in the right-click menu. They are off until you turn them on.
+- See which side is which on medical slices: letters at the edges name the patient's left (L), right (R), front (A), back (P), head and feet, in DICOM, NIfTI, NRRD and MetaImage files that say how the patient lies. **Hide Orientation Letters** in the right-click menu turns them off.
+- Show color DICOM pictures, such as endoscopy, ultrasound and tissue slides, as they were recorded, instead of stretching their brightness. CT, MRI and other gray images keep the automatic range.
 - Play slices, frames and time points as a film with the play button beside their slider, in every format that has one. DICOM films start at their recorded speed.
 - Open the numeric variables of MATLAB `.mat` files, versions 5 to 7.
 - Open files without a header (`.raw` and others) by entering their width, height and number type. The form suggests sizes that fit the file and remembers your answers, so the next file of the same size opens at once. In VS Code, run **Open Raw Data File…**.
@@ -95,7 +98,7 @@
 - Name Exif and GPS tags of photos and show their values in readable form.
 - Convert Aperio slides with compression 33003 from YCbCr whatever their photometric tag says, and refuse JPEG 2000 TIFF blocks that do not match the TIFF's own tags instead of showing noise.
 - Decode 16-bit and float64 TIFFs, FITS, NumPy, NetCDF, SGI and uncompressed CZI files faster.
-- Decode DICOM, Becker & Hickl SDT, ND2, LIF, EXR, MPAS NetCDF meshes and 16-bit PGM/PPM files faster.
+- Decode DICOM, Becker & Hickl SDT, ND2, LIF, EXR, MPAS NetCDF meshes and 16-bit PGM/PPM files faster. Zstandard TIFFs decode two to four times faster in most cases.
 - Decode LZW-compressed TIFFs about twice as fast, and Deflate TIFFs with a horizontal predictor and tiled Deflate/LZW TIFFs faster.
 - Open uncompressed TIFFs and switch between TIFF pages faster.
 - Show large compressed TIFFs sooner in the browser viewer: decoding starts in smaller pieces while the file is still being read, so a 536 MB tiled Deflate float image appears about a quarter sooner and an 80 MB one about a tenth sooner.
@@ -130,7 +133,7 @@
 - Fill the Metadata panel for TGA, BMP, WebP, AVIF, ICO and HEIC images, with their size, channels, bit depth and statistics. It used to stay empty. It also lists what the file says about itself: Exif data, colour profile, coding and chroma subsampling, frames of an animation, a BMP's pixel size, the pictures in an icon, and the author, date and gamma of a TGA.
 - Read the class number of a segmentation mask stored as a palette PNG: the pixel readout shows `index 1` before the colour. **Use Palette Index as Value** in the right-click menu makes the histogram, measurements and colormaps read the numbers too.
 - Look at every picture in an icon or cursor file with the new **Picture** control; only the largest one could be seen.
-- Say when an AVIF holds 10 or 12 bits per sample although the browser's decoder gives the viewer 8.
+- Read 10 and 12-bit AVIF images at their full precision, where the values used to be reduced to 8 bits. Files with transparency, animation, HDR or wide-gamut colours still give 8 bits, and the viewer says so.
 - Open `.pnm`, `.phm` (half-float) and `.pf4` (RGB with alpha) files, PGM and PPM files redirected to a file in Windows PowerShell as text, and more header variants of NetPBM, PFM and Radiance HDR files. PAM files whose last band is not transparency are no longer shown partly transparent, and CMYK ones appear in colour.
 - Say more about simple image files in the Metadata panel: a PFM scale factor (which is not applied to the values), samples outside the range a PGM or PPM header declares, and how many images a file holds. An `.hdr` file that is really an ENVI, ESRI or NIfTI header is named as such.
 - Show Photoshop files saved without "Maximize Compatibility", and Krita and OpenRaster files without a merged image, as composed from their layers. They used to show the white placeholder or a small thumbnail.

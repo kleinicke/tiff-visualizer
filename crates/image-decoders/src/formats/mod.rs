@@ -41,6 +41,7 @@ pub(crate) mod fits_hcompress;
 pub(crate) mod fits_tiles;
 #[cfg(feature = "hdr")]
 pub(crate) mod hdr;
+mod patient_sides;
 // Needed by both the TIFF strip decoders and the microscopy formats, with no
 // feature implying both; ungated so there is exactly one implementation.
 #[cfg(feature = "netcdf")]
@@ -225,6 +226,8 @@ pub struct RgbaRaster {
     /// The first of them in `rgba`: not 0 when the bottom row is stored first.
     pub first_row: u32,
 }
+#[cfg(feature = "heif")]
+pub(crate) mod yuv;
 #[cfg(feature = "zarr")]
 pub(crate) mod zarr;
 #[cfg(feature = "zarr")]

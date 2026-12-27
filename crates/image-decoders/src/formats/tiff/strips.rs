@@ -250,19 +250,30 @@ impl FloatStripPlan {
 /// history, but independent strips and tiles reuse its allocated window.
 #[derive(Default)]
 pub(crate) struct BlockScratch {
-    zstd: ruzstd::decoding::FrameDecoder,
+    zstd: ZstdDecoders,
     predicted: Vec<u8>,
+}
+
+#[derive(Default)]
+struct ZstdDecoders {
+    fast: zrip_decode::DecompressContext,
+    /// Decides about every block that `fast` does not decode exactly.
+    reference: Option<ruzstd::decoding::FrameDecoder>,
 }
 
 /// Valid blocks normally contain one exact frame. The streaming fallback
 /// also accepts encoders that pad a complete frame out to a word boundary.
 fn zstd_into(
-    decoder: &mut ruzstd::decoding::FrameDecoder,
+    decoder: &mut ZstdDecoders,
     block: &[u8],
     target: &mut [u8],
 ) -> Result<(), DecodeError> {
     let expected = target.len();
-    if matches!(decoder.decode_all(block, target), Ok(n) if n == expected) {
+    if matches!(decoder.fast.decompress_to_slice(block, target), Ok(n) if n == expected) {
+        return Ok(());
+    }
+    let reference = decoder.reference.get_or_insert_default();
+    if matches!(reference.decode_all(block, target), Ok(n) if n == expected) {
         return Ok(());
     }
     let bytes = super::block_codecs::decode_zstd_block(block, expected)?;
@@ -276,7 +287,7 @@ fn zstd_concatenation_padding_and_reset() {
     // printf ABCD | zstd -q --no-check -c and the same for EFGH.
     let a = [40, 181, 47, 253, 0, 88, 33, 0, 0, 65, 66, 67, 68];
     let b = [40, 181, 47, 253, 0, 88, 33, 0, 0, 69, 70, 71, 72];
-    let mut decoder = ruzstd::decoding::FrameDecoder::new();
+    let mut decoder = ZstdDecoders::default();
     let mut out = [0; 8];
     zstd_into(&mut decoder, &[a, b].concat(), &mut out).unwrap();
     assert_eq!(&out, b"ABCDEFGH");

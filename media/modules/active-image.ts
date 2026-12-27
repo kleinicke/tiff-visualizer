@@ -63,7 +63,7 @@ export function imageRaster(
 function withImpliedAlpha(image: ActiveImage): ActiveImage['raster'] {
   const raster = image.raster;
   const alpha = image.impliedAlpha;
-  if (!raster || alpha === undefined || raster.channels !== 3) return raster;
+  if (!raster?.data || alpha === undefined || raster.channels !== 3) return raster;
   const pixels = raster.width * raster.height;
   const rgb = raster.data;
   // Integer ids do not all fit a 32-bit float.
@@ -112,7 +112,7 @@ export interface DecodedSnapshot {
 /** Adapt source samples without allocating a second pixel buffer (except to add an implied alpha). */
 export function imageMeasurement(image: ActiveImage | null | undefined, fileName?: string): MeasurementSource | null {
   const raster = image?.labels ?? (image ? withImpliedAlpha(image) : null);
-  if (!raster?.width || !raster.height) return null;
+  if (!image || !raster?.width || !raster.height) return null;
   return { ...raster, data: raster.data, typeMin: image.typeMin, nodataValue: image.nodataValue, uptakeFactor: image.uptakeFactor,
     storedChannels: raster.channels === 4 ? image.storedChannels : undefined, fileName, page: image.page, pageCount: image.pageCount };
 }

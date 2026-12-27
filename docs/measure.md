@@ -454,6 +454,17 @@ For exchange with ImageJ/Fiji, both directions of ImageJ's `.roi` and
 `RoiSet.zip` formats are supported. Segmented (mask) ROIs export as their traced
 outline, which loses interior holes; everything else round-trips exactly.
 
+### Regions stored in Nikon files
+
+An ND2 file can hold regions and binary layers from NIS-Elements. The **ROIs**
+tab then lists them under **Stored in the file**. Tick a layer to draw it over
+the image in its own colour; it follows the time point, slice and stage position
+on screen. **Add as ROIs** turns each object of the shown plane into an ROI, and
+**Add regions** does the same for the shapes, so both can be counted and measured
+like regions drawn here. Nothing is drawn or added until you ask. Bezier curves,
+rings and spirals are left out with a message. Where outlines and rotated shapes
+lie follows an undocumented part of the format, so compare them with the image.
+
 ## Exporting results
 
 Four buttons in the Results tab:

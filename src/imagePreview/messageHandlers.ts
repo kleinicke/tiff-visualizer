@@ -29,6 +29,7 @@ export class MessageRouter {
 		this.handlers.set('pixelBlur', new PixelBlurMessageHandler(this.sizeStatusBarEntry));
 		this.handlers.set('stats', new StatsMessageHandler());
 		this.handlers.set('robustRange', new RobustRangeMessageHandler());
+		this.handlers.set('displayRange', new DisplayRangeMessageHandler());
 		this.handlers.set('formatInfo', new FormatInfoMessageHandler());
 		this.handlers.set('didGetLayerExportCompatibility', new LayerExportCompatibilityMessageHandler());
 		this.handlers.set('didExportLayerDocument', new ExportLayerDocumentMessageHandler());
@@ -140,6 +141,21 @@ class RobustRangeMessageHandler implements MessageHandler {
 		manager.setAutoNormalize(false);
 		manager.setGammaMode(false);
 		manager.setTempNormalization(message.value.min, message.value.max);
+		preview.updateStatusBar();
+	}
+}
+
+/** A range the user set on the image itself, or the switch to an automatic one. */
+class DisplayRangeMessageHandler implements MessageHandler {
+	handle(message: any, preview: ImagePreview): void {
+		if (!preview.isPreviewActive()) { return; }
+		if (message.value) {
+			const { min, max } = message.value;
+			if (!Number.isFinite(min) || !Number.isFinite(max) || min >= max) { return; }
+			preview.getManager().setDisplayRange(min, max, message.final !== false);
+		} else {
+			preview.getManager().resetDisplayRange(message.mode === 'auto' || message.mode === 'gamma' ? message.mode : undefined);
+		}
 		preview.updateStatusBar();
 	}
 }

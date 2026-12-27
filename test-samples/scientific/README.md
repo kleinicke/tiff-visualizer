@@ -20,6 +20,9 @@ checks plus parser regression tests:
 - `las-x-project/`: a Leica LAS X project with an image in a `.lof`, one in TIFF
   files and one whose `.lof` is missing on purpose, written by
   `scripts/generate-las-x-project.mjs`. `liffile` reads the same samples.
+- `synthetic-regions.nd2`: two time points of two stage positions with stored
+  regions and binary layers, written by `scripts/make-nd2-regions-testdata.py`.
+  The `nd2` package reads the same objects and regions.
 - `synthetic-ct.dcm`: uncompressed Explicit VR Little Endian DICOM with 12-bit
   grayscale pixels, rescale slope/intercept, and window metadata. It contains
   no patient, study, institution, or device identifiers.

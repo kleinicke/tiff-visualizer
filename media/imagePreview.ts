@@ -42,6 +42,7 @@ import { setHostRangeChannel } from './modules/host-range.js';
 import { ZoomController } from './modules/zoom-controller.js';
 import { MouseHandler } from './modules/mouse-handler.js';
 import { HistogramOverlay } from './modules/histogram-overlay.js';
+import { RangeHintOverlay, looksEmpty } from './modules/range-hint.js';
 import { DebayerPanel } from './modules/debayer-panel.js';
 import { DEFAULT_DEBAYER, invalidateDebayerCache, shouldDebayer, CFA_DETECTED_EVENT, getLastDebayerGains, getDebayeredPixel, type DebayerSettings } from './modules/debayer.js';
 import { MetadataPanel } from './modules/metadata-panel.js';
@@ -108,6 +109,7 @@ import { loadChannelPlanes, omeChannelAxis, type ChannelAxis } from './modules/c
 import { OmeAxis, omeCoordinatesToIfd, omeIfdToCoordinates, omeMissingPlaneMessage } from './modules/ome-tiff.js';
 import { installRangeDoubleClickReset, datasetAxisSignature } from './modules/range-controls.js';
 import { ImageNotesOverlay, noteNames, type ImageNotes } from './modules/image-notes.js';
+import { PatientSidesOverlay, sameSides, type PatientSides } from './modules/patient-sides.js';
 import { ColorBarOverlay, colorBarModel, withColorBar, type ColorBarModel } from './modules/color-bar.js';
 import type { LayerExportFormat } from './modules/layer-document-writers.js';
 import { LayeredPreviewProcessor } from './modules/layered-preview-processor.js';
@@ -441,6 +443,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	pngProcessor.codecWorker = decodeWorkerClient;
 	layeredPreviewProcessor.decodeWorker = layeredDecodeWorkerClient;
 	const histogramOverlay = new HistogramOverlay(settingsManager, vscode);
+	const rangeHint = new RangeHintOverlay(() => settingsManager.settings, () => {
+		if (!container.classList.contains('ready') || layerManager.active || compositeEnabled || isShowingPeer) { return null; }
+		// Photos never get the hint; asking for their samples may read them back.
+		if ((currentFormatInfo?.samplesPerPixel ?? 1) >= 3 && (currentFormatInfo?.bitsPerSample ?? 8) <= 8) { return null; }
+		return looksEmpty(imageElement) ? getActiveImage() : null;
+	}, message => vscode.postMessage(message));
 	installShortcutListKey();
 	const metadataPanel = new MetadataPanel(settingsManager, vscode);
 	const debayerPanel = new DebayerPanel(settings => { void handleDebayerSettingsChanged(settings); });
@@ -1115,16 +1123,43 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 	roiOverlay.setAnchorScaleBarToImage(settingsManager.settings.scaleBarAnchorToImage !== false);
 
+	/** Set by the website for its own fixed toolbar and status bar. */
+	function hostInsets(): { top: number, bottom: number } {
+		const style = getComputedStyle(document.documentElement);
+		const inset = (name: string) => Math.max(0, Number.parseFloat(style.getPropertyValue(name)) || 0);
+		return { top: inset('--web-toolbar-bottom'), bottom: inset('--measure-scale-bar-bottom-inset') };
+	}
+
 	const colorBar = new ColorBarOverlay({
 		getImageElement: () => hasLoadedImage ? imageElement : null,
-		getInsets: () => {
-			// Set by the website for its own fixed toolbar and status bar.
-			const style = getComputedStyle(document.documentElement);
-			const inset = (name: string) => Math.max(0, Number.parseFloat(style.getPropertyValue(name)) || 0);
-			return { top: inset('--web-toolbar-bottom'), bottom: inset('--measure-scale-bar-bottom-inset') };
-		},
+		getInsets: hostInsets,
 		onPositionChanged: () => scheduleSaveState(),
 	});
+
+	/** Letters for the patient's left, right, front, back, head and feet at the edges of a slice. */
+	const patientSides = new PatientSidesOverlay({
+		getImageElement: () => hasLoadedImage ? imageElement : null,
+		getInsets: hostInsets,
+	});
+
+	/** The letters of the displayed image; null unless its file says how the patient lies. */
+	function currentPatientSides(): PatientSides | null {
+		if (!hasLoadedImage) { return null; }
+		const metadata = currentLoadFormat === 'DICOM' ? dicomProcessor.metadata : isVolumeFormat(currentLoadFormat) ? npyProcessor.metadata : null;
+		const sides: PatientSides | undefined = metadata?.sides;
+		if (!sides) { return null; }
+		if (layerManager.active && layerManager.hasCompositeStack()) {
+			// They hold for the whole stack only while every layer lies like the file itself.
+			const agrees = layerManager.layers.filter(layer => layer.visible).every(layer => {
+				if (layer.offsetX || layer.offsetY) { return false; }
+				if (layer.id === _layerBaseId) { return true; }
+				const own = layer.uri ? volumeLayers.sidesOf(layer.uri) : undefined;
+				return own !== undefined && (own === null || sameSides(own, sides));
+			});
+			if (!agrees) { return null; }
+		}
+		return sides;
+	}
 
 	/** Notes and marks stored in a DICOM file; off until asked for, then for the files after it too. */
 	const imageNotes = new ImageNotesOverlay(() => hasLoadedImage ? imageElement : null);
@@ -1164,6 +1199,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	function updateColorBar(): void {
 		updateImageNotes();
+		patientSides.setSides(settingsManager.settings.showPatientSides === false ? null : currentPatientSides());
 		colorBar.setModel(settingsManager.settings.showColorBar ? currentColorBar() : null);
 	}
 
@@ -1194,6 +1230,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		roiOverlay.scheduleRedraw();
 		colorBar.scheduleRedraw();
 		imageNotes.scheduleRedraw();
+		patientSides.scheduleRedraw();
 		imageCells?.redraw();
 		mouseHandler.refreshAtPointer();
 		// Zooming past a pyramid level's resolution is exactly when the finer
@@ -1208,6 +1245,19 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		getSource: () => getMeasurementSource(),
 		getScalarPlane: () => getScalarPlane(),
 		getCalibration: () => measureCalibration,
+		getStoredRegions: () => {
+			const processor = planeNavProcessor;
+			const raw = processor?._lastRaw;
+			if (!raw || processor !== nd2Processor || currentLoadFormat !== 'ND2' || !processor.metadata?.storedRegions) { return null; }
+			const { C: _channel, ...indices } = processor.metadata.selectedIndices as Record<string, number> || {};
+			const src = imageSource();
+			return {
+				key: `${currentResource()}|${src}|${JSON.stringify(indices)}`,
+				width: raw.width,
+				height: raw.height,
+				read: async () => (await processor._decodePlane(src, { indices, storedRegions: true })).metadata as never,
+			};
+		},
 		getAxes: () => !navOverlay || navOverlay.style.display === 'none' ? [] : navigationModel.controls.filter(control => !control.labels),
 		setCalibration: calibration => {
 			measureCalibration = calibration;
@@ -1680,7 +1730,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * it.
 	 */
 	function isOverlayChrome(element: Element): boolean {
-		return !!element.closest('.histogram-overlay, .color-bar-overlay, .image-notes-overlay')
+		return !!element.closest('.histogram-overlay, .color-bar-overlay, .image-notes-overlay, .patient-sides-overlay')
 			|| element.classList.contains('measure-overlay')
 			|| element.classList.contains('cells-overlay')
 			|| element.classList.contains('detail-patch');
@@ -2761,6 +2811,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		});
 		colorBar.setModel(null);
 		imageNotes.setNotes(null);
+		patientSides.setSides(null);
 		container.classList.add('error');
 		container.classList.remove('loading');
 		const errorEl = container.querySelector('.image-load-error p');
@@ -4101,6 +4152,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * finalizeImageSetup (no deferred render) or after performDeferredRender completes.
 	 */
 	function clearCollectionLoadingState() {
+		rangeHint.update();
 		if (overlayElement) {
 			if (imageCollection.show) {
 				const counter = overlayElement.querySelector('.image-counter');
@@ -4314,6 +4366,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				hasLoadedImage = false;
 				colorBar.setModel(null);
 				imageNotes.setNotes(null);
+				patientSides.setSides(null);
 				zoomController.hasLoadedImage = false;
 				zoomController.imageElement = null;
 				zoomController.canvas = null;
@@ -4448,6 +4501,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const updateApplyStart = performance.now();
 				const fitUpscaleBefore = zoomController.fitUpscale;
 				const changes = settingsManager.updateSettings(message.settings);
+				if (changes.changed) { rangeHint.update(); }
 				barcodes.setEnabled(!!settingsManager.settings.scanBarcodes);
 				zoomController.applyInteractionSettings();
 				if (zoomController.fitUpscale !== fitUpscaleBefore && zoomController.scale === 'fit') { zoomController.updateScale('fit'); }
@@ -4844,6 +4898,18 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				if (shown && measureCalibration.origin === 'none') { explainMissingScaleBar(); }
 				break;
 			}
+
+			case 'toggleOrientationLetters':
+				settingsManager.settings.showPatientSides = message.shown;
+				updateColorBar();
+				if (message.shown && hasLoadedImage && !currentPatientSides()) {
+					vscode.postMessage({
+						type: 'showMessage',
+						level: 'info',
+						message: 'Orientation letters are on, but this file does not say how the patient lies.',
+					});
+				}
+				break;
 
 			case 'toggleColorBar':
 				settingsManager.settings.showColorBar = message.shown;
@@ -5986,6 +6052,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					showImageNotes = !showImageNotes;
 					updateImageNotes();
 					saveState();
+				}));
+			}
+
+			if (currentPatientSides()) {
+				displayItems.push(createMenuItem(settingsManager.settings.showPatientSides === false ? 'Show Orientation Letters' : 'Hide Orientation Letters', () => {
+					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleOrientationLetters' });
 				}));
 			}
 
@@ -8088,6 +8160,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		let switchName = resourceUri.split('/').pop() || 'image';
 		try { switchName = decodeURIComponent(switchName); } catch { /* keep encoded name */ }
 		PerfTrace.begin(planeChange ? `plane ${switchName}` : `switch ${switchName}`);
+		rangeHint.hide();
 		const gen = planeChange ? navigation.changePlane() : navigation.openFile(options.netcdfOptions ? null : captureCurrentDecodedImage());
 		if (!planeChange) beginSeamlessImageTransition(true);
 		// Known by its old layout until the outgoing image was captured.
