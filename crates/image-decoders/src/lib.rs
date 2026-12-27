@@ -101,8 +101,6 @@ use formats::tiff::decode_tiff_impl;
 #[cfg(any(feature = "jpeg", feature = "tiff"))]
 use std::io::Cursor;
 use std::mem;
-#[cfg(feature = "tiff")]
-use tiff::decoder::Decoder;
 
 /// Result type for TIFF decoding operations
 pub struct TiffResult {
@@ -848,26 +846,6 @@ fn integer_samples_round(bytes: &[u8], signed: bool, carrier: &[f32]) -> bool {
         })
 }
 
-/// The little-endian bytes of `samples` when float32 rounds at least one of
-/// them (NaN aside), as `exact_if_rounded` decides; otherwise nothing.
-#[cfg(feature = "tiff")]
-#[allow(clippy::float_cmp)] // whether the f32 value is exactly the stored one
-pub(crate) fn f64_bytes_if_rounded(samples: &[f64], carrier: &[f32]) -> Vec<u8> {
-    let rounded = samples.len() == carrier.len()
-        && samples
-            .iter()
-            .zip(carrier)
-            .any(|(&e, &c)| !(e.is_nan() && c.is_nan()) && f64::from(c) != e);
-    if !rounded {
-        return Vec::new();
-    }
-    let mut bytes = Vec::with_capacity(samples.len() * 8);
-    for value in samples {
-        bytes.extend_from_slice(&value.to_le_bytes());
-    }
-    bytes
-}
-
 /// Small, format-neutral result used when a container (currently DICOM)
 /// supplies an individual JPEG codestream to the shared Rust decoder.
 pub struct JpegResult {
@@ -1480,49 +1458,14 @@ pub fn decode_tiff(data: &[u8]) -> Result<TiffResult, DecodeError> {
     decode_tiff_impl(data, true, 0)
 }
 
-/// Bytes safe to hand to `Decoder::new`, with a CFA photometric neutralized.
-///
-/// The `tiff` crate rejects PhotometricInterpretation 32803 when it opens a
-/// file, so *every* entry point that constructs a `Decoder` has to go through
-/// this or CFA/Bayer files fail before any pixels are touched. Borrows the
-/// input unchanged when there is no CFA tag, so the common path copies nothing.
-#[cfg(feature = "tiff")]
-pub fn cfa_safe_bytes(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    if let Some(patched) = demosaic::neutralize_cfa_photometric(data) {
-        return std::borrow::Cow::Owned(patched);
-    }
-    // SGI Log photometrics (32844 CIE Log2(L), 32845 CIE Log2(Luv)) are refused
-    // by the tiff crate in `Decoder::new` just as CFA is. Page counting does not
-    // care what the photometric means, only how many IFDs there are, so
-    // neutralize it here too — otherwise enumerating pages fails for a file
-    // whose pixels decode perfectly well.
-    #[cfg(feature = "tiff")]
-    {
-        let photometric = formats::tiff::raw_tag_u32(data, 0, 262).unwrap_or(1);
-        if matches!(photometric, 32844 | 32845) {
-            let mut patched = data.to_vec();
-            if formats::tiff::patch_photometric_to_grayscale(&mut patched, 0) {
-                return std::borrow::Cow::Owned(patched);
-            }
-        }
-    }
-    std::borrow::Cow::Borrowed(data)
-}
-
 /// Return the number of top-level image file directories (pages) in a TIFF.
+///
+/// # Errors
+///
+/// Not a TIFF, or a header that is cut short.
 #[cfg(feature = "tiff")]
 pub fn tiff_page_count(data: &[u8]) -> Result<u32, DecodeError> {
-    let bytes = cfa_safe_bytes(data);
-    let mut decoder = Decoder::new(Cursor::new(bytes.as_ref()))
-        .map_err(|e| DecodeError::new(format!("Failed to create decoder: {}", e)))?;
-    let mut count = 1u32;
-    while decoder.more_images() {
-        decoder
-            .next_image()
-            .map_err(|e| DecodeError::new(format!("Failed to enumerate TIFF pages: {}", e)))?;
-        count = count.saturating_add(1);
-    }
-    Ok(count)
+    Ok(formats::tiff::directory::TiffFile::open(data)?.page_count())
 }
 
 /// Classify every image in a TIFF's main IFD chain: which are pages of their
@@ -2642,11 +2585,16 @@ pub fn dicom_tag_value(data: &[u8], index: usize) -> String {
 
 #[cfg(feature = "dicom")]
 pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, DecodeError> {
+    Ok(dicom_array(decode_dicom_impl(data, frame_index)?))
+}
+
+#[cfg(feature = "dicom")]
+fn dicom_array(decoded: formats::dicom::DicomImage) -> DecodedArray {
     let formats::dicom::DicomImage {
         image,
         padding,
         labels,
-    } = decode_dicom_impl(data, frame_index)?;
+    } = decoded;
     let mut decoded = DecodedArray::from(image);
     if let Some((low, high)) = padding {
         decoded.leave_out_of_range(low, high);
@@ -2654,7 +2602,48 @@ pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, 
     if !labels.is_empty() {
         decoded.data_exact = labels;
     }
-    Ok(decoded)
+    decoded
+}
+
+#[cfg(feature = "dicom")]
+pub use formats::dicom::DicomJpeg2000Frame;
+
+/// The codestream of a DICOM frame worth decoding in several workers: JPEG
+/// 2000 of at least `min_bytes`. The workers each take a share of it with
+/// [`jpeg2000_code_block_part`] and [`decode_dicom_from_parts`] finishes.
+///
+/// # Errors
+///
+/// As [`decode_dicom_fast`] for a file whose header or frame cannot be read.
+#[cfg(feature = "dicom")]
+pub fn dicom_jpeg2000_frame(
+    data: &[u8],
+    frame_index: u32,
+    min_bytes: usize,
+) -> Result<Option<DicomJpeg2000Frame>, DecodeError> {
+    formats::dicom::dicom_jpeg2000_frame_impl(data, frame_index, min_bytes)
+}
+
+/// Finish a [`DicomJpeg2000Frame`] from every worker's share, concatenated in
+/// `part` order; the result equals [`decode_dicom_fast`]'s.
+///
+/// # Errors
+///
+/// As [`decode_dicom_fast`], and when the shares do not fit the codestream.
+#[cfg(feature = "dicom")]
+pub fn decode_dicom_from_parts(
+    header: &[u8],
+    codestream: &[u8],
+    frame_index: u32,
+    coefficients: Vec<f32>,
+    part_lengths: &[usize],
+) -> Result<DecodedArray, DecodeError> {
+    let shares = formats::dicom::Jpeg2000Shares {
+        codestream,
+        coefficients,
+        part_lengths,
+    };
+    formats::dicom::decode_dicom_with(header, frame_index, Some(shares)).map(dicom_array)
 }
 
 /// Decode a Zeiss CZI plane. `options_json` is the JSON-serialized
@@ -3265,6 +3254,9 @@ fn inner_plan(plan: &TiffFloatStripPlan) -> formats::tiff::strips::FloatStripPla
         offsets: Vec::new(),
         counts: Vec::new(),
         jpeg_tables: plan.jpeg_tables.clone(),
+        // Such pages have no parallel plan.
+        reverse_bits: false,
+        fax: None,
     }
 }
 

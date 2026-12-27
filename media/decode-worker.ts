@@ -21,7 +21,7 @@ import { takeTiffExactSamples, tiffFormatTypeFor } from './modules/tiff-format-u
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import { planHdr } from './modules/hdr-plan.js';
-import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, decode_netcdf_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_czi_tile, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_channels, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, decode_netcdf_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_czi_tile, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, dicom_jpeg2000_frame, decode_exr_channels, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
 // few KB of bundle; the ~2.2 MB payload is fetched by `initJxlWasm` below only
 // for standalone JXL worker jobs. Embedded JXL takes the main-thread module
@@ -840,6 +840,10 @@ async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, o
 			const codec = externalCodecName(error);
 			// JPEG XL has a module of its own.
 			if (!codec || codec === 'JPEG XL' || !suppliesCodec || !CODEC_FORMATS.has(format)) { throw error; }
+			if (codec === 'JPEG 2000' && format === 'dicom' && options?.jpeg2000SharesMinBytes !== undefined) {
+				const frame = dicomJpeg2000Frame(source, options);
+				if (frame) { return frame; }
+			}
 			missing = error;
 		}
 	}
@@ -869,6 +873,16 @@ async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, o
 		if (externalCodecName(error)) { throw missing ?? error; }
 		throw new CodecModuleError(error);
 	}
+}
+
+/** A large JPEG 2000 frame for the page to decode in several workers. */
+function dicomJpeg2000Frame(source: ArrayBuffer, options: Record<string, any>) {
+	const frameIndex = Number(options.frameIndex || 0);
+	const frame = dicom_jpeg2000_frame(new Uint8Array(source), frameIndex, Number(options.jpeg2000SharesMinBytes));
+	if (!frame) { return null; }
+	const jpeg2000Frame = { header: frame.take_header(), codestream: frame.take_codestream(), frameIndex };
+	frame.free();
+	return { jpeg2000Frame };
 }
 
 async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record<string, any> = {}) {

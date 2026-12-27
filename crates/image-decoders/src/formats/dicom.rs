@@ -1876,8 +1876,12 @@ fn decode_own_codec_frame(
     context: &DicomContext,
     info: &DicomImageInfo,
     codec: CompressedCodec,
+    shares: Option<Jpeg2000Shares>,
 ) -> Result<Vec<u8>, DecodeError> {
-    let encoded = encapsulated_frame_bytes(context, info, codec)?;
+    let encoded = match &shares {
+        Some(_) => Vec::new(),
+        None => encapsulated_frame_bytes(context, info, codec)?,
+    };
     let width = info.columns;
     let height = info.rows;
     let bytes_per_sample = ((info.bits_allocated / 8).max(1)) as usize;
@@ -1906,7 +1910,16 @@ fn decode_own_codec_frame(
         }
         #[cfg(feature = "codec-jpeg2000")]
         CompressedCodec::Jpeg2000 => {
-            let (raw, _) = crate::formats::jpeg2000_embedded::decode_embedded(&encoded, "DICOM")?;
+            use crate::formats::jpeg2000_embedded::{decode_embedded, decode_embedded_from_parts};
+            let raw = match shares {
+                Some(shares) => decode_embedded_from_parts(
+                    shares.codestream,
+                    shares.coefficients,
+                    shares.part_lengths,
+                    "DICOM",
+                )?,
+                None => decode_embedded(&encoded, "DICOM")?.0,
+            };
             if raw.width != width
                 || raw.height != height
                 || u32::from(raw.num_components) != info.samples
@@ -2652,7 +2665,59 @@ fn untransformed_rgb_jpeg(encoded: &[u8], info: &DicomImageInfo) -> Option<Vec<u
     Some(marked)
 }
 
+/// A JPEG 2000 frame taken out of its file, so several workers can decode it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DicomJpeg2000Frame {
+    /// The file up to its Pixel Data, which says what the samples mean.
+    pub header: Vec<u8>,
+    pub codestream: Vec<u8>,
+}
+
+/// The codestream of a JPEG 2000 frame of at least `min_bytes`; None for
+/// smaller frames and every other transfer syntax. HTJ2K decodes so fast that
+/// splitting it is not worth it.
+pub(crate) fn dicom_jpeg2000_frame_impl(
+    data: &[u8],
+    frame_index: u32,
+    min_bytes: usize,
+) -> Result<Option<DicomJpeg2000Frame>, DecodeError> {
+    let context = parse_dicom_context(data)?;
+    let codec = CompressedCodec::Jpeg2000;
+    let classic = ["1.2.840.10008.1.2.4.90", "1.2.840.10008.1.2.4.91"];
+    if context.encoding.compressed != Some(codec)
+        || !classic.contains(&context.transfer_syntax.as_str())
+        || data.len() - context.pixel_offset.min(data.len()) < min_bytes
+    {
+        return Ok(None);
+    }
+    let info = dicom_image_info(&context, frame_index)?;
+    let codestream = encapsulated_frame_bytes(&context, &info, codec)?;
+    if codestream.len() < min_bytes {
+        return Ok(None);
+    }
+    Ok(Some(DicomJpeg2000Frame {
+        header: data[..context.pixel_offset].to_vec(),
+        codestream,
+    }))
+}
+
+/// The code blocks of a [`DicomJpeg2000Frame`], already entropy-decoded.
+pub(crate) struct Jpeg2000Shares<'a> {
+    pub(crate) codestream: &'a [u8],
+    pub(crate) coefficients: Vec<f32>,
+    pub(crate) part_lengths: &'a [usize],
+}
+
 pub(crate) fn decode_dicom_impl(data: &[u8], frame_index: u32) -> Result<DicomImage, DecodeError> {
+    decode_dicom_with(data, frame_index, None)
+}
+
+/// Decode a frame. With `shares`, `data` may end where the Pixel Data starts.
+pub(crate) fn decode_dicom_with(
+    data: &[u8],
+    frame_index: u32,
+    shares: Option<Jpeg2000Shares>,
+) -> Result<DicomImage, DecodeError> {
     // Deflated Explicit VR stores the dataset as one deflate stream; every
     // offset below is into the inflated form.
     let inflated = inflate_deflated_dataset(data);
@@ -2686,7 +2751,7 @@ pub(crate) fn decode_dicom_impl(data: &[u8], frame_index: u32) -> Result<DicomIm
     // integers and doubles, and their rescaled values.
     let mut exact = Vec::new();
     let (output, photometric) = if let Some(codec) = context.encoding.compressed {
-        let mut bytes = decode_own_codec_frame(&context, &info, codec)?;
+        let mut bytes = decode_own_codec_frame(&context, &info, codec, shares)?;
         if info.bits_allocated == 1 {
             // Unpacked to one sample per byte.
             info.bits_allocated = 8;
