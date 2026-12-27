@@ -15,6 +15,7 @@
 - Open more JPEG XR files: fixed-point, RGBE, 5:5:5, 5:6:5, 10:10:10, black-and-white, and files with five to eight channels. Fix scrambled pixels in formats with an unused fourth channel (32-bit BGR, 64-bit half, 128-bit float), invisible images whose alpha is stored inside the image, and wrong CMYK colours.
 - Show the rows a cut JPEG XR file holds, and say how many are missing, instead of filling the rest with invented pixels. JPEG XR tiles in TIFF and CZI files are checked in the same way.
 - Take the pixel size of ND2 and LIF files for the scale bar and Measure.
+- Show the names of ND2 stage positions in their selector, and the depth, time or delay of the current plane beside the sliders of ND2, LIF, CZI and SDT files.
 - Open `.geotiff` files as TIFFs in VS Code, the browser viewer and JetBrains IDEs.
 - Open JPEG XL images and JPEG XL-compressed TIFFs written by libjxl 0.12 or older that strictly conforming decoders reject, such as some lossless float32 depth maps.
 - Add optional barcode and QR code scanning with Tapirscan. Turn on **Scan Barcodes** in the image's right-click menu to scan every image you view; each code shows its type and text on the image, ready to select or copy.
