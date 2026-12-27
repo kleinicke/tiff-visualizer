@@ -83,7 +83,7 @@ if (mode === '--record' && MODULES[name]) {
 		if (!reason) {
 			console.log(`✅ ${module}-wasm was built from these sources`);
 		} else if (mode === '--check') {
-			console.error(`❌ ${module}-wasm: ${reason}. Run \`npm run compile\`, and commit media/wasm with the sources.`);
+			console.error(`❌ ${module}-wasm: ${reason}. Run \`npm run compile\`, and commit media/wasm including build-record.json.`);
 			failed = true;
 		} else {
 			console.log(`🔨 ${module}-wasm: ${reason}; running npm run ${command}`);
