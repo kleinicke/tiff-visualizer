@@ -286,14 +286,15 @@ export class RangedTiff {
 			if (!found) { throw new Error('TIFF page has no block index'); }
 			return found;
 		};
-		const strips = ({ offset, bytes, stripBytes }: NonNullable<Page['plane']>) => {
+		const planeStrips = ({ offset, bytes, stripBytes }: NonNullable<Page['plane']>) => {
 			const starts = Float64Array.from({ length: rows }, (_, i) => (row + i) * stripBytes);
 			return { offsets: starts.map(start => offset + start), counts: starts.map(start => Math.min(stripBytes, bytes - start)) };
 		};
+		const strips = page.plane && planeStrips(page.plane);
 		const [offsets, counts, values] = await Promise.all([
-			page.plane ? strips(page.plane).offsets
+			strips ? strips.offsets
 				: this.index(table([273, 324]), { column, row, columns, rows, across, down, planes: page.plan.planes }, signal),
-			page.plane ? strips(page.plane).counts
+			strips ? strips.counts
 				: this.index(table([279, 325]), { column, row, columns, rows, across, down, planes: page.plan.planes }, signal),
 			this.values(page, signal),
 		]);

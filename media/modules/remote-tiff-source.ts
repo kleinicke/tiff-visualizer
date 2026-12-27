@@ -1,5 +1,5 @@
 "use strict";
-import { CachedByteSource } from './tiff-byte-source.js';
+import { CachedByteSource, HEADER_BLOCK } from './tiff-byte-source.js';
 import { fetchRangeThroughHost, hostRangeAvailable } from './host-range.js';
 
 /** HTTP orchestration only. TIFF byte interpretation lives in the Rust core. */
@@ -30,6 +30,12 @@ export class TiffRangeSource extends CachedByteSource {
 
 	constructor(private readonly url: string, loadSignal?: AbortSignal,
 		private readonly retryDelays: readonly number[] = RETRY_DELAYS) { super(16, loadSignal); }
+
+	seedHeader({ header, size }: { header: Uint8Array; size: number }): void {
+		if (!Number.isSafeInteger(size) || size <= 0 || header.length !== Math.min(size, HEADER_BLOCK)) { return; }
+		this.size = size;
+		this.seed(0, header.slice().buffer);
+	}
 
 	/**
 	 * A busy bucket answers 429 or 5xx, or drops the connection, for one

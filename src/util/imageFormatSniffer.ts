@@ -213,16 +213,38 @@ export async function sniffRemoteImageFormat(url: string, signal?: AbortSignal):
 }
 
 /** Check actual range behavior: Accept-Ranges alone is not reliable. */
-export async function probeRemoteImage(url: string, signal?: AbortSignal): Promise<{
+export async function probeRemoteImage(url: string, signal?: AbortSignal, options?: { keepFullResponse?: boolean; rangeBytes?: number }): Promise<{
 	format: DetectedImageFormat | null;
 	supportsRanges: boolean;
+	fullResponse?: Response;
+	initialRange?: { bytes: Uint8Array; size: number };
 }> {
+	const length = options?.rangeBytes ?? IMAGE_HEADER_PROBE_BYTES;
 	const response = await fetch(url, {
 		signal,
 		redirect: 'follow',
-		headers: { Range: `bytes=0-${IMAGE_HEADER_PROBE_BYTES - 1}`, Accept: '*/*' },
+		cache: 'no-store',
+		headers: { Range: `bytes=0-${length - 1}`, Accept: '*/*' },
 	});
 	if (!response.ok) { throw new ImageHeaderHttpError(response.status, response.statusText); }
+	// Only callers about to download the whole file may take ownership of
+	// a 200 body. Keep ordinary format probes bounded, even on large files.
+	if (options?.keepFullResponse && response.status === 200 && !/^text\/html\b/i.test(response.headers.get('content-type') || '')) {
+		return { format: null, supportsRanges: false, fullResponse: response };
+	}
+	if (options?.rangeBytes && response.status === 206) {
+		// Read one extra byte to detect oversized bodies. A hidden or inconsistent
+		// Content-Range is usable for sniffing only, never for decoding.
+		const bytes = await readResponsePrefix(response, length + 1);
+		const format = sniffImageFormat(bytes.subarray(0, IMAGE_HEADER_PROBE_BYTES));
+		const match = /^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') || '');
+		const size = Number(match?.[2]);
+		if (match && Number.isSafeInteger(size) && size > 0 && bytes.length === Math.min(size, length)
+			&& Number(match[1]) === bytes.length - 1) {
+			return { format, supportsRanges: true, initialRange: { bytes, size } };
+		}
+		return { format, supportsRanges: true };
+	}
 	return { format: sniffImageFormat(await readResponsePrefix(response)), supportsRanges: response.status === 206 };
 }
 
