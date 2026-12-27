@@ -18,7 +18,6 @@ window.__tiffVisualizerVendorAssets = {
 	codecWasm: './media/wasm/codec-wasm.wasm',
 	geotiff: './media/geotiff.min.js',
 	pako: './media/pako.min.js',
-	upng: './media/upng.min.js',
 	parseExr: './media/parse-exr.js',
 	layeredPreviewFallback: new URL('./media/layeredPreviewFallback.bundle.js', document.baseURI).href,
 	layerDocumentWriter: new URL('./media/layerDocumentWriter.bundle.js', document.baseURI).href,

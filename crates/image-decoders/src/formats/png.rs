@@ -11,69 +11,151 @@ pub(crate) fn output_buffer_size<R: BufRead + Seek>(
         .ok_or_else(|| DecodeError::new("PNG frame is too large for this platform"))
 }
 
-pub(crate) fn decode_png16_impl(data: &[u8]) -> Result<PngResult, DecodeError> {
-    let start_time = crate::time::now_ms();
-    let cursor = Cursor::new(data);
+type SliceReader<'a> = png::Reader<Cursor<&'a [u8]>>;
+
+/// Open a PNG for sample decoding. `lenient` skips the checksums.
+fn open(
+    data: &[u8],
+    transformations: png::Transformations,
+    lenient: bool,
+) -> Result<SliceReader<'_>, png::DecodingError> {
     let limits = png::Limits {
         bytes: 512 * 1024 * 1024,
     };
-    let decoder = png::Decoder::new_with_limits(cursor, limits);
-    let mut reader = decoder
-        .read_info()
-        .map_err(|e| DecodeError::new(format!("Failed to read PNG info: {}", e)))?;
+    let mut decoder = png::Decoder::new_with_limits(Cursor::new(data), limits);
+    decoder.set_transformations(transformations);
+    decoder.ignore_checksums(lenient);
+    decoder.read_info()
+}
+
+/// A decode that stopped, and whether a wrong checksum was the reason.
+struct Stopped {
+    error: DecodeError,
+    checksum: bool,
+}
+
+impl Stopped {
+    fn png(what: &str, error: &png::DecodingError) -> Self {
+        let text = error.to_string();
+        Self {
+            checksum: matches!(error, png::DecodingError::Format(_)) && text.starts_with("CRC"),
+            error: DecodeError::new(format!("Failed to {what}: {text}")),
+        }
+    }
+}
+
+impl From<DecodeError> for Stopped {
+    fn from(error: DecodeError) -> Self {
+        Self {
+            error,
+            checksum: false,
+        }
+    }
+}
+
+/// Run `decode(lenient)`, and once more without checksums when one is wrong:
+/// a checksum says nothing about which samples are damaged, and browsers and
+/// other readers show such files.
+fn retry_without_checksums<T>(
+    mut decode: impl FnMut(bool) -> Result<T, Stopped>,
+) -> Result<T, DecodeError> {
+    match decode(false) {
+        Err(stopped) if stopped.checksum => decode(true),
+        result => result,
+    }
+    .map_err(|stopped| stopped.error)
+}
+
+/// The number of stored rows over all passes of an image.
+fn stored_rows(info: &png::Info<'_>) -> usize {
+    let (width, height) = (info.width as usize, info.height as usize);
+    if !info.interlaced {
+        return height;
+    }
+    [
+        (0, 0, 8, 8),
+        (4, 0, 8, 8),
+        (0, 4, 4, 8),
+        (2, 0, 4, 4),
+        (0, 2, 2, 4),
+        (1, 0, 2, 2),
+        (0, 1, 1, 2),
+    ]
+    .into_iter()
+    .filter(|&(x, _, _, _)| x < width)
+    .map(|(_, y, _, dy)| height.saturating_sub(y).div_ceil(dy))
+    .sum()
+}
+
+/// Fill `frame` with the first image. A file that ends (or breaks) after its
+/// last row is complete: what is missing holds no samples.
+fn read_frame(reader: &mut SliceReader<'_>, frame: &mut [u8]) -> Result<(), Stopped> {
+    let what = "decode PNG frame";
+    let (color_type, depth) = reader.output_color_type();
+    let (interlaced, width) = (reader.info().interlaced, reader.info().width);
+    let line = reader
+        .output_line_size(width)
+        .ok_or_else(|| DecodeError::new("PNG frame is too large for this platform"))?;
+    let bits = color_type.samples() as u8 * depth as u8;
+    let rows = stored_rows(reader.info());
+    for index in 0..rows {
+        let row = if interlaced {
+            let row = reader
+                .next_interlaced_row()
+                .map_err(|e| Stopped::png(what, &e))?;
+            row.is_some_and(|row| {
+                if let png::InterlaceInfo::Adam7(pass) = row.interlace() {
+                    png::expand_interlaced_row(frame, line, row.data(), pass, bits);
+                }
+                true
+            })
+        } else {
+            reader
+                .read_row(&mut frame[index * line..(index + 1) * line])
+                .map_err(|e| Stopped::png(what, &e))?
+                .is_some()
+        };
+        if !row {
+            return Err(DecodeError::new("PNG decoded byte count is smaller than expected").into());
+        }
+    }
+    Ok(())
+}
+
+fn channel_count(color_type: png::ColorType) -> u32 {
+    color_type.samples() as u32
+}
+
+pub(crate) fn decode_png16_impl(data: &[u8]) -> Result<PngResult, DecodeError> {
+    retry_without_checksums(|lenient| decode_png16_once(data, lenient))
+}
+
+fn decode_png16_once(data: &[u8], lenient: bool) -> Result<PngResult, Stopped> {
+    let start_time = crate::time::now_ms();
+    let mut reader = open(data, png::Transformations::IDENTITY, lenient)
+        .map_err(|e| Stopped::png("read PNG info", &e))?;
     let read_info_time = crate::time::now_ms() - start_time;
 
-    if reader.output_color_type().1 != png::BitDepth::Sixteen {
-        return Err(DecodeError::new(
-            "Rust PNG fast path only supports 16-bit PNG output",
-        ));
+    let (color_type, depth) = reader.output_color_type();
+    if depth != png::BitDepth::Sixteen {
+        return Err(DecodeError::new("Rust PNG fast path only supports 16-bit PNG output").into());
     }
 
     // Decode directly into the final aligned storage. A 5120 x 5120 RGB16
     // image would otherwise keep a second 150 MiB frame alive for conversion.
     let decode_start = crate::time::now_ms();
     let mut values = vec![0u16; output_buffer_size(&reader)? / 2];
-    let byte_len = std::mem::size_of_val(values.as_slice());
-    // SAFETY: u16 has no padding or invalid bit patterns. The exclusive
-    // byte view has the same extent as the allocation and lower alignment.
-    let raw = unsafe { std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), byte_len) };
-    let info = reader
-        .next_frame(raw)
-        .map_err(|e| DecodeError::new(format!("Failed to decode PNG frame: {}", e)))?;
+    read_frame(&mut reader, u16::bytes_mut(&mut values))?;
     let decode_time = crate::time::now_ms() - decode_start;
 
-    let channels = match info.color_type {
-        png::ColorType::Grayscale => 1,
-        png::ColorType::Rgb => 3,
-        png::ColorType::GrayscaleAlpha => 2,
-        png::ColorType::Rgba => 4,
-        png::ColorType::Indexed => {
-            return Err(DecodeError::new(
-                "Rust PNG fast path does not support indexed 16-bit PNG",
-            ))
-        }
-    };
-
-    let expected_values = (info.width as usize)
-        .checked_mul(info.height as usize)
-        .and_then(|v| v.checked_mul(channels as usize))
-        .ok_or_else(|| DecodeError::new("PNG dimensions overflow"))?;
-    if expected_values > values.len() || info.buffer_size() / 2 < expected_values {
-        return Err(DecodeError::new(
-            "PNG decoded byte count is smaller than expected",
-        ));
-    }
-
     let convert_start = crate::time::now_ms();
-    values.truncate(expected_values);
-    for value in &mut values {
-        *value = u16::from_be(*value);
-    }
+    u16::to_native(&mut values);
+    let info = reader.info();
     let (values, channels, color_type) = apply_transparency_key(
         values,
-        channels,
-        info.color_type,
-        reader.info().trns.as_deref(),
+        channel_count(color_type),
+        color_type,
+        info.trns.as_deref(),
         u16::MAX,
     );
     let convert_time = crate::time::now_ms() - convert_start;
@@ -93,21 +175,17 @@ pub(crate) fn decode_png16_impl(data: &[u8]) -> Result<PngResult, DecodeError> {
     })
 }
 
-/// The shape and samples per row of a PNG that [`decode_png16_bands`] can
-/// stream with the result of [`decode_png16_impl`], else `None`.
-fn streamable_png16_shape<R: BufRead + Seek>(
+/// The shape and samples per row of a PNG with samples of `wanted` bits that
+/// can be streamed with the result of a whole decode, else `None`.
+fn streamable_shape<R: BufRead + Seek>(
     reader: &png::Reader<R>,
+    wanted: png::BitDepth,
 ) -> Option<(Png16Shape, usize)> {
     let (color_type, depth) = reader.output_color_type();
     let info = reader.info();
-    let channels: u32 = match color_type {
-        png::ColorType::Grayscale => 1,
-        png::ColorType::GrayscaleAlpha => 2,
-        png::ColorType::Rgb => 3,
-        png::ColorType::Rgba => 4,
-        png::ColorType::Indexed => return None,
-    };
-    if depth != png::BitDepth::Sixteen
+    let channels = channel_count(color_type);
+    if depth != wanted
+        || color_type == png::ColorType::Indexed
         || info.interlaced
         || info.animation_control.is_some()
         || info.trns.is_some()
@@ -115,7 +193,7 @@ fn streamable_png16_shape<R: BufRead + Seek>(
         return None;
     }
     let line = (info.width as usize).checked_mul(channels as usize)?;
-    if reader.output_line_size(info.width) != line.checked_mul(2) {
+    if reader.output_line_size(info.width) != line.checked_mul(wanted as usize / 8) {
         return None;
     }
     Some((
@@ -129,7 +207,7 @@ fn streamable_png16_shape<R: BufRead + Seek>(
     ))
 }
 
-/// Shape of a PNG that [`decode_png16_bands`] streams.
+/// Shape of a PNG that [`decode_png16_bands`] or [`decode_png8_bands`] streams.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Png16Shape {
     pub width: u32,
@@ -153,108 +231,154 @@ pub struct Png16Shape {
 ///
 /// The errors of [`decode_png16_impl`] for a malformed or truncated stream,
 /// and any error a closure returns. Bands already delivered are then invalid.
+/// After a wrong checksum the bands are delivered again from the first row.
 pub fn decode_png16_bands(
     data: &[u8],
     band_bytes: usize,
     start: impl FnOnce(Png16Shape) -> Result<(), DecodeError>,
-    mut band: impl FnMut(usize, &[u16]) -> Result<(), DecodeError>,
+    band: impl FnMut(usize, &[u16]) -> Result<(), DecodeError>,
 ) -> Result<bool, DecodeError> {
-    let limits = png::Limits {
-        bytes: 512 * 1024 * 1024,
-    };
-    let mut reader = png::Decoder::new_with_limits(Cursor::new(data), limits)
-        .read_info()
-        .map_err(|e| DecodeError::new(format!("Failed to read PNG info: {e}")))?;
-    let Some((shape, line)) = streamable_png16_shape(&reader) else {
-        return Ok(false);
-    };
-    // Validates the frame size against the platform, as the whole decode does.
-    output_buffer_size(&reader)?;
-    let rows = shape.height as usize;
-    let band_rows = (band_bytes / (line * 2).max(1)).clamp(1, rows.max(1));
-    start(shape)?;
-    let mut values = vec![0u16; band_rows * line];
+    decode_bands(data, band_bytes, png::BitDepth::Sixteen, start, band)
+}
+
+/// As [`decode_png16_bands`], for the samples of an 8-bit PNG.
+///
+/// # Errors
+///
+/// As [`decode_png16_bands`].
+pub fn decode_png8_bands(
+    data: &[u8],
+    band_bytes: usize,
+    start: impl FnOnce(Png16Shape) -> Result<(), DecodeError>,
+    band: impl FnMut(usize, &[u8]) -> Result<(), DecodeError>,
+) -> Result<bool, DecodeError> {
+    decode_bands(data, band_bytes, png::BitDepth::Eight, start, band)
+}
+
+/// A PNG sample as decoded into: PNG stores 16-bit ones big-endian.
+trait Sample: Copy + Default {
+    fn bytes_mut(samples: &mut [Self]) -> &mut [u8];
+    fn to_native(samples: &mut [Self]);
+}
+
+impl Sample for u8 {
+    fn bytes_mut(samples: &mut [Self]) -> &mut [u8] {
+        samples
+    }
+    fn to_native(_: &mut [Self]) {}
+}
+
+impl Sample for u16 {
+    fn bytes_mut(samples: &mut [Self]) -> &mut [u8] {
+        let bytes = std::mem::size_of_val(samples);
+        // SAFETY: u16 has no padding or invalid bit patterns, and the byte
+        // view covers exactly the same allocation with lower alignment.
+        unsafe { std::slice::from_raw_parts_mut(samples.as_mut_ptr().cast::<u8>(), bytes) }
+    }
+    fn to_native(samples: &mut [Self]) {
+        for value in samples {
+            *value = u16::from_be(*value);
+        }
+    }
+}
+
+fn decode_bands<T: Sample>(
+    data: &[u8],
+    band_bytes: usize,
+    depth: png::BitDepth,
+    start: impl FnOnce(Png16Shape) -> Result<(), DecodeError>,
+    mut band: impl FnMut(usize, &[T]) -> Result<(), DecodeError>,
+) -> Result<bool, DecodeError> {
+    let mut start = Some(start);
+    retry_without_checksums(|lenient| {
+        let mut reader = open(data, png::Transformations::IDENTITY, lenient)
+            .map_err(|e| Stopped::png("read PNG info", &e))?;
+        let Some((shape, line)) = streamable_shape(&reader, depth) else {
+            return Ok(false);
+        };
+        // Validates the frame size against the platform, as the whole decode does.
+        output_buffer_size(&reader)?;
+        if let Some(start) = start.take() {
+            start(shape)?;
+        }
+        read_bands(
+            &mut reader,
+            shape.height as usize,
+            line,
+            band_bytes,
+            &mut band,
+        )?;
+        Ok(true)
+    })
+}
+
+/// Decode `rows` rows of `line` samples, a band of about `band_bytes` at a time.
+fn read_bands<T: Sample>(
+    reader: &mut SliceReader<'_>,
+    rows: usize,
+    line: usize,
+    band_bytes: usize,
+    band: &mut impl FnMut(usize, &[T]) -> Result<(), DecodeError>,
+) -> Result<(), Stopped> {
+    let row_bytes = line * std::mem::size_of::<T>();
+    let band_rows = (band_bytes / row_bytes.max(1)).clamp(1, rows.max(1));
+    let mut values = vec![T::default(); band_rows * line];
     let mut first = 0;
     while first < rows {
         let count = band_rows.min(rows - first);
         let samples = &mut values[..count * line];
-        // SAFETY: u16 has no padding or invalid bit patterns, and the byte
-        // view covers exactly the same allocation with lower alignment.
-        let bytes = unsafe {
-            std::slice::from_raw_parts_mut(samples.as_mut_ptr().cast::<u8>(), count * line * 2)
-        };
-        for row in bytes.chunks_exact_mut(line * 2) {
+        for row in T::bytes_mut(samples).chunks_exact_mut(row_bytes) {
             if reader
                 .read_row(row)
-                .map_err(|e| DecodeError::new(format!("Failed to decode PNG frame: {e}")))?
+                .map_err(|e| Stopped::png("decode PNG frame", &e))?
                 .is_none()
             {
-                return Err(DecodeError::new(
-                    "PNG decoded byte count is smaller than expected",
-                ));
+                return Err(
+                    DecodeError::new("PNG decoded byte count is smaller than expected").into(),
+                );
             }
         }
-        for value in samples.iter_mut() {
-            *value = u16::from_be(*value);
-        }
+        T::to_native(samples);
         band(first, samples)?;
         first += count;
     }
-    // Every row is read, so this only finishes the image data, as the whole
-    // frame decode does after its last row.
-    reader
-        .read_row(&mut vec![0; line * 2])
-        .map_err(|e| DecodeError::new(format!("Failed to decode PNG frame: {e}")))?;
-    Ok(true)
+    Ok(())
 }
 
 /// Stored samples of an 8- or 16-bit greyscale/RGB(A) PNG, 8-bit ones
 /// widened into the same u16 carrier with `bit_depth` 8. For files a browser
 /// decode would colour-manage (gAMA, cHRM, iCCP): no transfer is applied here.
 pub(crate) fn decode_png_samples_impl(data: &[u8]) -> Result<PngResult, DecodeError> {
+    retry_without_checksums(|lenient| decode_png_samples_once(data, lenient))
+}
+
+fn decode_png_samples_once(data: &[u8], lenient: bool) -> Result<PngResult, Stopped> {
     let start_time = crate::time::now_ms();
-    let limits = png::Limits {
-        bytes: 512 * 1024 * 1024,
-    };
-    let mut reader = png::Decoder::new_with_limits(Cursor::new(data), limits)
-        .read_info()
-        .map_err(|e| DecodeError::new(format!("Failed to read PNG info: {}", e)))?;
+    let mut reader = open(data, png::Transformations::IDENTITY, lenient)
+        .map_err(|e| Stopped::png("read PNG info", &e))?;
     let (color_type, depth) = reader.output_color_type();
     if depth == png::BitDepth::Sixteen {
-        return decode_png16_impl(data);
+        return decode_png16_once(data, lenient);
     }
-    let channels = match (color_type, depth) {
-        (png::ColorType::Grayscale, png::BitDepth::Eight) => 1,
-        (png::ColorType::Rgb, png::BitDepth::Eight) => 3,
-        (png::ColorType::GrayscaleAlpha, png::BitDepth::Eight) => 2,
-        (png::ColorType::Rgba, png::BitDepth::Eight) => 4,
-        _ => {
-            return Err(DecodeError::new(
-                "Rust PNG sample path supports 8- and 16-bit greyscale or RGB(A) only",
-            ))
-        }
-    };
+    if depth != png::BitDepth::Eight || color_type == png::ColorType::Indexed {
+        return Err(DecodeError::new(
+            "Rust PNG sample path supports 8- and 16-bit greyscale or RGB(A) only",
+        )
+        .into());
+    }
     let read_info_time = crate::time::now_ms() - start_time;
     let decode_start = crate::time::now_ms();
-    let mut raw = vec![0u8; output_buffer_size(&reader)?];
-    let info = reader
-        .next_frame(&mut raw)
-        .map_err(|e| DecodeError::new(format!("Failed to decode PNG frame: {}", e)))?;
+    let mut samples = vec![0u8; output_buffer_size(&reader)?];
+    read_frame(&mut reader, &mut samples)?;
     let decode_time = crate::time::now_ms() - decode_start;
-    let expected_values = (info.width as usize)
-        .checked_mul(info.height as usize)
-        .and_then(|v| v.checked_mul(channels as usize))
-        .ok_or_else(|| DecodeError::new("PNG dimensions overflow"))?;
-    let samples = raw
-        .get(..expected_values)
-        .ok_or_else(|| DecodeError::new("PNG decoded byte count is smaller than expected"))?;
+    let info = reader.info();
     let convert_start = crate::time::now_ms();
     let values: Vec<u16> = samples.iter().map(|&v| u16::from(v)).collect();
     let (values, channels, color_type) = apply_transparency_key(
         values,
-        channels,
-        info.color_type,
-        reader.info().trns.as_deref(),
+        channel_count(color_type),
+        color_type,
+        info.trns.as_deref(),
         255,
     );
     let convert_time = crate::time::now_ms() - convert_start;
@@ -336,29 +460,26 @@ pub struct LowBitPng {
     pub data: Vec<u8>,
 }
 
-/// Decode 1-, 2- and 4-bit PNGs, including padded rows and Adam7 passes.
+/// Decode 1-, 2- and 4-bit PNGs, including padded rows and Adam7 passes, and
+/// palette images of every depth.
 ///
 /// # Errors
-/// Returns an error for invalid PNGs and other bit depths.
+/// Returns an error for invalid PNGs and for 8- and 16-bit samples.
 pub fn decode_png_low(data: &[u8]) -> Result<LowBitPng, DecodeError> {
-    let limits = png::Limits {
-        bytes: 512 * 1024 * 1024,
-    };
-    let mut decoder = png::Decoder::new_with_limits(Cursor::new(data), limits);
-    decoder.set_transformations(png::Transformations::EXPAND);
-    let mut reader = decoder
-        .read_info()
-        .map_err(|e| DecodeError::new(format!("Failed to read PNG info: {e}")))?;
+    retry_without_checksums(|lenient| decode_png_low_once(data, lenient))
+}
+
+fn decode_png_low_once(data: &[u8], lenient: bool) -> Result<LowBitPng, Stopped> {
+    let mut reader = open(data, png::Transformations::EXPAND, lenient)
+        .map_err(|e| Stopped::png("read PNG info", &e))?;
     let depth = reader.info().bit_depth as u32;
-    if !matches!(depth, 1 | 2 | 4) {
-        return Err(DecodeError::new("Expected a packed PNG"));
+    let stored = reader.info().color_type;
+    if depth > 4 && stored != png::ColorType::Indexed {
+        return Err(DecodeError::new("Expected a packed or palette PNG").into());
     }
-    let gray = reader.info().color_type == png::ColorType::Grayscale;
+    let gray = stored == png::ColorType::Grayscale;
     let mut samples = vec![0; output_buffer_size(&reader)?];
-    let frame = reader
-        .next_frame(&mut samples)
-        .map_err(|e| DecodeError::new(format!("Failed to decode PNG frame: {e}")))?;
-    samples.truncate(frame.buffer_size());
+    read_frame(&mut reader, &mut samples)?;
     if gray {
         // EXPAND scales grayscale to 0..255 and adds binary alpha for tRNS.
         // Every possible value is an exact multiple of 255, 85 or 17.
@@ -368,10 +489,10 @@ pub fn decode_png_low(data: &[u8]) -> Result<LowBitPng, DecodeError> {
         }
     }
     Ok(LowBitPng {
-        width: frame.width,
-        height: frame.height,
+        width: reader.info().width,
+        height: reader.info().height,
         bit_depth: if gray { depth } else { 8 },
-        color_type: png_color_type_to_u32(frame.color_type),
+        color_type: png_color_type_to_u32(reader.output_color_type().0),
         data: samples,
     })
 }
@@ -527,6 +648,33 @@ mod sample_tests {
     }
 
     #[test]
+    fn eight_bit_palettes_expand_to_their_colours() {
+        for (trns, expected) in [
+            (None, vec![1, 2, 3, 4, 5, 6, 4, 5, 6, 1, 2, 3]),
+            (
+                Some(vec![9]),
+                vec![1, 2, 3, 9, 4, 5, 6, 255, 4, 5, 6, 255, 1, 2, 3, 9],
+            ),
+        ] {
+            let mut file = Vec::new();
+            let mut encoder = png::Encoder::new(&mut file, 2, 2);
+            encoder.set_color(png::ColorType::Indexed);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_palette(vec![1, 2, 3, 4, 5, 6]);
+            if let Some(trns) = trns {
+                encoder.set_trns(trns);
+            }
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&[0, 1, 1, 0])
+                .unwrap();
+            let image = super::decode_png_low(&file).unwrap();
+            assert_eq!((image.bit_depth, image.data), (8, expected));
+        }
+    }
+
+    #[test]
     fn a_transparency_key_becomes_an_alpha_channel() {
         let gray16 = encode_keyed(
             png::ColorType::Grayscale,
@@ -641,6 +789,60 @@ mod band_tests {
                         assert_eq!(calls, height as usize);
                     }
                 }
+            }
+        }
+    }
+
+    /// The offset of the first chunk named `kind`, at its length field.
+    fn chunk_at(png: &[u8], kind: &[u8; 4]) -> usize {
+        png.windows(4).position(|name| name == kind).unwrap() - 4
+    }
+
+    #[test]
+    fn eight_bit_bands_equal_the_whole_frame_decode() {
+        let mut file = Vec::new();
+        let mut encoder = png::Encoder::new(&mut file, 9, 7);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let data: Vec<u8> = (0..9 * 7 * 3).collect();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&data)
+            .unwrap();
+        for band_bytes in [0, 60, 1 << 20] {
+            let mut values = Vec::new();
+            let streamed = super::decode_png8_bands(
+                &file,
+                band_bytes,
+                |shape| {
+                    assert_eq!((shape.width, shape.height, shape.channels), (9, 7, 3));
+                    Ok(())
+                },
+                |_, samples| {
+                    values.extend_from_slice(samples);
+                    Ok(())
+                },
+            );
+            assert!(streamed.unwrap());
+            assert_eq!(values, data);
+        }
+        assert!(bands(&file, 1 << 20).is_none());
+    }
+
+    #[test]
+    fn complete_rows_survive_a_missing_end_or_a_wrong_checksum() {
+        for color in [png::ColorType::Grayscale, png::ColorType::Rgba] {
+            let png = encode(33, 17, color, false);
+            let whole = decode_png16_impl(&png).unwrap().data_u16;
+            let end = chunk_at(&png, b"IEND");
+            let mut wrong_data = png.clone();
+            wrong_data[end - 1] ^= 1;
+            let mut wrong_header = png.clone();
+            wrong_header[32] ^= 1;
+            for damaged in [&png[..end], &png[..end - 4], &wrong_data, &wrong_header] {
+                assert_eq!(decode_png16_impl(damaged).unwrap().data_u16, whole);
+                assert_eq!(bands(damaged, 1 << 20).unwrap().1, whole);
             }
         }
     }

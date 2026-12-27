@@ -1260,44 +1260,89 @@ pub fn decode_png16_fast(data: &[u8]) -> Result<PngResult, JsValue> {
 /// large enough `Uint16Array`.
 #[wasm_bindgen]
 pub fn decode_png16_into(data: &[u8], allocate: &js_sys::Function) -> Result<bool, JsValue> {
-    use wasm_bindgen::JsCast;
     prepare();
-    let target = std::cell::OnceCell::<(js_sys::Uint16Array, usize)>::new();
+    let target = PngTarget::<js_sys::Uint16Array>::default();
     core::decode_png16_bands(
         data,
         1 << 20,
-        |shape| {
-            let line = shape.width as usize * shape.channels as usize;
-            let samples = line * shape.height as usize;
-            let array = allocate
-                .call4(
-                    &JsValue::NULL,
-                    &shape.width.into(),
-                    &shape.height.into(),
-                    &shape.channels.into(),
-                    &shape.color_type.into(),
-                )
-                .ok()
-                .and_then(|value| value.dyn_into::<js_sys::Uint16Array>().ok())
-                .filter(|array| array.length() as usize >= samples)
-                .ok_or_else(|| core::DecodeError::new("PNG sample target unavailable"))?;
-            // `start` runs once, so the cell is always empty here.
-            let _ = target.set((array, line));
-            Ok(())
-        },
+        |shape| target.allocate(shape, allocate, js_sys::Uint16Array::length),
         |first, samples| {
-            let (array, line) = target
-                .get()
-                .ok_or_else(|| core::DecodeError::new("PNG sample target unavailable"))?;
-            let start = u32::try_from(first * line)
-                .map_err(|_| core::DecodeError::new("PNG too large for a Uint16Array"))?;
-            let end = u32::try_from(first * line + samples.len())
-                .map_err(|_| core::DecodeError::new("PNG too large for a Uint16Array"))?;
+            let (array, start, end) = target.range(first, samples.len())?;
             array.subarray(start, end).copy_from(samples);
             Ok(())
         },
     )
     .map_err(js_error)
+}
+
+/// As [`decode_png16_into`], for an 8-bit PNG and a `Uint8Array`.
+///
+/// # Errors
+///
+/// As [`decode_png16_into`].
+#[wasm_bindgen]
+pub fn decode_png8_into(data: &[u8], allocate: &js_sys::Function) -> Result<bool, JsValue> {
+    prepare();
+    let target = PngTarget::<js_sys::Uint8Array>::default();
+    core::decode_png8_bands(
+        data,
+        1 << 20,
+        |shape| target.allocate(shape, allocate, js_sys::Uint8Array::length),
+        |first, samples| {
+            let (array, start, end) = target.range(first, samples.len())?;
+            array.subarray(start, end).copy_from(samples);
+            Ok(())
+        },
+    )
+    .map_err(js_error)
+}
+
+/// The JavaScript array a PNG is decoded into, and its samples per row.
+struct PngTarget<A>(std::cell::OnceCell<(A, usize)>);
+
+impl<A> Default for PngTarget<A> {
+    fn default() -> Self {
+        Self(std::cell::OnceCell::new())
+    }
+}
+
+impl<A: wasm_bindgen::JsCast> PngTarget<A> {
+    fn allocate(
+        &self,
+        shape: core::Png16Shape,
+        allocate: &js_sys::Function,
+        length: impl Fn(&A) -> u32,
+    ) -> Result<(), core::DecodeError> {
+        let line = shape.width as usize * shape.channels as usize;
+        let samples = line * shape.height as usize;
+        let array = allocate
+            .call4(
+                &JsValue::NULL,
+                &shape.width.into(),
+                &shape.height.into(),
+                &shape.channels.into(),
+                &shape.color_type.into(),
+            )
+            .ok()
+            .and_then(|value| value.dyn_into::<A>().ok())
+            .filter(|array| length(array) as usize >= samples)
+            .ok_or_else(|| core::DecodeError::new("PNG sample target unavailable"))?;
+        // The shape arrives once, so the cell is always empty here.
+        let _ = self.0.set((array, line));
+        Ok(())
+    }
+
+    /// The array and the sample range of `count` samples from row `first` on.
+    fn range(&self, first: usize, count: usize) -> Result<(&A, u32, u32), core::DecodeError> {
+        let (array, line) = self
+            .0
+            .get()
+            .ok_or_else(|| core::DecodeError::new("PNG sample target unavailable"))?;
+        let index = |at: usize| {
+            u32::try_from(at).map_err(|_| core::DecodeError::new("PNG too large for a typed array"))
+        };
+        Ok((array, index(first * line)?, index(first * line + count)?))
+    }
 }
 
 #[wasm_bindgen]
@@ -2451,14 +2496,14 @@ pub fn decode_jpeg_lossless_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
         .map_err(js_error)
 }
 
-/// A TGA decoded to top-down RGBA8, with what the file declared.
+/// A TGA or BMP decoded to top-down RGBA8, with what the file declared.
 #[wasm_bindgen]
-pub struct TgaResult {
-    inner: core::TgaImage,
+pub struct RgbaRasterResult {
+    inner: core::RgbaRaster,
 }
 
 #[wasm_bindgen]
-impl TgaResult {
+impl RgbaRasterResult {
     #[wasm_bindgen(getter)]
     pub fn width(&self) -> u32 {
         self.inner.width
@@ -2490,10 +2535,18 @@ impl TgaResult {
 }
 
 #[wasm_bindgen]
-pub fn decode_tga_rgba(data: &[u8]) -> Result<TgaResult, JsValue> {
+pub fn decode_tga_rgba(data: &[u8]) -> Result<RgbaRasterResult, JsValue> {
     prepare();
     core::decode_tga_rgba(data)
-        .map(|inner| TgaResult { inner })
+        .map(|inner| RgbaRasterResult { inner })
+        .map_err(js_error)
+}
+
+#[wasm_bindgen]
+pub fn decode_bmp_rgba(data: &[u8]) -> Result<RgbaRasterResult, JsValue> {
+    prepare();
+    core::decode_bmp_rgba(data)
+        .map(|inner| RgbaRasterResult { inner })
         .map_err(js_error)
 }
 

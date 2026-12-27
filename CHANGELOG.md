@@ -6,6 +6,10 @@
 - Click a metadata row to read its whole value, wrapped and selectable, instead of a value cut off with "…". Long DICOM values are read in full when opened.
 - Keep the Metadata panel open for files opened in new VS Code tabs once it is turned on, like the histogram.
 - Open HEIC photos (`.heic`, `.heif`, `.hif`) with the HEVC decoder the computer already has; the viewer includes none because HEVC is patent-licensed. This works in the browser viewer where the browser offers HEVC, such as Chrome on a Mac, and in VS Code on Macs. Elsewhere the viewer says that no decoder was found and what to do. Photos are shown as 8-bit.
+- Open ND2 files with lossless compression, without their index, or with frames missing after an interrupted acquisition. Missing frames are shown empty and named as missing instead of shifting all later frames, and 16-bit colour camera images appear in colour.
+- Open LIF files that contain xz, xt or line scans, empty or aborted series, channels of different bit depths, or colour images stored as blue, green, red. Channels carry their dye names.
+- Open Becker & Hickl SDT files from FIFO imaging, with several detector channels in one block, with LZ4 compression, or that begin with a decay curve. Files that are cut short show the part that is there.
+- Take the pixel size of ND2 and LIF files for the scale bar and Measure.
 - Open `.geotiff` files as TIFFs in VS Code, the browser viewer and JetBrains IDEs.
 - Open JPEG XL images and JPEG XL-compressed TIFFs written by libjxl 0.12 or older that strictly conforming decoders reject, such as some lossless float32 depth maps.
 - Add optional barcode and QR code scanning with Tapirscan. Turn on **Scan Barcodes** in the image's right-click menu to scan every image you view; each code shows its type and text on the image, ready to select or copy.
@@ -72,6 +76,11 @@
 - Open local files in VS Code by their content when the name is wrong, such as a PNG called `scan.tif` or a FITS image called `frame.dat`, as the browser viewer already does. NIfTI, NetCDF-4 and DICOM files without a preamble are now recognised by content everywhere.
 - Say what a file really is when it is not an image: a Git LFS pointer that still needs `git lfs pull`, a web page saved by a failed download, a PDF, an archive or a raw photo.
 - Offer **Add Image to Visualizer Collection** and **Add Image as Layer** in the Explorer for every supported format; PGM, PBM, NIfTI, JPEG 2000, JPEG XR, SDT and others were missing. `.nc4`, ND2, LIF, SDT, JPEG XR and JPEG 2000 files open a little sooner in VS Code.
+- Apply brightness, gamma, normalisation and colour maps to WebP, AVIF, ICO and BMP images again. After the fast first display they were ignored.
+- Read PNG samples exactly in every variant: 8-bit files with a colour profile or gamma tag, sub-byte and palette images, `tRNS` keys and interlaced files. PNGs saved under a `.jpg` name open, rotated PNGs stand upright, and files with a wrong checksum or a missing end open.
+- Read BMPs with palettes, run lengths, 16-bit colour and channel masks in the background instead of through the browser. A grey-palette BMP reports one channel.
+- Show 32-bit TGAs whose alpha channel is unused, which opened as an empty picture, and open run-length and palette TGAs without waiting for a second decoder to start.
+- Open `.apng`, `.dib`, `.cur`, `.icb` and `.vda` files.
 
 ## 1.11.0 (2026-09-06)
 

@@ -118,10 +118,10 @@
             "filenamePattern": "*.fts.gz"
           },
           {
-            "filenamePattern": "*.{tif,tiff,tf2,tf8,btf,geotiff,exr,pfm,npy,npz,nii,ppm,pgm,pbm,pam,hdr,tga,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,czi,nd2,lif,sdt,ora,kra,psd,psb,xcf,afphoto,af}"
+            "filenamePattern": "*.{tif,tiff,tf2,tf8,btf,geotiff,exr,pfm,npy,npz,nii,ppm,pgm,pbm,pam,hdr,tga,icb,vda,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,czi,nd2,lif,sdt,ora,kra,psd,psb,xcf,afphoto,af}"
           },
           {
-            "filenamePattern": "*.{png,jpeg,jpg,bmp,ico,webp,avif,heic,heif,hif}"
+            "filenamePattern": "*.{png,apng,jpeg,jpg,bmp,dib,ico,cur,webp,avif,heic,heif,hif}"
           }
         ]
       },
@@ -370,7 +370,7 @@
         {
           "command": "tiffVisualizer.browseAndAddToCollection",
           "title": "Add Image to Visualizer Collection",
-          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|exr|pfm|ppm|pgm|pbm|pam|png|jpg|jpeg|npy|npz|nii|hdr|rgb|rgba|sgi|bw|tga|webp|avif|bmp|ico|heic|heif|hif|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|czi|nd2|lif|sdt|ora|kra|psd|psb|xcf|afphoto|af|(nii|fits?|fts)\\.gz)$/i && tiffVisualizer.activeMode != 'layers'",
+          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|exr|pfm|ppm|pgm|pbm|pam|png|apng|jpg|jpeg|npy|npz|nii|hdr|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|czi|nd2|lif|sdt|ora|kra|psd|psb|xcf|afphoto|af|(nii|fits?|fts)\\.gz)$/i && tiffVisualizer.activeMode != 'layers'",
           "group": "1_image@1"
         },
         {
@@ -382,7 +382,7 @@
         {
           "command": "tiffVisualizer.addLayer",
           "title": "Add Image as Layer",
-          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|exr|pfm|ppm|pgm|pbm|pam|png|jpg|jpeg|npy|npz|nii|hdr|rgb|rgba|sgi|bw|tga|webp|avif|bmp|ico|heic|heif|hif|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|czi|nd2|lif|sdt|ora|kra|psd|psb|xcf|afphoto|af|(nii|fits?|fts)\\.gz)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
+          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|exr|pfm|ppm|pgm|pbm|pam|png|apng|jpg|jpeg|npy|npz|nii|hdr|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|czi|nd2|lif|sdt|ora|kra|psd|psb|xcf|afphoto|af|(nii|fits?|fts)\\.gz)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
           "group": "1_image@3"
         }
       ],
@@ -702,7 +702,7 @@
     "test:scientific-deferred-render": "node test/scientific-deferred-render-test.js",
     "test:microscopy-matrix": "node test/microscopy-matrix-test.js",
     "test:czi-ranged": "node test/czi-ranged-test.js",
-    "test:ranged-microscopy": "node test/ranged-microscopy-test.js",
+    "test:ranged-microscopy": "node test/ranged-source-test.js && node test/ranged-microscopy-test.js",
     "test:ranged-datasets": "node test/ranged-datasets-test.js",
     "test:dicom-dataset": "node test/dicom-dataset-test.js",
     "test:visualization": "node test/visualization-test.js",

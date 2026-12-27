@@ -60,31 +60,40 @@ export function decodePngSamples(
 	} finally { result.free(); }
 }
 
+type PngDecodeInto<T> = (bytes: Uint8Array, allocate: (width: number, height: number, channels: number, colorType: number) => T) => boolean;
+
 /**
- * `decodePngSamples` for a 16-bit PNG, with the samples written by Rust into
- * a Uint16Array allocated here a band of rows at a time: the image is never
- * held in the WebAssembly heap, which cannot shrink, nor copied out of it.
- * Returns null, having decoded nothing, for a PNG Rust streams only whole
- * (tRNS, interlaced, indexed): pass that to `decodePngSamples`.
+ * `decodePngSamples` with the samples written by Rust into an array allocated
+ * here a band of rows at a time: the image is never held in the WebAssembly
+ * heap, which cannot shrink, nor copied out of it. Returns null, having
+ * decoded nothing, for a PNG Rust streams only whole (tRNS, interlaced,
+ * indexed): pass that to `decodePngSamples`.
  */
-export function decodePng16Into(
-	buffer: ArrayBuffer,
-	decodeInto: (bytes: Uint8Array, allocate: (width: number, height: number, channels: number, colorType: number) => Uint16Array) => boolean,
-	context: DecodeContext,
+function decodePngInto<T extends Uint8Array | Uint16Array>(
+	buffer: ArrayBuffer, decodeInto: PngDecodeInto<T>, Samples: new (length: number) => T, depth: 8 | 16, context: DecodeContext,
 ) {
 	const started = performance.now();
-	let shape: { width: number, height: number, ctype: number, decodedData: Uint16Array } | undefined;
+	let shape: { width: number, height: number, ctype: number, decodedData: T } | undefined;
 	const streamed = decodeInto(new Uint8Array(buffer), (width, height, channels, ctype) => {
-		shape = { width, height, ctype, decodedData: new Uint16Array(width * height * channels) };
+		shape = { width, height, ctype, decodedData: new Samples(width * height * channels) };
 		return shape.decodedData;
 	});
 	if (!streamed || !shape) return null;
 	return {
-		width: shape.width, height: shape.height, depth: 16, ctype: shape.ctype,
+		width: shape.width, height: shape.height, depth, ctype: shape.ctype,
 		decodedData: shape.decodedData,
 		decodedWith: tag('png', context),
-		decodeTimings: [{ name: 'decode-png16-rust', durationMs: performance.now() - started }],
+		decodeTimings: [{ name: `decode-png${depth}-rust`, durationMs: performance.now() - started }],
 	};
+}
+
+export function decodePng16Into(buffer: ArrayBuffer, decodeInto: PngDecodeInto<Uint16Array>, context: DecodeContext) {
+	return decodePngInto(buffer, decodeInto, Uint16Array, 16, context);
+}
+
+/** As {@link decodePng16Into}, for 8-bit samples. */
+export function decodePng8Into(buffer: ArrayBuffer, decodeInto: PngDecodeInto<Uint8Array>, context: DecodeContext) {
+	return decodePngInto(buffer, decodeInto, Uint8Array, 8, context);
 }
 
 function timing(format: string, startedAt: number): DecodeTiming[] {
@@ -633,15 +642,15 @@ export function decodeHdrWithWasm(
 }
 
 /**
- * TGA to RGBA8 in Rust: every image type, depth, colour map and origin. The
- * fast raw worker expands only the common uncompressed layouts itself
- * (`tga-fast.ts`) and delegates the rest here.
+ * TGA or BMP to RGBA8 in Rust: every depth, colour map and row order. Direct
+ * readers expand the most common layouts themselves (`tga-fast.ts` on the fast
+ * raw worker, `bmp-fast.ts`) and delegate the rest here.
  */
-export function decodeTgaWithWasm(
-	decodeTgaRgba: (bytes: Uint8Array) => any, buffer: ArrayBuffer, context: DecodeContext,
+export function decodeRgbaRasterWithWasm(
+	decode: (bytes: Uint8Array) => any, format: 'tga' | 'bmp', buffer: ArrayBuffer, context: DecodeContext,
 ) {
 	const started = performance.now();
-	const result = decodeTgaRgba(new Uint8Array(buffer));
+	const result = decode(new Uint8Array(buffer));
 	try {
 		const rgba: Uint8Array = result.take_rgba();
 		requireSampleCount('tga', rgba.length, result.width, result.height, 4);
@@ -653,8 +662,8 @@ export function decodeTgaWithWasm(
 			originalIsGrey: result.is_grey as boolean,
 			hasEncoding: result.run_length as boolean,
 			hasAlpha: result.has_alpha as boolean,
-			decodedWith: `rust-tga-wasm (${context})`,
-			decodeTimings: [{ name: 'decode-tga-rust', durationMs: performance.now() - started }],
+			decodedWith: `rust-${format}-wasm (${context})`,
+			decodeTimings: [{ name: `decode-${format}-rust`, durationMs: performance.now() - started }],
 		};
 	} finally { result.free(); }
 }

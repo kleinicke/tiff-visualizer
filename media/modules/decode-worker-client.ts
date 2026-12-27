@@ -39,7 +39,7 @@ const SOURCE_NOT_CACHED = /not cached in the decode worker/;
 export const DECODE_TIMEOUT_MS = 5 * 60_000;
 export const DECODE_TIMEOUT_MESSAGE = 'Decoding took longer than 5 minutes and was stopped. The file may be damaged.';
 /** Formats whose decoder on the page is another library than the worker's. */
-const LOCAL_DECODER_DIFFERS = new Set(['png16', 'png8', 'exr']);
+const LOCAL_DECODER_DIFFERS = new Set(['exr']);
 /** How long a worker whose heap grew for a large input waits for another request. */
 const IDLE_RETIRE_MS = 5000;
 const WASM_FETCH_TIMEOUT_MS = 3000;

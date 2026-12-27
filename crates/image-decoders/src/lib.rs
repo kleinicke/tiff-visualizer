@@ -2203,7 +2203,9 @@ pub fn decode_exr_planar_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
 }
 
 #[cfg(feature = "png")]
-pub use formats::png::{decode_png16_bands, decode_png_low, LowBitPng, Png16Shape, PngRgba8};
+pub use formats::png::{
+    decode_png16_bands, decode_png8_bands, decode_png_low, LowBitPng, Png16Shape, PngRgba8,
+};
 
 /// A PNG as 8-bit RGBA, identical to UPNG's `toRGBA8` for every PNG it
 /// accepts (see the format module).
@@ -3377,12 +3379,18 @@ pub use formats::tiff::remote::{
 
 /// Decode a Truevision TGA to a top-down RGBA8 raster.
 #[cfg(feature = "tga")]
-pub fn decode_tga_rgba(data: &[u8]) -> Result<formats::tga::TgaImage, DecodeError> {
+pub fn decode_tga_rgba(data: &[u8]) -> Result<RgbaRaster, DecodeError> {
     formats::tga::decode(data)
 }
 
-#[cfg(feature = "tga")]
-pub use formats::tga::TgaImage;
+/// Decode a Windows or OS/2 bitmap to a top-down RGBA8 raster.
+#[cfg(feature = "bmp")]
+pub fn decode_bmp_rgba(data: &[u8]) -> Result<RgbaRaster, DecodeError> {
+    formats::bmp::decode(data)
+}
+
+#[cfg(any(feature = "bmp", feature = "tga"))]
+pub use formats::RgbaRaster;
 
 /// Decode SGI RGB (verbatim or RLE, 8/16-bit) to top-down interleaved samples.
 #[cfg(feature = "sgi")]
