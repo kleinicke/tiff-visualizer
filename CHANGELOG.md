@@ -2,6 +2,7 @@
 
 ## 1.12.0
 
+- Keep the colors of HDR and other color-tagged PNG files in VS Code when the gamma or brightness changes. They used to jump to the flat stored values.
 - Show the whole DICOM header in the Metadata panel: the File Meta group and the dataset as separate sections, sequences as an expandable tree, and private tags under their Private Creator. A new filter box searches every section by name, tag number or value, and long headers with thousands of elements scroll smoothly.
 - Add a blue-white-red colormap for signed data such as differences, and a display range centered on zero to go with it.
 - Add a **Labels** colormap that gives every whole number in a mask or segmentation its own color.

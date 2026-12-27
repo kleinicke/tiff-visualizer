@@ -2,6 +2,9 @@ import { expect, test, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { encodePng, withChunks } = require('../lib/png-fixture.js');
+
 /**
  * In VS Code the page bootstrap paints PNG/JPEG/WebP/AVIF/BMP/ICO with a
  * native <img> before the viewer starts, and the processors adopt that
@@ -308,3 +311,43 @@ test('settings change the picture behind a native first paint', async ({ browser
     await context.close();
   }
 });
+
+// The browser converts the colours of these files to sRGB for the first paint,
+// while the readout has the stored samples. A brightness change must not
+// replace that picture with the unconverted samples.
+for (const [name, chunks] of [['PQ', [['cICP', [9, 16, 0, 1]]]], ['linear', [['gAMA', [0, 1, 0x86, 0xa0]]]]] as const) for (const depth of [8, 16]) {
+  test(`a tiny brightness change keeps the colours of a ${depth}-bit ${name} PNG`, async ({ page }) => {
+    const top = 2 ** depth - 1;
+    const sample = (x: number, y: number, c: number) => Math.round(top * (0.2 + (x + y * 3 + c * 9) / 100));
+    const png = withChunks(Buffer.from(encodePng({ width: 24, height: 10, ctype: 2, depth, sample })), chunks);
+    await captureViewerMessages(page);
+    await simulateNativeFirstPaint(page);
+    await page.goto('/');
+    await page.locator('#web-file-input').setInputFiles({ name: 'hdr.png', mimeType: 'image/png', buffer: png });
+    await expect(page.locator('body')).toHaveClass(/ready/);
+    const native = page.locator('img#native-fast-preview');
+    await expect(native).toBeVisible();
+    const shown = async () => {
+      const { png: encoded } = (await request(page, 'capture')).result;
+      return page.evaluate(async source => {
+        const image = new Image();
+        image.src = source.startsWith('data:') ? source : `data:image/png;base64,${source}`;
+        await image.decode();
+        const canvas = new OffscreenCanvas(image.width, image.height);
+        const context = canvas.getContext('2d')!;
+        context.drawImage(image, 0, 0);
+        return [...context.getImageData(0, 0, image.width, image.height).data];
+      }, encoded);
+    };
+    const before = await shown();
+    const stored = [0, 1, 2].map(c => sample(5, 4, c));
+    expect((await request(page, 'pixel', { x: 5, y: 4 })).result.values).toEqual(stored);
+    expect((await request(page, 'display', { settings: { brightness: { offset: 0.01 } } })).error).toBeUndefined();
+    await expect(native).toHaveCount(0);
+    const after = await shown();
+    expect(after).toHaveLength(before.length);
+    expect(after).not.toEqual(before);
+    expect(Math.max(...after.map((value, i) => Math.abs(value - before[i])))).toBeLessThanOrEqual(3);
+    expect((await request(page, 'pixel', { x: 5, y: 4 })).result.values).toEqual(stored);
+  });
+}
