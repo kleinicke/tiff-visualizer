@@ -326,13 +326,23 @@ export function decodeJpegxrWithWasm(
 	return assembleDecoded<ScientificSamples>(result, 'jxr', context, startedAt);
 }
 
+/**
+ * The components to show of a JPEG 2000 with more than four of them: the
+ * position of the decoder's `Component` selector, or its own choice.
+ */
+export function jpeg2000View(options: Record<string, any> | undefined): number | undefined {
+	const position = options?.indices?.Component;
+	return Number.isInteger(position) ? position : undefined;
+}
+
 export function decodeJpeg2000WithWasm(
-	decodeJpeg2000Fast: (bytes: Uint8Array) => any,
+	decodeJpeg2000Fast: (bytes: Uint8Array, view?: number) => any,
 	buffer: ArrayBuffer,
 	context: DecodeContext,
+	options?: Record<string, any>,
 ) {
 	const startedAt = performance.now();
-	const result = decodeJpeg2000Fast(new Uint8Array(buffer));
+	const result = decodeJpeg2000Fast(new Uint8Array(buffer), jpeg2000View(options));
 	return assembleDecoded<ScientificSamples>(result, 'jp2', context, startedAt);
 }
 
@@ -341,14 +351,15 @@ export function decodeJpeg2000WithWasm(
  * (`decodeJpeg2000BlocksParallel`); the samples equal `decodeJpeg2000WithWasm`'s.
  */
 export function decodeJpeg2000FromPartsWithWasm(
-	decodeFromParts: (bytes: Uint8Array, coefficients: Float32Array, lengths: Uint32Array) => any,
+	decodeFromParts: (bytes: Uint8Array, coefficients: Float32Array, lengths: Uint32Array, view?: number) => any,
 	buffer: ArrayBuffer,
 	coefficients: Float32Array,
 	lengths: Uint32Array,
 	context: DecodeContext,
 	startedAt: number,
+	view?: number,
 ) {
-	const result = decodeFromParts(new Uint8Array(buffer), coefficients, lengths);
+	const result = decodeFromParts(new Uint8Array(buffer), coefficients, lengths, view);
 	return assembleDecoded<ScientificSamples>(result, 'jp2', context, startedAt);
 }
 

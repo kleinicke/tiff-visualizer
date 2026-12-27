@@ -627,6 +627,38 @@ pub(crate) fn uid_name(uid: &str) -> Option<&'static str> {
         "1.2.840.10008.1.2.1.99" => "Deflated Explicit VR Little Endian",
         "1.2.840.10008.1.2.2" => "Explicit VR Big Endian",
         "1.2.840.10008.1.2.4.50" => "JPEG Baseline (Process 1)",
+        "1.2.840.10008.1.2.1.98" => "Encapsulated Uncompressed Explicit VR Little Endian",
+        "1.2.840.10008.1.2.8.1" => "Deflated Image Frame Compression",
+        "1.2.840.10008.1.2.4.53" => "JPEG Spectral Selection, Non-Hierarchical (retired)",
+        "1.2.840.10008.1.2.4.55" => "JPEG Full Progression, Non-Hierarchical (retired)",
+        "1.2.840.10008.1.2.4.94" => "JPIP Referenced",
+        "1.2.840.10008.1.2.4.95" => "JPIP Referenced Deflate",
+        "1.2.840.10008.1.2.4.100" | "1.2.840.10008.1.2.4.100.1" => "MPEG-2 video, Main Level",
+        "1.2.840.10008.1.2.4.101" | "1.2.840.10008.1.2.4.101.1" => "MPEG-2 video, High Level",
+        "1.2.840.10008.1.2.4.102" | "1.2.840.10008.1.2.4.102.1" => "MPEG-4 video, High Profile",
+        "1.2.840.10008.1.2.4.103" | "1.2.840.10008.1.2.4.103.1" => {
+            "MPEG-4 video, BD-compatible High Profile"
+        }
+        "1.2.840.10008.1.2.4.104"
+        | "1.2.840.10008.1.2.4.104.1"
+        | "1.2.840.10008.1.2.4.105"
+        | "1.2.840.10008.1.2.4.105.1"
+        | "1.2.840.10008.1.2.4.106"
+        | "1.2.840.10008.1.2.4.106.1" => "MPEG-4 video, High Profile Level 4.2",
+        "1.2.840.10008.1.2.4.107" => "HEVC video, Main Profile",
+        "1.2.840.10008.1.2.4.108" => "HEVC video, Main 10 Profile",
+        "1.2.840.10008.1.3.10" => "Media Storage Directory Storage",
+        "1.2.840.10008.5.1.4.1.1.11.1" => "Grayscale Softcopy Presentation State Storage",
+        "1.2.840.10008.5.1.4.1.1.66" => "Raw Data Storage",
+        "1.2.840.10008.5.1.4.1.1.66.7" => "Label Map Segmentation Storage",
+        "1.2.840.10008.5.1.4.1.1.88.11" => "Basic Text SR Storage",
+        "1.2.840.10008.5.1.4.1.1.88.22" => "Enhanced SR Storage",
+        "1.2.840.10008.5.1.4.1.1.88.33" => "Comprehensive SR Storage",
+        "1.2.840.10008.5.1.4.1.1.88.59" => "Key Object Selection Document Storage",
+        "1.2.840.10008.5.1.4.1.1.88.67" => "X-Ray Radiation Dose SR Storage",
+        "1.2.840.10008.5.1.4.1.1.104.1" => "Encapsulated PDF Storage",
+        "1.2.840.10008.5.1.4.1.1.104.2" => "Encapsulated CDA Storage",
+        "1.2.840.10008.5.1.4.1.1.104.3" => "Encapsulated STL Storage",
         "1.2.840.10008.1.2.4.51" => "JPEG Extended (Process 2 & 4)",
         "1.2.840.10008.1.2.4.57" => "JPEG Lossless, Non-Hierarchical (Process 14)",
         "1.2.840.10008.1.2.4.70" => "JPEG Lossless, First-Order Prediction",

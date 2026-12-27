@@ -806,7 +806,7 @@ async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, option
 		case 'netcdf': return decodeNetcdfWithWasm(codec_decode_netcdf_fast, buffer, options, 'worker');
 		case 'czi': return decodeCziWithWasm(codec_decode_czi_fast, buffer, options, 'worker');
 		case 'jxr': return decodeJpegxrWithWasm(decode_jpegxr_fast, buffer, 'worker');
-		case 'jp2': return decodeJpeg2000WithWasm(decode_jpeg2000_fast, buffer, 'worker');
+		case 'jp2': return decodeJpeg2000WithWasm(decode_jpeg2000_fast, buffer, 'worker', options);
 		default: throw new Error(`${format} has no codec-module decoder`);
 	}
 }

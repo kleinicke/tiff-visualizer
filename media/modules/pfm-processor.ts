@@ -177,6 +177,8 @@ export class PfmProcessor {
         const collectHistogram = renderOptions.collectHistogram === true && !mirror;
 
         const nanColor = this._getNanColor(settings);
+        // Coverage when the file declares its fourth sample as opacity.
+        const alphaMax = channels === 4 && renderOptions.extraSamplesAreAlpha === true ? typeMax : undefined;
         if (renderOptions.targetCanvas && this._webglRenderer.canRender({
             data,
             width,
@@ -184,6 +186,7 @@ export class PfmProcessor {
             channels,
             isFloat: true,
             settings,
+            alphaMax,
             collectHistogram
         })) {
             const rendered = this._webglRenderer.render(renderOptions.targetCanvas, {
@@ -194,6 +197,7 @@ export class PfmProcessor {
                 max: (stats && Number.isFinite(stats.max)) ? stats.max : 1,
                 typeMin,
                 typeMax,
+                alphaMax,
                 settings,
                 nanColor,
                 channels
@@ -205,11 +209,12 @@ export class PfmProcessor {
         }
 
         // Use centralized ImageRenderer
-        const options: { nanColor: { r: number, g: number, b: number }, collectHistogram: boolean, typeMin: number, typeMax: number, renderHistogramResult?: any } = {
+        const options: { nanColor: { r: number, g: number, b: number }, collectHistogram: boolean, typeMin: number, typeMax: number, extraSamplesAreAlpha?: boolean, renderHistogramResult?: any } = {
             nanColor,
             collectHistogram,
             typeMin,
             typeMax,
+            extraSamplesAreAlpha: renderOptions.extraSamplesAreAlpha,
         };
         const imageData = ImageRenderer.render(
             data,

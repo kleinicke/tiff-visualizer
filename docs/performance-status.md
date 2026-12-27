@@ -633,7 +633,7 @@ warm; see "Large JPEG" below.
 
 **JPEG 2000** was the outlier at ~320 ms/MB. 88 % of a native decode is tier-1
 (`bitplane::handle_coding_passes`), and code blocks are independent. The
-decoder (`dicom-toolkit-jpeg2000`, now vendored, see its VENDORING.md) gained
+decoder (then `dicom-toolkit-jpeg2000`, since replaced) gained
 a split: each codec-pool worker (`jp2-blocks` job) entropy-decodes every
 `n`-th code block and returns the dequantized coefficients; the main thread's
 `decode_jpeg2000_from_parts` copies them back into place and runs the
@@ -645,6 +645,20 @@ progression orders, lossy 9/7, layers, SOP/EPH, 2–8 levels, 16-bit,
 subsampled). WASM for the big file: whole 2.25 s; one share of seven ~300 ms;
 concat 13 ms; finish 170 ms. Warm VS Code open 2625 → 762–795 ms, cold
 2924 → 1250–1374 ms (the cold open also boots and instantiates the codec pool).
+
+The decoder is now `hayro-jpeg2000` 0.6.0 (vendored, see
+`crates/hayro-jpeg2000/VENDORING.md`), whose tier-1 and wavelet are faster. Old
+and new codec module in Node 22 on a 4-core cloud machine, best of three, in ms;
+a share is one of four, the lossless samples are identical:
+
+| 2560x2560 file | whole | share | finish |
+| --- | --- | --- | --- |
+| gray 16-bit lossless | 1815 -> 1337 | 425 -> 319 | 107 -> 57 |
+| RGB 8-bit lossless | 1874 -> 1344 | 396 -> 286 | 286 -> 213 |
+| RGB 8-bit lossy | 745 -> 534 | 101 -> 77 | 352 -> 238 |
+| gray 16-bit HTJ2K | 182 -> 126 | 18 -> 17 | 109 -> 66 |
+
+Not measured on a desktop or in the webview.
 
 **JPEG XL** (second, ~50 ms/MB) is 80 % `ModularChannelDecoder::decode_row`
 inside jxl-rs (native 790 ms, WASM ~1080 ms). Modular groups are independent

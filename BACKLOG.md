@@ -309,8 +309,7 @@ verified to build for `wasm32-unknown-unknown` before being planned around.
    sharing the codestream decoder with TIFF 34712 and the encapsulated DICOM
    frames. Component count and 12/16-bit samples survive (a Sentinel-2 band
    normalizes against its 12-bit precision, not the 16-bit storage width).
-   STILL OPEN: signed components, which `decode_native` clamps to zero, and
-   HTJ2K, which needs the crate's `openjph-htj2k` feature.
+   Signed components and HTJ2K decode too.
 4. **NIfTI (`.nii`, `.nii.gz`, and paired `.hdr`/`.img`).** Add a focused
    parser and reuse dataset axes for 3D/4D volume and time navigation. Honor
    voxel spacing, scaling, qform/sform orientation, and integer/float data
@@ -2416,8 +2415,8 @@ them separately means building that twice.
 ### 13a. JPEG 2000 resolution levels
 
 A JPEG 2000 codestream is a wavelet pyramid by construction, and
-`dicom-toolkit-jpeg2000` already exposes the level through
-`DecodeSettings::target_resolution`. Measured on a 5120x5120 uint16 lossless
+`hayro-jpeg2000` already exposes the level through
+`DecodeSettings::reduction`. Measured on a 5120x5120 uint16 lossless
 `.jp2` (native release build, `decode_native`):
 
 | decode at | time |
