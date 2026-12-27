@@ -20,7 +20,7 @@
         "name": "Axis 3",
         "size": 4,
         "value": 0,
-        "axisType": "GROUP_NUMBER"
+        "label": "GROUP_NUMBER"
       }
     ],
     "selectedIndices": {

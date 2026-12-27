@@ -119,6 +119,8 @@ upstream implementation and its small local patch; see `crates/jpegxr/VENDORING.
 These commands are explicit checks, separate from the JavaScript lint command.
 
 `npm run compile` also rebuilds all WASM modules. Rebuild them after Rust changes.
+The build leaves local paths out of them (`--remap-path-prefix`), so unchanged
+sources give the committed files again and `git status` stays clean.
 Use focused tests during iteration, then the appropriate integration checks.
 Missing required fixtures/build artifacts must fail rather than report success.
 Use F5 or the VS Code integration harness for extension-host behavior; standalone
