@@ -2492,6 +2492,51 @@ pub fn remote_tiff_index_values(
     core::remote_tiff_index_values(data, item_bytes, little).map_err(js_error)
 }
 
+/// The page directory of a TIFF read by range, from each directory's `facts`.
+#[wasm_bindgen]
+pub fn remote_tiff_page_directory(facts: &[f64]) -> String {
+    core::remote_tiff_page_directory(facts)
+}
+
+/// The start of a TIFF holding one page, or a window of its blocks. `window`
+/// is column, row, columns and rows, in blocks; the caller appends the blocks.
+#[wasm_bindgen]
+pub fn remote_tiff_page_head(
+    header: &[u8],
+    ifd: &[u8],
+    values: &[u8],
+    window: &[u32],
+    counts: &[f64],
+    keep_orientation: bool,
+) -> Result<Vec<u8>, JsValue> {
+    let &[column, row, columns, rows] = window else {
+        return Err(JsValue::from_str("Invalid TIFF block window"));
+    };
+    let window = core::RemoteTiffWindow {
+        column,
+        row,
+        columns,
+        rows,
+    };
+    core::remote_tiff_page_head(header, ifd, values, window, counts, keep_orientation)
+        .map_err(js_error)
+}
+
+/// A TIFF without pixels describing one page, after the page it reduces when
+/// `parent_ifd` is not empty.
+#[wasm_bindgen]
+pub fn remote_tiff_metadata_file(
+    header: &[u8],
+    parent_ifd: &[u8],
+    parent_values: &[u8],
+    ifd: &[u8],
+    values: &[u8],
+) -> Result<Vec<u8>, JsValue> {
+    let pages = [(parent_ifd, parent_values), (ifd, values)];
+    let first = usize::from(parent_ifd.is_empty());
+    core::remote_tiff_metadata_file(header, &pages[first..]).map_err(js_error)
+}
+
 /// Standalone lossless JPEG. The core build reports `[external-codec:…]`;
 /// the heavy-codec build decodes it.
 #[wasm_bindgen]

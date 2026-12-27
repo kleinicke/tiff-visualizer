@@ -732,6 +732,24 @@ impl DecodedArray {
         self
     }
 
+    /// Take the range of the samples outside `low..=high`, which marks pixels
+    /// that hold no data. The samples stay as they are, and so does the range
+    /// when nothing else is left.
+    #[cfg(feature = "dicom")]
+    fn leave_out_of_range(&mut self, low: f32, high: f32) {
+        let mut range: Option<(f32, f32)> = None;
+        for &value in &self.data_f32 {
+            if value.is_finite() && !(low..=high).contains(&value) {
+                let (min, max) = range.unwrap_or((value, value));
+                range = Some((min.min(value), max.max(value)));
+            }
+        }
+        if let Some((min, max)) = range {
+            self.data_min = f64::from(min);
+            self.data_max = f64::from(max);
+        }
+    }
+
     #[allow(dead_code)]
     fn maybe_finalize_stats(self, compute_stats: bool) -> Self {
         if compute_stats {
@@ -2584,7 +2602,12 @@ pub fn dicom_tag_value(data: &[u8], index: usize) -> String {
 
 #[cfg(feature = "dicom")]
 pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, DecodeError> {
-    Ok(decode_dicom_impl(data, frame_index)?.into())
+    let formats::dicom::DicomImage { image, padding } = decode_dicom_impl(data, frame_index)?;
+    let mut decoded = DecodedArray::from(image);
+    if let Some((low, high)) = padding {
+        decoded.leave_out_of_range(low, high);
+    }
+    Ok(decoded)
 }
 
 /// Decode a Zeiss CZI plane. `options_json` is the JSON-serialized
@@ -2594,7 +2617,38 @@ pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, 
 /// uses the same lazy heavy-codec retry as TIFF and standalone `.jxr` files.
 #[cfg(feature = "czi")]
 pub fn decode_czi_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, DecodeError> {
-    Ok(decode_czi_impl(data, options_json)?.into())
+    Ok(czi_array(decode_czi_impl(data, options_json)?))
+}
+
+/// Assemble a CZI picture whose value range leaves out what no tile covers:
+/// the zeros there are not measurements.
+#[cfg(feature = "czi")]
+fn czi_array(pixels: formats::czi::CziPixels) -> DecodedArray {
+    let formats::czi::CziPixels { mut image, covered } = pixels;
+    let channels = image.channels as usize;
+    let gaps = covered.and_then(|covered| {
+        let first = covered.iter().position(|&covered| covered)?;
+        Some((covered, first))
+    });
+    let Some((covered, first)) = gaps else {
+        return image.into();
+    };
+    // While the range is measured, the gaps repeat a covered pixel.
+    let sample = image.data[first * channels..(first + 1) * channels].to_vec();
+    let fill = |data: &mut [f32], value: &[f32]| {
+        for (pixel, &covered) in data.chunks_exact_mut(channels).zip(&covered) {
+            if !covered {
+                pixel.copy_from_slice(value);
+            }
+        }
+    };
+    fill(&mut image.data, &sample);
+    // The exact copy is compared with the carrier, so it is attached after.
+    let exact = std::mem::take(&mut image.exact);
+    let mut array = DecodedArray::from(image);
+    fill(&mut array.data_f32, &vec![0.0; channels]);
+    array.data_exact = exact_if_rounded(exact, &array.data_f32);
+    array
 }
 
 /// Ranged CZI access, step 1: the directory and metadata positions, from
@@ -2636,7 +2690,8 @@ pub fn decode_czi_region(
     blob: &[u8],
     offsets: &[u32],
 ) -> Result<DecodedArray, DecodeError> {
-    Ok(decode_czi_region_impl(directory, options_json, blob, offsets)?.into())
+    let pixels = decode_czi_region_impl(directory, options_json, blob, offsets)?;
+    Ok(czi_array(pixels))
 }
 
 /// Decode one plane of a Nikon ND2. `options_json` is the same
@@ -3394,8 +3449,10 @@ fn raw_range_f32_le(raster: &[u8]) -> (f64, f64) {
 
 #[cfg(feature = "tiff")]
 pub use formats::tiff::remote::{
-    header_json as remote_tiff_header, ifd_json as remote_tiff_ifd,
-    index_values as remote_tiff_index_values,
+    directory_json as remote_tiff_page_directory, header_json as remote_tiff_header,
+    ifd_json as remote_tiff_ifd, index_values as remote_tiff_index_values,
+    metadata_file as remote_tiff_metadata_file, page_head as remote_tiff_page_head,
+    BlockWindow as RemoteTiffWindow,
 };
 
 /// Decode a Truevision TGA to a top-down RGBA8 raster.

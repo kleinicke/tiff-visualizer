@@ -301,9 +301,16 @@ async function testJpegXl() {
 	// The lazy JXL module contains the same TIFF/DICOM parsers as the core
 	// module. Container retries therefore retain tags, pages, BitsStored and
 	// every other container rule while supplying only the missing codec.
-	{
-		const result = wasm.decode_tiff(new Uint8Array(fs.readFileSync(path.join(samplesDir, 'jxl_u16.tif'))));
-		assert.strictEqual(result.compression, 50002, 'embedded TIFF compression');
+	for (const compression of [50002, 52546]) {
+		const file = new Uint8Array(fs.readFileSync(path.join(samplesDir, 'jxl_u16.tif')));
+		// DNG 1.7 gave the same codestream a second number.
+		const view = new DataView(file.buffer);
+		const directory = view.getUint32(4, true);
+		for (let i = 0; i < view.getUint16(directory, true); i++) {
+			if (view.getUint16(directory + 2 + i * 12, true) === 259) { view.setUint16(directory + 10 + i * 12, compression, true); }
+		}
+		const result = wasm.decode_tiff(file);
+		assert.strictEqual(result.compression, compression, 'embedded TIFF compression');
 		assert.strictEqual(result.bits_per_sample, 16, 'embedded TIFF depth');
 		const bytes = result.take_data_as_u8();
 		const data = new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
@@ -312,7 +319,7 @@ async function testJpegXl() {
 			worst = Math.max(worst, Math.abs(data[y * 64 + x] - Math.floor(pattern(x, y) * 65535)));
 		}
 		assert.strictEqual(worst, 0, 'JPEG XL in TIFF must retain every uint16 sample');
-		console.log('✅ JPEG XL compression 50002 decodes losslessly inside TIFF');
+		console.log(`✅ JPEG XL compression ${compression} decodes losslessly inside TIFF`);
 	}
 	{
 		const file = path.join(samplesDir, 'scientific', 'synthetic-ct-jpegxl.dcm');

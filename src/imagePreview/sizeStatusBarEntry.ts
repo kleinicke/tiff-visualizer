@@ -281,7 +281,8 @@ export class SizeStatusBarEntry extends PreviewStatusBarEntry {
 			'34934': 'JPEG XR',
 			'50000': 'Zstd',
 			'50001': 'WebP',
-			'50002': 'JPEG XL'
+			'50002': 'JPEG XL',
+			'52546': 'JPEG XL'
 		};
 		return compressionMap[compression.toString()] || `Unknown (${compression})`;
 	}

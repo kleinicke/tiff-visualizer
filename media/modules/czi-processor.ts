@@ -13,7 +13,9 @@
  */
 import { ScientificArrayProcessor } from './scientific-array-processor.js';
 import { CziSource, type CziLayout } from './czi-source.js';
+import { DecoderVerdict } from './ranged-source.js';
 import { ImageRenderer, NormalizationHelper } from './normalization-helper.js';
+import type { DecodedSnapshot } from './active-image.js';
 import type { TiffPageEntry } from './tiff-pages.js';
 import { PerfTrace } from './perf-trace.js';
 
@@ -46,6 +48,11 @@ export class CziProcessor extends ScientificArrayProcessor {
 
 	get isScene(): boolean { return this.pageDirectory.length > 1; }
 
+	/** A scene holds one stored level and its loaded regions, not the whole plane. */
+	captureDecoded(): DecodedSnapshot | null {
+		return this.isScene ? null : super.captureDecoded();
+	}
+
 	resetForNewFile(): void {
 		super.resetForNewFile();
 		this._clearScene();
@@ -76,8 +83,13 @@ export class CziProcessor extends ScientificArrayProcessor {
 			return await this._loadCziRanged(source, decodeOptions);
 		} catch (error) {
 			if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) { throw error; }
+			// The decoder has seen this plane's bytes; the whole file holds no
+			// others. Only a damaged directory is searched for tiles there.
+			if (error instanceof DecoderVerdict && !error.message.includes('directory is damaged')) { throw error; }
 			console.warn('[CZI] ranged read failed, reading the file whole:', error);
 			this._source = null;
+			// A failed transfer may work for the next plane.
+			if (!(error instanceof DecoderVerdict)) { this._sourceTried = ''; }
 			this._clearScene();
 			return super.load(src, decodeOptions);
 		}
