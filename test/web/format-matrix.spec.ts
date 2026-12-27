@@ -56,7 +56,10 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/volumes/pattern_i16_gzip.nrrd' },
   { file: 'test-samples/volumes/pattern_f32_zlib.mha' },
   { file: 'test-samples/volumes/pattern_f32.mrc' },
+  { file: 'test-samples/volumes/pattern_f32.mrc.gz', note: 'any format in a gzip file' },
   { file: 'test-samples/tensors/tensors.safetensors' },
+  { file: 'test-samples/tensors/tensor.pt' },
+  { file: 'test-samples/tensors/variables.mat' },
   // Browser-decoded and simple raster formats.
   { file: 'test-samples/png_u8_rgb.png' },
   { file: 'test-samples/png_u16_gray.png' },

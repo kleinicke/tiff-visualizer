@@ -47,6 +47,7 @@
 - Open the numeric variables of MATLAB `.mat` files, versions 5 to 7.
 - Open files without a header (`.raw` and others) by entering their width, height and number type. The form suggests sizes that fit the file and remembers your answers, so the next file of the same size opens at once. In VS Code, run **Open Raw Data File…**.
 - Open Zarr folders, versions 2 and 3 and OME-Zarr, with **Open Folder as Zarr Dataset** or by dropping the folder on the website. Only the chunks on screen are read, so large images open on an overview and sharpen as you zoom.
+- JetBrains IDEs: open Zarr folders, NRRD, MATLAB (`.mat`), PyTorch and raw files with **Open in Scientific Image Visualizer** in the project view.
 - Open the tensors of safetensors and PyTorch (`.pt`, `.pth`) files, without executing anything in them.
 - Show all channels of a NumPy tensor together: argmax, largest, mean, norm, side by side, and optical flow as colors, magnitude or angle.
 - See a zoom level of a whole-slide DICOM image as one picture instead of single tiles: choose **Whole slide** under **Series**, for levels of up to 25 megapixels.

@@ -117,5 +117,15 @@
     "xlef",
     "xlif",
     "xyze"
+  ],
+  "onRequest": [
+    "bin",
+    "dat",
+    "img",
+    "mat",
+    "nrrd",
+    "pt",
+    "pth",
+    "raw"
   ]
 }

@@ -57,6 +57,14 @@ VS Code's Node-based preview workers and sibling-file access require
 separate host capabilities. The single-file plugin does not register Xenium
 directories. Compound names such as `.nii.gz` are registered as patterns.
 
+## Files opened on request
+
+NRRD, MATLAB, PyTorch and raw files are left to other tools, as in VS Code, and a
+Zarr dataset is a folder. **Open in Scientific Image Visualizer** in the project
+view (`OpenInViewerAction`) opens them. A Zarr folder is opened through its
+metadata file, because the IDE has no editors for folders; the editor server then
+serves the files of that folder, and nothing outside it.
+
 ## Scope and validation
 
 Image associations are generated from this repository's VS Code manifest:

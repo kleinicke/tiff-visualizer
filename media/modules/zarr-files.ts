@@ -50,7 +50,7 @@ function requestDocuments(vscode: { postMessage: (message: any) => any }, resour
 const sizeOf = (response: Response): number => Number(/\/(\d+)$/.exec(response.headers.get('content-range') || '')?.[1]);
 
 /** A folder whose files have addresses below `src`. */
-class ResourceFiles implements ZarrFiles {
+export class ResourceFiles implements ZarrFiles {
 	private readonly _sizes = new Map<string, number>();
 	/** The last file read whole because its host answers no ranges. */
 	private _whole: { key: string, bytes: Uint8Array } | null = null;
