@@ -72,7 +72,7 @@ node jetbrains/scripts/check-live-ide.mjs
 Alternatively configure JETBRAINS_CERTIFICATE_CHAIN, JETBRAINS_PRIVATE_KEY and
 optional JETBRAINS_PRIVATE_KEY_PASSWORD. Ordinary builds never upload.
 Remove the old combined prototype before installing. The independent 3D plugin
-can remain installed. Editor settings are not restored after closing/reopening.
+can remain installed. Editor settings and view state are restored on reopen within an IDE session.
 
 ## Gesture tuning in 0.4.2
 

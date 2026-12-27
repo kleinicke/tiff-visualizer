@@ -34,6 +34,26 @@ jobs:
     - name: Build extension
       run: npm run compile:quick
 
+    - name: Check format registration parity (VS Code and JetBrains)
+      run: |
+        npm run test:format-registry
+        node jetbrains/scripts/register-formats.mjs --check
+
+    # The IDE-independent JetBrains host classes need only a JDK.
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '21'
+
+    # Maven Central rate-limits runner downloads, so JUnit comes from apt.
+    - name: JetBrains host unit tests
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y --no-install-recommends junit4
+        jetbrains/scripts/test-host.sh
+      env:
+        LANG: C.UTF-8
+
     - name: Test standalone website
       run: npm run test:web
 

@@ -1,6 +1,9 @@
 import { build } from 'esbuild';
 import sveltePlugin from './svelte-plugin.cjs';
 import { access, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+
+const { patchHyparquetEncoding } = createRequire(import.meta.url)('../esbuild-hyparquet-patch.js');
 
 const jetbrains = process.argv.includes('--jetbrains');
 const outputDirectory = jetbrains ? 'jetbrains/build/viewer-resources/viewers/image' : 'web-dist';
@@ -37,6 +40,9 @@ await Promise.all([
     format: 'esm',
     splitting: true,
   }),
+  // The Cells panel draws masks and reads cell tables in these workers.
+  build({ ...browserBuild, entryPoints: ['media/xenium-tile-worker.ts'], outfile: `${mediaDirectory}/xeniumTileWorker.bundle.js`, format: 'esm' }),
+  build({ ...browserBuild, entryPoints: ['media/xenium-cells-worker.ts'], outfile: `${mediaDirectory}/xeniumCellsWorker.bundle.js`, format: 'esm', plugins: [...browserBuild.plugins, patchHyparquetEncoding()] }),
   build({ ...browserBuild, entryPoints: ['media/barcode-worker.ts'], outfile: `${mediaDirectory}/barcodeWorker.bundle.js`, format: 'esm' }),
   build({ ...browserBuild, entryPoints: ['media/decode-worker.ts'], outfile: `${mediaDirectory}/decodeWorker.bundle.js`, format: 'esm' }),
 	build({ ...browserBuild, entryPoints: ['media/png-decode-worker.ts'], outfile: `${mediaDirectory}/pngDecodeWorker.bundle.js`, format: 'esm' }),

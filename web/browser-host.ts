@@ -1,4 +1,6 @@
 import { isNpyStack } from '../media/modules/npy-header.js';
+import { extensionOf, resolveFormat } from '../media/modules/format-registry.js';
+import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
 import { startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
@@ -21,6 +23,7 @@ import {
   type BrowserDatasetManifest,
 } from './browser-dataset.js';
 import { normalizeRemoteImageUrl } from '../src/util/remoteImageUrl.js';
+import { buildDicomManifest, parseDicomImageHeader, type DicomFolderImage } from '../src/util/dicomManifest.js';
 import { normalizeUrlHistory, rememberUrl, UrlHistoryCursor } from '../src/util/urlHistory.js';
 import {
   IMAGE_HEADER_PROBE_BYTES,
@@ -44,6 +47,9 @@ interface BrowserFileEntry {
   ownsObjectUrl: boolean;
   /** Content-derived registry hint; valid even when the name is misleading. */
   formatHint?: string;
+  /** A DICOM folder opened as one tab: its dataset and the member URLs it owns. */
+  dataset?: BrowserDatasetManifest;
+  datasetUrls?: string[];
 }
 
 interface ViewerSettings extends DisplaySettings {
@@ -61,6 +67,10 @@ interface ViewerSettings extends DisplaySettings {
 declare const __JETBRAINS_BUILD__: boolean;
 const embeddedIde = __JETBRAINS_BUILD__ || new URLSearchParams(location.search).get('host') === 'jetbrains';
 if (embeddedIde) document.documentElement.classList.add('jetbrains-host');
+/** One side of the website's side-by-side compare, framed by the main page. */
+const comparePane = !embeddedIde && window.parent !== window
+  && new URLSearchParams(location.search).get('pane') === 'compare';
+if (comparePane) document.documentElement.classList.add('web-compare-pane');
 flushSync(() => mount(embeddedIde ? JetBrainsApp : App, { target: document.body }));
 const toolbar = document.querySelector<HTMLElement>('.web-toolbar')!;
 const toolbarObserver = new ResizeObserver(() => {
@@ -70,6 +80,7 @@ if (toolbar) toolbarObserver.observe(toolbar);
 
 const STORAGE_STATE = 'scientific-image-visualizer.webview-state';
 const STORAGE_THEME = 'scientific-image-visualizer.theme';
+const STORAGE_SCROLL_TO_ZOOM = 'scientific-image-visualizer.scroll-to-zoom';
 const STORAGE_URL_HISTORY = 'scientific-image-visualizer.url-history';
 const POINT_CLOUD_URL = 'https://3d.f-kleinicke.de/';
 const POINT_CLOUD_ORIGIN = new URL(POINT_CLOUD_URL).origin;
@@ -77,8 +88,49 @@ const POINT_CLOUD_FORMATS = new Set([
   'tiff-float', 'tiff-int', 'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
   'pfm', 'npy', 'npy-float', 'npy-uint', 'png',
 ]);
-const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, PNG, JPEG, WebP, AVIF, HDR, JXL, TGA, BMP, ICO, PPM/PGM/PBM, FITS, DICOM, classic NetCDF, CZI, ND2, LIF, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
-const formatSettings = new Map<string, ViewerSettings>();
+const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, NIfTI-1, PNG, JPEG, WebP, AVIF, HDR, JPEG XL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM/PGM/PBM, FITS, DICOM, classic NetCDF, CZI, ND2, LIF, SDT, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
+// The JetBrains host injects its session state into the page: each editor runs
+// on its own loopback origin, so localStorage would start empty every time.
+const ideInitialState: { document?: any; formats?: Record<string, ViewerSettings> } | null =
+  embeddedIde ? ((window as any).__scientificIdeState || {}) : null;
+const formatSettings = new Map<string, ViewerSettings>(
+  Object.entries(ideInitialState?.formats || {}).filter(([, value]) => value && typeof value === 'object'),
+);
+const ideSaveTimers = new Map<'document' | 'formats', number>();
+
+/** Saves to the JetBrains session (debounced); the website keeps its own storage. */
+function saveIdeState(target: 'document' | 'formats'): void {
+  if (!embeddedIde) return;
+  window.clearTimeout(ideSaveTimers.get(target));
+  ideSaveTimers.set(target, window.setTimeout(() => flushIdeState(target), 250));
+}
+
+function flushIdeState(target: 'document' | 'formats', keepalive = false): void {
+  ideSaveTimers.delete(target);
+  let body: string;
+  if (target === 'document') {
+    body = JSON.stringify(state || {});
+  } else {
+    // Settings are per format; the file-specific source fields are not.
+    const formats: Record<string, ViewerSettings> = {};
+    for (const [format, settings] of formatSettings) {
+      if (!format) continue;
+      const { resourceUri: _resourceUri, src: _src, ...shared } = settings;
+      formats[format] = shared;
+    }
+    body = JSON.stringify(formats);
+  }
+  void fetch(`../state/${target}`, { method: 'PUT', body, keepalive }).catch(() => undefined);
+}
+
+if (embeddedIde) {
+  window.addEventListener('pagehide', () => {
+    for (const target of [...ideSaveTimers.keys()]) {
+      window.clearTimeout(ideSaveTimers.get(target));
+      flushIdeState(target, true);
+    }
+  });
+}
 let files: BrowserFileEntry[] = [];
 let urlHistory = normalizeUrlHistory(readJson(STORAGE_URL_HISTORY));
 const urlHistoryCursor = new UrlHistoryCursor(urlHistory);
@@ -86,7 +138,9 @@ let fileIndex = 0;
 let showingOverview = true;
 let currentFormat = '';
 let copiedPosition: any = null;
-let state: any = readJson(STORAGE_STATE) || {};
+let state: any = (ideInitialState ? ideInitialState.document : comparePane ? null : readJson(STORAGE_STATE)) || {};
+/** The image chosen with "Select for compare", kept until its tab closes. */
+let compareBase: BrowserFileEntry | null = null;
 let showScaleBar = true;
 let currentSettings = baseSettings();
 let pendingImportKind: 'imagej' | 'sidecar' = 'sidecar';
@@ -111,6 +165,7 @@ function baseSettings(): ViewerSettings {
     nanColor: 'black',
     colorPickerShowModified: false,
     showScaleBar,
+    scrollToZoom: readScrollToZoom(),
     gpuAcceleration: true,
     // Matches the extension's default: the region path is proven against the
     // whole-image one by tests, but not yet the default anywhere.
@@ -120,6 +175,11 @@ function baseSettings(): ViewerSettings {
     vscodeVersion: 'browser',
     surfaceMode: 'editor',
   };
+}
+
+/** The extension's `tiffVisualizer.scrollToZoom` preference, kept in this browser. */
+function readScrollToZoom(): boolean {
+  try { return localStorage.getItem(STORAGE_SCROLL_TO_ZOOM) === 'true'; } catch { return false; }
 }
 
 function defaultsForFormat(format: string): ViewerSettings {
@@ -364,6 +424,7 @@ function sendCurrentSettings(reason: string): void {
     currentSettings.src = files[fileIndex].url;
   }
   formatSettings.set(currentFormat, structuredClone(currentSettings));
+  saveIdeState('formats');
   sendToViewer({ type: 'updateSettings', settings: currentSettings, reason });
   syncStatusBar();
 }
@@ -516,6 +577,7 @@ function closeImageAt(index: number, restoreFocus = false): void {
   const closingActiveImage = index === fileIndex;
   const [removed] = files.splice(index, 1);
   if (removed.ownsObjectUrl) { URL.revokeObjectURL(removed.url); }
+  for (const url of removed.datasetUrls || []) { if (url !== removed.url) URL.revokeObjectURL(url); }
   if (files.length === 0) {
     fileIndex = 0;
     showOverview();
@@ -599,6 +661,10 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
     collection: collectionState(),
     formatHint: entry.formatHint,
   });
+  if (entry.dataset && !preserveDataset) {
+    // A DICOM folder tab: its series navigation applies to the plane just requested.
+    setDataset(entry.dataset, 0, { ...entry.dataset.series[0]?.planes[0]?.coordinates });
+  }
   updateCollectionOverlay();
   syncStatusBar();
 }
@@ -688,6 +754,255 @@ async function openSelectedFile(): Promise<void> {
     sourceETag,
     sourceHeader: /\.(?:nii|npy)$/i.test(name) ? new Uint8Array(bytes) : undefined,
     formatHint }]);
+}
+
+/**
+ * Open a picked folder as one DICOM dataset, as the extension's "Open Folder
+ * as DICOM Dataset" does: read each file's header, group series and order
+ * slices with the shared builder, and show the folder as a single tab.
+ * Members stay local blob: URLs and decode only when their plane is shown.
+ */
+/** Paths of files read from a dropped folder; picked folders carry `webkitRelativePath`. */
+const droppedPaths = new WeakMap<File, string>();
+function folderPath(file: File): string {
+  return droppedPaths.get(file) || file.webkitRelativePath || file.name;
+}
+
+/** Returns false when the folder holds no DICOM images, without reporting it. */
+async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promise<boolean> {
+  const candidates = selected.filter(file => file.size > 132);
+  if (candidates.length === 0) { if (!quietWhenEmpty) showToast('The selected folder contains no files.'); return false; }
+  const folderName = folderPath(candidates[0]).split('/')[0] || 'DICOM folder';
+  showToast(`Scanning ${candidates.length} files for DICOM images…`);
+  const images: (DicomFolderImage & { file: File })[] = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(8, candidates.length) }, async () => {
+    while (next < candidates.length) {
+      const file = candidates[next++];
+      try {
+        const header = parseDicomImageHeader(new Uint8Array(await file.arrayBuffer()));
+        const relativePath = folderPath(file);
+        if (header?.hasPixelData) images.push({ resourceUri: relativePath, path: relativePath, header, file });
+      } catch {
+        // Mixed-content folders are expected; other files are ignored.
+      }
+    }
+  }));
+  if (images.length === 0 && quietWhenEmpty) return false;
+  let manifest;
+  try {
+    manifest = buildDicomManifest(images, folderName, folderName);
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : String(error));
+    return true;
+  }
+  const urls = new Map(images.map(image => [image.resourceUri, URL.createObjectURL(image.file)]));
+  const dataset: BrowserDatasetManifest = {
+    id: manifest.id,
+    kind: 'dicom',
+    label: manifest.label,
+    series: manifest.series.map(series => ({
+      ...series,
+      planes: series.planes.map(plane => ({ ...plane, src: urls.get(plane.resourceUri)! })),
+    })),
+  };
+  const firstPlane = dataset.series[0].planes[0];
+  const firstFile = images.find(image => image.resourceUri === firstPlane.resourceUri)!.file;
+  files.push({
+    name: `${folderName}/`,
+    size: images.reduce((total, image) => total + image.file.size, 0),
+    file: firstFile,
+    url: firstPlane.src,
+    resourceUri: firstPlane.resourceUri,
+    ownsObjectUrl: true,
+    formatHint: 'dicom',
+    dataset,
+    datasetUrls: [...urls.values()],
+  });
+  currentFormatInfo = null;
+  switchTo(files.length - 1, false, true);
+  const planeCount = dataset.series.reduce((total, series) => total + series.planes.length, 0);
+  showToast(`Opened ${dataset.series.length} series (${planeCount} planes) from ${folderName}.`);
+  return true;
+}
+
+/** Every file below the dropped folders, with its path from the dropped folder. */
+async function readDroppedFolders(entries: FileSystemDirectoryEntry[], limit = 10_000): Promise<File[]> {
+  const files: File[] = [];
+  const walk = async (directory: FileSystemDirectoryEntry, prefix: string): Promise<void> => {
+    const reader = directory.createReader();
+    for (;;) {
+      // readEntries returns the listing in batches until it answers empty.
+      const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+      if (batch.length === 0) return;
+      for (const entry of batch) {
+        if (files.length >= limit || entry.name.startsWith('.')) continue;
+        const path = `${prefix}/${entry.name}`;
+        if (entry.isDirectory) {
+          await walk(entry as FileSystemDirectoryEntry, path);
+        } else {
+          const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject));
+          droppedPaths.set(file, path);
+          files.push(file);
+        }
+      }
+    }
+  };
+  for (const entry of entries) await walk(entry, entry.name);
+  return files;
+}
+
+/** A dropped folder opens as a DICOM dataset when it holds one, else its images open as tabs. */
+async function openDrop(transfer: DataTransfer | null): Promise<void> {
+  if (!transfer) return;
+  const entries = Array.from(transfer.items || []).map(item => item.webkitGetAsEntry?.() ?? null);
+  const folders = entries.filter((entry): entry is FileSystemDirectoryEntry => !!entry?.isDirectory);
+  const plainFiles = Array.from(transfer.files).filter((_, index) => !entries[index]?.isDirectory);
+  if (folders.length === 0) { await openFiles(plainFiles); return; }
+  let contents: File[];
+  try {
+    contents = await readDroppedFolders(folders);
+  } catch {
+    showToast('The browser could not read the dropped folder.');
+    return;
+  }
+  if (folders.length === 1 && plainFiles.length === 0 && await openDicomFolder(contents, true)) return;
+  // Extensionless names are left out here: inside a folder they are rarely images.
+  const images = [...plainFiles, ...contents].filter(file =>
+    extensionOf(file.name) !== '' && resolveFormat(file.name) !== null);
+  if (images.length === 0) { showToast('The dropped folder contains no supported images.'); return; }
+  await openFiles(images);
+}
+
+/** Plain-text summary for the clipboard, like the extension's image information. */
+async function copyImageInfo(): Promise<void> {
+  const entry = files[fileIndex];
+  if (!entry || showingOverview) { showToast('Open an image first.'); return; }
+  const info = currentFormatInfo || {};
+  const lines = [
+    `File: ${entry.name}`,
+    info.width && info.height ? `Size: ${info.width} × ${info.height}` : currentSize ? `Size: ${currentSize}` : '',
+    info.formatType ? `Format: ${info.formatType}` : '',
+    info.samplesPerPixel ? `Channels: ${info.samplesPerPixel}` : '',
+    info.bitsPerSample ? `Bits per sample: ${info.bitsPerSample}` : '',
+    currentStats ? `Value range: ${formatNumber(currentStats.min)} to ${formatNumber(currentStats.max)}` : '',
+    entry.size !== null ? `File size: ${formatBytes(entry.size)}` : '',
+  ].filter(Boolean);
+  try {
+    await navigator.clipboard.writeText(lines.join('\n'));
+    showToast('Image information copied to clipboard.');
+  } catch {
+    showToast('The browser could not copy the image information.');
+  }
+}
+
+/** The extension's "Add cells" dialog: the picked table or mask, handed over as bytes. */
+async function answerCellBrowse(requestId: number): Promise<void> {
+  const file = await new Promise<File | null>(resolve => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.parquet,.tif,.tiff,.csv,.tsv';
+    input.addEventListener('change', () => resolve(input.files?.[0] ?? null), { once: true });
+    input.addEventListener('cancel', () => resolve(null), { once: true });
+    input.click();
+  });
+  if (!file) { sendToViewer({ type: 'cellSource', requestId, cancelled: true }); return; }
+  try {
+    const bytes = await file.arrayBuffer();
+    sendToViewer({ type: 'cellSource', requestId, spec: { name: sourceNameFromPath(file.name), kind: 'unknown', path: file.name, found: true, bytes } });
+  } catch (error) {
+    sendToViewer({ type: 'cellSource', requestId, error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/** What a compare pane needs to open an entry itself, or null when it cannot. */
+function compareSource(entry: BrowserFileEntry): { name: string; file?: File; url?: string } | null {
+  if (entry.dataset) return null;
+  if (entry.file) return { name: entry.name, file: entry.file };
+  if (/^https?:/i.test(entry.url)) return { name: entry.name, url: entry.url };
+  return null;
+}
+
+function selectForCompare(): void {
+  const entry = files[fileIndex];
+  if (!entry || showingOverview) { showToast('Open an image first.'); return; }
+  if (!compareSource(entry)) { showToast('DICOM folders cannot be compared side by side yet.'); return; }
+  compareBase = entry;
+  showToast(`${entry.name} selected. Open another image and choose “Compare side by side with selected”.`);
+}
+
+/**
+ * The extension compares by opening two full editors beside each other. The
+ * website does the same with two complete viewers framed in this page: each
+ * side keeps its own decoding, display settings, inspection and viewport.
+ */
+function compareWithSelected(): void {
+  const current = files[fileIndex];
+  if (!compareBase || !files.includes(compareBase)) {
+    compareBase = null;
+    showToast('Select an image for comparison first.');
+    return;
+  }
+  if (!current || showingOverview || current === compareBase) {
+    showToast('Open a different image before comparing with the selected image.');
+    return;
+  }
+  const left = compareSource(current);
+  const right = compareSource(compareBase);
+  if (!left || !right) { showToast('DICOM folders cannot be compared side by side yet.'); return; }
+  openCompare(left, right);
+}
+
+function openCompare(...sources: Array<{ name: string; file?: File; url?: string }>): void {
+  const view = document.getElementById('web-compare') as HTMLElement | null;
+  if (!view) return;
+  closeCompare?.();
+  const frames = ['left', 'right'].map(side => document.getElementById(`web-compare-${side}`) as HTMLIFrameElement);
+  ['left', 'right'].forEach((side, index) => {
+    const label = document.getElementById(`web-compare-${side}-name`);
+    if (label) label.textContent = sources[index].name;
+  });
+  view.hidden = false;
+  // An iframe's window proxy survives its navigation, so the pane can be keyed now.
+  const pending = new Map(frames.map((frame, index) => [frame.contentWindow, sources[index]]));
+  const onReady = (event: MessageEvent) => {
+    if (event.origin !== location.origin || event.data?.type !== 'scientific-compare-ready') return;
+    const source = pending.get(event.source as Window);
+    if (!source) return;
+    pending.delete(event.source as Window);
+    (event.source as Window).postMessage({ type: 'scientific-compare-open', ...source }, location.origin);
+    if (pending.size === 0) window.removeEventListener('message', onReady);
+  };
+  window.addEventListener('message', onReady);
+  for (const frame of frames) frame.src = './?pane=compare';
+  closeCompare = () => {
+    window.removeEventListener('message', onReady);
+    for (const frame of frames) frame.src = 'about:blank';
+    view.hidden = true;
+    closeCompare = null;
+  };
+}
+let closeCompare: (() => void) | null = null;
+
+if (comparePane) {
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || event.origin !== location.origin) return;
+    const message = event.data;
+    if (message?.type !== 'scientific-compare-open') return;
+    if (message.file instanceof File) void openFiles([message.file]);
+    else if (typeof message.url === 'string') void openUrl(message.url);
+  });
+  document.addEventListener('DOMContentLoaded', () => {
+    window.parent.postMessage({ type: 'scientific-compare-ready' }, location.origin);
+  });
+}
+
+function pickDicomFolder(): void {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.webkitdirectory = true;
+  input.addEventListener('change', () => { void openDicomFolder(Array.from(input.files || [])); }, { once: true });
+  input.click();
 }
 
 /**
@@ -813,6 +1128,29 @@ function registerDicomFrames(frameCountValue: unknown, frameLabelsValue?: unknow
   if (manifest) setDataset(manifest, 0, { frame: 0 });
 }
 
+/**
+ * The JetBrains host opens one file, but serves the other members of its
+ * multi-file OME-TIFF from the same directory on request. Register them as
+ * lazy same-origin URLs: a member is only read when its plane is viewed.
+ */
+function addIdeSiblings(description: any): void {
+  const known = new Set(files.map(entry => entry.name));
+  for (const series of description.series) {
+    for (const plane of Array.isArray(series?.planes) ? series.planes : []) {
+      const name = String(plane?.fileName || '').replace(/\\/g, '/').split('/').pop() || '';
+      if (!name || known.has(name)) continue;
+      known.add(name);
+      files.push({
+        name,
+        size: null,
+        url: new URL(`../sibling/${encodeURIComponent(name)}`, location.href).href,
+        resourceUri: name,
+        ownsObjectUrl: false,
+      });
+    }
+  }
+}
+
 function registerOmeDataset(description: any): void {
   if (!description || !Array.isArray(description.series)) {
     if (description?.metadataFile) {
@@ -821,6 +1159,7 @@ function registerOmeDataset(description: any): void {
     return;
   }
   const current = files[fileIndex];
+  if (embeddedIde) addIdeSiblings(description);
   const result = createOmeDataset(
     description,
     files.map(entry => ({ name: entry.name, url: entry.url })),
@@ -896,6 +1235,11 @@ function executeCommand(command: string): void {
     'tiffVisualizer.toggleMetadata': { type: 'toggleMetadata' },
     'tiffVisualizer.revertToOriginal': { type: 'revertToOriginal' },
   };
+  directMessages['tiffVisualizer.zoomIn'] = { type: 'zoomIn' };
+  directMessages['tiffVisualizer.zoomOut'] = { type: 'zoomOut' };
+  directMessages['tiffVisualizer.resetZoom'] = { type: 'resetZoom' };
+  directMessages['tiffVisualizer.toggleDebayer'] = { type: 'toggleDebayer' };
+  directMessages['tiffVisualizer.toggleCells'] = { type: 'toggleCells' };
   if (directMessages[command]) {
     sendToViewer(directMessages[command]);
     return;
@@ -960,6 +1304,37 @@ function executeCommand(command: string): void {
     const logarithmic = window.confirm('Use logarithmic value mapping? Select Cancel for linear mapping.');
     const inverted = window.confirm('Invert the colormap direction? Select Cancel for normal direction.');
     sendToViewer({ type: 'convertColormapToFloat', colormap: colormap.trim(), min, max, logarithmic, inverted });
+  } else if (command === 'tiffVisualizer.toggleScrollToZoom') {
+    const enabled = !readScrollToZoom();
+    try { localStorage.setItem(STORAGE_SCROLL_TO_ZOOM, String(enabled)); } catch { /* storage unavailable */ }
+    currentSettings.scrollToZoom = enabled;
+    for (const settings of formatSettings.values()) settings.scrollToZoom = enabled;
+    sendCurrentSettings('browser-scroll-to-zoom');
+    showToast(enabled ? 'Scroll to zoom on: the wheel zooms and dragging pans.' : 'Scroll to zoom off: hold Ctrl (⌥ on Mac) to zoom with the wheel.');
+  } else if (command === 'tiffVisualizer.resetAllSettings') {
+    if (!window.confirm('Reset all display settings to defaults? This clears the normalization, gamma and brightness kept for every image format.')) return;
+    formatSettings.clear();
+    currentSettings = defaultsForFormat(currentFormat);
+    sendCurrentSettings('browser-reset-all');
+    showToast('All display settings have been reset to defaults.');
+  } else if (command === 'tiffVisualizer.copyImageInfo') {
+    void copyImageInfo();
+  } else if (command === 'tiffVisualizer.setNormalizationRange') {
+    openControlPopover('normalization');
+  } else if (command === 'tiffVisualizer.setGamma') {
+    openControlPopover('gamma');
+  } else if (command === 'tiffVisualizer.setBrightness') {
+    openControlPopover('exposure');
+  } else if (command === 'tiffVisualizer.openImageFromUrl') {
+    document.querySelector<HTMLElement>('[data-web-action="open-url"]')?.click();
+  } else if (command === 'tiffVisualizer.showDocumentation') {
+    window.open('/guide.html', '_blank', 'noopener');
+  } else if (command === 'tiffVisualizer.selectForCompare') {
+    selectForCompare();
+  } else if (command === 'tiffVisualizer.compareWithSelected') {
+    compareWithSelected();
+  } else if (command === 'tiffVisualizer.openDicomFolder') {
+    pickDicomFolder();
   } else if (command === 'tiffVisualizer.openAsPointCloud') {
     void openCurrentAsPointCloud();
   } else {
@@ -1069,6 +1444,16 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
     case 'measureSaveSidecar':
       downloadBytes(`${files[fileIndex]?.name || 'image'}.rois.json`, new TextEncoder().encode(String(message.content || '')), 'application/json');
       break;
+    case 'browseCell':
+      void answerCellBrowse(message.requestId);
+      break;
+    case 'resolveCell':
+      // Typed paths need a filesystem; the page reads only files the user picks.
+      sendToViewer({ type: 'cellSource', requestId: message.requestId, error: 'On the website, choose the cell file with Browse… instead of typing a path.' });
+      break;
+    case 'configuredCells':
+      // settings.json cell sources are an extension feature; nothing is configured here.
+      break;
     case 'measureRequestImport': {
       pendingImportKind = message.kind === 'imagej' ? 'imagej' : 'sidecar';
       const input = document.getElementById('web-import-input') as HTMLInputElement | null;
@@ -1094,7 +1479,9 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
   },
   setState(nextState: any) {
     state = nextState || {};
-    try { localStorage.setItem(STORAGE_STATE, JSON.stringify(state)); } catch { /* storage unavailable */ }
+    if (embeddedIde) saveIdeState('document');
+    else if (comparePane) { /* the main page owns the saved view state */ }
+    else try { localStorage.setItem(STORAGE_STATE, JSON.stringify(state)); } catch { /* storage unavailable */ }
     return state;
   },
   getState() {
@@ -1229,6 +1616,7 @@ document.addEventListener('DOMContentLoaded', () => {
     moreMenu.hidden = !moreMenu.hidden;
     moreButton.setAttribute('aria-expanded', String(!moreMenu.hidden));
   });
+  document.querySelector('[data-web-action="close-compare"]')?.addEventListener('click', () => closeCompare?.());
   document.querySelector('[data-web-action="theme"]')?.addEventListener('click', () => {
     applyTheme(document.documentElement.classList.contains('web-light') ? 'dark' : 'light');
     moreMenu.hidden = true;
@@ -1266,6 +1654,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !controlPopover.hidden) closeControlPopover();
     if (event.key === 'Escape' && logPanel && !logPanel.hidden) setLoadingLogOpen(false);
+    else if (event.key === 'Escape' && closeCompare) closeCompare();
   });
   imageTabs?.addEventListener('scroll', updateTabScrollControls, { passive: true });
   previousImageTabs?.addEventListener('click', () => {
@@ -1322,7 +1711,7 @@ document.addEventListener('DOMContentLoaded', () => {
     event.preventDefault();
     dragDepth = 0;
     document.body.classList.remove('web-drag-active');
-    openFiles(Array.from(event.dataTransfer?.files || []));
+    void openDrop(event.dataTransfer);
   });
   syncStatusBar();
 });

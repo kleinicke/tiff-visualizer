@@ -40,6 +40,7 @@ Command Palette, or right-click inside an open image and choose
 | Page | What it covers |
 | --- | --- |
 | [Command reference](./commands.md) | Every command, keybinding and setting |
+| [Where each feature works](./hosts.md) | VS Code desktop, VS Code for the Web, the website and JetBrains IDEs compared |
 | [Limitations and troubleshooting](./troubleshooting.md) | Known gaps, common problems, how to report a bug |
 
 ---
