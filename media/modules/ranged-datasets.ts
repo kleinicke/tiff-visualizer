@@ -19,6 +19,8 @@ const TIFF_RANGE_MAX_DIRECTORIES = 256;
 /** How much of the start of a file `readsInRanges` wants to see. */
 export const DATASET_PROBE_BYTES = 64 * 1024;
 
+/** Pictures above this many pixels are shown through regions (fits.rs). */
+const SCENE_MIN_PIXELS = 130_000_000;
 /** Below this, reading a multi-frame DICOM file whole makes the first frame about as fast and every later one faster. */
 export const DICOM_RANGE_MIN_BYTES = 64 * 1024 * 1024;
 /** Enough of a DICOM file to reach the offset table behind an ordinary header. */
@@ -41,8 +43,9 @@ function fitsCards(bytes: Uint8Array, start: number): { cards: Map<string, strin
 
 /**
  * Whether the first picture of a FITS file needs at most half of its bytes: a
- * cube, or an image followed by further extensions. A single image is faster
- * to read whole.
+ * cube, an image followed by further extensions, or one too large to show
+ * whole (the limits of `requested_window` in fits.rs). Any other single image
+ * is faster to read whole.
  */
 function fitsHasMoreThanOnePlane(bytes: Uint8Array, size: number): boolean {
 	let start = 0;
@@ -65,11 +68,29 @@ function fitsHasMoreThanOnePlane(bytes: Uint8Array, size: number): boolean {
 		const picture = compressed ? axes('Z') : stored;
 		const isTable = /^'(?:BINTABLE|TABLE)/.test(header.cards.get('XTENSION') ?? '');
 		if ((compressed || !isTable) && picture.length >= 2 && product(picture) > 0) {
+			if (picture[0] * picture[1] > SCENE_MIN_PIXELS || Math.max(picture[0], picture[1]) > 32_767) { return true; }
 			return dataBytes / product(picture.slice(2)) * 2 <= size;
 		}
 		start = header.end + Math.ceil(dataBytes / BLOCK) * BLOCK;
 	}
 	return false;
+}
+
+/** The rows of tiles in a FITS file of one tile-compressed image and little else; 0 for other files. */
+export function fitsTileRows(file: Uint8Array): number {
+	if (String.fromCharCode(...file.subarray(0, 9)) !== 'SIMPLE  =') { return 0; }
+	const start = file.subarray(0, DATASET_PROBE_BYTES);
+	const primary = fitsCards(start, 0);
+	const table = primary && fitsCards(start, primary.end);
+	if (table?.cards.get('ZIMAGE') !== 'T') { return 0; }
+	const number = (key: string, missing: number) => Number(table.cards.get(key) ?? missing);
+	const pixels = number('ZNAXIS1', 0) * number('ZNAXIS2', 0);
+	let samples = 1;
+	for (let axis = 1; axis <= Math.min(number('ZNAXIS', 0), 999); axis++) { samples *= number(`ZNAXIS${axis}`, 0); }
+	const end = table.end + number('NAXIS1', 0) * number('NAXIS2', 0) + number('PCOUNT', 0);
+	// Other planes and images are quicker to reach in a worker that keeps the file.
+	if (samples !== pixels || pixels > SCENE_MIN_PIXELS || end * 2 < file.length) { return 0; }
+	return Math.ceil(number('ZNAXIS2', 0) / number('ZTILE2', 1)) || 0;
 }
 
 /** Where `pattern` first occurs in `bytes`, or -1. */

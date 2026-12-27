@@ -89,6 +89,15 @@ export class RangedFile {
 		this.size = size;
 	}
 
+	/** A file already in memory, for handing workers only the parts they ask for. */
+	static ofBuffer(buffer: ArrayBuffer): RangedFile {
+		const source = {
+			size: buffer.byteLength,
+			read: async (start: number, length: number) => new Uint8Array(buffer, start, length),
+		};
+		return new RangedFile('', buffer.byteLength, source as unknown as RangeSource);
+	}
+
 	/** Open `src` for ranged reads, or null when its host answers none. */
 	static async open(src: string, signal?: AbortSignal): Promise<RangedFile | null> {
 		try {
@@ -193,11 +202,12 @@ export class RangedFile {
 
 	/**
 	 * Decode with `format` in the worker (`<format>-ranged`), reading what the
-	 * decoder asks for. Resolves to the worker's result. Rejects with a
+	 * decoder asks for and keeping small pieces for later decodes unless `keep`
+	 * is false. Resolves to the worker's result. Rejects with a
 	 * `DecoderVerdict` when the decoder refuses the file, and with
 	 * `RangeUnavailable` when the file should be read whole instead.
 	 */
-	async decode(worker: DecodeWorkerLike, format: string, options: Record<string, any>, signal?: AbortSignal): Promise<any> {
+	async decode(worker: DecodeWorkerLike, format: string, options: Record<string, any>, signal?: AbortSignal, keep = true): Promise<any> {
 		const fresh: Piece[] = [];
 		let beforeLastTrip = 0;
 		let workerMs = 0;
@@ -228,9 +238,9 @@ export class RangedFile {
 				// on every slider change would copy the entire volume. The
 				// last trip reads the samples, those before it an archive's
 				// directory and headers, or a DICOM file's offset table.
-				if (format === 'npy' || format === 'volume' || format === 'dicom') {
+				if (keep && (format === 'npy' || format === 'volume' || format === 'dicom')) {
 					for (const piece of fresh.slice(0, beforeLastTrip)) { this._retain(piece); }
-				} else {
+				} else if (keep) {
 					for (const piece of fresh) { this._retain(piece); }
 					const large = fresh.filter(piece => piece.bytes.length > RETAINED_PIECE_BYTES);
 					if (large.length) { this._lastLarge = large.length === 1 ? large[0] : null; }

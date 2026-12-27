@@ -48,6 +48,22 @@ function assertSame(whole, ranged, label) {
 	assert.ok(Buffer.from(whole.take_data_as_f32().buffer).equals(Buffer.from(ranged.take_data_as_f32().buffer)), `${label}: samples differ`);
 }
 
+/** A region (every second sample of a part) must hold the samples of the whole picture. */
+function assertRegion(whole, decodeRegion, label) {
+	const { width, height, channels } = whole;
+	const samples = whole.take_data_as_f32();
+	const region = { x: width >> 3, y: height >> 3, width: Math.max(1, width >> 2), height: Math.max(1, height >> 2), factor: 2 };
+	const part = decodeRegion(region);
+	assert.deepEqual([part.width, part.height, part.channels], [region.width, region.height, channels], `${label}: region size`);
+	assert.deepEqual(JSON.parse(part.metadata_json).imageSize, [width, height], `${label}: full size`);
+	const expected = new Float32Array(region.width * region.height * channels);
+	for (let i = 0; i < expected.length; i++) {
+		const x = Math.floor(i / channels) % region.width, y = Math.floor(i / channels / region.width);
+		expected[i] = samples[((region.y + y) * 2 * width + (region.x + x) * 2) * channels + i % channels];
+	}
+	assert.ok(Buffer.from(expected.buffer).equals(Buffer.from(part.take_data_as_f32().buffer)), `${label}: region differs`);
+}
+
 function fitsHdu(cards, data = Buffer.alloc(0)) {
 	const header = [...cards, 'END'].map(card => card.padEnd(80)).join('');
 	const pad = length => Math.ceil(length / 2880) * 2880;
@@ -319,6 +335,7 @@ async function main() {
 		for (const indices of planes(first.metadata_json)) {
 			assertSame(wasm.decode_fits_plane(new Uint8Array(file), JSON.stringify({ indices })), ranged.decode({ indices }), `${name} ${JSON.stringify(indices)}`);
 			compared++;
+			assertRegion(wasm.decode_fits_plane(new Uint8Array(file), JSON.stringify({ indices })), region => ranged.decode({ indices, region }), `${name} ${JSON.stringify(indices)}`);
 		}
 	}
 	assert.ok(compared > 10, `only ${compared} planes compared`);
@@ -340,6 +357,25 @@ async function main() {
 	const last = cube.decode({ indices: { 'Axis 3': 999, 'Axis 4': 3 } }).take_data_as_f32();
 	assert.ok(last.length === 800_000 && last.every(value => value === 3999), 'the last plane of a cube beyond 4 GB');
 	assert.ok(cube.stats.bytesRead < planeBytes + 100_000, `read ${cube.stats.bytesRead} bytes for one plane`);
+
+	// A 4.8 GB image: its size first, then single regions. FITS stores the bottom row first.
+	const mosaicHeader = fitsHdu(['SIMPLE  =                    T', card('BITPIX', 16), ...axes([40_000, 60_000])]);
+	const mosaicSize = mosaicHeader.length + Math.ceil(40_000 * 60_000 * 2 / 2880) * 2880;
+	const mosaic = rangedDecoder(wasm.decode_fits_ranged, (offset, length) => {
+		const bytes = Buffer.alloc(length);
+		for (let i = 0; i < length; i++) {
+			const at = offset + i - mosaicHeader.length;
+			const value = Math.floor(at / 80_000) % 251 * 100 + Math.floor(at / 2) % 40_000 % 97;
+			bytes[i] = at < 0 ? mosaicHeader[offset + i] : at % 2 ? value & 255 : value >> 8;
+		}
+		return bytes;
+	}, mosaicSize);
+	const opened = mosaic.decode({ scene: true });
+	assert.deepEqual([opened.width, opened.height, JSON.parse(opened.metadata_json).imageSize], [1, 1, [40_000, 60_000]], 'a mosaic answers with its size');
+	const corner = mosaic.decode({ region: { x: 39_990, y: 100, width: 10, height: 3, factor: 1 } }).take_data_as_f32();
+	assert.deepEqual([...corner], Array.from({ length: 30 }, (_, i) => (59_899 - Math.floor(i / 10)) % 251 * 100 + (39_990 + i % 10) % 97), 'a region of a mosaic past 4 GB');
+	assert.ok(mosaic.stats.bytesRead < 1_000_000, `read ${mosaic.stats.bytesRead} bytes for one region`);
+	assert.ok(readsInRanges(mosaicHeader, mosaicSize), 'an image too large to show whole');
 
 	const netcdfPlanes = await compareNetcdf(wasm, samples);
 	compareDicom(wasm, { readsInRanges, DICOM_RANGE_MIN_BYTES });

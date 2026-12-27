@@ -348,12 +348,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				hdrProcessor = installProcessor(new HdrProcessor(settingsManager, vscode));
 
 			} else if (family === 'scientific') {
-				const [{ ScientificArrayProcessor }, { CziProcessor }, decoders] = await Promise.all([
+				const [{ ScientificArrayProcessor }, { CziProcessor }, { FitsProcessor }, decoders] = await Promise.all([
 					import('./modules/scientific-array-processor.js'),
 					import('./modules/czi-processor.js'),
+					import('./modules/fits-processor.js'),
 					import('./modules/main-thread-decode.js'),
 				]);
-				fitsProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'fits', formatLabel: 'FITS', formatType: 'fits', cacheSourceInWorker: true, ranged: 'fits', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeFitsLocal(buffer, options || {}) }));
+				fitsProcessor = installProcessor(new FitsProcessor(settingsManager, vscode, { workerFormat: 'fits', formatLabel: 'FITS', formatType: 'fits', cacheSourceInWorker: true, ranged: 'fits', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeFitsLocal(buffer, options || {}) }));
 				jxrProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxr', formatLabel: 'JPEG XR', formatType: 'jxr', parse: decoders.decodeJxrLocal }));
 				jp2Processor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jp2', formatLabel: 'JPEG 2000', formatType: 'jp2', parse: decoders.decodeJp2Local }));
 				jxlProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxl', formatLabel: 'JPEG XL', formatType: 'jxl', formatTypeFor: domain => (domain.sampleFormat === 3 ? 'jxl-float' : 'jxl'), parse: decoders.decodeJxlLocal }));
@@ -474,6 +475,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// Same file, Z and T: the planes already hold every channel.
 		const axis = channelAxis();
 		if (channelPlanes.length >= 2 && channelPlanesKey !== null && channelPlanesKey === channelAxisKey(axis)) { return; }
+		const source = getMeasurementSource();
+		// A step within the file, not decoded yet: keep the outgoing channels and
+		// their settings, so that the next composite can replace this one.
+		if (!source && channelPlanes.length >= 2 && channelPlanesKey?.startsWith(`${currentResource()}|`)) {
+			channelGeneration = -1;
+			return;
+		}
 		// Tints and opacities the user chose should survive stepping to the next
 		// image of a series; the display ranges belong to the data and are
 		// recomputed. Carrying either across a change in channel count would be
@@ -484,7 +492,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		soloShownPositions = [];
 		channelStatus = null;
 
-		const source = getMeasurementSource();
 		// Nothing decoded yet: leave the generation unconsumed so the next
 		// caller retries instead of seeing "no channels" for the whole load.
 		if (!source) { channelGeneration = -1; return; }
@@ -540,6 +547,19 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 		channelsPanel.render();
 		return loaded.planes.length > 0;
+	}
+
+	/**
+	 * A step within a composite replaces it by the next one: fetch the other
+	 * channels before the new plane is shown, or it would flash up alone.
+	 * Resolves to false when the load was superseded meanwhile.
+	 */
+	async function loadCompositeForStep(generation: number): Promise<boolean> {
+		const axis = compositeEnabled && channelPlanes.length >= 2 ? channelAxis() : null;
+		if (axis && channelAxisKey(axis) !== channelPlanesKey) {
+			await loadAxisChannelPlanes(axis, channelSettings, generation);
+		}
+		return generation === navigation.generation;
 	}
 
 	/** Draw the composite into the visible canvas. */
@@ -632,6 +652,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			renderComposite();
 			if (histogramOverlay.getVisibility()) { updateHistogramData(); }
 		});
+	}
+
+	/** Draw the composite in this task if its planes are ready, instead of the scheduled render. */
+	function renderCompositeNow(): boolean {
+		if (!compositeEnabled || channelPlanes.length < 2) { return false; }
+		if (compositeRenderHandle) {
+			cancelAnimationFrame(compositeRenderHandle);
+			compositeRenderHandle = 0;
+		}
+		renderComposite();
+		return true;
 	}
 
 	const channelsPanel: ChannelsPanel = new ChannelsPanel({
@@ -2625,6 +2656,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			mouseHandler.setGeoReference(tiffProcessor.geoReference || null);
 			currentLoadDecodeInfo = result.decodeInfo;
 
+			if (!tiffProcessor._pendingRenderData && !await loadCompositeForStep(gen)) { return; }
 			_pyramidScene = null;
 			_pyramidPatchRegion = null;
 			invalidatePyramidViewport();
@@ -2745,13 +2777,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				}
 				updateNetCdfOverlay(processor.metadata, netcdfLoadPending);
 			}
-			// A step within a composite replaces it by the next one; without the
-			// other channels, this channel alone would flash up in between.
-			const axis = compositeEnabled && channelPlanes.length >= 2 ? channelAxis() : null;
-			if (axis && channelAxisKey(axis) !== channelPlanesKey) {
-				await loadAxisChannelPlanes(axis, channelSettings, gen);
-				if (gen !== navigation.generation) { return; }
-			}
+			if (!await loadCompositeForStep(gen)) { return; }
 			if (!await installLoadedImage(processor, result, gen)) return;
 			// A CZI mosaic too large to hold whole shows a stored level inside the
 			// pyramid scene large TIFFs use; finer levels stream in on zoom.
@@ -2803,7 +2829,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 */
 	function finalizeImageSetup() {
 		if (!imageElement || !canvas) return;
-		const nextImageElement = imageElement;
+		let nextImageElement = imageElement;
+		let compositeReplacedCanvas = false;
 		if (_imageTransitionActive && !_pendingZoomStateExplicit) {
 			// The outgoing frame remains interactive while decoding; carry any pan or
 			// zoom made during that interval into the replacement frame as well.
@@ -2821,6 +2848,27 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			channelsPanel.isVisible() || measurePanel.isVisible();
 		if (analysisNeededForCommittedFrame) {
 			invalidateMeasurementForNewImage();
+		}
+		// With a render still deferred, this finalize only installs a placeholder.
+		const hasPendingDeferred = tiffProcessor._pendingRenderData ||
+			layeredPreviewProcessor._pendingRenderData ||
+			npyProcessor._pendingRenderData ||
+			pngProcessor._pendingRenderData ||
+			ppmProcessor._pendingRenderData ||
+			pfmProcessor._pendingRenderData ||
+			exrProcessor._pendingRenderData ||
+			hdrProcessor._pendingRenderData ||
+			tgaProcessor._pendingRenderData ||
+			webImageProcessor._pendingRenderData ||
+			heicProcessor._pendingRenderData ||
+			scientificProcessors.some(processor => !!processor._pendingRenderData);
+		// The decoded canvas holds one channel in grey. Draw the composite before
+		// it replaces the outgoing frame; a render left to the next animation
+		// frame could let the grey one show. A layer stack draws its own result.
+		if (!hasPendingDeferred && !shouldSyncBaseLayer() && renderCompositeNow() && imageElement !== nextImageElement) {
+			// A WebGL canvas was exchanged for one that takes 2D drawing.
+			nextImageElement = imageElement;
+			compositeReplacedCanvas = true;
 		}
 
 		// Send size information to VS Code
@@ -2884,18 +2932,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// Deferred renders (EXR, NPY, TIFF with per-format settings, etc.) call finalizeImageSetup
 		// with a placeholder canvas; the real render happens later in the updateSettings handler.
 		// Clearing the loading indicator here would make it disappear before the actual image shows.
-		const hasPendingDeferred = tiffProcessor._pendingRenderData ||
-			layeredPreviewProcessor._pendingRenderData ||
-			npyProcessor._pendingRenderData ||
-			pngProcessor._pendingRenderData ||
-			ppmProcessor._pendingRenderData ||
-			pfmProcessor._pendingRenderData ||
-			exrProcessor._pendingRenderData ||
-			hdrProcessor._pendingRenderData ||
-			tgaProcessor._pendingRenderData ||
-			webImageProcessor._pendingRenderData ||
-			heicProcessor._pendingRenderData ||
-			scientificProcessors.some(processor => !!processor._pendingRenderData);
 		if (!hasPendingDeferred) {
 			scheduleVisiblePaintMeasurement();
 			clearCollectionLoadingState();
@@ -2909,7 +2945,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}
 		}
 
-		mouseHandler.addMouseListeners(imageElement);
+		if (!compositeReplacedCanvas) { mouseHandler.addMouseListeners(imageElement); }
 		PerfTrace.mark('finalize-dom');
 
 		// Note: Histogram visibility is restored via restoreHistogramState message
@@ -4353,6 +4389,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 							}
 						}
 
+						if (!await loadCompositeForStep(renderGeneration)) { break; }
 						// Canvas now has real pixels — swap out old canvas and finalize
 						const cziScene = !!arrayScene();
 						if (currentLoadFormat === 'TIFF' || cziScene) {
@@ -4751,8 +4788,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					// setting for anything that is not single-channel, so this
 					// cannot disturb an already-demosaiced image.
 					const current = settingsManager.settings.debayer ?? DEFAULT_DEBAYER;
-					debayerPanel.setSettings({ enabled: true });
-					await handleDebayerSettingsChanged({ ...current, enabled: true });
+					// The pattern the file names, if it names one.
+					const pattern = getActiveImage()?.cfaPattern ?? current.pattern;
+					debayerPanel.setSettings({ enabled: true, pattern });
+					await handleDebayerSettingsChanged({ ...current, enabled: true, pattern });
 				}
 				break;
 		}
@@ -6970,7 +7009,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** The array processor showing the current image as a scene, if one is. */
 	function arrayScene(processor?: any): any {
-		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' || isVolumeFormat(currentLoadFormat) ? npyProcessor : null;
+		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' || isVolumeFormat(currentLoadFormat) ? npyProcessor
+			: currentLoadFormat === 'FITS' ? fitsProcessor : null;
 		return current?.isScene && (!processor || processor === current) ? current : null;
 	}
 
