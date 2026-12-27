@@ -7,6 +7,7 @@ use crate::formats::metadata::json_escape;
 const EXIF_DIRECTORY: u16 = 0x8769;
 const GPS_DIRECTORY: u16 = 0x8825;
 const XMP: u16 = 700;
+const ZEISS_LSM: u16 = 34412;
 /// A directory may point to others; in a damaged file, to itself.
 const MAX_DEPTH: u32 = 4;
 
@@ -27,7 +28,7 @@ fn tag_name(id: u16) -> String {
         33631 => "MetaMorphUIC4",
         33723 => "IPTC",
         34377 => "PhotoshopImageResources",
-        34412 => "ZeissLSM",
+        ZEISS_LSM => "ZeissLSM",
         37724 => "PhotoshopLayers",
         50838 => "ImageJMetadataByteCounts",
         50839 => "ImageJMetadata",
@@ -49,6 +50,25 @@ fn tag_name(id: u16) -> String {
     known.to_string()
 }
 
+/// The size of a Zeiss LSM recording and of its voxels, in metres. The files
+/// are always little-endian.
+fn lsm_info(bytes: &[u8]) -> Option<String> {
+    let int = |at: usize| Some(i32::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
+    let float = |at: usize| Some(f64::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
+    if !matches!(int(0)?, 0x0300_494C | 0x0400_494C) {
+        return None;
+    }
+    let axes = ["X", "Y", "Z", "Channels", "Time"];
+    let mut parts = Vec::new();
+    for (axis, at) in axes.iter().zip((8..).step_by(4)) {
+        parts.push(format!("Dimension{axis} = {}", int(at)?));
+    }
+    for (axis, at) in axes[..3].iter().zip((40..).step_by(8)) {
+        parts.push(format!("VoxelSize{axis} = {:e} m", float(at)?));
+    }
+    Some(parts.join(", "))
+}
+
 /// A tag's values as text, whatever their type.
 fn display(page: &Directory, entry: &Entry) -> String {
     let Some(size) = tag::value_size(entry.kind) else {
@@ -57,6 +77,11 @@ fn display(page: &Directory, entry: &Entry) -> String {
     let Some(bytes) = page.stored(entry) else {
         return "<value out of range>".to_string();
     };
+    if entry.tag == ZEISS_LSM {
+        if let Some(text) = lsm_info(bytes) {
+            return text;
+        }
+    }
     if entry.kind == 2 || (entry.tag == XMP && size == 1) {
         return tag::text(bytes);
     }
