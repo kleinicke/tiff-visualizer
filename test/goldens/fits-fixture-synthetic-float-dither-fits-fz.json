@@ -14,7 +14,182 @@
     ],
     "bscale": 1,
     "bzero": 0,
-    "firstPlaneOnly": false,
+    "attributes": [
+      {
+        "group": "FITS header",
+        "entries": [
+          [
+            "XTENSION",
+            "BINTABLE / binary table extension"
+          ],
+          [
+            "BITPIX",
+            "8 / array data type"
+          ],
+          [
+            "NAXIS",
+            "2 / number of array dimensions"
+          ],
+          [
+            "NAXIS1",
+            "32 / width of table in bytes"
+          ],
+          [
+            "NAXIS2",
+            "24 / number of rows in table"
+          ],
+          [
+            "PCOUNT",
+            "1415 / number of group parameters"
+          ],
+          [
+            "GCOUNT",
+            "1 / number of groups"
+          ],
+          [
+            "TFIELDS",
+            "4 / number of fields in each row"
+          ],
+          [
+            "TTYPE1",
+            "COMPRESSED_DATA"
+          ],
+          [
+            "TFORM1",
+            "1PB(145)"
+          ],
+          [
+            "TTYPE2",
+            "GZIP_COMPRESSED_DATA"
+          ],
+          [
+            "TFORM2",
+            "1PB(0)"
+          ],
+          [
+            "TTYPE3",
+            "ZSCALE"
+          ],
+          [
+            "TFORM3",
+            "1D"
+          ],
+          [
+            "TTYPE4",
+            "ZZERO"
+          ],
+          [
+            "TFORM4",
+            "1D"
+          ],
+          [
+            "ZIMAGE",
+            "T / extension contains compressed image"
+          ],
+          [
+            "ZTENSION",
+            "IMAGE / Image extension"
+          ],
+          [
+            "ZBITPIX",
+            "-32 / array data type"
+          ],
+          [
+            "ZNAXIS",
+            "2 / number of array dimensions"
+          ],
+          [
+            "ZNAXIS1",
+            "40"
+          ],
+          [
+            "ZNAXIS2",
+            "24"
+          ],
+          [
+            "ZPCOUNT",
+            "0 / number of parameters"
+          ],
+          [
+            "ZGCOUNT",
+            "1 / number of groups"
+          ],
+          [
+            "ZTILE1",
+            "40 / size of tiles to be compressed"
+          ],
+          [
+            "ZTILE2",
+            "1 / size of tiles to be compressed"
+          ],
+          [
+            "ZCMPTYPE",
+            "RICE_1 / compression algorithm"
+          ],
+          [
+            "ZNAME1",
+            "BLOCKSIZE / compression block size"
+          ],
+          [
+            "ZVAL1",
+            "32 / pixels per block"
+          ],
+          [
+            "ZNAME2",
+            "BYTEPIX / bytes per pixel (1, 2, 4, or 8)"
+          ],
+          [
+            "ZVAL2",
+            "4 / bytes per pixel (1, 2, 4, or 8)"
+          ],
+          [
+            "ZNAME3",
+            "NOISEBIT / floating point quantization level"
+          ],
+          [
+            "ZVAL3",
+            "16.0 / floating point quantization level"
+          ],
+          [
+            "ZQUANTIZ",
+            "SUBTRACTIVE_DITHER_1 / Pixel Quantization Algorithm"
+          ],
+          [
+            "ZDITHER0",
+            "42 / dithering offset when quantizing floats"
+          ],
+          [
+            "EXTNAME",
+            "COMPRESSED_IMAGE / name of this binary table extension"
+          ],
+          [
+            "ZBLANK",
+            "-2147483648"
+          ]
+        ]
+      },
+      {
+        "group": "FITS primary header",
+        "entries": [
+          [
+            "SIMPLE",
+            "T / conforms to FITS standard"
+          ],
+          [
+            "BITPIX",
+            "8 / array data type"
+          ],
+          [
+            "NAXIS",
+            "0 / number of array dimensions"
+          ],
+          [
+            "EXTEND",
+            "T"
+          ]
+        ]
+      }
+    ],
     "compression": "RICE_1"
   },
   "numericDomain": {

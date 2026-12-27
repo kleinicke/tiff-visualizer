@@ -81,6 +81,13 @@
 - Step through FITS cubes with the arrow keys without losing the slider.
 - Fix wrong values in some FITS files: unsigned 64-bit integers were rounded twice, PLIO-compressed masks and older `.fz` files with 8- or 16-bit GZIP or RICE tiles were misread, and `BLANK` was applied to floating-point images, where it has no meaning.
 - Open FITS files whose first extension is a spectrum or an unsupported table, and drop axes of length 1.
+- List the FITS header, and the attributes of NetCDF variables and files, in the Metadata panel.
+- Show the date, pressure level, frequency or other coordinate of each step beside the plane controls of NetCDF and FITS files.
+- Read only the plane on screen from classic NetCDF files of 32 MB and more and NetCDF-4 files of 128 MB and more, so files larger than 2 GB open.
+- Open NetCDF and HDF5 files on their first field instead of on cell bounds or coordinates, and list supporting variables last.
+- Open HDF5 and NetCDF-4 variables compressed with Zstandard, LZ4, bitshuffle, Blosc, SZIP or JPEG-LS, and half-precision, boolean and enum variables. A file with an unsupported filter now says which one.
+- Fix wrong values in some NetCDF files: bytes equal to -127 or 255 were hidden as missing, 64-bit fill values near other values hid those too, and files with a single record variable of an odd size were read with a shift.
+- Open NetCDF files that are still being written, use other calendars, or name their axes unusually.
 - Open DICOM folders with JPEG 2000, JPEG-LS, lossless JPEG, JPEG XL, RLE and deflated files, search their subfolders in VS Code too, and reach every volume, diffusion weighting and cardiac phase of a series instead of one image per slice position. Series show their description, and scanning reads only the file headers.
 - Add NIfTI files as layers, such as a segmentation over its scan, which used to fail. Volumes and NumPy stacks in the Layers view follow the slice of the image below them.
 - Show the real values of more DICOM files: enhanced CT, MR and PET used to ignore the rescale of their frames (air read 0 instead of -1000), dose files read raw integers instead of gray, and lookup tables, 64-bit integers, left-aligned samples and 10- to 16-bit YBR colour were read wrongly. The pixel readout adds the unit, such as HU.

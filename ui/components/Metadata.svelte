@@ -35,7 +35,8 @@
     return count;
   }
   const groupCounts = $derived(groups.map(group => groupMatches(group.tags)));
-  const defaultOpen = (name: string) => name === 'TIFF' || name.startsWith('DICOM');
+  const defaultOpen = (name: string) => name === 'TIFF' || name.startsWith('DICOM') || name === 'Variable attributes' || name === 'FITS header';
+  const groupTitle = (name: string) => name.startsWith('DICOM') ? name.slice(6) : /(?:attributes|header)$/.test(name) ? name : `${name} Tags`;
   async function copy() {
     if (!$model.info) return;
     try { await navigator.clipboard.writeText(JSON.stringify($model.info, null, 2)); copyLabel = 'Copied!'; }
@@ -88,7 +89,7 @@
       {#each groups as group, index (group.name)}
         {#if !needle || groupCounts[index] > 0}
           <details class="metadata-panel-section" open={needle ? true : defaultOpen(group.name)}>
-            <summary>{group.name.startsWith('DICOM') ? group.name.slice(6) : `${group.name} Tags`} ({needle ? `${groupCounts[index].toLocaleString()} of ` : ''}{group.tags.length.toLocaleString()})</summary>
+            <summary>{groupTitle(group.name)} ({needle ? `${groupCounts[index].toLocaleString()} of ` : ''}{group.tags.length.toLocaleString()})</summary>
             <div class="metadata-panel-section-content"><TagTree tags={group.tags} {query} /></div>
           </details>
         {/if}

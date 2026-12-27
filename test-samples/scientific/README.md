@@ -24,6 +24,12 @@ checks plus parser regression tests:
   chunked `temperature(time, latitude, longitude)` (unlimited `time`, a
   `_FillValue` hole), a scaled `int16` `pressure`, and `surface/elevation` in
   a subgroup. Written by `scripts/make-netcdf4-testdata.py` (netCDF4).
+- `synthetic-climate.nc` and `synthetic-climate-nc4.nc`: the layout of a CMIP
+  file, classic and NetCDF-4, with cell bounds before the data and two axes of
+  equal length. `synthetic-odd-records.nc`: unpadded one-byte records and an
+  unfinished record count. `synthetic-filters.h5`: one field in every HDF5
+  compression the decoder reads, and bzip2, which it names as unsupported. All
+  are written by `scripts/make-hdf5-testdata.py` (netCDF4, h5py, hdf5plugin).
 - `synthetic-ct-codec-ref.dcm` and its compressed twins
   (`-deflated`, `-jpeg2000`, `-jpegls`, `-jpeglossless`, `-rle`): the same
   64 x 48 12-bit pixels under six transfer syntaxes, so a decode can be
@@ -52,14 +58,14 @@ node scripts/generate-scientific-test-images.js
 
 Current decoder scope:
 
-- FITS: numeric primary/IMAGE HDUs (`BITPIX` 8, 16, 32, 64, -32, -64); the
-  first 2D plane is displayed for higher-dimensional arrays.
+- FITS: numeric primary/IMAGE HDUs (`BITPIX` 8, 16, 32, 64, -32, -64), one
+  2D plane of a higher-dimensional array at a time.
 - DICOM: native uncompressed Implicit/Explicit VR Little Endian and Explicit VR
   Big Endian Pixel Data, Deflated Explicit VR, and the RLE Lossless, JPEG
   Baseline, JPEG-LS, JPEG 2000, JPEG XL and lossless JPEG encapsulated syntaxes; the
   first frame is displayed for multi-frame files.
-- NetCDF: classic CDF-1/CDF-2/CDF-5 and NetCDF-4/HDF5; the first numeric
-  variable with at least two dimensions and its first 2D slice are displayed.
+- NetCDF: classic CDF-1/CDF-2/CDF-5 and NetCDF-4/HDF5; opens on the first
+  field that is not a coordinate or its bounds, one 2D slice at a time.
 
 The remaining DICOM transfer syntaxes (JPEG XR and the video ones) are
 deliberately reported as unsupported rather than being decoded incorrectly.

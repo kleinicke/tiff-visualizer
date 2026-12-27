@@ -15,7 +15,41 @@
     ],
     "bscale": 1,
     "bzero": 0,
-    "firstPlaneOnly": false,
+    "attributes": [
+      {
+        "group": "FITS header",
+        "entries": [
+          [
+            "SIMPLE",
+            "T / conforms to FITS standard"
+          ],
+          [
+            "BITPIX",
+            "16 / array data type"
+          ],
+          [
+            "NAXIS",
+            "3 / number of array dimensions"
+          ],
+          [
+            "NAXIS1",
+            "24"
+          ],
+          [
+            "NAXIS2",
+            "20"
+          ],
+          [
+            "NAXIS3",
+            "5"
+          ],
+          [
+            "EXTEND",
+            "T"
+          ]
+        ]
+      }
+    ],
     "selectors": [
       {
         "name": "Axis 3",

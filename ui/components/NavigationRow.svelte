@@ -21,5 +21,9 @@
     <input type="range" tabindex="-1" min="0" max={Math.max(0, spec.size - 1)} step="1" data-default-value="0" title={`${spec.label} · Double-click to reset`} bind:this={control} oninput={change} onpointerdown={hold}>
     <span class="dataset-axis-value" style:min-width={`${String(spec.size).length * 2 + 3}ch`}>{displayed + 1} / {spec.size}</span>
   {/if}
+  {#if spec.reading}
+    <!-- Of the plane on screen; hidden while the slider is ahead of it. -->
+    <span class="dataset-axis-reading" style:visibility={spec.reading.value === displayed ? 'visible' : 'hidden'}>{spec.reading.text}</span>
+  {/if}
   <span class="dataset-axis-hint" title={hint ? `Step ${spec.label} with ${hint}` : ''}>{hint}</span>
 </label>
