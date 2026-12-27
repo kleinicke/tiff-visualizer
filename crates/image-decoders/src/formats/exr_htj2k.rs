@@ -19,6 +19,7 @@
 //! in the codec module.
 
 use crate::DecodeError;
+use exr::meta::attribute::{ChannelDescription, SampleType};
 
 /// OpenEXR's compression codes.
 pub(crate) const HTJ2K256: u8 = 10;
@@ -44,15 +45,21 @@ pub(crate) fn lines_per_chunk(compression: u8) -> usize {
     }
 }
 
-/// Why a part with these channels (sample bytes and sampling) cannot be
-/// decoded, checked before any chunk is read.
-pub(crate) fn unsupported_channels(channels: &[(usize, i32, i32)]) -> Option<DecodeError> {
-    if channels.iter().any(|&(bytes, _, _)| bytes != 2) {
+/// Why a part with these channels cannot be decoded, checked before any chunk
+/// is read.
+pub(crate) fn unsupported_channels(channels: &[ChannelDescription]) -> Option<DecodeError> {
+    if channels
+        .iter()
+        .any(|channel| channel.sample_type != SampleType::F16)
+    {
         return Some(DecodeError::new(
             "EXR uses HTJ2K compression for 32-bit (float or uint) channels, which this viewer cannot decode yet",
         ));
     }
-    if channels.iter().any(|&(_, x, y)| x != 1 || y != 1) {
+    if channels
+        .iter()
+        .any(|channel| channel.sampling.0 != 1 || channel.sampling.1 != 1)
+    {
         return Some(DecodeError::new(
             "EXR uses HTJ2K compression for subsampled channels, which this viewer cannot decode yet",
         ));

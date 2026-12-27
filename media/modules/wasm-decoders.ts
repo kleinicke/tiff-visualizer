@@ -538,8 +538,7 @@ function interleaveExrInBands(result: any): Float32Array {
 
 /**
  * Decode an EXR with `decode_exr_channels` of the core module (in the decode
- * worker) or of the codec module (HTJ2K files, on the main thread), returning
- * a parse-exr-compatible shape for the EXR processor.
+ * worker) or of the codec module (HTJ2K files).
  */
 export function decodeExrWithWasm(
 	decodeExrChannels: (bytes: Uint8Array, group: number, label: string, planar: boolean) => any,
@@ -566,18 +565,22 @@ export function decodeExrWithWasm(
 
 	const channelNames = String(result.channel_names_csv || '').split(',').filter(Boolean);
 	const displayedChannels = String(result.displayed_channels_csv || '').split(',').filter(Boolean);
+	const metadata = parseExrChannelMetadata(result.metadata_json);
+	const exactData: Uint32Array = result.take_exact_u32();
 	const decoded = {
 		width: result.width,
 		height: result.height,
 		data,
 		format: result.format,
+		// Integer ids too large for the f32 samples; see ExrImageData.
+		...(exactData.length ? { exactData } : {}),
 		type: result.data_type,
 		channelNames,
 		displayedChannels,
 		shape: [result.width, result.height],
-		flipY: false,
 		allTagsJson: result.all_tags_json,
-		metadata: parseExrChannelMetadata(result.metadata_json),
+		metadata,
+		incomplete: metadata?.incomplete,
 		// Range computed by the Rust pack pass; the processor uses it instead of
 		// re-scanning every sample in JavaScript.
 		stats: { min: result.data_min, max: result.data_max },

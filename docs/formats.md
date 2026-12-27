@@ -263,9 +263,14 @@ scanline and tiled images. HTJ2K (both chunk heights) opens for half
 channels, bit for bit as OpenEXR decodes them; its decoder lives in the
 separately loaded codec module, fetched only for such a file. HTJ2K on 32-bit
 or subsampled channels, and ZSTD or HTJ2K on deep data, are reported by name
-but cannot be decoded yet. EXR stores rows bottom-up, so the
-viewer flips the Y axis on load; the pixel coordinates you see are ordinary
-top-left-origin image coordinates.
+but cannot be decoded yet.
+
+A file that is cut off, damaged in places or still being written shows the
+blocks that are there. The missing ones are NaN, do not count for the range,
+and a message says how many rows or tiles could be read. Integer channels, such
+as object ids, are read out exactly, also above 16,777,216. Pixel coordinates
+start at the top left of the stored data window; the Metadata panel shows both
+windows when they differ, along with every header attribute.
 
 EXR opens auto-normalized: the image's own minimum and maximum fill the display
 range. Values above 1 are real, not errors. For a fixed 0–1 range with gamma and

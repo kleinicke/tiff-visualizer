@@ -1,7 +1,7 @@
 "use strict";
 /**
  * Main-thread Rust/WASM decode path for the formats that have no
- * TypeScript parser: HDR, TGA, PFM, NetPBM, NPY/NPZ, FITS, NetCDF, DICOM, CZI, ND2, LIF and SDT.
+ * TypeScript parser: EXR, HDR, TGA, PFM, NetPBM, NPY/NPZ, FITS, NetCDF, DICOM, CZI, ND2, LIF and SDT.
  *
  * `DecodeWorkerClient.decodeWithFallback` runs these when the decode worker is
  * unavailable or its response is not ok. That used to be where the TypeScript
@@ -28,6 +28,7 @@ import {
 	decodeNd2WithWasm,
 	decodeSdtWithWasm,
 	decodeDicomWithWasm,
+	decodeExrWithWasm,
 	decodeFitsWithWasm,
 	decodeJpegxrWithWasm,
 	decodeJpeg2000WithWasm,
@@ -72,6 +73,15 @@ export async function decodeTgaLocal(buffer: ArrayBuffer) {
 export async function decodeBmpLocal(buffer: ArrayBuffer) {
 	const wasm = await requireWasm('BMP');
 	return decodeRgbaRasterWithWasm(wasm.decode_bmp_rgba, 'bmp', buffer, 'main');
+}
+
+/** HTJ2K files need the codec module, which `withCodecFallback` loads. */
+export async function decodeExrLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
+	return withCodecFallback('exr', buffer, options, async () => {
+		if (options.externalCodec) { throw new Error(`[external-codec:${options.externalCodec}]`); }
+		const wasm = await requireWasm('EXR');
+		return decodeExrWithWasm(wasm.decode_exr_channels, buffer, options, 'main');
+	});
 }
 
 export async function decodePpmLocal(buffer: ArrayBuffer) {

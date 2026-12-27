@@ -16,6 +16,10 @@ pub(crate) mod exr_htj2k;
 #[cfg(feature = "exr")]
 pub(crate) mod exr_subsampled;
 #[cfg(feature = "exr")]
+pub(crate) mod exr_table;
+#[cfg(feature = "exr")]
+pub(crate) mod exr_tags;
+#[cfg(feature = "exr")]
 pub(crate) mod exr_zstd;
 #[cfg(feature = "fits")]
 pub(crate) mod fits;
