@@ -954,6 +954,19 @@ body:has(.layered-preview-overlay:not([hidden])) .dataset-overlay { top: 48px; }
 	background: var(--vscode-button-secondaryHoverBackground, #454545);
 }
 
+.histogram-button.active {
+	background: var(--vscode-button-background, #0e639c);
+	color: var(--vscode-button-foreground, #ffffff);
+}
+
+/* Lies over the image, under the panels. */
+.histogram-highlight {
+	position: fixed;
+	z-index: 15;
+	pointer-events: none;
+	image-rendering: pixelated;
+}
+
 .histogram-button:active {
 	background: var(--vscode-button-background, #0e639c);
 	color: var(--vscode-button-foreground, #ffffff);

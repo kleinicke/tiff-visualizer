@@ -7,6 +7,7 @@ import { PerfTrace } from './perf-trace.js';
 import { getIntegerCounts, hasIntegerCounts, signedPlaneCounts, isCountable, type CountableArray } from './histogram-counts.js';
 import { ImageRenderer, NormalizationHelper } from './normalization-helper.js';
 import type { SettingsManager } from './settings-manager.js';
+import type { HistogramHighlight } from './histogram-highlight.js';
 
 interface VsCodeApi {
 	postMessage: (msg: any) => any;
@@ -25,10 +26,11 @@ export interface HistogramUi {
   tooltipRows: { text: string; color: string | null }[];
   statsRows: { text: string; color?: string }[];
   nanCount: number;
+  highlighting: boolean;
 }
 export class HistogramOverlay {
   private view!: ReturnType<typeof mountView<HistogramUi>>;
-  private ui: HistogramUi = { host: this, tooltipTitle: '', tooltipRows: [], statsRows: [], nanCount: 0 };
+  private ui: HistogramUi = { host: this, tooltipTitle: '', tooltipRows: [], statsRows: [], nanCount: 0, highlighting: false };
 	settingsManager: SettingsManager;
 	vscode: VsCodeApi;
 	overlay: HTMLDivElement | null;
@@ -45,6 +47,8 @@ export class HistogramOverlay {
 	minLabel: HTMLSpanElement | null;
 	maxLabel: HTMLSpanElement | null;
 	themeObserver!: MutationObserver;
+	/** Lights up the pixels of the bar under the pointer. */
+	highlight: HistogramHighlight | null = null;
 
 	/**
 	 * @param settingsManager
@@ -120,6 +124,8 @@ export class HistogramOverlay {
 			this.render();
 		}
 
+		this.highlight?.point(this.channelHistograms.length ? -1 : binIndex);
+
 		// Update tooltip
 		this.updateTooltip(e.clientX, e.clientY, binIndex);
 	}
@@ -128,6 +134,7 @@ export class HistogramOverlay {
 	 * Handle mouse leave canvas
 	 */
 	handleMouseLeave(): void {
+		this.highlight?.point(-1);
 		this.hoveredBin = -1;
 		if (this.tooltip) this.tooltip.style.display = 'none';
 		this.render();
@@ -240,6 +247,7 @@ export class HistogramOverlay {
 	 * @param skipNotification - Skip sending visibility notification (used when restoring state)
 	 */
 	hide(skipNotification = false): void {
+		this.highlight?.clear();
 		this.isVisible = false;
 		if (this.overlay) this.overlay.style.display = 'none';
 		if (!skipNotification) {
@@ -256,6 +264,13 @@ export class HistogramOverlay {
 		} else {
 			this.show();
 		}
+	}
+
+	toggleHighlight(): void {
+		if (!this.highlight) { return; }
+		this.highlight.setEnabled(!this.highlight.enabled);
+		this.ui = { ...this.ui, highlighting: this.highlight.enabled };
+		this.view.update(this.ui);
 	}
 
 	/**
@@ -1256,7 +1271,7 @@ export class HistogramOverlay {
 		}
 	}
 
-  dispose(): void { this.themeObserver.disconnect(); this.view.dispose(); }
+  dispose(): void { this.highlight?.dispose(); this.themeObserver.disconnect(); this.view.dispose(); }
 
 	/**
 	 * Get current visibility state
@@ -1298,7 +1313,7 @@ export class HistogramOverlay {
 		if (mode === 'linear' || mode === 'sqrt') {
 			this.scaleMode = mode;
 			// Update button text
-			const button = this.overlay?.querySelector('.histogram-button');
+			const button = this.overlay?.querySelector('.histogram-scale');
 			if (button) {
 				button.textContent = mode === 'sqrt' ? 'Sqrt Mode' : 'Linear Mode';
 			}
