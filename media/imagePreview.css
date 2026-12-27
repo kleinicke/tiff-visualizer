@@ -459,6 +459,8 @@ body img {
 }
 
 .layered-preview-overlay[hidden] { display: none; }
+/* The channel control of a document sits below its preview bar. */
+body:has(.layered-preview-overlay:not([hidden])) .dataset-overlay { top: 48px; }
 
 .layered-preview-overlay button {
 	border: 0;
