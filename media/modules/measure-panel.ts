@@ -883,6 +883,10 @@ export class MeasurePanel {
 		if (row.mean !== undefined) { entries.push(['Mean', formatNumber(row.mean, 6)]); }
 		if (row.stdDev !== undefined) { entries.push(['StdDev', formatNumber(row.stdDev, 6)]); }
 		if (row.min !== undefined) { entries.push(['Min / Max', `${formatNumber(row.min, 6)} / ${formatNumber(row.max as number, 6)}`]); }
+		const uptake = this.host.getSource()?.uptakeFactor;
+		if (uptake && row.mean !== undefined && row.max !== undefined) {
+			entries.push(['SUV mean / max', `${formatNumber(row.mean * uptake, 4)} / ${formatNumber(row.max * uptake, 4)}`]);
+		}
 		if (row.circularity !== undefined) { entries.push(['Circularity', formatNumber(row.circularity, 3)]); }
 		if (row.feret !== undefined) { entries.push(['Feret', `${formatNumber(row.feret)} ${calibration.unit}`]); }
 		if (row.pixelCount !== undefined) { entries.push(['Pixels', String(row.pixelCount)]); }

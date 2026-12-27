@@ -15,6 +15,8 @@ export interface ActiveImage {
   nodataValue?: number;
   /** Unit of a single-channel image's values where the file states one ("HU"). */
   unit?: string;
+  /** PET: the standardised uptake value (SUV) of a value is this times it. */
+  uptakeFactor?: number;
   planar?: ArrayLike<number>[];
   page?: number;
   pageCount?: number;
@@ -110,7 +112,7 @@ export interface DecodedSnapshot {
 export function imageMeasurement(image: ActiveImage | null | undefined, fileName?: string): MeasurementSource | null {
   const raster = image?.labels ?? (image ? withImpliedAlpha(image) : null);
   if (!raster?.width || !raster.height) return null;
-  return { ...raster, data: raster.data, typeMin: image.typeMin, nodataValue: image.nodataValue,
+  return { ...raster, data: raster.data, typeMin: image.typeMin, nodataValue: image.nodataValue, uptakeFactor: image.uptakeFactor,
     storedChannels: raster.channels === 4 ? image.storedChannels : undefined, fileName, page: image.page, pageCount: image.pageCount };
 }
 
