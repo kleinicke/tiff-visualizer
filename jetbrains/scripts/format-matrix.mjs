@@ -174,6 +174,11 @@ try {
 			await page.goto(host.url);
 			await page.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 60000 });
 			await page.evaluate(() => window.scientificImageHost.command('exportLayers'));
+			// A single-channel image also offers a PNG with the color bar, so the
+			// viewer asks which; the plain PNG is chosen first while no bar is shown.
+			const popover = page.locator('#web-control-popover');
+			await popover.waitFor({ state: 'visible', timeout: 5000 }).catch(() => undefined);
+			if (await popover.isVisible()) await popover.getByRole('button', { name: 'Export' }).click();
 			for (let wait = 0; wait < 150 && !existsSync(target); wait++) await page.waitForTimeout(100);
 			const png = readFileSync(target);
 			if (png.toString('latin1', 1, 4) !== 'PNG' || png.readUInt32BE(16) !== width || png.readUInt32BE(20) !== height) problems.push('not the expected PNG');

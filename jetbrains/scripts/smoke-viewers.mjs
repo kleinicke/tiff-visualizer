@@ -189,6 +189,10 @@ try {
       const exported = path.join(exportDir, `${path.basename(sample).replace(/\.[^.]+$/, '')}-export.png`);
       await rm(exported, { force: true });
       await page.evaluate(() => window.scientificImageHost.command('exportLayers'));
+      // Single-channel images also offer a PNG with the color bar; the plain PNG is chosen first.
+      const popover = page.locator('#web-control-popover');
+      await popover.waitFor({ state: 'visible', timeout: 5000 }).catch(() => undefined);
+      if (await popover.isVisible()) await popover.getByRole('button', { name: 'Export' }).click();
       for (let wait = 0; wait < 150 && !await access(exported).then(() => true, () => false); wait++) await page.waitForTimeout(100);
       const bytes = await readFile(exported);
       assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
