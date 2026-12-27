@@ -1713,9 +1713,9 @@ pub fn decode_jpegxr_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 /// format in the core build needs the JPEG 2000 decoder.
 #[cfg(feature = "heavy-codecs")]
 #[wasm_bindgen]
-pub fn decode_jpeg2000_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
+pub fn decode_jpeg2000_fast(data: &[u8], view: Option<u32>) -> Result<DecodedArray, JsValue> {
     prepare();
-    core::decode_jpeg2000_fast(data)
+    core::decode_jpeg2000_fast(data, view)
         .map(Into::into)
         .map_err(js_error)
 }
@@ -1724,9 +1724,14 @@ pub fn decode_jpeg2000_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 /// worker; see `core::jpeg2000_code_block_part`. In both builds so the core
 /// glue the workers load exports it; only the codec module implements it.
 #[wasm_bindgen]
-pub fn jpeg2000_code_block_part(data: &[u8], part: u32, parts: u32) -> Result<Vec<f32>, JsValue> {
+pub fn jpeg2000_code_block_part(
+    data: &[u8],
+    part: u32,
+    parts: u32,
+    view: Option<u32>,
+) -> Result<Vec<f32>, JsValue> {
     prepare();
-    core::jpeg2000_code_block_part(data, part, parts).map_err(js_error)
+    core::jpeg2000_code_block_part(data, part, parts, view).map_err(js_error)
 }
 
 /// Finish a JPEG 2000 decode from every worker's share, concatenated in
@@ -1736,10 +1741,11 @@ pub fn decode_jpeg2000_from_parts(
     data: &[u8],
     coefficients: Vec<f32>,
     part_lengths: &[u32],
+    view: Option<u32>,
 ) -> Result<DecodedArray, JsValue> {
     prepare();
     let lengths: Vec<usize> = part_lengths.iter().map(|&length| length as usize).collect();
-    core::decode_jpeg2000_from_parts(data, coefficients, &lengths)
+    core::decode_jpeg2000_from_parts(data, coefficients, &lengths, view)
         .map(Into::into)
         .map_err(js_error)
 }

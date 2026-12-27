@@ -132,7 +132,7 @@ async function testJpegXr() {
 }
 
 /**
- * Standalone JPEG 2000, decoded by dicom-toolkit-jpeg2000 through
+ * Standalone JPEG 2000, decoded by hayro-jpeg2000 through
  * `decode_jpeg2000_fast` in the heavy-codec module — the same codestream
  * decoder TIFF compression 34712 uses, with no TIFF wrapper to describe the
  * samples.
@@ -209,7 +209,7 @@ async function testJpeg2000() {
 	}
 	assert.throws(() => wasm.decode_jpeg2000_from_parts(
 		new Uint8Array(fs.readFileSync(path.join(samplesDir, 'standalone_gray8.jp2'))), new Float32Array(3), Uint32Array.of(3)),
-		/code-block parts do not match|CodeBlockPartMismatch/, 'shares that do not fit the codestream must be rejected');
+		/code-block shares do not fit/, 'shares that do not fit the codestream must be rejected');
 	console.log('✅ JPEG 2000 code-block shares finish to the single-call samples');
 
 	// The core module carries the share export the strip workers' glue calls,

@@ -367,6 +367,7 @@ pub(crate) fn decompress_block(
             expected_len,
             context,
             codec_info(info, context, "JPEG 2000")?,
+            compression == 33003,
         ),
         #[cfg(not(feature = "codec-jpeg2000"))]
         34712 | 33003 | 33004 | 33005 => {
@@ -645,49 +646,77 @@ fn decode_lerc_block(
 }
 
 #[cfg(feature = "codec-jpeg2000")]
-/// Decode one JPEG 2000-compressed strip/tile.
-///
-/// `decode_native` is deliberate: this crate's other entry point returns 8-bit
-/// RGBA for display, which would silently throw away half of a 16-bit
-/// scientific image.
+/// Decode one JPEG 2000-compressed strip/tile into the layout the tags
+/// declare, which the codestream does not have to share exactly.
+/// `aperio_ycbcr` is compression 33003, whose very code says YCbCr.
 fn decode_jpeg2000_block(
     block: &[u8],
     expected_len: usize,
     context: &str,
     info: &BlockCodecInfo,
+    aperio_ycbcr: bool,
 ) -> Result<Vec<u8>, DecodeError> {
-    let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
-    let image = dicom_toolkit_jpeg2000::Image::new(block, &settings)
-        .map_err(|e| DecodeError::new(format!("{}: JPEG 2000 header: {:?}", context, e)))?;
-    let raw = image
-        .decode_native()
-        .map_err(|e| DecodeError::new(format!("{}: JPEG 2000 decode failed: {:?}", context, e)))?;
-    let mut raw = raw;
-    crate::formats::jpeg2000_signed::restore_signed_components(block, &mut raw);
-    let mut data = raw.data;
+    let (mut raw, coding) = crate::formats::jpeg2000_embedded::decode_embedded(block, context)?;
+    let components = usize::from(raw.num_components);
 
-    // An Aperio 33003 block holds YCbCr, which the codestream does not convert
-    // for us; the TIFF says so through PhotometricInterpretation 6.
-    if info.ycbcr && raw.num_components >= 3 && raw.bytes_per_sample == 1 {
-        ycbcr_to_rgb_in_place(&mut data, raw.num_components as usize);
+    // The codestream does not convert these to RGB for us. When it applied its
+    // own colour transform the samples are RGB already, whatever the tag says.
+    let ycbcr = aperio_ycbcr || (info.ycbcr && !coding.color_transform);
+    if ycbcr && components >= 3 && raw.bytes_per_sample == 1 {
+        ycbcr_to_rgb_in_place(&mut raw.data, components);
     }
 
-    // The crate returns native little-endian samples; a big-endian TIFF wants
-    // them the other way round.
-    if raw.bytes_per_sample == 2 && !info.little_endian {
-        for pair in data.as_chunks_mut::<2>().0 {
-            pair.swap(0, 1);
-        }
-    }
-    if data.len() < expected_len {
+    let (from_width, from_rows) = (raw.width as usize, raw.height as usize);
+    let sample_bytes = usize::from(raw.bytes_per_sample);
+    let target_bytes = info.bits_per_sample as usize / 8;
+    let (width, rows) = info.jpeg_extent.unwrap_or((from_width, from_rows));
+    let channels = match (width * rows * target_bytes, info.jpeg_extent) {
+        (0, _) => 0,
+        (pixels, Some(_)) => expected_len / pixels,
+        (_, None) => components,
+    };
+    if !info.bits_per_sample.is_multiple_of(8)
+        || sample_bytes > target_bytes
+        || channels == 0
+        || channels > components
+        || width > from_width
+        || rows > from_rows
+        || width * rows * channels * target_bytes < expected_len
+    {
         return Err(DecodeError::new(format!(
-            "{}: JPEG 2000 block holds {} bytes, expected {}",
-            context,
-            data.len(),
-            expected_len
+            "{context}: a JPEG 2000 block holds {from_width}x{from_rows} pixels of {components} samples with {} bits, which does not match the {width}x{rows} pixels of {channels} samples with {} bits the TIFF tags declare",
+            raw.bit_depth, info.bits_per_sample
         )));
     }
-    Ok(data)
+
+    // The crate returns little-endian samples; a big-endian TIFF wants them the
+    // other way round.
+    if sample_bytes == target_bytes
+        && channels == components
+        && width == from_width
+        && (sample_bytes == 1 || info.little_endian)
+    {
+        return Ok(raw.data);
+    }
+    let mut out = Vec::with_capacity(width * rows * channels * target_bytes);
+    for row in raw
+        .data
+        .chunks_exact(from_width * components * sample_bytes)
+        .take(rows)
+    {
+        for pixel in row.chunks_exact(components * sample_bytes).take(width) {
+            for sample in pixel.chunks_exact(sample_bytes).take(channels) {
+                let negative = raw.signed && sample[sample_bytes - 1] & 0x80 != 0;
+                let start = out.len();
+                out.extend_from_slice(sample);
+                out.resize(start + target_bytes, if negative { 0xff } else { 0 });
+                if !info.little_endian {
+                    out[start..].reverse();
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(feature = "codec-jpegxr")]
@@ -739,9 +768,11 @@ fn ycbcr_to_rgb_in_place(data: &mut [u8], channels: usize) {
         let y = pixel[0] as f32;
         let cb = pixel[1] as f32 - 128.0;
         let cr = pixel[2] as f32 - 128.0;
-        pixel[0] = (y + 1.402 * cr).clamp(0.0, 255.0) as u8;
-        pixel[1] = (y - 0.344_136 * cb - 0.714_136 * cr).clamp(0.0, 255.0) as u8;
-        pixel[2] = (y + 1.772 * cb).clamp(0.0, 255.0) as u8;
+        pixel[0] = (y + 1.402 * cr).round().clamp(0.0, 255.0) as u8;
+        pixel[1] = (y - 0.344_136 * cb - 0.714_136 * cr)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        pixel[2] = (y + 1.772 * cb).round().clamp(0.0, 255.0) as u8;
     }
 }
 

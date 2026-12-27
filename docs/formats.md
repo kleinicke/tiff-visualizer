@@ -28,7 +28,7 @@
 
 File extensions registered by the extension:
 `tif tiff tf2 tf8 btf geotiff exr pfm npy npz nii nii.gz ppm pgm pbm pam hdr tga rgb rgba sgi bw jxl jxr wdp hdp
-jp2 jpf jpx j2k j2c jpc fits fit fts fz dcm dicom nc cdf czi nd2 lif sdt ora
+jp2 jpf jpx j2k j2c jpc jph jhc fits fit fts fz dcm dicom nc cdf czi nd2 lif sdt ora
 kra psd psb xcf afphoto af` open automatically, as do
 `png jpeg jpg bmp ico webp avif heic heif hif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
@@ -209,12 +209,12 @@ geographic do read out as lon/lat, because no projection is involved.
 
 ### JPEG 2000
 
-Standalone `.jp2`, `.jpf`, `.jpx`, `.j2k`, `.j2c` and `.jpc` files, decoded by
-the same Rust codec that handles JPEG 2000 inside TIFF (compression 34712 and
-Aperio's 33003/33004/33005). Both spellings open: the boxed JP2/JPX container
-and the bare SOC/SIZ codestream a `.j2k` holds. High-throughput JPEG 2000
-(HTJ2K, Part 15) codestreams decode through the same path; lossless ones,
-colour included, match the encoder's samples exactly.
+Standalone `.jp2`, `.jpf`, `.jpx`, `.j2k`, `.j2c`, `.jpc`, `.jph` and `.jhc`
+files, decoded by the same Rust codec that handles JPEG 2000 inside TIFF
+(compression 34712 and Aperio's 33003/33004/33005). Both spellings open: the
+boxed JP2/JPX container and the bare SOC/SIZ codestream a `.j2k` holds.
+High-throughput JPEG 2000 (HTJ2K, Part 15) codestreams decode through the same
+path; lossless ones, colour included, match the encoder's samples exactly.
 
 This exists mostly for remote sensing. Every Sentinel-2 L1C/L2A band inside a
 `.SAFE` product is a standalone `.jp2`, and those files carry no wrapper to
@@ -228,9 +228,18 @@ brightness. The viewer normalizes against 4095 instead, and defaults such files
 to auto-normalize, because reflectance values occupy only the low end of even
 the 12-bit range.
 
-Signed codestreams are not supported: the decoder clamps negative samples to
-zero, so a signed image would already have lost them. They are vanishingly rare
-outside specialist medical data.
+Samples of 1 to 20 bits decode, signed or unsigned, and components may differ in
+both. Deeper ones are refused with a message.
+
+Colours are shown as the file describes them: palette indices are looked up,
+sYCC and YCCK are converted to RGB, and CMYK is shown as RGB without a colour
+profile. The last of two or four components is transparency only if the file
+says so; otherwise the picture is drawn opaque and the pixel readout lists the
+component as another band. A file with more than four components gets a
+**Component** selector: components 1 to 3 as RGB, or one at a time.
+
+A file that is cut short opens as far as its data goes, with a message that
+parts are missing. JPEG 2000 inside TIFF, DICOM and EXR is refused in that case.
 
 ### EXR
 

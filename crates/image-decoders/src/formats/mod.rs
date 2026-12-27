@@ -31,8 +31,11 @@ pub(crate) mod half;
 pub(crate) mod heif;
 #[cfg(feature = "jpeg2000")]
 pub(crate) mod jpeg2000;
-#[cfg(feature = "codec-jpeg2000")]
-pub(crate) mod jpeg2000_signed;
+#[cfg(all(
+    feature = "codec-jpeg2000",
+    any(feature = "tiff", feature = "dicom", feature = "exr")
+))]
+pub(crate) mod jpeg2000_embedded;
 #[cfg(all(feature = "codec-jpegls", any(feature = "png", feature = "dicom")))]
 pub(crate) mod jpeg_extended;
 #[cfg(feature = "jpegxr")]
