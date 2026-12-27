@@ -21,6 +21,13 @@
  *    opacity, clipping, or mask coverage shields the composite from it.
  */
 
+import {
+	adjustmentTables, adjustmentTableSize, evaluateCurvePoints, packHueAdjustment, prepareHueAdjustment, sampleSteps,
+	type PreparedHue, type PreparedHueBand,
+} from './layer-adjustment-math.js';
+
+export { evaluateCurvePoints };
+
 export type AdjustmentChannel = { shadowInput?: number; highlightInput?: number; shadowOutput?: number; highlightOutput?: number; midtoneInput?: number } | { input: number; output: number }[];
 export type MixerChannel = { red?: number; green?: number; blue?: number; constant?: number };
 export type BalanceRange = { cyanRed?: number; magentaGreen?: number; yellowBlue?: number };
@@ -29,14 +36,14 @@ export type LayerAdjustment =
 	| { type: 'levels'; rgb?: AdjustmentChannel; red?: AdjustmentChannel; green?: AdjustmentChannel; blue?: AdjustmentChannel }
 	| { type: 'curves'; rgb?: AdjustmentChannel; red?: AdjustmentChannel; green?: AdjustmentChannel; blue?: AdjustmentChannel }
 	| { type: 'hue/saturation'; master?: Record<string, number>; reds?: Record<string, number>; yellows?: Record<string, number>; greens?: Record<string, number>; cyans?: Record<string, number>; blues?: Record<string, number>; magentas?: Record<string, number>; colorize?: { hue: number; saturation: number; lightness: number }; colorizeEnabled?: boolean }
-	| { type: 'brightness/contrast'; brightness?: number; contrast?: number; useLegacy?: boolean }
+	| { type: 'brightness/contrast'; brightness?: number; contrast?: number; useLegacy?: boolean; /** Which program's curve the two values belong to; Photoshop's when absent. */ formula?: 'gimp' }
 	| { type: 'exposure'; exposure?: number; offset?: number; gamma?: number }
 	| { type: 'invert' }
 	| { type: 'channel mixer'; monochrome?: boolean; red?: MixerChannel; green?: MixerChannel; blue?: MixerChannel; gray?: MixerChannel }
 	| { type: 'color balance'; shadows?: BalanceRange; midtones?: BalanceRange; highlights?: BalanceRange; preserveLuminosity?: boolean }
-	| { type: 'black & white'; reds?: number; yellows?: number; greens?: number; cyans?: number; blues?: number; magentas?: number }
+	| { type: 'black & white'; reds?: number; yellows?: number; greens?: number; cyans?: number; blues?: number; magentas?: number; useTint?: boolean; tintColor?: { r: number; g: number; b: number } }
 	| { type: 'threshold'; level?: number }
-	| { type: 'posterize'; levels?: number }
+	| { type: 'posterize'; levels?: number; /** GIMP rounds to the nearest level, Photoshop cuts the range in equal parts. */ formula?: 'gimp' }
 	| { type: 'gradient map'; stops?: GradientStop[]; reverse?: boolean };
 
 export interface Layer {
@@ -610,44 +617,6 @@ function materializeGroupSurfaces(layers: Layer[], canvasWidth: number, canvasHe
 	return output;
 }
 
-export function evaluateCurvePoints(channel: { input: number; output: number }[], input: number): number {
-	const points = channel.filter(point => Number.isFinite(point.input) && Number.isFinite(point.output)).sort((a, b) => a.input - b.input)
-		.filter((point, index, all) => index === 0 || point.input !== all[index - 1].input);
-	if (!points.length) { return input; }
-	if (input <= points[0].input) { return points[0].output; }
-	for (let index = 1; index < points.length; index++) if (input <= points[index].input) {
-			const low = points[index - 1], high = points[index], span = high.input - low.input;
-			if (!span) { return high.output; }
-			const before = points[Math.max(0, index - 2)], after = points[Math.min(points.length - 1, index + 1)];
-			const slope = (a: typeof low, b: typeof low) => (b.output - a.output) / Math.max(1e-6, b.input - a.input);
-			const segmentSlope = slope(low, high);
-			let lowTangent = index === 1 ? segmentSlope : (slope(before, low) + segmentSlope) / 2;
-			let highTangent = index === points.length - 1 ? segmentSlope : (segmentSlope + slope(high, after)) / 2;
-			// Photoshop-style smooth curves must remain monotone between monotone
-			// control points; suppress spline overshoot around extrema.
-			if (!segmentSlope || lowTangent * segmentSlope < 0) { lowTangent = 0; }
-			if (!segmentSlope || highTangent * segmentSlope < 0) { highTangent = 0; }
-			const t = (input - low.input) / span, t2 = t * t, t3 = t2 * t;
-			const output = (2 * t3 - 3 * t2 + 1) * low.output + (t3 - 2 * t2 + t) * span * lowTangent
-				+ (-2 * t3 + 3 * t2) * high.output + (t3 - t2) * span * highTangent;
-			return Math.max(Math.min(low.output, high.output), Math.min(Math.max(low.output, high.output), output));
-		}
-	return points[points.length - 1].output;
-}
-
-function adjustmentCurve(value: number, channel: AdjustmentChannel | undefined, typeMax: number): number {
-	if (!channel) { return value; }
-	if (Array.isArray(channel)) {
-		return evaluateCurvePoints(channel, value * 255 / typeMax) * typeMax / 255;
-	}
-	const input = value * 255 / typeMax;
-	const low = channel.shadowInput ?? 0, high = channel.highlightInput ?? 255;
-	const gamma = Math.max(0.01, channel.midtoneInput ?? 1);
-	const normalized = Math.max(0, Math.min(1, (input - low) / Math.max(1e-6, high - low)));
-	const outputLow = channel.shadowOutput ?? 0, outputHigh = channel.highlightOutput ?? 255;
-	return (outputLow + Math.pow(normalized, 1 / gamma) * (outputHigh - outputLow)) * typeMax / 255;
-}
-
 function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
 	const max = Math.max(r, g, b), min = Math.min(r, g, b), delta = max - min;
 	let hue = 0; const lightness = (max + min) / 2;
@@ -667,77 +636,20 @@ function hueRangeWeight(hue: number, center: number): number {
 	return distance <= 30 ? 1 : distance >= 60 ? 0 : (60 - distance) / 30;
 }
 
-/** One hue/saturation band, with everything that does not depend on the pixel resolved up front. */
-type PreparedHueBand = {
-	hue: number; saturationStep: number; lightnessStep: number;
-	center: number;
-	/** Whether a..d edges are configured (normalized to ascend); otherwise the default band around `center`. */
-	configured: boolean;
-	a: number; b: number; c: number; d: number;
-};
-type PreparedHue = {
-	kind: 'hue';
-	colorize: { hue: number; saturation: number; delta: number } | null;
-	master: PreparedHueBand | null;
-	bands: PreparedHueBand[];
-};
-type PreparedAdjustment = { kind: 'lut'; tables: Float32Array[] }
+type PreparedAdjustment = { kind: 'lut'; /** Red, green and blue, `size` entries each, in sample values. */ tables: Float32Array; size: number }
 	| PreparedHue
-	| { kind: 'direct'; value: Exclude<LayerAdjustment, { type: 'levels' | 'curves' | 'hue/saturation' }> };
-const preparedAdjustmentCache = new WeakMap<object, Map<number, PreparedAdjustment>>();
+	| { kind: 'direct'; value: LayerAdjustment; steps: number };
+/** By adjustment object, with the settings each was prepared from: callers may edit one in place. */
+const preparedAdjustmentCache = new WeakMap<object, { typeMax: number; settings: string; prepared: PreparedAdjustment }>();
 
 function prepareAdjustment(adjustment: LayerAdjustment, typeMax: number): PreparedAdjustment {
-	// Prepared on every composite, never cached: callers may edit an
-	// adjustment object in place, and this snapshot of its values would go
-	// stale. It runs once per layer, not per pixel, so it costs nothing.
 	if (adjustment.type === 'hue/saturation') { return prepareHueAdjustment(adjustment); }
-	let byMaximum = preparedAdjustmentCache.get(adjustment as object);
-	if (!byMaximum) { byMaximum = new Map(); preparedAdjustmentCache.set(adjustment as object, byMaximum); }
-	const cached = byMaximum.get(typeMax);
-	if (cached) { return cached; }
-	let prepared: PreparedAdjustment;
-	if (adjustment.type === 'levels' || adjustment.type === 'curves') {
-		const names = ['red', 'green', 'blue'] as const;
-		const tables = names.map(name => {
-			const table = new Float32Array(256);
-			for (let input = 0; input < 256; input++) {
-				const value = input * typeMax / 255;
-				table[input] = adjustmentCurve(adjustmentCurve(value, adjustment.rgb, typeMax), adjustment[name], typeMax);
-			}
-			return table;
-		});
-		prepared = { kind: 'lut', tables };
-	} else { prepared = { kind: 'direct', value: adjustment }; }
-	byMaximum.set(typeMax, prepared);
+	const settings = JSON.stringify(adjustment), cached = preparedAdjustmentCache.get(adjustment);
+	if (cached?.typeMax === typeMax && cached.settings === settings) { return cached.prepared; }
+	const size = adjustmentTableSize(typeMax), tables = adjustmentTables(adjustment, size, typeMax);
+	const prepared: PreparedAdjustment = tables ? { kind: 'lut', tables, size } : { kind: 'direct', value: adjustment, steps: sampleSteps(typeMax) };
+	preparedAdjustmentCache.set(adjustment, { typeMax, settings, prepared });
 	return prepared;
-}
-
-function prepareHueBand(settings: Record<string, number> | undefined, center: number): PreparedHueBand | null {
-	if (!settings) { return null; }
-	const configured = ['a', 'b', 'c', 'd'].every(name => Number.isFinite(settings[name]));
-	let a = 0, b = 0, c = 0, d = 0;
-	if (configured) {
-		a = settings.a; b = settings.b; c = settings.c; d = settings.d;
-		while (b < a) { b += 360; } while (c < b) { c += 360; } while (d < c) { d += 360; }
-	}
-	return { hue: settings.hue || 0, saturationStep: (settings.saturation || 0) / 100, lightnessStep: (settings.lightness || 0) / 100, center, configured, a, b, c, d };
-}
-
-function prepareHueAdjustment(adjustment: Extract<LayerAdjustment, { type: 'hue/saturation' }>): PreparedHue {
-	const colorize = adjustment.colorize && adjustment.colorizeEnabled !== false
-		? {
-			hue: (adjustment.colorize.hue + 360) % 360,
-			saturation: Math.max(0, Math.min(1, adjustment.colorize.saturation / 100)),
-			delta: Math.max(-1, Math.min(1, adjustment.colorize.lightness / 100)),
-		}
-		: null;
-	const ranges: [keyof typeof adjustment, number][] = [['reds', 0], ['yellows', 60], ['greens', 120], ['cyans', 180], ['blues', 240], ['magentas', 300]];
-	const bands: PreparedHueBand[] = [];
-	for (const [name, center] of ranges) {
-		const band = prepareHueBand(adjustment[name] as Record<string, number> | undefined, center);
-		if (band) { bands.push(band); }
-	}
-	return { kind: 'hue', colorize, master: prepareHueBand(adjustment.master as Record<string, number> | undefined, 0), bands };
 }
 
 /** Weight of a hue within the prepared band and its feathered edges. */
@@ -753,10 +665,10 @@ function preparedBandWeight(hue: number, band: PreparedHueBand): number {
 	return Math.max(0, Math.min(1, weight));
 }
 
-function sampleAdjustmentLut(table: Float32Array, value: number, typeMax: number): number {
-	const position = Math.max(0, Math.min(255, value * 255 / typeMax));
-	const low = Math.floor(position), high = Math.min(255, low + 1), fraction = position - low;
-	return table[low] + (table[high] - table[low]) * fraction;
+function sampleAdjustmentLut(tables: Float32Array, start: number, size: number, value: number, typeMax: number): number {
+	const last = size - 1, position = Math.max(0, Math.min(last, value * last / typeMax));
+	const low = Math.floor(position), high = Math.min(last, low + 1), fraction = position - low;
+	return tables[start + low] + (tables[start + high] - tables[start + low]) * fraction;
 }
 
 function clampUnit(value: number): number { return Math.max(0, Math.min(1, value)); }
@@ -774,18 +686,21 @@ function sampleGradient(stops: GradientStop[] | undefined, value: number, revers
 	const color = sorted[sorted.length - 1].color; return [color.r / 255, color.g / 255, color.b / 255];
 }
 
-function applyDirectAdjustment(adjustment: Extract<PreparedAdjustment, { kind: 'direct' }>['value'], red: number, green: number, blue: number): [number, number, number] {
+/** The luminosity of Photoshop and of the PDF blend modes, on encoded values. */
+function documentLuminosity([r, g, b]: [number, number, number]): number { return 0.3 * r + 0.59 * g + 0.11 * b; }
+
+/** A color moved to a luminosity, desaturated as far as it leaves the range. */
+function withLuminosity(color: [number, number, number], luminosity: number): [number, number, number] {
+	const shift = luminosity - documentLuminosity(color);
+	const [r, g, b] = color.map(value => value + shift), low = Math.min(r, g, b), high = Math.max(r, g, b);
+	const scale = Math.min(1, low < 0 ? luminosity / (luminosity - low) : 1, high > 1 ? (1 - luminosity) / (high - luminosity) : 1);
+	return [r, g, b].map(value => clampUnit(luminosity + (value - luminosity) * scale)) as [number, number, number];
+}
+
+function applyDirectAdjustment({ value: adjustment, steps }: Extract<PreparedAdjustment, { kind: 'direct' }>, red: number, green: number, blue: number): [number, number, number] {
 	let r = red, g = green, b = blue;
 	const luminance = () => 0.2126 * r + 0.7152 * g + 0.0722 * b;
-	if (adjustment.type === 'brightness/contrast') {
-		const brightness = (adjustment.brightness || 0) / 100, contrast = Math.max(-0.99, Math.min(0.99, (adjustment.contrast || 0) / 100));
-		const factor = (1 + contrast) / (1 - contrast);
-		r = (r - 0.5) * factor + 0.5 + brightness; g = (g - 0.5) * factor + 0.5 + brightness; b = (b - 0.5) * factor + 0.5 + brightness;
-	} else if (adjustment.type === 'exposure') {
-		const multiplier = Math.pow(2, adjustment.exposure || 0), offset = adjustment.offset || 0, gamma = Math.max(0.01, adjustment.gamma ?? 1);
-		r = Math.pow(Math.max(0, r * multiplier + offset), 1 / gamma); g = Math.pow(Math.max(0, g * multiplier + offset), 1 / gamma); b = Math.pow(Math.max(0, b * multiplier + offset), 1 / gamma);
-	} else if (adjustment.type === 'invert') { r = 1 - r; g = 1 - g; b = 1 - b; }
-	else if (adjustment.type === 'channel mixer') {
+	if (adjustment.type === 'channel mixer') {
 		const mix = (channel: MixerChannel | undefined, fallback: MixerChannel) => {
 			const value = channel || fallback;
 			return r * (value.red ?? 0) / 100 + g * (value.green ?? 0) / 100 + b * (value.blue ?? 0) / 100 + (value.constant ?? 0) / 100;
@@ -800,14 +715,26 @@ function applyDirectAdjustment(adjustment: Extract<PreparedAdjustment, { kind: '
 		}
 		if (adjustment.preserveLuminosity) { const [hue, saturation] = rgbToHsl(clampUnit(r), clampUnit(g), clampUnit(b)); [r, g, b] = hslToRgb(hue, saturation, originalLightness); }
 	} else if (adjustment.type === 'black & white') {
-		const [hue, saturation] = rgbToHsl(r, g, b), centers = [0, 60, 120, 180, 240, 300];
-		const values = [adjustment.reds ?? 40, adjustment.yellows ?? 60, adjustment.greens ?? 40, adjustment.cyans ?? 60, adjustment.blues ?? 20, adjustment.magentas ?? 80];
-		let weighted = 0, total = 0;
-		for (let index = 0; index < centers.length; index++) { const weight = hueRangeWeight(hue, centers[index]); weighted += values[index] * weight; total += weight; }
-		const gray = luminance() + (((total ? weighted / total : 50) - 50) / 100) * saturation * 0.5; r = g = b = gray;
-	} else if (adjustment.type === 'threshold') { const value = luminance() * 255 >= (adjustment.level ?? 128) ? 1 : 0; r = g = b = value; }
-	else if (adjustment.type === 'posterize') {
-		const levels = Math.max(2, Math.min(255, Math.round(adjustment.levels ?? 4))), quantize = (value: number) => Math.round(value * (levels - 1)) / (levels - 1);
+		// The gray is the darkest channel plus the saturated part, weighted by
+		// the two sliders between which the hue lies.
+		const max = Math.max(r, g, b), min = Math.min(r, g, b), delta = max - min;
+		const sliders = [adjustment.reds ?? 40, adjustment.yellows ?? 60, adjustment.greens ?? 40, adjustment.cyans ?? 60, adjustment.blues ?? 20, adjustment.magentas ?? 80];
+		const sextant = delta ? ((max === r ? (g - b) / delta : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4) + 6) % 6 : 0;
+		const low = Math.floor(sextant), weight = sliders[low] + (sliders[(low + 1) % 6] - sliders[low]) * (sextant - low);
+		const gray = clampUnit(min + delta * weight / 100);
+		if (adjustment.useTint && adjustment.tintColor) {
+			const { tintColor } = adjustment;
+			return withLuminosity([tintColor.r / 255, tintColor.g / 255, tintColor.b / 255], gray);
+		}
+		r = g = b = gray;
+	} else if (adjustment.type === 'threshold') {
+		const gray = Math.floor(documentLuminosity([r, g, b]) * steps + 0.5) / steps;
+		r = g = b = gray * 255 + 1e-3 >= (adjustment.level ?? 128) ? 1 : 0;
+	} else if (adjustment.type === 'posterize') {
+		const levels = Math.max(2, Math.min(255, Math.round(adjustment.levels ?? 4)));
+		const quantize = adjustment.formula === 'gimp'
+			? (value: number) => Math.floor(clampUnit(value) * (levels - 1) + 0.5) / (levels - 1)
+			: (value: number) => Math.floor(Math.floor(clampUnit(value) * steps + 0.5) / (steps + 1) * levels + 1e-3) / (levels - 1);
 		r = quantize(r); g = quantize(g); b = quantize(b);
 	} else if (adjustment.type === 'gradient map') { [r, g, b] = sampleGradient(adjustment.stops, clampUnit(luminance()), adjustment.reverse); }
 	return [clampUnit(r), clampUnit(g), clampUnit(b)];
@@ -817,7 +744,7 @@ function applyAdjustmentPixel(data: Float32Array, index: number, channels: numbe
 	const colorChannels = channels === 4 ? 3 : channels;
 	if (prepared.kind === 'lut') {
 		for (let channel = 0; channel < colorChannels; channel++) {
-			const original = data[index + channel], adjusted = sampleAdjustmentLut(prepared.tables[Math.min(channel, 2)], original, typeMax);
+			const original = data[index + channel], adjusted = sampleAdjustmentLut(prepared.tables, Math.min(channel, 2) * prepared.size, prepared.size, original, typeMax);
 			data[index + channel] = original + (adjusted - original) * amount;
 		}
 		return;
@@ -825,7 +752,7 @@ function applyAdjustmentPixel(data: Float32Array, index: number, channels: numbe
 	if (prepared.kind === 'direct') {
 		if (colorChannels >= 3) {
 			const originalRed = data[index], originalGreen = data[index + 1], originalBlue = data[index + 2];
-			const adjusted = applyDirectAdjustment(prepared.value, originalRed / typeMax, originalGreen / typeMax, originalBlue / typeMax);
+			const adjusted = applyDirectAdjustment(prepared, originalRed / typeMax, originalGreen / typeMax, originalBlue / typeMax);
 			data[index] = originalRed + (adjusted[0] * typeMax - originalRed) * amount;
 			data[index + 1] = originalGreen + (adjusted[1] * typeMax - originalGreen) * amount;
 			data[index + 2] = originalBlue + (adjusted[2] * typeMax - originalBlue) * amount;
@@ -834,37 +761,55 @@ function applyAdjustmentPixel(data: Float32Array, index: number, channels: numbe
 	}
 	if (colorChannels >= 3) {
 		// rgbToHsl, the band adjustments and hslToRgb, inlined over locals so a
-		// pixel allocates nothing; the arithmetic is unchanged, term for term.
+		// pixel allocates nothing. `Hue::apply` in exact.rs repeats this term for term.
 		const originalRed = data[index], originalGreen = data[index + 1], originalBlue = data[index + 2];
-		const r = originalRed / typeMax, g = originalGreen / typeMax, b = originalBlue / typeMax;
+		const { colorize, master, bands } = prepared;
+		let r = originalRed / typeMax, g = originalGreen / typeMax, b = originalBlue / typeMax;
+		const veil = colorize || !master ? 0 : master.lightnessStep;
+		if (veil > 0) { r = r * (1 - veil) + veil; g = g * (1 - veil) + veil; b = b * (1 - veil) + veil; }
+		else if (veil < 0) { r = r * (1 + veil); g = g * (1 + veil); b = b * (1 + veil); }
 		const max = Math.max(r, g, b), min = Math.min(r, g, b), delta = max - min;
 		let hue = 0;
 		let lightness = (max + min) / 2;
 		if (delta) { hue = 60 * (max === r ? ((g - b) / delta) % 6 : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4); }
 		let saturation = delta ? delta / (1 - Math.abs(2 * lightness - 1)) : 0;
 		hue = (hue + 360) % 360;
-		if (prepared.colorize) {
-			hue = prepared.colorize.hue;
-			saturation = prepared.colorize.saturation;
-			const shift = prepared.colorize.delta;
+		if (colorize) {
+			hue = colorize.hue;
+			saturation = colorize.saturation;
+			const shift = colorize.delta;
 			lightness = shift < 0 ? lightness * (1 + shift) : lightness + (1 - lightness) * shift;
 		} else {
-			const sourceHue = hue;
-			const master = prepared.master;
-			if (master) {
-				hue = (hue + master.hue * 1 + 360) % 360;
-				saturation = Math.max(0, Math.min(1, saturation + master.saturationStep * 1));
-				lightness = Math.max(0, Math.min(1, lightness + master.lightnessStep * 1));
-			}
-			const bands = prepared.bands;
+			let turn = 0, light = 0, vivid = 0;
 			for (let bandIndex = 0; bandIndex < bands.length; bandIndex++) {
 				const band = bands[bandIndex];
-				const weight = preparedBandWeight(sourceHue, band);
+				const weight = preparedBandWeight(hue, band);
 				if (weight <= 0) { continue; }
-				hue = (hue + band.hue * weight + 360) % 360;
-				saturation = Math.max(0, Math.min(1, saturation + band.saturationStep * weight));
-				lightness = Math.max(0, Math.min(1, lightness + band.lightnessStep * weight));
+				turn += band.hue * weight;
+				light = Math.max(-1, Math.min(1, light + band.lightnessStep * weight));
+				const step = band.saturationStep * weight;
+				vivid = vivid > 0 && step > 0 ? vivid + step - vivid * step : Math.max(-1, Math.min(1, vivid + step));
 			}
+			if (light !== 0) {
+				// The lightness of a color range works on HSV: up removes
+				// saturation, down darkens in proportion to it.
+				let value = lightness + saturation * Math.min(lightness, 1 - lightness);
+				let purity = value > 0 ? 2 * (1 - lightness / value) : 0;
+				if (light > 0) { purity = purity * (1 - light); }
+				else {
+					value = value * (1 + light * purity);
+					const inverse = 1 / (purity + 1e-3), divisor = -light - inverse + 1e-3;
+					purity = divisor === 0 ? 1 : clampUnit(1 + (inverse - 1) / divisor);
+				}
+				lightness = value * (1 - purity / 2);
+				const room = Math.min(lightness, 1 - lightness);
+				saturation = room > 0 ? (value - lightness) / room : 0;
+			}
+			const base = master ? master.saturationStep : 0;
+			saturation = clampUnit(base > 0 ? saturation / (1 - base + 0.01) : saturation * (1 + base));
+			saturation = clampUnit(vivid > 0 ? saturation / (1 - vivid + 0.01) : saturation * (1 + vivid));
+			lightness = clampUnit(lightness);
+			hue = (((hue + turn + (master ? master.hue : 0)) % 360) + 360) % 360;
 		}
 		const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation, x = chroma * (1 - Math.abs((hue / 60) % 2 - 1)), m = lightness - chroma / 2;
 		let red: number, green: number, blue: number;
@@ -1001,12 +946,6 @@ export function setExactRgbaCompositor(implementation: ExactRgbaCompositeClass |
 /** `blend.rs` mode numbers of the document modes. */
 const EXACT_DOCUMENT_MODES = ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion'];
 
-function packHueBand(band: PreparedHueBand | null): number[] {
-	return band
-		? [band.hue, band.saturationStep, band.lightnessStep, band.center, band.configured ? 1 : 0, band.a, band.b, band.c, band.d]
-		: [0, 0, 0, 0, 0, 0, 0, 0, 0];
-}
-
 /**
  * `compositePrepared`'s steps for `ExactRgbaComposite`, or null when a layer
  * needs a path it does not have: masks, clipped pixel layers, arithmetic and
@@ -1027,15 +966,10 @@ function planExactRgba(visibleLayers: Layer[], canvasWidth: number, canvasHeight
 			const prepared = prepareAdjustment(layer.adjustment, outputTypeMax);
 			let apply: (target: ExactRgbaComposite) => void;
 			if (prepared.kind === 'lut') {
-				const tables = new Float32Array(768);
-				prepared.tables.forEach((table, index) => tables.set(table, index * 256));
+				const { tables } = prepared;
 				apply = target => target.apply_lut(tables, opacity, clipped);
 			} else if (prepared.kind === 'hue') {
-				const colorize = prepared.colorize;
-				const parameters = Float64Array.from([
-					colorize ? 1 : 0, colorize?.hue ?? 0, colorize?.saturation ?? 0, colorize?.delta ?? 0,
-					prepared.master ? 1 : 0, ...packHueBand(prepared.master), ...prepared.bands.flatMap(packHueBand),
-				]);
+				const parameters = packHueAdjustment(prepared);
 				apply = target => target.apply_hue(parameters, opacity, clipped);
 			} else { return null; }
 			// A clipped layer without a clipping base is skipped; adjustments

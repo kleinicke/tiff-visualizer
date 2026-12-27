@@ -54,6 +54,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export const compute_stability_curve_fast: any;
     export const demosaic: any;
     export const extract_exif_tags: any;
+    export const jpeg_damage_note: any;
     export const decode_exr_fast: any;
     export const decode_exr_planar_fast: any;
     export const decode_exr_channels: any;

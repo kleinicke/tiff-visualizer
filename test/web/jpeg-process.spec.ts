@@ -150,3 +150,12 @@ test('lossless JPEG decodes in the worker', async ({ page }) => {
   await openWithMessages(page, 'test-samples/lossless-12bit.jpg');
   await expect.poll(() => timings.join('\n')).toContain('jpeg-lossless (worker)');
 });
+
+test('a photo cut short says how much of it is missing', async ({ page }) => {
+  const whole = fs.readFileSync('test-samples/jpegfamily/baseline-420.jpg');
+  await page.goto('/');
+  const open = (name: string, buffer: Buffer) => page.locator('#web-file-input').setInputFiles({ name, mimeType: 'image/jpeg', buffer });
+  await open('cut.jpg', whole.subarray(0, whole.length >> 1));
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  await expect(page.locator('#web-toast-region')).toContainText('of 200 rows are incomplete');
+});
