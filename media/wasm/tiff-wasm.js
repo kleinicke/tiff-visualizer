@@ -1717,51 +1717,6 @@ export class LowBitPngJs {
 if (Symbol.dispose) LowBitPngJs.prototype[Symbol.dispose] = LowBitPngJs.prototype.free;
 
 /**
- * Persistent NIfTI source. Take ownership of wasm-bindgen's input allocation
- * so a raw volume does not need a second full-size copy in linear memory.
- */
-export class NiftiDataset {
-    __destroy_into_raw() {
-        const ptr = this.__wbg_ptr;
-        this.__wbg_ptr = 0;
-        NiftiDatasetFinalization.unregister(this);
-        return ptr;
-    }
-    free() {
-        const ptr = this.__destroy_into_raw();
-        wasm.__wbg_niftidataset_free(ptr, 0);
-    }
-    /**
-     * @param {string} options_json
-     * @returns {DecodedArray}
-     */
-    decode(options_json) {
-        const ptr0 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.niftidataset_decode(this.__wbg_ptr, ptr0, len0);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return DecodedArray.__wrap(ret[0]);
-    }
-    /**
-     * @param {Uint8Array | number[]} data
-     */
-    constructor(data) {
-        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.niftidataset_new(ptr0, len0);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        this.__wbg_ptr = ret[0];
-        NiftiDatasetFinalization.register(this, this.__wbg_ptr, this);
-        return this;
-    }
-}
-if (Symbol.dispose) NiftiDataset.prototype[Symbol.dispose] = NiftiDataset.prototype.free;
-
-/**
  * Persistent NumPy source: index once, inflate the active member once.
  */
 export class NumpyDataset {
@@ -4009,6 +3964,51 @@ export class TiffStripMetadataJs {
 if (Symbol.dispose) TiffStripMetadataJs.prototype[Symbol.dispose] = TiffStripMetadataJs.prototype.free;
 
 /**
+ * Persistent NIfTI source. Take ownership of wasm-bindgen's input allocation
+ * so a raw volume does not need a second full-size copy in linear memory.
+ */
+export class VolumeDataset {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        VolumeDatasetFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_volumedataset_free(ptr, 0);
+    }
+    /**
+     * @param {string} options_json
+     * @returns {DecodedArray}
+     */
+    decode(options_json) {
+        const ptr0 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.volumedataset_decode(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return DecodedArray.__wrap(ret[0]);
+    }
+    /**
+     * @param {Uint8Array | number[]} data
+     */
+    constructor(data) {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.volumedataset_new(ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        VolumeDatasetFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+}
+if (Symbol.dispose) VolumeDataset.prototype[Symbol.dispose] = VolumeDataset.prototype.free;
+
+/**
  * Apply one auto-threshold method to a 256-bin histogram. Returns a bin
  * index, or -1 on failure. Unknown method names fall back to Otsu.
  * @param {Int32Array | number[]} counts
@@ -5013,40 +5013,6 @@ export function decode_netcdf_ranged(blob, offsets, lengths, file_size, options_
 }
 
 /**
- * @param {Uint8Array | number[]} blob
- * @param {Float64Array | number[]} offsets
- * @param {Uint32Array | number[]} lengths
- * @param {number} file_size
- * @param {string} options_json
- * @returns {DecodedArray}
- */
-export function decode_nifti_ranged(blob, offsets, lengths, file_size, options_json) {
-    const val5 = +file_size;
-    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
-    try {
-        ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
-        len1 = WASM_VECTOR_LEN;
-        ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
-        len2 = WASM_VECTOR_LEN;
-        ptr3 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len3 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
-        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.decode_nifti_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return DecodedArray.__wrap(ret[0]);
-}
-
-/**
  * @param {Uint8Array | number[]} data
  * @returns {DecodedArray}
  */
@@ -5842,6 +5808,40 @@ export function decode_tiff_strip_range_raw_stats(blob, counts, first_strip, wid
         throw takeFromExternrefTable0(ret[1]);
     }
     return RawRangeResult.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array | number[]} blob
+ * @param {Float64Array | number[]} offsets
+ * @param {Uint32Array | number[]} lengths
+ * @param {number} file_size
+ * @param {string} options_json
+ * @returns {DecodedArray}
+ */
+export function decode_volume_ranged(blob, offsets, lengths, file_size, options_json) {
+    const val5 = +file_size;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.decode_volume_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return DecodedArray.__wrap(ret[0]);
 }
 
 /**
@@ -6966,9 +6966,6 @@ const LabelResultFinalization = (typeof FinalizationRegistry === 'undefined')
 const LowBitPngJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_lowbitpngjs_free(ptr, 1));
-const NiftiDatasetFinalization = (typeof FinalizationRegistry === 'undefined')
-    ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_niftidataset_free(ptr, 1));
 const NumpyDatasetFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_numpydataset_free(ptr, 1));
@@ -7020,6 +7017,9 @@ const TiffResultFinalization = (typeof FinalizationRegistry === 'undefined')
 const TiffStripMetadataJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_tiffstripmetadatajs_free(ptr, 1));
+const VolumeDatasetFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_volumedataset_free(ptr, 1));
 
 function addToExternrefTable0(obj) {
     const idx = wasm.__externref_table_alloc();

@@ -75,6 +75,10 @@ async function main() {
 	assert.equal(hint(at(352, [0, [92, 1]], [344, 'n+1\0'])), 'nii');
 	assert.equal(hint(at(352, [0, [92, 1]], [344, 'ni1\0'])), undefined, 'the pixels of an .hdr/.img pair are in the other file');
 	assert.equal(hint(at(540, [0, [28, 2]], [4, 'n+2\0\r\n\x1a\n'])), 'nii');
+	assert.equal(hint(at(64, [0, 'NRRD0004\n'])), 'nrrd');
+	assert.equal(hint(at(64, [0, 'ObjectType = Image\n'])), 'mha');
+	assert.equal(hint(at(64, [0, 'ObjectType = Tube\n'])), undefined);
+	assert.equal(hint(at(1024, [208, 'MAP DA'])), 'mrc');
 	assert.equal(hint(at(64, [0, [8, 0, 5, 0]], [4, 'CS'])), 'dicom', 'DICOM without a preamble, explicit VR');
 	assert.equal(hint(at(64, [0, [8, 0, 0, 0, 4, 0, 0, 0, 80, 0, 0, 0, 8, 0, 8, 0]])), 'dicom', 'and implicit VR');
 	assert.equal(hint(at(64, [0, [8, 0, 5, 0, 7, 0, 9, 0]])), undefined, 'raw 16-bit samples 8, 5, 7, 9');

@@ -1,3 +1,4 @@
+import { isRawVolume, volumeFormatOf } from './format-registry.js';
 import type { ActiveImage } from './active-image.js';
 import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
 import { FastRawWorkerClient } from './fast-raw-worker-client.js';
@@ -44,16 +45,17 @@ export function sharedPlaneIndices(base: PlaneGuide, own: PlaneGuide): Record<st
 const sameIndices = (a: Record<string, number>, b: Record<string, number>): boolean =>
 	Object.keys({ ...a, ...b }).every(name => (a[name] ?? 0) === (b[name] ?? 0));
 
-/** How the viewer opens an array file, by its content where that was recognised, else its name: the NIfTI reader or the NumPy one. */
-export function arrayDecodeOptions(resourceUri: string, formatHint?: string): { niftiDataset: boolean, rawNifti: boolean } {
-	return {
-		niftiDataset: formatHint === 'nii' || /\.nii(?:\.gz)?(?:[?#]|$)/i.test(resourceUri),
-		rawNifti: formatHint === 'nii' || /\.nii(?:[?#]|$)/i.test(resourceUri),
-	};
+/**
+ * How the viewer opens an array file, by its content where that was recognised,
+ * else its name: as a volume of `volumeFormat`, or with the NumPy reader when
+ * that is empty. A `rawVolume` can be read slice by slice.
+ */
+export function arrayDecodeOptions(resourceUri: string, formatHint?: string): { volumeFormat: string, rawVolume: boolean } {
+	return { volumeFormat: volumeFormatOf(resourceUri, formatHint), rawVolume: isRawVolume(resourceUri, formatHint) };
 }
 
 /**
- * NIfTI volumes and NumPy stacks in the layer stack: a mask over its scan.
+ * Volumes and NumPy stacks in the layer stack: a mask over its scan.
  *
  * Every volume keeps a processor, so following the base image to another slice
  * reads and inflates nothing again. They share a decode worker of their own,
@@ -80,7 +82,7 @@ export class VolumeLayers {
 		const processor = this.createProcessor();
 		const options = arrayDecodeOptions(resourceUri);
 		this.workers ??= this.createWorkers();
-		processor.decodeWorker = options.niftiDataset ? this.workers.volume : this.workers.raw;
+		processor.decodeWorker = options.volumeFormat ? this.workers.volume : this.workers.raw;
 		// The base's indices are a guess until this file's axes are known; the
 		// decoder ignores axes it lacks and clamps the others.
 		const guess = Object.fromEntries([...planeAxes(guide)].map(([name, axis]) => [name, axis.value]));
