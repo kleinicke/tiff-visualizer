@@ -22,9 +22,9 @@ import { SettingsManager, webviewStateMatchesVersions, withWebviewStateVersions 
 import type { ImageSettings } from './modules/settings-manager.js';
 import type { DeferredRenderOptions } from './modules/types.js';
 import { tiffFormatTypeFor, tiffTypeMax, tiffNeedsFloatCarrier } from './modules/tiff-format-utils.js';
-import { scheduleDetailAfterGesture, groupStripColumns, scenePageDirectory, imagePages, isPyramidal, levelForDisplayWidth, levelForZoom, levelLabel, levelsForPage, pageOwningIfd } from './modules/tiff-pages.js';
+import { scheduleDetailAfterGesture, groupStripColumns, scenePageDirectory, imagePages, isPyramidal, levelForDisplayWidth, levelLabel, levelsForPage, pageOwningIfd } from './modules/tiff-pages.js';
 import { planRegionForView, snapToBlocks, visibleImageRect } from './modules/viewport-tiles.js';
-import { FULL_RESOLUTION_PIXEL_BUDGET, LARGE_PYRAMID_SCENE_THRESHOLD } from './modules/tiff-pages.js';
+import { FULL_RESOLUTION_PIXEL_BUDGET } from './modules/tiff-pages.js';
 import type { Rect } from './modules/viewport-tiles.js';
 import { bandDescription } from './modules/gdal-metadata.js';
 import { nanIsTransparent, nextNanColor as nextNanColor_, resolveNanColor } from './modules/nan-color.js';
@@ -934,7 +934,21 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * indexes by pixel.
 	 */
 	function buildMeasurementSource(): MeasurementSource | null {
-		return imageMeasurement(getActiveImage(), settingsManager.settings.resourceUri || settingsManager.settings.src || undefined);
+		const source = imageMeasurement(getActiveImage(), settingsManager.settings.resourceUri || settingsManager.settings.src || undefined);
+		const fullSize = getImageSize();
+		if (!source || !_pyramidScene || !fullSize || source.width === fullSize.width) { return source; }
+		const processor = sceneSource();
+		return { ...source, fullSize, readFull: rect => processor.readFullRegion(rect) };
+	}
+
+	/** Size of the whole image in pixels, also while a smaller level is shown. */
+	function getImageSize(): { width: number; height: number } | null {
+		if (_pyramidScene) { return { width: _pyramidScene.fullWidth, height: _pyramidScene.fullHeight }; }
+		if (imageElement instanceof HTMLImageElement && imageElement.naturalWidth) {
+			return { width: imageElement.naturalWidth, height: imageElement.naturalHeight };
+		}
+		const shown = imageElement instanceof HTMLCanvasElement ? imageElement : canvas;
+		return shown?.width && shown.height ? { width: shown.width, height: shown.height } : null;
 	}
 
 	function getMeasurementSource(): MeasurementSource | null {
@@ -954,13 +968,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	function getScalarPlane(): Float32Array | null {
 		if (scalarPlaneCache?.generation === navigation.generation) { return scalarPlaneCache.plane; }
 		const source = getMeasurementSource();
-		const plane = source ? toScalarPlane(source) : null;
+		const plane = source && !source.fullSize ? toScalarPlane(source) : null;
 		scalarPlaneCache = { generation: navigation.generation, plane };
 		return plane;
 	}
 
 	const roiOverlay = new RoiOverlay(roiManager, {
 		getImageElement: () => imageElement,
+		getImageSize,
 		getSource: () => getMeasurementSource(),
 		getScalarPlane: () => getScalarPlane(),
 		getCalibration: () => measureCalibration,
@@ -1175,7 +1190,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		imageCellsLoading ??= import('./modules/cells/image-cells.js').then(({ ImageCells: Cells }) => {
 			const cells = new Cells({
 				getImageElement: () => imageElement,
-				getImageSize: () => _pyramidScene ? { width: _pyramidScene.fullWidth, height: _pyramidScene.fullHeight } : canvas ? { width: canvas.width, height: canvas.height } : null,
+				getImageSize,
 				getMicronsPerPixel: () => micronsPerPixel(measureCalibration),
 				getIdColumns: () => settingsManager.settings.cellIdCols ?? [],
 				postMessage: message => vscode.postMessage(message),
@@ -1557,8 +1572,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let peerImageUris: string[] = []; // Track peer URIs for comparison state
 	let _pendingZoomState: { scale: number | string, [key: string]: any } | null = null; // Zoom state to restore after next image load
 	let _pendingZoomStateExplicit = false;
-	/** Pyramid level switches rescale the pending zoom; see navigateTiffToPage. */
-	let _pendingLevelScaleMultiplier: number | null = null;
 	let _tiffCanvasReadyPromise: Promise<void>;
 	let _tiffCanvasReadyResolve: (() => void) | null = null;
 	let isShowingPeer = false;
@@ -2176,7 +2189,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		mouseHandler.setPhysicalPixelSize(null);
 		mouseHandler.setGeoReference(null);
 
-		mouseHandler.setCoordinateScale(1);
 		mouseHandler.setStoredValueResolver(null);
 		disposeWebglRenderers();
 
@@ -2681,7 +2693,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				configureTiffMouseReadout();
 				finalizeImageSetup();
 				updateTiffPageOverlay();
-				void updateDetailPatch();
+				void updatePyramidSceneTiles();
 				const endTime = performance.now();
 				const webviewTime = (endTime - initialLoadStartTime).toFixed(2);
 				const totalTime = extensionLoadStartTime ? (Date.now() - extensionLoadStartTime) : webviewTime;
@@ -2797,7 +2809,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				configureTiffMouseReadout();
 			}
 			if (!processor._pendingRenderData) { finalizeImageSetup(); }
-			if (cziScene && !processor._pendingRenderData) { void updateDetailPatch(); }
+			if (cziScene && !processor._pendingRenderData) { void updatePyramidSceneTiles(); }
 			// Start the trailing decode only after this canvas has been installed.
 			// The next load yields to paint and keeps this frame visible while busy.
 			if (isPlaneNavProcessor(processor)) { onPlaneLoadSettled(); }
@@ -2919,13 +2931,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// state must go through restoreState(); applyInitialZoom() intentionally
 		// reapplies persisted state and could otherwise resurrect an old numeric
 		// zoom on a newly opened image.
-		if (_pendingLevelScaleMultiplier && _pendingZoomState && typeof _pendingZoomState.scale === 'number') {
-			_pendingZoomState = {
-				..._pendingZoomState,
-				scale: _pendingZoomState.scale * _pendingLevelScaleMultiplier,
-			};
-		}
-		_pendingLevelScaleMultiplier = null;
 		if (_pendingZoomState) {
 			zoomController.restoreState(_pendingZoomState);
 		} else {
@@ -4062,8 +4067,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						const source=getMeasurementSource();
 						if (!source || ![args.x,args.y,args.width,args.height].every(Number.isInteger) || args.x<0 || args.y<0 || args.width<1 || args.height<1 || args.x+args.width>source.width || args.y+args.height>source.height) throw new Error('Rectangle is outside the decoded image');
 						const id=crypto.randomUUID();
-						roiManager.add({kind:'rect',id,name:args.name||'API region',source:'manual',x:args.x,y:args.y,width:args.width,height:args.height});
+						// Regions are kept in pixels of the whole image.
+						const perX=source.fullSize?source.fullSize.width/source.width:1, perY=source.fullSize?source.fullSize.height/source.height:1;
+						roiManager.add({kind:'rect',id,name:args.name||'API region',source:'manual',x:args.x*perX,y:args.y*perY,width:args.width*perX,height:args.height*perY});
 						measurePanel.refresh();
+						await measurePanel.results.measureExactly();
 						result={roiId:id,rows:measurePanel.results.getRows().filter(row=>row.roiId===id),calibration:measureCalibration};
 					} else if (message.operation === 'measurements') {
 						measurePanel.refresh();
@@ -4078,7 +4086,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 							// Report the source's numeric domain, not the carrier array: an
 							// 8-bit JPEG 2000 or 16-bit DICOM can be decoded into a Float32Array.
 							const sourceNumericType=source.sourceNumericType;
-							result={width:source.width,height:source.height,channels:source.storedChannels??source.channels,isFloat:sourceNumericType?.startsWith('float')??source.isFloat,sourceNumericType,typeMax:source.typeMax,decodedWith:currentLoadDecodeInfo?.engine,settings:settingsManager.settings};
+							result={width:source.width,height:source.height,...(source.fullSize?{fullWidth:source.fullSize.width,fullHeight:source.fullSize.height}:{}),channels:source.storedChannels??source.channels,isFloat:sourceNumericType?.startsWith('float')??source.isFloat,sourceNumericType,typeMax:source.typeMax,decodedWith:currentLoadDecodeInfo?.engine,settings:settingsManager.settings};
 						}
 						else throw new Error('Unknown image operation');
 					}
@@ -4100,7 +4108,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				for (const processor of allProcessors) { processor.resetForNewFile(); }
 				_pyramidScene?.dispose();
 				_pyramidScene = null;
-				removeDetailPatch();
 				_pyramidPatchRegion = null;
 				hasLoadedImage = false;
 				colorBar.setModel(null);
@@ -4409,9 +4416,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						finalizeImageSetup();
 						if (currentLoadFormat === 'TIFF') {
 							updateTiffPageOverlay();
-							void updateDetailPatch();
+							void updatePyramidSceneTiles();
 						} else if (cziScene) {
-							void updateDetailPatch();
+							void updatePyramidSceneTiles();
 						}
 						// Deferred render is done — clear loading indicators now
 						clearCollectionLoadingState();
@@ -5436,7 +5443,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (processor === ppmProcessor || imageElement instanceof HTMLImageElement) swapImageElementToCanvas();
 			primaryImageData = newImageData;
 			updateHistogramData();
-			if (processor === tiffProcessor) void updateDetailPatch();
+			if (processor === tiffProcessor) void updatePyramidSceneTiles();
 		} catch (error) {
 			console.error('Error updating image with new settings:', error);
 		}
@@ -6550,8 +6557,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	async function refreshTiffBandView(): Promise<void> {
 		invalidatePyramidViewport();
-		_detailPatchGeneration++;
-		removeDetailPatch();
 		// An explicit band choice is a scalar view. If the optional channel
 		// compositor was active, leaving it in charge of the canvas would make the
 		// dropdown appear to do nothing.
@@ -6873,7 +6878,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			title: 'TIFF',
 			controls: tiffControls(),
 			note: omeMissingPlane,
-			loading: loading || _levelSwitchPending || _tiffViewportLoadCount > 0,
+			loading: loading || _tiffViewportLoadCount > 0,
 			resolution: tiffResolutionStatus(),
 		});
 		syncChannelPanel();
@@ -6896,10 +6901,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const directory: TiffPageEntry[] = scenePageDirectory(tiffProcessor.pageDirectory, tiffProcessor.hasLocalFilePreview);
 		const current = directory.find(entry => entry.index === tiffProcessor.pageIndex);
 		if (!current || current.reduction <= 1) { return undefined; }
-		const patch = _pyramidScene ? _pyramidPatchRegion : _detailPatchRegion;
+		const patch = _pyramidPatchRegion;
 		const level = patch && directory.find(entry => entry.index === patch.level);
 		const hasDetail = level && level.reduction < current.reduction
-			&& (!_pyramidScene || _pyramidScene.loadedSummary(level, patch!.rect).blocks > 0);
+			&& !!_pyramidScene?.loadedSummary(level, patch!.rect).blocks;
 		const scale = (reduction: number) => reduction <= 1 ? '1:1' : `1/${reduction}`;
 		const full = directory.find(entry => entry.index === pageOwningIfd(directory, current.index));
 		return {
@@ -6955,18 +6960,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			return parts[0];
 		}
 
-		// A patch is the finest thing on screen, and saying only what the BASE
-		// holds reads as "this is all you are seeing" — which is how a view
-		// showing full-resolution pixels over its middle gets reported as
-		// stuck at 1/8.
-		const patchLevel = _detailPatchRegion
-			? directory.find((entry: TiffPageEntry) => entry.index === _detailPatchRegion!.level)
-			: undefined;
-		if (patchLevel && patchLevel.width > current.width) {
-			const resolution = patchLevel.reduction <= 1 ? 'Full' : `1/${patchLevel.reduction}`;
-			const rect = _detailPatchRegion!.rect;
-			parts[0] += ` · Resolution: ${resolution}, 1 tile, each ${rect.width}x${rect.height}px`;
-		}
 		return parts[0];
 	}
 	async function navigateTiffPage(delta: number): Promise<void> {
@@ -7016,8 +7009,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	// then refines back towards full resolution,
 	// since that is the point at which the missing detail becomes visible.
 
-	/** Set while a level switch is in flight, so zoom events do not stack up. */
-	let _levelSwitchPending = false;
 	/** Pending settle timer; see scheduleLevelRefinement. */
 	let _cancelLevelRefinement: (() => void) | null = null;
 	let _levelRefineRequestedAt = 0;
@@ -7039,15 +7030,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return current?.isScene && (!processor || processor === current) ? current : null;
 	}
 
-	/** How many stored pixels each displayed pixel stands for. 1 at full size. */
-	function currentLevelReduction(): number {
-		const source = sceneSource();
-		const directory = source.pageDirectory;
-		if (!isPyramidal(directory)) { return 1; }
-		const current = directory.find((entry: TiffPageEntry) => entry.index === source.pageIndex);
-		return current ? Math.max(1, current.reduction) : 1;
-	}
-
 	function streamedSceneLevels(): TiffPageEntry[] {
 		const source = sceneSource();
 		const directory = source.pageDirectory;
@@ -7061,17 +7043,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// this path a large, single-level tiled TIFF remains a blank canvas.
 		if (tiffProcessor.isProgressiveRemoteBase) { return levels; }
 		if (tiffProcessor.hasGeneratedPreview) { return levels; }
-		return isPyramidal(directory) && full.width * full.height > LARGE_PYRAMID_SCENE_THRESHOLD
-			? levels
-			: [];
+		// At a reduced level the scene keeps positions and lengths in pixels of
+		// the whole image.
+		return source.pageIndex !== full.index ? levels : [];
 	}
 
-	/** Wrap oversized pyramids and metadata-only remote bases in a tiled scene. */
+	/** Wrap reduced levels and metadata-only remote bases in a tiled scene. */
 	function installPyramidSceneIfNeeded(): void {
 		if (!canvas || _pyramidScene) { return; }
 		const levels = streamedSceneLevels();
 		if (!levels.length) { return; }
-		removeDetailPatch();
 		const parent = canvas.parentNode;
 		const nextSibling = canvas.nextSibling;
 		_pyramidScene = new PyramidScene(canvas, levels[0].width, levels[0].height);
@@ -7082,8 +7063,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	function configureTiffMouseReadout(): void {
 		const source = sceneSource();
 		if (_pyramidScene) {
-
-			mouseHandler.setCoordinateScale(1);
 			mouseHandler.setStoredValueResolver(
 				(x: number, y: number) => source.readFullResolutionPixel(x, y),
 				{
@@ -7099,158 +7078,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			return;
 		}
 
-		mouseHandler.setCoordinateScale(currentLevelReduction());
-		mouseHandler.setStoredValueResolver((x: number, y: number) => source.readStoredPixel(x, y));
+		mouseHandler.setStoredValueResolver(null);
 	}
 
 	// --- Detail patch -----------------------------------------------------
 	//
-	// Small pyramids retain the legacy single-patch path below. Oversized
-	// pyramids use PyramidScene instead: the overview and retained block tiles
-	// share one full-resolution transform and stay visible throughout zoom/pan.
-	// Both paths decode only the finer rectangle that intersects the viewport.
+	// A reduced level is shown as a PyramidScene: the overview and retained block
+	// tiles share one full-resolution transform and stay visible throughout
+	// zoom and pan. Only the finer rectangle in the viewport is decoded.
 
-	let _detailPatch: HTMLCanvasElement | null = null;
-	/** The rectangle currently drawn, in the patch level's own pixels. */
-	let _detailPatchRegion: { level: number, rect: Rect } | null = null;
-	let _detailPatchGeneration = -1;
-	/** The load the patch belongs to; a new image invalidates it. */
-	let _detailPatchLoad = -1;
 	let _pyramidTileLoadPending = false;
 	let _pyramidTileLoadQueued = false;
-
-	function removeDetailPatch(): void {
-		const had = !!_detailPatchRegion;
-		_detailPatch?.remove();
-		_detailPatch = null;
-		_detailPatchRegion = null;
-		// The status line names the patch, so it has to be told when there is
-		// no longer one.
-		if (had) { updateTiffPageOverlay(); }
-	}
-
-	/**
-	 * Decode and place the sharp patch for the current view, or take it away
-	 * when the displayed level is already the best one available.
-	 */
-	async function updateDetailPatch(): Promise<void> {
-		if (_pyramidScene) {
-			await updatePyramidSceneTiles();
-			return;
-		}
-		const element = imageElement as HTMLElement | null;
-		const directory = tiffProcessor.pageDirectory;
-		// Mid-switch there is nothing to measure against — but the patch is
-		// still valid content for the same image, and taking it away here is
-		// what made zooming out lose the sharp centre a moment before the new
-		// base arrived. Leave it; the load that follows re-places it.
-		if (!element || !hasLoadedImage || _imageTransitionActive) { return; }
-		if (!isPyramidal(directory)) { removeDetailPatch(); return; }
-		const page = pageOwningIfd(directory, tiffProcessor.pageIndex);
-		const levels = levelsForPage(directory, page);
-		const base = directory.find((entry: TiffPageEntry) => entry.index === tiffProcessor.pageIndex);
-		if (!base || !levels.length) { removeDetailPatch(); return; }
-
-		// The level this zoom deserves. When it is the one already displayed,
-		// the coarse image IS the detail and a patch would only be a second
-		// copy of it.
-		const wanted = levelForDisplayWidth(directory, page, displayedImageWidthPx());
-		const held = _detailPatchRegion
-			? directory.find((entry: TiffPageEntry) => entry.index === _detailPatchRegion!.level)
-			: undefined;
-
-		if (!wanted || wanted.width <= base.width) {
-			// Zoomed back out. A patch already decoded is finer than the base
-			// still under it, and throwing it away means the middle of the view
-			// visibly LOSES detail it had a moment ago — the opposite of what
-			// zooming out should do. Keep it: a sharp centre with a coarser
-			// surround is what every map viewer shows, and it costs nothing
-			// beyond the memory already spent. It goes when the base catches up
-			// with it, or when the image does.
-			if (held && held.width > base.width) {
-				positionDetailPatch(element, base, held, element.clientWidth / base.width);
-			} else {
-				removeDetailPatch();
-			}
-			return;
-		}
-
-		// CSS pixels per pixel of the displayed level, and of the patch level.
-		const baseScale = element.clientWidth / base.width;
-		const ratio = wanted.width / base.width;
-		const rect = element.getBoundingClientRect();
-		const visibleInBase = visibleImageRect(
-			{ imageWidth: base.width, imageHeight: base.height },
-			Math.min(window.innerWidth, rect.width),
-			Math.min(window.innerHeight, rect.height),
-			baseScale,
-			Math.max(0, -rect.left),
-			Math.max(0, -rect.top),
-		);
-		// The level's OWN block size — a tile, or a band of strip rows. Snapping
-		// to it makes two nearby views ask for the same rectangle, which is what
-		// lets a small pan reuse the patch already drawn.
-		const geometry = {
-			imageWidth: wanted.width,
-			imageHeight: wanted.height,
-			blockWidth: wanted.blockWidth,
-			blockHeight: wanted.blockHeight,
-		};
-		const visibleInWanted = {
-			x: visibleInBase.x * ratio,
-			y: visibleInBase.y * ratio,
-			width: visibleInBase.width * ratio,
-			height: visibleInBase.height * ratio,
-		};
-		const plan = planRegionForView(geometry, visibleInWanted,
-			_detailPatchRegion?.level === wanted.index ? _detailPatchRegion.rect : null);
-		if (plan.kind === 'keep') { positionDetailPatch(element, base, wanted, baseScale); return; }
-		if (plan.kind === 'whole-page') {
-			// The view covers most of the level, so a region read would decode
-			// nearly all of it — the base is the better answer. An existing
-			// patch is still valid data over part of the view, so it stays put
-			// rather than being thrown away for a rule about what to fetch next.
-			if (held && held.width > base.width) {
-				positionDetailPatch(element, base, held, baseScale);
-			} else {
-				removeDetailPatch();
-			}
-			return;
-		}
-
-		const generation = ++_detailPatchGeneration;
-		_detailPatchLoad = navigation.generation;
-		beginTiffViewportLoad();
-		try {
-			const rendered = await tiffProcessor.renderRegion(wanted.index, plan.rect);
-			// A zoom or a page change while the blocks were decoding makes this
-			// answer describe a view that no longer exists.
-			if (!rendered || generation !== _detailPatchGeneration || navigation.generation !== _detailPatchLoad) { return; }
-
-			if (!_detailPatch) {
-				_detailPatch = document.createElement('canvas');
-				_detailPatch.className = 'detail-patch';
-				container.appendChild(_detailPatch);
-			}
-			_detailPatch.width = rendered.width;
-			_detailPatch.height = rendered.height;
-			const context = _detailPatch.getContext('2d');
-			if (!context) { removeDetailPatch(); return; }
-			context.putImageData(rendered, 0, 0);
-			const levelChanged = _detailPatchRegion?.level !== wanted.index;
-			_detailPatchRegion = { level: wanted.index, rect: plan.rect };
-			positionDetailPatch(element, base, wanted, baseScale);
-			updateTiffPageOverlay();
-			const line = `[Detail] ${levelLabel(wanted)} over ${plan.rect.width}x${plan.rect.height} `
-				+ `at ${plan.rect.x},${plan.rect.y}`;
-			// Panning redraws the patch constantly; only a change of LEVEL is news.
-			// The rest goes to the console, where it is available when wanted and
-			// not filling the log someone is reading.
-			if (levelChanged) { logToOutput(line); } else { console.log(line); }
-		} finally {
-			endTiffViewportLoad();
-		}
-	}
 
 	/** Fill an oversized pyramid scene with retained, block-aligned detail. */
 	async function updatePyramidSceneTiles(): Promise<void> {
@@ -7492,85 +7330,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return target;
 	}
 
-	/** Lay the patch exactly over the image pixels it stands for. */
-	function positionDetailPatch(
-		element: HTMLElement,
-		base: TiffPageEntry,
-		wanted: TiffPageEntry,
-		baseScale: number,
-	): void {
-		if (!_detailPatch || !_detailPatchRegion) { return; }
-		const rect = _detailPatchRegion.rect;
-		const ratio = wanted.width / base.width;
-		const elementRect = element.getBoundingClientRect();
-		// Document coordinates, so the patch scrolls with the image instead of
-		// being re-placed on every scroll event.
-		const left = elementRect.left + window.scrollX + (rect.x / ratio) * baseScale;
-		const top = elementRect.top + window.scrollY + (rect.y / ratio) * baseScale;
-		_detailPatch.style.left = `${left}px`;
-		_detailPatch.style.top = `${top}px`;
-		_detailPatch.style.width = `${(rect.width / ratio) * baseScale}px`;
-		_detailPatch.style.height = `${(rect.height / ratio) * baseScale}px`;
-	}
-
 	/** How many screen pixels the image currently spans, in device pixels. */
 	function displayedImageWidthPx(): number {
 		const element = imageElement as HTMLElement | null;
 		const cssWidth = element?.clientWidth || canvas?.width || 0;
 		return cssWidth * (window.devicePixelRatio || 1);
-	}
-
-	/**
-	 * Switch to another level of the page being viewed, keeping the image the
-	 * same size on screen: the levels differ in pixel count, so the zoom scale
-	 * has to move the other way by the same factor.
-	 */
-	async function switchToPyramidLevel(target: TiffPageEntry, reason: string): Promise<void> {
-		if (_levelSwitchPending || target.index === tiffProcessor.pageIndex) { return; }
-		const current = tiffProcessor.pageDirectory.find((entry: TiffPageEntry) => entry.index === tiffProcessor.pageIndex);
-		const multiplier = current && target.width > 0 ? current.width / target.width : 1;
-		_levelSwitchPending = true;
-		logToOutput(`[Level] ${reason}: ${levelLabel(target)}`);
-		try {
-			await navigateTiffToPage(target.index, { scaleMultiplier: multiplier });
-		} finally {
-			_levelSwitchPending = false;
-		}
-	}
-
-	/**
-	 * Move to a finer level when the reader has zoomed past what the current
-	 * one holds. Only ever refines: zooming back out keeps the sharper data
-	 * already decoded, since dropping to a coarser level would cost a decode
-	 * to show less.
-	 */
-	function maybeRefineTiffLevel(): void {
-		// Mid-switch the visible element is still the OUTGOING frame at the
-		// outgoing scale, so measuring it picks a level for a view that is
-		// already gone — which, evaluated on every scale event, walks the
-		// pyramid in a loop instead of settling.
-		if (_pyramidScene || _levelSwitchPending || !hasLoadedImage) { return; }
-		if (_imageTransitionActive || _collectionSwitchLoading) { return; }
-		const directory = tiffProcessor.pageDirectory;
-		if (!isPyramidal(directory)) { return; }
-		const page = pageOwningIfd(directory, tiffProcessor.pageIndex);
-		const levels = levelsForPage(directory, page);
-		const current = directory.find((entry: TiffPageEntry) => entry.index === tiffProcessor.pageIndex);
-		if (!current) { return; }
-		// Reaching here means the level is being chosen automatically, so a
-		// patch of the true resolution will cover what is on screen. The base
-		// therefore only has to be good enough for the moment before the next
-		// patch lands — and for the histogram, measurement and export, which
-		// keep reading it — so it stops at the same budget that governs
-		// opening rather than at whatever a canvas could hold. See
-		// levelForZoom.
-		const target = levelForZoom(
-			directory, page, tiffProcessor.pageIndex, displayedImageWidthPx(), canvasCanHold,
-			FULL_RESOLUTION_PIXEL_BUDGET);
-		if (!target) { return; }
-		void switchToPyramidLevel(target, target.width > current.width
-			? 'zoomed in, refining to'
-			: 'zoomed out, dropping to');
 	}
 
 	/**
@@ -7593,8 +7357,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Patch size and display scale follow the settled zoom/pan even when no
 			// new block is needed.
 			if (isPyramidal(tiffProcessor.pageDirectory)) { updateTiffPageOverlay(); }
-			maybeRefineTiffLevel();
-			void updateDetailPatch();
+			void updatePyramidSceneTiles();
 		});
 	}
 
@@ -7612,7 +7375,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return null;
 	}
 
-	async function navigateTiffToPage(target: number, options: { scaleMultiplier?: number } = {}): Promise<void> {
+	async function navigateTiffToPage(target: number): Promise<void> {
 		if (tiffProcessor.hasGeneratedPreview) { return; }
 		// Levels of a page can stand behind the last page.
 		const total = Math.max(tiffProcessor.pageCount, tiffProcessor.pageDirectory.length);
@@ -7629,25 +7392,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// reported two minutes.
 		extensionLoadStartTime = Date.now();
 		_pendingZoomState = zoomController.getCurrentState();
-		// Zoom is expressed against the decoded image's own width, and two levels
-		// of one pyramid have different widths — so carrying the scale across a
-		// level switch unchanged would resize the image on screen. This is
-		// applied at restore time rather than here because the pending state is
-		// re-captured from the live view just before it is restored.
-		_pendingLevelScaleMultiplier = options.scaleMultiplier ?? null;
 
 		// Page and level switches are loads too: without a trace of their own the
 		// [Perf] line below reports the PREVIOUS load's read/decode totals.
 		PerfTrace.begin(`page ${target} ${(settingsManager.settings.resourceUri || 'image').split('/').pop() || 'image'}`);
 		beginSeamlessImageTransition(false);
 
-		// A patch belongs to the IMAGE, not to the level currently under it, so a
-		// level switch keeps it: coarsening the base while zooming out would
-		// otherwise take the detail out of the middle of the view. Moving to a
-		// different page is a different image, and takes the patch with it.
 		const otherPage = pageOwningIfd(tiffProcessor.pageDirectory, target)
 			!== currentTiffPage();
-		if (otherPage) { removeDetailPatch(); }
 		tiffProcessor.pageIndex = target;
 		tiffProcessor._isInitialLoad = true;
 		tiffProcessor._pendingRenderData = null;
@@ -7928,7 +7680,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		mouseHandler.setPhysicalPixelSize(null);
 		mouseHandler.setGeoReference(null);
 
-		mouseHandler.setCoordinateScale(1);
 		mouseHandler.setStoredValueResolver(null);
 		// Same format and (almost always) same dimensions across a plane step, so
 		// the renderers stay valid. Tearing them down here cost a full GPU

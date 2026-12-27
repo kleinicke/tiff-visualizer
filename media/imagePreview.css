@@ -35,17 +35,6 @@ body img {
 	border: 1px solid var(--vscode-imagePreview-border);
 }
 
-/* The sharp patch over the visible part of a large pyramidal image. Absolutely
-   positioned in document coordinates so it scrolls with the image beneath it,
-   and inert: every interaction belongs to the image, which is still the whole
-   picture as far as the rest of the viewer is concerned. */
-.detail-patch {
-	position: absolute;
-	pointer-events: none;
-	z-index: 1;
-	image-rendering: auto;
-}
-
 /* Large pyramids use one stable full-resolution scene element. The overview
    and every retained tile are children, so zooming can never transform them at
    different times. */

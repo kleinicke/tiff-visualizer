@@ -27,7 +27,7 @@
 </Section>
 <Section title={`Measurements (${viewData.rows.length} rows)`}>
   {#if !viewData.rows.length}<div class="measure-note">Draw or import an ROI to populate the table.</div>
-  {:else}<div class="measure-table-wrapper measure-results-wrapper"><table class="measure-table"><thead><tr>{#each columns as column}<th>{column.label}</th>{/each}{#each viewData.derivedColumns as column}<th>{column.name}</th>{/each}</tr></thead><tbody>
+  {:else}{#if viewData.rows.some(row=>row.intensityReduction)}<div class="measure-note">Shapes and positions are exact. Intensities of regions above 16 megapixels come from the smaller version of the image on screen (column intensityReduction in exports).</div>{/if}<div class="measure-table-wrapper measure-results-wrapper"><table class="measure-table"><thead><tr>{#each columns as column}<th>{column.label}</th>{/each}{#each viewData.derivedColumns as column}<th>{column.name}</th>{/each}</tr></thead><tbody>
     {#each viewData.rows as row}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_click_events_have_key_events (Rows link measurements to image selection; ROI list provides keyboard editing.) -->
       <tr data-roi-id={row.roiId} class:selected={viewData.selectedIds.has(row.roiId)} onmouseenter={()=>panel.host.overlay.setHoveredRoi(row.roiId)} onmouseleave={()=>panel.host.overlay.setHoveredRoi(null)} onclick={e=>panel.selectRoi(row.roiId,e)}>

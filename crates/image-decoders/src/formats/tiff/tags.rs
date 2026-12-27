@@ -145,8 +145,12 @@ pub(crate) fn extract_ome_xml(data: &[u8]) -> String {
 
 /// Tags that describe the image rather than the layout of one level, which
 /// writers such as GDAL store only on the full-resolution page: GeoTIFF's
-/// placement and keys, and GDAL's band scales, units and names.
-const FULL_RESOLUTION_TAGS: [u16; 7] = [33550, 33922, 34264, 34735, 34736, 34737, 42112];
+/// placement and keys, and GDAL's band scales, units and names. The resolution
+/// is the page's too: positions and lengths are in its pixels, and writers
+/// disagree on whether a level repeats, scales or leaves out those tags.
+const FULL_RESOLUTION_TAGS: [u16; 10] = [
+    282, 283, 296, 33550, 33922, 34264, 34735, 34736, 34737, 42112,
+];
 /// The same for ImageDescription and GDAL_NODATA, but a level may carry its own.
 const INHERITED_TAGS: [u16; 2] = [270, 42113];
 
