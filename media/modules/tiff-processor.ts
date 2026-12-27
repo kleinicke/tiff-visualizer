@@ -19,7 +19,7 @@ import { readFileRange } from './ranged-source.js';
 import { PerfTrace } from './perf-trace.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
 import { parseAllTagsJson, buildTagsFromGeotiffImage, parseGdalNodata, nodataForSamples, parseBitsPerSample, parseExtraSamplesAreAlpha, TagEntry } from './tiff-tag-utils.js';
-import { chooseOpenLevel, chooseRemoteOpenLevel, levelsForPage, overviewParent, pageOwningIfd, parsePageDirectory, TiffPageEntry } from './tiff-pages.js';
+import { chooseOpenLevel, chooseRemoteOpenLevel, levelsForPage, overviewParent, pageOwningIfd, parsePageDirectory, tiffPlaneAxes, TiffPageEntry } from './tiff-pages.js';
 import type { TiffLevelHint } from './tiff-pages.js';
 import { applyBandScaling, bandDescription, hasBandScaling, parseGdalMetadata, GdalMetadata } from './gdal-metadata.js';
 import { parseGeoReference, type GeoReference } from './geo-reference.js';
@@ -32,6 +32,7 @@ import { findOmeXmlInTags, OmeBinaryOnly, OmeMetadata, parseOmeBinaryOnly, parse
 import { loadGeoTiff } from './lazy-vendor-loader.js';
 import { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin, type TiffExactSamples } from './tiff-format-utils.js';
 import { isPackedTiffRgb } from './native-tiff.js';
+import { projectPlanes, type PlaneProjection } from './plane-projection.js';
 import { finiteRange, mergeRanges } from './finite-range.js';
 export { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin } from './tiff-format-utils.js';
 
@@ -164,6 +165,7 @@ export class TiffProcessor {
       _lastAllTags: this._lastAllTags, _gdalNodata: this._gdalNodata, _extraSamplesAreAlpha: this._extraSamplesAreAlpha,
       omeMetadata: this.omeMetadata, omeBinaryOnly: this.omeBinaryOnly, omeXml: this.omeXml,
       _scalarLayout: this._scalarLayout, _rawFileToken: this._rawFileToken, _fileStrips: this._fileStrips, _sourceBuffer: this._sourceBuffer, _sourceBufferSrc: this._sourceBufferSrc,
+      projection: this.projection, projectionNotice: this.projectionNotice,
       _rangedTiff: this._rangedTiff, _rangedSrc: this._rangedSrc, _rangedRemotely: this._rangedRemotely,
     };
     return { width: raw.image.getWidth(), height: raw.image.getHeight(), bytes: retainedBytes(retained), restore: () => {
@@ -183,6 +185,7 @@ export class TiffProcessor {
   resetForNewFile(): void {
     this._isInitialLoad = true;
     this._pendingRenderData = null;
+    this.projection = undefined; this.projectionNotice = '';
     this.rawTiffData = null; this._lastStatistics = null; this._convertedFloatData = null;
   }
 
@@ -346,6 +349,55 @@ export class TiffProcessor {
 		this.geoReference = null;
 	}
 
+	/** Show all planes along an axis of the page's stack as one picture, from the next load on. */
+	projection: PlaneProjection | undefined;
+	/** What the projection on screen holds, or how far its reading is. */
+	projectionNotice = '';
+	/** Told which plane a projection is reading. */
+	onProjectionProgress: ((done: number, total: number) => void) | null = null;
+
+	/**
+	 * The axes whose planes can be shown as one picture. Pages with levels or
+	 * parts of their own are drawn from those, so they stay single planes, and
+	 * a nodata value would win a maximum.
+	 */
+	projectionAxes(): string[] {
+		const raw = this.rawTiffData;
+		if (!this._rangedTiff || this._rangedRemotely || !raw?.data?.length || this.hasGeneratedPreview || this.hasLocalFilePreview
+			|| this._gdalNodata !== undefined || Number(raw.ifd?.t262) === 0) { return []; }
+		return tiffPlaneAxes(this.pageDirectory, this.omeMetadata, this.pageIndex, this.pageCount).map(axis => axis.name);
+	}
+
+	/** `decoded`, the samples of page `pageIndex`, projected as `projection` says. */
+	private async _projectPage(decoded: any, pageIndex: number, onProgress?: (done: number, total: number) => void, signal?: AbortSignal): Promise<any> {
+		const projection = this.projection;
+		const axis = projection && tiffPlaneAxes(this.pageDirectory, this.omeMetadata, pageIndex, this.pageCount).find(entry => entry.name === projection.axis);
+		if (!axis || !projection || !decoded?.data?.length) { return decoded; }
+		const asPlane = (page: any) => ({
+			data: page.data, exactData: page.exactData, width: page.width, height: page.height, channels: page.channels,
+			numericDomain: { bitsPerSample: page.bitsPerSample, sampleFormat: page.sampleFormat,
+				typeMin: tiffTypeMin(page.sampleFormat, page.bitsPerSample), typeMax: tiffTypeMax(page.sampleFormat, page.bitsPerSample) },
+			metadata: { selectors: [{ name: axis.name, size: axis.pages.length }], selectedIndices: { [axis.name]: axis.current } },
+		}) as any;
+		const shown = asPlane(decoded);
+		const projected = await projectPlanes(shown, projection, async index => {
+			const page = axis.pages[index];
+			if (page === null) { return { ...shown, metadata: { frameMissing: true } }; }
+			return asPlane(await this._decodeTiffPart(await this._rangedTiff!.read(page, null, signal), signal));
+		}, { signal, onProgress });
+		const { rasters: _rasters, exactData: _exactData, ...rest } = decoded;
+		const { bitsPerSample, sampleFormat } = projected.numericDomain;
+		// A maximum or minimum is one of the stored samples, so it keeps their type.
+		const keepsType = projection.method === 'max' || projection.method === 'min';
+		return {
+			...rest, bitsPerSample, sampleFormat,
+			data: keepsType && !(decoded.data instanceof Float32Array) ? new decoded.data.constructor(projected.data) : projected.data,
+			...(projected.exactData ? { exactData: projected.exactData } : {}),
+			min: projected.stats?.min, max: projected.stats?.max,
+			projection, projectionNotice: projected.metadata.notice,
+		};
+	}
+
 	/** Whether the blocks of a page can be read one by one. */
 	get isRangedSource(): boolean {
 		return !!this._rangedTiff && !!this._rangedSrc;
@@ -441,7 +493,7 @@ export class TiffProcessor {
 		const tiff = this._rangedTiff;
 		if (!tiff || this._rangedRemotely) { return null; }
 		try {
-			return await this._decodeTiffPart(await tiff.read(pageIndex, null));
+			return await this._projectPage(await this._decodeTiffPart(await tiff.read(pageIndex, null)), pageIndex);
 		} catch (error) {
 			console.warn('[TiffProcessor] Page could not be read:', error);
 			return null;
@@ -1035,7 +1087,7 @@ export class TiffProcessor {
 			if (buffer.byteLength && !streamedPreview) {
 				await this._openBufferRanges(src, buffer);
 				if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
-				const shown = streamed || (bootstrapWasmResult && withinDisplayLimits(Number(bootstrapWasmResult.width), Number(bootstrapWasmResult.height)));
+				const shown = !this.projection && (streamed || (bootstrapWasmResult && withinDisplayLimits(Number(bootstrapWasmResult.width), Number(bootstrapWasmResult.height))));
 				if (this._rangedTiff && !shown) {
 					const result = await this._tryRanged(pageIndex, levelHint, startTime);
 					if (result) {
@@ -1386,6 +1438,8 @@ export class TiffProcessor {
 			const data = displayRaster(ArrayCtor, rasters, width * height, samplesPerPixel);
 			PerfTrace.mark('interleave-raw');
 
+			this.projection = undefined;
+			this.projectionNotice = '';
 			// Store TIFF data for pixel inspection and re-rendering
 			this.rawTiffData = {
 				image: image,
@@ -1482,6 +1536,8 @@ export class TiffProcessor {
 		adopt: () => void,
 	): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData, tiffData: any, decodeInfo: { engine: string, durationMs: number } }> {
 		adopt();
+		this.projection = wasmResult.projection;
+		this.projectionNotice = wasmResult.projectionNotice ?? '';
 		// Convert WASM result to format compatible with existing code
 		const width = wasmResult.width;
 		const height = wasmResult.height;
@@ -1714,13 +1770,22 @@ export class TiffProcessor {
 			progressiveRemote ? null : this._decodeRangedPage(tiff, pageIndex, signal),
 		]);
 		signal?.throwIfAborted();
-		const result = {
+		let result = {
 			...(decoded ?? await this._describeProgressivePage(tiff, page, metadata.allTagsJson, signal)),
 			allTagsJson: metadata.allTagsJson,
 			omeXml: (first ?? metadata).omeXml,
 			geoJson: metadata.geoJson,
 			progressiveRemote,
 		};
+		if (this.projection && !remote && !progressiveRemote) {
+			// The stack's axes stand in the description, which a restored tab has not read yet.
+			this.pageCount = tiff.chainLength;
+			if (!this.omeMetadata) {
+				this._lastAllTags = parseAllTagsJson(result.allTagsJson);
+				this._setOmeXml(result.omeXml || findOmeXmlInTags(this._lastAllTags));
+			}
+			result = await this._projectPage(result, pageIndex, (done, total) => this.onProjectionProgress?.(done, total), signal);
+		}
 		signal?.throwIfAborted();
 		result.decodedWith = `${result.decodedWith || 'wasm'}${remote ? ' (HTTP ranges)' : ''}`;
 		PerfTrace.mark('decode-tiff-ranges');
