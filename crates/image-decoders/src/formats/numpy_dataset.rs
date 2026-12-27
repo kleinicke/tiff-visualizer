@@ -1,11 +1,13 @@
 //! Indexed NPY/NPZ datasets. Headers are inspected without decoding samples;
 //! only the selected member is inflated, and only the selected plane converted.
+use super::compression::inflate_checked;
 use super::json_value::{self, to_json_string, JsonValue as J};
-use super::npy::{
-    extract_group, numeric_info_from_dtype, read_header, read_npy_exact, read_npy_samples,
-};
+use super::npy::{numeric_info_from_dtype, read_npy_exact, read_npy_samples};
+use super::npy_header::{date_unit, Field, Header};
+use super::npy_sparse::{Layout as SparseLayout, Sparse};
 use super::scientific_common::SparseFile;
 use crate::{DecodeError, DecodedArray};
+use std::borrow::Cow;
 use std::io::Read;
 
 fn error(message: &str) -> DecodeError {
@@ -63,96 +65,98 @@ fn selector(name: &str, size: usize, value: usize, labels: Option<Vec<J>>) -> J 
     J::Obj(fields)
 }
 
-#[derive(Clone)]
-struct Header {
-    shape: Vec<usize>,
-    dtype: String,
-    offset: usize,
-    item_size: usize,
-    fortran: bool,
-}
-impl Header {
-    fn parse(data: &[u8]) -> Result<Self, DecodeError> {
-        let (text, offset) = read_header(data, true)?;
-        // NPY's dictionary is Python literal syntax, not JSON. NumPy emits
-        // single quotes; accept double-quoted keys and string values as well.
-        let text = text.replace('"', "'");
-        super::npy::reject_structured_descr(&text)?;
-        let dtype = extract_group(&text, "'descr':", '\'', '\'')
-            .ok_or_else(|| error("NPY missing dtype"))?;
-        let shape = extract_group(&text, "'shape':", '(', ')')
-            .ok_or_else(|| error("NPY missing shape"))?
-            .split(',')
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(|v| v.parse::<usize>().map_err(|_| error("Invalid NPY shape")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let descriptor = dtype.trim_start_matches(['<', '>', '=', '|']);
-        let supported = matches!(
-            descriptor,
-            "f2" | "f4"
-                | "f8"
-                | "u1"
-                | "u2"
-                | "u4"
-                | "u8"
-                | "i1"
-                | "i2"
-                | "i4"
-                | "i8"
-                | "b1"
-                | "c8"
-                | "c16"
-        );
-        if !supported {
-            return Err(error(&format!(
-                "Unsupported NPY dtype {dtype} (numeric arrays only; pickle is never executed)"
-            )));
-        }
-        let item_size = descriptor[1..].parse::<usize>().unwrap();
-        if dtype.starts_with('|') && item_size != 1 {
-            return Err(error("NPY multi-byte dtype requires an endian marker"));
-        }
-        let fortran_text = text
-            .split("'fortran_order':")
-            .nth(1)
-            .ok_or_else(|| error("NPY missing fortran_order"))?
-            .trim_start();
-        let fortran = if fortran_text.starts_with("True") {
-            true
-        } else if fortran_text.starts_with("False") {
-            false
-        } else {
-            return Err(error("Invalid NPY fortran_order"));
-        };
-        let dtype = if !dtype.starts_with(['<', '>', '=', '|']) {
-            format!("={dtype}")
-        } else {
-            dtype
-        };
-        Ok(Self {
-            shape,
-            dtype,
-            offset,
-            item_size,
-            fortran,
-        })
-    }
-    fn length(&self) -> Result<usize, DecodeError> {
-        self.shape.iter().try_fold(self.item_size, |n, d| {
-            n.checked_mul(*d)
-                .ok_or_else(|| error("NPY shape overflows addressable memory"))
-        })
-    }
-}
-
 struct Entry {
     name: String,
     offset: usize,
     compressed: usize,
     size: usize,
     method: usize,
+    crc: u32,
     header: Result<Header, String>,
+    /// Set for the one member that is computed from others, not stored.
+    sparse: Option<Sparse>,
+}
+
+/// The samples of the member shown last.
+struct Loaded {
+    entry: usize,
+    data: Vec<u8>,
+    /// The archive's checksum contradicts the samples.
+    damaged: bool,
+}
+
+/// Which axes become x, y and colour; every other one gets a slider.
+#[derive(Clone, Copy)]
+struct Layout {
+    label: &'static str,
+    x: Option<usize>,
+    y: Option<usize>,
+    channel: Option<usize>,
+}
+
+/// The ways to look at an array of `shape`, the plain stack first, and the
+/// one to open with.
+fn layouts(shape: &[usize]) -> (Vec<Layout>, usize) {
+    let n = shape.len();
+    let mut layouts = vec![Layout {
+        label: "Grayscale / stack",
+        x: n.checked_sub(1),
+        y: n.checked_sub(2),
+        channel: None,
+    }];
+    let mut default = 0;
+    if n >= 3 {
+        let mut add = |label, x, y, channel| {
+            layouts.push(Layout {
+                label,
+                x: Some(x),
+                y: Some(y),
+                channel,
+            });
+        };
+        if matches!(shape[n - 1], 1 | 3 | 4) {
+            // A leading 3 is commonly a view count, so only a trailing one
+            // opens as colour.
+            default = 1;
+            add("Channels last", n - 2, n - 3, Some(n - 1));
+        }
+        if matches!(shape[n - 3], 1 | 3 | 4) {
+            add("Channels first", n - 1, n - 2, Some(n - 3));
+        }
+        // Flow fields, feature maps and spectra: any number of channels.
+        if shape[n - 1] > 1 {
+            add("Channels last, one at a time", n - 2, n - 3, None);
+        }
+    }
+    (layouts, default)
+}
+
+/// Copy a `height` × `width` × `channels` plane whose steps between
+/// neighbours are `strides` bytes into packed order. Small square blocks keep
+/// both sides in the cache when the array is stored the other way round.
+fn gather<const N: usize>(
+    data: &[u8],
+    [height, width, channels]: [usize; 3],
+    [sy, sx, sc]: [usize; 3],
+) -> Vec<u8> {
+    const BLOCK: usize = 32;
+    let mut out = vec![0u8; height * width * channels * N];
+    let (target, _) = out.as_chunks_mut::<N>();
+    for top in (0..height).step_by(BLOCK) {
+        for left in (0..width).step_by(BLOCK) {
+            for y in top..(top + BLOCK).min(height) {
+                for x in left..(left + BLOCK).min(width) {
+                    for c in 0..channels {
+                        let at = y * sy + x * sx + c * sc;
+                        if let Some(value) = data[at..].first_chunk::<N>() {
+                            target[(y * width + x) * channels + c] = *value;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// One source and at most one inflated member are retained. Moving between
@@ -160,7 +164,7 @@ struct Entry {
 pub struct NumpyDataset {
     source: Vec<u8>,
     entries: Vec<Entry>,
-    inflated: Option<(usize, Vec<u8>)>,
+    loaded: Option<Loaded>,
 }
 impl NumpyDataset {
     fn single_array(data: &[u8], size: usize) -> Entry {
@@ -170,7 +174,9 @@ impl NumpyDataset {
             compressed: size,
             size,
             method: 0,
+            crc: 0,
             header: Header::parse(data).map_err(|e| e.to_string()),
+            sparse: None,
         }
     }
 
@@ -179,7 +185,7 @@ impl NumpyDataset {
             return Ok(Self {
                 entries: vec![Self::single_array(&source, source.len())],
                 source,
-                inflated: None,
+                loaded: None,
             });
         }
         let mut entries = directory(&source)?;
@@ -226,11 +232,165 @@ impl NumpyDataset {
         if entries.is_empty() {
             return Err(error("NPZ contains no .npy arrays"));
         }
-        Ok(Self {
+        let mut dataset = Self {
             source,
             entries,
-            inflated: None,
+            loaded: None,
+        };
+        if let Some(matrix) = dataset.sparse_matrix() {
+            dataset.entries.insert(0, matrix);
+        }
+        Ok(dataset)
+    }
+
+    fn find(&self, name: &str) -> Option<usize> {
+        self.entries.iter().position(|e| e.name == name)
+    }
+
+    /// The computed member of a `scipy.sparse.save_npz` archive.
+    fn sparse_matrix(&self) -> Option<Entry> {
+        // Its value is text, which has no numeric header.
+        let format = self.member(self.find("format")?).ok()?.0;
+        let (_, start) = super::npy::read_header(&format, true).ok()?;
+        let format: String = format[start..]
+            .iter()
+            .filter(|b| **b != 0)
+            .map(|&b| b as char)
+            .collect();
+        let layout = SparseLayout::from_name(&format)?;
+        let shape = self.integers(self.find("shape")?).ok()?;
+        let &[rows, columns] = &shape[..] else {
+            return None;
+        };
+        let (rows, columns) = (usize::try_from(rows).ok()?, usize::try_from(columns).ok()?);
+        let data = self.entries[self.find("data")?].header.as_ref().ok()?;
+        if data.structured || rows == 0 || columns == 0 {
+            return None;
+        }
+        for name in layout.index_members() {
+            self.find(name)?;
+        }
+        let sparse = Sparse::new(layout, rows, columns, data.item_size);
+        let mut field = data.fields[0].clone();
+        if sparse.step > 1 {
+            (field.dtype, field.size) = ("<u4".into(), 4);
+        }
+        Some(Entry {
+            name: sparse.label(&format),
+            offset: 0,
+            compressed: 0,
+            size: usize::MAX,
+            method: 0,
+            crc: 0,
+            header: Ok(Header {
+                shape: sparse.shape(),
+                offset: 0,
+                item_size: field.size,
+                fortran: false,
+                fields: vec![field],
+                skipped: Vec::new(),
+                structured: false,
+            }),
+            sparse: Some(sparse),
         })
+    }
+
+    /// The bytes of a stored or compressed member, and whether they
+    /// contradict the archive's checksum. Stored members are not summed:
+    /// they are read in place.
+    fn member(&self, index: usize) -> Result<(Cow<'_, [u8]>, bool), DecodeError> {
+        let entry = &self.entries[index];
+        let raw = bytes(&self.source, entry.offset, entry.compressed)?;
+        if entry.method == 0 {
+            return Ok((Cow::Borrowed(raw), false));
+        }
+        if entry.method != 8 {
+            return Err(error("Unsupported NPZ compression"));
+        }
+        if let Some(data) = inflate_checked(raw, entry.size, entry.crc) {
+            return Ok((Cow::Owned(data), false));
+        }
+        // Deflate expands at most 1032 times; a larger claim is damage, not
+        // a reason to reserve that much.
+        if entry.size > raw.len().saturating_mul(1032).saturating_add(64) {
+            return Err(error("NPZ member size mismatch"));
+        }
+        let mut data = Vec::new();
+        data.try_reserve_exact(entry.size)
+            .map_err(|_| error("NPZ member is too large to allocate"))?;
+        flate2::read::DeflateDecoder::new(raw)
+            .take(entry.size as u64 + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| error("Invalid NPZ Deflate stream"))?;
+        if data.len() != entry.size {
+            return Err(error("NPZ member size mismatch"));
+        }
+        let mut crc = flate2::Crc::new();
+        crc.update(&data);
+        Ok((Cow::Owned(data), crc.sum() != entry.crc))
+    }
+
+    /// The values of a one-dimensional integer member.
+    fn integers(&self, index: usize) -> Result<Vec<i64>, DecodeError> {
+        let header = self.entries[index]
+            .header
+            .as_ref()
+            .map_err(|reason| error(reason))?;
+        let field = &header.fields[0];
+        if header.structured || !field.dtype.ends_with(['4', '8']) || field.dtype.contains('f') {
+            return Err(error("Sparse matrix indices are not integers"));
+        }
+        let (data, _) = self.member(index)?;
+        let count = header.shape.iter().product::<usize>();
+        // f64 holds every index a matrix in memory can have; the float32
+        // carrier does when there is no exact copy.
+        let exact = read_npy_exact(&data, header.offset, count, &field.dtype)?;
+        #[allow(clippy::cast_possible_truncation)]
+        Ok(if exact.is_empty() {
+            read_npy_samples(&data, header.offset, count, &field.dtype)?
+                .into_iter()
+                .map(|v| v as i64)
+                .collect()
+        } else {
+            exact.into_iter().map(|v| v as i64).collect()
+        })
+    }
+
+    /// Make the samples of `index` available in `loaded`, unless they are
+    /// read from the source directly.
+    fn load(&mut self, index: usize) -> Result<(), DecodeError> {
+        let entry = &self.entries[index];
+        if self.loaded.as_ref().is_some_and(|l| l.entry == index)
+            || entry.method == 0 && entry.sparse.is_none()
+        {
+            return Ok(());
+        }
+        let missing = || error("Sparse matrix member missing");
+        let (data, damaged) = if let Some(sparse) = &entry.sparse {
+            let values = self.find("data").ok_or_else(missing)?;
+            let header = self.entries[values]
+                .header
+                .as_ref()
+                .map_err(|_| missing())?;
+            let indices = sparse
+                .layout
+                .index_members()
+                .iter()
+                .map(|name| self.integers(self.find(name).ok_or_else(missing)?))
+                .collect::<Result<Vec<_>, _>>()?;
+            let (bytes, damaged) = self.member(values)?;
+            let bytes = bytes.get(header.offset..).ok_or_else(missing)?;
+            (sparse.fill(header, bytes, &indices)?, damaged)
+        } else {
+            let (data, damaged) = self.member(index)?;
+            (data.into_owned(), damaged)
+        };
+        self.loaded = Some(Loaded {
+            entry: index,
+            data,
+            damaged,
+        });
+        Ok(())
     }
 
     pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, DecodeError> {
@@ -247,7 +407,7 @@ impl NumpyDataset {
         Self {
             source: Vec::new(),
             entries: vec![Self::single_array(header, file.len())],
-            inflated: None,
+            loaded: None,
         }
         .decode_plane(options_json, Some(file))
     }
@@ -307,30 +467,24 @@ impl NumpyDataset {
             .unwrap_or(0);
         let choice = index(&options, "Array", candidates.len(), default);
         let selected = candidates[choice];
+        self.load(selected)?;
         let entry = &self.entries[selected];
-        let header = entry.header.as_ref().unwrap().clone();
-        let ndim = header.shape.len();
-        let mut layouts = vec![(None, "Grayscale / stack")];
-        if ndim >= 3 {
-            if matches!(header.shape[ndim - 1], 1 | 3 | 4) {
-                layouts.push((Some(ndim - 1), "Channels last"));
-            }
-            if matches!(header.shape[ndim - 3], 1 | 3 | 4) {
-                layouts.push((Some(ndim - 3), "Channels first"));
-            }
-        }
-        // A leading 3 is commonly a view count, so auto only recognizes HWC.
-        let default_layout = usize::from(layouts.get(1).is_some_and(|l| l.0 == Some(ndim - 1)));
+        let header = entry.header.as_ref().unwrap();
+        let field_choice = index(&options, "Field", header.fields.len(), 0);
+        let element: &Field = &header.fields[field_choice];
+        // A field with its own dimensions adds them after the array's.
+        let shape = [&header.shape[..], &element.shape[..]].concat();
+        let ndim = shape.len();
+        let (layouts, default_layout) = layouts(&shape);
         let layout = index(&options, "Layout", layouts.len(), default_layout);
-        let channel_axis = layouts[layout].0;
-        let spatial: Vec<usize> = (0..ndim)
-            .filter(|axis| Some(*axis) != channel_axis)
-            .collect();
-        let x_axis = spatial.last().copied();
-        let y_axis = spatial.iter().rev().nth(1).copied();
-        let width = x_axis.map(|a| header.shape[a]).unwrap_or(1);
-        let height = y_axis.map(|a| header.shape[a]).unwrap_or(1);
-        let channels = channel_axis.map(|a| header.shape[a]).unwrap_or(1);
+        let Layout {
+            x: x_axis,
+            y: y_axis,
+            channel: channel_axis,
+            ..
+        } = layouts[layout];
+        let extent = |axis: Option<usize>| axis.map_or(1, |a| shape[a]);
+        let (width, height, channels) = (extent(x_axis), extent(y_axis), extent(channel_axis));
         let mut coordinates = vec![0; ndim];
         let mut selectors = Vec::new();
         let mut indices = vec![
@@ -356,9 +510,24 @@ impl NumpyDataset {
                                     .map(usize::to_string)
                                     .collect::<Vec<_>>()
                                     .join(" × "),
-                                h.dtype
+                                h.dtype()
                             ))
                         })
+                        .collect(),
+                ),
+            ));
+        }
+        if header.fields.len() > 1 {
+            indices.push(field("Field", number(field_choice)));
+            selectors.push(selector(
+                "Field",
+                header.fields.len(),
+                field_choice,
+                Some(
+                    header
+                        .fields
+                        .iter()
+                        .map(|f| string(format!("{}  {}", f.name, f.dtype)))
                         .collect(),
                 ),
             ));
@@ -368,7 +537,7 @@ impl NumpyDataset {
                 "Layout",
                 layouts.len(),
                 layout,
-                Some(layouts.iter().map(|l| string(l.1)).collect()),
+                Some(layouts.iter().map(|l| string(l.label)).collect()),
             ));
         }
         for (axis, coordinate) in coordinates.iter_mut().enumerate() {
@@ -376,14 +545,14 @@ impl NumpyDataset {
                 continue;
             }
             let name = format!("Axis {axis}");
-            *coordinate = index(&options, &name, header.shape[axis], 0);
-            selectors.push(selector(&name, header.shape[axis], *coordinate, None));
+            *coordinate = index(&options, &name, shape[axis], 0);
+            selectors.push(selector(&name, shape[axis], *coordinate, None));
             indices.push(field(&name, number(*coordinate)));
         }
         // A complex array shows one real-valued view of each sample at a time;
         // the selector names which, so the plane is never mistaken for the
         // stored values.
-        let complex_part = complex_part_bytes(&header.dtype);
+        let complex_part = complex_part_bytes(&element.dtype);
         let component = if complex_part.is_some() {
             let component = index(&options, "Component", COMPLEX_COMPONENTS.len(), 0);
             selectors.push(selector(
@@ -408,7 +577,7 @@ impl NumpyDataset {
                             "shape",
                             J::Arr(h.shape.iter().map(|&d| number(d)).collect()),
                         ));
-                        fields.push(field("dtype", string(&h.dtype)));
+                        fields.push(field("dtype", string(h.dtype())));
                     }
                     Err(reason) => fields.push(field("unavailable", string(reason))),
                 }
@@ -419,119 +588,140 @@ impl NumpyDataset {
         // fresh layout for the new member. Slice coordinates are independent:
         // preserve matching axes and let index() clamp to the new extent.
         // Layout changes likewise retain any axes that remain navigable.
-        let resets = J::Obj(vec![field("Array", J::Arr(vec![string("Layout")]))]);
-        let metadata = to_json_string(&J::Obj(vec![
-            field("selectorResets", resets),
-            field("dtype", string(&header.dtype)),
+        let mut resets = vec![field(
+            "Array",
+            J::Arr(vec![string("Layout"), string("Field")]),
+        )];
+        // Fields with dimensions of their own have different layouts, too.
+        if header.fields.iter().any(|f| f.shape != element.shape) {
+            resets.push(field("Field", J::Arr(vec![string("Layout")])));
+        }
+        let mut metadata = vec![
+            field("selectorResets", J::Obj(resets)),
+            field("dtype", string(&element.dtype)),
             field("array", string(&entry.name)),
-            field(
-                "shape",
-                J::Arr(header.shape.iter().map(|&d| number(d)).collect()),
-            ),
+            field("shape", J::Arr(shape.iter().map(|&d| number(d)).collect())),
             field("fortranOrder", J::Bool(header.fortran)),
             field("arrays", J::Arr(arrays)),
             field("selectors", J::Arr(selectors)),
             field("selectedIndices", J::Obj(indices)),
-        ]));
+        ];
+        if header.structured {
+            metadata.push(field("field", string(&element.name)));
+            if !header.skipped.is_empty() {
+                metadata.push(field("skippedFields", string(header.skipped.join(", "))));
+            }
+        }
+        let date = date_unit(&element.dtype);
+        if let Some((unit, date)) = &date {
+            let since = if *date { " since 1970" } else { "" };
+            metadata.push(field("unit", string(format!("{unit}{since}").trim())));
+        }
+        if self
+            .loaded
+            .as_ref()
+            .is_some_and(|l| l.entry == selected && l.damaged)
+        {
+            metadata.push(field(
+                "warning",
+                string(
+                    "The archive's checksum does not match this array: some samples may be damaged",
+                ),
+            ));
+        }
+        let metadata = to_json_string(&J::Obj(metadata));
         let expected = header
-            .offset
-            .checked_add(header.length()?)
+            .length()?
+            .checked_add(header.offset as u64)
             .ok_or_else(|| error("NPY length overflow"))?;
-        if expected > entry.size {
+        let available = file.map_or(entry.size as u64, SparseFile::size);
+        if expected > available {
             return Err(error("Truncated NPY samples"));
         }
-        if entry.method == 8 && self.inflated.as_ref().map(|v| v.0) != Some(selected) {
-            let mut decoder = flate2::read::DeflateDecoder::new(bytes(
-                &self.source,
-                entry.offset,
-                entry.compressed,
-            )?)
-            .take(entry.size as u64 + 1);
-            let mut data = Vec::new();
-            data.try_reserve_exact(entry.size)
-                .map_err(|_| error("NPZ member is too large to allocate"))?;
-            decoder
-                .read_to_end(&mut data)
-                .map_err(|_| error("Invalid NPZ Deflate stream"))?;
-            if data.len() != entry.size {
-                return Err(error("NPZ member size mismatch"));
-            }
-            self.inflated = Some((selected, data));
+        // Offsets are 64-bit: a ranged file may be larger than WebAssembly's
+        // address space. None overflows, since the array lies in the file.
+        let outer = header.shape.len();
+        let mut strides = vec![0u64; ndim];
+        let mut stride = element.size as u64;
+        for axis in (outer..ndim).rev() {
+            strides[axis] = stride;
+            stride = stride.saturating_mul(shape[axis] as u64);
         }
-        let mut strides = vec![0; ndim];
-        let mut stride = header.item_size;
+        stride = header.item_size as u64;
         let axes: Vec<_> = if header.fortran {
-            (0..ndim).collect()
+            (0..outer).collect()
         } else {
-            (0..ndim).rev().collect()
+            (0..outer).rev().collect()
         };
         for axis in axes {
             strides[axis] = stride;
-            stride = stride
-                .checked_mul(header.shape[axis])
-                .ok_or_else(|| error("NPY strides overflow"))?;
+            stride = stride.saturating_mul(shape[axis] as u64);
         }
-        let base = header.offset
+        let base = (header.offset + element.offset) as u64
             + coordinates
                 .iter()
                 .zip(&strides)
-                .map(|(i, s)| i * s)
-                .sum::<usize>();
+                .map(|(&i, s)| i as u64 * s)
+                .sum::<u64>();
+        let size = element.size;
         let count = width
             .checked_mul(height)
             .and_then(|v| v.checked_mul(channels))
+            .filter(|v| v.checked_mul(size).is_some())
             .ok_or_else(|| error("NumPy plane size overflow"))?;
-        let sx = x_axis.map(|a| strides[a]).unwrap_or(0);
-        let sy = y_axis.map(|a| strides[a]).unwrap_or(0);
-        let sc = channel_axis.map(|a| strides[a]).unwrap_or(0);
-        let contiguous = (width == 1 || sx == channels * header.item_size)
-            && (height == 1 || sy == width * channels * header.item_size)
-            && (channels == 1 || sc == header.item_size);
-        // In C order all selected axes form a suffix, even for channels
-        // first. The same byte span feeds both direct and gathered layouts.
-        let (data, base) = if let Some(file) = file {
-            if header.fortran {
-                return Err(error("Ranged NPY requires C order"));
-            }
-            (file.slice(base, count * header.item_size, "NPY plane")?, 0)
-        } else if entry.method == 0 {
-            (bytes(&self.source, entry.offset, entry.size)?, base)
+        let step = |axis: Option<usize>| axis.map_or(0, |a| strides[a]);
+        let steps = [step(y_axis), step(x_axis), step(channel_axis)];
+        // The bytes from the plane's first sample to the end of its last.
+        let span = [height, width, channels]
+            .iter()
+            .zip(&steps)
+            .map(|(&n, s)| (n as u64 - 1) * s)
+            .sum::<u64>()
+            + size as u64;
+        let span = usize::try_from(span).map_err(|_| error("NumPy plane size overflow"))?;
+        let data = if let Some(file) = file {
+            file.slice_at(base, span, span, "NPY plane")?
         } else {
-            (self.inflated.as_ref().unwrap().1.as_slice(), base)
+            let member = match &self.loaded {
+                Some(loaded) if loaded.entry == selected => &loaded.data[..],
+                _ => bytes(&self.source, entry.offset, entry.size)?,
+            };
+            // The member is in memory, so its offsets fit.
+            #[allow(clippy::cast_possible_truncation)]
+            bytes(member, base as usize, span)?
         };
-        let packed;
-        let (samples, offset) = if contiguous {
-            (data, base)
+        let contiguous = (width == 1 || steps[1] == (channels * size) as u64)
+            && (height == 1 || steps[0] == (width * channels * size) as u64)
+            && (channels == 1 || steps[2] == size as u64);
+        let samples = if contiguous {
+            Cow::Borrowed(data)
         } else {
-            // Gather bytes rather than converting each sample through a tiny
-            // allocation. The common C-order plane takes the branch above.
-            let mut target = vec![0u8; count * header.item_size];
-            for y in 0..height {
-                for x in 0..width {
-                    for c in 0..channels {
-                        let out = ((y * width + x) * channels + c) * header.item_size;
-                        target[out..out + header.item_size].copy_from_slice(bytes(
-                            data,
-                            base + y * sy + x * sx + c * sc,
-                            header.item_size,
-                        )?);
-                    }
-                }
-            }
-            packed = target;
-            (packed.as_slice(), 0)
+            let plane = [height, width, channels];
+            // No step inside a span that fits is larger than it; one along an
+            // axis of a single sample is never taken.
+            let steps = steps.map(|s| usize::try_from(s).unwrap_or(0));
+            Cow::Owned(match size {
+                1 => gather::<1>(data, plane, steps),
+                2 => gather::<2>(data, plane, steps),
+                4 => gather::<4>(data, plane, steps),
+                8 => gather::<8>(data, plane, steps),
+                _ => gather::<16>(data, plane, steps),
+            })
         };
         // A complex view is a float of the component's precision.
+        let dtype = element.dtype.as_str();
+        // Points in time and durations count units, with "not a time" as NaN.
         let numeric_dtype = match complex_part {
             Some(4) => "<f4",
             Some(_) => "<f8",
-            None => header.dtype.as_str(),
+            None if date.is_some() => "<f8",
+            None => dtype,
         };
         let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) =
             numeric_info_from_dtype(numeric_dtype);
-        let boolean = header.dtype.ends_with("b1");
-        let native_u8 = header.dtype.ends_with("u1") || boolean;
-        let native_u16 = header.dtype.ends_with("u2");
+        let boolean = dtype.ends_with("b1");
+        let native_u8 = dtype.ends_with("u1") || boolean;
+        let native_u16 = dtype.ends_with("u2");
         let mut result = DecodedArray {
             width: u32::try_from(width).map_err(|_| error("NPY width too large"))?,
             height: u32::try_from(height).map_err(|_| error("NPY height too large"))?,
@@ -559,46 +749,54 @@ impl NumpyDataset {
         };
         if native_u8 {
             result.sample_kind = 1;
-            result.data_u8 = bytes(samples, offset, count)?.to_vec();
+            result.data_u8 = samples.into_owned();
         } else if native_u16 {
             result.sample_kind = 2;
-            result.data_u16 = bytes(samples, offset, count * 2)?
+            result.data_u16 = samples
                 .as_chunks::<2>()
                 .0
                 .iter()
                 .map(|b| {
-                    if header.dtype.starts_with('>') {
+                    if dtype.starts_with('>') {
                         u16::from_be_bytes([b[0], b[1]])
                     } else {
                         u16::from_le_bytes([b[0], b[1]])
                     }
                 })
                 .collect();
+        } else if date.is_some() {
+            let little = !dtype.starts_with('>');
+            // 64-bit counts beyond 2^53 round here, as plain ones do.
+            #[allow(clippy::cast_precision_loss)]
+            let read = |raw: &[u8; 8]| match if little {
+                i64::from_le_bytes(*raw)
+            } else {
+                i64::from_be_bytes(*raw)
+            } {
+                i64::MIN => f64::NAN,
+                value => value as f64,
+            };
+            let exact: Vec<f64> = samples.as_chunks::<8>().0.iter().map(read).collect();
+            result.data_f32 = exact.iter().map(|v| *v as f32).collect();
+            result.data_exact = crate::exact_if_rounded(exact, &result.data_f32);
         } else if let Some(part) = complex_part {
-            let little = !header.dtype.starts_with('>');
-            result.data_f32 = complex_view(
-                bytes(samples, offset, count * header.item_size)?,
-                part,
-                little,
-                component,
-            );
+            let little = !dtype.starts_with('>');
+            result.data_f32 = complex_view(&samples, part, little, component, (1.0, 0.0));
         } else {
-            result.data_f32 = read_npy_samples(samples, offset, count, &header.dtype)?;
-            result.data_exact = crate::exact_if_rounded(
-                read_npy_exact(samples, offset, count, &header.dtype)?,
-                &result.data_f32,
-            );
+            result.data_f32 = read_npy_samples(&samples, 0, count, dtype)?;
+            result.data_exact = read_npy_exact(&samples, 0, count, dtype)?;
         }
         Ok(result.finalize_stats())
     }
 }
 
 /// The real-valued views of a complex array, in selector order.
-const COMPLEX_COMPONENTS: [&str; 4] = ["Magnitude", "Real", "Imaginary", "Phase (radians)"];
+pub(super) const COMPLEX_COMPONENTS: [&str; 4] =
+    ["Magnitude", "Real", "Imaginary", "Phase (radians)"];
 
 /// Bytes per real or imaginary part of a complex dtype (`c8`: two f32,
 /// `c16`: two f64), or `None` for any other dtype.
-fn complex_part_bytes(dtype: &str) -> Option<usize> {
+pub(super) fn complex_part_bytes(dtype: &str) -> Option<usize> {
     if dtype.ends_with("c16") {
         Some(8)
     } else if dtype.ends_with("c8") {
@@ -609,8 +807,15 @@ fn complex_part_bytes(dtype: &str) -> Option<usize> {
 }
 
 /// One real-valued view (`component` indexes [`COMPLEX_COMPONENTS`]) of
-/// packed complex samples whose parts are `part` bytes wide.
-fn complex_view(samples: &[u8], part: usize, little: bool, component: usize) -> Vec<f32> {
+/// packed complex samples whose parts are `part` bytes wide, each first
+/// multiplied by `slope` with the (real) `intercept` added.
+pub(super) fn complex_view(
+    samples: &[u8],
+    part: usize,
+    little: bool,
+    component: usize,
+    (slope, intercept): (f64, f64),
+) -> Vec<f32> {
     let read = |b: &[u8]| -> f64 {
         if part == 4 {
             let b = [b[0], b[1], b[2], b[3]];
@@ -631,7 +836,8 @@ fn complex_view(samples: &[u8], part: usize, little: bool, component: usize) -> 
     samples
         .chunks_exact(part * 2)
         .map(|sample| {
-            let (re, im) = (read(&sample[..part]), read(&sample[part..]));
+            let re = read(&sample[..part]) * slope + intercept;
+            let im = read(&sample[part..]) * slope;
             (match component {
                 0 => re.hypot(im),
                 1 => re,
@@ -679,6 +885,7 @@ fn directory(data: &[u8]) -> Result<Vec<Entry>, DecodeError> {
         if bytes(data, cursor, 4)? != b"PK\x01\x02" {
             return Err(error("Invalid NPZ central directory"));
         }
+        let central = cursor;
         let flags = u16_at(data, cursor + 8)?;
         let method = u16_at(data, cursor + 10)?;
         let mut compressed = u32_at(data, cursor + 20)?;
@@ -743,7 +950,9 @@ fn directory(data: &[u8]) -> Result<Vec<Entry>, DecodeError> {
             compressed,
             size,
             method: if flags & 1 != 0 { usize::MAX } else { method },
+            crc: u32_at(data, central + 16)? as u32,
             header: Err(reason.into()),
+            sparse: None,
         });
     }
     Ok(result)
@@ -800,32 +1009,163 @@ mod tests {
         assert!(super::super::npy::decode_npy_single(&npy("<c8", "(1, 2)", &c8), false).is_err());
     }
 
+    /// `header` is the whole dictionary, for spellings `npy` does not write.
+    fn npy_raw(header: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = b"\x93NUMPY\x01\x00".to_vec();
+        out.extend((header.len() as u16).to_le_bytes());
+        out.extend(header.as_bytes());
+        out.extend(body);
+        out
+    }
+
+    fn open(file: &[u8], options: &str) -> Result<DecodedArray, DecodeError> {
+        NumpyDataset::new(file.to_vec())?.decode(options)
+    }
+
     #[test]
-    fn structured_arrays_are_refused_by_name_not_as_a_missing_dtype() {
-        // Splice a record dtype into the helper's quoted descr.
-        let data = npy("X", "(2,)", &[0; 24]);
-        let text = String::from_utf8_lossy(&data)
-            .replace("'X'", "[('x', '<f4'), ('y', '<f4'), ('z', '<f4')]");
-        let mut header = text[10..].trim_end().to_string();
-        while !(10 + header.len() + 1).is_multiple_of(64) {
-            header.push(' ');
-        }
-        header.push('\n');
-        let mut file = b"\x93NUMPY\x01\x00".to_vec();
-        file.extend((header.len() as u16).to_le_bytes());
-        file.extend(header.as_bytes());
-        file.extend([0u8; 24]);
-        for message in [
-            NumpyDataset::new(file.clone())
-                .and_then(|mut dataset| dataset.decode("{}"))
-                .err()
-                .map(|e| e.to_string()),
-            super::super::npy::decode_npy_single(&file, false)
-                .err()
-                .map(|e| e.to_string()),
+    fn headers_numpy_can_evaluate_are_read() {
+        let body: Vec<u8> = (1..=6i16).flat_map(i16::to_le_bytes).collect();
+        for header in [
+            "{'descr': '<i2', 'fortran_order': False, 'shape': (2, 3)}",
+            "{'descr' : '<i2', 'fortran_order' : False, 'shape' : (2L, 3L), }",
+            "{\"shape\":(2,3),\"fortran_order\":False,\"descr\":\"|i2\"}\n",
+            "{'descr': 'int16', 'fortran_order': False, 'shape': [2, 3, ], }",
         ] {
-            let message = message.expect("a record array is refused");
-            assert!(message.contains("Structured NPY arrays"), "{message}");
+            let decoded = open(&npy_raw(header, &body), "{}").unwrap();
+            assert_eq!((decoded.width, decoded.height), (3, 2), "{header}");
+            assert_eq!(decoded.data_f32, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
         }
+        for header in [
+            "{'descr': '<i2', 'fortran_order': False, 'shape': (2, 3)",
+            "{'descr': '<i2', 'fortran_order': 0, 'shape': (2, 3)}",
+            "{'descr': '<i2', 'fortran_order': False, 'shape': (-2, 3)}",
+            "{'descr': '<i2', 'fortran_order': False, 'shape': (2.0, 3)}",
+            "{'descr': '<i2', 'shape': (2, 3)}",
+            "{'descr': [('a', '<i2', (99999999999, 99999999999))], 'fortran_order': False, 'shape': (1,)}",
+            "{'descr': [('a',)], 'fortran_order': False, 'shape': (1,)}",
+            &format!("{{'descr': {}", "[".repeat(5000)),
+        ] {
+            assert!(open(&npy_raw(header, &body), "{}").is_err(), "{header}");
+        }
+    }
+
+    #[test]
+    fn records_show_one_field_at_a_time() {
+        // depth f4, padding, conf u1, normal 3 × i2, tag S2, nested.v >u2
+        let header = "{'descr': [('depth', '<f4'), ('', '|V3'), ('conf', '|u1'), ('normal', '<i2', (3,)), (('Title', 'tag'), '|S2'), ('nested', [('v', '>u2')])], 'fortran_order': False, 'shape': (2, 2), }";
+        let mut body = Vec::new();
+        for i in 0..4u8 {
+            body.extend((f32::from(i) + 0.5).to_le_bytes());
+            body.extend([0xff; 3]);
+            body.push(i * 10);
+            for axis in 0..3 {
+                body.extend((i16::from(i) * 100 + axis).to_le_bytes());
+            }
+            body.extend(b"ab");
+            body.extend((1000 + u16::from(i)).to_be_bytes());
+        }
+        let mut dataset = NumpyDataset::new(npy_raw(header, &body)).unwrap();
+        let decoded = dataset.decode("{}").unwrap();
+        assert_eq!(decoded.data_f32, vec![0.5, 1.5, 2.5, 3.5]);
+        for text in [
+            r#""name":"Field","size":4"#,
+            r#""labels":["depth  <f4","conf  |u1","normal  <i2","nested.v  >u2"]"#,
+            r#""skippedFields":"tag: |S2""#,
+        ] {
+            assert!(
+                decoded.metadata_json.contains(text),
+                "{}",
+                decoded.metadata_json
+            );
+        }
+        let conf = dataset.decode(r#"{"indices":{"Field":1}}"#).unwrap();
+        assert_eq!(conf.data_u8, vec![0, 10, 20, 30]);
+        // The field's own dimension of 3 opens as colour, like a last axis.
+        let normal = dataset.decode(r#"{"indices":{"Field":2}}"#).unwrap();
+        assert_eq!((normal.width, normal.height, normal.channels), (2, 2, 3));
+        assert_eq!(normal.data_f32[3..6], [100.0, 101.0, 102.0]);
+        let nested = dataset.decode(r#"{"indices":{"Field":3}}"#).unwrap();
+        assert_eq!(nested.data_u16, vec![1000, 1001, 1002, 1003]);
+
+        let text = "{'descr': [('name', '<U5')], 'fortran_order': False, 'shape': (1,), }";
+        let message = open(&npy_raw(text, &[0; 20]), "{}")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            message.contains("without a numeric field (name: <U5)"),
+            "{message}"
+        );
+        assert!(super::super::npy::decode_npy_single(&npy_raw(header, &body), false).is_err());
+    }
+
+    #[test]
+    fn dates_and_durations_count_units() {
+        let body: Vec<u8> = [0, 86_400, i64::MIN, -5]
+            .into_iter()
+            .flat_map(i64::to_be_bytes)
+            .collect();
+        for (dtype, unit) in [
+            (">M8[s]", "s since 1970"),
+            (">m8[ns]", "ns"),
+            (">m8[25us]", "× 25 µs"),
+        ] {
+            let decoded = open(&npy(dtype, "(1, 4)", &body), "{}").unwrap();
+            assert_eq!(decoded.data_f32[..2], [0.0, 86_400.0]);
+            assert!(decoded.data_f32[2].is_nan());
+            assert_eq!(decoded.data_f32[3], -5.0);
+            assert_eq!(decoded.sample_format, 3);
+            assert!(decoded
+                .metadata_json
+                .contains(&format!("\"unit\":\"{unit}\"")));
+        }
+    }
+
+    #[test]
+    fn trailing_channels_can_be_stepped_through() {
+        let body: Vec<u8> = (0..2 * 3 * 5).collect();
+        let mut dataset = NumpyDataset::new(npy("|u1", "(2, 3, 5)", &body)).unwrap();
+        // The default stays the documented stack of the last two axes.
+        let stack = dataset.decode("{}").unwrap();
+        assert_eq!((stack.width, stack.height), (5, 3));
+        let channel = dataset
+            .decode(r#"{"indices":{"Layout":1,"Axis 2":4}}"#)
+            .unwrap();
+        assert_eq!((channel.width, channel.height, channel.channels), (3, 2, 1));
+        assert_eq!(channel.data_u8, vec![4, 9, 14, 19, 24, 29]);
+    }
+
+    #[test]
+    fn gathering_in_blocks_transposes() {
+        let (height, width) = (70, 45);
+        let data: Vec<u8> = (0..height * width)
+            .flat_map(|i| (i as u16).to_le_bytes())
+            .collect();
+        // Column-major storage: x steps over whole columns.
+        let out = gather::<2>(&data, [height, width, 1], [2, height * 2, 0]);
+        for y in 0..height {
+            for x in 0..width {
+                let at = (y * width + x) * 2;
+                let want = (x * height + y) as u16;
+                assert_eq!(out[at..at + 2], want.to_le_bytes(), "{x}, {y}");
+            }
+        }
+    }
+
+    /// Above 4 GB the plane's offset does not fit WebAssembly's `usize`.
+    #[test]
+    fn a_plane_past_four_gigabytes_is_asked_for() {
+        let header = npy("|u1", "(3000, 2000, 1000)", &[]);
+        let size = 6_000_000_000 + header.len() as u64;
+        let file = SparseFile::new_wide(size, vec![(0, &header)]);
+        let message = NumpyDataset::decode_ranged(&file, r#"{"indices":{"Axis 0":2999}}"#)
+            .err()
+            .unwrap()
+            .to_string();
+        let offset = 2999 * 2_000_000 + header.len() as u64;
+        assert!(
+            message.starts_with(&format!("[need-range:{offset}:2000000]")),
+            "{message}"
+        );
     }
 }

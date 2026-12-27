@@ -2,7 +2,7 @@ import { expandGlobPatternAsync as expandFilePattern, hasGlob, pathModuleFor, pa
 import { openSelectedDepth } from './pointCloud';
 import type { AutomationArguments, AutomationOperation } from '../../shared/viewer-protocol';
 import { COLORMAPS } from '../../media/modules/colormap-choices';
-import { allExtensions, isImageFileName } from '../../media/modules/format-registry';
+import { allExtensions, COMPOUND_EXTENSIONS, isImageFileName } from '../../media/modules/format-registry';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { Utils } from 'vscode-uri';
@@ -13,6 +13,7 @@ import { SizeStatusBarEntry } from './sizeStatusBarEntry';
 import { ImagePreviewManager } from './imagePreviewManager';
 import { getOutputChannel } from '../extension';
 import { scanDicomFolder } from './dicomDataset';
+import { skippedFilesNote } from '../util/dicomManifest';
 import type { DatasetManifest } from '../../shared/dataset';
 import { normalizeRemoteImageUrl } from '../util/remoteImageUrl';
 import { parseUserNumber, userNumberError } from './userNumber';
@@ -414,12 +415,25 @@ export function registerImagePreviewCommands(
 			? `[${gammaMin}, ${gammaMax}]`
 			: '0-1 (float) or 0-255/0-65535 (integer)';
 
+		// In these two modes a range is in converted units, not the image's own values.
+		const convertedValues = normalizedFloatModeEnabled || previewManager.appStateManager.imageSettings.rgbAs24BitGrayscale;
+		const imageRange = convertedValues ? undefined : activePreview?.imageRange;
+		// Auto mode draws the image over its own range, not over the stored one.
+		const shownRange: { min: number; max: number } = currentConfig.autoNormalize && imageRange ? imageRange : currentConfig;
+		const centeredRange = (range: { min: number; max: number }) => {
+			const span = Math.max(Math.abs(range.min), Math.abs(range.max));
+			return { min: -span, max: span };
+		};
+		const canCenterOnZero = !convertedValues && (imageRange
+			? imageRange.min < 0 && imageRange.max > 0
+			: formatInfo?.sampleFormat === 2 || formatInfo?.sampleFormat === 3);
+
 		// First show a QuickPick with options
 		const options: Array<vscode.QuickPickItem & { action?: string }> = [
 			{
 				label: (!currentConfig.autoNormalize && !currentConfig.gammaMode) ? '$(check) Manual Range' : '$(square) Manual Range',
 				description: 'Set custom min/max values',
-				detail: `Current: ${formatRange(currentConfig.min, currentConfig.max)}`,
+				detail: `Current: ${formatRange(shownRange.min, shownRange.max)}`,
 				action: 'manual'
 			},
 			{
@@ -435,6 +449,15 @@ export function registerImagePreviewCommands(
 				action: 'gamma'
 			}
 		];
+
+		if (canCenterOnZero) {
+			options.splice(2, 0, {
+				label: '$(square) Range Centered on Zero',
+				description: imageRange ? formatRange(-centeredRange(imageRange).max, centeredRange(imageRange).max) : undefined,
+				detail: 'For signed data such as differences: zero gets the middle color, which suits the Blue-white-red colormap',
+				action: 'centered'
+			});
+		}
 
 		// Add normalized float mode option for single-channel integer images
 		if (isSingleChannelInteger) {
@@ -501,6 +524,24 @@ export function registerImagePreviewCommands(
 				activePreview.updateStatusBar();
 			}
 			logCommand('setNormalizationRange', 'success', 'Gamma/brightness mode enabled');
+		} else if (selected.action === 'centered' && activePreview) {
+			let measured = imageRange;
+			if (!measured) {
+				// The image's own range is only measured for Auto mode.
+				previewManager.setAutoNormalize(true);
+				previewManager.setGammaMode(false);
+				measured = await activePreview.measuredImageRange();
+				if (!measured || previewManager.activePreview !== activePreview) {
+					logCommand('setNormalizationRange', 'error', 'The image range is not known');
+					return;
+				}
+			}
+			const { min, max } = centeredRange(measured);
+			previewManager.setAutoNormalize(false);
+			previewManager.setGammaMode(false);
+			previewManager.setTempNormalization(min, max);
+			activePreview.updateStatusBar();
+			logCommand('setNormalizationRange', 'success', `Range centered on zero: ±${max}`);
 		} else if (selected.action === 'normalizedFloat') {
 			// Toggle normalized float mode
 			const newState = !previewManager.appStateManager.imageSettings.normalizedFloatMode;
@@ -510,10 +551,10 @@ export function registerImagePreviewCommands(
 			}
 			logCommand('setNormalizationRange', 'success', `Normalized float mode ${newState ? 'enabled' : 'disabled'}`);
 		} else {
-			// Manual range setting
+			// Manual range setting, starting from the range on screen
 			const minValue = await vscode.window.showInputBox({
 				prompt: '↓ Enter the minimum value for normalization',
-				value: currentConfig.min.toString(),
+				value: shownRange.min.toString(),
 				validateInput: text => userNumberError(text)
 			});
 
@@ -524,7 +565,7 @@ export function registerImagePreviewCommands(
 
 			const maxValue = await vscode.window.showInputBox({
 				prompt: '↑ Enter the maximum value for normalization',
-				value: currentConfig.max.toString(),
+				value: shownRange.max.toString(),
 				validateInput: text => userNumberError(text, num =>
 					num <= parseUserNumber(minValue) ? 'Maximum must be greater than minimum.' : null)
 			});
@@ -834,7 +875,7 @@ export function registerImagePreviewCommands(
 				canSelectFolders: false,
 				canSelectMany: true,
 				openLabel: 'Add as layer(s)',
-				filters: { 'Images': [...allExtensions(), 'nii.gz'] },
+				filters: { 'Images': [...allExtensions(), ...COMPOUND_EXTENSIONS] },
 			});
 			if (!picked || picked.length === 0) {
 				logCommand('addLayer', 'error', 'User cancelled');
@@ -1224,6 +1265,8 @@ export function registerImagePreviewCommands(
 				throw new Error('Failed to initialize the dataset viewer.');
 			}
 			(preview as any).setDatasetManifest(manifest);
+			const skipped = skippedFilesNote(manifest);
+			if (skipped) { vscode.window.showWarningMessage(`Opened the DICOM dataset.${skipped}`); }
 			logCommand('openDicomFolder', 'success', `${manifest.series.length} series`);
 		} catch (error) {
 			if (String(error).includes('cancelled')) { return; }

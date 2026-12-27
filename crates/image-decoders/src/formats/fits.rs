@@ -1,24 +1,24 @@
 //! FITS (Flexible Image Transport System) decoder.
 //!
-//! Bit-exact port of `parseFits` and its helpers (`fitsValue`, `ascii`,
-//! `finiteNumber`, `scaledDomain`) in `media/modules/scientific-format-parsers.ts`.
-//! Decodes the first primary/IMAGE HDU with at least two axes, matching every
-//! documented TS quirk: 80-column card parsing, `fitsValue`'s quote-escaping
-//! and `/`-comment stripping, `D`/`d` -> `E` exponent rewriting before the
-//! numeric parse, `T`/`F` booleans, falling back to the trimmed raw string
-//! when the value isn't a finite number, BITPIX -> sample type mapping,
-//! BSCALE/BZERO application, big-endian sample order, and 2880-byte block
-//! padding for both the header and the data section.
+//! Reads every primary/IMAGE HDU with at least two axes and every
+//! tile-compressed image (`fits_tiles.rs`), one plane at a time. A file with
+//! several of them reports an `HDU` selector, a cube one selector per extra
+//! axis. Headers and samples are read through [`SparseFile`], so a file above
+//! the memory limit opens from the ranges a plane needs; a gzip-compressed
+//! file (`.fits.gz`) is inflated first.
 //!
-//! Held equal to the TS implementation by `test/rust-scientific-conformance-test.js`.
+//! BSCALE/BZERO and BLANK apply as the FITS standard defines them, samples
+//! are big-endian, rows run bottom-up, and headers and data are padded to
+//! 2880-byte blocks.
 
 use super::json_value::{push_opt, to_json_string, JsonValue};
-use super::scientific_common::{ascii, get_slice, js_number, scaled_domain, ScientificParsed};
+use super::scientific_common::{
+    ascii, get_slice, is_need_range, js_number, scaled_domain, ScientificParsed, SparseFile,
+};
 use crate::DecodeError;
 use std::collections::HashMap;
 
-/// A FITS header card value: `fitsValue()` in the TS returns
-/// `string | number | boolean | null`; this is that same union.
+/// A FITS header card value.
 #[derive(Clone)]
 enum HeaderValue {
     Bool(bool),
@@ -71,8 +71,9 @@ fn finite_number(v: Option<&HeaderValue>, fallback: f64) -> f64 {
         }
         Some(HeaderValue::Null) => 0.0,
         Some(HeaderValue::Str(s)) => {
-            let n = js_number(s);
-            if n.is_finite() {
+            // Some writers quote numbers, `BZERO = '32768'`.
+            let n = js_number(&replace_first_dd(s));
+            if !s.is_empty() && n.is_finite() {
                 n
             } else {
                 fallback
@@ -144,51 +145,104 @@ fn replace_first_dd(s: &str) -> String {
     }
 }
 
-/// Parse one 80-byte FITS header card into its value. Mirrors TS `fitsValue`
-/// exactly: not a `KEY     = value` card -> `Null`; otherwise strip an
-/// optional trailing `/ comment` (respecting quoted strings, where `''`
-/// escapes a literal quote), trim, recognize `T`/`F` as booleans, else try a
-/// numeric parse (with `D`/`d` rewritten to `E` for Fortran-style exponents)
-/// and fall back to the trimmed string when that parse isn't finite.
-fn fits_value(card: &[u8]) -> HeaderValue {
-    if card.get(8).copied() != Some(b'=') {
-        return HeaderValue::Null;
+/// One header card: its keyword (`HIERARCH ESO DET GAIN` for the long form),
+/// value and comment.
+struct Card {
+    key: String,
+    value: HeaderValue,
+    comment: String,
+    /// A value that is not a string, as the file writes it.
+    written: String,
+}
+
+impl Card {
+    /// `[keyword, "value / comment"]`, for the metadata panel.
+    fn listed(&self) -> JsonValue {
+        let value = match &self.value {
+            HeaderValue::Str(text) if self.written.is_empty() => text.as_str(),
+            _ => self.written.as_str(),
+        };
+        let text = match (value.is_empty(), self.comment.is_empty()) {
+            (true, _) => self.comment.clone(),
+            (false, true) => value.to_string(),
+            (false, false) => format!("{value} / {}", self.comment),
+        };
+        JsonValue::Arr(vec![JsonValue::Str(self.key.clone()), JsonValue::Str(text)])
     }
-    let raw = if card.len() > 10 { &card[10..] } else { &[] };
-    let mut quoted = false;
+}
+
+/// Parse one 80-byte card. A quoted value is a string whatever it holds
+/// (`OBJECT = '47'`), `T` and `F` are logical, anything else is a number if
+/// it reads as one (with a Fortran `D` exponent too) and text otherwise. A
+/// card without a value (COMMENT, HISTORY) keeps its text as the comment.
+fn parse_card(card: &[u8]) -> Card {
+    let text = ascii(card, 0, 80);
+    let keyword = ascii(card, 0, 8).trim().to_string();
+    let hierarch = keyword == "HIERARCH";
+    let commentary = |key: String, from: usize| Card {
+        key,
+        value: HeaderValue::Null,
+        comment: ascii(card, from, 80).trim().to_string(),
+        written: String::new(),
+    };
+    let value_at = if card.get(8) == Some(&b'=') {
+        9
+    } else if hierarch && text.contains('=') {
+        text.chars().take_while(|&c| c != '=').count() + 1
+    } else if keyword == "CONTINUE" {
+        8
+    } else {
+        return commentary(keyword, 8);
+    };
+    let key = if hierarch && value_at != 9 {
+        ascii(card, 0, value_at - 1).trim().to_string()
+    } else {
+        keyword
+    };
+    let raw = &card[value_at.min(card.len())..];
+    let start = raw.iter().take_while(|&&b| b == b' ').count();
     let mut value = String::new();
-    let mut i = 0usize;
-    while i < raw.len() {
-        let ch = raw[i];
-        if ch == b'\'' {
-            if quoted && raw.get(i + 1) == Some(&b'\'') {
-                value.push('\'');
-                i += 2;
-                continue;
-            }
-            quoted = !quoted;
+    let mut i = start;
+    let quoted = raw.get(start) == Some(&b'\'');
+    if quoted {
+        i += 1;
+        while let Some(&ch) = raw.get(i) {
             i += 1;
-            continue;
+            if ch == b'\'' {
+                if raw.get(i) != Some(&b'\'') {
+                    break;
+                }
+                i += 1;
+            }
+            value.push(ch as char);
         }
-        if ch == b'/' && !quoted {
-            break;
+    }
+    while let Some(&ch) = raw.get(i).filter(|&&ch| ch != b'/') {
+        if !quoted {
+            value.push(ch as char);
         }
-        value.push(ch as char);
         i += 1;
     }
-    let value = value.trim().to_string();
-    if value == "T" {
-        return HeaderValue::Bool(true);
-    }
-    if value == "F" {
-        return HeaderValue::Bool(false);
-    }
-    let replaced = replace_first_dd(&value);
-    let numeric = js_number(&replaced);
-    if !value.is_empty() && numeric.is_finite() {
-        HeaderValue::Num(numeric)
+    let comment = ascii(raw, i + 1, 80).trim().to_string();
+    let written = if quoted { "" } else { value.trim() }.to_string();
+    let value = if quoted {
+        // Only trailing spaces are padding.
+        HeaderValue::Str(value.trim_end().to_string())
     } else {
-        HeaderValue::Str(value)
+        let value = value.trim();
+        let numeric = js_number(&replace_first_dd(value));
+        match value {
+            "T" => HeaderValue::Bool(true),
+            "F" => HeaderValue::Bool(false),
+            _ if !value.is_empty() && numeric.is_finite() => HeaderValue::Num(numeric),
+            _ => HeaderValue::Str(value.to_string()),
+        }
+    };
+    Card {
+        key,
+        value,
+        comment,
+        written,
     }
 }
 
@@ -325,17 +379,466 @@ fn small_integer_offset(scale: f64, zero: f64) -> Option<i32> {
     (scale == 1.0 && zero.abs() <= f64::from(1 << 23) && zero.fract() == 0.0).then_some(zero as i32)
 }
 
-/// Decode the first primary/IMAGE FITS HDU with at least two axes.
+/// The header at `offset`: its cards, with long strings joined, and the
+/// offset of the data after it.
+fn read_header(file: &SparseFile<'_>, offset: u64) -> Result<(Vec<Card>, u64), DecodeError> {
+    // One read usually covers a header: this holds 360 cards.
+    const WANT: usize = 10 * 2880;
+    let mut cards: Vec<Card> = Vec::new();
+    let mut at = offset;
+    loop {
+        // A file may end without the padding of its last block.
+        #[allow(clippy::cast_possible_truncation)] // at most 2880
+        let length = file.size().saturating_sub(at).min(2880) as usize;
+        let block = file.slice_at(at, length, WANT, "FITS header")?;
+        for card in block.as_chunks::<80>().0 {
+            at += 80;
+            let card = parse_card(card);
+            if card.key == "END" {
+                return Ok((cards, (at - offset).div_ceil(2880) * 2880 + offset));
+            }
+            // CONTINUE carries on a string that ended in '&'.
+            if let (
+                "CONTINUE",
+                HeaderValue::Str(more),
+                Some(Card {
+                    value: HeaderValue::Str(text),
+                    comment,
+                    ..
+                }),
+            ) = (card.key.as_str(), &card.value, cards.last_mut())
+            {
+                if text.ends_with('&') {
+                    text.pop();
+                    text.push_str(more);
+                    if !card.comment.is_empty() {
+                        *comment = format!("{comment} {}", card.comment).trim().to_string();
+                    }
+                    continue;
+                }
+            }
+            if !card.key.is_empty() || !card.comment.is_empty() {
+                cards.push(card);
+            }
+        }
+        if length < 2880 {
+            return Err(DecodeError::new("Invalid FITS header: missing END card"));
+        }
+    }
+}
+
+/// How the axes of an image map to pictures.
+#[derive(Clone)]
+struct Geometry {
+    /// Every NAXISn (ZNAXISn of a compressed image).
+    axes: Vec<f64>,
+    /// The axes drawn as columns and rows: the first two, or, when one of
+    /// those has a single entry (a spectrum stored as (n, 1, m)), the first
+    /// two that have more.
+    column: usize,
+    row: usize,
+    /// The other axes, whose index picks the plane.
+    planes: Vec<usize>,
+}
+
+impl Geometry {
+    fn of(axes: Vec<f64>) -> Option<Self> {
+        if axes.len() < 2 || axes.iter().any(|&size| size < 1.0) {
+            return None;
+        }
+        let long: Vec<usize> = (0..axes.len()).filter(|&i| axes[i] > 1.0).collect();
+        let (column, row) = match long[..] {
+            [column, row, ..] => (column, row),
+            _ => (0, 1),
+        };
+        let planes = (0..axes.len())
+            .filter(|&i| i != column && i != row)
+            .collect();
+        Some(Self {
+            axes,
+            column,
+            row,
+            planes,
+        })
+    }
+}
+
+/// The most cards of one header sent along.
+const LISTED_CARDS: usize = 5000;
+
+/// The `attributes` metadata: groups of `[name, value]` pairs.
+fn attribute_groups(listings: Vec<(&str, &[JsonValue])>) -> JsonValue {
+    JsonValue::Arr(
+        listings
+            .into_iter()
+            .filter(|(_, entries)| !entries.is_empty())
+            .map(|(group, entries)| {
+                JsonValue::Obj(vec![
+                    ("group".to_string(), JsonValue::Str(group.to_string())),
+                    ("entries".to_string(), JsonValue::Arr(entries.to_vec())),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// The world coordinate of plane `index` along a linear `axis`, such as
+/// `1420.40 MHz`, or the name of a Stokes parameter.
+#[allow(clippy::cast_precision_loss)]
+fn axis_value(header: &Header, axes: &[f64], axis: usize, index: usize) -> Option<String> {
+    let n = axis + 1;
+    let number = |key: String| {
+        let value = finite_number(header.get(&key), f64::NAN);
+        value.is_finite().then_some(value)
+    };
+    let kind = header_str(header, &format!("CTYPE{n}"))
+        .unwrap_or_default()
+        .to_uppercase();
+    // `WAVE-LOG`, `FREQ-TAB`, `VOPT-F2W`: not a linear axis.
+    let code = kind
+        .split_once('-')
+        .map_or("", |(_, code)| code)
+        .trim_matches('-');
+    let bytes = code.as_bytes();
+    if matches!(code, "LOG" | "TAB" | "GRI" | "GRA") || (bytes.len() == 3 && bytes[1] == b'2') {
+        return None;
+    }
+    // An axis mixed with another one has no value of its own.
+    for other in (1..=axes.len()).filter(|&other| other != n) {
+        for key in [format!("CD{n}_{other}"), format!("PC{n}_{other}")] {
+            if number(key).is_some_and(|value| value != 0.0) {
+                return None;
+            }
+        }
+    }
+    let step = number(format!("CD{n}_{n}")).or_else(|| {
+        Some(number(format!("CDELT{n}"))? * number(format!("PC{n}_{n}")).unwrap_or(1.0))
+    })?;
+    let start = number(format!("CRVAL{n}"))?;
+    let reference = number(format!("CRPIX{n}")).unwrap_or(0.0);
+    let at = |index: f64| start + (index + 1.0 - reference) * step;
+    let value = at(index as f64);
+    if kind == "STOKES" {
+        let names = [
+            (1.0, "I"),
+            (2.0, "Q"),
+            (3.0, "U"),
+            (4.0, "V"),
+            (-1.0, "RR"),
+            (-2.0, "LL"),
+            (-3.0, "RL"),
+            (-4.0, "LR"),
+            (-5.0, "XX"),
+            (-6.0, "YY"),
+            (-7.0, "XY"),
+            (-8.0, "YX"),
+        ];
+        return names
+            .iter()
+            .find(|(code, _)| *code == value.round())
+            .map(|(_, name)| (*name).to_string());
+    }
+    let unit = header_str(header, &format!("CUNIT{n}")).unwrap_or_default();
+    let unit = match (unit.as_str(), &kind[..kind.len().min(4)]) {
+        ("", "FREQ") => "Hz",
+        ("", "VELO" | "FELO" | "VRAD" | "VOPT") => "m/s",
+        ("", "WAVE" | "AWAV") => "m",
+        (unit, _) => unit,
+    };
+    // One unit for the whole axis, chosen by its largest value.
+    let largest = at(0.0).abs().max(at(axes[axis] - 1.0).abs());
+    let (scale, unit) = match unit {
+        "Hz" | "HZ" if largest >= 1e9 => (1e-9, "GHz"),
+        "Hz" | "HZ" if largest >= 1e6 => (1e-6, "MHz"),
+        "m/s" | "M/S" | "m s-1" if largest >= 1e3 => (1e-3, "km/s"),
+        "m" if largest < 1.5e-6 => (1e9, "nm"),
+        "m" if largest < 1e-3 => (1e6, "µm"),
+        "m" if largest < 1.0 => (1e3, "mm"),
+        unit => (1.0, unit),
+    };
+    // As many decimals as neighbouring planes need to differ.
+    let step = (step * scale).abs();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let decimals = if step > 0.0 && step.fract() != 0.0 {
+        (1.0 - step.log10()).ceil().clamp(0.0, 12.0) as usize
+    } else {
+        usize::from((start * scale).fract() != 0.0) * 3
+    };
+    Some(
+        format!("{:.decimals$} {unit}", value * scale)
+            .trim_end()
+            .to_string(),
+    )
+}
+
+fn axis_name(axis: usize) -> String {
+    format!("Axis {}", axis + 1)
+}
+
+/// One HDU that holds a picture.
+struct PictureHdu {
+    index: u32,
+    header: Header,
+    /// Its cards as `[keyword, text]`, in file order.
+    listing: Vec<JsonValue>,
+    data_offset: u64,
+    bitpix: f64,
+    geometry: Geometry,
+    /// `ZIMAGE = T`: a tile-compressed image in a binary table.
+    tiled: bool,
+}
+
+impl PictureHdu {
+    /// `2: ERR 1 (2048 × 2048 float32)` for the HDU selector.
+    fn label(&self) -> String {
+        let mut name = header_str(&self.header, "EXTNAME").unwrap_or_default();
+        if name.is_empty() {
+            name = if self.index == 0 { "Primary" } else { "Image" }.to_string();
+        } else if let Some(version) = header_usize(&self.header, "EXTVER") {
+            name = format!("{name} {version}");
+        }
+        let long: Vec<f64> = self
+            .geometry
+            .axes
+            .iter()
+            .copied()
+            .filter(|&s| s > 1.0)
+            .collect();
+        let size = if long.len() < 2 {
+            &self.geometry.axes
+        } else {
+            &long
+        };
+        let size: Vec<String> = size.iter().map(|s| format!("{s:.0}")).collect();
+        let scale = finite_number(self.header.get("BSCALE"), 1.0);
+        let zero = finite_number(self.header.get("BZERO"), 0.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let kind = numeric_type(self.bitpix, scale, zero);
+        format!("{}: {name} ({} {kind})", self.index, size.join(" × "))
+    }
+}
+
+/// The type of an image's physical values.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a BITPIX
+fn numeric_type(bitpix: f64, scale: f64, zero: f64) -> &'static str {
+    if bitpix > 0.0 {
+        integer_numeric_type(bitpix as u32, scale, zero)
+    } else if bitpix >= -32.0 {
+        "float32"
+    } else {
+        "float64"
+    }
+}
+
+const SUPPORTED_BITPIX: [f64; 6] = [8.0, 16.0, 32.0, 64.0, -32.0, -64.0];
+
+/// `NAXIS` and `NAXISn` (with `prefix` `Z`, of a compressed image).
+fn header_axes(header: &Header, prefix: &str) -> Vec<f64> {
+    let naxis = finite_number(header.get(&format!("{prefix}NAXIS")), 0.0).max(0.0);
+    // FITS caps NAXIS at 999.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let naxis = naxis.min(999.0) as usize;
+    (1..=naxis)
+        .map(|i| {
+            finite_number(header.get(&format!("{prefix}NAXIS{i}")), 0.0)
+                .max(0.0)
+                .trunc()
+        })
+        .collect()
+}
+
+/// Every HDU of the file that holds a picture, in file order.
+#[allow(clippy::too_many_lines)]
+fn picture_hdus(file: &SparseFile<'_>) -> Result<(Vec<PictureHdu>, Vec<JsonValue>), DecodeError> {
+    // Reading a partially read file header by header takes one request per
+    // HDU. Beyond this many the rest of a long file is not listed.
+    const LISTED_REQUESTS: usize = 128;
+    let mut pictures: Vec<PictureHdu> = Vec::new();
+    // Collected only to explain a rejection. "No image HDU" leaves the user
+    // guessing whether the file is corrupt, unsupported, or simply not an
+    // image; naming what the file actually holds answers that. A FITS file
+    // full of BINTABLEs (an IUE spectrum, say) is perfectly valid and will
+    // never contain a picture.
+    let mut kinds: Vec<String> = Vec::new();
+    let mut unknown_compression: Option<String> = None;
+    let mut one_dimensional = false;
+    let mut primary: Vec<JsonValue> = Vec::new();
+    let mut offset: u64 = 0;
+    let mut index: u32 = 0;
+    while offset + 80 <= file.size() {
+        let (cards, data_offset) = match read_header(file, offset) {
+            Ok(header) => header,
+            Err(error) if pictures.is_empty() => return Err(error),
+            Err(error) if is_need_range(&error) && file.piece_count() < LISTED_REQUESTS => {
+                return Err(error)
+            }
+            // Bytes after the last HDU, or a cut-off file: show what is there.
+            Err(_) => break,
+        };
+        let listing: Vec<JsonValue> = cards.iter().take(LISTED_CARDS).map(Card::listed).collect();
+        let header: Header = cards
+            .into_iter()
+            .map(|card| (card.key, card.value))
+            .collect();
+        let extension = xtension_upper(&header);
+        let bitpix = finite_number(header.get("BITPIX"), 0.0);
+        let axes = header_axes(&header, "");
+        // Extensions append PCOUNT bytes (a binary table's heap, where tile
+        // compressed images keep their tiles) to each of GCOUNT groups. So
+        // do random groups, a primary HDU whose first axis is 0.
+        let pcount = finite_number(header.get("PCOUNT"), 0.0).max(0.0);
+        let gcount = finite_number(header.get("GCOUNT"), 1.0).max(0.0);
+        let groups = index == 0 && axes.first() == Some(&0.0) && truthy(header.get("GROUPS"));
+        let elements: f64 = if axes.is_empty() {
+            0.0
+        } else {
+            axes[usize::from(groups)..].iter().product()
+        };
+        let data_bytes = if index == 0 && !groups {
+            elements * bitpix.abs() / 8.0
+        } else {
+            bitpix.abs() / 8.0 * gcount * (pcount + elements)
+        };
+
+        let is_image = index == 0 || extension == "IMAGE";
+        let tiled = extension == "BINTABLE" && truthy(header.get("ZIMAGE"));
+        let bitpix_supported = SUPPORTED_BITPIX.contains(&bitpix);
+        kinds.push({
+            let kind = if !extension.is_empty() {
+                extension.clone()
+            } else if index == 0 {
+                "primary".to_string()
+            } else {
+                "unknown".to_string()
+            };
+            if axes.is_empty() {
+                format!("HDU {index}: {kind}, header only")
+            } else if is_image && !bitpix_supported {
+                format!("HDU {index}: {kind}, unsupported BITPIX {bitpix:.0}")
+            } else if is_image && axes.len() < 2 {
+                format!("HDU {index}: {kind}, {}D", axes.len())
+            } else {
+                format!("HDU {index}: {kind}")
+            }
+        });
+        one_dimensional |= is_image && axes.len() == 1 && axes[0] > 0.0;
+        let (bitpix, geometry) = if tiled {
+            let compression = header_str(&header, "ZCMPTYPE").unwrap_or_default();
+            if super::fits_tiles::is_known_compression(&compression) {
+                let bitpix = finite_number(header.get("ZBITPIX"), 0.0);
+                (bitpix, Geometry::of(header_axes(&header, "Z")))
+            } else {
+                unknown_compression.get_or_insert(compression);
+                (bitpix, None)
+            }
+        } else if is_image && bitpix_supported {
+            (bitpix, Geometry::of(axes))
+        } else {
+            (bitpix, None)
+        };
+        if let Some(geometry) = geometry {
+            pictures.push(PictureHdu {
+                index,
+                header,
+                listing,
+                data_offset,
+                bitpix,
+                geometry,
+                tiled,
+            });
+        } else if index == 0 {
+            primary = listing;
+        }
+
+        let next = data_offset as f64 + ceil_2880_f64(data_bytes);
+        if !next.is_finite() || next > file.size() as f64 {
+            break;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            offset = next as u64;
+        }
+        index = index.saturating_add(1);
+    }
+    if !pictures.is_empty() {
+        return Ok((pictures, primary));
+    }
+    if let Some(name) = unknown_compression {
+        return Err(DecodeError::new(format!(
+            "FITS: unknown tile compression {name:?}"
+        )));
+    }
+    if kinds.is_empty() {
+        return Err(DecodeError::new(
+            "FITS file contains no supported 2D image HDU",
+        ));
+    }
+    // The reasons need different explanations. An image with a BITPIX we
+    // cannot read is a gap in this decoder; a file of tables is simply not a
+    // picture and never will be. Saying "holds tabular data" about the former
+    // would send the reader looking for the wrong problem.
+    let explanation = if kinds.iter().any(|k| k.contains("unsupported BITPIX")) {
+        "Its image data uses a sample depth this decoder does not support."
+    } else if one_dimensional {
+        "This file holds one-dimensional data, such as a spectrum, rather than an image."
+    } else {
+        "This file holds tabular or header-only data rather than an image."
+    };
+    Err(DecodeError::new(format!(
+        "FITS file contains no 2D image HDU (found {}). {}",
+        kinds.join(", "),
+        explanation
+    )))
+}
+
+/// Decode the first picture of a FITS file.
 pub(crate) fn decode_fits_impl(data: &[u8]) -> Result<ScientificParsed, DecodeError> {
     decode_fits_with(data, "")
 }
 
-/// [`decode_fits_impl`] at the plane `options_json` selects:
-/// `{"indices":{"Axis 3":k,"Axis 4":j}}` for NAXIS3, NAXIS4 and so on (each
-/// clamped to its axis; absent means 0). A cube reports those axes as
-/// `selectors` in its metadata. Tile-compressed cubes show their first plane.
+/// The bytes of a gzip-compressed FITS file (`.fits.gz`), which may consist
+/// of several gzip members.
+fn inflate_file(data: &[u8]) -> Result<Vec<u8>, DecodeError> {
+    use std::io::Read;
+    const LIMIT: usize = 1 << 30;
+    let failed =
+        |e: std::io::Error| DecodeError::new(format!("Invalid gzip-compressed FITS file: {e}"));
+    let mut out: Vec<u8> = Vec::new();
+    // The last four bytes hold the size, a hint a corrupt file can fake.
+    if let Some(tail) = data.last_chunk::<4>() {
+        let hint = u32::from_le_bytes(*tail) as usize;
+        if hint <= (256 << 20).min(data.len().saturating_mul(256)) {
+            let _ = out.try_reserve_exact(hint + 32);
+        }
+    }
+    let mut stream = flate2::read::MultiGzDecoder::new(data).take(LIMIT as u64 + 1);
+    stream.read_to_end(&mut out).map_err(failed)?;
+    if out.len() > LIMIT {
+        return Err(DecodeError::new(
+            "The gzip-compressed FITS file is larger than 1 GiB; decompress it to open it",
+        ));
+    }
+    Ok(out)
+}
+
+/// [`decode_fits_impl`] at the picture `options_json` selects:
+/// `{"indices":{"HDU":n,"Axis 3":k,"Axis 4":j}}`, the n-th HDU that holds a
+/// picture and an index for each further axis (each clamped; absent means 0).
+/// The metadata reports what there is to choose as `selectors`.
 pub(crate) fn decode_fits_with(
     data: &[u8],
+    options_json: &str,
+) -> Result<ScientificParsed, DecodeError> {
+    if data.starts_with(&[0x1f, 0x8b]) {
+        let inflated = inflate_file(data)?;
+        return decode_fits_sparse(&SparseFile::whole(&inflated), options_json);
+    }
+    decode_fits_sparse(&SparseFile::whole(data), options_json)
+}
+
+/// [`decode_fits_with`] for a file of which only some ranges are read.
+pub(crate) fn decode_fits_sparse(
+    file: &SparseFile<'_>,
     options_json: &str,
 ) -> Result<ScientificParsed, DecodeError> {
     let options = if options_json.trim().is_empty() {
@@ -344,155 +847,80 @@ pub(crate) fn decode_fits_with(
         super::json_value::parse(options_json)
             .map_err(|e| DecodeError::new(format!("FITS options: {e}")))?
     };
-    let mut hdu_offset: usize = 0;
-    let mut hdu_index: u32 = 0;
-    // Collected only to explain a rejection. "No image HDU" leaves the user
-    // guessing whether the file is corrupt, unsupported, or simply not an
-    // image; naming what the file actually holds answers that. A FITS file
-    // full of BINTABLEs (an IUE spectrum, say) is perfectly valid and will
-    // never contain a picture.
-    let mut hdu_kinds: Vec<String> = Vec::new();
-
-    loop {
-        if hdu_offset
-            .checked_add(80)
-            .map(|e| e > data.len())
-            .unwrap_or(true)
-        {
-            break;
-        }
-        let mut header: Header = HashMap::new();
-        let mut card_offset = hdu_offset;
-        let mut found_end = false;
-        while card_offset
-            .checked_add(80)
-            .map(|e| e <= data.len())
-            .unwrap_or(false)
-        {
-            let card = &data[card_offset..card_offset + 80];
-            card_offset += 80;
-            let key = ascii(card, 0, 8);
-            let key = key.trim();
-            if key == "END" {
-                found_end = true;
-                break;
-            }
-            if !key.is_empty() {
-                header.insert(key.to_string(), fits_value(card));
-            }
-        }
-        if !found_end {
-            return Err(DecodeError::new("Invalid FITS header: missing END card"));
-        }
-        let data_offset_f = ceil_2880_f64(card_offset as f64);
-        let bitpix = finite_number(header.get("BITPIX"), 0.0);
-        let naxis = finite_number(header.get("NAXIS"), 0.0).max(0.0);
-        // FITS caps NAXIS at 999 by spec; this bound is far beyond that and
-        // exists only to keep an adversarial header from spinning forever.
-        let naxis_iters = (naxis as u64).min(16_384) as usize;
-        let mut axes: Vec<f64> = Vec::with_capacity(naxis_iters);
-        let mut element_count: f64 = if naxis > 0.0 { 1.0 } else { 0.0 };
-        for i in 1..=naxis_iters {
-            let key = format!("NAXIS{}", i);
-            let size = finite_number(header.get(&key), 0.0).max(0.0);
-            axes.push(size);
-            element_count *= size;
-        }
-        let bytes_per_value_f = bitpix.abs() / 8.0;
-        // Extensions append PCOUNT bytes (a binary table's heap, where tile
-        // compressed images keep their tiles) to each of GCOUNT groups.
-        let pcount = finite_number(header.get("PCOUNT"), 0.0).max(0.0);
-        let gcount = finite_number(header.get("GCOUNT"), 1.0).max(0.0);
-        let data_bytes = if hdu_index == 0 {
-            element_count * bytes_per_value_f
-        } else {
-            bytes_per_value_f * gcount * (pcount + element_count)
-        };
-        let is_image = hdu_index == 0 || xtension_upper(&header) == "IMAGE";
-
-        const SUPPORTED_BITPIX: [f64; 6] = [8.0, 16.0, 32.0, 64.0, -32.0, -64.0];
-        let bitpix_supported = SUPPORTED_BITPIX.contains(&bitpix);
-
-        // Describe this HDU in case nothing displayable turns up, so the
-        // rejection can say what the file holds instead of only what it lacks.
-        hdu_kinds.push({
-            let extension = xtension_upper(&header);
-            let kind = if !extension.is_empty() {
-                extension
-            } else if hdu_index == 0 {
-                "primary".to_string()
-            } else {
-                "unknown".to_string()
-            };
-            if naxis < 1.0 {
-                format!("HDU {hdu_index}: {kind}, header only")
-            } else if is_image && !bitpix_supported {
-                format!(
-                    "HDU {hdu_index}: {kind}, unsupported BITPIX {}",
-                    bitpix as i64
-                )
-            } else if naxis < 2.0 {
-                format!("HDU {hdu_index}: {kind}, {naxis:.0}D")
-            } else {
-                format!("HDU {hdu_index}: {kind}")
-            }
-        });
-
-        if xtension_upper(&header) == "BINTABLE" && truthy(header.get("ZIMAGE")) {
-            return decode_tiled_hdu(data, data_offset_f, &header, hdu_index, &options);
-        }
-
-        if is_image
-            && naxis >= 2.0
-            && axes.first().copied().unwrap_or(0.0) > 0.0
-            && axes.get(1).copied().unwrap_or(0.0) > 0.0
-            && bitpix_supported
-        {
-            let image = ImageHdu {
-                data,
-                data_offset_f,
-                axes: &axes,
-                header: &header,
-                bitpix,
-                hdu_index,
-                compression: None,
-                options: &options,
-                decoded_plane: None,
-            };
-            return decode_image_hdu(&image);
-        }
-
-        let padded_data_bytes = ceil_2880_f64(data_bytes);
-        let next_offset_f = data_offset_f + padded_data_bytes;
-        if !next_offset_f.is_finite()
-            || next_offset_f < 0.0
-            || next_offset_f > data.len() as f64 + 2880.0
-        {
-            break;
-        }
-        hdu_offset = next_offset_f as usize;
-        hdu_index = hdu_index.saturating_add(1);
-    }
-    if hdu_kinds.is_empty() {
-        return Err(DecodeError::new(
-            "FITS file contains no supported 2D image HDU",
-        ));
-    }
-    // The two reasons need different explanations. An image with a BITPIX we
-    // cannot read is a gap in this decoder; a file of tables is simply not a
-    // picture and never will be. Saying "holds tabular data" about the former
-    // would send the reader looking for the wrong problem.
-    let unsupported_depth = hdu_kinds.iter().any(|k| k.contains("unsupported BITPIX"));
-    let explanation = if unsupported_depth {
-        "Its image data uses a sample depth this decoder does not support."
-    } else {
-        "This file holds tabular or header-only data rather than an image."
+    let (hdus, primary) = picture_hdus(file)?;
+    let selected = selected_index(&options, "HDU", hdus.len());
+    let hdu = &hdus[selected];
+    let plane: Vec<usize> = hdu
+        .geometry
+        .planes
+        .iter()
+        .map(|&axis| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let size = hdu.geometry.axes[axis] as usize;
+            selected_index(&options, &axis_name(axis), size)
+        })
+        .collect();
+    let picture = Picture {
+        hdus: &hdus,
+        primary: &primary,
+        selected_hdu: selected,
+        plane: &plane,
     };
-    Err(DecodeError::new(format!(
-        "FITS file contains no 2D image HDU (found {}). {}",
-        hdu_kinds.join(", "),
-        explanation
-    )))
+    if hdu.tiled {
+        decode_tiled_hdu(file, &picture)
+    } else {
+        decode_stored_hdu(file, &picture)
+    }
+}
+
+/// The index `options` select along `name`, clamped to its `size`.
+fn selected_index(options: &JsonValue, name: &str, size: usize) -> usize {
+    options
+        .get("indices")
+        .and_then(|indices| indices.get(name))
+        .and_then(JsonValue::as_num)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        // The conversion saturates and the result is clamped.
+        .map_or(0, |v| v as usize)
+        .min(size.saturating_sub(1))
+}
+
+/// What to decode: one plane of one of the file's pictures.
+struct Picture<'a> {
+    hdus: &'a [PictureHdu],
+    /// The cards of a primary HDU that holds no picture.
+    primary: &'a [JsonValue],
+    selected_hdu: usize,
+    /// One index for each of the picture's `geometry.planes`.
+    plane: &'a [usize],
+}
+
+/// An image stored as plain samples: read the plane's bytes.
+fn decode_stored_hdu(
+    file: &SparseFile<'_>,
+    picture: &Picture<'_>,
+) -> Result<ScientificParsed, DecodeError> {
+    let hdu = &picture.hdus[picture.selected_hdu];
+    let geometry = &hdu.geometry;
+    // Planes are stored one after another, the first extra axis fastest.
+    let mut plane_number = 0f64;
+    for (&axis, &index) in geometry.planes.iter().zip(picture.plane).rev() {
+        plane_number = plane_number * geometry.axes[axis] + index as f64;
+    }
+    let plane_bytes =
+        geometry.axes[geometry.column] * geometry.axes[geometry.row] * hdu.bitpix.abs() / 8.0;
+    let start = hdu.data_offset as f64 + plane_number * plane_bytes;
+    let end = start + plane_bytes;
+    if !end.is_finite() || end > file.size() as f64 {
+        return Err(DecodeError::new("Truncated FITS image data"));
+    }
+    if plane_bytes > isize::MAX as f64 {
+        return Err(DecodeError::new("FITS image is too large to decode"));
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked above
+    let (start, length) = (start as u64, plane_bytes as usize);
+    let samples = file.slice_at(start, length, length, "FITS image data")?;
+    decode_samples(picture, samples, hdu.bitpix, &hdu.header, None)
 }
 
 fn header_str(header: &Header, key: &str) -> Option<String> {
@@ -505,28 +933,32 @@ fn header_str(header: &Header, key: &str) -> Option<String> {
 fn header_usize(header: &Header, key: &str) -> Option<usize> {
     match header.get(key) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        Some(HeaderValue::Num(n)) if n.is_finite() && *n >= 0.0 && *n <= 1e15 => Some(*n as usize),
+        Some(value @ (HeaderValue::Num(_) | HeaderValue::Str(_))) => {
+            let n = finite_number(Some(value), -1.0);
+            (0.0..=1e15).contains(&n).then_some(n as usize)
+        }
         _ => None,
     }
 }
 
 fn header_num(header: &Header, key: &str) -> Option<f64> {
     match header.get(key) {
-        Some(HeaderValue::Num(n)) if n.is_finite() => Some(*n),
+        Some(value @ (HeaderValue::Num(_) | HeaderValue::Str(_))) => {
+            Some(finite_number(Some(value), f64::NAN)).filter(|n| n.is_finite())
+        }
         _ => None,
     }
 }
 
-/// A tile-compressed image (`ZIMAGE = T` in a binary table): decompress its
-/// first plane and read it as the image HDU it stands for.
+/// A tile-compressed image (`ZIMAGE = T` in a binary table): decompress the
+/// plane shown and read it as the image HDU it stands for.
 fn decode_tiled_hdu(
-    data: &[u8],
-    data_offset_f: f64,
-    header: &Header,
-    hdu_index: u32,
-    options: &JsonValue,
+    file: &SparseFile<'_>,
+    picture: &Picture<'_>,
 ) -> Result<ScientificParsed, DecodeError> {
     use super::fits_tiles::{decode_plane, ColumnSpec, TiledImage};
+    let hdu = &picture.hdus[picture.selected_hdu];
+    let (header, geometry) = (&hdu.header, &hdu.geometry);
     let missing = |key: &str| DecodeError::new(format!("FITS: compressed image without {key}"));
     let row_bytes = header_usize(header, "NAXIS1").ok_or_else(|| missing("NAXIS1"))?;
     let rows = header_usize(header, "NAXIS2").ok_or_else(|| missing("NAXIS2"))?;
@@ -535,16 +967,11 @@ fn decode_tiled_hdu(
         .ok_or_else(|| DecodeError::new("FITS: table size overflow"))?;
     let heap_offset = header_usize(header, "THEAP").unwrap_or(rows_bytes);
     let pcount = header_usize(header, "PCOUNT").unwrap_or(0);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let start = data_offset_f as usize;
-    let end = start
-        .checked_add(rows_bytes)
-        .and_then(|e| e.checked_add(pcount))
+    let available = file.size().saturating_sub(hdu.data_offset);
+    let table_len = rows_bytes
+        .checked_add(pcount)
         .ok_or_else(|| DecodeError::new("FITS: table size overflow"))?
-        .min(data.len());
-    let table = data
-        .get(start..end)
-        .ok_or_else(|| DecodeError::new("Truncated FITS tile table"))?;
+        .min(usize::try_from(available).unwrap_or(usize::MAX));
     let fields = header_usize(header, "TFIELDS").unwrap_or(0).min(999);
     let columns = (1..=fields)
         .map(|i| ColumnSpec {
@@ -552,17 +979,22 @@ fn decode_tiled_hdu(
             form: header_str(header, &format!("TFORM{i}")).unwrap_or_default(),
         })
         .collect();
-    let znaxis = header_usize(header, "ZNAXIS")
-        .ok_or_else(|| missing("ZNAXIS"))?
-        .min(999);
-    let axes: Vec<usize> = (1..=znaxis)
-        .map(|i| header_usize(header, &format!("ZNAXIS{i}")).unwrap_or(0))
-        .collect();
-    let tile: Vec<usize> = (1..=znaxis)
-        .map(|i| {
-            header_usize(header, &format!("ZTILE{i}")).unwrap_or(if i == 1 { axes[0] } else { 1 })
+    // The axes in the order the tile decoder takes them: columns, rows, then
+    // the ones that pick the plane. Moving an axis of size 1 changes nothing
+    // about the order the tiles and samples are stored in.
+    let order = [geometry.column, geometry.row]
+        .into_iter()
+        .chain(geometry.planes.iter().copied());
+    let (axes, tile): (Vec<usize>, Vec<usize>) = order
+        .map(|axis| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let size = geometry.axes[axis] as usize;
+            // Whole rows are the default tile.
+            let whole = if axis == 0 { size } else { 1 };
+            let extent = header_usize(header, &format!("ZTILE{}", axis + 1)).unwrap_or(whole);
+            (size, extent)
         })
-        .collect();
+        .unzip();
     // Compression parameters come as ZNAMEn / ZVALn pairs.
     let mut blocksize = None;
     let mut bytepix = None;
@@ -583,131 +1015,81 @@ fn decode_tiled_hdu(
     #[allow(clippy::cast_possible_truncation)]
     let zbitpix = header_num(header, "ZBITPIX").ok_or_else(|| missing("ZBITPIX"))? as i32;
     let compression = header_str(header, "ZCMPTYPE").ok_or_else(|| missing("ZCMPTYPE"))?;
+    let scale = finite_number(header.get("BSCALE"), 1.0);
+    let zero = finite_number(header.get("BZERO"), 0.0);
     #[allow(clippy::cast_possible_truncation)]
     let image = TiledImage {
-        table,
+        file,
+        table_start: hdu.data_offset,
+        table_len,
         row_bytes,
         rows,
         heap_offset,
         columns,
         zbitpix,
-        axes: axes.clone(),
+        axes,
         tile,
         compression: compression.clone(),
         blocksize,
         bytepix,
         smooth,
+        offset_u16: numeric_type(f64::from(zbitpix), scale, zero) == "uint16",
         quantize: header_str(header, "ZQUANTIZ"),
         dither_seed: header_num(header, "ZDITHER0").map_or(1, |v| v as i64),
         zscale: header_num(header, "ZSCALE"),
         zzero: header_num(header, "ZZERO"),
         zblank: header_num(header, "ZBLANK").map(|v| v as i64),
     };
-    let axes_f: Vec<f64> = axes.iter().map(|&a| a as f64).collect();
-    let selected = selected_plane(&axes_f, options);
-    let plane = decode_plane(&image, &selected)?;
+    let plane = decode_plane(&image, picture.plane)?;
     // The image header this table stands for: its own keywords (BSCALE,
-    // BZERO, OBJECT, BUNIT) with the Z-prefixed geometry restored. A
-    // quantized float image has already applied its scaling and nulls.
+    // BZERO, OBJECT, BUNIT) with the Z-prefixed ones restored.
     let mut image_header = header.clone();
-    if plane.bitpix < 0 && zbitpix < 0 {
-        image_header.remove("BLANK");
-    } else if let Some(blank) = header.get("ZBLANK").cloned() {
+    if let Some(blank) = header.get("ZBLANK").cloned() {
         image_header.insert("BLANK".to_string(), blank);
     }
-    decode_image_hdu(&ImageHdu {
-        data: &plane.bytes,
-        data_offset_f: 0.0,
-        axes: &axes_f,
-        header: &image_header,
-        bitpix: f64::from(plane.bitpix),
-        hdu_index,
-        compression: Some(&compression),
-        options,
-        decoded_plane: Some(&selected),
-    })
+    decode_samples(
+        picture,
+        &plane.bytes,
+        f64::from(plane.bitpix),
+        &image_header,
+        Some(&compression),
+    )
 }
 
-/// One image HDU: the stored big-endian samples at `data_offset_f`, described
-/// by `header` (BSCALE, BZERO, BLANK, OBJECT, BUNIT) and `axes`.
-struct ImageHdu<'a> {
-    data: &'a [u8],
-    data_offset_f: f64,
-    axes: &'a [f64],
-    header: &'a Header,
-    bitpix: f64,
-    hdu_index: u32,
-    /// The tile compression an image was decompressed from.
-    compression: Option<&'a str>,
-    /// `{"indices":{"Axis 3":k,...}}`, the cube plane to show.
-    options: &'a JsonValue,
-    /// Set when `data` already holds just that plane (a decompressed tile
-    /// image); otherwise the plane is found at its offset in `data`.
-    decoded_plane: Option<&'a [usize]>,
-}
-
-/// The plane of a cube that `options` selects: one index per axis beyond the
-/// second (FITS names them NAXIS3, NAXIS4, ...), clamped to its size.
-fn selected_plane(axes: &[f64], options: &JsonValue) -> Vec<usize> {
-    axes.iter()
-        .enumerate()
-        .skip(2)
-        .map(|(axis, &size)| {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let size = size.max(1.0) as usize;
-            options
-                .get("indices")
-                .and_then(|indices| indices.get(&format!("Axis {}", axis + 1)))
-                .and_then(JsonValue::as_num)
-                .filter(|v| v.is_finite() && *v >= 0.0)
-                .map_or(0, |v| v as usize)
-                .min(size - 1)
-        })
-        .collect()
-}
-
+/// The physical values of one plane, from its big-endian `data` of `bitpix`
+/// type stored bottom row first and the image's `header` (BSCALE, BZERO,
+/// BLANK, OBJECT, BUNIT). `compression` names the tile compression the
+/// samples came from.
 #[allow(clippy::too_many_lines)]
-fn decode_image_hdu(image: &ImageHdu<'_>) -> Result<ScientificParsed, DecodeError> {
-    let ImageHdu {
-        data,
-        data_offset_f,
-        axes,
-        header,
-        bitpix,
-        hdu_index,
-        compression,
-        options,
-        decoded_plane,
-    } = *image;
-    let bytes_per_value_f = bitpix.abs() / 8.0;
-    let width_f = axes[0];
-    let height_f = axes[1];
-    let plane_values = width_f * height_f;
-    // Planes are stored one after another, the first extra axis fastest.
-    let plane = decoded_plane.map_or_else(|| selected_plane(axes, options), <[usize]>::to_vec);
-    let mut plane_number = 0f64;
-    if decoded_plane.is_none() {
-        for (index, &size) in plane.iter().zip(&axes[2..]).rev() {
-            plane_number = plane_number * size.max(1.0) + *index as f64;
-        }
-    }
-    let data_offset_f = data_offset_f + plane_number * plane_values * bytes_per_value_f;
-    if data_offset_f + plane_values * bytes_per_value_f > data.len() as f64 {
-        return Err(DecodeError::new("Truncated FITS image data"));
-    }
-    if !(data_offset_f.is_finite() && data_offset_f >= 0.0 && data_offset_f <= data.len() as f64) {
-        return Err(DecodeError::new("Truncated FITS image data"));
-    }
-    let data_offset = data_offset_f as usize;
-    let width = width_f as usize;
-    let height = height_f as usize;
+fn decode_samples(
+    picture: &Picture<'_>,
+    data: &[u8],
+    bitpix: f64,
+    header: &Header,
+    compression: Option<&str>,
+) -> Result<ScientificParsed, DecodeError> {
+    let &Picture {
+        hdus,
+        primary,
+        selected_hdu,
+        plane,
+    } = picture;
+    let hdu = &hdus[selected_hdu];
+    let geometry = &hdu.geometry;
+    let hdu_index = hdu.index;
+    let data_offset = 0usize;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (width, height) = (
+        geometry.axes[geometry.column] as usize,
+        geometry.axes[geometry.row] as usize,
+    );
 
     let scale = finite_number(header.get("BSCALE"), 1.0);
     let zero = finite_number(header.get("BZERO"), 0.0);
-    let blank: Option<f64> = match header.get("BLANK") {
-        Some(HeaderValue::Num(n)) => Some(*n),
-        _ => None,
-    };
+    // BLANK is defined for integer samples only; in a floating-point image it
+    // is a leftover of the integers the image was made from, and NaN marks
+    // the missing samples.
+    let blank = header_num(header, "BLANK").filter(|_| bitpix > 0.0);
     let bits_per_sample = bitpix.abs() as u32;
     let sample_format: u32 = if bitpix < 0.0 {
         3
@@ -744,6 +1126,18 @@ fn decode_image_hdu(image: &ImageHdu<'_>) -> Result<ScientificParsed, DecodeErro
         .ok_or_else(|| DecodeError::new("FITS image dimensions overflow"))?;
     let mut out = vec![0f32; plane_pixels];
     let bitpix_i = bitpix as i64;
+    // uint64 is stored as int64 with BZERO 2^63. Adding that in f64 would
+    // round every sample to a multiple of 1024, so the sign bit is flipped
+    // instead and the scaling below becomes the identity.
+    #[allow(clippy::float_cmp)] // exact header values, not computed ones
+    let unsigned64 = bitpix_i == 64 && scale == 1.0 && zero == 9_223_372_036_854_775_808.0;
+    let as_u64 = |stored: i64| (stored ^ i64::MIN) as u64;
+    let (declared_scale, declared_zero) = (scale, zero);
+    let (zero, blank) = if unsigned64 {
+        (0.0, blank.map(|b| as_u64(b as i64) as f64))
+    } else {
+        (zero, blank)
+    };
     // The overwhelmingly common scientific-image case is big-endian
     // Float32 (BITPIX=-32). Validate each row once and decode contiguous
     // chunks, rather than doing several checked-index/helper calls for every
@@ -822,6 +1216,9 @@ fn decode_image_hdu(image: &ImageHdu<'_>) -> Result<ScientificParsed, DecodeErro
             (32, true) => {
                 fill_rows::<4>(&params, &mut out, |b| i32::from_be_bytes(b) as f32)?;
             }
+            _ if unsigned64 => {
+                fill_rows_scaled::<8>(&params, &mut out, |b| as_u64(i64::from_be_bytes(b)) as f64)?;
+            }
             (64, true) => {
                 fill_rows::<8>(&params, &mut out, |b| i64::from_be_bytes(b) as f64 as f32)?;
             }
@@ -859,12 +1256,13 @@ fn decode_image_hdu(image: &ImageHdu<'_>) -> Result<ScientificParsed, DecodeErro
         8 => exact_rows::<1>(&params, &out, |b| f64::from(b[0]))?,
         16 => exact_rows::<2>(&params, &out, |b| f64::from(i16::from_be_bytes(b)))?,
         32 => exact_rows::<4>(&params, &out, |b| f64::from(i32::from_be_bytes(b)))?,
+        64 if unsigned64 => {
+            exact_rows::<8>(&params, &out, |b| as_u64(i64::from_be_bytes(b)) as f64)?
+        }
         64 => exact_rows::<8>(&params, &out, |b| i64::from_be_bytes(b) as f64)?,
         -32 => exact_rows::<4>(&params, &out, |b| f64::from(f32::from_be_bytes(b)))?,
         _ => exact_rows::<8>(&params, &out, f64::from_be_bytes)?,
     };
-
-    let cube = axes.iter().skip(2).any(|&s| s > 1.0);
 
     let mut fields = JsonValue::obj();
     fields.push(("format".to_string(), JsonValue::Str("FITS".to_string())));
@@ -872,10 +1270,10 @@ fn decode_image_hdu(image: &ImageHdu<'_>) -> Result<ScientificParsed, DecodeErro
     fields.push(("bitpix".to_string(), JsonValue::Num(bitpix)));
     fields.push((
         "axes".to_string(),
-        JsonValue::Arr(axes.iter().map(|&a| JsonValue::Num(a)).collect()),
+        JsonValue::Arr(geometry.axes.iter().map(|&a| JsonValue::Num(a)).collect()),
     ));
-    fields.push(("bscale".to_string(), JsonValue::Num(scale)));
-    fields.push(("bzero".to_string(), JsonValue::Num(zero)));
+    fields.push(("bscale".to_string(), JsonValue::Num(declared_scale)));
+    fields.push(("bzero".to_string(), JsonValue::Num(declared_zero)));
     let object_val = header
         .get("OBJECT")
         .filter(|v| truthy(Some(v)))
@@ -886,37 +1284,89 @@ fn decode_image_hdu(image: &ImageHdu<'_>) -> Result<ScientificParsed, DecodeErro
         .filter(|v| truthy(Some(v)))
         .map(header_value_to_json);
     push_opt(&mut fields, "unit", unit_val);
-    // Every plane is reachable now; kept for readers of older metadata.
-    fields.push(("firstPlaneOnly".to_string(), JsonValue::Bool(false)));
+    // What people look for first in a header.
+    for (field, keys) in [
+        ("telescope", &["TELESCOP"][..]),
+        ("instrument", &["INSTRUME"][..]),
+        ("filter", &["FILTER", "FILTER1"][..]),
+        ("exposureTime", &["EXPTIME", "EXPOSURE"][..]),
+        ("dateObserved", &["DATE-OBS"][..]),
+    ] {
+        let value = keys.iter().find_map(|key| header.get(*key));
+        push_opt(
+            &mut fields,
+            field,
+            value.filter(|v| truthy(Some(v))).map(header_value_to_json),
+        );
+    }
+    let mut listings = vec![("FITS header", &hdus[selected_hdu].listing[..])];
+    // An extension may rely on the primary header (INHERIT).
+    if hdu_index > 0 {
+        let first = hdus.first().filter(|hdu| hdu.index == 0);
+        listings.push((
+            "FITS primary header",
+            first.map_or(primary, |hdu| &hdu.listing[..]),
+        ));
+    }
+    fields.push(("attributes".to_string(), attribute_groups(listings)));
     if let Some(compression) = compression {
         fields.push((
             "compression".to_string(),
             JsonValue::Str(compression.to_string()),
         ));
     }
-    if cube {
-        // The plane-navigation contract the other dataset formats share.
-        let mut selectors = Vec::new();
-        let mut selected = JsonValue::obj();
-        for ((axis, &size), &index) in axes.iter().enumerate().skip(2).zip(&plane) {
-            if size <= 1.0 {
-                continue;
-            }
-            let name = format!("Axis {}", axis + 1);
-            let mut selector = JsonValue::obj();
-            selector.push(("name".to_string(), JsonValue::Str(name.clone())));
-            selector.push(("size".to_string(), JsonValue::Num(size)));
-            selector.push(("value".to_string(), JsonValue::Num(index as f64)));
-            if let Some(label) =
-                header_str(header, &format!("CTYPE{}", axis + 1)).filter(|s| !s.is_empty())
-            {
-                selector.push(("axisType".to_string(), JsonValue::Str(label)));
-            }
-            selectors.push(JsonValue::Obj(selector));
-            selected.push((name, JsonValue::Num(index as f64)));
+    // The plane-navigation contract the other dataset formats share.
+    let mut selectors = Vec::new();
+    let mut selected = JsonValue::obj();
+    if hdus.len() > 1 {
+        let labels = hdus.iter().map(|hdu| JsonValue::Str(hdu.label())).collect();
+        selectors.push(JsonValue::Obj(vec![
+            ("name".to_string(), JsonValue::Str("HDU".to_string())),
+            ("size".to_string(), JsonValue::Num(hdus.len() as f64)),
+            ("value".to_string(), JsonValue::Num(selected_hdu as f64)),
+            ("labels".to_string(), JsonValue::Arr(labels)),
+        ]));
+        selected.push(("HDU".to_string(), JsonValue::Num(selected_hdu as f64)));
+    }
+    for (&axis, &index) in geometry.planes.iter().zip(plane) {
+        let size = geometry.axes[axis];
+        if size <= 1.0 {
+            continue;
         }
+        let name = axis_name(axis);
+        let mut selector = vec![
+            ("name".to_string(), JsonValue::Str(name.clone())),
+            ("size".to_string(), JsonValue::Num(size)),
+            ("value".to_string(), JsonValue::Num(index as f64)),
+        ];
+        push_opt(
+            &mut selector,
+            "label",
+            header_str(header, &format!("CTYPE{}", axis + 1))
+                .filter(|s| !s.is_empty())
+                .map(JsonValue::Str),
+        );
+        push_opt(
+            &mut selector,
+            "valueLabel",
+            axis_value(header, &geometry.axes, axis, index).map(JsonValue::Str),
+        );
+        selectors.push(JsonValue::Obj(selector));
+        selected.push((name, JsonValue::Num(index as f64)));
+    }
+    if !selectors.is_empty() {
         fields.push(("selectors".to_string(), JsonValue::Arr(selectors)));
         fields.push(("selectedIndices".to_string(), JsonValue::Obj(selected)));
+    }
+    if hdus.len() > 1 {
+        // Another HDU has axes of its own.
+        let axes = hdus.iter().flat_map(|hdu| &hdu.geometry.planes);
+        let axes: std::collections::BTreeSet<usize> = axes.copied().collect();
+        let names = axes.into_iter().map(|axis| JsonValue::Str(axis_name(axis)));
+        fields.push((
+            "selectorResets".to_string(),
+            JsonValue::Obj(vec![("HDU".to_string(), JsonValue::Arr(names.collect()))]),
+        ));
     }
     let metadata_json = to_json_string(&JsonValue::Obj(fields));
 
@@ -1017,6 +1467,8 @@ mod tests {
         zero: f64,
         blank: Option<f64>,
     ) -> Vec<f32> {
+        // BLANK is defined for integers only.
+        let blank = blank.filter(|_| bitpix > 0);
         let bpv = (bitpix.unsigned_abs() / 8) as usize;
         let off = 2880;
         let mut out = vec![0f32; w * h];
@@ -1085,7 +1537,7 @@ mod tests {
                         .map(|i| {
                             let at = 2880 + ((h - 1 - i / w) * w + i % w) * bpv;
                             let stored = read_stored(&file, at, i64::from(bitpix)).unwrap();
-                            if blank == Some(stored) {
+                            if bitpix > 0 && blank == Some(stored) {
                                 f64::NAN
                             } else {
                                 zero + scale * stored
@@ -1120,8 +1572,8 @@ mod tests {
                 .all(|(x, y)| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()))
     }
 
-    /// A 2x1 float32 image with extra axes `more` (NAXIS3, NAXIS4, ...);
-    /// each plane holds its plane number twice.
+    /// A 2x2 float32 image with extra axes `more` (NAXIS3, NAXIS4, ...);
+    /// each plane holds its plane number.
     fn cube(more: &[usize], extra: &[&str]) -> Vec<u8> {
         let mut f = Vec::new();
         let mut cards = vec![
@@ -1129,7 +1581,7 @@ mod tests {
             "BITPIX  =                  -32".to_string(),
             format!("NAXIS   = {:>20}", 2 + more.len()),
             "NAXIS1  =                    2".to_string(),
-            "NAXIS2  =                    1".to_string(),
+            "NAXIS2  =                    2".to_string(),
         ];
         for (i, n) in more.iter().enumerate() {
             cards.push(format!("NAXIS{}  = {n:>20}", i + 3));
@@ -1142,7 +1594,7 @@ mod tests {
         f.resize(f.len().div_ceil(2880) * 2880, b' ');
         let planes: usize = more.iter().product();
         for plane in 0..planes {
-            for _ in 0..2 {
+            for _ in 0..4 {
                 f.extend((plane as f32).to_be_bytes());
             }
         }
@@ -1199,27 +1651,26 @@ mod tests {
     fn cube_planes_are_selected_by_axis_and_reported_as_selectors() {
         let file = cube(&[3, 2], &["CTYPE3  = 'FREQ    '"]);
         let first = decode_fits_impl(&file).unwrap();
-        assert_eq!(first.data, vec![0.0, 0.0]);
-        assert!(first.metadata_json.contains("\"firstPlaneOnly\":false"));
+        assert_eq!(first.data, [0.0; 4]);
         assert!(first
             .metadata_json
-            .contains("{\"name\":\"Axis 3\",\"size\":3,\"value\":0,\"axisType\":\"FREQ\"}"));
+            .contains("{\"name\":\"Axis 3\",\"size\":3,\"value\":0,\"label\":\"FREQ\"}"));
         assert!(first
             .metadata_json
             .contains("{\"name\":\"Axis 4\",\"size\":2,\"value\":0}"));
         // Axis 3 runs fastest: plane (2, 1) is number 1 * 3 + 2.
         let picked = decode_fits_with(&file, r#"{"indices":{"Axis 3":2,"Axis 4":1}}"#).unwrap();
-        assert_eq!(picked.data, vec![5.0, 5.0]);
+        assert_eq!(picked.data, [5.0; 4]);
         assert!(picked
             .metadata_json
             .contains("\"selectedIndices\":{\"Axis 3\":2,\"Axis 4\":1}"));
         // Out-of-range indices clamp to the last plane.
         let clamped = decode_fits_with(&file, r#"{"indices":{"Axis 3":99,"Axis 4":99}}"#).unwrap();
-        assert_eq!(clamped.data, vec![5.0, 5.0]);
+        assert_eq!(clamped.data, [5.0; 4]);
 
         // A radio cube's degenerate Stokes axis gets no selector.
         let stokes = decode_fits_with(&cube(&[2, 1], &[]), r#"{"indices":{"Axis 3":1}}"#).unwrap();
-        assert_eq!(stokes.data, vec![1.0, 1.0]);
+        assert_eq!(stokes.data, [1.0; 4]);
         assert!(!stokes.metadata_json.contains("Axis 4"));
 
         // A plain image has no selectors, and a truncated plane is refused.
@@ -1228,7 +1679,7 @@ mod tests {
             .metadata_json
             .contains("selectors"));
         let mut short = cube(&[3], &[]);
-        short.truncate(2880 + 8 * 2);
+        short.truncate(2880 + 16 * 2);
         assert!(decode_fits_impl(&short).is_ok());
         assert!(decode_fits_with(&short, r#"{"indices":{"Axis 3":2}}"#).is_err());
     }
@@ -1459,6 +1910,403 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Assemble a file from HDUs of (cards, payload), padded as FITS is.
+    fn hdus(parts: &[(&[&str], &[u8])]) -> Vec<u8> {
+        let mut file = Vec::new();
+        for (cards, payload) in parts {
+            for c in *cards {
+                file.extend(card(c));
+            }
+            file.extend(card("END"));
+            file.resize(file.len().div_ceil(2880) * 2880, b' ');
+            file.extend_from_slice(payload);
+            file.resize(file.len().div_ceil(2880) * 2880, 0);
+        }
+        file
+    }
+
+    /// Header, two extensions of different shape, and a table between them.
+    fn multi_extension() -> Vec<u8> {
+        let primary: &[&str] = &["SIMPLE  = T", "BITPIX  = 8", "NAXIS   = 0", "EXTEND  = T"];
+        let science: &[&str] = &[
+            "XTENSION= 'IMAGE   '",
+            "BITPIX  = 16",
+            "NAXIS   = 3",
+            "NAXIS1  = 2",
+            "NAXIS2  = 2",
+            "NAXIS3  = 2",
+            "PCOUNT  = 0",
+            "GCOUNT  = 1",
+            "EXTNAME = 'SCI     '",
+            "EXTVER  = 1",
+        ];
+        let table: &[&str] = &[
+            "XTENSION= 'BINTABLE'",
+            "BITPIX  = 8",
+            "NAXIS   = 2",
+            "NAXIS1  = 4",
+            "NAXIS2  = 3",
+            "PCOUNT  = 5000",
+            "GCOUNT  = 1",
+        ];
+        let quality: &[&str] = &[
+            "XTENSION= 'IMAGE   '",
+            "BITPIX  = 8",
+            "NAXIS   = 2",
+            "NAXIS1  = 3",
+            "NAXIS2  = 2",
+            "PCOUNT  = 0",
+            "GCOUNT  = 1",
+            "EXTNAME = 'DQ      '",
+        ];
+        hdus(&[
+            (primary, &[]),
+            (science, &[0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8]),
+            (table, &[9; 5012]),
+            (quality, &[1, 2, 3, 4, 5, 6]),
+        ])
+    }
+
+    #[test]
+    fn every_picture_hdu_can_be_chosen() {
+        let file = multi_extension();
+        let first = decode_fits_impl(&file).unwrap();
+        assert_eq!(first.data, [3.0, 4.0, 1.0, 2.0]);
+        assert!(first.metadata_json.contains(
+            "{\"name\":\"HDU\",\"size\":2,\"value\":0,\"labels\":[\"1: SCI 1 (2 × 2 × 2 int16)\",\"3: DQ (3 × 2 uint8)\"]}"
+        ), "{}", first.metadata_json);
+        assert!(first
+            .metadata_json
+            .contains("\"selectorResets\":{\"HDU\":[\"Axis 3\"]}"));
+        let plane = decode_fits_with(&file, r#"{"indices":{"HDU":0,"Axis 3":1}}"#).unwrap();
+        assert_eq!(plane.data, [7.0, 8.0, 5.0, 6.0]);
+        let mask = decode_fits_with(&file, r#"{"indices":{"HDU":1}}"#).unwrap();
+        assert_eq!((mask.width, mask.height), (3, 2));
+        assert_eq!(mask.data, [4.0, 5.0, 6.0, 1.0, 2.0, 3.0]);
+        assert!(mask.metadata_json.contains("\"hduIndex\":3"));
+        assert!(mask
+            .metadata_json
+            .contains("\"selectedIndices\":{\"HDU\":1}"));
+        // Bytes after the last HDU do not hide the pictures before them.
+        let mut tail = file.clone();
+        tail.extend([7u8; 4000]);
+        assert_eq!(decode_fits_impl(&tail).unwrap().data, first.data);
+    }
+
+    /// The viewer's loop: decode, read the range asked for, retry. Returns
+    /// the result, the number of requests and the bytes read.
+    fn run_ranged(
+        file: &[u8],
+        options: &str,
+    ) -> (Result<ScientificParsed, DecodeError>, usize, usize) {
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        loop {
+            let pieces = ranges.iter().map(|&(o, n)| (o, &file[o..o + n])).collect();
+            let result = decode_fits_sparse(&SparseFile::new(file.len(), pieces), options);
+            let Err(error) = &result else {
+                return (result, ranges.len(), ranges.iter().map(|r| r.1).sum());
+            };
+            if !is_need_range(error) {
+                return (result, ranges.len(), 0);
+            }
+            let text = error.to_string();
+            let range = text["[need-range:".len()..].split(']').next().unwrap();
+            let (offset, length) = range.split_once(':').unwrap();
+            ranges.push((offset.parse().unwrap(), length.parse().unwrap()));
+            assert!(ranges.len() < 200, "{text}");
+        }
+    }
+
+    #[test]
+    fn ranged_reads_match_whole_reads() {
+        let mut files = vec![multi_extension(), cube(&[3, 2], &[]), cube(&[], &[])];
+        for name in [
+            "synthetic-gradient-rice.fits.fz",
+            "synthetic-cube-dither.fits.fz",
+            "synthetic-cube-rice.fits.fz",
+            "synthetic-float-gzip2.fits.fz",
+            "synthetic-gradient-hcompress.fits.fz",
+            "synthetic-mask-plio.fits.fz",
+            "synthetic-cube.fits",
+        ] {
+            files.push(scientific_sample(name));
+        }
+        for file in files {
+            for options in [
+                "",
+                r#"{"indices":{"HDU":1}}"#,
+                r#"{"indices":{"Axis 3":1}}"#,
+                r#"{"indices":{"Axis 3":9,"Axis 4":1}}"#,
+            ] {
+                let whole = decode_fits_with(&file, options).unwrap();
+                let (ranged, requests, _) = run_ranged(&file, options);
+                let ranged = ranged.unwrap();
+                assert!(same_samples(&whole.data, &ranged.data));
+                assert_eq!(whole.metadata_json, ranged.metadata_json);
+                assert!(requests <= 7, "{requests} requests");
+            }
+            // Cut-off files fail the same way, without asking for bytes
+            // that do not exist.
+            for cut in [2880, file.len() / 2, file.len() - 2881] {
+                let whole = decode_fits_with(&file[..cut], "");
+                let (ranged, _, _) = run_ranged(&file[..cut], "");
+                assert_eq!(whole.is_ok(), ranged.is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn a_ranged_plane_reads_only_its_bytes() {
+        // 40 planes of 200x100 float32: 80 kB each, 3.2 MB together.
+        let (w, h, planes) = (200usize, 100, 40);
+        let cards = [
+            "SIMPLE  = T".to_string(),
+            "BITPIX  = -32".to_string(),
+            "NAXIS   = 3".to_string(),
+            format!("NAXIS1  = {w}"),
+            format!("NAXIS2  = {h}"),
+            format!("NAXIS3  = {planes}"),
+        ];
+        let cards: Vec<&str> = cards.iter().map(String::as_str).collect();
+        let payload: Vec<u8> = (0..w * h * planes)
+            .flat_map(|i| (i as f32).to_be_bytes())
+            .collect();
+        let file = hdus(&[(&cards, &payload)]);
+        let options = plane_options(25);
+        let (result, requests, bytes) = run_ranged(&file, &options);
+        let result = result.unwrap();
+        assert!(same_samples(
+            &result.data,
+            &decode_fits_with(&file, &options).unwrap().data
+        ));
+        assert_eq!(requests, 2);
+        assert!(bytes <= 28_800 + w * h * 4, "{bytes}");
+    }
+
+    #[test]
+    fn offsets_above_four_gigabytes_are_addressed() {
+        // A cube of 3000 planes of 1000x1000 float32, 12 GB, of which only
+        // the header and one row of zeros exist here.
+        let mut header = Vec::new();
+        for c in [
+            "SIMPLE  = T",
+            "BITPIX  = -32",
+            "NAXIS   = 3",
+            "NAXIS1  = 1000",
+            "NAXIS2  = 1000",
+            "NAXIS3  = 3000",
+            "END",
+        ] {
+            header.extend(card(c));
+        }
+        header.resize(2880, b' ');
+        let size = 2880 + 12_000_000_000u64;
+        let file = SparseFile::new_wide(size, vec![(0, &header)]);
+        let error = decode_fits_sparse(&file, &plane_options(2999))
+            .err()
+            .unwrap();
+        let start = 2880 + 2999 * 4_000_000u64;
+        assert!(error
+            .to_string()
+            .contains(&format!("[need-range:{start}:4000000]")));
+        let plane = 2.5f32.to_be_bytes().repeat(1_000_000);
+        let file = SparseFile::new_wide(size, vec![(0, &header), (start, &plane)]);
+        let parsed = decode_fits_sparse(&file, &plane_options(2999)).unwrap();
+        assert!(parsed.data.iter().all(|&v| v == 2.5));
+    }
+
+    #[test]
+    fn gzip_compressed_files_open() {
+        use std::io::Write;
+        let plain = scientific_sample("synthetic-gradient.fits");
+        let member = |bytes: &[u8]| {
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder.write_all(bytes).unwrap();
+            encoder.finish().unwrap()
+        };
+        let want = decode_fits_impl(&plain).unwrap();
+        // One member, and several as bgzip and appending tools write them.
+        let mut split = member(&plain[..3000]);
+        split.extend(member(&plain[3000..]));
+        for packed in [member(&plain), split] {
+            let got = decode_fits_impl(&packed).unwrap();
+            assert!(same_samples(&got.data, &want.data));
+            assert_eq!(got.metadata_json, want.metadata_json);
+            assert!(decode_fits_impl(&packed[..packed.len() / 2]).is_err());
+        }
+    }
+
+    #[test]
+    fn unsigned_64_bit_images_keep_every_value() {
+        let values = [0u64, 1, 161, 600, 1 << 53, u64::MAX - 1024];
+        let payload: Vec<u8> = values
+            .iter()
+            .flat_map(|v| (v ^ (1 << 63)).to_be_bytes())
+            .collect();
+        let zero = "BZERO   =  9223372036854775808";
+        let parsed = decode_fits_impl(&build(64, 6, 1, &[zero], &payload)).unwrap();
+        assert_eq!(parsed.source_numeric_type, "uint64");
+        assert_eq!(parsed.data, values.map(|v| v as f64 as f32));
+        let small: Vec<u8> = payload[..32].to_vec();
+        let parsed = decode_fits_impl(&build(64, 4, 1, &[zero], &small)).unwrap();
+        assert_eq!(parsed.data, [0.0, 1.0, 161.0, 600.0]);
+        assert!(parsed.exact.is_empty());
+        // 2^53 + 2 is exact in float64 but not in float32.
+        let odd = [((1u64 << 53) + 2) ^ (1 << 63), 1 << 63];
+        let odd: Vec<u8> = odd.iter().flat_map(|v| v.to_be_bytes()).collect();
+        let blank = "BLANK   = -9223372036854775808";
+        let parsed = decode_fits_impl(&build(64, 2, 1, &[zero], &odd)).unwrap();
+        assert_eq!(parsed.exact, [9_007_199_254_740_994.0, 0.0]);
+        // BLANK names the stored value: the physical 0 here.
+        let parsed = decode_fits_impl(&build(64, 4, 1, &[zero, blank], &small)).unwrap();
+        assert!(parsed.data[0].is_nan());
+        assert_eq!(parsed.data[1..], [1.0, 161.0, 600.0]);
+    }
+
+    #[test]
+    fn plane_axes_name_their_world_coordinate() {
+        let value = |cards: &[&str], index: usize| {
+            let parsed = decode_fits_with(
+                &cube(&[4], cards),
+                &format!("{{\"indices\":{{\"Axis 3\":{index}}}}}"),
+            )
+            .unwrap();
+            let metadata = super::super::json_value::parse(&parsed.metadata_json).unwrap();
+            let Some(JsonValue::Arr(selectors)) = metadata.get("selectors") else {
+                panic!("no selectors");
+            };
+            match selectors[0].get("valueLabel") {
+                Some(JsonValue::Str(text)) => Some(text.clone()),
+                _ => None,
+            }
+        };
+        let frequency = [
+            "CTYPE3  = 'FREQ    '",
+            "CRVAL3  = 1.420405752E9",
+            "CDELT3  = 1.0E3",
+            "CRPIX3  = 1.0",
+            "CUNIT3  = 'Hz      '",
+        ];
+        assert_eq!(value(&frequency, 2).unwrap(), "1.4204078 GHz");
+        let velocity = [
+            "CTYPE3  = 'VELO-LSR'",
+            "CRVAL3  = -5000.0",
+            "CDELT3  = 2500.0",
+        ];
+        assert_eq!(value(&velocity, 0).unwrap(), "-2.5 km/s");
+        let wave = [
+            "CTYPE3  = 'WAVE    '",
+            "CRVAL3  = 4.75E-7",
+            "CD3_3   = 1.25E-10",
+            "CRPIX3  = 1",
+            "CUNIT3  = 'm'",
+        ];
+        assert_eq!(value(&wave, 1).unwrap(), "475.12 nm");
+        let stokes = [
+            "CTYPE3  = 'STOKES  '",
+            "CRVAL3  = 1.0",
+            "CDELT3  = 1.0",
+            "CRPIX3  = 1.0",
+        ];
+        assert_eq!(value(&stokes, 3).unwrap(), "V");
+        // A logarithmic axis, a rotated one and one without a scale.
+        assert!(value(
+            &["CTYPE3  = 'WAVE-LOG'", "CRVAL3  = 1.0", "CDELT3  = 1.0"],
+            0
+        )
+        .is_none());
+        assert!(value(&["CRVAL3  = 1.0", "CD3_3   = 1.0", "CD3_1   = 0.1"], 0).is_none());
+        assert!(value(&["CTYPE3  = 'FREQ    '"], 0).is_none());
+    }
+
+    #[test]
+    fn the_header_is_listed_as_written() {
+        let file = build(
+            16,
+            1,
+            1,
+            &[
+                "GAIN    =                 1.50 / electrons per count",
+                "FILTER  = 'Ha      '",
+                "HISTORY flat fielded",
+            ],
+            &[0, 1],
+        );
+        let json = decode_fits_impl(&file).unwrap().metadata_json;
+        assert!(
+            json.contains(r#"{"group":"FITS header","entries":["#),
+            "{json}"
+        );
+        assert!(
+            json.contains(r#"["GAIN","1.50 / electrons per count"]"#),
+            "{json}"
+        );
+        assert!(json.contains(r#"["FILTER","Ha"]"#), "{json}");
+        assert!(json.contains(r#"["HISTORY","flat fielded"]"#), "{json}");
+        assert!(json.contains(r#""filter":"Ha""#), "{json}");
+    }
+
+    #[test]
+    fn cards_keep_text_as_text_and_join_long_strings() {
+        let cards = [
+            "OBJECT  = '47      '           / 47 Tuc",
+            "BUNIT   = 'T       '           / tesla",
+            "BZERO   = '3.2768D4'",
+            "HISTORY  made by hand",
+            "HIERARCH ESO DET GAIN = 1.5 / e-/ADU",
+            "LONGSTR = 'it''s a long &'     / first",
+            "CONTINUE  'story&'             / second",
+            "CONTINUE  ' / told'",
+        ];
+        let file = build(16, 1, 1, &cards, &[0x80, 0x01]);
+        let parsed = decode_fits_impl(&file).unwrap();
+        assert_eq!(parsed.data, [1.0]);
+        assert!(parsed
+            .metadata_json
+            .contains("\"object\":\"47\",\"unit\":\"T\""));
+        let (cards, data) = read_header(&SparseFile::whole(&file), 0).unwrap();
+        assert_eq!(data, 2880);
+        let find = |key: &str| cards.iter().find(|c| c.key == key).unwrap();
+        assert!(
+            matches!(&find("LONGSTR").value, HeaderValue::Str(s) if s == "it's a long story / told")
+        );
+        assert_eq!(find("LONGSTR").comment, "first second");
+        assert!(matches!(find("HIERARCH ESO DET GAIN").value, HeaderValue::Num(n) if n == 1.5));
+        assert_eq!(find("HIERARCH ESO DET GAIN").comment, "e-/ADU");
+        assert_eq!(find("HISTORY").comment, "made by hand");
+        assert_eq!(find("OBJECT").comment, "47 Tuc");
+    }
+
+    #[test]
+    fn axes_of_one_entry_are_skipped() {
+        let payload: Vec<u8> = (0..6i16).flat_map(i16::to_be_bytes).collect();
+        for (axes, planes) in [
+            (&[3usize, 1, 2][..], 1),
+            (&[1, 3, 2], 1),
+            (&[3, 2, 1, 1], 1),
+            (&[3, 1, 1, 2], 1),
+            (&[1, 3, 1, 2], 1),
+            (&[1, 6], 1),
+        ] {
+            let mut cards = vec!["SIMPLE  = T".to_string(), "BITPIX  = 16".to_string()];
+            cards.push(format!("NAXIS   = {}", axes.len()));
+            cards.extend(
+                axes.iter()
+                    .enumerate()
+                    .map(|(i, n)| format!("NAXIS{}  = {n}", i + 1)),
+            );
+            let cards: Vec<&str> = cards.iter().map(String::as_str).collect();
+            let parsed = decode_fits_impl(&hdus(&[(&cards, &payload)])).unwrap();
+            assert_eq!(parsed.data.len(), 6 / planes, "{axes:?}");
+            if axes.len() > 2 {
+                assert_eq!((parsed.width, parsed.height), (3, 2), "{axes:?}");
+                assert_eq!(parsed.data, [3.0, 4.0, 5.0, 0.0, 1.0, 2.0]);
+            }
+            assert!(!parsed.metadata_json.contains("selectors"));
         }
     }
 }

@@ -55,14 +55,14 @@ fn jpeg2000_code_block_shares_match_whole_decode() {
         include_bytes!("../../../test-samples/standalone_rgb16_htj2k.j2k"),
     ];
     for data in samples {
-        let mut whole = decode_jpeg2000_fast(data).expect("whole decode");
+        let mut whole = decode_jpeg2000_fast(data, None).expect("whole decode");
         let expected = whole.take_data_as_f32().unwrap();
         for parts in [1_u32, 2, 5] {
             let shares: Vec<Vec<f32>> = (0..parts)
-                .map(|part| jpeg2000_code_block_part(data, part, parts).expect("share"))
+                .map(|part| jpeg2000_code_block_part(data, part, parts, None).expect("share"))
                 .collect();
             let lengths: Vec<usize> = shares.iter().map(Vec::len).collect();
-            let mut joined = decode_jpeg2000_from_parts(data, shares.concat(), &lengths)
+            let mut joined = decode_jpeg2000_from_parts(data, shares.concat(), &lengths, None)
                 .expect("decode from shares");
             assert_eq!(
                 joined.take_data_as_f32().unwrap(),
@@ -71,11 +71,11 @@ fn jpeg2000_code_block_shares_match_whole_decode() {
             );
         }
         // A share missing its last coefficient does not fit the codestream.
-        let mut short = jpeg2000_code_block_part(data, 0, 1).unwrap();
+        let mut short = jpeg2000_code_block_part(data, 0, 1, None).unwrap();
         short.pop();
         let length = short.len();
-        assert!(decode_jpeg2000_from_parts(data, short, &[length]).is_err());
-        assert!(jpeg2000_code_block_part(data, 2, 2).is_err());
+        assert!(decode_jpeg2000_from_parts(data, short, &[length], None).is_err());
+        assert!(jpeg2000_code_block_part(data, 2, 2, None).is_err());
     }
 }
 
@@ -101,7 +101,7 @@ fn htj2k_colour_codestreams_decode_exactly() {
         ),
     ];
     for (data, scale, third) in cases {
-        let mut decoded = decode_jpeg2000_fast(data).expect("HTJ2K decode");
+        let mut decoded = decode_jpeg2000_fast(data, None).expect("HTJ2K decode");
         assert_eq!(
             (decoded.width(), decoded.height(), decoded.channels()),
             (64, 48, 3)

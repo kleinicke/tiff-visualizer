@@ -16,31 +16,32 @@
  * transferred back so the caller can decode locally without refetching.
  */
 
-import './modules/worker-shims.js';
 import { scalarRange } from './modules/scalar-range.js';
 import { takeTiffExactSamples, tiffFormatTypeFor } from './modules/tiff-format-utils.js';
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import { planHdr } from './modules/hdr-plan.js';
-import initTiffWasm, { decode_tga_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_channels, exr_zip_f32_plan, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, decode_netcdf_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_czi_tile, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_channels, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
 // few KB of bundle; the ~2.2 MB payload is fetched by `initJxlWasm` below only
 // for standalone JXL worker jobs. Embedded JXL takes the main-thread module
 // retry path after the core container parser identifies it.
 import initJxlWasm, { decode_jxl_fast } from './wasm/jxl-wasm.js';
 import initCodecWasm, {
-	czi_layout as codec_czi_layout, czi_region_plan as codec_czi_region_plan, decode_czi_region as codec_decode_czi_region,
+	czi_layout as codec_czi_layout, czi_region_plan as codec_czi_region_plan, decode_czi_region as codec_decode_czi_region, decode_czi_tile as codec_decode_czi_tile,
 	decode_czi_fast as codec_decode_czi_fast, decode_dicom_fast as codec_decode_dicom_fast,
-	decode_exr_channels as codec_decode_exr_channels, decode_jpeg2000_fast, decode_jpegxr_fast,
-	decode_netcdf_fast as codec_decode_netcdf_fast, decode_tiff as codec_decode_tiff,
+	decode_exr_channels as codec_decode_exr_channels, decode_jpeg2000_fast, decode_jpeg_lossless_fast, decode_jpegxr_fast,
+	decode_netcdf_fast as codec_decode_netcdf_fast, decode_netcdf_ranged as codec_decode_netcdf_ranged, decode_tiff as codec_decode_tiff,
 	decode_tiff_page as codec_decode_tiff_page, decode_tiff_preview as codec_decode_tiff_preview,
 	tiff_page_count as codec_tiff_page_count, tiff_preview_reduction as codec_tiff_preview_reduction,
 } from './wasm/codec-wasm.js';
-import { takeTiffRegion, decodeHdrWithWasm, decodeTgaWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeJpeg2000WithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm } from './modules/wasm-decoders.js';
+import { takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeCodedJpegWithWasm, decodeJpeg2000WithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm, decodeCziTileWithWasm } from './modules/wasm-decoders.js';
 import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTiffPlan } from './modules/tiff-parallel-policy.js';
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
 import { linkSubIfdOverviews } from './modules/scene/tiff-subifd.js';
 import { externalCodecName } from './modules/external-codec.js';
+import { requireSampleCount } from './modules/sample-count.js';
+import { CodecModuleError, DecoderUnavailableError, decodeFailure, failureMessage } from './modules/decode-failure.js';
 
 // This file runs as a Web Worker entry point. The "dom" lib (see
 // media/tsconfig.json) types `self` as `Window & typeof globalThis`, which
@@ -127,7 +128,7 @@ async function initTiffDecoder(moduleOrBuffer: WebAssembly.Module | ArrayBuffer 
  */
 async function requireJxlWasm(): Promise<void> {
 	if (!jxlWasmModule) {
-		throw new Error(
+		throw new DecoderUnavailableError(
 			'Cannot decode JPEG XL: its WASM module was not delivered to the decode worker.');
 	}
 	if (!jxlWasmInitPromise) {
@@ -142,7 +143,7 @@ async function requireJxlWasm(): Promise<void> {
 				// Clear the promise so a later open retries instead of being
 				// stuck with one rejected attempt for the life of the worker.
 				jxlWasmInitPromise = null;
-				throw error;
+				throw new DecoderUnavailableError(failureMessage(error));
 			}
 		})();
 	}
@@ -197,7 +198,7 @@ interface TiffLevelHint {
 
 function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLevelHint, metadata: Uint8Array = new Uint8Array(buffer), codec = false) {
 	if (!codec && !tiffWasmReady) {
-		throw new Error('TIFF WASM decoder not initialized');
+		throw new DecoderUnavailableError('TIFF WASM decoder not initialized');
 	}
 	const tiffPageCount = codec ? codec_tiff_page_count : tiff_page_count;
 	// The codec module's files have always reported a range over every stored
@@ -277,6 +278,7 @@ function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLeve
 			? result.take_data_as_f32()
 			: result.get_data_as_f32();
 	}
+	requireSampleCount('tiff', data.length, width, height, channels);
 	const exactData = takeTiffExactSamples(result);
 	now = performance.now();
 	timings.push({ name: `decode-wasm-take-${sampleKind === 1 ? 'u8' : sampleKind === 3 ? 'u16' : 'f32'}`, durationMs: now - phaseStart });
@@ -352,7 +354,7 @@ async function decodeTiff(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLe
 		return decodeTiffWasm(buffer, pageIndex, levelHint, metadata ?? await tiffMetadataBytes(new Uint8Array(buffer)));
 	} catch (error) {
 		const message = String((error instanceof Error ? error.message : error) || 'WASM decode failed');
-		throw new Error(message);
+		throw new Error(message, { cause: error });
 	}
 }
 
@@ -412,8 +414,9 @@ async function decodeTiffRegion(buffer: ArrayBuffer, options: Record<string, any
  */
 function hdrWorthParallel(buffer: ArrayBuffer): boolean {
 	const head = new TextDecoder('latin1').decode(new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 8192)));
-	const match = /^-Y (\d+) \+X (\d+)\s*$/m.exec(head);
-	if (!match) { return false; }
+	const match = /^-Y\s+(\d+)\s+\+X\s+(\d+)\s*$/m.exec(head);
+	// The pool's plan refuses XYZ colours; do not send the file to the page for that.
+	if (!match || /^FORMAT=\s*32-bit_rle_xyze/m.test(head)) { return false; }
 	const height = Number(match[1]), width = Number(match[2]);
 	return height >= MIN_PARALLEL_TIFF_STRIPS && width * height >= MIN_PARALLEL_TIFF_PIXELS;
 }
@@ -467,7 +470,7 @@ async function decodeTiffSpeculatively(buffer: ArrayBuffer, pageIndex = 0, range
 
 function decodeExrWasm(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	if (!tiffWasmReady || typeof decode_exr_channels !== 'function') {
-		throw new Error('EXR WASM decoder not initialized');
+		throw new DecoderUnavailableError('EXR WASM decoder not initialized');
 	}
 	return decodeExrWithWasm(decode_exr_channels, buffer, options, 'worker');
 }
@@ -481,19 +484,17 @@ async function decodeExr(buffer: ArrayBuffer, options: Record<string, any> = {})
 		return decodeExrWasm(buffer, options);
 	} catch (error) {
 		const message = String((error instanceof Error ? error.message : error) || 'WASM EXR decode failed');
-		throw new Error(message);
+		throw new Error(message, { cause: error });
 	}
 }
 
 function planExrZip(buffer: ArrayBuffer, options: Record<string, any> = {}) {
-	if (!tiffWasmReady || typeof exr_zip_f32_plan !== 'function') {
-		throw new Error('EXR ZIP planner is not initialized');
+	if (!tiffWasmReady || typeof exr_zip_f32_plan_channels !== 'function') {
+		throw new DecoderUnavailableError('EXR ZIP planner is not initialized');
 	}
 	const started = performance.now();
 	const group = exrChannelGroup(options);
-	const plan = typeof exr_zip_f32_plan_channels === 'function'
-		? exr_zip_f32_plan_channels(new Uint8Array(buffer), group, exrChannelLabel(options))
-		: group === 0 && !exrChannelLabel(options) ? exr_zip_f32_plan(new Uint8Array(buffer)) : null;
+	const plan = exr_zip_f32_plan_channels(new Uint8Array(buffer), group, exrChannelLabel(options));
 	if (!plan) {
 		return { supported: false, source: buffer };
 	}
@@ -512,14 +513,12 @@ function planExrZip(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 		yCoordinates: plan.y_coordinates,
 		allTagsJson: plan.all_tags_json,
 		metadata: parseExrChannelMetadata(plan.metadata_json),
-		// Empty when `offsets` locates every block in `source` instead.
 		offsets: plan.offsets,
-		compressed: plan.take_compressed(),
-		// 3 (ZIP16) or another scanline codec the workers decode with the
-		// file's headers (PIZ, RLE, ZIP1, PXR24, B44).
-		compression: plan.compression ?? 3,
-		linesPerBlock: plan.lines_per_block ?? 16,
-		header: typeof plan.take_header === 'function' ? plan.take_header() : new Uint8Array(0),
+		compression: plan.compression,
+		linesPerBlock: plan.lines_per_block,
+		blocksAcross: plan.blocks_across,
+		// Empty for ZIP16 scanlines, which decode without it.
+		header: plan.take_header(),
 		planMs: performance.now() - started,
 	};
 }
@@ -530,7 +529,7 @@ async function decodeHdr(buffer: ArrayBuffer) {
 			.catch(error => console.warn('[DecodeWorker]', error));
 	}
 	if (!tiffWasmReady || typeof decode_hdr_fast !== 'function') {
-		throw new Error('HDR WASM decoder not initialized');
+		throw new DecoderUnavailableError('HDR WASM decoder not initialized');
 	}
 	// A file Rust rejects is reported as such; there is no second parser.
 	return decodeHdrWithWasm(decode_hdr_fast, buffer, 'worker');
@@ -538,7 +537,7 @@ async function decodeHdr(buffer: ArrayBuffer) {
 
 function decodePng16Wasm(buffer: ArrayBuffer) {
 	if (!tiffWasmReady || typeof decode_png16_fast !== 'function') {
-		throw new Error('PNG WASM decoder not initialized');
+		throw new DecoderUnavailableError('PNG WASM decoder not initialized');
 	}
 	const timings = [];
 	let phaseStart = performance.now();
@@ -579,7 +578,7 @@ async function decodePng16(buffer: ArrayBuffer) {
 		return decodePng16Wasm(buffer);
 	} catch (error) {
 		const message = String((error instanceof Error ? error.message : error) || 'WASM PNG decode failed');
-		throw new Error(message);
+		throw new Error(message, { cause: error });
 	}
 }
 
@@ -599,7 +598,7 @@ async function requireWasm(format: string): Promise<void> {
 			.catch(error => console.warn('[DecodeWorker]', error));
 	}
 	if (!tiffWasmReady) {
-		throw new Error(
+		throw new DecoderUnavailableError(
 			`Cannot decode ${format}: the Rust/WASM decoder failed to initialize. ` +
 			`${format} is decoded exclusively by WebAssembly in this extension.`);
 	}
@@ -645,9 +644,41 @@ async function decodeJp2(_buffer: ArrayBuffer): Promise<never> {
 		'[external-codec:JPEG 2000] a .jp2 file needs the JPEG 2000 decoder, which is not in this build');
 }
 
+/** Largest file `gunzipSource` keeps uncompressed; the decoders apply the same limit. */
+const GUNZIP_MAX_BYTES = 1024 * 1024 * 1024;
+
+/**
+ * A gzip-compressed source without its compression. Null when it is not
+ * gzip, or when the decoder has to deal with it: several members in one
+ * file, damaged data, or more than the limit.
+ */
+async function gunzipSource(buffer: ArrayBuffer): Promise<ArrayBuffer | null> {
+	const head = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
+	if (head[0] !== 0x1f || head[1] !== 0x8b || typeof DecompressionStream === 'undefined') { return null; }
+	const reader = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+	const chunks: Uint8Array[] = [];
+	let length = 0;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) { break; }
+			length += value.length;
+			if (length > GUNZIP_MAX_BYTES) { void reader.cancel(); return null; }
+			chunks.push(value);
+		}
+	} catch { return null; }
+	const plain = new Uint8Array(length);
+	let at = 0;
+	for (const chunk of chunks) { plain.set(chunk, at); at += chunk.length; }
+	return plain.buffer;
+}
+
 async function decodeFits(buffer: ArrayBuffer, options: Record<string, any>) {
 	await requireWasm('FITS');
-	return decodeFitsWithWasm(decode_fits_plane, buffer, options, 'worker');
+	const plain = await gunzipSource(buffer);
+	// Every further plane then starts from the uncompressed file.
+	if (plain && sourceCache?.buffer === buffer) { sourceCache.buffer = plain; }
+	return decodeFitsWithWasm(decode_fits_plane, plain || buffer, options, 'worker');
 }
 
 async function decodeNetcdf(buffer: ArrayBuffer, options: Record<string, any>) {
@@ -697,7 +728,7 @@ const cziDirectories = new Map<string, { directory: Uint8Array, metadata: Uint8A
 
 async function requireCodecWasm(): Promise<void> {
 	if (!codecWasmInitPromise) {
-		if (!codecWasmCompiled) { throw new Error('The heavy-codec module was not provided to the decode worker'); }
+		if (!codecWasmCompiled) { throw new DecoderUnavailableError('The heavy-codec module was not provided to the decode worker'); }
 		codecWasmInitPromise = initCodecWasm({ module_or_path: codecWasmCompiled }).then((output: { memory?: WebAssembly.Memory }): void => { trackMemory(output); });
 		codecWasmInitPromise.catch((): void => { codecWasmInitPromise = null; });
 	}
@@ -707,10 +738,10 @@ async function requireCodecWasm(): Promise<void> {
 async function cziFunctions(options: Record<string, any>) {
 	if (options.codec) {
 		await requireCodecWasm();
-		return { layout: codec_czi_layout, plan: codec_czi_region_plan, region: codec_decode_czi_region };
+		return { layout: codec_czi_layout, plan: codec_czi_region_plan, region: codec_decode_czi_region, tile: codec_decode_czi_tile };
 	}
 	await requireWasm('CZI');
-	return { layout: czi_layout, plan: czi_region_plan, region: decode_czi_region };
+	return { layout: czi_layout, plan: czi_region_plan, region: decode_czi_region, tile: decode_czi_tile };
 }
 
 function cziDirectory(options: Record<string, any>) {
@@ -751,16 +782,27 @@ async function cziRegion(buffer: ArrayBuffer, options: Record<string, any>) {
 	return decodeCziRegionWithWasm(fns.region, directory, cziRangedOptions(options), buffer, new Uint32Array(options.offsets || []), 'worker');
 }
 
+/** One subblock where the strip pool cannot run. */
+async function cziTile(buffer: ArrayBuffer, options: Record<string, any>) {
+	return decodeCziTileWithWasm((await cziFunctions(options)).tile, options.tile, buffer);
+}
+
 /**
  * Formats the codec module can finish when the core module reports a codec it
  * does not carry. JPEG 2000 files are absent: the page first splits them
  * across the strip pool, and asks for this decode with `codec` if it cannot.
+ * It asks for the JPEGs no browser draws (`jpeg-lossless`) the same way.
  */
-const CODEC_FORMATS = new Set(['tiff', 'exr', 'dicom', 'netcdf', 'czi', 'jxr']);
+const CODEC_FORMATS = new Set(['tiff', 'exr', 'dicom', 'netcdf', 'netcdf-ranged', 'czi', 'jxr']);
 /** The cached source (`sourceCacheKey`) known to need the codec module. */
 let codecSourceKey = '';
 /** Decodes waiting for the page to hand over the codec module. */
 let codecModuleWaiters: Array<() => void> = [];
+
+/** Whether the file starts like a NetCDF-4 one, which only the codec module reads. */
+function isHdf5(source: ArrayBuffer): boolean {
+	return source.byteLength >= 8 && new DataView(source).getUint32(0) === 0x89484446;
+}
 
 async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, options: Record<string, any> = {}): Promise<any> {
 	await requireCodecWasm();
@@ -769,9 +811,11 @@ async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, option
 		case 'exr': return decodeExrWithWasm(codec_decode_exr_channels, buffer, options, 'worker');
 		case 'dicom': return decodeDicomWithWasm(codec_decode_dicom_fast, buffer, Number(options.frameIndex || 0), 'worker');
 		case 'netcdf': return decodeNetcdfWithWasm(codec_decode_netcdf_fast, buffer, options, 'worker');
+		case 'netcdf-ranged': return decodeRangedWithWasm(codec_decode_netcdf_ranged, 'netcdf', buffer, options, 'worker');
 		case 'czi': return decodeCziWithWasm(codec_decode_czi_fast, buffer, options, 'worker');
 		case 'jxr': return decodeJpegxrWithWasm(decode_jpegxr_fast, buffer, 'worker');
-		case 'jp2': return decodeJpeg2000WithWasm(decode_jpeg2000_fast, buffer, 'worker');
+		case 'jp2': return decodeJpeg2000WithWasm(decode_jpeg2000_fast, buffer, 'worker', options);
+		case 'jpeg-lossless': return decodeCodedJpegWithWasm(decode_jpeg_lossless_fast, buffer, 'worker');
 		default: throw new Error(`${format} has no codec-module decoder`);
 	}
 }
@@ -779,15 +823,18 @@ async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, option
 /**
  * Decode, and when only a codec of the heavy-codec module is missing, ask the
  * page for that module and finish here, with the source this worker already
- * holds. Any failure of that attempt reports the missing codec as before, and
- * the page's own fallback takes over. Only `DecodeWorkerClient` can answer the
+ * holds. If the module cannot be had, the missing codec is reported and the
+ * page's own fallback takes over; what the module says about the file is final. Only `DecodeWorkerClient` can answer the
  * request; it says so with `suppliesCodec`.
  */
 async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, options: Record<string, any> | undefined, suppliesCodec: boolean): Promise<any> {
-	if (options?.codec && format === 'jp2') { return decodeWithCodecModule(format, source, options); }
+	if (options?.codec && (format === 'jp2' || format === 'jpeg-lossless')) { return decodeWithCodecModule(format, source, options); }
 	const cacheKey = String(options?.sourceCacheKey || '');
 	let missing: unknown;
-	if (!cacheKey || codecSourceKey !== cacheKey) {
+	const ranged = format.endsWith('-ranged');
+	if (ranged && suppliesCodec && isHdf5(source)) {
+		missing = new Error('HDF5 needs the codec module');
+	} else if (!cacheKey || codecSourceKey !== cacheKey) {
 		try { return await decodeFormat(format, source, options); }
 		catch (error) {
 			const codec = externalCodecName(error);
@@ -803,14 +850,24 @@ async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, o
 				self.postMessage({ type: 'need-codec-module', id });
 			});
 		}
+		await requireCodecWasm();
+	} catch (error) {
+		codecSourceKey = '';
+		if (!missing) { return decodeFormat(format, source, options); }
+		console.warn('[DecodeWorker] Codec module unavailable:', error);
+		throw missing;
+	}
+	try {
 		const result = await decodeWithCodecModule(format, source, options);
 		codecSourceKey = cacheKey;
 		return result;
 	} catch (error) {
 		codecSourceKey = '';
-		if (!missing) { return decodeFormat(format, source, options); }
-		console.warn('[DecodeWorker] Codec module decode failed:', error);
-		throw missing;
+		// It may ask for more of the file, which is no verdict.
+		if (ranged) { throw error; }
+		// JPEG XL is in neither module; the page has a path for it.
+		if (externalCodecName(error)) { throw missing ?? error; }
+		throw new CodecModuleError(error);
 	}
 }
 
@@ -887,6 +944,8 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 			return cziPlan(options);
 		case 'czi-region':
 			return cziRegion(buffer, options);
+		case 'czi-tile':
+			return cziTile(buffer, options);
 		case 'npy-ranged':
 			await requireWasm('NumPy');
 			return decodeRangedWithWasm(decode_npy_ranged, 'npy', buffer, options, 'worker');
@@ -896,6 +955,12 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 		case 'nd2-ranged':
 			await requireWasm('ND2');
 			return decodeRangedWithWasm(decode_nd2_ranged, 'nd2', buffer, options, 'worker');
+		case 'fits-ranged':
+			await requireWasm('FITS');
+			return decodeRangedWithWasm(decode_fits_ranged, 'fits', buffer, options, 'worker');
+		case 'netcdf-ranged':
+			await requireWasm('NetCDF');
+			return decodeRangedWithWasm(decode_netcdf_ranged, 'netcdf', buffer, options, 'worker');
 		case 'lif-ranged':
 			await requireWasm('LIF');
 			return decodeRangedWithWasm(decode_lif_ranged, 'lif', buffer, options, 'worker');
@@ -905,14 +970,17 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 			return decodeLif(buffer, options);
 		case 'tga':
 			await requireWasm('TGA');
-			return decodeTgaWithWasm(decode_tga_rgba, buffer, 'worker');
+			return decodeRgbaRasterWithWasm(decode_tga_rgba, 'tga', buffer, 'worker');
+		case 'bmp':
+			await requireWasm('BMP');
+			return decodeRgbaRasterWithWasm(decode_bmp_rgba, 'bmp', buffer, 'worker');
 		case 'sgi':
 			await requireWasm('SGI RGB');
 			return decodeSgiWithWasm(decode_sgi_fast, buffer, 'worker');
 		case 'sdt':
 			return decodeSdt(buffer, options);
 		default:
-			throw new Error(`Unknown decode format: ${format}`);
+			throw new DecoderUnavailableError(`Unknown decode format: ${format}`);
 	}
 }
 
@@ -1043,11 +1111,14 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		if (returnSource && !transferables.includes(buffer)) { transferables.push(buffer); }
 		self.postMessage({ id, ok: true, result, sourceCached: keepsSource, retireWorker, retireWhenIdle, ...(returnSource ? { sourceBuffer: buffer } : {}) }, transferables);
 	} catch (error) {
-		const message = String((error instanceof Error ? error.message : error) || 'decode failed');
+		const message = failureMessage(error);
+		const reason = decodeFailure(error);
+		const failure = { id, ok: false, error: message, reason, codecModule: error instanceof CodecModuleError };
 		// WASM memory never shrinks. A corrupt header can make a decoder reserve
 		// hundreds of MB before it fails; keeping that heap for the life of the
-		// worker would cost it for every later file. Retire the worker instead.
-		const retireWorker = wasmMemoryBytes() - memoryBefore >= FAILED_DECODE_RETIRE_BYTES;
+		// worker would cost it for every later file. Retire the worker instead,
+		// as after a crash, which can leave the module in a bad state.
+		const retireWorker = reason === 'crashed' || wasmMemoryBytes() - memoryBefore >= FAILED_DECODE_RETIRE_BYTES;
 		// A failure involving the cache invalidates it: the caller has no bytes
 		// of its own to fall back on and must refetch.
 		if (cacheKey) {
@@ -1063,12 +1134,12 @@ self.onmessage = async (event: MessageEvent<any>) => {
 			// Never transfer the cached buffer back — the caller did not send it,
 			// and detaching it would corrupt an entry another request may hold.
 			if (servedFromCache || !buffer?.byteLength) {
-				self.postMessage({ id, ok: false, error: message, retireWorker });
+				self.postMessage({ ...failure, retireWorker });
 			} else {
-				self.postMessage({ id, ok: false, error: message, buffer, retireWorker }, [buffer]);
+				self.postMessage({ ...failure, buffer, retireWorker }, [buffer]);
 			}
 		} catch {
-			self.postMessage({ id, ok: false, error: message, retireWorker });
+			self.postMessage({ ...failure, retireWorker });
 		}
 	}
 };

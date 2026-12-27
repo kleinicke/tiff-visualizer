@@ -1,7 +1,7 @@
 "use strict";
 /**
  * Main-thread Rust/WASM decode path for the formats that have no
- * TypeScript parser: HDR, TGA, PFM, NetPBM, NPY/NPZ, FITS, NetCDF, DICOM, CZI, ND2, LIF and SDT.
+ * TypeScript parser: EXR, HDR, TGA, PFM, NetPBM, NPY/NPZ, FITS, NetCDF, DICOM, CZI, ND2, LIF and SDT.
  *
  * `DecodeWorkerClient.decodeWithFallback` runs these when the decode worker is
  * unavailable or its response is not ok. That used to be where the TypeScript
@@ -21,16 +21,18 @@ import { initWasm } from './tiff-wasm-wrapper.js';
 import { initJxlDecoder } from './jxl-wasm-wrapper.js';
 import {
 	decodeHdrWithWasm,
-	decodeTgaWithWasm,
+	decodeRgbaRasterWithWasm,
 	decodeSgiWithWasm,
 	decodeCziWithWasm,
 	decodeLifWithWasm,
 	decodeNd2WithWasm,
 	decodeSdtWithWasm,
 	decodeDicomWithWasm,
+	decodeExrWithWasm,
 	decodeFitsWithWasm,
 	decodeJpegxrWithWasm,
 	decodeJpeg2000WithWasm,
+	jpeg2000View,
 	decodeJxlWithWasm,
 	decodeNetcdfWithWasm,
 	decodeNpyWithWasm,
@@ -66,7 +68,21 @@ export async function decodeHdrLocal(buffer: ArrayBuffer) {
 
 export async function decodeTgaLocal(buffer: ArrayBuffer) {
 	const wasm = await requireWasm('TGA');
-	return decodeTgaWithWasm(wasm.decode_tga_rgba, buffer, 'main');
+	return decodeRgbaRasterWithWasm(wasm.decode_tga_rgba, 'tga', buffer, 'main');
+}
+
+export async function decodeBmpLocal(buffer: ArrayBuffer) {
+	const wasm = await requireWasm('BMP');
+	return decodeRgbaRasterWithWasm(wasm.decode_bmp_rgba, 'bmp', buffer, 'main');
+}
+
+/** HTJ2K files need the codec module, which `withCodecFallback` loads. */
+export async function decodeExrLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
+	return withCodecFallback('exr', buffer, options, async () => {
+		if (options.externalCodec) { throw new Error(`[external-codec:${options.externalCodec}]`); }
+		const wasm = await requireWasm('EXR');
+		return decodeExrWithWasm(wasm.decode_exr_channels, buffer, options, 'main');
+	});
 }
 
 export async function decodePpmLocal(buffer: ArrayBuffer) {
@@ -145,7 +161,7 @@ export async function decodeJp2Local(buffer: ArrayBuffer, options: Record<string
 	const { initCodecDecoder } = await import('./codec-wasm-wrapper.js');
 	const { decodeJpeg2000BlocksParallel } = await import('./strip-parallel-decode.js');
 	const startedAt = performance.now();
-	const parallel = await decodeJpeg2000BlocksParallel(buffer);
+	const parallel = await decodeJpeg2000BlocksParallel(buffer, jpeg2000View(options));
 	if (parallel) {
 		const { decoded } = parallel;
 		decoded.decodeTimings = [
@@ -160,9 +176,9 @@ export async function decodeJp2Local(buffer: ArrayBuffer, options: Record<string
 	// when there is one.
 	const response = await options.decodeInWorker?.(buffer);
 	if (response?.ok) { return response.result as ReturnType<typeof decodeJpeg2000WithWasm>; }
-	if (response && !response.buffer?.byteLength) { throw new Error(response.error); }
+	if (response && (response.reason || !response.buffer?.byteLength)) { throw new Error(response.error); }
 	const wasm = await initCodecDecoder();
-	return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, response?.buffer ?? buffer, 'main');
+	return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, response?.buffer ?? buffer, 'main', options);
 }
 
 export async function decodeFitsLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {

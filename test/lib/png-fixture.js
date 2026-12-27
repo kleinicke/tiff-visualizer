@@ -63,4 +63,9 @@ function encodePng({ width, height, ctype, depth, interlace = false, palette, tr
 	]));
 }
 
-module.exports = { encodePng, CHANNELS };
+/** `png` with `[type, bytes]` chunks inserted after its header. */
+function withChunks(png, chunks) {
+	return Buffer.concat([png.subarray(0, 33), ...chunks.map(([type, data]) => chunk(type, Buffer.from(data))), png.subarray(33)]);
+}
+
+module.exports = { encodePng, withChunks, CHANNELS };

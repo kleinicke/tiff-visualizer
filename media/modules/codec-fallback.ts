@@ -17,7 +17,7 @@
  * The formats listed are exactly the containers that can carry a heavy codec:
  *
  *   TIFF   JPEG 2000 (34712, 33003-5), JPEG XR (34934, 22610), LERC (34887),
- *          LZMA (34925), WebP (34927)
+ *          LZMA (34925), WebP (34927), lossless and 12-bit JPEG (7)
  *   DICOM  JPEG 2000 (.4.90/.91), JPEG-LS (.4.80/.81), lossless JPEG (.4.57/.70),
  *          12-bit JPEG Extended (.4.51)
  *   CZI    JPEG XR subblocks
@@ -68,7 +68,7 @@ export function decodeNonTiffWithCodecModule(
 		case 'jxr':
 			return decodeJpegxrWithWasm(wasm.decode_jpegxr_fast, buffer, context);
 		case 'jp2':
-			return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, buffer, context);
+			return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, buffer, context, options);
 		case 'netcdf':
 			return decodeNetcdfWithWasm(wasm.decode_netcdf_fast, buffer, options || {}, context);
 		case 'exr':

@@ -1401,6 +1401,13 @@ async function main() {
 		close(patient.pixelWidth, 0.4, 1e-12, 'patient-plane pixel width');
 	});
 
+	await test('a scanned film is calibrated by the spacing of the scanner', () => {
+		const film = calibration.calibrationFromDicom({ nominalScannedPixelSpacing: '0.1\\0.2' });
+		assert.strictEqual(film.origin, 'dicom-scanned');
+		close(film.pixelHeight, 0.1, 1e-12, 'row spacing of the scan');
+		close(film.pixelWidth, 0.2, 1e-12, 'column spacing of the scan');
+	});
+
 	await test('missing or malformed DICOM spacing leaves the image uncalibrated', () => {
 		assert.strictEqual(calibration.calibrationFromDicom({}), null);
 		assert.strictEqual(calibration.calibrationFromDicom(null), null);

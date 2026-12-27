@@ -1,6 +1,86 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { buildSync } from 'esbuild';
+import fs from 'node:fs';
 import path from 'path';
+import { automation, captureViewerMessages, collectProblems, openInViewer } from './viewer-automation';
+
+// The page's service worker would fetch past the routes below.
+test.use({ serviceWorkers: 'block' });
+
+const REMOTE = 'https://tiff.test/';
+
+/** Serve the sample files as a bucket would: byte ranges only. */
+async function serveRanges(page: Page, busy = 0) {
+  const requested: number[] = [];
+  await page.route(REMOTE + '**', async route => {
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-expose-headers': 'content-range' };
+    if (route.request().method() === 'OPTIONS') { return route.fulfill({ status: 204, headers }); }
+    if (requested.length && busy-- > 0) { return route.fulfill({ status: 503, headers }); }
+    const source = fs.readFileSync(path.resolve('test-samples', path.basename(new URL(route.request().url()).pathname)));
+    const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(route.request().headers().range ?? '')!;
+    const end = Math.min(Number(to), source.length - 1);
+    requested.push(end - Number(from) + 1);
+    await route.fulfill({ status: 206, body: source.subarray(Number(from), end + 1),
+      headers: { ...headers, 'content-range': `bytes ${from}-${end}/${source.length}` } });
+  });
+  return requested;
+}
+
+async function describeView(page: Page) {
+  const inspect = await automation(page, 'inspect');
+  const region = await automation(page, 'region', { x: 0, y: 0, width: inspect.width, height: inspect.height });
+  // A second render pass can still be pending; wait for two equal captures.
+  let png = '';
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const next = (await automation(page, 'capture')).png as string;
+    if (next === png) { break; }
+    png = next;
+    await page.waitForTimeout(100);
+  }
+  const { width, height, channels, isFloat, sourceNumericType, typeMax } = inspect;
+  const rows = region.rows.map(({ roiId, id, name, source, fileName, ...row }: Record<string, unknown>) => row);
+  return { view: { width, height, channels, isFloat, sourceNumericType, typeMax, rows }, png };
+}
+
+// One file per codec module, colour layout and page structure.
+for (const name of ['house.tif', 'jpeg_ycbcr_tiled.tif', 'jpeg_ycbcr_422_w40.tif', 'jpeg_rgb_nir_tiled.tif', 'palette_zstd.tif', 'palette_lzw_tiled.tif',
+  'cmyk.tif', 'ccitt_tiled_g4.tif', 'webp_rgb.tif', 'jxl_u16.tif', 'jp2_aperio_ycbcr.tif', 'lerc_masked_f32.tif', 'lzma_rgba_u16_pages.tif',
+  'zstd_tiled_sparse_u16.tif', 'gray_u32.tif', 'orientation_tag6.tif', 'subifd_pyramid_rgb8_bigtiff.tif', 'cog_utm_scaled.tif', 'ome_3ch_z.ome.tif']) {
+  test(`${name} looks the same from a URL as from disk`, async ({ page }) => {
+    await captureViewerMessages(page);
+    const problems = collectProblems(page);
+    const fallbacks: string[] = [];
+    page.on('console', message => { if (/geotiff\.js:|region could not/.test(message.text())) { fallbacks.push(message.text()); } });
+    await serveRanges(page);
+    await openInViewer(page, path.join('test-samples', name));
+    const local = await describeView(page);
+    await page.goto('/?source=' + encodeURIComponent(REMOTE + name), { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+    const remote = await describeView(page);
+    expect(remote.view).toEqual(local.view);
+    expect(remote.png === local.png, 'the pictures are identical').toBe(true);
+    expect(problems).toEqual([]);
+    expect(fallbacks).toEqual([]);
+  });
+}
+
+test('a saved measurement region does not stop a reloaded page', async ({ page }) => {
+  await captureViewerMessages(page);
+  const problems = collectProblems(page);
+  await openInViewer(page, 'test-samples/house.tif');
+  await automation(page, 'region', { x: 3, y: 4, width: 20, height: 10 });
+  await page.waitForTimeout(400); // The state is saved shortly after the edit.
+  await openInViewer(page, 'test-samples/house.tif');
+  expect((await automation(page, 'measurements')).rois).toHaveLength(1);
+  expect(problems).toEqual([]);
+});
+
+test('a server that is briefly busy does not stop a remote TIFF from opening', async ({ page }) => {
+  await captureViewerMessages(page);
+  await serveRanges(page, 2);
+  await page.goto('/?source=' + encodeURIComponent(REMOTE + 'house.tif'), { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+});
 
 for (const [width, height] of [[17, 19], [256, 256]]) {
   // The larger tile visits every uint16 value (199 is coprime with 65536).
@@ -63,10 +143,10 @@ test('streams the massive remote COG through lazy indices and bounded requests',
     image.close();
     return pixels.some((value, index) => index % 4 !== 3 && value !== pixels[0]);
   }, Array.from(screenshot))).toBe(true);
-  expect(messages.some(text => text.includes('[RemoteTIFF] Lazy directory'))).toBe(true);
+  expect(messages.some(text => text.includes('[RangedTIFF] Read'))).toBe(true);
   await expect(page.locator('.pyramid-base')).toBeVisible();
   await expect(page.locator('.pyramid-gpu')).toHaveCount(0);
-  expect(messages.filter(text => /pool unavailable|using existing directory reader|render failure/.test(text))).toEqual([]);
+  expect(messages.filter(text => /Could not start workers|needs geotiff.js|region could not be read|render failure/.test(text))).toEqual([]);
   await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/);
   await expect(page.locator('#web-status-size')).not.toContainText('overview');
   await page.getByRole('button', { name: /^Close / }).click();

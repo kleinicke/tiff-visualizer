@@ -34,8 +34,6 @@
         "./layerCompositorWorker.bundle.js",
         "./geotiff.min.js",
         "./pako.min.js",
-        "./parse-exr.js",
-        "./upng.min.js",
         "./wasm"
     ]
 }

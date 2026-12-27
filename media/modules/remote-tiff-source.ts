@@ -2,15 +2,28 @@
 import { RequestScheduler } from './request-scheduler.js';
 
 /** HTTP orchestration only. TIFF byte interpretation lives in the Rust core. */
-type Slice = { offset: number, length: number };
-type IndexTable = { tag: number, count: number, offset: number, itemBytes: number };
-type IfdPlan = { length: number, nextOffset: number, tables: IndexTable[], patches: { offset: number, bytes: number[] }[] };
-const INDEX_NAMES: Record<number, string> = { 273: 'StripOffsets', 279: 'StripByteCounts', 324: 'TileOffsets', 325: 'TileByteCounts' };
+export type Slice = { offset: number, length: number };
 const HEADER_BLOCK = 16 * 1024;
 const CACHE_BYTES = 16 * 1024 * 1024;
 
 function aborted(signal?: AbortSignal): void {
 	if (signal?.aborted) { throw new DOMException('TIFF request cancelled', 'AbortError'); }
+}
+
+/** Pauses before each repeated request, in milliseconds. */
+const RETRY_DELAYS = [250, 1000, 3000];
+const MAX_RETRY_DELAY = 10_000;
+
+class BusyServerError extends Error {
+	constructor(message: string, readonly retryAfterMs: number) { super(message); }
+}
+
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const cancel = () => { clearTimeout(timer); reject(new DOMException('TIFF request cancelled', 'AbortError')); };
+		const timer = setTimeout(() => { signal?.removeEventListener('abort', cancel); resolve(); }, ms);
+		signal?.addEventListener('abort', cancel, { once: true });
+	});
 }
 
 /** A bounded in-memory range cache; partial HTTP responses never enter disk cache. */
@@ -19,7 +32,8 @@ export class TiffRangeSource {
 	private bytes = 0;
 	private size: number | null = null;
 	private readonly scheduler = new RequestScheduler(16);
-	constructor(private readonly url: string, private loadSignal?: AbortSignal) {}
+	constructor(private readonly url: string, private loadSignal?: AbortSignal,
+		private readonly retryDelays: readonly number[] = RETRY_DELAYS) {}
 	get fileSize(): number | null { return this.size; }
 	setLoadSignal(signal?: AbortSignal): void {
 		if (this.loadSignal?.aborted) { this.cache.clear(); this.bytes = 0; }
@@ -27,7 +41,26 @@ export class TiffRangeSource {
 	}
 
 	private request(offset: number, length: number, signal?: AbortSignal, priority = 0): Promise<ArrayBuffer> {
-		return this.scheduler.run(() => this.networkRequest(offset, length, signal), signal, priority);
+		return this.scheduler.run(() => this.retriedRequest(offset, length, signal), signal, priority);
+	}
+
+	/**
+	 * A busy bucket answers 429 or 5xx, or drops the connection, for one
+	 * request in hundreds. Ask again before giving up on the whole image.
+	 */
+	private async retriedRequest(offset: number, length: number, signal?: AbortSignal): Promise<ArrayBuffer> {
+		for (let attempt = 0; ; attempt++) {
+			try {
+				return await this.networkRequest(offset, length, signal);
+			} catch (error) {
+				aborted(signal);
+				// `fetch` reports a failed connection as a TypeError.
+				const transient = error instanceof TypeError || error instanceof BusyServerError;
+				if (!transient || attempt >= this.retryDelays.length) { throw error; }
+				const asked = error instanceof BusyServerError ? error.retryAfterMs : 0;
+				await pause(Math.min(MAX_RETRY_DELAY, Math.max(asked, this.retryDelays[attempt])), signal);
+			}
+		}
 	}
 
 	private async networkRequest(offset: number, length: number, signal?: AbortSignal): Promise<ArrayBuffer> {
@@ -38,7 +71,11 @@ export class TiffRangeSource {
 		const response = await fetch(this.url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` }, cache: 'no-store', signal });
 		if (response.status !== 206) {
 			await response.body?.cancel();
-			if (!response.ok) { throw new Error(`TIFF request failed: HTTP ${response.status} ${response.statusText}`); }
+			const message = `TIFF request failed: HTTP ${response.status} ${response.statusText}`;
+			if (response.status === 429 || response.status >= 500) {
+				throw new BusyServerError(message, 1000 * (Number(response.headers.get('retry-after')) || 0));
+			}
+			if (!response.ok) { throw new Error(message); }
 			throw new Error(`TIFF server must support byte ranges (HTTP ${response.status})`);
 		}
 		const range = response.headers.get('content-range');
@@ -125,11 +162,10 @@ export class TiffRangeSource {
 	async close(): Promise<void> { this.cache.clear(); this.bytes = 0; }
 }
 
-/** Keep the existing geotiff.js compatibility path, but bypass its HTTP disk cache. */
-async function ordinaryRemote(url: string, GeoTIFF: any, signal?: AbortSignal): Promise<any> {
-	let activeSignal = signal;
-	const tiff = await GeoTIFF.fromCustomClient({ request: async ({ headers, signal: requestSignal }: any) => {
-		const response = await fetch(url, { headers, signal: requestSignal || activeSignal, cache: 'no-store' });
+/** geotiff.js over HTTP ranges, for a file the Rust decoder refuses. Bypasses the HTTP disk cache. */
+export async function openGeotiffFallback(url: string, GeoTIFF: any, signal?: AbortSignal): Promise<any> {
+	return GeoTIFF.fromCustomClient({ request: async ({ headers, signal: requestSignal }: any) => {
+		const response = await fetch(url, { headers, signal: requestSignal || signal, cache: 'no-store' });
 		if (response.status !== 206) {
 			await response.body?.cancel();
 			if (!response.ok) { throw new Error(`TIFF request failed: HTTP ${response.status} ${response.statusText}`); }
@@ -138,98 +174,6 @@ async function ordinaryRemote(url: string, GeoTIFF: any, signal?: AbortSignal): 
 		return { ok: response.ok, status: response.status,
 			getHeader: (name: string) => response.headers.get(name), getData: () => response.arrayBuffer() };
 	} }, { blockSize: 64 * 1024, cacheSize: 256, allowFullFile: false }, signal);
-	tiff.setLoadSignal = (next?: AbortSignal) => { activeSignal = next; };
-	return tiff;
-}
-
-export async function openRemoteTiff(url: string, GeoTIFF: any, wasm: any, signal?: AbortSignal): Promise<any> {
-	if (!wasm?.remote_tiff_ifd || !GeoTIFF.GeoTIFF?.fromSource || !GeoTIFF.GeoTIFFImage?.prototype?.getTileOrStrip) { return ordinaryRemote(url, GeoTIFF, signal); }
-	const source = new TiffRangeSource(url, signal);
-	const header = new Uint8Array(await source.header(0, 16, signal));
-	const layout = JSON.parse(wasm.remote_tiff_header(header));
-	const plans: IfdPlan[] = [];
-	const visited = new Set<number>();
-	let offset = layout.firstOffset;
-	try {
-		while (offset) {
-			aborted(signal);
-			if (visited.has(offset) || plans.length >= 4096) { throw new Error('Invalid TIFF directory chain'); }
-			visited.add(offset);
-			let data = new Uint8Array(await source.header(offset, 8, signal));
-			let plan = JSON.parse(wasm.remote_tiff_ifd(header, data, offset));
-			if (data.length < plan.length) {
-				data = new Uint8Array(await source.header(offset, plan.length, signal));
-				plan = JSON.parse(wasm.remote_tiff_ifd(header, data, offset));
-			}
-			if (!plan.tables) { throw new Error('Truncated TIFF directory'); }
-			plans.push(plan); offset = plan.nextOffset;
-		}
-	} catch (error) {
-		aborted(signal);
-		await source.close();
-		if (!String(error).includes('Unsupported TIFF block index type')) { throw error; }
-		console.warn('[RemoteTIFF] Lazy index unsupported; using existing directory reader:', error);
-		return ordinaryRemote(url, GeoTIFF, signal);
-	}
-	const patches = plans.flatMap(plan => plan.patches);
-	const metadataSource = {
-		get fileSize() { return source.fileSize; }, close: () => source.close(),
-		fetch: async (slices: Slice[], requestSignal?: AbortSignal) => Promise.all(slices.map(async slice => {
-			const bytes = new Uint8Array(await source.header(slice.offset, slice.length, requestSignal));
-			for (const patch of patches) {
-				const start = Math.max(slice.offset, patch.offset);
-				const end = Math.min(slice.offset + bytes.length, patch.offset + patch.bytes.length);
-				if (end > start) { bytes.set(patch.bytes.slice(start - patch.offset, end - patch.offset), start - slice.offset); }
-			}
-			return bytes.buffer;
-		})),
-	};
-	const tiff = await GeoTIFF.GeoTIFF.fromSource(metadataSource, { cache: false }, signal);
-	tiff.setLoadSignal = (next?: AbortSignal) => source.setLoadSignal(next);
-	const originalGetImage = tiff.getImage.bind(tiff);
-	const images = new Map<number, Promise<any>>();
-	tiff.getImage = (index = 0) => {
-		if (!images.has(index)) {
-			images.set(index, (async () => {
-				const image = await originalGetImage(index);
-				const tables = plans[index]?.tables || [];
-				image.source = source;
-				for (const table of tables) {
-					const values = Object.create(null);
-					Object.defineProperties(values, { length: { value: table.count }, lazyTiffIndex: { value: true } });
-					image.fileDirectory[INDEX_NAMES[table.tag]] = values;
-				}
-				const loadedIndices = new Map<number, number[]>();
-				const decodeBlock = image.getTileOrStrip.bind(image);
-				image.getTileOrStrip = async (x: number, y: number, sample: number, pool: any, requestSignal?: AbortSignal) => {
-					const columns = Math.ceil(image.getWidth() / image.getTileWidth());
-					const rows = Math.ceil(image.getHeight() / image.getTileHeight());
-					const block = y * columns + x + (image.planarConfiguration === 2 ? sample * columns * rows : 0);
-					await Promise.all(tables.map(async table => {
-						if (!Number.isSafeInteger(block) || block < 0 || block >= table.count) { throw new Error('TIFF block index out of bounds'); }
-						const values = image.fileDirectory[INDEX_NAMES[table.tag]];
-						if (values[block] !== undefined) { return; }
-						const bytes = await source.header(table.offset + block * table.itemBytes, table.itemBytes, requestSignal);
-						const value = wasm.remote_tiff_index_values(new Uint8Array(bytes), table.itemBytes, layout.littleEndian)[0];
-						// Non-enumerable indices need not be cloned into every decode worker:
-						// the worker receives compressed bytes and only codec metadata.
-						if (values[block] !== undefined) { return; }
-						Object.defineProperty(values, block, { value, configurable: true });
-						const retained = loadedIndices.get(table.tag) || [];
-						retained.push(block);
-						if (retained.length > 4096) { delete values[retained.shift()!]; }
-						loadedIndices.set(table.tag, retained);
-					}));
-					aborted(requestSignal);
-					return decodeBlock(x, y, sample, pool, requestSignal);
-				};
-				return image;
-			})());
-		}
-		return images.get(index);
-	};
-	console.log(`[RemoteTIFF] Lazy directory: ${plans.length} images`);
-	return tiff;
 }
 
 /** More downloads than decoders, bounded by the worst in-flight tile memory. */

@@ -1,10 +1,8 @@
 "use strict";
 
 import { sharedTiffModule } from './shared-tiff-module.js';
-import type { DecodeWorkerLike } from './decode-worker-client.js';
+import { DECODE_TIMEOUT_MESSAGE, DECODE_TIMEOUT_MS, type DecodeWorkerLike } from './decode-worker-client.js';
 import { storedNpzMember } from './fast-raw-decoders.js';
-
-const TIMEOUT_MS = 30_000;
 
 export class FastRawWorkerClient implements DecodeWorkerLike {
 	private worker: Worker | null = null;
@@ -26,7 +24,7 @@ export class FastRawWorkerClient implements DecodeWorkerLike {
 		this.statsSource = uri;
 		this.statsModes = modes;
 		if (!this.module && size && size >= 16 * 1024 * 1024 &&
-			(/\.ppm$/i.test(name) || modes?.float || modes?.uint)) {
+			(/\.p[pna]m$/i.test(name) || modes?.float || modes?.uint)) {
 			void sharedTiffModule().then(module => { this.module = module; });
 		}
 	}
@@ -112,6 +110,10 @@ export class FastRawWorkerClient implements DecodeWorkerLike {
 			|| (new Uint8Array(buffer)[0] === 0x50 && !storedNpzMember(buffer)))) {
 			return this.fallback.start().then(() => this.fallback!.decode(format, buffer, options));
 		}
+		// Text and bitmap NetPBM never take the fast path; skip starting a second worker for it.
+		if (format === 'ppm' && this.fallback && buffer.byteLength > 1 && !(new Uint8Array(buffer)[1] >= 0x35)) {
+			return this.fallback.start().then(() => this.fallback!.decode(format, buffer, options));
+		}
 		if (!this.ready || !this.worker) {
 			return this.start().then(() => this.ready && this.worker
 				? this.decode(format, buffer, options)
@@ -128,7 +130,7 @@ export class FastRawWorkerClient implements DecodeWorkerLike {
 		const id = this.nextId++;
 		const worker = this.worker;
 		return new Promise(resolve => {
-			const timer = setTimeout(() => { this.teardown(); resolve({ ok: false, error: 'fast raw worker timeout' }); }, TIMEOUT_MS);
+			const timer = setTimeout(() => { this.teardown(); resolve({ ok: false, error: DECODE_TIMEOUT_MESSAGE, reason: 'timeout' }); }, DECODE_TIMEOUT_MS);
 			this.pending.set(id, response => { clearTimeout(timer); resolve(response); });
 			try {
 				if (format === 'npy' && this.statsModes && options.sourceCacheKey === this.statsSource) {

@@ -1,0 +1,245 @@
+"use strict";
+
+import { parsePageDirectory, type TiffPageEntry } from './tiff-pages.js';
+import type { Slice } from './remote-tiff-source.js';
+
+/** Byte ranges of a file that is not in memory as a whole. */
+export interface TiffByteSource {
+	/** Bytes of a directory or a block index; the source may keep them. May end early at the end of the file. */
+	header(offset: number, length: number, signal?: AbortSignal): Promise<ArrayBuffer>;
+	/** Compressed blocks. */
+	fetch(slices: Slice[], signal?: AbortSignal): Promise<ArrayBuffer[]>;
+	setLoadSignal?(signal?: AbortSignal): void;
+	close(): Promise<void>;
+}
+
+interface IndexTable { tag: number; count: number; offset: number; itemBytes: number }
+
+/** What `remote_tiff_ifd` says about one directory. */
+interface DirectoryPlan {
+	length: number;
+	nextOffset: number;
+	planes: number;
+	tables: IndexTable[];
+	values: Slice[];
+	subIfds: { count: number, offset: number, itemBytes: number } | null;
+	/** Width, height, samples, bits, photometric, subfile type, tile size, rows per strip, SubIFDs. */
+	facts: number[];
+}
+
+interface Page { ifd: Uint8Array; plan: DirectoryPlan; parent: number }
+
+export interface Rect { x: number; y: number; width: number; height: number }
+
+/** A TIFF of its own with the blocks around a rectangle of one page. */
+export interface TiffPart extends Rect {
+	bytes: Uint8Array<ArrayBuffer>;
+}
+
+const MAX_DIRECTORIES = 4096;
+/** More levels than this below one page is a damaged file, not a pyramid. */
+const MAX_LEVELS = 64;
+/** Neighbouring blocks are read together across a gap of this many bytes. */
+const MERGE_GAP = 4 * 1024;
+const MERGE_BYTES = 4 * 1024 * 1024;
+
+/** Join byte ranges that (nearly) touch, so that a row of tiles is one request. */
+export function mergeSlices(slices: Slice[]): { offset: number, length: number, members: number[] }[] {
+	const order = slices.map((_, index) => index).sort((a, b) => slices[a].offset - slices[b].offset);
+	const merged: { offset: number, length: number, members: number[] }[] = [];
+	for (const index of order) {
+		const { offset, length } = slices[index];
+		const last = merged[merged.length - 1];
+		const end = last ? last.offset + last.length : 0;
+		if (last && offset - end <= MERGE_GAP && offset + length - last.offset <= MERGE_BYTES) {
+			last.length = Math.max(last.length, offset + length - last.offset);
+			last.members.push(index);
+		} else {
+			merged.push({ offset, length, members: [index] });
+		}
+	}
+	return merged;
+}
+
+/**
+ * A TIFF read in ranges: its directories at once, its pixel data block by
+ * block. This class only moves bytes. Rust reads the directories, relates the
+ * pages to each other and writes the header of the small TIFF that carries the
+ * requested blocks, which the ordinary decoders then open.
+ */
+export class RangedTiff {
+	/** Pages in file order, then levels that are stored as SubIFDs. */
+	readonly pageDirectory: TiffPageEntry[];
+	/** Images of the main chain; `pageDirectory` may hold SubIFDs after them. */
+	readonly chainLength: number;
+
+	private constructor(
+		private readonly source: TiffByteSource,
+		private readonly wasm: any,
+		private readonly fileHeader: Uint8Array,
+		private readonly littleEndian: boolean,
+		private readonly pages: Page[],
+	) {
+		this.chainLength = pages.filter(page => page.parent < 0).length;
+		this.pageDirectory = parsePageDirectory(wasm.remote_tiff_page_directory(
+			Float64Array.from(pages.flatMap(page => [...page.plan.facts, page.parent]))));
+	}
+
+	static async open(source: TiffByteSource, wasm: any, signal?: AbortSignal): Promise<RangedTiff> {
+		const header = new Uint8Array(await source.header(0, 16, signal));
+		const layout = JSON.parse(wasm.remote_tiff_header(header));
+		const readPage = async (offset: number, parent: number): Promise<Page> => {
+			let data = new Uint8Array(await source.header(offset, 8, signal));
+			let plan = JSON.parse(wasm.remote_tiff_ifd(header, data, offset));
+			if (data.length < plan.length) {
+				data = new Uint8Array(await source.header(offset, plan.length, signal));
+				plan = JSON.parse(wasm.remote_tiff_ifd(header, data, offset));
+			}
+			if (!plan.tables) { throw new Error('Truncated TIFF directory'); }
+			return { ifd: data, plan, parent };
+		};
+		const pages: Page[] = [];
+		const visited = new Set<number>();
+		for (let offset = layout.firstOffset; offset;) {
+			signal?.throwIfAborted();
+			if (visited.has(offset) || pages.length >= MAX_DIRECTORIES) { throw new Error('Invalid TIFF directory chain'); }
+			visited.add(offset);
+			const page = await readPage(offset, -1);
+			pages.push(page);
+			offset = page.plan.nextOffset;
+		}
+		// Levels of a pyramidal OME-TIFF hang off their page instead of standing
+		// in the chain. A SubIFD can also be another image, such as the raw data
+		// behind a camera's thumbnail; only smaller ones marked as reduced count.
+		const nested = await Promise.all(pages.map(async ({ plan }, parent) => {
+			if (!plan.subIfds?.count || plan.subIfds.count > MAX_LEVELS || ![4, 8].includes(plan.subIfds.itemBytes)) { return []; }
+			try {
+				const { offset, count, itemBytes } = plan.subIfds;
+				const offsets = wasm.remote_tiff_index_values(
+					new Uint8Array(await source.header(offset, count * itemBytes, signal)), itemBytes, layout.littleEndian) as Float64Array;
+				const levels = await Promise.all(Array.from(offsets, at => readPage(at, parent)));
+				return levels.every(level => (level.plan.facts[5] & 1) === 1 && level.plan.facts[0] < plan.facts[0]) ? levels : [];
+			} catch (error) {
+				signal?.throwIfAborted();
+				console.warn('[RangedTIFF] SubIFDs could not be read:', error);
+				return [];
+			}
+		}));
+		console.log(`[RangedTIFF] Read ${pages.length} pages and ${nested.flat().length} nested levels`);
+		return new RangedTiff(source, wasm, header, layout.littleEndian, [...pages, ...nested.flat()]);
+	}
+
+	/** Load whose cancellation ends reads shared between views. */
+	setLoadSignal(signal?: AbortSignal): void { this.source.setLoadSignal?.(signal); }
+	close(): Promise<void> { return this.source.close(); }
+
+	private page(index: number): Page {
+		const page = this.pages[index];
+		if (!page) { throw new Error(`TIFF page index ${index} is out of range (page count: ${this.pages.length})`); }
+		return page;
+	}
+
+	/** The values a directory stores outside itself, joined as Rust expects them. */
+	private async values(page: Page, signal?: AbortSignal): Promise<Uint8Array> {
+		const parts = await Promise.all(page.plan.values.map(async ({ offset, length }) => {
+			const part = new Uint8Array(await this.source.header(offset, length, signal));
+			if (part.length !== length) { throw new Error('Truncated TIFF directory value'); }
+			return part;
+		}));
+		const joined = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+		let at = 0;
+		for (const part of parts) { joined.set(part, at); at += part.length; }
+		return joined;
+	}
+
+	/** Tags, map position and layout of a page. A level is described with the page it reduces. */
+	async metadata(index: number, signal?: AbortSignal): Promise<{ allTagsJson: string, omeXml: string, geoJson: string }> {
+		const page = this.page(index);
+		const entry = this.pageDirectory[index];
+		const parent = entry?.kind === 'overview' && entry.parent !== null ? this.pages[entry.parent] : null;
+		const empty = new Uint8Array(0);
+		const [parentValues, values] = await Promise.all([
+			parent ? this.values(parent, signal) : empty, this.values(page, signal),
+		]);
+		const file = this.wasm.remote_tiff_metadata_file(this.fileHeader, parent?.ifd ?? empty, parentValues, page.ifd, values);
+		const tags = this.wasm.tiff_strip_metadata_page(file, parent ? 1 : 0);
+		try {
+			// The block index is read in parts as the view needs it.
+			const listed = JSON.parse(tags.all_tags_json).map((tag: { tag: number | null, value: string }) => {
+				const table = page.plan.tables.find(entry => entry.tag === tag.tag);
+				return table ? { ...tag, value: `${table.count} values, not read in full` } : tag;
+			});
+			return { allTagsJson: JSON.stringify(listed), omeXml: tags.ome_xml, geoJson: tags.geo_json };
+		} finally { tags.free(); }
+	}
+
+	/**
+	 * Read the blocks of a page that touch `rect`, or the whole page. The
+	 * result covers whole blocks; its position is in pixels of the page.
+	 */
+	async read(index: number, rect: Rect | null, signal?: AbortSignal): Promise<TiffPart> {
+		const page = this.page(index);
+		const { width, height, blockWidth, blockHeight } = this.pageDirectory[index];
+		const column = rect ? Math.floor(rect.x / blockWidth) : 0;
+		const row = rect ? Math.floor(rect.y / blockHeight) : 0;
+		const across = Math.ceil(width / blockWidth);
+		const down = Math.ceil(height / blockHeight);
+		const columns = rect ? Math.min(across, Math.ceil((rect.x + rect.width) / blockWidth)) - column : across;
+		const rows = rect ? Math.min(down, Math.ceil((rect.y + rect.height) / blockHeight)) - row : down;
+		if (!(columns > 0 && rows > 0 && column >= 0 && row >= 0)) { throw new Error('TIFF region is outside the page'); }
+
+		const table = (tags: number[]) => {
+			const found = page.plan.tables.find(entry => tags.includes(entry.tag));
+			if (!found) { throw new Error('TIFF page has no block index'); }
+			return found;
+		};
+		const [offsets, counts, values] = await Promise.all([
+			this.index(table([273, 324]), { column, row, columns, rows, across, down, planes: page.plan.planes }, signal),
+			this.index(table([279, 325]), { column, row, columns, rows, across, down, planes: page.plan.planes }, signal),
+			this.values(page, signal),
+		]);
+		signal?.throwIfAborted();
+		const whole = columns === across && rows === down;
+		const head: Uint8Array = this.wasm.remote_tiff_page_head(this.fileHeader, page.ifd, values,
+			Uint32Array.of(column, row, columns, rows), counts, whole);
+		const bytes = new Uint8Array(head.length + counts.reduce((sum, count) => sum + count, 0));
+		bytes.set(head);
+		// A block that a sparse file never wrote has no bytes to ask for.
+		const slices: Slice[] = [];
+		const targets: number[] = [];
+		let at = head.length;
+		counts.forEach((length, block) => {
+			if (length) { slices.push({ offset: offsets[block], length }); targets.push(at); at += length; }
+		});
+		await Promise.all(mergeSlices(slices).map(async request => {
+			const [data] = await this.source.fetch([request], signal);
+			const part = new Uint8Array(data);
+			if (part.length !== request.length) { throw new Error('the TIFF image data ends early'); }
+			for (const member of request.members) {
+				const start = slices[member].offset - request.offset;
+				bytes.set(part.subarray(start, start + slices[member].length), targets[member]);
+			}
+		}));
+		const x = column * blockWidth, y = row * blockHeight;
+		return { bytes, x, y, width: Math.min(width - x, columns * blockWidth), height: Math.min(height - y, rows * blockHeight) };
+	}
+
+	/** Entries of a block index for a window, row by row and plane by plane. */
+	private async index(table: IndexTable, window: { column: number, row: number, columns: number, rows: number, across: number, down: number, planes: number },
+		signal?: AbortSignal): Promise<Float64Array> {
+		const { column, row, columns, rows, across, down, planes } = window;
+		const result = new Float64Array(columns * rows * planes);
+		// Full rows follow each other in the index and are one read.
+		const [runs, perRun] = columns === across ? [1, columns * rows] : [rows, columns];
+		await Promise.all(Array.from({ length: runs * planes }, async (_, i) => {
+			const plane = Math.floor(i / runs);
+			const first = plane * across * down + (row + i % runs) * across + column;
+			if (first + perRun > table.count) { throw new Error('TIFF block index out of bounds'); }
+			const length = perRun * table.itemBytes;
+			const bytes = new Uint8Array(await this.source.header(table.offset + first * table.itemBytes, length, signal));
+			if (bytes.length !== length) { throw new Error('Truncated TIFF block index'); }
+			result.set(this.wasm.remote_tiff_index_values(bytes, table.itemBytes, this.littleEndian), i * perRun);
+		}));
+		return result;
+	}
+}

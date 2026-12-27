@@ -11,8 +11,9 @@
  * heavy-codec module, which the worker client hands over on demand.
  */
 import type { DecodeWorkerLike } from './decode-worker-client.js';
-import { readRange } from './ranged-source.js';
-import { decodeCziTilesParallel } from './strip-parallel-decode.js';
+import { DecoderVerdict, readRange } from './ranged-source.js';
+import { cziTilePool } from './strip-parallel-decode.js';
+import { cziTileRect, CziTileCache, drawCziTile, rectsMeet, type CziDamage, type CziTile } from './czi-tiles.js';
 
 const HEAD_BYTES = 512;
 /** First read of a segment whose size is not known yet. */
@@ -42,14 +43,44 @@ export interface CziRegionRequest {
 	factor: number;
 	/** Full-resolution rectangle from the plane's top-left; the whole plane when absent. */
 	rect?: { x: number, y: number, width: number, height: number };
-	/** Decode the tiles across the strip pool (samples only; no statistics). */
-	parallel?: boolean;
 }
+
+/** The subblocks of one plane at one reduction (Rust `czi_region_plan`). */
+interface CziPlan {
+	width: number;
+	height: number;
+	/** Reduction of the stored level the subblocks belong to. */
+	sourceFactor: number;
+	/** Position and length of each subblock's bytes, in drawing order. */
+	ranges: [number, number][];
+	/** Its full-resolution rectangle [x, y, width, height]. */
+	rects: [number, number, number, number][];
+	/** What Rust `decode_czi_tile` needs to know of the plane and the subblock. */
+	plane: unknown;
+	entries: unknown[];
+}
+
+interface CziLevel extends CziPlan { key: string; factor: number; tiles: ReturnType<typeof cziTileRect>[] }
+
+/** A decoder of single subblocks, and how many of its jobs run at once. */
+interface TileDecoder { lanes: number; decode: (optionsJson: string, bytes: Uint8Array) => Promise<CziTile> }
+
+export interface CziOverview {
+	width: number; height: number; channels: number; data: Float32Array;
+	stats: { min: number, max: number };
+	notice?: string;
+}
+
+const isDamage = (tile: CziTile | CziDamage): tile is CziDamage => 'damaged' in tile;
+
+const superseded = () => new DOMException('Load superseded', 'AbortError');
 
 /** Bytes 24..32 of a segment header: the size of its data after the 32-byte header. */
 function segmentLength(bytes: Uint8Array): number {
 	if (bytes.length < 32) { return bytes.length; }
-	const used = Number(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigInt64(24, true));
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	// Some writers leave the used size at 0, which means all that is allocated.
+	const used = Number(view.getBigInt64(24, true)) || Number(view.getBigInt64(16, true));
 	return 32 + Math.max(0, used);
 }
 
@@ -61,6 +92,9 @@ export class CziSource {
 	readonly boundaries: number[];
 	private readonly _layouts = new Map<string, CziLayout>();
 	private readonly _worker: DecodeWorkerLike;
+	/** The plans of recent levels, whole: a slide's directory takes a while to search. */
+	private readonly _levels = new Map<string, Promise<CziLevel>>();
+	private readonly _tiles = new CziTileCache();
 	/** Ranges read by this source, for the load's `[Perf]` line. */
 	bytesRead = 0;
 
@@ -129,7 +163,7 @@ export class CziSource {
 			directory: this.directory,
 			metadata: this.metadata,
 		});
-		if (!response?.ok) { throw new Error(String(response?.error || `CZI ${format} failed`)); }
+		if (!response?.ok) { throw new DecoderVerdict(String(response?.error || `CZI ${format} failed`)); }
 		return response.result;
 	}
 
@@ -165,41 +199,12 @@ export class CziSource {
 		const readNext = async (): Promise<void> => {
 			while (next < ranges.length) {
 				const index = next++;
-				const [position, length] = ranges[index];
-				const probe = (await readRange(this.src, position, Math.min(length, SUBBLOCK_PROBE_BYTES), signal)).bytes;
-				const needed = Math.min(segmentLength(probe), length);
-				let bytes = probe.subarray(0, Math.min(needed, probe.length));
-				if (needed > probe.length) {
-					const rest = (await readRange(this.src, position + probe.length, needed - probe.length, signal)).bytes;
-					const whole = new Uint8Array(needed);
-					whole.set(probe);
-					whole.set(rest, probe.length);
-					bytes = whole;
-				}
-				parts[index] = bytes;
+				parts[index] = await this._readSubblock(ranges[index], signal);
 			}
 		};
 		await Promise.all(Array.from({ length: Math.min(PARALLEL_READS, ranges.length) }, readNext));
-		if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+		if (signal?.aborted) { throw superseded(); }
 		const total = parts.reduce((sum, part) => sum + part.length, 0);
-		this.bytesRead += total;
-		if (request.parallel && parts.length > 1) {
-			const clamp = (value: number, max: number) => Math.min(Math.max(0, Math.floor(value)), max);
-			const parallel = await decodeCziTilesParallel({
-				directory: this.directory,
-				options: { indices: request.indices, fileSize: this.size, boundaries: this.boundaries },
-				codec: layout.needsJpegXr,
-				region: { x: clamp(request.rect?.x ?? 0, layout.width), y: clamp(request.rect?.y ?? 0, layout.height) },
-				factor: options.factor,
-				width: plan.width,
-				height: plan.height,
-				tiles: parts.map((bytes, index) => ({ position: ranges[index][0], bytes, rect: plan.rects[index] })),
-			});
-			if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
-			if (parallel) {
-				return { width: plan.width, height: plan.height, channels: parallel.channels, data: parallel.data, sourceFactor: plan.sourceFactor, workers: parallel.workers };
-			}
-		}
 		const blob = new Uint8Array(total);
 		const offsets = new Uint32Array(parts.length);
 		let at = 0;
@@ -207,5 +212,152 @@ export class CziSource {
 		const result = await this._request('czi-region', blob.buffer, { ...options, offsets: Array.from(offsets) });
 		result.sourceFactor = plan.sourceFactor;
 		return result;
+	}
+
+	private async _readSubblock([position, length]: [number, number], signal?: AbortSignal): Promise<Uint8Array> {
+		const probe = (await readRange(this.src, position, Math.min(length, SUBBLOCK_PROBE_BYTES), signal)).bytes;
+		const needed = Math.min(segmentLength(probe), length);
+		let bytes = probe.subarray(0, Math.min(needed, probe.length));
+		if (needed > probe.length) {
+			const rest = (await readRange(this.src, position + probe.length, needed - probe.length, signal)).bytes;
+			bytes = new Uint8Array(needed);
+			bytes.set(probe);
+			bytes.set(rest, probe.length);
+		}
+		this.bytesRead += bytes.length;
+		return bytes;
+	}
+
+	/** All subblocks of a plane at `factor`. */
+	private _level(indices: Record<string, number>, factor: number): Promise<CziLevel> {
+		const key = `${factor}:${JSON.stringify(indices || {})}`;
+		let level = this._levels.get(key);
+		if (!level) {
+			level = (async () => {
+				const { needsJpegXr } = await this.layout(indices);
+				const plan = await this._request('czi-plan', new ArrayBuffer(0), {
+					indices, factor, fileSize: this.size, boundaries: this.boundaries, codec: needsJpegXr,
+				}) as CziPlan;
+				return { ...plan, key, factor, tiles: plan.rects.map(rect => cziTileRect(rect, factor)) };
+			})();
+			level.catch(() => this._levels.delete(key));
+			this._levels.set(key, level);
+			if (this._levels.size > 12) { this._levels.delete(this._levels.keys().next().value as string); }
+		}
+		return level;
+	}
+
+	/** The strip pool, or the decode worker where the pool cannot run. */
+	private async _tileDecoder(codec: boolean): Promise<TileDecoder> {
+		const inWorker = async (tile: string, bytes: Uint8Array): Promise<CziTile> => {
+			const response = await this._worker.decode('czi-tile', bytes.slice().buffer, { tile, codec });
+			if (!response?.ok) { throw new DecoderVerdict(String(response?.error || 'CZI subblock failed')); }
+			return response.result;
+		};
+		const pool = await cziTilePool(codec);
+		if (!pool) { return { lanes: 2, decode: inWorker }; }
+		return {
+			// Two more read their bytes while every worker decodes.
+			lanes: pool.size + 2,
+			decode: async (tile, bytes) => {
+				// The pool takes the bytes over; a worker that dies takes them along.
+				try { return await pool.decode(tile, bytes.slice()); }
+				catch { return inWorker(tile, bytes); }
+			},
+		};
+	}
+
+	private async _decodeTile(level: CziLevel, index: number, decoder: TileDecoder): Promise<CziTile | CziDamage> {
+		const bytes = await this._readSubblock(level.ranges[index]);
+		const options = { plane: level.plane, entry: level.entries[index], factor: level.factor, sourceFactor: level.sourceFactor };
+		try {
+			return await decoder.decode(JSON.stringify(options), bytes);
+		} catch (error) {
+			return { damaged: error instanceof Error ? error.message : String(error) };
+		}
+	}
+
+	/**
+	 * A rectangle of a scene level, in that level's pixels, from the subblocks
+	 * it touches. Fails when none of them can be read.
+	 */
+	async sceneRegion(indices: Record<string, number>, factor: number,
+		rect: { x: number, y: number, width: number, height: number }, signal?: AbortSignal,
+	): Promise<{ width: number, height: number, channels: number, data: Float32Array }> {
+		const [level, { channels, needsJpegXr }] = await Promise.all([this._level(indices, factor), this.layout(indices)]);
+		const decoder = await this._tileDecoder(needsJpegXr);
+		if (signal?.aborted) { throw superseded(); }
+		this._tiles.lanes = decoder.lanes;
+		const touched = level.tiles.flatMap((tile, index) => rectsMeet(tile, rect) ? [index] : []);
+		const tiles = await Promise.all(touched.map(index =>
+			this._tiles.get(`${level.key}:${index}`, () => this._decodeTile(level, index, decoder), signal)));
+		if (signal?.aborted) { throw superseded(); }
+		const damage = tiles.filter(isDamage);
+		if (damage.length && damage.length === tiles.length) { throw new DecoderVerdict(damage[0].damaged); }
+		const data = new Float32Array(rect.width * rect.height * channels);
+		for (const tile of tiles) { if (!isDamage(tile)) { drawCziTile(data, rect, tile); } }
+		return { width: rect.width, height: rect.height, channels, data };
+	}
+
+	/** The samples of a scene level's pixel if its subblock is at hand. Never reads. */
+	async cachedLevel(indices: Record<string, number>, factor: number): Promise<(x: number, y: number) => number[] | null> {
+		const [level, { channels }] = await Promise.all([this._level(indices, factor), this.layout(indices)]);
+		return (x, y) => {
+			for (let index = level.tiles.length - 1; index >= 0; index--) {
+				if (!rectsMeet(level.tiles[index], { x, y, width: 1, height: 1 })) { continue; }
+				const tile = this._tiles.peek(`${level.key}:${index}`);
+				if (!tile) { return null; }
+				if (isDamage(tile) || x >= tile.x + tile.width || y >= tile.y + tile.height) { continue; }
+				const at = ((y - tile.y) * tile.width + x - tile.x) * channels;
+				return Array.from(tile.samples.subarray(at, at + channels));
+			}
+			return null;
+		};
+	}
+
+	/**
+	 * A whole plane at `factor`, drawn while its subblocks arrive, so that only
+	 * a few of them are in memory at once however large the plane is.
+	 */
+	async overview(indices: Record<string, number>, factor: number, signal?: AbortSignal): Promise<CziOverview> {
+		const [level, layout] = await Promise.all([this._level(indices, factor), this.layout(indices)]);
+		const decoder = await this._tileDecoder(layout.needsJpegXr);
+		if (signal?.aborted) { throw superseded(); }
+		const rect = { x: 0, y: 0, width: level.width, height: level.height };
+		const data = new Float32Array(rect.width * rect.height * layout.channels);
+		const stats = { min: Infinity, max: -Infinity };
+		const total = level.tiles.length;
+		const damaged: string[] = [];
+		let short = 0;
+		// Tiles that arrive early wait here for those drawn below them.
+		const arrived = new Map<number, CziTile | CziDamage>();
+		let drawn = 0;
+		let next = 0;
+		const lane = async (): Promise<void> => {
+			while (next < total && !signal?.aborted) {
+				const index = next++;
+				arrived.set(index, await this._decodeTile(level, index, decoder));
+				for (let tile = arrived.get(drawn); tile; tile = arrived.get(drawn)) {
+					arrived.delete(drawn++);
+					if (isDamage(tile)) { damaged.push(tile.damaged); continue; }
+					drawCziTile(data, rect, tile);
+					stats.min = Math.min(stats.min, tile.min);
+					stats.max = Math.max(stats.max, tile.max);
+					if (!tile.complete) { short++; }
+				}
+			}
+		};
+		await Promise.all(Array.from({ length: Math.min(decoder.lanes, total) }, lane));
+		if (signal?.aborted) { throw superseded(); }
+		if (total && damaged.length === total) { throw new DecoderVerdict(damaged[0]); }
+		const notice = [
+			damaged.length ? `${damaged.length} of ${total} tiles could not be read (${damaged[0]})` : '',
+			short ? `${short} of ${total} tiles are incomplete` : '',
+		].filter(Boolean).join('. ');
+		return {
+			width: level.width, height: level.height, channels: layout.channels, data,
+			stats: stats.min <= stats.max ? stats : { min: 0, max: 0 },
+			...(notice ? { notice } : {}),
+		};
 	}
 }

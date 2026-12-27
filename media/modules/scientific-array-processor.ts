@@ -2,13 +2,22 @@ import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } fr
 "use strict";
 
 import { PfmProcessor } from './pfm-processor.js';
+import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
-import { RangedFile } from './ranged-source.js';
+import { DecoderVerdict, RangedFile } from './ranged-source.js';
+import { isSourceOffered } from './pushed-source.js';
 import { PerfTrace } from './perf-trace.js';
 import type { SettingsManager } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
 import type { ScientificDecodedImage } from './types.js';
 import type { TagEntry } from './tiff-tag-utils.js';
+
+/** The attributes a decoder reports with a plane: `[{ group, entries: [[name, value]] }]`. */
+function attributeTags(groups: unknown): TagEntry[] {
+	if (!Array.isArray(groups)) { return []; }
+	return groups.flatMap(({ group, entries }: { group: string, entries: [string, unknown][] }) =>
+		entries.map(([name, value]): TagEntry => ({ tag: null, name, group, value: Array.isArray(value) ? value.join(', ') : String(value) })));
+}
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
@@ -25,7 +34,7 @@ export interface ScientificArrayProcessorConfig {
 	 * `<ranged>-ranged` format: only the parts of the file a plane needs are
 	 * read. Falls back to reading the file whole when ranges are unavailable.
 	 */
-	ranged?: 'nd2' | 'lif';
+	ranged?: 'nd2' | 'lif' | 'fits' | 'netcdf';
 	formatLabel: string;
 	formatType: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl';
 	/**
@@ -54,8 +63,9 @@ export interface ScientificArrayProcessorConfig {
  */
 export class ScientificArrayProcessor extends PfmProcessor {
   captureDecoded(): DecodedSnapshot | null {
-      if (this.config.workerFormat !== 'dicom' || !this._lastRaw?.data)
+      if (!this._lastRaw?.data)
           return null;
+      const loadedSrc = this._loadedSrc;
       const raw = { image: this._lastRaw, metadata: { ...this.metadata }, numericDomain: { ...this.numericDomain } };
       const { width, height } = raw.image;
       const decodedStats = this._decodedStats;
@@ -65,6 +75,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
                   return;
               }
               this._lastRaw = image;
+              this._loadedSrc = loadedSrc;
               this.metadata = raw.metadata;
               this.numericDomain = raw.numericDomain;
               this._decodedStats = decodedStats;
@@ -81,15 +92,39 @@ export class ScientificArrayProcessor extends PfmProcessor {
   }
 
   get activeImage(): ActiveImage {
+      // DICOM Pixel Padding: pixels outside the scanned area. The decoder leaves
+      // them out of the value range; statistics and the histogram do so too.
+      const { unit, paddingMin, paddingMax } = this.metadata;
       return { stats: this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this.numericDomain.typeMin,
+          ...(typeof unit === 'string' ? { unit } : {}),
+          ...(typeof paddingMin === 'number' && paddingMin === paddingMax ? { nodataValue: paddingMin } : {}),
           // Every sample type is drawn through the float path; see _toImageDataFloat.
           display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax) } : undefined,
-          raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._lastRaw.exactData ?? this._lastRaw.data }, { isFloat: true, typeMax: this.numericDomain.typeMax, sourceNumericType: this.numericDomain.sourceNumericType }),
+          ...(this._labels ? { labels: imageRaster({ ...this._lastRaw!, data: this._labels, channels: 1 }, { isFloat: false, typeMax: 65535, sourceNumericType: 'uint16' }) } : {}),
+          raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._labels ? this._lastRaw.data : this._lastRaw.exactData ?? this._lastRaw.data }, { isFloat: true, typeMax: this.numericDomain.typeMax, sourceNumericType: this.numericDomain.sourceNumericType }),
           readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'float' };
   }
 
 	config: ScientificArrayProcessorConfig;
 	metadata: Record<string, any> = {};
+	/**
+	 * The label numbers of a palette segmentation (DICOM label map), which the
+	 * decoder hands over beside the colours it paints them with.
+	 */
+	get _labels(): Float64Array | undefined {
+		return this.metadata.labelNames ? this._lastRaw?.exactData : undefined;
+	}
+
+	getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
+		const labels = this._labels;
+		if (!labels || !this._lastRaw) { return super.getColorAtPixel(x, y, naturalWidth, naturalHeight); }
+		if (this._lastRaw.width !== naturalWidth || this._lastRaw.height !== naturalHeight) { return ''; }
+		const label = labels[y * naturalWidth + x];
+		if (label === undefined) { return ''; }
+		const name = this.metadata.labelNames[label];
+		return name ? `${label} (${name})` : String(label);
+	}
+
 	/** Source key the decode worker is believed to still hold, if any. */
 	_workerCachedSource = '';
 	numericDomain: ScientificDecodedImage['numericDomain'] = {
@@ -107,6 +142,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 
 	/** The file the current plane was decoded from. */
 	_loadedSrc = '';
+	/** The file whose `decodeWarning` was shown last. */
+	_warnedSrc = '';
 	_metadataTags: { src: string, header?: { tags: TagEntry[], note?: string }, error?: string } | null = null;
 
 	/**
@@ -117,7 +154,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	metadataTags(onReady: () => void): { tags: TagEntry[], note?: string } {
 		const read = this.config.metadataTags;
 		const src = this._loadedSrc;
-		if (!read || !src) { return { tags: [] }; }
+		if (!read || !src) { return { tags: attributeTags(this.metadata.attributes) }; }
 		if (this._metadataTags?.src !== src) {
 			const entry: NonNullable<ScientificArrayProcessor['_metadataTags']> = { src };
 			this._metadataTags = entry;
@@ -186,7 +223,9 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (!worker.canDecode(`${this.config.ranged}-ranged`)) { return null; }
 		if (this._rangedTried !== src) {
 			this._rangedTried = src;
-			this._rangedFile = await RangedFile.open(src, signal);
+			// A file the host already sends whole needs no reads of its own.
+			this._rangedFile = this.config.ranged === 'nd2' || this.config.ranged === 'lif' ? await RangedFile.open(src, signal)
+				: isSourceOffered(src) ? null : await RangedFile.openDataset(src, signal);
 		}
 		const file = this._rangedFile;
 		if (!file) { return null; }
@@ -200,6 +239,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			return decoded;
 		} catch (error) {
 			if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) { throw error; }
+			// The same decoder gives the same answer for the whole file.
+			if (error instanceof DecoderVerdict) { throw error; }
 			console.warn(`[${this.config.formatLabel}] ranged read failed, reading the file whole:`, error);
 			this._rangedFile = null;
 			return null;
@@ -220,6 +261,13 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			channels: decoded.channels,
 		};
 
+		// A picture with missing parts must not pass for a complete one.
+		if (this.metadata.decodeWarning && this._warnedSrc !== this._loadedSrc) {
+			this.vscode.postMessage({ type: 'showMessage', level: 'warning', message: this.metadata.decodeWarning });
+		}
+		if (this._warnedSrc !== this._loadedSrc) { reportIncompleteImage(this.vscode, this.metadata.incomplete); }
+		this._warnedSrc = this._loadedSrc;
+
 		const canvas = document.createElement('canvas');
 		canvas.width = decoded.width;
 		canvas.height = decoded.height;
@@ -235,16 +283,19 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			return { canvas, imageData: new ImageData(1, 1) };
 		}
 
-		const imageData = this._toImageDataFloat(decoded.data, decoded.width, decoded.height, decoded.channels, {
-			typeMin: this.numericDomain.typeMin,
-			typeMax: this.numericDomain.typeMax,
-		});
+		const imageData = this._toImageDataFloat(decoded.data, decoded.width, decoded.height, decoded.channels, this._withNumericDomain({}));
 		this.vscode.postMessage({ type: 'refresh-status' });
 		return { canvas, imageData };
 	}
 
+	/** The metadata panel lists `metadata` itself; only the incomplete report is worded here. */
+	metadataFields(): Record<string, string> {
+		return extraMetadataFields({ incomplete: this.metadata.incomplete });
+	}
+
 	_postScientificFormatInfo(decoded: Pick<ScientificDecodedImage, 'width' | 'height' | 'channels'> & { metadata?: Record<string, any> }) {
-		const metadata = decoded.metadata || this.metadata;
+		// The attributes are only for the metadata panel.
+		const { attributes: _attributes, ...metadata } = decoded.metadata || this.metadata;
 		this.vscode.postMessage({
 			type: 'formatInfo',
 			value: {
@@ -300,6 +351,9 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			...renderOptions,
 			typeMin: this.numericDomain.typeMin,
 			typeMax: this.numericDomain.typeMax,
+			// A band beyond the colours is opacity only if the file says so.
+			...(typeof this.metadata.extraSamplesAreAlpha === 'boolean'
+				? { extraSamplesAreAlpha: this.metadata.extraSamplesAreAlpha } : {}),
 		};
 	}
 

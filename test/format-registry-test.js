@@ -40,7 +40,7 @@ async function main() {
 		console.log('⚠️  out/media/modules/format-registry.js not found — run `npm run compile` first. Skipping.');
 		return;
 	}
-	const { FORMATS, allExtensions, isImageFileName, resolveFormat, extensionOf, isTiffPath, layeredFormatOf, undecodableImageMessage } =
+	const { FORMATS, COMPOUND_EXTENSIONS, allExtensions, isImageFileName, resolveFormat, extensionOf, isTiffPath, layeredFormatOf, undecodableImageMessage } =
 		await import(registryPath.replace(/\\/g, '/'));
 	const packageJson = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
 
@@ -87,6 +87,20 @@ async function main() {
 		count++;
 	}
 
+	// The Explorer entries name every extension, so a new format reaches them too.
+	{
+		const listed = packageJson.contributes.menus['visualizer.submenu'].filter(item => /resourceFilename =~/.test(item.when));
+		assert.equal(listed.length, 2, 'Add Image to Visualizer Collection, Add Image as Layer');
+		for (const { title, when } of listed) {
+			const pattern = new RegExp(/resourceFilename =~ \/(.*?)\/i/.exec(when)[1], 'i');
+			const missing = [...allExtensions(), ...COMPOUND_EXTENSIONS].filter(extension => !pattern.test(`image.${extension}`));
+			assert.deepStrictEqual(missing, [], `"${title}" is missing for: ${missing.join(', ')}`);
+			for (const name of ['a.ppg', 'a.txt', 'a.gz', 'tif']) { assert.ok(!pattern.test(name), `"${title}" is not offered for ${name}`); }
+		}
+		console.log('✅ the Explorer entries cover every extension');
+		count++;
+	}
+
 	// --- resolution behaviour -------------------------------------------------
 	{
 		assert.strictEqual(resolveFormat('/x/a.TIF').kind, 'tiff', 'extension match is case-insensitive');
@@ -95,9 +109,12 @@ async function main() {
 		assert.strictEqual(layeredFormatOf('/x/a.afphoto'), 'affinity');
 		assert.strictEqual(layeredFormatOf('/x/a.tif'), null, 'a TIFF is not a layered document');
 		assert.ok(isTiffPath('/x/a.btf'), 'BigTIFF spellings count as TIFF');
-		for (const name of ['scan.BTF', 'photo.sgi', 'brain.nii.gz', 'a.b.tif']) { assert.ok(isImageFileName(name), `${name} is collected from a folder`); }
+		for (const name of ['scan.BTF', 'photo.sgi', 'brain.nii.gz', 'm31.FITS.gz', 'm31.fit.gz', 'm31.ftz', 'a.b.tif']) { assert.ok(isImageFileName(name), `${name} is collected from a folder`); }
 		for (const name of ['IM000001', 'notes.txt', 'data.gz', 'tif']) { assert.ok(!isImageFileName(name), `${name} is not collected from a folder`); }
 		assert.ok(isTiffPath('/x/dem.GeoTIFF'), 'the .geotiff suffix opens as TIFF');
+		assert.strictEqual(resolveFormat('/x/m31.fits.gz').kind, 'fits', 'a compressed FITS file opens as FITS');
+		assert.deepStrictEqual(COMPOUND_EXTENSIONS.filter(suffix => !packageJson.contributes.customEditors.some(editor =>
+			editor.selector.some(({ filenamePattern }) => filenamePattern === `*.${suffix}`))), [], 'package.json opens every compound suffix');
 		assert.strictEqual(resolveFormat('/x/unknown.xyz'), null, 'unknown extensions resolve to null');
 		assert.strictEqual(extensionOf('/x/noextension'), '', 'a name without a dot has no extension');
 
