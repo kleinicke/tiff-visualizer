@@ -234,7 +234,8 @@ export class TranscriptSource {
 			});
 		};
 		const result = this.queue.then(run, run);
-		this.queue = result.catch((): void => undefined);
+		// Settled with nothing, so the queue does not keep the last reply alive.
+		this.queue = result.then((): void => undefined, (): void => undefined);
 		return result;
 	}
 

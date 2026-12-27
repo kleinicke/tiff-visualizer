@@ -46,11 +46,16 @@ function tagNumber(value: unknown): number | undefined {
  * still pixels per that unit. "pixel" is ImageJ's word for "not calibrated".
  */
 export function imageJUnit(description: unknown): string | null {
+	return imageJField(description, 'unit');
+}
+
+/** One `key=value` line of an ImageJ description, `\uXXXX` escapes decoded, or null. */
+function imageJField(description: unknown, key: string): string | null {
 	const text = String(description ?? '').replace(/\0/g, '');
 	if (!text.startsWith('ImageJ=')) { return null; }
-	const line = text.split(/\r?\n/).find(entry => entry.startsWith('unit='));
+	const line = text.split(/\r?\n/).find(entry => entry.startsWith(`${key}=`));
 	if (!line) { return null; }
-	const unit = line.slice('unit='.length).replace(/\\u([0-9a-fA-F]{4})/g, (_match, hex) => String.fromCharCode(parseInt(hex, 16))).trim();
+	const unit = line.slice(key.length + 1).replace(/\\u([0-9a-fA-F]{4})/g, (_match, hex) => String.fromCharCode(parseInt(hex, 16))).trim();
 	return unit && !/^(pixels?|px)$/i.test(unit) ? unit : null;
 }
 
@@ -72,6 +77,10 @@ export function calibrationFromTiffTags(ifd: Record<string, unknown> | null | un
 	// ImageJ's own unit applies when the tag says "none" (or a decoder dropped it).
 	const imageJ = declaredUnit === undefined || declaredUnit === RESOLUTION_UNIT_NONE ? imageJUnit(ifd.t270) : null;
 	if (unitTag === RESOLUTION_UNIT_NONE && !imageJ) { return null; }
+	// ImageJ writes `yunit=` when the vertical unit differs; one unit for both
+	// axes would then report areas in a unit neither axis uses.
+	const imageJYUnit = imageJ ? imageJField(ifd.t270, 'yunit') : null;
+	if (imageJYUnit && imageJYUnit !== imageJ) { return null; }
 
 	const unit = imageJ ? imageJ
 		: unitTag === RESOLUTION_UNIT_CENTIMETER ? 'cm'
@@ -81,7 +90,9 @@ export function calibrationFromTiffTags(ifd: Record<string, unknown> | null | un
 
 	// A 1×1 resolution is the default a writer emits when it has nothing to say;
 	// treating it as "one pixel is one inch" would be actively misleading.
-	if (xResolution === 1 && yResolution === 1) { return null; }
+	// ImageJ writes a unit only for a calibrated image, so with one, 1×1 is a
+	// real scale: one pixel per micron.
+	if (xResolution === 1 && yResolution === 1 && !imageJ) { return null; }
 
 	return {
 		pixelWidth: 1 / xResolution,
@@ -149,6 +160,7 @@ export function calibrationFromOme(ome: {
 	physicalSizeZ?: number;
 	physicalSizeXUnit?: string;
 	physicalSizeYUnit?: string;
+	physicalSizeZUnit?: string;
 } | null | undefined): Calibration | null {
 	if (!ome) { return null; }
 	const x = ome.physicalSizeX;
@@ -161,10 +173,14 @@ export function calibrationFromOme(ome: {
 	// unit; mixed units would make area meaningless.
 	if (yUnit !== xUnit) { return null; }
 
+	// A z step in another unit (nm sections of a µm plane) cannot share the
+	// unit field; leaving it out beats reporting it in the wrong unit.
+	const zUnit = ome.physicalSizeZUnit || xUnit;
+	const z = ome.physicalSizeZ;
 	return {
 		pixelWidth: x,
 		pixelHeight: y,
-		pixelDepth: ome.physicalSizeZ,
+		pixelDepth: zUnit === xUnit && z !== undefined && Number.isFinite(z) && z > 0 ? z : undefined,
 		unit: xUnit,
 		origin: 'ome',
 	};

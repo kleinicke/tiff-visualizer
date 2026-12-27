@@ -206,6 +206,15 @@ export class ExrProcessor {
 					buffer = parallel?.source instanceof ArrayBuffer && parallel.source.byteLength
 						? parallel.source
 						: buffer.byteLength ? buffer : await (await fetch(src, { signal: loadSignal })).arrayBuffer();
+					// Planning a large file the block path cannot take (PIZ, B44,
+					// tiles...) retires the worker to release the source it copied,
+					// and its restart is only scheduled. Start it now, or the decode
+					// below finds no worker and parses on the main thread instead.
+					const worker = this.decodeWorker;
+					if (worker && !worker.canDecode('exr')) {
+						await (worker.whenBooting?.() ?? worker.start()).catch((): void => undefined);
+						if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+					}
 					exrResult = await DecodeWorkerClient.decodeWithFallback(
 						this.decodeWorker, 'exr', buffer, src, loadSignal,
 						async (b) => (await loadParseExr())(b, FloatType), decodeOptions);

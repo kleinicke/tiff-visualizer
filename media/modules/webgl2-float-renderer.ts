@@ -1,6 +1,5 @@
 "use strict";
 import { afterGpuWork } from './webgl-sync.js';
-import { nanIsTransparent } from './nan-color.js';
 
 import { NormalizationHelper } from './normalization-helper.js';
 import { PerfTrace } from './perf-trace.js';
@@ -14,6 +13,13 @@ interface PixelEncoding {
 	rgbeScales?: Float32Array;
 	/** Explicit RGBA coverage. Packed RGB and scientific extra bands stay opaque. */
 	alphaMax?: number;
+	/**
+	 * Opaque integer colour data drawn through the CPU renderer's own
+	 * per-sample table (`ImageRenderer.colorTables`), so the canvas holds
+	 * exactly its bytes. Used where that renderer's output differs from the
+	 * shader's arithmetic: a display colormap set on a colour image.
+	 */
+	exactColorTable?: { color: Uint8Array | Uint8ClampedArray; bits: 8 | 16 };
 }
 
 export interface CanRenderParams extends PixelEncoding {
@@ -37,7 +43,7 @@ export interface RenderParams extends PixelEncoding {
 	typeMin?: number;
 	typeMax: number;
 	settings: any;
-	nanColor: { r: number; g: number; b: number };
+	nanColor: { r: number; g: number; b: number; a?: number };
 	/** GDAL_NODATA sentinel; drawn in nanColor, as the CPU path does. */
 	nodataValue?: number;
 	flipY?: boolean;
@@ -49,6 +55,41 @@ const validatedUploadPixelsByFormat = new Map<string, number>();
 const validatedColormapUploads = new Set<string>();
 
 let lateFailureHandler: (() => void) | null = null;
+
+/** Canvases the page drew on through a 2D context. WebGL cannot draw on such a
+ * canvas, but that says nothing about WebGL itself. */
+const canvasesWith2d = new WeakSet<HTMLCanvasElement>();
+export function noteCanvas2d(canvas: HTMLCanvasElement): void { canvasesWith2d.add(canvas); }
+export function canvasHolds2d(canvas: HTMLCanvasElement | null | undefined): boolean {
+	return !!canvas && canvasesWith2d.has(canvas);
+}
+
+/**
+ * WebGL drawn by a CPU rasterizer: Chromium's SwiftShader and Mesa's llvmpipe,
+ * which stand in for a graphics card on cloud machines, VMs and remote desktops.
+ */
+const SOFTWARE_RASTERIZER = /swiftshader|llvmpipe|softpipe/i;
+/** Null until the first context has been asked; the answer holds for the page. */
+let softwareRasterizer: boolean | null = null;
+
+/** True when this context's shaders run on the CPU instead of a GPU. */
+export function isSoftwareRasterizer(gl: WebGL2RenderingContext): boolean {
+	const info = gl.getExtension('WEBGL_debug_renderer_info');
+	return SOFTWARE_RASTERIZER.test(String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)));
+}
+
+/**
+ * Whether to draw through a software rasterizer anyway.
+ *
+ * Pushing every pixel through SwiftShader measured 2-3x slower than the CPU
+ * renderer (a 4000x3000 RGB image became visible after 816 ms instead of
+ * 307 ms, a display change took 308 ms instead of 94 ms), so a person gets the
+ * CPU renderer there. Automated browsers keep WebGL: CI machines have no GPU
+ * either, and the shader path must stay under test on them.
+ */
+function softwareWebGLAllowed(): boolean {
+	return (globalThis as { navigator?: { webdriver?: boolean } }).navigator?.webdriver === true;
+}
 
 /**
  * Called when the deferred upload check finds that the GPU rejected an image
@@ -93,6 +134,9 @@ export class WebGL2FloatRenderer {
 	dummyFloatTexture: WebGLTexture | null;
 	dummyUintTexture: WebGLTexture | null;
 	colormapTexture: WebGLTexture | null;
+	/** R8UI, 256 texels per row: output byte per sample value (see `exactColorTable`). */
+	tableTexture: WebGLTexture | null;
+	tableSource: Uint8Array | Uint8ClampedArray | null;
 	vao: WebGLVertexArrayObject | null;
 	textureData: TypedPixelData | null;
 	textureFormat: TextureFormat;
@@ -119,6 +163,8 @@ export class WebGL2FloatRenderer {
 		this.dummyFloatTexture = null;
 		this.dummyUintTexture = null;
 		this.colormapTexture = null;
+		this.tableTexture = null;
+		this.tableSource = null;
 		this.vao = null;
 		this.textureData = null;
 		this.textureFormat = '';
@@ -136,14 +182,12 @@ export class WebGL2FloatRenderer {
 
 	canRender(params: CanRenderParams): boolean {
 		if (params.settings?.gpuAcceleration === false) { return false; }
+		if (softwareRasterizer && !softwareWebGLAllowed()) { return false; }
 		if (this.failed) { return false; }
 		if (!ArrayBuffer.isView(params.data)) { return false; }
 		// A buffer shorter than the image cannot be uploaded; trying would fail
 		// and switch this texture path off for every later image too.
 		if (!params.rgbeScales && params.data.length < params.width * params.height * Math.max(1, params.channels ?? 1)) { return false; }
-		// Drawing pixels with no value as HOLES needs a canvas that can be
-		// transparent. The CPU path supplies the selected missing-value alpha.
-		if (nanIsTransparent(params.settings)) { return false; }
 		// RGB24 on RGBA ignores the fourth channel, as in the CPU renderer.
 		// The RGBA shader would draw ordinary colour instead.
 		if (params.settings?.rgbAs24BitGrayscale && params.channels === 4) { return false; }
@@ -173,7 +217,11 @@ export class WebGL2FloatRenderer {
 				|| carrier instanceof Uint8ClampedArray;
 			if (this.uintTextureFailed || !isUintCarrier) { return false; }
 			if (!wantsScalar && !wantsRgb24 && !wantsColor) { return false; }
-			if (params.settings?.displayColormap && params.settings.displayColormap !== 'none' && !wantsScalar) { return false; }
+			// The CPU leaves a colour image's colours alone under a colormap. Only
+			// its exact table reproduces those bytes; the shader's float range
+			// arithmetic can round a level differently.
+			if (params.settings?.displayColormap && params.settings.displayColormap !== 'none' && !wantsScalar
+				&& !(wantsColor && this._exactTableFits(params))) { return false; }
 		}
 		return typeof WebGL2RenderingContext !== 'undefined';
 	}
@@ -184,7 +232,9 @@ export class WebGL2FloatRenderer {
 	render(canvas: HTMLCanvasElement, params: RenderParams): boolean {
 		try {
 			const setupStart = performance.now();
-			if (!this._ensureContext(canvas, !!params.alphaMax)) { return false; }
+			// Coverage alpha and holes for pixels with no value both need a
+			// canvas that can be transparent.
+			if (!this._ensureContext(canvas, !!params.alphaMax || nanAlpha(params.nanColor) < 255)) { return false; }
 			PerfTrace.mark('webgl-context-setup');
 			PerfTrace.detail('webgl-context-setup-detail', performance.now() - setupStart);
 			const gl = this.gl as WebGL2RenderingContext;
@@ -201,6 +251,7 @@ export class WebGL2FloatRenderer {
 			const textureFormat = this._getTextureFormat(params);
 			this._uploadTextureIfNeeded(params.data, params.width, params.height, textureFormat);
 			this._uploadColormapIfNeeded(params.settings?.displayColormap || 'none');
+			this._uploadTableIfNeeded(params.exactColorTable);
 			this._draw(params);
 			PerfTrace.mark('render-webgl');
 			if (this.pendingUploadCheck) { this._scheduleUploadCheck(params); }
@@ -253,6 +304,7 @@ export class WebGL2FloatRenderer {
 			if (this.dummyFloatTexture) { gl.deleteTexture(this.dummyFloatTexture); }
 			if (this.dummyUintTexture) { gl.deleteTexture(this.dummyUintTexture); }
 			if (this.colormapTexture) { gl.deleteTexture(this.colormapTexture); }
+			if (this.tableTexture) { gl.deleteTexture(this.tableTexture); }
 			if (this.program) { gl.deleteProgram(this.program); }
 			if (this.vao) { gl.deleteVertexArray(this.vao); }
 		}
@@ -263,6 +315,8 @@ export class WebGL2FloatRenderer {
 		this.dummyFloatTexture = null;
 		this.dummyUintTexture = null;
 		this.colormapTexture = null;
+		this.tableTexture = null;
+		this.tableSource = null;
 		this.vao = null;
 		this.textureData = null;
 		this.textureFormat = '';
@@ -278,8 +332,11 @@ export class WebGL2FloatRenderer {
 			return !alpha || !!this.gl.getContextAttributes()?.alpha;
 		}
 		this.dispose();
+		// Always with alpha: every opaque draw writes alpha 1, which displays and
+		// reads back exactly as an opaque canvas, and a later switch to the
+		// transparent no-value colour can stay on this context.
 		const gl = canvas.getContext('webgl2', {
-			alpha,
+			alpha: true,
 			antialias: false,
 			depth: false,
 			stencil: false,
@@ -287,7 +344,21 @@ export class WebGL2FloatRenderer {
 			premultipliedAlpha: false
 		});
 		if (!gl) {
-			this.failed = true;
+			// A colormap on RGB draws on the CPU and leaves a 2D canvas behind;
+			// switching WebGL off for good then kept every later image on the CPU.
+			if (!canvasesWith2d.has(canvas)) { this.failed = true; }
+			return false;
+		}
+
+		if (softwareRasterizer === null) {
+			softwareRasterizer = isSoftwareRasterizer(gl);
+			if (softwareRasterizer && !softwareWebGLAllowed()) {
+				console.info('[WebGL2FloatRenderer] WebGL is drawn by a software rasterizer here; using the CPU renderer');
+			}
+		}
+		if (softwareRasterizer && !softwareWebGLAllowed()) {
+			// The caller draws on the CPU instead; give the rasterizer's memory back.
+			gl.getExtension('WEBGL_lose_context')?.loseContext();
 			return false;
 		}
 
@@ -301,7 +372,8 @@ export class WebGL2FloatRenderer {
 		const dummyFloatTexture = gl.createTexture();
 		const dummyUintTexture = gl.createTexture();
 		const colormapTexture = gl.createTexture();
-		if (!program || !vao || !texture || !dummyFloatTexture || !dummyUintTexture || !colormapTexture) {
+		const tableTexture = gl.createTexture();
+		if (!program || !vao || !texture || !dummyFloatTexture || !dummyUintTexture || !colormapTexture || !tableTexture) {
 			this.failed = true;
 			return false;
 		}
@@ -349,6 +421,13 @@ export class WebGL2FloatRenderer {
 		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
 		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
+		gl.bindTexture(gl.TEXTURE_2D, tableTexture);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+		gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8UI, 1, 1, 0, gl.RED_INTEGER, gl.UNSIGNED_BYTE, new Uint8Array([0]));
+
 		this.canvas = canvas;
 		this.gl = gl;
 		this.program = program;
@@ -356,6 +435,7 @@ export class WebGL2FloatRenderer {
 		this.dummyFloatTexture = dummyFloatTexture;
 		this.dummyUintTexture = dummyUintTexture;
 		this.colormapTexture = colormapTexture;
+		this.tableTexture = tableTexture;
 		this.vao = vao;
 		return true;
 	}
@@ -487,6 +567,26 @@ export class WebGL2FloatRenderer {
 		return eightBit ? 'r8ui' : 'r16ui';
 	}
 
+	/** An exact table needs opaque output and integer samples its rows cover. */
+	_exactTableFits(params: CanRenderParams): boolean {
+		const table = params.exactColorTable;
+		if (!table || params.alphaMax || params.rgbeScales) { return false; }
+		const bits = params.data.BYTES_PER_ELEMENT === 1 ? 8 : 16;
+		return table.bits === bits && table.color.length === (bits === 8 ? 256 : 65536);
+	}
+
+	_uploadTableIfNeeded(table: RenderParams['exactColorTable']): void {
+		if (!table || this.tableSource === table.color) { return; }
+		const gl = this.gl as WebGL2RenderingContext;
+		gl.activeTexture(gl.TEXTURE3);
+		gl.bindTexture(gl.TEXTURE_2D, this.tableTexture);
+		gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+		const color = table.color instanceof Uint8Array ? table.color
+			: new Uint8Array(table.color.buffer, table.color.byteOffset, table.color.length);
+		gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8UI, 256, color.length / 256, 0, gl.RED_INTEGER, gl.UNSIGNED_BYTE, color);
+		this.tableSource = table.color;
+	}
+
 	_uploadColormapIfNeeded(colormapName: string): void {
 		if (!colormapName || colormapName === 'none') {
 			this.colormapName = 'none';
@@ -567,6 +667,9 @@ export class WebGL2FloatRenderer {
 		gl.activeTexture(gl.TEXTURE2);
 		gl.bindTexture(gl.TEXTURE_2D, isUintTexture ? this.texture : this.dummyUintTexture);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_dataUint'), 2);
+		gl.activeTexture(gl.TEXTURE3);
+		gl.bindTexture(gl.TEXTURE_2D, this.tableTexture);
+		gl.uniform1i(gl.getUniformLocation(program, 'u_table'), 3);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_min'), displayMin);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_invRange'), range > 0 ? 1.0 / range : 0.0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_gammaExponent'), gammaExponent);
@@ -576,6 +679,7 @@ export class WebGL2FloatRenderer {
 			? (isUintTexture ? 4 : 2)
 			: (channels >= 3 ? (isUintTexture ? 5 : 3) : (isUintTexture ? 1 : 0));
 		gl.uniform1i(gl.getUniformLocation(program, 'u_renderMode'), renderMode);
+		gl.uniform1i(gl.getUniformLocation(program, 'u_tableRgb'), renderMode === 5 && params.exactColorTable ? 1 : 0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_alphaMax'), channels === 4 ? params.alphaMax ?? 0 : 0);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_packedRgb'), this.texturePacked ? 1 : 0);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_linearRgb'), this.textureLinear ? 1 : 0);
@@ -585,11 +689,12 @@ export class WebGL2FloatRenderer {
 		const nodata = Number(params.nodataValue);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_hasNodata'), Number.isFinite(nodata) ? 1 : 0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_nodata'), Number.isFinite(nodata) ? nodata : 0);
-		gl.uniform3f(
+		gl.uniform4f(
 			gl.getUniformLocation(program, 'u_nanColor'),
 			params.nanColor.r / 255,
 			params.nanColor.g / 255,
-			params.nanColor.b / 255
+			params.nanColor.b / 255,
+			nanAlpha(params.nanColor) / 255
 		);
 		PerfTrace.detail('webgl-draw-state', performance.now() - stateStart);
 		const drawStart = performance.now();
@@ -616,6 +721,9 @@ precision highp usampler2D;
 uniform sampler2D u_dataFloat;
 uniform usampler2D u_dataUint;
 uniform sampler2D u_colormap;
+// Output byte per sample value, 256 per row; see exactColorTable.
+uniform usampler2D u_table;
+uniform bool u_tableRgb;
 uniform float u_min;
 uniform float u_invRange;
 uniform float u_gammaExponent;
@@ -624,7 +732,7 @@ uniform float u_alphaMax;
 uniform bool u_flipY;
 uniform int u_renderMode;
 uniform bool u_useColormap;
-uniform vec3 u_nanColor;
+uniform vec4 u_nanColor;
 // The file's "no measurement here" sentinel (GDAL_NODATA), or NaN when the
 // file declares none — a NaN uniform never equals a sample, so the test below
 // costs one comparison and changes nothing for files without one.
@@ -700,7 +808,7 @@ void main() {
 			: sampleUintRgb(texCoord);
 		if (isnan(sampleRgb.r) || isinf(sampleRgb.r) || isnan(sampleRgb.g) || isinf(sampleRgb.g) || isnan(sampleRgb.b) || isinf(sampleRgb.b)
 			|| (u_hasNodata && (sampleRgb.r == u_nodata || sampleRgb.g == u_nodata || sampleRgb.b == u_nodata))) {
-			outColor = vec4(u_nanColor, 1.0);
+			outColor = u_nanColor;
 			return;
 		}
 		float r8 = floor(clamp(sampleRgb.r / u_rgb24ChannelDivisor, 0.0, 255.0) + 0.5);
@@ -715,9 +823,19 @@ void main() {
 		vec3 sampleRgb = u_renderMode == 3
 			? sampleFloatRgb(texCoord)
 			: sampleUintRgb(texCoord);
+		if (u_tableRgb) {
+			// Integer lookups, then k / 255 stores exactly k in the UNORM8 canvas.
+			uvec3 s = uvec3(sampleRgb);
+			uvec3 k = uvec3(
+				texelFetch(u_table, ivec2(int(s.r & 255u), int(s.r >> 8u)), 0).r,
+				texelFetch(u_table, ivec2(int(s.g & 255u), int(s.g >> 8u)), 0).r,
+				texelFetch(u_table, ivec2(int(s.b & 255u), int(s.b >> 8u)), 0).r);
+			outColor = vec4(vec3(k) / 255.0, 1.0);
+			return;
+		}
 		if (isnan(sampleRgb.r) || isinf(sampleRgb.r) || isnan(sampleRgb.g) || isinf(sampleRgb.g) || isnan(sampleRgb.b) || isinf(sampleRgb.b)
 			|| (u_hasNodata && (sampleRgb.r == u_nodata || sampleRgb.g == u_nodata || sampleRgb.b == u_nodata))) {
-			outColor = vec4(u_nanColor, 1.0);
+			outColor = u_nanColor;
 			return;
 		}
 		float alpha = 1.0;
@@ -739,12 +857,12 @@ void main() {
 	if (u_renderMode == 0) {
 		vec4 sampleValue = texture(u_dataFloat, texCoord);
 		if (isnan(sampleValue.r) || isinf(sampleValue.r) || isnan(sampleValue.g) || isinf(sampleValue.g) || isnan(sampleValue.b) || isinf(sampleValue.b)) {
-			outColor = vec4(u_nanColor, 1.0);
+			outColor = u_nanColor;
 			return;
 		}
 	}
 	if (u_hasNodata && value == u_nodata) {
-		outColor = vec4(u_nanColor, 1.0);
+		outColor = u_nanColor;
 		return;
 	}
 	float normalized = applyGamma(value);
@@ -785,4 +903,9 @@ void main() {
 		}
 		return shader;
 	}
+}
+
+/** Alpha of the colour for pixels with no value: 0 for 'transparent', else opaque. */
+function nanAlpha(color: { r: number; g: number; b: number; a?: number }): number {
+	return color.a ?? 255;
 }

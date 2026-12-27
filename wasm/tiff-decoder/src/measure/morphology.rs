@@ -9,7 +9,17 @@
 /// The flood runs on a one-pixel padded border so a hole touching the image
 /// edge is still reachable from outside; anything the flood cannot reach is
 /// enclosed and therefore filled.
-pub(crate) fn fill_mask_holes(mask: &[u8], width: usize, height: usize) -> Vec<u8> {
+///
+/// `diagonal_background` lets the background flood through corners, which is
+/// what holes of a four-connected object need: two of its pixels that touch
+/// only at a corner are separate there, so the background between them is
+/// open, not enclosed.
+pub(crate) fn fill_mask_holes(
+    mask: &[u8],
+    width: usize,
+    height: usize,
+    diagonal_background: bool,
+) -> Vec<u8> {
     let pixels = width.saturating_mul(height);
     if pixels == 0 || mask.len() < pixels {
         return vec![0; pixels.min(mask.len())];
@@ -50,6 +60,12 @@ pub(crate) fn fill_mask_holes(mask: &[u8], width: usize, height: usize) -> Vec<u
         push(px + 1, py, &mut outside, &mut stack);
         push(px, py - 1, &mut outside, &mut stack);
         push(px, py + 1, &mut outside, &mut stack);
+        if diagonal_background {
+            push(px - 1, py - 1, &mut outside, &mut stack);
+            push(px + 1, py - 1, &mut outside, &mut stack);
+            push(px - 1, py + 1, &mut outside, &mut stack);
+            push(px + 1, py + 1, &mut outside, &mut stack);
+        }
     }
 
     let mut filled = vec![0u8; pixels];
@@ -159,12 +175,12 @@ mod tests {
     fn fills_an_enclosed_hole_but_not_a_bay() {
         // Ring with a hole in the middle -> hole fills.
         let ring = [1, 1, 1, 1, 0, 1, 1, 1, 1];
-        assert_eq!(fill_mask_holes(&ring, 3, 3), vec![1u8; 9]);
+        assert_eq!(fill_mask_holes(&ring, 3, 3, false), vec![1u8; 9]);
 
         // Same shape opened at the right edge: the gap connects to the outside,
         // so it must NOT be filled.
         let bay = [1, 1, 1, 1, 0, 0, 1, 1, 1];
-        let filled = fill_mask_holes(&bay, 3, 3);
+        let filled = fill_mask_holes(&bay, 3, 3, false);
         assert_eq!(filled[4], 0, "a bay open to the border is not a hole");
     }
 
@@ -184,7 +200,16 @@ mod tests {
 
     #[test]
     fn degenerate_inputs_do_not_panic() {
-        assert!(fill_mask_holes(&[], 0, 0).is_empty());
+        assert!(fill_mask_holes(&[], 0, 0, false).is_empty());
+    }
+
+    #[test]
+    fn a_diamond_encloses_its_centre_only_for_an_eight_connected_object() {
+        // Four pixels touching at corners: one object with a hole under
+        // eight-connectivity, four separate pixels with open space under four.
+        let diamond = [0, 1, 0, 1, 0, 1, 0, 1, 0];
+        assert_eq!(fill_mask_holes(&diamond, 3, 3, false)[4], 1);
+        assert_eq!(fill_mask_holes(&diamond, 3, 3, true)[4], 0);
         assert!(distance_transform(&[], 0, 0).is_empty());
         assert!(distance_transform(&[1], 4, 4).len() <= 1);
     }

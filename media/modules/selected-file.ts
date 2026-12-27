@@ -94,6 +94,11 @@ export function startSelectedTiff(uri: string, size: number, tag?: string): void
 	page.__tiffSelectedRead = { uri, tag, controller, result };
 }
 
+/** Whether the host started reading `uri` whole (`startSelectedTiff`). */
+export function selectedTiffReadStarted(uri: string): boolean {
+	return page.__tiffSelectedRead?.uri === uri;
+}
+
 export function takeSelectedTiff(uri: string, signal?: AbortSignal) {
 	const pending = page.__tiffSelectedRead;
 	if (!pending || pending.uri !== uri) { return; }

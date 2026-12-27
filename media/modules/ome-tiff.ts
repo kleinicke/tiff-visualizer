@@ -237,6 +237,9 @@ export function findOmeXmlInTags(tags: TagEntry[]): string | undefined {
 	return undefined;
 }
 
+/** The most TiffData planes mapped one by one, across a document's TiffData. */
+const MAX_MAPPED_PLANES = 1 << 18;
+
 function parseOmeImage(source: string, ome: Attributes, image: Attributes, imageBody: string): OmeMetadata | null {
 	const pixelsBody = firstElementBody(imageBody, 'Pixels') || imageBody;
 	const pixels = firstStartTag(imageBody, 'Pixels');
@@ -331,6 +334,12 @@ function parseOmeImage(source: string, ome: Attributes, image: Attributes, image
 	});
 
 	if (metadata.tiffData.length > 0) {
+		// SizeT, SizeZ and PlaneCount come straight from the XML. A damaged
+		// value (SizeT="10000000" with a bare <TiffData/>) made this loop build
+		// tens of millions of map entries and the open never finished; no TIFF
+		// holds that many pages, so planes past the budget keep the positional
+		// mapping `omeCoordinatesToIfd` falls back to.
+		let budget = MAX_MAPPED_PLANES;
 		for (const mapping of metadata.tiffData) {
 			const firstCoordinates = { c: mapping.firstC, z: mapping.firstZ, t: mapping.firstT };
 			const firstLinear = linearIndex(metadata, firstCoordinates);
@@ -349,7 +358,9 @@ function parseOmeImage(source: string, ome: Attributes, image: Attributes, image
 			// it names no file, or when the UUID it names is this document's.
 			const isLocal = !mapping.fileName
 				|| (!!metadata.uuid && mapping.uuid === metadata.uuid);
-			for (let offset = 0; offset < mapping.planeCount; offset++) {
+			const planes = Math.min(mapping.planeCount, budget);
+			budget -= planes;
+			for (let offset = 0; offset < planes; offset++) {
 				const coordinates = coordinatesForLinearIndex(metadata, firstLinear + offset);
 				const ifd = mapping.ifd + offset;
 				if (isLocal) {

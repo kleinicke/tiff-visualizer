@@ -194,16 +194,28 @@ test (`test:strip-pool-planes`, `test:exr-zip-pool`, `test:hdr-pool`,
 ### How the pushed source works (99aec9c, eac2323)
 
 For local files of 1 MB or more in formats the bootstrap reads whole, the
-page's bootstrap script requests the source (`sourceRequest` with its page
-token and the offset it has), and the host reads it with Node and posts
-8 MB `sourceChunk` messages (`src/imagePreview/source-push.ts`). The
-bootstrap assembles them into one buffer, which large TIFFs also stream
-from. Without a chunk for 5 s it asks again from the first missing byte;
-after three tries or an error chunk it fetches the resource URI as before.
-Remote and browser hosts keep fetching. The webview channel then runs at
-~1 GB/s instead of ~520 MB/s. Pushing right after setting the HTML instead
-of on request lost chunks about once in 20 opens (a 20 s stall); do not go
-back to that.
+host reads the source with Node right after writing the page's HTML and
+posts 8 MB `sourceChunk` messages tagged with the page token
+(`src/imagePreview/source-push.ts`). The bootstrap assembles them into one
+buffer, which large TIFFs also stream from. Without a chunk for 5 s it
+requests again (`sourceRequest` with its token and the first missing
+byte); after three tries or an error chunk it fetches the resource URI as
+before. Remote and browser hosts keep fetching. The webview channel then
+runs at ~1 GB/s instead of ~520 MB/s.
+
+Lost chunks (fixed): VS Code holds messages for a loading page until its
+`load` event or 200 ms after writing the HTML, whichever comes first, and
+the head stylesheets hold back the bootstrap script past that, so chunks
+pushed early could reach a page with no listener and vanish (reproduced:
+1 of 40 PSD opens beside a live viewer read for 5.2 s, then re-requested
+from byte 0). The page's first `<head>` script is now an inbox
+(`shared/viewer-inbox.ts`) that keeps every message in order; the bootstrap
+claims its chunks from it and the viewer takes the rest when it listens.
+The previous workaround, pushing only on the bootstrap's request, started
+the push ~40 ms later; the early push opens as fast or faster (warm, same
+session: PPM 150 MB 283 -> 260 ms, NPY 100 MB 243 -> 203, TIFF 29 MB 218
+-> 208, PSD 152 MB 365 -> 366), with no re-request in 120 opens.
+`test:viewer-inbox` covers the ordering.
 
 Collection switches use the same host side. `switchToImage` carries an offer
 (token and size); `media/modules/pushed-source.ts` requests it only when a

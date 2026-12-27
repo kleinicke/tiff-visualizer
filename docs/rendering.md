@@ -120,6 +120,12 @@ The setting `tiffVisualizer.gpuAcceleration` (default `true`) turns this off. Do
 that if a driver produces incorrect output or is slower than the CPU path — see
 [troubleshooting](./troubleshooting.md).
 
+On a computer without a graphics card (a cloud machine, VM or remote desktop)
+the browser may still offer WebGL, drawn by a software rasterizer such as
+SwiftShader. That is two to three times slower than the viewer's CPU renderer,
+so single images are drawn on the CPU there automatically. The picture is the
+same.
+
 ## Per-format defaults and session scope
 
 Each format starts from defaults that suit it: float TIFF and EXR open in gamma

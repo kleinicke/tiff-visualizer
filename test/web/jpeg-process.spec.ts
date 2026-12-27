@@ -29,6 +29,22 @@ test('a 12-bit lossless JPEG decodes in Rust with its own range', async ({ page 
   expect(centre[0]).toBeLessThanOrEqual(130);
 });
 
+test('a lossless JPEG keeps the JPEG settings and names its compression', async ({ page, context }) => {
+  // It was reported as PNG with Deflate compression, so it read and changed
+  // the PNG display settings instead of the JPEG ones.
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles(path.resolve('test-samples/lossless-12bit.jpg'));
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  await page.evaluate(() => {
+    (window as any).acquireVsCodeApi().postMessage({ type: 'executeCommand', command: 'tiffVisualizer.copyImageInfo' });
+  });
+  await expect(page.locator('#web-toast-region')).toContainText('Image information copied');
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toContain('Format: jpg');
+  expect(copied).toContain('Bits per sample: 12');
+});
+
 test('an arithmetic-coded JPEG names what the browser cannot decode', async ({ page }) => {
   await page.goto('/');
   const header = Buffer.from([

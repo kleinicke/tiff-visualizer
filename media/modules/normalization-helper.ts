@@ -1,11 +1,16 @@
 "use strict";
 
-import { finiteRange } from './finite-range.js';
+import { finiteRange, rgbaByteRange } from './finite-range.js';
 import { PerfTrace } from './perf-trace.js';
 import { getColormapLut } from './colormaps.js';
-import { demosaicPlane, extractView, shouldDebayer } from './debayer.js';
+import { demosaicPlane, extractViewWithStats, shouldDebayer } from './debayer.js';
 import type { ImageSettings } from './settings-manager.js';
+import { getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import type { RenderOptions } from './types.js';
+
+/** Below this many samples the JS loop costs less than the calls into WASM. */
+const WASM_RANGE_MIN_SAMPLES = 1 << 20;
+const WASM_RANGE_CHUNK = 1 << 17;
 
 /** Convert unsigned RGB samples into the depth code used by the RGB24 shader. */
 export function packRgb24(r: number, g: number, b: number, sixteenBit: boolean): number {
@@ -21,6 +26,130 @@ export function packFloatRgb24(r: number, g: number, b: number): number {
     if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) { return NaN; }
     return packRgb24(Math.round(Math.max(0, Math.min(255, r))),
         Math.round(Math.max(0, Math.min(255, g))), Math.round(Math.max(0, Math.min(255, b))), false);
+}
+
+type ByteSamples = Uint8Array | Uint8ClampedArray;
+
+const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
+/**
+ * Byte samples the table renderer below can take: a real 8-bit carrier (so
+ * every sample is a finite integer in 0..255) holding all the pixels, with no
+ * nodata sentinel, whose test spans the channels of a pixel. Returns null for
+ * anything else, which keeps the general per-pixel loops.
+ */
+function byteSamples(data: ArrayLike<number>, pixels: number, channels: number, nodataValue: number): ByteSamples | null {
+    if (!LITTLE_ENDIAN || !Number.isNaN(nodataValue)) { return null; }
+    if (channels !== 1 && channels !== 3 && channels !== 4) { return null; }
+    if (!(data instanceof Uint8Array || data instanceof Uint8ClampedArray)) { return null; }
+    return data.length >= pixels * channels ? data : null;
+}
+
+/**
+ * Render 8-bit samples whose output bytes depend on one input byte each.
+ *
+ * The general loops spend most of their time re-deciding the channel layout
+ * and testing every sample for NaN and nodata, none of which can vary for a
+ * byte carrier: 67 megapixels of RGBA took 315-700 ms there and 150 ms here.
+ * `color` and `alpha` hold what those loops would store for each of the 256
+ * sample values, so the pixels are the same by construction.
+ */
+function renderByteTables(data: ByteSamples, width: number, height: number, channels: number,
+    color: ArrayLike<number>, alpha: ArrayLike<number> | null): ImageData {
+    const pixels = width * height;
+    const out = new Uint8ClampedArray(pixels * 4);
+    const out32 = new Uint32Array(out.buffer);
+    // One word per sample value and channel position, so a pixel is three or
+    // four lookups and one store.
+    const red = new Uint32Array(256), green = new Uint32Array(256), blue = new Uint32Array(256), cover = new Uint32Array(256);
+    for (let value = 0; value < 256; value++) {
+        const c = color[value] & 255;
+        red[value] = c;
+        green[value] = c << 8;
+        blue[value] = c << 16;
+        cover[value] = ((alpha ? alpha[value] : 255) << 24) >>> 0;
+    }
+    const opaque = 0xff000000;
+    if (channels === 1) {
+        const gray = new Uint32Array(256);
+        for (let value = 0; value < 256; value++) { gray[value] = (opaque | red[value] | green[value] | blue[value]) >>> 0; }
+        for (let i = 0; i < pixels; i++) { out32[i] = gray[data[i]]; }
+    } else if (channels === 3) {
+        for (let i = 0, s = 0; i < pixels; i++, s += 3) {
+            out32[i] = (opaque | red[data[s]] | green[data[s + 1]] | blue[data[s + 2]]) >>> 0;
+        }
+    } else if (data.byteOffset % 4 === 0) {
+        const words = new Uint32Array(data.buffer, data.byteOffset, pixels);
+        for (let i = 0; i < pixels; i++) {
+            const word = words[i];
+            out32[i] = (red[word & 255] | green[(word >>> 8) & 255] | blue[(word >>> 16) & 255] | cover[word >>> 24]) >>> 0;
+        }
+    } else {
+        for (let i = 0, s = 0; i < pixels; i++, s += 4) {
+            out32[i] = (red[data[s]] | green[data[s + 1]] | blue[data[s + 2]] | cover[data[s + 3]]) >>> 0;
+        }
+    }
+    return new ImageData(out, width, height);
+}
+
+/** What the general loops store for an alpha sample, for each sample value. */
+function byteAlphaTable(alphaFromExtraSample: boolean, alphaScale: number): Uint8ClampedArray {
+    const table = new Uint8ClampedArray(256);
+    for (let value = 0; value < 256; value++) { table[value] = alphaFromExtraSample ? Math.round(value * alphaScale) : 255; }
+    return table;
+}
+
+/** The 16-bit counterpart of `byteSamples`: a real Uint16Array carrier. */
+function wordSamples(data: ArrayLike<number>, pixels: number, channels: number, nodataValue: number): Uint16Array | null {
+    if (!LITTLE_ENDIAN || !Number.isNaN(nodataValue)) { return null; }
+    if (channels !== 1 && channels !== 3 && channels !== 4) { return null; }
+    if (!(data instanceof Uint16Array)) { return null; }
+    return data.length >= pixels * channels ? data : null;
+}
+
+/**
+ * Render 16-bit samples through one table entry per sample value, like
+ * `renderByteTables`. A colour setting the WebGL renderer declines (a
+ * colormap on RGB) drew a 25-megapixel RGB16 PNG through the general loop in
+ * ~190 ms; the tables take ~45 ms. `color` and `alpha` are built from the
+ * general loops' expressions and stored in a Uint8ClampedArray, as the loops
+ * store them, so the pixels are identical by construction. A separate
+ * function keeps the byte loops monomorphic.
+ */
+function renderWordTables(data: Uint16Array, width: number, height: number, channels: number,
+    color: Uint8Array | Uint8ClampedArray, alpha: Uint8Array | Uint8ClampedArray | null): ImageData {
+    const pixels = width * height;
+    const out = new Uint8ClampedArray(pixels * 4);
+    const out32 = new Uint32Array(out.buffer);
+    const opaque = 0xff000000;
+    if (channels === 1) {
+        for (let i = 0; i < pixels; i++) {
+            const c = color[data[i]];
+            out32[i] = (opaque | c | (c << 8) | (c << 16)) >>> 0;
+        }
+    } else if (channels === 3) {
+        for (let i = 0, s = 0; i < pixels; i++, s += 3) {
+            out32[i] = (opaque | color[data[s]] | (color[data[s + 1]] << 8) | (color[data[s + 2]] << 16)) >>> 0;
+        }
+    } else if (alpha) {
+        for (let i = 0, s = 0; i < pixels; i++, s += 4) {
+            out32[i] = (color[data[s]] | (color[data[s + 1]] << 8) | (color[data[s + 2]] << 16) | (alpha[data[s + 3]] << 24)) >>> 0;
+        }
+    } else {
+        for (let i = 0, s = 0; i < pixels; i++, s += 4) {
+            out32[i] = (opaque | color[data[s]] | (color[data[s + 1]] << 8) | (color[data[s + 2]] << 16)) >>> 0;
+        }
+    }
+    return new ImageData(out, width, height);
+}
+
+/** What the 16-bit general loops store for an alpha sample, per sample value;
+ * null when they store 255 for every value. */
+function wordAlphaTable(alphaFromExtraSample: boolean, alphaScale: number): Uint8ClampedArray | null {
+    if (!alphaFromExtraSample) { return null; }
+    const table = new Uint8ClampedArray(65536);
+    for (let value = 0; value < 65536; value++) { table[value] = Math.round(value * alphaScale); }
+    return table;
 }
 
 /**
@@ -237,7 +366,20 @@ export class ImageStatsCalculator {
         let maxVal = -Infinity;
 
         const len = width * height;
-        if (channels === 1 || channels === 3) {
+        const wasmRange = (channels === 1 || channels === 3) && len * channels >= WASM_RANGE_MIN_SAMPLES
+            ? getWasmModuleSync()?.scalar_range_f32 : undefined;
+        if (wasmRange) {
+            // Same result as the loop below, including the sign of the first
+            // zero (rust-stats-conformance-test), about 6x faster. Chunks keep
+            // the copy into WASM memory bounded; strict comparisons across
+            // chunks keep the first of equal extremes, as the loop does.
+            const end = len * channels;
+            for (let i = 0; i < end; i += WASM_RANGE_CHUNK) {
+                const [lo, hi] = wasmRange(data.subarray(i, Math.min(end, i + WASM_RANGE_CHUNK)));
+                if (lo < minVal) minVal = lo;
+                if (hi > maxVal) maxVal = hi;
+            }
+        } else if (channels === 1 || channels === 3) {
             // Ordered comparisons ignore NaN. Only a new extreme can be
             // infinite, so ordinary samples need no separate finite check.
             const end = len * channels;
@@ -295,6 +437,11 @@ export class ImageStatsCalculator {
         } else if ((channels === 1 || channels === 3) && data.length === len * channels &&
             (data instanceof Uint16Array || data instanceof Uint8Array || data instanceof Uint8ClampedArray)) {
             const range = finiteRange(data);
+            minVal = range.min;
+            maxVal = range.max;
+        } else if (channels === 4 && data.length >= len * 4 && (data instanceof Uint8Array || data instanceof Uint8ClampedArray)) {
+            // RGBA bytes (PNG/JPEG/WebP readbacks): the colour samples only, as below.
+            const range = rgbaByteRange(data, len);
             minVal = range.min;
             maxVal = range.max;
         } else if (channels === 1) {
@@ -445,7 +592,10 @@ export class ImageRenderer {
         if (shouldDebayer(settings?.debayer, channels)) {
             const debayer = settings.debayer!;
             const demosaiced = demosaicPlane(data, width, height, debayer);
-            const view = extractView(demosaiced, debayer.view);
+            // While only display settings change, the demosaic, its sliced view
+            // and the view's stats all come from the debayer cache.
+            const view = extractViewWithStats(demosaiced, debayer.view,
+                (sliced, viewChannels) => ImageStatsCalculator.calculateFloatStats(sliced, width, height, viewChannels));
             data = view.data;
             channels = view.channels;
             // Demosaic always emits float, and black/white levelling rescales
@@ -455,7 +605,7 @@ export class ImageRenderer {
             if (debayer.whiteLevel > debayer.blackLevel) {
                 options = { ...options, typeMax: 1.0, typeMin: 0 };
             }
-            stats = ImageStatsCalculator.calculateFloatStats(view.data, width, height, view.channels);
+            stats = view.stats;
         }
 
         const result = this._renderInternal(data, width, height, channels, isFloat, stats, settings, options);
@@ -470,7 +620,7 @@ export class ImageRenderer {
         // flipping only reorders rows. Works for every format and for layers,
         // because they all funnel through this method.
         if (channels === 1 && settings && settings.displayColormap && settings.displayColormap !== 'none') {
-            this._applyDisplayColormap(result, data, isFloat, settings.displayColormap);
+            this._applyDisplayColormap(result, data, isFloat, settings.displayColormap, options.nodataValue);
         }
 
         if (options.flipY) {
@@ -533,18 +683,20 @@ export class ImageRenderer {
         return new ImageData(out, width, height);
     }
 
-    static _renderInternal(data: ArrayLike<number>, width: number, height: number, channels: number, isFloat: boolean, stats: { min: number, max: number } | null | undefined, settings: ImageSettings, options: RenderOptions = {}): ImageData {
+    /** The range and loop `_renderInternal` uses for these arguments. */
+    static _renderPlan(data: ArrayLike<number>, channels: number, isFloat: boolean, stats: { min: number, max: number } | null | undefined, settings: ImageSettings, options: RenderOptions) {
         // Determine typeMax based on data type
         let typeMax: number;
         const typeMin = options.typeMin ?? 0;
-        const rgb24 = options.rgbAs24BitGrayscale && channels >= 3;
+        const rgb24 = !!options.rgbAs24BitGrayscale && channels >= 3;
+        const sixteenBit = !!options.uint16Samples || data instanceof Uint16Array;
         if (rgb24) {
             typeMax = 0xffffff;
         } else if (options.typeMax !== undefined) {
             typeMax = options.typeMax;
         } else if (isFloat) {
             typeMax = 1.0;
-        } else if (options.uint16Samples || data instanceof Uint16Array) {
+        } else if (sixteenBit) {
             typeMax = 65535;
         } else {
             typeMax = 255;
@@ -570,45 +722,99 @@ export class ImageRenderer {
             min = range.min;
             max = range.max;
         }
-
-        if (rgb24) {
-            return this._renderRgb24(data, width, height, channels, min, max, options,
-                isGammaMode && !isIdentity ? settings : undefined);
-        }
         // A signed or wide integer in Float32 storage needs float arithmetic
         // after the manual range has been mapped in integer sample units.
         const useFloatPath = isFloat || (data instanceof Float32Array && !options.uint16Samples && (typeMax > 255 || typeMin < 0));
-        if (isGammaMode) {
-            if (isIdentity) {
-                // Identity in gamma mode: just normalize, no LUT needed
-                if (useFloatPath) {
-                    return this._renderFloatDirect(data, width, height, channels, min, max, options);
-                } else if (options.uint16Samples || data instanceof Uint16Array) {
-                    return this._renderUint16Direct(data, width, height, channels, min, max, options);
-                } else {
-                    return this._renderUint8Direct(data, width, height, channels, min, max, options);
-                }
-            } else {
-                // Non-identity in gamma mode: use LUT
-                // Wide and signed integers in a float carrier cannot index a byte LUT.
-                if (useFloatPath) {
-                    return this._renderFloatWithLUT(data, width, height, channels, min, max, settings, options);
-                } else if (options.uint16Samples || data instanceof Uint16Array) {
-                    return this._renderUint16WithLUT(data, width, height, channels, min, max, settings, options);
-                } else {
-                    return this._renderUint8WithLUT(data, width, height, channels, min, max, settings, options);
-                }
-            }
-        } else {
-            // Not in gamma mode: direct normalization only (no gamma/brightness, no LUT)
-            if (useFloatPath) {
-                return this._renderFloatDirect(data, width, height, channels, min, max, options);
-            } else if (options.uint16Samples || data instanceof Uint16Array) {
-                return this._renderUint16Direct(data, width, height, channels, min, max, options);
-            } else {
-                return this._renderUint8Direct(data, width, height, channels, min, max, options);
-            }
+        // Gamma and brightness go through a table except for the identity.
+        const useLut = isGammaMode && !isIdentity;
+        return { min, max, rgb24, sixteenBit, useFloatPath, useLut };
+    }
+
+    /**
+     * The tables the CPU renderer draws a colour (three- or four-sample)
+     * integer image through: output byte per sample value for the colour
+     * samples, and for the fourth sample. Null when it would take its general
+     * loops instead (float or RGB24 display, a nodata value, a short buffer).
+     * A display colormap leaves colour images unchanged, so the WebGL renderer
+     * draws one through these tables and paints exactly the CPU's bytes.
+     */
+    static colorTables(data: ArrayLike<number>, width: number, height: number, channels: number, isFloat: boolean,
+        stats: { min: number, max: number } | null | undefined, settings: ImageSettings, options: RenderOptions = {}):
+        { color: Uint8Array | Uint8ClampedArray, alpha: Uint8Array | Uint8ClampedArray | null, bits: 8 | 16 } | null {
+        if (channels !== 3 && channels !== 4) { return null; }
+        if (shouldDebayer(settings?.debayer, channels)) { return null; }
+        const plan = this._renderPlan(data, channels, isFloat, stats, settings, options);
+        if (plan.rgb24 || plan.useFloatPath) { return null; }
+        const nodataValue = options.nodataValue ?? NaN;
+        const alphaFromExtraSample = options.extraSamplesAreAlpha !== false;
+        if (plan.sixteenBit) {
+            if (!wordSamples(data, width * height, channels, nodataValue)) { return null; }
+            const color = plan.useLut ? this._uint16LutTable(settings, plan.min, plan.max) : this._uint16DirectTable(plan.min, plan.max);
+            if (!color) { return null; }
+            const alpha = channels === 4 ? wordAlphaTable(alphaFromExtraSample, 255 / (options.typeMax || 65535)) : null;
+            return { color, alpha, bits: 16 };
         }
+        if (!byteSamples(data, width * height, channels, nodataValue)) { return null; }
+        const color = plan.useLut ? this._uint8LutTable(settings, plan.min, plan.max) : this._uint8DirectTable(plan.min, plan.max);
+        const alpha = channels === 4 ? byteAlphaTable(alphaFromExtraSample, 255 / (options.typeMax || 255)) : null;
+        return { color, alpha, bits: 8 };
+    }
+
+    /** Output byte per 16-bit sample value for a plain range (`_renderUint16Direct`). */
+    static _uint16DirectTable(min: number, max: number): Uint8ClampedArray {
+        const range = max - min;
+        const invRange = range > 0 ? 255.0 / range : 0;
+        const table = new Uint8ClampedArray(65536);
+        for (let value = 0; value < 65536; value++) {
+            table[value] = Math.round((Math.max(min, Math.min(max, value)) - min) * invRange);
+        }
+        return table;
+    }
+
+    /** The gamma table `_renderUint16WithLUT` indexes; null if it is not one entry per sample value. */
+    static _uint16LutTable(settings: ImageSettings, min: number, max: number): Uint8Array | null {
+        const normMin = Math.round(Math.max(0, Math.min(65535, min)));
+        const normMax = Math.round(Math.max(0, Math.min(65535, max)));
+        const lut = this.displayLut(settings, 16, 65535, normMin, normMax);
+        return lut.length === 65536 ? lut : null;
+    }
+
+    /** Output byte per 8-bit sample value for a plain range (`_renderUint8Direct`). */
+    static _uint8DirectTable(min: number, max: number): Uint8ClampedArray {
+        const table = new Uint8ClampedArray(256);
+        const range = max - min;
+        const invRange = range > 0 ? 255.0 / range : 0;
+        for (let value = 0; value < 256; value++) {
+            table[value] = min === 0 && max === 255 ? value : Math.round((Math.max(min, Math.min(max, value)) - min) * invRange);
+        }
+        return table;
+    }
+
+    /** The gamma table `_renderUint8WithLUT` indexes. */
+    static _uint8LutTable(settings: ImageSettings, min: number, max: number): Uint8Array {
+        const normMin = Math.round(Math.max(0, Math.min(255, min)));
+        const normMax = Math.round(Math.max(0, Math.min(255, max)));
+        return this.displayLut(settings, 8, 255, normMin, normMax);
+    }
+
+    static _renderInternal(data: ArrayLike<number>, width: number, height: number, channels: number, isFloat: boolean, stats: { min: number, max: number } | null | undefined, settings: ImageSettings, options: RenderOptions = {}): ImageData {
+        const { min, max, rgb24, sixteenBit, useFloatPath, useLut } = this._renderPlan(data, channels, isFloat, stats, settings, options);
+        if (rgb24) {
+            return this._renderRgb24(data, width, height, channels, min, max, options, useLut ? settings : undefined);
+        }
+        if (useFloatPath) {
+            return useLut
+                ? this._renderFloatWithLUT(data, width, height, channels, min, max, settings, options)
+                : this._renderFloatDirect(data, width, height, channels, min, max, options);
+        }
+        if (sixteenBit) {
+            return useLut
+                ? this._renderUint16WithLUT(data, width, height, channels, min, max, settings, options)
+                : this._renderUint16Direct(data, width, height, channels, min, max, options);
+        }
+        return useLut
+            ? this._renderUint8WithLUT(data, width, height, channels, min, max, settings, options)
+            : this._renderUint8Direct(data, width, height, channels, min, max, options);
     }
 
     /**
@@ -649,7 +855,7 @@ export class ImageRenderer {
      * @param isFloat - whether source can contain NaN/Inf
      * @param colormapName
      */
-    static _applyDisplayColormap(imageData: ImageData, data: ArrayLike<number>, isFloat: boolean, colormapName: string): void {
+    static _applyDisplayColormap(imageData: ImageData, data: ArrayLike<number>, isFloat: boolean, colormapName: string, nodataValue?: number): void {
         const lut = getColormapLut(colormapName);
         if (!lut) { return; }
         const out = imageData.data;
@@ -657,6 +863,9 @@ export class ImageRenderer {
         for (let i = 0; i < n; i++) {
             // Only float sources can hold NaN/Inf; integer sources never do.
             if (isFloat && !Number.isFinite(data[i])) { continue; }
+            // A no-data sentinel was drawn in the no-value colour, like NaN, and
+            // keeps it, as on the GPU.
+            if (data[i] === nodataValue) { continue; }
             const p = i * 4;
             const ci = out[p] * 3; // grayscale intensity (r === g === b) as index
             out[p] = lut[ci];
@@ -1089,6 +1298,13 @@ export class ImageRenderer {
         const range = max - min;
         const invRange = range > 0 ? 255.0 / range : 0;
 
+        const words = wordSamples(data, width * height, channels, nodataValue);
+        if (words) {
+            // The same expression as the loop below, once per sample value.
+            return renderWordTables(words, width, height, channels, this._uint16DirectTable(min, max),
+                channels === 4 ? wordAlphaTable(alphaFromExtraSample, alphaScale) : null);
+        }
+
         for (let i = 0; i < width * height; i++) {
             let r = 0, g = 0, b = 0, alpha = 255;
 
@@ -1203,6 +1419,15 @@ export class ImageRenderer {
         const normMax = Math.round(Math.max(0, Math.min(65535, max)));
         const lut = this.displayLut(settings, 16, 65535, normMin, normMax);
 
+        // A Uint16Array sample is at most 65535, so the loop below reads
+        // lut[value] for every sample: the table itself.
+        const table = this._uint16LutTable(settings, min, max);
+        const words = table ? wordSamples(data, width * height, channels, nodataValue) : null;
+        if (words && table) {
+            return renderWordTables(words, width, height, channels, table,
+                channels === 4 ? wordAlphaTable(alphaFromExtraSample, alphaScale) : null);
+        }
+
         for (let i = 0; i < width * height; i++) {
             let r = 0, g = 0, b = 0, alpha = 255;
 
@@ -1295,7 +1520,6 @@ export class ImageRenderer {
      * @private
      */
     static _renderUint8Direct(data: ArrayLike<number>, width: number, height: number, channels: number, min: number, max: number, options: RenderOptions = {}): ImageData {
-        const out = new Uint8ClampedArray(width * height * 4);
         const nanColor = options.nanColor || { r: 255, g: 0, b: 255 };
         // 'transparent' draws a pixel with no value as a hole rather than a
         // colour, so a layer underneath shows through and an exported PNG
@@ -1311,6 +1535,14 @@ export class ImageRenderer {
         // not exist. Defaulting to NaN makes the per-pixel test below false for
         // every file that declares none, at the cost of one comparison.
         const nodataValue = options.nodataValue ?? NaN;
+
+        const bytes = byteSamples(data, width * height, channels, nodataValue);
+        if (bytes) {
+            // The same expressions as the loops below, once per sample value.
+            return renderByteTables(bytes, width, height, channels, this._uint8DirectTable(min, max),
+                channels === 4 ? byteAlphaTable(alphaFromExtraSample, alphaScale) : null);
+        }
+        const out = new Uint8ClampedArray(width * height * 4);
 
         if (min === 0 && max === 255) {
             // Ultra-fast path: direct copy for full range
@@ -1473,7 +1705,6 @@ export class ImageRenderer {
      * @private
      */
     static _renderUint8WithLUT(data: ArrayLike<number>, width: number, height: number, channels: number, min: number, max: number, settings: ImageSettings, options: RenderOptions = {}): ImageData {
-        const out = new Uint8ClampedArray(width * height * 4);
         const nanColor = options.nanColor || { r: 255, g: 0, b: 255 };
         // 'transparent' draws a pixel with no value as a hole rather than a
         // colour, so a layer underneath shows through and an exported PNG
@@ -1494,6 +1725,13 @@ export class ImageRenderer {
         const normMin = Math.round(Math.max(0, Math.min(255, min)));
         const normMax = Math.round(Math.max(0, Math.min(255, max)));
         const lut = this.displayLut(settings, 8, 255, normMin, normMax);
+
+        const bytes = byteSamples(data, width * height, channels, nodataValue);
+        if (bytes) {
+            return renderByteTables(bytes, width, height, channels, lut,
+                channels === 4 ? byteAlphaTable(alphaFromExtraSample, alphaScale) : null);
+        }
+        const out = new Uint8ClampedArray(width * height * 4);
 
         for (let i = 0; i < width * height; i++) {
             let r = 0, g = 0, b = 0, alpha = 255;

@@ -1,6 +1,6 @@
 "use strict";
 
-import { compileExpression, type ExpressionScope } from './expression.js';
+import { compileExpression, expressionToNumpy, type ExpressionScope } from './expression.js';
 import type {
 	Calibration,
 	MeasurementColumn,
@@ -102,15 +102,52 @@ export function serializeRoi(roi: Roi): SerializedRoi {
 	return { ...roi } as SerializedRoi;
 }
 
+/**
+ * The largest mask a sidecar may declare, 2^28 pixels (16384 x 16384). The
+ * mask is allocated from its declared size, so a mistyped width in a
+ * hand-edited file would otherwise reserve gigabytes or fail the whole load.
+ */
+const MAX_MASK_PIXELS = 1 << 28;
+
+const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+
+/** At least `min` finite x,y pairs. */
+function validPoints(points: unknown, min: number): boolean {
+	return Array.isArray(points) && points.length % 2 === 0 && points.length >= min * 2 && points.every(finite);
+}
+
+/**
+ * Sidecars are JSON people edit by hand or write from scripts. An entry with
+ * an unknown kind, missing coordinates or a mask without runs measured as NaN
+ * or nothing at all, so it is skipped with a warning instead.
+ */
 export function deserializeRoi(stored: SerializedRoi): Roi | null {
 	if (!stored || typeof stored !== 'object' || !stored.kind) { return null; }
-	if (stored.kind === 'mask') {
-		const { maskRuns, ...rest } = stored as SerializedRoi & { width: number; height: number };
-		const expected = (rest.width || 0) * (rest.height || 0);
-		if (!maskRuns || expected <= 0) { return null; }
-		return { ...rest, mask: decodeMaskRuns(maskRuns, expected) } as Roi;
+	const value = stored as unknown as Record<string, unknown>;
+	const box = finite(value.x) && finite(value.y) && finite(value.width) && finite(value.height)
+		&& (value.width as number) > 0 && (value.height as number) > 0;
+	switch (stored.kind) {
+		case 'mask': {
+			const { maskRuns, ...rest } = stored as SerializedRoi & { width: number; height: number };
+			if (!box || !Number.isInteger(rest.width) || !Number.isInteger(rest.height)
+				|| rest.width * rest.height > MAX_MASK_PIXELS) { return null; }
+			if (!Array.isArray(maskRuns) || !maskRuns.every(run => Number.isInteger(run) && run >= 0)) { return null; }
+			return { ...rest, mask: decodeMaskRuns(maskRuns, rest.width * rest.height) } as Roi;
+		}
+		case 'rect':
+		case 'ellipse':
+			return box && (value.angle === undefined || finite(value.angle)) ? stored as unknown as Roi : null;
+		case 'polygon':
+		case 'freehand':
+			return validPoints(value.points, 3) ? stored as unknown as Roi : null;
+		case 'line':
+		case 'polyline':
+			return validPoints(value.points, 2) ? stored as unknown as Roi : null;
+		case 'point':
+			return validPoints(value.points, 1) ? stored as unknown as Roi : null;
+		default:
+			return null;
 	}
-	return stored as unknown as Roi;
 }
 
 export function buildSidecar(
@@ -147,6 +184,15 @@ export interface ParsedSidecar {
 	warnings: string[];
 }
 
+function validCalibration(value: unknown): value is Calibration {
+	if (!value || typeof value !== 'object') { return false; }
+	const c = value as Record<string, unknown>;
+	const positive = (n: unknown) => finite(n) && n > 0;
+	return positive(c.pixelWidth) && positive(c.pixelHeight)
+		&& (c.pixelDepth === undefined || positive(c.pixelDepth))
+		&& typeof c.unit === 'string';
+}
+
 export function parseSidecar(text: string): ParsedSidecar {
 	const warnings: string[] = [];
 	let parsed: RoiSidecar;
@@ -168,9 +214,20 @@ export function parseSidecar(text: string): ParsedSidecar {
 		if (roi) { rois.push(roi); } else { warnings.push('Skipped an ROI entry that could not be read.'); }
 	}
 
+	// The calibration is adopted as authoritative for these ROIs, so one that
+	// would turn every area into NaN, zero or a negative number is left out.
+	let calibration: Calibration | undefined;
+	if (parsed.calibration !== undefined) {
+		if (validCalibration(parsed.calibration)) {
+			calibration = parsed.calibration;
+		} else {
+			warnings.push('Ignored the stored calibration: pixel sizes must be positive numbers with a unit.');
+		}
+	}
+
 	return {
 		rois,
-		calibration: parsed.calibration,
+		calibration,
 		columns: parsed.columns,
 		derivedColumns: parsed.derivedColumns,
 		warnings,
@@ -286,7 +343,7 @@ export function rowsToDelimitedText(
 	};
 
 	const quote = (text: string): string => {
-		if (text.includes(delimiter) || text.includes('"') || text.includes('\n')) {
+		if (text.includes(delimiter) || text.includes('"') || text.includes('\n') || text.includes('\r')) {
 			return `"${text.replace(/"/g, '""')}"`;
 		}
 		return text;
@@ -328,13 +385,18 @@ export function rowsToDelimitedText(
 	return options.bom ? `﻿${text}` : text;
 }
 
-/** Fixed significant digits without trailing zeros or exponent surprises. */
+/**
+ * At least `precision` significant digits (and decimals, above 1), without
+ * trailing zeros or exponent surprises.
+ */
 function trimFloat(value: number, precision: number): string {
 	const magnitude = Math.abs(value);
 	if (magnitude !== 0 && (magnitude < 1e-4 || magnitude >= 1e10)) {
 		return value.toExponential(Math.max(1, precision - 1));
 	}
-	const text = value.toFixed(precision);
+	// Below 1, decimal places alone kept 0.000123456 to 0.000123: three digits.
+	const leadingZeros = magnitude > 0 && magnitude < 1 ? -Math.floor(Math.log10(magnitude)) - 1 : 0;
+	const text = value.toFixed(Math.min(100, precision + leadingZeros));
 	return text.replace(/\.?0+$/, '') || '0';
 }
 
@@ -501,18 +563,6 @@ export interface PandasScriptContext {
 }
 
 /**
- * Translate a measurement expression into something `DataFrame.eval` accepts.
- *
- * The syntaxes are nearly identical — both are infix arithmetic over bare
- * column names — with one incompatibility that matters: `^` is exponentiation
- * here and bitwise XOR in pandas, so leaving it alone would produce a wrong
- * answer silently rather than an error.
- */
-function expressionToPandas(expression: string): string {
-	return expression.replace(/\^/g, '**');
-}
-
-/**
  * Emit a pandas script alongside a CSV export.
  *
  * Many users would rather do the statistics in Python and are only avoiding the
@@ -544,10 +594,32 @@ export function buildPandasScript(context: PandasScriptContext): string {
 		? `Objects came from the "${context.thresholdMethod}" threshold; the exact cut is in the\nthresholdLow/thresholdHigh columns.`
 		: 'ROIs were drawn or imported rather than thresholded.';
 
-	const derivedLines = context.derivedColumns.length > 0
-		? '\n# Derived columns, carried over from the measurement panel.\n'
-		+ context.derivedColumns
-			.map(column => `df[${JSON.stringify(column.name)}] = df.eval(${JSON.stringify(expressionToPandas(column.expression))})`)
+	// Written from the parsed expression so every row gets the value the panel
+	// showed; a column the panel could not parse is left out, as in the CSV.
+	const derivedColumns = context.derivedColumns.flatMap(column => {
+		try { return [{ name: column.name, python: expressionToNumpy(column.expression), source: column.expression }]; } catch { return []; }
+	});
+	const derivedLines = derivedColumns.length > 0
+		? `
+# Derived columns, carried over from the measurement panel and computed as it
+# computes them: % keeps the dividend's sign, round() rounds halves up, ^ is
+# JavaScript's Math.pow, and non-numeric or missing columns read as NaN.
+np.seterr(divide="ignore", invalid="ignore", over="ignore")  # NaN and Inf, as in the panel
+num = df.apply(pd.to_numeric, errors="coerce").astype(float)
+
+
+def col(name):
+    return num[name] if name in num else pd.Series(np.nan, index=num.index)
+
+
+def js_pow(base, exponent):
+    undefined = np.isnan(exponent) | ((np.abs(base) == 1) & np.isinf(exponent))
+    return np.where(undefined, np.nan, np.float_power(base, exponent))
+
+
+`
+		+ derivedColumns
+			.map(column => `# ${column.source.replace(/[\r\n]+/g, ' ')}\ndf[${JSON.stringify(column.name)}] = ${column.python}`)
 			.join('\n') + '\n'
 		: '';
 
@@ -576,7 +648,7 @@ every row — so several exports concatenate with pd.concat and no bookkeeping.
 Available columns: ${context.columns.join(', ')}
 """
 
-import pandas as pd
+${derivedColumns.length > 0 ? 'import numpy as np\n' : ''}import pandas as pd
 
 df = pd.read_csv(${JSON.stringify(context.csvName)})
 ${channelLines}${derivedLines}

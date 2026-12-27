@@ -156,6 +156,47 @@ async function renderIntegrationTests() {
 			'the mosaic view must be identical to rendering with debayer off');
 		console.log('✅ Raw mosaic view is untouched');
 	}
+
+	// Display changes reuse the cached view and stats: each render must equal a
+	// render from a cold cache, for every view and with auto-normalize (which
+	// reads the stats).
+	{
+		const { invalidateDebayerCache } = await import(
+			path.join(__dirname, '..', 'out', 'media', 'modules', 'debayer.js').replace(/\\/g, '/'));
+		const { ImageStatsCalculator } = await import(rendererPath.replace(/\\/g, '/'));
+		const W = 64, H = 48;
+		const mosaic = new Float32Array(W * H).map((_, i) => (i * 37) % 251 + ((i % 7) === 0 ? NaN : 0));
+		const displays = [
+			{ normalization: { autoNormalize: true, gammaMode: false }, gamma: { in: 1, out: 1 }, brightness: { offset: 0 } },
+			{ normalization: { autoNormalize: true, gammaMode: true }, gamma: { in: 2.2, out: 1 }, brightness: { offset: 0.5 } },
+			{ normalization: { min: 10, max: 200, autoNormalize: false, gammaMode: false }, gamma: { in: 1, out: 1.8 }, brightness: { offset: -1 } },
+		];
+		const original = ImageStatsCalculator.calculateFloatStats;
+		let scans = 0;
+		ImageStatsCalculator.calculateFloatStats = (...args) => { scans++; return original.apply(ImageStatsCalculator, args); };
+		try {
+			for (const view of ['rgb', 'r', 'g', 'b']) {
+				const debayer = { ...DEFAULT_DEBAYER, enabled: true, pattern: 'grbg', algorithm: 'bilinear', view };
+				invalidateDebayerCache();
+				scans = 0;
+				for (const display of displays) {
+					const warm = ImageRenderer.render(mosaic, W, H, 1, true, { min: 0, max: 255 }, { ...display, debayer }, { typeMax: 255 });
+					invalidateDebayerCache();
+					const cold = ImageRenderer.render(mosaic, W, H, 1, true, { min: 0, max: 255 }, { ...display, debayer }, { typeMax: 255 });
+					assert.deepStrictEqual(Array.from(warm.data), Array.from(cold.data), `cached debayer view ${view} must render identically`);
+				}
+				invalidateDebayerCache();
+				scans = 0;
+				for (const display of displays) {
+					ImageRenderer.render(mosaic, W, H, 1, true, { min: 0, max: 255 }, { ...display, debayer }, { typeMax: 255 });
+				}
+				assert.strictEqual(scans, 1, `display changes on view ${view} must not rescan the stats`);
+			}
+		} finally {
+			ImageStatsCalculator.calculateFloatStats = original;
+		}
+		console.log('✅ Display changes reuse the debayered view and its stats, pixel-identically');
+	}
 }
 
 async function main() {

@@ -22,7 +22,7 @@ export interface ParallelExrResult {
 	decodeTimings: { name: string; durationMs: number }[];
 }
 
-/** Decode guarded ZIP16 scanline EXRs (any channels, half or float) across workers. */
+/** Decode guarded single-part scanline EXRs (ZIP16, and PIZ, RLE, ZIP1, PXR24 or B44 with the exr crate's block decoder; any channels, half or float) across workers. */
 export async function tryParallelExrDecode(
 	buffer: ArrayBuffer,
 	worker: DecodeWorkerLike | null | undefined,
@@ -56,6 +56,9 @@ export async function tryParallelExrDecode(
 		offsets: inFile ? plan.offsets : undefined,
 		channelKinds: plan.channelKinds instanceof Uint32Array ? plan.channelKinds : undefined,
 		selection: plan.selection instanceof Int32Array ? plan.selection : undefined,
+		compression: Number(plan.compression ?? 3),
+		linesPerBlock: Number(plan.linesPerBlock ?? 16),
+		header: plan.header instanceof Uint8Array ? plan.header : undefined,
 	};
 	plan.source = null;
 	plan.compressed = null;
@@ -94,7 +97,7 @@ export async function tryParallelExrDecode(
 			metadata: plan.metadata && typeof plan.metadata === 'object' ? plan.metadata : undefined,
 			stats: { min: decoded.min, max: decoded.max },
 			channels: decoded.channels,
-			decodedWith: `wasm (${decoded.workers} EXR ZIP workers)`,
+			decodedWith: `wasm (${decoded.workers} EXR ${EXR_CODECS[Number(plan.compression ?? 3)] ?? 'block'} workers)`,
 			decodeTimings: [
 				{ name: 'decode-exr-zip-plan', durationMs: Number(plan.planMs || 0) },
 				{ name: 'decode-exr-zip-workers', durationMs: decoded.durationMs },
@@ -102,6 +105,9 @@ export async function tryParallelExrDecode(
 		},
 	};
 }
+
+/** OpenEXR compression ids, as the block plan reports them. */
+const EXR_CODECS: Record<number, string> = { 1: 'RLE', 2: 'ZIP1', 3: 'ZIP', 4: 'PIZ', 5: 'PXR24', 6: 'B44', 7: 'B44A' };
 
 /** True when every displayed source channel is half float (EXR pixel type 1). */
 function sourceIsHalf(kinds: unknown, selection: unknown): boolean {

@@ -118,6 +118,14 @@ Missing required fixtures/build artifacts must fail rather than report success.
 Use F5 or the VS Code integration harness for extension-host behavior; standalone
 browser tests do not prove native commands, resource URLs or status bars work.
 
+**Clean up behind yourself; the disk fills quickly and then everything crashes.**
+Before ending a task, remove what you created for it: experiment worktrees
+(`git worktree remove`, then `git worktree prune`), generated large images and
+benchmark corpora, `target/perf-exp/` logs and results you no longer need, and
+leftover `tiff-vscode-perf-*` profiles in the OS temp folder. Check `df -h .`
+before generating multi-GB inputs. Keep only what a doc explicitly references,
+and report anything you left behind with its size.
+
 **Before changing decoding/render performance, read `docs/performance-method.md`.**
 Measure the actual `[Perf]` output, distinguish cold/warm runs, check system load,
 and verify pixels. Do not recapture goldens without explaining and accepting the

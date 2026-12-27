@@ -168,6 +168,68 @@ async function rawFilePreview(directory) {
 		assert.deepEqual(new Carrier(crop.buffer), Carrier.from({ length: 6 }, (_, i) => sample(7 + i % 3, 1 + Math.floor(i / 3))));
 	}
 
+	// Interleaved RGB past the canvas side limit: the grid holds whole pixels,
+	// the range covers every sample, and crops return stored pixels. (Raw
+	// RGBA keeps the in-memory path, as nativeTiffLayout takes packed RGB only.)
+	for (const [bits, channels] of [[8, 3], [16, 3]]) {
+		const width = 32801, height = 53, first = 512, size = bits / 8;
+		const max = 2 ** bits - 1;
+		const sample = (x, y, c) => x === 7 && y === 1 && c === 1 ? max : x === 9 && y === 2 && c === 2 ? 0
+			: (x * (17 + c * 6) + y * (79 - c * 12) + c * 41) % (max - 1) + 1;
+		const raster = Buffer.alloc(width * height * channels * size);
+		for (let y = 0, at = 0; y < height; y++) {
+			for (let x = 0; x < width; x++) {
+				for (let c = 0; c < channels; c++, at += size) {
+					if (size === 1) raster[at] = sample(x, y, c); else raster.writeUInt16LE(sample(x, y, c), at);
+				}
+			}
+		}
+		const tags = [
+			[256, 4, [width]], [257, 4, [height]], [258, 3, new Array(channels).fill(bits)], [259, 3, [1]], [262, 3, [2]],
+			[273, 4, [first]], [277, 3, [channels]], [278, 4, [height]], [279, 4, [raster.length]], [284, 3, [1]],
+			...(channels === 4 ? [[338, 3, [2]]] : []),
+		];
+		const header = Buffer.alloc(first);
+		header.set([73, 73, 42, 0, 8, 0, 0, 0]);
+		header.writeUInt16LE(tags.length, 8);
+		let extra = 10 + tags.length * 12 + 4;
+		tags.forEach(([tag, type, values], i) => {
+			const pos = 10 + i * 12;
+			const write = (value, at) => type === 3 ? header.writeUInt16LE(value, at) : header.writeUInt32LE(value, at);
+			header.writeUInt16LE(tag, pos);
+			header.writeUInt16LE(type, pos + 2);
+			header.writeUInt32LE(values.length, pos + 4);
+			const bytes = values.length * (type === 3 ? 2 : 4);
+			if (bytes <= 4) { values.forEach((value, j) => write(value, pos + 8 + j * (type === 3 ? 2 : 4))); return; }
+			header.writeUInt32LE(extra, pos + 8);
+			values.forEach((value, j) => write(value, extra + j * 2));
+			extra += bytes;
+		});
+		fs.writeFileSync(resource.fsPath, Buffer.concat([header, raster]));
+		const label = `${bits}-bit ${channels}-channel`;
+		const result = await startRawPreview(resource, first + raster.length, wasm).result;
+		assert.ok(result, `${label}: the desktop worker previews it`);
+		assert.equal(result.layout.channels, channels, `${label}: layout channels`);
+		const rawPreview = { head: result.head, pixels: new Uint8Array(result.data.buffer), min: result.min, max: result.max, token: 'raw' };
+		const { preview } = await tryStreamingStripParallelDecode({ rawPreview, whenAvailable: async () => {} }, decoder);
+		assert.equal(preview.channels, channels, `${label}: preview channels`);
+		assert.deepEqual([preview.min, preview.max], [0, max], `${label}: range of every sample`);
+		const step = [2, 4, 8, 16, 32].find(n => Math.ceil(width / n) === preview.width && Math.ceil(height / n) === preview.height);
+		assert.ok(step, `${label}: preview ${preview.width}x${preview.height}`);
+		for (let y = 0; y < preview.height; y++) {
+			for (let x = 0; x < preview.width; x += 97) {
+				for (let c = 0; c < channels; c++) {
+					assert.equal(preview.data[(y * preview.width + x) * channels + c], sample(x * step, y * step, c), `${label}: grid (${x},${y},${c})`);
+				}
+			}
+		}
+		const rect = { x: 6, y: 1, width: 5, height: 2 };
+		const crop = await readRawRegion(resource, result.layout, rect);
+		const Carrier = bits === 8 ? Uint8Array : Uint16Array;
+		assert.deepEqual(new Carrier(crop.buffer, crop.byteOffset, crop.byteLength / size),
+			Carrier.from({ length: 10 * channels }, (_, i) => sample(6 + Math.floor(i / channels) % 5, 1 + Math.floor(i / channels / 5), i % channels)), `${label}: crop`);
+	}
+
 }
 
 async function main() {

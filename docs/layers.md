@@ -61,6 +61,7 @@ provides:
 - **Shift-click to solo** a layer or group — isolate one element without
   clicking every other visibility toggle
 - Inline renaming
+- Opacity sliders that return to 100% on a double-click
 - Source-compatibility badges (see below)
 
 ## Imported documents and honesty about fidelity
@@ -91,6 +92,11 @@ Darken only, Lighten only, Exclusion) keep their blend. GIMP composites them in
 linear light, which this viewer does not reproduce, so they are badged
 **approximated**, except Normal layers with hard-edged opaque pixels, which
 match exactly. Legacy modes match GIMP.
+
+GIMP images in 16-bit, 32-bit, half-float, float or double precision, linear
+or not, open too, as do Krita layers in 16-bit integer and half or full float
+RGBA and grayscale. Their layers are shown and composited as 8-bit sRGB and are
+badged approximated, since the original samples are not kept.
 
 If you are checking whether a composite matches what Photoshop shows, read the
 badges first. Broader layer reconstruction is tracked in the

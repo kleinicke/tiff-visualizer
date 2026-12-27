@@ -7,16 +7,17 @@ import { resolveNanColor } from './nan-color.js';
 import { takeTiffRegion } from './wasm-decoders.js';
 import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
-import { largeTiffSource, readParallel, selectedFile, smallTiffSource, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
+import { largeTiffSource, readParallel, selectedFile, selectedTiffReadStarted, smallTiffSource, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
 import { tryFilePreview, readFileRegion, type ScalarFileLayout } from './file-tiff-preview.js';
-import { readResponseAsStream, decodeTiffStream, tiffMetadataBytes } from './tiff-stream-prefix.js';
+import { readResponseAsStream, decodeTiffStream, tiffMetadataBytes, tiffDirectoriesImageFromSource } from './tiff-stream-prefix.js';
 import { prewarmStripPool, decodeCompleteTiffStrips, decodeTiffPageStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
 import { readPushedBytes, readPushedRegion } from './pushed-source.js';
 import { openRemoteTiff } from './remote-tiff-source.js';
 import { readFileRange } from './ranged-source.js';
 import { PerfTrace } from './perf-trace.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
-import { parseAllTagsJson, buildTagsFromGeotiffImage, parseGdalNodata, parseBitsPerSample, parseExtraSamplesAreAlpha, TagEntry } from './tiff-tag-utils.js';
+import { parseAllTagsJson, buildTagsFromGeotiffImage, parseGdalNodata, nodataForSamples, parseBitsPerSample, parseExtraSamplesAreAlpha, TagEntry } from './tiff-tag-utils.js';
+import { linkSubIfdOverviews } from './scene/tiff-subifd.js';
 import { chooseOpenLevel, chooseRemoteOpenLevel, levelsForPage, pageOwningIfd, parsePageDirectory, TiffPageEntry } from './tiff-pages.js';
 import type { TiffLevelHint } from './tiff-pages.js';
 import { applyBandScaling, bandDescription, hasBandScaling, parseGdalMetadata, GdalMetadata } from './gdal-metadata.js';
@@ -360,6 +361,39 @@ export class TiffProcessor {
 			this._sourceBuffer = null;
 		} catch {
 			// No ranged reads: keep the file.
+		}
+	}
+
+	/**
+	 * Open a large stack picked from disk (a browser File, or the JetBrains
+	 * editor's file) by reading only its directories and the requested page,
+	 * landing directly in the state `_releaseSourceOfPagedFile` reaches after
+	 * a whole read: the file was read in full only to be let go once the
+	 * first page showed (a 500 MB stack peaked at 840 MB). Plain stacks only,
+	 * as there; null otherwise, and when the host already reads it whole.
+	 */
+	private async _openStackByRanges(src: string, pageIndex: number, signal?: AbortSignal) {
+		const selection = selectedFile(src);
+		const total = selection?.source.size ?? 0;
+		if (!selection || total < STREAMED_TIFF_MIN_BYTES || selectedTiffReadStarted(src)) { return null; }
+		try {
+			const wasm = getWasmModuleSync() || await getWasmModule();
+			if (typeof wasm?.tiff_float_strip_plan_page !== 'function' || typeof wasm.tiff_page_directory !== 'function') { return null; }
+			const metadata = await tiffDirectoriesImageFromSource(total,
+				(offset, length) => selection.source.read(offset, length, signal));
+			if (!metadata) { return null; }
+			const directory = parsePageDirectory(wasm.tiff_page_directory(metadata));
+			const plain = directory.length > 1 && directory.every(entry =>
+				entry.kind === 'image' && entry.reduction === 1 && !entry.generated && entry.subIfdCount === 0);
+			if (!plain) { return null; }
+			this._pagedFile = { src, total, metadata };
+			const result = await this._decodePageByRanges(pageIndex, signal);
+			if (!result) { this._pagedFile = null; }
+			return result;
+		} catch (error) {
+			this._pagedFile = null;
+			if ((error as any)?.name === 'AbortError') { throw error; }
+			return null;
 		}
 	}
 
@@ -832,7 +866,13 @@ export class TiffProcessor {
 			/** The whole file, when the standalone viewer read it as a stream. */
 			let streamedSource: ArrayBuffer | null = null;
 			let streamedReadMs = 0;
-			if (pageIndex !== 0) {
+			const warmupFor = (globalThis as any).__tiffVisualizerDecoderWarmup?.imageSourceUri;
+			const openedByRanges = this._sourceBufferSrc !== src && warmupFor !== src
+				? await this._openStackByRanges(src, pageIndex, loadSignal) : null;
+			if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+			if (openedByRanges) {
+				PerfTrace.note('tiff-open', 'directories and page by range');
+			} else if (pageIndex !== 0) {
 				(globalThis as any).__tiffVisualizerDecoderWarmup?.releaseImageStream?.();
 			} else {
 				const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup;
@@ -914,7 +954,7 @@ export class TiffProcessor {
 					if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 				}
 			}
-			const speculative = pageIndex === 0
+			const speculative = pageIndex === 0 && !openedByRanges
 				? await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'tiff', streamed || streamedPreview ? streamedMs : 0)
 				: null;
 			// A desktop preview has no full source buffer. Release the bootstrap
@@ -944,7 +984,14 @@ export class TiffProcessor {
 			this._scalarLayout = scalarLayout;
 			this._rawFileToken = rawFileToken;
 			this._fileStrips = fileStrips;
-			if (rawFileToken || scalarLayout) {
+			if (openedByRanges) {
+				// Only the directories and this page were read.
+				this._sourceBuffer = null;
+				this._sourceBufferSrc = src;
+				buffer = new ArrayBuffer(0);
+				pagedResult = openedByRanges;
+				readDuration = openedByRanges.readMs;
+			} else if (rawFileToken || scalarLayout) {
 				this._sourceBuffer = null;
 				this._sourceBufferSrc = src;
 				buffer = new ArrayBuffer(0);
@@ -978,6 +1025,13 @@ export class TiffProcessor {
 				this._sourceBuffer = sourceBuffer;
 				this._sourceBufferSrc = src;
 				buffer = sourceBuffer;
+			}
+			// Overviews stored as SubIFDs (OME-TIFF pyramids, tifffile's
+			// `subifds=`) join the IFD chain of this in-memory source, so the
+			// open level, zoom refinement and region reads treat them exactly
+			// like a pyramid stored as reduced-resolution pages.
+			if (buffer.byteLength && linkSubIfdOverviews(new Uint8Array(buffer))) {
+				PerfTrace.note('tiff-subifd-levels', 'linked');
 			}
 			const megabytes = (rawFileSize || buffer.byteLength) / (1024 * 1024);
 			PerfTrace.note('fetch-tiff-bytes', `${megabytes.toFixed(1)}MB`);
@@ -1401,7 +1455,7 @@ export class TiffProcessor {
 					this._setOmeXml(wasmResult.omeXml || findOmeXmlInTags(this._lastAllTags));
 					this.geoReference = parseGeoReference((wasmResult as any).geoJson);
 					this.rawTiffData.ome = this.omeMetadata;
-					this._gdalNodata = parseGdalNodata(this._lastAllTags);
+					this._gdalNodata = nodataForSamples(parseGdalNodata(this._lastAllTags), this.rawTiffData?.data);
 					this._extraSamplesAreAlpha = parseExtraSamplesAreAlpha(this._lastAllTags);
 					this.pageDirectory = parsePageDirectory((wasmResult as any).pageDirectoryJson);
 					this._releaseSourceOfSingleImage();
@@ -1575,7 +1629,7 @@ export class TiffProcessor {
 			this._lastAllTags = buildTagsFromGeotiffImage(image);
 			this._setOmeXml(findOmeXmlInTags(this._lastAllTags));
 			this.rawTiffData.ome = this.omeMetadata;
-			this._gdalNodata = parseGdalNodata(this._lastAllTags);
+			this._gdalNodata = nodataForSamples(parseGdalNodata(this._lastAllTags), this.rawTiffData?.data);
 			this._extraSamplesAreAlpha = parseExtraSamplesAreAlpha(this._lastAllTags);
 			// geotiff.js exposes no NewSubfileType walk, so it cannot BUILD a page
 			// directory — but a directory describes the FILE, not the decode
@@ -1760,7 +1814,7 @@ export class TiffProcessor {
 		this._lastAllTags = buildTagsFromGeotiffImage(image);
 		this._setOmeXml(findOmeXmlInTags(this._lastAllTags));
 		this.rawTiffData.ome = this.omeMetadata;
-		this._gdalNodata = parseGdalNodata(this._lastAllTags);
+		this._gdalNodata = nodataForSamples(parseGdalNodata(this._lastAllTags), this.rawTiffData?.data);
 		this._extraSamplesAreAlpha = parseExtraSamplesAreAlpha(this._lastAllTags);
 		this.gdalMetadata = parseGdalMetadata(this._lastAllTags);
 		if (this.selectableBandCount > 1) { this._lastStatistics = null; }
@@ -2285,9 +2339,10 @@ export class TiffProcessor {
 				return token === this._rawFileToken && !signal?.aborted ? part : null;
 			}
 			const bitsPerSample = this.rawTiffData?.ifd?.t258 ?? 32;
-			const data = await readPushedRegion(token, rect, signal, bitsPerSample);
+			const channels = this.rawTiffData?.ifd?.t277 ?? 1;
+			const data = await readPushedRegion(token, rect, signal, bitsPerSample, channels);
 			if (!data || signal?.aborted || token !== this._rawFileToken) { return null; }
-			return { width: rect.width, height: rect.height, data, channels: 1, bitsPerSample, sampleFormat: bitsPerSample === 32 ? 3 : 1 };
+			return { width: rect.width, height: rect.height, data, channels, bitsPerSample, sampleFormat: bitsPerSample === 32 ? 3 : 1 };
 		}
 		const requestedBuffer = this._sourceBuffer;
 		const requestedGeneration = this._regionSourceGeneration;

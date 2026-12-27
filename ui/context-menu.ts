@@ -7,7 +7,13 @@ let active: (() => void) | undefined;
 export function openContextMenu(items: MenuItem[], x: number, y: number, className = '', alignRight = false) {
   active?.();
   const priorFocus = document.activeElement as HTMLElement | null;
-  const model: MenuModel = { items, className, close };
+  // An entry chosen from the keyboard removes the focused button; focus goes
+  // back to where the menu was opened from unless the action moved it itself.
+  const restoreFocus = () => {
+    const focused = document.activeElement;
+    if ((!focused || focused === document.body) && priorFocus?.isConnected && priorFocus !== document.body) priorFocus.focus({ preventScroll: true });
+  };
+  const model: MenuModel = { items: items.map(item => item.action ? { ...item, action: () => { item.action!(); restoreFocus(); } } : item), className, close };
   const view = mountView(ContextMenu, model);
   const element = model.element!;
   let closed = false;

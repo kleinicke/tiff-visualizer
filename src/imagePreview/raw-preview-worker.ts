@@ -36,18 +36,20 @@ async function preview(fd: number, size: number) {
 	const plan = wasm.tiff_float_strip_plan(head);
 	let layout, input;
 	try {
-		layout = scalarPreviewLayout(plan, size, prefix);
+		// Interleaved RGB/RGBA reads like a scalar raster with wider pixels.
+		layout = scalarPreviewLayout(plan, size, prefix, true);
 		// The host's detail reader addresses strips only.
 		if (!layout || ('strips' in layout && layout.strips.tileWidth)) { return null; }
 		input = plan.preview_input();
 	} finally { plan?.free(); }
 	const { width, height, first, bits } = layout;
+	const channels = 'channels' in layout ? layout.channels ?? 1 : 1;
 	const strips = 'strips' in layout ? layout.strips : undefined;
 	const { data, min, max } = await sampleFilePreview(input, layout, step,
 		(offset, _length, view) => read(view(), first + offset));
 	const { mtimeMs, ctimeMs, ino, dev, size: length } = fstatSync(fd);
 	if (mtimeMs !== before.mtimeMs || ctimeMs !== before.ctimeMs || size !== length) { return null; }
-	return { layout: { mtimeMs, ctimeMs, ino, dev, size, first, width, height, bits, strips }, head, data, min, max };
+	return { layout: { mtimeMs, ctimeMs, ino, dev, size, first, width, height, bits, channels, strips }, head, data, min, max };
 }
 
 async function run() {

@@ -80,8 +80,18 @@ async function run() {
 
 	await vscode.workspace.getConfiguration('tiffVisualizer').update('gpuAcceleration', true, vscode.ConfigurationTarget.Global);
 
+	// TIFF_PERF_COMPANION=<file> opens that image first and keeps it open, so
+	// each measured open is a second editor beside a live viewer.
+	const companion = process.env.TIFF_PERF_COMPANION || '';
 	const results = [];
 	for (const input of inputs) {
+		if (companion) {
+			const count = scrape(logRoot).perf.length;
+			await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(companion), 'tiffVisualizer.previewEditor',
+				{ preview: false, viewColumn: vscode.ViewColumn.One });
+			await waitForNextPerformanceLine(logRoot, count, timeoutMs);
+			await new Promise(resolve => setTimeout(resolve, 500));
+		}
 		const before = scrape(logRoot);
 		const started = performance.now();
 		await vscode.commands.executeCommand(
@@ -113,7 +123,8 @@ async function run() {
 			console.log('REFINEMENT', JSON.stringify(refinement || 'timeout'));
 		}
 		results.push({ refinement, id: input.id, file: input.file, wallMs: performance.now() - started, ...perf, trace });
-		if (process.env.TIFF_PERF_REPLACE !== '1') await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+		if (companion) await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+		else if (process.env.TIFF_PERF_REPLACE !== '1') await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
 		// Let the closed editor release its webview before the next open.
 		await new Promise(resolve => setTimeout(resolve, Number(process.env.TIFF_PERF_CLOSE_WAIT_MS || 250)));
 	}

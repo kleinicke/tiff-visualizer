@@ -25,8 +25,57 @@ export function parseNpyHeader(buffer: ArrayBufferLike) {
 
 export const NPY_RANGE_MIN_BYTES = 8 * 1024 * 1024;
 
+/** Samples above which a matrix opens as a scene (the float TIFF limit). */
+export const NPY_SCENE_MIN_SAMPLES = 130_000_000;
+const MAX_CANVAS_AREA = 268_435_456;
+const MAX_CANVAS_SIDE = 32_767;
+export interface NpyPlane {
+	dtype: string;
+	/** Bytes of one element. */
+	itemBytes: number;
+	width: number;
+	height: number;
+	channels: number;
+	dataOffset: number;
+	/** Whether the stored shape has a channel axis (kept in the pieces' headers). */
+	channelAxis: boolean;
+}
+
+function exactBuffer(bytes: Uint8Array): ArrayBufferLike {
+	return bytes.byteOffset || bytes.byteLength !== bytes.buffer.byteLength ? Uint8Array.from(bytes).buffer : bytes.buffer;
+}
+
+/**
+ * The matrix `prefix` (the first bytes of a `size`-byte file) describes, when
+ * it is a C-order 2D array, optionally with 1, 3 or 4 trailing channels, that
+ * is too large to open whole. Null for everything else.
+ */
+export function npyScenePlane(prefix: Uint8Array | undefined, size: number): NpyPlane | null {
+	if (!prefix || prefix.length < 10) { return null; }
+	let parsed: ReturnType<typeof parseNpyHeader>;
+	try { parsed = parseNpyHeader(exactBuffer(prefix)); } catch { return null; }
+	if (!parsed) { return null; }
+	const { dtype, shape, dataOffset } = parsed;
+	const item = /^[<>=|]?[fiub](\d+)$/.exec(dtype);
+	const itemBytes = item ? Number(item[1]) : 0;
+	if (![1, 2, 4, 8].includes(itemBytes)) { return null; }
+	const channelAxis = shape.length === 3;
+	if (shape.length !== 2 && !(channelAxis && [1, 3, 4].includes(shape[2]))) { return null; }
+	const [height, width] = shape;
+	const channels = channelAxis ? shape[2] : 1;
+	const pixels = width * height;
+	if (!(width > 0 && height > 0) || !Number.isSafeInteger(pixels * channels * itemBytes)
+		|| dataOffset + pixels * channels * itemBytes > size) { return null; }
+	const oversized = pixels > MAX_CANVAS_AREA || width > MAX_CANVAS_SIDE || height > MAX_CANVAS_SIDE;
+	if (!oversized && pixels * channels <= NPY_SCENE_MIN_SAMPLES) { return null; }
+	return { dtype, itemBytes, width, height, channels, dataOffset, channelAxis };
+}
+
 export function isNpyStack(prefix: Uint8Array | undefined, size: number): boolean {
-	if (!prefix || size < NPY_RANGE_MIN_BYTES || size > 0xffffffff) { return false; }
+	if (!prefix || size < NPY_RANGE_MIN_BYTES) { return false; }
+	// A matrix too large to open whole is read in pieces too (npy-scene.ts).
+	if (npyScenePlane(prefix, size)) { return true; }
+	if (size > 0xffffffff) { return false; }
 	try {
 		const bytes = prefix.byteOffset || prefix.byteLength !== prefix.buffer.byteLength ? Uint8Array.from(prefix).buffer : prefix.buffer;
 		const shape = parseNpyHeader(bytes)?.shape;

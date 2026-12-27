@@ -2,10 +2,10 @@
   import ViewerChrome from "./ViewerChrome.svelte";
 </script>
   <header class="web-toolbar" aria-label="Viewer toolbar">
-    <a class="web-brand" href="./" aria-label="Scientific Image Visualizer home">
+    <a class="web-brand" href="./" title="Scientific Image Visualizer home">
       <span class="web-brand-mark" aria-hidden="true">SI</span>
       <span>
-        <strong>Scientific Image Visualizer</strong>
+        <strong role="heading" aria-level="1">Scientific Image Visualizer</strong>
         <small>Local browser viewer</small>
       </span>
     </a>
@@ -28,6 +28,8 @@
       <button type="button" data-web-command="tiffVisualizer.exportLayers">Export current view</button>
       <button type="button" data-web-command="tiffVisualizer.openAsPointCloud" data-web-point-cloud hidden>Open as point cloud</button>
       <button type="button" data-web-command="tiffVisualizer.toggleNanColor">Cycle no-value colour</button>
+      <button type="button" data-web-command="tiffVisualizer.toggleScrollToZoom">Toggle scroll to zoom</button>
+      <button type="button" data-web-command="tiffVisualizer.resetAllSettings">Reset display settings…</button>
       <button type="button" data-web-action="theme">Toggle light theme</button>
       <button type="button" data-web-action="loading-log">Loading log</button>
       <a href="https://github.com/kleinicke/tiff-visualizer" target="_blank" rel="noreferrer">Source and documentation</a>
@@ -125,4 +127,4 @@
     </div>
   </section>
 
-<ViewerChrome />
+<ViewerChrome site />

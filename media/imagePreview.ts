@@ -1,6 +1,7 @@
 import { encodeDepthPlane } from './modules/depth-plane.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
+import { takeViewerInbox } from '../shared/viewer-inbox';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage, type FormatInfo, type DatasetManifest, type DatasetSeries, type DatasetAxis, type DatasetPlane } from '../shared/viewer-protocol';
 import { ImageNavigation, type CachedImage } from './modules/image-navigation';
 import { installImageLoad, type ImageLoadResult, type LoadProcessor } from './modules/image-load';
@@ -58,7 +59,8 @@ import { deserializeRoi, parseSidecar, serializeRoi } from './modules/measure/ro
 import { toScalarPlane, UNCALIBRATED, type Calibration, type MeasurementSource } from './modules/measure/types.js';
 import type { TagEntry } from './modules/tiff-tag-utils.js';
 import { ColormapConverter } from './modules/colormap-converter.js';
-import { ImageRenderer, ImageStatsCalculator } from './modules/normalization-helper.js';
+import { ImageRenderer, ImageStatsCalculator, NormalizationHelper } from './modules/normalization-helper.js';
+import { getWasmModule } from './modules/tiff-wasm-wrapper.js';
 import { largeTiffSource, smallTiffSource, selectFile } from './modules/selected-file.js';
 import { DecodeWorkerClient } from './modules/decode-worker-client.js';
 import { FastRawWorkerClient } from './modules/fast-raw-worker-client.js';
@@ -74,7 +76,7 @@ import type {
 import { WebGL2LayerCompositor } from './modules/webgl2-layer-compositor.js';
 import { WebGPULayerCompositor } from './modules/webgpu-layer-compositor.js';
 import { PerfTrace } from './modules/perf-trace.js';
-import { setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
+import { canvasHolds2d, noteCanvas2d, setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
 import { LayerManager, BLEND_MODES } from './modules/layer-manager.js';
 import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
@@ -84,7 +86,8 @@ import type { LayerExportFormat } from './modules/layer-document-writers.js';
 import { LayeredPreviewProcessor } from './modules/layered-preview-processor.js';
 import { offerPrefetch, offerPushedSource, setPushedSourceChannel, startPrefetch } from './modules/pushed-source.js';
 import type { LayeredDocumentFormat } from './modules/layered-document.js';
-import { isTiffPath, layeredFormatOf, resolveFormat } from './modules/format-registry.js';
+import { isTiffPath, layeredFormatOf, resolveFormat, undecodableImageMessage } from './modules/format-registry.js';
+import { describeLoadError, emptyFileMessage } from './modules/load-error-message.js';
 import { PyramidScene } from './modules/pyramid-scene.js';
 import { TwoToneDownscale } from './modules/two-tone-downscale.js';
 import { micronsPerPixel, parseCellsAutoOpen, shouldAutoOpenCells } from './modules/cells/cells-relevance.js';
@@ -130,6 +133,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	setPushedSourceChannel(originalVscode);
 	const settingsManager = new SettingsManager();
 	let rangedNpyUri = settingsManager.settings.rangedNpy ? settingsManager.settings.src : undefined;
+	/** Byte size of the file being loaded, when the host told us; lets the error view name an empty file. */
+	let loadingSourceBytes: number | undefined = settingsManager.settings.sourceSize;
 	const navigationKeys = new NavigationKeys(() => settingsManager.settings.navigationShortcuts, () => {
 		if (navigationView) {
 			navigationModel = { ...navigationModel, hints: navKeyHints(navControls) };
@@ -1511,6 +1516,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let currentLoadFormat = '';
 	let currentLoadDecodeInfo: { engine: string, durationMs: number } | null = null;
 	let _deferredHistogramTimer: number | null = null;
+	/** Bumped by every histogram request; a sliced exact scan stops once it is stale. */
+	let _exactHistogramRequest = 0;
 	let _layerHistogramTimer: number | null = null;
 	let _layerHistogramCanvas: HTMLCanvasElement | null = null;
 	let _normalRenderBackend: 'webgl2' | 'cpu' = 'cpu';
@@ -1783,7 +1790,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		autoCellsResource = typeof persistedState.autoCellsResource === 'string' ? persistedState.autoCellsResource : null;
 		cellsSectionResource = typeof persistedState.cellsSectionResource === 'string' ? persistedState.cellsSectionResource : null;
 		compositeAuto = persistedState.compositeAuto === true;
-		if (persistedState.isChannelsPanelVisible) { channelsPanel.show(); }
+		// Showing the panel asks for the active image's planes, which reaches
+		// processor tables declared further down this function. Run synchronously
+		// here, that threw before they existed and left a restored tab (or every
+		// later visit to the website) blank. Show it once setup has finished.
+		if (persistedState.isChannelsPanelVisible) { queueMicrotask(() => channelsPanel.show()); }
 		if (Array.isArray(persistedState.layerGroupCollapsed)) {
 			layersPanel.collapsedGroups = new Set(persistedState.layerGroupCollapsed.map(String));
 		}
@@ -2308,13 +2319,31 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	function ensure2dCanvasContext(): CanvasRenderingContext2D | null {
 		if (!canvas) { return null; }
 		let ctx = canvas.getContext('2d', { willReadFrequently: true });
-		if (ctx) { return ctx; }
+		if (ctx) { noteCanvas2d(canvas); return ctx; }
 
+		// Create the context before adoptCanvas() starts watching the canvas:
+		// the two-tone watcher's plain getContext('2d') would otherwise create
+		// a GPU-backed context first, and every CPU render then uploaded its
+		// pixels and read a row back from the GPU (~100 ms for 25 MP in VS Code).
+		const replacement = blankCanvasLike(canvas);
+		ctx = replacement.getContext('2d', { willReadFrequently: true });
+		adoptCanvas(replacement);
+		if (ctx) { noteCanvas2d(replacement); }
+		return ctx;
+	}
+
+	function blankCanvasLike(source: HTMLCanvasElement): HTMLCanvasElement {
+		const replacement = document.createElement('canvas');
+		replacement.width = source.width;
+		replacement.height = source.height;
+		return replacement;
+	}
+
+	/** Put `replacement` where the displayed canvas is and point the viewer at it. */
+	function adoptCanvas(replacement: HTMLCanvasElement): void {
+		if (!canvas) { return; }
 		// Before its styles are copied to the replacement.
 		twoToneDownscale.release(canvas);
-		const replacement = document.createElement('canvas');
-		replacement.width = canvas.width;
-		replacement.height = canvas.height;
 		replacement.className = canvas.className;
 		replacement.style.cssText = canvas.style.cssText;
 		if (_pyramidScene && canvas.parentElement === _pyramidScene.element) {
@@ -2324,14 +2353,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			canvas.replaceWith(replacement);
 		}
 		canvas = replacement;
-		imageElement = _pyramidScene?.element || replacement;
+		// A native <img> stand-in stays shown until swapImageElementToCanvas()
+		// puts the painted canvas in its place; pointing at the detached canvas
+		// here made that swap a no-op and hid every GPU settings render.
+		const nativeStandIn = imageElement instanceof HTMLImageElement ? imageElement : null;
+		imageElement = _pyramidScene?.element || nativeStandIn || replacement;
 		zoomController.setCanvas(canvas);
 		zoomController.setImageElement(imageElement);
 		mouseHandler.setImageElement(imageElement);
 		mouseHandler.addMouseListeners(imageElement);
-		ctx = canvas.getContext('2d', { willReadFrequently: true });
 		twoToneDownscale.watch(canvas);
-		return ctx;
 	}
 
 	/**
@@ -2489,9 +2520,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		container.classList.remove('loading');
 		const errorEl = container.querySelector('.image-load-error p');
 		if (errorEl) {
-			// Rust's I/O wording for a short read says nothing about the file.
-			errorEl.textContent = message.replace(/failed to fill whole buffer|invalid: reference to missing bytes/g, 'the file ends early (it is truncated or damaged)')
-				|| 'An error occurred while loading the image.';
+			errorEl.textContent = loadingSourceBytes === 0
+				? emptyFileMessage(currentResource())
+				: describeLoadError(message);
 		}
 	}
 
@@ -2672,7 +2703,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (!await installLoadedImage(processor, result, gen)) return;
 			// A CZI mosaic too large to hold whole shows a stored level inside the
 			// pyramid scene large TIFFs use; finer levels stream in on zoom.
-			const cziScene = processor === cziProcessor && cziProcessor.isScene;
+			// A NumPy matrix too large to open whole does the same with halvings.
+			const cziScene = !!arrayScene(processor);
 			if (cziScene && !processor._pendingRenderData) {
 				installPyramidSceneIfNeeded();
 				configureTiffMouseReadout();
@@ -2810,8 +2842,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!hasPendingDeferred) {
 			scheduleVisiblePaintMeasurement();
 			clearCollectionLoadingState();
-			twoToneDownscale.watch(canvas, canvas.classList.contains('pyramid-base')
-				&& tiffProcessor.pageDirectory.some((entry: TiffPageEntry) => entry.lineArt));
+			// Behind a native <img> stand-in the canvas is still unpainted, and
+			// watching it would fix it as 2D: the first settings render could then
+			// not draw it with WebGL and switched the GPU renderer off for good.
+			// swapImageElementToCanvas() watches it once it is painted and shown.
+			if (!(imageElement instanceof HTMLImageElement)) {
+				twoToneDownscale.watch(canvas, canvas.classList.contains('pyramid-base')
+					&& tiffProcessor.pageDirectory.some((entry: TiffPageEntry) => entry.lineArt));
+			}
 		}
 
 		mouseHandler.addMouseListeners(imageElement);
@@ -3715,6 +3753,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		zoomController.setImageElement(imageElement);
 		mouseHandler.setImageElement(imageElement);
 		mouseHandler.addMouseListeners(imageElement);
+		twoToneDownscale.watch(canvas);
 	}
 
 	/**
@@ -3811,6 +3850,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 			await handleVSCodeMessage(e.data);
 		});
+		// Messages the host posted before this listener existed, in order. The
+		// page's inbox kept them; the source bootstrap already took its chunks.
+		for (const message of takeViewerInbox()) {
+			void handleVSCodeMessage(message as HostToViewerMessage);
+		}
 
 		// Enable the layer move tool (drag-on-image) once.
 		setupLayerMoveDrag();
@@ -3856,7 +3900,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						result = {applied:true};
 					} else if (message.operation === 'capture') {
 						const target = document.createElement('canvas');
-						const source = imageElement as HTMLCanvasElement | HTMLImageElement | null;
+						// A pyramid scene (an image wider or taller than a canvas allows)
+						// is a container; its base canvas holds the whole preview.
+						const shown = imageElement as HTMLElement | null;
+						const source = shown instanceof HTMLCanvasElement || shown instanceof HTMLImageElement
+							? shown
+							: shown?.querySelector<HTMLCanvasElement>('canvas.pyramid-base') ?? null;
 						if (!source) throw new Error('No rendered image is available');
 						target.width = source instanceof HTMLImageElement ? source.naturalWidth : source.width;
 						target.height = source instanceof HTMLImageElement ? source.naturalHeight : source.height;
@@ -4201,7 +4250,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						}
 
 						// Canvas now has real pixels — swap out old canvas and finalize
-						const cziScene = currentLoadFormat === 'CZI' && cziProcessor?.isScene;
+						const cziScene = !!arrayScene();
 						if (currentLoadFormat === 'TIFF' || cziScene) {
 							installPyramidSceneIfNeeded();
 							configureTiffMouseReadout();
@@ -4329,6 +4378,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 			case 'switchToImage':
 				rangedNpyUri = message.rangedNpy ? message.uri : undefined;
+				loadingSourceBytes = message.sourceSize ?? message.source?.size;
 				selectFile(message.uri, message.file, message.sourceSize, message.sourceETag, message.sourceHeader);
 				fastRawWorkerClient.prepareSource(message.uri, message.resourceUri, message.sourceSize ?? message.source?.size, message.npyStats);
 				resetDatasetNavigation();
@@ -4857,6 +4907,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			scheduleLayerHistogramRefresh();
 			return;
 		}
+		_exactHistogramRequest++;
 		try {
 			if (_deferredHistogramTimer !== null) {
 				clearTimeout(_deferredHistogramTimer);
@@ -4915,16 +4966,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const sampleStep = Math.max(2, Math.ceil(rawPixelCount / 1_000_000));
 				histogramOverlay.update(imageData, { ...histogramOptions, sampleStep });
 				const generation = navigation.generation;
+				const request = ++_exactHistogramRequest;
 				const runExact = () => {
 					_deferredHistogramTimer = null;
-					if (generation !== navigation.generation || !histogramOverlay.getVisibility()) { return; }
-					try {
-						const exactStart = performance.now();
-						histogramOverlay.update(imageData, histogramOptions);
-						console.log(`[Histogram] Deferred exact update took ${(performance.now() - exactStart).toFixed(1)}ms`);
-					} catch (error) {
+					const isCurrent = () => request === _exactHistogramRequest
+						&& generation === navigation.generation && histogramOverlay.getVisibility();
+					if (!isCurrent()) { return; }
+					// Sliced, so a slider drag on a big float image is not blocked by the scan.
+					histogramOverlay.updateInSlices(histogramOptions, isCurrent).catch(error => {
 						console.error('Error updating exact histogram:', error);
-					}
+					});
 				};
 				_deferredHistogramTimer = window.setTimeout(runExact, 250);
 				return;
@@ -5154,7 +5205,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!processor) return;
 		const renderGeneration = navigation.generation;
 		const renderCanvas = canvas;
+		// A CPU render (a colormap on RGB) left a 2D canvas that WebGL cannot draw
+		// on. Offer the GPU renderers a blank one and keep it only if they drew.
+		const gpuCanvas = canvasHolds2d(renderCanvas) ? blankCanvasLike(renderCanvas) : null;
 		try {
+			// An automatic range may scan every sample on this thread. The WASM
+			// scan gives the same range about 6x faster than the JS loop, so load
+			// it first (once; it resolves at once afterwards, or to null).
+			if (NormalizationHelper.needsStats(settingsManager.settings)) {
+				await getWasmModule();
+				if (renderGeneration !== navigation.generation || canvas !== renderCanvas) return;
+			}
 			if (processor === tiffProcessor) {
 				if (tiffProcessor.isProgressiveRemoteBase && _pyramidScene) {
 					_pyramidScene.clearTiles();
@@ -5175,11 +5236,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}
 			const newImageData = await processor.renderWithSettings({
 				collectHistogram: histogramOverlay.getVisibility(),
-				targetCanvas: renderCanvas,
+				targetCanvas: gpuCanvas || renderCanvas,
 				placeholderImageData: primaryImageData,
 			});
 			if (!newImageData || renderGeneration !== navigation.generation || canvas !== renderCanvas) return;
 			if (processor._lastRenderUsedWebGL) {
+				if (gpuCanvas) { adoptCanvas(gpuCanvas); }
 				PerfTrace.mark('canvas-upload-skipped');
 			} else {
 				const ctx = ensure2dCanvasContext();
@@ -5334,6 +5396,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleHistogram' });
 			}));
 
+			// Size, type and the current display settings as text, for notes and
+			// bug reports; outside VS Code there is no command palette to find it in.
+			inspectItems.push(createMenuItem('Copy Image Information', () => {
+				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.copyImageInfo' });
+			}));
+
 			if (hasCompositableChannels()) {
 				// Opens the panel at the Channels section, or unfolds it when the panel is already open.
 				displayItems.push(createMenuItem('Channels…', () => { channelsPanel.reveal('channels'); scheduleSaveState(); }));
@@ -5346,10 +5414,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				() => { vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleMeasure' }); },
 			));
 
-			// Showing and hiding the bar is the Toggle Scale Bar command and the
-			// Measure panel's checkbox. The menu only offers what is specific to a
-			// bar that has been moved, and only once the image has supplied physical
-			// calibration (embedded metadata or Set Scale).
+			// The command palette exists only in VS Code; on the website and in
+			// JetBrains this entry is the one way to show or hide the bar, and the
+			// Measure panel's hint points here. An image without calibration gets
+			// the explanation the command already gives.
+			measureItems.push(createMenuItem('Toggle Scale Bar', () => {
+				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleScaleBar' });
+			}));
+
+			// Resetting applies only to a bar that has been moved, and only once
+			// the image has supplied physical calibration (embedded metadata or
+			// Set Scale).
 			if (measureCalibration.origin !== 'none' && roiOverlay.hasCustomScaleBarPosition()) {
 				measureItems.push(createMenuItem('Reset Scale Bar Position', () => roiOverlay.resetScaleBarPosition()));
 			}
@@ -5404,7 +5479,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 
 			// Layers compositing view
-			fileItems.push(createMenuItem('Open Layers View', () => {
+			// VS Code opens a Layers window from this image. The website and
+			// JetBrains have no second window: the same command asks for the
+			// images to stack on this one, so the entry says that.
+			fileItems.push(createMenuItem(container.classList.contains('web-app') ? 'Add Images as Layers…' : 'Open Layers View', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleLayers' });
 			}));
 
@@ -6675,7 +6753,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * processor otherwise. Both answer the same members (see czi-processor.ts).
 	 */
 	function sceneSource(): any {
-		return currentLoadFormat === 'CZI' && cziProcessor?.isScene ? cziProcessor : tiffProcessor;
+		return arrayScene() ?? tiffProcessor;
+	}
+
+	/** The array processor showing the current image as a scene, if one is. */
+	function arrayScene(processor?: any): any {
+		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' ? npyProcessor : null;
+		return current?.isScene && (!processor || processor === current) ? current : null;
 	}
 
 	/** How many stored pixels each displayed pixel stands for. 1 at full size. */
@@ -7708,7 +7792,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 			newImage.addEventListener('error', () => {
 				if (gen !== navigation.generation) return;
-				onImageError();
+				onImageError(undecodableImageMessage(resourceUri, formatHint));
 			});
 		}
 	}
