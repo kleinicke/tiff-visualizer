@@ -338,6 +338,7 @@ function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLeve
 		directDecode: result.direct_decode,
 		data,
 		...(exactData ? { exactData } : {}),
+		...(result.incomplete_json ? { incomplete: JSON.parse(result.incomplete_json) } : {}),
 		rasters,
 		min: result.min_value,
 		max: result.max_value,

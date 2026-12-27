@@ -196,6 +196,11 @@ pub struct TiffResult {
 
 #[wasm_bindgen]
 impl TiffResult {
+    /// See `core::TiffResult::incomplete_json`.
+    #[wasm_bindgen(getter)]
+    pub fn incomplete_json(&self) -> String {
+        self.inner.incomplete_json()
+    }
     #[wasm_bindgen(getter)]
     pub fn width(&self) -> u32 {
         self.inner.width()

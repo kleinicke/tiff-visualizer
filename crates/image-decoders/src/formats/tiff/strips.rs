@@ -207,14 +207,19 @@ impl FloatStripPlan {
             self.channels as usize
         }
     }
-    /// The stored bytes of every block, in the order of `offsets`. Blocks that
-    /// were never written are empty. Many files are cut a little short, and
-    /// these codecs either have enough before that or notice.
-    pub(crate) fn blocks_in<'a>(&self, data: &'a [u8]) -> Result<Vec<&'a [u8]>, DecodeError> {
-        let may_end_early = matches!(
+    /// Whether the codec notices that a block ends too early.
+    pub fn may_end_early(&self) -> bool {
+        matches!(
             canonical_compression(self.compression),
             1 | 5 | 8 | 32773 | 34925 | 50000
-        );
+        )
+    }
+
+    /// The stored bytes of every block, in the order of `offsets`. Blocks that
+    /// were never written are empty. Many files are cut a little short, and
+    /// some codecs either have enough before that or notice.
+    pub(crate) fn blocks_in<'a>(&self, data: &'a [u8]) -> Result<Vec<&'a [u8]>, DecodeError> {
+        let may_end_early = self.may_end_early();
         let block = |offset: u64, count: u64| {
             let start = usize::try_from(offset).ok()?;
             let end = usize::try_from(offset.checked_add(count)?).ok()?;
@@ -781,7 +786,6 @@ fn insert_plane<const N: usize>(plane: &[u8], band: &mut [u8], channels: usize, 
 pub(crate) fn decode_unit_into(
     blocks: &[&[u8]],
     plan: &FloatStripPlan,
-    unit: usize,
     rows: usize,
     band: &mut [u8],
     scratch: &mut BlockScratch,
@@ -803,39 +807,60 @@ pub(crate) fn decode_unit_into(
         return decode_block_rows(block, plan, plan.width as usize, rows, band, scratch);
     }
 
+    let planes = if plan.planar_configuration == 2 {
+        plan.channels as usize
+    } else {
+        1
+    };
+    let mut tile = Vec::new();
+    for (position, blocks) in blocks.chunks(planes).enumerate() {
+        if position * plan.tile_width as usize >= plan.width as usize {
+            break;
+        }
+        decode_tile_into(blocks, plan, position, rows, band, &mut tile, scratch)?;
+    }
+    Ok(())
+}
+
+/// Decode the tile at `position` of a row of tiles, one block per plane, into
+/// its columns of `band`. `tile` is a buffer to reuse.
+pub(crate) fn decode_tile_into(
+    blocks: &[&[u8]],
+    plan: &FloatStripPlan,
+    position: usize,
+    rows: usize,
+    band: &mut [u8],
+    tile: &mut Vec<u8>,
+    scratch: &mut BlockScratch,
+) -> Result<(), DecodeError> {
     let row_bytes = plan.row_bytes();
     let tile_row_bytes = plan.block_row_bytes();
     let bytes_per_sample = plan.sample_bytes();
     let tile_length = plan.tile_length as usize;
     let tile_width = plan.tile_width as usize;
-    let first_row = plan.first_row(unit);
     let tile_bytes = tile_length
         .checked_mul(tile_row_bytes)
         .ok_or_else(|| DecodeError::new("Tile byte count overflow"))?;
-    let mut tile = vec![0u8; tile_bytes];
+    tile.resize(tile_bytes, 0);
 
-    let separate = plan.planar_configuration == 2;
-    let planes = if separate { plan.channels as usize } else { 1 };
-    for (index, block) in blocks.iter().enumerate() {
-        let image_col = (index / planes) * tile_width;
-        if image_col >= plan.width as usize {
-            break;
-        }
+    let planes = blocks.len();
+    let image_col = position * tile_width;
+    for (plane, block) in blocks.iter().enumerate() {
         // An edge tile still carries a full tile's rows and columns: the
         // encoder pads it, and the padding is dropped when copying out.
-        decode_block_rows(block, plan, tile_width, tile_length, &mut tile, scratch)?;
+        decode_block_rows(block, plan, tile_width, tile_length, tile, scratch)?;
 
         let valid_cols = tile_width.min(plan.width as usize - image_col);
         let copy_bytes = valid_cols * (plan.channels as usize) * bytes_per_sample;
         let src_bytes = copy_bytes / planes;
         let dst_col_offset = image_col * (plan.channels as usize) * bytes_per_sample;
-        for row in 0..rows.min(plan.height as usize - first_row) {
+        for row in 0..rows {
             let src_start = row * tile_row_bytes;
             let src = &tile[src_start..src_start + src_bytes];
             let dst_start = row * row_bytes + dst_col_offset;
             let dst = &mut band[dst_start..dst_start + copy_bytes];
-            if separate {
-                write_plane(src, dst, planes, index % planes, bytes_per_sample)?;
+            if planes > 1 {
+                write_plane(src, dst, planes, plane, bytes_per_sample)?;
             } else {
                 dst.copy_from_slice(src);
             }
@@ -894,7 +919,6 @@ pub(crate) fn decode_unit_range(
         decode_unit_into(
             &blocks,
             plan,
-            first + index,
             rows,
             &mut raster[out_pos..out_pos + rows * row_bytes],
             &mut scratch,

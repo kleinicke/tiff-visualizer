@@ -4,6 +4,7 @@ import { sharedTiffModule } from './shared-tiff-module.js';
 import { recoverAfterFailure } from './wasm-recovery.js';
 
 import { parseAllTagsJson, TagEntry } from './tiff-tag-utils.js';
+import type { IncompleteImage } from './incomplete-image.js';
 import { requireSampleCount } from './sample-count.js';
 import { takeTiffExactSamples, type TiffExactSamples } from './tiff-format-utils.js';
 // Imported STATICALLY, exactly as media/decode-worker.ts does it, so esbuild
@@ -158,6 +159,8 @@ export interface TiffDecodeResult {
     data: Float32Array | Uint16Array | Uint8Array;
     /** The stored int32/uint32/float64 samples, present only where `data` rounds one. */
     exactData?: TiffExactSamples;
+	/** What a damaged file lacks; see incomplete-image.ts. */
+	incomplete?: IncompleteImage;
     /** Minimum value */
     min: number;
     /** Maximum value */
@@ -288,6 +291,7 @@ export class TiffWasmProcessor {
             directDecode: result.direct_decode,
 			data,
 			...(exactData ? { exactData } : {}),
+			...(result.incomplete_json ? { incomplete: JSON.parse(result.incomplete_json) } : {}),
             min: result.min_value,
             max: result.max_value,
             allTagsJson: result.all_tags_json,
