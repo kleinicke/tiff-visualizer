@@ -42,7 +42,7 @@ const { fixture } = require('./lib/nifti-fixtures.cjs');
   for (const pos of [4, 8]) {
     const corrupt = zlib.gzipSync(fixture());
     corrupt.writeUInt32LE(0xffffffff, corrupt.length - pos);
-    assert.throws(() => new wasm.NiftiDataset(corrupt), /gzip compression is damaged/);
+    assert.throws(() => new wasm.NiftiDataset(corrupt), /Invalid NIfTI gzip/);
   }
   console.log('NIfTI WASM: endian, gzip, 4D navigation, scaling and truncation passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

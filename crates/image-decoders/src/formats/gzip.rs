@@ -2,10 +2,11 @@
 
 use std::io::Read;
 
+use super::compression::inflate_checked;
 use crate::DecodeError;
 
 /// Largest file [`gunzip`] writes out.
-const LIMIT: usize = 1 << 30;
+pub(crate) const LIMIT: usize = 1 << 30;
 
 /// Whether the bytes start with the gzip signature.
 pub(crate) fn is_gzip(data: &[u8]) -> bool {
@@ -19,17 +20,11 @@ pub(crate) fn gunzip(data: &[u8]) -> Result<Vec<u8>, DecodeError> {
 }
 
 fn gunzip_up_to(data: &[u8], limit: usize) -> Result<Vec<u8>, DecodeError> {
-    let mut out: Vec<u8> = Vec::new();
-    // The last four bytes hold the size, a hint a corrupt file can fake: bound
-    // the reservation by it and by the amplification.
-    if let Some(tail) = data.last_chunk::<4>() {
-        let hint = u32::from_le_bytes(*tail) as usize;
-        if hint <= (256 << 20).min(data.len().saturating_mul(256)) {
-            let _ = out.try_reserve_exact(hint + 32);
-        }
+    if let Some(out) = gunzip_single(data, 0, limit) {
+        return Ok(out);
     }
-    let mut stream = flate2::read::MultiGzDecoder::new(data).take(limit as u64 + 1);
-    stream.read_to_end(&mut out).map_err(|e| {
+    let mut out = Vec::new();
+    read_members(data, limit + 1, &mut out).map_err(|e| {
         DecodeError::new(format!("The gzip compression is damaged or cut short: {e}"))
     })?;
     if out.len() > limit {
@@ -38,6 +33,38 @@ fn gunzip_up_to(data: &[u8], limit: usize) -> Result<Vec<u8>, DecodeError> {
         ));
     }
     Ok(out)
+}
+
+/// The usual case, a file of exactly one member whose stored length and
+/// checksum both match, through the faster decoder. `None` for anything else.
+pub(crate) fn gunzip_single(source: &[u8], needed: usize, limit: usize) -> Option<Vec<u8>> {
+    // The decoder has read the member's header; what is left is the stream.
+    let reader = flate2::bufread::GzDecoder::new(source);
+    reader.header()?;
+    let body = reader.into_inner();
+    let (stream, trailer) = body.split_at_checked(body.len().checked_sub(8)?)?;
+    let size = u32::from_le_bytes(trailer[4..].try_into().ok()?) as usize;
+    if size < needed || size > limit {
+        return None;
+    }
+    let crc = u32::from_le_bytes(trailer[..4].try_into().ok()?);
+    inflate_checked(stream, size, crc)
+}
+
+/// Append up to `limit` bytes of the gzip members in `source` to `out`.
+pub(crate) fn read_members(
+    mut source: &[u8],
+    limit: usize,
+    out: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    while source.starts_with(&[0x1f, 0x8b]) && out.len() < limit {
+        let mut member = flate2::bufread::GzDecoder::new(source).take((limit - out.len()) as u64);
+        member.read_to_end(out)?;
+        source = member.into_inner().into_inner();
+        let padding = source.iter().take_while(|&&b| b == 0).count();
+        source = &source[padding..];
+    }
+    Ok(())
 }
 
 #[cfg(test)]
