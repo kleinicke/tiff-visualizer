@@ -30,6 +30,31 @@ export function tiffFormatTypeFor(sampleFormat: number | number[], bitsPerSample
 	return 'tiff-int';
 }
 
+/** The stored index of every pixel of a palette TIFF, whose samples are the colours. */
+export type PaletteIndexPlane = Uint8Array | Uint16Array;
+
+/** The palette indices of a WASM TIFF result (one or two bytes each), or undefined. */
+export function takePaletteIndices(result: any): PaletteIndexPlane | undefined {
+	let bytes = result?.take_palette_index?.() as Uint8Array<ArrayBuffer> | undefined;
+	if (!bytes?.byteLength) { return undefined; }
+	if (bytes.byteLength === result.width * result.height) { return bytes; }
+	if (bytes.byteOffset % 2 !== 0) { bytes = bytes.slice(); }
+	return new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
+}
+
+/** What a decoded TIFF page is beside its samples, where there is anything to say. */
+export interface TiffPageNotes {
+	/** The class numbers behind the colours of a palette image. */
+	paletteIndex?: PaletteIndexPlane;
+	/** The tags call the JPEG data RGB, but it states that it is YCbCr and was decoded as such. */
+	mislabeledJpeg?: boolean;
+}
+
+export function takeTiffPageNotes(result: any): TiffPageNotes {
+	const paletteIndex = takePaletteIndices(result);
+	return { ...(paletteIndex ? { paletteIndex } : {}), ...(result?.mislabeled_jpeg ? { mislabeledJpeg: true } : {}) };
+}
+
 /** Stored int32, uint32 or float64 samples that the Float32 carrier rounds. */
 export type TiffExactSamples = Int32Array | Uint32Array | Float64Array;
 

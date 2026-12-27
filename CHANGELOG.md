@@ -230,6 +230,9 @@
 - Read int32, uint32 and float64 values exactly while a TIFF is shown at a reduced level; values past seven digits were rounded.
 - Say why a TIFF took too long or needed too much memory, instead of decoding it a second time while the window is blocked. The Metadata panel names the fallback decoder when it was used.
 - Open TIFF files with old-style JPEG compression (compression 6), as older scanners and document archives wrote them.
+- Show the class number of palette TIFFs, such as land-cover maps and masks, before the colour in the pixel readout. Their nodata value no longer hides colours that happen to contain the same number.
+- Show TIFFs in their right colours when their tags call JPEG data RGB although it states that it is YCbCr. The Metadata panel says so.
+- Set the contrast of very large web TIFFs without a small overview from about nine blocks across the image instead of the first one, which could be all cloud or water.
 - Show the readable part of TIFF files that are cut short or have damaged strips or tiles, and say how much is missing, instead of refusing them.
 - Open TIFF files in VS Code from servers that do not allow web pages to read them (no CORS headers).
 - Set Gamma and Set Brightness offer to switch to gamma mode when an automatic or manual range is active, instead of accepting a value that changes nothing.
