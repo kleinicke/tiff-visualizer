@@ -656,7 +656,6 @@ pub(crate) fn decode_lif_sparse(
     }
 
     // --- Assemble --------------------------------------------------------
-    let mut out = vec![0f32; mul(mul(width, height)?, output_channels)?];
     let row_stride = height_dim.bytes_inc;
     let column_stride = width_dim.bytes_inc;
     let used_channels: Vec<usize> = if is_rgb {
@@ -709,6 +708,17 @@ pub(crate) fn decode_lif_sparse(
         bytes_per_sample,
         is_float,
     };
+    // Allocated only now that the block is known to hold the plane, and
+    // fallibly: the size comes from the XML, which a damaged file can set to
+    // terabytes.
+    let samples = mul(mul(width, height)?, output_channels)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(samples).map_err(|_| {
+        DecodeError::new(format!(
+            "LIF plane {width}x{height} does not fit in memory; the header may be damaged"
+        ))
+    })?;
+    out.resize(samples, 0f32);
     fill_rows(block, &layout, &mut out)?;
 
     // --- Metadata --------------------------------------------------------
@@ -1023,6 +1033,54 @@ mod tests {
             attributes[2],
             ("c\u{00e0}".to_string(), "\u{00e0}".to_string())
         );
+    }
+
+    /// The sample with its header XML rewritten by `edit`.
+    fn sample_with_xml(edit: impl Fn(&str) -> String) -> Option<Vec<u8>> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test-samples/scientific/synthetic-stack.lif");
+        let data = std::fs::read(path).ok()?;
+        let units = u32::from_le_bytes(data[9..13].try_into().unwrap()) as usize;
+        let xml: Vec<u16> = data[13..13 + units * 2]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect();
+        let edited = edit(&String::from_utf16(&xml).unwrap());
+        let encoded: Vec<u16> = edited.encode_utf16().collect();
+        let mut out = data[..9].to_vec();
+        out.extend_from_slice(&(encoded.len() as u32).to_le_bytes());
+        out.extend(encoded.iter().flat_map(|unit| unit.to_le_bytes()));
+        out.extend_from_slice(&data[13 + units * 2..]);
+        Some(out)
+    }
+
+    /// The output plane was allocated from the XML's width and height before
+    /// the memory block was checked to hold them: a damaged 1000000 x 1000000
+    /// header reserved 4 TB and aborted (a trap in WebAssembly).
+    #[test]
+    fn damaged_dimensions_fail_before_allocating_the_plane() {
+        let Some(file) = sample_with_xml(|xml| {
+            xml.replacen(
+                "DimID=\"1\" NumberOfElements=\"4\"",
+                "DimID=\"1\" NumberOfElements=\"1000000\"",
+                1,
+            )
+            .replacen(
+                "DimID=\"2\" NumberOfElements=\"3\"",
+                "DimID=\"2\" NumberOfElements=\"1000000\"",
+                1,
+            )
+        }) else {
+            return;
+        };
+        let error = decode_lif_impl(&file, "{}")
+            .err()
+            .expect("damaged dimensions must fail");
+        assert!(error.to_string().contains("LIF"), "{error}");
+        // The untouched sample still decodes.
+        assert!(decode_lif_impl(&sample_with_xml(|xml| xml.to_string()).unwrap(), "{}").is_ok());
     }
 
     /// Per-sample reference for a whole plane.

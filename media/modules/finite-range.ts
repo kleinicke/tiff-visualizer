@@ -99,6 +99,38 @@ export function finiteRange(raster: ArrayLike<number>, nodata?: number): FiniteR
 	return rangeGeneric(raster, nodata);
 }
 
+/**
+ * Min/max over the colour samples of the first `pixels` RGBA byte pixels,
+ * skipping alpha. The general per-channel loop took ~195 ms for a 25 MP JPEG
+ * in VS Code; whole-word reads and the same early exit as `rangeUint8` (once
+ * 0 and 255 are both present the range is exact) make it a few milliseconds
+ * for most photographs and less than half the time at worst.
+ */
+export function rgbaByteRange(raster: Uint8Array | Uint8ClampedArray, pixels: number): FiniteRange {
+	let lo = 255, hi = 0;
+	const aligned = raster.byteOffset % 4 === 0 && new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+	const words = aligned ? new Uint32Array(raster.buffer, raster.byteOffset, pixels) : null;
+	for (let base = 0; base < pixels; base += 8192) {
+		const end = Math.min(pixels, base + 8192);
+		if (words) {
+			for (let i = base; i < end; i++) {
+				const w = words[i];
+				const r = w & 255, g = (w >>> 8) & 255, b = (w >>> 16) & 255;
+				lo = Math.min(lo, r, g, b);
+				hi = Math.max(hi, r, g, b);
+			}
+		} else {
+			for (let i = base, s = base * 4; i < end; i++, s += 4) {
+				const r = raster[s], g = raster[s + 1], b = raster[s + 2];
+				lo = Math.min(lo, r, g, b);
+				hi = Math.max(hi, r, g, b);
+			}
+		}
+		if (lo === 0 && hi === 255) { break; }
+	}
+	return lo > hi ? EMPTY() : { min: lo, max: hi };
+}
+
 /** Combine ranges of several planes. */
 export function mergeRanges(ranges: FiniteRange[]): FiniteRange {
 	let min = Infinity, max = -Infinity;

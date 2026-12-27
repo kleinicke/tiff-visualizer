@@ -5,7 +5,7 @@ export class ColorPickerModeStatusBarEntry {
 
 	constructor() {
 		this._statusBarEntry = vscode.window.createStatusBarItem('tiffVisualizer.colorPickerMode', vscode.StatusBarAlignment.Right, 101);
-		this._statusBarEntry.name = 'TIFF Visualizer Color Picker Mode';
+		this._statusBarEntry.name = 'Scientific Image Visualizer Color Picker Mode';
 		this._statusBarEntry.command = 'tiffVisualizer.toggleColorPickerMode';
 		this.updateMode(false);
 		// Don't show initially - let updateStatusBar control visibility

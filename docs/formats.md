@@ -96,6 +96,12 @@ TIFF resolution tags and OME-XML physical pixel sizes are read automatically and
 used to pre-fill the measurement scale, so an ROI area can come out in µm²
 without you typing anything.
 
+TIFFs with stored overviews (Cloud-Optimized GeoTIFF, whole-slide images) open
+at the level that fits the window once the full image exceeds 40 megapixels,
+and load detail as you zoom. This covers overviews stored as reduced-resolution
+pages and, for a file with a single page, overviews stored in SubIFDs, as
+pyramidal OME-TIFF and tifffile's `subifds` do.
+
 Large single-page grayscale TIFFs can open without stored overviews. The
 viewer generates a preview for supported unsigned 8-bit, unsigned 16-bit and
 float32 images when either side exceeds 32,767 pixels or the image exceeds
@@ -103,6 +109,13 @@ float32 images when either side exceeds 32,767 pixels or the image exceeds
 This requires upright, black-is-zero data with independently decodable strips
 or tiles of at most 8 million pixels. Contiguous uncompressed strips can be
 split into smaller bands, even when the file contains only one strip.
+
+Colour TIFFs too large for a canvas open the same way: interleaved 8- or 16-bit
+RGB and RGBA, and JPEG-compressed tiles or strips stored as YCbCr. The preview
+and the zoomed detail hold the file's own pixels. In the browser viewer and
+JetBrains IDEs, uncompressed little-endian RGB strips are read from the file as
+needed, so such a file can be larger than memory allows; other colour layouts
+are read into memory whole.
 
 The preview samples a regular grid and scans the full image for finite minimum
 and maximum values. As you zoom, the detail label replaces the preview label.
@@ -266,6 +279,15 @@ worker retains the source and the active inflated NPZ member for slice changes.
 Ordinary C-order 2D float32 NPY files retain the zero-copy loading path. Uint8
 and uint16 planes retain their integer storage; other types use the existing
 float32 display carrier, so float64 and large integers can lose precision.
+
+A C-order 2D `.npy` matrix too large to open whole (more than 268 megapixels,
+a side above 32,767 pixels, or more than 130 million samples) opens on an
+overview and reads the stored elements for each view from the file as you
+zoom; the sample readout always shows the stored value. This works for files
+of any size, including above 4 GB. For uint8, uint16 and float32 the overview
+is read in one pass over the file, so auto-normalization uses the range of
+every sample. Other dtypes read only the overview's rows and normalize to
+their range. Stacks keep plane navigation and still read one plane at a time.
 
 See [multi-dimensional datasets](./datasets.md#numpy-npy--npz) for an example.
 

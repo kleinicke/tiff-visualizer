@@ -127,8 +127,10 @@ await Promise.all([
   cp('media/loading-dark.svg', `${mediaDirectory}/loading-dark.svg`),
   cp('media/loading-hc.svg', `${mediaDirectory}/loading-hc.svg`),
   cp('media/wasm', `${mediaDirectory}/wasm`, { recursive: true }),
-  cp('node_modules/tapirscan/wasm/medium.wasm', `${mediaDirectory}/wasm/tapirscan-medium.wasm`),
 ]);
+// After the folder copy: a compiled tree already holds this file in
+// media/wasm, and two copies writing it at once failed CI with ENOENT on chmod.
+await cp('node_modules/tapirscan/wasm/medium.wasm', `${mediaDirectory}/wasm/tapirscan-medium.wasm`);
 
 // One stylesheet instead of four: each was a render-blocking request, two of
 // them under 1 KB. Concatenated in document order, inside media/ so the

@@ -577,6 +577,16 @@ export class ExrZipPlanJs {
         return v1;
     }
     /**
+     * The OpenEXR compression id of the blocks: 3 for ZIP16, whose blocks
+     * `decode_exr_zip_f32_blocks_*` inflate; any other goes to
+     * `decode_exr_blocks_selected` with `take_header`.
+     * @returns {number}
+     */
+    get compression() {
+        const ret = wasm.exrzipplanjs_compression(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * @returns {Uint32Array}
      */
     get counts() {
@@ -606,6 +616,13 @@ export class ExrZipPlanJs {
      */
     get height() {
         const ret = wasm.exrzipplanjs_height(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get lines_per_block() {
+        const ret = wasm.exrzipplanjs_lines_per_block(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -652,6 +669,16 @@ export class ExrZipPlanJs {
      */
     take_compressed() {
         const ret = wasm.exrzipplanjs_take_compressed(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * The file's header bytes, empty for ZIP16.
+     * @returns {Uint8Array}
+     */
+    take_header() {
+        const ret = wasm.exrzipplanjs_take_header(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
@@ -3683,6 +3710,55 @@ export function decode_dicom_fast(data, frame_index) {
 }
 
 /**
+ * Consecutive scanline blocks of a PIZ, RLE, ZIP1, PXR24 or B44 EXR,
+ * decompressed by the `exr` crate's block decoder and shown as
+ * `decode_exr_zip_f32_blocks_selected` shows ZIP16 blocks.
+ *
+ * # Errors
+ *
+ * Malformed blocks, blocks out of order, or a selection outside the channels.
+ * @param {Uint8Array | number[]} header
+ * @param {Uint8Array | number[]} blob
+ * @param {Uint32Array | number[]} counts
+ * @param {Int32Array | number[]} y_coordinates
+ * @param {number} width
+ * @param {Uint32Array | number[]} kinds
+ * @param {Int32Array | number[]} selection
+ * @returns {F32RangeResult}
+ */
+export function decode_exr_blocks_selected(header, blob, counts, y_coordinates, width, kinds, selection) {
+    const val7 = +width;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5;
+    try {
+        ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray32ToWasm0(counts, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArray32ToWasm0(y_coordinates, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+        ptr4 = passArray32ToWasm0(kinds, wasm.__wbindgen_malloc);
+        len4 = WASM_VECTOR_LEN;
+        ptr5 = passArray32ToWasm0(selection, wasm.__wbindgen_malloc);
+        len5 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 4, 4); }
+        if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 4, 4); }
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.decode_exr_blocks_selected(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, val7, ptr4, len4, ptr5, len5);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return F32RangeResult.__wrap(ret[0]);
+}
+
+/**
  * `decode_exr_planar_fast` (or, without `planar`, `decode_exr_fast`) showing
  * channel group `group` of the result's "Channels" selector, or the group
  * labelled `label` when the file has one ("" for none).
@@ -5075,20 +5151,22 @@ export function extract_exif_tags(data) {
  * @param {Uint8Array | number[]} mask
  * @param {number} width
  * @param {number} height
+ * @param {number | null} [object_connectivity]
  * @returns {Uint8Array}
  */
-export function fill_mask_holes_fast(mask, width, height) {
+export function fill_mask_holes_fast(mask, width, height, object_connectivity) {
     const val2 = +width;
     const val3 = +height;
+    const val4 = +(isLikeNone(object_connectivity) ? 0xFFFFFF : object_connectivity);
     const ptr0 = passArray8ToWasm0(mask, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.fill_mask_holes_fast(ptr0, len0, val2, val3);
+    const ret = wasm.fill_mask_holes_fast(ptr0, len0, val2, val3, val4);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
-    var v4 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    var v5 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v4;
+    return v5;
 }
 
 /**
@@ -5856,6 +5934,10 @@ function getUint8ArrayMemory0() {
         cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
     }
     return cachedUint8ArrayMemory0;
+}
+
+function isLikeNone(x) {
+    return x === undefined || x === null;
 }
 
 function passArray16ToWasm0(arg, malloc) {

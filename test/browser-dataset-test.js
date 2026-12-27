@@ -205,3 +205,19 @@ assert.match(fs.readFileSync('media/modules/scale-bar.ts', 'utf8'), /input\.view
 assert.match(fs.readFileSync('ui/components/MeasureSegment.svelte', 'utf8'), /pending\s*\?\s*'Analyzing objects…'/, 'pending analysis must not be described as zero accepted objects');
 
 console.log('Browser dataset host tests passed');
+
+// What the "open from link" field says before any request is made.
+{
+  const { describeRemoteImageUrlProblem } = loadedUrl.exports;
+  for (const fine of ['https://example.com/scene.tif', 'http://localhost:8080/a.png', 'example.com/a.tif', '/samples/a.tif',
+    './a.tif', 'http://127.0.0.1:4173/a.tif', 'https://[::1]/a.tif', 'https://user@data.example.org:8443/a.tif?x=1', 'localhost:8080/a.tif']) {
+    assert.equal(describeRemoteImageUrlProblem(fine), null, `${fine} can be tried`);
+  }
+  assert.match(describeRemoteImageUrlProblem(''), /Enter a link/);
+  assert.match(describeRemoteImageUrlProblem('   '), /Enter a link/);
+  assert.match(describeRemoteImageUrlProblem('not a url'), /cannot contain spaces/);
+  assert.match(describeRemoteImageUrlProblem('file:///tmp/scene.tif'), /file:\/\/ link points at this computer/);
+  assert.match(describeRemoteImageUrlProblem('ftp://host.example/scene.tif'), /not ftp:\/\//);
+  assert.match(describeRemoteImageUrlProblem('scene'), /does not look like a link/);
+  assert.match(describeRemoteImageUrlProblem('https://scene'), /does not look like a link/);
+}

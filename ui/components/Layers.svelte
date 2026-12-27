@@ -7,7 +7,7 @@
   let { model }: { model: Writable<LayersModel> } = $props();
   const host = $derived($model.host);
 </script>
-<div class="layers-panel" hidden bind:this={host.root} use:panelGestures={'no-drag-header'}>
+<div class="layers-panel" role="region" aria-label="Layers" hidden bind:this={host.root} use:panelGestures={'no-drag-header'}>
   <div class="layers-panel-header">
     <span class="layers-panel-title" bind:this={host.titleEl}>Layers</span>
     <button class="layers-btn layers-add" title="Add image(s) as layers" onclick={() => host.onAddLayer?.()}>+</button>

@@ -1,7 +1,7 @@
 "use strict";
 
 import { deflateRaw, inflateRaw } from 'pako';
-import { simplifyPolyline } from './geometry.js';
+import { roiOutline, simplifyPolyline } from './geometry.js';
 import { isAreaKind, type LineRoi, type PointRoi, type PolygonRoi, type Roi } from './types.js';
 
 /**
@@ -72,6 +72,13 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 
 	let name = fallbackName;
 	if (header2Offset > 0 && header2Offset + HEADER2_SIZE <= bytes.length) {
+		// Hyperstack ROIs name their plane here, not in the header's position.
+		const c = view.getInt32(header2Offset + 4, false);
+		const z = view.getInt32(header2Offset + 8, false);
+		const t = view.getInt32(header2Offset + 12, false);
+		if (c > 0 || z > 0 || t > 0) {
+			notes.push(`Hyperstack position (C ${c}, Z ${z}, T ${t}) is not applied; the ROI is on every plane.`);
+		}
 		const nameOffset = view.getInt32(header2Offset + 16, false);
 		const nameLength = view.getInt32(header2Offset + 20, false);
 		if (nameOffset > 0 && nameLength > 0 && nameOffset + nameLength * 2 <= bytes.length) {
@@ -91,15 +98,35 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 		page: position > 0 ? position - 1 : undefined,
 	};
 
-	const width = right - left;
-	const height = bottom - top;
+	// A damaged header can put the bottom or right edge before the top or
+	// left one; the box between the two edges is still the readable shape.
+	const x = Math.min(left, right);
+	const y = Math.min(top, bottom);
+	const width = Math.abs(right - left);
+	const height = Math.abs(bottom - top);
+	if (right < left || bottom < top) {
+		notes.push('The ROI bounds were stored inverted; imported the box between them.');
+	}
+
+	// ImageJ 1.52+ writes fractional rectangles and ovals as floats over the
+	// line endpoints' slots, next to the rounded integer bounds.
+	if ((type === TYPE_RECT || type === TYPE_OVAL) && subPixel && version >= 223) {
+		const box = [18, 22, 26, 30].map(offset => view.getFloat32(offset, false));
+		if (box.every(Number.isFinite) && box[2] >= 0 && box[3] >= 0) {
+			const [boxX, boxY, boxWidth, boxHeight] = box;
+			return {
+				roi: { ...common, kind: type === TYPE_RECT ? 'rect' : 'ellipse', x: boxX, y: boxY, width: boxWidth, height: boxHeight },
+				notes: [],
+			};
+		}
+	}
 
 	switch (type) {
 		case TYPE_RECT:
-			return { roi: { ...common, kind: 'rect', x: left, y: top, width, height }, notes };
+			return { roi: { ...common, kind: 'rect', x, y, width, height }, notes };
 
 		case TYPE_OVAL:
-			return { roi: { ...common, kind: 'ellipse', x: left, y: top, width, height }, notes };
+			return { roi: { ...common, kind: 'ellipse', x, y, width, height }, notes };
 
 		case TYPE_LINE: {
 			const x1 = view.getFloat32(18, false);
@@ -107,6 +134,7 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 			const x2 = view.getFloat32(26, false);
 			const y2 = view.getFloat32(30, false);
 			const strokeWidth = view.getUint16(34, false);
+			if (![x1, y1, x2, y2].every(Number.isFinite)) { return null; }
 			return {
 				roi: { ...common, kind: 'line', points: [x1, y1, x2, y2], lineWidth: strokeWidth || 1 },
 				notes,
@@ -129,7 +157,7 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 				if (coordinateCount < 2) { return null; }
 			}
 
-			const points: number[] = [];
+			let points: number[] = [];
 			if (subPixel && HEADER_SIZE + coordinateCount * 4 + coordinateCount * 8 <= bytes.length) {
 				// Sub-pixel ROIs carry float coordinates after the integer ones.
 				const floatBase = HEADER_SIZE + coordinateCount * 4;
@@ -139,7 +167,13 @@ export function decodeImageJRoi(bytes: Uint8Array, fallbackName = 'ROI'): ImageJ
 						view.getFloat32(floatBase + coordinateCount * 4 + i * 4, false),
 					);
 				}
-			} else {
+				if (!points.every(Number.isFinite)) {
+					// The integer coordinates are always stored too.
+					points = [];
+					notes.push('Sub-pixel coordinates were unreadable; imported the whole-pixel ones.');
+				}
+			}
+			if (points.length === 0) {
 				for (let i = 0; i < coordinateCount; i++) {
 					points.push(
 						left + view.getInt16(HEADER_SIZE + i * 2, false),
@@ -188,21 +222,29 @@ export function encodeImageJRoi(roi: Roi, outlineForMask?: number[]): Uint8Array
 	let points: number[] | null = null;
 	let bounds = { left: 0, top: 0, right: 0, bottom: 0 };
 	let lineEndpoints: [number, number, number, number] | null = null;
+	let subPixelBox: [number, number, number, number] | null = null;
 
 	switch (roi.kind) {
 		case 'rect':
-			type = TYPE_RECT;
-			bounds = {
-				left: Math.round(roi.x), top: Math.round(roi.y),
-				right: Math.round(roi.x + roi.width), bottom: Math.round(roi.y + roi.height),
-			};
-			break;
 		case 'ellipse':
-			type = TYPE_OVAL;
+			// ImageJ rectangles and ovals are axis-aligned. A rotated one was
+			// written unrotated, a different region in ImageJ; its outline keeps
+			// the shape.
+			if (roi.angle) {
+				type = TYPE_POLYGON;
+				points = roiOutline(roi);
+				break;
+			}
+			type = roi.kind === 'rect' ? TYPE_RECT : TYPE_OVAL;
 			bounds = {
 				left: Math.round(roi.x), top: Math.round(roi.y),
 				right: Math.round(roi.x + roi.width), bottom: Math.round(roi.y + roi.height),
 			};
+			if (![roi.x, roi.y, roi.width, roi.height].every(Number.isInteger)) {
+				// Sub-pixel box in the line slots, as ImageJ's RoiEncoder writes it;
+				// readers that ignore it still get the rounded integer bounds.
+				subPixelBox = [roi.x, roi.y, roi.width, roi.height];
+			}
 			break;
 		case 'line': {
 			type = TYPE_LINE;
@@ -244,10 +286,17 @@ export function encodeImageJRoi(roi: Roi, outlineForMask?: number[]): Uint8Array
 	}
 
 	const coordinateCount = points ? Math.floor(points.length / 2) : 0;
+	// The count is 16 bits; ImageJ itself saves longer outlines only as Java
+	// Shape ROIs, which this encoder does not write. Wrapping it would make a
+	// file ImageJ reads as a few stray vertices.
+	if (coordinateCount > 0xffff) { return null; }
 	// int16 coordinates plus float32 duplicates, so ImageJ reads sub-pixel
 	// positions back at full precision instead of snapping our geometry.
 	const coordinateBytes = points ? coordinateCount * 4 + coordinateCount * 8 : 0;
-	const nameChars = roi.name ? Array.from(roi.name).slice(0, 512) : [];
+	// UTF-16 code units, as ImageJ reads them; never split a surrogate pair.
+	let nameUnits = roi.name ? roi.name.slice(0, 512) : '';
+	if (/[\uD800-\uDBFF]$/.test(nameUnits)) { nameUnits = nameUnits.slice(0, -1); }
+	const nameChars = nameUnits.split('');
 	const header2Offset = HEADER_SIZE + coordinateBytes;
 	const nameOffset = header2Offset + HEADER2_SIZE;
 	const totalSize = nameOffset + nameChars.length * 2;
@@ -264,6 +313,9 @@ export function encodeImageJRoi(roi: Roi, outlineForMask?: number[]): Uint8Array
 	view.setInt16(14, clampInt16(bounds.right), false);
 	view.setUint16(16, coordinateCount, false);
 
+	if (subPixelBox) {
+		subPixelBox.forEach((value, index) => view.setFloat32(18 + index * 4, value, false));
+	}
 	if (lineEndpoints) {
 		view.setFloat32(18, lineEndpoints[0], false);
 		view.setFloat32(22, lineEndpoints[1], false);
@@ -273,7 +325,7 @@ export function encodeImageJRoi(roi: Roi, outlineForMask?: number[]): Uint8Array
 
 	const strokeWidth = (roi as { lineWidth?: number }).lineWidth || 0;
 	view.setUint16(34, Math.min(255, Math.max(0, Math.round(strokeWidth))), false);
-	view.setUint16(50, points ? OPTION_SUB_PIXEL_RESOLUTION : 0, false);
+	view.setUint16(50, points || subPixelBox ? OPTION_SUB_PIXEL_RESOLUTION : 0, false);
 	view.setInt32(56, (roi.page !== undefined ? roi.page + 1 : 0), false);
 	view.setInt32(60, header2Offset, false);
 

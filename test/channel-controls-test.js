@@ -48,6 +48,7 @@ async function main() {
     let pixels, loadedImage;
     const png = {
         bootstrapImageFor: () => null,
+        noteCanvas2d: () => {},
         Image: class {
             naturalWidth = 2; naturalHeight = 1; listeners = {};
             addEventListener(name, fn) { this.listeners[name] = fn; }

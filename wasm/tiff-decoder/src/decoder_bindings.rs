@@ -1015,6 +1015,21 @@ impl ExrZipPlanJs {
     pub fn take_compressed(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.inner.compressed)
     }
+    /// The OpenEXR compression id of the blocks: 3 for ZIP16, whose blocks
+    /// `decode_exr_zip_f32_blocks_*` inflate; any other goes to
+    /// `decode_exr_blocks_selected` with `take_header`.
+    #[wasm_bindgen(getter)]
+    pub fn compression(&self) -> u32 {
+        self.inner.compression
+    }
+    #[wasm_bindgen(getter)]
+    pub fn lines_per_block(&self) -> u32 {
+        self.inner.lines_per_block
+    }
+    /// The file's header bytes, empty for ZIP16.
+    pub fn take_header(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.header)
+    }
 }
 
 #[wasm_bindgen]
@@ -1107,6 +1122,28 @@ pub fn decode_exr_zip_f32_blocks_selected(
     selection: &[i32],
 ) -> Result<F32RangeResult, JsValue> {
     core::decode_exr_zip_f32_blocks_selected(blob, counts, rows, width, kinds, selection)
+        .map(|(data, min, max)| F32RangeResult { data, min, max })
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Consecutive scanline blocks of a PIZ, RLE, ZIP1, PXR24 or B44 EXR,
+/// decompressed by the `exr` crate's block decoder and shown as
+/// `decode_exr_zip_f32_blocks_selected` shows ZIP16 blocks.
+///
+/// # Errors
+///
+/// Malformed blocks, blocks out of order, or a selection outside the channels.
+#[wasm_bindgen]
+pub fn decode_exr_blocks_selected(
+    header: &[u8],
+    blob: &[u8],
+    counts: &[u32],
+    y_coordinates: &[i32],
+    width: u32,
+    kinds: &[u32],
+    selection: &[i32],
+) -> Result<F32RangeResult, JsValue> {
+    core::decode_exr_blocks_selected(header, blob, counts, y_coordinates, width, kinds, selection)
         .map(|(data, min, max)| F32RangeResult { data, min, max })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }

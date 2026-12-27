@@ -84,6 +84,9 @@ function xmlElements(source: string, name: string): Array<{ attributes: Attribut
 	return found;
 }
 
+/** The most planes one dataset series lists, as `ome-tiff.ts` bounds its map. */
+const MAX_DATASET_PLANES = 1 << 18;
+
 function positiveInt(value: string | undefined, fallback: number): number {
 	const parsed = Number(value);
 	return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
@@ -141,6 +144,10 @@ export function parseOmeDatasetXml(xml: string | undefined): OmeDatasetDescripti
 			}
 			return index;
 		};
+		// PlaneCount and the sizes come straight from the XML; a damaged
+		// SizeT with a bare <TiffData/> listed ten million planes here and
+		// stalled the extension host. No dataset holds that many files' planes.
+		let budget = MAX_DATASET_PLANES;
 		const planes = xmlElements(pixelsElement.body, 'TiffData').flatMap(mapping => {
 			const attrs = mapping.attributes;
 			const uuidElement = xmlElements(mapping.body, 'UUID')[0];
@@ -149,7 +156,9 @@ export function parseOmeDatasetXml(xml: string | undefined): OmeDatasetDescripti
 				z: Math.max(0, Number(attrs.FirstZ || 0)),
 				t: Math.max(0, Number(attrs.FirstT || 0)),
 			};
-			const planeCount = positiveInt(attrs.PlaneCount, attrs.IFD === undefined ? planeSizeC * sizeZ * sizeT : 1);
+			const planeCount = Math.min(budget,
+				positiveInt(attrs.PlaneCount, attrs.IFD === undefined ? planeSizeC * sizeZ * sizeT : 1));
+			budget -= planeCount;
 			return Array.from({ length: planeCount }, (_, offset) => ({
 				...coordinatesForIndex(linearIndex(first) + offset),
 				ifd: Math.max(0, Number(attrs.IFD || 0)) + offset,

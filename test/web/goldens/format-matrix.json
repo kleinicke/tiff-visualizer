@@ -24,8 +24,8 @@
      "major": 20.381,
      "minor": 20.381,
      "angle": 89.9999,
-     "centroidX": 9.01347,
-     "centroidY": 9.01347,
+     "centroidX": 9.03111,
+     "centroidY": 9.03111,
      "feret": 25.5438,
      "minFeret": 18.0622,
      "feretAngle": 135,
@@ -46,8 +46,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 35794094,
      "integratedDensity": 44546.5,
-     "centerOfMassX": 8.4044,
-     "centerOfMassY": 7.82039
+     "centerOfMassX": 8.42204,
+     "centerOfMassY": 7.83803
     }
    ]
   },
@@ -340,8 +340,8 @@
      "major": 180.541,
      "minor": 135.406,
      "angle": 0,
-     "centroidX": 79.5,
-     "centroidY": 59.5,
+     "centroidX": 80,
+     "centroidY": 60,
      "feret": 200,
      "minFeret": 120,
      "feretAngle": 143.13,
@@ -362,8 +362,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 4783710,
      "integratedDensity": 4783710,
-     "centerOfMassX": 79.8638,
-     "centerOfMassY": 59.3662
+     "centerOfMassX": 80.3638,
+     "centerOfMassY": 59.8662
     }
    ]
   },
@@ -656,8 +656,8 @@
      "major": 180.541,
      "minor": 135.406,
      "angle": 0,
-     "centroidX": 79.5,
-     "centroidY": 59.5,
+     "centroidX": 80,
+     "centroidY": 60,
      "feret": 200,
      "minFeret": 120,
      "feretAngle": 143.13,
@@ -678,8 +678,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 2419113,
      "integratedDensity": 2419110,
-     "centerOfMassX": 85.2171,
-     "centerOfMassY": 55.4611
+     "centerOfMassX": 85.7171,
+     "centerOfMassY": 55.9611
     }
    ]
   },
@@ -972,8 +972,8 @@
      "major": 72.2163,
      "minor": 54.1622,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 23.5,
+     "centroidX": 32,
+     "centroidY": 24,
      "feret": 80,
      "minFeret": 48,
      "feretAngle": 143.13,
@@ -994,8 +994,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 4717056,
      "integratedDensity": 4717056,
-     "centerOfMassX": 31.7222,
-     "centerOfMassY": 31.4991
+     "centerOfMassX": 32.2222,
+     "centerOfMassY": 31.9991
     }
    ]
   },
@@ -1288,8 +1288,8 @@
      "major": 72.2163,
      "minor": 54.1622,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 23.5,
+     "centroidX": 32,
+     "centroidY": 24,
      "feret": 80,
      "minFeret": 48,
      "feretAngle": 143.13,
@@ -1310,8 +1310,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 1535.98,
      "integratedDensity": 1535.98,
-     "centerOfMassX": 31.7092,
-     "centerOfMassY": 23.4995
+     "centerOfMassX": 32.2092,
+     "centerOfMassY": 23.9995
     }
    ]
   },
@@ -1604,8 +1604,8 @@
      "major": 72.2163,
      "minor": 54.1622,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 23.5,
+     "centroidX": 32,
+     "centroidY": 24,
      "feret": 80,
      "minFeret": 48,
      "feretAngle": 143.13,
@@ -1626,8 +1626,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 390129,
      "integratedDensity": 390129,
-     "centerOfMassX": 31.7106,
-     "centerOfMassY": 23.4981
+     "centerOfMassX": 32.2106,
+     "centerOfMassY": 23.9981
     }
    ]
   },
@@ -1920,8 +1920,8 @@
      "major": 72.2163,
      "minor": 54.1622,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 23.5,
+     "centroidX": 32,
+     "centroidY": 24,
      "feret": 80,
      "minFeret": 48,
      "feretAngle": 143.13,
@@ -1942,8 +1942,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 100658895,
      "integratedDensity": 100659000,
-     "centerOfMassX": 31.7092,
-     "centerOfMassY": 23.4995
+     "centerOfMassX": 32.2092,
+     "centerOfMassY": 23.9995
     }
    ]
   },
@@ -2236,8 +2236,8 @@
      "major": 72.2163,
      "minor": 54.1622,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 23.5,
+     "centroidX": 32,
+     "centroidY": 24,
      "feret": 80,
      "minFeret": 48,
      "feretAngle": 143.13,
@@ -2258,8 +2258,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 406604,
      "integratedDensity": 406604,
-     "centerOfMassX": 20,
-     "centerOfMassY": 24
+     "centerOfMassX": 20.5,
+     "centerOfMassY": 24.5
     }
    ]
   },
@@ -2552,8 +2552,8 @@
      "major": 36.1081,
      "minor": 27.0811,
      "angle": 0,
-     "centroidX": 15.5,
-     "centroidY": 11.5,
+     "centroidX": 16,
+     "centroidY": 12,
      "feret": 40,
      "minFeret": 24,
      "feretAngle": 143.13,
@@ -2574,8 +2574,8 @@
      "nonFiniteCount": 25,
      "rawIntegratedDensity": 5836.5,
      "integratedDensity": 6032.88,
-     "centerOfMassX": 19.6674,
-     "centerOfMassY": 12.7274
+     "centerOfMassX": 20.1674,
+     "centerOfMassY": 13.2274
     }
    ]
   },
@@ -2867,8 +2867,8 @@
      "major": 338.514,
      "minor": 170.385,
      "angle": 90,
-     "centroidX": 75,
-     "centroidY": 149.5,
+     "centroidX": 75.5,
+     "centroidY": 150,
      "feret": 335.859,
      "minFeret": 151,
      "feretAngle": 116.718,
@@ -2889,8 +2889,8 @@
      "nonFiniteCount": 1,
      "rawIntegratedDensity": 176322,
      "integratedDensity": 176326,
-     "centerOfMassX": 69.446,
-     "centerOfMassY": 173.259
+     "centerOfMassX": 69.946,
+     "centerOfMassY": 173.759
     }
    ]
   },
@@ -3182,8 +3182,8 @@
      "major": 72.2163,
      "minor": 54.1622,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 23.5,
+     "centroidX": 32,
+     "centroidY": 24,
      "feret": 80,
      "minFeret": 48,
      "feretAngle": 143.13,
@@ -3204,8 +3204,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 3631.67,
      "integratedDensity": 3631.67,
-     "centerOfMassX": 32.6345,
-     "centerOfMassY": 23.5299
+     "centerOfMassX": 33.1345,
+     "centerOfMassY": 24.0299
     }
    ]
   },
@@ -3497,8 +3497,8 @@
      "major": 10.1554,
      "minor": 6.77028,
      "angle": 0,
-     "centroidX": 4,
-     "centroidY": 2.5,
+     "centroidX": 4.5,
+     "centroidY": 3,
      "feret": 10.8167,
      "minFeret": 6,
      "feretAngle": 146.31,
@@ -3519,8 +3519,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 26.6646,
      "integratedDensity": 26.6646,
-     "centerOfMassX": 4.25157,
-     "centerOfMassY": 3.49057
+     "centerOfMassX": 4.75157,
+     "centerOfMassY": 3.99057
     }
    ]
   },
@@ -3812,8 +3812,8 @@
      "major": 11.2838,
      "minor": 7.89865,
      "angle": 0,
-     "centroidX": 4.5,
-     "centroidY": 3,
+     "centroidX": 5,
+     "centroidY": 3.5,
      "feret": 12.2066,
      "minFeret": 7,
      "feretAngle": 145.008,
@@ -3834,8 +3834,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 70,
      "integratedDensity": 70,
-     "centerOfMassX": 4.73913,
-     "centerOfMassY": 4.15942
+     "centerOfMassX": 5.23913,
+     "centerOfMassY": 4.65942
     }
    ]
   },
@@ -4127,8 +4127,8 @@
      "major": 1805.41,
      "minor": 1444.33,
      "angle": 0,
-     "centroidX": 799.5,
-     "centroidY": 639.5,
+     "centroidX": 800,
+     "centroidY": 640,
      "feret": 2049,
      "minFeret": 1280,
      "feretAngle": 141.34,
@@ -4149,8 +4149,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 1792940,
      "integratedDensity": 1792940,
-     "centerOfMassX": 1099.28,
-     "centerOfMassY": 639.253
+     "centerOfMassX": 1099.78,
+     "centerOfMassY": 639.753
     }
    ]
   },
@@ -4442,8 +4442,8 @@
      "major": 2.25676,
      "minor": 2.25676,
      "angle": 0,
-     "centroidX": 0.5,
-     "centroidY": 0.5,
+     "centroidX": 1,
+     "centroidY": 1,
      "feret": 2.82843,
      "minFeret": 2,
      "feretAngle": 135,
@@ -4464,8 +4464,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 510,
      "integratedDensity": 510,
-     "centerOfMassX": 0.5,
-     "centerOfMassY": 0.5
+     "centerOfMassX": 1,
+     "centerOfMassY": 1
     }
    ]
   },
@@ -4757,8 +4757,8 @@
      "major": 4.51352,
      "minor": 4.51352,
      "angle": 0,
-     "centroidX": 1.5,
-     "centroidY": 1.5,
+     "centroidX": 2,
+     "centroidY": 2,
      "feret": 5.65685,
      "minFeret": 4,
      "feretAngle": 135,
@@ -4779,8 +4779,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 2415,
      "integratedDensity": 2415,
-     "centerOfMassX": 1.93789,
-     "centerOfMassY": 1.69358
+     "centerOfMassX": 2.43789,
+     "centerOfMassY": 2.19358
     }
    ]
   },
@@ -5072,8 +5072,8 @@
      "major": 6.77028,
      "minor": 4.51352,
      "angle": 0,
-     "centroidX": 2.5,
-     "centroidY": 1.5,
+     "centroidX": 3,
+     "centroidY": 2,
      "feret": 7.2111,
      "minFeret": 4,
      "feretAngle": 146.31,
@@ -5094,8 +5094,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 3060,
      "integratedDensity": 3060,
-     "centerOfMassX": 2.5,
-     "centerOfMassY": 1.41667
+     "centerOfMassX": 3,
+     "centerOfMassY": 1.91667
     }
    ]
   },
@@ -5387,8 +5387,8 @@
      "major": 18.0541,
      "minor": 18.0541,
      "angle": 0,
-     "centroidX": 7.5,
-     "centroidY": 7.5,
+     "centroidX": 8,
+     "centroidY": 8,
      "feret": 22.6274,
      "minFeret": 16,
      "feretAngle": 135,
@@ -5409,8 +5409,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 30720,
      "integratedDensity": 30720,
-     "centerOfMassX": 10.3333,
-     "centerOfMassY": 7.5
+     "centerOfMassX": 10.8333,
+     "centerOfMassY": 8
     }
    ]
   },
@@ -5702,8 +5702,8 @@
      "major": 13.5406,
      "minor": 9.02703,
      "angle": 0,
-     "centroidX": 5.5,
-     "centroidY": 3.5,
+     "centroidX": 6,
+     "centroidY": 4,
      "feret": 14.4222,
      "minFeret": 8,
      "feretAngle": 146.31,
@@ -5724,8 +5724,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 11120,
      "integratedDensity": 11120,
-     "centerOfMassX": 5.57842,
-     "centerOfMassY": 4.3259
+     "centerOfMassX": 6.07842,
+     "centerOfMassY": 4.8259
     }
    ]
   },
@@ -6017,8 +6017,8 @@
      "major": 13.5406,
      "minor": 9.02703,
      "angle": 0,
-     "centroidX": 5.5,
-     "centroidY": 3.5,
+     "centroidX": 6,
+     "centroidY": 4,
      "feret": 14.4222,
      "minFeret": 8,
      "feretAngle": 146.31,
@@ -6039,8 +6039,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 144,
      "integratedDensity": 144,
-     "centerOfMassX": 5.75088,
-     "centerOfMassY": 4.82632
+     "centerOfMassX": 6.25088,
+     "centerOfMassY": 5.32632
     }
    ]
   },
@@ -6332,8 +6332,8 @@
      "major": 6.77028,
      "minor": 6.77028,
      "angle": 0,
-     "centroidX": 2.5,
-     "centroidY": 2.5,
+     "centroidX": 3,
+     "centroidY": 3,
      "feret": 8.48528,
      "minFeret": 6,
      "feretAngle": 135,
@@ -6354,8 +6354,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 18,
      "integratedDensity": 18,
-     "centerOfMassX": 2.66667,
-     "centerOfMassY": 3.5
+     "centerOfMassX": 3.16667,
+     "centerOfMassY": 4
     }
    ]
   },
@@ -6647,8 +6647,8 @@
      "major": 72.2163,
      "minor": 45.1352,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 19.5,
+     "centroidX": 32,
+     "centroidY": 20,
      "feret": 75.4718,
      "minFeret": 40,
      "feretAngle": 147.995,
@@ -6669,8 +6669,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 456960,
      "integratedDensity": 456960,
-     "centerOfMassX": 39.0581,
-     "centerOfMassY": 17.4341
+     "centerOfMassX": 39.5581,
+     "centerOfMassY": 17.9341
     }
    ]
   },
@@ -6962,8 +6962,8 @@
      "major": 18.0541,
      "minor": 11.2838,
      "angle": 0,
-     "centroidX": 7.5,
-     "centroidY": 4.5,
+     "centroidX": 8,
+     "centroidY": 5,
      "feret": 18.868,
      "minFeret": 10,
      "feretAngle": 147.995,
@@ -6984,8 +6984,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 19216,
      "integratedDensity": 19216,
-     "centerOfMassX": 7.63114,
-     "centerOfMassY": 5.17277
+     "centerOfMassX": 8.13114,
+     "centerOfMassY": 5.67277
     }
    ]
   },
@@ -7277,8 +7277,8 @@
      "major": 18.0541,
      "minor": 11.2838,
      "angle": 0,
-     "centroidX": 7.5,
-     "centroidY": 4.5,
+     "centroidX": 8,
+     "centroidY": 5,
      "feret": 18.868,
      "minFeret": 10,
      "feretAngle": 147.995,
@@ -7299,8 +7299,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 5242722,
      "integratedDensity": 5242720,
-     "centerOfMassX": 7.7673,
-     "centerOfMassY": 6.1604
+     "centerOfMassX": 8.2673,
+     "centerOfMassY": 6.6604
     }
    ]
   },
@@ -7592,8 +7592,8 @@
      "major": 72.2163,
      "minor": 45.1352,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 19.5,
+     "centroidX": 32,
+     "centroidY": 20,
      "feret": 75.4718,
      "minFeret": 40,
      "feretAngle": 147.995,
@@ -7614,8 +7614,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 338030,
      "integratedDensity": 338030,
-     "centerOfMassX": 40.5571,
-     "centerOfMassY": 18.7595
+     "centerOfMassX": 41.0571,
+     "centerOfMassY": 19.2595
     }
    ]
   },
@@ -7907,8 +7907,8 @@
      "major": 72.2163,
      "minor": 45.1352,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 19.5,
+     "centroidX": 32,
+     "centroidY": 20,
      "feret": 75.4718,
      "minFeret": 40,
      "feretAngle": 147.995,
@@ -7929,8 +7929,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 337984,
      "integratedDensity": 337984,
-     "centerOfMassX": 40.5572,
-     "centerOfMassY": 18.7698
+     "centerOfMassX": 41.0572,
+     "centerOfMassY": 19.2698
     }
    ]
   },
@@ -8222,8 +8222,8 @@
      "major": 72.2163,
      "minor": 45.1352,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 19.5,
+     "centroidX": 32,
+     "centroidY": 20,
      "feret": 75.4718,
      "minFeret": 40,
      "feretAngle": 147.995,
@@ -8244,8 +8244,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 337484,
      "integratedDensity": 337484,
-     "centerOfMassX": 40.5968,
-     "centerOfMassY": 18.7783
+     "centerOfMassX": 41.0968,
+     "centerOfMassY": 19.2783
     }
    ]
   },
@@ -8537,8 +8537,8 @@
      "major": 72.2163,
      "minor": 45.1352,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 19.5,
+     "centroidX": 32,
+     "centroidY": 20,
      "feret": 75.4718,
      "minFeret": 40,
      "feretAngle": 147.995,
@@ -8559,8 +8559,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 337984,
      "integratedDensity": 337984,
-     "centerOfMassX": 40.5572,
-     "centerOfMassY": 18.7698
+     "centerOfMassX": 41.0572,
+     "centerOfMassY": 19.2698
     }
    ]
   },
@@ -8852,8 +8852,8 @@
      "major": 72.2163,
      "minor": 45.1352,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 19.5,
+     "centroidX": 32,
+     "centroidY": 20,
      "feret": 75.4718,
      "minFeret": 40,
      "feretAngle": 147.995,
@@ -8874,8 +8874,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 337984,
      "integratedDensity": 337984,
-     "centerOfMassX": 40.5572,
-     "centerOfMassY": 18.7698
+     "centerOfMassX": 41.0572,
+     "centerOfMassY": 19.2698
     }
    ]
   },
@@ -9167,8 +9167,8 @@
      "major": 72.2163,
      "minor": 45.1352,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 19.5,
+     "centroidX": 32,
+     "centroidY": 20,
      "feret": 75.4718,
      "minFeret": 40,
      "feretAngle": 147.995,
@@ -9189,8 +9189,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 337984,
      "integratedDensity": 337984,
-     "centerOfMassX": 40.5572,
-     "centerOfMassY": 18.7698
+     "centerOfMassX": 41.0572,
+     "centerOfMassY": 19.2698
     }
    ]
   },
@@ -9482,8 +9482,8 @@
      "major": 72.2163,
      "minor": 45.1352,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 19.5,
+     "centroidX": 32,
+     "centroidY": 20,
      "feret": 75.4718,
      "minFeret": 40,
      "feretAngle": 147.995,
@@ -9504,8 +9504,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 337984,
      "integratedDensity": 337984,
-     "centerOfMassX": 40.5572,
-     "centerOfMassY": 18.7698
+     "centerOfMassX": 41.0572,
+     "centerOfMassY": 19.2698
     }
    ]
   },
@@ -9797,8 +9797,8 @@
      "major": 72.2163,
      "minor": 54.1622,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 23.5,
+     "centroidX": 32,
+     "centroidY": 24,
      "feret": 80,
      "minFeret": 48,
      "feretAngle": 143.13,
@@ -9819,8 +9819,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 390129,
      "integratedDensity": 390129,
-     "centerOfMassX": 31.7106,
-     "centerOfMassY": 23.4981
+     "centerOfMassX": 32.2106,
+     "centerOfMassY": 23.9981
     }
    ]
   },
@@ -10112,8 +10112,8 @@
      "major": 72.2163,
      "minor": 54.1622,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 23.5,
+     "centroidX": 32,
+     "centroidY": 24,
      "feret": 80,
      "minFeret": 48,
      "feretAngle": 143.13,
@@ -10134,8 +10134,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 1535.98,
      "integratedDensity": 1535.98,
-     "centerOfMassX": 31.7092,
-     "centerOfMassY": 23.4995
+     "centerOfMassX": 32.2092,
+     "centerOfMassY": 23.9995
     }
    ]
   },
@@ -10427,8 +10427,8 @@
      "major": 72.2163,
      "minor": 54.1622,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 23.5,
+     "centroidX": 32,
+     "centroidY": 24,
      "feret": 80,
      "minFeret": 48,
      "feretAngle": 143.13,
@@ -10449,8 +10449,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 390129,
      "integratedDensity": 390129,
-     "centerOfMassX": 31.7106,
-     "centerOfMassY": 23.4981
+     "centerOfMassX": 32.2106,
+     "centerOfMassY": 23.9981
     }
    ]
   },
@@ -10742,8 +10742,8 @@
      "major": 72.2163,
      "minor": 54.1622,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 23.5,
+     "centroidX": 32,
+     "centroidY": 24,
      "feret": 80,
      "minFeret": 48,
      "feretAngle": 143.13,
@@ -10764,8 +10764,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 100658895,
      "integratedDensity": 100659000,
-     "centerOfMassX": 31.7092,
-     "centerOfMassY": 23.4995
+     "centerOfMassX": 32.2092,
+     "centerOfMassY": 23.9995
     }
    ]
   },
@@ -11057,8 +11057,8 @@
      "major": 72.2163,
      "minor": 54.1622,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 23.5,
+     "centroidX": 32,
+     "centroidY": 24,
      "feret": 80,
      "minFeret": 48,
      "feretAngle": 143.13,
@@ -11079,8 +11079,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 390129,
      "integratedDensity": 390129,
-     "centerOfMassX": 31.7106,
-     "centerOfMassY": 23.4981
+     "centerOfMassX": 32.2106,
+     "centerOfMassY": 23.9981
     }
    ]
   },
@@ -11372,8 +11372,8 @@
      "major": 72.2163,
      "minor": 54.1622,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 23.5,
+     "centroidX": 32,
+     "centroidY": 24,
      "feret": 80,
      "minFeret": 48,
      "feretAngle": 143.13,
@@ -11394,8 +11394,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 390129,
      "integratedDensity": 390129,
-     "centerOfMassX": 31.7106,
-     "centerOfMassY": 23.4981
+     "centerOfMassX": 32.2106,
+     "centerOfMassY": 23.9981
     }
    ]
   },
@@ -11687,8 +11687,8 @@
      "major": 36.1081,
      "minor": 27.0811,
      "angle": 0,
-     "centroidX": 15.5,
-     "centroidY": 11.5,
+     "centroidX": 16,
+     "centroidY": 12,
      "feret": 40,
      "minFeret": 24,
      "feretAngle": 143.13,
@@ -11709,8 +11709,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 370752,
      "integratedDensity": 370752,
-     "centerOfMassX": 15.5731,
-     "centerOfMassY": 7.38875
+     "centerOfMassX": 16.0731,
+     "centerOfMassY": 7.88875
     }
    ]
   },
@@ -12002,8 +12002,8 @@
      "major": 36.1081,
      "minor": 27.0811,
      "angle": 0,
-     "centroidX": 15.5,
-     "centroidY": 11.5,
+     "centroidX": 16,
+     "centroidY": 12,
      "feret": 40,
      "minFeret": 24,
      "feretAngle": 143.13,
@@ -12024,8 +12024,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 370752,
      "integratedDensity": 370752,
-     "centerOfMassX": 15.5731,
-     "centerOfMassY": 7.38875
+     "centerOfMassX": 16.0731,
+     "centerOfMassY": 7.88875
     }
    ]
   },
@@ -12317,8 +12317,8 @@
      "major": 27.0811,
      "minor": 13.5406,
      "angle": 0,
-     "centroidX": 11.625,
-     "centroidY": 5.75,
+     "centroidX": 12,
+     "centroidY": 6,
      "feret": 26.8328,
      "minFeret": 12,
      "feretAngle": 153.435,
@@ -12339,8 +12339,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": -491904,
      "integratedDensity": -184464,
-     "centerOfMassX": 11.7917,
-     "centerOfMassY": 7.74913
+     "centerOfMassX": 12.1667,
+     "centerOfMassY": 7.99913
     }
    ]
   },
@@ -12632,8 +12632,8 @@
      "major": 72.2163,
      "minor": 54.1622,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 23.5,
+     "centroidX": 32,
+     "centroidY": 24,
      "feret": 80,
      "minFeret": 48,
      "feretAngle": 143.13,
@@ -12654,8 +12654,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 6288297,
      "integratedDensity": 6288300,
-     "centerOfMassX": 31.7093,
-     "centerOfMassY": 23.4995
+     "centerOfMassX": 32.2093,
+     "centerOfMassY": 23.9995
     }
    ]
   },
@@ -12947,8 +12947,8 @@
      "major": 36.1081,
      "minor": 27.0811,
      "angle": 0,
-     "centroidX": 15.5,
-     "centroidY": 11.5,
+     "centroidX": 16,
+     "centroidY": 12,
      "feret": 40,
      "minFeret": 24,
      "feretAngle": 143.13,
@@ -12969,8 +12969,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 215386,
      "integratedDensity": 215386,
-     "centerOfMassX": 15.5304,
-     "centerOfMassY": 11.5854
+     "centerOfMassX": 16.0304,
+     "centerOfMassY": 12.0854
     }
    ]
   },
@@ -13262,8 +13262,8 @@
      "major": 3.61081,
      "minor": 2.70811,
      "angle": 1.10929e-15,
-     "centroidX": 1.55,
-     "centroidY": 1.15,
+     "centroidX": 1.6,
+     "centroidY": 1.2,
      "feret": 4,
      "minFeret": 2.4,
      "feretAngle": 143.13,
@@ -13284,8 +13284,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 11904,
      "integratedDensity": 119.04,
-     "centerOfMassX": 2.1,
-     "centerOfMassY": 1.15
+     "centerOfMassX": 2.15,
+     "centerOfMassY": 1.2
     }
    ]
   },
@@ -13577,8 +13577,8 @@
      "major": 4.51352,
      "minor": 3.38514,
      "angle": 0,
-     "centroidX": 1.5,
-     "centroidY": 1,
+     "centroidX": 2,
+     "centroidY": 1.5,
      "feret": 5,
      "minFeret": 3,
      "feretAngle": 143.13,
@@ -13599,8 +13599,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 138,
      "integratedDensity": 138,
-     "centerOfMassX": 1.6087,
-     "centerOfMassY": 1.57971
+     "centerOfMassX": 2.1087,
+     "centerOfMassY": 2.07971
     }
    ]
   },
@@ -13892,8 +13892,8 @@
      "major": 4.51352,
      "minor": 3.38514,
      "angle": 0,
-     "centroidX": 1.5,
-     "centroidY": 1,
+     "centroidX": 2,
+     "centroidY": 1.5,
      "feret": 5,
      "minFeret": 3,
      "feretAngle": 143.13,
@@ -13914,8 +13914,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 138,
      "integratedDensity": 138,
-     "centerOfMassX": 1.6087,
-     "centerOfMassY": 1.57971
+     "centerOfMassX": 2.1087,
+     "centerOfMassY": 2.07971
     }
    ]
   },
@@ -14207,8 +14207,8 @@
      "major": 5.6419,
      "minor": 4.51352,
      "angle": 0,
-     "centroidX": 2,
-     "centroidY": 1.5,
+     "centroidX": 2.5,
+     "centroidY": 2,
      "feret": 6.40312,
      "minFeret": 4,
      "feretAngle": 141.34,
@@ -14229,8 +14229,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 3920,
      "integratedDensity": 3920,
-     "centerOfMassX": 2.2449,
-     "centerOfMassY": 2.0102
+     "centerOfMassX": 2.7449,
+     "centerOfMassY": 2.5102
     }
    ]
   },
@@ -14522,8 +14522,8 @@
      "major": 72.2163,
      "minor": 45.1352,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 19.5,
+     "centroidX": 32,
+     "centroidY": 20,
      "feret": 75.4718,
      "minFeret": 40,
      "feretAngle": 147.995,
@@ -14544,8 +14544,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 337984,
      "integratedDensity": 337984,
-     "centerOfMassX": 40.5572,
-     "centerOfMassY": 18.7698
+     "centerOfMassX": 41.0572,
+     "centerOfMassY": 19.2698
     }
    ]
   },
@@ -14837,8 +14837,8 @@
      "major": 72.2163,
      "minor": 45.1352,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 19.5,
+     "centroidX": 32,
+     "centroidY": 20,
      "feret": 75.4718,
      "minFeret": 40,
      "feretAngle": 147.995,
@@ -14859,8 +14859,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 337984,
      "integratedDensity": 337984,
-     "centerOfMassX": 40.5572,
-     "centerOfMassY": 18.7698
+     "centerOfMassX": 41.0572,
+     "centerOfMassY": 19.2698
     }
    ]
   },
@@ -15152,8 +15152,8 @@
      "major": 72.2163,
      "minor": 45.1352,
      "angle": 0,
-     "centroidX": 31.5,
-     "centroidY": 19.5,
+     "centroidX": 32,
+     "centroidY": 20,
      "feret": 75.4718,
      "minFeret": 40,
      "feretAngle": 147.995,
@@ -15174,8 +15174,8 @@
      "nonFiniteCount": 0,
      "rawIntegratedDensity": 337984,
      "integratedDensity": 337984,
-     "centerOfMassX": 40.5572,
-     "centerOfMassY": 18.7698
+     "centerOfMassX": 41.0572,
+     "centerOfMassY": 19.2698
     }
    ]
   },

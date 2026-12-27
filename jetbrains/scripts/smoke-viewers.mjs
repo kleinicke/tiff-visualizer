@@ -187,7 +187,7 @@ try {
       const downloadPromise = page.waitForEvent('download');
       await page.evaluate(() => window.scientificImageHost.command('exportLayers'));
       const download = await downloadPromise.catch(async error => { console.error(await page.locator('body').innerText()); throw error; });
-      assert.equal(download.suggestedFilename(), 'scientific-image-export.png');
+      assert.equal(download.suggestedFilename(), `${path.basename(sample).replace(/\.[^.]+$/, '')}-export.png`);
       const exportDir = path.join(root, 'build/release-evidence');
       await mkdir(exportDir, { recursive: true });
       const exported = path.join(exportDir, `${path.basename(sample)}.png`);

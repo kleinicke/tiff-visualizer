@@ -322,10 +322,18 @@ const detailPool = new StripDecodePool();
 const detailPlans = new WeakMap<ArrayBuffer, { job: Record<string, any>, offsets: Float64Array, counts: Float64Array, tables?: Uint8Array } | null>();
 let nextDetailWorker = 0;
 
+/** Interleaved 8/16-bit RGB(A), or JPEG YCbCr that decodes to RGB: Rust's `needs_color_preview` layouts. */
+function isColorPreviewPlan(plan: any): boolean {
+	return plan.sample_format === 1 && [8, 16].includes(plan.bits_per_sample)
+		&& ((plan.photometric_interpretation === 2 && [3, 4].includes(plan.channels))
+			|| (plan.photometric_interpretation === 6 && plan.channels === 3 && plan.compression === 7 && plan.bits_per_sample === 8));
+}
+
 function detailPlan(plan: any, offsets: Float64Array, counts: Float64Array) {
 	if (plan && plan.planar_configuration === 1 && plan.orientation === 1
-		&& plan.channels === 1 && ((plan.bits_per_sample === 32 && plan.sample_format === 3)
-			|| (plan.sample_format === 1 && [8, 16].includes(plan.bits_per_sample) && plan.photometric_interpretation === 1))
+		&& ((plan.channels === 1 && ((plan.bits_per_sample === 32 && plan.sample_format === 3)
+			|| (plan.sample_format === 1 && [8, 16].includes(plan.bits_per_sample) && plan.photometric_interpretation === 1)))
+			|| isColorPreviewPlan(plan))
 		&& (plan.tile_width || plan.width) * (plan.tile_length || Math.min(plan.rows_per_strip, plan.height)) <= 8_000_000) {
 		return {
 			offsets, counts, tables: plan.compression === 7 ? plan.jpeg_tables : undefined,
@@ -397,7 +405,7 @@ export async function tryParallelTiffDetail(
 	// into a standalone result so neither the cache nor a transfer can
 	// mutate or detach the original file. Byte copies preserve NaN payloads.
 	if (!file && blocks === 1 && job.compression === 1 && job.predictor === 1 && job.littleEndian &&
-		job.photometricInterpretation === 1 && new Uint8Array(Uint16Array.of(1).buffer)[0] === 1 &&
+		job.channels === 1 && job.photometricInterpretation === 1 && new Uint8Array(Uint16Array.of(1).buffer)[0] === 1 &&
 		count === width * (job.tileWidth ? height : Math.min(height, job.height - row * height)) * size) {
 		const bytes = new Uint8Array(buffer);
 		const data = new Carrier(rect.width * rect.height);
@@ -513,6 +521,12 @@ export interface ExrZipBlockPlan {
 	channelKinds?: Uint32Array;
 	/** Displayed channels as indices into the block's channels (-1: 1.0), interleaved per pixel. */
 	selection?: Int32Array;
+	/** OpenEXR compression id; 3 (ZIP16) when absent. */
+	compression?: number;
+	/** Scanlines per block; 16 (ZIP16) when absent. */
+	linesPerBlock?: number;
+	/** The file's headers, which workers need to decode any codec but ZIP16. */
+	header?: Uint8Array;
 }
 
 export interface HdrSamples {
@@ -909,7 +923,8 @@ async function decodePreviewPlan(
 	const previewWidth: number = header.width;
 	const previewHeight: number = header.height;
 	const Carrier = previewCarrier(plan.bits_per_sample);
-	const data = new Carrier(previewWidth * previewHeight);
+	const previewChannels: number = header.channels || 1;
+	const data = new Carrier(previewWidth * previewHeight * previewChannels);
 	const tables = plan.compression === 7 ? plan.jpeg_tables : undefined;
 	let dispatched = 0;
 	let min = Infinity;
@@ -947,7 +962,7 @@ async function decodePreviewPlan(
 				...layout,
 			}, [blob.buffer, rangeCounts.buffer], index);
 			// This range's first preview row: the grid rows before its first source row.
-			data.set(part.samples, Math.ceil(range.first * rowsPerUnit / reduction) * previewWidth);
+			data.set(part.samples, Math.ceil(range.first * rowsPerUnit / reduction) * previewWidth * previewChannels);
 			releaseBuffer(part.samples);
 			if (part.min < min) { min = part.min; }
 			if (part.max > max) { max = part.max; }
@@ -975,7 +990,7 @@ export function previewResult(header: any, data: Float32Array | Uint8Array | Uin
 		pageCount: 2,
 		width: header.width,
 		height: header.height,
-		channels: 1,
+		channels: header.channels || 1,
 		bitsPerSample: header.bits_per_sample,
 		sampleFormat: header.sample_format,
 		sampleKind: data instanceof Uint8Array ? 1 : data instanceof Uint16Array ? 3 : 0,
@@ -992,7 +1007,8 @@ export function previewResult(header: any, data: Float32Array | Uint8Array | Uin
 		tileCount: header.tile_count,
 		directDecode: header.direct_decode,
 		data,
-		rasters: [data],
+		// Colour previews stay interleaved, as a packed RGB decode does.
+		...((header.channels || 1) === 1 ? { rasters: [data] } : {}),
 		min,
 		max,
 		allTagsJson: header.all_tags_json,
@@ -1015,13 +1031,18 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 	channels: number;
 } | null> {
 	const { width, height, dataY, counts, yCoordinates } = plan;
+	// ZIP16 blocks are inflated by our own Rust code; other codecs by the exr
+	// crate's block decoder, which needs the file's headers in every job.
+	const zip16 = (plan.compression ?? 3) === 3;
+	const lines = plan.linesPerBlock ?? 16;
+	if (!zip16 && !plan.header?.length) { return null; }
 	let compressed = plan.compressed;
 	const fileOffsets = plan.offsets?.length ? plan.offsets : null;
 	const kinds = plan.channelKinds ?? Uint32Array.of(2);
 	const channelCount = kinds.length;
 	// One float channel shown as it is stored keeps the plain path; anything
 	// else is selected, converted and interleaved by the workers.
-	const plain = channelCount === 1 && kinds[0] === 2 && (!plan.selection || (plan.selection.length === 1 && plan.selection[0] === 0));
+	const plain = zip16 && channelCount === 1 && kinds[0] === 2 && (!plan.selection || (plan.selection.length === 1 && plan.selection[0] === 0));
 	const selection = plain ? null : plan.selection ?? Int32Array.of(0);
 	const rowBytes = Array.from(kinds).reduce((sum, kind) => sum + (kind === 1 ? 2 : 4), 0) * width;
 	const outChannels = selection ? selection.length : 1;
@@ -1035,8 +1056,8 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 	let totalCompressed = 0;
 	for (let index = 0; index < counts.length; index++) {
 		const row = yCoordinates[index] - dataY;
-		if (row !== index * 16 || row >= height) { return null; }
-		rows[index] = Math.min(16, height - row);
+		if (row !== index * lines || row >= height) { return null; }
+		rows[index] = Math.min(lines, height - row);
 		offsets[index] = totalCompressed;
 		totalCompressed += counts[index];
 	}
@@ -1087,6 +1108,8 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 		}
 		const jobCounts = counts.slice(job.first, job.last);
 		const jobRows = rows.slice(job.first, job.last);
+		const header = zip16 ? undefined : plan.header!.slice();
+		const jobY = zip16 ? undefined : yCoordinates.slice(job.first, job.last);
 		return pool.run({
 			kind: 'exr-zip',
 			blob: blob.buffer,
@@ -1095,7 +1118,9 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 			width,
 			kinds: selection ? Array.from(kinds) : undefined,
 			selection: selection ? Array.from(selection) : undefined,
-		}, [blob.buffer, jobCounts.buffer, jobRows.buffer], workerIndex);
+			header: header?.buffer,
+			yCoordinates: jobY?.buffer,
+		}, [blob.buffer, jobCounts.buffer, jobRows.buffer, ...(header && jobY ? [header.buffer, jobY.buffer] : [])], workerIndex);
 	};
 
 	const started = performance.now();
@@ -1218,7 +1243,7 @@ export async function tryStreamingStripParallelDecode(
 				if (header.compression !== 1) { warmDetailPool(); }
 				const Carrier = previewCarrier(header.bits_per_sample);
 				const size = Carrier.BYTES_PER_ELEMENT;
-				if (pixels.byteLength !== header.width * header.height * size) { return null; }
+				if (pixels.byteLength !== header.width * header.height * (header.channels || 1) * size) { return null; }
 				const data = pixels.byteOffset % size || !(pixels.buffer instanceof ArrayBuffer) ? new Carrier(pixels.slice().buffer)
 					: new Carrier(pixels.buffer, pixels.byteOffset, pixels.byteLength / size);
 				return { preview: previewResult(header, data, min ?? Infinity, max ?? -Infinity, 'wasm (local file preview)', []) };

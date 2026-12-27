@@ -51,39 +51,57 @@ pub(crate) fn decode_jpegxr_pixels(
         ));
     }
 
-    let image = jpegxr::decode_bytes(data)
-        .map_err(|e| DecodeError::new(format!("{}: JPEG XR decode failed: {:?}", context, e)))?;
-    let format = image.pixel_format();
+    let fail =
+        |e: jpegxr::Error| DecodeError::new(format!("{}: JPEG XR decode failed: {:?}", context, e));
+    let mut decoder = jpegxr::Decoder::from_slice(data).map_err(fail)?;
+    let (width, height) = decoder.dimensions().map_err(fail)?;
+    let format = decoder.pixel_format().map_err(fail)?;
     let channels = format.channel_count() as u32;
     let bits_per_sample = format.bits_per_sample() as u32;
     let bytes_per_sample = (bits_per_sample as usize).div_ceil(8);
-    let row_bytes = (image.width() as usize)
+    let row_bytes = (width as usize)
         .checked_mul(channels as usize)
         .and_then(|v| v.checked_mul(bytes_per_sample))
         .ok_or_else(|| DecodeError::new(format!("{}: JPEG XR row size overflows", context)))?;
-    let mut pixels = Vec::with_capacity(
-        row_bytes
-            .checked_mul(image.height() as usize)
-            .ok_or_else(|| {
-                DecodeError::new(format!("{}: JPEG XR image size overflows", context))
-            })?,
-    );
-    for row in 0..image.height() as usize {
-        let start = row.checked_mul(image.stride()).ok_or_else(|| {
-            DecodeError::new(format!("{}: JPEG XR row offset overflows", context))
+    let stride = (width as usize)
+        .checked_mul(format.bits_per_pixel())
+        .map(|bits| bits.div_ceil(8))
+        .ok_or_else(|| DecodeError::new(format!("{}: JPEG XR row size overflows", context)))?;
+    let image_bytes = |row: usize| {
+        row.checked_mul(height as usize)
+            .ok_or_else(|| DecodeError::new(format!("{}: JPEG XR image size overflows", context)))
+    };
+    // The header's size alone decides this buffer, and a flat image codes in
+    // a few bytes, so allocate fallibly: a damaged size must fail as an error
+    // rather than abort (in wasm32, every later image with it).
+    let mut decoded = Vec::new();
+    decoded
+        .try_reserve_exact(image_bytes(stride)?)
+        .map_err(|_| {
+            DecodeError::new(format!(
+                "{}: JPEG XR image of {}x{} does not fit in memory",
+                context, width, height
+            ))
         })?;
-        let end = start
-            .checked_add(row_bytes)
-            .filter(|end| *end <= image.pixels().len())
-            .ok_or_else(|| {
-                DecodeError::new(format!("{}: JPEG XR row {} is short", context, row))
-            })?;
-        pixels.extend_from_slice(&image.pixels()[start..end]);
-    }
+    decoded.resize(image_bytes(stride)?, 0);
+    decoder.decode_into(&mut decoded, stride).map_err(fail)?;
+    // Byte-aligned formats are already packed rows; others drop the padding.
+    let pixels = if stride == row_bytes {
+        decoded
+    } else {
+        let mut pixels = Vec::with_capacity(image_bytes(row_bytes)?);
+        for row in decoded.chunks_exact(stride) {
+            let row = row
+                .get(..row_bytes)
+                .ok_or_else(|| DecodeError::new(format!("{}: JPEG XR row is short", context)))?;
+            pixels.extend_from_slice(row);
+        }
+        pixels
+    };
 
     Ok(DecodedJpegXrPixels {
-        width: image.width(),
-        height: image.height(),
+        width,
+        height,
         channels,
         bits_per_sample,
         sample_format: format.sample_format(),
@@ -131,7 +149,14 @@ pub(crate) fn decode_jpegxr_impl(data: &[u8]) -> Result<ScientificParsed, Decode
     let row_bytes = samples_per_row * bytes_per_sample;
     let pixels = decoded.pixels;
 
-    let mut out = Vec::with_capacity(samples_per_row * height as usize);
+    let mut out = Vec::new();
+    out.try_reserve_exact(samples_per_row * height as usize)
+        .map_err(|_| {
+            DecodeError::new(format!(
+                "JPEG XR image of {}x{} does not fit in memory as float samples",
+                width, height
+            ))
+        })?;
     for row in 0..height as usize {
         let start = row * row_bytes;
         let end = start + row_bytes;

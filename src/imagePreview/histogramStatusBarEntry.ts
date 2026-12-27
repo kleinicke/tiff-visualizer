@@ -9,7 +9,7 @@ export class HistogramStatusBarEntry {
 
 	constructor() {
 		this._statusBarEntry = vscode.window.createStatusBarItem('tiffVisualizer.histogram', vscode.StatusBarAlignment.Right, 103);
-		this._statusBarEntry.name = 'TIFF Visualizer Histogram';
+		this._statusBarEntry.name = 'Scientific Image Visualizer Histogram';
 		this._statusBarEntry.text = '$(graph)';
 		this._statusBarEntry.tooltip = 'Toggle Histogram';
 		this._statusBarEntry.command = 'tiffVisualizer.toggleHistogram';

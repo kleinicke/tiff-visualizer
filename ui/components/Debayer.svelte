@@ -24,7 +24,7 @@
   <div class="debayer-header" style:cursor="move">
     <div class="debayer-title">Debayer</div>
     <label class="debayer-enable"><input type="checkbox" checked={settings.enabled} onchange={e => $model.change({ enabled: e.currentTarget.checked })}>On</label>
-    <button class="debayer-close" title="Close debayer panel" onclick={$model.close}>×</button>
+    <button class="debayer-close" title="Close debayer panel" aria-label="Close debayer panel" onclick={$model.close}>×</button>
   </div>
   <div class="debayer-body">
     {#snippet patternControl()}<select class="debayer-select" aria-label="Pattern" value={settings.pattern} onchange={e => pattern(e.currentTarget.value)}>{#each PATTERNS as p}<option value={p.id} title={p.description}>{p.label}</option>{/each}</select>{/snippet}

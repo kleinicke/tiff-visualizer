@@ -170,8 +170,41 @@ async function main() {
   multiSummaries.push(`${displayed.join('')} of ${channelNames.join('')}`);
  }
 
+ // PIZ blocks go through the same pool, decoded by the exr crate's block
+ // decoder in each worker with the file's headers: half RGB and a float Z
+ // with NaN and infinities, in whole ranges and in small jobs.
+ const pizFile = 'test-samples/exr_piz_rgbz.exr';
+ const piz = new Uint8Array(fs.readFileSync(pizFile));
+ const pizPlan = wasm.exr_zip_f32_plan(piz);
+ assert.ok(pizPlan, `${pizFile}: not eligible for the block pool`);
+ assert.equal(pizPlan.compression, 4, `${pizFile}: planned as PIZ`);
+ assert.equal(pizPlan.lines_per_block, 32, `${pizFile}: PIZ blocks hold 32 rows`);
+ const pizWhole = wasm.decode_exr_fast(piz);
+ const pizExpected = pizWhole.take_data_as_f32();
+ const pizRange = [pizWhole.data_min, pizWhole.data_max];
+ pizWhole.free();
+ const pizBlocks = {
+  width: pizPlan.width, height: pizPlan.height, dataY: pizPlan.data_y,
+  counts: pizPlan.counts, yCoordinates: pizPlan.y_coordinates, offsets: pizPlan.offsets,
+  channelKinds: pizPlan.channel_kinds, selection: pizPlan.selection,
+  compression: pizPlan.compression, linesPerBlock: pizPlan.lines_per_block, header: pizPlan.take_header(),
+ };
+ pizPlan.free();
+ assert.ok(pizBlocks.header.length > 0 && pizBlocks.header.length < 4096, `${pizFile}: headers only, ${pizBlocks.header.length} bytes`);
+ for (const jobBytes of [undefined, 256 * 1024]) {
+  const pizDecoded = await decodeExrZipBlocks({ ...pizBlocks, compressed: piz.slice(), jobBytes });
+  assert.ok(pizDecoded, `${pizFile}: the pool declined the PIZ plan`);
+  assert.ok(pizDecoded.workers > 1, `${pizFile}: ${pizDecoded.workers} workers`);
+  assert.ok(Buffer.from(pizDecoded.data.buffer).equals(Buffer.from(pizExpected.buffer, pizExpected.byteOffset, pizExpected.byteLength)),
+   `${pizFile}: pooled PIZ samples differ from the whole-file decode (jobBytes ${jobBytes})`);
+  assert.ok(Object.is(pizDecoded.min, pizRange[0]) && Object.is(pizDecoded.max, pizRange[1]),
+   `${pizFile}: range ${pizDecoded.min}..${pizDecoded.max}, whole-file ${pizRange.join('..')}`);
+ }
+ // A plan for another codec without its headers is declined, never misread as ZIP16.
+ assert.equal(await decodeExrZipBlocks({ ...pizBlocks, header: undefined, compressed: piz.slice() }), null);
+
  console.log(`EXR ZIP pool: ${expected.length} samples identical across ${decoded.workers} workers, range ${min}..${max}; `
-  + `${multiSummaries.join(', ')} identical in three ranges`);
+  + `${multiSummaries.join(', ')} identical in three ranges; PIZ RGB+Z identical across workers`);
 }
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
  global.fetch = nativeFetch;

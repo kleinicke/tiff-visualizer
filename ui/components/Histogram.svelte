@@ -5,11 +5,11 @@
   let { model }: { model: Writable<HistogramUi> } = $props();
   const host = $derived($model.host);
 </script>
-<div class="histogram-overlay" style:display="none" bind:this={host.overlay} use:panelGestures={{ headerClass: 'histogram-header', onDragEnd: () => { const position = host.getPosition(); if (position) host.vscode.postMessage({ type: 'histogramPositionChanged', position }); } }}>
+<div class="histogram-overlay" role="region" aria-label="Histogram" style:display="none" bind:this={host.overlay} use:panelGestures={{ headerClass: 'histogram-header', onDragEnd: () => { const position = host.getPosition(); if (position) host.vscode.postMessage({ type: 'histogramPositionChanged', position }); } }}>
   <div class="histogram-header" style:cursor="move">
     <div class="histogram-title">Histogram</div>
     <button class="histogram-button" title="Toggle Linear/Sqrt scale" onclick={e => host.toggleScaleMode(e.currentTarget)}>Sqrt Mode</button>
-    <button class="histogram-close" title="Close histogram" onclick={() => host.hide()}>×</button>
+    <button class="histogram-close" title="Close histogram" aria-label="Close histogram" onclick={() => host.hide()}>×</button>
   </div>
   <canvas class="histogram-canvas" width="300" height="150" bind:this={host.canvas} onmousemove={e => host.handleMouseMove(e)} onmouseleave={() => host.handleMouseLeave()}></canvas>
   <div class="histogram-labels">

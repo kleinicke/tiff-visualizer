@@ -3,7 +3,7 @@ import { bootstrapImageFor } from './bootstrap-image.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, packRgb24, ImageStatsCalculator } from './normalization-helper.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
-import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
+import { WebGL2FloatRenderer, noteCanvas2d } from './webgl2-float-renderer.js';
 import { PerfTrace } from './perf-trace.js';
 import { findJpegExifBlob, parsePngChunks, TagEntry } from './tiff-tag-utils.js';
 import { DeferredRenderOptions } from './types.js';
@@ -551,6 +551,9 @@ export class PngProcessor {
         if (!ctx) {
             throw new Error('Could not get canvas context');
         }
+        // A settings render then offers WebGL a fresh canvas instead of failing
+        // on this one and switching the GPU renderer off for the session.
+        noteCanvas2d(canvas);
 
         // Started alongside the element's own decode; awaited only for the
         // full readback below, never by the lazy opaque path.
@@ -737,13 +740,22 @@ export class PngProcessor {
             typeMax: rgbAs24BitMode ? 16777215 : maxValue
         };
         const typeMax = rgbAs24BitMode ? 16777215 : maxValue;
+        const alphaMax = channels === 4 && this._lastRaw.hasAlpha !== false ? maxValue : undefined;
+        // A colormap leaves a colour image's colours alone; the GPU then draws
+        // through the CPU renderer's own tables, so its bytes are the CPU's.
+        const hasColormap = !!settings.displayColormap && settings.displayColormap !== 'none';
+        const tables = hasColormap && channels >= 3 && !alphaMax
+            ? ImageRenderer.colorTables(data, width, height, channels, isFloat, stats, settings, options) : null;
+        const exactColorTable = tables ? { color: tables.color, bits: tables.bits } : undefined;
         if (renderOptions.targetCanvas && this._webglRenderer.canRender({
             data: data as Uint8Array | Uint16Array,
             width,
             height,
             channels,
             isFloat: false,
-            settings
+            settings,
+            alphaMax,
+            exactColorTable
         })) {
             const rendered = this._webglRenderer.render(renderOptions.targetCanvas, {
                 data: data as Uint16Array,
@@ -754,7 +766,8 @@ export class PngProcessor {
                 min: (stats && Number.isFinite(stats.min)) ? stats.min : 0,
                 max: (stats && Number.isFinite(stats.max)) ? stats.max : typeMax,
                 typeMax,
-                alphaMax: channels === 4 && this._lastRaw.hasAlpha !== false ? maxValue : undefined,
+                alphaMax,
+                exactColorTable,
                 settings,
                 nanColor: { r: 0, g: 0, b: 0 }
             });
@@ -923,15 +936,17 @@ export class PngProcessor {
     _postFormatInfo(width: number, height: number, channels: number, bitDepth: number, formatLabel: string): void {
         if (!this.vscode) return;
 
-        // Determine format type: 'png' or 'jpg' based on format label
-        const formatType = formatLabel === 'JPEG' ? 'jpg' : 'png';
+        // Per-format settings key: a lossless JPEG is still a JPEG file and
+        // shares the JPEG settings, not the PNG ones.
+        const isJpeg = formatLabel === 'JPEG' || formatLabel === 'Lossless JPEG';
+        const formatType = isJpeg ? 'jpg' : 'png';
 
         this.vscode.postMessage({
             type: 'formatInfo',
             value: {
                 width,
                 height,
-                compression: formatLabel === 'JPEG' ? 'JPEG' : 'Deflate',
+                compression: isJpeg ? formatLabel : 'Deflate',
                 predictor: 1,
                 photometricInterpretation: channels >= 3 ? 2 : 1,
                 planarConfig: 1,

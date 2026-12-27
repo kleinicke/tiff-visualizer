@@ -7,6 +7,21 @@ export function panelGestures(node: HTMLElement, options: string | { headerClass
   const events = ['mousedown', 'click', 'dblclick', 'wheel', 'contextmenu'];
   // Svelte's event helper runs delegated child handlers before isolation.
   const removeListeners = events.map(type => on(node, type, stop));
+  // A panel closed from the keyboard hands focus back to where the user came
+  // from; otherwise it falls to the document and the next Tab starts over.
+  let returnTo: HTMLElement | null = null;
+  const focusIn = (event: FocusEvent) => {
+    const from = event.relatedTarget;
+    if (from instanceof HTMLElement && !node.contains(from)) returnTo = from;
+  };
+  const restoreFocus = () => setTimeout(() => {
+    const focused = document.activeElement;
+    if (node.getClientRects().length === 0 && (!focused || focused === document.body || node.contains(focused)) && returnTo?.isConnected) {
+      returnTo.focus({ preventScroll: true });
+    }
+  });
+  node.addEventListener('focusin', focusIn);
+  node.addEventListener('click', restoreFocus, true);
   let cleanupDrag = () => {};
   const start = (event: MouseEvent) => {
     const target = event.target as HTMLElement;
@@ -32,5 +47,5 @@ export function panelGestures(node: HTMLElement, options: string | { headerClass
     event.preventDefault();
   };
   node.addEventListener('mousedown', start);
-  return { destroy() { cleanupDrag(); node.removeEventListener('mousedown', start); for (const remove of removeListeners) remove(); } };
+  return { destroy() { cleanupDrag(); node.removeEventListener('mousedown', start); node.removeEventListener('focusin', focusIn); node.removeEventListener('click', restoreFocus, true); for (const remove of removeListeners) remove(); } };
 }

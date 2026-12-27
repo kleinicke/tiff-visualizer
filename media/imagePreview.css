@@ -185,6 +185,13 @@ body img {
 	margin: 1em;
 }
 
+/* The message is what people paste into a search or a bug report. */
+.image-load-error p {
+	-webkit-user-select: text;
+	user-select: text;
+	cursor: text;
+}
+
 .vscode-dark .loading-indicator {
 	background-image: url('./loading-dark.svg');
 }
@@ -925,7 +932,7 @@ body img {
 	display: flex;
 	justify-content: space-between;
 	font-size: 10px;
-	color: #cccccc;
+	color: var(--vscode-descriptionForeground, #cccccc);
 	width: 300px;
 	margin: 0 12px 8px;
 	box-sizing: border-box;
@@ -1176,6 +1183,20 @@ body img {
 }
 
 /* Light theme adjustments for histogram */
+/* Channel statistics on a light panel; the dark defaults are in histogram-overlay.ts. */
+.vscode-light .histogram-overlay,
+.vscode-high-contrast-light .histogram-overlay {
+	--histogram-stat-red: #b3261e;
+	--histogram-stat-green: #1a6b1a;
+	--histogram-stat-blue: #2f3fc4;
+}
+
+/* The NaN/Inf count is bright yellow for dark panels; dark amber keeps it readable on light ones. */
+.vscode-light .histogram-stat-nan,
+.vscode-high-contrast-light .histogram-stat-nan {
+	color: #8a6100;
+}
+
 .vscode-light .histogram-overlay {
 	background: var(--vscode-editor-background, #ffffff);
 	border: 1px solid var(--vscode-panel-border, #e5e5e5);
@@ -1513,7 +1534,7 @@ body img {
 
 .layer-dimensions {
 	flex: none;
-	opacity: 0.58;
+	opacity: 0.8;
 	font-size: 10px;
 	font-variant-numeric: tabular-nums;
 }
@@ -1864,7 +1885,7 @@ body img {
 	grid-column: 2;
 	justify-self: start;
 	font-size: 10px;
-	opacity: 0.6;
+	opacity: 0.8;
 	text-transform: uppercase;
 }
 

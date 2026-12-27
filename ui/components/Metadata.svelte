@@ -30,11 +30,11 @@
 {#snippet row(name: string, value: string)}
   <div class="metadata-panel-row"><span class="metadata-panel-row-name">{name}</span><span class="metadata-panel-row-value" title={value}>{value}</span></div>
 {/snippet}
-<div class="metadata-panel" style:display={$model.visible ? 'flex' : 'none'} use:panelGestures={'metadata-panel-header'}>
+<div class="metadata-panel" role="region" aria-label="Metadata" style:display={$model.visible ? 'flex' : 'none'} use:panelGestures={'metadata-panel-header'}>
   <div class="metadata-panel-header">
     <div class="metadata-panel-title">Metadata</div>
     <button class="metadata-panel-button" title="Copy all metadata and statistics as JSON" onclick={copy}>{copyLabel}</button>
-    <button class="metadata-panel-close" title="Close metadata panel" onclick={$model.close}>×</button>
+    <button class="metadata-panel-close" title="Close metadata panel" aria-label="Close metadata panel" onclick={$model.close}>×</button>
   </div>
   <div class="metadata-panel-body">
     {#if $model.info}

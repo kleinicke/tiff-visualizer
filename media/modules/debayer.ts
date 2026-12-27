@@ -298,6 +298,31 @@ export function invalidateDebayerCache(): void {
     cacheSource = null;
     cacheSig = '';
     cacheResult = null;
+    cacheView = null;
+}
+
+/** The last view sliced from the cached demosaic, with its stats. */
+let cacheView: {
+    source: DemosaicOutput; view: DebayerView;
+    data: Float32Array; channels: number; stats: { min: number; max: number };
+} | null = null;
+
+/**
+ * `extractView` plus stats, reused while the demosaic and the view stay the
+ * same, so a gamma or brightness change neither re-slices nor rescans.
+ * Returns a fresh stats object each call; the slice itself is shared and
+ * must be treated as read-only, like the demosaic it came from.
+ */
+export function extractViewWithStats(
+    result: DemosaicOutput,
+    view: DebayerView,
+    computeStats: (data: Float32Array, channels: number) => { min: number; max: number },
+): { data: Float32Array; channels: number; stats: { min: number; max: number } } {
+    if (cacheView?.source !== result || cacheView.view !== view) {
+        const sliced = extractView(result, view);
+        cacheView = { source: result, view, ...sliced, stats: computeStats(sliced.data, sliced.channels) };
+    }
+    return { data: cacheView.data, channels: cacheView.channels, stats: { ...cacheView.stats } };
 }
 
 /**
@@ -350,6 +375,7 @@ export function demosaicPlane(
     cacheSource = plane;
     cacheSig = sig;
     cacheResult = result;
+    cacheView = null;
     return result;
 }
 
