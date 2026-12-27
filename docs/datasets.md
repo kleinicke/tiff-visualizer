@@ -164,6 +164,14 @@ full float support and the usual normalization controls — which matter here mo
 than most places, since astronomical dynamic range rarely survives a naive 0–255
 mapping.
 
+### Playing an axis
+
+The play button beside a slider steps through its slices, frames or time points
+as a film, from the end back to the start. The speed starts at 10 per second, or
+at the rate a DICOM file was recorded with, and can be changed while it plays. No
+plane is skipped: a file that loads more slowly plays more slowly. Moving the
+slider stops it.
+
 ### Keyboard layouts and preferred navigation keys
 
 On US keyboards the default hints remain `[ ]`, `← →`, `< >`, and `{ }`.

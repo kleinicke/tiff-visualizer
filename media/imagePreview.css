@@ -488,10 +488,10 @@ body img {
 .dataset-series-row,
 .dataset-axis {
 	display: grid;
-	/* label | slider | reading | shortcut. The shortcut column is sized to the
+	/* label | slider | reading | play | shortcut. The shortcut column is sized to the
 	   widest hint ("← →") and no more — it is a hint, not a control, so it
 	   should not push the slider around. */
-	grid-template-columns: minmax(4em, auto) minmax(120px, 1fr) minmax(4.5em, auto) 2.1em;
+	grid-template-columns: minmax(4em, auto) minmax(120px, 1fr) minmax(4.5em, auto) 18px 2.1em;
 	align-items: center;
 	gap: 7px;
 }
@@ -499,6 +499,26 @@ body img {
 .dataset-axis > .dataset-axis-hint {
 	/* Sits tight against the reading rather than a full gap away. */
 	margin-left: -3px;
+}
+
+.dataset-overlay .dataset-axis-play {
+	width: 18px;
+	height: 18px;
+	line-height: 0;
+	cursor: pointer;
+}
+
+.dataset-axis-play svg {
+	width: 10px;
+	height: 10px;
+	fill: currentColor;
+}
+
+.dataset-axis-rate {
+	/* Below the slider, and below a reading if there is one. */
+	grid-column: 2 / -1;
+	grid-row: 3;
+	justify-self: start;
 }
 
 .dataset-series-row {
