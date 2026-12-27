@@ -16,6 +16,8 @@
  * was chosen for display speed.
  */
 
+import { omeCoordinatesToIfd, omeIfdToCoordinates, type OmeMetadata } from './ome-tiff.js';
+
 export type TiffPageKind = 'image' | 'overview' | 'mask';
 
 export interface TiffPageEntry {
@@ -358,4 +360,32 @@ export function scheduleDetailAfterGesture(delay: number, refine: () => void): (
 	const timer = window.setTimeout(run, delay);
 	if (delay <= 32) { frame = window.requestAnimationFrame(checkFrame); }
 	return cancel;
+}
+
+export interface TiffPlaneAxis {
+	name: string;
+	/** Position of the page on screen. */
+	current: number;
+	/** The page at each position; null where the file has none. */
+	pages: (number | null)[];
+}
+
+/**
+ * The axes along which the pages of a file are planes of one stack: Z and T as
+ * its OME or ImageJ description says, or the pages themselves when they are
+ * alike and hold one channel. Files with pyramid levels have none.
+ */
+export function tiffPlaneAxes(directory: TiffPageEntry[], ome: OmeMetadata | null, pageIndex: number, pageCount: number): TiffPlaneAxis[] {
+	if (pageCount < 2 || isPyramidal(directory)) { return []; }
+	if (ome) {
+		const at = omeIfdToCoordinates(ome, pageIndex);
+		return ([['Z', ome.sizeZ, at.z], ['T', ome.sizeT, at.t]] as const).filter(([, size]) => size > 1).map(([name, size, current]) => ({
+			name, current,
+			pages: Array.from({ length: size }, (_, index) => omeCoordinatesToIfd(ome, { ...at, [name.toLowerCase()]: index }, pageCount)),
+		}));
+	}
+	const first = directory[0];
+	const alike = directory.length === pageCount && directory.every(page => page.kind === 'image'
+		&& page.width === first.width && page.height === first.height && page.samplesPerPixel === 1);
+	return alike ? [{ name: 'Page', current: pageIndex, pages: directory.map(page => page.index) }] : [];
 }

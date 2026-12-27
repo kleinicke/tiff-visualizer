@@ -19,7 +19,7 @@ export interface PlaneProjection {
 }
 
 /** Axes that count planes of one picture; channels, positions and scenes are not. */
-const PROJECTABLE_AXIS = /^(?:[ZTHRIVUW]|Frame|Axis \d+)$/;
+const PROJECTABLE_AXIS = /^(?:[ZTHRIVUW]|Frame|Page|Axis \d+)$/;
 
 /** The axes of a decoder's `selectors` that can be projected. */
 export function projectableAxes(metadata: Record<string, any> | null | undefined): string[] {
