@@ -1883,8 +1883,8 @@ pub fn decode_jpeg2000_from_parts(
         &lengths,
         jpeg2000_request(view, reduction),
     )
-        .map(Into::into)
-        .map_err(js_error)
+    .map(Into::into)
+    .map_err(js_error)
 }
 
 #[wasm_bindgen]

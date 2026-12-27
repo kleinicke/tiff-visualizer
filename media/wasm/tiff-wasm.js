@@ -784,6 +784,45 @@ export class ExactRgbaComposite {
         }
     }
     /**
+     * `add_blended_u8` for a 16-bit layer.
+     *
+     * # Errors
+     *
+     * Fails when the layer's length does not match `width` × `height` × 4.
+     * @param {Uint16Array | number[]} source
+     * @param {number} width
+     * @param {number} height
+     * @param {number} offset_x
+     * @param {number} offset_y
+     * @param {number} mode
+     * @param {number} opacity
+     * @param {number} value_scale
+     * @param {number} alpha_divisor
+     * @param {boolean} clipped
+     */
+    add_blended_u16(source, width, height, offset_x, offset_y, mode, opacity, value_scale, alpha_divisor, clipped) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        const val2 = +width;
+        const val3 = +height;
+        const val4 = +offset_x;
+        const val5 = +offset_y;
+        const val6 = +mode;
+        const val7 = +opacity;
+        const val8 = +value_scale;
+        const val9 = +alpha_divisor;
+        const val10 = +clipped;
+        const ptr0 = passArray16ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_add_blended_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9, val10);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * Blend an 8-bit layer that has a mask, a clipping base or a place of its own.
      *
      * # Errors
@@ -852,6 +891,35 @@ export class ExactRgbaComposite {
         }
     }
     /**
+     * `add_document_u8` for a 16-bit layer.
+     *
+     * # Errors
+     *
+     * Fails unless the layer is canvas-sized RGBA.
+     * @param {Uint16Array | number[]} source
+     * @param {number} mode
+     * @param {number} opacity
+     * @param {number} maximum
+     * @param {number} value_scale
+     */
+    add_document_u16(source, mode, opacity, maximum, value_scale) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        const val2 = +mode;
+        const val3 = +opacity;
+        const val4 = +maximum;
+        const val5 = +value_scale;
+        const ptr0 = passArray16ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_add_document_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * Composite a canvas-sized 8-bit layer with `compositeDocumentLayerFast`.
      * Modes: 0 normal, 1 multiply, 2 screen, 3 overlay, 4 darken, 5 lighten,
      * 6 difference, 7 exclusion.
@@ -913,6 +981,41 @@ export class ExactRgbaComposite {
         let ret;
         __wbg_call_guard();
         ret = wasm.exactrgbacomposite_add_normal_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Composite a 4-channel 16-bit layer with `compositeNormalLayerFast`.
+     *
+     * # Errors
+     *
+     * Fails when the layer's length does not match `width` × `height` × 4.
+     * @param {Uint16Array | number[]} source
+     * @param {number} width
+     * @param {number} height
+     * @param {number} offset_x
+     * @param {number} offset_y
+     * @param {number} opacity
+     * @param {number} value_scale
+     * @param {number} alpha_divisor
+     */
+    add_normal_u16(source, width, height, offset_x, offset_y, opacity, value_scale, alpha_divisor) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        const val2 = +width;
+        const val3 = +height;
+        const val4 = +offset_x;
+        const val5 = +offset_y;
+        const val6 = +opacity;
+        const val7 = +value_scale;
+        const val8 = +alpha_divisor;
+        const ptr0 = passArray16ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.exactrgbacomposite_add_normal_u16(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
