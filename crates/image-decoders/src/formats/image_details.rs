@@ -177,47 +177,6 @@ fn add_resolution(details: &mut Details, x: u32, y: u32) {
     }
 }
 
-fn icon(data: &[u8]) -> Option<Details> {
-    let mut details = Details::default();
-    let count = usize::from(u16_at(data, 4)?);
-    let cursor = u16_at(data, 2)? == 2;
-    let mut pictures = Vec::new();
-    for index in 0..count.min(256) {
-        let entry = data.get(6 + 16 * index..22 + 16 * index)?;
-        // 0 means 256 or more; a PNG entry states its real size.
-        let side = |byte: u8| if byte == 0 { 256 } else { u32::from(byte) };
-        let (mut width, mut height) = (side(entry[0]), side(entry[1]));
-        let body = data.get(u32_at(entry, 12)? as usize..).unwrap_or(&[]);
-        let png = body.starts_with(b"\x89PNG");
-        let mut bits = u16_at(entry, 6).filter(|_| !cursor).unwrap_or(0);
-        if png {
-            let big = |at: usize| {
-                body.get(at..)?
-                    .first_chunk()
-                    .copied()
-                    .map(u32::from_be_bytes)
-            };
-            (width, height) = (big(16).unwrap_or(width), big(20).unwrap_or(height));
-        } else if bits == 0 {
-            bits = u16_at(body, 14).unwrap_or(0);
-        }
-        let depth = if bits > 0 {
-            format!(", {bits}-bit")
-        } else {
-            String::new()
-        };
-        let coding = if png { "PNG" } else { "BMP" };
-        let spot = if cursor {
-            format!(", hot spot {} {}", u16_at(entry, 4)?, u16_at(entry, 6)?)
-        } else {
-            String::new()
-        };
-        pictures.push(format!("{width} × {height}{depth} {coding}{spot}"));
-    }
-    details.add("Pictures", pictures.join("; "));
-    Some(details)
-}
-
 fn tga(data: &[u8]) -> Option<Details> {
     let mut details = Details::default();
     let header = data.get(..18)?;
@@ -312,7 +271,15 @@ pub(crate) fn image_details_json(data: &[u8], format: &str) -> Result<String, De
     let details = match format {
         "webp" => data.starts_with(b"RIFF").then(|| webp(data)),
         "bmp" => bmp(data).filter(|_| data.starts_with(b"BM")),
-        "ico" => icon(data),
+        "ico" => {
+            let pictures: Vec<String> = super::icon::entries(data)?
+                .iter()
+                .map(super::icon::Entry::describe)
+                .collect();
+            let mut details = Details::default();
+            details.add("Pictures", pictures.join("; "));
+            Some(details)
+        }
         "tga" => tga(data),
         "avif" | "heic" => Some(super::heif::image_details(data)?),
         _ => return Err(DecodeError::new("This format has no such details")),
@@ -403,18 +370,6 @@ mod tests {
             ]
         );
         assert!(bmp(&file[..30]).is_none());
-    }
-
-    #[test]
-    fn icons_list_their_pictures() {
-        let mut file = vec![0, 0, 1, 0, 2, 0];
-        file.extend([16, 16, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 200, 0, 0, 0]);
-        file.extend([0, 0, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 38, 0, 0, 0]);
-        file.extend(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x02\0\0\0\x01\0");
-        assert_eq!(
-            rows(&icon(&file).unwrap()),
-            ["Pictures: 16 × 16, 32-bit BMP; 512 × 256, 32-bit PNG"]
-        );
     }
 
     #[test]

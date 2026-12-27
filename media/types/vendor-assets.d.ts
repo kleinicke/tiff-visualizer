@@ -37,6 +37,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export const decode_sgi_fast: any;
     export const decode_tga_rgba: any;
     export const decode_bmp_rgba: any;
+    export const decode_icon: any;
     export const decode_sdt_fast: any;
     export function heic_plan(data: Uint8Array): string;
     export function image_details(data: Uint8Array, format: string): string;

@@ -2977,6 +2977,23 @@ pub fn decode_bmp_rgba(data: &[u8]) -> Result<RgbaRasterResult, JsValue> {
         .map_err(js_error)
 }
 
+/// Decode one picture of an icon, the largest without `index`. `describe`
+/// first receives its index and the names of all pictures, one per line.
+#[wasm_bindgen]
+pub fn decode_icon(
+    data: &[u8],
+    index: Option<u32>,
+    describe: &js_sys::Function,
+) -> Result<RgbaRasterResult, JsValue> {
+    let icon = core::decode_icon(data, index.map(|at| at as usize)).map_err(js_error)?;
+    describe.call2(
+        &JsValue::NULL,
+        &JsValue::from(icon.index as u32),
+        &JsValue::from(icon.names.join("\n")),
+    )?;
+    Ok(RgbaRasterResult { inner: icon.raster })
+}
+
 #[wasm_bindgen]
 pub fn decode_sgi_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
     core::decode_sgi_fast(data)

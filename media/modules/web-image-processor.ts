@@ -5,7 +5,7 @@ import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './norm
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { decodeBmp24 } from './bmp-fast.js';
-import { decodeBmpLocal } from './main-thread-decode.js';
+import { decodeBmpLocal, decodeIconLocal } from './main-thread-decode.js';
 import { extensionOf } from './format-registry.js';
 import { findWebpExifBlob, latin1Decode } from './tiff-tag-utils.js';
 import { exifOrientation } from './exif-orientation.js';
@@ -28,28 +28,6 @@ type VsCodeApi = { postMessage: (msg: any) => any };
  */
 /** Enough of an AVIF file for the properties of its pictures. */
 const AVIF_HEAD_BYTES = 65536;
-
-/** The PNG-encoded entry of an ICO or CUR file with the given size, if it has one. */
-function icoPngEntry(buffer: ArrayBuffer, width: number, height: number): ArrayBuffer | null {
-    const view = new DataView(buffer);
-    if (buffer.byteLength < 6 || view.getUint16(0, true) !== 0 || ![1, 2].includes(view.getUint16(2, true))) return null;
-    const count = view.getUint16(4, true);
-    for (let i = 0; i < count; i++) {
-        const entry = 6 + i * 16;
-        if (entry + 16 > buffer.byteLength) return null;
-        const entryWidth = view.getUint8(entry) || 256;
-        const entryHeight = view.getUint8(entry + 1) || 256;
-        const size = view.getUint32(entry + 8, true);
-        const offset = view.getUint32(entry + 12, true);
-        if (offset + size > buffer.byteLength || size < 8) continue;
-        const isPng = view.getUint32(offset) === 0x89504e47 && view.getUint32(offset + 4) === 0x0d0a1a0a;
-        // Entries of 256 px and more store 0; the PNG itself carries the size.
-        const sizeMatches = isPng && (entryWidth === width || entryWidth === 256) && (entryHeight === height || entryHeight === 256)
-            && view.getUint32(offset + 16) === width && view.getUint32(offset + 20) === height;
-        if (sizeMatches) return buffer.slice(offset, offset + size);
-    }
-    return null;
-}
 
 export class WebImageProcessor {
   resetForNewFile(): void {
@@ -99,7 +77,11 @@ export class WebImageProcessor {
         this.loadSignal = undefined; // Set before each load; superseded loads are discarded by the caller's generation check
     }
 
-    async load(src: string): Promise<{ canvas: HTMLCanvasElement; imageData: ImageData | null; canvasAlreadyRendered?: boolean; displayElement?: HTMLElement }> {
+    /** An icon's pictures, for the navigation controls; empty for other files. */
+    metadata: Record<string, any> = {};
+    readonly config = { formatLabel: 'Icon' };
+
+    async load(src: string, options: { indices?: Record<string, number> } = {}): Promise<{ canvas: HTMLCanvasElement; imageData: ImageData | null; canvasAlreadyRendered?: boolean; displayElement?: HTMLElement }> {
         // What the contents were recognised as, else the extension of the
         // resource name; not of `src`, as the standalone viewer loads blob: URLs.
         const { formatHint, resourceUri } = this.settingsManager.settings;
@@ -111,7 +93,12 @@ export class WebImageProcessor {
         else if (extension === 'ico' || extension === 'cur') { formatName = 'ICO'; formatType = 'ico'; }
 
         this._cachedStats = undefined;
+        this.metadata = {};
 
+        if (formatType === 'ico') {
+            const icon = await this._loadIcon(src, options.indices?.Picture);
+            if (icon) return icon;
+        }
         // Read BMP rows directly, even behind a native first paint:
         // waiting for Chromium's <img> decode of a large BMP is far slower
         // (over a second for 75 MB in VS Code) than reading the rows here.
@@ -215,11 +202,9 @@ export class WebImageProcessor {
     /** Straight-alpha samples of the file, or null to keep the canvas readback. */
     async _straightAlpha(src: string, formatType: string, width: number, height: number): Promise<ImageData | null> {
         try {
+            if (formatType === 'ico') return null; // ImageDecoder does not read icons.
             const buffer = await DecodeWorkerClient.fetchArrayBuffer(src, this.loadSignal, formatType);
-            // ImageDecoder has no ICO support; an icon's PNG entry decodes as PNG.
-            const source = formatType === 'ico' ? icoPngEntry(buffer, width, height) : buffer;
-            if (!source) return null;
-            const decoded = await decodeStraightAlpha(source, formatType === 'ico' ? 'image/png' : `image/${formatType}`);
+            const decoded = await decodeStraightAlpha(buffer, `image/${formatType}`);
             if (!decoded || decoded.width !== width || decoded.height !== height) return null;
             return new ImageData(decoded.data, width, height);
         } catch {
@@ -298,10 +283,39 @@ export class WebImageProcessor {
         if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
         const decoded = decodeBmp24(buffer) ?? await this._decodeBmp(buffer, src, loadSignal);
         if (!decoded) return null;
-        const { width, height } = decoded;
         const { originalIsGrey: isGrey = false, hasAlpha = false, hasEncoding = false } =
             decoded as Partial<Awaited<ReturnType<typeof decodeBmpLocal>>>;
-        const imageData = new ImageData(decoded.data as Uint8ClampedArray<ArrayBuffer>, width, height);
+        return this._finishRaster(decoded, isGrey, hasAlpha, 'BMP', 'bmp', hasEncoding ? 'RLE' : 'None');
+    }
+
+    /**
+     * One picture of an icon file, the largest when none is named; null leaves
+     * the file to the browser, which shows only that one.
+     */
+    async _loadIcon(src: string, picture: number | undefined): Promise<{ canvas: HTMLCanvasElement; imageData: ImageData | null } | null> {
+        const loadSignal = this.loadSignal;
+        try {
+            const buffer = await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'ico');
+            const icon = await decodeIconLocal(buffer, picture);
+            loadSignal?.throwIfAborted();
+            if (icon.names.length > 1) {
+                this.metadata = {
+                    selectors: [{ name: 'Picture', size: icon.names.length, value: icon.picture, labels: icon.names }],
+                    selectedIndices: { Picture: icon.picture },
+                };
+            }
+            return this._finishRaster(icon, false, icon.hasAlpha, 'ICO', 'ico');
+        } catch (error) {
+            if (loadSignal?.aborted) throw error;
+            console.warn('[WebImageProcessor] The browser reads this icon:', error);
+            return null;
+        }
+    }
+
+    /** Take over an RGBA8 raster decoded here, and show or defer it. */
+    _finishRaster({ width, height, data }: { width: number; height: number; data: Uint8ClampedArray }, isGrey: boolean, hasAlpha: boolean,
+        formatName: string, formatType: string, compression?: string): { canvas: HTMLCanvasElement; imageData: ImageData } {
+        const imageData = new ImageData(data as Uint8ClampedArray<ArrayBuffer>, width, height);
         this._lastRaw = {
             width,
             height,
@@ -316,7 +330,7 @@ export class WebImageProcessor {
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
-        return this._finishDecoded(canvas, hasAlpha, 'BMP', 'bmp', hasEncoding ? 'RLE' : 'None');
+        return this._finishDecoded(canvas, hasAlpha, formatName, formatType, compression);
     }
 
     /** Palettes, bit masks and run lengths in Rust, or null to leave the file to the browser. */
