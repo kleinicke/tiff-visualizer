@@ -685,6 +685,9 @@ image. An AVIF with 10 or 12 bits per sample is named as such, because the
 browser rounds it to 8. The Metadata panel lists what these files say about
 themselves, such as Exif data, colour profile and coding.
 
+Icon and cursor files hold the same picture in several sizes. The largest opens,
+and the **Picture** control shows the others.
+
 The pixels of a palette PNG are numbers that point into a table of colours, and
 segmentation masks keep their class numbers there. The readout shows the number
 before the colour, as in `index 1 (128 000 000)`. Choose **Use Palette Index as
