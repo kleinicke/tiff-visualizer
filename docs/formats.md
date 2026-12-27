@@ -195,8 +195,11 @@ Standalone `.jxr`, `.wdp` and `.hdp` files, decoded by the same Rust codec that
 handles JPEG XR inside TIFF ([crates/jpegxr](../crates/jpegxr), a vendored
 translation of Microsoft's JXRLib). Grey and RGB(A) at 8, 16 and 32 bits are
 supported, unsigned or IEEE float (half or single precision), so a
-scene-referred float JPEG XR keeps its range and normalizes like an EXR rather
-than being flattened to 8-bit. Alpha stored as a separate plane in the
+scene-referred float JPEG XR keeps its range rather than being flattened to
+8-bit. A photo with 8 bits per colour opens with its stored colours. An HDR
+picture, such as a Windows screenshot, opens in gamma mode with the brightest
+colour of 99% of its pixels as white (never below 1.0); the pixel readout, the
+histogram and measurements keep the stored values. Alpha stored as a separate plane in the
 container is decoded with the colour samples.
 
 The packed and fixed-point pixel formats are expanded to plain samples: 5:5:5
@@ -685,6 +688,8 @@ exactly carry no second copy.
 
   A 9 to 15-bit camera whose file states its bit depth (CZI, ND2, LIF) uses
   that range in gamma mode, 0 to 4095 for 12 bits, unless a sample is above it.
+  Colour pictures with 8 bits per colour in these files open with their stored
+  colours; gray and 16-bit ones use the automatic range.
 
 - **SDT** — Becker & Hickl FLIM/TCSPC measurements. Each spatial pixel stores
   a photon-arrival histogram rather than one intensity. The `Mode` control
