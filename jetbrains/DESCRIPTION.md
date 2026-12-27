@@ -24,7 +24,7 @@ an English summary; no marketing adjectives or unverifiable claims.
 
 Inspect scientific, HDR and standard images in editor tabs: exact pixel values, normalization, gamma and exposure. Decoding runs locally in Rust compiled to WebAssembly; image data is never uploaded.
 
-Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/NPZ, NIfTI-1/2, NRRD, MetaImage, MRC, Zarr and OME-Zarr folders, safetensors, PyTorch, MATLAB, raw data without a header, FITS, DICOM, NetCDF (classic and NetCDF-4), HDF5, Zeiss CZI, Nikon ND2, Leica LIF, LOF and LAS X projects (XLEF), Becker & Hickl SDT, Radiance HDR, PFM, PPM/PGM/PBM/PAM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP, ICO and camera raw photos (DNG, CR2, CR3, NEF, ARW, RAF and others). Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity are previewed too.
+Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/NPZ, NIfTI-1/2, NRRD, MetaImage, MRC, Zarr and OME-Zarr folders, safetensors, PyTorch, MATLAB, raw data without a header, FITS, DICOM, NetCDF (classic and NetCDF-4), HDF5, Zeiss CZI, Nikon ND2, Leica LIF, LOF and LAS X projects (XLEF), Becker & Hickl SDT, Radiance HDR, PFM, Sintel DPT, PPM/PGM/PBM/PAM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP, ICO and camera raw photos (DNG, CR2, CR3, NEF, ARW, RAF and others). Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity are previewed too.
 
 ## Sample types
 
@@ -43,6 +43,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 | FITS / DICOM / NetCDF / CZI / ND2 / LIF / SDT | Yes | Yes | No | Yes | Numeric HDUs, DICOM frames, NetCDF variables, microscopy stacks, FLIM/TCSPC histograms |
 | HDR | No | No | No | Yes | Radiance RGBE, decoded to float32 |
 | PFM | No | No | No | Yes | Portable Float Map |
+| Sintel DPT | No | No | No | Yes | Single-channel depth in metres |
 | PPM / PGM / PBM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha |
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGBA |
 | SGI RGB | Yes | Yes | No | No | Uncompressed and RLE, grey or RGB with optional alpha |

@@ -45,6 +45,7 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/exr_luminance_chroma_zip.exr', note: 'luminance/chroma' },
   { file: 'test-samples/pfm_color.pfm' },
   { file: 'test-samples/pfm_gray.pfm' },
+  { file: 'test-samples/sintel.dpt' },
   { file: 'test-samples/hdr_pool_rgb.hdr' },
   { file: 'test-samples/test.ppm' },
   { file: 'test-samples/test.pgm' },

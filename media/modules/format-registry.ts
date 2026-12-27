@@ -69,6 +69,9 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'tiff', label: 'TIFF', extensions: ['tif', 'tiff', 'tf2', 'tf8', 'btf', 'geotiff', 'svs', 'qptiff', 'scn', 'stk', 'lsm'] },
 	{ kind: 'exr', label: 'OpenEXR', extensions: ['exr'] },
 	{ kind: 'pfm', label: 'PFM', extensions: ['pfm', 'phm', 'pf4'] },
+	// Sintel depth is a single plane in native image order. Use the same
+	// display, measurements and cache as grayscale PFM.
+	{ kind: 'pfm', label: 'DPT', extensions: ['dpt'] },
 	{ kind: 'netpbm', label: 'NetPBM', extensions: ['ppm', 'pgm', 'pbm', 'pnm', 'pam'] },
 	{ kind: 'png', label: 'PNG/JPEG', extensions: ['png', 'apng', 'jpg', 'jpeg', 'jpe', 'jfif', 'jif', 'jps', 'mpo', 'thm', 'jls'] },
 	{ kind: 'npy', label: 'NumPy', extensions: ['npy', 'npz'] },

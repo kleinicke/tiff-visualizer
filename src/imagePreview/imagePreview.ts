@@ -1399,7 +1399,7 @@ export class ImagePreview extends MediaPreview {
 		const remoteTiffUrl = isTiff && !packed && /^(?:https?)$/.test(this.resource.scheme)
 			? this.resource.toString()
 			: undefined;
-		const isPfm = kind === 'pfm';
+		const isPfm = kind === 'pfm' && !lower.endsWith('.dpt');
 		const isNetpbm = /\.(?:ppm|pbm|pnm|pam)$/.test(lower);
 		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz') || !!volumeFormatOf(lower);
 		const isExr = kind === 'exr';

@@ -1918,6 +1918,7 @@ export function registerImagePreviewCommands(
 			'.tif':  'plyViewer.convertTifToPointCloud',
 			'.tiff': 'plyViewer.convertTifToPointCloud',
 			'.pfm':  'plyViewer.convertDepthToPointCloud',
+			'.dpt':  'plyViewer.convertDepthImageToPointCloud',
 			'.npy':  'plyViewer.convertNpyToPointCloud',
 			'.npz':  'plyViewer.convertNpyToPointCloud',
 			'.png':  'plyViewer.convertPngToPointCloud',

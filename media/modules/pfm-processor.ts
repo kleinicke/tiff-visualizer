@@ -4,6 +4,7 @@ import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } fr
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
 import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
+import { readDpt } from './sintel-depth.js';
 import { decodePfmLocal } from './main-thread-decode.js';
 import { decodeNativePfmFast } from './fast-raw-decoders.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
@@ -29,6 +30,7 @@ interface RawImageData {
     /** The fourth sample is opacity (PF4). */
     lastBandIsAlpha?: boolean;
     metadata?: Record<string, any>;
+    formatLabel?: string;
 }
 
 interface PendingRenderData {
@@ -104,8 +106,14 @@ export class PfmProcessor {
         this.decodeWorker = null;
     }
 
-    async load(src: string) {
-        const loadSignal = this.loadSignal;
+    private async decode(src: string, loadSignal: AbortSignal | undefined, dpt: boolean) {
+        if (dpt) {
+            // The samples start at an aligned offset and need neither a scan
+            // nor PFM's vertical flip. Keep a view on the original buffer.
+            const buffer = await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'dpt');
+            if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+            return { ...readDpt(buffer), channels: 1, formatLabel: 'DPT', metadata: { Depth: 'Metres' } };
+        }
         const speculative = await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'pfm');
         let decoded: any;
         if (speculative?.ok) {
@@ -120,6 +128,13 @@ export class PfmProcessor {
                 this.decodeWorker, 'pfm', buffer, src, loadSignal,
                 (b: ArrayBuffer) => decodeNativePfmFast(b) || decodePfmLocal(b, { topDown: true }));
         }
+        return decoded;
+    }
+
+    async load(src: string, options?: { dpt?: boolean }) {
+        const loadSignal = this.loadSignal;
+        const decoded = await this.decode(src, loadSignal, !!options?.dpt);
+        if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
         const { width, height, channels, data, stats, metadata = {}, numericDomain, formatLabel } = decoded;
         const displayData = data;
 
@@ -127,7 +142,7 @@ export class PfmProcessor {
         this._cachedStats = undefined;
         this._decodedStats = stats;
 
-        this._lastRaw = { width, height, data: displayData, channels, lastBandIsAlpha: channels === 4, metadata };
+        this._lastRaw = { width, height, data: displayData, channels, lastBandIsAlpha: channels === 4, metadata, formatLabel };
 
         const canvas = document.createElement('canvas');
         canvas.width = width;
