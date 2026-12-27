@@ -1244,6 +1244,10 @@ export async function decodeCziTilesParallel(request: {
 	return output ? { data: output, channels, workers: Math.min(activePool.size, tiles.length) } : null;
 }
 
+/** Whether the JPEG 2000 decoder named a reason, rather than its worker failing. */
+export const isJpeg2000Refusal = (error: unknown): boolean =>
+	/^(?:JPEG 2000|Not a JPEG 2000)/.test(error instanceof Error ? error.message : String(error));
+
 /** Below this a JPEG 2000 decodes faster in one go than the pool boots. */
 const MIN_PARALLEL_JPEG2000_BYTES = 1024 * 1024;
 
@@ -1258,11 +1262,11 @@ const MIN_PARALLEL_JPEG2000_BYTES = 1024 * 1024;
  * the single-call decode's. That last step needs ~19 bytes of WASM heap per
  * sample, which never shrinks: in a pool worker it is released when the pool
  * retires, where on the page it stayed until the viewer closed. Null when the
- * file is small, the pool is unavailable, or a share or the finish fails
- * (HTJ2K, a damaged stream): the caller then decodes in one call, which also
- * reports any error.
+ * file is small, or the pool is unavailable or lost a worker: the caller then
+ * decodes in one call. What the decoder itself refuses is thrown, because the
+ * one call would only refuse it again.
  */
-export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer): Promise<{
+export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, view?: number): Promise<{
 	decoded: any;
 	workers: number;
 	slowestWorkerMs: number;
@@ -1282,9 +1286,10 @@ export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer): Promise
 		// Every worker reads the whole codestream; each gets its own copy.
 		shares = await Promise.all(Array.from({ length: parts }, (_, part) => {
 			const blob = buffer.slice(0);
-			return codecPool.run({ kind: 'jp2-blocks', blob, part, parts }, [blob], part);
+			return codecPool.run({ kind: 'jp2-blocks', blob, part, parts, view }, [blob], part);
 		}));
 	} catch (error) {
+		if (isJpeg2000Refusal(error)) { throw error; }
 		console.warn('[StripPool] JPEG 2000 code-block share failed, decoding in one call:', error);
 		return null;
 	}
@@ -1303,8 +1308,9 @@ export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer): Promise
 		// The shares move on to the finishing worker without a copy here.
 		const blob = buffer.slice(0);
 		const shareBuffers = shares.map(share => share.coefficients.buffer);
-		finished = await codecPool.run({ kind: 'jp2-finish', blob, parts: shareBuffers }, [blob, ...shareBuffers], 0);
+		finished = await codecPool.run({ kind: 'jp2-finish', blob, parts: shareBuffers, view }, [blob, ...shareBuffers], 0);
 	} catch (error) {
+		if (isJpeg2000Refusal(error)) { throw error; }
 		console.warn('[StripPool] JPEG 2000 finish failed, decoding in one call:', error);
 		return null;
 	} finally {
