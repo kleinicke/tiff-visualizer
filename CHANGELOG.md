@@ -217,6 +217,7 @@
 - Open TIFF files with old-style JPEG compression (compression 6), as older scanners and document archives wrote them.
 - Show the readable part of TIFF files that are cut short or have damaged strips or tiles, and say how much is missing, instead of refusing them.
 - Open TIFF files in VS Code from servers that do not allow web pages to read them (no CORS headers).
+- Set Gamma and Set Brightness offer to switch to gamma mode when an automatic or manual range is active, instead of accepting a value that changes nothing.
 
 ## 1.11.0 (2026-09-06)
 

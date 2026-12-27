@@ -271,7 +271,7 @@ impl<'a> ExrFile<'a> {
     /// The chunk at `at`, or `None` when no complete and plausible one is there.
     fn chunk_at(&self, mut at: usize) -> Option<Chunk> {
         let data = self.data;
-        if at < self.body_at {
+        if at < self.body_at || at >= data.len() {
             return None;
         }
         let mut index = 0;

@@ -618,76 +618,43 @@ export function registerImagePreviewCommands(
 		}
 	}));
 
+	/**
+	 * Gamma and brightness belong to gamma mode; an automatic or manual range
+	 * stays separate from them. Outside gamma mode the commands offer to switch
+	 * and change nothing when the user declines. Returns whether to go on.
+	 */
+	const offerGammaMode = async (command: string): Promise<boolean> => {
+		const preview = previewManager.activePreview;
+		if (!preview || previewManager.getNormalizationConfig().gammaMode) {
+			return true;
+		}
+		const switchItem: vscode.QuickPickItem = {
+			label: '$(arrow-right) Switch to Gamma/Brightness Mode',
+			detail: 'Replaces the current range with the full range of the data type',
+		};
+		const choice = await vscode.window.showQuickPick([
+			switchItem,
+			{ label: '$(x) Cancel', detail: 'Keep the current range' },
+		], { title: 'Gamma and Brightness', placeHolder: 'Gamma and brightness only apply in Gamma/Brightness Mode' });
+		if (choice !== switchItem) {
+			logCommand(command, 'error', 'User cancelled');
+			return false;
+		}
+		// The user may have moved to another image while the menu was open.
+		if (previewManager.activePreview !== preview) {
+			logCommand(command, 'error', 'Active image changed');
+			return false;
+		}
+		previewManager.setGammaMode(true);
+		preview.updateStatusBar();
+		return true;
+	};
+
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.setGamma', async () => {
 		logCommand('setGamma', 'start');
 		const currentPreview = previewManager.activePreview;
-		const normConfig = previewManager.getNormalizationConfig();
-
-		// Check if not in gamma mode (offer to switch to gamma mode)
-		if (currentPreview && !normConfig.gammaMode) {
-			const gammaOptions = [
-				{
-					label: '$(arrow-right) Switch to Gamma/Brightness Mode',
-					description: 'Enable gamma correction for this image',
-					detail: 'Use current normalization range with gamma/brightness controls',
-					action: 'switch'
-				},
-				{
-					label: '$(edit) Set Gamma (Manual Mode)',
-					description: 'Set gamma values for manual normalization',
-					detail: 'Keep current normalization mode and set gamma values',
-					action: 'manual'
-				},
-				{
-					label: '$(x) Cancel',
-					description: 'Go back without changes',
-					action: 'cancel'
-				}
-			];
-
-			// Create a custom QuickPick to disable input
-			const gammaQuickPick = vscode.window.createQuickPick<typeof gammaOptions[0]>();
-			gammaQuickPick.items = gammaOptions;
-			gammaQuickPick.placeholder = 'Not in gamma mode - Choose how to apply gamma correction';
-			gammaQuickPick.title = 'Gamma Correction';
-			gammaQuickPick.canSelectMany = false;
-			gammaQuickPick.ignoreFocusOut = false;
-			gammaQuickPick.value = '';
-
-			const choice = await new Promise<typeof gammaOptions[0] | undefined>((resolve) => {
-				gammaQuickPick.onDidChangeSelection(selection => {
-					if (selection.length > 0) {
-						resolve(selection[0]);
-						gammaQuickPick.hide();
-					}
-				});
-
-				gammaQuickPick.onDidHide(() => {
-					resolve(undefined);
-					gammaQuickPick.dispose();
-				});
-
-				// Prevent typing by immediately clearing any input
-				gammaQuickPick.onDidChangeValue(() => {
-					gammaQuickPick.value = '';
-				});
-
-				gammaQuickPick.show();
-			});
-
-			if (!choice || choice.action === 'cancel') {
-				logCommand('setGamma', 'error', 'User cancelled');
-				return;
-			}
-
-			if (choice.action === 'switch') {
-				previewManager.setGammaMode(true);
-				if (currentPreview) {
-					currentPreview.updateStatusBar();
-				}
-				logCommand('setGamma', 'success', 'Switched to gamma/brightness mode');
-				return;
-			}
+		if (!await offerGammaMode('setGamma')) {
+			return;
 		}
 
 		const currentConfig = previewManager.getGammaConfig();
@@ -726,6 +693,10 @@ export function registerImagePreviewCommands(
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.setBrightness', async () => {
 		logCommand('setBrightness', 'start');
+		if (!await offerGammaMode('setBrightness')) {
+			return;
+		}
+
 		const currentConfig = previewManager.getBrightnessConfig();
 		const currentPreview = previewManager.activePreview;
 

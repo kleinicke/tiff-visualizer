@@ -13,9 +13,11 @@
 //   node test/malformed-inputs-test.mjs --seconds 600 --seed 7 --only jp2 --save DIR
 //
 //   node test/malformed-inputs-test.mjs --replay FILE
+//   node test/malformed-inputs-test.mjs --modules target/wasm-checked
 //
 // The second form keeps going with new seeds and writes failing inputs to DIR;
-// the third shows what one of those does.
+// the third shows what one of those does. The last uses the build that also
+// stops at an overflow (npm run build:wasm:checked); it adds to any other form.
 
 import assert from "node:assert";
 import { fork } from "node:child_process";
@@ -25,8 +27,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+/** The value after `name` on the command line. */
+function argument(name) {
+  const at = process.argv.indexOf(name);
+  return at < 0 ? undefined : process.argv[at + 1];
+}
 const wasmPath = (module, ext) =>
-  path.join(root, "media", "wasm", `${module}-wasm.${ext}`);
+  path.join(path.resolve(root, argument("--modules") ?? "media/wasm"), `${module}-wasm.${ext}`);
 const MUTATIONS = 60;
 /** Growth from one input beyond what any fixture here needs: a corrupt count reserved. */
 const DEFAULT_GROWTH_MB = 256;
@@ -35,10 +42,6 @@ const TIME_LIMIT_MS = 3000;
 /** Largest committed file that is changed: small ones reach their headers and tables more often. */
 const FIXTURE_BYTES = 40 * 1024;
 
-const argument = (name) => {
-  const at = process.argv.indexOf(name);
-  return at < 0 ? undefined : process.argv[at + 1];
-};
 const seconds = Number(argument("--seconds") ?? 0);
 const firstSeed = Number(argument("--seed") ?? 0);
 const only = argument("--only") ?? "";
@@ -346,7 +349,7 @@ function judge(wasm, extension, input) {
   const took = performance.now() - started;
   const grown = wasm.memorySize() - before;
   if (grown > GROWTH_LIMIT) {
-    return `memory grew by ${grown >> 20} MB`;
+    return `memory grew by ${Math.round(grown / 2 ** 20)} MB`;
   }
   return took > TIME_LIMIT_MS ? `took ${Math.round(took)} ms` : "";
 }
